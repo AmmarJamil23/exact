@@ -13,7 +13,7 @@ use exact_plan::{
 };
 use std::{
     cell::{Cell, OnceCell, RefCell},
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Deref,
     rc::Rc,
     sync::{Arc, OnceLock},
@@ -152,6 +152,13 @@ type ChildrenIndex = BTreeMap<(Option<u32>, Option<u32>), Children>;
 
 #[derive(Default)]
 pub(crate) struct ViewIndex {
+    pub(crate) selection_table: OnceLock<Result<Box<exact_style::SelectionTable>, String>>,
+    pub(crate) url_prelude: [OnceLock<String>; 2],
+    pub(crate) has_navigate_handler: OnceLock<bool>,
+    pub(crate) has_href: OnceLock<bool>,
+    pub(crate) route_input: OnceLock<bool>,
+    pub(crate) route_hash: OnceLock<String>,
+    pub(crate) unowned_scope: OnceLock<String>,
     pub(crate) native_route: OnceLock<crate::native_route::Invariants>,
     route_table: OnceLock<exact_route::Table>,
     route_index: OnceLock<exact_route::PatternIndex>,
@@ -246,6 +253,7 @@ pub(crate) struct Facts {
     pub(crate) href_writes: OnceCell<BTreeMap<u32, Vec<exact_plan::Code>>>,
     /// Slots the page reads or writes, in id order (`resource::slots`).
     pub(crate) slots: OnceCell<Vec<u32>>,
+    local_slots: OnceCell<HashMap<exact_plan::ArmsId, Vec<(usize, u32)>>>,
     /// Slots a handler's action writes (`active::writable`).
     pub(crate) writable: OnceCell<BTreeSet<u32>>,
     pub(crate) changing_slots: OnceCell<BTreeSet<u32>>,
@@ -283,6 +291,8 @@ pub(crate) struct Facts {
     pub(crate) transition_css: Cell<bool>,
     pub(crate) local_insets: Cell<u32>,
     pub(crate) container_units: Cell<bool>,
+    action_bodies: OnceCell<HashSet<exact_plan::Code>>,
+    multiple_handlers: OnceCell<bool>,
     pub(crate) transactional: OnceCell<bool>,
     pub(crate) keyed_resources: OnceCell<bool>,
     pub(crate) bound_split: OnceCell<bool>,
@@ -295,7 +305,6 @@ pub(crate) struct Facts {
     pub(crate) url_input: Rc<[OnceCell<Option<crate::url_inputs::Input>>; 2]>,
     viewport_reads: Rc<OnceCell<exact_plan_analysis::viewport_reads::Reads>>,
     pub(crate) route_options: crate::routes::codec::Options,
-    pub(crate) url_prelude: OnceCell<String>,
     pub(crate) wake_door: OnceCell<String>,
     /// Single-session transactional route-template splitting.
     pub(crate) tx_split: bool,
@@ -608,6 +617,34 @@ impl<'p> Plan<'p> {
                 Routes::with_index(self.plan, true).map(|r| Some(Rc::new(r)))
             })
             .clone()
+    }
+
+    pub(crate) fn multiple_handlers(&self) -> bool {
+        *self.facts.multiple_handlers.get_or_init(|| {
+            self.nodes.iter().any(|n| {
+                #[cfg(test)]
+                crate::census::record_visit(&self.facts.publication_work.handler_node_visits);
+                n.handlers.len > 1
+            })
+        })
+    }
+
+    pub(crate) fn is_action_body(&self, code: exact_plan::Code) -> bool {
+        self.facts
+            .action_bodies
+            .get_or_init(|| {
+                self.actions
+                    .iter()
+                    .map(|action| {
+                        #[cfg(test)]
+                        crate::census::record_visit(
+                            &self.facts.publication_work.action_body_visits,
+                        );
+                        action.body
+                    })
+                    .collect()
+            })
+            .contains(&code)
     }
 
     pub(crate) fn viewport_reads(&self) -> &exact_plan_analysis::viewport_reads::Reads {
@@ -946,6 +983,19 @@ impl<'p> Plan<'p> {
             .2
             .iter()
             .map(|i| (*i, &self.component_uses[*i]))
+    }
+    /// Reached slots in declaration order, with their runtime index and plan id.
+    pub(crate) fn local_slots(&self, owner: exact_plan::ArmsId) -> &[(usize, u32)] {
+        let by_arm = self.facts.local_slots.get_or_init(|| {
+            let mut by_arm = HashMap::new();
+            for (i, &id) in crate::resource::slots(self).iter().enumerate() {
+                if let Some(arm) = self.slots[id as usize].owner {
+                    by_arm.entry(arm).or_insert_with(Vec::new).push((i, id));
+                }
+            }
+            by_arm
+        });
+        by_arm.get(&owner).map_or(&[], Vec::as_slice)
     }
     pub(crate) fn slots_at(
         &self,

@@ -154,6 +154,12 @@ unsafe fn wait_revision(session: *mut c_void, wake: &WakeFlag) -> Box<Revision> 
     rev
 }
 
+unsafe fn visible(s: *mut c_void) -> Arc<mac::Frame> {
+    let session = &*s.cast::<WorkerSession>();
+    let meta = session.meta.0.lock().unwrap();
+    meta.appkit.visible.clone().expect("no displayed frame")
+}
+
 #[test]
 fn refusing_a_whole_frame_waits_for_new_input_and_recovers() {
     let bytes = contract::compile("component App:\n  view:\n    text \"Hello\" width=\"100%\"\n")
@@ -263,6 +269,7 @@ fn check_haptic_wake(redraw: bool) {
             session.worker.as_ref().unwrap().turns(0).unwrap();
         };
         fence();
+        let shown = visible(session);
         let seen = *wake.count.lock().unwrap();
         let mut cues = Vec::<u8>::new();
         let context = ptr::from_mut(&mut cues).cast();
@@ -281,6 +288,8 @@ fn check_haptic_wake(redraw: bool) {
         assert_eq!(!revision.is_null(), redraw);
         if redraw {
             drop(Box::from_raw(revision.cast::<Revision>()));
+        } else {
+            assert!(Arc::ptr_eq(&shown, &visible(session)));
         }
         exact_worker_take_haptics(session, context, Some(record));
         exact_worker_take_haptics(session, context, Some(record));
@@ -988,9 +997,10 @@ fn published_identifiers_come_from_the_taken_worker_revision() {
             let frame = meta.appkit.visible.as_ref().unwrap();
             assert!(frame.shown.is_some());
             assert!(frame.quiet.is_empty(), "static text has no scroll interval");
-            // A newer, empty frame must not leak into the current projection.
+            // The worker stages the next frame before its revision reaches the mailbox.
             meta.appkit.pending = Some(Arc::new(mac::Frame::default()));
         }
+        assert!(exact_worker_take(s).is_null());
         let mut names = Vec::<(u32, String)>::new();
         let ctx = ptr::from_mut(&mut names).cast();
         let cursor = exact_worker_identifiers(s, ptr::null_mut(), ctx, receive);
@@ -1042,11 +1052,7 @@ fn published_identifiers_follow_names_across_display_updates() {
             .find(|n| n.flags & exact_scene::flag::PRESSABLE != 0)
             .unwrap();
         let (id, generation) = (button.node, button.generation);
-        let visible = || {
-            let meta = session.meta.0.lock().unwrap();
-            meta.appkit.visible.clone().unwrap()
-        };
-        let first = visible();
+        let first = visible(s);
         let mut cursor = ptr::null_mut();
         for (i, expected) in [
             vec!["next", "café"],
@@ -1079,7 +1085,7 @@ fn published_identifiers_follow_names_across_display_updates() {
                 );
                 exact_apple_session::identifiers::exact_identifier_cursor_free(fresh.cast());
                 assert_eq!(names, ["next", "café"]);
-                assert!(visible().shares_identifiers(&first));
+                assert!(visible(s).shares_identifiers(&first));
             }
         }
         exact_apple_session::identifiers::exact_identifier_cursor_free(cursor.cast());

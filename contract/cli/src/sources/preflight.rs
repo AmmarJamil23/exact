@@ -345,6 +345,11 @@ impl Loader<'_, '_> {
                 ),
             );
         }
+        if let Err(reason) =
+            manifest.admit_data_actor(matches!(target, None | Some("ios" | "macos")), true)
+        {
+            issues.add("contract-module-target-unsupported", "/dataActor", reason);
+        }
         if let (Some("ios"), Some(parts)) = (target, manifest.json["launch"].as_array()) {
             for (index, part) in parts.iter().enumerate() {
                 let Some(name) = part.as_str() else { continue };

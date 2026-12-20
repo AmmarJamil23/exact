@@ -18,15 +18,22 @@ accountChannel.onmessage=e=>accountHeard(e.data);
 // A tab holds a shared lock while it uses a login. An account POST queues an exclusive lock
 // before it asks the others to yield, so a tab that missed the notice still reads after it.
 function accountRelease(){
-  accountLease?.end?.();
+  if(!accountLease)return;
+  accountLease.logout=null;
+  accountLease.end?.();
   accountLease=null;
 }
-function accountAcquire(){
+function accountAcquire(logout){
   if(accountLease)return;
-  const reader=accountLease={};
+  const reader=accountLease={logout};
   (locks?locks.request(accountChannel.name,{mode:'shared'},()=>{
     if(reader!==accountLease)return;
-    return new Promise(end=>{reader.end=end;accountAsk();});
+    return new Promise(end=>{
+      reader.end=end;
+      // Only the latest session read issued by this turn may continue the POST.
+      accountAsk();
+      reader.ask=accountAsked;
+    });
   }):Promise.reject(Error('auth.web needs Web Locks'))).catch(error=>{
     if(reader!==accountLease)return;
     accountRelease();
@@ -52,8 +59,12 @@ function accountGate(indices,blocked){
 }
 accountGate(accountScoped,()=>accountHold);
 accountGate(accountRows,()=>!accountLease?.end||accountPendingLeaves.size||accountLeaving());
-// Whether an account POST of this tab is outstanding; `fresh`, one the running turn made.
-function accountLeaving(fresh=false){return mutations.some(m=>m.active.some(e=>e.request?.change&&(!fresh||!e.capability)));}
+// The outstanding account POST, restricted to the current turn when fresh.
+function accountLeaving(fresh=false){
+  for(const m of mutations)for(const entry of m.active){
+    if(entry.request?.change&&(!fresh||!entry.capability))return entry.request;
+  }
+}
 // An account POST fences before it leaves: its answer's headers can already change the cookie.
 // A refused turn takes the POST back and leaves the fence, so the tab fences again and asks.
 function accountSend(request,change=false){
@@ -129,6 +140,7 @@ function accountFence(error=''){
   }
   accountGen++;
   accountAsked++;
+  if(accountLease)accountLease.logout=null;
   accountCheck?.abort();
   accountPart=null;
   accountOpening=Promise.resolve(null);
@@ -159,9 +171,9 @@ function accountFenceTurn(error=''){
   console.error('auth.web: a fence could not commit: '+turn.error?.message);
   return turn(()=>{});
 }
-function accountAsk(){
+function accountAsk(logout){
   if(accountPaused||accountPendingLeaves.size||accountLeaving())return;
-  if(!accountLease?.end)return accountAcquire();
+  if(!accountLease?.end)return accountAcquire(logout);
   if(accountRows.length){turn(()=>{for(const i of accountRows)forced.add(i);});return;}
   accountCheck?.abort();
   accountCheck=new AbortController();
@@ -184,7 +196,10 @@ function accountConfirm(request,raw,error){
     console.error('auth.web: '+e.message);
     return accountFenceTurn(e.message);
   }
-  const result=accountCommit(turn(()=>accountSeen(raw,login)));
+  const logout=raw.state==='signed-out'&&raw.subject===''&&raw.error===''&&
+    request.ask===accountLease?.ask&&accountLease.logout;
+  if(accountLease)accountLease.logout=null;
+  const result=accountCommit(turn(()=>accountSeen(raw,login)),logout);
   if(result==='Accepted')land();
   return result;
 }
@@ -200,7 +215,7 @@ function accountSeen(raw,login){
   if(accountHold){accountHold=false;for(const i of accountScoped)forced.add(i);}
 }
 // A new document or a changed login is told to the other tabs only once its turn committed.
-function accountCommit(result){
+function accountCommit(result,logout){
   const seen=accountSeenNow;
   accountSeenNow=null;
   clearTimeout(accountRetryTimer);
@@ -216,6 +231,11 @@ function accountCommit(result){
     accountOpening.catch(()=>{});
   }
   if(accountTell)accountChannel.postMessage({tab:accountTab,subject:seen.subject,sure:true,arrival:accountTell==='arrival'});
+  if(accountTell===true&&logout){
+    const link=document.createElement('a');
+    Object.assign(link,{href:logout,target:'_self',rel:'noreferrer',exactSignOut:true});
+    link.click();
+  }
   accountTell=false;
   return result;
 }
@@ -231,7 +251,13 @@ async function accountOpen(gen,key){
 // Another tab's notice, never repeated: only a tab that changed the login itself still owes
 // its confirmation. `sure:false` precedes that tab's account POST.
 function accountHeard(data){
-  if(!data||data.tab===accountTab||accountLeaving()||accountPaused)return;
+  if(!data||data.tab===accountTab||accountPaused)return;
+  const post=accountLeaving();
+  if(post){
+    // The lock ends at the headers. Discard the destination but still confirm the POST.
+    post.superseded=true;
+    return;
+  }
   if(accountTell!==true)accountTell=false;
   if(data.sure===false){
     clearTimeout(accountPendingLeaves.get(data.tab));
@@ -260,26 +286,37 @@ function accountReceive(entry,reply,apply){
   if(request.check)return accountConfirm(request,answer.raw,answer.failure?.[1]);
   const result=turn(apply(answer));
   if(request.change){
-    if(entry.source===accountSignIn&&!answer.failure&&accountContinue(answer.raw))return result;
-    if(entry.source===accountSignOut&&answer.raw?.ok===true)accountWait='';
-    accountAsk();
+    if(entry.source===accountSignIn&&!answer.failure){
+      const next=accountContinue(answer.raw);
+      if(next){
+        /*routed{*/publishing++;
+        try{location.assign(next);}finally{publishing--;}/*}else{*/location.assign(next);/*}routed*/
+        return result;
+      }
+    }
+    let logout;
+    if(entry.source===accountSignOut&&answer.raw?.ok===true){
+      accountWait='';
+      if(result==='Accepted'&&!request.superseded)logout=accountContinue(answer.raw,true);
+    }
+    accountAsk(logout);
   }
   return result;
 }
-// A sign-in that succeeded may continue at a provider's authorization page on the
-// account origin or the configured issuer's, over HTTPS or HTTP to a loopback host (a `blob:`
-// URL carries the origin inside it). Every other origin and scheme is refused.
-function accountContinue(raw){
-  if(!raw||raw.ok!==true||typeof raw.location!=='string')return;
-  let next,issuer;
-  try{next=new URL(raw.location,accountOrigin===location.origin?location.href:accountOrigin);issuer=new URL(accountIssuer);}catch{return;}
-  const web=next.protocol==='https:'||next.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(next.hostname);
-  if(web&&!next.username&&!next.password&&(next.origin===accountOrigin||next.origin===issuer.origin)){
-    // A continuation belongs to the server. Skip the router's link interception.
-    /*routed{*/publishing++;
-    try{location.assign(next.href);}finally{publishing--;}/*}else{*/location.assign(next.href);/*}routed*/
-    return true;
+// Check the scheme separately since a blob URL can share the account origin.
+function accountContinue(raw,logout=false){
+  if(raw?.ok!==true||raw.location===undefined)return;
+  let next;
+  if(typeof raw.location==='string'&&(!logout||raw.location.trim())){
+    try{next=new URL(raw.location,!logout&&accountOrigin===location.origin?location.href:accountOrigin);}catch{}
   }
+  const web=next&&(next.protocol==='https:'||next.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(next.hostname));
+  if(web&&!next.username&&!next.password&&(next.origin===accountOrigin||!logout&&next.origin===new URL(accountIssuer).origin))return next.href;
+  /*development{*/if(logout){
+    const reason=!next?'Expected a URL.':!web?'Use HTTPS or loopback HTTP.':
+      next.username||next.password?'Remove URL credentials.':'Use the account origin.';
+    console.warn('auth.web: rejected sign-out location. '+reason);
+  }/*}else{*//*}development*/
 }
 function accountStill(gen){if(gen!==accountGen)throw Error('signed out');}
 // The confirmed login's partition. One that cannot open rejects with why (LLP 1172.009 E11).

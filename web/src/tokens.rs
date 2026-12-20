@@ -389,7 +389,7 @@ impl Design {
             None,
             crate::ColdEntries::Automatic,
             crate::drawing::Transport::Worker,
-            crate::Measure::ExactBrotli,
+            crate::Measure::RawOnly,
             &mut census,
         );
         if result.exit_code == 0 {

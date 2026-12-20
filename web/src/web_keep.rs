@@ -58,44 +58,29 @@ pub(crate) fn plan_digest12(plan: &Plan) -> String {
     format!("{:x}", h.finalize())[..12].to_owned()
 }
 
-/// Inject `keptHydrate` and `keptPersist` into `runtime` and routed `head` when `has_kept`.
-pub(crate) fn wire_runtime(
-    plan: &Plan,
-    indices: &[usize],
-    routed: bool,
-    runtime: String,
-    head: &mut String,
-) -> String {
-    if indices.is_empty() {
-        return runtime;
-    }
-    let mut rt = self::runtime(plan, indices) + &runtime;
+/// Select the scalar reply and its request gate on the transaction template.
+/// A paginated plan routes keyed and ordinary reads through pageScalarGate.
+pub(crate) fn template(plan: &Plan, mut turn: String) -> Result<String, String> {
+    use crate::active::events::replace_once;
     if !plan.resource_pages.is_empty() {
         let active = "row.active={resource:index,request,forced:refresh};";
-        rt = rt.replace(
+        turn = replace_once(
+            &turn,
             active,
             &format!("{active}keptHydrate(row.family??index,row,request);"),
-        );
+        )?;
+    } else if crate::resource::sources::keyed(plan) {
+        turn = replace_once(
+            &turn,
+            "row.active=enabled?{resource:index,request:f.request(args),forced:force}:null;",
+            "const req=enabled?f.request(args):null;row.active=enabled?{resource:index,request:req,forced:force}:null;if(req)keptHydrate(family,row,req);",
+        )?;
     }
-    rt = rt.replace(
-        "r.active={resource:index,request:r.request(),forced:forced.has(index)||before[index]===false};",
-        "const req=r.request();r.active={resource:index,request:req,forced:forced.has(index)||before[index]===false};keptHydrate(index,r,req);",
-    );
-    rt = rt.replace(
-        "row.active=enabled?{resource:index,request:f.request(args),forced:force}:null;",
-        "const req=enabled?f.request(args):null;row.active=enabled?{resource:index,request:req,forced:force}:null;if(req)keptHydrate(family,row,req);",
-    );
-    rt = rt.replace(
+    replace_once(
+        &turn,
         "if(success)row.value=answer.value;",
         "if(success){row.value=answer.value;keptPersist(row.family??entry.resource,entry.request,reply);}",
-    );
-    if routed {
-        *head = head.replace(
-            "row.active={resource:index,request:row.request(),forced:!!row.force||row.enabled===false};",
-            "const req=row.request();row.active={resource:index,request:req,forced:!!row.force||row.enabled===false};keptHydrate(index,row,req);",
-        );
-    }
-    rt
+    )
 }
 
 /// Compact `localStorage` `keep` runtime injected ONLY when `eligible_indices` is non-empty (`P9`).

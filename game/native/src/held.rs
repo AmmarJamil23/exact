@@ -6,25 +6,37 @@ use exact_game_core::Tick;
 use exact_game_core::{data, Game, InputEvent, InputKind, Owner, Player, PointerPhase as Phase};
 use exact_game_input::PointerButton;
 use exact_game_render_core::LookReport;
-use exact_game_session::{GamepadAxis as Axis, GamepadButton as PadButton, Pad};
+use exact_game_session::{GamepadAxis as Axis, GamepadButton as PadButton, Held, Pad};
 use exact_gpu_device::{Command as GpuCommand, Frame, Span};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-/// One step of a script: a device event, the game's arguments in the core's
-/// encoding (which is how a paused game is resumed), or a draw at a phase.
+/// One script line. A held control describes the initial state. The remaining
+/// steps send device events or encoded game arguments, or draw at a phase.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Line {
+    Held { line: usize, control: Held },
     Event(Event),
     Args(Vec<u8>),
     Draw(f32),
 }
 
-const GRAMMAR: &str = "write `<tick> key <Code> down|up`, `button <Name> down|up`, `pointer <x> <y> down|move|up|cancel`, `lock granted|lost`, `motion <x> <y>`, `wheel <x> <y>`, `pad <index> joined <player>|left`, `pad <index> button <Name> down|up`, `pad <index> axis <Name> <value>`, `focus lost|gained`, `size <W>x<H> <scale>`, `args <hex>` or `draw <phase>`";
+const GRAMMAR: &str = "write `<tick> key <Code> down|up`, `button <Name> down|up`, `pointer <x> <y> down|move|up|cancel`, `lock granted|lost`, `motion <x> <y>`, `wheel <x> <y>`, `pad <index> joined <player>|left`, `pad <index> button <Name> down|up`, `pad <index> axis <Name> <value>`, `focus lost|gained`, `size <W>x<H> <scale>`, `args <hex>` or `draw <phase>`. At the first tick, before any steps, you can also write `held key <Code>`, `held button <Name>`, `held pad <index> joined <player>`, `held pad <index> button <Name>` or `held pad <index> axis <Name> <value>`";
 
-fn line(words: &[&str]) -> Option<Line> {
+fn control(words: &[&str]) -> Option<Held> {
+    Some(match *words {
+        ["key", code] => Held::Key(code.into()),
+        ["button", name] => Held::Button(PointerButton::parse(name)?),
+        ["pad", i, "joined", p] => Held::Pad(i.parse().ok()?, Player(p.parse().ok()?)),
+        ["pad", i, "button", b] => Held::PadButton(i.parse().ok()?, PadButton::parse(b)?),
+        ["pad", i, "axis", a, v] => Held::PadAxis(i.parse().ok()?, Axis::parse(a)?, axis(v)?),
+        _ => return None,
+    })
+}
+
+fn line(n: usize, words: &[&str]) -> Option<Line> {
     let signed = |w: &str| w.parse::<f64>().ok().filter(|v| v.is_finite());
     let number = |w: &str| signed(w).filter(|v| *v >= 0.0);
     let down = |w: &str| ["up", "down"].iter().position(|d| *d == w).map(|i| i == 1);
@@ -48,6 +60,12 @@ fn line(words: &[&str]) -> Option<Line> {
             let ((w, h), scale) = (size.split_once('x')?, number(scale)?);
             let pixels = |v: &str| number(v).map(|v| (v * scale).round() as u32);
             Event::Size([pixels(w)?, pixels(h)?], scale)
+        }
+        ["held", ref words @ ..] => {
+            return Some(Line::Held {
+                line: n,
+                control: control(words)?,
+            })
         }
         ["draw", phase] => return Some(Line::Draw(number(phase)? as f32)),
         ["args", hex] if hex.len() % 2 == 0 => {
@@ -85,16 +103,25 @@ pub fn script(text: &str) -> Result<Vec<(u64, Line)>, String> {
         let Some((tick, words)) = words.split_first() else {
             continue;
         };
-        let Some((tick, line)) = tick.parse().ok().zip(line(words)) else {
+        let Some((tick, line)) = tick.parse().ok().zip(line(n + 1, words)) else {
             let (n, text) = (n + 1, text.trim());
             return Err(format!("script line {n}: `{text}` refused; fix: {GRAMMAR}"));
         };
         if out.last().is_some_and(|(last, _)| *last > tick) {
             return Err(format!("script line {}: fix: order lines by tick", n + 1));
         }
+        if matches!(line, Line::Held { .. })
+            && !matches!(out.last(), None | Some((_, Line::Held { .. })))
+        {
+            return Err(misplaced(n + 1, "follows another step"));
+        }
         out.push((tick, line));
     }
     Ok(out)
+}
+
+fn misplaced(number: usize, why: &str) -> String {
+    format!("script line {number}: a held line {why}; fix: write the held lines first, at the starting tick")
 }
 
 const KEPT: &[u8; 9] = b"EXACT3KP\x02";
@@ -163,6 +190,9 @@ pub(crate) fn timed_input(lines: Vec<(u64, Line)>) -> Result<VecDeque<(u64, Even
     lines
         .into_iter()
         .map(|(at, line)| match line {
+            Line::Held { line, .. } => Err(format!(
+                "script line {line}: held controls at tick {at} need a held clock; fix: remove the held lines or replace --seconds and --offscreen with --held --ticks N"
+            )),
             Line::Draw(_) | Line::Args(_) | Line::Event(Event::Size(..)) => Err(format!(
                 "tick {at} needs a held clock; fix: use only device events or run with --held"
             )),
@@ -304,7 +334,6 @@ pub(crate) fn run_on_by<G: Game>(
         .map(read_script)
         .transpose()?
         .unwrap_or_default();
-    let mut lines = lines.into_iter().peekable();
     #[cfg(debug_assertions)]
     if !command.capture_at.is_empty() && options.start.keeps_saves() {
         return Err("a persistent game can start each shot from a different save; fix: omit --grouped or use an inspect example without a store".into());
@@ -349,7 +378,34 @@ pub(crate) fn run_on_by<G: Game>(
     world.frames = command.frames.as_ref().map(|_| vec![]);
     // A held run starts once every picture of `start` has arrived.
     world.arrive()?;
-    world.resume_live()?;
+    let now = |world: &World| world.sim().tick().0;
+    let start = now(&world);
+    let end = start + command.ticks;
+    // Check the whole group before writing a shot. Initial controls have
+    // their own diagnostic with the line number and the required tick.
+    #[cfg(debug_assertions)]
+    if !command.capture_at.is_empty() {
+        if let Some((at, _)) = lines
+            .iter()
+            .find(|(at, line)| *at > end && !matches!(line, Line::Held { .. }))
+        {
+            return Err(format!(
+                "script tick {at} is past the latest shot at {end}; fix: move the latest shot to the last script event or remove the later events"
+            ));
+        }
+    }
+    let mut lines = lines.into_iter().peekable();
+    let mut held = vec![];
+    while let Some((at, Line::Held { line, control })) =
+        lines.next_if(|(_, line)| matches!(line, Line::Held { .. }))
+    {
+        if at != start {
+            let why = format!("is at tick {at} and the run starts at tick {start}");
+            return Err(misplaced(line, &why));
+        }
+        held.push((line, control));
+    }
+    resume(&mut world, held)?;
     let consumes = options.start.consumes();
     if let Some(make) = consumes {
         let reader = world.reader();
@@ -357,8 +413,6 @@ pub(crate) fn run_on_by<G: Game>(
         world.consume(reader, consumer);
         world.serve()?;
     }
-    let now = |world: &World| world.sim().tick().0;
-    let (start, end) = (now(&world), now(&world) + command.ticks);
     if let Some((at, _)) = lines.next_if(|(at, _)| *at < start) {
         return Err(format!(
             "script tick {at} has run; fix: start the script at tick {start}"
@@ -405,13 +459,14 @@ pub(crate) fn run_on_by<G: Game>(
         }
         Err("the frame was not shown in a held run (one cause is a locked screen, which no public interface reports); fix: run it again in the console session, unlocked".to_string())
     };
-    let mut capture = |end: u64, frames: &mut Vec<_>| -> Result<Drawn, String> {
+    let mut capture = |stop: u64, frames: &mut Vec<_>| -> Result<Drawn, String> {
         loop {
             while let Some((at, line)) = lines.next_if(|(at, _)| *at == now(&world)) {
                 match line {
                     Line::Draw(phase) => {
                         draw(&mut world, phase, false, frames)?;
                     }
+                    Line::Held { line, .. } => return Err(misplaced(line, "follows another step")),
                     Line::Event(event) => world.apply(event).and_then(|()| world.follow())?,
                     Line::Args(bytes) => {
                         let (at, kind) = (Tick(at), InputKind::Arguments(bytes));
@@ -425,8 +480,8 @@ pub(crate) fn run_on_by<G: Game>(
                 }
             }
             let at = now(&world);
-            let next = lines.peek().map_or(end, |(at, _)| (*at).min(end));
-            if at >= end {
+            let next = lines.peek().map_or(stop, |(at, _)| (*at).min(stop));
+            if at >= stop {
                 break;
             }
             // A consumer is served each tick, as a live loop serves it each turn.
@@ -436,19 +491,14 @@ pub(crate) fn run_on_by<G: Game>(
             if now(&world) == at && !world.is(Seed::PausedEndsQuietly) {
                 let args = data::encode(options.start.args());
                 let args: String = args.iter().map(|b| format!("{b:02x}")).collect();
-                return Err(format!("the world is paused at tick {at}, so the {} ticks asked for cannot run; fix: resume it in the script with a line `{at} args <hex>` whose arguments clear the game's pause (the run started with `{args}`)", end - at));
+                return Err(format!("the world is paused at tick {at}, so the {} ticks asked for cannot run; fix: resume it in the script with a line `{at} args <hex>` whose arguments clear the game's pause (the run started with `{args}`)", stop - at));
             }
             if now(&world) == at {
                 break;
             }
         }
-        if let Some((at, _)) = lines.next() {
-            #[cfg(debug_assertions)]
-            if !command.capture_at.is_empty() {
-                return Err(format!(
-                    "script tick {at} is past the earliest shot at {end}; fix: move the earliest shot to the last script event or give later shots their own script"
-                ));
-            }
+        // An earlier shot leaves the remaining events for the shots after it.
+        if let Some((at, _)) = lines.next_if(|_| stop == end) {
             return Err(format!(
                 "script tick {at} is past the run's end at {end}; fix: raise --ticks"
             ));
@@ -470,7 +520,7 @@ pub(crate) fn run_on_by<G: Game>(
         if tick == command.ticks {
             break;
         }
-        // Each stop is a run end for the script, including its refusal of later input.
+        // Each stop draws as a run's end does, after the script's events through its tick.
         let drawn = capture(start + tick, &mut frames)?;
         let suffix = |path: &Path| path.with_added_extension(tick.to_string());
         write_capture(
@@ -487,6 +537,49 @@ pub(crate) fn run_on_by<G: Game>(
     let mut drawn = capture(end, &mut frames)?;
     drawn.sound = world.finish();
     Ok((world, drawn))
+}
+
+/// The session drops controls whose actions the world does not hold.
+/// Report each dropped key or button at its source line.
+fn resume(world: &mut World, lines: Vec<(usize, Held)>) -> Result<(), String> {
+    let Some((first, _)) = lines.first() else {
+        return world.resume_live();
+    };
+    if world.session.device_bindings().is_none() {
+        return Err(format!(
+            "script line {first}: the game states no bindings; fix: remove the held lines"
+        ));
+    }
+    let held = lines.iter().map(|(_, control)| control.clone()).collect();
+    if let Err((index, reason)) = world.session.resume_indexed(held) {
+        let Some(index) = index else {
+            return Err(reason.into());
+        };
+        let number = lines[index].0;
+        let why = match reason.code() {
+            "E0181" => "an earlier held line joins this pad; fix: join each pad once",
+            "E0182" => "this pad has not joined; fix: write `held pad <index> joined <player>` before its controls",
+            "E0185" => "an earlier held line states this axis; fix: state each axis once",
+            "E0186" => "an axis line at zero holds nothing; fix: leave it out",
+            _ => &reason.sentence,
+        };
+        return Err(format!("script line {number}: {why}"));
+    }
+    let retained = world.held();
+    for (number, control) in lines {
+        if retained.contains(&control) {
+            continue;
+        }
+        let name = match control {
+            Held::Key(code) => format!("key {code}"),
+            Held::Button(button) => format!("button {}", button.as_str()),
+            Held::PadButton(index, button) => format!("pad {index} button {}", button.as_str()),
+            _ => continue,
+        };
+        let start = world.sim().tick().0;
+        return Err(format!("script line {number}: the world at tick {start} does not hold `{name}` under the game's bindings; fix: remove the line, or put `{start} {name} down` after the held lines"));
+    }
+    Ok(())
 }
 
 const MAX_REPORT_SEEN: usize = 4096;

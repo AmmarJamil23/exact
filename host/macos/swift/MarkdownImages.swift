@@ -1,5 +1,10 @@
 import ImageIO
 
+extension NSAttributedString.Key {
+  // Keep the source and its line height while drawing a divider over the markers.
+  static let markdownRule = NSAttributedString.Key("ExactMarkdownRule")
+}
+
 // TextKit edits one object character. Only the committed document contains the data URL.
 private final class MacInlineImage: NSTextAttachment {
   let markdown: String
@@ -81,6 +86,31 @@ final class MacMarkdownArea: SceneTextAreaView {
     editingKey = (hasMarkedText(), event.modifierFlags.contains(.shift))
     defer { editingKey = saved }
     super.keyDown(with: event)
+  }
+
+  override func drawBackground(in rect: NSRect) {
+    super.drawBackground(in: rect)
+    guard formatting != nil, let storage = textStorage, let layout = textLayoutManager,
+      let content = layout.textContentManager, let container = textContainer,
+      let viewport = layout.textViewportLayoutController.viewportRange
+    else { return }
+    let first = content.offset(from: content.documentRange.location, to: viewport.location)
+    let last = content.offset(from: content.documentRange.location, to: viewport.endLocation)
+    guard first >= 0, first < last, last <= storage.length else { return }
+    let inset = container.lineFragmentPadding
+    storage.enumerateAttribute(.markdownRule, in: NSRange(first..<last)) { value, range, _ in
+      guard value != nil,
+        let start = content.location(content.documentRange.location, offsetBy: range.location),
+        let fragment = layout.textLayoutFragment(for: start)
+      else { return }
+      let frame = fragment.layoutFragmentFrame
+      let line = NSRect(
+        x: textContainerOrigin.x + inset, y: (textContainerOrigin.y + frame.midY).rounded(.down),
+        width: container.size.width - 2 * inset, height: 1)
+      guard line.intersects(rect) else { return }
+      NSColor.separatorColor.setFill()
+      line.fill()
+    }
   }
 
   private func expanded(_ text: NSAttributedString, selection: inout NSRange) -> String {
@@ -325,7 +355,16 @@ final class MacMarkdownArea: SceneTextAreaView {
     return (open, close)
   }
 
+  var ruleEnd = 0
   text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, range, _ in
+    guard NSMaxRange(range) > ruleEnd else { return }
+    let range = NSRange(max(ruleEnd, range.location)..<NSMaxRange(range))
+    if attributes[.markdownRule] != nil {
+      // One block consumes all marker runs and the paragraph's own line ending.
+      html += "<hr>"
+      ruleEnd = NSMaxRange(source.paragraphRange(for: range))
+      return
+    }
     if attributes[.foregroundColor] as? NSColor == .clear { return }
     let link = attributes[.link] as? URL
     if let link {

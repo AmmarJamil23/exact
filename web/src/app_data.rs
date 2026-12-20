@@ -139,12 +139,19 @@ pub(crate) fn specialize(
     if crate::modules::app_sources(manifest) {
         if !resolve(&app.join("modules/web/index.mjs"))
             .is_ok_and(|p| p.starts_with(app) && p.is_file())
-            && (app.join("modules/web").exists() || !app.join(MODULE).is_file())
         {
-            return Err(diagnostic(
-                "needs modules/web/index.mjs or app.ts",
-                "Provide the app-sources implementation or remove the opt-in",
-            ));
+            if app.join("modules/web").exists() {
+                return Err(diagnostic(
+                    "needs modules/web/index.mjs because modules/web takes precedence over app.ts",
+                    "Export implementation() from modules/web/index.mjs with all source methods and file handlers, or move them to named exports in app.ts and move modules/web outside the app",
+                ));
+            }
+            if !app.join(MODULE).is_file() {
+                return Err(diagnostic(
+                    "needs modules/web/index.mjs or app.ts",
+                    "Export the source from app.ts or provide implementation() in modules/web/index.mjs",
+                ));
+            }
         }
         esm::admit_resources(compiled, &names).map_err(|reason| carrier(&reason))?;
         return Ok(Some(Input::Owned(esm::AppModule::owned(names))));

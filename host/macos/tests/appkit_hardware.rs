@@ -1225,7 +1225,7 @@ fn fieldbook_uses_real_appkit_editing_and_restores_the_workspace() {
     );
     let root = home.path();
     for name in [
-        "light", "panel", "note", "saved", "markdown", "table", "narrow", "dark",
+        "light", "panel", "note", "saved", "markdown", "divider", "table", "narrow", "dark",
     ] {
         let filename = format!("{name}.png");
         let png = fs::read(root.join(&filename)).unwrap();

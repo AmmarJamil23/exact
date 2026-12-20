@@ -481,6 +481,7 @@ pub(super) fn dynamic(
     local.length_stops = census.length_stops.clone();
     local.title.clone_from(&census.title);
     local.literal_regions = census.literal_regions;
+    local.sdui_document = census.sdui_document;
     // Both openings share the continuation, so empty route guards have no cold work.
     local.shared_region_url = shared_route.is_some() && reads_url;
     local.row_markup.clone_from(&census.row_markup);

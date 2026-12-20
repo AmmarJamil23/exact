@@ -396,10 +396,10 @@ fn requests_resource_features_are_refused_by_name() {
         }
         assert!(resource(&plan, &row).unwrap_err().starts_with(why));
     }
-    let mut slot = plan.slots[0].clone();
-    slot.persist = true;
-    slot.owner = Some(exact_plan::ArmsId(0));
-    assert!(state(&plan, &slot)
+    let mut seeded = plan.clone();
+    seeded.slots[0].persist = true;
+    seeded.slots[0].owner = Some(exact_plan::ArmsId(0));
+    assert!(state(&crate::plan::Plan::new(&seeded), 0)
         .unwrap_err()
         .starts_with("source persisted state"));
 }
@@ -479,20 +479,10 @@ fn seeded_source_initializers_admit_earlier_state_and_refuse_unavailable_inputs(
         );
     let plan = contract::compile(&source).unwrap();
     let plan = crate::plan::Plan::new(&plan);
-    let slot = plan
-        .slots
-        .iter()
-        .find(|s| plan.str(s.name) == "draft")
-        .unwrap();
-    state(&plan, slot).unwrap();
+    assert_eq!(plan.str(state(&plan, 1).unwrap().name), "draft");
     let mut seeded = plan.clone();
     seeded.slots.swap(0, 1);
-    let slot = seeded
-        .slots
-        .iter()
-        .find(|s| seeded.str(s.name) == "draft")
-        .unwrap();
-    let refusal = state(&crate::plan::Plan::new(&seeded), slot).unwrap_err();
+    let refusal = state(&crate::plan::Plan::new(&seeded), 0).unwrap_err();
     assert!(
         refusal.contains("initializer `draft`") && refusal.contains("reads state `draft`"),
         "{refusal}"
@@ -513,18 +503,17 @@ fn seeded_source_initializers_admit_earlier_state_and_refuse_unavailable_inputs(
     let mut body = exact_plan::asm::Asm::new();
     body.load_resource(exact_plan::ResourcesId(0));
     let bytes = body.finish();
-    let mut slot = plan
+    let slot = plan
         .slots
         .iter()
-        .find(|s| plan.str(s.name) == "draft")
-        .unwrap()
-        .clone();
-    slot.init = exact_plan::Code {
+        .position(|s| plan.str(s.name) == "draft")
+        .unwrap();
+    plan.slots[slot].init = exact_plan::Code {
         offset: plan.code.len() as u32,
         len: bytes.len() as u32,
     };
     plan.code.to_mut().extend(bytes);
-    let refusal = state(&crate::plan::Plan::new(&plan), &slot).unwrap_err();
+    let refusal = state(&crate::plan::Plan::new(&plan), slot as u32).unwrap_err();
     assert!(
         refusal.contains("initializer `draft`") && refusal.contains("reads source `read`"),
         "{refusal}"

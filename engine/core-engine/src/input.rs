@@ -1180,7 +1180,7 @@ where
                 }
             }
         }
-        let did_reset = session.take_did_reset() && !plan.route_guards.is_empty();
+        let did_reset = session.take_did_reset() && window.record_reset(plan);
         // A later timer in this clock batch can already open a URL for the new account.
         #[cfg(not(exact_core_no_std))]
         if did_reset {

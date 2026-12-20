@@ -33,24 +33,47 @@ component App:
       view animation=(on ? "grow 1s linear both" : "none") animation-timeline="--feed" animation-range="0% 50%" width=100 height=10 testId="changing"
 `;
 
-async function checkScroll(page) {
-  const scroller = page.getByTestId('scroller');
-  const widths = () => page.evaluate(async () => {
+const view = `keyframes grow:
+  from scale=0.5
+  to scale=1
+
+component App:
+  view:
+    column timeline-scope="--card":
+      scroll height=100 width=100 testId="scroller":
+        view height=200
+        view height=100 view-timeline-name="--card" view-timeline-inset="20px" testId="card"
+        view height=200
+      view animation="grow 1s linear both" animation-timeline="--card" width=100 height=10 testId="bar"
+`;
+
+function barWidths(page, ids) {
+  return page.evaluate(async ids => {
     await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
-    return ['bar', 'changing'].map(id => document.querySelector(`[data-testid="${id}"]`).getBoundingClientRect().width);
-  });
-  // The scroller travels 300px. The range ends halfway, so both bars reach full size at 150px.
-  for (const top of [0, 75, 150, 300, 30]) {
+    return ids.map(id => document.querySelector(`[data-testid="${id}"]`).getBoundingClientRect().width);
+  }, ids);
+}
+
+async function checkProgress(page, ids, samples) {
+  const scroller = page.getByTestId('scroller');
+  for (const [top, expected] of samples) {
     await scroller.evaluate((node, y) => { node.scrollTop = y; }, top);
-    for (const width of await widths()) {
-      expect(width, `bar width at scrollTop ${top}`).toBeCloseTo(50 + 50 * Math.min(top / 150, 1), 1);
+    const widths = await barWidths(page, ids);
+    for (const [i, id] of ids.entries()) {
+      expect(widths[i], `${id} width at scrollTop ${top}`).toBeCloseTo(expected, 1);
     }
   }
+}
+
+async function checkScroll(page) {
+  const ids = ['bar', 'changing'];
+  // The scroller travels 300px. The range ends halfway, so both bars reach full size at 150px.
+  await checkProgress(page, ids, [[0, 50], [75, 75], [150, 100], [300, 100], [30, 60]]);
   const toggle = page.getByTestId('toggle');
   await toggle.click();
-  expect(await widths()).toEqual([60, 100]);
+  expect(await barWidths(page, ids)).toEqual([60, 100]);
   await toggle.click();
-  expect(await widths()).toEqual([60, 60]);
+  expect(await barWidths(page, ids)).toEqual([60, 60]);
 }
 
 test('the browser runs the document’s selected keyframes and changes animations on a press', async () => {
@@ -65,7 +88,7 @@ test('the browser runs the document’s selected keyframes and changes animation
     browser = await suiteBrowser();
     const live = readFileSync(resolve(root, 'contract/corpus/keyframes.contract'), 'utf8');
     const cli = webPublisher(process.env.EXACT_BIN);
-    for (const [name, source] of [['live', live], ['still', still], ['scroll', scroll]]) {
+    for (const [name, source] of [['live', live], ['still', still], ['scroll', scroll], ['view', view]]) {
       writeFileSync(resolve(app, 'app.contract'), unused + source);
       for (const dev of [false, true]) {
         site = resolve(app, name + (dev ? '-dev' : '-release'));
@@ -79,7 +102,12 @@ test('the browser runs the document’s selected keyframes and changes animation
           const names = await page.evaluate(() => Array.from(document.styleSheets)
             .flatMap(sheet => Array.from(sheet.cssRules))
             .filter(rule => rule instanceof CSSKeyframesRule).map(rule => rule.name));
-          if (name === 'scroll') {
+          if (name === 'view') {
+            expect(names).toEqual(['grow']);
+            if (!dev) expect(await page.locator('script').count()).toBe(0);
+            // With a 20px inset, the card enters at 200 − 80 and leaves at 300 − 20.
+            await checkProgress(page, ['bar'], [[0, 50], [120, 50], [200, 75], [280, 100], [400, 100], [160, 62.5]]);
+          } else if (name === 'scroll') {
             expect(names).toEqual(['grow']);
             await checkScroll(page);
           } else if (name === 'still') {

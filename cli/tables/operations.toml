@@ -2221,23 +2221,25 @@ output = '''
 verb = "check"
 summary = "Check Contract files and host admission or emit editor grammars."
 description = """
-Checks a Contract entry (default `app.contract`) and its imports. Reports parse,
-type, analysis, assertion and lowering diagnostics with `exact fix` edits.
-Check each host configured in app.json for app.contract. Name one host to
-check only it. With no host, --strict also checks preview admission.
-For one editor buffer, use `--stdin` with optional `--stdin-as <path>`."""
+Checks the entry and imports. Omit the host to check configured hosts and
+add --strict for preview. Use --stdin with --stdin-as for editor buffers."""
 handler = "crate::ops::check::run"
 hosts = ["web", "ios", "macos", "android", "linux"]
 without_host = "checks Contract and configured hosts"
 target = { name = "path", required = false, help = "Contract file to check (default app.contract)." }
 flags = [
-  { name = "stdin", help = "Read the root Contract file from stdin." },
-  { name = "overlays-stdin", help = "For web, read unsaved Contract buffers as JSON from stdin." },
-  { name = "grammar-textmate", help = "Emit the P15 table-generated TextMate grammar JSON." },
-  { name = "grammar-treesitter", help = "Emit the P15 table-generated Tree-sitter grammar.js." },
+  { name = "release", help = "Check dataActor release eligibility." },
+  { name = "unsigned", help = "Check an unsigned device build." },
+  { name = "stdin", help = "Read Contract from stdin." },
+  { name = "overlays-stdin", help = "Read web editor buffers as JSON from stdin." },
+  { name = "grammar-textmate", help = "Emit TextMate grammar JSON." },
+  { name = "grammar-treesitter", help = "Emit Tree-sitter grammar.js." },
 ]
 args = [
-  { name = "stdin-as", type = "string", required = false, help = "Virtual path for resolving relative `use` imports with `--stdin`." },
+  { name = "sdk", type = "string", required = false, help = "iOS SDK for dataActor." },
+  { name = "profile", type = "string", required = false, help = "Distribution profile for dataActor." },
+  { name = "host-pack", type = "string", required = false, help = "Host pack for dataActor." },
+  { name = "stdin-as", type = "string", required = false, help = "Virtual path for relative imports." },
 ]
 side_effects = []
 progress = "none"
@@ -2352,7 +2354,7 @@ args = [
   { name = "store-input", type = "string", required = false, help = "Prepared Play module or App Store archive directory." },
   { name = "expect", type = "string", required = false, help = "Independently approved input.json SHA-256." },
   { name = "profile", type = "string", required = false, help = "app-store, play, enterprise, app-drop or direct." },
-  { name = "sdk", type = "string", required = false, help = "iOS device (default) or simulator." },
+  { name = "sdk", type = "string", required = false, help = "iOS device or simulator (default for dataActor)." },
   { name = "out", type = "string", required = false, help = "Output directory." },
   { name = "host-pack", type = "string", required = false, help = "Trusted iOS pack or macOS MacHostPack directory." },
   { name = "bundle-id", type = "string", required = false, help = "Override CFBundleIdentifier." },

@@ -287,7 +287,7 @@ component Shell
   // There are no mutation writes to schedule in this fixture.
   const finiteDialogDigests = {
     release: '49c3450d34c4a9e2efdb741c34cf5cb231d182267014eacbfe0ec86b7811427e',
-    development: '6498c75e36f073db753edf6e28ee96c8b67b2d60b1f4e6dc1202712fb70bce34',
+    development: '1242d0cf57c48a5071a786979652a1fc8cec214d10c28f6e76fe3181d8308e22',
   };
 
   for (const mode of modes) {

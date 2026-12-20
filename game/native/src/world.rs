@@ -976,12 +976,12 @@ impl World {
     /// Runs turns on the machine's clock until a close, or until no sender is
     /// left; at rest it blocks on events. A panic or a refusal stops the world and
     /// is returned once, as its message.
-    pub fn run(self, events: Receiver<Event>) -> Note {
+    pub fn run(mut self, events: Receiver<Event>) -> Note {
         self.run_notifying(events, |_| {})
     }
 
     pub(crate) fn run_notifying(
-        mut self,
+        &mut self,
         events: Receiver<Event>,
         request: impl FnMut((bool, u32)),
     ) -> Note {

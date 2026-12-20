@@ -4,7 +4,7 @@ use crate::plan::Plan;
 use crate::{
     census::Census,
     projection::Page,
-    resource::{quote, slots, view},
+    resource::{quote, slots, sources, view},
     window_mode,
 };
 use exact_plan::{Opcode, TypeKind};
@@ -265,6 +265,11 @@ pub(crate) fn script(
     if let Some(cold) = &plan.facts.cold_region {
         js.push_str(&cold.prelude);
     }
+    let delivery = !cold && !local;
+    let kept_indices = (delivery && !development)
+        .then(|| crate::web_keep::eligible_indices(plan, census))
+        .unwrap_or_default();
+    let has_kept = !kept_indices.is_empty();
     // A tab panel can contain a stack of visits without its own Back action.
     let tabpanel = crate::output::plan_has_tabpanel(plan);
     let panes =
@@ -303,6 +308,7 @@ pub(crate) fn script(
                 startup: startup && !has_continuation,
                 data_module,
                 kept_windows: kept_windows.unwrap_or_default(),
+                hydrate: has_kept,
             };
             crate::routes::session(plan, options)
         };
@@ -500,11 +506,6 @@ pub(crate) fn script(
     js.push_str(&range_validation);
     // The resident browser helper reads the cause on the host wire.
     let reply_cause = development && census.session_selection && reply_source;
-    let kept_indices = (!cold && !local && !development)
-        .then(|| crate::web_keep::eligible_indices(plan, census))
-        .unwrap_or_default();
-    let has_kept = !kept_indices.is_empty();
-    let delivery = !cold && !local;
     let read_only = crate::resource::sources::read_only(plan);
     let writes = delivery && !read_only;
     let runtime = if cold {
@@ -774,8 +775,11 @@ pub(crate) fn script(
     runtime = crate::commands::scheme_turn(plan, runtime, census.scheme_cookie.as_ref())?;
     runtime = crate::number_rows::wire(plan, runtime, true)?;
     if delivery {
-        runtime =
-            crate::resource::sources::wire(plan, runtime, &instance_slots, late, development)?;
+        runtime = sources::wire(plan, runtime, &instance_slots, late, development)?;
+        if has_kept {
+            runtime = crate::web_keep::template(plan, runtime)?;
+        }
+        sources::attach_pointers(plan, &mut runtime);
     }
     if cooperative {
         runtime = events::replace_once(
@@ -821,7 +825,9 @@ pub(crate) fn script(
         return Err("Retained viewport rows need a binding cache for rollback".into());
     }
     runtime = crate::app_data::esm::wire(plan, runtime, delivery)?;
-    runtime = crate::web_keep::wire_runtime(plan, &kept_indices, routed, runtime, &mut head);
+    if has_kept {
+        runtime.insert_str(0, &crate::web_keep::runtime(plan, &kept_indices));
+    }
     if delivery && !plan.resource_pages.is_empty() {
         runtime = gates::order_page_gates(plan, routed.then_some(&mut head), runtime)?;
     }
@@ -884,7 +890,7 @@ pub(crate) fn script(
     let multi = if cold && !plan_hover {
         census.events_multiple
     } else {
-        events::multiple(plan)
+        plan.multiple_handlers()
     };
     let drawing = plan.facts.drawings.enabled();
     let remove_tree = format!(
@@ -1000,6 +1006,9 @@ pub(crate) fn script(
         .attrs
         .insert_str(0, crate::bindings::data_attr_step(plan));
     row_hooks.attrs.insert_str(0, guard);
+    if census.sdui_document {
+        row_hooks.attrs.push_str(crate::sdui::publish::STYLE_WRITE);
+    }
     row_hooks.settle_cancelled_input = !routed;
     row_hooks.artwork = crate::projection::nodes::split_artwork(plan);
     row_hooks.layout_pan = events::layout_pan(plan);
@@ -1219,13 +1228,11 @@ pub(crate) fn script(
         }
     }
     if census.refusals.is_empty() && instances {
-        let authored = authored.unwrap_or(plan);
         view = crate::routes::instances(
             plan,
-            authored,
             (&mut head, &mut js),
             view,
-            census,
+            development,
             startup,
             routed,
             &instance_slots,

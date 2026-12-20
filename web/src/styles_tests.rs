@@ -126,7 +126,8 @@ fn values(id: StyleId, printer: Printer) -> Vec<(String, String)> {
             return quoted(&["normal", "10% 50%", "10px 200px", "entry 10% exit 80%"])
         }
         TimelineScope => return quoted(&["none", "all", "--feed", "--a, --b"]),
-        ScrollTimelineName => return quoted(&["none", "--feed"]),
+        ScrollTimelineName | ViewTimelineName => return quoted(&["none", "--feed"]),
+        ViewTimelineInset => return quoted(&["auto", "10px", "10% auto", "auto 20px"]),
         TextShadow => {
             return quoted(&[
                 "none",
@@ -519,6 +520,12 @@ pub(crate) const SEEDS: &[(&str, &str, &str, &str)] = &[
         r#"animation_timeline="--feed""#,
         "animation-timeline:--feed;",
         "animation-timeline:auto;",
+    ),
+    (
+        "the view timeline swaps its start and end insets",
+        r#"view_timeline_inset="10% auto""#,
+        "view-timeline-inset:10% auto;",
+        "view-timeline-inset:auto 10%;",
     ),
     (
         "lost rotation axis",

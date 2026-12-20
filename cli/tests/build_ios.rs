@@ -927,3 +927,6 @@ fn seeded_signing_inventory_refuses_signed_and_simulator_code() {
         assert!(!unsigned_ios_file(&file, false));
     }
 }
+
+#[path = "build_ios/data_actor.rs"]
+mod data_actor;

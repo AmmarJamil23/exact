@@ -450,6 +450,26 @@ pub(crate) fn publish_recorded(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn web_open_reports_publication_progress_without_measuring_compression() {
+        use exact_session_host::stage;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("web");
+        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello");
+        let mut design = crate::Design::read_session(
+            app.canonicalize().unwrap(),
+            std::fs::read_to_string(app.join("app.contract")).unwrap(),
+            None,
+            String::new(),
+            Default::default(),
+        );
+        stage::write(&dir, "compile").unwrap();
+        let result = design.publish(&dir.join("publication"));
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        assert_eq!(result.result["compression_work"]["bytes"], 0);
+        assert_eq!(stage::read(&dir).unwrap().name, "publish");
+    }
+
+    #[test]
     fn identical_artifacts_share_brotli_measurement() {
         use super::{brotli_bytes, publish};
         let output = tempfile::tempdir().unwrap();

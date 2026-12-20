@@ -27,6 +27,14 @@ MainActor.assumeIsolated {
     macMarkdownHTML(rich).hasSuffix(
       "<s><strong>🌊</strong></s><strong>&amp;<br>&lt;&gt;&quot;</strong></div>"))
 
+  let breaks = NSMutableAttributedString(string: "🌊\n***\r\n___\n\nEnd")
+  for range in [NSRange(3..<6), NSRange(8..<11)] {
+    breaks.addAttributes([.markdownRule: true, .foregroundColor: NSColor.clear], range: range)
+  }
+  // An unrelated attribute splits one marker into several runs.
+  breaks.addAttribute(.kern, value: 1, range: NSRange(4..<5))
+  precondition(macMarkdownHTML(breaks).hasSuffix("🌊<br><hr><hr><br>End</div>"))
+
   let bitmap = NSBitmapImageRep(
     bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8,
     samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,

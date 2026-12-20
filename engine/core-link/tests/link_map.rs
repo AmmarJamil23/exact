@@ -94,6 +94,28 @@ const SESSIONS: &[&str] = &[
 
 const FLEX_RESUME: &[&str] = &["exact_layout_flex", "resume"];
 
+// Only a source bound to a collection needs to preserve number spellings, check
+// their types and scan GraphQL errors without converting the numbers again.
+// None of the products binds a source, including `fetch` and `queued`.
+const BOUND_READER: Family = Family {
+    path: &["exact_core_fetch"],
+    named: &["decode_bound", "Spelled", "Checked", "conforms_spelled"],
+    users: &[],
+    bound: None,
+};
+
+const PAINT_OP: &[&str] = &["exact_core_plan", "paint", "PaintOp"];
+const OVERFLOW: &[&str] = &["exact_schema", "generated", "Overflow"];
+
+const fn paint(named: &'static [&'static str], users: &'static [&'static str]) -> Family {
+    Family {
+        path: PAINT_OP,
+        named,
+        users,
+        bound: None,
+    }
+}
+
 const FAMILIES: &[Family] = &[
     // The admission table's `guards` block: the function that knows its rows, and the
     // binder and the baked values that admit its calls, are held only by a product whose
@@ -191,66 +213,26 @@ const FAMILIES: &[Family] = &[
         users: &["carried"],
         bound: Some(6_144),
     },
-    Family {
-        path: &["exact_core_plan", "paint", "tint_pair"],
-        named: &[],
-        users: &["style"],
-        bound: None,
-    },
+    paint(&["tint"], &["style"]),
     Family {
         path: &["exact_core_plan", "computed", "bind_border"],
         named: &[],
         users: &["colour"],
         bound: None,
     },
-    Family {
-        path: &["exact_core_plan", "paint", "corner_em"],
-        named: &[],
-        users: &["style"],
-        bound: None,
-    },
-    Family {
-        path: &["exact_core_plan", "paint", "colour_role"],
-        named: &[],
-        users: &["style", "unread"],
-        bound: None,
-    },
+    paint(&["em"], &["style"]),
+    paint(&["role"], &["style", "unread"]),
     Family {
         path: &["exact_core_plan", "paint", "shadows", "shadow_layers"],
         named: &[],
         users: &["style"],
         bound: None,
     },
-    Family {
-        path: &["exact_core_plan", "paint", "object_fit"],
-        named: &[],
-        users: &["style"],
-        bound: None,
-    },
-    Family {
-        path: &["exact_core_plan", "paint", "background"],
-        named: &[],
-        users: &["style"],
-        bound: None,
-    },
-    Family {
-        path: &["exact_core_plan", "paint", "corner_percent"],
-        named: &[],
-        users: &["style"],
-        bound: None,
-    },
-    Family {
-        path: &["exact_core_plan", "paint", "border"],
-        named: &[],
-        users: &["colour"],
-        bound: None,
-    },
-    Family {
-        path: &["exact_core_plan", "paint", "corner_points"],
-        named: &[],
-        users: &["colour"],
-        bound: None,
-    },
+    paint(&["fit"], &["style"]),
+    paint(&["background"], &["style"]),
+    paint(&["percent"], &["style"]),
+    paint(&["border"], &["colour"]),
+    paint(&["points"], &["colour"]),
     Family {
         path: &["exact_core_data"],
         named: &[],
@@ -290,18 +272,7 @@ const FAMILIES: &[Family] = &[
         users: &["fetch", "queued"],
         bound: Some(61_304 + 1_384),
     },
-    // The bound entry and what only it instantiates: the reader that hands each selected
-    // number over as its lexeme, the reader of a GraphQL reply's errors pass after it,
-    // which converts no number, and the conformance of a value so read. No product's plan
-    // binds a source to a collection yet, so every product, `fetch` and `queued` among
-    // them, holds none of it; a product binding a source to a collection becomes its
-    // first user.
-    Family {
-        path: &["exact_core_fetch"],
-        named: &["decode_bound", "Spelled", "Checked", "conforms_spelled"],
-        users: &[],
-        bound: None,
-    },
+    BOUND_READER,
     Family {
         path: &["exact_core_http"],
         named: &[],
@@ -417,6 +388,12 @@ const FAMILIES: &[Family] = &[
     Family {
         path: &["exact_kernel", "generated"],
         named: &[],
+        users: &[],
+        bound: None,
+    },
+    Family {
+        path: OVERFLOW,
+        named: &["from_name"],
         users: &["scroll"],
         bound: None,
     },
@@ -570,6 +547,9 @@ const OWN: &[(&[&str], &str, u64)] = &[
 impl Family {
     /// Whether a kept section is the family's.
     fn holds(&self, s: &Section) -> bool {
+        if self.path == PAINT_OP || self.path == OVERFLOW {
+            return resolved::names_method(&s.name, self.path, self.named);
+        }
         s.of(self.path) && (self.named.is_empty() || self.named.iter().any(|n| s.names_item(n)))
     }
 
@@ -590,6 +570,34 @@ impl Family {
             .map(|s| s.size)
             .sum()
     }
+}
+
+#[test]
+fn paint_writer_checks_the_receiver_and_method_inside_a_closure() {
+    let fit = |name: &str| resolved::names_method(name, PAINT_OP, &["fit"]);
+    let s = "_RNvYNCNvMNtC15exact_core_plan5paintNtB7_7PaintOp3fit0INtNtNtC4core3ops8function6FnOnceTuEE9call_once";
+    assert!(fit(s));
+    assert!(!fit(&s.replace("3fit", "2em")));
+    assert!(!fit(&s.replace("PaintOp", "OtherOp")));
+    // OtherOp::fit::<PaintOp>() mentions both names.
+    let other = "_RINvMNtC15exact_core_plan5paintNtB3_7OtherOp3fitNtB3_7PaintOpE";
+    assert!(!fit(other));
+}
+
+#[test]
+fn scroll_requires_the_overflow_name_reader() {
+    let reader = FAMILIES.iter().find(|f| f.path == OVERFLOW).unwrap();
+    let holds = |name: &str| {
+        reader.holds(&Section {
+            path: symbol_path(&name[2..]).unwrap(),
+            object: "exact_schema".into(),
+            name: name.into(),
+            size: 1,
+        })
+    };
+    let symbol = "_RNvMNtC12exact_schema9generatedNtB2_8Overflow9from_name";
+    assert!(holds(symbol));
+    assert!(!holds(&symbol.replace("from_name", "from_wire")));
 }
 
 /// The bound a product is held to on a family: its own, or else the family's.
@@ -1057,13 +1065,10 @@ fn a_family_over_its_bound_is_refused() {
     }
 }
 
-/// Seed: the bound path's family over symbols the fetch crate emits. A list holding one
-/// method of the reader that hands numbers over as lexemes, one of its errors pass's
-/// reader and the bound entry is refused in every product by all three; a list holding
-/// only the converting reader's methods, which `decode` links, is refused by it in none.
+/// Every product must reject all three bound symbols while allowing the methods
+/// that `decode` uses to convert numbers.
 #[test]
 fn the_bound_path_is_found_by_name_and_not_in_the_converting_reader() {
-    let family = FAMILIES.iter().find(|f| !f.named.is_empty()).unwrap();
     let reader = "NvMNtCs7gHiJIBzqyS_16exact_core_fetch6selectINtB2_6ReaderNtNtB2_5bound";
     let section = |name: String| Section {
         path: symbol_path(&name).unwrap(),
@@ -1082,9 +1087,8 @@ fn the_bound_path_is_found_by_name_and_not_in_the_converting_reader() {
             total: symbols.len() as u64,
             sections: symbols.iter().cloned().map(section).collect(),
         };
-        let held = format!("{name} holds {} ", family.label());
-        let refused = refusals(name, &map);
-        refused
+        let held = format!("{name} holds {} ", BOUND_READER.label());
+        refusals(name, &map)
             .into_iter()
             .filter(|r| r.starts_with(&held))
             .collect::<Vec<_>>()

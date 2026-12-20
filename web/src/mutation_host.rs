@@ -357,13 +357,14 @@ pub(super) fn transaction_with_requests(
     keep_headers: bool,
     drawing_runtime: Option<(&str, bool)>,
 ) -> Checked<String> {
+    let source = crate::routes::select_template(source, "hydrate", keep_headers);
     if DELIVERY_MARKERS
         .iter()
         .any(|marker| source.matches(marker).count() != 32)
     {
         return Err("Restore the delivery alternatives in the transaction template".into());
     }
-    let source = crate::drawing::turn(source, drawing_runtime)?;
+    let source = crate::drawing::turn(&source, drawing_runtime)?;
     let source = crate::routes::requests::wire_transport(
         &source,
         launch,

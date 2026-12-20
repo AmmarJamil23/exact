@@ -61,7 +61,16 @@ pub(super) fn resolve(
         let expected =
             exact_core_plan::app_sources(declarations.widget_sources.as_ref().unwrap_or(plan));
         let env = PublicEnv::for_app(map.app_settings()?, map.api_bases().keys().cloned());
-        return calls::compile(dir, &declarations.text, &expected, !development, &env).map(Some);
+        let actor = map.admitted_manifest().and_then(|(m, _)| m.data_actor());
+        return calls::compile_app(
+            dir,
+            &declarations.text,
+            &expected,
+            !development,
+            &env,
+            actor,
+        )
+        .map(Some);
     }
     if !authored && sidecar.is_file() {
         return fs::read(&sidecar)
