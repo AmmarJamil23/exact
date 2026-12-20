@@ -1,7 +1,13 @@
 import Foundation
 import UIKit
 
-typealias SceneButtonBase = UIButton
+class SceneButtonBase: UIButton {
+  // Model UIKit consuming layout inside the frame setter during a launch rotation.
+  var layoutInsideSetter = false
+  override var frame: CGRect {
+    didSet { if layoutInsideSetter { layoutIfNeeded() } }
+  }
+}
 
 enum SceneTable: UInt32 {
   case material = 1
@@ -210,8 +216,9 @@ struct GlassButtonProbeMain {
     host.addSubview(btn)
     host.views[1] = btn
 
-    func syncButton() {
+    func syncButton(refresh: Bool = false) {
       host.syncMaterialFace(1)
+      if refresh { btn.setNeedsUpdateConfiguration() }
       btn.layoutIfNeeded()
     }
 
@@ -221,6 +228,7 @@ struct GlassButtonProbeMain {
       face.image = UIImage(systemName: "star")
       let glass = SceneButton(frame: CGRect(x: 16, y: 16, width: 318, height: 48))
       glass.configuration = face
+      glass.layoutInsideSetter = true
       host.addSubview(glass)
       func content() -> [CGRect] {
         glass.layoutIfNeeded()
@@ -393,8 +401,7 @@ struct GlassButtonProbeMain {
         snap.captions[1] = (first: 2, title: "Dark")
         snap.inks.removeValue(forKey: 1)
         snap.inks.removeValue(forKey: 2)
-        host.syncMaterialFace(1)
-        refreshButton(btn)
+        syncButton(refresh: true)
         let enabledFg = rgba(btn.titleLabel?.textColor, btn.traitCollection)
         check(
           enabledFg.0 > 0.9 && enabledFg.1 > 0.9 && enabledFg.2 > 0.9,
@@ -417,8 +424,7 @@ struct GlassButtonProbeMain {
         // 4b. Implicit textcolour on explicit white fill -> solid white fill, black text & symbol.
         snap.materials[1] = ExactSceneMaterial(
           node: 1, tinted: 1, tint_light: 0xFFFF_FFFF, tint_dark: 0xFFFF_FFFF, button_style: style)
-        host.syncMaterialFace(1)
-        refreshButton(btn)
+        syncButton(refresh: true)
         let lightBg = rgba(
           btn.configuration?.resolvedBackgroundColor(for: btn), btn.traitCollection)
         let lightFg = rgba(btn.titleLabel?.textColor, btn.traitCollection)
@@ -433,8 +439,7 @@ struct GlassButtonProbeMain {
         //      so linear sRGB selects white foreground while unconverted sRGB wrongly selects black.
         snap.materials[1] = ExactSceneMaterial(
           node: 1, tinted: 1, tint_light: 0x6666_66FF, tint_dark: 0x6666_66FF, button_style: style)
-        host.syncMaterialFace(1)
-        refreshButton(btn)
+        syncButton(refresh: true)
         let midFg = rgba(btn.titleLabel?.textColor, btn.traitCollection)
         let midImg = rgba(btn.imageView?.tintColor, btn.traitCollection)
         check(
@@ -498,8 +503,7 @@ struct GlassButtonProbeMain {
         snap.materials[1] = ExactSceneMaterial(
           node: 1, tinted: 1, tint_light: 0x0000_FFFF, tint_dark: 0x0000_FFFF, button_style: style)
         snap.inks[2] = (light: 0xFF00_00FF, dark: 0xFF00_00FF)
-        host.syncMaterialFace(1)
-        refreshButton(btn)
+        syncButton(refresh: true)
         let explicitFg = rgba(btn.titleLabel?.textColor, btn.traitCollection)
         let explicitImg = rgba(btn.imageView?.tintColor, btn.traitCollection)
         check(
@@ -515,8 +519,7 @@ struct GlassButtonProbeMain {
       snap.inks.removeValue(forKey: 2)
       snap.materials[1] = ExactSceneMaterial(
         node: 1, tinted: 1, tint_light: 0x0000_FFFF, tint_dark: 0x0000_FFFF, button_style: 4)
-      host.syncMaterialFace(1)
-      refreshButton(btn)
+      syncButton(refresh: true)
       let washedBg = rgba(btn.configuration?.resolvedBackgroundColor(for: btn), btn.traitCollection)
       check(washedBg.3 < 0.5, "disabled_styled == 0 must keep UIKit disabled wash-out")
 
@@ -556,8 +559,7 @@ struct GlassButtonProbeMain {
       check(
         btn.title(for: .normal) == "Old Plain Title",
         "buttonFace must not overwrite legacy title before material configuration")
-      host.syncMaterialFace(1)
-      refreshButton(btn)
+      syncButton(refresh: true)
       check(
         btn.configuration?.title == "New Configured Title"
           && btn.titleLabel?.text == "New Configured Title",
@@ -583,8 +585,7 @@ struct GlassButtonProbeMain {
       snap.captions[1] = (first: 2, title: "Tint")
       snap.inks.removeValue(forKey: 1)
       snap.inks.removeValue(forKey: 2)
-      host.syncMaterialFace(1)
-      refreshButton(btn)
+      syncButton(refresh: true)
       let beforeLabel = btn.titleLabel.map(samplePixels) ?? (dark: 0, bright: 0)
       let beforeImage = btn.imageView.map(samplePixels) ?? (dark: 0, bright: 0)
       check(
