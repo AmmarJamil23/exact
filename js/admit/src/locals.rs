@@ -368,10 +368,39 @@ fn converted_at(semantic: &Semantic<'_>, id: NodeId) -> Option<u32> {
     matches!(parents.next()?, FunctionBody(_) | BlockStatement(_)).then_some(end)
 }
 
+// Between testing a parameter and returning it directly, no code can
+// change its value. Two reads of a getter need not agree.
+fn checked_parameter(kind: AstKind<'_>, semantic: &Semantic<'_>) -> Option<ReferenceId> {
+    let c = kind.as_conditional_expression()?;
+    let Expression::BinaryExpression(test) = c.test.get_inner_expression() else {
+        return None;
+    };
+    let arm = match test.operator {
+        BinaryOperator::StrictEquality => &c.consequent,
+        BinaryOperator::StrictInequality => &c.alternate,
+        _ => return None,
+    };
+    let id = arm.get_identifier_reference()?;
+    let read = id.reference_id.get()?;
+    let scopes = semantic.scoping();
+    let symbol = scopes.get_reference(read).symbol_id()?;
+    semantic
+        .nodes()
+        .kind(scopes.symbol_declaration(symbol))
+        .as_formal_parameter()?;
+    (test.right.is_specific_string_literal("number")
+        && matches!(test.left.get_inner_expression(), Expression::UnaryExpression(u)
+            if u.operator.is_typeof() && u.argument.is_specific_id(id.name)))
+    .then_some(read)
+}
+
 fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
     let nodes = semantic.nodes();
     let scopes = semantic.scoping();
-    let mut numbers = HashSet::new();
+    let mut numbers: HashSet<_> = nodes
+        .iter()
+        .filter_map(|n| checked_parameter(n.kind(), semantic))
+        .collect();
     let mut uses = HashMap::new();
     // Initializers need earlier candidates. A later write can copy a cursor back.
     for symbol in scopes.symbol_ids() {
