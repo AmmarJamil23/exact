@@ -22,11 +22,11 @@ function update(host) {
     (source?.protocol === 'http:' && location.protocol !== 'http:');
   if (!source || source.username || source.password || !origins.has(source.origin) ||
       !valid || (isolated && sharedOrigin)) {
-    unmount(host);
-    return;
+    return unmount(host);
   }
   const previous = frames.get(host);
   if (previous?.url === source.href && previous.sandbox === sandbox) {
+    previous.authored = host.getAttribute('src');
     previous.element.title = host.title;
     return;
   }
