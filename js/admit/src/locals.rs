@@ -395,25 +395,31 @@ fn checked_parameter(kind: AstKind<'_>, semantic: &Semantic<'_>) -> Option<Refer
 }
 
 fn key_references(semantic: &Semantic<'_>) -> (HashSet<ReferenceId>, HashSet<ReferenceId>) {
+    use AstKind::{FormalParameter, VariableDeclaration, VariableDeclarator};
     let nodes = semantic.nodes();
     let scopes = semantic.scoping();
-    let mut numbers: HashSet<_> = nodes
+    let guarded: HashSet<_> = nodes
         .iter()
         .filter_map(|n| checked_parameter(n.kind(), semantic))
         .collect();
+    let mut numbers = guarded.clone();
     let mut names = HashSet::new();
     let mut uses = HashMap::new();
     // Initializers need earlier candidates. A later write can copy a cursor back.
     for symbol in scopes.symbol_ids() {
-        let decl_id = scopes.symbol_declaration(symbol);
-        let (AstKind::VariableDeclarator(decl), AstKind::VariableDeclaration(vars)) =
-            (nodes.kind(decl_id), nodes.parent_kind(decl_id))
-        else {
-            continue;
+        let decl = semantic.symbol_declaration(symbol);
+        let parent = nodes.parent_id(decl.id());
+        let (kind, init) = match (decl.kind(), nodes.kind(parent)) {
+            (VariableDeclarator(d), VariableDeclaration(v)) if !v.declare => (
+                v.kind,
+                d.init.as_ref().filter(|_| d.id.is_binding_identifier()),
+            ),
+            // Strict module parameters have no alias through arguments.
+            (FormalParameter(_), _) => (Let, None),
+            _ => continue,
         };
         let scope = scopes.symbol_scope_id(symbol);
-        if vars.declare
-            || scopes.scope_flags(scope).is_ts_module_block()
+        if scopes.scope_flags(scope).is_ts_module_block()
             || !scopes.symbol_redeclarations(symbol).is_empty()
         {
             continue;
@@ -426,13 +432,10 @@ fn key_references(semantic: &Semantic<'_>) -> (HashSet<ReferenceId>, HashSet<Ref
         };
         if scope == scopes.root_scope_id() {
             // A bundler may emit var for a constant. An early read can only add the key "undefined".
-            if decl.id.is_binding_identifier()
-                && decl.init.as_ref().is_some_and(literal_name)
-                && writes().next().is_none()
-            {
+            if init.is_some_and(literal_name) && writes().next().is_none() {
                 names.extend(refs);
             }
-            if vars.kind != Const {
+            if kind != Const {
                 continue;
             }
         }
@@ -440,24 +443,23 @@ fn key_references(semantic: &Semantic<'_>) -> (HashSet<ReferenceId>, HashSet<Ref
             uses.entry(id).or_insert_with(Vec::new).push(symbol);
             true
         };
-        let initializer = |init| numeric(init, &mut |r| numbers.contains(&r) && record(r), 0);
         let initialized =
-            decl.id.is_binding_identifier() && decl.init.as_ref().is_some_and(initializer);
+            init.is_some_and(|e| numeric(e, &mut |r| numbers.contains(&r) && record(r), 0));
         if writes()
             .any(|r| !preserves_number(nodes.parent_kind(r.node_id()), initialized, &mut record))
         {
             continue;
         }
-        if initialized && matches!(vars.kind, Let | Const) {
+        if initialized && matches!(kind, Let | Const) {
             numbers.extend(refs);
             continue;
         }
         let mut starts = HashMap::new();
-        if initialized && vars.kind.is_var() {
-            if let Some((block, start)) = initialized_at(semantic, decl_id) {
+        if initialized && kind.is_var() {
+            if let Some((block, start)) = initialized_at(semantic, decl.id()) {
                 starts.insert(block, start);
             }
-        } else if vars.kind == Let && scopes.scope_flags(scope).is_function() {
+        } else if kind == Let && scopes.scope_flags(scope).is_function() {
             for r in writes() {
                 if let Some((block, start)) = initialized_at(semantic, nodes.parent_id(r.node_id()))
                 {
@@ -490,7 +492,11 @@ fn key_references(semantic: &Semantic<'_>) -> (HashSet<ReferenceId>, HashSet<Ref
     let mut removed = HashSet::new();
     while let Some(symbol) = pending.pop() {
         if removed.insert(symbol) {
+            // A direct check proves its read even when the binding can change.
             for id in scopes.get_resolved_reference_ids(symbol) {
+                if guarded.contains(id) {
+                    continue;
+                }
                 numbers.remove(id);
                 pending.extend(uses.remove(id).into_iter().flatten());
             }
