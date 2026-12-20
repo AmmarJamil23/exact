@@ -562,3 +562,26 @@ test('a GPU crate builds in .exact/gpu, apart from the host\'s graph, and captur
     rmSync(scratch, { recursive: true, force: true });
   }
 }, 300_000);
+
+test('lock explains when a vendored dependency joins the GPU workspace (#1386)', () => {
+  const scratch = realpathSync(mkdtempSync(resolve(tmpdir(), 'exact-offline-'))), dir = resolve(scratch, 'field-log');
+  const vendor = resolve(dir, 'gpu/vendor'), lock = () => spawnSync(process.execPath, ['scripts/app-cli.mjs', '--lock', dir],
+    { cwd: resolve(import.meta.dir, '..'), env: { ...process.env, CARGO_NET_OFFLINE: 'true' }, encoding: 'utf8' });
+  try {
+    createApp(dir);
+    mkdirSync(resolve(vendor, 'decoder/src'), { recursive: true });
+    writeFileSync(resolve(vendor, 'decoder/src/lib.rs'), '');
+    writeFileSync(resolve(vendor, 'decoder/Cargo.toml'), '[package]\nname="decoder"\nversion="0.1.0"\n[dependencies]\nrayon = { version = "999", optional = true }\n[features]\ndefault = ["rayon"]\n');
+    mkdirSync(resolve(dir, 'gpu/src'));
+    writeFileSync(resolve(dir, 'gpu/src/lib.rs'), '');
+    writeFileSync(resolve(dir, 'gpu/Cargo.toml'), '[package]\nname="field-log-gpu"\nversion="0.1.0"\nworkspace="../.exact/gpu"\n[dependencies]\ndecoder = { path = "vendor/decoder", default-features = false }\n');
+    const joined = lock();
+    assert.notEqual(joined.status, 0);
+    assert.match(joined.stderr, /rayon/);
+    assert.match(joined.stderr, /decoder.*GPU workspace.*\[workspace\].*gpu\/vendor\/Cargo.toml.*bun exact.mjs lock/);
+    writeFileSync(resolve(vendor, 'Cargo.toml'), '[workspace]\n');
+    const separate = lock();
+    assert.equal(separate.status, 0, separate.stderr);
+    assert.doesNotMatch(separate.stderr, /gpu\/vendor\/Cargo.toml/);
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+}, 60_000);

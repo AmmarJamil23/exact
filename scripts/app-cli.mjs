@@ -1014,6 +1014,18 @@ export async function reportAndroidLock(dir) {
     } finally { graph.done(); }
   } finally { rmSync(out, { recursive: true, force: true }); }
 }
+
+// Cargo can list the workspace members even when it cannot resolve their dependencies offline.
+function warnGpuVendor(workspace, options) {
+  const vendor = resolve(workspace, '../../gpu/vendor');
+  if (!existsSync(vendor) || existsSync(resolve(vendor, 'Cargo.toml'))) return;
+  const listed = spawnSync('cargo', ['metadata', '--offline', '--no-deps', '--format-version', '1'], { ...options, cwd: workspace });
+  if (listed.status !== 0) return;
+  const members = JSON.parse(listed.stdout).packages.filter(p => p.manifest_path.startsWith(vendor + sep)
+    && p.dependencies.some(d => d.optional || d.kind === 'dev'));
+  if (members.length) console.warn(`Cargo includes ${members.map(p => p.name).join(', ')} in the GPU workspace and can require unused dependencies offline. For standalone crates, put [workspace] in a new gpu/vendor/Cargo.toml and run bun exact.mjs lock again.`);
+}
+
 async function lockRustApp(dir) {
   const { cargoEnvironment } = await import('./app.mjs');
   const { appCrates, authoredWorkspace, shellsDir } = await import('./cargo-check.mjs');
@@ -1026,9 +1038,10 @@ async function lockRustApp(dir) {
     try {
       const { workspace } = ensureShells(dir);
       // The GPU crates' lock is their own (LLP 1153.003 D5.1): Cargo.gpu.lock, captured by the same rule.
-      const gpu = ensureGpuShells(dir), said = [lockShells(dir, workspace), ...(gpu ? [lockShells(dir, gpu, resolve(dir, GPU_LOCK))] : [])];
-      const found = gpu && bindgenFinding(dir, gpu, options);
-      return [...said, ...(found ? [found] : [])].join('\n');
+      const gpu = ensureGpuShells(dir), host = lockShells(dir, workspace);
+      if (!gpu) return host;
+      warnGpuVendor(gpu, options);
+      return [host, lockShells(dir, gpu, resolve(dir, GPU_LOCK)), bindgenFinding(dir, gpu, options)].filter(Boolean).join('\n');
     } finally { release(); }
   }
   const workspace = authored, lock = resolve(workspace, 'Cargo.lock');
