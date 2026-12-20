@@ -142,20 +142,18 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
     };
     for test in tests {
         let explain = |id, why: &str| explained(id, format!("{}: {why}", test.name));
-        if let Some(reason) = test_driver::host_requirement(&test) {
-            unknown += 1;
-            findings.push(explain(ids::VERIFY_INCOMPLETE, &reason));
-            rows.push(json!({
-                "name": test.name, "unknown": reason, "failures": [], "injected": [],
-                "carrier_asks": 0, "inputs": [], "checkpoint": null,
-            }));
-            continue;
-        }
-        let (mut result, said) = cases.authored(&test).unwrap_or_else(|why| {
-            let mut refused = crate::test_driver::TestResult::default();
-            refused.failures.push(why);
-            (refused, vec![])
-        });
+        let (mut result, said) = match cases.authored(&test) {
+            Ok(ran) => ran,
+            Err(reason) => {
+                unknown += 1;
+                findings.push(explain(ids::VERIFY_INCOMPLETE, &reason));
+                rows.push(json!({
+                    "name": test.name, "unknown": reason, "failures": [], "injected": [],
+                    "carrier_asks": 0, "inputs": [], "checkpoint": null,
+                }));
+                continue;
+            }
+        };
         let turns = result.turns.into_iter();
         let inputs: Vec<_> = turns.map(|turn| turn.input.to_string()).collect();
         let hits: Vec<_> = result

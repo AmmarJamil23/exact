@@ -232,6 +232,12 @@ pub fn run<T>(
 #[derive(Default)]
 pub(super) struct Settings(Mutex<std::collections::HashMap<String, String>>);
 
+fn persisted_text(value: &Value) -> Option<String> {
+    let mut text = String::new();
+    encode(value, &mut text);
+    (text.len() <= PERSIST_LIMIT).then_some(text)
+}
+
 impl exact_core_plan::RootSettings for Settings {
     fn load(&self, plan: &Plan, id: SlotsId) -> Option<Value> {
         let row = plan.slot(id);
@@ -240,9 +246,7 @@ impl exact_core_plan::RootSettings for Settings {
     }
 
     fn save(&self, plan: &Plan, id: SlotsId, value: &Value) {
-        let mut text = String::new();
-        encode(value, &mut text);
-        if text.len() <= PERSIST_LIMIT {
+        if let Some(text) = persisted_text(value) {
             let name = plan.str(plan.slot(id).name).to_owned();
             self.0.lock().unwrap().insert(name, text);
         }
@@ -273,19 +277,23 @@ impl Case {
                 .iter()
                 .find(|s| s.persist && s.owner.is_none() && plan.str(s.name) == name)
                 .ok_or_else(|| format!("{at} needs a root state declared with `persist`"))?;
-            if value.len() > PERSIST_LIMIT {
-                return Err(format!("{at} exceeds {PERSIST_LIMIT} bytes"));
+            let decoded = if value.len() <= PERSIST_LIMIT {
+                decode(plan, row.ty, value.as_bytes())
+            } else {
+                exact_plan_observe::decode_observed(plan, row.ty, value, |_| {})
             }
-            let Some(decoded) = decode(plan, row.ty, value.as_bytes()) else {
-                let ty = plan.str(plan.type_(row.ty).name);
-                return Err(format!("{at} needs a value of type {ty}"));
-            };
+            .ok_or_else(|| match plan.list_maximum(row.ty) {
+                Some(n) => format!("{at} needs a list (maximum {n})"),
+                None => format!("{at} needs type {}", plan.str(plan.type_(row.ty).name)),
+            })?;
             if !decoded.conforms(plan, row.ty) {
                 let why = exact_plan::mismatch(plan, &decoded, row.ty);
                 return Err(format!("{at}: {why}"));
             }
+            let text = persisted_text(&decoded)
+                .ok_or_else(|| format!("{at} exceeds {PERSIST_LIMIT} bytes"))?;
             let store = self.settings.get_or_insert_default();
-            store.0.lock().unwrap().insert(name.clone(), value.clone());
+            store.0.lock().unwrap().insert(name.clone(), text);
         }
         Ok(self)
     }
