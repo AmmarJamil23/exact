@@ -605,7 +605,7 @@ fn seeded_account_app_sources_are_refused_before_linking() {
         else {
             panic!("expected an account collection");
         };
-        build::admit_ios_collection(&entry, app)
+        build::select_ios_collection(&entry, app)
     };
     let module = dir.path().join("app.ts");
     std::fs::write(

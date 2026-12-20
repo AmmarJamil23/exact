@@ -290,3 +290,31 @@ export const grants = "net.fetch https://api.example.test";"#;
     let (out, _) = run("exact check ios", &[("app.contract", plain), files[1]]);
     assert!(out.findings.is_empty(), "{:?}", out.findings);
 }
+
+#[test]
+fn account_plan_reports_each_refused_use_instead_of_the_collection() {
+    let app = include_str!("../../../contract/tests/fixtures/account/app.contract").replace(
+        "text profile.subject",
+        r#"text profile.subject user-select="text" overflow-wrap="anywhere""#,
+    );
+    let manifest = include_bytes!("../../../contract/tests/fixtures/account/app.json").as_slice();
+    let check = |s: &str| {
+        let files = [("app.contract", s.as_bytes()), ("app.json", manifest)];
+        run("exact check ios", &files).0
+    };
+    let both = app.replace("column:", "column id=\"status\":").replace(
+        "  action signIn:",
+        "  action signIn:\n    openURL(\"https://example.com/\", \"status\")",
+    );
+    let refused = check(&both);
+    assert_eq!(refused.exit_code, 1);
+    for (key, token) in [
+        ("value.style.user_select", "user-select"),
+        ("command.openURL.reply", "openURL"),
+    ] {
+        let issue = finding(&refused, key).unwrap_or_else(|| panic!("{:?}", refused.findings));
+        let range = issue.range.as_ref().unwrap();
+        assert_eq!(&both[range.start..range.end], token);
+    }
+    assert_eq!(check(&app.replace("anywhere", "break-word")).exit_code, 0);
+}

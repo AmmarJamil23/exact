@@ -291,14 +291,6 @@ fn account_sources_require_the_selected_account_archive() {
     let ((plan, _), origin) = compile().unwrap();
     let error = origin::admit_engine(&plan, origin.as_ref()).unwrap_err();
     assert!(error.contains("command.openURL.reply"), "{error}");
-    let compiled = contract::compile_path_collection_mapped(&source).unwrap();
-    let check = origin::admit_ios_collection(&source, compiled)
-        .err()
-        .unwrap();
-    assert!(
-        check.to_string().contains("command.openURL.reply"),
-        "{check}"
-    );
 }
 
 #[test]
@@ -445,7 +437,7 @@ fn an_account_app_using_what_the_account_archive_lacks_is_refused_at_build() {
         let app = account_app_with(edits);
         let source = app.path().join("app.contract");
         let compiled = contract::compile_path_collection_mapped(&source).unwrap();
-        let checked = origin::admit_ios_collection(&source, compiled)
+        let checked = origin::select_ios_collection(&source, compiled)
             .err()
             .expect(named);
         let built = origin::compile_for_build(

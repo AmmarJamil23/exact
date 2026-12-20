@@ -286,7 +286,7 @@ pub(super) fn app_manifest(path: &std::path::Path) -> Result<serde_json::Value, 
 /// `allow_roles = false`, `role_paint = false`) so macOS build hosts reject plans that an
 /// iOS archive would refuse at runtime (`P13`).
 pub fn admit_ios(plan: &Plan, with_images: bool) -> Result<Admission, String> {
-    let mut links = DYNAMIC_LITERAL_COLOURS;
+    let mut links = ios_links(plan, false);
     if with_images {
         links.property_mask |= exact_core_plan::IMAGES;
     }
@@ -295,14 +295,20 @@ pub fn admit_ios(plan: &Plan, with_images: bool) -> Result<Admission, String> {
 
 /// The account archive opens its engine with the account door's sources (LLP 1172.026.006 §8).
 pub fn admit_ios_account(plan: &Plan) -> Result<Admission, String> {
-    let mut links = DYNAMIC_LITERAL_COLOURS;
-    links.data = Some(&super::development::ACCOUNT_SOURCES);
-    admit_uikit(plan, links)
+    admit_uikit(plan, ios_links(plan, true))
+}
+
+/// Share the selected iOS product's links with the editor's ranged admission.
+pub fn ios_links(plan: &Plan, accounts: bool) -> super::Links {
+    let mut links = DYNAMIC_LITERAL_COLOURS.in_column(StyleColumn::Ios);
+    if accounts {
+        links.data = Some(&super::development::ACCOUNT_SOURCES);
+    }
+    links.property_mask |= provider_mask(AdmissionHost::UIKit, plan);
+    links
 }
 
 fn admit_uikit(plan: &Plan, links: super::Links) -> Result<Admission, String> {
-    let mut links = links.in_column(StyleColumn::Ios);
-    links.property_mask |= provider_mask(AdmissionHost::UIKit, plan);
     let admission = links.admit_on(AdmissionHost::UIKit, plan, |_, _| {})?;
     exact_core_plan::require_supported::<{ u32::MAX }>(&admission)?;
     Ok(admission)
