@@ -97,6 +97,27 @@ fn lock<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Refusals kept for the view (LLP 1187.000 A14).
 pub const MAX_PENDING_REFUSALS: usize = 8;
 
+#[derive(Default)]
+struct Refusals {
+    pending: VecDeque<(Refusal, bool)>,
+    latest: Option<Refusal>,
+}
+
+impl Refusals {
+    // A save failure or the terminal reason must reach the view even after
+    // ordinary refusals have filled the queue. Keep the others in order.
+    fn push(&mut self, why: Refusal, required: bool) {
+        if required && self.pending.len() == MAX_PENDING_REFUSALS {
+            let victim = self.pending.iter().position(|(_, keep)| !keep).unwrap_or(0);
+            self.pending.remove(victim);
+        }
+        if self.pending.len() < MAX_PENDING_REFUSALS {
+            self.pending.push_back((why.clone(), required));
+        }
+        self.latest = Some(why);
+    }
+}
+
 /// What a session's frame thread reports to its session: readiness, the
 /// pictures shown, refusals, whether the mount has ended, and the stored save
 /// (A14). The session owns it, so a save outlives the frame thread that wrote it.
@@ -110,16 +131,13 @@ pub(crate) struct Status {
     pub(crate) pictures: AtomicU64,
     /// The frame thread has ended: the mount was refused, retired or closed.
     pub(crate) ended: AtomicBool,
-    terminal_fault_reported: AtomicBool,
-    refusal: Mutex<Option<Refusal>>,
-    untaken: Mutex<VecDeque<Refusal>>,
+    refusals: Mutex<Refusals>,
     saved: Mutex<Option<Arc<Vec<u8>>>>,
     store: Mutex<Option<Arc<SaveStore>>>,
     clocks: Mutex<Option<AppleClocks>>,
     writer: Mutex<Option<Writer>>,
     write_failed: AtomicBool,
     aside: Mutex<Option<Vec<u8>>>,
-    fault_sink: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
     #[cfg(all(target_vendor = "apple", exact_world_snapshot))]
     pub(crate) snapshot_sink: Arc<exact_gpu_metal::SnapshotSink>,
 }
@@ -132,34 +150,14 @@ impl Status {
         status.refuse(Refusal(reason));
         status
     }
-    /// Only terminal failures reach the sink (LLP 1225.004 D4).
-    pub(crate) fn set_fault_sink(&self, sink: Option<Arc<dyn Fn(&str) + Send + Sync>>) {
-        *lock(&self.fault_sink) = sink;
-    }
     pub(crate) fn refuse(&self, why: Refusal) {
-        let mut untaken = lock(&self.untaken);
-        if untaken.len() < MAX_PENDING_REFUSALS {
-            untaken.push_back(why.clone());
-        }
-        drop(untaken);
-        *lock(&self.refusal) = Some(why);
-    }
-    /// Reports a terminal failure to the optional fault sink at most once (LLP 1225.004 D4).
-    pub(crate) fn report_terminal_fault(&self, why: &str) {
-        if self.terminal_fault_reported.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let sink = lock(&self.fault_sink).clone();
-        if let Some(sink) = sink {
-            sink(why);
-        }
+        lock(&self.refusals).push(why, false);
     }
     pub(crate) fn refusal(&self) -> Option<Refusal> {
-        lock(&self.refusal).clone()
+        lock(&self.refusals).latest.clone()
     }
-    /// The oldest refusal not yet taken.
     pub(crate) fn take_refusal(&self) -> Option<Refusal> {
-        lock(&self.untaken).pop_front()
+        lock(&self.refusals).pending.pop_front().map(|(why, _)| why)
     }
     pub(crate) fn saved(&self) -> Option<Vec<u8>> {
         lock(&self.saved).as_deref().cloned()
@@ -184,21 +182,7 @@ impl Status {
     fn written(&self, result: Result<(), Refusal>, wake: &dyn Fn()) {
         let failed = self.write_failed.swap(result.is_err(), Ordering::SeqCst);
         if let (false, Err(why)) = (failed, result) {
-            let mut pending = lock(&self.untaken);
-            if pending.len() == MAX_PENDING_REFUSALS {
-                pending.pop_front();
-            }
-            if self.terminal_fault_reported.load(Ordering::SeqCst) {
-                // The view uses the last refusal as the reason the world ended.
-                let Some(last) = pending.len().checked_sub(1) else {
-                    return;
-                };
-                pending.insert(last, why);
-            } else {
-                pending.push_back(why.clone());
-                *lock(&self.refusal) = Some(why);
-            }
-            drop(pending);
+            lock(&self.refusals).push(why, true);
             wake();
         }
     }
@@ -214,9 +198,15 @@ impl Status {
         }
     }
 
-    pub(crate) fn finish_saves(&self) {
+    /// Publish the terminal reason last, together with the end signal.
+    pub(crate) fn finish(&self, failure: Option<Refusal>, marks: bool) {
         self.flush();
         lock(&self.store).take();
+        let mut queue = lock(&self.refusals);
+        if let Some(why) = failure {
+            queue.push(why, true);
+        }
+        self.ended.store(marks, Ordering::SeqCst);
     }
 
     pub(crate) fn turn(
@@ -811,7 +801,7 @@ fn a_persistent_save_error_is_reported_once_until_success() {
     std::fs::create_dir(&partial).unwrap();
     flush(b"four");
     assert!(status.take_refusal().is_some());
-    status.finish_saves();
+    status.finish(None, true);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -829,9 +819,38 @@ fn the_view_keeps_the_terminal_reason_when_a_pending_save_fails() {
     for _ in 1..MAX_PENDING_REFUSALS {
         status.refuse(Refusal("input".into()));
     }
-    status.refuse(Refusal("fatal".into()));
-    status.report_terminal_fault("fatal");
     fail("save");
+    status.finish(Some(Refusal("fatal".into())), true);
     let last = std::iter::from_fn(|| status.take_refusal()).last().unwrap();
     assert_eq!(last.0, "fatal");
+}
+
+#[cfg(all(test, any(feature = "fixture", not(target_vendor = "apple"))))]
+#[test]
+fn a_full_queue_keeps_the_save_failure_and_the_reason_the_world_ended() {
+    use crate::{view_facts, AppleWindow, Sides, WorldRow, WorldSession};
+    let row = WorldRow {
+        surface: "full",
+        make: |_, _, _, sides| {
+            for _ in 1..MAX_PENDING_REFUSALS {
+                sides.status.refuse(Refusal("input".into()));
+            }
+            sides.status.written(Err(Refusal("save".into())), &|| {});
+            Err(Refusal("fatal".into()))
+        },
+    };
+    let sides = Sides::new(Arc::new(|| {}));
+    let mut world = WorldSession::start_row_with(
+        &row,
+        AppleWindow::Headless,
+        view_facts([64, 64], 1.0),
+        sides,
+        None,
+    )
+    .unwrap();
+    world.thread.take().unwrap().join().unwrap();
+    assert!(world.ended());
+    let seen: Vec<_> = std::iter::from_fn(|| world.take_refusal().map(|r| r.0)).collect();
+    assert_eq!(seen.len(), MAX_PENDING_REFUSALS);
+    assert_eq!(&seen[seen.len() - 2..], ["save", "fatal"]);
 }
