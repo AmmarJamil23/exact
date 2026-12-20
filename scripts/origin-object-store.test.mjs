@@ -125,6 +125,14 @@ test('an object store gets, puts immutable files once, replaces only the version
   expect(store.requests.every(({ path, signed }) => signed && /^\/tools(\/|$)/.test(path))).toBe(true);
 });
 
+test('a final list page cut short can hide a manifest from pruning', async () => {
+  const origin = bucketOrigin(), page = '<ListBucketResult><IsTruncated>false</IsTruncated>';
+  for (const tail of ['<Contents><Key>', '<KeyCount>1</KeyCount></ListBucketResult>']) {
+    origin.request = async () => ({ response: { ok: true }, bytes: Buffer.from(page + tail) });
+    await expect(origin.files('.exact')).rejects.toThrow('ListObjectsV2');
+  }
+});
+
 test('a set published to the object store is fetched from its public URL into an empty cache, and racing publishers both land', async () => {
   const home = mkdtempSync(resolve(tmpdir(), 'exact-tools-s3-'));
   try {
