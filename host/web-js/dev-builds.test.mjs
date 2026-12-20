@@ -906,7 +906,7 @@ test.skipIf(process.platform === 'win32')("the design reader builds in the scrip
       /bin/cp "$HOME/optimized.d" "$CARGO_TARGET_DIR/host-dev/exact-web-js.d"
     `, { mode: 0o755 });
     writeFileSync(join(set, name), compiler('set'), { mode: 0o755 });
-    writeFileSync(join(set, 'manifest.json'), JSON.stringify({ source: 'built', verifiedBuild: true, products: {
+    writeFileSync(join(set, 'manifest.json'), JSON.stringify({ triple: hostTriple(), source: 'built', verifiedBuild: true, products: {
       [name]: { file: name, crate: name, inputs: [[relative(ROOT, input), digest(input)]],
         closure: lockClosure(ROOT, name), workspace: sha(JSON.stringify(workspaceManifest(ROOT))) },
     } }));
