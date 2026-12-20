@@ -1,0 +1,103 @@
+# Release builds for #3712. Do not merge this recipe.
+name: Sign the Notebooks with defaulted fields
+on:
+  push:
+    branches: [review/field-readers-check]
+    paths: ['.github/notebook-build/**', .github/workflows/build-notebook-review.yml]
+permissions: {}
+jobs:
+  build:
+    if: github.repository == 'expo/exact'
+    runs-on: xcode-27
+    timeout-minutes: 175
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        app: [local, account]
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      EARLIER: cb39b0c7d810c278dce5138f0128601729ff4c14
+      CARGO_BUILD_JOBS: '3'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - name: Read the build recipe
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          for pin in "$EARLIER" "$GITHUB_SHA"; do
+            git fetch -q origin "$pin"
+            test "$(git rev-parse FETCH_HEAD)" = "$pin"
+          done
+          git checkout -q --detach "$GITHUB_SHA"
+          mkdir "$RUNNER_TEMP/results"
+          git log -1 --format='%H %T %s' >"$RUNNER_TEMP/results/recipe.txt"
+          cp -R .github/notebook-build "$RUNNER_TEMP/recipe"
+          git archive "$EARLIER:.github/window-checks" ts-tools.sh appkit.py | tar -xf - -C "$RUNNER_TEMP/recipe"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Prepare Exact’s release tools
+        id: setup
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update \
+            --target aarch64-apple-ios-sim --target wasm32-unknown-unknown --component rustfmt --component clippy
+          bash "$RUNNER_TEMP/recipe/ts-tools.sh"
+          {
+            df -h .
+            sw_vers
+            rustc -Vv
+            xcrun swiftc --version
+            xcodebuild -version
+            xcodebuild -showsdks
+          } >"$RUNNER_TEMP/results/machine.txt"
+      - name: Build against selected
+        id: selected
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: python3 "$RUNNER_TEMP/recipe/build.py" "${{ matrix.app }}" selected
+      - name: Keep selected apps and receipts
+        if: ${{ !cancelled() && steps.selected.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.app }}-notes-selected
+          path: |
+            ${{ runner.temp }}/results/selected
+            ${{ runner.temp }}/results/machine.txt
+            ${{ runner.temp }}/results/recipe.txt
+          retention-days: 5
+          if-no-files-found: error
+      - name: Build against peer
+        id: peer
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: python3 "$RUNNER_TEMP/recipe/build.py" "${{ matrix.app }}" peer
+      - name: Keep peer apps and receipts
+        if: ${{ !cancelled() && steps.peer.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.app }}-notes-peer
+          path: |
+            ${{ runner.temp }}/results/peer
+            ${{ runner.temp }}/results/machine.txt
+            ${{ runner.temp }}/results/recipe.txt
+          retention-days: 5
+          if-no-files-found: error
+      - name: Build against main
+        id: main
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: python3 "$RUNNER_TEMP/recipe/build.py" "${{ matrix.app }}" main
+      - name: Keep main apps and receipts
+        if: ${{ !cancelled() && steps.main.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.app }}-notes-main
+          path: |
+            ${{ runner.temp }}/results/main
+            ${{ runner.temp }}/results/machine.txt
+            ${{ runner.temp }}/results/recipe.txt
+          retention-days: 5
+          if-no-files-found: error
