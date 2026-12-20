@@ -1,6 +1,6 @@
 // Declared `aria-keyshortcuts` matching, layer selection, and WAI-ARIA radio-group keyboard handling for input-glue.js.
 // Tree-shaken when `SHORTCUTS` or `RADIO_GROUPS` is rewritten false on the JS target (left-out.test.mjs).
-import { clickFromInput, inertAncestor, live, knowsPopoverOpen, menuRowFocusable, openLayers, openPopover, shortcutKeyboard, viewChildren, viewParent } from "./navigation.js";
+import { DISABLED, clickFromInput, inertAncestor, live, knowsPopoverOpen, menuRowFocusable, openLayers, openPopover, shortcutKeyboard, viewChildren, viewParent } from "./navigation.js";
 
 const shortcutKeys = /* @__PURE__ */ new Set([
   "Enter", "Tab", "Escape", "Backspace", "Delete", "Insert",
@@ -165,8 +165,6 @@ export function replayShortcuts(keys, root, inertAncestor, backButton) {
  * focus; and the arrows move the choice, to the next or previous radio, wrapping and past
  * disabled ones (Left and Right mirrored right to left), focused and pressed. */
 export const radiosOf = group => viewChildren(group).filter(el => el.getAttribute?.("role") === "radio");
-// A disabled box has the attribute but does not match :disabled (LLP 1166.000 D1).
-export const DISABLED = ":disabled,[disabled]:not([disabled='false'])";
 export const radioUsable = el => !el.matches(DISABLED) && el.getAttribute("aria-disabled") !== "true" && !inertAncestor(el)
   && el.checkVisibility?.({ visibilityProperty: true }) !== false && el.getClientRects().length > 0;
 // Both renderers keep authored updates here, even when the DOM already has roving's -1.

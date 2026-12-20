@@ -14,7 +14,7 @@
 // dialog, a menu or a popover (host/web-js/build.mjs `dialogs.flag`). A page
 // rendered ahead loads either when it activates, so a menu may already be
 // open.
-import { inertAncestor, knowsPopoverOpen, live, navigation, openPopover, popoverSource, routeInactive, menuItemSelector, menuRowFocusable, syncMenuItem } from "./navigation.js";
+import { DISABLED, inertAncestor, knowsPopoverOpen, live, navigation, openPopover, popoverSource, routeInactive, menuItemSelector, menuRowFocusable, syncMenuItem } from "./navigation.js";
 
 // Written false on the JS target when the plan has no menu, tablist or chooser (glue.mjs `stageHostGlue`, LLP 1047.002 D4.2).
 const ROVING = true;
@@ -163,7 +163,7 @@ function menuRows() {
     focused = e.target;
     for (const pop of opened.keys()) removeAttr(pop, "data-exact-quiet");
   }, true);
-  const usable = el => connected(el) && !matches(el, ":disabled")
+  const usable = el => connected(el) && !matches(el, DISABLED)
     && Element.prototype.closest.call(el, '[aria-disabled="true"], [aria-disabled="false"]')?.getAttribute("aria-disabled") !== "true"
     && !inertAncestor(el) && checkVis(el, { visibilityProperty: true });
   const claimOf = pop => { const c = globalThis.exact?.menuArrow?.get(pop); return c && c.opened === pop.exactOpened ? c : null; };
@@ -326,14 +326,12 @@ function menuRows() {
     const menu = Element.prototype.closest.call(el, '[role="menu"]');
     if (!menu || !contains(root, menu)) return;
     const all = [...Element.prototype.querySelectorAll.call(menu, 'button, a[href], [role^="menuitem"]')].filter(n => Element.prototype.closest.call(n, '[role="menu"]') === menu);
-    const ok = all.filter(n => usable(n) && menuRowFocusable(n));
     const quiet = hasAttr(menu, "data-exact-quiet");
     if (!quiet && !all.includes(el)) return;
-    const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
-    const rows = all.filter(n => n === el || ok.includes(n));
-    const next = quiet ? ok.at(e.key === "ArrowDown" || e.key === "Home" ? 0 : -1)
-      : step ? rows[(rows.indexOf(el) + step + rows.length) % rows.length]
-      : e.key === "Home" ? ok[0] ?? el : ok.at(-1) ?? el;
+    const step = quiet ? 0 : e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    const rows = all.filter(n => step && n === el || usable(n) && menuRowFocusable(n));
+    const next = step ? rows[(rows.indexOf(el) + step + rows.length) % rows.length]
+      : rows.at(e.key === "ArrowDown" || e.key === "Home" ? 0 : -1) ?? (quiet ? null : el);
     if (!next) return;
     e.preventDefault();
     if (next !== el) next.focus();

@@ -552,7 +552,7 @@ check('a popover whose own show hides its source stays open until that source is
   await evaluate(`document.getElementById('opener').removeAttribute('style')`);
 }), 60000);
 
-check('menu arrows and menuFocus skip non-focusable menuitem rows and ignore layout-induced pointerover beneath a stationary cursor', () => inChrome(async (evaluate, press, until, enter, call) => {
+check('menu arrows and menuFocus skip disabled and non-focusable rows and ignore layout-induced pointerover beneath a stationary cursor', () => inChrome(async (evaluate, press, until, enter, call) => {
   await evaluate(`(async () => {
     const { createInputHandlers } = await import('/input-glue.js');
     const root = document.createElement('div');
@@ -561,9 +561,11 @@ check('menu arrows and menuFocus skip non-focusable menuitem rows and ignore lay
       <button id="nf-btn" popovertarget="nf-menu" style="position:fixed;top:16px;left:16px">Menu</button>
       <div id="nf-menu" popover="auto" role="menu" style="position:fixed;inset:auto;top:60px;left:16px;margin:0;padding:4px;display:flex;flex-direction:column;gap:4px">
         <span id="nf-head" role="menuitem">Header</span>
+        <div id="nf-off-first" role="menuitem" tabindex="0" disabled>Unavailable</div>
         <button id="nf-a" data-button-style="plain">Alpha</button>
         <button id="nf-b" data-button-style="plain">Beta</button>
         <button id="nf-c" data-button-style="plain">Gamma</button>
+        <div id="nf-off-last" role="menuitem" tabindex="-1" disabled>Unavailable</div>
         <span id="nf-tail" role="menuitem">Footer</span>
       </div>
       <button id="static-btn" popovertarget="static-menu" style="position:fixed;top:16px;left:120px">Static</button>
@@ -581,7 +583,6 @@ check('menu arrows and menuFocus skip non-focusable menuitem rows and ignore lay
     await frames();
   };
 
-  // 1) Non-focusable menuitem rows at start/end are skipped on ArrowUp/ArrowDown opening, roveArrow entry/wrapping, and type-ahead.
   await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 599, y: 599 });
   await evaluate(`document.getElementById('nf-btn').focus()`);
   await sendKey('ArrowUp', 'ArrowUp', 38);

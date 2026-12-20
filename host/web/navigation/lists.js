@@ -138,6 +138,8 @@ const itemRoles = new Map([
 ]);
 // Menu rows without a role of their own take the role of the platform menu's items (LLP 1021).
 export const menuItemSelector = "button, a[href], [data-exact-menuitem]";
+// A disabled box has the attribute but does not match :disabled (LLP 1166.000 D1).
+export const DISABLED = ":disabled,[disabled]:not([disabled='false'])";
 const FOCUSABLE_MENU_NATIVE = 'button, a[href], area[href], input:not([type="hidden"]), select, textarea, details > summary:first-of-type, iframe, audio[controls], video[controls], [contenteditable]:not([contenteditable="false"])';
 const TABINDEX = /^\s*[+-]?\d+/;
 /** Whether a menu row can receive programmatic focus (HTML §6.6.3): natively focusable or carrying a valid integer `tabindex`. */
