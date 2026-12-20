@@ -256,15 +256,13 @@ fn inline(source: &str, sel: B, kind: u8, marker: &str) -> Draft {
             selection: Some(sel.start + m..sel.start + m),
         };
     }
-    // Markers hug each line's content, leaving its block syntax outside.
+    // Use the styler's content ranges. A divider has no inline content.
     let mut reps = Vec::new();
-    for line in (Lines { source }).touched(&sel) {
-        let at = sel.start.max(prefix(source, &line).content);
-        let end = sel.end.min(line.end);
-        if at >= end {
+    for line in analysis.blocks.iter().flat_map(|b| &b.content) {
+        let at = sel.start.max(line.start);
+        let Some(piece) = source.get(at..sel.end.min(line.end)) else {
             continue;
-        }
-        let piece = &source[at..end];
+        };
         let lead = piece.len() - piece.trim_start().len();
         let text = piece.trim();
         if !text.is_empty() {
@@ -277,12 +275,10 @@ fn inline(source: &str, sel: B, kind: u8, marker: &str) -> Draft {
             reps.push((at + lead + text.len()..at + lead + text.len(), close));
         }
     }
-    let selection = match (reps.first(), reps.last()) {
-        (Some(first), Some(last)) => {
-            Some(shift(&reps, first.0.start, true)..shift(&reps, last.0.start, false))
-        }
-        _ => None,
-    };
+    let selection = reps
+        .first()
+        .zip(reps.last())
+        .map(|(first, last)| shift(&reps, first.0.start, true)..shift(&reps, last.0.start, false));
     Draft { reps, selection }
 }
 

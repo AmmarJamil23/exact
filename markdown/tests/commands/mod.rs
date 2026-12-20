@@ -31,9 +31,10 @@ fn inline_formats_leave_block_prefixes_outside_the_markers() {
             run("😀 |é\n- 字|", command.clone()),
             format!("😀 {marker}|é{marker}\n- {marker}字|{marker}")
         );
-        let lines = "one\ntwo\n\nthree";
+        let lines = "one\ntwo\n\n---\r\nthree";
         let change = edit(lines, Range::new(0, lines.len() as u32), command.clone());
         let text = change.apply(lines);
+        assert!(text.contains("\n---\r\n"), "{text:?}");
         let selected = selection(&text, change.selection);
         assert!(!selected.mixed);
         assert_eq!(wire::command(&selected.formats, ""), Some(command.clone()));

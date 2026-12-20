@@ -43,10 +43,8 @@ pub(crate) fn samples<'a>(source: &str, sel: &B, a: &'a Analysis) -> Vec<Sample<
     let mut spans = a.spans.iter().peekable();
     let mut hidden = a.hidden.iter().peekable();
     let first_block = a.blocks.partition_point(|b| b.range.end < sel.start);
-    for b in &a.blocks[first_block..] {
-        if b.range.start > sel.end {
-            break;
-        }
+    let end = a.blocks.partition_point(|b| b.range.start <= sel.end);
+    for b in &a.blocks[first_block..end] {
         if sel.is_empty() {
             let mut flags = 0;
             let mut href = "";
@@ -64,6 +62,9 @@ pub(crate) fn samples<'a>(source: &str, sel: &B, a: &'a Analysis) -> Vec<Sample<
                 }
             }
             samples.push((flags, href, b));
+            continue;
+        }
+        if b.kind == BlockKind::Rule {
             continue;
         }
         let count = samples.len();
