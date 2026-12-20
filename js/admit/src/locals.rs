@@ -327,45 +327,39 @@ fn preserves_number(
     }
 }
 
-// A var initializer dominates later statements only in its own block.
-fn initialized_scope(semantic: &Semantic<'_>, declaration: NodeId) -> Option<ScopeId> {
+// An unconditional initializer or conversion proves later reads in its block.
+fn initialized_at(semantic: &Semantic<'_>, id: NodeId) -> Option<(ScopeId, u32)> {
+    use AstKind::*;
     let nodes = semantic.nodes();
-    use AstKind::*;
-    let block = |id| match nodes.parent_kind(id) {
-        FunctionBody(_) | BlockStatement(_) => Some(nodes.get_node(id).scope_id()),
-        _ => None,
-    };
-    let ForStatement(stmt) = nodes.parent_kind(declaration) else {
-        return block(declaration);
-    };
-    if stmt.init.as_ref()?.node_id() != declaration {
-        return None;
-    }
-    block(nodes.parent_id(declaration)).or_else(|| stmt.scope_id.get())
-}
-
-// Only unconditional writes checked by preserves_number can prove later reads.
-fn converted_at(semantic: &Semantic<'_>, id: NodeId) -> Option<u32> {
-    use AstKind::*;
-    let mut parents = semantic.nodes().ancestor_kinds(id).take(16);
-    let end = parents.next()?.span().end;
-    loop {
-        match parents.next()? {
+    let end = nodes.kind(id).span().end;
+    for parent in nodes.ancestors(id).take(16) {
+        match parent.kind() {
             BinaryExpression(_)
             | ParenthesizedExpression(_)
             | SequenceExpression(_)
             | VariableDeclarator(_)
-            | ArrayExpression(_) => {}
+            | ArrayExpression(_)
+            | ExpressionStatement(_)
+            | ReturnStatement(_)
+            | VariableDeclaration(_) => {}
             CallExpression(call) if !call.optional => {}
             ComputedMemberExpression(m) if !m.optional => {}
             StaticMemberExpression(m) if !m.optional => {}
             AssignmentExpression(a) if !a.operator.is_logical() || end <= a.left.span().end => {}
-            ForStatement(stmt) => return (end <= stmt.init.as_ref()?.span().end).then_some(end),
-            ExpressionStatement(_) | ReturnStatement(_) | VariableDeclaration(_) => break,
+            ForStatement(stmt) if end <= stmt.init.as_ref()?.span().end => {
+                let scope = match nodes.parent_kind(parent.id()) {
+                    BlockStatement(_) | FunctionBody(_) => parent.scope_id(),
+                    _ => stmt.scope_id.get()?,
+                };
+                return Some((scope, end));
+            }
+            FunctionBody(_) | BlockStatement(_) => {
+                return Some((nodes.get_node(id).scope_id(), end))
+            }
             _ => return None,
         }
     }
-    matches!(parents.next()?, FunctionBody(_) | BlockStatement(_)).then_some(end)
+    None
 }
 
 fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
@@ -376,9 +370,8 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
     // Initializers need earlier candidates. A later write can copy a cursor back.
     for symbol in scopes.symbol_ids() {
         let decl_id = scopes.symbol_declaration(symbol);
-        let parent = nodes.parent_id(decl_id);
         let (AstKind::VariableDeclarator(decl), AstKind::VariableDeclaration(vars)) =
-            (nodes.kind(decl_id), nodes.kind(parent))
+            (nodes.kind(decl_id), nodes.parent_kind(decl_id))
         else {
             continue;
         };
@@ -409,13 +402,14 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
         }
         let mut starts = HashMap::new();
         if initialized && vars.kind.is_var() {
-            if let Some(block) = initialized_scope(semantic, parent) {
-                starts.insert(block, decl.span.end);
+            if let Some((block, start)) = initialized_at(semantic, decl_id) {
+                starts.insert(block, start);
             }
         } else if vars.kind == Let && scopes.scope_flags(scope).is_function() {
             for r in writes() {
-                if let Some(start) = converted_at(semantic, r.node_id()) {
-                    let first = starts.entry(r.scope_id()).or_insert(start);
+                if let Some((block, start)) = initialized_at(semantic, nodes.parent_id(r.node_id()))
+                {
+                    let first = starts.entry(block).or_insert(start);
                     *first = (*first).min(start);
                 }
             }
