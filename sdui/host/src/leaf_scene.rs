@@ -42,8 +42,19 @@ pub struct LeafVectorScene {
 
 /// Encode validated `(width, height, vector_wire, runs)` into compact binary `SDV1` bytes.
 pub fn encode_sdv1(scene: &LeafVectorScene) -> Result<Vec<u8>, WireError> {
+    validate_sdv1_header(scene.width, scene.height, scene.runs.len())?;
     validate_runtime_wire(&scene.vector_wire).map_err(|_| WireError::InvalidTag)?;
     encode_sdv1_validated(scene.width, scene.height, &scene.vector_wire, &scene.runs)
+}
+
+fn validate_sdv1_header(width: f32, height: f32, run_count: usize) -> Result<(), WireError> {
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return Err(WireError::InvalidTag);
+    }
+    if run_count > MAX_SDV1_RUNS {
+        return Err(WireError::BudgetExceeded);
+    }
+    Ok(())
 }
 
 fn encode_sdv1_validated(
@@ -52,12 +63,6 @@ fn encode_sdv1_validated(
     vector_wire: &[u8],
     runs: &[LeafTextRun],
 ) -> Result<Vec<u8>, WireError> {
-    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
-        return Err(WireError::InvalidTag);
-    }
-    if runs.len() > MAX_SDV1_RUNS {
-        return Err(WireError::BudgetExceeded);
-    }
     let vec_len = u32::try_from(vector_wire.len()).map_err(|_| WireError::BudgetExceeded)?;
     let run_count = u16::try_from(runs.len()).map_err(|_| WireError::BudgetExceeded)?;
     let mut out = Vec::with_capacity(18 + vector_wire.len() + runs.len() * 28);
@@ -266,6 +271,7 @@ pub fn lower_math_leaf(
             text: r.text,
         })
         .collect();
+    validate_sdv1_header(width, height, runs.len())?;
     encode_sdv1_validated(width, height, &vector_wire, &runs)
 }
 
@@ -294,6 +300,7 @@ pub fn lower_diagram_leaf(
         let (w, h) = extract_vector_viewbox_dims(vector_wire).unwrap_or((360.0, 200.0));
         (w, h, Vec::new())
     };
+    validate_sdv1_header(width, height, runs.len())?;
     encode_sdv1_validated(width, height, vector_wire, &runs)
 }
 

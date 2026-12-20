@@ -570,3 +570,59 @@ fn seeded_keydown_can_suppress_the_default_without_enabling_other_commands() {
     refused(compile("preventDefault()\n      focus()"), "focus");
     refused(compile("focus(\"total\")\n      blur()"), "blur");
 }
+
+#[cfg(feature = "copy-text")]
+#[test]
+fn seeded_a_loose_or_ungranted_plan_cannot_copy() {
+    let plan = contract::compile(
+        r#"component App:
+  action copy:
+    copyText("test")
+  view:
+    button "Copy" press=copy
+"#,
+    )
+    .unwrap();
+    refused(plan.clone(), "copyText");
+    struct Ungranted;
+    impl exact_windows::Calls for Ungranted {
+        fn call(&mut self, _: &str, _: &[exact_plan::Value], _: exact_windows::Answer) {
+            panic!("no app sources")
+        }
+    }
+    impl exact_windows::Sources for Ungranted {
+        const NAMES: &'static [&'static str] = &[];
+        const MANIFEST: Option<&'static str> = Some(r#"{"grants":[]}"#);
+    }
+    let error = Display::with_calls(plan, Ungranted, (320, 240), 96, || {})
+        .err()
+        .unwrap();
+    assert!(error.contains("clipboard.write"), "{error}");
+}
+
+#[cfg(feature = "copy-text")]
+#[path = "../src/win32/copies.rs"]
+mod copies;
+
+#[cfg(feature = "copy-text")]
+#[test]
+fn seeded_delayed_copy_dies_on_focus_loss_and_never_replaces_an_earlier_write() {
+    let mut copies = copies::Pending::default();
+    let first = copies.interval();
+    assert!(!copies.queue(None, "no press", || true));
+    assert!(!copies.queue(Some(first), "no wake", || false));
+    assert!(copies.queue(Some(first), "early", || true));
+    copies.cancel();
+    assert!(!copies.queue(Some(first), "late", || true));
+    assert!(copies.take().is_none());
+    let next = Some(copies.interval());
+    assert!(!copies.queue(next, &"a".repeat(65537), || true));
+    for i in 0..16 {
+        assert!(copies.queue(next, &i.to_string(), || true));
+    }
+    assert!(!copies.queue(next, "overflow", || true));
+    for i in 0..16 {
+        assert_eq!(copies.take(), Some(i.to_string()));
+    }
+    assert!(copies.take().is_none());
+}

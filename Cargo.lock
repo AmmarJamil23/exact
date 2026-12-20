@@ -4084,6 +4084,7 @@ dependencies = [
  "exact-windows-editor",
  "exact-windows-password",
  "getrandom 0.4.4",
+ "serde_json",
  "tempfile",
  "windows",
  "windows-core",

@@ -122,10 +122,10 @@ pub fn listed(
     Some(Value::record(landing))
 }
 
-/// [`conforms`], answering whether `held` is `v`, and telling `places` each place of a list
+/// Check conformance, answering whether `held` is `v` and telling `places` each place of a list
 /// whose element the held one does not share: the one traversal of the two lists finds both.
 #[inline]
-fn conforming(
+pub(super) fn conforming(
     plan: &Plan,
     ty: TypesId,
     v: &Value,

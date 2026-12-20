@@ -67,6 +67,17 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   neighbor for an arrow and native scrolling for Home and End.
   Verify that the [last cell and the first cell](../host/windows/tests/sheet/app.rs)
   become visible when their original rows are no longer mounted.
+- **Copy a value.** A packaged display can link `copy-text`. Require
+  the embedding's `clipboard.write` grant before admitting the
+  one-argument `copyText` command. Keep the loose display closed.
+  A button press or shortcut can copy on its first committed turn.
+  Attach the window's focus interval at input receipt. Reject stale
+  targets, repeats and later replies. Queue at most 16 writes of up
+  to 64 KiB of UTF-8 each. Drop pending writes on focus loss or close.
+  Recheck foreground, visibility and focus on the UI thread before
+  writing Unicode text. Grant no read access. Verify [admission and
+  order](../host/windows/tests/window.rs) and [copying values and
+  formulas](../host/windows/tests/sheet/app.rs).
 - **Tabular input.** [Open](../host/windows/sheet/main.rs) one regular
   UTF-8 table of at most 64 KiB at launch. Answer `tableText` from that
   snapshot. Keep the path out of the plan. Compile and check

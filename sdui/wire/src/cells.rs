@@ -9,6 +9,7 @@
 
 use crate::codec::WireError;
 use crate::format::{canonical_eq, canonical_f64, format_number, format_number_buf, NumFmt};
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -1124,21 +1125,6 @@ fn eval_bool(
     }
 }
 
-enum ScalarRef<'a> {
-    Borrowed(&'a ScalarValue),
-    Owned(ScalarValue),
-}
-
-impl ScalarRef<'_> {
-    #[inline]
-    fn as_ref(&self) -> &ScalarValue {
-        match self {
-            Self::Borrowed(v) => v,
-            Self::Owned(v) => v,
-        }
-    }
-}
-
 fn eval_scalar_ref<'a>(
     expr: &'a FormulaExpr,
     cells: &'a [ScalarValue],
@@ -1146,27 +1132,27 @@ fn eval_scalar_ref<'a>(
     tables: &[StaticTable],
     loop_var: Option<f64>,
     budget: &mut usize,
-) -> Result<ScalarRef<'a>, WireError> {
+) -> Result<Cow<'a, ScalarValue>, WireError> {
     match expr {
         FormulaExpr::Lit(v) => {
             spend(budget, 1)?;
-            Ok(ScalarRef::Borrowed(v))
+            Ok(Cow::Borrowed(v))
         }
         FormulaExpr::Cell(i) => {
             spend(budget, 1)?;
             cells
                 .get(usize::from(*i))
-                .map(ScalarRef::Borrowed)
+                .map(Cow::Borrowed)
                 .ok_or(WireError::InvalidTag)
         }
         FormulaExpr::Calc(i) => {
             spend(budget, 1)?;
             calcs
                 .get(usize::from(*i))
-                .map(ScalarRef::Borrowed)
+                .map(Cow::Borrowed)
                 .ok_or(WireError::InvalidTag)
         }
-        _ => Ok(ScalarRef::Owned(eval_expr(
+        _ => Ok(Cow::Owned(eval_expr(
             expr, cells, calcs, tables, loop_var, budget,
         )?)),
     }

@@ -644,6 +644,7 @@ impl TurnScratch {
         trim_to(&mut self.writes, limit);
         trim_to(&mut self.text_memos, limit);
         trim_to(&mut self.effects, limit);
+        trim_to(&mut self.timers, limit);
         trim_to(&mut self.splices, limit);
     }
 }

@@ -58,32 +58,6 @@ fn open_cstr(parent: &File, value: &CStr, flags: i32) -> io::Result<File> {
     // SAFETY: openat returned a new owned descriptor.
     Ok(unsafe { File::from_raw_fd(fd) })
 }
-fn format_temp_name<'a>(token: &str, buf: &'a mut [u8; 80]) -> &'a CStr {
-    let mut len = 5usize;
-    buf[..5].copy_from_slice(b".tmp-");
-    let mut pid = std::process::id();
-    let mut digits = [0u8; 10];
-    let mut d = digits.len();
-    loop {
-        d -= 1;
-        digits[d] = b'0' + (pid % 10) as u8;
-        pid /= 10;
-        if pid == 0 {
-            break;
-        }
-    }
-    let pid_len = digits.len() - d;
-    buf[len..len + pid_len].copy_from_slice(&digits[d..]);
-    len += pid_len;
-    buf[len] = b'-';
-    len += 1;
-    let tb = token.as_bytes();
-    buf[len..len + tb.len()].copy_from_slice(tb);
-    len += tb.len();
-    buf[len] = 0;
-    CStr::from_bytes_with_nul(&buf[..=len]).expect("temp filename is valid ASCII without NUL")
-}
-
 pub struct Directory(pub File);
 impl Directory {
     pub fn root(path: &str, create: bool) -> io::Result<Self> {
@@ -194,7 +168,8 @@ impl Directory {
         let cap = usize::try_from(len)
             .unwrap_or(max_bytes)
             .min(max_bytes)
-            .saturating_add(1);
+            .min(16 * 1024 * 1024)
+            + 1;
         let mut bytes = Vec::with_capacity(cap);
         file.take(limit).read_to_end(&mut bytes)?;
         if bytes.len() > max_bytes {
@@ -246,6 +221,8 @@ impl Directory {
                 }
                 break;
             }
+            // SAFETY: readdir lends the name until the next call. On Apple platforms
+            // d_namlen is its byte length excluding the trailing NUL.
             #[cfg(target_vendor = "apple")]
             let name_bytes = unsafe {
                 let len = usize::from((*entry).d_namlen);
@@ -386,7 +363,8 @@ impl Directory {
                 return Err(refuse("invalid temporary-file token"));
             }
             let mut temp_buf = [0u8; 80];
-            let from = format_temp_name(token, &mut temp_buf);
+            write!(&mut temp_buf[..], ".tmp-{}-{token}\0", std::process::id())?;
+            let from = CStr::from_bytes_until_nul(&temp_buf).expect("terminated temporary name");
             let (mut file, _) =
                 self.file_cstr_with_len(from, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
             let result = (|| {
@@ -433,6 +411,7 @@ impl Directory {
                 }
                 Ok("written")
             })();
+            // SAFETY: the directory and terminated temporary name are still live.
             let _ = unsafe { libc::unlinkat(self.0.as_raw_fd(), from.as_ptr(), 0) };
             result
         })

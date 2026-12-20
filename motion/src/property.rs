@@ -229,9 +229,35 @@ impl Property {
     /// From a name an author writes; `box-shadow`'s colour half has none,
     /// and the host's own `--exact-tint` is not one (LLP 1081 D5).
     pub fn from_author_name(name: &str) -> Option<Property> {
-        Property::ALL
-            .into_iter()
-            .find(|p| *p != Property::ShadowColor && p.name() == name)
+        Some(match name {
+            "translate" => Property::Translate,
+            "scale" => Property::Scale,
+            "rotate" => Property::Rotate,
+            "opacity" => Property::Opacity,
+            "height" => Property::Height,
+            "stroke-dashoffset" => Property::StrokeDashoffset,
+            "r" => Property::R,
+            "color" => Property::Color,
+            "background-color" => Property::BackgroundColor,
+            "fill" => Property::Fill,
+            "stroke" => Property::Stroke,
+            "cx" => Property::Cx,
+            "cy" => Property::Cy,
+            "x" => Property::X,
+            "y" => Property::Y,
+            "rx" => Property::Rx,
+            "ry" => Property::Ry,
+            "border-top-color" => Property::BorderTopColor,
+            "border-right-color" => Property::BorderRightColor,
+            "border-bottom-color" => Property::BorderBottomColor,
+            "border-left-color" => Property::BorderLeftColor,
+            "-exact-tint-color" => Property::TintColor,
+            "box-shadow" => Property::BoxShadow,
+            "font-weight" => Property::FontWeight,
+            "font-stretch" => Property::FontStretch,
+            "font-variation-settings" => Property::FontVariationSettings,
+            _ => return None,
+        })
     }
 
     /// From a name in stored plan text: an author name, or the
@@ -239,9 +265,11 @@ impl Property {
     /// `-exact-tint-color` by (LLP 1081 D5). Author text goes through
     /// [`Property::from_author_name`].
     pub fn from_name(name: &str) -> Option<Property> {
-        Property::ALL
-            .into_iter()
-            .find(|p| *p != Property::ShadowColor && (p.name() == name || p.css_name() == name))
+        if name == "--exact-tint" {
+            Some(Property::TintColor)
+        } else {
+            Self::from_author_name(name)
+        }
     }
 
     /// From the wire discriminant ([`Property::Layout`] is never on it).

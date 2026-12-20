@@ -1021,7 +1021,8 @@ fn nested(
             None => row,
         };
         let row = if crate::active::events::form(plan, &node) {
-            format!("{{tag:'form',key:'f{id}'+k,attrs:{{novalidate:''}},children:[{row}]}}")
+            let style = crate::projection::SUBMIT_FORM_STYLE;
+            format!("{{tag:'form',key:'f{id}'+k,attrs:{{novalidate:'',style:'{style}'}},children:[{row}]}}")
         } else {
             row
         };

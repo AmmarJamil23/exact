@@ -115,7 +115,7 @@ fn request(
     if !encoding.is_empty() {
         let signature = &plan.sources[row.source.0 as usize];
         let mut shapes = PlanShapes::new(plan);
-        let mut vars = Vec::with_capacity(args.len());
+        let mut vars = Vec::with_capacity(args.len().min(row.params.len as usize));
         for ((name, _), (arg, ty)) in plan
             .fetch_parts(row.params)
             .zip(args.iter().zip(signature.params.iter()))
@@ -129,9 +129,13 @@ fn request(
         }
         if vars.windows(2).any(|w| w[0].0 >= w[1].0) {
             vars.sort_by_key(|(k, _)| *k);
-            vars.reverse();
-            vars.dedup_by(|a, b| a.0 == b.0);
-            vars.reverse();
+            vars.dedup_by(|later, kept| {
+                if later.0 != kept.0 {
+                    return false;
+                }
+                std::mem::swap(&mut later.1, &mut kept.1);
+                true
+            });
         }
         let mut num = String::new();
         let graphql = encoding == "graphql";
@@ -202,18 +206,11 @@ fn encode_entries<'a>(
 
 fn encode_json(json: &Json, out: &mut Vec<u8>, num: &mut String) {
     match json {
-        Json::Null => out.extend_from_slice(b"null"),
-        Json::Bool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
         Json::Number(n) => {
-            if let Some(i) = n.as_i64().filter(|i| i.unsigned_abs() <= (1u64 << 53)) {
-                let _ = std::io::Write::write_fmt(out, format_args!("{i}"));
-            } else {
-                num.clear();
-                exact_num::push_js(n.as_f64().expect("JSON number"), num);
-                out.extend_from_slice(num.as_bytes());
-            }
+            num.clear();
+            exact_num::push_js(n.as_f64().expect("JSON number"), num);
+            out.extend_from_slice(num.as_bytes());
         }
-        Json::String(s) => serde_json::to_writer(&mut *out, s).expect("encode a string"),
         Json::Array(values) => {
             out.push(b'[');
             for (i, value) in values.iter().enumerate() {
@@ -227,6 +224,7 @@ fn encode_json(json: &Json, out: &mut Vec<u8>, num: &mut String) {
         Json::Object(fields) => {
             encode_entries(fields.iter().map(|(k, v)| (k.as_str(), v)), out, num)
         }
+        scalar => serde_json::to_writer(out, scalar).expect("write JSON to memory"),
     }
 }
 
@@ -319,7 +317,10 @@ pub fn decode(
     held: Option<&Value>,
 ) -> (Option<Value>, select::Counts) {
     let (value, counts) = selected::<select::Converted>(plan, row, ty, body, held);
-    (value.filter(|v| conforms(plan, ty, v, held)), counts)
+    (
+        value.filter(|v| listed::conforming(plan, ty, v, held, None).is_some()),
+        counts,
+    )
 }
 
 /// The reply projected against the destination type for a reply bound to a collection,
@@ -432,13 +433,7 @@ fn with_selection<T>(
         };
         tokens
             .split('/')
-            .map(|t| {
-                if t.contains('~') {
-                    t.replace("~1", "/").replace("~0", "~")
-                } else {
-                    t.to_owned()
-                }
-            })
+            .map(|t| exact_js_value::declared::pointer_token(t).into_owned())
             .collect()
     };
     let selection = select::Selection {
@@ -450,22 +445,6 @@ fn with_selection<T>(
         repeat: false,
     };
     f(&selection)
-}
-
-/// Whether `v` conforms to `ty`; what it shares with `held`, which conforms, is not read.
-fn conforms(plan: &Plan, ty: TypesId, v: &Value, held: Option<&Value>) -> bool {
-    if held.is_some_and(|h| select::identical(v, h)) {
-        return true;
-    }
-    let row = plan.type_(ty);
-    match (row.kind, v, held) {
-        (exact_plan::TypeKind::List, Value::List(items), Some(Value::List(kept))) => {
-            let Some(elem) = row.elem else { return false };
-            plan.list_length_violation(ty, items.len()).is_none()
-                && (items.iter().enumerate()).all(|(i, x)| conforms(plan, elem, x, kept.get(i)))
-        }
-        _ => v.conforms(plan, ty),
-    }
 }
 
 mod listed;

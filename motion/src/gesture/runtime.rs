@@ -25,34 +25,79 @@ enum HapticSide {
 }
 
 #[derive(Debug, Clone)]
+enum HapticSides {
+    Inline([HapticSide; 8], u8),
+    Heap(Vec<HapticSide>),
+}
+
+impl HapticSides {
+    fn as_mut_slice(&mut self) -> &mut [HapticSide] {
+        match self {
+            Self::Inline(arr, len) => &mut arr[..usize::from(*len)],
+            Self::Heap(v) => v.as_mut_slice(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 struct SchmittTracker {
-    thresholds: Vec<HapticThreshold>,
-    sides: Vec<HapticSide>,
+    sides: HapticSides,
 }
 
 impl SchmittTracker {
-    fn new(thresholds: &[HapticThreshold], start: f64) -> Self {
-        let sides = thresholds
-            .iter()
-            .map(|t| {
-                if start < t.value - t.hysteresis {
-                    HapticSide::Below
-                } else if start > t.value + t.hysteresis {
-                    HapticSide::Above
-                } else {
-                    HapticSide::Neutral
-                }
-            })
-            .collect();
-        Self {
-            thresholds: thresholds.to_vec(),
-            sides,
+    fn side_for(t: &HapticThreshold, start: f64) -> HapticSide {
+        if start < t.value - t.hysteresis {
+            HapticSide::Below
+        } else if start > t.value + t.hysteresis {
+            HapticSide::Above
+        } else {
+            HapticSide::Neutral
         }
     }
 
-    fn update(&mut self, prev: f64, x: f64, node: u64) -> Vec<HapticCue> {
-        let mut crossed: Vec<(f64, HapticCue)> = Vec::new();
-        for (t, side) in self.thresholds.iter().zip(self.sides.iter_mut()) {
+    fn new(thresholds: &[HapticThreshold], start: f64) -> Self {
+        let sides = if thresholds.len() <= 8 {
+            let mut arr = [HapticSide::Neutral; 8];
+            for (dst, t) in arr.iter_mut().zip(thresholds) {
+                *dst = Self::side_for(t, start);
+            }
+            HapticSides::Inline(arr, thresholds.len() as u8)
+        } else {
+            HapticSides::Heap(
+                thresholds
+                    .iter()
+                    .map(|t| Self::side_for(t, start))
+                    .collect(),
+            )
+        };
+        Self { sides }
+    }
+
+    fn update(
+        &mut self,
+        thresholds: &[HapticThreshold],
+        prev: f64,
+        x: f64,
+        node: u64,
+        out: &mut Vec<GestureProgramEvent>,
+    ) {
+        if thresholds.is_empty() {
+            return;
+        }
+        let mut first: Option<(f64, HapticCue)> = None;
+        let mut overflow: Vec<(f64, HapticCue)> = Vec::new();
+        let mut record = |dist: f64, cue: HapticCue| {
+            if let Some(prev_first) = first {
+                if overflow.is_empty() {
+                    overflow.reserve(4);
+                    overflow.push(prev_first);
+                }
+                overflow.push((dist, cue));
+            } else {
+                first = Some((dist, cue));
+            }
+        };
+        for (t, side) in thresholds.iter().zip(self.sides.as_mut_slice().iter_mut()) {
             let h = t.hysteresis;
             match *side {
                 HapticSide::Below => {
@@ -61,8 +106,7 @@ impl SchmittTracker {
                             t.direction,
                             CrossingDirection::Rising | CrossingDirection::Both
                         ) {
-                            crossed
-                                .push(((t.value - prev).abs(), HapticCue { node, kind: t.kind }));
+                            record((t.value - prev).abs(), HapticCue { node, kind: t.kind });
                         }
                         *side = if x > t.value + h {
                             HapticSide::Above
@@ -77,8 +121,7 @@ impl SchmittTracker {
                             t.direction,
                             CrossingDirection::Falling | CrossingDirection::Both
                         ) {
-                            crossed
-                                .push(((t.value - prev).abs(), HapticCue { node, kind: t.kind }));
+                            record((t.value - prev).abs(), HapticCue { node, kind: t.kind });
                         }
                         *side = if x < t.value - h {
                             HapticSide::Below
@@ -96,8 +139,16 @@ impl SchmittTracker {
                 }
             }
         }
-        crossed.sort_by(|a, b| a.0.total_cmp(&b.0));
-        crossed.into_iter().map(|(_, cue)| cue).collect()
+        if !overflow.is_empty() {
+            overflow.sort_by(|a, b| a.0.total_cmp(&b.0));
+            out.extend(
+                overflow
+                    .into_iter()
+                    .map(|(_, cue)| GestureProgramEvent::Haptic(cue)),
+            );
+        } else if let Some((_, cue)) = first {
+            out.push(GestureProgramEvent::Haptic(cue));
+        }
     }
 }
 
@@ -417,9 +468,19 @@ impl GestureRuntime {
     /// Unregisters one program, cancelling any active hold cleanly.
     pub fn unregister(&mut self, id: ProgramId, engine: &mut Engine) -> Vec<GestureProgramEvent> {
         let mut out = Vec::new();
+        self.unregister_into(id, engine, &mut out);
+        out
+    }
+
+    fn unregister_into(
+        &mut self,
+        id: ProgramId,
+        engine: &mut Engine,
+        out: &mut Vec<GestureProgramEvent>,
+    ) {
         let now_s = self.arena.now().max(engine.now());
         let Some(reg) = self.programs.remove(&id) else {
-            return out;
+            return;
         };
         match reg {
             RegisteredProgram::Single {
@@ -432,15 +493,7 @@ impl GestureRuntime {
                 let _ = self.arena.unregister(gesture_id, now_s);
                 if let Some(a) = active {
                     let _ = engine.end_hold(a.token, now_s, HoldEnd::Cancel);
-                    out.push(GestureProgramEvent::Lifecycle {
-                        program_id: id,
-                        node: program.node,
-                        property: program.property,
-                        kind: GestureEventKind::Cancelled,
-                        committed_target: None,
-                        committed: false,
-                        velocity: [0.0, 0.0],
-                    });
+                    out.push(cancelled_event(id, program.node, program.property));
                 }
             }
             RegisteredProgram::TransformPair {
@@ -460,15 +513,7 @@ impl GestureRuntime {
                 }
                 if let Some(a) = active {
                     cancel_transform_pair(engine, a.pair, a.rotate_token, now_s);
-                    out.push(GestureProgramEvent::Lifecycle {
-                        program_id: id,
-                        node: program.node,
-                        property: Property::Translate,
-                        kind: GestureEventKind::Cancelled,
-                        committed_target: None,
-                        committed: false,
-                        velocity: [0.0, 0.0],
-                    });
+                    out.push(cancelled_event(id, program.node, Property::Translate));
                 }
             }
             RegisteredProgram::Recognizer {
@@ -481,19 +526,10 @@ impl GestureRuntime {
                 let _ = self.arena.unregister(gesture_id, now_s);
                 if let Some(start) = active {
                     let _ = engine.end_hold(start.token, now_s, HoldEnd::Cancel);
-                    out.push(GestureProgramEvent::Lifecycle {
-                        program_id: id,
-                        node,
-                        property: Property::Translate,
-                        kind: GestureEventKind::Cancelled,
-                        committed_target: None,
-                        committed: false,
-                        velocity: [0.0, 0.0],
-                    });
+                    out.push(cancelled_event(id, node, Property::Translate));
                 }
             }
         }
-        out
     }
 
     /// Cancels and removes every program registered on `node` (`E6`).
@@ -510,7 +546,7 @@ impl GestureRuntime {
             .collect();
         let mut out = Vec::new();
         for pid in pids {
-            out.extend(self.unregister(pid, engine));
+            self.unregister_into(pid, engine, &mut out);
         }
         let _ = self.arena.detach_node(node);
         out
@@ -558,7 +594,7 @@ impl GestureRuntime {
         engine: &mut Engine,
     ) -> Result<Vec<GestureProgramEvent>, GestureError> {
         let arena_events = self.arena.step_down(sample, hit_chain)?;
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(arena_events.len() * 2);
         for ev in arena_events {
             self.apply_arena_event(ev, engine, &mut out)?;
         }
@@ -572,7 +608,7 @@ impl GestureRuntime {
         engine: &mut Engine,
     ) -> Result<Vec<GestureProgramEvent>, GestureError> {
         let arena_events = self.arena.step(sample)?;
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(arena_events.len() * 2);
         for ev in arena_events {
             self.apply_arena_event(ev, engine, &mut out)?;
         }
@@ -586,11 +622,15 @@ impl GestureRuntime {
         engine: &mut Engine,
     ) -> Result<Vec<GestureProgramEvent>, GestureError> {
         let arena_events = self.arena.advance(now_s)?;
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(arena_events.len() * 2);
         for ev in arena_events {
             self.apply_arena_event(ev, engine, &mut out)?;
         }
-        out.extend(self.reorder.advance(now_s, engine));
+        let reorder_events = self.reorder.advance(now_s, engine);
+        if out.is_empty() {
+            return Ok(reorder_events);
+        }
+        out.extend(reorder_events);
         Ok(out)
     }
 
@@ -766,13 +806,14 @@ fn apply_single_event(
                     &mut a.dyn_clamp_min,
                     &mut a.dyn_clamp_max,
                 );
-                let cues = a
-                    .haptics
-                    .update(a.last_presented_scalar, presented, program.node);
+                a.haptics.update(
+                    &program.haptics,
+                    a.last_presented_scalar,
+                    presented,
+                    program.node,
+                    out,
+                );
                 a.last_presented_scalar = presented;
-                for cue in cues {
-                    out.push(GestureProgramEvent::Haptic(cue));
-                }
                 patch_bound_scalar(program.property, program.channel, a.caught_value, presented)
             };
             let _ = engine.update_hold(a.token, now_s, next_val)?;
@@ -1321,18 +1362,22 @@ fn apply_transform_event(
             };
             cancel_transform_pair(engine, a.pair, a.rotate_token, now_s);
             let _ = a.caught_scale;
-            out.push(GestureProgramEvent::Lifecycle {
-                program_id: pid,
-                node: program.node,
-                property: Property::Translate,
-                kind: GestureEventKind::Cancelled,
-                committed_target: None,
-                committed: false,
-                velocity: [0.0, 0.0],
-            });
+            out.push(cancelled_event(pid, program.node, Property::Translate));
         }
     }
     Ok(())
+}
+
+fn cancelled_event(program_id: ProgramId, node: u64, property: Property) -> GestureProgramEvent {
+    GestureProgramEvent::Lifecycle {
+        program_id,
+        node,
+        property,
+        kind: GestureEventKind::Cancelled,
+        committed_target: None,
+        committed: false,
+        velocity: [0.0, 0.0],
+    }
 }
 
 fn cancel_transform_pair(

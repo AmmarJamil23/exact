@@ -7,6 +7,7 @@
 //! zero-allocation 4-byte keepalive counting in persistent push mode.
 
 use crate::codec::{decode_x3rs, decode_x3wd, Frame, Profile, WireError};
+use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use exact_engine_wire::{CumulativeBudget, DecodeBudget};
 
@@ -32,6 +33,22 @@ pub fn encode_stream<'a>(frames: impl IntoIterator<Item = &'a [u8]>) -> Vec<u8> 
         out.extend_from_slice(frame);
     }
     out
+}
+
+// Borrow a complete frame until validation succeeds. Only a split frame
+// needs storage across calls.
+fn payload<'a>(chunk: &mut &'a [u8], buf: &mut Vec<u8>, expected: usize) -> Option<Cow<'a, [u8]>> {
+    if buf.is_empty() && chunk.len() >= expected {
+        let (frame, rest) = chunk.split_at(expected);
+        *chunk = rest;
+        return Some(Cow::Borrowed(frame));
+    }
+    let need = expected - buf.len();
+    buf.reserve(need);
+    let (part, rest) = chunk.split_at(need.min(chunk.len()));
+    buf.extend_from_slice(part);
+    *chunk = rest;
+    (buf.len() == expected).then(|| Cow::Owned(core::mem::take(buf)))
 }
 
 /// Incremental, bounded `[u32_le len][frame]` binary stream demuxer for finite responses.
@@ -126,7 +143,9 @@ impl StreamDecoder {
             if self.saw_done {
                 return Err(self.latch(WireError::TrailingBytes));
             }
-            if self.expected_len.is_none() {
+            let expected = if let Some(len) = self.expected_len {
+                len
+            } else {
                 let need = 4 - self.header_len;
                 let take = need.min(chunk.len());
                 self.header_buf[self.header_len..self.header_len + take]
@@ -150,54 +169,23 @@ impl StreamDecoder {
                     return Err(self.latch(WireError::BudgetExceeded));
                 }
                 self.stream_bytes_charged = next_total;
-                if self.payload_buf.is_empty() && chunk.len() >= raw_len {
-                    let raw_slice = &chunk[..raw_len];
-                    chunk = &chunk[raw_len..];
-                    let frame = match self.profile {
-                        Profile::FirstParty => decode_x3rs(raw_slice, &mut self.budget),
-                        Profile::Sandboxed => decode_x3wd(raw_slice, &mut self.budget),
-                    };
-                    match frame {
-                        Ok(f) => {
-                            if matches!(f, Frame::Done { .. }) {
-                                self.saw_done = true;
-                            }
-                            self.frames_decoded += 1;
-                            out.push((f, raw_slice.to_vec()));
-                            continue;
-                        }
-                        Err(e) => return Err(self.latch(e)),
-                    }
-                }
-                self.expected_len = Some(raw_len);
-                self.payload_buf.clear();
-                self.payload_buf.reserve(raw_len);
+                raw_len
+            };
+            let Some(raw) = payload(&mut chunk, &mut self.payload_buf, expected) else {
+                self.expected_len = Some(expected);
+                break;
+            };
+            self.expected_len = None;
+            let frame = match self.profile {
+                Profile::FirstParty => decode_x3rs(&raw, &mut self.budget),
+                Profile::Sandboxed => decode_x3wd(&raw, &mut self.budget),
             }
-
-            if let Some(expected) = self.expected_len {
-                let need = expected - self.payload_buf.len();
-                let take = need.min(chunk.len());
-                self.payload_buf.extend_from_slice(&chunk[..take]);
-                chunk = &chunk[take..];
-                if self.payload_buf.len() == expected {
-                    self.expected_len = None;
-                    let raw = core::mem::take(&mut self.payload_buf);
-                    let frame = match self.profile {
-                        Profile::FirstParty => decode_x3rs(&raw, &mut self.budget),
-                        Profile::Sandboxed => decode_x3wd(&raw, &mut self.budget),
-                    };
-                    match frame {
-                        Ok(f) => {
-                            if matches!(f, Frame::Done { .. }) {
-                                self.saw_done = true;
-                            }
-                            self.frames_decoded += 1;
-                            out.push((f, raw));
-                        }
-                        Err(e) => return Err(self.latch(e)),
-                    }
-                }
+            .map_err(|e| self.latch(e))?;
+            if matches!(frame, Frame::Done { .. }) {
+                self.saw_done = true;
             }
+            self.frames_decoded += 1;
+            out.push((frame, raw.into_owned()));
         }
         Ok(out)
     }
@@ -293,7 +281,9 @@ impl PushStreamDecoder {
         }
         let mut out = PushChunkOutput::default();
         while !chunk.is_empty() {
-            if self.expected_len.is_none() {
+            let expected = if let Some(len) = self.expected_len {
+                len
+            } else {
                 let need = 4 - self.header_len;
                 let take = need.min(chunk.len());
                 self.header_buf[self.header_len..self.header_len + take]
@@ -313,50 +303,21 @@ impl PushStreamDecoder {
                 if raw_len > self.max_frame_bytes {
                     return Err(self.latch(WireError::BudgetExceeded));
                 }
-                if self.payload_buf.is_empty() && chunk.len() >= raw_len {
-                    let raw_slice = &chunk[..raw_len];
-                    chunk = &chunk[raw_len..];
-                    let mut budget = DecodeBudget {
-                        max_bytes: self.max_frame_bytes,
-                        ..DecodeBudget::first_party_remote()
-                    }
-                    .track();
-                    match decode_x3rs(raw_slice, &mut budget) {
-                        Ok(f) => {
-                            self.frames_decoded = self.frames_decoded.saturating_add(1);
-                            out.frames.push((f, raw_slice.to_vec()));
-                            continue;
-                        }
-                        Err(e) => return Err(self.latch(e)),
-                    }
-                }
-                self.expected_len = Some(raw_len);
-                self.payload_buf.clear();
-                self.payload_buf.reserve(raw_len);
+                raw_len
+            };
+            let Some(raw) = payload(&mut chunk, &mut self.payload_buf, expected) else {
+                self.expected_len = Some(expected);
+                break;
+            };
+            self.expected_len = None;
+            let mut budget = DecodeBudget {
+                max_bytes: self.max_frame_bytes,
+                ..DecodeBudget::first_party_remote()
             }
-
-            if let Some(expected) = self.expected_len {
-                let need = expected - self.payload_buf.len();
-                let take = need.min(chunk.len());
-                self.payload_buf.extend_from_slice(&chunk[..take]);
-                chunk = &chunk[take..];
-                if self.payload_buf.len() == expected {
-                    self.expected_len = None;
-                    let raw = core::mem::take(&mut self.payload_buf);
-                    let mut budget = DecodeBudget {
-                        max_bytes: self.max_frame_bytes,
-                        ..DecodeBudget::first_party_remote()
-                    }
-                    .track();
-                    match decode_x3rs(&raw, &mut budget) {
-                        Ok(f) => {
-                            self.frames_decoded = self.frames_decoded.saturating_add(1);
-                            out.frames.push((f, raw));
-                        }
-                        Err(e) => return Err(self.latch(e)),
-                    }
-                }
-            }
+            .track();
+            let frame = decode_x3rs(&raw, &mut budget).map_err(|e| self.latch(e))?;
+            self.frames_decoded = self.frames_decoded.saturating_add(1);
+            out.frames.push((frame, raw.into_owned()));
         }
         Ok(out)
     }
@@ -368,7 +329,7 @@ mod tests {
     use crate::{encode_frame, Profile};
 
     #[test]
-    fn single_chunk_fast_path_matches_bytewise_streaming_for_both_decoders() {
+    fn complete_and_split_frames_match_in_both_decoders() {
         let f1 = Frame::SlotDelta {
             skeleton_id: 7,
             seq: 1,

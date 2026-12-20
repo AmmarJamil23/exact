@@ -97,6 +97,21 @@ impl ExactSduiHost {
         self.last_arena_id = Some(arena_id);
     }
 
+    fn set_widget_cell(&mut self, arena_id: u32, cell_idx: u16, value: ScalarValue) -> i32 {
+        let Some(region) = self.widgets.get_mut(&arena_id) else {
+            return SDUI_ERR_INVALID_ARG;
+        };
+        match region.set_cell_if_changed(&mut self.host, cell_idx, value) {
+            Ok(Some(outcome)) => {
+                let _ = self.host.acknowledge_committed_revision();
+                self.record_projection_owned(arena_id, &outcome.rendered_texts, outcome.projected);
+                SDUI_OK
+            }
+            Ok(None) => SDUI_OK,
+            Err(e) => wire_err_code(e),
+        }
+    }
+
     fn ensure_remote(&mut self, arena_id: u32) -> Result<&mut RemoteRegion, i32> {
         if self.widgets.contains_key(&arena_id)
             || self
@@ -388,18 +403,7 @@ pub unsafe extern "C" fn exact_sdui_widget_set_number_cell(
         let Some(h) = (unsafe { host.as_mut() }) else {
             return SDUI_ERR_INVALID_ARG;
         };
-        let Some(region) = h.widgets.get_mut(&arena_id) else {
-            return SDUI_ERR_INVALID_ARG;
-        };
-        match region.set_cell_if_changed(&mut h.host, cell_idx, ScalarValue::Number(value)) {
-            Ok(Some(outcome)) => {
-                let _ = h.host.acknowledge_committed_revision();
-                h.record_projection_owned(arena_id, &outcome.rendered_texts, outcome.projected);
-                SDUI_OK
-            }
-            Ok(None) => SDUI_OK,
-            Err(e) => wire_err_code(e),
-        }
+        h.set_widget_cell(arena_id, cell_idx, ScalarValue::Number(value))
     })
 }
 
@@ -418,18 +422,7 @@ pub unsafe extern "C" fn exact_sdui_widget_set_bool_cell(
         let Some(h) = (unsafe { host.as_mut() }) else {
             return SDUI_ERR_INVALID_ARG;
         };
-        let Some(region) = h.widgets.get_mut(&arena_id) else {
-            return SDUI_ERR_INVALID_ARG;
-        };
-        match region.set_cell_if_changed(&mut h.host, cell_idx, ScalarValue::Bool(value)) {
-            Ok(Some(outcome)) => {
-                let _ = h.host.acknowledge_committed_revision();
-                h.record_projection_owned(arena_id, &outcome.rendered_texts, outcome.projected);
-                SDUI_OK
-            }
-            Ok(None) => SDUI_OK,
-            Err(e) => wire_err_code(e),
-        }
+        h.set_widget_cell(arena_id, cell_idx, ScalarValue::Bool(value))
     })
 }
 
@@ -458,24 +451,13 @@ pub unsafe extern "C" fn exact_sdui_widget_set_string_cell(
         if value.len() > MAX_STRING_BYTES {
             return SDUI_ERR_BUDGET_EXCEEDED;
         }
-        if region
-            .graph
-            .as_ref()
-            .and_then(|g| g.cell_value(cell_idx))
-            .is_some_and(|cur| matches!(cur, ScalarValue::Str(s) if s == value))
-        {
-            return SDUI_OK;
-        }
-        match region.set_cell_if_changed(&mut h.host, cell_idx, ScalarValue::Str(value.to_owned()))
-        {
-            Ok(Some(outcome)) => {
-                let _ = h.host.acknowledge_committed_revision();
-                h.record_projection_owned(arena_id, &outcome.rendered_texts, outcome.projected);
-                SDUI_OK
+        if let Some(graph) = &mut region.graph {
+            if matches!(graph.cell_value(cell_idx), Some(ScalarValue::Str(s)) if s == value) {
+                graph.last_turn_ops = 0;
+                return SDUI_OK;
             }
-            Ok(None) => SDUI_OK,
-            Err(e) => wire_err_code(e),
         }
+        h.set_widget_cell(arena_id, cell_idx, ScalarValue::Str(value.to_owned()))
     })
 }
 

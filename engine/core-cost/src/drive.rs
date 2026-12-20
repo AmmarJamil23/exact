@@ -4,7 +4,6 @@ use exact_engine_api::*;
 pub use exact_engine_cost::find;
 use exact_engine_cost::{accepted, event, measured, press, response, response_owned, work, Sample};
 use exact_scene::Snapshot;
-use std::io::Write;
 
 /// One bracket of a reading. A host without the instruction counter still reads counted
 /// work: its brackets carry no cost, and [`instructions`] refuses to read one.
@@ -103,12 +102,8 @@ impl<E> Options<E> {
     }
 }
 fn settle<E: Engine>(e: &mut E, snapshot: &mut Snapshot) {
-    present(
-        e,
-        snapshot,
-        &mut Sample::default(),
-        &Options::with_frames(false),
-    );
+    let quiet = Options::with_frames(false);
+    present(e, snapshot, &mut Sample::default(), &quiet);
 }
 fn boot_list<E: Engine>(e: &mut E, snapshot: &mut Snapshot, n: usize) {
     e.open("/").unwrap();
@@ -179,49 +174,37 @@ impl Op {
 
 /// A list body with `n` rows after an operation; an equal body reverses field order.
 pub fn body(n: usize, op: Op) -> Vec<u8> {
-    let mut out = Vec::with_capacity(2 + (n + 1) * 32);
-    out.push(b'[');
-    let mut push = |id: usize, x: bool, rev: bool| {
-        if out.len() > 1 {
-            out.push(b',');
-        }
-        let m = if x { "x" } else { "" };
-        let _ = if rev {
-            write!(out, "{{\"title\":\"Note {id}{m}\",\"id\":{id}}}")
-        } else {
-            write!(out, "{{\"id\":{id},\"title\":\"Note {id}{m}\"}}")
-        };
-    };
     match op {
-        Op::Equal => (1..=n).for_each(|id| push(id, false, true)),
-        Op::All => (1..=n).for_each(|id| push(id, true, false)),
-        Op::One(i) => (1..=n).for_each(|id| push(id, id == i + 1, false)),
-        Op::Insert(i) => (0..=n).for_each(|p| {
-            let id = if p == i {
-                n + 1
-            } else if p < i {
-                p + 1
-            } else {
-                p
-            };
-            push(id, false, false);
-        }),
-        Op::Remove(i) => (1..=n)
-            .filter(|&id| id != i + 1)
-            .for_each(|id| push(id, false, false)),
-        Op::Move => (2..=n)
-            .chain((n > 0).then_some(1))
-            .for_each(|id| push(id, false, false)),
-        _ => (1..=n).for_each(|id| push(id, false, false)),
+        Op::One(i) | Op::Remove(i) => assert!(i < n),
+        Op::Insert(i) => assert!(i <= n),
+        Op::Move => assert!(n > 0),
+        _ => {}
     }
-    out.push(b']');
-    out
+    let len = match op {
+        Op::Insert(_) => n + 1,
+        Op::Remove(_) => n - 1,
+        _ => n,
+    };
+    exact_engine_cost::row_body(len, matches!(op, Op::Equal), |i| {
+        let id = match op {
+            Op::Insert(at) if i == at => n + 1,
+            Op::Insert(at) if i > at => i,
+            Op::Remove(at) if i >= at => i + 2,
+            Op::Move => (i + 1) % n + 1,
+            _ => i + 1,
+        };
+        (
+            id,
+            matches!(op, Op::All) || matches!(op, Op::One(at) if at == i),
+        )
+    })
 }
 
 /// `engine/cost/fixtures/rows.contract`: rows addressed by position, with a queue.
 pub fn rows_fixture() -> Vec<u8> {
-    let src = include_str!("../../cost/fixtures/rows.contract");
-    contract::compile(src).unwrap().encode()
+    contract::compile(&exact_engine_cost::wide_source(false))
+        .unwrap()
+        .encode()
 }
 
 /// One reading of `op` at `n` rows on a fresh engine; `observe` runs after setup and after
@@ -444,7 +427,7 @@ pub fn notes_phases<E: Engine>(mut e: E, n: usize, mut mark: impl FnMut(&str, &E
     let c = work(&mut e, "GET", "/notes");
     settle(&mut e);
     mark("open", &e);
-    accepted(e.deliver(&c, response(&body(n, Op::Boot))));
+    accepted(e.deliver(&c, response_owned(body(n, Op::Boot))));
     settle(&mut e);
     mark("list-reply", &e);
     press(&mut e, "row-1");
@@ -670,7 +653,6 @@ fn shown(snapshot: &Snapshot, node: u32, input: Event) -> Event {
 pub fn consecutive<E: Engine>(mut e: E, n: usize, kind: Consecutive, times: usize) -> Vec<u64> {
     let mut snapshot = Snapshot::default();
     let quiet = Options::with_frames(false);
-    let work_of = sample_total;
     boot_list(&mut e, &mut snapshot, n);
     let mut out = Vec::with_capacity(times);
     match kind {
@@ -681,7 +663,7 @@ pub fn consecutive<E: Engine>(mut e: E, n: usize, kind: Consecutive, times: usiz
                 let input = shown(&snapshot, node, Event::Press { node });
                 phase(&mut s, "press", || event(&mut e, input));
                 present(&mut e, &mut snapshot, &mut s, &quiet);
-                out.push(work_of(&s));
+                out.push(sample_total(&s));
             }
         }
         Consecutive::Type => {
@@ -693,7 +675,7 @@ pub fn consecutive<E: Engine>(mut e: E, n: usize, kind: Consecutive, times: usiz
                 let input = shown(&snapshot, node, Event::Text { node, text });
                 phase(&mut s, "type", || event(&mut e, input));
                 present(&mut e, &mut snapshot, &mut s, &quiet);
-                out.push(work_of(&s));
+                out.push(sample_total(&s));
             }
         }
         Consecutive::Reply(i) => {
@@ -706,7 +688,7 @@ pub fn consecutive<E: Engine>(mut e: E, n: usize, kind: Consecutive, times: usiz
                 phase(&mut s, "shown", || event(&mut e, input));
                 if let Some(mut reply) = pending.take() {
                     reply.phases.extend(s.phases.drain(..));
-                    out.push(work_of(&reply));
+                    out.push(sample_total(&reply));
                 }
                 if k == times {
                     break;

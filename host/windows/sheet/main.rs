@@ -28,6 +28,7 @@ impl Table {
 
 impl Sources for Table {
     const NAMES: &'static [&'static str] = &["tableText", "calculate"];
+    const MANIFEST: Option<&'static str> = Some(include_str!("../../../apps/sheet/app.json"));
 }
 
 impl Calls for Table {

@@ -96,6 +96,7 @@ pub fn parse(bytes: &[u8]) -> Result<Json, Error> {
 /// What a caller makes of each kind of value, as the parser reaches it.
 pub(crate) trait Visit: Sized {
     type Out;
+    const READ_FLOAT: fn(&str) -> Option<f64> = |text| exact_num::parse_f64(text).ok();
     fn null(self) -> Self::Out;
     fn bool(self, value: bool) -> Self::Out;
     fn number(self, value: Number) -> Self::Out;
@@ -188,21 +189,6 @@ impl KeyInterner {
         let arc = Arc::new(key.to_owned());
         self.slots[idx] = (h, Some(Arc::clone(&arc)));
         arc
-    }
-
-    #[inline]
-    fn intern(&mut self, key: &str, enable: bool) -> Arc<String> {
-        if !enable {
-            return Arc::new(key.to_owned());
-        }
-        if self.slots.is_empty() {
-            self.slots.resize_with(Self::MASK + 1, || (0, None));
-        }
-        let h = hash_key(key.as_bytes());
-        match self.probe(key.as_bytes(), h) {
-            Ok(arc) => arc,
-            Err(idx) => self.insert_at(idx, h, key),
-        }
     }
 
     /// Look up raw unescaped key bytes before UTF-8 validation: any cached `Arc<String>`
@@ -372,11 +358,11 @@ impl<'a> Parser<'a> {
             b'-' => {
                 let start = self.at;
                 self.at += 1;
-                Ok(visit.number(self.number(start, false)?))
+                Ok(visit.number(self.number(start, false, V::READ_FLOAT)?))
             }
             b'0'..=b'9' => {
                 let start = self.at;
-                Ok(visit.number(self.number(start, true)?))
+                Ok(visit.number(self.number(start, true, V::READ_FLOAT)?))
             }
             b'"' => {
                 self.at += 1;
@@ -466,9 +452,13 @@ impl<'a> Parser<'a> {
     }
 
     /// A number whose text began at `start` (its `-`, if negative, already
-    /// consumed). An integer that fits 64 bits stays an integer; anything
-    /// else is a correctly rounded float.
-    fn number(&mut self, start: usize, positive: bool) -> Result<Number, Error> {
+    /// consumed). The visitor selects the conversion for floats beyond the exact fast path.
+    fn number(
+        &mut self,
+        start: usize,
+        positive: bool,
+        read_float: fn(&str) -> Option<f64>,
+    ) -> Result<Number, Error> {
         let bytes = self.bytes;
         let len = bytes.len();
         let mut significand = 0u64;
@@ -477,24 +467,8 @@ impl<'a> Parser<'a> {
         match self.next() {
             None => return Err(self.error(Code::EofWhileParsingValue)),
             Some(b'0') => {
-                if self.at < len {
-                    let next = bytes[self.at];
-                    if next.is_ascii_digit() {
-                        return Err(self.peek_error(Code::InvalidNumber));
-                    }
-                    if next != b'.' && !matches!(next, b'e' | b'E') {
-                        return Ok(if positive {
-                            Number::PosInt(0)
-                        } else {
-                            Number::Float(-0.0)
-                        });
-                    }
-                } else {
-                    return Ok(if positive {
-                        Number::PosInt(0)
-                    } else {
-                        Number::Float(-0.0)
-                    });
+                if self.peek().is_some_and(|b| b.is_ascii_digit()) {
+                    return Err(self.peek_error(Code::InvalidNumber));
                 }
             }
             Some(first @ b'1'..=b'9') => {
@@ -506,31 +480,10 @@ impl<'a> Parser<'a> {
                 while at < safe_end {
                     let d = bytes[at].wrapping_sub(b'0');
                     if d >= 10 {
-                        self.at = at;
-                        let term = bytes[at];
-                        if term != b'.' && !matches!(term, b'e' | b'E') {
-                            return Ok(if positive {
-                                Number::PosInt(significand)
-                            } else if significand <= 1 << 63 {
-                                Number::NegInt((significand as i64).wrapping_neg())
-                            } else {
-                                Number::Float(-(significand as f64))
-                            });
-                        }
                         break;
                     }
                     significand = significand * 10 + u64::from(d);
                     at += 1;
-                }
-                if at == len {
-                    self.at = at;
-                    return Ok(if positive {
-                        Number::PosInt(significand)
-                    } else if significand <= 1 << 63 {
-                        Number::NegInt((significand as i64).wrapping_neg())
-                    } else {
-                        Number::Float(-(significand as f64))
-                    });
                 }
                 if at == safe_end {
                     while at < len {
@@ -547,15 +500,24 @@ impl<'a> Parser<'a> {
                             _ => overflowed = true,
                         }
                     }
-                    self.at = at;
                 }
+                self.at = at;
             }
             Some(_) => return Err(self.error(Code::InvalidNumber)),
         }
-        let mut float = overflowed;
+        if !overflowed && !matches!(self.peek(), Some(b'.' | b'e' | b'E')) {
+            return Ok(if positive {
+                Number::PosInt(significand)
+            } else if zero {
+                Number::Float(-0.0)
+            } else if significand <= 1 << 63 {
+                Number::NegInt((significand as i64).wrapping_neg())
+            } else {
+                Number::Float(-(significand as f64))
+            });
+        }
         let mut frac_digits = 0;
         if self.at < len && bytes[self.at] == b'.' {
-            float = true;
             let mut at = self.at + 1;
             let frac_start = at;
             while at < len {
@@ -586,7 +548,6 @@ impl<'a> Parser<'a> {
         }
         let mut signed_exponent = 0i32;
         if self.at < len && matches!(bytes[self.at], b'e' | b'E') {
-            float = true;
             self.at += 1;
             let positive_exponent = match self.peek() {
                 Some(b'+') => {
@@ -627,22 +588,10 @@ impl<'a> Parser<'a> {
                 -exponent
             };
         }
-        if !float {
-            return Ok(if positive {
-                Number::PosInt(significand)
-            } else if significand == 0 {
-                Number::Float(-0.0)
-            } else if significand <= 1 << 63 {
-                Number::NegInt((significand as i64).wrapping_neg())
-            } else {
-                Number::Float(-(significand as f64))
-            });
-        }
         if zero {
             return Ok(Number::Float(if positive { 0.0 } else { -0.0 }));
         }
-        // Both operands are exact in this range. Leave larger written exponents
-        // to exact_num, which saturates them before subtracting fractional digits.
+        // Both operands are exact in this range. Let the visitor handle larger exponents.
         let exp10 = i64::from(signed_exponent) - frac_digits;
         if !overflowed && significand <= (1u64 << 53) && signed_exponent <= 22 && exp10 >= -22 {
             let mut value = significand as f64;
@@ -656,8 +605,8 @@ impl<'a> Parser<'a> {
         // The text is JSON number syntax, which is ASCII and which the
         // decimal reader accepts.
         let text = std::str::from_utf8(&self.bytes[start..self.at]).unwrap_or_default();
-        match exact_num::parse_f64(text) {
-            Ok(value) if value.is_finite() => Ok(Number::Float(value)),
+        match read_float(text) {
+            Some(value) if value.is_finite() => Ok(Number::Float(value)),
             _ => Err(self.error(Code::NumberOutOfRange)),
         }
     }
@@ -682,7 +631,10 @@ impl<'a> Parser<'a> {
             };
         }
         let (text, keys) = self.string()?;
-        Ok(keys.intern(text, true))
+        Ok(match keys.lookup_raw(text.as_bytes()) {
+            Ok(arc) => arc,
+            Err((h, idx)) => keys.insert_at(idx, h, text),
+        })
     }
 
     /// A string after its opening quote: borrowed from the input when it has
@@ -910,25 +862,11 @@ impl Members<'_, '_> {
         if len == 0 {
             return Object::new();
         }
-        // Small objects sort and deduplicate in-place in scratch space so Object::of sees
-        // strictly sorted keys without invoking sort_by or shrink_to_fit.
+        // Deduplicate small objects before allocating their final buffer.
         if len > 1 && len <= 16 {
             let slice = &mut scratch[base..];
-            let mut sorted = true;
-            for i in 1..len {
-                if slice[i - 1].0 >= slice[i].0 {
-                    sorted = false;
-                    break;
-                }
-            }
-            if !sorted {
-                for i in 1..len {
-                    let mut j = i;
-                    while j > 0 && slice[j - 1].0 > slice[j].0 {
-                        slice.swap(j - 1, j);
-                        j -= 1;
-                    }
-                }
+            if !slice.is_sorted_by(|a, b| a.0 < b.0) {
+                slice.sort_by(|a, b| a.0.cmp(&b.0));
                 let mut write = 0usize;
                 for read in 1..len {
                     if slice[read].0 == slice[write].0 {
@@ -1035,7 +973,9 @@ mod tests {
         assert!(neg_zero.as_f64().unwrap().is_sign_negative());
         assert_eq!(neg_zero.as_f64().unwrap(), 0.0);
 
-        let repeated = parse(br#"[{"k":1,"v":"x"},{"k":2,"v":"y"}]"#).unwrap();
+        let mut rows = br#"[{"k":1,"v":"x"},{"k":2,"v":"y"}]"#.to_vec();
+        rows.resize(128, b' ');
+        let repeated = parse(&rows).unwrap();
         let arr = repeated.as_array().unwrap();
         assert_eq!(
             arr[0].as_object().unwrap().get("k").and_then(Json::as_f64),
@@ -1046,7 +986,10 @@ mod tests {
             Some("y")
         );
 
-        assert!(parse(b"{\"bad\xff\":1}").is_err());
+        let mut invalid = b"{\"bad\xff\":1}".to_vec();
+        let err = parse(&invalid).unwrap_err();
+        invalid.resize(128, b' ');
+        assert_eq!(parse(&invalid).unwrap_err(), err);
         assert!(parse(b"01").is_err());
         assert!(parse(b"-").is_err());
     }

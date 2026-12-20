@@ -131,24 +131,30 @@ pub struct ProjectedScene {
     pub nodes: Vec<ProjectedNode>,
 }
 
+impl ProjectedNode {
+    pub(crate) fn append_visible_texts(&self, out: &mut Vec<String>) {
+        if !self.text.is_empty() {
+            out.push(self.text.clone());
+        }
+        if let Some(l) = &self.label {
+            if !l.is_empty() && l != &self.text {
+                out.push(l.clone());
+            }
+        }
+        if let Some(v) = &self.value {
+            if !v.is_empty() && v != &self.text && self.label.as_deref() != Some(v.as_str()) {
+                out.push(v.clone());
+            }
+        }
+    }
+}
+
 impl ProjectedScene {
     /// Collect all non-empty visible display strings in tree order.
     pub fn visible_texts(&self) -> Vec<String> {
         let mut out = Vec::with_capacity(self.nodes.len());
         for n in &self.nodes {
-            if !n.text.is_empty() {
-                out.push(n.text.clone());
-            }
-            if let Some(l) = &n.label {
-                if !l.is_empty() && l != &n.text {
-                    out.push(l.clone());
-                }
-            }
-            if let Some(v) = &n.value {
-                if !v.is_empty() && v != &n.text && n.label.as_deref() != Some(v.as_str()) {
-                    out.push(v.clone());
-                }
-            }
+            n.append_visible_texts(&mut out);
         }
         out
     }
@@ -726,7 +732,7 @@ fn decode_prj1_node(
     cur: &mut usize,
     sandboxed: bool,
 ) -> Result<ProjectedNode, WireError> {
-    let hdr_end = cur.checked_add(17).ok_or(WireError::Truncated)?;
+    let hdr_end = cur.checked_add(9).ok_or(WireError::Truncated)?;
     let hdr = buf.get(*cur..hdr_end).ok_or(WireError::Truncated)?;
     *cur = hdr_end;
     let node_idx = u16::from_le_bytes([hdr[0], hdr[1]]);
@@ -738,8 +744,8 @@ fn decode_prj1_node(
     if sandboxed && kind_tag >= 128 {
         return Err(WireError::ProfileMismatch);
     }
-    let style = u32::from_le_bytes([hdr[9], hdr[10], hdr[11], hdr[12]]);
-    let flags = u32::from_le_bytes([hdr[13], hdr[14], hdr[15], hdr[16]]);
+    let style = read_prj1_u32(buf, cur)?;
+    let flags = read_prj1_u32(buf, cur)?;
     if flags & !((1u32 << 13) - 1) != 0 {
         return Err(WireError::InvalidTag);
     }
@@ -1032,6 +1038,24 @@ pub fn build_remote_nodes(
     slot_values: &BTreeMap<u16, ScalarValue>,
     style_presets: &StylePresetTable,
 ) -> Vec<ProjectedNode> {
+    let mut out = Vec::with_capacity(nodes.len());
+    visit_remote_nodes(
+        nodes,
+        registered_components,
+        slot_values,
+        style_presets,
+        |node| out.push(node),
+    );
+    out
+}
+
+pub(crate) fn visit_remote_nodes(
+    nodes: &[WireNode],
+    registered_components: &BTreeSet<String>,
+    slot_values: &BTreeMap<u16, ScalarValue>,
+    style_presets: &StylePresetTable,
+    mut visit: impl FnMut(ProjectedNode),
+) {
     const FB_OWNED: u8 = 1;
     const FB_ACTIVE: u8 = 2;
     const FB_HIDDEN: u8 = 4;
@@ -1059,7 +1083,6 @@ pub fn build_remote_nodes(
             }
         }
     }
-    let mut out = Vec::with_capacity(nodes.len());
     for (idx, node) in nodes.iter().enumerate() {
         let idx16 = idx as u16;
         if !fallback_flags.is_empty() {
@@ -1120,7 +1143,7 @@ pub fn build_remote_nodes(
                 _ => {}
             }
         }
-        out.push(ProjectedNode {
+        visit(ProjectedNode {
             node_idx: idx16,
             parent_idx: (node.parent != u16::MAX).then_some(node.parent),
             slot_id: SlotId {
@@ -1147,7 +1170,6 @@ pub fn build_remote_nodes(
             chart_index: None,
         });
     }
-    out
 }
 
 fn primary_text_for(node: &ProjectedNode) -> &str {

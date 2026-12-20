@@ -1,7 +1,6 @@
 //! Resumable turns that return to their host at layout, unmount, preparation,
 //! commit and rollback checkpoints (`1190/bounded-turns`, LLP 1190 C4).
 use crate::{
-    demand,
     door::{CapabilityRecord, DoorVerdict},
     journal::{DedupStamp, Revision, Watermark, Write},
     keyed,
@@ -52,7 +51,7 @@ impl Drop for TurnGuard<'_> {
                 self.session
                     .layout
                     .rollback(&mut self.session.layout_links.driver);
-                self.session.evaluation = demand::DemandTurn::default();
+                self.session.evaluation.clear();
                 self.session.reset_writes(mark);
             }
             self.session.door.writer = false;
@@ -94,7 +93,7 @@ impl CoreSession {
             .ok_or(CoreVerdict::ResourceExhausted)?;
         let previous = self.clocks().0;
         let stamp = self.protocol.reserve(self.limits)?;
-        self.evaluation = demand::DemandTurn::new(Revision(previous.0 + 1), stamp);
+        self.evaluation.begin(Revision(previous.0 + 1), stamp);
         self.door.writer = true;
         let mut guard = TurnGuard {
             session: self,
@@ -407,7 +406,7 @@ impl TurnGuard<'_> {
                     .effects
                     .extend_from_slice(&self.session.scratch.effects[mark.effects..]);
                 self.session.timers.append(&mut self.session.scratch.timers);
-                self.session.evaluation = demand::DemandTurn::default();
+                self.session.evaluation.clear();
                 reset_scratch_async(
                     &mut self.session.scratch,
                     &mut self.session.staged_text,
@@ -462,7 +461,7 @@ impl TurnGuard<'_> {
                 };
                 reader.drop_async().await;
                 pending.drop_async().await;
-                self.session.evaluation = demand::DemandTurn::default();
+                self.session.evaluation.clear();
                 reset_scratch_async(
                     &mut self.session.scratch,
                     &mut self.session.staged_text,

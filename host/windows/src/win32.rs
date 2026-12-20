@@ -19,6 +19,10 @@ use windows_sys::{
 };
 
 const STOPPED: u32 = WM_APP + 1;
+#[cfg(feature = "copy-text")]
+const WRITE: u32 = WM_APP + 2;
+#[cfg(feature = "copy-text")]
+pub(crate) mod copies;
 const INITIAL: (i32, i32) = (640, 480);
 
 fn error(operation: &str) -> String {
@@ -271,9 +275,38 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     }
     let tx = (*sender).tx.clone();
     let targets = (*sender).targets.clone();
+    #[cfg(feature = "copy-text")]
+    let foreground =
+        || GetForegroundWindow() == hwnd && GetFocus() == hwnd && IsWindowVisible(hwnd) != 0;
+    #[cfg(feature = "copy-text")]
+    match message {
+        WM_KILLFOCUS | WM_CANCELMODE | WM_CLOSE | WM_ENDSESSION => {
+            targets.1.lock().unwrap().cancel();
+        }
+        WRITE => {
+            let text = targets.1.lock().unwrap().take();
+            if let Some(text) = text.filter(|_| foreground()) {
+                let owner = windows::Win32::Foundation::HWND(hwnd);
+                if let Err(error) = crate::clipboard::write(owner, std::iter::once(text.as_str())) {
+                    eprintln!("Windows could not copy text: {error}");
+                }
+            }
+            return 0;
+        }
+        _ => {}
+    }
     let post = |input| {
+        let event = targets.capture(input);
+        #[cfg(feature = "copy-text")]
+        let event = {
+            let mut event = event;
+            if matches!(input, Input::Up(..) | Input::Stroke(_, _, false)) && foreground() {
+                event.press = Some(targets.1.lock().unwrap().interval());
+            }
+            event
+        };
         // Losing an up or cancel can leave a different control armed.
-        if let Err(TrySendError::Full(_)) = tx.try_send(targets.capture(input)) {
+        if let Err(TrySendError::Full(_)) = tx.try_send(event) {
             PostQuitMessage(2);
         }
     };
@@ -360,6 +393,8 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
                     return DefWindowProcW(hwnd, message, wparam, lparam)
                 }
                 VK_F5 => "F5",
+                #[cfg(feature = "copy-text")]
+                VK_C if held.control => "c",
                 VK_LEFT => "ArrowLeft",
                 VK_RIGHT => "ArrowRight",
                 VK_UP => "ArrowUp",
@@ -413,6 +448,21 @@ fn engine<C: crate::Sources>(
     if app.animation.is_none() {
         app.animation = Animation::from_contract(&mut display.host);
     }
+    #[cfg(feature = "copy-text")]
+    let press = {
+        let current = std::rc::Rc::new(std::cell::Cell::new(None));
+        let turn = current.clone();
+        let copies = targets.1.clone();
+        display.host.on_copy(move |text| {
+            let queued = copies.lock().unwrap().queue(turn.get(), text, || unsafe {
+                PostMessageW(handle as HWND, WRITE, 0, 0) != 0
+            });
+            if !queued {
+                eprintln!("Windows declined a stale, invalid or excess clipboard write");
+            }
+        });
+        current
+    };
     let start = Instant::now();
     let now = move || start.elapsed().as_secs_f64() * 1000.0;
     display.host.lend_clock(Box::new(now))?;
@@ -467,6 +517,8 @@ fn engine<C: crate::Sources>(
             if app.animation.is_none() {
                 input = display.sample(input, &mut pending, || rx.try_recv().ok())?;
             }
+            #[cfg(feature = "copy-text")]
+            press.set(input.press);
             let running = if cfg!(feature = "quads") {
                 let animation = app.animation.as_mut().map(|a| (a, start.elapsed()));
                 display.composed_text(input, animation, &show)?
@@ -475,6 +527,8 @@ fn engine<C: crate::Sources>(
                     show(frame, Vec::new(), pixels, TextLayer::default()).map(|(f, _)| f)
                 })?
             };
+            #[cfg(feature = "copy-text")]
+            press.set(None);
             if !running {
                 break;
             }

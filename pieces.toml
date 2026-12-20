@@ -3812,6 +3812,7 @@ grow = [
   [3, "Let a Contract keyboard handler cancel a display default through the shared host (LLP 1197 D1)."],
   [114, "Build checked TypeScript with the Sheet plan and open a bounded local table through the Windows host (LLP 1197 D1)."],
   [112, "Share the form's Unicode transfer with packaged apps and select paste separately from copy (LLP 1197 D2)."],
+  [118, "Deliver granted text copies from one foreground press to the owning Windows UI thread (LLP 1197 D1)."],
 ]
 
 [[piece]]
@@ -4035,6 +4036,7 @@ grow = [
   [43, "Build GTK dialog widgets on first use and share their open state with window input (LLP 1231.000 D3)."],
   [15, "Skip theme row measurements for single windows containing only views and scroll views (LLP 1231.000 D3)."],
   [4, "Keep a prepared reduction through a temporary allocation within the original image budget (LLP 1231.000 D3)."],
+  [13, "Let a packaged display receive committed clipboard writes on the first turn of a press (LLP 1197 D1)."],
 ]
 
 [[piece]]

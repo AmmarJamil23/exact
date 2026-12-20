@@ -552,18 +552,12 @@ impl WidgetRegion {
         }
         let graph = self.graph.as_mut().ok_or(WireError::InvalidTag)?;
         let cur = graph.cell_value(cell_idx).ok_or(WireError::InvalidTag)?;
-        if cur.kind() != value.kind() {
-            return Err(WireError::InvalidTag);
-        }
         if *cur == value {
-            let _ = graph.set_cell(cell_idx, value)?;
+            graph.last_turn_ops = 0;
             return Ok(None);
         }
         let prev_graph_state = graph.snapshot_mutable_state();
-        let changed = graph.set_cell(cell_idx, value)?;
-        if !changed {
-            return Ok(None);
-        }
+        graph.set_cell(cell_idx, value)?;
         let projected_nodes = match build_widget_nodes(&self.nodes, graph, &self.style_presets) {
             Ok(n) => n,
             Err(e) => {

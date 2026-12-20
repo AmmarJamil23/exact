@@ -220,6 +220,8 @@ pub struct Host<
     #[cfg(all(target_os = "linux", feature = "activities"))]
     pub(crate) activities: Option<Box<crate::desktop::activity::Service>>,
     calls: C,
+    #[cfg(feature = "copy-output")]
+    copy: Option<Box<dyn Fn(&str)>>,
     http: H,
     /// What reaches the session from other threads, until a pass delivers it.
     mailbox: Arc<Mailbox>,
@@ -479,10 +481,16 @@ where
                     });
                 }
             }
-            #[cfg(feature = "clipboard")]
+            #[cfg(any(feature = "clipboard", feature = "copy-output"))]
             if press && turn == 0 {
-                self.engine
-                    .take_clipboard_writes(|text| self.calls.write_text(text));
+                self.engine.take_clipboard_writes(|text| {
+                    #[cfg(feature = "copy-output")]
+                    if let Some(write) = &self.copy {
+                        return write(text);
+                    }
+                    #[cfg(feature = "clipboard")]
+                    self.calls.write_text(text);
+                });
             }
             let commands = self.engine.drain_terminal_commands();
             for call in &calls {

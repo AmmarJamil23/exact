@@ -11,58 +11,18 @@ pub enum Error {
     Unavailable(String),
 }
 
-struct Skip;
-
-impl Visit for Skip {
-    type Out = ();
-    fn null(self) {}
-    fn bool(self, _: bool) {}
-    fn number(self, _: Number) {}
-    fn string(self, _: &str) {}
-    fn array(self, items: &mut Items<'_, '_>) -> Result<(), ParseError> {
-        while items.next(Skip)?.is_some() {}
-        Ok(())
-    }
-    fn object(self, members: &mut Members<'_, '_>) -> Result<(), ParseError> {
-        while members.key()?.is_some() {
-            members.value(Skip)?;
-        }
-        Ok(())
-    }
+enum Reason {
+    Root,
+    Field,
+    Skip,
 }
 
-struct ReasonField;
-
-impl Visit for ReasonField {
-    type Out = Option<String>;
-    fn null(self) -> Option<String> {
-        None
-    }
-    fn bool(self, _: bool) -> Option<String> {
-        None
-    }
-    fn number(self, _: Number) -> Option<String> {
-        None
-    }
-    fn string(self, value: &str) -> Option<String> {
-        Some(value.to_owned())
-    }
-    fn array(self, items: &mut Items<'_, '_>) -> Result<Option<String>, ParseError> {
-        while items.next(Skip)?.is_some() {}
-        Ok(None)
-    }
-    fn object(self, members: &mut Members<'_, '_>) -> Result<Option<String>, ParseError> {
-        while members.key()?.is_some() {
-            members.value(Skip)?;
-        }
-        Ok(None)
-    }
-}
-
-struct TopReason;
-
-impl Visit for TopReason {
+impl Visit for Reason {
     type Out = String;
+
+    // HTTP failures use the same numeric range as the declared reply reader.
+    const READ_FLOAT: fn(&str) -> Option<f64> = |text| serde_json::from_str(text).ok();
+
     fn null(self) -> String {
         String::new()
     }
@@ -72,30 +32,33 @@ impl Visit for TopReason {
     fn number(self, _: Number) -> String {
         String::new()
     }
-    fn string(self, _: &str) -> String {
-        String::new()
+    fn string(self, value: &str) -> String {
+        match self {
+            Self::Field => value.to_owned(),
+            _ => String::new(),
+        }
     }
     fn array(self, items: &mut Items<'_, '_>) -> Result<String, ParseError> {
-        while items.next(Skip)?.is_some() {}
+        while items.next(Self::Skip)?.is_some() {}
         Ok(String::new())
     }
     fn object(self, members: &mut Members<'_, '_>) -> Result<String, ParseError> {
-        let mut reason = None;
+        let mut reason = String::new();
         while let Some(key) = members.key()? {
-            if key == "reason" {
-                reason = members.value(ReasonField)?;
+            if matches!(self, Self::Root) && key == "reason" {
+                reason = members.value(Self::Field)?;
             } else {
-                members.value(Skip)?;
+                members.value(Self::Skip)?;
             }
         }
-        Ok(reason.unwrap_or_default())
+        Ok(reason)
     }
 }
 
 /// A failed HTTP status keeps its diagnostic even when the body is malformed.
 pub fn http_reason(body: &[u8]) -> String {
     let mut parser = Parser::new(body);
-    let Ok(reason) = parser.value(TopReason) else {
+    let Ok(reason) = parser.value(Reason::Root) else {
         return String::new();
     };
     if parser.end().is_ok() {
@@ -137,13 +100,8 @@ pub fn pointer<'a>(json: &'a Json, pointer: &str) -> Option<&'a Json> {
     }
     let mut at = json;
     for token in pointer.strip_prefix('/')?.split('/') {
-        let unescaped;
-        let key = if token.as_bytes().contains(&b'~') {
-            unescaped = unescape_pointer_token(token);
-            unescaped.as_str()
-        } else {
-            token
-        };
+        let token = pointer_token(token);
+        let key = token.as_ref();
         at = match at {
             Json::Object(map) => map.get(key)?,
             Json::Array(items) => items.get(array_index(key)?)?,
@@ -153,35 +111,22 @@ pub fn pointer<'a>(json: &'a Json, pointer: &str) -> Option<&'a Json> {
     Some(at)
 }
 
-fn unescape_pointer_token(token: &str) -> String {
-    let bytes = token.as_bytes();
+/// Decode one JSON Pointer token. A decoded tilde never starts another escape.
+pub fn pointer_token(token: &str) -> std::borrow::Cow<'_, str> {
+    let Some(first) = token.find('~') else {
+        return token.into();
+    };
     let mut out = String::with_capacity(token.len());
-    let mut start = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'~' && i + 1 < bytes.len() {
-            match bytes[i + 1] {
-                b'1' => {
-                    out.push_str(&token[start..i]);
-                    out.push('/');
-                    i += 2;
-                    start = i;
-                    continue;
-                }
-                b'0' => {
-                    out.push_str(&token[start..i]);
-                    out.push('~');
-                    i += 2;
-                    start = i;
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        i += 1;
+    out.push_str(&token[..first]);
+    let mut chars = token[first..].chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(match c {
+            '~' if chars.next_if_eq(&'1').is_some() => '/',
+            '~' if chars.next_if_eq(&'0').is_some() => '~',
+            c => c,
+        });
     }
-    out.push_str(&token[start..]);
-    out
+    out.into()
 }
 
 /// An RFC 6901 array-index token (§4): `0`, or ASCII decimal digits without a leading zero;
@@ -240,6 +185,8 @@ mod tests {
             ),
             (br#"{"reason":"first","reason":"second"}"#, "second"),
             (br#"{"reason":"first","reason":42}"#, ""),
+            (br#"{"reason":"ok","v":1.7976931348623157e308}"#, "ok"),
+            (br#"{"reason":"overflow","v":1.7976931348623158e308}"#, ""),
             (br#"{"reason":null}"#, ""),
             (br#"[{"reason":"in array"}]"#, ""),
             (br#"{"reason":"trailing"} extra"#, ""),

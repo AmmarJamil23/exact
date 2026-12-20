@@ -5,7 +5,9 @@
 //! `Done`-delimited cold checkpoints, stage-then-commit atomicity, and offline `keep` snapshot
 //! caching (`LLP 1210.000`, `LLP 1219.001`, `LLP 1222.000`, `LLP 1222.001`).
 
-use crate::scene_project::{build_remote_nodes, commit_projected_scene, ProjectedScene};
+use crate::scene_project::{
+    build_remote_nodes, commit_projected_scene, visit_remote_nodes, ProjectedScene,
+};
 use exact_core::sub_arena::{SubArenaId, SubArenaProfile, SubArenaQuota, SubArenaTable};
 use exact_core::{CoreSession, SlotId};
 use exact_engine_wire::DecodeBudget;
@@ -351,16 +353,15 @@ impl RemoteRegion {
                     for (slot_idx, _) in &patches {
                         validate_patchable_slot(active_nodes, *slot_idx)?;
                     }
-                    let mut changed = false;
-                    let active_slots = slot_values.get_or_insert_with(|| self.slot_values.clone());
-                    for (slot_idx, val) in patches {
-                        if active_slots.get(&slot_idx) != Some(&val) {
-                            changed = true;
-                        }
-                        active_slots.insert(slot_idx, val);
-                    }
                     last_seq = seq;
-                    if changed {
+                    let active_slots = slot_values.as_ref().unwrap_or(&self.slot_values);
+                    if patches
+                        .iter()
+                        .any(|(idx, val)| active_slots.get(idx) != Some(val))
+                    {
+                        slot_values
+                            .get_or_insert_with(|| self.slot_values.clone())
+                            .extend(patches);
                         scene_dirty = true;
                     }
                 }
@@ -638,27 +639,15 @@ impl RemoteRegion {
         for (slot_idx, _) in &patches {
             validate_patchable_slot(&self.nodes, *slot_idx)?;
         }
-        let mut changed = false;
-        for (idx, (slot_idx, val)) in patches.iter().enumerate() {
-            let prior = patches[..idx]
-                .iter()
-                .rev()
-                .find(|(k, _)| k == slot_idx)
-                .map(|(_, v)| v)
-                .or_else(|| self.slot_values.get(slot_idx));
-            if prior != Some(val) {
-                changed = true;
-                break;
-            }
-        }
-        if !changed {
+        if patches
+            .iter()
+            .all(|(idx, val)| self.slot_values.get(idx) == Some(val))
+        {
             self.last_seq = seq;
             return Ok((self.visible_texts(), true));
         }
         let mut next_slot_values = self.slot_values.clone();
-        for (slot_idx, val) in patches {
-            next_slot_values.insert(slot_idx, val);
-        }
+        next_slot_values.extend(patches);
         let rev = next_rev();
         let (next_islands, next_degraded) = reconcile_islands_pure(
             &self.islands,
@@ -884,93 +873,14 @@ impl RemoteRegion {
     }
 
     pub fn visible_texts(&self) -> Vec<String> {
-        const FB_OWNED: u8 = 1;
-        const FB_ACTIVE: u8 = 2;
-        const FB_HIDDEN: u8 = 4;
-        let mut fallback_flags: Vec<u8> = Vec::new();
-        for node in &self.nodes {
-            if node.kind == NodeKind::ComponentIsland {
-                for attr in &node.attrs {
-                    if let NodeAttr::IslandRef {
-                        component_id,
-                        fallback_node: Some(fb),
-                        ..
-                    } = attr
-                    {
-                        let fb_idx = usize::from(*fb);
-                        if fb_idx < self.nodes.len() {
-                            if fallback_flags.is_empty() {
-                                fallback_flags.resize(self.nodes.len(), 0);
-                            }
-                            fallback_flags[fb_idx] |= FB_OWNED;
-                            if !self.registered_components.contains(component_id) {
-                                fallback_flags[fb_idx] |= FB_ACTIVE;
-                            }
-                        }
-                    }
-                }
-            }
-        }
         let mut out = Vec::with_capacity(self.nodes.len());
-        for (idx, node) in self.nodes.iter().enumerate() {
-            if !fallback_flags.is_empty() {
-                let own = fallback_flags[idx];
-                let own_hidden = (own & FB_OWNED != 0) && (own & FB_ACTIVE == 0);
-                let parent_hidden = node.parent != u16::MAX
-                    && usize::from(node.parent) < fallback_flags.len()
-                    && (fallback_flags[usize::from(node.parent)] & FB_HIDDEN != 0);
-                if own_hidden || parent_hidden {
-                    fallback_flags[idx] |= FB_HIDDEN;
-                    continue;
-                }
-            }
-            let idx16 = idx as u16;
-            let mut text = String::new();
-            let mut text_overridden = false;
-            let mut label: Option<String> = None;
-            let mut label_overridden = false;
-            let mut value: Option<String> = None;
-            if let Some(val) = self.slot_values.get(&idx16) {
-                match node.kind {
-                    NodeKind::DeferredSlot | NodeKind::Text | NodeKind::Kpi => {
-                        text = val.to_display();
-                        text_overridden = true;
-                    }
-                    NodeKind::Button => {
-                        label = Some(val.to_display());
-                        label_overridden = true;
-                    }
-                    _ => {}
-                }
-            }
-            for attr in &node.attrs {
-                if let NodeAttr::TextSink {
-                    sink,
-                    expr: exact_sdui_wire::FormulaExpr::Lit(v),
-                } = attr
-                {
-                    match *sink {
-                        0 if !text_overridden && text.is_empty() => text = v.to_display(),
-                        1 if !label_overridden && label.is_none() => label = Some(v.to_display()),
-                        2 => value = Some(v.to_display()),
-                        _ => {}
-                    }
-                }
-            }
-            if !text.is_empty() {
-                out.push(text.clone());
-            }
-            if let Some(l) = &label {
-                if !l.is_empty() && l != &text {
-                    out.push(l.clone());
-                }
-            }
-            if let Some(v) = &value {
-                if !v.is_empty() && v != &text && label.as_deref() != Some(v.as_str()) {
-                    out.push(v.clone());
-                }
-            }
-        }
+        visit_remote_nodes(
+            &self.nodes,
+            &self.registered_components,
+            &self.slot_values,
+            &self.style_presets,
+            |node| node.append_visible_texts(&mut out),
+        );
         out
     }
 
