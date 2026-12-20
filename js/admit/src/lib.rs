@@ -17,8 +17,10 @@ use analysis::{
 use lex::{import_meta_at, is_member_op, tokenize, Tok, TokKind};
 use std::{borrow::Cow, cell::OnceCell, ops::Range};
 
+const RESTRICTED: &[&str] = &["constructor", "eval", "Function", "require"];
+
 fn restricted_member(name: &str) -> bool {
-    matches!(name, "constructor" | "eval" | "Function" | "require")
+    RESTRICTED.contains(&name)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

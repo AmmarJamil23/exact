@@ -175,6 +175,19 @@ fn literal_name(expr: &Expression<'_>) -> bool {
 
 fn known_name(expr: &Expression<'_>, names: &HashSet<ReferenceId>) -> bool {
     match expr.get_inner_expression() {
+        // No interpolation can remove the final cooked text of an untagged template.
+        Expression::TemplateLiteral(t) => t
+            .quasis
+            .last()
+            .and_then(|q| q.value.cooked?.as_str())
+            .is_some_and(|suffix| {
+                !super::RESTRICTED
+                    .iter()
+                    .chain(LOCALE_CALLS)
+                    .chain(LOCALE_METHODS)
+                    .chain(&["__proto__", "prototype", "Intl"])
+                    .any(|name| name.ends_with(suffix))
+            }),
         Expression::UnaryExpression(op) => op.operator.is_typeof(),
         Expression::ConditionalExpression(c) => {
             literal_name(&c.consequent) && literal_name(&c.alternate)
@@ -184,23 +197,17 @@ fn known_name(expr: &Expression<'_>, names: &HashSet<ReferenceId>) -> bool {
     }
 }
 
-fn locale_call(name: &str) -> bool {
-    matches!(
-        name,
-        "toLocaleString" | "toLocaleDateString" | "toLocaleTimeString"
-    )
-}
+const LOCALE_CALLS: &[&str] = &["toLocaleString", "toLocaleDateString", "toLocaleTimeString"];
+const LOCALE_METHODS: &[&str] = &[
+    "localeCompare",
+    "toLocaleLowerCase",
+    "toLocaleUpperCase",
+    "formatToParts",
+    "formatRangeToParts",
+];
 
 fn locale_method(name: &str) -> bool {
-    locale_call(name)
-        || matches!(
-            name,
-            "localeCompare"
-                | "toLocaleLowerCase"
-                | "toLocaleUpperCase"
-                | "formatToParts"
-                | "formatRangeToParts"
-        )
+    LOCALE_CALLS.contains(&name) || LOCALE_METHODS.contains(&name)
 }
 
 /// The manifest records possible uses. Only a runtime dependency on the
@@ -253,7 +260,7 @@ fn intl_usage(src: &str, semantic: &Semantic<'_>, locals: &mut Locals) {
                     continue;
                 }
                 locals.uses_intl = true;
-                if !locale_call(name)
+                if !LOCALE_CALLS.contains(&name)
                     || !matches!(parent(), Some(AstKind::CallExpression(call))
                     if call.callee.get_inner_expression().span() == node.span())
                 {

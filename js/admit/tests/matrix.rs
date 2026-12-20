@@ -768,6 +768,26 @@ fn seeded_array_annotations_leave_runtime_keys_checked() {
 }
 
 #[test]
+fn template_members_require_a_safe_cooked_suffix() {
+    for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
+        let check = |src| admit_source(src, origin, Default::default());
+        let src = "a[`${name}Color`] = b?.[`${key}Variant`];";
+        let report = check(src);
+        assert!(report.passed(), "{origin:?} {report:?}");
+        for bad in [
+            r"a[`${name}\u0063tor`]",
+            "a[`${name}String`]",
+            "a[`Color${name}`]",
+            "a[tag`${name}Color`]",
+            "a[`${b[key]}Color`]",
+            "a[`${name}Color` && key]",
+        ] {
+            assert!(!check(bad).passed(), "{origin:?} {bad}");
+        }
+    }
+}
+
+#[test]
 fn seeded_numeric_indices() {
     let proven = [
         "function f(a, i) { if (typeof i === 'number') return a[i]; }",
