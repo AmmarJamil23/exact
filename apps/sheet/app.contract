@@ -57,7 +57,16 @@ component SheetApp:
   derive left = min(activeColumn, anchorColumn)
   derive right = max(activeColumn, anchorColumn)
   derive multiple = activeRow != anchorRow || activeColumn != anchorColumn
-  derive canApply = active.address != "" && !multiple && !pending(sheet) && applied < 128 && draft != active.source && !draft.includes("\t")
+  derive lines = draft.split("\n")
+  derive block = draft.endsWith("\n") ? lines.slice(0, lines.length - 1) : lines
+  derive width = match block.at(0) { case some(first) => first.split("\t").length, case none => 0 }
+  derive rectangular = block.every(line => line.split("\t").length == width)
+  derive last = readCell(sheet.rows, activeRow + block.length - 1, activeColumn + width - 1)
+  derive replacement = block.join("\n")
+  derive fits = rectangular && last.address != ""
+  derive existing = fits && last.address != active.address ? sheet.rows.slice(activeRow, activeRow + block.length).map(line => line.cells.slice(activeColumn, activeColumn + width).map(cell => cell.source).join("\t")).join("\n") : active.source
+  derive canApply = active.address != "" && !multiple && !pending(sheet) && applied < 128 && fits && replacement != existing
+  derive applyLabel = !fits || multiple ? "Apply" : last.address != active.address ? `Apply ${width * block.length} cells` : replacement == "" ? `Clear ${active.address}` : `Apply to ${active.address}`
   derive bytesThroughBottom = bytesAt(sheet.rows, bottom, right, showFormulas) - bytesAt(sheet.rows, bottom, left - 1, showFormulas)
   derive bytesAboveTop = bytesAt(sheet.rows, top - 1, right, showFormulas) - bytesAt(sheet.rows, top - 1, left - 1, showFormulas)
   derive tooLarge = bytesThroughBottom - bytesAboveTop - 1 > 65536
@@ -65,7 +74,7 @@ component SheetApp:
     draft = value
   action apply:
     if canApply:
-      revisions = revisions.slice(0, applied).concat([Edit(row=activeRow, column=activeColumn, text=draft)])
+      revisions = revisions.slice(0, applied).concat([Edit(row=activeRow, column=activeColumn, text=replacement)])
       applied = applied + 1
       focus("selection")
   action undo:
@@ -111,15 +120,16 @@ component SheetApp:
       preventDefault()
   view:
     column keydown=move width="100%" height="100%" padding=16 box-sizing="border-box" gap=10 background-color="light-dark(#f4f6f9, #171e28)":
+      head title=(applied == 0 ? "Sheet" : "Sheet — Unsaved changes")
       row height=36 align-items="center" gap=10 flex-shrink=0:
         column width=6 height=24 border-radius=3 background-color="light-dark(#3964bf, #94b7fc)"
         text "Sheet" font-size=23 font-weight=700 color="light-dark(#192f55, #e3edff)" flex=1
         if active.address != "":
           button (multiple ? "Copy range" : "Copy cell") press=copyCell disabled=(tooLarge || pending(sheet)) aria-keyshortcuts="Control+C" testId="copy" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#ffffff, #283447)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=108 height=32 font-size=14 font-weight=600
         button (showFormulas ? "Show values" : "Show formulas") press=toggle aria-keyshortcuts="F5" testId="toggle" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=136 height=32 font-size=14 font-weight=600
-      row height=34 align-items="center" gap=8 flex-shrink=0:
-        input value=draft input=typeValue placeholder="New value or formula" aria-label="New value or formula" maxlength=256 height=34 flex=1 min-width=0 testId="draft"
-        button (draft == "" ? `Clear ${active.address}` : `Apply to ${active.address}`) press=apply disabled=(!canApply) testId="apply" appearance="none" display="flex" align-items="center" justify-content="center" width=118 height=34 border-radius=5 font-size=14 font-weight=600 background-color=(canApply ? "light-dark(#244996, #b3d1ff)" : "light-dark(#e4ebf6, #283447)") color=(canApply ? "light-dark(#ffffff, #142540)" : "light-dark(#526384, #a3b1ca)")
+      row height=56 align-items="center" gap=8 flex-shrink=0:
+        textarea value=draft input=typeValue placeholder="Type a value or paste cells" aria-label="New value or formula" maxlength=256 height=56 flex=1 min-width=0 testId="draft"
+        button applyLabel press=apply disabled=(!canApply) testId="apply" appearance="none" display="flex" align-items="center" justify-content="center" width=118 height=34 border-radius=5 font-size=14 font-weight=600 background-color=(canApply ? "light-dark(#244996, #b3d1ff)" : "light-dark(#e4ebf6, #283447)") color=(canApply ? "light-dark(#ffffff, #142540)" : "light-dark(#526384, #a3b1ca)")
         button "Undo" press=undo disabled=(applied == 0 || pending(sheet)) testId="undo" aria-keyshortcuts="Control+Z" appearance="none" display="flex" align-items="center" justify-content="center" width=64 height=34 border-radius=5 font-size=14 font-weight=600 background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)"
         button "Redo" press=redo disabled=(applied == revisions.length || pending(sheet)) testId="redo" aria-keyshortcuts="Control+Y" appearance="none" display="flex" align-items="center" justify-content="center" width=64 height=34 border-radius=5 font-size=14 font-weight=600 background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)"
       if failed(input) || failed(sheet):
@@ -162,10 +172,14 @@ component SheetApp:
                   else:
                     text `${(bottom - top + 1) * (right - left + 1)} cells selected` font-size=14 color="light-dark(#445a78, #b7cbe5)"
               else:
-                if draft.includes("\t"):
-                  text "Enter one cell at a time. Remove tabs before applying." height=22 font-size=14 color="light-dark(#a33025, #ffafa9)"
+                if !fits:
+                  text (rectangular ? "The pasted cells extend past the table." : "Paste the same number of columns in each row.") height=22 font-size=14 color="light-dark(#a33025, #ffafa9)" testId="paste-error"
                 else:
                   if applied == 128:
                     text "128 edits. Undo or copy the table to keep your changes." height=22 font-size=14 color="light-dark(#a33025, #ffafa9)"
+                  elif last.address != active.address:
+                    row height=22 align-items="center" gap=10 flex-shrink=0:
+                      text (existing == replacement ? "Already matches" : "Paste into") font-size=14 color="light-dark(#445a78, #b7cbe5)"
+                      text `${active.address}:${last.address}` testId="destination" font-size=14 font-weight=700 color="light-dark(#254d92, #c5dcff)"
                   else:
                     text `${sheet.rows.length} ${sheet.rows.length == 1 ? "row" : "rows"}    /    ${sheet.columns.length} ${sheet.columns.length == 1 ? "column" : "columns"}    /    ${sheet.formulas} ${sheet.formulas == 1 ? "formula" : "formulas"}    /    ${applied == 0 ? "Local preview" : "Unsaved · Copy to keep"}` font-size=14 height=22 color="light-dark(#445a78, #b7cbe5)" testId="count" flex-shrink=0

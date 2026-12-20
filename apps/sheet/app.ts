@@ -116,12 +116,20 @@ export function calculate(input: string, edits: readonly Edit[]): Sheet {
     }
   }
   for (const edit of edits) {
-    const row = data.at(edit.row)
-    if (!row || edit.column < 0 || edit.column >= width || edit.text.length > 256 || /[\t\r\n\0]/.test(edit.text)) {
-      return empty("Choose one cell and enter a single value.")
+    const block = edit.text.split("\n").map(line => line.split("\t"))
+    const columns = block[0].length
+    if (edit.row < 0 || edit.column < 0 ||
+        edit.column + columns > width || edit.text.length > 256 || /[\r\0]/.test(edit.text) ||
+        block.some(row => row.length !== columns)) {
+      return empty("Choose a rectangle that fits in the table.")
     }
-    while (row.length < edit.column) row.push("")
-    row.splice(edit.column, 1, edit.text)
+    let index = edit.row
+    for (const cells of block) {
+      const row = data.at(index++)
+      if (!row) return empty("The pasted cells extend past the table.")
+      while (row.length < edit.column) row.push("")
+      row.splice(edit.column, columns, ...cells)
+    }
   }
   const columns = letters.slice(0, width).split("")
   const rows: Row[] = []

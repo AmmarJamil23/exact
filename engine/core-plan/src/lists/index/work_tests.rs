@@ -91,6 +91,15 @@ impl DerefMut for Positions {
 }
 
 impl super::SizeIndex {
+    pub fn replace_keys(
+        &mut self,
+        keys: Vec<super::Rc<str>>,
+        anchor: Option<&mut super::Anchor>,
+    ) -> Result<(), super::IndexError> {
+        self.replace_key_strs(keys.iter().map(super::Rc::as_ref), anchor)
+            .map(drop)
+    }
+
     /// Everything a membership change decides, for comparing two paths.
     pub(crate) fn fingerprint(&self) -> String {
         let rows: Vec<_> = (0..self.len())
@@ -231,10 +240,8 @@ fn capture_anchor_matches_prefix_bit_for_bit_in_one_tree_descent() {
 #[test]
 fn growing_either_end_keeps_the_membership_in_place() {
     let mut index = super::SizeIndex::new(44.).unwrap();
-    let key = super::Rc::from("old");
-    index
-        .replace_keys(vec![super::Rc::clone(&key)], None)
-        .unwrap();
+    index.replace_keys(vec!["old".into()], None).unwrap();
+    let key = index.members.get(0).unwrap().key.clone();
     let before = index.fingerprint();
     let owners = super::Rc::strong_count(&key);
     for push in [super::SizeIndex::push_back, super::SizeIndex::push_front] {
@@ -244,6 +251,10 @@ fn growing_either_end_keeps_the_membership_in_place() {
         index.rollback();
         assert_eq!(index.fingerprint(), before);
     }
+    index
+        .replace_keys(vec!["first".into(), "old".into()], None)
+        .unwrap();
+    assert!(super::Rc::ptr_eq(&key, &index.members.get(1).unwrap().key));
 }
 
 #[test]
@@ -321,4 +332,30 @@ fn journal_reuse_across_arm_disarm_rollback_and_window_pins() {
         .window_led(0., 90., [0., 0.], [Some("k10"), Some("k5")])
         .unwrap();
     assert_eq!(w2.segments, vec![0..3, 5..6, 10..11]);
+}
+
+#[test]
+fn trimming_a_burst_preserves_measurements_and_can_roll_back() {
+    let mut index = super::SizeIndex::new(24.).unwrap();
+    for i in 0..256 {
+        index.push_back(i.to_string().into()).unwrap();
+    }
+    let token = index.measurement_token_at(2).unwrap();
+    index.set_measured_height_at(2, token, 0.).unwrap();
+    let before = index.fingerprint();
+    index.arm();
+    for _ in 4..256 {
+        index.pop(false);
+    }
+    index.compact_after_trim().unwrap();
+    assert!(index.tree.base <= 16);
+    assert!(index.members.suffix.capacity() <= 16);
+    #[cfg(not(exact_core_no_std))]
+    assert!(index.members.positions.capacity() <= 32);
+    assert!(index.range_measured(2..3));
+    assert_eq!(index.measurement_token_at(2), Some(token));
+    index.pop(false);
+    assert_eq!(index.total_height(), 48.);
+    index.rollback();
+    assert_eq!(index.fingerprint(), before);
 }

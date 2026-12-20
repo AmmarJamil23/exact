@@ -180,7 +180,8 @@ fn sheet_options_require_a_distinct_stop_on_the_declared_sheet() {
     let home = builder.route("home", "/", None, false, false);
     let child = builder.route("sheet", "/sheet", Some(home), false, false);
     builder.set_route_presentation(child, RoutePresentation::Sheet, "300 large");
-    builder.route_sheet_options(child, "300", true);
+    builder.route_sheet_options(home, "", false, None, None);
+    builder.route_sheet_options(child, "300", true, Some(false), Some(true));
     let plan = builder.finish().unwrap();
     assert_eq!(Plan::decode(&plan.encode()).unwrap(), plan);
     assert!(matches!(
@@ -199,6 +200,18 @@ fn sheet_options_require_a_distinct_stop_on_the_declared_sheet() {
             })
         ));
     };
+    assert_eq!(plan.route_sheet_options.len(), 1);
+    let row = &plan.route_sheet_options[0];
+    assert_eq!(row.scroll_expands(), Some(false));
+    assert_eq!(row.width_follows(), Some(true));
+    for invalid in [3, u8::MAX] {
+        let mut scroll = plan.clone();
+        scroll.route_sheet_options[0].scroll_expands = invalid;
+        reject(scroll);
+        let mut width = plan.clone();
+        width.route_sheet_options[0].width_follows = invalid;
+        reject(width);
+    }
     let mut undeclared = plan.clone();
     undeclared.route_sheet_options[0].undimmed = plan.routes[1].name;
     reject(undeclared);

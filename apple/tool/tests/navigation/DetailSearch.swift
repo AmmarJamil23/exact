@@ -280,7 +280,8 @@ private final class EdgeChange {
 
 @MainActor private func checkPaneEdges(_ host: SessionView, _ results: UIView) {
   let window = UIWindow(frame: host.bounds)
-  host.owner.view = host
+  // Keep the two-column viewport when UIKit sizes the tab to fit the device.
+  host.owner.view.addSubview(host)
   let tabs = UITabBarController()
   window.rootViewController = tabs
   tabs.viewControllers = [host.owner]
@@ -301,7 +302,6 @@ private final class EdgeChange {
     tabs.viewControllers = []
     window.rootViewController = nil
     host.removeFromSuperview()
-    host.owner.view = nil
   }
   func drain() {
     var finished = false
@@ -327,12 +327,7 @@ private final class EdgeChange {
   reportTabOwners(host, tabs)
   precondition(host.reports.isEmpty, "sidebar callback reentered layout")
   drain()
-  let expected: [UInt32]
-  if #available(iOS 27.1, *) {
-    expected = [20, 30]
-  } else {
-    expected = [20]
-  }
+  let expected: [UInt32] = if #available(iOS 27.1, *) { [20, 30] } else { [20] }
   precondition(host.reports.sorted() == expected, "sidebar skipped a mounted pane")
   host.reports.removeAll()
   reportTabOwners(host, UITabBarController())
@@ -372,7 +367,7 @@ private final class EdgeChange {
 
   // Keep the old controller in the window while another view takes its slot.
   host.reports.removeAll()
-  reportArrangedOwners(host)
+  (objc_getAssociatedObject(pane.view!, EdgeChange.key) as? EdgeChange)?.send()
   host.views[30] = UIView()
   drain()
   precondition(!host.reports.contains(30), "a replaced pane reported its old safe area")

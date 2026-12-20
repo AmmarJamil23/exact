@@ -31,6 +31,7 @@ fn seeded_contract_history_preserves_messages_and_keyboard_selection() {
         })
         .collect::<Vec<_>>();
     let mut app = open(&serde_json::json!({"messages": entries}).to_string());
+    assert_eq!(app.host.title(), Some("Chat history"));
     assert_eq!(app.host.text("body").as_deref(), Some("海 0\n🥭"));
     assert!(app.host.presented().unwrap().controls.len() < 40);
     for (key, index) in [

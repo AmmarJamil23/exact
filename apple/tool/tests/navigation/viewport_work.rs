@@ -793,6 +793,8 @@ fn duo_sheet_detents_follow_the_live_presentation() -> Result<()> {
                 &state["sheetContentFrame"],
             );
             assert_eq!(state["edgeAttached"], true);
+            assert_eq!(state["scrollExpands"], !custom);
+            assert_eq!(state["widthFollows"], custom);
             if custom {
                 // UIKit adds the window band to the detent. The floating page can
                 // have a smaller local inset and a transform in window coordinates.
@@ -832,8 +834,22 @@ fn duo_sheet_detents_follow_the_live_presentation() -> Result<()> {
                 &state["stack"]["contentFrame"],
             );
         }
-        if matches!(index, 2 | 3 | 5) {
-            assert!(labels.iter().any(|l| l["text"] == "Presses behind 1"));
+        let expect = |id: &str, text: &str| {
+            let found = labels.iter().find(|l| l["testId"] == id);
+            assert_eq!(
+                found.and_then(|l| l["text"].as_str()),
+                Some(text),
+                "step {index}: {id}"
+            );
+        };
+        if custom {
+            expect("sheet-detents-selected", "300");
+            expect("sheet-detents-300-tall-verdict", "holds");
+        } else if index == 4 {
+            expect("sheet-detents-medium-selected", "medium");
+        }
+        if index != 4 {
+            expect("sheet-detents-taps", if index < 2 { "0" } else { "1" });
         }
     }
     Ok(())

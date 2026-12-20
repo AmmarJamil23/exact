@@ -214,16 +214,21 @@ impl Lowerer<'_> {
             self.b.set_route_presentation(id, presentation, detents);
             let mut undimmed = "";
             let mut edge_attached = false;
+            let mut scroll_expands = None;
+            let mut width_follows = None;
             for field in &row.fields {
                 match (field.name.as_str(), &field.value) {
                     ("undimmed", Expr::Str(stop, _)) => undimmed = stop,
                     ("edgeAttached", Expr::Bool(edge, _)) => edge_attached = *edge,
+                    ("scrollExpands", Expr::Bool(expand, _)) => scroll_expands = Some(*expand),
+                    ("widthFollowsPreferredContentSize", Expr::Bool(follow, _)) => {
+                        width_follows = Some(*follow)
+                    }
                     _ => {}
                 }
             }
-            if !undimmed.is_empty() || edge_attached {
-                self.b.route_sheet_options(id, undimmed, edge_attached);
-            }
+            self.b
+                .route_sheet_options(id, undimmed, edge_attached, scroll_expands, width_follows);
             if row.split {
                 let width = row
                     .fields
@@ -596,7 +601,7 @@ fn route_policy(
             // Checked by types (`pages=`, `width=`, `minWidth=`, `minPane=`, `maxPane=`,
             // `empty=`, `pending=`, `window=`, `detents=`) or `scroll=`.
             (
-                "pages" | "scroll" | "detents" | "sizing" | "undimmed" | "edgeAttached" | "width" | "minWidth" | "minPane" | "maxPane"
+                "pages" | "scroll" | "detents" | "sizing" | "undimmed" | "edgeAttached" | "scrollExpands" | "widthFollowsPreferredContentSize" | "width" | "minWidth" | "minPane" | "maxPane"
                 | "empty" | "pending" | "window",
                 _,
             ) => {
@@ -606,7 +611,7 @@ fn route_policy(
             ("activate", _) => "`activate` is a word: idle, never or interaction".to_owned(),
             ("paint", _) => "`paint` is a word: settled or boot".to_owned(),
             (other, _) => format!(
-                "a route has no field `{other}`: it takes `render=`, `activate=`, `paint=`, `pages=`, `scroll=`, `detents=`, `sizing=`, `undimmed=`, `edgeAttached=`, `width=`, `minWidth=`, `minPane=`, `maxPane=`, `empty=`, `pending=`, or `window=`"
+                "a route has no field `{other}`: it takes `render=`, `activate=`, `paint=`, `pages=`, `scroll=`, `detents=`, `sizing=`, `undimmed=`, `edgeAttached=`, `scrollExpands=`, `widthFollowsPreferredContentSize=`, `width=`, `minWidth=`, `minPane=`, `maxPane=`, `empty=`, `pending=`, or `window=`"
             ),
         };
         return err(

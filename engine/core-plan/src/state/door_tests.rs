@@ -676,3 +676,40 @@ fn installing_the_first_ticket_and_sample_allocates_nothing() {
     assert!(book.is_current(1));
     assert_eq!(count, 0);
 }
+
+#[test]
+fn unchanged_geometry_reuses_the_mounted_target_without_allocating() {
+    let plan = contract::compile(
+        r#"type Box = { generation: number }
+component App
+  resource box = exactGeometry("card") as shape Box
+  view
+    view id="card" width=120 height=60
+      text `${box.generation}`
+"#,
+    )
+    .unwrap();
+    let links = crate::Links {
+        data: Some(const { &crate::SOURCES.with_geometry() }),
+        ..crate::DYNAMIC
+    };
+    let mut session = boot_selected(
+        &plan,
+        1,
+        Constraints::new(120 * 64, 60 * 64),
+        "/",
+        0.,
+        links,
+    )
+    .unwrap();
+    assert!(session.reads_geometry());
+    let mut host = exact_core::HostPublication::default();
+    let mut prepare = || {
+        host.changed(false);
+        session
+            .prepare_geometry(&mut host, || (Default::default(), None, false))
+            .unwrap();
+    };
+    prepare();
+    assert_eq!(work_tests::allocations(prepare), 0);
+}

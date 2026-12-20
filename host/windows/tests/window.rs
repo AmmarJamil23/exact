@@ -839,10 +839,38 @@ mod entry {
         Display::with_calls(plan, App, (360, 200), 96, || {}).unwrap();
     }
     #[test]
+    fn seeded_textarea_preserves_rows_and_rejects_invalid_replacements() {
+        let source = SOURCE.replace("input value", "textarea value");
+        let plan = contract::compile(&source).unwrap();
+        let mut display = Display::with_calls(plan, App, (360, 200), 96, || {}).unwrap();
+        let show = |f, _| Ok(f);
+        display.dispatch(Expose, show).unwrap();
+        let (face, shown) = display.input_face().unwrap();
+        assert!(face.multiline);
+        let targets = display.targets();
+        let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+        let edit = draft.replace(0..0, "青\t3\n🦊\t4").unwrap().unwrap();
+        for text in ["\0".to_owned(), "\r".to_owned(), "🦊".repeat(41)] {
+            let mut invalid = edit.clone();
+            invalid.inserted = text;
+            assert!(display.deliver(targets.edit(invalid), show).is_err());
+            assert_eq!(display.host.field_text(face.field.node), "");
+        }
+        display.deliver(targets.edit(edit), show).unwrap();
+        assert_eq!(display.host.field_text(face.field.node), "青\t3\n🦊\t4");
+        let edit = draft.replace(3..4, "\n茶\n").unwrap().unwrap();
+        display.deliver(targets.edit(edit), show).unwrap();
+        assert_eq!(display.host.field_text(face.field.node), "青\t3\n茶\n🦊\t4");
+    }
+
+    #[test]
     fn seeded_persistent_input_rejects_other_writers_and_unstable_mounts() {
         let input = SOURCE.lines().find(|s| s.contains("input value")).unwrap();
         for invalid in [
-            SOURCE.replace("input value", "textarea value"),
+            SOURCE.replace("input value", "textarea value").replace(
+                "state query = \"\"",
+                "state base = \"sea\"\n  state query = base.toLowerCase()",
+            ),
             SOURCE.replace("query = value", "query = value.toLowerCase()"),
             SOURCE.replace("query = value", "query = value\n    query = \"other\""),
             SOURCE

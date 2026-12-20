@@ -300,10 +300,12 @@ component DetentScreen:
       scroll id="sheet-detents-root" testId="sheet-detents-scroll" flex=1 min-height=0:
         column padding=16 gap=12:
           button "Press behind the sheet" press=countTap buttonStyle="bordered" testId="sheet-detents-behind"
-          text `Presses behind ${taps}` testId="sheet-detents-taps"
+          row gap=6:
+            text "Presses behind"
+            text `${taps}` testId="sheet-detents-taps"
           button "Open the 300 / large sheet" press=custom buttonStyle="filled" testId="sheet-detents-open"
           button "Open the medium / large sheet" press=medium buttonStyle="filled" testId="sheet-detents-open-medium"
-          text "At 300 points, try the button above. Choose Large to block the page. Drag back down to use it again."
+          text "Swipe up inside each sheet. At 300 points the content scrolls first. At Medium the sheet can grow first."
           RootChecks(name="sheet-detents", box=box, chain=chain)
 
 type DockedKeyboard = { occupancy: Frame? }
@@ -343,6 +345,9 @@ component DetentSheet:
   derive chain = custom ? customChain : mediumChain
   derive safe = insets(entries(chain).at(0))
   derive docked = dockedHeight(box)
+  derive window = insets(entries(chain).filter(b => related(b, "window")).at(0))
+  derive page = match box.ownerSize { case some(size) => size.height, case none => 0 }
+  derive stop = page - values(window).bottom
   derive actual = distances(Reading(frame=box.frame, ownerSize=box.ownerSize))
   derive height = match box.frame { case some(f) => f.height, case none => 0 }
   view:
@@ -360,3 +365,20 @@ component DetentSheet:
             text `Controller  ${reading(safe)}` testId=`${name}-band`
             text `Docked keyboard  ${round(docked * 10) / 10}` testId=`${name}-keyboard`
             EdgeChecks(prefix=`${name}-root`, label="Content edges", actual=actual, reference=sheetEdges(safe, docked))
+          column gap=8 padding-top=8:
+            text "Sheet position" font-weight=600
+            row gap=6:
+              text "Requested stop"
+              text selected testId=(custom ? "sheet-detents-selected" : "sheet-detents-medium-selected")
+            text `Controller height ${round(page * 10) / 10}`
+            if available(window):
+              text `Window bottom inset ${round(values(window).bottom * 10) / 10}`
+              if custom:
+                row gap=6:
+                  text "At the 300-point stop"
+                  text (compare(stop, 300) == "holds" ? "holds" : "away") testId="sheet-detents-300-tall-verdict"
+              text "The controller includes the window’s bottom inset. Its own inset can be smaller." color="-exact-secondary-label"
+          column gap=8 padding-top=8:
+            text "Try the grabber" font-weight=600
+            text (custom ? "Drag the grabber up to expand. Drag back to 300 and tap the counter behind the sheet." : "Drag the grabber between Medium and Large. The sheet blocks the counter at both heights.")
+            text "The requested stop changes only when you press a height button." color="-exact-secondary-label"

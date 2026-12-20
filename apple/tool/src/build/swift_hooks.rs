@@ -403,7 +403,7 @@ pub(super) struct SwiftHooks {
     pub route_sheet_sizes: Vec<exact_plan::RouteSheetSizesRow>,
     pub route_detents: Vec<(u32, Vec<String>)>,
     pub selected_stop: bool,
-    pub sheet_options: Vec<(u32, Option<String>, bool)>,
+    pub sheet_options: Vec<(exact_plan::RouteSheetOptionsRow, Option<String>)>,
     pub window_split_acceptance: bool,
     pub tier2_text: bool,
     pub tier2_stress_lab: bool,

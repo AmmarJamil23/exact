@@ -160,7 +160,7 @@ pub type AudioFiles = Arc<HashMap<String, AudioFile>>;
 /// The packaged application supplies both the provider and its allowed sources.
 pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     const NAMES: &'static [&'static str];
-    /// The embedding presents one permanent, single-line native input.
+    /// The embedding presents one permanent native input or textarea.
     #[cfg(feature = "fields")]
     const SINGLE_INPUT: bool = false;
     /// Route Windows play, pause, toggle, previous and next commands to this audio window.

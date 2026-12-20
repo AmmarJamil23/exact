@@ -145,6 +145,20 @@ fn length_end(css: &str) -> LengthEnd {
     LengthEnd::Invalid
 }
 
+pub(crate) fn length_template(shape: &str) -> Option<Cow<'_, str>> {
+    // The parser can fold the sample to a single length. The page writes
+    // the original expression, so its final delimiter must survive too.
+    if !matches!(length_end(shape), LengthEnd::Boundary) {
+        return None;
+    }
+    if !shape.contains("-exact-") {
+        return Some(Cow::Borrowed(shape));
+    }
+    let mut css = String::with_capacity(shape.len());
+    exact_kernel_style::style::env::browser_css_text(shape, &mut css);
+    Some(Cow::Owned(css))
+}
+
 fn comparison_css(
     plan: &crate::plan::Plan,
     id: StyleId,

@@ -17,7 +17,7 @@ routes nav:
     sheet-page "/safe-areas/sheet-page":
       page-cover "/safe-areas/sheet-page/sheet" modal sizing="page" detents="large"
     sheet-detents "/safe-areas/sheet-detents":
-      custom-cover "/safe-areas/sheet-detents/sheet" modal detents="300 large" undimmed="300" edgeAttached=true
+      custom-cover "/safe-areas/sheet-detents/sheet" modal detents="300 large" undimmed="300" edgeAttached=true scrollExpands=false widthFollowsPreferredContentSize=true
       medium-cover "/safe-areas/sheet-detents/medium" modal detents="medium large" edgeAttached=true
     sheet-form "/safe-areas/sheet-form":
       form-cover "/safe-areas/sheet-form/sheet" modal sizing="form"

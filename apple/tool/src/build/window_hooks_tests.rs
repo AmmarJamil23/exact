@@ -903,7 +903,56 @@ component App:
         .replace(r#" undimmed="300""#, "")
         .replace(" edgeAttached=true", "");
     assert!(!render(&plain, true).contains("func routeSheetOptions("));
+    assert!(!emitted.contains("prefersScrollingExpandsWhenScrolledToEdge"));
+    assert!(!emitted.contains("widthFollowsPreferredContentSizeWhenEdgeAttached"));
+
+    let scroll = plain.replace("modal detents", "modal scrollExpands=false detents");
+    let first = render(&scroll, true);
+    assert_eq!(
+        first
+            .matches("sheet.prefersScrollingExpandsWhenScrolledToEdge = false")
+            .count(),
+        2
+    );
+    assert!(!first.contains("func reportSheetInteraction("));
+    assert!(!first.contains("widthFollowsPreferredContentSizeWhenEdgeAttached"));
+    assert!(!render(&scroll, false).contains("func routeSheetOptions("));
+
+    let attached = source.replace(
+        "edgeAttached=true",
+        "edgeAttached=true widthFollowsPreferredContentSize=true scrollExpands=true",
+    );
+    let enabled = render(&attached, true);
+    assert_eq!(
+        enabled
+            .matches("sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = true")
+            .count(),
+        2
+    );
+    assert_eq!(
+        enabled
+            .matches("sheet.prefersScrollingExpandsWhenScrolledToEdge = true")
+            .count(),
+        2
+    );
+    let disabled = render(
+        &attached.replace("ContentSize=true", "ContentSize=false"),
+        true,
+    );
+    assert!(disabled.contains("sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = false"));
     for invalid in [
+        scroll.replace("scrollExpands=false", r#"scrollExpands="false""#),
+        attached.replace(
+            "widthFollowsPreferredContentSize=true",
+            "widthFollowsPreferredContentSize=1",
+        ),
+        scroll
+            .replace(
+                "modal scrollExpands=false",
+                "fullscreen scrollExpands=false",
+            )
+            .replace(r#" detents="large 300""#, "")
+            .replace(r#" detents="medium,large""#, ""),
         source.replace("large 300", "large"),
         source.replace("large 300", "300,300"),
         source.replace(r#"undimmed="300""#, "undimmed=300"),

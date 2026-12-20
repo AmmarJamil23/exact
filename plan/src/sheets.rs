@@ -1,5 +1,21 @@
 use crate::{Plan, PlanError, RoutePresentation};
 
+impl crate::RouteSheetOptionsRow {
+    /// Whether a scroll toward the top should expand the sheet first.
+    pub fn scroll_expands(&self) -> Option<bool> {
+        Self::preference(self.scroll_expands)
+    }
+
+    /// Whether an edge-attached sheet follows the controller’s preferred width.
+    pub fn width_follows(&self) -> Option<bool> {
+        Self::preference(self.width_follows)
+    }
+
+    fn preference(value: u8) -> Option<bool> {
+        (value != 0).then_some(value == 2)
+    }
+}
+
 impl Plan {
     /// The authored order is stable even when the host sorts the stops by height.
     pub fn sheet_stops(&self, route: &crate::RoutesRow) -> impl Iterator<Item = &str> {
@@ -57,11 +73,15 @@ impl Plan {
                 matches!(
                     r.presentation,
                     RoutePresentation::Sheet | RoutePresentation::ModalOnCompact
-                ) && (if limit.is_empty() {
-                    options.edge_attached
-                } else {
-                    self.sheet_stop(r, limit).is_some()
-                })
+                ) && options.scroll_expands <= 2
+                    && options.width_follows <= 2
+                    && if limit.is_empty() {
+                        options.edge_attached
+                            || options.scroll_expands != 0
+                            || options.width_follows != 0
+                    } else {
+                        self.sheet_stop(r, limit).is_some()
+                    }
             });
             if !valid
                 || (i > 0 && self.route_sheet_options[i - 1].route.0 >= slot)

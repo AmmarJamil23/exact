@@ -178,12 +178,12 @@ fn inspect(
     if plan.type_(state.ty).kind != TypeKind::String {
         return Err("bind the field to a string".into());
     }
-    if !multiline {
-        if let Some(id) = direct(plan.code(state.init), Opcode::Str) {
-            check_input(plan.str(exact_plan::StrId(id)))?;
-        } else {
+    match direct(plan.code(state.init), Opcode::Str) {
+        Some(id) if !multiline => check_input(plan.str(exact_plan::StrId(id)))?,
+        None if !multiline || matches!(surface, Surface::Display) => {
             computed_inputs.push(plan.str(state.name).to_owned());
         }
+        _ => {}
     }
     if read_only {
         return Ok(Some(slot));
@@ -285,7 +285,7 @@ pub(crate) fn single(plan: &Plan) -> Result<(), String> {
         .nodes
         .iter()
         .filter(|n| n.node_type == NodeType::TextInput as u8);
-    let node = fields.next().ok_or("include one single-line input")?;
+    let node = fields.next().ok_or("include one input or textarea")?;
     if fields.next().is_some() || node.arm.is_some() || node.handlers.len != 1 {
         return Err("use one permanent input with only an input action".into());
     }

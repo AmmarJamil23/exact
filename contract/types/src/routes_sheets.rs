@@ -2,10 +2,15 @@ use super::*;
 
 pub(super) fn check(row: &contract_syntax::RouteDecl) -> Result<(), TypeError> {
     for field in &row.fields {
-        if matches!(field.name.as_str(), "undimmed" | "edgeAttached") {
-            let valid = match (field.name.as_str(), &field.value) {
-                ("edgeAttached", Expr::Bool(_, _)) => true,
-                ("undimmed", Expr::Str(stop, _)) if !stop.is_empty() =>
+        let name = field.name.as_str();
+        let boolean = matches!(
+            name,
+            "edgeAttached" | "scrollExpands" | "widthFollowsPreferredContentSize"
+        );
+        if boolean || name == "undimmed" {
+            let valid = match &field.value {
+                Expr::Bool(_, _) => boolean,
+                Expr::Str(stop, _) if !boolean && !stop.is_empty() =>
                     row.fields.iter().any(|f| f.name == "detents" && matches!(&f.value, Expr::Str(raw, _)
                         if raw.split(|c: char| c == ',' || c.is_ascii_whitespace()).filter(|w| *w == stop).count() == 1)),
                 _ => false,
@@ -18,7 +23,16 @@ pub(super) fn check(row: &contract_syntax::RouteDecl) -> Result<(), TypeError> {
                     Some("modal" | "modal-on-compact")
                 )
             {
-                return err("route-sheet-options", format!("use a unique declared detent for undimmed and a boolean for edgeAttached on modal or modal-on-compact routes (route {})", row.name),field.span);
+                let value = if boolean {
+                    "a boolean"
+                } else {
+                    "a unique declared detent"
+                };
+                return err(
+                    "route-sheet-options",
+                    format!("use {value} for `{name}` on a modal or modal-on-compact route (route `{}`)", row.name),
+                    field.span,
+                );
             }
         }
         if field.name == "sizing" {

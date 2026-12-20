@@ -818,8 +818,14 @@ fn burst_trim_releases_both_window_buffers() {
     let plan = contract::compile(DOC).unwrap();
     let mut s = crate::boot(&plan, 1, Constraints::new(120 * 64, 96 * 64)).unwrap();
     let id = s.target("list").unwrap();
-    for range in [0..16, -320..16, -320..336, -4..336, -4..20] {
+    for range in [0..16, -320..16, -320..336, -8..336, -8..24, -4..24, -4..20] {
         s.action(ActionsId(0), &[numbers(range)]).unwrap();
+        let list = s.list(id).unwrap();
+        let index = list.index.borrow();
+        assert_eq!(index.len(), list.len());
+        for i in 0..list.len() {
+            assert_eq!(index.position(&list.row(i).identity), Some(i));
+        }
     }
     let list = s.list(id).unwrap();
     assert_eq!(list.len(), 24);

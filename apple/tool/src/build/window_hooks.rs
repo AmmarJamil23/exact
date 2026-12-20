@@ -132,17 +132,32 @@ pub(super) fn emit_sheet_options(out: &mut String, hooks: &super::SwiftHooks) {
         return;
     }
     out.push_str("@MainActor func routeSheetOptions(_ view: SessionView, _ route: UInt32, _ sheet: UISheetPresentationController) {\n  switch route {\n");
-    for (route, limit, edge) in &hooks.sheet_options {
+    for (row, limit) in &hooks.sheet_options {
+        let route = row.route.0 + 1;
         let _ = writeln!(out, "  case {route}:");
-        if *edge {
+        if row.edge_attached {
             out.push_str("    sheet.prefersEdgeAttachedInCompactHeight = true\n");
+        }
+        for (property, preference) in [
+            (
+                "prefersScrollingExpandsWhenScrolledToEdge",
+                row.scroll_expands(),
+            ),
+            (
+                "widthFollowsPreferredContentSizeWhenEdgeAttached",
+                row.width_follows(),
+            ),
+        ] {
+            if let Some(value) = preference {
+                let _ = writeln!(out, "    sheet.{property} = {value}");
+            }
         }
         if let Some(id) = limit {
             let _ = writeln!(out, "    sheet.largestUndimmedDetentIdentifier = {id}");
         }
     }
     out.push_str("  default: break\n  }\n}\n");
-    if hooks.sheet_options.iter().any(|(_, id, _)| id.is_some()) {
+    if hooks.sheet_options.iter().any(|(_, id)| id.is_some()) {
         out.push_str(r#"@MainActor func reportSheetInteraction(_ view: SessionView, _ root: ExactSceneEntry, _ sheet: UISheetPresentationController) -> Int32 {
   guard let limit = sheet.largestUndimmedDetentIdentifier,
     let generation = view.snapshot?.node(root.node)?.generation, let session = view.session
@@ -159,7 +174,9 @@ pub(super) fn emit_sheet_options(out: &mut String, hooks: &super::SwiftHooks) {
     }
 }
 
-pub(super) fn sheet_options(plan: &exact_plan::Plan) -> Vec<(u32, Option<String>, bool)> {
+pub(super) fn sheet_options(
+    plan: &exact_plan::Plan,
+) -> Vec<(exact_plan::RouteSheetOptionsRow, Option<String>)> {
     plan.route_sheet_options
         .iter()
         .map(|o| {
@@ -168,7 +185,7 @@ pub(super) fn sheet_options(plan: &exact_plan::Plan) -> Vec<(u32, Option<String>
             let id = plan
                 .sheet_stop(&plan.routes[o.route.0 as usize], stop)
                 .and_then(|i| Some(identifier(Detent::parse(stop)?, route, i)));
-            (route, id, o.edge_attached)
+            (o.clone(), id)
         })
         .collect()
 }

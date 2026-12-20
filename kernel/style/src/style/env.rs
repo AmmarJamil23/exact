@@ -880,7 +880,12 @@ pub fn browser_css(c: super::Comparison, out: &mut String) {
         return;
     }
     let text = out.split_off(start);
-    let mut input = cssparser::ParserInput::new(&text);
+    browser_css_text(&text, out);
+}
+
+/// Map layout regions to safe-area insets in a checked CSS length or template.
+pub fn browser_css_text(text: &str, out: &mut String) {
+    let mut input = cssparser::ParserInput::new(text);
     rename_regions(&mut cssparser::Parser::new(&mut input), out);
 }
 

@@ -1280,11 +1280,13 @@
     },
     {
       "name": "route_sheet_options", "format_extension": true, "component_extension": true,
-      "_comment": "LLP 1212 D3. Largest undimmed detent and compact height edge attachment.",
+      "_comment": "LLP 1212 D3. Largest undimmed stop, edge attachment and sheet preferences. Each preference is 0 for the system default, 1 for false or 2 for true.",
       "fields": [
         {"name": "route", "codec": "idx:routes"},
         {"name": "undimmed", "codec": "str"},
-        {"name": "edge_attached", "codec": "bool"}
+        {"name": "edge_attached", "codec": "bool"},
+        {"name": "scroll_expands", "codec": "u8"},
+        {"name": "width_follows", "codec": "u8"}
       ]
     }
   ],
