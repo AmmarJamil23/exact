@@ -576,10 +576,8 @@ fn list_free_release_route_keeps_its_bytes_and_development_can_open_detail() {
             assert_eq!(result.exit_code, 0, "{:?}", result.findings);
         }
         let detail = std::fs::read_to_string(two.join("detail/index.html")).unwrap();
-        assert!(
-            detail.contains("--exact-separator"),
-            "detail omitted the grouped sheet"
-        );
+        assert!(detail.contains("--exact-separator"));
+        assert!(!detail.contains(":has(~"), "fixed rows scan later siblings");
         let files = |dir: &Path| {
             std::fs::read_dir(dir)
                 .unwrap()

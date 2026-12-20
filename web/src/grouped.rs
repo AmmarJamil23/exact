@@ -387,11 +387,14 @@ pub(crate) fn document_sheet(
 }
 
 fn stylesheet(plan: &Plan) -> String {
-    let styles = plan
-        .nodes
-        .iter()
-        .filter(|n| crate::regions::included(plan, n.parent, n.arm))
-        .flat_map(|n| n.bindings.iter())
+    let nodes = || {
+        plan.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| crate::regions::included(plan, n.parent, n.arm))
+    };
+    let styles = nodes()
+        .flat_map(|(_, n)| n.bindings.iter())
         .map(|id| plan.binding(id))
         .filter(|b| is_prop(b, PropId::ListStyle))
         .map(|b| {
@@ -429,14 +432,16 @@ fn stylesheet(plan: &Plan) -> String {
         return css;
     }
     let row = format!("{card}>[{ROW}]");
-    let mut eligible =
-        format!("{row}{shown}:not([{ROW}~=bottom],[aria-hidden=true]):has(~{shown})");
-    let included = |n: &exact_plan::NodesRow| crate::regions::included(plan, n.parent, n.arm);
-    if plan.nodes.iter().any(|n| {
-        included(&n)
-            && parent(plan, n.parent, n.arm).is_some_and(|p| cards.contains(&p))
-            && top(plan, &n)
-    }) {
+    let children = || {
+        nodes().filter(|(_, n)| parent(plan, n.parent, n.arm).is_some_and(|p| cards.contains(&p)))
+    };
+    let mut eligible = format!("{row}{shown}:not([{ROW}~=bottom],[aria-hidden=true])");
+    if children().any(|(_, n)| visibility(plan, &n).1) {
+        write!(eligible, ":has(~{shown})").unwrap();
+    } else {
+        eligible.push_str(":not(:last-child)");
+    }
+    if children().any(|(_, n)| top(plan, &n)) {
         let skip = (0..=LOOK_PAST).map(|n| {
             format!(r#"{}+{shown}:is([{ROW}~=top],:not([{ROW}]):is([style*="border-top-width:"],[style*="border-top-style:"]))"#, format!("+{hidden}").repeat(n))
         }).collect::<Vec<_>>().join(",");
@@ -446,11 +451,7 @@ fn stylesheet(plan: &Plan) -> String {
     for (dir, x, sign) in [("ltr", 0, 1), ("rtl", 100, -1)] {
         write!(css, ":where([dir={dir}],[dir=auto]:dir({dir})){{--exact-separator-origin:{x}%;--exact-separator-sign:{sign}}}").unwrap();
     }
-    if plan
-        .nodes
-        .iter()
-        .any(|n| included(&n) && crate::mode::style(plan, &n, StyleId::Direction).is_some())
-    {
+    if nodes().any(|(_, n)| crate::mode::style(plan, &n, StyleId::Direction).is_some()) {
         for (dir, x, sign) in [("ltr", 0, 1), ("rtl", 100, -1)] {
             write!(css, ":where([style^='direction:{dir};'],[style*=';direction:{dir};']){{--exact-separator-origin:{x}%;--exact-separator-sign:{sign}}}").unwrap();
         }
@@ -467,10 +468,7 @@ fn stylesheet(plan: &Plan) -> String {
     ).unwrap();
 
     let mut offsets = false;
-    for (site, node) in plan.nodes.iter().enumerate() {
-        if !included(&node) {
-            continue;
-        }
+    for (site, node) in nodes() {
         if marked(plan, &node) {
             if let Some(value) = padding_bottom(plan, &node).filter(|value| !value.is_empty()) {
                 if !offsets {
