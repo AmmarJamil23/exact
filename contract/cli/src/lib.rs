@@ -120,7 +120,7 @@ pub mod terminal;
 mod typescript;
 mod vnext;
 pub mod watch;
-pub use contract_lower::vocab::collection_edge_refusal;
+pub use contract_lower::vocab::{collection_edge_refusal, IOS_SELECTION_CHANGE};
 use contract_lower::CaptureSites;
 pub use contract_lower::ComponentTier;
 pub use contract_types::strings::Strings;

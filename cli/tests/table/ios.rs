@@ -339,3 +339,30 @@ test "absent":
         "{rows:?}"
     );
 }
+
+#[test]
+fn selection_refusal_locates_only_the_unsupported_handlers() {
+    let source = r#"component Notes:
+  state selected = 0
+  action moved(e: InputEvent):
+    selected = e.selectionStart
+  view:
+    column:
+      input aria-label="Title" selectionchange=moved
+      textarea aria-label="Draft" selectionchange=moved
+      input aria-label="Tag" selectionchange=moved
+"#;
+    let check = |app: &str| run("exact check ios", &[("app.contract", app.as_bytes())]).0;
+    let out = check(source);
+    let key = "handlers.selectionchange-target";
+    assert_eq!(
+        finding_sites(&out, key),
+        [("app.contract", 7), ("app.contract", 9)]
+    );
+    let error = finding(&out, key).unwrap();
+    let range = error.range.as_ref().unwrap();
+    assert_eq!(&source[range.start..range.end], "selectionchange");
+    assert!(error.expected.as_deref().unwrap().contains("textarea"));
+    let fixed = check(&source.replace("input aria-label", "textarea aria-label"));
+    assert_eq!(fixed.exit_code, 0, "{:?}", fixed.findings);
+}

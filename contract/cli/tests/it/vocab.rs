@@ -135,6 +135,10 @@ fn a_handler_leads_with_the_action_it_calls() {
     );
     // A record that depends on the element (a field's `InputEvent`) is no one signature.
     let out = stdout(&vocab(&["selectionchange"]));
+    assert!(
+        out.contains("On iOS") && out.contains("multiline `textarea`"),
+        "{out}"
+    );
     assert!(!out.contains("`selectionchange=act` calls"), "{out}");
 }
 
