@@ -1,5 +1,5 @@
-# One-off verification for #4492. Leave this file out of the merge.
-name: Measure Mac window sizes
+# One-off verification for #2522. Leave this file out of the merge.
+name: Trace the Fieldbook divider
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
 permissions: {}
 
 jobs:
-  sizes:
+  divider:
     if: github.repository == 'expo/exact'
     runs-on: macos-26
     timeout-minutes: 90
@@ -49,12 +49,13 @@ jobs:
           no-cache: true
       - name: Prepare Exact’s TypeScript tools
         run: bash "$RUNNER_TEMP/checks/ts-tools.sh"
-      - name: Open, resize and restore Settings
-        run: python3 "$RUNNER_TEMP/checks/sizes.py"
-      - name: Keep the release apps and measurements
+      - name: Run the workspace and divider exercises
+        run: python3 "$RUNNER_TEMP/checks/trace_divider.py"
+      - name: Keep completed measurements and release apps
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: sizes
+          name: divider
           path: ${{ runner.temp }}/results
           if-no-files-found: error
           retention-days: 3
