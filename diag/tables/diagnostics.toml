@@ -549,11 +549,10 @@ class = "finding"
 severity = "error"
 title = "Verification coverage is incomplete"
 rule = """
-`exact verify` reports `incomplete` and exits non-zero whenever one or more
-in-scope facts or authored properties remain `unknown` (LLP 1194 D2.1).
-Each open claim names the obligation that would decide it — such as raising
-walk depth/state bounds or narrowing unbounded state iterations. Satisfy the
-named obligations and rerun `exact verify`.
+`exact verify` exits nonzero for incomplete coverage (LLP 1194 D2.1). Resolve each
+unknown, for example by raising walk depth or bounding a list, then rerun the check.
+`exact test` is hostless. An `on ios` test stays unknown. To inspect text manually,
+run `exact open ios /`, `exact show ios <test-id>` and `exact close ios`.
 """
 
 [[diagnostic]]
