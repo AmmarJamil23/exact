@@ -7,6 +7,16 @@ use exact_module_schema::closure::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+fn silent_push() -> RemotePushPayload {
+    RemotePushPayload {
+        id: "push-silent-1".into(),
+        content_available: true,
+        title: None,
+        navigate: None,
+        data: json!({"sync": true}),
+    }
+}
+
 #[test]
 fn local_only_links_zero_push_entitlements_and_remote_tap_without_navigate_is_preserved() {
     let s = schema();
@@ -73,16 +83,7 @@ fn local_only_links_zero_push_entitlements_and_remote_tap_without_navigate_is_pr
         .unwrap();
     assert_eq!(sub.apns_environment, Some(ApnsEnvironment::Sandbox));
 
-    let woke = center
-        .receive_remote_push(RemotePushPayload {
-            id: "push-silent-1".into(),
-            content_available: true,
-            title: None,
-            navigate: None,
-            data: json!({"sync": true}),
-        })
-        .unwrap();
-    assert!(woke);
+    assert!(center.receive_remote_push(silent_push()).unwrap());
     assert_eq!(center.drain_silent_wakes().len(), 1);
 
     // Background action (`foreground: false`) and remote tap lacking `navigate` both delivered.
@@ -102,7 +103,9 @@ fn local_only_links_zero_push_entitlements_and_remote_tap_without_navigate_is_pr
     assert!(item["navigate"].is_null());
 
     center.unsubscribe_push().unwrap();
+    center.receive_remote_push(silent_push()).unwrap();
     center.destroy();
+    assert!(center.drain_silent_wakes().is_empty());
 }
 
 #[test]
@@ -141,11 +144,18 @@ fn seeded_refuses_invalid_triggers_bad_vapid_and_post_destroy_calls() {
     );
 }
 
+fn notes_host(session: u64) -> native::NativeNotificationsHost {
+    native::NativeNotificationsHost::new(
+        session,
+        1,
+        vec!["https".into(), "exact-notes".into()],
+        vec!["notes.example".into()],
+    )
+}
+
 #[test]
 fn native_local_reminders_trace_parity_two_session_isolation_and_tap_to_url() {
-    use crate::native::{
-        validate_tap_url, DoorCallOutcome, LocalReminder, NativeNotificationsHost,
-    };
+    use crate::native::{validate_tap_url, DoorCallOutcome, LocalReminder};
     use exact_module_door::lease::HostCoordinatorRegistry;
     use exact_module_door::{Binding, CallOrigin, ModuleDoor, PermissionState, SessionGrants};
     use exact_module_doubles::{compare_door_traces, L0Interpreter, L1SessionHost};
@@ -189,12 +199,7 @@ fn native_local_reminders_trace_parity_two_session_isolation_and_tap_to_url() {
         )
         .unwrap();
     let mut coords_real = HostCoordinatorRegistry::default();
-    let mut host_real = NativeNotificationsHost::new(
-        2,
-        1,
-        vec!["https".into(), "exact-notes".into()],
-        vec!["notes.example".into()],
-    );
+    let mut host_real = notes_host(2);
 
     let args = BTreeMap::from([
         ("id".into(), json!("note-remind-1")),
@@ -267,18 +272,8 @@ fn native_local_reminders_trace_parity_two_session_isolation_and_tap_to_url() {
     );
 
     // Tap-to-URL scheduling, routing, and two-session isolation.
-    let mut sess_a = NativeNotificationsHost::new(
-        10,
-        1,
-        vec!["https".into(), "exact-notes".into()],
-        vec!["notes.example".into()],
-    );
-    let mut sess_b = NativeNotificationsHost::new(
-        20,
-        1,
-        vec!["https".into(), "exact-notes".into()],
-        vec!["notes.example".into()],
-    );
+    let mut sess_a = notes_host(10);
+    let mut sess_b = notes_host(20);
     assert_ne!(
         sess_a.scoped_identifier("r1"),
         sess_b.scoped_identifier("r1")
@@ -337,6 +332,7 @@ fn native_local_reminders_trace_parity_two_session_isolation_and_tap_to_url() {
         Some("exact-notes://notes.example/inbox".into())
     );
     sess_b.destroy();
+    assert!(sess_b.drain_actions().is_empty());
 }
 
 /// W1 check: every hostile tap URL is refused at scheduling time.
@@ -372,14 +368,7 @@ fn refuses_hostile_tap_urls(
 
 #[test]
 fn seeded_tap_url_bypass_and_malformed_urls_are_refused() {
-    use crate::native::NativeNotificationsHost;
-
-    let mut host = NativeNotificationsHost::new(
-        7,
-        1,
-        vec!["https".into(), "exact-notes".into()],
-        vec!["notes.example".into()],
-    );
+    let mut host = notes_host(7);
     assert_eq!(
         refuses_hostile_tap_urls(|r| host.schedule_reminder(r)),
         Ok(())
@@ -1227,4 +1216,19 @@ fn a_retired_reminder_releases_the_next_generation() {
     assert_eq!(current.take_resumed(), [(next, Ok(Json::Null))]);
     assert_eq!(current.scheduled_ids(), ["current"]);
     assert_eq!(door.pending_call_count(), 0);
+}
+
+#[test]
+fn seeded_notification_overflow_stops_routing_and_waking() {
+    let mut host = notes_host(1);
+    let mut center = NotificationCenterCore::default();
+    for _ in 0..128 {
+        host.deliver_tap("note", "open", true, None).unwrap();
+        assert!(center.receive_remote_push(silent_push()).unwrap());
+    }
+    for _ in 0..2 {
+        assert!(host.deliver_tap("note", "open", true, None).is_err());
+        assert!(center.receive_remote_push(silent_push()).is_err());
+    }
+    assert_eq!(host.routed_taps().len(), 128);
 }

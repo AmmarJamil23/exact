@@ -92,6 +92,7 @@ pub struct PushSubscription {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotificationError {
     Destroyed,
+    Stream(exact_module_door::DoorError),
     InvalidTrigger(String),
     InvalidChannel(String),
     PermissionDenied(String),
@@ -151,13 +152,20 @@ impl Default for NotificationCenterCore {
             channels,
             delivered: BTreeMap::new(),
             push_subscription: None,
-            action_stream: LosslessStream::new(128),
-            silent_wake_stream: LosslessStream::new(128),
+            action_stream: LosslessStream::new(CAPACITY),
+            silent_wake_stream: LosslessStream::new(CAPACITY),
         }
     }
 }
 
 impl NotificationCenterCore {
+    fn ensure_live(&self) -> Result<(), NotificationError> {
+        if self.destroyed {
+            return Err(NotificationError::Destroyed);
+        }
+        Ok(())
+    }
+
     /// Creates or updates a runtime notification channel, applying platform defaults
     /// BEFORE optional custom hatches (LLP 1172.008.000 §3.2).
     pub fn upsert_channel(
@@ -168,9 +176,7 @@ impl NotificationCenterCore {
         sound: Option<String>,
         apply_hatch: bool,
     ) -> Result<&ChannelConfig, NotificationError> {
-        if self.destroyed {
-            return Err(NotificationError::Destroyed);
-        }
+        self.ensure_live()?;
         if id.is_empty() || name.is_empty() || importance > 5 {
             return Err(NotificationError::InvalidChannel(
                 "channel requires non-empty id/name and importance 0..=5".into(),
@@ -188,9 +194,7 @@ impl NotificationCenterCore {
     }
 
     pub fn schedule_local(&mut self, notif: LocalNotification) -> Result<(), NotificationError> {
-        if self.destroyed {
-            return Err(NotificationError::Destroyed);
-        }
+        self.ensure_live()?;
         if !self.channels.contains_key(&notif.channel_id) {
             return Err(NotificationError::InvalidChannel(format!(
                 "unknown channel {}",
@@ -232,9 +236,7 @@ impl NotificationCenterCore {
         apns_environment: Option<ApnsEnvironment>,
         vapid_public_key: Option<String>,
     ) -> Result<PushSubscription, NotificationError> {
-        if self.destroyed {
-            return Err(NotificationError::Destroyed);
-        }
+        self.ensure_live()?;
         if let Some(ref vapid) = vapid_public_key {
             if vapid.len() < 32
                 || !vapid
@@ -267,11 +269,10 @@ impl NotificationCenterCore {
         &mut self,
         event: NotificationActionEvent,
     ) -> Result<(), NotificationError> {
-        if self.destroyed {
-            return Err(NotificationError::Destroyed);
-        }
-        let _ = self.action_stream.push(action_stream_item(&event));
-        Ok(())
+        self.ensure_live()?;
+        self.action_stream
+            .push(action_stream_item(&event))
+            .map_err(NotificationError::Stream)
     }
 
     /// Routes a silent/data push (`content-available: 1`) directly into the wake stream
@@ -280,13 +281,11 @@ impl NotificationCenterCore {
         &mut self,
         payload: RemotePushPayload,
     ) -> Result<bool, NotificationError> {
-        if self.destroyed {
-            return Err(NotificationError::Destroyed);
-        }
+        self.ensure_live()?;
         if payload.content_available {
-            let _ = self
-                .silent_wake_stream
-                .push(serde_json::to_value(&payload).unwrap_or(Json::Null));
+            self.silent_wake_stream
+                .push(serde_json::to_value(payload).expect("push payload serializes"))
+                .map_err(NotificationError::Stream)?;
             return Ok(true);
         }
         self.delivered.insert(
@@ -305,30 +304,32 @@ impl NotificationCenterCore {
     }
 
     pub fn drain_actions(&mut self) -> Vec<Json> {
-        let mut out = Vec::new();
-        let _ = self.action_stream.drain_batch(128, |batch| {
-            out.extend_from_slice(batch);
-            Ok(())
-        });
-        out
+        drain(&mut self.action_stream)
     }
 
     pub fn drain_silent_wakes(&mut self) -> Vec<Json> {
-        let mut out = Vec::new();
-        let _ = self.silent_wake_stream.drain_batch(128, |batch| {
-            out.extend_from_slice(batch);
-            Ok(())
-        });
-        out
+        drain(&mut self.silent_wake_stream)
     }
 
-    /// Deterministic teardown clearing session streams and listeners (LLP 1172.008 E9).
     pub fn destroy(&mut self) {
         self.destroyed = true;
-        self.action_stream.end_clean();
-        self.silent_wake_stream.end_clean();
         self.push_subscription = None;
+        // A clean end still permits draining. Retiring the session cancels pending deliveries.
+        self.action_stream = LosslessStream::new(CAPACITY);
+        self.silent_wake_stream = LosslessStream::new(CAPACITY);
     }
+}
+
+const CAPACITY: u32 = 128;
+
+fn drain(stream: &mut LosslessStream<Json>) -> Vec<Json> {
+    let mut out = Vec::new();
+    // The producer already received any terminal error.
+    let _ = stream.drain_batch(stream.pending_len(), |batch| {
+        out.extend_from_slice(batch);
+        Ok(())
+    });
+    out
 }
 
 /// The one wire shape of an `actions` stream item on every target: a JSON string holding
@@ -591,7 +592,7 @@ pub fn schema() -> ModuleSchema {
                 item: TypeRef::String {
                     max_bytes: Some(4096),
                 },
-                contract: StreamContract::Lossless { capacity: 128 },
+                contract: StreamContract::Lossless { capacity: CAPACITY },
                 grants: vec![GrantSpec::Capability {
                     name: "notifications.deliver".into(),
                 }],
@@ -603,7 +604,7 @@ pub fn schema() -> ModuleSchema {
                 item: TypeRef::String {
                     max_bytes: Some(4096),
                 },
-                contract: StreamContract::Lossless { capacity: 128 },
+                contract: StreamContract::Lossless { capacity: CAPACITY },
                 grants: vec![GrantSpec::Capability {
                     name: "notifications.push".into(),
                 }],
