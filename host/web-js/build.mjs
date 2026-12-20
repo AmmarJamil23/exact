@@ -518,7 +518,7 @@ if (canvas2d && !rust && !tsDraws && gpuSurfaces) {
   const names = readFileSync(resolve(gen, 'canvas2d.flag'), 'utf8').split('\n').filter(Boolean);
   await fail(`${app}: nothing draws the canvas surface${names.length === 1 ? '' : 's'} ${names.join(', ')}: ${hasOwnGpu ? `the GPU module registers ${gpuSurfaces.join(', ') || 'no surface'}` : 'the app has no GPU module'}, and ${ts ? 'app.ts exports no `draw`' : 'it has no data source to draw on Canvas 2D'}`, 1);
 }
-if (tsDraws) vgen.write('ts-draw.js', hostSrc(resolve(here, 'ts-draw.js')).replace('__APP_TS__', pageAppTs).replace('__RECORDER__', resolve(root, 'canvas/recorder.js')));
+if (tsDraws) vgen.write('ts-draw.js', hostSrc(resolve(here, 'ts-draw.js')).replace(/'__(APP_TS|RECORDER)__'/g, (_, name) => JSON.stringify(name === 'APP_TS' ? pageAppTs : resolve(root, 'canvas/recorder.js'))));
 if (tsDraws) vgen.write('path2d.js', 'export const browserPath2D = globalThis.Path2D;\n');
 vgen.write('draw.js', tsDraws ? "export { drawer } from './ts-draw.js';\n" : 'export const drawer = null;\n');
 const normalizeGrants = async (label, spec, stem) => {
