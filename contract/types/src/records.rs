@@ -4,7 +4,7 @@
 //! the named fields replaced. Lowering reads the same arguments
 //! (`contract-lower`'s `record` / `compile_record_update`).
 
-use super::{checks, err, infer, Scope, Shapes, Ty, TypeError};
+use super::{checks, err, infer, Ref, Scope, Shapes, Ty, TypeError};
 use contract_syntax::{Expr, Span};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -92,9 +92,7 @@ pub const COMPILER_RECORDS: &[&str] = &[
     "Picked",
 ];
 
-/// Whether `name(…)` builds a record: a shape the app declares or one of
-/// [`COMPILER_RECORDS`], never another compiler shape (`Router`,
-/// `Geometry`) or a `fn`.
+/// Whether a declared shape or a compiler record has a constructor with this name.
 pub fn is_record_call(name: &str, shapes: &Shapes) -> bool {
     (shapes.declared.contains(name) || COMPILER_RECORDS.contains(&name))
         && !shapes.fns.contains_key(name)
@@ -173,16 +171,15 @@ pub(crate) fn infer_record_update(
     Ok(Ty::Record(shape))
 }
 
-/// Type `shape(args)`: the shape, once every field is named exactly once
-/// with a value of its type.
-pub(crate) fn infer_record(
-    shape: &str,
-    args: &[Expr],
-    span: Span,
-    scope: &Scope,
-    shapes: &Shapes,
-) -> Result<Ty, TypeError> {
-    infer_fields(shape, args, span, scope, shapes, Fields::Record)
+/// A scoped action takes positional arguments where a compiler record needs named fields.
+pub(super) fn constructs(name: &str, args: &[Expr], scope: &Scope, shapes: &Shapes) -> bool {
+    is_record_call(name, shapes)
+        && (shapes.declared.contains(name)
+            || matches!(args.first(), Some(Expr::NamedArg(..)))
+            || !matches!(
+                scope.lookup(name),
+                Some((Ref::Action(_) | Ref::Prop(_), Ty::Action(_)))
+            ))
 }
 
 #[derive(Clone, Copy)]

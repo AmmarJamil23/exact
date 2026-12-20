@@ -39,8 +39,8 @@ pub(super) fn infer_call(
     if let Some(t) = failure::check(name, args, span, scope, shapes) {
         return t;
     }
-    if records::is_record_call(name, shapes) {
-        return records::infer_record(name, args, span, scope, shapes);
+    if records::constructs(name, args, scope, shapes) {
+        return records::infer_fields(name, args, span, scope, shapes, records::Fields::Record);
     }
     if let Some((params, ret)) = shapes.fns.get(name) {
         // A `fn` (LLP 1017 P5): typed like a roster call.
@@ -236,7 +236,7 @@ fn action_head<'e>(e: &'e Expr, scope: &Scope, shapes: &Shapes) -> Option<(&'e s
         return None;
     };
     if shapes.fns.contains_key(name)
-        || records::is_record_call(name, shapes)
+        || records::constructs(name, args, scope, shapes)
         || routes::value_call(name, args, scope, shapes)
     {
         return None;

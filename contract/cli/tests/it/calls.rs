@@ -611,10 +611,10 @@ fn an_arrow_parameter_spelled_like_a_written_slot_is_not_a_stale_read() {
 fn an_injected_action_is_called_like_a_prop() {
     let src = r#"component App
   state hits = 0
-  action hit(by: number)
+  action Picked(by: number)
     hits = hits + by
   provide
-    onHit = hit(3)
+    onHit = Picked(3)
   view
     column
       Deep()
