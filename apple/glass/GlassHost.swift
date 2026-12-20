@@ -576,6 +576,13 @@ extension SessionView {
   func refreshMaterialAppearance() {
     guard let glassHost else { return }
     for id in Array(glassHost.entries.keys) { glassHost.sync(id, on: self) }
+    refreshButtonFonts(nil)
+  }
+
+  func refreshButtonFonts(_ previous: UITraitCollection?) {
+    guard let glassHost,
+      previous?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory
+    else { return }
     for id in Array(glassHost.styledButtons.keys) { glassHost.sync(id, on: self) }
   }
 
