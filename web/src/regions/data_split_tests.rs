@@ -1207,6 +1207,7 @@ component App:
       button "Research" press=visit("/research")
 "#,
     );
+    let editor = r#"open && "generator" == top(nav).name && !valuation"#;
     for (guard, marker, rows) in [
         ("valuation", "Valuation", 320),
         (
@@ -1215,6 +1216,7 @@ component App:
             20,
         ),
         (r#"tool == "bulk""#, "Batch", 20),
+        (editor, "Editor", 24),
         (r#"open || top(nav).name == "extra""#, "Either", 20),
         (r#"page == "home" || open"#, "Unrestricted", 20),
         (r#"page != "bulkResults""#, "Common", 320),
@@ -1234,7 +1236,7 @@ component App:
     let group = "$group:appraisal+research";
     assert_eq!(
         reading.views,
-        BTreeSet::from(["bulkResults".into(), group.into()])
+        BTreeSet::from(["bulkResults".into(), "generator".into(), group.into()])
     );
     let regions = &result.result["regions"];
     let read = |url: &str| std::fs::read_to_string(out.join(url.trim_start_matches('/'))).unwrap();

@@ -103,30 +103,27 @@ pub(super) fn direct_name_guard<'a>(
     let ops = exact_plan::bytecode::instructions(plan.code(region.subject))
         .map(|op| op.ok().map(|i| (i.op, i.args[0])))
         .collect::<Option<Vec<_>>>()?;
-    // Either operand of && is necessary. The extra Not in || rules it out.
-    let test = match ops.as_slice() {
-        [both @ .., (O::Jump, _), (O::LoadLocal, 0), (O::DropLocal, _), (O::Return, _)]
-            if split =>
-        {
-            let (left, tail) = both.split_at(both.iter().position(|op| op.0 == O::BindLocal)?);
-            let [(O::BindLocal, _), (O::LoadLocal, 0), (O::JumpIfFalse, _), (O::DropLocal, _), right @ ..] =
-                tail
-            else {
-                return None;
-            };
-            let flag = |ops: &[(O, u64)]| match ops {
-                [(op, _)] | [(op, _), (O::Not, _)] => matches!(op, O::LoadSlot | O::LoadDerive),
-                _ => false,
-            };
-            match (flag(left), flag(right)) {
-                (true, false) => right,
-                (false, true) => left,
-                _ => return None,
-            }
-        }
-        [test @ .., (O::Return, _)] => test,
-        _ => return None,
-    };
+    let mut test = ops.strip_suffix(&[(O::Return, 0)])?;
+    // Peel a flag from each successive &&. The extra Not in || rules it out.
+    while let (true, [body @ .., (O::Jump, _), (O::LoadLocal, 0), (O::DropLocal, _)]) =
+        (split, test)
+    {
+        let (left, tail) = body.split_at(body.iter().rposition(|op| op.0 == O::BindLocal)?);
+        let [(O::BindLocal, _), (O::LoadLocal, 0), (O::JumpIfFalse, _), (O::DropLocal, _), right @ ..] =
+            tail
+        else {
+            return None;
+        };
+        let flag = |ops: &[(O, u64)]| match ops {
+            [(op, _)] | [(op, _), (O::Not, _)] => matches!(op, O::LoadSlot | O::LoadDerive),
+            _ => false,
+        };
+        test = match (flag(left), flag(right)) {
+            (false, true) => left,
+            (true, false) => right,
+            _ => return None,
+        };
+    }
     let (entry, index) = match test {
         [entry @ .., (O::Str, n), (O::Eq, _)] | [(O::Str, n), entry @ .., (O::Eq, _)] => {
             (entry, *n as usize)
