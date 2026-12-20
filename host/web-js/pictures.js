@@ -18,8 +18,7 @@ import { treeWatch } from "./navigation.js";
  * implementation; `decide(extension)`: admission's answer now, uncounted. Answers the implementations' context:
  * `revokePicture(source)`, `pictureChanged(source)`. */
 export function packagePictures(schemes, admit, instance, decide) {
-  const showing = new Map(); // img → { source, url, asked }
-  const generations = new Map(); // source → its generation: a revocation moves it
+  const showing = new Map(); // Each draw gets a fresh entry, even for the same source.
   // Boxes refused admission: asked again after each commit, since an implementation bound or a permission granted
   // since may let one in (D2).
   const refused = new Set();
@@ -33,6 +32,7 @@ export function packagePictures(schemes, admit, instance, decide) {
     const s = showing.get(e);
     if (s) { s.unwatch?.(); if (s.url) URL.revokeObjectURL(s.url); }
     showing.delete(e);
+    refused.delete(e);
     unaccounted.delete(e);
   };
   const watchGhost = e => {
@@ -61,7 +61,6 @@ export function packagePictures(schemes, admit, instance, decide) {
   const draw = (e, source, owned = false) => {
     const extension = extensionOf(source);
     forget(e);
-    refused.delete(e);
     e.$picRetired = false;
     if (owned && !e.$picEnd && owner()) {
       e.$picEnd = true;
@@ -85,8 +84,8 @@ export function packagePictures(schemes, admit, instance, decide) {
     e.setAttribute("data-exact-picture", source);
     const why = admit(extension, source);
     if (why) { say(`image refused: ${source}: ${why} (LLP 1133.019 D2)`); refused.add(e); fail(e, why); return; }
-    const s = { source, url: null, asked: generations.get(source) ?? 0 };
-    const current = () => live(e) && !e.$picRetired && showing.get(e) === s && (generations.get(source) ?? 0) === s.asked;
+    const s = { source, url: null };
+    const current = () => live(e) && !e.$picRetired && showing.get(e) === s;
     showing.set(e, s);
     unaccounted.add(e);
     e.$srcGen = (e.$srcGen ?? 0) + 1;
@@ -138,7 +137,7 @@ export function packagePictures(schemes, admit, instance, decide) {
       return true;
     }
     if (e.$picture !== undefined || e.$picBound !== undefined || e.hasAttribute("data-exact-picture")) {
-      forget(e); refused.delete(e); e.$picture = undefined; e.$picBound = undefined; e.$srcGen = (e.$srcGen ?? 0) + 1; e.$why = null; e.$settled = null; e.removeAttribute("data-exact-picture");
+      forget(e); e.$picture = undefined; e.$picBound = undefined; e.$srcGen = (e.$srcGen ?? 0) + 1; e.$why = null; e.$settled = null; e.removeAttribute("data-exact-picture");
     }
     return previous ? previous(e, v) : false;
   };
@@ -176,7 +175,7 @@ export function packagePictures(schemes, admit, instance, decide) {
   });
   return {
     revokePicture(source) {
-      generations.set(source, (generations.get(source) ?? 0) + 1);
+      for (const e of refused) if (e.$picture === source) refused.delete(e);
       for (const [e, s] of [...showing]) if (s.source === source) {
         forget(e);
         if (live(e) && !e.$picRetired) fail(e, "revoked");
@@ -185,7 +184,7 @@ export function packagePictures(schemes, admit, instance, decide) {
       say(`picture ${source}: revoked`);
     },
     pictureChanged(source) {
-      for (const [e, s] of [...showing]) if (s.source === source && live(e) && !e.$picRetired) { forget(e); draw(e, source, false); }
+      for (const [e, s] of [...showing]) if (s.source === source && live(e) && !e.$picRetired) draw(e, source);
     },
   };
 }

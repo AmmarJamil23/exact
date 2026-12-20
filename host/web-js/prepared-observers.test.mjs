@@ -885,7 +885,7 @@ test('reentrant commit during mount drain mounts remaining siblings before neste
 test('retired pictures skip adapters, image switches clear template tint and refusal state, and exiting scroll followers clean up', async () => {
   const prevDoc = globalThis.document, prevStyle = globalThis.getComputedStyle;
   const prevCreate = URL.createObjectURL, prevRevoke = URL.revokeObjectURL;
-  const prevRO = globalThis.ResizeObserver;
+  const prevRO = globalThis.ResizeObserver, prevSrc = PropHooks.src, afterLen = After.length;
   const revoked = [];
   let urlSeq = 0;
   URL.createObjectURL = () => `blob:pic-${++urlSeq}`;
@@ -925,22 +925,15 @@ test('retired pictures skip adapters, image switches clear template tint and ref
       querySelectorAll: sel => (sel === '#exact-root img[data-exact-picture]' ? imgs : []),
     };
 
-    // Bound picture retired before promise runs must never invoke instance().
-    let instanceCalls = 0;
-    let admitResult = null;
-    const pics = packagePictures(
-      { swatch: 'ext-swatch' },
-      () => admitResult,
-      () => { instanceCalls++; return { image: () => new Blob(['x']) }; },
-      () => admitResult,
-    );
+    let instanceCalls = 0, admitResult = null;
+    const decision = () => admitResult;
+    const instance = () => { instanceCalls++; return { image: () => new Blob(['x']) }; };
+    const pics = packagePictures({ swatch: 'ext-swatch' }, decision, instance, decision);
     const retiredImg = makeImg();
-    const sRet = scope(() => {
-      PropHooks.src(retiredImg, 'swatch:red');
-    }, null, true);
+    const sRet = scope(() => PropHooks.src(retiredImg, 'swatch:red'), null, true);
     mounted(sRet);
     end(sRet);
-    await new Promise(r => setTimeout(r, 10));
+    await Promise.resolve();
     expect(instanceCalls).toBe(0);
 
     // Literal picture on an exiting ghost stays tracked while connected so permission
@@ -952,10 +945,9 @@ test('retired pictures skip adapters, image switches clear template tint and ref
     imgs.push(literalImg);
     // Discover literal image while an unrelated mount scope is active; ending that unrelated
     // scope must NOT revoke the connected literal image!
-    const unrelatedScope = scope(() => {
-      for (const f of After) f();
-    });
-    await new Promise(r => setTimeout(r, 10));
+    const afterPass = After[afterLen];
+    const unrelatedScope = scope(afterPass);
+    await new Promise(setImmediate);
     expect(instanceCalls).toBe(1);
     const blueUrl = literalImg.getAttribute('src');
     expect(blueUrl).toMatch(/^blob:pic-/);
@@ -966,18 +958,18 @@ test('retired pictures skip adapters, image switches clear template tint and ref
     // Mark as exiting ghost: pictureChanged ignores it, revokePicture clears its `src`
     // without dispatching error, and disconnect cleans up tracking.
     literalImg.setAttribute('data-exiting', '');
-    for (const f of After) f();
+    afterPass();
     expect(literalImg.getAttribute('src')).toBe(blueUrl);
     pics.pictureChanged('swatch:blue');
-    await new Promise(r => setTimeout(r, 10));
+    await Promise.resolve();
     expect(instanceCalls).toBe(1);
     pics.revokePicture('swatch:blue');
-    await new Promise(r => setTimeout(r, 10));
+    await Promise.resolve();
     expect(revoked).toContain(blueUrl);
     expect(literalImg.getAttribute('src')).toBeNull();
     expect(literalErrors).toBe(0);
     literalImg.isConnected = false;
-    for (const f of After) f();
+    afterPass();
 
     // Switching tinted raster -> package picture clears template mask & offscreen object-position,
     // and switching away from a refused package picture clears $why.
@@ -994,6 +986,11 @@ test('retired pictures skip adapters, image switches clear template tint and ref
     expect(switchImg.styles.has('mask-image')).toBe(false);
     expect(switchImg.attrs.has('data-exact-tinted')).toBe(false);
     expect(switchImg.$why).toBe('denied');
+    pics.revokePicture('swatch:blocked');
+    admitResult = null;
+    afterPass();
+    await Promise.resolve();
+    expect(instanceCalls).toBe(1);
     PropHooks.src(switchImg, 'https://example.com/b.png');
     expect(switchImg.$why).toBeNull();
     end(sSw);
@@ -1067,6 +1064,8 @@ test('retired pictures skip adapters, image switches clear template tint and ref
       if (prevLoc === undefined) delete globalThis.location; else globalThis.location = prevLoc;
     }
   } finally {
+    After.length = afterLen;
+    PropHooks.src = prevSrc;
     URL.createObjectURL = prevCreate;
     URL.revokeObjectURL = prevRevoke;
     if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc;
