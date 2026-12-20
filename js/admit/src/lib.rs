@@ -171,16 +171,17 @@ fn inspect(
     };
 
     if src.len() == bundle.src.len()
-        && tokens.iter().any(|t| t.kind == TokKind::Other(':'))
+        && tokens.windows(2).any(|t| {
+            t[0].kind == TokKind::Other(':')
+                || t[0].kind == TokKind::Other('!') && t[1].kind == TokKind::LBracket
+        })
         && (bundle.locals.get().is_some() || !locals::parses_as_js(src))
     {
-        let annotations = &bundle.locals().annotations;
-        if !annotations.is_empty() {
+        let erased = &bundle.locals().erased;
+        if !erased.is_empty() {
             let mut end = 0;
             tokens.retain(|tok| {
-                if let Some(&next) = annotations.get(&tok.start) {
-                    end = end.max(next);
-                }
+                end = end.max(erased.get(&tok.start).copied().unwrap_or(0));
                 tok.start >= end
             });
         }

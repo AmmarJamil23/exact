@@ -18,7 +18,7 @@ pub(crate) struct Locals {
     pub names: HashSet<(usize, usize)>,
     // Each computed member ends at its own closing bracket.
     pub numeric_members: HashSet<usize>,
-    pub annotations: HashMap<usize, usize>,
+    pub erased: HashMap<usize, usize>,
 }
 
 pub(crate) enum Scope {
@@ -80,14 +80,17 @@ pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
                 }
                 continue;
             }
-            AstKind::TSTypeAnnotation(a) => {
-                locals
-                    .annotations
-                    .insert(a.span.start as usize, a.span.end as usize);
+            // A type-only declaration cannot shadow a global at runtime.
+            kind if parsed.program.source_type.is_typescript() => {
+                let end = node.span().end as usize;
+                let start = match kind {
+                    AstKind::TSTypeAnnotation(a) => a.span.start as usize,
+                    AstKind::TSNonNullExpression(_) => end - 1,
+                    _ => continue,
+                };
+                locals.erased.insert(start, end);
                 continue;
             }
-            // A type-only declaration cannot shadow a global at runtime.
-            _ if parsed.program.source_type.is_typescript() => continue,
             AstKind::ExportSpecifier(spec) if spec.exported.name() == "crypto" => {
                 spec.exported.span()
             }
@@ -206,7 +209,7 @@ fn numeric(expr: &Expression<'_>, numbers: &HashSet<ReferenceId>, depth: usize) 
     }
     let known = |id: Option<ReferenceId>| id.is_some_and(|r| numbers.contains(&r));
     let operand = |expr| numeric(expr, numbers, depth + 1);
-    match expr.without_parentheses() {
+    match expr.get_inner_expression() {
         Expression::NumericLiteral(_) => true,
         Expression::Identifier(id) => known(id.reference_id.get()),
         Expression::UpdateExpression(update) => match &update.argument {
@@ -288,12 +291,9 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
             || !decl.init.as_ref().is_some_and(independent_number)
             // Other segments can write a mutable module binding.
             || (scope == scopes.root_scope_id() && vars.kind != VariableDeclarationKind::Const)
-        {
-            continue;
-        }
-        if scopes
-            .get_resolved_references(symbol)
-            .any(|r| r.is_write() && !preserves_number(nodes.parent_kind(r.node_id())))
+            || scopes.get_resolved_references(symbol).any(|r| {
+                r.is_write() && !preserves_number(nodes.parent_kind(r.node_id()))
+            })
         {
             continue;
         }
