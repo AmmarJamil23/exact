@@ -248,11 +248,9 @@ fn authorization_query(
     Ok(())
 }
 
-/// The web target's account sign-in, from `auth.web`: a cookie
-/// session a backend for the page sets `HttpOnly`, so no script on the page
-/// reads a token (LLP 1172.009 E5). All paths share one account origin.
-/// `issuer` is the configured `auth.issuer`, which keys each account's
-/// partition and is the one other origin a sign-in may continue to.
+/// The `auth.web` account server keeps tokens behind an HttpOnly cookie (LLP 1172.009 E5).
+/// All paths share its origin. Only `auth.issuer`, the account partition key,
+/// can receive a sign-in continuation on another origin.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub struct WebAuth {
@@ -263,8 +261,13 @@ pub struct WebAuth {
     pub sign_out: String,
 }
 
+impl WebAuth {
+    /// Both the compiler and the web publisher refuse secret headers.
+    pub const SECRET_HEADER_REFUSAL: &str = "The web host cannot fill a source secret header. Remove the header and let the account server add it. Use `exactAccount()` with an `auth.web` cookie session. For a separate server, set `auth.web.origin` and enable credentialed CORS.";
+}
+
 /// The fix for a web build of an account app without `auth.web`.
-pub const WEB_FIX: &str = "Add `auth.web` with kind `cookie-session` and same-origin `session`, `signIn` and `signOut` paths, remove the account declaration, or build for a native host";
+pub const WEB_FIX: &str = "Add `auth.web` with kind `cookie-session` and `session`, `signIn` and `signOut` paths on the account origin, remove the account declaration, or build for a native host";
 /// The fix for an `auth.web` path the web target refuses.
 pub const WEB_PATHS: &str = "Give `auth.web` paths on the account origin, such as `/auth/session`";
 
@@ -532,7 +535,10 @@ pub(crate) fn check_unsealed_headers(
         |_| false,
         |name, span| {
             let message = if host == "web" {
-                format!("The web host cannot fill this app's source secret header with the kept secret `{name}`. Remove the header and use an `auth.web` cookie session with a same-origin backend that adds it.")
+                format!(
+                    "The source requests `{name}`. {}",
+                    WebAuth::SECRET_HEADER_REFUSAL
+                )
             } else {
                 format!("The `{host}` host cannot fill the kept secret `{name}` for this app. Remove the header or use an account-capable host with `partition account keep-sealed` and `auth` in app.json.")
             };

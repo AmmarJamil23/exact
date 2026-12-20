@@ -25,7 +25,7 @@ pub fn migrate(request: &Request) -> Outcome {
     let from_exact2 = request.flag("from-exact2");
     let general = [
         "contract: on a copy, run `exact migrate <file.contract> --write` for retired syntax and record copies. Run `exact check <host>` for each target.",
-        "data-layer: on all five hosts, replace `answer` with one named export per app source in `app.ts`. Declare HTTP requests in Contract `source` blocks. For account reads, web uses same-origin cookies, iOS and single-window macOS account builds fill `{secret:name}` headers and Linux allows only GET /api/me at the issuer. Android refuses account reads.",
+        "data-layer: on all five hosts, replace `answer` with one named export per app source in `app.ts`. Declare HTTP requests in Contract `source` blocks. For account reads, web uses cookies on the account origin (`auth.web.origin` defaults to the page origin), iOS and single-window macOS account builds fill `{secret:name}` headers and Linux allows only GET /api/me at the issuer. Android refuses account reads.",
         "collection: macOS and Linux admit local rows. iOS, single-window macOS and Linux admit account rows. Web and Android refuse collections. Local iOS rows require a qualification build.",
         "streams: web supports declared SSE via `event_streams` (LLP 1016.000). WebSocket actors are planned for web, iOS and Android (LLP 1209.001 D3).",
         "packages: run `exact check <host>` for each target. Web supports selected standard package calls. Native hosts support the `writeText` statement. Standalone iOS also supports audio recording through `@exact/media`.",

@@ -719,9 +719,7 @@ pub(crate) fn carrier(row: Carrier) -> Result<(), &'static str> {
         | Carrier::JsonBody
         | Carrier::GraphqlBody
         | Carrier::Pointer => Ok(()),
-        Carrier::SecretHeader => Err(
-            "web refuses a source secret header. Configure auth.web as a cookie-session and send the request to a same-origin backend that adds the header",
-        ),
+        Carrier::SecretHeader => Err(contract::WebAuth::SECRET_HEADER_REFUSAL),
     }
 }
 /// Sources that post a GraphQL operation, by name.

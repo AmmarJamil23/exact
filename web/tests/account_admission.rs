@@ -276,22 +276,21 @@ fn web_refuses_an_auth_endpoint_off_the_page_origin() {
 #[test]
 fn web_refuses_a_secret_header_in_a_cookie_session_app() {
     let source = COOKIE_SOURCE.replace(
-        "  url \"http://127.0.0.1:8787/api/me\"\n",
-        "  url \"http://127.0.0.1:8787/api/me\"\n  header \"Authorization\" \"Bearer {secret:auth.access_token}\"\n",
+        "/api/me\"",
+        "/api/me\"\n  header \"Authorization\" \"Bearer {secret:auth.access_token}\"",
     );
-    assert_ne!(source, COOKIE_SOURCE);
-    for page in publish(&source, COOKIE_MANIFEST) {
+    let separate = with_web("origin", "http://127.0.0.1:8787");
+    for page in [COOKIE_MANIFEST, &separate]
+        .into_iter()
+        .flat_map(|m| publish(&source, m))
+    {
         let findings = page.unwrap_err();
-        let [finding] = findings.as_slice() else {
-            panic!("{findings:?}")
-        };
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        let finding = &findings[0];
         assert_eq!(finding.id, "web.static-required");
-        assert!(
-            finding.message.contains("source secret header")
-                && finding.message.contains("auth.web")
-                && finding.message.contains("same-origin"),
-            "{finding:?}"
-        );
+        assert!(finding.message.contains("source secret header"));
+        assert!(finding.message.contains("auth.web.origin"), "{finding:?}");
+        assert!(finding.fixes[0].title.contains("account server"));
         let range = finding.range.as_ref().unwrap();
         assert_eq!(&source[range.start..range.end], "header");
     }
