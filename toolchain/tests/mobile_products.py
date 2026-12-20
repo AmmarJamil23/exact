@@ -32,6 +32,10 @@ class Products(unittest.TestCase):
         config = {"app": {"id": "dev.exact.my-shop", "name": "Shop"}, "id": "dev.exact.my-shop"}
         self.assertEqual(release.manifest_identity(config, "ios"), ("dev.exact.my-shop", "Shop"))
         self.assertEqual(release.manifest_identity(config, "android"), ("dev.exact.my_shop", "Shop"))
+        config = {"app": {"id": "dev.exact.my_shop", "name": "Shop"}}
+        with self.assertRaisesRegex(ValueError, "host.ios.bundleId"):
+            release.manifest_identity(config, "ios")
+        self.assertEqual(release.manifest_identity(config, "android"), ("dev.exact.my_shop", "Shop"))
         config["host"] = {"ios": {"bundleId": "org.example.2048-ios"},
                           "android": {"applicationId": "org.example.play_app"}}
         (self.app / "app.json").write_bytes(release.encode(config))

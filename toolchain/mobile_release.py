@@ -104,10 +104,10 @@ def manifest_identity(config, platform):
         settings = host.get(target, {})
         check(isinstance(settings, dict), f"expected host.{target} settings in app.json")
         check("id" not in settings, f"use host.{target}.{key} instead of host.{target}.id")
-        if key in settings:
-            value = settings[key]
+        if key in settings or platform == target:
+            value = settings.get(key, identifier)
             check(isinstance(value, str) and re.fullmatch(pattern, value, re.ASCII),
-                  f"invalid host.{target}.{key}")
+                  f"Set a valid host.{target}.{key} in app.json")
             if platform == target:
                 identifier = value
     return identifier, label
