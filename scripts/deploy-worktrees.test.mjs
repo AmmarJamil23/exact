@@ -144,12 +144,13 @@ test('a deploy leaves out live worktrees and stages bridging links for an app wo
 }, 60000);
 
 test('deploy captures app.contract.d.ts when the index or HEAD tracks it', () => {
-  const { root, compiler, git, write, commit } = bridgingHarness('tracked-types-');
+  const { root: parent, compiler, git, write, commit } = bridgingHarness('tracked-types-');
+  const root = join(parent, 'repo\u00a0');
   const dir = join(root, 'app'), types = join(dir, 'app.contract.d.ts');
   const app = { name: 'test', dir, workspace: dir, manifest: {} };
   const capture = () => snapshotOf(app, { compiler }, root);
-  git(root, 'init', '-q');
   write(dir, 'old file');
+  git(root, 'init', '-q');
   commit(root);
   rmSync(dir);
   write(join(dir, 'app.contract'), 'app Test\n');

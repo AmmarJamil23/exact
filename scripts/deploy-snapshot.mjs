@@ -175,15 +175,18 @@ export function sourcePaths(repo, app, exactRoot, commit) {
 
 function gitText(repo, args, what, options = {}) {
   const result = spawnSync('git', args, { cwd: repo, maxBuffer: SOURCE_MAX_BUFFER, ...options });
+  if (result.status !== 0 && what === null) return '';
   if (result.status !== 0) refuse(`${repo}: ${what}: ${String(result.stderr ?? result.error?.message ?? '').trim()}`);
   try { return UTF8.decode(result.stdout); }
-  catch { refuse(`${repo}: ${what}: Git returned invalid UTF-8`); }
+  catch { refuse(`${repo}: ${what ?? 'repository lookup'}: Git returned invalid UTF-8`); }
 }
 
 export function repoTop(cwd, what = 'source') {
-  const top = gitText(cwd, ['rev-parse', '--show-toplevel'], `${what} is not in a git repository`).trim();
-  if (!top) refuse(`${cwd}: ${what} is not in a git repository`);
-  return canonicalPath(top);
+  // Remove only Git's final LF. Spaces and line breaks can belong to the checkout name.
+  const reason = what && `${what} is not in a git repository`;
+  const top = gitText(cwd, ['rev-parse', '--show-toplevel'], reason).slice(0, -1);
+  if (top) return canonicalPath(top);
+  if (reason) refuse(`${cwd}: ${reason}`);
 }
 
 /** Local Cargo packages outside the app and Exact repositories are source
@@ -477,14 +480,10 @@ function contractPackageRoots(app, exactRoot, compiler, excludedFor = () => () =
   // `bun install --frozen-lockfile` reads them.
   const addLocalTarget = (baseDir, relPath) => {
     if (!relPath || isUnrelocatableLocalPath(relPath)) return;
-    const target = resolve(baseDir, relPath);
-    if (!existsSync(target)) return;
-    const canon = canonicalPath(target);
-    if (!statSync(canon).isDirectory()) return;
-    const probed = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: canon, encoding: 'utf8' });
-    if (probed.status !== 0 || !probed.stdout.trim()) return;
-    const repo = canonicalPath(probed.stdout.trim());
-    if (!owned.has(repo)) repos.add(repo);
+    const canon = realpathOrNull(resolve(baseDir, relPath));
+    if (!canon || !statSync(canon).isDirectory()) return;
+    const repo = repoTop(canon, null);
+    if (repo && !owned.has(repo)) repos.add(repo);
   };
   for (const { liveRoot, readRoot, rootPkg, lock, members, isExcluded } of packageRoots) {
     const installConfig = readBunInstallConfig(readRoot);
@@ -738,9 +737,8 @@ export function snapshotOf(app, opts, exactRoot) {
     if (!repo) {
       if (!existsSync(canon)) return () => false;
       const probe = statSync(canon).isDirectory() ? canon : dirname(canon);
-      const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: probe, encoding: 'utf8' });
-      if (top.status !== 0 || !top.stdout.trim()) return () => false;
-      repo = canonicalPath(top.stdout.trim());
+      repo = repoTop(probe, null);
+      if (!repo) return () => false;
     }
     let predicate = excludedPredicatesByRepo.get(repo);
     if (!predicate) {
