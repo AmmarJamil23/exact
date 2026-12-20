@@ -22,11 +22,33 @@ final class NativeButtonsIOSTests: XCTestCase {
         return [r, g, b, a]
     }
 
+    func testContentAfterAnAnimatedResizeMatchesAFreshButton() throws {
+        let ids = [2, 3]
+        let p = presenter(native(2, y: 120, w: 660) + native(3, y: 180, w: 660) + [["op": "roots", "ids": ids]], faces: [
+            2: face("Continue with account", symbol: "star.fill", style: "glass", ios: "glass"),
+            3: face("Compare", style: "plain", ios: "plain")])
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        UIView.animate(withDuration: 0.25) {
+            p.apply(wireBatch(ids.map { ["op": "frame", "id": $0, "x": 0.0, "y": Double($0) * 60, "w": 318.0, "h": 34.0] }))
+            self.window.layoutIfNeeded()
+        }
+        for id in ids {
+            let b = try button(p, UInt32(id))
+            let fresh = UIButton(configuration: try XCTUnwrap(b.configuration))
+            window.addSubview(fresh)
+            fresh.frame = fresh.frame(forAlignmentRect: CGRect(x: 0, y: 240, width: 318, height: 34))
+            XCTAssertEqual(b.bounds, fresh.bounds)
+            XCTAssertEqual(try titleRect(b), try titleRect(fresh), b.drawn)
+            if id == 2 { XCTAssertEqual(try rect(b.imageView, in: b), try rect(fresh.imageView, in: fresh)) }
+        }
+    }
+
     func testHighlightedTranslationFollowsLayout() throws {
-        let p = presenter(box(1) + native(2) + [["op": "children", "id": 1, "ids": [2]], ["op": "roots", "ids": [1]]], faces: [2: face("Go")])
+        let p = presenter(box(1) + native(2) + root(1, children: [2]), faces: [2: face("Go")])
         p.apply(wireBatch([["op": "style", "id": 2, "style": ["press_translate_percent": [50, 25]]]]))
         let owner = try XCTUnwrap(p.views[2])
-        let button = try XCTUnwrap(p.controls.controls[2] as? NativeButtonIOS)
+        let button = try button(p, 2)
         button.isHighlighted = true; button.updateConfiguration()
         for size in [CGSize(width: 100, height: 80), CGSize(width: 200, height: 160)] {
             owner.frame.size = size
@@ -43,7 +65,7 @@ final class NativeButtonsIOSTests: XCTestCase {
 
     func testActivePropertiesKeepNativeCustomizationAndConfigurationCallbacks() throws {
         var base = face("Go"); base.ios = "filled"; base.iosBefore26 = "filled"
-        let p = presenter(box(1) + native(2) + [["op": "children", "id": 1, "ids": [2]], ["op": "roots", "ids": [1]]], faces: [2: base])
+        let p = presenter(box(1) + native(2) + root(1, children: [2]), faces: [2: base])
         p.apply(wireBatch([["op": "style", "id": 2, "style": ["press_color": [0, 0, 255, 255], "press_background_color": [255, 0, 0, 255], "press_opacity_to": 0.4, "press_scale": 0.9]]]))
         let button = try button(p, 2)
         var config = try XCTUnwrap(button.configuration)
@@ -92,7 +114,7 @@ final class NativeButtonsIOSTests: XCTestCase {
     func testDirectConfigurationTransformersSurviveActiveColorOverrides() throws {
         var base = face("Go", symbol: "paperplane", style: "filled", ios: "filled")
         base.iosBefore26 = "filled"
-        let p = presenter(box(1) + native(2) + [["op": "children", "id": 1, "ids": [2]], ["op": "roots", "ids": [1]]], faces: [2: base])
+        let p = presenter(box(1) + native(2) + root(1, children: [2]), faces: [2: base])
         defer { window.isHidden = true }
         p.apply(wireBatch([["op": "style", "id": 2, "style": ["press_color": [0, 0, 255, 255], "press_background_color": [255, 0, 0, 255]]]]))
         let button = try button(p, 2), font = UIFont.monospacedSystemFont(ofSize: 19, weight: .bold)
@@ -141,7 +163,7 @@ final class NativeButtonsIOSTests: XCTestCase {
     func testActivePropertiesComposeWithNativeHighlightAndClearWhileHeld() throws {
         var base = face("Go")
         base.ios = "filled"; base.iosBefore26 = "filled"
-        let p = presenter(box(1) + native(2) + [["op": "children", "id": 1, "ids": [2]], ["op": "roots", "ids": [1]]], faces: [2: base])
+        let p = presenter(box(1) + native(2) + root(1, children: [2]), faces: [2: base])
         let owner = try XCTUnwrap(p.views[2]), button = try button(p, 2)
         let reference = UIButton(configuration: try XCTUnwrap(button.configuration))
         reference.frame = CGRect(x: 0, y: 300, width: button.bounds.width, height: button.bounds.height)
@@ -182,8 +204,7 @@ final class NativeButtonsIOSTests: XCTestCase {
         var base = face("Go")
         base.rows.title["text_color"] = .array([.number(0), .number(128), .number(0), .number(255)])
         base.rows.title["written"] = .array([.string("text_color")])
-        let p = presenter(box(1) + native(2) + [
-            ["op": "children", "id": 1, "ids": [2]], ["op": "roots", "ids": [1]],
+        let p = presenter(box(1) + native(2) + root(1, children: [2]) + [
             ["op": "style", "id": 2, "style": ["press_color": [0, 0, 255, 255]]],
         ], faces: [2: base])
         p.buttonFace = { _ in base }
@@ -219,9 +240,8 @@ final class NativeButtonsIOSTests: XCTestCase {
     func testReferencedAccessibleNameWinsAndFollowsItsText() throws {
         let p = presenter(box(1) + native(2, ["accessibilityLabelledBy": "name", "accessibilityLabel": "Fallback"])
                           + box(3, ["id": "name", "text": "Delete permanent copy"])
-                          + [["op": "children", "id": 1, "ids": [2, 3]], ["op": "roots", "ids": [1]]],
-                          faces: [2: face("Go")])
-        let button = try XCTUnwrap(p.controls.controls[2] as? NativeButtonIOS)
+                          + root(1, children: [2, 3]), faces: [2: face("Go")])
+        let button = try button(p, 2)
         XCTAssertEqual(button.accessibilityLabel, "Delete permanent copy", "aria-labelledby precedes aria-label and the face")
         p.apply(wireBatch([["op": "props", "id": 3, "set": ["text": "Delete archived copy"]]]))
         XCTAssertEqual(button.accessibilityLabel, "Delete archived copy", "a referenced text-only batch refreshes the control")
@@ -238,8 +258,8 @@ final class NativeButtonsIOSTests: XCTestCase {
     /// header's cover, `bar` (LLP 1141.004 D2), hides its buttons the same way.
     func testAButtonUnderABarsCoverHasAControlWhileItsBoxShows() throws {
         for cover in [HostCover.whole, .bar] {
-            let p = presenter(box(1) + native(2) + [["op": "children", "id": 1, "ids": [2]], ["op": "roots", "ids": [1]]],
-                              faces: [2: face("Second")])
+            let p = presenter(box(1) + native(2)
+                              + root(1, children: [2]), faces: [2: face("Second")])
             XCTAssertNotNil(p.controls.controls[2])
             let list = try XCTUnwrap(p.views[1])
             p.navigationHost.covers[1] = cover
@@ -255,9 +275,8 @@ final class NativeButtonsIOSTests: XCTestCase {
     func testAncestorARIAUnavailabilityReachesButtonAndRefreshes() throws {
         let p = presenter(box(1, ["accessibilityRole": "group", "accessibilityDisabled": "true"])
                           + native(2, ["testId": "nested"])
-                          + [["op": "children", "id": 1, "ids": [2]], ["op": "roots", "ids": [1]]],
-                          faces: [2: face("Update")])
-        let button = try XCTUnwrap(p.controls.controls[2] as? NativeButtonIOS)
+                          + root(1, children: [2]), faces: [2: face("Update")])
+        let button = try button(p, 2)
         XCTAssertTrue(button.isEnabled)
         XCTAssertTrue(button.accessibilityTraits.contains(.notEnabled))
         p.apply(wireBatch([["op": "props", "id": 2, "set": ["accessibilityDisabled": "false"]]]))
@@ -274,8 +293,7 @@ final class NativeButtonsIOSTests: XCTestCase {
         for kind in ["checkbox", "switch"] {
             let props = ["type": "checkbox", "accessibilityRole": kind]
             let p = presenter(box(1, handlers: ["press"]) + [["op": "create", "id": 2, "kind": "control", "props": props, "handlers": ["press", "change"], "style": [:]],
-                                                             ["op": "frame", "id": 2, "x": 0.0, "y": 0.0, "w": 140.0, "h": 30.0],
-                                                             ["op": "children", "id": 1, "ids": [2]], ["op": "roots", "ids": [1]]])
+                                                             ["op": "frame", "id": 2, "x": 0.0, "y": 0.0, "w": 140.0, "h": 30.0]] + root(1, children: [2]))
             var heard: [String] = []
             p.onPress = { heard.append("press \($0)") }
             p.onChecked = { id, on in heard.append("checked \(id) \(on)") }
@@ -310,10 +328,13 @@ final class NativeButtonsIOSTests: XCTestCase {
         f.title = title; f.symbol = symbol; f.style = style; f.ios = ios; f.iosBefore26 = "bordered"
         return f
     }
-    private func native(_ id: Int, _ props: [String: String] = [:], handlers: [String] = ["press"], x: Double = 0) -> [[String: Any]] {
+    private func native(_ id: Int, _ props: [String: String] = [:], handlers: [String] = ["press"], x: Double = 0, y: Double = 0, w: Double = 120) -> [[String: Any]] {
         [["op": "create", "id": id, "kind": "control", "props": ["type": "button", "accessibilityRole": "button"].merging(props) { $1 },
           "handlers": handlers, "style": ["appearance": "auto", "text_color": [0, 0, 0, 255]]],
-         ["op": "frame", "id": id, "x": x, "y": 0.0, "w": 120.0, "h": 34.0]]
+         ["op": "frame", "id": id, "x": x, "y": y, "w": w, "h": 34.0]]
+    }
+    private func root(_ id: Int, children: [Int]) -> [[String: Any]] {
+        [["op": "children", "id": id, "ids": children], ["op": "roots", "ids": [id]]]
     }
     private func box(_ id: Int, _ props: [String: String] = [:], handlers: [String] = [], w: Double = 300) -> [[String: Any]] {
         [["op": "create", "id": id, "kind": "view", "props": props, "handlers": handlers, "style": ["text_color": [0, 0, 0, 255]]],
@@ -334,7 +355,7 @@ final class NativeButtonsIOSTests: XCTestCase {
         }
         let bound: [UInt32: String] = [10: "2026-11-25", 11: "40", 12: "a"]
         let p = presenter(box(1) + control(10, "date", "2026-11-25", y: 0) + control(11, "range", "40", y: 40) + control(12, "select", "a", y: 80)
-                          + [["op": "children", "id": 1, "ids": [10, 11, 12]], ["op": "roots", "ids": [1]]],
+                          + root(1, children: [10, 11, 12]),
                           options: SelectMenu(options: [.init(value: "a", label: "Alpha", disabled: false), .init(value: "b", label: "Beta", disabled: false)], chosen: 0))
         var commits = false
         p.onControlValue = { id, _, _, _ in
@@ -377,7 +398,7 @@ final class NativeButtonsIOSTests: XCTestCase {
     }
 
     func testItIsUIKitsButtonWithItsFaceAndStyle() throws {
-        let p = presenter(box(1) + native(2, ["testId": "send"]) + native(3) + [["op": "children", "id": 1, "ids": [2, 3]], ["op": "roots", "ids": [1]]],
+        let p = presenter(box(1) + native(2, ["testId": "send"]) + native(3) + root(1, children: [2, 3]),
                           faces: [2: face("Send", symbol: "paperplane", style: "filled", ios: "filled"), 3: face("Next", style: "plain", ios: "plain")])
         let send = try button(p, 2), next = try button(p, 3)
         XCTAssertEqual(send.configuration?.title, "Send")
@@ -411,8 +432,7 @@ final class NativeButtonsIOSTests: XCTestCase {
     func testADestructiveButtonIsRedAsDrawnGreyWhenDisabledAndFollowsItsProp() throws {
         let plain = face("Delete", style: "plain", ios: "plain")
         let p = presenter(box(1) + native(2, ["destructive": "true"]) + native(3) + native(6, ["destructive": "true", "disabled": "true"])
-                          + [["op": "children", "id": 1, "ids": [2, 3, 6]], ["op": "roots", "ids": [1]]],
-                          faces: [2: plain, 3: plain, 6: plain])
+                          + root(1, children: [2, 3, 6]), faces: [2: plain, 3: plain, 6: plain])
         XCTAssertEqual(try button(p, 2).configuration?.baseForegroundColor, .systemRed)
         XCTAssertNil(try button(p, 3).configuration?.baseForegroundColor, "not destructive: UIKit's own ink")
         var hand = UIButton.Configuration.plain(); hand.title = "Delete"
@@ -442,8 +462,7 @@ final class NativeButtonsIOSTests: XCTestCase {
 
     func testItsActionPressesOnceItsOwnOrAnAncestorsHandler() throws {
         let p = presenter(box(1, handlers: ["press"]) + native(2) + native(3, handlers: []) + native(4, ["disabled": "true"])
-                          + [["op": "children", "id": 1, "ids": [2, 3, 4]], ["op": "roots", "ids": [1]]],
-                          faces: [2: face("Own"), 3: face("Ancestor's"), 4: face("Off")])
+                          + root(1, children: [2, 3, 4]), faces: [2: face("Own"), 3: face("Ancestor's"), 4: face("Off")])
         var pressed: [UInt32] = []
         p.onPress = { pressed.append($0) }
         try button(p, 2).sendActions(for: .primaryActionTriggered)
@@ -459,8 +478,7 @@ final class NativeButtonsIOSTests: XCTestCase {
     /// the ancestor's press. A key's or an assistive press has no point and goes by the centre (LLP 1069.011 D4).
     func testATouchBubblesFromWhereItLifted() throws {
         let p = presenter(box(1, handlers: ["press"], w: 100) + native(2, handlers: [], x: 80)
-                          + [["op": "children", "id": 1, "ids": [2]], ["op": "roots", "ids": [1]]],
-                          faces: [2: face("Half")])
+                          + root(1, children: [2]), faces: [2: face("Half")])
         var pressed: [UInt32] = []
         p.onPress = { pressed.append($0) }
         let node = try XCTUnwrap(p.views[2])
@@ -475,8 +493,7 @@ final class NativeButtonsIOSTests: XCTestCase {
     /// ancestor's own key path never presses past that test (LLP 1069.011 D4).
     func testAKeyOnAMovingButtonBubblesFromTheCentreItShows() throws {
         let p = presenter(box(1, handlers: ["press"], w: 100) + native(2, handlers: [], x: 80)
-                          + [["op": "children", "id": 1, "ids": [2]], ["op": "roots", "ids": [1]]],
-                          faces: [2: face("Half")])
+                          + root(1, children: [2]), faces: [2: face("Half")])
         var pressed: [UInt32] = []
         p.onPress = { pressed.append($0) }
         let node = try XCTUnwrap(p.views[2])
@@ -577,8 +594,8 @@ final class NativeButtonsIOSTests: XCTestCase {
             defer { p.menus.reset() }
             p.apply(wireBatch([collections([(10, 10)]),
                 ["op": "create", "id": 1, "kind": "list", "handlers": ["pointerdown", "pointerup"], "style": ["overflow_y": "scroll"]]]
-                + rowOps(10) + [["op": "children", "id": 1, "ids": [10]], ["op": "roots", "ids": [1]],
-                   ["op": "frame", "id": 1, "x": 0.0, "y": 200.0, "w": 300.0, "h": 200.0],
+                + rowOps(10) + root(1, children: [10])
+                + [["op": "frame", "id": 1, "x": 0.0, "y": 200.0, "w": 300.0, "h": 200.0],
                    ["op": "content", "id": 1, "w": 300.0, "h": 800.0]]))
             let oldRow = try XCTUnwrap(p.views[10]), oldButtonNode = try XCTUnwrap(p.views[11])
             let oldControl = try button(p, 11)
@@ -617,7 +634,7 @@ final class NativeButtonsIOSTests: XCTestCase {
     func testARIAUnavailabilityKeepsNativeButtonEnabledAndPressable() throws {
         let p = presenter(box(1) + native(2, ["accessibilityDisabled": "true", "testId": "update"])
                           + box(3, ["accessibilityRole": "button", "tabIndex": "0", "accessibilityDisabled": "true"], handlers: ["press"])
-                          + [["op": "children", "id": 1, "ids": [2, 3]], ["op": "roots", "ids": [1]]], faces: [2: face("Check for updates")])
+                          + root(1, children: [2, 3]), faces: [2: face("Check for updates")])
         let control = try button(p, 2)
         var pressed: [UInt32] = []
         p.onPress = { pressed.append($0) }
@@ -637,8 +654,8 @@ final class NativeButtonsIOSTests: XCTestCase {
         let p = presenter(box(1) + box(5, ["retainFocus": "true"]) + native(2) + native(3)
                           + [["op": "create", "id": 4, "kind": "input", "props": [:], "handlers": [], "style": ["text_color": [0, 0, 0, 255]]],
                              ["op": "frame", "id": 4, "x": 0.0, "y": 0.0, "w": 100.0, "h": 30.0],
-                             ["op": "children", "id": 5, "ids": [3]], ["op": "children", "id": 1, "ids": [2, 4, 5]], ["op": "roots", "ids": [1]]],
-                          faces: [2: face("Go"), 3: face("Keep")])
+                             ["op": "children", "id": 5, "ids": [3]]]
+                          + root(1, children: [2, 4, 5]), faces: [2: face("Go"), 3: face("Keep")])
         p.onPress = { _ in }
         let field = try XCTUnwrap(p.views[4]?.field)
         XCTAssertTrue(field.becomeFirstResponder())
@@ -652,9 +669,8 @@ final class NativeButtonsIOSTests: XCTestCase {
     func testItTakesTheFocusWithNoPressAnywhere() throws {
         let p = presenter(box(1) + native(2, handlers: ["focus"])
                           + [["op": "create", "id": 3, "kind": "input", "props": [:], "handlers": [], "style": ["text_color": [0, 0, 0, 255]]],
-                             ["op": "frame", "id": 3, "x": 0.0, "y": 0.0, "w": 100.0, "h": 30.0],
-                             ["op": "children", "id": 1, "ids": [2, 3]], ["op": "roots", "ids": [1]]],
-                          faces: [2: face("Mark")])
+                             ["op": "frame", "id": 3, "x": 0.0, "y": 0.0, "w": 100.0, "h": 30.0]]
+                          + root(1, children: [2, 3]), faces: [2: face("Mark")])
         var focused: [UInt32] = []
         p.onFocus = { focused.append($0) }
         let field = try XCTUnwrap(p.views[3]?.field)
@@ -689,7 +705,7 @@ final class NativeButtonsIOSTests: XCTestCase {
             + node(2, destructive: true, accent: indigo) + node(3, destructive: true, accent: indigo) + node(4, destructive: true, accent: indigo)
             + node(5, destructive: true, accent: indigo) + node(6, destructive: true, accent: indigo)
             + node(7, destructive: false, accent: indigo) + node(8, destructive: true, accent: orange, wrote: true) + node(9, destructive: true, accent: indigo)
-            + [["op": "children", "id": 1, "ids": [2, 3, 4, 5, 6, 7, 8, 9]], ["op": "roots", "ids": [1]]], faces: faces)
+                          + root(1, children: [2, 3, 4, 5, 6, 7, 8, 9]), faces: faces)
         window.overrideUserInterfaceStyle = .light; window.updateTraitsIfNeeded()
         p.controls.sync()
         let light = UITraitCollection(userInterfaceStyle: .light)
@@ -941,8 +957,7 @@ final class NativeButtonsIOSTests: XCTestCase {
     /// UIKit shows it.
     func testAnOpenPopoversTopLayerFrameLeavesItsOwnTransformToTheRunner() throws {
         let p = presenter(box(1) + native(2, ["popovertarget": "choices"]) + box(4, ["popover": "auto", "id": "choices"], w: 200)
-            + [["op": "children", "id": 1, "ids": [2, 4]], ["op": "roots", "ids": [1]]],
-            faces: [2: face("Open")])
+            + root(1, children: [2, 4]), faces: [2: face("Open")])
         let pop = try XCTUnwrap(p.views[4])
         try button(p, 2).sendActions(for: .primaryActionTriggered)
         XCTAssertTrue(p.menus.isOpen(pop))
@@ -968,9 +983,8 @@ final class NativeButtonsIOSTests: XCTestCase {
     func testASelectStaysASelect() throws {
         let p = presenter(box(1) + native(2)
                           + [["op": "create", "id": 3, "kind": "control", "props": ["type": "select"], "handlers": ["change"], "style": ["text_color": [0, 0, 0, 255]]],
-                             ["op": "frame", "id": 3, "x": 0.0, "y": 0.0, "w": 100.0, "h": 30.0],
-                             ["op": "children", "id": 1, "ids": [2, 3]], ["op": "roots", "ids": [1]]],
-                          faces: [2: face("Go")])
+                             ["op": "frame", "id": 3, "x": 0.0, "y": 0.0, "w": 100.0, "h": 30.0]]
+                          + root(1, children: [2, 3]), faces: [2: face("Go")])
         let select = try XCTUnwrap(p.controls.controls[3] as? UIButton)
         XCTAssertFalse(select is NativeButtonIOS)
         XCTAssertEqual(p.controls.observation(try XCTUnwrap(p.views[3]))?["view"] as? String, "UIButton(pop-up)")
@@ -990,13 +1004,9 @@ final class NativeButtonsIOSTests: XCTestCase {
                                               ["op": "frame", "id": 3, "x": 0.0, "y": 0.0, "w": 320.0, "h": 52.0],
                                               ["op": "roots", "ids": [3]]]
 
-    private func selectPresenter(_ menu: SelectMenu) -> Presenter {
-        let p = presenter(selectOps)
-        p.selectOptions = { _ in menu }
-        var batch = wireBatch([])
-        batch.controls = true
-        p.apply(batch)
-        return p
+    private func selectFixture(_ menu: SelectMenu) throws -> (Presenter, NodeView, UIButton) {
+        let p = presenter(selectOps, options: menu)
+        return try (p, XCTUnwrap(p.views[3]), XCTUnwrap(p.controls.controls[3] as? UIButton))
     }
 
     private func popupReference(_ menu: SelectMenu, alignment: UIControl.ContentHorizontalAlignment) -> UIButton {
@@ -1015,27 +1025,34 @@ final class NativeButtonsIOSTests: XCTestCase {
         return button
     }
 
-    private func popupTitleRect(_ button: UIButton) throws -> CGRect {
-        button.setNeedsLayout()
-        button.layoutIfNeeded()
-        let title = try XCTUnwrap(button.titleLabel)
-        XCTAssertFalse(title.bounds.isEmpty, "the native selected title must be laid out")
-        return button.convert(title.bounds, from: title)
-    }
-
     private func popupIndicatorRect(_ button: UIButton) throws -> CGRect {
         button.layoutIfNeeded()
         func images(_ v: UIView) -> [UIImageView] { (v as? UIImageView).map { [$0] } ?? v.subviews.flatMap(images) }
-        let image = try XCTUnwrap(images(button).first)
-        return button.convert(image.bounds, from: image)
+        return try rect(images(button).first, in: button)
     }
 
-    func testSelectBoxKeepsItsIndicatorAtTheInlineEnd() throws {
-        let p = selectPresenter(selectMenu())
-        let node = try XCTUnwrap(p.views[3]), select = try XCTUnwrap(p.controls.controls[3] as? UIButton)
+    private func rect(_ part: UIView?, in button: UIButton) throws -> CGRect {
+        let view = try XCTUnwrap(part)
+        XCTAssertIdentical(view.window, window)
+        XCTAssertFalse(view.bounds.isEmpty)
+        return view.convert(view.bounds, to: button)
+    }
+
+    private func titleRect(_ button: UIButton) throws -> CGRect {
+        button.layoutIfNeeded()
+        return try rect(button.titleLabel, in: button)
+    }
+
+    func testResizedSelectKeepsItsTitleAndIndicatorAtTheirNativeEdges() throws {
+        let (p, node, select) = try selectFixture(selectMenu())
+        window.layoutIfNeeded()
+        UIView.animate(withDuration: 0.25) {
+            p.apply(wireBatch([["op": "frame", "id": 3, "x": 0.0, "y": 0.0, "w": 148.0, "h": 52.0]]))
+            self.window.layoutIfNeeded()
+        }
         let reference = popupReference(selectMenu(), alignment: .fill)
         reference.frame = node.contentBox()
-        _ = try popupTitleRect(select)
+        XCTAssertEqual(try titleRect(select), try titleRect(reference))
         XCTAssertEqual(try popupIndicatorRect(select), try popupIndicatorRect(reference))
         XCTAssertEqual(select.frame, node.contentBox(), "the whole authored content box opens the menu")
         XCTAssertEqual(select.contentHorizontalAlignment, .fill)
@@ -1044,9 +1061,8 @@ final class NativeButtonsIOSTests: XCTestCase {
     }
 
     func testSelectAlignmentMovesItsNativeTitleWithoutRebuildingTheMenu() throws {
-        let menu = selectMenu(), p = selectPresenter(selectMenu())
+        let menu = selectMenu(), (p, node, select) = try selectFixture(menu)
         p.apply(wireBatch([["op": "style", "id": 3, "style": ["field_sizing": "fixed", "written": ["field_sizing"]]]]))
-        let node = try XCTUnwrap(p.views[3]), select = try XCTUnwrap(p.controls.controls[3] as? UIButton)
         let natural = p.controls.naturalSize(select, node)
         var widestMenu = menu
         widestMenu.chosen = 1
@@ -1064,7 +1080,7 @@ final class NativeButtonsIOSTests: XCTestCase {
             var style: [String: Any] = ["field_sizing": "fixed", "written": ["field_sizing"]]
             if let alignment { style["text_align"] = alignment }
             p.apply(wireBatch([["op": "style", "id": 3, "style": style]]))
-            let actual = try popupTitleRect(select)
+            let actual = try titleRect(select)
             XCTAssertEqual(try popupIndicatorRect(select), try popupIndicatorRect(reference), "alignment leaves the native indicator at the inline end")
             XCTAssertEqual(select.currentTitle, "Plain")
             XCTAssertTrue(select.menu === originalMenu)
@@ -1079,7 +1095,7 @@ final class NativeButtonsIOSTests: XCTestCase {
     }
 
     func testAnUnstyledSelectTrailsItsLabelUntilTheValueWraps() throws {
-        let p = selectPresenter(selectMenu())
+        let (p, node, select) = try selectFixture(selectMenu())
         p.apply(wireBatch([
             ["op": "create", "id": 1, "kind": "view"],
             ["op": "create", "id": 2, "kind": "text", "props": ["text": "Aisle"]],
@@ -1088,33 +1104,31 @@ final class NativeButtonsIOSTests: XCTestCase {
             ["op": "frame", "id": 2, "x": 0, "y": 0, "w": 80, "h": 52],
             ["op": "frame", "id": 3, "x": 100, "y": 0, "w": 220, "h": 52],
         ]))
-        let node = try XCTUnwrap(p.views[3]), select = try XCTUnwrap(p.controls.controls[3] as? UIButton)
         let menu = try XCTUnwrap(select.menu)
         for align in [nil, "left", "start"] as [String?] {
             let style: [String: Any] = align.map { ["text_align": $0] } ?? [:]
             p.apply(wireBatch([["op": "style", "id": 3, "style": style]]))
-            _ = try popupTitleRect(select)
+            _ = try titleRect(select)
             XCTAssertEqual(select.titleLabel?.textAlignment, .right, "an unwritten label/value row trails its value")
         }
         p.apply(wireBatch([["op": "style", "id": 3, "style": ["text_align": "start", "written": ["text_align"]]]]))
-        _ = try popupTitleRect(select)
+        _ = try titleRect(select)
         XCTAssertEqual(select.titleLabel?.textAlignment, .left, "authored alignment wins")
         p.apply(wireBatch([["op": "style", "id": 3, "style": [:]],
                           ["op": "frame", "id": 3, "x": 0, "y": 60, "w": 320, "h": 52]]))
-        _ = try popupTitleRect(select)
+        _ = try titleRect(select)
         XCTAssertEqual(select.titleLabel?.textAlignment, .left, "a value below its label starts")
         p.apply(wireBatch([["op": "style", "id": 3, "style": ["direction": "rtl"]],
                           ["op": "frame", "id": 2, "x": 240, "y": 0, "w": 80, "h": 52],
                           ["op": "frame", "id": 3, "x": 0, "y": 0, "w": 220, "h": 52]]))
-        _ = try popupTitleRect(select)
+        _ = try titleRect(select)
         XCTAssertEqual(select.titleLabel?.textAlignment, .left, "the label/value arrangement mirrors in RTL")
         XCTAssertEqual(select.frame, node.contentBox())
         XCTAssertTrue(select.menu === menu)
     }
 
     func testSelectLogicalEdgesRespectDirectionInsideAWidePaddedBox() throws {
-        let p = selectPresenter(selectMenu())
-        let node = try XCTUnwrap(p.views[3]), select = try XCTUnwrap(p.controls.controls[3] as? UIButton)
+        let (p, node, select) = try selectFixture(selectMenu())
         let menu = try XCTUnwrap(select.menu)
         let cases: [(String, String, UIControl.ContentHorizontalAlignment)] = [
             ("start", "ltr", .left), ("end", "ltr", .right),
@@ -1130,7 +1144,7 @@ final class NativeButtonsIOSTests: XCTestCase {
             XCTAssertEqual(content.minX, 17)
             XCTAssertEqual(content.maxX, 291)
             XCTAssertEqual(select.frame, content)
-            _ = try popupTitleRect(select)
+            _ = try titleRect(select)
             XCTAssertEqual(select.titleLabel?.textAlignment, expected == .left ? .left : expected == .right ? .right : .center)
             let indicator = try popupIndicatorRect(select)
             if direction == "rtl" { XCTAssertEqual(indicator.minX, 0, accuracy: 0.5) }
@@ -1139,7 +1153,7 @@ final class NativeButtonsIOSTests: XCTestCase {
             XCTAssertEqual(node.bounds.width, 320, "alignment preserves the authored slot")
         }
         p.apply(wireBatch([["op": "style", "id": 3, "style": ["direction": "rtl"]]]))
-        _ = try popupTitleRect(select)
+        _ = try titleRect(select)
         XCTAssertEqual(select.titleLabel?.textAlignment, .right, "the default follows RTL")
         XCTAssertEqual(select.frame.midX, node.contentBox().midX, accuracy: 0.001)
     }
@@ -1151,8 +1165,7 @@ final class NativeButtonsIOSTests: XCTestCase {
     func testSelectNarrowerThanItsTitleWrapsAndGrowsTaller() throws {
         var menu = selectMenu()
         menu.chosen = 1
-        let p = selectPresenter(menu)
-        let node = try XCTUnwrap(p.views[3]), select = try XCTUnwrap(p.controls.controls[3] as? UIButton)
+        let (p, node, select) = try selectFixture(menu)
         let natural = p.controls.naturalSize(select, node), narrow = (natural.width / 2).rounded()
         p.apply(wireBatch([["op": "frame", "id": 3, "x": 0.0, "y": 0.0, "w": Double(narrow), "h": 52.0]]))
         XCTAssertEqual(select.frame.width, narrow)
@@ -1168,9 +1181,8 @@ final class NativeButtonsIOSTests: XCTestCase {
 
     func testAlignedSelectKeepsItsChoiceEventsAndWidestOptionMeasurement() throws {
         var menu = selectMenu()
-        let p = selectPresenter(menu)
+        let (p, node, select) = try selectFixture(SelectMenu())
         p.selectOptions = { _ in menu }
-        let node = try XCTUnwrap(p.views[3]), select = try XCTUnwrap(p.controls.controls[3] as? UIButton)
         p.apply(wireBatch([["op": "style", "id": 3, "style": ["text_align": "right", "field_sizing": "fixed", "written": ["field_sizing"]]]]))
         let natural = p.controls.naturalSize(select, node)
         var heard: [String] = []
@@ -1184,7 +1196,7 @@ final class NativeButtonsIOSTests: XCTestCase {
         XCTAssertNil(choice["error"])
         XCTAssertEqual(heard, ["input:wide", "change:wide"])
         XCTAssertEqual(select.currentTitle, "Chocolate Strawberry")
-        _ = try popupTitleRect(select)
+        _ = try titleRect(select)
         XCTAssertEqual(select.titleLabel?.textAlignment, .right)
         XCTAssertTrue(select.showsMenuAsPrimaryAction)
         XCTAssertTrue(select.changesSelectionAsPrimaryAction)
@@ -1205,9 +1217,8 @@ final class NativeButtonsIOSTests: XCTestCase {
     /// app. It holds no menu and shows no title until options come.
     func testASelectWithNoOptionsHoldsNoMenuUntilItHasSome() throws {
         var menu = SelectMenu()
-        let p = presenter(selectOps, options: menu)
+        let (p, node, select) = try selectFixture(menu)
         p.selectOptions = { _ in menu }
-        let node = try XCTUnwrap(p.views[3]), select = try XCTUnwrap(p.controls.controls[3] as? UIButton)
         var batch = wireBatch([])
         batch.controls = true
         func expectEmpty(_ when: String) {
@@ -1238,8 +1249,7 @@ final class NativeButtonsIOSTests: XCTestCase {
     func testAGlassButtonIsIsolatedInItsGroupAndGivenBack() throws {
         guard #available(iOS 26.0, *) else { throw XCTSkip("Liquid Glass is iOS 26") }
         var faces: [UInt32: ButtonFace] = [2: face("Lock", style: "glass", ios: "glass"), 3: face("Fade", style: "glass", ios: "glass")]
-        let p = presenter(box(1, ["glassGroup": "24"]) + native(2) + native(3, x: 130)
-                          + [["op": "children", "id": 1, "ids": [2, 3]], ["op": "roots", "ids": [1]]], faces: faces)
+        let p = presenter(box(1, ["glassGroup": "24"]) + native(2) + native(3, x: 130) + root(1, children: [2, 3]), faces: faces)
         let fade = try button(p, 3), node = try XCTUnwrap(p.views[3])
         XCTAssertTrue(fade.isGlass)
         let slot = try XCTUnwrap(node.glassSlot, "a glass button in a group gets a slot")
@@ -1270,7 +1280,7 @@ final class NativeButtonsIOSTests: XCTestCase {
         guard #available(iOS 26.0, *) else { throw XCTSkip("Liquid Glass is iOS 26") }
         let faces: [UInt32: ButtonFace] = [2: face("Lock", style: "glass", ios: "glass"), 4: face("Fade", style: "glass", ios: "glass")]
         let p = presenter(box(1, ["glassGroup": "24"]) + native(2, x: 130) + box(3, w: 120) + native(4)
-                          + [["op": "children", "id": 3, "ids": [4]], ["op": "children", "id": 1, "ids": [2, 3]], ["op": "roots", "ids": [1]]], faces: faces)
+                          + [["op": "children", "id": 3, "ids": [4]]] + root(1, children: [2, 3]), faces: faces)
         let slot = try XCTUnwrap(p.views[4]?.glassSlot), neighbour = try XCTUnwrap(p.views[2]?.glassSlot)
         XCTAssertFalse(slot.isolates, "joined")
         let restyle: [String: Any] = ["op": "style", "id": 1, "style": ["text_color": [0, 0, 0, 255]]]
@@ -1293,7 +1303,7 @@ final class NativeButtonsIOSTests: XCTestCase {
     }
 
     func testALeavingButtonKeepsItsControlUntilItsExitEnds() throws {
-        let p = presenter(box(1) + native(2) + [["op": "children", "id": 1, "ids": [2]], ["op": "roots", "ids": [1]]], faces: [2: face("Bye")])
+        let p = presenter(box(1) + native(2) + root(1, children: [2]), faces: [2: face("Bye")])
         let b = try button(p, 2)
         p.beginExit(2)
         p.apply(wireBatch([]))
@@ -1310,7 +1320,7 @@ final class NativeButtonsIOSTests: XCTestCase {
     func testAFaceIsAskedForOnlyWhenItCanHaveChanged() throws {
         var faces: [UInt32: ButtonFace] = [2: face("Send")]
         var asked = 0
-        let p = presenter(box(1) + native(2) + box(3) + [["op": "children", "id": 1, "ids": [2, 3]], ["op": "roots", "ids": [1]]])
+        let p = presenter(box(1) + native(2) + box(3) + root(1, children: [2, 3]))
         p.buttonFace = { asked += 1; return faces[$0] ?? ButtonFace() }
         p.apply(wireBatch([["op": "props", "id": 2, "set": ["testId": "send"]]]))
         XCTAssertEqual(asked, 1, "a touched button is asked again")
@@ -1322,19 +1332,22 @@ final class NativeButtonsIOSTests: XCTestCase {
         contents.controls = true
         p.apply(contents)
         XCTAssertEqual(asked, 2)
-        XCTAssertEqual(try button(p, 2).configuration?.title, "Sent", "a batch that changed its contents shows the new face")
-        // Its natural size is measured again for a new face, not kept.
-        let short = try button(p, 2).naturalSize
+        let send = try button(p, 2)
+        XCTAssertEqual(send.configuration?.title, "Sent", "a batch that changed its contents shows the new face")
+        let short = send.naturalSize
         faces[2] = face("Sent to everyone in the group")
         p.apply(contents)
-        XCTAssertGreaterThan(try button(p, 2).naturalSize.width, short.width)
-        let measured = try button(p, 2).intrinsicContentSize
-        XCTAssertEqual(try button(p, 2).naturalSize, CGSize(width: ceil(measured.width), height: ceil(measured.height)), "what UIKit measures, rounded up")
-        // And for a larger text size.
-        let regular = try button(p, 2).naturalSize
-        try button(p, 2).traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraLarge
-        try button(p, 2).layoutIfNeeded()
-        XCTAssertGreaterThan(try button(p, 2).naturalSize.height, regular.height)
+        let width = send.naturalSize.width
+        XCTAssertGreaterThan(width, short.width)
+        send.configuration?.contentInsets.trailing += 50
+        send.layoutIfNeeded()
+        let padded = send.naturalSize
+        XCTAssertGreaterThan(padded.width, width, "the inspector sees the client's insets")
+        let measured = send.intrinsicContentSize
+        XCTAssertEqual(padded, CGSize(width: ceil(measured.width), height: ceil(measured.height)))
+        send.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraLarge
+        send.layoutIfNeeded()
+        XCTAssertGreaterThan(send.naturalSize.height, padded.height)
     }
 
     /// A content box layout sends alone (a percentage padding whose
@@ -1395,8 +1408,7 @@ final class NativeButtonsIOSTests: XCTestCase {
     }
     func testAHandlerlessInvokerPressesItsAncestorBeforeOpeningItsOwnPopover() throws {
         let p = presenter(box(1, handlers: ["press"]) + native(2, ["popovertarget": "choices"], handlers: [])
-            + box(4, ["id": "choices", "popover": "manual", "accessibilityRole": "dialog"]) + [
-                ["op": "children", "id": 1, "ids": [2, 4]], ["op": "roots", "ids": [1]]], faces: [2: face("Open")])
+            + box(4, ["id": "choices", "popover": "manual", "accessibilityRole": "dialog"]) + root(1, children: [2, 4]), faces: [2: face("Open")])
         let pop = try XCTUnwrap(p.views[4])
         var pressed: [UInt32] = []
         p.onPress = { id in
@@ -1412,8 +1424,7 @@ final class NativeButtonsIOSTests: XCTestCase {
     /// the target, as the invoker's own key path does.
     func testAKeyOnANativeInvokerOpensTheTargetItsAncestorsPressMakes() throws {
         let p = presenter(box(1, handlers: ["press"]) + native(2, ["popovertarget": "late"], handlers: [])
-            + box(4, ["id": "choices", "popover": "manual"]) + [
-                ["op": "children", "id": 1, "ids": [2, 4]], ["op": "roots", "ids": [1]]], faces: [2: face("Open")])
+            + box(4, ["id": "choices", "popover": "manual"]) + root(1, children: [2, 4]), faces: [2: face("Open")])
         defer { p.menus.reset() }
         let pop = try XCTUnwrap(p.views[4])
         var pressed: [UInt32] = []
@@ -1426,8 +1437,7 @@ final class NativeButtonsIOSTests: XCTestCase {
     func testKeyboardAndAccessibilityInvokeAHandlerlessNativeButtonAndPressItsAncestor() throws {
         for keyboard in [true, false] {
             let p = presenter(box(1, handlers: ["press"]) + native(2, ["popovertarget": "choices"], handlers: [])
-                + box(4, ["id": "choices", "popover": "manual"]) + [
-                    ["op": "children", "id": 1, "ids": [2, 4]], ["op": "roots", "ids": [1]]], faces: [2: face("Open")])
+                + box(4, ["id": "choices", "popover": "manual"]) + root(1, children: [2, 4]), faces: [2: face("Open")])
             defer { p.menus.reset() }
             var pressed: [UInt32] = []
             p.onPress = { pressed.append($0) }
@@ -1439,8 +1449,8 @@ final class NativeButtonsIOSTests: XCTestCase {
     }
 
     func testPointerEventsToggleDoesNotReapplyButtonConfiguration() throws {
-        let p = presenter(box(1) + native(2) + [["op": "children", "id": 1, "ids": [2]], ["op": "roots", "ids": [1]]],
-                          faces: [2: face("Go", style: "glass", ios: "glass")])
+        let p = presenter(box(1) + native(2)
+                          + root(1, children: [2]), faces: [2: face("Go", style: "glass", ios: "glass")])
         let b = try button(p, 2)
         var marked = try XCTUnwrap(b.configuration)
         marked.titlePadding = 13
@@ -1457,8 +1467,8 @@ final class NativeButtonsIOSTests: XCTestCase {
     func testAHatchDisabledButtonStaysDisabledWhenOnlyItsAccentChanges() throws {
         let style: ([Int]) -> [String: Any] = { ["appearance": "auto", "text_color": [0, 0, 0, 255], "accent_color": $0, "written": ["accent_color"]] }
         var ops = native(2); ops[0]["style"] = style([97, 85, 245, 255])
-        let p = presenter(box(1) + ops + [["op": "children", "id": 1, "ids": [2]], ["op": "roots", "ids": [1]]],
-                          faces: [2: face("Go", style: "filled", ios: "filled")])
+        let p = presenter(box(1) + ops
+                          + root(1, children: [2]), faces: [2: face("Go", style: "filled", ios: "filled")])
         let b = try button(p, 2)
         b.isEnabled = false
         p.apply(wireBatch([["op": "style", "id": 2, "style": style([255, 141, 40, 255])]]))
