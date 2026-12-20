@@ -122,12 +122,17 @@ cargo build --release -p exact-windows --features sheet --bin exact-sheet
 
 Open the [market sample](../../apps/sheet/Market.tsv) with no arguments.
 Select D8 to inspect the total. Use the arrows, Home and End to move.
-Use **Copy cell** or Ctrl+C to copy what the cell displays. Tab moves
-between the current address, Copy cell and the formula toggle.
-F5 switches between values and formulas. Drop a UTF-8 `.tsv` file onto
+Hold Shift while moving to select a rectangle. Press Ctrl+A or choose
+**All** to select the table. Escape returns to the active cell.
+F5 switches between values and formulas. Press Ctrl+C or choose
+**Copy cell** or **Copy range** to copy the displayed text. Sheet
+preserves empty cells and separates columns with tabs. If the text
+exceeds 64 KiB, select a smaller range.
+
+Drop a UTF-8 `.tsv` file onto
 the executable to open your own table. Each tab starts a cell and each
 line break starts a row. The preview opens up to 64 KiB, 512 rows and
-six columns. It cannot edit or save a table.
+six columns. Omit null characters. It cannot edit or save a table.
 
 For a packaged app that needs to copy text, enable `copy-text` and
 embed [app.json](../../apps/sheet/app.json) in `Sources::MANIFEST`.
@@ -1401,11 +1406,18 @@ cargo test --release -p exact-windows-editor --test shaping -- --include-ignored
 
 Use trusted local plans. The preview checks the plan before creating a
 window, including controls behind conditions and unopened routes.
-`exact-windows` omits the editor. The default `exact-windows-form` build
-opens fixed forms. Enable `apps` for routes, conditional fields and
-the general display.
-Images, application functions, HTTP, host commands, native modules and
-explicit link targets remain outside the preview.
+The loose display rejects text inputs. The default `exact-windows-form`
+build opens fixed forms. Enable `apps` for routes, conditional fields
+and the general display. Loose plans cannot supply native providers
+or call `copyText`. A user can still copy selected text from a form.
+
+The form links the carrier's `fields` feature. Its
+[field control](src/field/control.rs) owns the live text and handles
+text services, keyboard input, clipboard transfer and UI Automation.
+The [window](form/src/desktop.rs) implements `FieldHost` to deliver
+edits in order, move focus and reveal the caret. Keep the control
+while its mount survives. Recreating it on a new frame discards
+the user's selection, composition and undo history.
 
 DirectWrite, text services, UI Automation, GPU composition and signed
 app delivery still need qualification under

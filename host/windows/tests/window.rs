@@ -45,6 +45,49 @@ fn pointer_and_keyboard_reach_the_visible_controls() {
 }
 
 #[test]
+fn seeded_keyboard_record_keeps_the_key_modifiers_and_repeat() {
+    let source = r#"component App:
+  state result = ""
+  action readKey(key: string, e: KeyboardEvent):
+    result = `${key} ${e.key} ${e.shiftKey} ${e.ctrlKey} ${e.altKey} ${e.metaKey} ${e.repeat}`
+    preventDefault()
+  view:
+    column keydown=readKey:
+      text result testId="result"
+"#;
+    let mut app = Display::boot(contract::compile(source).unwrap(), (640, 480), 96).unwrap();
+    app.dispatch(Expose, |f, _| Ok(f)).unwrap();
+    for ([shift, control, alt, meta, repeat], flags) in [
+        (
+            [true, false, false, false, true],
+            "true false false false true",
+        ),
+        (
+            [false, true, true, false, false],
+            "false true true false false",
+        ),
+        (
+            [false, false, true, true, true],
+            "false false true true true",
+        ),
+        ([false; 5], "false false false false false"),
+    ] {
+        let held = Held {
+            shift,
+            control,
+            alt,
+            meta,
+        };
+        app.dispatch(Stroke("ArrowDown", held, repeat), |f, _| Ok(f))
+            .unwrap();
+        assert_eq!(
+            app.host.text("result"),
+            Some(format!("ArrowDown ArrowDown {flags}"))
+        );
+    }
+}
+
+#[test]
 fn seeded_context_request_uses_the_presented_control_without_pressing() {
     let source = r#"component App:
   state result = 0

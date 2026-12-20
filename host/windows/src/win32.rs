@@ -431,6 +431,7 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
                     return DefWindowProcW(hwnd, message, wparam, lparam)
                 }
                 VK_F5 => "F5",
+                VK_A if held.control => "a",
                 #[cfg(feature = "copy-text")]
                 VK_C if held.control => "c",
                 VK_LEFT => "ArrowLeft",

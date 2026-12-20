@@ -325,7 +325,10 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
     if release || request.flag("plan") {
         let flavor = classification.flavor;
         let mut summary = if module_link {
-            format!("build ios --plan ({}): link local Swift providers with the installed module SDK and Xcode",sdk.as_str())
+            format!(
+                "build ios --plan ({}): link the app with the installed module SDK and Xcode",
+                sdk.as_str()
+            )
         } else if let Some(host) = classification
             .host
             .as_ref()
@@ -399,7 +402,7 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
     if (module_link || archive) && !cfg!(target_os = "macos") {
         return Outcome::refused(vec![Diagnostic::new(
             ids::BUILD_HOST_UNAVAILABLE,
-            "Local Swift modules and AppDrop device archives require macOS with Xcode.",
+            "Local iOS links and AppDrop device archives require macOS with Xcode.",
         )]);
     }
 

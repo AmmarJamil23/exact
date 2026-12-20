@@ -1,6 +1,9 @@
 //! Parity and edge-case tests for inline fast paths, scratch reuse, footnote
 //! scan caching, in-place hidden merging, wire serialization, and atom matching.
 
+#[path = "../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
 use exact_markdown::{
     pieces, style, style_with, wire, Atoms, ParagraphKind, Range, BOLD, CODE, ITALIC, LINK, MARKER,
     STRIKE,
@@ -159,4 +162,37 @@ fn colons_without_slashes_do_not_rescan_the_line() {
         }
     }
     panic!("a line of colons repeatedly took over 16 times as long as plain text");
+}
+
+#[test]
+fn escaped_atom_labels_use_space_proportional_to_the_line() {
+    let atoms = Atoms::parse(
+        r#"[{"name":"mention","prefix":"@"}]"#,
+        r#"[{"source":"@\"a\\\"b\""}]"#,
+    );
+    let allocated = |n| {
+        let line = r#"@"a\"b" "#.repeat(n);
+        let (styled, _, bytes, _) = allocations::measure(|| style_with(&line, None, &atoms));
+        assert_eq!(styled.atoms.len(), n);
+        assert!(styled.atoms.iter().all(|a| a.label == "a\"b"));
+        bytes
+    };
+    let small = allocated(256);
+    let large = allocated(1024);
+    assert!(
+        large <= 5 * small,
+        "{small} to {large} bytes for four times the text"
+    );
+}
+
+#[test]
+fn spoken_allocates_only_the_result_and_reads_atom_names() {
+    let atoms = Atoms::parse(
+        r#"[{"name":"mention","prefix":"@"}]"#,
+        r#"[{"source":"@team","ariaLabel":"the team"}]"#,
+    );
+    let runs = exact_markdown::pieces_with("**Ask** @team about [this](topic)", &atoms);
+    let (text, count, _, _) = allocations::measure(|| exact_markdown::spoken(&runs));
+    assert_eq!(text, "Ask the team about this");
+    assert_eq!(count, 1);
 }

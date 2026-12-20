@@ -155,7 +155,8 @@ pub(crate) fn classify_and_compile(
             contract_reason(&mut reasons, "target_unsupported", err.to_string());
         }
     }
-    match crate::clipboard_writer(&plan, &manifest.json) {
+    let writer = crate::clipboard_writer(&plan, &manifest.json);
+    match &writer {
         Ok(true) if req.development_host.is_some() => contract_reason(
             &mut reasons,
             "clipboard_writer_unlinked",
@@ -248,7 +249,7 @@ pub(crate) fn classify_and_compile(
             flavor,
             sdk: req.sdk,
             stampable,
-            module_link: module_link(&plan, &reasons),
+            module_link: module_link(&plan, &reasons, writer == Ok(true)),
             build_mode,
             plan_digest,
             host,
@@ -517,9 +518,10 @@ fn scan_dir(
 
 // A local link can satisfy only the named gaps in the stamp template. In particular
 // the simulator template has a different engine from the module host.
-fn module_link(plan: &Plan, reasons: &[NativeReason]) -> bool {
+fn module_link(plan: &Plan, reasons: &[NativeReason], writer: bool) -> bool {
     let packages = plan.package_extensions();
-    if !packages.values().any(|id| id.starts_with("local/"))
+    let local = packages.values().any(|id| id.starts_with("local/"));
+    if !(local || writer)
         || packages.values().any(|id| {
             !id.starts_with("local/") && *id != exact_core_plan::clipboard_identity::PACKAGE_ID
         })
@@ -534,15 +536,14 @@ fn module_link(plan: &Plan, reasons: &[NativeReason]) -> bool {
         return false;
     }
     reasons.iter().all(|r| match r.kind.as_str() {
-        "native_module_dir" => r.path.as_deref() == Some("modules"),
-        "manifest_native_binary" => {
-            matches!(
-                r.key.as_deref(),
-                Some("/apple" | "/grants" | "/packages" | "/protocol_handlers")
-            )
-        }
+        "native_module_dir" => local && r.path.as_deref() == Some("modules"),
+        "manifest_native_binary" => match r.key.as_deref() {
+            Some("/grants" | "/protocol_handlers") => true,
+            Some("/apple" | "/packages") => local,
+            _ => false,
+        },
+        "native_views_unsupported" => local,
         "surface_not_linked"
-        | "native_views_unsupported"
         | "svg_vectors_unsupported"
         | "clipboard_writer_unlinked"
         | "core_engine_unsupported" => true,

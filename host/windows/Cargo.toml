@@ -41,6 +41,24 @@ required-features = ["sheet"]
 bench = false
 
 [features]
+fields = [
+    "clipboard-paste",
+    "dep:exact-windows-editor",
+    "dep:exact-windows-password",
+    "dep:windows-core",
+    "windows/Win32_Globalization",
+    "windows/Win32_Graphics_Gdi",
+    "windows/Win32_System_Com",
+    "windows/Win32_System_Diagnostics_Debug",
+    "windows/Win32_System_LibraryLoader",
+    "windows/Win32_System_Variant",
+    "windows/Win32_UI_Accessibility",
+    "windows/Win32_UI_HiDpi",
+    "windows/Win32_UI_Input_KeyboardAndMouse",
+    "windows/Win32_UI_TextServices",
+    "windows/Win32_UI_WindowsAndMessaging",
+]
+field-markdown = ["fields", "exact-windows-editor/markdown"]
 player = [
     "display/desktop-audio",
     "directwrite",
@@ -60,7 +78,7 @@ clipboard-write = ["windows/Win32_System_DataExchange", "windows/Win32_System_Me
 clipboard-paste = ["clipboard-write"]
 copy-text = ["clipboard-write", "display/copy-output", "dep:serde_json"]
 script = ["display/script-worker"]
-sheet = ["script-file"]
+sheet = ["script-file", "list-seek"]
 list-seek = ["display/list-seek"]
 shortcut-menu = ["display/shortcut-menu"]
 chat = ["script-file", "list-seek", "windows/Win32_UI_Shell", "windows/Win32_UI_Shell_Common"]
@@ -97,6 +115,7 @@ warp = ["dep:windows"]
 quads = ["warp", "windows/Win32_Graphics_Direct3D_Fxc"]
 
 [dependencies]
+exact-windows-editor = { path = "editor", optional = true }
 serde_json = { version = "1", optional = true }
 exact-fs = { path = "../../fs", optional = true }
 exact-grants = { path = "../../grants", optional = true }
@@ -115,6 +134,8 @@ exact-js-ts-build = { path = "../../js/ts-build", optional = true }
 windows = { version = "0.62.2", optional = true, features = ["Win32_Graphics_Direct3D_Fxc"] }
 
 [target.'cfg(windows)'.dependencies]
+exact-windows-password = { path = "password", optional = true }
+windows-core = { version = "0.62.2", optional = true }
 windows-numerics = { version = "0.3.1", optional = true }
 windows = { version = "0.62.2", optional = true, features = [
     "Win32_Foundation",

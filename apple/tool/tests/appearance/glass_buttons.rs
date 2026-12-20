@@ -73,6 +73,13 @@ const SEEDS: &[Seed] = &[
         expected: "handler did not re-run on live configuration update",
     },
     Seed {
+        name: "no_signature_idempotency",
+        file: GLASS,
+        find: "if button.configuration != nil, styledButtons[id] == signature { return }",
+        replace: "if false { return }",
+        expected: "unchanged syncMaterialFace replaced live configuration",
+    },
+    Seed {
         name: "no_configured_button_guard",
         file: BUTTON,
         find: "guard button.configuration == nil && !usesButtonMaterialStyle(self, id) else { return }",

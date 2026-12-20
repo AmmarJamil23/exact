@@ -1435,6 +1435,7 @@ grow = [
   [11, "Order a pending page measurement after its window resize while preserving the mount (LLP 1245.000 S3)."],
   [19, "Restore a fixed navigation outlet after a display resize publishes no new placement (LLP 1245.000 S3)."],
   [-328, "Share keyframe sampling, UIKit pane reports and carrier setup. Keep 150 of the 478 lines saved (LLP 1172.012 E1, LLP 1245.000 S3 and LLP 1208 S1)."],
+  [233, "Make UIKit button faces (plain and configured), symbols, plain disabled appearance, and hatches idempotent across layout updates and re-layer hatches when a button face changes (LLP 1075.003.000)."],
 ]
 
 [[piece]]
@@ -2239,10 +2240,12 @@ grow = [
   [-281, "Share allocation imports and the development build condition. Keep 200 of the 481 lines saved (LLP 1177.010 W5)."],
   [101, "Publish hidden audio changes for selected desktop players and reject completions for a retired source or mount (LLP 1197 D1)."],
   [13, "Resolve the extent of an unmounted keyed row without replacing its list window (LLP 1197 D1)."],
+  [-161, "Share viewport geometry, resize rollback and style lookups. Keep 250 of the 411 lines saved (LLP 1177.010 W5)."],
   [11, "Leave keyed reveals for a display that owns list offsets, including actions from button presses (LLP 1197 D1)."],
   [2, "Publish the padding clip for text even when it has no children (LLP 1197 D3)."],
   [3, "Dispatch a secondary request through the mounted desktop handler (LLP 1197 D1)."],
   [10, "Expose the context popover name and automatic menu role only to desktop menu builds (LLP 1197 D1)."],
+  [19, "Build a requested keyboard record from desktop modifier states and repeat without reparsing the key name (LLP 1197 D1, LLP 1231 D10)."],
 ]
 
 [[piece]]
@@ -3702,6 +3705,7 @@ grow = [
   [45, "Dispatch Windows Markdown shortcuts and context menu actions through the ordered field input queue (LLP 1197 D2)."],
   [161, "Find text in a Windows document with the native dialog and repeat a search in either direction (LLP 1197 D2)."],
   [-110, "Move bounded Unicode transfer to the shared Windows host and keep selection edits in the form (LLP 1197 D2)."],
+  [-1878, "Move the native field control to the shared Windows library and keep the form's focus and event policy here (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3824,6 +3828,8 @@ grow = [
   [1, "Supply the Files manifest for copying selected names (LLP 1197 D1)."],
   [24, "Route keyboard and client requests for a shortcut menu through the versioned input queue (LLP 1197 D1)."],
   [165, "Present an optional Windows shortcut menu on the window thread and queue a choice for the same displayed frame (LLP 1197 D1)."],
+  [1, "Route Ctrl+A to desktop shortcuts so Sheet can select every cell (LLP 1197 D1)."],
+  [1937, "Share the form's field control, text services and accessibility provider through the optional fields feature (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -4053,6 +4059,7 @@ grow = [
   [3, "Apply the same overflow clip to a label and its children in the desktop painter (LLP 1197 D3)."],
   [17, "Target a secondary press at a visible enabled desktop control without firing its primary action (LLP 1197 D1)."],
   [122, "Resolve one flat desktop shortcut menu per window and reject a changed or reused choice (LLP 1197 D1)."],
+  [2, "Keep the held modifiers and repeat bit through desktop key dispatch (LLP 1197 D1, LLP 1231 D10)."],
 ]
 
 [[piece]]

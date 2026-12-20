@@ -14,7 +14,7 @@
 //! plays and never samples them per frame.
 
 use super::{Engine, EngineError};
-use crate::animation::{Animation, Animations};
+use crate::animation::{properties_in_mask, Animation, Animations, MAX_ANIMATIONS};
 use crate::property::{Property, Value};
 
 /// One animation playing on a node: the entry and when it started.
@@ -59,12 +59,8 @@ impl AnimationPlay {
     /// Whether it animates a property the engine samples.
     fn sampled(&self, lowered: &[bool; Property::SLOTS], forced: bool) -> bool {
         forced
-            || self
-                .animation
-                .keyframes
-                .properties()
-                .iter()
-                .any(|p| !lowered[*p as usize])
+            || properties_in_mask(self.animation.keyframes.property_mask())
+                .any(|p| !lowered[p as usize])
     }
 }
 
@@ -106,22 +102,27 @@ impl Engine {
         // CSS Animations 2 §4.3: walk the new list from its end, pairing each
         // name with the last unmatched old animation of that name, so two
         // entries of one name are two animations and a reorder restarts none.
-        let mut used = vec![false; old.len()];
+        // Exit plays can extend the old list, but each new entry matches at most once.
+        let mut used = [usize::MAX; MAX_ANIMATIONS];
         let mut plays = Vec::with_capacity(animations.0.len());
         // On a clock timeline a play that starts or resumes joins its phase
         // (LLP 1055.002 D4, D6), from now until the clock picks its start.
         let on_clock = self.animation_clock(node).is_some();
-        let mut joins = Vec::with_capacity(animations.0.len());
+        let mut joins = if on_clock {
+            Vec::with_capacity(animations.0.len())
+        } else {
+            Vec::new()
+        };
         for a in animations.0.iter().rev() {
             let matched = old
                 .iter()
                 .enumerate()
                 .rev()
-                .find(|(i, p)| !used[*i] && p.animation.name == a.name)
+                .find(|(i, p)| p.animation.name == a.name && !used[..plays.len()].contains(i))
                 .map(|(i, _)| i);
             let play = match matched {
                 Some(i) => {
-                    used[i] = true;
+                    used[plays.len()] = i;
                     let prior = &old[i];
                     // A pending play keeps waiting; a pause takes the
                     // local time it waits at; a resume waits at its held one
@@ -135,8 +136,10 @@ impl Engine {
                         (Some(held), false) => (now - held, None, pend),
                         (hold, _) => (prior.start, hold, prior.pending),
                     };
-                    let resumed = on_clock && !bound && prior.hold.is_some() && !a.paused;
-                    joins.push(resumed.then_some(Join::Resumed));
+                    if on_clock {
+                        let resumed = !bound && prior.hold.is_some() && !a.paused;
+                        joins.push(resumed.then_some(Join::Resumed));
+                    }
                     AnimationPlay {
                         animation: a.clone(),
                         start,
@@ -147,7 +150,9 @@ impl Engine {
                     }
                 }
                 None => {
-                    joins.push(on_clock.then_some(Join::Started));
+                    if on_clock {
+                        joins.push(Some(Join::Started));
+                    }
                     AnimationPlay {
                         animation: a.clone(),
                         start: now,
@@ -161,7 +166,9 @@ impl Engine {
             plays.push(play);
         }
         plays.reverse();
-        joins.reverse();
+        if on_clock {
+            joins.reverse();
+        }
         // A resume from where it was held (an animation that waited for its
         // list row, LLP 1055 D13) shows what it showed: nothing to present.
         let resumed = !bound
@@ -174,26 +181,28 @@ impl Engine {
                 o.local(now) == n.local(now)
                     && o.dark == n.dark
                     && o.animation.name == n.animation.name
-                    && {
-                        let mut was = o.animation.clone();
-                        was.paused = n.animation.paused;
-                        was == n.animation
-                    }
+                    && o.animation.duration == n.animation.duration
+                    && o.animation.delay == n.animation.delay
+                    && o.animation.iterations == n.animation.iterations
+                    && o.animation.direction == n.animation.direction
+                    && o.animation.fill == n.animation.fill
+                    && o.animation.easing == n.animation.easing
+                    && o.animation.keyframes == n.animation.keyframes
             });
         if !resumed {
             let culled = self.culled.contains(&node);
+            let mut mask = 0u32;
             for play in &old {
-                for p in play.animation.keyframes.properties() {
-                    self.dirty.insert((node, p));
-                }
+                mask |= play.animation.keyframes.property_mask();
             }
             for play in &plays {
                 if culled && !play.animation.end_time().is_finite() {
                     continue;
                 }
-                for p in play.animation.keyframes.properties() {
-                    self.dirty.insert((node, p));
-                }
+                mask |= play.animation.keyframes.property_mask();
+            }
+            for property in properties_in_mask(mask) {
+                self.dirty.insert((node, property));
             }
         }
         if plays.is_empty() {
@@ -202,11 +211,13 @@ impl Engine {
             self.animations.insert(node, plays);
             self.schedule_animations(node);
             self.seek_bound(node);
-            let of = |join| {
-                let at = joins.iter().enumerate().filter(|(_, j)| **j == Some(join));
-                at.map(|(i, _)| i).collect::<Vec<_>>()
-            };
-            self.join_clock(node, &of(Join::Started), &of(Join::Resumed));
+            if on_clock {
+                let of = |join| {
+                    let at = joins.iter().enumerate().filter(|(_, j)| **j == Some(join));
+                    at.map(|(i, _)| i).collect::<Vec<_>>()
+                };
+                self.join_clock(node, &of(Join::Started), &of(Join::Resumed));
+            }
         }
         Ok(())
     }
@@ -243,13 +254,15 @@ impl Engine {
             let forced = self.forced.contains(&node);
             let lowered = self.lowered;
             if let Some(plays) = self.animations.get(&node) {
+                let mut mask = 0u32;
                 for play in plays {
                     if play.live(now) || play.pending.is_some() {
-                        for p in play.animation.keyframes.properties() {
-                            if forced || !lowered[p as usize] {
-                                self.dirty.insert((node, p));
-                            }
-                        }
+                        mask |= play.animation.keyframes.property_mask();
+                    }
+                }
+                for property in properties_in_mask(mask) {
+                    if forced || !lowered[property as usize] {
+                        self.dirty.insert((node, property));
                     }
                 }
             }
@@ -316,13 +329,15 @@ impl Engine {
         }
         let culled = self.culled.contains(&node);
         if let Some(plays) = self.animations.get(&node) {
+            let mut mask = 0u32;
             for play in plays {
                 if culled && !play.animation.end_time().is_finite() {
                     continue;
                 }
-                for p in play.animation.keyframes.properties() {
-                    self.dirty.insert((node, p));
-                }
+                mask |= play.animation.keyframes.property_mask();
+            }
+            for property in properties_in_mask(mask) {
+                self.dirty.insert((node, property));
             }
         }
         self.schedule_animations(node);
@@ -367,10 +382,12 @@ impl Engine {
             .map_err(|_| EngineError::InvalidAnimation)?;
         let (now, dark) = (self.sample_time(), self.dark_of(node));
         let pending = self.start_on_frame.then_some(now);
+        let mut mask = 0u32;
         for a in &exit.0 {
-            for p in a.keyframes.properties() {
-                self.dirty.insert((node, p));
-            }
+            mask |= a.keyframes.property_mask();
+        }
+        for property in properties_in_mask(mask) {
+            self.dirty.insert((node, property));
         }
         let plays = self.animations.entry(node).or_default();
         plays.extend(exit.0.iter().map(|animation| AnimationPlay {
@@ -443,31 +460,35 @@ impl Engine {
     pub(super) fn advance_animations(&mut self) {
         let now = self.sample_time();
         let lowered = self.lowered;
-        let mut ended = Vec::new();
-        for node in &self.animating {
-            let plays = &self.animations[node];
-            let forced = self.forced.contains(node);
-            let culled = self.culled.contains(node);
+        let animations = &self.animations;
+        let forced_set = &self.forced;
+        let culled_set = &self.culled;
+        let dirty = &mut self.dirty;
+        self.animating.retain(|node| {
+            let plays = &animations[node];
+            let forced = forced_set.contains(node);
+            let culled = culled_set.contains(node);
+            let mut mask = 0u32;
+            let mut keep = false;
             for play in plays {
                 if culled && !play.animation.end_time().is_finite() {
                     continue;
                 }
-                for p in play.animation.keyframes.properties() {
-                    if forced || !lowered[p as usize] {
-                        self.dirty.insert((*node, p));
-                    }
+                mask |= play.animation.keyframes.property_mask();
+                if !keep
+                    && (play.pending.is_some()
+                        || (play.live(now) && play.sampled(&lowered, forced)))
+                {
+                    keep = true;
                 }
             }
-            if !plays.iter().any(|p| {
-                !(culled && !p.animation.end_time().is_finite())
-                    && (p.pending.is_some() || (p.live(now) && p.sampled(&lowered, forced)))
-            }) {
-                ended.push(*node);
+            for property in properties_in_mask(mask) {
+                if forced || !lowered[property as usize] {
+                    dirty.insert((*node, property));
+                }
             }
-        }
-        for node in ended {
-            self.animating.remove(&node);
-        }
+            keep
+        });
     }
 
     /// When the last finite, running animation ends; infinite and paused ones

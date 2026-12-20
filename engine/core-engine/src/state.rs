@@ -204,12 +204,7 @@ impl WindowState {
                 self.viewport.height as f32 / 64.0,
             ]);
             exact_core::layout_seam::LayoutEnv {
-                safe_area: [
-                    self.insets[0] as f32 / 64.0,
-                    self.insets[1] as f32 / 64.0,
-                    self.insets[2] as f32 / 64.0,
-                    self.insets[3] as f32 / 64.0,
-                ],
+                safe_area: self.insets.map(|v| v as f32 / 64.0),
                 viewport: vp,
                 ..exact_core::layout_seam::LayoutEnv::default()
             }
@@ -226,12 +221,9 @@ impl WindowState {
             .map_or_else(|| self.body.points(), |b| b.font)
     }
 
-    pub(super) fn fold(&self) -> exact_core::layout_seam::ViewportFold {
-        self.env
-            .as_deref()
-            .map_or_else(exact_core::layout_seam::ViewportFold::continuous, |b| {
-                b.env.fold
-            })
+    pub(super) fn fold(&self) -> &exact_engine_api::ViewportFold {
+        const FLAT: exact_engine_api::ViewportFold = exact_engine_api::ViewportFold::continuous();
+        self.env.as_deref().map_or(&FLAT, |b| &b.env.fold)
     }
 
     pub(super) fn split_geometry(&self) -> exact_route::ViewportGeometry {
@@ -239,7 +231,7 @@ impl WindowState {
     }
 
     pub(super) fn split_geometry_at(&self, viewport: Constraints) -> exact_route::ViewportGeometry {
-        routing::viewport_geometry_from_fold(viewport, &self.fold(), self.preferences())
+        routing::viewport_geometry_from_fold(viewport, self.fold(), self.preferences())
     }
 }
 
