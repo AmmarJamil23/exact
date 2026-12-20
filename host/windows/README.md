@@ -60,10 +60,18 @@ queue. Select a row to play it. Playback continues while minimized
 and stops at the end of the queue. If Windows cannot decode a track,
 choose another row or press Play to retry.
 
+With Player active, try the play, pause, previous and next keys on your
+keyboard. Player responds when Windows sends the command to its window.
+Changing tracks brings the selected row into view.
+
 To add playback to a packaged app, implement [Sources::audio](src/lib.rs)
 with a map of private IDs to audio bytes. Bind one audio element's source
 to an ID and set `paused` explicitly. Handle `ended` and `error` in Contract.
-The preview has no video, seek bar or system media controls.
+Set `Sources::MEDIA_KEYS` to accept Windows media commands. Add
+`MediaPlayPause`, `MediaTrackPrevious` or `MediaTrackNext` to a button's
+space-separated `aria-keyshortcuts`. Handle `MediaPlay` and `MediaPause`
+in a `keydown` action to set the state directly. Player does not register
+with the system transport panel. Video and seeking remain unsupported.
 
 ## Read a conversation offline
 

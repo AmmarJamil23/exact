@@ -177,6 +177,8 @@ unsafe fn client_size(hwnd: HWND) -> Result<(u32, u32), String> {
 }
 
 struct Port {
+    #[cfg(feature = "player")]
+    media_keys: bool,
     #[cfg(feature = "fields")]
     child: std::cell::OnceCell<crate::field::Control>,
     hwnd: HWND,
@@ -234,6 +236,8 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
     let targets = Targets::default();
     let (tx, rx) = channel(256);
     let port = Box::new(Port {
+        #[cfg(feature = "player")]
+        media_keys: C::MEDIA_KEYS && app.calls.audio().is_some(),
         #[cfg(feature = "fields")]
         child: Default::default(),
         hwnd,
@@ -447,6 +451,17 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
                     -delta * 48.0 / WHEEL_DELTA as f32,
                 ));
             }
+        }
+        #[cfg(feature = "player")]
+        WM_APPCOMMAND if (*sender).media_keys => {
+            let Some(key) = playback::media_key(lparam) else {
+                return DefWindowProcW(hwnd, message, wparam, lparam);
+            };
+            let event = targets.capture(Input::Stroke(key, Held::default(), false));
+            if let Err(TrySendError::Full(_)) = tx.try_send(event) {
+                PostQuitMessage(2);
+            }
+            return 1;
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let held = Held {

@@ -39,12 +39,7 @@ use super::super::parts::Part;
 
 /// A summary contains the two pointer fields a choice reads, in key order.
 pub(crate) type Named = (u32, u32);
-type Interval = (u32, u64, Vec<u8>);
-pub(crate) type Summaries = BTreeMap<Interval, Rc<[Named]>>;
-
-fn interval(part: &Part) -> Interval {
-    (part.file, part.offset, part.first.clone())
-}
+pub(crate) type Summaries = BTreeMap<(u32, u64, Vec<u8>), Rc<[Named]>>;
 
 /// The value file a relocation empties: whether it is the owed merge of a marked file, and
 /// the plan's R and the bound it was taken under.
@@ -258,34 +253,35 @@ impl Parts {
     }
 
     fn summary(&self, part: &Part) -> Option<Rc<[Named]>> {
-        let place = interval(part);
+        let key = (part.file, part.offset, part.first.clone());
         self.pending_summaries
             .borrow()
-            .get(&place)
-            .or_else(|| self.summaries.get(&place))
+            .get(&key)
+            .or_else(|| self.summaries.get(&key))
             .cloned()
     }
 
     pub(crate) fn save_summary(&self, part: &Part, pointers: Vec<Named>) {
         if part.named != 0 {
+            let key = (part.file, part.offset, part.first.clone());
             self.pending_summaries
                 .borrow_mut()
-                .insert(interval(part), Rc::from(pointers.into_boxed_slice()));
+                .insert(key, Rc::from(pointers.into_boxed_slice()));
         }
     }
 
     pub(crate) fn copy_summary(&self, from: &Part, to: &Part) {
         if let Some(summary) = self.summary(from) {
-            self.pending_summaries
-                .borrow_mut()
-                .insert(interval(to), summary);
+            let key = (to.file, to.offset, to.first.clone());
+            self.pending_summaries.borrow_mut().insert(key, summary);
         }
     }
 
     /// The published root takes the summaries of its parts and releases those it dropped.
     pub(crate) fn publish_summaries(&mut self) {
         self.confirming = None;
-        self.summaries.append(self.pending_summaries.get_mut());
+        self.summaries
+            .extend(std::mem::take(self.pending_summaries.get_mut()));
         if self.summaries.is_empty() {
             return;
         }
@@ -293,9 +289,11 @@ impl Parts {
         for run in &self.list {
             let held = run.held.borrow();
             let Some(parts) = &*held else { continue };
-            kept.extend(parts.iter().filter(|part| part.named != 0).map(interval));
+            for part in parts.iter().filter(|part| part.named != 0) {
+                kept.insert((part.file, part.offset, part.first.clone()));
+            }
         }
-        self.summaries.retain(|place, _| kept.contains(place));
+        self.summaries.retain(|key, _| kept.contains(key));
     }
 
     pub(crate) fn discard_summaries(&mut self) {
@@ -329,38 +327,6 @@ impl Parts {
         Ok(())
     }
 
-    /// The listed parts whose set suggests `file`, in the order a relocation takes them.
-    fn suggesting(&self, file: u32) -> Vec<Part> {
-        let bit = 1u64 << (file % 64);
-        let lists = self.list.iter().map(|run| run.held.borrow().clone());
-        let lists: Vec<_> = lists.map(|l| l.expect("a loaded run")).collect();
-        let parts = lists.iter().flat_map(|l| l.iter());
-        parts.filter(|p| p.named & bit != 0).cloned().collect()
-    }
-
-    /// The part bytes relocating `file` rewrites, by the plan its slices follow, and the
-    /// slices: a slice stops before a value that would carry it past its stop, and a part
-    /// it moved values of is rewritten whenever a slice ends within it and again when its
-    /// values end.
-    fn plan(&self, parts: &[(u64, Vec<u64>)]) -> (u64, u64) {
-        let stop = self.stop();
-        let (mut r, mut total, mut slices) = (0, 0, 1);
-        for (length, values) in parts {
-            let mut moved = false;
-            for &value in values {
-                if total + value > stop && total > 0 {
-                    r += if moved { *length } else { 0 };
-                    (total, slices) = (0, slices + 1);
-                }
-                (total, moved) = (total + value, true);
-            }
-            if moved {
-                (r, total) = (r + length, total + length);
-            }
-        }
-        (r, slices)
-    }
-
     /// The file to relocate: the eligible file freeing the most dead bytes less R, older on
     /// a tie; else the owed merge of the deadest marked file at least half dead, where the
     /// space bound binds or the value files are over 1.5 times their referenced bytes.
@@ -370,9 +336,16 @@ impl Parts {
             let mut missing = BTreeSet::new();
             let mut pending = Vec::new();
             for f in &candidates {
-                for part in self.suggesting(f.number) {
-                    if self.summary(&part).is_none() && missing.insert(interval(&part)) {
-                        pending.push(part);
+                let bit = 1u64 << (f.number % 64);
+                for run in &self.list {
+                    let held = run.held.borrow();
+                    let parts = held.as_ref().expect("a loaded run");
+                    for part in parts.iter().filter(|p| p.named & bit != 0) {
+                        if self.summary(part).is_none()
+                            && missing.insert((part.file, part.offset, part.first.clone()))
+                        {
+                            pending.push(part.clone());
+                        }
                     }
                 }
             }
@@ -449,22 +422,37 @@ impl Parts {
     /// R for `file` by the plan, over the parts confirmed to name it, and the plan's
     /// slices; seeded, R over the parts its bit suggests, each counted once.
     fn planned(&self, file: u32) -> (u64, u64) {
-        let parts = self.suggesting(file);
-        #[cfg(any(test, feature = "observe"))]
-        if self.seed == super::Seed::SetOnlyR {
-            return (parts.iter().map(|p| u64::from(p.length)).sum(), 1);
+        let bit = 1u64 << (file % 64);
+        let stop = self.stop();
+        let (mut r, mut total, mut slices) = (0, 0, 1);
+        for run in &self.list {
+            let held = run.held.borrow();
+            let parts = held.as_ref().expect("a loaded run");
+            for p in parts.iter().filter(|p| p.named & bit != 0) {
+                let length = u64::from(p.length);
+                #[cfg(any(test, feature = "observe"))]
+                if self.seed == super::Seed::SetOnlyR {
+                    r += length;
+                    continue;
+                }
+                let Some(named) = self.summary(p) else {
+                    continue;
+                };
+                let mut moved = false;
+                for &(_, value) in named.iter().filter(|&&(number, _)| number == file) {
+                    let value = u64::from(value);
+                    if total + value > stop && total > 0 {
+                        r += if moved { length } else { 0 };
+                        (total, slices) = (0, slices + 1);
+                    }
+                    (total, moved) = (total + value, true);
+                }
+                if moved {
+                    (r, total) = (r + length, total + length);
+                }
+            }
         }
-        let plan: Vec<(u64, Vec<u64>)> = (parts.iter())
-            .filter_map(|p| {
-                let named = self.summary(p)?;
-                let values: Vec<u64> = (named.iter())
-                    .filter(|&&(number, _)| number == file)
-                    .map(|&(_, length)| u64::from(length))
-                    .collect();
-                (!values.is_empty()).then_some((u64::from(p.length), values))
-            })
-            .collect();
-        self.plan(&plan)
+        (r, slices)
     }
 
     /// One slice of value cleaning, published.
@@ -675,7 +663,7 @@ impl Parts {
         #[cfg(any(test, feature = "observe"))]
         let mut last: Option<Pointer> = None;
         for (key, value, hash, pointer) in rows {
-            let mut value = value;
+            let mut relocated = None;
             if let (Some(bytes), true) = (&value, pointer) {
                 let p = Pointer::decode(bytes)?;
                 if p.file == file && done {
@@ -714,12 +702,13 @@ impl Parts {
                             file: to,
                             bytes: i64::from(p.length),
                         });
-                        value = Some(new.encode());
+                        relocated = Some(new.encode_bytes());
                         moved += 1;
                     }
                 }
             }
-            encoder.push(&key, value.as_deref(), hash, pointer)?;
+            let bytes = relocated.as_ref().map(|b| &b[..]).or(value.as_deref());
+            encoder.push(&key, bytes, hash, pointer)?;
         }
         #[cfg(any(test, feature = "observe"))]
         let rewrite = moved > 0 || self.seed == super::Seed::Unconfirmed;

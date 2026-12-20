@@ -3835,6 +3835,7 @@ grow = [
   [461, "Validate and deliver ordered edits to one permanent input beside changing list rows using the form's field rules (LLP 1197 D2)."],
   [260, "Keep a native input mounted alongside virtual lists and route keyboard focus through the displayed controls (LLP 1197 D2)."],
   [42, "Let a packaged input reset transient selection with the same edit while preserving the sole writer of the draft (LLP 1197 D2)."],
+  [34, "Deliver media commands to an opted-in Windows audio window using the displayed keyboard targets (LLP 1197 D1)."],
 ]
 
 [[piece]]
@@ -4065,6 +4066,7 @@ grow = [
   [17, "Target a secondary press at a visible enabled desktop control without firing its primary action (LLP 1197 D1)."],
   [122, "Resolve one flat desktop shortcut menu per window and reject a changed or reused choice (LLP 1197 D1)."],
   [2, "Keep the held modifiers and repeat bit through desktop key dispatch (LLP 1197 D1, LLP 1231 D10)."],
+  [5, "Recognize the five play, pause and track key names in desktop button shortcuts (LLP 1231 D10)."],
 ]
 
 [[piece]]

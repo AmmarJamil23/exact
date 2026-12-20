@@ -1,6 +1,22 @@
 //! Only the latest track and the first completion of its current load matter.
 use display::{AudioEvent, AudioTrack};
 
+#[cfg(windows)]
+pub fn media_key(param: isize) -> Option<&'static str> {
+    use windows_sys::Win32::{
+        System::SystemServices::*, UI::WindowsAndMessaging::FAPPCOMMAND_MASK,
+    };
+    let command = (param as u32 >> 16) & !FAPPCOMMAND_MASK;
+    Some(match command {
+        APPCOMMAND_MEDIA_PLAY => "MediaPlay",
+        APPCOMMAND_MEDIA_PAUSE => "MediaPause",
+        APPCOMMAND_MEDIA_PLAY_PAUSE => "MediaPlayPause",
+        APPCOMMAND_MEDIA_NEXTTRACK => "MediaTrackNext",
+        APPCOMMAND_MEDIA_PREVIOUSTRACK => "MediaTrackPrevious",
+        _ => return None,
+    })
+}
+
 #[derive(Default)]
 pub struct State {
     pub track: Option<AudioTrack>,

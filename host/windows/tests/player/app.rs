@@ -101,3 +101,74 @@ fn seeded_snapshots_refuse_unbounded_or_unselected_tracks() {
 }
 
 mod turn;
+
+#[test]
+fn seeded_media_keys_and_auto_advance_reveal_the_playing_row() {
+    let root = tempfile::tempdir().unwrap();
+    let paths: Vec<_> = (0..32)
+        .map(|n| {
+            let path = root.path().join(format!("Part {n}.wav"));
+            std::fs::write(&path, [0; 8]).unwrap();
+            path
+        })
+        .collect();
+    let mut app = Display::with_calls(
+        plan().unwrap(),
+        Playlist::open(&paths).unwrap(),
+        (640, 480),
+        96,
+        || {},
+    )
+    .unwrap();
+    let show = |frame, _| Ok(frame);
+    app.dispatch(Input::Expose, show).unwrap();
+    let key = |app: &mut Display<Playlist>, name| {
+        app.dispatch(Input::Stroke(name, Held::default(), false), show)
+            .unwrap();
+    };
+    let current = |app: &Display<Playlist>, index, paused| {
+        assert_eq!(app.host.text("title"), Some(format!("Part {index}")));
+        let node = app
+            .host
+            .find(&format!("play-{index}"))
+            .expect("current track mounted");
+        assert!(
+            app.host.presented().unwrap().controls.iter().any(|c| {
+                c.node == node && c.rect.y >= c.clip.y && c.rect.y + c.rect.h <= c.clip.y + c.clip.h
+            }),
+            "track {index} outside viewport"
+        );
+        let track = app.host.companion().audio.values().next().unwrap().clone();
+        assert_eq!(track.paused, paused);
+        track
+    };
+    current(&app, 0, true);
+    let ctrl = Held {
+        control: true,
+        ..Held::default()
+    };
+    app.dispatch(Input::Stroke("ArrowLeft", ctrl, false), show)
+        .unwrap();
+    current(&app, 31, true);
+    key(&mut app, "MediaTrackNext");
+    current(&app, 0, true);
+    for _ in 0..2 {
+        key(&mut app, "MediaPlay");
+        current(&app, 0, false);
+    }
+    for _ in 0..2 {
+        key(&mut app, "MediaPause");
+        current(&app, 0, true);
+    }
+    key(&mut app, "MediaPlayPause");
+    let mut track = current(&app, 0, false);
+    for index in 1..32 {
+        app.host.audio_event(&track, AudioEvent::Ended).unwrap();
+        app.dispatch(Input::Tick, show).unwrap();
+        track = current(&app, index, false);
+    }
+    key(&mut app, "MediaTrackPrevious");
+    current(&app, 30, false);
+    key(&mut app, "MediaPlayPause");
+    current(&app, 30, true);
+}

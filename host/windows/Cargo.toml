@@ -60,6 +60,8 @@ fields = [
 ]
 field-markdown = ["fields", "exact-windows-editor/markdown"]
 player = [
+    "list-seek",
+    "windows-sys/Win32_System_SystemServices",
     "display/desktop-audio",
     "directwrite",
     "dep:contract",

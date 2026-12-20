@@ -163,6 +163,9 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     /// The embedding presents one permanent, single-line native input.
     #[cfg(feature = "fields")]
     const SINGLE_INPUT: bool = false;
+    /// Route Windows play, pause, toggle, previous and next commands to this audio window.
+    #[cfg(feature = "player")]
+    const MEDIA_KEYS: bool = false;
     #[cfg(feature = "player")]
     fn audio(&self) -> Option<&AudioFiles> {
         None
