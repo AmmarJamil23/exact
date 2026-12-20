@@ -541,19 +541,19 @@ async function checkPhotoInput(browser,address) {
     const authored = await page.evaluate('[target.style.translate,target.style.scale]');
     const pos = await page.evaluate('const clip=target.parentElement.getBoundingClientRect();[clip.x+100,clip.y+10]');
     const finger = input(page,true,...pos,'real');
-    await finger('down',0,0);
-    await finger('move',15,16);
-    await finger('move',45,40);
-    expect(await page.evaluate('target.style.translate')).not.toBe(authored[0]);
+    async function drag(next) {
+      await finger('down',0,0);
+      await finger('move',15,16);
+      await finger('move',45,40);
+      await fixtureReady(page, `photo translation before ${next}`, `target.style.translate!==${JSON.stringify(authored[0])}`);
+    }
+    await drag('cancellation');
     await finger('cancel',45,60);
     expect(await pose()).toEqual(settled);
     expect(await page.evaluate('[target.style.translate,target.style.scale]')).toEqual(authored);
     for (const owner of ['handle','target','target.parentElement']) {
       await page.evaluate("target=document.getElementById('photo');handle=target.querySelector('[data-transformdragfor]')");
-      await finger('down',0,0);
-      await finger('move',15,16);
-      await finger('move',45,40);
-      expect(await page.evaluate('target.style.translate'), owner).not.toBe(authored[0]);
+      await drag(`${owner} replacement`);
       await page.evaluate(`${owner}.setAttribute('data-k','new-generation')`);
       await fixtureReady(page,'recycled owner released the photo',`target.style.translate===${JSON.stringify(authored[0])}`);
       await finger('up',45,60);
