@@ -114,8 +114,7 @@ fn run_tui(
         }
         let _ = host.resize(cols, rows);
         let _ = wait_for_async_settle(&mut host, Duration::from_secs(2));
-        let staged = host.stage_frame();
-        let text = staged.grid.text();
+        let text = host.frame().grid.text();
         print!("{text}");
         if !text.ends_with('\n') {
             println!();
