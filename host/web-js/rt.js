@@ -93,7 +93,7 @@ import { clock, time, agentMode, advance, drive, unpark, fire, pauseTimers, Mut,
 import { Resources, Mutations, renderHttp } from './resources.js';
 import { Hooks, Views } from './tree.js';
 import { KeyEvent, Propagating, setEvents, withEvent, bindEvent, deliverEvents, drainPublishedFocus } from './events.js';
-import { Pres, Present, Sh, Input, pressFeedback } from './pieces.js';
+import { Pres, Present, Sh, Input, Recovery, pressFeedback } from './pieces.js';
 import { Booting, start, checkpoint, PrepareTasks, Portals, TASK_REGIONS } from './mount.js';
 export * from './clock.js';
 export * from './resources.js';
@@ -961,8 +961,8 @@ export function commit(f, what = 'commit', finished, presenceSnap = false, recor
     }
     for (const f of Before) f();
     // Only a region or list update can remove a focused member. Share the scan with presence.
-    const regions = (Pres || Input?.watchRemoval) && Queue.some(n => !n.gone && (n.$r || n.$listRows));
-    if (regions) recover = Input?.watchRemoval?.();
+    const regions = (Pres || Recovery) && Queue.some(n => !n.gone && (n.$r || n.$listRows));
+    if (regions) recover = Recovery?.watchRemoval();
     // presence measures what it tracks, and what may gain the row, before the tree changes (LLP 1063); when the flush
     // will run no effect it writes nothing, and presence measures nothing (`still`)
     if (Pres) {
@@ -1336,7 +1336,7 @@ function command(name, args, from) {
   if (Sounds.own.has(name)) return;
   if (Origin.refused?.(name, cause, args)) return;
   if (!f) { say(`refused: ${name} is not a command this runtime carries`); return; }
-  Input?.focusIntent?.(name, args);
+  Recovery?.focusIntent(name, args);
   Hooks.adoptCommand?.(name, args);
   Origin.as(cause, () => (f.cause ? f(cause, ...args) : f.origin ? f(cause.origin, ...args) : f(...args)));
 }

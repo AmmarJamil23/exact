@@ -1,6 +1,6 @@
 import { navigation, navigationRoots, treeWatch, clickFromInput, suppressPointerClick, capturePointer, recapturePointer, holdsPointerCapture, releaseCapturedPointer, reconcileCapturedClick, focusStack, openLayers, viewChildren, knowsPopoverOpen, withOpenPopovers, linkDestination, menuRowFocusable } from './navigation.js';
 import { dragEvent, installPreGlueDropGuard } from './drag-in.js';
-import { performShortcut, replayShortcuts, replayMenuKeys, removalRecovery, radioGroup, radiosOf, radioUsable, roveAllowed, rove, radioStops, radioArrow, openMenuButton, watchMenuHover } from './shortcut-keys.js';
+import { performShortcut, replayShortcuts, replayMenuKeys, MENUS, ROVES, roversOf, removalRecovery, radioGroup, radioUsable, roveAllowed, rove, radioStops, radioArrow, openMenuButton, watchMenuHover } from './shortcut-keys.js';
 // Input-only glue: loaded after the baked first pixel, independently of data readiness.
 import "./prompt-glue.js"; // a prompt's Return
 import "./alert-message.js"; // a grouped alert's message box
@@ -41,8 +41,6 @@ function pointerLine(el, e, lifted = false, button = e.button ?? -1) {
  * Shelf's Discover), so Enter or Space chooses, as a `<button>` takes them. A tablist's entry stop is its selected
  * eligible tab, or its first eligible tab. While a member has focus, Tab leaves the group in either direction, including from an
  * authored exclusion or an aria-disabled member. */
-const MENUS = '[role="menu"], [data-exact-chooser]', ROVES = `[role="tablist"], ${MENUS}`;
-const roversOf = group => [...group.querySelectorAll(group.matches(MENUS) ? 'button, a[href], [role^="menuitem"]' : '[role="tab"]')].filter(el => el.closest(ROVES) === group);
 // The open menu on top: the last to open (navigation.js stamps `exactOpened`), which is the top layer's order and not
 // the document's (a chooser a menu's row opens stands over the menu, wherever each is written).
 const topMenu = root => (knowsPopoverOpen() ? [...root.querySelectorAll(`:is(${MENUS}):popover-open`)] : []).sort((a, b) => (a.exactOpened ?? 0) - (b.exactOpened ?? 0)).at(-1);
@@ -1186,14 +1184,10 @@ export function createInputHandlers(opts) {
   };
   return {
     arrive, // once the piece is made (the stack as it stands), then after each commit's tree, its focus commands and its `autofocus`
-    ...((ROVING || RADIO_GROUPS) && removalRecovery(root, el => {
-      // A direct radio group takes precedence over an enclosing menu.
-      const radio = RADIO_GROUPS && radioGroup(el);
-      return radio ? [radio, radiosOf] : [ROVING && el.closest(ROVES), ROVING && roversOf];
-    })),
     ...(SHORTCUTS && { replayShortcuts(keys) { replayShortcuts(keys, root, inertAncestor, backButton); } }),
     ...(ROVING && { replayMenuKeys(keys) { replayMenuKeys(keys, root, ready); } }),
     ...(WASM_HOST && {
+      ...removalRecovery(root, roversOf, radioGroup),
       dragLine, // a drag's record at `el` at the current layout, which documents-glue.js takes before a step's handlers run
       // @ref LLP 1005 §3 — `pointerdown`/`pointerup`, DOM's own: a pointer
       // going down on the node, then up or cancelled, bubbling to every enabled

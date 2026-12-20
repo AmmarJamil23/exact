@@ -818,9 +818,20 @@ component App
     const browser = await suiteBrowser(engine);
     try {
       const page = await browser.newPage();
+      // Enter can wake the page and remove the radio before its arrow handlers arrive.
+      const { promise, resolve: resume } = Promise.withResolvers();
+      await page.route('**/input-glue-*.js', async route => { await promise; await route.continue(); }, { times: 1 });
+      await page.goto(server.url.href);
+      await page.locator('#B').focus();
+      await page.keyboard.press('Enter');
+      await page.locator('#B').waitFor({ state: 'detached' });
+      expect(await page.evaluate(() => document.activeElement.id)).toBe('C');
+      resume();
+      expect(await page.getByTestId('count').textContent()).toBe('Presses: 1');
       for (const [key, target] of [['Delete', 'third'], ['Escape', ''], ['End', 'after'], ['Backspace', 'first'], ['Home', '']]) {
         await page.goto(server.url.href);
-        await page.waitForFunction(() => globalThis.exact?.ready === true);
+        // The input module installs repaintPress and the arrow handlers after first paint.
+        await page.waitForFunction(() => globalThis.exact?.ready === true && typeof exact.repaintPress === 'function');
         await page.locator('#first').focus();
         await page.keyboard.press('ArrowRight');
         expect(await page.evaluate(() => document.activeElement.id)).toBe('second');
@@ -833,10 +844,6 @@ component App
           expect(await page.evaluate(() => document.activeElement.id)).toBe('after');
         }
       }
-      await page.locator('#B').focus();
-      await page.keyboard.press('Enter');
-      expect(await page.evaluate(() => document.activeElement.id)).toBe('C');
-      expect(await page.getByTestId('count').textContent()).toBe('Presses: 1');
     } finally { await browser.close(); server.stop(true); }
   });
 }, 60000);

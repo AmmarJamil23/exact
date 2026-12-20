@@ -200,8 +200,10 @@ export function radioArrow(root, event) {
   return true;
 }
 
+export const MENUS = '[role="menu"], [data-exact-chooser]', ROVES = `[role="tablist"], ${MENUS}`;
+export const roversOf = group => [...group.querySelectorAll(group.matches(MENUS) ? 'button, a[href], [role^="menuitem"]' : '[role="tab"]')].filter(el => el.closest(ROVES) === group);
 /** LLP 1166.000 D6: keep the old order and recheck survivors after host commands. */
-export function removalRecovery(root, groupOf) {
+export function removalRecovery(root, rovers, radioOf) {
   let intent = 0, watchedId;
   // A focus handler can blur its target or commit again before focusin.
   document.addEventListener("focus", () => intent++, true);
@@ -212,7 +214,8 @@ export function removalRecovery(root, groupOf) {
     watchRemoval() {
       const from = document.activeElement;
       if (!root.contains(from)) return;
-      const [group, members] = groupOf(from);
+      const radio = radioOf && radioOf(from);
+      const group = radio || (rovers && from.closest(ROVES)), members = radio ? radiosOf : rovers;
       if (!group || !root.contains(group) || !live(from)) return;
       const role = group.getAttribute("role"), all = members(group), at = all.indexOf(from);
       if (at < 0) return;
@@ -230,7 +233,7 @@ export function removalRecovery(root, groupOf) {
         const current = new Set(members(group));
         for (const el of order) {
           if (!current.has(el) || !eligible(el)) continue;
-          if (role === "tablist" || role === "radiogroup") rove(current, el);
+          if (radio || role === "tablist") rove(current, el);
           else if (!menuRowFocusable(el)) continue;
           el.focus();
           if (before !== intent || document.activeElement !== document.body) break;
@@ -240,7 +243,6 @@ export function removalRecovery(root, groupOf) {
   };
 }
 
-const MENUS = '[role="menu"], [data-exact-chooser]';
 const ariaDisabled = el => el.closest('[aria-disabled="true"], [aria-disabled="false"]')?.getAttribute("aria-disabled") === "true";
 const menuButtonUsable = el => el?.isConnected && !el.matches(":disabled") && !ariaDisabled(el)
   && !inertAncestor(el) && el.checkVisibility?.({ visibilityProperty: true }) !== false;

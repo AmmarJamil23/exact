@@ -740,12 +740,11 @@ if (!checkpointSource.includes(checkpointFaultImport)) throw new Error('page-che
 const checkpointFlags = [...!pageModules ? ['PAGE_MODULE'] : [], ...!bootAutofocus ? ['BOOT_AUTOFOCUS'] : [], ...!earlyFocus ? ['EARLY_FOCUS'] : []];
 const checkpointCode = production ? checkpointSource.replace(checkpointFaultImport, 'const checkpointFaults = () => [];') : checkpointSource;
 vgen.write('page-checkpoint.js', localImports(checkpointFlags.length ? writeFalse(checkpointCode, 'host/web-js/page-checkpoint.js', checkpointFlags) : checkpointCode));
-// The behaviours a flag says the plan cannot use (input.flag, navigation.flag; LLP 1047.002 D2.1, D4.2), which the page
-// leaves out; `left-out.json` names them for the hourly check (conform-cut.mjs).
+// LLP 1047.002 D2.1, D4.2. The hourly check reads left-out.json to verify the plan's cuts.
 const unusedOf = flag => otherWriter ? [] : readFileSync(resolve(gen, flag), 'utf8').split('\n').filter(Boolean);
 const unusedNav = unusedOf('navigation.flag'), unusedInput = unusedOf('input.flag'), hasScrollLock = !!(otherWriter || dialogs || !unusedNav.includes('SHEETS') || hasLists || languages || plan.includes('presence-glue.js') || plan.includes('"inert"') || plan.includes('shared.js'));
 writeFileSync(resolve(gen, 'left-out.json'), JSON.stringify([...unusedNav, ...unusedInput, ...hasScrollLock ? [] : ['SCROLL_LOCK']]));
-// The web host's own pieces the runtime loads (glue.mjs).
+flagFalse('pieces.js', ['ROVING', 'RADIO_GROUPS'].map(name => [name, !unusedInput.includes(name)]));
 vgen.stageHostGlue([...unusedInput, ...unusedNav.includes('NAV_ROOTS') ? ['NAV_ROOTS'] : []]);
 vgen.bindConstants([['auth-glue.js', 'RELEASE_AUTH_RETURN', releaseAuthReturn]]);
 // The input piece imports the dialog glue for the wasm host; this page imports it where the plan has a dialog (main.js,

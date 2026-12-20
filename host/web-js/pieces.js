@@ -14,6 +14,7 @@ import { start, replaceRowNode, Portals } from './mount.js';
 import { replaced } from './focus.js';
 import { loadOnce, retryTransient, isTransientLoadError, classifyScriptError, nextTry, armOnline, clearOnline, watchOnline } from '../web/load-once.js';
 
+import { removalRecovery, roversOf, radioGroup } from '../web/shortcut-keys.js';
 const loads = {};
 /** `-exact-fit` (LLP 1116.001 D1.4): fitted texts are scaled after each tree update (navigation.js `fitText`). */
 export const fitTexts = () => installFits(After);
@@ -735,15 +736,16 @@ export function mde(e) {
       .finally(() => inflight.n--);
   });
 }
-/** Press feedback (LLP 1061): the web host's input piece shows it, from
- * the node's own `--exact-press` (css.rs). */
+/** Press feedback (LLP 1061) uses the node's `--exact-press` (css.rs). */
 export const pressFeedback = () => input();
-/** The web host's input piece (input-glue.js), after first paint: pans. */
-export let Input = null;
+const ROVING = true, RADIO_GROUPS = true;
+export let Input = null, Recovery;
 export function input() {
   if (loads.Inputs || typeof requestAnimationFrame !== 'function' || globalThis.__exactRender) return loads.Inputs;
+  // A replayed press can remove the focused control before input-glue.js arrives.
+  const root = document.getElementById('exact-root'), x = (globalThis.exact ??= {});
+  if (ROVING || RADIO_GROUPS) Recovery ??= removalRecovery(root, ROVING && roversOf, RADIO_GROUPS && radioGroup);
   inflight.n++;
-  const x = (globalThis.exact ??= {});
   const to = (id, p, k) => Views.get(id)?.[k]?.(...p.split(',').map(Number));
   // after paint, or a second on where frames are held (a frame scrolled out of view)
   return (loadOnce(loads, "Inputs", () => new Promise(r => {
@@ -753,7 +755,7 @@ export function input() {
     .then(() => import('./input-glue.js'))
     .then(m => {
       Input = m.createInputHandlers({
-        root: document.getElementById('exact-root'),
+        root,
         views: Views,
         retiredViews: new WeakSet(),
         ready: () => true,
