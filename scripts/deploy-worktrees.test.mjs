@@ -143,6 +143,31 @@ test('a deploy leaves out live worktrees and stages bridging links for an app wo
   expect(() => snapshotOf(app, { compiler }, pin)).toThrow('M  .claude/worktrees/.gitkeep');
 }, 60000);
 
+test('deploy captures a virtual Cargo workspace even when its only member lives in the app repository', () => {
+  const { root, compiler, git, write, commit, run } = bridgingHarness('virtual-workspace-');
+  const dir = join(root, 'app'), workspace = join(root, 'workspace');
+  write(join(dir, 'app.contract'), 'app Test\n');
+  write(join(dir, 'host/Cargo.toml'), '[package]\nname="client"\nversion="1.0.0"\nworkspace="../../workspace"\n');
+  write(join(dir, 'host/src/lib.rs'), '');
+  write(join(workspace, 'Cargo.toml'), '[workspace]\nmembers=["../app/host"]\nresolver="2"\n');
+  write(join(workspace, 'app.contract'), 'app Other\n');
+  write(join(workspace, 'app.contract.d.ts'), 'export type Id = string;\n');
+  pinned(workspace);
+  run(workspace, 'cargo', 'generate-lockfile', '--offline');
+  for (const repo of [dir, workspace]) {
+    git(repo, 'init', '-q');
+    commit(repo);
+  }
+  const app = { name: 'test', dir, workspace, manifest: {} };
+  const snapshot = snapshotOf(app, { compiler }, dir);
+  try {
+    const captured = materializeSnapshot(snapshot, join(root, 'run'), app);
+    expect(readFileSync(join(captured.app.workspace, 'app.contract.d.ts'), 'utf8')).toBe('export type Id = string;\n');
+  } finally { disposeSnapshot(snapshot); }
+  git(workspace, 'rm', '-q', 'app.contract.d.ts');
+  expect(() => snapshotOf(app, { compiler }, dir)).toThrow('D  app.contract.d.ts');
+}, 30000);
+
 test('deploy captures app.contract.d.ts when the index or HEAD tracks it', () => {
   const { root: parent, compiler, git, write, commit } = bridgingHarness('tracked-types-');
   const root = join(parent, `repo${delimiter}types\u00a0`);

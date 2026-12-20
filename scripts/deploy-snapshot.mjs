@@ -199,8 +199,11 @@ function cargoDependencyRoots(app, exactRoot) {
   const repos = new Set();
   const manifests = new Set();
   const canonAppDir = canonicalPath(app.dir);
-  // Materialization validates the app's workspaces and Exact's. Capture their local dependency
-  // closures too, even when the app belongs to a separate enclosing workspace.
+  // A virtual workspace owns its manifest and lock even when every package lives elsewhere.
+  const include = (repo, path) => {
+    if (!owned.has(repo)) repos.add(repo);
+    if (repo !== exactRepo || (appRepo === exactRepo && inside(canonAppDir, path))) manifests.add(path);
+  };
   for (const workspace of new Set([app.workspace ?? app.dir, app.gpuWorkspace ?? exactRoot, exactRoot].map(canonicalPath))) {
     if (!existsSync(resolve(workspace, 'Cargo.toml'))) continue;
     const result = spawnSync('cargo', ['metadata', '--format-version', '1', ...cargoReproducibilityFlags(app, workspace)], {
@@ -215,20 +218,12 @@ function cargoDependencyRoots(app, exactRoot) {
     for (const wsRoot of wsRoots) {
       if (wsRoot === exactRepo) continue;
       const wsManifest = resolve(wsRoot, 'Cargo.toml');
-      if (!existsSync(wsManifest)) continue;
-      const include = appRepo !== exactRepo
-        ? inside(appRepo, wsRoot) || !owned.has(repoTop(wsRoot, 'Cargo workspace'))
-        : inside(canonAppDir, wsRoot);
-      if (include) manifests.add(wsManifest);
+      if (existsSync(wsManifest)) include(repoTop(wsRoot, 'Cargo workspace'), wsManifest);
     }
     for (const pkg of metadata.packages ?? []) {
       if (pkg.source !== null || typeof pkg.manifest_path !== 'string') continue;
       const manifestPath = canonicalPath(pkg.manifest_path);
-      const repo = repoTop(dirname(manifestPath), 'local Cargo dependency');
-      if (repo !== exactRepo || (appRepo === exactRepo && inside(canonAppDir, manifestPath))) {
-        manifests.add(manifestPath);
-      }
-      if (!owned.has(repo)) repos.add(repo);
+      include(repoTop(dirname(manifestPath), 'local Cargo dependency'), manifestPath);
     }
   }
   return { repos: [...repos].sort().map((cwd) => ({ role: 'cargo', cwd })), manifests: [...manifests] };
