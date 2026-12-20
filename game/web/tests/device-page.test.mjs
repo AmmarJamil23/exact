@@ -23,11 +23,11 @@ async function suspendedTouch(page) {
   page.canvas.dispatch('pointerup', touch(3, 0));
 }
 
-// Removing the canvas before capture starts sends the lift to the body without a capture loss.
+// A canvas can return elsewhere before the lift. The body gets it without a capture loss.
 function detach(page, id, end) {
-  page.canvas.isConnected = false;
-  page.doc.dispatch(end, { ...pointer(id, 0), target: element('body') });
   page.canvas.isConnected = true;
+  page.canvas.hasPointerCapture = () => false;
+  page.doc.dispatch(end, { ...pointer(id, 0), target: element('body') });
 }
 
 function tap(page, pointerType, id = 1) {
@@ -120,6 +120,9 @@ const cases = {
     for (const id of [2, 3]) send('pointerdown', id, 300);
     for (const type of ['pointermove', 'pointerup', 'pointercancel', 'lostpointercapture']) send(type, 2, 310);
     send('pointermove', 1, 140);
+    // A shadow host can be the document's target while the canvas still owns the lift.
+    page.canvas.hasPointerCapture = id => id === 1;
+    page.doc.dispatch('pointerup', { ...touch(1, 0), target: element('div') });
     send('pointerup', 1, 140);
     send('pointermove', 3, 310);
     send('pointerdown', 2, 300);
@@ -341,11 +344,11 @@ async function unlockedModules(game) {
 const lockCode = /pointerLock|grabPointer|pointerWanted|wantsPointer|devices_(lock|motion|wheel|wants)/i;
 for (const [page, game, expected] of [
   ['Drift', await readPage('game/web/fixture'), {
-    host: 'f8ae868a844d42ec04e00b8ea4dbc396958051a4d87edbc91bc250a9be6e06ae',
+    host: 'fd2711509265b8f84091520a627c8e1d750a204ae7391db469ebc35054ae8069',
     worker: 'c939ee6c5a968c8b45496b6be2f5def3aaeb50716a8f00958586442946e48880',
   }],
   ['device page', { devices: true, startText: '{}' }, {
-    host: 'd16742ce604ea08f70167c63d80fb8e0c57292d6e27478a0b12e86e49800d7ae',
+    host: 'b429ba383563e4bf2422be7bf796ab7117bf857fba00005c1b1252dd9001a63f',
     worker: 'a4531fdc0bb9a39b79b6958ccc7e5d7a3ca3f0125e9464775e992b388f89e384',
   }],
 ]) {

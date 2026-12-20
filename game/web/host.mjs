@@ -66,7 +66,7 @@ export async function open(canvas, options = {}) {
   worker.onerror = event => { event.preventDefault(); failure(`${event.message}; fix: reload the game`, undefined, true); };
   const listen = (target, name, fn, capture = false) => target.addEventListener(name, fn, { signal: abort.signal, capture });
   const onDetach = cancel => ['lostpointercapture', 'pointerup', 'pointercancel'].forEach(name =>
-    listen(document, name, e => { if (e.target === document || !canvas.isConnected) cancel(e); }, true));
+    listen(document, name, e => { if (e.target === document || e.target !== canvas && !canvas.hasPointerCapture(e.pointerId)) cancel(e); }, true));
   // The worker is suspended while its caller suspends it or the page is hidden: each posts the union, not its own part.
   const resting = () => suspended || document.hidden;
   // Listen until audio starts so a refused resume can retry. Escape and touch down do not activate the page.
