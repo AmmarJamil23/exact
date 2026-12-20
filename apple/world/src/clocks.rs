@@ -26,7 +26,7 @@ fn continuous_ns() -> u64 {
 /// Session-owned dual clock state (zero process-global mutable state, P12).
 #[derive(Clone, Copy, Debug)]
 pub struct AppleClocks {
-    launch_wall_ns: u64,
+    pub(super) launch_wall_ns: u64,
     #[cfg(target_vendor = "apple")]
     launch_continuous_ns: u64,
     #[cfg(not(target_vendor = "apple"))]
@@ -88,4 +88,23 @@ impl AppleClocks {
         }
         self.monotonic()
     }
+}
+
+#[test]
+fn a_world_resumes_at_mount_before_lifecycle_events_can_queue() {
+    use crate::{AppleWindow, Sides, WorldSession};
+    let (tx, rx) = std::sync::mpsc::channel();
+    let session = WorldSession::start_rendered(
+        "world",
+        AppleWindow::Headless,
+        crate::view_facts([64, 64], 1.0),
+        Sides::new(std::sync::Arc::new(|| {})),
+        None,
+        move |_, _, at| {
+            tx.send(at).unwrap();
+            Err(exact_game_host::Refusal("stop at mount".into()))
+        },
+    )
+    .unwrap();
+    assert_eq!(rx.recv().unwrap().0, session.clocks.launch_wall_ns);
 }
