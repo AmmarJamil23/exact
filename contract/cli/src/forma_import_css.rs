@@ -392,6 +392,17 @@ fn read(css: &str) -> (Vec<Token>, Refusals, bool) {
     (tokens, refused, scoped)
 }
 
+/// Allow spaces around punctuation, never inside a keyword.
+fn dark_query(rule: &str) -> bool {
+    let Some((at, query)) = rule.strip_suffix(')').and_then(|s| s.split_once('(')) else {
+        return false;
+    };
+    at.trim_ascii_end() == "@media"
+        && query.split_once(':').is_some_and(|(name, value)| {
+            name.trim_ascii() == "prefers-color-scheme" && value.trim_ascii() == "dark"
+        })
+}
+
 /// A root selector and a dark query can nest in either order. Return
 /// whether the rule is dark-only and its highest specificity (`:root`
 /// outranks `html`). Any other selector makes the scope unsupported.
@@ -399,13 +410,10 @@ fn scope(context: &[String]) -> Option<(bool, u8)> {
     let mut dark = false;
     let mut specificity = 0;
     for selector in context {
-        let words = selector.split_whitespace().collect::<Vec<_>>().join(" ");
-        match words.to_ascii_lowercase().as_str() {
+        match selector.to_ascii_lowercase().as_str() {
             ":root" => specificity = 2,
             "html" => specificity = specificity.max(1),
-            "@media (prefers-color-scheme: dark)" | "@media (prefers-color-scheme:dark)" => {
-                dark = true;
-            }
+            rule if dark_query(rule) => dark = true,
             _ => return None,
         }
     }

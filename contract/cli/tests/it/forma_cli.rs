@@ -135,12 +135,14 @@ fn a_refused_dark_scope_does_not_create_a_design() {
 
     let corrected = import_css(
         &dir,
-        ":root { --ink: #111111; } @media (prefers-color-scheme: dark) { :root { --ink: #eeeeee; } }",
+        ":root { --ink: #111111; --paper: #ffffff; @media( prefers-color-scheme : dark ) { --paper: #222222; } }
+         @media(prefers-color-scheme:dark) { :root { --ink: #eeeeee; } }",
     );
     assert!(corrected.status.success(), "{corrected:?}");
     let written = std::fs::read_to_string(file).unwrap();
     assert!(
-        written.contains("ink = light-dark(#111111, #eeeeee)"),
+        written.contains("ink = light-dark(#111111, #eeeeee)")
+            && written.contains("paper = light-dark(#ffffff, #222222)"),
         "{written}"
     );
     std::fs::remove_dir_all(dir).unwrap();
