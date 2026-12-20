@@ -3,10 +3,17 @@ function retirePointer(node){
   if(activePointer?.node===node){
     endedPointer=activePointer;
     activePointer=null;
-    const {id}=endedPointer;
+    const {id,watch}=endedPointer;
+    watch.abort();
     if(node.hasPointerCapture(id))node.releasePointerCapture(id);
   }
   if(node._retired&&endedPointer?.node===node)endedPointer.node=null;
+}
+// A row moved before its first sample can lose capture without a lostpointercapture event.
+function displacedPointer(e){
+  const {node,id}=activePointer;
+  if(e.pointerId===id&&!e.composedPath().includes(node))
+    node.dispatchEvent(new PointerEvent('pointercancel',e));
 }
 function samplePointer(e){
   const {currentTarget:node,pointerId:id,type}=e,drag=activePointer;
@@ -18,7 +25,10 @@ function samplePointer(e){
   const end=cancel||type==='pointerup';
   if(type==='pointerdown'){
     if(drag||e.button!==0)return;
-    activePointer={node,id,x:e.clientX,y:e.clientY};
+    const watch=new AbortController();
+    activePointer={node,id,x:e.clientX,y:e.clientY,watch};
+    for(const event of ['pointerup','pointercancel'])
+      node.getRootNode().addEventListener(event,displacedPointer,{capture:true,signal:watch.signal});
   }else if(drag){
     if(cancel||Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>4)drag.cancelled=true;
     if(end)retirePointer(node);

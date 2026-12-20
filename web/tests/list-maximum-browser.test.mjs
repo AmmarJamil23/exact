@@ -5,8 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { decodePng } from '../../tools/browser/png.mjs';
 import { suiteBrowser } from '../../tools/browser/launch.mjs';
-import { tool } from '../../tools/browser/paths.mjs';
-import { fixtureReady } from './support/browser.mjs';
+import { fixtureReady, webPublisher } from './support/browser.mjs';
 import { once } from './support/differential.mjs';
 
 import { intrinsicWidths, tooltipContent, tooltipFixture } from './support/tooltip-content.mjs';
@@ -27,7 +26,7 @@ for (const engine of ['chromium','firefox']) for (const dev of [false,true]) {
 }
 
 const root = resolve(import.meta.dir, '../..');
-const cli = process.env.EXACT_LIST_MAXIMUM_CLI ?? tool(root, 'exact', ['-p', 'exact-cli', '--bin', 'exact']);
+const cli = webPublisher(process.env.EXACT_LIST_MAXIMUM_CLI);
 const replies = `type Row = { id: number }
 source load() -> Row[2]:
   url "https://bounds.example/rows"
@@ -570,9 +569,8 @@ const comparisons = page => page.evaluate(() => {
   const host = [...document.querySelectorAll('*')].find(node => node.turnWork);
   return host.turnWork.maxima ?? 0;
 });
-function settled(page, id, value) {
-  return fixtureReady(page, id, `document.querySelector('[data-testid=${id}]')?.textContent===${JSON.stringify(value)}`);
-}
+const settled = (page, id, value) =>
+  fixtureReady(page, id, `document.querySelector('[data-testid=${id}]')?.textContent===${JSON.stringify(value)}`);
 
 test('keyboard records work on capture without commands and preserve scalar keyup', async () => {
   const html = publish('key-capture', `component App:
@@ -984,18 +982,21 @@ test('captured pointers stay on the pressed row and finish once', async () => {
     await node.evaluate(n => n.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 })));
     await page.mouse.up();
     expect(await read(page, 'counts')).toBe('4/4/2');
-    await page.mouse.down();
-    await page.getByText('Remove').evaluate(n => n.click());
-    await page.mouse.up();
+    for (const target of [row, page.getByRole('button', { name: 'Hold' })]) {
+      await target.hover();
+      await page.mouse.down();
+      await page.getByText('Remove').evaluate(n => n.click());
+      await page.mouse.up();
+    }
     expect(await node.evaluate(n => n.isConnected)).toBe(false);
     await row.click();
-    expect(await read(page, 'counts')).toBe('6/5/3');
+    expect(await read(page, 'counts')).toBe('7/6/3');
 
     const cdp = await page.context().newCDPSession(page);
     for (const [name, type, moves, counts] of [
-      ['Hold', 'touchCancel', [], '7/6/3'], ['Hold', 'touchEnd', [], '8/7/4'],
-      ['Hold', 'touchEnd', [5, 0], '9/8/4'], ['Hold', 'touchEnd', [4, 0], '10/9/5'],
-      ['Next', 'touchEnd', [5, 0], '11/10/5'],
+      ['Hold', 'touchCancel', [], '8/7/3'], ['Hold', 'touchEnd', [], '9/8/4'],
+      ['Hold', 'touchEnd', [5, 0], '10/9/4'], ['Hold', 'touchEnd', [4, 0], '11/10/5'],
+      ['Next', 'touchEnd', [5, 0], '12/11/5'],
     ]) {
       const box = await page.getByRole('button', { name }).boundingBox();
       const point = { x: box.x + 40, y: box.y + 20 };
