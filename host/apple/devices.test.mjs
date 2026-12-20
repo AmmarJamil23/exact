@@ -169,14 +169,17 @@ async function keepingToolchain(body) {
   }
 }
 
-test('a phone drive keeps its target when a simulator shares its name or another device is named after its UDID', () => keepingToolchain(async () => {
+test('a phone drive selects its platform and keeps its target by UDID', () => keepingToolchain(async () => {
   const { resolveDevice } = await import('../../scripts/agent-launch.mjs');
   const dir = mkdtempSync(resolve(tmpdir(), 'phone-pick-'));
   try {
-    const device = (udid, name, reality = 'physical') => ({ hardwareProperties: { udid, reality }, deviceProperties: { name } });
+    const device = (udid, name, reality = 'physical', platform = 'iOS') => ({ hardwareProperties: { udid, reality, platform }, deviceProperties: { name } });
     const list = (...devices) => writeFileSync(resolve(dir, 'xcrun'), `#!/bin/sh\necho '${JSON.stringify({ result: { devices } })}' > "$5"\n`, { mode: 0o755 });
     process.env.PATH = `${dir}:${process.env.PATH}`;
     const flags = { device: true, phone: 'Lab' };
+    list(device('W', 'Lab', 'physical', 'watchOS'), device('T', 'Lab', 'physical', 'tvOS'), device('A', 'Lab'));
+    expect(phone(null).udid).toBe('A');
+    expect(phone('Lab', { tv: true }).udid).toBe('T');
     list(device('S', 'Lab', 'simulated'), device('B', 'A'), device('A', 'Lab'));
     expect(resolveDevice('ios', flags)).toBe('phone A');
     expect([phone(flags.phone).udid, phone('A').udid, phone('S').udid]).toEqual(['A', 'A', 'S']);

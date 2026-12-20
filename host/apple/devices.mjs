@@ -1075,15 +1075,15 @@ export async function phoneBridge() {
 }
 
 
-/** Every phone this Mac knows (devicectl, which lists simulators too): { id, udid, name, model, os, reachable, simulated }. */
+/** Devices known to CoreDevice, including simulators. */
 export function phones() {
   const out = resolve(mkdtempSync(resolve(tmpdir(), 'exact-devices-')), 'devices.json');
   const r = read('xcrun', ['devicectl', 'list', 'devices', '--json-output', out]);
   if (r.status !== 0) throw new Error('xcrun devicectl list devices: ' + r.stderr);
-  const list = JSON.parse(readFileSync(out, 'utf8')).result.devices.map((d) => ({
-    id: d.identifier, udid: d.hardwareProperties?.udid, name: d.deviceProperties?.name, model: d.hardwareProperties?.marketingName,
-    os: d.deviceProperties?.osVersionNumber, reachable: d.connectionProperties?.tunnelState !== 'unavailable', paired: d.connectionProperties?.pairingState === 'paired',
-    simulated: d.hardwareProperties?.reality === 'simulated',
+  const list = JSON.parse(readFileSync(out, 'utf8')).result.devices.map(({ identifier: id, hardwareProperties: hardware, deviceProperties: device, connectionProperties: link }) => ({
+    id, udid: hardware?.udid, name: device?.name, model: hardware?.marketingName, os: device?.osVersionNumber,
+    reachable: link?.tunnelState !== 'unavailable', paired: link?.pairingState === 'paired', simulated: hardware?.reality === 'simulated',
+    platform: hardware?.platform ?? (/Apple TV/.test(hardware?.marketingName) ? 'tvOS' : 'iOS'),
   }));
   rmSync(resolve(out, '..'), { recursive: true, force: true });
   return list;
@@ -1091,7 +1091,7 @@ export function phones() {
 
 // A drive passes the phone whose store it locked. If it disappears, never try its UDID as a name.
 export function phone(pick = process.env.EXACT_PHONE, { tv = false } = {}) {
-  const candidates = phones().filter(d => !tv || (!d.simulated && /Apple TV/.test(d.model)));
+  const candidates = phones().filter(d => tv ? !d.simulated && d.platform === 'tvOS' : d.platform === 'iOS' || d.platform === 'iPadOS');
   const physical = candidates.filter(d => !d.simulated);
   const dev = pick?.udid ? candidates.find(d => d.udid === pick.udid) : pick
     ? candidates.find(d => d.udid === pick || d.id === pick) ?? physical.find(d => d.name === pick) ?? candidates.find(d => d.name === pick)
