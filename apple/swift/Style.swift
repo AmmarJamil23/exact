@@ -697,7 +697,7 @@ extension SessionView {
 }
 typealias Radii = [(CGFloat, CGFloat)]
 
-private func paintRadii(_ p: ExactScenePaint) -> Radii {
+func paintRadii(_ p: ExactScenePaint) -> Radii {
   [
     (p.top_left_x, p.top_left_y), (p.top_right_x, p.top_right_y),
     (p.bottom_right_x, p.bottom_right_y), (p.bottom_left_x, p.bottom_left_y),

@@ -7,6 +7,9 @@ enum SceneTable: UInt32 {
   case tabbar = 1
   case tabbaritem = 2
   case colourscope = 3
+  #if TAB_IMAGE_PROBE
+    case covered, paint
+  #endif
 }
 
 enum SceneScopeScheme: UInt32 {
@@ -99,6 +102,9 @@ final class Snapshot {
   var scopeRows: [UInt32: ExactSceneColourScope] = [:]
   var inertNodes: Set<UInt32> = []
   var barCovered: Set<UInt32> = []
+  #if TAB_IMAGE_PROBE
+    let loader = TestLoader()
+  #endif
 
   func parent(_ id: UInt32) -> Int64 { parents[id] ?? -1 }
   func children(_ id: UInt32) -> [UInt32] { kids[id] ?? [] }
@@ -107,6 +113,11 @@ final class Snapshot {
   func node(_ id: UInt32) -> ExactSceneNode? { ExactSceneNode(node: id, generation: 1) }
   func row<T>(_ id: UInt32, _ table: SceneTable) -> T? {
     switch table {
+    #if TAB_IMAGE_PROBE
+      case .covered:
+        return id == 5 && !loader.source.isEmpty ? ExactSceneCovered(whole: 1) as? T : nil
+      case .paint: return ExactScenePaint(radius: loader.radius) as? T
+    #endif
     case .tabbar:
       guard let row = tabBarRow, row.node == id else { return nil }
       return row as? T

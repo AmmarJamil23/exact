@@ -365,6 +365,7 @@ pub(super) struct SwiftHooks {
     pub refresh: bool,
     pub motion: bool,
     pub native_tab_bar: bool,
+    pub tab_images: bool,
     pub custom_fonts: bool,
     pub app_fonts: Vec<String>,
     pub app_accent: Option<[u32; 2]>,
@@ -1013,6 +1014,10 @@ impl SwiftHooks {
             );
         }
         super::motion::emit_effect_hooks(out, self);
+        out.when(
+            self.tab_images,
+            include_str!("../../../tabs/TabImages.swift"),
+        );
         if self.native_tab_bar {
             out.push_str(
                 "@MainActor @inline(__always) func syncTabBarHostHook(_ view: SessionView) { view.syncTabBarHost() }\n\

@@ -107,6 +107,13 @@ pub(super) fn insert<R: exact_scene::Side>(sides: &mut exact_scene::Sides, row: 
 pub(super) const UNNAMED_CONTROL: exact_schema::ControlKind = exact_schema::ControlKind::Checkbox;
 
 impl<const SELECT: u32> Sites<SELECT> {
+    #[cfg(exact_native)]
+    pub(super) fn tab_image_reader(&self) -> Option<fn(&str) -> bool> {
+        self.native
+            .filter(|_| self.uikit && !self.drawn_bars && !cfg!(target_os = "tvos"))
+            .and_then(|t| t.remote_tab_icon)
+    }
+
     pub fn new(
         shared: exact_core_plan::PlanRef,
         _uses: &exact_core_plan::Counts,

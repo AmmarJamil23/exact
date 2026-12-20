@@ -128,6 +128,10 @@ extension SessionView {
     guard let snapshot = snapshot, let n = snapshot.node(id),
       let view = views[id] as? SceneImageView
     else { return }
+    if tabOwnsImage(self, snapshot, id) {
+      view.cancelImage()
+      return
+    }
     let row: ExactSceneImageSource? = snapshot.row(id, .imagesource)
     #if DEVELOPMENT
       configuredImages.append(id)
@@ -252,3 +256,5 @@ private func symbolPaint<T>(_ style: T?, _ tint: UIColor?) -> UIImage
   .SymbolConfiguration?
 { nil }
 private func symbolForeground<T>(_ style: T?) -> UIColor? { nil }
+
+private func tabOwnsImage(_: some UIView, _: Snapshot, _: UInt32) -> Bool { false }

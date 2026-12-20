@@ -280,10 +280,9 @@ pub(super) fn select_opt_in_hosts(
     }
     hooks.refresh = host(exact_core_link::plan_uses_refresh(plan), "pull-to-refresh")?
         || (!canvas && dynamic_core);
-    hooks.native_tab_bar = host(
-        exact_core_link::plan_uses_native_tab_bar(plan),
-        "native UITabBarController",
-    )?;
+    let (bar, images) = exact_core_link::native_tab_hosts(plan, !canvas);
+    hooks.native_tab_bar = host(bar, "native UITabBarController")?;
+    hooks.tab_images = hooks.native_tab_bar && (resident || images);
     hooks.app_fonts = exact_apple_stamp::plist::collect_bundled_fonts(app_dir, plan);
     let uses_custom_fonts = !hooks.app_fonts.is_empty()
         || exact_core_link::plan_uses_custom_fonts(plan)

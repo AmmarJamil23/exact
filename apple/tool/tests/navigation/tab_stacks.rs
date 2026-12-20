@@ -249,3 +249,61 @@ fn an_untitled_tab_shows_its_icon_and_speaks_its_label() {
         );
     }
 }
+
+#[test]
+fn tab_images_own_their_load_until_replaced() {
+    let style = include_str!("../../../swift/Style.swift");
+    let section = |start: &str, end: &str| {
+        let first = style.find(start).unwrap();
+        &style[first..style.find(end).unwrap()]
+    };
+    let src = [
+        include_str!("../../../tabs/TabBarHost.swift"),
+        include_str!("../../../tabs/TabImages.swift"),
+        section("typealias Radii", "func paintRadii"),
+        section("func radiusScale", "func insetRadii"),
+        section("func roundedBoxPath", "private func clipVideoCornersHook"),
+    ]
+    .join("\n");
+    let dir = tempfile::tempdir().unwrap();
+    let Some(sim) = acquire_simulator() else {
+        return;
+    };
+    for (name, edge, legacy, seed) in [
+        ("phone", "23", false, false),
+        ("pad", "17", true, false),
+        ("duplicate", "23", false, true),
+    ] {
+        let mut host = src.replace(
+            "traits.userInterfaceIdiom == .pad && traits.horizontalSizeClass == .regular ? 17 : 23",
+            edge,
+        );
+        let mut probe = include_str!("TabImageProbe.swift").replace("== 23", &format!("== {edge}"));
+        // Exercise the older setter even on a simulator that provides UITab.
+        if legacy {
+            host = host.replace("#available(iOS 18", "#available(iOS 99");
+            probe = probe.replace("#available(iOS 18", "#available(iOS 99");
+        }
+        if seed {
+            host = host.replace(
+                "request.load(session)",
+                "request.load(session)\nrequest.load(session)",
+            );
+        }
+        let bin = compile_tab_bar_host(dir.path(), &host, &probe, name, &["TAB_IMAGE_PROBE"]);
+        let output = run_on_sim(&sim, &bin);
+        let err = String::from_utf8_lossy(&output.stderr);
+        if seed {
+            assert!(
+                !output.status.success() && err.contains("one demand"),
+                "{err}"
+            );
+        } else {
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("TAB_IMAGE_PASSED"),
+                "{err}"
+            );
+        }
+    }
+}

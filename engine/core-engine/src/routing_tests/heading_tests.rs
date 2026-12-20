@@ -1,9 +1,25 @@
 use super::{host, Op};
 use exact_engine_api::Engine;
 
+fn uikit_host(plan: &exact_plan::Plan) -> crate::failure_tests::Host {
+    use crate::failure_tests::{test_host, Host};
+    let mut inputs = test_host(exact_engine_api::Viewport {
+        width: 320.,
+        height: 640.,
+        font: 16.,
+    });
+    inputs.column = exact_core_plan::StyleColumn::Ios;
+    let mut links = exact_core_link::dynamic(inputs.column);
+    links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
+    Host {
+        engine: crate::CoreEngine::selected(plan, 1, inputs, links).unwrap(),
+        scene: Default::default(),
+        last: None,
+    }
+}
+
 #[test]
 fn plain_dialog_header_stays_in_the_sheet_beside_a_projected_route_header() {
-    use crate::failure_tests::{test_host, Host};
     use exact_scene::{Chrome, Covered, TextStyle};
 
     let plan = contract::compile(
@@ -22,19 +38,7 @@ component App:
 "#,
     )
     .unwrap();
-    let mut inputs = test_host(exact_engine_api::Viewport {
-        width: 320.,
-        height: 640.,
-        font: 16.,
-    });
-    inputs.column = exact_core_plan::StyleColumn::Ios;
-    let mut links = exact_core_link::dynamic(inputs.column);
-    links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
-    let mut h = Host {
-        engine: crate::CoreEngine::selected(&plan, 1, inputs, links).unwrap(),
-        scene: Default::default(),
-        last: None,
-    };
+    let mut h = uikit_host(&plan);
     h.engine.open("/").unwrap();
     h.apply(&Op::Present);
     let (bar, header, title) = (h.node("bar"), h.node("header"), h.node("title"));
@@ -186,4 +190,128 @@ component App:
             assert_eq!(covered, !drawn, "{name} with drawn bars {drawn}");
         }
     }
+}
+
+#[cfg(exact_canvas_images)]
+#[test]
+fn tab_icon_admission_and_live_ownership() {
+    use exact_scene::{Covered, ImageSource, Paint, TabBarItem};
+    let app = r#"routes nav
+  tab home "/"
+  tab profile "/profile"
+component App
+  state url = "SOURCE"
+  state radius = 14
+  action pick(name: string)
+    nav = select(nav, name)
+  action change(value: string)
+    url = value
+  action square
+    radius = 0
+  view
+    main navigationKey=`${top(nav).id}` navigationBack="back" width="100%" height="100%"
+      column flex=1 navigationKey=`${top(nav).id}` navigationBar="auto"
+        button "Next" testId="next" press=change("https://example.org/b")
+        button "Square" testId="square" press=square
+        button "Sign out" testId="out" press=change("symbol:person")
+        button "Clear" testId="clear" press=change("")
+      row role="tablist" testId="bar"
+        button role="tab" press=pick("home")
+          image "symbol:house"
+          text "Home"
+        view role="tab" aria-label="Profile" press=pick("profile") testId="profile"
+          image url testId="avatar" border-radius=radius width=28 height=28
+"#;
+    let open = |plan: &exact_plan::Plan, drawn| {
+        let mut h = uikit_host(plan);
+        h.engine.set_drawn_bars(drawn);
+        h.engine.open("/").unwrap();
+        h.apply(&Op::Present);
+        h
+    };
+    let https = "https://example.org/a";
+    for (src, native) in [
+        ("symbol:person", true),
+        ("assets/https.png", true),
+        (https, true),
+        ("https://", false),
+        ("https:///x", false),
+        ("https://:443/a", false),
+        ("HTTPS://example.org", false),
+        ("http://example.org", false),
+        ("//host/x", false),
+        ("data:,x", false),
+        ("", false),
+        (" https://host", false),
+        ("https://bad host", false),
+        ("https://host:bad", false),
+        ("https://%zz", false),
+    ] {
+        for bound in [false, true] {
+            let mut source = app.replace("SOURCE", src);
+            if !bound {
+                source = source.replace("image url", &format!("image {src:?}"));
+            }
+            let plan = contract::compile(&source).unwrap();
+            let mut h = open(&plan, false);
+            let (tab, image) = (h.node("profile"), h.node("avatar"));
+            assert_eq!(
+                h.scene.row::<TabBarItem>(tab).is_some(),
+                native,
+                "{src:?} bound={bound}"
+            );
+            assert_eq!(h.scene.row::<Covered>(image).is_some(), src == https);
+            assert_eq!(
+                exact_core_link::plan_uses_native_tab_bar(&plan),
+                bound || native,
+                "{src}"
+            );
+        }
+    }
+    let plan = contract::compile(&app.replace("SOURCE", https)).unwrap();
+    let mut h = open(&plan, false);
+    let (tab, image) = (h.node("profile"), h.node("avatar"));
+    use exact_scene::{NativeEvent, Target};
+    let target = Target::new(
+        h.scene.header.revision,
+        image,
+        h.scene.item(image).unwrap().node.generation,
+    );
+    for event in [
+        NativeEvent::Load,
+        NativeEvent::ImageError,
+        NativeEvent::Activate,
+    ] {
+        assert_eq!(
+            h.engine.navigable(target, event).is_some(),
+            event != NativeEvent::Activate
+        );
+    }
+    for (button, source, radius) in [
+        ("next", "https://example.org/b", 14.),
+        ("square", "https://example.org/b", 0.),
+        ("out", "person.crop.circle", 0.),
+        ("clear", "", 0.),
+    ] {
+        h.apply(&Op::Press(button.into()));
+        h.apply(&Op::Present);
+        assert_eq!(h.scene.row::<TabBarItem>(tab).is_some(), !source.is_empty());
+        assert_eq!(
+            h.scene.row::<Covered>(image).is_some(),
+            source.starts_with("https:")
+        );
+        assert_eq!(
+            h.scene.row::<ImageSource>(image).map_or("", |(_, s)| s),
+            source
+        );
+        assert_eq!(
+            h.scene
+                .row::<Paint>(image)
+                .map_or(0., |(p, _)| p.top_left_x),
+            radius
+        );
+    }
+    let mut drawn = open(&plan, true);
+    let tab = drawn.node("profile");
+    assert!(drawn.scene.row::<TabBarItem>(tab).is_none());
 }

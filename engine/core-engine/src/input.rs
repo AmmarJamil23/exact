@@ -315,6 +315,22 @@ where
             if finish.is_some() {
                 return true;
             }
+            // A covered tab image reports its result through the owning tab.
+            // The image itself remains ineligible for interaction.
+            #[cfg(exact_canvas_images)]
+            if matches!(kind, E::Load | E::ImageError)
+                && node.kind == Kind::Image as u32
+                && scene.row::<exact_scene::Covered>(t.node).is_some()
+            {
+                let Some(tab) = scene.parent(t.node).and_then(|id| scene.item(id)) else {
+                    return false;
+                };
+                let owner = Target::new(t.revision, tab.node.node, tab.node.generation);
+                return node.flags & exact_scene::flag::DISABLED == 0
+                    && !scene.authored_inert(t.node)
+                    && scene.row::<exact_scene::TabBarItem>(owner.node).is_some()
+                    && scene.accepts_target(&owner);
+            }
             let field_event = matches!(kind, E::Focus | E::Blur | E::Key | E::RequestClose)
                 || cfg!(exact_selection_events)
                     && matches!(kind, E::SelectionChange | E::RangeReplacement);

@@ -121,7 +121,13 @@ Without one of the two, a reviewer refuses the change.
   waiver. A package directory that is a schema and a reducer double with no native code is not a
   package. Last commit holding the 49 retired schema-only stub package directories: `700ac3ab9`.
 
-## Recorded beta waivers (2026-12-04, amended 2026-12-19)
+## Recorded beta waivers (2026-12-04, amended 2026-12-20)
+
+- **HTTPS tab icons** (LLP 1207 D8, LLP 1172.007 E7). On 2026-12-20 the
+  panel granted a waiver pending owner ratification for the reporter's
+  shipping app. The UIKit host on iOS and iPadOS may show a signed-in
+  user's avatar through the session image loader. Withdraw this change
+  after three failed independent reviews and keep remote icons deferred.
 
 - **Web workspace routes** (LLP 1172.011 §1, LLP 1212.002 D3). The panel
   granted a narrow beta waiver on 2026-12-19 pending owner ratification.

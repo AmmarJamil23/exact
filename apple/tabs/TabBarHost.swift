@@ -12,7 +12,7 @@ private final class TabBarHostAssocKey {
 /// immediately, while a shared outlet keeps the outgoing preview until commit.
 @MainActor
 final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationControllerDelegate {
-  private struct ItemSpec: Equatable {
+  struct ItemSpec: Equatable {
     let node: UInt32
     let ordinal: UInt32
     let title: String
@@ -229,7 +229,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     }
     syncHidden(tbc: tbc, isHidden: bar.hidden != 0)
     syncAccessory(accessoryId: bar.accessory, tbc: tbc, on: session)
-    layout(on: session)
+    layout(on: session, applying: true)
     let isNowActive = tabController != nil
     let hasAccessoryNow = accessoryNode != 0
     if wasActive != isNowActive || wasHidden != hidden || hadAccessory != hasAccessoryNow {
@@ -245,8 +245,9 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     #endif
   }
 
-  func layout(on session: SessionView) {
+  func layout(on session: SessionView, applying: Bool = false) {
     guard let tbc = tabController else { return }
+    syncTabImages(session, tbc, currentItems, slotControllers, applying)
     let targetBounds = mountParent?.bounds ?? tbc.view.superview?.bounds ?? session.bounds
     if tbc.view.frame != targetBounds {
       tbc.view.frame = targetBounds
@@ -361,6 +362,7 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
   }
 
   func teardown(restoringSession session: SessionView?) {
+    if let sessionView { retireTabImages(sessionView, session != nil) }
     let releasedAccessory = accessoryNode
     releaseAccessory()
     if let session, releasedAccessory != 0, session.views[releasedAccessory] != nil {
@@ -675,12 +677,15 @@ final class TabBarHost: NSObject, UITabBarControllerDelegate, UINavigationContro
     return items.count < slotControllers.count ? items.dropLast() : items[...]
   }
 
+  static func slotPoints(_ traits: UITraitCollection) -> CGFloat {
+    traits.userInterfaceIdiom == .pad && traits.horizontalSizeClass == .regular ? 17 : 23
+  }
+
   private func syncTabs(
     tbc: UITabBarController, items: [ItemSpec], structureChanged: Bool, on session: SessionView
   ) {
     let traits = tbc.traitCollection
-    let points: CGFloat =
-      traits.userInterfaceIdiom == .pad && traits.horizontalSizeClass == .regular ? 17 : 23
+    let points = Self.slotPoints(traits)
     func tabImage(_ source: String) -> UIImage? {
       guard source.hasPrefix("assets/") else {
         return session.symbolImage(source, points: points)
@@ -1284,3 +1289,8 @@ extension SessionView {
     TabBarHost.attached(to: session)?.prepareStack(outlet, entries: entries)
   }
 #endif
+
+private func syncTabImages(
+  _: some UIView, _: UITabBarController, _: [TabBarHost.ItemSpec], _: [UIViewController], _: Bool
+) {}
+private func retireTabImages(_: some UIView, _: Bool) {}

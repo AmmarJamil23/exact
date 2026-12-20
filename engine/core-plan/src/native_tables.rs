@@ -37,6 +37,66 @@ pub fn bundled_tab_icon(src: &str) -> bool {
         && !src.split('/').any(|part| matches!(part, "" | "." | ".."))
 }
 
+pub enum TabIcon<'a> {
+    Local(&'a str),
+    Remote,
+}
+
+/// Only a UIKit plan with a possible remote tab image links the URL reader.
+pub fn tab_icon(src: &str, remote: Option<fn(&str) -> bool>) -> Option<TabIcon<'_>> {
+    if let Some(role) = src.strip_prefix("symbol:") {
+        let name = exact_schema::apple_symbol_name(role);
+        return (!name.is_empty()).then_some(TabIcon::Local(name));
+    }
+    if bundled_tab_icon(src) {
+        return Some(TabIcon::Local(src));
+    }
+    remote
+        .is_some_and(|accept| accept(src))
+        .then_some(TabIcon::Remote)
+}
+
+pub fn https_tab_icon(src: &str) -> bool {
+    let Some(rest) = src.strip_prefix("https://") else {
+        return false;
+    };
+    if rest
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return false;
+    }
+    if rest.split('%').skip(1).any(|s| {
+        !s.as_bytes()
+            .get(..2)
+            .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit))
+    }) {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_port = authority.rsplit('@').next().unwrap_or_default();
+    let port = if let Some(ip) = host_port.strip_prefix('[') {
+        let Some((ip, suffix)) = ip.split_once(']') else {
+            return false;
+        };
+        if ip.parse::<core::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        suffix
+    } else {
+        let end = host_port.find(':').unwrap_or(host_port.len());
+        let (host, suffix) = host_port.split_at(end);
+        if host.is_empty() || host.contains(['[', ']', '<', '>', '"', '^', '|']) {
+            return false;
+        }
+        suffix
+    };
+    port.is_empty()
+        || port
+            .strip_prefix(':')
+            .is_some_and(|p| !p.starts_with('+') && p.parse::<u16>().is_ok())
+}
+
 /// Native fields accept a password or a keyboard from the scene table.
 /// Live type changes use the field hint reader's fallback (LLP 1246.000).
 pub fn unsupported_field_type<'a>(p: &'a Plan, b: &BindingsRow) -> Option<&'a str> {
@@ -362,6 +422,7 @@ macro_rules! native_readers {
             pub(crate) sheet_headers: Option<crate::tags::PrepareHeaders>,
             pub(crate) style_snapshot: bool,
             pub(crate) preview: bool,
+            pub remote_tab_icon: Option<fn(&str) -> bool>,
             pub selectable_paragraphs: bool,
             /// Transitions can link the presentation reader without the UIKit interaction.
             pub selection_groups: bool,
@@ -391,6 +452,7 @@ macro_rules! native_readers {
                     sheet_headers: None,
                     style_snapshot: false,
                     preview: false,
+                    remote_tab_icon: None,
                     selectable_paragraphs: false,
                     selection_groups: false,
                     #[cfg(any(not(exact_core_product), not(exact_native), target_os = "linux"))]
@@ -443,6 +505,7 @@ native_readers! {
 
 impl NativeTables {
     pub const DYNAMIC: Self = Self::select::<{ u8::MAX }>()
+        .with_tab_images()
         .with_selection(true, true)
         .with_sheet_headers();
 
@@ -457,6 +520,11 @@ impl NativeTables {
         preview: true,
         ..Self::DYNAMIC
     };
+
+    pub const fn with_tab_images(mut self) -> Self {
+        self.remote_tab_icon = Some(https_tab_icon);
+        self
+    }
 
     pub const fn with_sheet_headers(mut self) -> Self {
         self.sheet_headers = Some(crate::tags::prepare_headers);

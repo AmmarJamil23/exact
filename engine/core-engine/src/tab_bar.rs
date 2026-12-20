@@ -24,7 +24,14 @@ impl<const SELECT: u32> Sites<SELECT> {
         numbers: &NodeNumbers,
         tables: &mut Tables,
     ) {
-        publish(&self.plan, reader, numbers, tables, !self.drawn_bars);
+        publish(
+            &self.plan,
+            reader,
+            numbers,
+            tables,
+            !self.drawn_bars,
+            self.tab_image_reader(),
+        );
     }
 }
 
@@ -112,6 +119,7 @@ fn publish(
     numbers: &NodeNumbers,
     tables: &mut Tables,
     emit_covered: bool,
+    remote: Option<fn(&str) -> bool>,
 ) {
     tables.sides.tab_bars.clear();
     tables.sides.tab_bar_items.clear();
@@ -206,6 +214,7 @@ fn publish(
                     numbers,
                     &item_index,
                     tables,
+                    remote,
                 ) {
                     if tabs.len() >= 2
                         && tabs
@@ -269,6 +278,10 @@ fn publish(
         ),
     );
     for (ordinal, tab) in tabs.into_iter().enumerate() {
+        // A separate cover names the image whose load belongs to the native slot.
+        if let Some(image) = tab.image {
+            side(&mut tables.sides, Covered::new(image, 1));
+        }
         let flags = u32::from(tab.selected)
             | (u32::from(tab.disabled) << 1)
             | (u32::from(tab.is_search) << 2)
@@ -297,6 +310,7 @@ struct TabSpec {
     node: u32,
     title: String,
     symbol: String,
+    image: Option<u32>,
     badge: String,
     selected: bool,
     disabled: bool,
@@ -312,6 +326,7 @@ fn collect_tabs(
     numbers: &NodeNumbers,
     item_index: &BTreeMap<u32, usize>,
     tables: &Tables,
+    remote: Option<fn(&str) -> bool>,
 ) -> Option<Vec<TabSpec>> {
     let mut out = Vec::new();
     for &cid in children {
@@ -340,12 +355,13 @@ fn collect_tabs(
             }))
         });
 
-        let (title, symbol, badge, untitled) =
-            extract_tab_parts(cid, reader, numbers, item_index, tables);
+        let (title, symbol, image, badge, untitled) =
+            extract_tab_parts(cid, reader, numbers, item_index, tables, remote);
         out.push(TabSpec {
             node: cid,
             title,
             symbol,
+            image,
             badge,
             selected,
             disabled,
@@ -362,7 +378,10 @@ fn extract_tab_parts(
     numbers: &NodeNumbers,
     item_index: &BTreeMap<u32, usize>,
     tables: &Tables,
-) -> (String, String, String, bool) {
+    remote: Option<fn(&str) -> bool>,
+) -> (String, String, Option<u32>, String, bool) {
+    use exact_core_plan::native_tables::{tab_icon, TabIcon};
+    let mut image = None;
     let mut title = String::new();
     let mut symbol = String::new();
     let mut badge = String::new();
@@ -385,10 +404,13 @@ fn extract_tab_parts(
                         .flatten()
                     {
                         if symbol.is_empty() {
-                            if let Some(rest) = src.strip_prefix("symbol:") {
-                                symbol = exact_schema::apple_symbol_name(rest).to_owned();
-                            } else if exact_core_plan::native_tables::bundled_tab_icon(&src) {
-                                symbol = src.to_owned();
+                            match tab_icon(&src, remote) {
+                                Some(TabIcon::Local(name)) => symbol = name.to_owned(),
+                                Some(TabIcon::Remote) => {
+                                    symbol = "photo".to_owned();
+                                    image = Some(cid);
+                                }
+                                None => {}
                             }
                         }
                         continue;
@@ -416,7 +438,7 @@ fn extract_tab_parts(
             title = label.trim().to_owned();
         }
     }
-    (title, symbol, badge, untitled)
+    (title, symbol, image, badge, untitled)
 }
 
 fn first_descendant_text(

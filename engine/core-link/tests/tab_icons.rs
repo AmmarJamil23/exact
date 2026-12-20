@@ -1,5 +1,5 @@
 #[test]
-fn native_tabs_accept_bundled_png_icons() {
+fn native_tab_icons_link_only_their_readers() {
     let source = r#"routes nav
   tab home "/"
   tab saved "/saved"
@@ -20,13 +20,28 @@ component App
         ("assets/icons/home.png", true),
         ("assets/icons/home.jpg", false),
         ("assets/../home.png", false),
-        ("https://example.org/home.png", false),
+        ("https://example.org/home.png", true),
     ] {
         let plan = contract::compile(&source.replace("symbol:house", icon)).unwrap();
+        let remote = icon.starts_with("https:");
         assert_eq!(
-            exact_core_link::plan_uses_native_tab_bar(&plan),
-            native,
-            "{icon}"
+            exact_core_link::native_tab_hosts(&plan, true),
+            (native, remote)
         );
+        assert_eq!(
+            exact_core_link::native_tab_hosts(&plan, false),
+            (native && !remote, false)
+        );
+        let links = exact_core_link::emit_uikit(&plan, true, false, true, false).unwrap();
+        assert_eq!(links.contains(".with_tab_images()"), remote);
     }
+    let other = source.replace(
+        "        text \"Home\"",
+        "        column\n          image \"https://example.org/a\"\n          text \"Home\"",
+    );
+    let plan = contract::compile(&other).unwrap();
+    assert_eq!(
+        exact_core_link::native_tab_hosts(&plan, true),
+        (true, false)
+    );
 }

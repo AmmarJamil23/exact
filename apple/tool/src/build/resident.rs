@@ -322,7 +322,7 @@ fn inspect(
             let message = "plans combining Canvas and <video> are not yet supported on Apple";
             admission.push(message.into(), message.into());
         }
-        if exact_core_link::plan_uses_native_tab_bar(plan) {
+        if exact_core_link::native_tab_hosts(plan, false).0 {
             let message =
                 "plans combining Canvas and native UITabBarController are not yet supported on Apple";
             admission.push(message.into(), message.into());
