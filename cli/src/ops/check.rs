@@ -483,9 +483,7 @@ pub(super) fn check_source(
                 &mut findings,
             );
         }
-        if !is_origin {
-            findings.extend(admit::app_grants(&ctx));
-        }
+        findings.extend(admit::app_grants(&ctx));
         if host == "android" && request.verb == "check" {
             for (file, text, span) in map.modal_detents() {
                 let message = "Android does not yet apply the sheet heights declared by `detents` on modal routes.";

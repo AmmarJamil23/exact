@@ -547,14 +547,10 @@ fn seeded_account_typescript_call_selects_the_host_product() {
         "  resource wall",
         "  resource label = heading() as shape string else empty()\n  resource wall",
     );
-    let files: super::Files = &[
-        ("app.contract", source.as_bytes()),
-        (
-            "app.json",
-            include_bytes!("../../../apps/notes/release/app.json"),
-        ),
-        ("app.ts", b"export function heading() { return 'Notes' }"),
-    ];
+    let app = ("app.contract", source.as_bytes());
+    let manifest = include_bytes!("../../../apps/notes/release/app.json");
+    let entry = "export function heading() { return 'Notes' }";
+    let files: super::Files = &[app, ("app.json", manifest), ("app.ts", entry.as_bytes())];
     let (mac, _) = super::run("exact check macos", files);
     assert_eq!(mac.verdict, Verdict::Findings, "{:?}", mac.findings);
     let why = &mac.findings[0].message;
@@ -577,17 +573,23 @@ fn seeded_account_typescript_call_selects_the_host_product() {
     assert_eq!(ios.verdict, Verdict::Pass, "{:?}", ios.findings);
     for command in ["exact check", "exact verify"] {
         let (all, _) = super::run(command, files);
-        assert_eq!(
-            all.verdict,
-            Verdict::Findings,
-            "{command}: {:?}",
-            all.findings
-        );
+        assert_eq!(all.verdict, Verdict::Findings, "{command}: {all:?}");
         assert!(all
             .findings
             .iter()
             .any(|d| d.message == format!("[macos] {why}")));
         assert!(!all.findings.iter().any(|d| d.message.starts_with("[ios]")));
+    }
+
+    let invalid = format!("{entry}\nexport let grants = 'net.fetch https://api.example';");
+    let malformed: super::Files = &[app, files[1], ("app.ts", invalid.as_bytes())];
+    for command in ["exact check ios", "exact build ios --release --plan"] {
+        let (out, _) = super::run(command, malformed);
+        assert_eq!(out.verdict, Verdict::Findings, "{command}: {out:?}");
+        assert_eq!(
+            super::finding_sites(&out, "contract-ts-grants"),
+            [("app.ts", 2)]
+        );
     }
 
     let missing = &files[..2];
@@ -603,12 +605,7 @@ fn seeded_account_typescript_call_selects_the_host_product() {
     assert!(finding.message.contains("export `heading` from `app.ts`"));
     for command in ["exact check", "exact verify"] {
         let (all, _) = super::run(command, missing);
-        assert_eq!(
-            all.verdict,
-            Verdict::Findings,
-            "{command}: {:?}",
-            all.findings
-        );
+        assert_eq!(all.verdict, Verdict::Findings, "{command}: {all:?}");
         for (host, expected) in [("ios", finding), ("macos", &mac.findings[0])] {
             assert!(
                 all.findings.iter().any(|d| d.message.contains(host)
