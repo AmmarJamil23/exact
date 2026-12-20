@@ -48,7 +48,7 @@ const page = sheet + `<style id="exact-looks">${rules}${boundary}</style>
   <div id="outer" data-view="7" data-exact-on="press" style="padding:10px"><div id="inner" data-view="8" data-exact-on="press" style="width:100px;height:40px">n</div></div>
   <div data-listrows><div><div id="in-row" data-view="9" data-exact-on="press" style="width:100%;height:40px">r</div></div></div>
   <div id="eased" data-view="11" style="${eased}">e</div>
-  <div id="eased-js" data-exact-looks="1" style="${eased}"><span id="eased-js-in">j</span></div>
+  <form id="eased-js" data-exact-looks="1" style="${eased}"><input type="hidden" name="getAttribute"><span id="eased-js-in">j</span></form>
   <div id="focused" data-exact-looks="2" tabindex="0" style="${eased}">f</div>
   <div id="delayed" data-exact-looks="1" style="width:100px;height:40px;background-color:#ffffff;transition:background-color 0s linear 300ms">d</div>
   <div id="holder" data-view="20" data-exact-on="press" style="--exact-press-color:rgba(204,0,204,1);color:rgb(102,102,102);width:100px;height:40px">

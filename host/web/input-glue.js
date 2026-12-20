@@ -1,4 +1,4 @@
-import { navigation, navigationRoots, treeWatch, clickFromInput, suppressPointerClick, capturePointer, recapturePointer, holdsPointerCapture, releaseCapturedPointer, reconcileCapturedClick, focusStack, openLayers, viewChildren, knowsPopoverOpen, withOpenPopovers, linkDestination, menuRowFocusable } from './navigation.js';
+import { navigation, navigationRoots, treeWatch, clickFromInput, suppressPointerClick, capturePointer, recapturePointer, holdsPointerCapture, releaseCapturedPointer, reconcileCapturedClick, focusStack, openLayers, viewChildren, knowsPopoverOpen, withOpenPopovers, linkDestination, getAttr, menuRowFocusable } from './navigation.js';
 import { dragEvent, installPreGlueDropGuard } from './drag-in.js';
 import { performShortcut, replayShortcuts, replayMenuKeys, removalRecovery, radioGroup, radiosOf, radioUsable, roveAllowed, rove, radioStops, radioArrow, openMenuButton, watchMenuHover } from './shortcut-keys.js';
 // Input-only glue: loaded after the baked first pixel, independently of data readiness.
@@ -779,7 +779,7 @@ export function createInputHandlers(opts) {
   if (STATE_LOOKS || AGENT_ADMITTED) new MutationObserver(() => lookStates.clear()).observe(document.head, { childList: true, subtree: true, characterData: true });
   const looks = (el, sheet) => {
     if (el.dataset.view != null) { const css = sheet?.exactRules?.get(Number(el.dataset.view)); if (css) return css; }
-    const at = el.getAttribute("data-exact-looks");
+    const at = getAttr(el, "data-exact-looks");
     if (at == null) return "";
     if (!lookStates.has(at)) {
       let text = "";
