@@ -24,6 +24,7 @@ def sha(b):
 
 
 def products(artifact, digest, label, out):
+    from class_table import classes
     require(sha(artifact.read_bytes()) == digest, "Artifact changed")
     with zipfile.ZipFile(artifact) as z:
         read = lambda key: json.loads(z.read(key))
@@ -39,8 +40,8 @@ def products(artifact, digest, label, out):
             app_id, name = config["id"], config["name"]
             app = name + ".app"
             swift = read(case + "/swift.json")
-            menu = case in ("rows", "flat")
-            require(swift["preview"] == menu and swift["body"] == (menu and label == "trial"),
+            menu = case in ("rows", "flat", "sheet", "viewless")
+            require(swift["preview"] == (menu or case == "drag"),
                     f"{label} {case}: Wrong host sources")
             reply = read(case + "/product.json")
             plan = reply["result"]
@@ -58,6 +59,11 @@ def products(artifact, digest, label, out):
                     require(".." not in path.parts and str(path) not in files and
                             stat.S_ISREG(member.external_attr >> 16), "Unsafe member")
                     files[str(path)] = nested.read(member)
+            # The menu lives in a separate Swift file, outside the generated one.
+            compiled = classes(files[name])
+            require(compiled.count("LinkMenu") == int(menu) and
+                    compiled.count("LinkMenuContainer") == int(menu and label == "trial"),
+                    f"{label} {case}: Wrong linked classes")
             info = plistlib.loads(files["Info.plist"])
             require(config["app"]["id"] == app_id == plan["identifier"] ==
                     info["CFBundleIdentifier"], "Wrong app")

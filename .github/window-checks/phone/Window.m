@@ -152,6 +152,10 @@ int main(int argc, char **argv) {
     mach_timebase_info_data_t info;
     FRONT_CHECK(mach_timebase_info(&info) == KERN_SUCCESS && info.denom);
     tickSeconds = (double)info.numer / info.denom / 1e9;
+    // ScreenCaptureKit needs AppKit's window-server connection.
+    NSApplication *app = NSApplication.sharedApplication;
+    [app setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    [app finishLaunching];
     [NSRunLoop.mainRunLoop addPort:[NSMachPort port] forMode:NSDefaultRunLoopMode];
     findWindow([NSString stringWithUTF8String:argv[1]], 9);
     CFRunLoopRun();

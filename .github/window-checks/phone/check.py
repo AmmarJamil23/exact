@@ -96,7 +96,7 @@ def gestures(device, flags=(), *, folder=RESULTS, first=False, film=True, drive=
 
 def check_visits(log, first=False):
     six = [prefix + row for prefix in ("", "Flat") for row in ("Active", "Opacity", "Plain")]
-    for case in ["Active"] if first else six + ["ButtonPush", "Hello"]:
+    for case in ["Active"] if first else six + ["Sheet", "Flow", "Drag", "ButtonPush", "Hello"]:
         marker = f".Preview test{case}]' passed ("
         passed = [s for s in log.splitlines() if s.startswith("Test Case '-[") and marker in s]
         if len(passed) != 1:

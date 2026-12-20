@@ -10,6 +10,21 @@ final class Preview: XCTestCase {
   func testFlatOpacity() throws { try visit("flat", "press opacity") }
   func testFlatPlain() throws { try visit("flat", "three") }
 
+  func testSheet() throws { try visit("sheet", "active back") }
+  func testFlow() throws { try visit("viewless", "press opacity") }
+
+  func testDrag() throws {
+    let app = XCUIApplication(bundleIdentifier: "org.example.drag")
+    app.launch()
+    defer { app.terminate() }
+    try read(app, "Marks 0 Aimed 0", as: "Before drag")
+    let blank = app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.90))
+    try read(app, "active back", as: "Source").press(forDuration: 0.5, thenDragTo: blank)
+    try read(app, "Marks 1 Aimed 1", as: "Drag ended", excluding: "Open Entry")
+    try read(app, "active back", as: "After drag").tap()
+    try read(app, "Detail page", as: "Destination")
+  }
+
   func testButtonPush() throws {
     let app = XCUIApplication(bundleIdentifier: "org.example.buttons")
     app.launch()
@@ -42,6 +57,7 @@ final class Preview: XCTestCase {
     let frame = app.frame
     XCTAssertLessThan(frame.width, frame.height)
     print("Preview \(name) \(row) in \(frame)")
+    if name == "sheet" { try read(app, "Open sheet", as: "Open sheet").tap() }
     // First cancel the menu. A long press must leave the route and mark count alone.
     try read(app, "Marks 0 Aimed 0", as: "Initial")
     gesture(try read(app, row, as: "Before"), "Before", hold: true)
@@ -55,8 +71,17 @@ final class Preview: XCTestCase {
     gesture(try read(app, row, as: "Restored"), "Restored", hold: true)
     gesture(try read(app, "Open Entry", as: "Reopened"), "Reopened")
     try read(app, "Marks 1 Aimed 2", as: "Marked", excluding: "Open Entry")
-    gesture(try read(app, row, as: "Link"), "Link")
-    try read(app, "Detail page", as: "Destination")
+    if name == "sheet" {
+      let siblings = app.buttons.matching(NSPredicate(format: "label = 'Save place'"))
+      XCTAssertEqual(siblings.count, 3)
+      siblings.firstMatch.tap()
+      try read(app, "Marks 2 Aimed 2", as: "Pressed sibling")
+      try read(app, "Close sheet", as: "Close sheet").tap()
+      try read(app, "Mountains", as: "Destination", excluding: "Close sheet")
+    } else {
+      gesture(try read(app, row, as: "Link"), "Link")
+      try read(app, "Detail page", as: "Destination")
+    }
   }
 
   private struct Missing: Error { let text: String }
