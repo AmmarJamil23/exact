@@ -7,7 +7,7 @@ use exact_apple_stamp::host_manifest::{
     RequiredPrivacyApi, SdkMetadata, HOST_MANIFEST_REL_PATH, HOST_MANIFEST_SCHEMA_VERSION,
 };
 use exact_apple_stamp::plist::{
-    render_info_plist, validate_apple_version, validate_bundle_id, xml_escape, PlistOptions,
+    render_info_plist, validate_apple_version, validate_bundle_id, PlistOptions,
 };
 use exact_apple_stamp::stamp::{stamp, StampRequest};
 use exact_apple_stamp::{SdkTarget, StepPhase};
@@ -698,10 +698,6 @@ fn seeded_host_abi_digest_and_commit_mismatches_are_refused() {
 
 #[test]
 fn seeded_xml_escaping_and_bundle_identity_validation() {
-    assert_eq!(
-        xml_escape("A & B <C> \"D\" 'E'"),
-        "A &amp; B &lt;C&gt; &quot;D&quot; &apos;E&apos;"
-    );
     assert!(validate_bundle_id("com.example.my-app").is_ok());
     assert!(validate_bundle_id("singlelabel").is_err());
     assert!(validate_bundle_id("com.example.bad id").is_err());
@@ -711,7 +707,12 @@ fn seeded_xml_escaping_and_bundle_identity_validation() {
 
     let mut opts = PlistOptions::minimal("com.example.amp", "Alder & Spindle <Dev>");
     opts.display_name = Some("Alder & Spindle".into());
+    let key = "NSSpeechRecognitionUsageDescription";
+    opts.usage_descriptions
+        .insert(key.into(), "A & B\r\n<C> \"D\" 'E'".into());
     let xml = render_info_plist(&opts);
+    let purpose = "A &amp; B&#13;\n&lt;C&gt; &quot;D&quot; &apos;E&apos;";
+    assert!(xml.contains(&format!("<key>{key}</key><string>{purpose}</string>")));
     assert!(!xml.contains("INAlternativeAppNames"));
     assert!(xml.contains("Alder &amp; Spindle &lt;Dev&gt;"));
     assert!(xml.contains("<key>CFBundleDisplayName</key><string>Alder &amp; Spindle</string>"));

@@ -21,6 +21,7 @@ pub fn xml_escape(input: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
+            '\r' => out.push_str("&#13;"),
             other => out.push(other),
         }
     }
@@ -544,12 +545,9 @@ struct XmlPlist(String);
 
 impl XmlPlist {
     fn str_entry(&mut self, key: &str, val: &str) {
-        let _ = write!(
-            self.0,
-            "<key>{}</key><string>{}</string>",
-            xml_escape(key),
-            xml_escape(val)
-        );
+        let key = xml_escape(key);
+        let val = xml_escape(val);
+        let _ = write!(self.0, "<key>{key}</key><string>{val}</string>");
     }
     fn bool_entry(&mut self, key: &str, val: bool) {
         let tag = if val { "true" } else { "false" };
