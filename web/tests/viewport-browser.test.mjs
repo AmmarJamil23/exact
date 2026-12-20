@@ -62,24 +62,25 @@ const contrastMedia = value => ({features:[{name:'prefers-contrast',value}]});
 test('Forma state and optional Badge tints agree before and after activation', async () => {
   const colors = `(() => {
     const labels = [...document.querySelectorAll('div')].filter(n => !n.children.length);
+    const badge = t => labels.find(n => n.textContent === t);
     const fill = n => getComputedStyle(n).backgroundColor;
     return [fill(document.querySelector('[data-testid=swatch]')),
-      ...['State','Token','Hex','Default'].map(t => fill(labels.find(n => n.textContent === t).parentElement))];
+      ...['State','Token','Hex','Default'].map(t => fill(badge(t).parentElement)), ...['State','Default'].map(t => getComputedStyle(badge(t)).color)];
   })()`;
-  const ocean = 'rgb(18, 52, 86)', sky = 'rgb(171, 205, 239)';
+  const ocean = 'rgb(18, 52, 86)', sky = 'rgb(171, 205, 239)', black = 'rgb(0, 0, 0)';
+  const neutral = 'rgba(118, 118, 128, 0.12)', dark = 'rgba(118, 118, 128, 0.24)';
   for (const name of ['tints', 'tints-dev']) {
     const snapshot = await onePage(name, 800, evaluate => evaluate(colors), undefined, {scriptDisabled:true});
-    const neutral = snapshot[4];
-    expect(neutral).not.toBe(ocean);
-    expect(neutral).not.toBe(sky);
-    expect(snapshot).toEqual([ocean, ocean, neutral, ocean, neutral]);
-    await onePage(name, 800, async evaluate => {
+    expect(snapshot).toEqual([ocean, ocean, neutral, ocean, neutral, sky, black]);
+    await onePage(name, 800, async (evaluate, send) => {
       expect(await evaluate('viewportErrors')).toEqual([]);
       expect(await evaluate(colors)).toEqual(snapshot);
-      for (const expected of [[sky, sky, sky, neutral, neutral], snapshot]) {
+      for (const expected of [[sky, sky, sky, neutral, neutral, ocean, black], snapshot]) {
         await evaluate('document.querySelector("button").click()');
         expect(await evaluate(colors)).toEqual(expected);
       }
+      await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:'dark'}]});
+      expect(await evaluate(colors)).toEqual([ocean, ocean, dark, ocean, dark, sky, 'rgb(255, 255, 255)']);
       expect(await evaluate('viewportErrors')).toEqual([]);
     });
   }
@@ -108,16 +109,17 @@ test('Badge follows the document contrast preference and preserves literal fills
      reference.remove();
      const labels = [...document.querySelectorAll('div')].filter(n => !n.children.length);
      const badge = label => pair(labels.find(n => n.textContent === label));
-     return {highlight,roles:['Full','Locked','New'].map(badge),literal:badge('Literal')};
+     return {highlight,roles:['Full','Locked','New'].map(badge),literal:badge('Literal'),brand:badge('Requested')};
     })()`);
     if (value === 'custom') {
      for (const role of colors.roles) expect(role).toEqual(colors.highlight);
     } else {
      ordinary ??= colors.roles;
      expect(colors.roles).toEqual(ordinary);
-     expect(colors.roles[0][0]).toBe('rgb(255, 141, 40)');
+     expect(colors.roles[0]).toEqual(['rgb(255, 141, 40)','rgb(18, 52, 86)']);
      expect(colors.roles).not.toContainEqual(colors.highlight);
     }
+    expect(colors.brand).toEqual(['rgb(253, 241, 216)','rgb(138, 88, 0)']);
     expect(colors.literal[0]).toBe('rgb(255, 149, 0)');
     expect(await evaluate('viewportErrors')).toEqual([]);
    }
@@ -318,6 +320,7 @@ async function costAcceptance(seed=s=>s){
  const results=[];
  for(const size of [8,64])for(const release of [false,true])await page('work-'+size+(release?'-release':''),630,async(e,send,variant)=>{
   const startup=await e('({...primitiveWork,ms:performance.now()})');
+  expect(await e(`document.querySelectorAll('[data-testid=retained]').length`)).toBe(size);
   expect(startup.rows).toBeLessThanOrEqual(2*size);expect(startup.bindings).toBeLessThanOrEqual(4*size+32);expect(startup.turns).toBe(1);expect(startup.writes).toBeLessThanOrEqual(20*size+64);
   const rows=[],scanBase=await e('document.body.turnWork?{patch:document.body.turnWork.patchRows,scans:document.body.turnWork.domScans}:null');
   for(const width of [631,639,640,641,720,799,800,801]){

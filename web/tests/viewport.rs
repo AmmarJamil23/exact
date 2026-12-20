@@ -328,6 +328,10 @@ fn viewport_free_publication_matches_control_in_both_modes() {
 
 #[test]
 fn viewport_publication() {
+    let both = |name: &str, source: &str| {
+        emit(name, source, false);
+        emit(&format!("{name}-dev"), source, true);
+    };
     for name in [
         "autofocus",
         "presence",
@@ -342,20 +346,13 @@ fn viewport_publication() {
         "paged",
     ] {
         let source = std::fs::read_to_string(fixture().join(format!("{name}.contract"))).unwrap();
-        for development in [false, true] {
-            emit(
-                &format!("{name}{}", if development { "-dev" } else { "" }),
-                &source,
-                development,
-            );
-        }
+        both(name, &source);
     }
     let keyed = include_str!("fixtures/viewport/keyed-gate.contract").replace(
         "https://viewport.example",
         &std::env::var("EXACT_VIEWPORT_ORIGIN").unwrap_or("https://viewport.example".into()),
     );
-    emit("keyed-gate", &keyed, false);
-    emit("keyed-gate-dev", &keyed, true);
+    both("keyed-gate", &keyed);
     emit(
         "keyed-removal",
         r#"type Window = {
@@ -377,8 +374,7 @@ component App:
         false,
     );
     let ratio = "type Window = {\n  width: number,\n}\ncomponent App:\n  resource viewport = exactViewport() as shape Window\n  derive ratio = 100 / viewport.width\n  view:\n    text `${ratio}` testId=\"ratio\"\n";
-    emit("ratio", ratio, false);
-    emit("ratio-dev", ratio, true);
+    both("ratio", ratio);
     let header = "type Window = {\n  width: number,\n  height: number,\n}\ncomponent App:\n  resource viewport = exactViewport() as shape Window\n";
     let cases = [
         ("paint-fields", format!("{header}  view:\n    column testId=\"content\":\n      text `${{viewport.height}}`\n      text (viewport.width >= 640 ? \"Wide\" : \"Narrow\")\n")),
@@ -390,13 +386,11 @@ component App:
         ("paint-param", format!("{header}  state label = \"Narrow\"\n  action choose(w: number):\n    if w >= 640:\n      label = \"Wide\"\n  view:\n    column testId=\"content\":\n      button press=choose(viewport.width):\n        text label\n")),
     ];
     for (name, source) in cases {
-        emit(name, &source, false);
-        emit(&format!("{name}-dev"), &source, true);
+        both(name, &source);
     }
     for size in [8, 64] {
         let adoption = format!("type Window = {{ width: number }}\ncomponent App:\n  resource viewport = exactViewport() as shape Window\n  view:\n    column:\n      text (viewport.width >= 640 ? \"Wide\" : \"Narrow\") testId=\"class\"\n      for i in range({size}) key=i:\n        input aria-label=\"Draft\" testId=\"adopt-row\"\n");
-        emit(&format!("adopt-{size}"), &adoption, false);
-        emit(&format!("adopt-{size}-dev"), &adoption, true);
+        both(&format!("adopt-{size}"), &adoption);
         let nested = adoption.replace(
             &format!("      for i in range({size}) key=i:\n        input"),
             &format!(
@@ -404,52 +398,34 @@ component App:
                 size / 2
             ),
         );
-        emit(&format!("adopt-nested-{size}"), &nested, false);
-        emit(&format!("adopt-nested-{size}-dev"), &nested, true);
+        both(&format!("adopt-nested-{size}"), &nested);
 
-        let insert = |source: &str, button: &str, rows: &str| {
-            let (before, after) = source.split_once(button).expect("missing viewport button");
-            format!("{before}{rows}{button}{after}")
+        let rows = |fixture: &str, value: &str, extra: &str| {
+            let (before, button) = fixture.split_once("      button ").unwrap();
+            format!("{before}      for i in range({size}) key=i:\n        text {value} testId=\"retained\"\n{extra}      button {button}")
         };
-        let add = "      button press=add";
-        let source = include_str!("fixtures/viewport/data.contract").replace(
-            "      text `${viewport.width},${viewport.height}` testId=\"size\"\n",
-            "",
+        let data = include_str!("fixtures/viewport/data.contract").replace(
+            "text `${viewport.width},${viewport.height}` testId=\"size\"",
+            "text (viewport.width >= 800 ? \"Large\" : \"Small\") testId=\"second\"",
         );
-        let source = insert(&source, add, &format!("      text (viewport.width >= 800 ? \"Large\" : \"Small\") testId=\"second\"\n      for i in range({size}) key=i:\n        text `${{count}}` testId=\"retained\"\n"));
-        emit(&format!("work-{size}"), &source, true);
-        emit(&format!("work-{size}-release"), &source, false);
-        let leaf = source
-            .replace(
-                "text `${count}` testId=\"retained\"",
-                "text label testId=\"retained\"",
-            )
-            .replace(
-                "  state count",
-                "  state label = \"Before\"\n  action edit:\n    label = \"After\"\n  state count",
-            );
-        let leaf = insert(&leaf, add, "      text label testId=\"label\"\n      button press=edit testId=\"edit\":\n        text \"Edit\"\n");
-        emit(&format!("leaf-{size}"), &leaf, false);
-        emit(&format!("leaf-{size}-dev"), &leaf, true);
-        let refused = insert(include_str!("fixtures/viewport/refused.contract"), "      button press=fix",
-            &format!("      for i in range({size}) key=i:\n        text \"Stable\" testId=\"retained\"\n"));
-        emit(&format!("refused-list-{size}"), &refused, true);
-        emit(&format!("refused-list-{size}-release"), &refused, false);
-        let repair = refused
-            .replace(
-                "  state allowed",
-                "  state label = \"Before\"\n  state allowed",
-            )
-            .replace(
-                "    allowed = true",
-                "    allowed = true\n    label = \"After\"",
-            )
-            .replace(
-                "text \"Stable\" testId=\"retained\"",
-                "text label testId=\"retained\"",
-            );
-        emit(&format!("refused-leaf-{size}"), &repair, false);
-        emit(&format!("refused-leaf-{size}-dev"), &repair, true);
+        let refused = include_str!("fixtures/viewport/refused.contract");
+        let work = rows(&data, "`${count}`", "");
+        let stable = rows(refused, "\"Stable\"", "");
+        emit(&format!("work-{size}"), &work, true);
+        emit(&format!("work-{size}-release"), &work, false);
+        emit(&format!("refused-list-{size}"), &stable, true);
+        emit(&format!("refused-list-{size}-release"), &stable, false);
+        let label = "  state label = \"Before\"\n";
+        let edit = "      text label testId=\"label\"\n      button press=edit testId=\"edit\":\n        text \"Edit\"\n";
+        let leaf = rows(&data, "label", edit).replace(
+            "  state count",
+            &format!("{label}  action edit:\n    label = \"After\"\n  state count"),
+        );
+        let repair = rows(refused, "label", "")
+            .replace("  state allowed", &format!("{label}  state allowed"))
+            .replace("allowed = true", "allowed = true\n    label = \"After\"");
+        both(&format!("leaf-{size}"), &leaf);
+        both(&format!("refused-leaf-{size}"), &repair);
     }
 }
 fn emit(name: &str, source: &str, development: bool) {
