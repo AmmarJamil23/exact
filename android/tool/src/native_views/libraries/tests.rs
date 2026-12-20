@@ -26,14 +26,18 @@ fn seeded_shared_maven_pins_name_both_import_chains_on_conflict() {
     }
 }
 
-// All cases inspect one staging attempt. Only the immutable report survives the temporary app.
-fn report() -> &'static str {
-    static REPORT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    REPORT.get_or_init(|| {
-        let (tmp, plan) = resource_app();
-        let root = tmp.path().join("app");
-        let out = tmp.path().join("stage");
-        run(&root, "python3", &["-I", "-c", r#"
+#[test]
+fn seeded_aar_lists_components_and_queries_alongside_other_refusals() {
+    let (tmp, plan) = resource_app();
+    let root = tmp.path().join("app");
+    let out = tmp.path().join("stage");
+    run(
+        &root,
+        "python3",
+        &[
+            "-I",
+            "-c",
+            r#"
 from pathlib import Path
 import json, zipfile
 
@@ -43,7 +47,16 @@ config['android'] = {'permissions': ['android.permission.INTERNET']}
 app.write_text(json.dumps(config))
 
 manifest = '''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="example.map">
-    <application><provider/></application>
+    <queries>
+        <intent><action android:name="example.SYNC"/></intent>
+        <package android:name="example.account"/>
+    </queries>
+    <application android:supportsRtl="true">
+        <provider android:name="example.SessionProvider"/>
+        <activity android:name="example.SignIn"/>
+        <service/>
+        <activity android:name="bad&#10;name"/>
+    </application>
     <uses-feature android:name="android.hardware.wifi" android:required="false"/>
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
@@ -60,34 +73,28 @@ with zipfile.ZipFile(one/'map.aar', 'w') as z:
     for path in ['proguard.txt', 'jni/arm64-v8a/librender.so', 'prefab/modules/render/include/map.hpp',
                  'assets/map.json', 'res/../escape.xml', 'libs/empty.jar']:
         z.writestr(path, 'data')
-with zipfile.ZipFile(one/'widgets.aar', 'w') as z:
-    z.writestr('AndroidManifest.xml', manifest)
 two = Path('modules/two/android')
 (two/'broken.aar').write_bytes(b'invalid')
 (two/'empty.jar').write_bytes(b'invalid')
 with zipfile.ZipFile(two/'invalid.aar', 'w') as z:
     z.writestr('AndroidManifest.xml', '<')
-with zipfile.ZipFile(two/'widgets.aar', 'w') as z:
-    z.writestr('AndroidManifest.xml', manifest)
-"#]);
-        let report = stage_android_native_views(&plan, &root, &out).unwrap_err();
-        assert!(!out.exists());
-        report
-    })
-}
-
-fn expect_issue(path: &str, problem: &str, remedy: &str) {
-    assert!(
-        report()
-            .lines()
-            .any(|line| line.contains(path) && line.contains(problem) && line.contains(remedy)),
-        "{path} lacks {problem} or {remedy} in {}",
-        report()
+for module in [one, two]:
+    with zipfile.ZipFile(module/'widgets.aar', 'w') as z:
+        z.writestr('AndroidManifest.xml', manifest)
+"#,
+        ],
     );
-}
+    let report = stage_android_native_views(&plan, &root, &out).unwrap_err();
+    assert!(!out.exists());
 
-#[test]
-fn seeded_aar_bad_jar_and_manifest_do_not_hide_other_entries() {
+    let expect_issue = |path: &str, problem: &str, remedy: &str| {
+        assert!(
+            report
+                .lines()
+                .any(|line| line.contains(path) && line.contains(problem) && line.contains(remedy)),
+            "{path} lacks {problem} or {remedy} in {report}"
+        );
+    };
     for path in [
         "one -> unreadable.aar!/AndroidManifest.xml",
         "one -> unreadable.aar!/res/raw/text.txt",
@@ -100,19 +107,22 @@ fn seeded_aar_bad_jar_and_manifest_do_not_hide_other_entries() {
         expect_issue(&format!("local/{path}:"), "Supply", "valid");
     }
     for error in ["Traceback", "Set a qualified package name"] {
-        assert!(!report().contains(error), "{}", report());
+        assert!(!report.contains(error), "{report}");
     }
-}
 
-#[test]
-fn seeded_aar_feature_after_an_unsupported_component() {
     let path = "local/one -> map.aar!/AndroidManifest.xml";
-    expect_issue(path, "application", "Use a library");
-    expect_issue(path, "uses-feature android.hardware.wifi", "Use a library");
-}
-
-#[test]
-fn seeded_aar_reports_unsupported_entries_with_remedies() {
+    for declaration in [
+        "contribution application.",
+        "application/provider example.SessionProvider",
+        "application/service.",
+        "application/activity example.SignIn",
+        "queries/intent/action example.SYNC",
+        "queries/package example.account",
+        "uses-feature android.hardware.wifi",
+    ] {
+        expect_issue(path, declaration, "Use a library");
+    }
+    assert!(report.contains(r"application/activity bad\nname"));
     for (file, remedy) in [
         ("proguard.txt", "without consumer shrinker rules"),
         (
@@ -132,17 +142,9 @@ fn seeded_aar_reports_unsupported_entries_with_remedies() {
             remedy,
         );
     }
-}
 
-#[test]
-fn seeded_aar_permissions_keep_their_sources_across_archives_and_packages() {
-    assert!(!report().contains("INTERNET"));
-    assert_eq!(
-        report().matches("missing approval").count(),
-        6,
-        "{}",
-        report()
-    );
+    assert!(!report.contains("INTERNET"));
+    assert_eq!(report.matches("missing approval").count(), 6, "{report}");
     for archive in ["one -> map", "one -> widgets", "two -> widgets"] {
         let path = format!("local/{archive}.aar!/AndroidManifest.xml");
         for name in ["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"] {

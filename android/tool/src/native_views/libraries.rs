@@ -119,6 +119,17 @@ def manifest(data, source):
     except (ET.ParseError, ValueError, LookupError) as error:
         refuse(source, str(error), 'Supply a valid Android manifest')
         return ''
+
+    def reject(node, prefix=''):
+        path = prefix + node.tag
+        if len(node) and path in ('application', 'queries', 'queries/intent'):
+            for child in node:
+                reject(child, path + '/')
+            if not node.attrib:
+                return
+        label = (path + ' ' + node.get(android+'name', '')).strip()
+        refuse(source, 'unsupported Android contribution ' + label, 'Use a library without this manifest declaration')
+
     for attr in sorted(set(root.attrib) - {'package', android+'versionCode', android+'versionName'}):
         refuse(source, 'unsupported Android manifest attribute ' + attr, 'Remove the attribute')
     for node in root:
@@ -135,8 +146,7 @@ def manifest(data, source):
                     continue
             refuse(source, 'unsupported Android contribution uses-sdk ' + minimum, 'Use a library targeting minimum API 29 or lower')
         elif len(node) or node.tag != 'application' or node.attrib:
-            label = (node.tag + ' ' + name).strip()
-            refuse(source, 'unsupported Android contribution ' + label, 'Use a library without this manifest declaration')
+            reject(node)
     return root.get('package','')
 
 def read(z, entry, source):
