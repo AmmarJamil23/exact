@@ -5159,17 +5159,17 @@ exact push: Check, stage or publish local updates.
 
 Usage: exact push [--set <path>] [--fleet-sha256 <string>] [--profile <string>] [--bootstrap <path>] [--recovery <path>] [--candidate <path>] [--expect <string>] [--out <string>] [--check] [--publish] [--stage]
 
-Check before signing. Verify plan decoding separately for mobile pairs and release sets.
+Compare iOS .plan links before signing. Check mobile and set decoding separately.
 
 Hosts: none; it takes no host.
 Target: none.
 Arguments:
-  --set <path>  optional. Release set JSON for --check or --publish.
+  --set <path>  optional. Release set for --check or --publish.
   --fleet-sha256 <string>  optional. Require this inventory digest and no exclusions.
-  --profile <string>  optional. Policy-only distribution profile.
+  --profile <string>  optional. Profile for policy checks.
   --bootstrap <path>  optional. Binary delivery.json.
-  --recovery <path>  optional. Prior state, ExactModules.json or signed update.json.
-  --candidate <path>  optional. Next evolution, module receipt, manifest or signed update.json.
+  --recovery <path>  optional. Embedded .plan, state, ExactModules.json or signed update.json.
+  --candidate <path>  optional. Next .plan, state, module receipt, manifest or signed update.json.
   --expect <string>  optional. Comparison digest from --check.
   --out <string>  optional. Staging directory or local origin.
 Flags:

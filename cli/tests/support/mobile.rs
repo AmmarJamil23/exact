@@ -158,6 +158,40 @@ fn ios_check_accepts_a_forma_length_alias_to_the_base_scale() {
 }
 
 #[test]
+fn push_checks_the_embedded_ios_plans_static_links() {
+    let source = r#"component App:
+  state count = 1
+  view:
+    column padding-top=24:
+      text (count == 1 ? "Today" : "Away")
+"#;
+    let embedded = contract::compile(source).unwrap().encode();
+    let check = |candidate: &[u8]| {
+        super::run(
+            "exact push --check --recovery embedded/hello.plan --candidate next.plan",
+            &[("embedded/hello.plan", &embedded), ("next.plan", candidate)],
+        )
+        .0
+    };
+    for change in [
+        source.replace("count == 1", "count > 0 && count < 3"),
+        source.replace("24", r#""env(safe-area-inset-top)""#),
+    ] {
+        let out = check(&contract::compile(&change).unwrap().encode());
+        assert_eq!(out.verdict, Verdict::Findings, "{out:?}");
+        assert_eq!(out.findings[0].id, "push.update-refused");
+        assert_eq!(out.result["admitted"], false);
+    }
+    assert_eq!(check(PLAN).verdict, Verdict::Usage);
+    let text = contract::compile(&source.replace("Today", "Here")).unwrap();
+    let out = check(&text.encode());
+    assert_eq!(out.verdict, Verdict::Pass, "{out:?}");
+    assert_eq!(out.result["verdict"], "ios-static-links-identical");
+    assert!(out.text.contains("Verify the installed build"));
+    assert_eq!(out.result["published"], false);
+}
+
+#[test]
 fn the_staged_generation_opens_in_the_delivery_client() {
     assert!(exact_plan::Plan::decode(PLAN).is_err());
     for target in ["ios-arm64", "android-arm64"] {

@@ -2427,7 +2427,7 @@ output = '''
 verb = "push"
 summary = "Check, stage or publish local updates."
 description = """
-Check before signing. Verify plan decoding separately for mobile pairs and release sets."""
+Compare iOS .plan links before signing. Check mobile and set decoding separately."""
 handler = "crate::ops::release::push"
 hosts = []
 flags = [
@@ -2436,12 +2436,12 @@ flags = [
   { name = "stage", help = "Verify and stage a signed candidate." },
 ]
 args = [
-  { name = "set", type = "path", required = false, help = "Release set JSON for --check or --publish." },
+  { name = "set", type = "path", required = false, help = "Release set for --check or --publish." },
   { name = "fleet-sha256", type = "string", required = false, help = "Require this inventory digest and no exclusions." },
-  { name = "profile", type = "string", required = false, help = "Policy-only distribution profile." },
+  { name = "profile", type = "string", required = false, help = "Profile for policy checks." },
   { name = "bootstrap", type = "path", required = false, help = "Binary delivery.json." },
-  { name = "recovery", type = "path", required = false, help = "Prior state, ExactModules.json or signed update.json." },
-  { name = "candidate", type = "path", required = false, help = "Next evolution, module receipt, manifest or signed update.json." },
+  { name = "recovery", type = "path", required = false, help = "Embedded .plan, state, ExactModules.json or signed update.json." },
+  { name = "candidate", type = "path", required = false, help = "Next .plan, state, module receipt, manifest or signed update.json." },
   { name = "expect", type = "string", required = false, help = "Comparison digest from --check." },
   { name = "out", type = "string", required = false, help = "Staging directory or local origin." },
 ]
