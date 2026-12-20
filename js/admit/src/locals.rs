@@ -8,7 +8,7 @@ use oxc_ast::{
     AstKind,
 };
 use oxc_parser::{Parser, ParserReturn};
-use oxc_semantic::{NodeId, ReferenceId, ScopeId, Semantic, SemanticBuilder};
+use oxc_semantic::{NodeId, ReferenceId, ScopeId, Semantic, SemanticBuilder, SymbolId};
 use oxc_span::{GetSpan, SourceType, Span};
 use std::collections::{HashMap, HashSet};
 
@@ -375,27 +375,46 @@ fn initialized_at(semantic: &Semantic<'_>, id: NodeId) -> Option<(ScopeId, u32)>
     None
 }
 
-// A local cannot change between the two reads. A getter can.
-fn checked_read(kind: AstKind<'_>) -> Option<ReferenceId> {
+// Index the branch by the tested binding. A shadowing name has its own symbol.
+fn numeric_guard(kind: AstKind<'_>, semantic: &Semantic<'_>) -> Option<(SymbolId, NodeId)> {
     use Expression::{StringLiteral, UnaryExpression};
-    let c = kind.as_conditional_expression()?;
-    let Expression::BinaryExpression(test) = c.test.get_inner_expression() else {
+    let (test, yes, no) = match kind {
+        AstKind::IfStatement(s) => (
+            &s.test,
+            Some(s.consequent.node_id()),
+            s.alternate.as_ref().map(Statement::node_id),
+        ),
+        AstKind::ConditionalExpression(c) => (
+            &c.test,
+            Some(c.consequent.get_inner_expression().node_id()),
+            Some(c.alternate.get_inner_expression().node_id()),
+        ),
+        AstKind::LogicalExpression(e) => (
+            &e.left,
+            e.operator.is_and().then(|| e.right.node_id()),
+            e.operator.is_or().then(|| e.right.node_id()),
+        ),
+        _ => return None,
+    };
+    let Expression::BinaryExpression(test) = test.get_inner_expression() else {
         return None;
     };
     let arm = match test.operator {
-        BinaryOperator::Equality | BinaryOperator::StrictEquality => &c.consequent,
-        BinaryOperator::Inequality | BinaryOperator::StrictInequality => &c.alternate,
+        BinaryOperator::Equality | BinaryOperator::StrictEquality => yes?,
+        BinaryOperator::Inequality | BinaryOperator::StrictInequality => no?,
         _ => return None,
     };
-    let id = arm.get_identifier_reference()?;
-    let read = id.reference_id.get()?;
     let left = test.left.get_inner_expression();
     let right = test.right.get_inner_expression();
-    matches!((left, right),
+    match (left, right) {
         (UnaryExpression(u), StringLiteral(s)) | (StringLiteral(s), UnaryExpression(u))
-            if u.operator.is_typeof() && u.argument.is_specific_id(id.name)
-                && matches!(s.value.as_str(), Some("number" | "bigint")))
-    .then_some(read)
+            if u.operator.is_typeof() && matches!(s.value.as_str(), Some("number" | "bigint")) =>
+        {
+            let id = u.argument.get_identifier_reference()?.reference_id.get()?;
+            Some((semantic.scoping().get_reference(id).symbol_id()?, arm))
+        }
+        _ => None,
+    }
 }
 
 fn key_references(semantic: &Semantic<'_>) -> (HashSet<ReferenceId>, HashSet<ReferenceId>) {
@@ -421,15 +440,32 @@ fn key_references(semantic: &Semantic<'_>) -> (HashSet<ReferenceId>, HashSet<Ref
         }
         Some((decl, scope, kind, init))
     };
-    // A closure can check a captured variable declared after the closure.
-    let guarded: HashSet<_> = nodes
-        .iter()
-        .filter_map(|n| {
-            let read = checked_read(n.kind())?;
-            let (_, scope, kind, _) = binding(scopes.get_reference(read).symbol_id()?)?;
-            (scope != scopes.root_scope_id() || kind == Const).then_some(read)
-        })
-        .collect();
+    // Check captured locals before following aliases, regardless of declaration order.
+    let mut branches: HashMap<_, HashSet<_>> = HashMap::new();
+    for node in nodes.iter() {
+        if let Some((symbol, arm)) = numeric_guard(node.kind(), semantic) {
+            branches.entry(symbol).or_default().insert(arm);
+        }
+    }
+    let mut guarded = HashSet::new();
+    for (symbol, arms) in branches {
+        let Some((_, scope, kind, _)) = binding(symbol) else {
+            continue;
+        };
+        if scope == scopes.root_scope_id() && kind != Const {
+            continue;
+        }
+        // A direct read allows no intervening write. A nested one must be stable.
+        let stable = !kind.is_var() && !scopes.symbol_is_mutated(symbol);
+        for &id in scopes.get_resolved_reference_ids(symbol) {
+            let node = scopes.get_reference(id).node_id();
+            if arms.contains(&node)
+                || stable && nodes.ancestor_ids(node).take(16).any(|n| arms.contains(&n))
+            {
+                guarded.insert(id);
+            }
+        }
+    }
     let mut numbers = guarded.clone();
     let mut names = HashSet::new();
     let mut uses = HashMap::new();

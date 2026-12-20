@@ -770,6 +770,10 @@ fn seeded_array_annotations_leave_runtime_keys_checked() {
 #[test]
 fn seeded_numeric_indices() {
     let proven = [
+        "function f(a, i) { if (typeof i === 'number') return a[i]; }",
+        "function f(a, x) { const i = x.pos; return 'bigint' != typeof i || a[i]; }",
+        "function f(a, i) { return typeof i == 'number' && a[i + 1]; }",
+        "function f(a, i) { return typeof i !== 'number' ? 0 : a[i]; }",
         "function f(a, i) { if (a[i++]) return a[i]; }",
         "function f(a, i) { for (; !a[i++];) return a[i]; }",
         "function f(a, i) { while (a[++i]) return a[i]; }",
@@ -860,6 +864,10 @@ fn seeded_numeric_indices() {
         "function f(a, b) { return a[++b.next + 1] + a[b.next--]; }",
     ];
     let unknown = [
+        "function f(a, i) { if (typeof i === 'number') { let i = a.key; return a[i]; } }",
+        "function f(a, i) { if (typeof i === 'number') { g(); return a[i]; } function g() { i = a.key; } }",
+        "function f(a, i) { return typeof i === 'number' || a[i]; }",
+        "function f(a, i) { if (typeof i === 'number') a[i] = 1; return a[i]; }",
         "function f(a, i, x) { if (x && a[i++]) return 0; return a[i]; }",
         "function f(a, i, x) { if (!(x && a[i++])) return a[i]; }",
         "function f(a, i, x) { x ? a[i++] : 0; return a[i]; }",
