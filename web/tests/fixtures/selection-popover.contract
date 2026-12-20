@@ -10,7 +10,7 @@ component App:
     column:
       text count
       textarea aria-label="Text" select=selected selectionchange=selected
-      scroll height=100 scrollend=record:
+      scroll height=100 scrollend=record refresh=record refreshing=false:
         view height=300
       column popover="auto" toggle=toggled:
         text "Open"
