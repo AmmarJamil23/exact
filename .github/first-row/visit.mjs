@@ -126,7 +126,13 @@ async function visit(touches, udid, out, tmp, days, kind, count, mode) {
 if (import.meta.main) {
   const [udid, out] = process.argv.slice(2);
   const tmp = sim(['get_app_container', udid, appId, 'data']) + '/tmp';
-  const touches = await openTouches({ udid, appId });
+  const opened = performance.now();
+  console.log('Starting the touch driver');
+  let touches;
+  try { touches = await openTouches({ udid, appId }); }
+  finally {
+    writeFileSync(out + '/tap-setup.json', JSON.stringify({ ready: Boolean(touches), ms: performance.now() - opened }));
+  }
   try {
     for (const mode of ['marks', 'feel', 'video', 'sample'])
       for (const days of mode === 'sample' ? ['fortnight'] : ['today', 'fortnight'])

@@ -12,9 +12,6 @@ test -z "$(git status --porcelain)"
 test "$(bun --version)" = 1.4.2
 { git log -1 --format='%H %T'; uname -m; sw_vers; xcodebuild -version; bun --version; } >"$out/host.txt"
 
-rustup toolchain install 1.100.1 --profile minimal --no-self-update \
-  --target wasm32-unknown-unknown --target aarch64-apple-ios-sim --component rustfmt --component clippy --component llvm-tools
-rustc -Vv >>"$out/host.txt"
 export EXACT="$PWD" EXACT_FEEDBACK=0
 bun install --frozen-lockfile
 driver="$RUNNER_TEMP/driver"
@@ -32,19 +29,25 @@ sim=$(xcrun simctl create "First visit $GITHUB_RUN_ID" com.apple.CoreSimulator.S
 cleanup() { xcrun simctl shutdown "$sim" || true; xcrun simctl delete "$sim"; }
 trap cleanup EXIT
 export EXACT_SIM="$sim"
-# Install the host tools used to generate the native crate, and the target's offline inputs.
-if bun "$EXACT/scripts/exact.mjs" setup --check --platform ios >"$out/prerequisites.txt" 2>&1; then
-  echo 0 >"$out/prerequisites.exit"
-else
-  echo "$?" >"$out/prerequisites.exit"
-fi
-bash "$driver/native-tools.sh"
-bun "$EXACT/scripts/exact.mjs" setup --check --platform ios 2>&1 | tee "$out/ready.txt"
+
+saved="$RUNNER_TEMP/saved"
+(cd "$saved" && shasum -a256 -c "$driver/product.sha256")
+cmp "$saved/inputs.sha256" "$driver/inputs.sha256"
+cmp "$saved/bundle.json" "$saved/installed.json"
+cp "$saved/bundle.json" "$out"
+cp "$driver/product.sha256" "$out"
+archive="$saved/app.zip"
+ditto -x -k "$archive" "$RUNNER_TEMP/product"
+python3 - "$saved/build.json" "$RUNNER_TEMP/product" >"$out/build.json" <<'PY'
+import json, sys
+from pathlib import Path
+build = json.load(open(sys.argv[1]))
+(app,) = Path(sys.argv[2]).iterdir()
+assert app.name == Path(build["path"]).name and not app.is_symlink()
+build["path"] = str(app)
+print(json.dumps(build))
+PY
 id=org.example.rowvisit
-python3 "$driver/bundle.py" before "$out" "$id" "$sim"
-bun exact.mjs ios --release --no-install --json >"$out/build.json" 2>"$out/build.log" ||
-  { tail -c 2500 "$out/build.log"; exit 1; }
-python3 "$driver/bundle.py" retain "$out" "$id" "$sim"
 xcrun simctl boot "$sim"
 xcrun simctl bootstatus "$sim"
 xcrun simctl list -j devices | python3 -c 'import json,sys;print(json.dumps({r:d for r,ds in json.load(sys.stdin)["devices"].items() for d in ds if d["udid"]==sys.argv[1]}))' "$sim" >"$out/sim.json"

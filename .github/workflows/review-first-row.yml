@@ -1,9 +1,9 @@
 # One-off test for #1375. Keep the workflow and sample app out of the merge.
-name: Tap through train lists on iPhone
+name: Tap through the signed train app on iPhone
 
 on:
   push:
-    branches: [review/first-row-timings]
+    branches: [review/train-release-visits]
     paths: [.github/workflows/review-first-row.yml, '.github/first-row/**']
 
 permissions: {}
@@ -12,7 +12,9 @@ jobs:
   visit:
     if: github.repository == 'expo/exact'
     runs-on: xcode-27
-    timeout-minutes: 80
+    timeout-minutes: 45
+    permissions:
+      actions: read
     defaults:
       run:
         shell: bash
@@ -35,13 +37,20 @@ jobs:
         with:
           bun-version: 1.4.2
           no-cache: true
-      - name: Install a release app and tap each link, then board a train
+      - name: Get the kept app from run 50579991126
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: final-first-row
+          run-id: 50579991126
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/saved
+      - name: Install the verified app and board a train
         run: bash "$RUNNER_TEMP/driver/check.sh"
       - name: Keep the app, traces and frames
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: final-first-row
+          name: signed-train-visits
           path: ${{ runner.temp }}/results
           if-no-files-found: error
           retention-days: 3
