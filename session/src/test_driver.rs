@@ -469,7 +469,7 @@ fn format_requests(issued: &[Request]) -> String {
         .join(", ")
 }
 
-/// Without a handler, a tap can pass a request check on an earlier release.
+/// An expected refusal can stop a tap before it reaches a handler.
 pub fn missed_input(test: &TestDecl, turns: &[Recorded]) -> Option<String> {
     use crate::api::Input::{Enter, Paste, Press, Type};
     if !checks_requests(&test.steps) {
@@ -479,7 +479,8 @@ pub fn missed_input(test: &TestDecl, turns: &[Recorded]) -> Option<String> {
         matches!(
             t.input,
             Press { .. } | Type { .. } | Paste { .. } | Enter { .. }
-        ) && !matches!(t.handler, Handler::Action { .. })
+        ) && t.commit == crate::api::Commit::Accepted
+            && !matches!(t.handler, Handler::Action { .. })
     })?;
     Some(format!("{} did not run its input handler", missed.input))
 }

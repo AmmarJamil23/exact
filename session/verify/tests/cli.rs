@@ -294,7 +294,7 @@ component App:
   action store:
     send saved = save("Tea")
   view:
-    column:
+    column testId="pending":
       button "Save" press=store testId="save"
       input aria-label="Title" testId="title"
 "#,
@@ -308,6 +308,7 @@ component App:
   tap "save"
   expect fetch "https://example.org/items" has header "Content-Type"
   expect request POST "https://example.org/items" {"value":"Tea"}
+  tap "pending" expect refusal
   expect fetch "https://example.org/items" has header "aUtHoRiZaTiOn"
   expect fetch "https://example.org/items" times == 1
 test "a response header cannot satisfy a request check":
@@ -349,6 +350,7 @@ test "a missed press cannot reuse an earlier header":
     assert_eq!(props[5]["obligation"], rows[5]["unknown"]);
     assert_eq!(rows[5]["inputs"], serde_json::json!(["open /", "press save", "press title"]));
     assert!(rows[5]["checkpoint"].is_string());
+    assert!(rows[0].get("unknown").is_none());
     assert_eq!(rows[0]["failures"], serde_json::json!([]));
     assert_eq!(props[0]["verdict"], "held", "{props:?}");
     for (i, reason) in [
