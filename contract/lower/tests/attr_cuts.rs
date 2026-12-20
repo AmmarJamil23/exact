@@ -413,7 +413,7 @@ fn a_lists_projection_is_its_list_style() {
 }
 
 #[test]
-fn grouped_reorder_advice_offers_two_forms_that_compile() {
+fn grouped_reorder_needs_one_section_with_string_keys_and_a_grip() {
     let source = r#"component App
   state rows = ["a", "b"]
   state moved = ""
@@ -423,18 +423,46 @@ fn grouped_reorder_advice_offers_two_forms_that_compile() {
     list id="items" height=200 listStyle="inset-grouped" reorderdrop=drop
       section
         for item in rows key=item
-          row reorderFor="items"
+          row
+            box reorderFor="items"
             text item
 "#;
-    let errors = compile(source, false).unwrap_err();
+    compile(source, false).unwrap();
+    let (_, section) = source.split_once("      section").unwrap();
+    let two = format!("{source}      section{section}");
+    let errors = compile(&two, false).unwrap_err();
     let error = &errors[0];
     assert_eq!(error.id, "lower-reorder-collection");
-    for hint in [
-        "remove `reorderdrop` and `reorderFor`",
-        "flat `list virtualized=true` without `listStyle` or `section`",
-        "one direct `for` keyed by a string",
-    ] {
+    for hint in ["one section", "reorderFor", "string"] {
         assert!(error.message.contains(hint), "{error}");
+    }
+    for invalid in [
+        source.replace("key=item", "key=1"),
+        source.replace("row\n            box reorderFor", "row reorderFor"),
+        source.replace("reorderFor=\"items\"", "reorderFor=\"other\""),
+        source.replace("reorderFor=\"items\"", ""),
+        source.replace(
+            "          row",
+            "          row\n            text \"fixed\"\n          row",
+        ),
+        source.replace(
+            "        for item",
+            "        row\n          text \"fixed\"\n        for item",
+        ),
+        source.replace(
+            "box reorderFor",
+            "if item == \"a\"\n              box reorderFor",
+        ),
+        source.replace(
+            "box reorderFor",
+            "for name in rows key=name\n              box reorderFor",
+        ),
+        source.replace(
+            "reorderdrop=drop",
+            "reorderdrop=drop reorderGroup=\"other\"",
+        ),
+    ] {
+        assert!(compile(&invalid, false).is_err(), "{invalid}");
     }
     let grouped = source
         .replace(" reorderdrop=drop", "")

@@ -2339,7 +2339,7 @@ component A:
 ```
 
 ```text
-7:22 [lower-reorder-collection] `reorderdrop` reorders a virtualized list's rows, and every host drags only those: write `list virtualized=true` with one `for`, and give each row a handle with `reorderFor` naming the list's `id`; on a list that is not virtualized it would never fire
+7:22 [lower-reorder-collection] `reorderdrop` cannot reorder a list that is not virtualized. Use a vertical `list virtualized=true` or one grouped section with a string-keyed `for` and `reorderFor` handles naming the list's `id`
 ```
 
 ### `lower-media-session`

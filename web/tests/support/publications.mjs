@@ -318,21 +318,27 @@ component App:
         expect(page.url()).toBe(url.href);
       }, path => path.startsWith('/assets/session.') ? new Response(Bun.file(join(out,path))) : undefined);
     });
-    test(`a keyed list can reorder without a virtual rail (dev=${dev})`, async () => {
+    for (const grouped of [false,true]) test(`a keyed list can reorder without a virtual rail (grouped=${grouped}, dev=${dev})`, async () => {
       const source = `component App:
   state result = ""
   action drop(item: string, before: string?):
     result = item + "/" + (match before { case some(other) => other, case none => "end" })
   view:
     column:
-      list id="pins" virtualized=true reorderdrop=drop max-height="min(16rem, 42vh)" estimated-item-height=40:
-        for id in ["a", "b", "c"] key=id:
-          row height=40:
-            column reorderFor="pins" touch-action="none" testId=id width=32:
-              text id
+      list id="pins" reorderdrop=drop max-height="min(16rem, 42vh)" ${grouped ? 'listStyle="inset-grouped"' : 'virtualized=true estimated-item-height=40'}:${grouped ? `
+        section:
+          header:
+            text "Agents"` : ''}
+          for id in ["a", "b", "c"] key=id:
+            row height=40:
+              column reorderFor="pins" touch-action="none" testId=id width=32:
+                text id${grouped ? `
+        section:
+          row:
+            text "Other"` : ''}
       text result
 `;
-      const {result,out} = build(`plain-order-${dev}`,source,dev);
+      const {result,out} = build(`plain-order-${grouped}-${dev}`,source,dev);
       expect(result.exitCode,result.stdout.toString()).toBe(0);
       await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
         await page.goto(url.href);
@@ -340,9 +346,17 @@ component App:
         const first = await page.getByTestId('a').boundingBox();
         expect(await page.locator('[aria-posinset]').count()).toBe(0);
         await page.mouse.down();
-        await page.mouse.move(first.x+4, first.y+2, {steps:12});
+        // A grouped handle can fill the row. A diagonal start cedes the drag to swipe.
+        const x = first.x + first.width/2;
+        await page.mouse.move(x, first.y+2, {steps:12});
         await page.mouse.up();
         await page.getByText('c/a',{exact:true}).waitFor();
+        const last = await page.getByTestId('c').boundingBox();
+        await page.getByTestId('a').hover();
+        await page.mouse.down();
+        await page.mouse.move(x,last.y+last.height-1,{steps:12});
+        await page.mouse.up();
+        await page.getByText('a/end',{exact:true}).waitFor();
       }, path => ['/motion.wasm','/exact-motion.mjs'].includes(path) ? new Response(Bun.file(join(out,path))) : undefined);
     });
     test(`a bound split follows the viewport and resized width (dev=${dev})`, async () => {

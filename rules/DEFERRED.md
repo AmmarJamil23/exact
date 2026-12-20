@@ -159,6 +159,12 @@ Without one of the two, a reviewer refuses the change.
   links signed delivery. It reads the result through `exactDelivery()`.
   The host keeps the installed origin and the next-launch policy.
 
+- **Moving rows within one settings section** (LLP 1215.004 D3,
+  owner waiver 2026-12-18, #4817). The food log settings screen can reorder
+  the string-keyed rows of one section with `reorderFor` and `reorderdrop`.
+  Other sections stay fixed. This does not admit moves between sections,
+  grids or ordinary ungrouped lists.
+
 - **Request counts and header presence in authored tests** (LLP 1172.025.000 §1.1). Granted on
   2026-12-18 under the owner's delegation for the backlog run, pending the
   owner's ratification. A hostless test may count HTTP requests by URL

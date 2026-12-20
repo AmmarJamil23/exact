@@ -40,6 +40,17 @@ pub(crate) mod index {
 
 pub const EXTENT: &str = "list.extent-range. Reduce the number or height of list rows so their total fits the signed 1/64-point layout range.";
 
+/// A fully mounted section uses ordinary repeated nodes instead of window slots.
+pub fn section_key(core: &exact_core::CoreSession, row: exact_core::SlotId) -> Option<&str> {
+    let exact_core::keyed::Scalar::Utf8(path) = core.repeated_row(row)?.key(0)? else {
+        return None;
+    };
+    exact_core_regions::template::occurrences(path)
+        .filter(|s| !s.bytes().all(|b| b.is_ascii_digit()))
+        .last()?
+        .strip_prefix("s:")
+}
+
 /// Synthetic view declaration shared by the row wrappers and unmounted spacers.
 pub const VIEW: u32 = u32::MAX;
 
