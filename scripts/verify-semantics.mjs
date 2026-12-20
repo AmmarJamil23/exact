@@ -24,7 +24,7 @@ export function contractVerify(app, json) {
   child.stderr?.on('data', data => { errors += data; });
   const done = new Promise(resolveResult => {
     const finish = exit => { for (const signal of signals) process.off(signal, ended); resolveResult({ exit, output, errors }); };
-    child.on('error', e => { errors += e.message; finish(1); });
+    child.on('error', e => { output += e.message; finish(1); });
     child.on('exit', exit => finish(exit ?? 1));
   });
   return { done, stop: () => pass('SIGTERM') };
