@@ -38,20 +38,20 @@ struct Anatomy: Codable {
 }
 
 struct Row: Codable {
-  let kind: String, iso: String, title: String?, width: CGFloat
+  let kind: String, iso: String, title: String?, accessible: String?, width: CGFloat
   let reference: Anatomy, pickerFit: [CGFloat], original: Anatomy
-  let referenceAtWidth: Anatomy, proposedAtWidth: Anatomy
-  let proposed: Anatomy
-  let prediction: [CGFloat], month: [CGFloat], january: [CGFloat]
+  let referenceAtWidth: Anatomy, proposedAtWidth: Anatomy?
+  let proposed: Anatomy?
+  let prediction: [CGFloat]?, month: [CGFloat]?, january: [CGFloat]?
 }
 
 struct CaptureLog: Codable {
-  let words: Int, fits: Int, elapsedMs: Double
+  let words: Int, fits: Int, elapsedMs: Double, available: Bool
 }
 
 struct Run: Codable {
   let category: String, rtl: Bool, scale: CGFloat, bold: Bool
-  let captures: [String: CaptureLog]
+  let captures: [String: CaptureLog], months: [Int]
   let rows: [Row]
 }
 
@@ -59,5 +59,5 @@ struct Visit: Codable {
   let locale: String, language: String, languages: [String], zone: String
   let january: String
   let system: String, screen: [CGFloat], offers: [CGFloat]
-  let runs: [Run]
+  let runs: [String]
 }

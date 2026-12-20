@@ -1,4 +1,4 @@
-import hashlib, json, os, plistlib, re, subprocess as sp, sys, time
+import ctypes as ct, errno, hashlib, json, os, plistlib, re, subprocess as sp, sys, time
 from pathlib import Path
 
 PIN = "1df4615c07746ab2bfdbee7ed59280eb332a5fd4 f613cd49e220f5e59c7270596bfe62eac8a20e2d"
@@ -74,6 +74,69 @@ def save_visit(source, dest):
     assert sha(source) == sha(dest)
     source.unlink()
 
+def live(pid, executable):
+    api = ct.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+    api.proc_pidpath.argtypes = [ct.c_int, ct.c_void_p, ct.c_uint32]
+    api.proc_pidpath.restype = ct.c_int
+    buf = ct.create_string_buffer(4096)
+    if api.proc_pidpath(pid, buf, len(buf)):
+        return Path(os.fsdecode(buf.value)).resolve() == executable
+    if ct.get_errno() in (errno.ENOENT, errno.ESRCH):
+        return False
+    raise OSError(ct.get_errno(), "Could not check the app's exit")
+
+def end_of_launch(log, executable):
+    rows = re.findall(rb"(?m)^" + re.escape(ID.encode()) + rb": (\d+)\r?$", log.read_bytes())
+    assert len(rows) == 1, f"No single app PID in {log.name}"
+    pid, start = int(rows[0]), time.monotonic()
+    waits = 0
+    while live(pid, executable):
+        waits += 1
+        if time.monotonic() - start > 240:
+            raise TimeoutError("The probe was still running after the console detached")
+        time.sleep(.25)
+    write(log.with_suffix(".exit.json"), dict(pid=pid, waits=waits, seconds=time.monotonic()-start))
+
+def fault_records(executable, begin):
+    result = []
+    directory = Path.home() / "Library/Logs/DiagnosticReports"
+    for path in directory.glob("DateFace*.ips"):
+        if path.stat().st_mtime < begin:
+            continue
+        try:
+            first, rest = path.read_bytes().split(b"\n", 1)
+            report = json.loads(rest)
+            if Path(report["procPath"]).resolve() != executable:
+                continue
+            images = report["usedImages"]
+            fault = report.get("faultingThread")
+            own = []
+            if isinstance(fault, int):
+                thread = report["threads"][fault]
+                for frame in thread.get("frames", []):
+                    image = images[frame["imageIndex"]]
+                    name = image.get("path", "")
+                    if name == str(executable) or name.startswith(("/System/","/usr/lib/")):
+                        own.append(dict(image=image.get("name"), uuid=image.get("uuid"),
+                            offset=frame.get("imageOffset"), symbol=frame.get("symbol")))
+            result.append(dict(exception=report.get("exception"), termination=report.get("termination"), frames=own))
+        except (KeyError, IndexError, OSError, TypeError, ValueError):
+            continue
+    return result
+
+def models_run(record, path, lang):
+    assert record["runs"] == [f"sample-{i}.json" for i in range(6)]
+    checks = {}
+    for name in record["runs"]:
+        run = json.loads((path/name).read_bytes())
+        assert len(run["rows"]) == 700
+        checks[name] = dict(
+            directionMatches=run["rtl"] == (lang in {"ar","fa","he"}),
+            validDatesAsExpected=all(("title" not in r) == (r["kind"] == "invalid") for r in run["rows"]),
+            accessibleTitleMatches=all(r.get("title")==r.get("accessible") for r in run["rows"]),
+            models=run["captures"])
+    write(path/"checks.json", checks)
+
 def visits(sim, bundle, runtime, out):
     cmd = ("xcrun", "simctl")
     logged(out / "boot.log", *cmd, "bootstatus", sim, "-b", timeout=500)
@@ -82,7 +145,9 @@ def visits(sim, bundle, runtime, out):
     data = Path(read(*cmd, "get_app_container", sim, ID, "data")).resolve()
     devices = (Path.home() / "Library/Developer/CoreSimulator/Devices" / sim).resolve()
     assert devices in app.parents and devices in data.parents
-    file = data / "Documents" / "fits.json"
+    documents = data / "Documents"
+    executable = app / "DateFace"
+    files = ["fits.json", "phase.txt", *(f"sample-{i}.json" for i in range(6))]
     assert sha(app / "DateFace") == sha(bundle / "DateFace")
     launch = (*cmd, "launch", "--terminate-running-process", "--console", sim, ID)
     os.environ["SIMCTL_CHILD_TZ"] = "UTC"
@@ -92,23 +157,30 @@ def visits(sim, bundle, runtime, out):
     assert b"Calendar checks passed" in (out / "calendar.log").read_bytes().splitlines()
     failures = {}
     for value in LOCALES:
-        assert not file.exists()
-        dest = out / f"{value}.json"
+        assert not any((documents/name).exists() for name in files)
+        dest = out / value
+        dest.mkdir()
+        log = dest / "console.log"
+        begin = time.time()
         try:
             try:
-                logged(out / f"{value}.log", *launch, "--fits", *locale(value), timeout=240)
+                logged(log, *launch, "--fits", *locale(value), timeout=240)
+                end_of_launch(log, executable)
             finally:
-                if file.is_file() and devices in file.resolve().parents:
-                    save_visit(file, dest)
-            row = json.loads(dest.read_bytes())
+                for name in files:
+                    file = documents/name
+                    if file.is_file() and devices in file.resolve().parents:
+                        save_visit(file, dest/name)
+            row = json.loads((dest/"fits.json").read_bytes())
             lang = value.split("-")[0]
             assert row["language"] == lang and row["languages"][0].split("-")[0] == lang, row["locale"]
-            assert row["system"] == runtime and len(row["runs"]) == 6
-            assert all(r["rtl"] == (lang in {"ar","fa","he"}) and len(r["rows"]) == 700 for r in row["runs"])
-            print(value, row["locale"], row["january"], sha(dest), flush=True)
+            assert row["system"] == runtime
+            models_run(row,dest,lang)
+            print(value, row["locale"], row["january"], sha(dest/"fits.json"), flush=True)
         except (OSError, sp.SubprocessError, ValueError, AssertionError, KeyError) as e:
             failures[value] = repr(e)
-            if value == LOCALES[0] and not dest.is_file():
+            write(dest/"faults.json", fault_records(executable, begin))
+            if not (dest/"fits.json").is_file():
                 break
     write(out / "failed.json", failures)
     assert not failures, failures
@@ -133,9 +205,10 @@ def main():
     match, = [row for row in installed if row["identifier"] == rid and row["isAvailable"]]
     binary = bundle / "DateFace"
     sdk = ("xcrun", "--sdk", "iphonesimulator")
-    logged(out / "compile.log", *sdk, "swiftc", "-O", "-swift-version", "5",
+    logged(out / "compile.log", *sdk, "swiftc", "-O", "-g", "-swift-version", "5",
            "-target", "arm64-apple-ios17.0-simulator", *sorted(src.glob("*.swift")),
-           "-o", binary, timeout=240)
+           "-o", src/"DateFace", timeout=240)
+    (src/"DateFace").rename(binary)
     sp.run(["codesign", "--force", "--sign", "-", bundle], check=True)
     sp.run(["codesign", "--verify", "--strict", bundle], check=True)
     write(out / "host.json", dict(commit=read("git","log","-1","--format=%H %T"), product=PIN,
