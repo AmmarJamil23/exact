@@ -4,6 +4,7 @@
 mod audio;
 
 use crate::{AudioEvent, AudioFiles, AudioTrack};
+pub(super) use audio::media_key;
 use audio::State;
 use std::{
     sync::{mpsc, Arc, Mutex},

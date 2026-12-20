@@ -36,6 +36,37 @@ impl Plan {
                 });
             }
         }
+        for (i, options) in self.route_sheet_options.iter().enumerate() {
+            let slot = options.route.0;
+            let limit = self.str(options.undimmed);
+            let valid = self.routes.get(slot as usize).is_some_and(|r| {
+                matches!(
+                    r.presentation,
+                    RoutePresentation::Sheet | RoutePresentation::ModalOnCompact
+                ) && (if limit.is_empty() {
+                    options.edge_attached
+                } else {
+                    self.str(r.detents)
+                        .split(|c: char| c == ',' || c.is_ascii_whitespace())
+                        .filter(|w| *w == limit)
+                        .count()
+                        == 1
+                })
+            });
+            if !valid
+                || (i > 0 && self.route_sheet_options[i - 1].route.0 >= slot)
+                || self
+                    .route_inspectors
+                    .binary_search_by_key(&slot, |i| i.route.0)
+                    .is_ok()
+            {
+                return Err(PlanError::BadReference {
+                    table: "route_sheet_options",
+                    row: i as u32,
+                    field: "route",
+                });
+            }
+        }
         Ok(())
     }
 }

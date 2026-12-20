@@ -163,6 +163,9 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     /// The embedding presents one permanent, single-line native input.
     #[cfg(feature = "fields")]
     const SINGLE_INPUT: bool = false;
+    /// Route Windows play, pause, toggle, previous and next commands to this audio window.
+    #[cfg(feature = "player")]
+    const MEDIA_KEYS: bool = false;
     #[cfg(feature = "player")]
     fn audio(&self) -> Option<&AudioFiles> {
         None
@@ -320,6 +323,10 @@ pub enum Input {
     Cancel,
     Wheel(i32, i32, f32),
     Stroke(&'static str, Held, bool),
+    #[cfg(feature = "fields")]
+    FieldFocus(bool),
+    #[cfg(feature = "fields")]
+    FieldTab(bool),
     Expose,
     Tick,
     Close,
@@ -328,6 +335,8 @@ pub enum Input {
 /// A window gives messages the identity of the targets visible at receipt.
 #[derive(Clone, Default)]
 pub struct Targets {
+    #[cfg(all(windows, feature = "fields"))]
+    field: Arc<std::sync::Mutex<win32::entry::Pending>>,
     version: Arc<AtomicU64>,
     #[cfg(all(windows, feature = "copy-text"))]
     copies: Arc<std::sync::Mutex<win32::copies::Pending>>,
@@ -762,6 +771,29 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
         Input::Wheel(px, py, dy) => {
             let (x, y) = position(host, view.as_deref(), px, py);
             host.wheel(x, y, dy)?;
+        }
+        #[cfg(feature = "fields")]
+        Input::FieldFocus(focused) => {
+            if let Some(field) = view.as_ref().and_then(|v| v.entry.as_ref()) {
+                if field.focused(host) != focused {
+                    host.set_focus(focused.then_some(field.node()));
+                }
+            }
+        }
+        #[cfg(feature = "fields")]
+        Input::FieldTab(shift) => {
+            if let Some(field) = view.as_ref().and_then(|v| v.entry.as_ref()) {
+                if field.focused(host) {
+                    host.stroke(
+                        "Tab",
+                        Held {
+                            shift,
+                            ..Held::default()
+                        },
+                        false,
+                    )?;
+                }
+            }
         }
         // A focused field receives text from its native store, including
         // space and backspace. Let Tab move through the shared focus order.

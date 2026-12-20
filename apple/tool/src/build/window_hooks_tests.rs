@@ -455,6 +455,28 @@ component Pct
 }
 
 #[test]
+fn split_routes_select_fold_geometry_and_link_only_the_selected_window_hosts() {
+    let split_plan = contract::compile(
+        "routes nav\n  inbox \"/\" split Inbox width=240 minWidth=600 empty=Empty\n    item \"/item/:id: uint\" Item\n  notfound NotFound\ncomponent App\n  view\n    main\n      outlet\ncomponent Inbox\n  view\n    text \"Inbox\"\ncomponent Empty\n  view\n    text \"Empty\"\ncomponent Item\n  props\n    id: number\n  view\n    text `${id}`\ncomponent NotFound\n  props\n    url: string\n  view\n    text url\n",
+    )
+    .unwrap();
+    assert!(crate::selection::fold_env(&split_plan));
+    for (navigation, development) in [(false, true), (true, false), (true, true)] {
+        let mut hooks = super::super::SwiftHooks::default();
+        hooks.configure_window_hosts(&split_plan, navigation, false, false, development, false);
+        let mut sources = Vec::new();
+        hooks.attach_window_sources(&mut sources);
+        let linked = |name: &str| sources.iter().any(|path| path.ends_with(name));
+        assert_eq!(linked("SplitHost.swift"), navigation);
+        assert_eq!(linked("WindowSplitChecks.swift"), navigation && development);
+        let mut swift = String::new();
+        hooks.emit(&mut swift);
+        assert_eq!(swift.contains("ensureSplitHost()"), navigation);
+        assert_eq!(swift.matches("func syncSplitColumns(").count(), 1);
+    }
+}
+
+#[test]
 fn notes_acceptance_links_one_pattern_reader_for_fixture_revisions() {
     let root = crate::root();
     let reader = root.join("apple/border/BorderPatterns.swift");
@@ -463,7 +485,11 @@ fn notes_acceptance_links_one_pattern_reader_for_fixture_revisions() {
         if selected {
             sources.push(reader.clone());
         }
-        attach_development_sources(false, false, true, notes, "notes", &root, &mut sources);
+        super::super::SwiftHooks {
+            notes_acceptance: notes,
+            ..Default::default()
+        }
+        .attach_window_sources(&mut sources);
         assert_eq!(sources.iter().filter(|p| **p == reader).count(), expected);
     }
 }
@@ -831,5 +857,62 @@ component App:
         source.replace(r#""form""#, "true"),
     ] {
         assert_eq!(contract::compile(&invalid).unwrap_err().id, "route-sizing");
+    }
+}
+
+#[test]
+fn routed_sheet_interaction_uses_the_declared_identifier_after_sorting() {
+    let source = r#"
+routes nav:
+  home "/":
+    edit "/edit" modal detents="large 300" undimmed="300" edgeAttached=true
+    other "/other" modal detents="medium,large" edgeAttached=true
+component App:
+  view:
+    main:
+      text "Home"
+"#;
+    let render = |source: &str, navigation| {
+        let plan = contract::compile(source).unwrap();
+        let decoded = exact_plan::Plan::decode(&plan.encode()).unwrap();
+        let mut hooks = super::super::SwiftHooks::default();
+        hooks.configure_window_hosts(&decoded, navigation, false, false, false, false);
+        let mut emitted = String::new();
+        hooks.emit(&mut emitted);
+        emitted
+    };
+    let emitted = render(source, true);
+    assert!(
+        emitted.contains(r#"sheet.largestUndimmedDetentIdentifier = .init("exact.route.2.pt.1")"#)
+    );
+    assert_eq!(
+        emitted
+            .matches("sheet.prefersEdgeAttachedInCompactHeight = true")
+            .count(),
+        2
+    );
+    assert_eq!(
+        emitted
+            .matches("sheet.largestUndimmedDetentIdentifier =")
+            .count(),
+        1
+    );
+    assert!(emitted.contains("case 2: return .large"));
+    assert!(!render(source, false).contains("func routeSheetOptions("));
+    let plain = source
+        .replace(r#" undimmed="300""#, "")
+        .replace(" edgeAttached=true", "");
+    assert!(!render(&plain, true).contains("func routeSheetOptions("));
+    for invalid in [
+        source.replace("large 300", "large"),
+        source.replace("large 300", "300,300"),
+        source.replace(r#"undimmed="300""#, "undimmed=300"),
+        source.replace("edgeAttached=true", r#"edgeAttached="true""#),
+        source.replace(r#"modal detents="large 300""#, "fullscreen"),
+    ] {
+        assert_eq!(
+            contract::compile(&invalid).unwrap_err().id,
+            "route-sheet-options"
+        );
     }
 }

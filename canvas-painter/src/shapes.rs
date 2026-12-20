@@ -26,16 +26,19 @@ pub fn dot(
 
 /// Split the zero-length subpaths (with a segment, or closed) out of
 /// user-space centerlines, as the points where they draw their caps.
-pub(crate) fn zero_length(contours: Vec<Contour>) -> (Vec<Contour>, Vec<Point>) {
-    let (mut rest, mut dots) = (vec![], vec![]);
-    for c in contours {
+pub(crate) fn zero_length(mut contours: Vec<Contour>) -> (Vec<Contour>, Vec<Point>) {
+    let mut dots = Vec::new();
+    contours.retain(|c| {
         let same = c.points.iter().all(|p| *p == c.points[0]);
         match c.points.first() {
-            Some(&p) if same && (c.closed || c.points.len() > 1) => dots.push(p),
-            _ => rest.push(c),
+            Some(&p) if same && (c.closed || c.points.len() > 1) => {
+                dots.push(p);
+                false
+            }
+            _ => true,
         }
-    }
-    (rest, dots)
+    });
+    (contours, dots)
 }
 
 /// A path's contours as a path of line segments.

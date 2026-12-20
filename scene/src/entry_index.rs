@@ -245,9 +245,9 @@ fn order(entry: Entry) -> (u64, u64) {
     (u64::from(entry.stack_order()), entry.visit)
 }
 
-/// Whether `entry` belongs to a modal presentation group (the modal root or a pushed descendant).
-fn is_modal_group(entry: Entry) -> bool {
-    entry.modal_group != 0
+/// Whether the active sheet or full screen covers the presenter.
+fn blocks_presenter(entry: Entry) -> bool {
+    entry.modal_group != 0 && !entry.presenter_live()
 }
 
 /// Whether `entry` acts as a modal root or descendant for inert escape and chrome blocking.
@@ -261,6 +261,11 @@ fn outlet(entry: Entry) -> u64 {
     let selected = entry.stack().is_some();
     #[cfg(not(exact_native))]
     let selected = false;
+    // An undimmed sheet has its own stack top. It cannot displace a presenter
+    // in any split column, and a later blocking group still covers both.
+    if entry.presenter_live() {
+        return (1 << 35) | (u64::from(entry.modal_group) << 1) | u64::from(selected);
+    }
     (u64::from(entry.outlet) << 3) | (u64::from(entry.column & 3) << 1) | u64::from(selected)
 }
 
@@ -320,7 +325,7 @@ impl EntryIndex {
         for node in references(entry) {
             self.set(Key(REF | u64::from(node), visit, 0), present);
         }
-        if is_modal_group(entry) {
+        if blocks_presenter(entry) {
             self.set(Key(modal_entry_word(entry), order, visit), present);
         }
         #[cfg(not(exact_native))]
@@ -330,14 +335,7 @@ impl EntryIndex {
             if entry.node == 0 {
                 return self.set(Key(UNBOUND | order, visit, 0), present);
             }
-            self.set(
-                Key(
-                    BOUND | order,
-                    visit,
-                    (u64::from(entry.outlet) << 2) | u64::from(entry.column & 3),
-                ),
-                present,
-            );
+            self.set(Key(BOUND | order, visit, outlet(entry) >> 1), present);
         }
         #[cfg(exact_native)]
         if entry.stack().is_some() {
@@ -367,7 +365,7 @@ impl EntryIndex {
     /// `(tabbed, pending, modal_top)`: whether any tab is selected, whether the selected top
     /// waits for its outlet, and the top `(modal_group, stack_order)` among active modal-group
     /// entries (`LLP 1212` D3).
-    fn mode(&self) -> (bool, bool, Option<(u32, u64)>) {
+    pub(crate) fn mode(&self) -> (bool, bool, Option<(u32, u64)>) {
         #[cfg(exact_native)]
         let (tabbed, pending) = {
             let selected = self.last(relation(SELECTED));
@@ -470,7 +468,9 @@ impl EntryIndex {
                     let order = u64::from(entry.stack_order());
                     let covered_entry = if pending || (tabbed && outlet & 1 == 0) {
                         true
-                    } else if let Some((top_group, top_order)) = modal_top {
+                    } else if let Some((top_group, top_order)) =
+                        modal_top.filter(|(group, _)| entry.modal_group <= *group)
+                    {
                         !(entry.modal_group == top_group && order == top_order)
                     } else {
                         let top_order = match cached_top {

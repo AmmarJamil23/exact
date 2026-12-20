@@ -1,8 +1,6 @@
 use super::*;
 use crate::journal::Write;
 use crate::{CoreSession, Turn};
-use alloc::string::String;
-use core::fmt::Write as _;
 
 fn scoped_port(kind: RootKind) -> Option<usize> {
     match kind {
@@ -337,8 +335,7 @@ impl CoreSession {
             }
         }
         self.evaluation
-            .reconcile(&mut self.demand, &mut self.scratch.journal)?;
-        Ok(())
+            .reconcile(&mut self.demand, &mut self.scratch.journal)
     }
 
     fn notify(&mut self, id: CellId, sample: Sample) -> Result<(), CoreFault> {
@@ -371,15 +368,25 @@ impl CoreSession {
             cell.state.roots[RootKind::MountedBinding as usize] != 0
                 && (changed || cell.mount_mark == self.evaluation.stamp)
         }) {
-            let mut buf = String::new();
-            buf.try_reserve(20)?;
-            match sample.value {
+            let mut buf = [0u8; 20];
+            let text = self.text(match sample.value {
                 DemandValue::Int(n) => {
-                    write!(buf, "{n}").map_err(|_| CoreFault::AllocationRefused)?
+                    let mut magnitude = n.unsigned_abs();
+                    let mut i = buf.len();
+                    while i == buf.len() || magnitude != 0 {
+                        i -= 1;
+                        buf[i] = b'0' + (magnitude % 10) as u8;
+                        magnitude /= 10;
+                    }
+                    if n < 0 {
+                        i -= 1;
+                        buf[i] = b'-';
+                    }
+                    core::str::from_utf8(&buf[i..]).unwrap()
                 }
-                DemandValue::Bool(b) => buf.push_str(if b { "true" } else { "false" }),
-            }
-            let text = self.text(&buf)?;
+                DemandValue::Bool(true) => "true",
+                DemandValue::Bool(false) => "false",
+            })?;
             self.stage(Write::Set(node, text))?;
         }
         Ok(())

@@ -41,29 +41,26 @@ pub(crate) fn maybe_defer_boot(
     if !eligible(plan, defer_nav, doc, patched) {
         return Ok(None);
     }
-
     let Some((script_start, body_start, body_end, script_end)) = find_tx_script_span(patched)
     else {
         return Ok(None);
     };
     let raw_body = &patched[body_start..body_end];
-    if doc.has_cold_handlers && raw_body.len() < MIN_WAKE_BOOT_BYTES {
-        return Ok(None);
-    }
-    if !raw_body.contains("const r=document.currentScript.parentElement;")
+    if doc.has_cold_handlers && raw_body.len() < MIN_WAKE_BOOT_BYTES
+        || !raw_body.contains("const r=document.currentScript.parentElement;")
         || !raw_body.contains(LOAD_REGION_ORIG)
         || !raw_body.contains("function regionRunLink(")
         || !raw_body.contains("function regionEntryChange(")
     {
         return Ok(None);
     }
-
-    // 1. Build the SRI-authenticated ES boot module with Merkle-chained hashes for
-    // `regions/nav-<hash>.js` and sibling/cold route templates.
-    let verify_js: String = include_str!("region-verified.js")
-        .lines()
-        .map(str::trim)
-        .collect();
+    static VERIFY_JS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let verify_js = VERIFY_JS.get_or_init(|| {
+        include_str!("region-verified.js")
+            .lines()
+            .map(str::trim)
+            .collect()
+    });
     let hashes_json = serde_json::to_string(integrity).unwrap();
     let load_region_merkle = format!(
         "const regionHashes={hashes_json};\
@@ -71,39 +68,43 @@ const loadRegion=path=>{{const i=regionIntegrity()?.['/'+path]||regionHashes['/'
 if(!i)return Promise.reject(Error('Region integrity check failed: '+path));\
 return verifiedRegion(path,i);}};"
     );
-
-    let mut boot_body = raw_body
-        .replacen("const r=document.currentScript.parentElement;", "", 1)
-        .replacen("document.currentScript.remove();", "", 1)
-        .replacen(&verify_js, "", 1)
-        .replacen(LOAD_REGION_ORIG, &load_region_merkle, 1)
-        .replacen("routeURL(routeAddress(),true)", "routeURL(initUrl,true)", 1)
-        .replacen(",routeAddress(),", ",initUrl,", 1)
-        .replacen("===routeAddress()", "===initUrl", 1);
-
-    // Ensure no leftover currentScript references remain inside the ES module body.
+    let mut boot_body = crate::mutation::replace_many(
+        raw_body,
+        &[
+            ("const r=document.currentScript.parentElement;", ""),
+            ("document.currentScript.remove();", ""),
+            (verify_js.as_str(), ""),
+            (LOAD_REGION_ORIG, load_region_merkle.as_str()),
+            ("routeURL(routeAddress(),true)", "routeURL(initUrl,true)"),
+            (",routeAddress(),", ",initUrl,"),
+            ("===routeAddress()", "===initUrl"),
+        ],
+        true,
+    )
+    .unwrap_or_else(|| raw_body.to_owned());
     if boot_body.contains("document.currentScript") {
         return Ok(None);
     }
     boot_body.push_str("return {runLink:regionRunLink,onEntryChange:regionEntryChange};");
-
     let boot_src = format!("export default function(r,verifiedRegion,initUrl){{{boot_body}}}");
     let boot_path = format!("regions/{}.js", chunk_api::digest(boot_src.as_bytes()));
     files.insert(boot_path.clone(), boot_src.into_bytes());
-
-    let mut boot_integrity = BTreeMap::new();
-    boot_integrity.insert(format!("/{boot_path}"), regions::sri_of(&boot_path));
-
-    // 2. Build the compact inline Cold Wake-Up Door and replace the main activation script
-    // (also removing any redundant inline early-input recorder script and cold `data-k="n..."`
-    // attributes that `coldPatch` stamps automatically on wake).
+    let boot_integrity = BTreeMap::from([(format!("/{boot_path}"), regions::sri_of(&boot_path))]);
     let door = build_wake_door(plan);
     let mut out = String::with_capacity(patched.len() - (script_end - script_start) + door.len());
-    let prefix = strip_cold_data_k(&strip_early_recorder(&patched[..script_start]));
-    out.push_str(&prefix);
-    out.push_str(&door);
+    let prefix = &patched[..script_start];
+    let (a, b) = prefix
+        .find(EARLY_RECORDER_HEAD)
+        .and_then(|s| {
+            prefix[s..]
+                .find(EARLY_RECORDER_TAIL)
+                .map(|e| (&prefix[..s], &prefix[s + e + EARLY_RECORDER_TAIL.len()..]))
+        })
+        .unwrap_or((prefix, ""));
+    push_stripped_cold_data_k(a, &mut out);
+    push_stripped_cold_data_k(b, &mut out);
+    out.push_str(door);
     out.push_str(&patched[script_end..]);
-
     Ok(Some(DeferredBoot {
         html: out,
         integrity: boot_integrity,
@@ -125,9 +126,13 @@ fn eligible(plan: &Plan, defer_nav: bool, doc: &TxDoc, patched: &str) -> bool {
         && !plan.facts.modules.enabled()
         && !crate::window_mode::enabled(plan)
         && patched.contains("coldPatch=true")
-        && !patched.contains("data-exact-height-target")
-        && !patched.contains("r._focus")
-        && !patched.contains("data-exact-viewport")
+        && ![
+            "data-exact-height-target",
+            "r._focus",
+            "data-exact-viewport",
+        ]
+        .iter()
+        .any(|s| patched.contains(s))
 }
 
 fn find_tx_script_span(html: &str) -> Option<(usize, usize, usize, usize)> {
@@ -140,62 +145,28 @@ fn find_tx_script_span(html: &str) -> Option<(usize, usize, usize, usize)> {
     Some((script_start, body_start, body_end, script_end))
 }
 
-fn strip_early_recorder(prefix: &str) -> String {
-    let Some(start) = prefix.find(EARLY_RECORDER_HEAD) else {
-        return prefix.to_owned();
-    };
-    let Some(rel_end) = prefix[start..].find(EARLY_RECORDER_TAIL) else {
-        return prefix.to_owned();
-    };
-    let end = start + rel_end + EARLY_RECORDER_TAIL.len();
-    let mut out = String::with_capacity(prefix.len() - (end - start));
-    out.push_str(&prefix[..start]);
-    out.push_str(&prefix[end..]);
-    out
-}
-
-/// Strip ` data-k="n<digits>"` inside opening HTML tags of a Cold-Dormant document.
+/// Append `html` with ` data-k="n<digits>"` stripped inside opening HTML tags.
 /// When the session wakes, `coldPatch` adopts children by index and stamps `node.dataset.k = row.key`.
-fn strip_cold_data_k(html: &str) -> String {
-    let mut out = String::with_capacity(html.len());
-    let bytes = html.as_bytes();
-    let mut i = 0usize;
-    let mut copied = 0usize;
-    let mut in_tag = false;
-    let mut quote: Option<u8> = None;
+fn push_stripped_cold_data_k(html: &str, out: &mut String) {
+    let (bytes, mut i, mut copied, mut in_tag, mut quote) = (html.as_bytes(), 0, 0, false, None);
     while i < bytes.len() {
         let b = bytes[i];
         if !in_tag {
-            if b == b'<' {
-                in_tag = true;
-            }
-            i += 1;
-            continue;
-        }
-        if let Some(q) = quote {
+            in_tag = b == b'<';
+        } else if let Some(q) = quote {
             if b == q {
                 quote = None;
             }
-            i += 1;
-            continue;
-        }
-        if b == b'"' || b == b'\'' {
+        } else if b == b'"' || b == b'\'' {
             quote = Some(b);
-            i += 1;
-            continue;
-        }
-        if b == b'>' {
+        } else if b == b'>' {
             in_tag = false;
-            i += 1;
-            continue;
-        }
-        if b == b' ' && html[i..].starts_with(" data-k=\"n") {
-            let mut j = i + " data-k=\"n".len();
-            let digits_start = j;
+        } else if b == b' ' && html[i..].starts_with(" data-k=\"n") {
+            let mut j = i + 10;
             while j < bytes.len() && bytes[j].is_ascii_digit() {
                 j += 1;
             }
-            if j > digits_start && bytes.get(j) == Some(&b'"') {
+            if j > i + 10 && bytes.get(j) == Some(&b'"') {
                 out.push_str(&html[copied..i]);
                 i = j + 1;
                 copied = i;
@@ -205,11 +176,15 @@ fn strip_cold_data_k(html: &str) -> String {
         i += 1;
     }
     out.push_str(&html[copied..]);
-    out
 }
 
-fn build_wake_door(plan: &Plan) -> String {
-    let script = "(()=>{const s=document.currentScript,r=s.parentElement,iu=location.pathname+location.search;s.remove();\
+fn build_wake_door(plan: &Plan) -> &'static str {
+    static DOORS: [std::sync::OnceLock<String>; 2] =
+        [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
+    let mouse = plan.takes_mouse_record();
+    DOORS[mouse as usize]
+        .get_or_init(|| {
+            let script = "(()=>{const s=document.currentScript,r=s.parentElement,iu=location.pathname+location.search;s.remove();\
 async function verifiedRegion(p,i){if(!('integrity'in Request.prototype))throw Error('SRI');\
 const q=await fetch('/'+p,{integrity:i,mode:'same-origin'});\
 if(!q.ok)throw Error(p);\
@@ -247,10 +222,9 @@ e.intercept({focusReset:'manual',scroll:'manual',async handler(){try{const b=awa
 on(nv,'currententrychange',e=>{if(!aw&&e.navigationType==='traverse')wake().then(b=>b.onEntryChange(e),()=>location.reload());});\
 }else on(self,'popstate',()=>{if(!aw)wake().then(b=>b.onEntryChange({navigationType:'traverse'}),()=>location.reload());});\
 })();";
-    let script = script.replace(
-        "/*click*/",
-        crate::active::events::replay_click(plan.takes_mouse_record()),
-    );
-    let body = crate::sanitize::escape_inline_script(&script);
-    format!("<script>{body}</script>")
+            let script = script.replace("/*click*/", crate::active::events::replay_click(mouse));
+            let body = crate::sanitize::escape_inline_script(&script);
+            format!("<script>{body}</script>")
+        })
+        .as_str()
 }

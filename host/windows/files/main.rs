@@ -190,6 +190,7 @@ impl Folder {
 struct DirectoryCalls(mpsc::SyncSender<(String, usize, Answer)>);
 
 impl Sources for DirectoryCalls {
+    const SINGLE_INPUT: bool = true;
     const NAMES: &'static [&'static str] = &["folder"];
     const MANIFEST: Option<&'static str> = Some(include_str!("../../../apps/files/app.json"));
 }

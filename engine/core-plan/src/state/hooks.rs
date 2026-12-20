@@ -124,17 +124,11 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         writes: Vec<(SlotsId, Value)>,
         journal: Vec<String>,
     ) -> Result<Vec<SlotsId>, ActionError> {
-        self.settle(
-            &Context::default(),
-            |_, _| {
-                Ok(ActionIntents {
-                    writes,
-                    journal,
-                    ..Default::default()
-                })
-            },
-            |_, _| Ok(()),
-        )
+        self.settle_intents(ActionIntents {
+            writes,
+            journal,
+            ..Default::default()
+        })
     }
 
     /// Write port facts that stand through a refused publication rollback: immediate reads

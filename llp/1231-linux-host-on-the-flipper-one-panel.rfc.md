@@ -175,6 +175,7 @@ These are the system interface's own rules, from its guide to writing an app (`d
   Clip each picture row once. Measure source coordinates from the full box so cropping a scaled picture keeps the same samples. When the widths match, each visible column maps directly to its source column.
 
 - **D10. A keyboard to type on.**
+  - Recognize the [media key names](https://www.w3.org/TR/uievents-key/#keys-multimedia) `MediaPlay`, `MediaPause`, `MediaPlayPause`, `MediaTrackNext` and `MediaTrackPrevious` in button shortcuts. A platform can send them through the desktop keyboard path (LLP 1197 D1).
   - A platform that owns live editing can read `TerminalNodeMeta` through the desktop host and supply the resulting draft with `Host::enter`. Keep native editing keys out of the shared typing path while that field has focus (LLP 1197 D2).
   - A session says which keys its display's keyboard is: a keyboard to type on, which is how it boots, or a keypad (D4). Both arrive as Linux key codes.
   - A desktop `keydown` action receives the key name. Build the optional `KeyboardEvent` only when the handler declares it. Include the four modifier states and whether this is a repeat. The keypad supplies no modifiers.

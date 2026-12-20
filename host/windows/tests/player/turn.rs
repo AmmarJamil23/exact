@@ -40,3 +40,25 @@ fn seeded_same_track_replay_retires_the_first_load() {
     state.update(None);
     assert!(!state.complete(active, AudioEvent::Ended));
 }
+
+#[cfg(windows)]
+#[test]
+fn seeded_media_commands_ignore_device_flags_and_leave_other_commands_to_windows() {
+    for (id, name) in [
+        (11, "MediaTrackNext"),
+        (12, "MediaTrackPrevious"),
+        (14, "MediaPlayPause"),
+        (46, "MediaPlay"),
+        (47, "MediaPause"),
+    ] {
+        for device in [0, 0x1000, 0x8000] {
+            assert_eq!(
+                audio::media_key((((device | id) << 16) | 8) as i32 as isize),
+                Some(name)
+            );
+        }
+    }
+    for id in [1, 10, 13, 15, 45, 48] {
+        assert_eq!(audio::media_key(id << 16), None);
+    }
+}

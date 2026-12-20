@@ -680,6 +680,28 @@ macro_rules! window_entries {
             export_name = concat!($prefix, "update_controller_chain")
         );
     };
+    (@reports $prefix:literal, $session:ty, $export:meta;
+        $($name:ident($($arg:ident: $ty:ty),*) => $symbol:literal, $canvas:expr,
+          $method:ident($($value:expr),*);)*
+    ) => {$(
+        /// Record the layout or interaction change for the next publication.
+        /// # Safety
+        /// The session is live and exclusive. Non-null samples are readable for this call.
+        #[cfg_attr($export, export_name = concat!($prefix, $symbol))]
+        pub unsafe extern "C" fn $name(raw: *mut c_void, $($arg: $ty),*) -> i32 {
+            let s = &mut *raw.cast::<$session>();
+            #[cfg(not(exact_apple_canvas))]
+            {
+                let result = s.engine().map(|loaded| loaded.engine.$method($($value),*));
+                s.record_resize_with_insets(result)
+            }
+            #[cfg(exact_apple_canvas)]
+            {
+                let _ = (s, $($arg),*);
+                $canvas
+            }
+        }
+    )*};
     (@shared $prefix:literal, $session:ty, $export:meta) => {
         /// # Safety
         /// The session is live and exclusive. A zero-width hinge clears the fold.
@@ -711,107 +733,20 @@ macro_rules! window_entries {
             let _ = (s, dual_screen, hinge_x, hinge_w);
         }
 
-        /// # Safety
-        /// The session is live and exclusive. Pass container bounds in points.
-        /// Returns 1 for a layout change, 0 when idle and -1 on error.
-        #[cfg_attr($export, export_name = concat!($prefix, "set_modal_bounds"))]
-        pub unsafe extern "C" fn exact_session_set_modal_bounds(
-            raw: *mut c_void,
-            modal_group: u32,
-            width: f32,
-            height: f32,
-        ) -> i32 {
-            let s = &mut *raw.cast::<$session>();
-            #[cfg(not(exact_apple_canvas))]
-            {
-                let result = s.engine().map(|loaded| {
-                    loaded
-                        .engine
-                        .set_modal_container_bounds(modal_group, width, height)
-                });
-                s.record_resize_with_insets(result)
-            }
-            #[cfg(exact_apple_canvas)]
-            {
-                let _ = (s, modal_group, width, height);
-                0
-            }
-        }
-
-        /// # Safety
-        /// The session is live and exclusive. The owner identifies a mounted visit.
-        #[cfg_attr($export, export_name = concat!($prefix, "attach_inspector"))]
-        pub unsafe extern "C" fn exact_session_attach_inspector(
-            raw: *mut c_void,
-            visit: u64,
-            owner: $crate::ContentOwnerId,
-            attached: bool,
-        ) -> i32 {
-            let s = &mut *raw.cast::<$session>();
-            #[cfg(not(exact_apple_canvas))]
-            {
-                let result = s
-                    .engine()
-                    .map(|loaded| loaded.engine.attach_inspector(visit, owner, attached));
-                s.record_resize_with_insets(result)
-            }
-            #[cfg(exact_apple_canvas)]
-            {
-                let _ = (s, visit, owner, attached);
-                -1
-            }
-        }
-
-        /// # Safety
-        /// The session is live and exclusive. A non-null sample is readable for this call.
-        #[cfg_attr($export, export_name = concat!($prefix, "update_owner"))]
-        pub unsafe extern "C" fn exact_session_update_owner(
-            raw: *mut c_void,
-            owner: $crate::ContentOwnerId,
-            sample: *const $crate::OwnerSample,
-        ) -> i32 {
-            let s = &mut *raw.cast::<$session>();
-            #[cfg(not(exact_apple_canvas))]
-            {
-                let result = s
-                    .engine()
-                    .map(|loaded| loaded.engine.update_owner(owner, sample.as_ref().copied()));
-                s.record_resize_with_insets(result)
-            }
-            #[cfg(exact_apple_canvas)]
-            {
-                let _ = (s, owner, sample);
-                -1
-            }
-        }
-
-        /// # Safety
-        /// The session is live and exclusive. A non-null sample is readable for this call.
-        #[cfg_attr($export, export_name = concat!($prefix, "update_owner_with_keyboard"))]
-        pub unsafe extern "C" fn exact_session_update_owner_with_keyboard(
-            raw: *mut c_void,
-            owner: $crate::ContentOwnerId,
-            sample: *const $crate::OwnerSample,
-            keyboard: f32,
-        ) -> i32 {
-            let s = &mut *raw.cast::<$session>();
-            #[cfg(not(exact_apple_canvas))]
-            {
-                let result = s.engine().map(|loaded| {
-                    loaded.engine.update_owner_with_keyboard(
-                        owner,
-                        sample.as_ref().copied(),
-                        keyboard,
-                    )
-                });
-                s.record_resize_with_insets(result)
-            }
-            #[cfg(exact_apple_canvas)]
-            {
-                let _ = (s, owner, sample, keyboard);
-                -1
-            }
-        }
+        $crate::window_entries!(@reports $prefix, $session, $export;
+            exact_session_set_modal_bounds(modal_group: u32, width: f32, height: f32)
+                => "set_modal_bounds", 0, set_modal_container_bounds(modal_group, width, height);
+            exact_session_attach_inspector(visit: u64, owner: $crate::ContentOwnerId, attached: bool)
+                => "attach_inspector", -1, attach_inspector(visit, owner, attached);
+            exact_session_set_sheet_interaction(visit: u64, owner: $crate::ContentOwnerId, live: bool)
+                => "set_sheet_interaction", -1, set_sheet_interaction(visit, owner, live);
+            exact_session_update_owner(owner: $crate::ContentOwnerId, sample: *const $crate::OwnerSample)
+                => "update_owner", -1, update_owner(owner, sample.as_ref().copied());
+            exact_session_update_owner_with_keyboard(
+                owner: $crate::ContentOwnerId, sample: *const $crate::OwnerSample, keyboard: f32
+            ) => "update_owner_with_keyboard", -1,
+                update_owner_with_keyboard(owner, sample.as_ref().copied(), keyboard);
+        );
 
         /// # Safety
         /// The session is live and exclusive. Returns true after a cross-window reset.

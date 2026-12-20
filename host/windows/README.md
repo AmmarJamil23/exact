@@ -60,10 +60,18 @@ queue. Select a row to play it. Playback continues while minimized
 and stops at the end of the queue. If Windows cannot decode a track,
 choose another row or press Play to retry.
 
+With Player active, try the play, pause, previous and next keys on your
+keyboard. Player responds when Windows sends the command to its window.
+Changing tracks brings the selected row into view.
+
 To add playback to a packaged app, implement [Sources::audio](src/lib.rs)
 with a map of private IDs to audio bytes. Bind one audio element's source
 to an ID and set `paused` explicitly. Handle `ended` and `error` in Contract.
-The preview has no video, seek bar or system media controls.
+Set `Sources::MEDIA_KEYS` to accept Windows media commands. Add
+`MediaPlayPause`, `MediaTrackPrevious` or `MediaTrackNext` to a button's
+space-separated `aria-keyshortcuts`. Handle `MediaPlay` and `MediaPause`
+in a `keydown` action to set the state directly. Player does not register
+with the system transport panel. Video and seeking remain unsupported.
 
 ## Read a conversation offline
 
@@ -87,10 +95,15 @@ Use system, user and assistant messages. The file can hold up to 4,096
 messages in 1 MiB, with up to 16,384 UTF-16 units per message. Images,
 tool calls and separate reasoning fields are unsupported.
 
-Use Up and Down to move between messages. Home and End jump to the
-first and last message. F5 switches between all messages and assistant
-replies. Ctrl+C copies the full selected text. This preview cannot send
-messages or contact a service.
+Type part of a message in **Search messages**. The search covers the
+whole conversation, including text beyond the previews. It ignores
+case. Press Ctrl+A and Backspace to clear the field. Tab returns to
+the conversation.
+
+Use Up and Down to move between matches. Home and End jump to the
+first and last match. F5 switches between all messages and assistant
+replies within the results. Ctrl+C copies the full selected message.
+This preview cannot send messages or contact a service.
 
 The list keeps stable message numbers across filters. Enable
 `list-seek` and call `scrollIntoView("timeline", key, block="nearest")`
@@ -152,6 +165,11 @@ cargo build --release -p exact-windows --features files --bin exact-files
 ```
 
 Choose a local folder at launch or pass its path as the only argument.
+Press Tab or click **Filter this page** and type part of a name. The
+filter applies to the current page of up to 128 items. It stays active
+as you change folders and pages. Press Ctrl+A and Backspace in the
+field to clear it. Press Tab to return to the folder controls.
+
 Click a folder to enter it or a file to see its byte count.
 Right-click a row for **Open folder**, **Copy name** and **Refresh**.
 Only folders allow **Open folder**. Files cannot change the directory
@@ -177,6 +195,35 @@ inside it. Give each a press action, the same id as its
 of at most 256 UTF-8 bytes. The trigger's optional `contextmenu`
 action can update selection before Windows reads the labels and
 disabled states. See [Files](../../apps/files/app.contract).
+
+## Filter a list with a native text input
+
+Enable `fields` and set `const SINGLE_INPUT: bool = true;` in the
+packaged app's [Sources](files/main.rs) implementation. Put one
+permanent, single-line input above the list. Give it a label and a
+maximum length of 1 to 4,096 UTF-16 units. Bind its value to a local
+string. The input action alone writes that string.
+
+```text
+  state query = ""
+  action filterPage(value: string):
+    query = value
+  view:
+    column:
+      input value=query input=filterPage inputmode="search" aria-label="Filter this page" maxlength=128 height=34
+```
+
+Derive the matching rows in Contract. Track selection with a stable
+row key to keep the same item across filters. To start at the first
+match instead, follow `query = value` with `cursor = 0` in the same
+action. After assigning the input, you can set other local states to
+number, boolean or string literals. Keep those states transient.
+[Chat](../../apps/chat/app.contract) keys the results pane by query
+so its scroll position resets with the cursor.
+
+The window keeps the editor mounted across frames. While the field has
+focus, Windows handles text and editing shortcuts. Tab and Shift+Tab
+use the display's reading order.
 
 ## Open a Markdown note
 

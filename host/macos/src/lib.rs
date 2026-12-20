@@ -196,9 +196,9 @@ impl MacosAppConfig {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
-                    let scheme = proto.trim_end_matches(':').to_owned();
-                    if !config.url_schemes.contains(&scheme) {
-                        config.url_schemes.push(scheme);
+                    let scheme = proto.trim_end_matches(':');
+                    if !config.url_schemes.iter().any(|s| s == scheme) {
+                        config.url_schemes.push(scheme.to_owned());
                     }
                 }
             }
@@ -211,8 +211,8 @@ impl MacosAppConfig {
             config.start_url = start.to_owned();
         }
         if let Some(names) = value.get("launch") {
-            config.launch = serde_json::from_value(names.clone())
-                .map_err(|e| format!("invalid launch: {e}"))?;
+            config.launch =
+                Vec::<String>::deserialize(names).map_err(|e| format!("invalid launch: {e}"))?;
         }
         if let Some(macos) = value.pointer("/host/macos") {
             if let Some(min_os) = macos
@@ -253,7 +253,7 @@ impl MacosAppConfig {
                 }
             }
             if let Some(names) = macos.get("storeSources") {
-                config.store_sources = serde_json::from_value(names.clone())
+                config.store_sources = Vec::<String>::deserialize(names)
                     .map_err(|e| format!("invalid host.macos.storeSources: {e}"))?;
                 if config.store_sources.is_empty() {
                     return Err("List the native sources or omit host.macos.storeSources".into());
@@ -261,7 +261,7 @@ impl MacosAppConfig {
             }
             if let Some(value) = macos.get("workspace") {
                 config.workspace = Some(
-                    serde_json::from_value(value.clone())
+                    WorkspaceConfig::deserialize(value)
                         .map_err(|e| format!("invalid host.macos.workspace: {e}"))?,
                 );
             }
@@ -279,15 +279,13 @@ impl MacosAppConfig {
     }
 
     pub fn defaults_for(slug: &str) -> Self {
-        let clean: String = slug
+        let mut clean: String = slug
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '.')
             .collect();
-        let clean = if clean.is_empty() {
-            "app".to_owned()
-        } else {
-            clean
-        };
+        if clean.is_empty() {
+            clean.push_str("app");
+        }
         Self {
             name: slug.to_owned(),
             bundle_id: format!("com.exact.{clean}"),
@@ -310,16 +308,15 @@ impl MacosAppConfig {
 
     /// Executable filename inside `Contents/MacOS/` (ASCII alphanumeric/dash/underscore only).
     pub fn executable_name(&self) -> String {
-        let sanitized: String = self
+        let mut sanitized: String = self
             .name
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
             .collect();
         if sanitized.is_empty() {
-            "ExactApp".to_owned()
-        } else {
-            sanitized
+            sanitized.push_str("ExactApp");
         }
+        sanitized
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -343,7 +340,7 @@ impl MacosAppConfig {
             if !self.store
                 || name.is_empty()
                 || name.contains(char::is_whitespace)
-                || !seen.insert(name)
+                || !seen.insert(name.as_str())
             {
                 return Err(
                     "host.macos.storeSources requires store=true and distinct, nonempty names"

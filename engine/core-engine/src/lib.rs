@@ -758,7 +758,9 @@ where
     /// Sample Unix milliseconds, UTC offset and place at open and on host refresh.
     #[cfg(any(exact_wall_clock, feature = "development"))]
     pub fn set_wall_clock(&mut self, sample: WallClock) {
-        if DATA && self.admitted.used().contains_key("resource.exactTime") {
+        if !self.plan.texts.is_empty()
+            || (DATA && self.admitted.used().contains_key("resource.exactTime"))
+        {
             self.timing.wall_clock = Some(sample);
         }
     }
@@ -1267,7 +1269,7 @@ where
             return Ok(None);
         }
         if ROUTES {
-            self.expire_inspector();
+            self.expire_placements();
         }
         #[cfg(exact_native)]
         let moved = self

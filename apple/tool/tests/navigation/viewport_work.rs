@@ -763,3 +763,78 @@ fn duo_form_sheet_follows_the_window_edge() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "compare the Duo Lab detents and presenter interaction to the UIKit sheet"]
+fn duo_sheet_detents_follow_the_live_presentation() -> Result<()> {
+    let route = "/safe-areas/sheet-detents";
+    let behind = "Press behind the sheet";
+    let steps = [
+        json!({"press": "Open the 300 / large sheet"}),
+        json!({"press": behind}),
+        json!({"press": "Done"}),
+        json!({"press": "Open the medium / large sheet"}),
+        json!({"press": "Done"}),
+    ];
+    let states = duo_presentations("detents", route, &steps)?;
+    assert_eq!(states.len(), 6);
+    for (index, state) in states.iter().enumerate() {
+        let labels = state["labels"].as_array().unwrap();
+        assert!(
+            !labels.iter().any(|l| l["text"] == "differs"),
+            "step {index}: {labels:?}"
+        );
+        let custom = matches!(index, 1 | 2);
+        if custom || index == 4 {
+            assert_eq!(state["modalDepth"], 1);
+            check_guide(
+                index,
+                &state["sheetScrollFrame"],
+                &state["sheetContentFrame"],
+            );
+            assert_eq!(state["edgeAttached"], true);
+            if custom {
+                // UIKit adds the window band to the detent. The floating page can
+                // have a smaller local inset and a transform in window coordinates.
+                let bottom = state["windowBottom"].as_f64().unwrap();
+                let local = state["sheetBottom"].as_f64().unwrap();
+                let page = state["sheetBounds"][3].as_f64().unwrap();
+                let scroll = state["sheetScrollHeight"].as_f64().unwrap();
+                assert!(
+                    (page - bottom - 300.).abs() <= 0.5,
+                    "step {index}: {page}, {bottom}"
+                );
+                assert!((scroll + local - page).abs() <= 0.5);
+                assert!(state["undimmed"].is_string());
+                assert_eq!(state["undimmed"], state["firstStop"]);
+                let reported = labels
+                    .iter()
+                    .find_map(|l| {
+                        l["text"]
+                            .as_str()?
+                            .strip_prefix("Content height ")?
+                            .parse::<f64>()
+                            .ok()
+                    })
+                    .unwrap();
+                assert!((reported - scroll).abs() <= 0.5);
+                assert_eq!(state["hits"][behind], behind);
+            } else {
+                assert!(state["undimmed"].is_null());
+                assert_ne!(state["hits"][behind], behind);
+            }
+        } else {
+            assert_eq!(state["url"], route);
+            assert_eq!(state["modalDepth"], 0);
+            check_guide(
+                index,
+                &state["contentScroll"]["frame"],
+                &state["stack"]["contentFrame"],
+            );
+        }
+        if matches!(index, 2 | 3 | 5) {
+            assert!(labels.iter().any(|l| l["text"] == "Presses behind 1"));
+        }
+    }
+    Ok(())
+}

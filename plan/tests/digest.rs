@@ -192,7 +192,7 @@ fn omitted_fields_use_a_separate_admitted_table() {
     );
     let mut plan = builder.finish().unwrap();
     let bytes = plan.encode();
-    assert_eq!(table_id::FIELD_DEFAULTS, 63);
+    assert_eq!(table_id::FIELD_DEFAULTS, 64);
     assert_eq!(
         plan.populated_tables_mask() & table_id::OPTIONAL_MASK,
         table_id::DEFAULT_MASK
@@ -217,7 +217,8 @@ fn omitted_fields_use_a_separate_admitted_table() {
     let mut both = PlanBuilder::from_plan(read);
     let home = both.route("home", "/", None, false, false);
     let form = both.route("form", "/form", Some(home), false, false);
-    both.set_route_presentation(form, exact_plan::RoutePresentation::Sheet, "");
+    both.set_route_presentation(form, exact_plan::RoutePresentation::Sheet, "300 large");
+    both.route_sheet_options(form, "300", true);
     both.route_sheet_size(form, true);
     let both = both.finish().unwrap();
     assert_eq!(Plan::decode(&both.encode()).unwrap(), both);
@@ -228,4 +229,47 @@ fn omitted_fields_use_a_separate_admitted_table() {
     plan.field_defaults[0].field = FieldsId(0);
     assert!(Plan::decode(&plan.encode()).is_err());
     assert!(Plan::decode_schema(&plan.encode()).is_err());
+}
+
+#[test]
+fn sheet_options_require_a_distinct_stop_on_the_declared_sheet() {
+    use exact_plan::{builder::PlanBuilder, table_id, Plan, PlanError, RoutePresentation};
+    assert_eq!(table_id::ROUTE_SHEET_OPTIONS, 63);
+    let mut builder = PlanBuilder::new(12, 34);
+    let home = builder.route("home", "/", None, false, false);
+    let child = builder.route("sheet", "/sheet", Some(home), false, false);
+    builder.set_route_presentation(child, RoutePresentation::Sheet, "300 large");
+    builder.route_sheet_options(child, "300", true);
+    let plan = builder.finish().unwrap();
+    assert_eq!(Plan::decode(&plan.encode()).unwrap(), plan);
+    assert!(matches!(
+        Plan::decode_admitted::<{ table_id::BASE_MASK }>(&plan.encode()),
+        Err(PlanError::UnadmittedTable {
+            id: table_id::ROUTE_SHEET_OPTIONS,
+            ..
+        })
+    ));
+    let reject = |p: Plan| {
+        assert!(matches!(
+            Plan::decode(&p.encode()),
+            Err(PlanError::BadReference {
+                table: "route_sheet_options",
+                ..
+            })
+        ));
+    };
+    let mut undeclared = plan.clone();
+    undeclared.route_sheet_options[0].undimmed = plan.routes[1].name;
+    reject(undeclared);
+    let mut push = plan.clone();
+    push.route_sheet_options[0].route = home;
+    reject(push);
+    let mut duplicate = plan.clone();
+    duplicate
+        .route_sheet_options
+        .push(plan.route_sheet_options[0].clone());
+    reject(duplicate);
+    let mut inspector = PlanBuilder::from_plan(plan);
+    inspector.route_inspector(child);
+    assert!(inspector.finish().is_err());
 }

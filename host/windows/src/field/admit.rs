@@ -52,6 +52,29 @@ pub fn field_slot(
     actions: &mut BTreeSet<exact_plan::ActionsId>,
     computed_inputs: &mut Vec<String>,
 ) -> Result<Option<SlotsId>, String> {
+    inspect(
+        plan,
+        node,
+        embedded,
+        allow_markdown,
+        Surface::Form(actions),
+        computed_inputs,
+    )
+}
+
+enum Surface<'a> {
+    Form(&'a mut BTreeSet<exact_plan::ActionsId>),
+    Display,
+}
+
+fn inspect(
+    plan: &Plan,
+    node: NodesRow,
+    embedded: bool,
+    allow_markdown: bool,
+    mut surface: Surface,
+    computed_inputs: &mut Vec<String>,
+) -> Result<Option<SlotsId>, String> {
     let field = match NodeType::from_wire(node.node_type) {
         Some(NodeType::View | NodeType::Text) if node.handlers.is_empty() => false,
         Some(NodeType::ScrollView) if node.parent.is_none() && node.handlers.is_empty() => false,
@@ -177,13 +200,18 @@ pub fn field_slot(
             if submit || embedded || !handler.args.is_empty() || action.params.len != 0 {
                 return Err("use one submit action without arguments on an ordinary input".into());
             }
+            let Surface::Form(actions) = &mut surface else {
+                return Err("remove submit from a display input".into());
+            };
             actions.insert(handler.action);
             submit = true;
         } else if !input
             && handler.event == EventKind::Input
             && handler.args.is_empty()
             && action.params.len == 1
-            && plan.code(action.body) == assign
+            && (plan.code(action.body) == assign
+                || (matches!(surface, Surface::Display)
+                    && resets(plan, plan.code(action.body), &assign, slot)))
         {
             input = true;
         } else {
@@ -196,6 +224,30 @@ pub fn field_slot(
         return Err("supply an input action for each field".into());
     }
     Ok(Some(slot))
+}
+
+// A display can reset selection alongside an edit. The assignment to
+// the field comes first and the remaining stores cannot reach it.
+fn resets(plan: &Plan, body: &[u8], assign: &[u8], field: SlotsId) -> bool {
+    let Some(tail) = body.strip_prefix(&assign[..assign.len() - 1]) else {
+        return false;
+    };
+    let mut ops = exact_plan::bytecode::instructions(tail);
+    while let Some(Ok(value)) = ops.next() {
+        match value.op {
+            Opcode::Return => return ops.next().is_none(),
+            Opcode::Number | Opcode::Bool | Opcode::Str => (),
+            _ => return false,
+        }
+        let Some(Ok(store)) = ops.next() else {
+            return false;
+        };
+        let target = SlotsId(store.args[0] as u32);
+        if store.op != Opcode::StoreSlot || target == field || plan.slot(target).persist {
+            return false;
+        }
+    }
+    false
 }
 
 pub fn check_writers(
@@ -233,15 +285,8 @@ pub(crate) fn single(plan: &Plan) -> Result<(), String> {
     }
     let handler = plan.handler(node.handlers.iter().next().unwrap());
     let mut computed = Vec::new();
-    let slot = field_slot(
-        plan,
-        node,
-        false,
-        false,
-        &mut BTreeSet::new(),
-        &mut computed,
-    )?
-    .ok_or("use an editable input")?;
+    let slot = inspect(plan, node, false, false, Surface::Display, &mut computed)?
+        .ok_or("use an editable input")?;
     if !computed.is_empty() || plan.slot(slot).persist || handler.event != EventKind::Input {
         return Err("use a local string with a constant initial value".into());
     }

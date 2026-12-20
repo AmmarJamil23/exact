@@ -7,6 +7,7 @@ pub(super) struct Entries {
     #[cfg(all(exact_native, exact_host_appkit))]
     pub history: Option<Box<crate::input::wheel::History>>,
     inspector: Option<Inspector>,
+    undimmed: Vec<(u64, exact_core::SlotId)>,
     #[cfg(exact_host_appkit)]
     inspector_column: Option<exact_route::ColumnRect>,
     #[cfg(exact_native)]
@@ -21,6 +22,19 @@ struct Inspector {
 }
 
 impl Entries {
+    fn interaction(&mut self, visit: u64, slot: exact_core::SlotId, live: bool) {
+        let group = self.rows[&visit].0.modal_group;
+        for (row, _) in self.rows.values_mut() {
+            if row.modal_group == group {
+                *row = row.with_presenter_live(live);
+            }
+        }
+        self.undimmed.retain(|(id, _)| *id != visit);
+        if live {
+            self.undimmed.push((visit, slot));
+        }
+    }
+
     fn attach(&mut self, inspector: Inspector) {
         // The first three partitions belong to the route's split columns.
         let row = &mut self.rows.get_mut(&inspector.visit).unwrap().0;
@@ -373,6 +387,15 @@ pub(super) fn reproject<const DATA: bool, const ROUTES: bool, const SELECT: u32>
     }
     covered.clear();
     if let Some((next_url, mut next)) = projection::<DATA, ROUTES, SELECT>(plan, session, geom) {
+        for &(visit, slot) in &entries.undimmed {
+            if session.reader().get(slot).is_some()
+                && next.rows.get(&visit).is_some_and(|(r, _)| {
+                    r.modal_group != 0 && r.route == entries.rows[&visit].0.route
+                })
+            {
+                next.interaction(visit, slot, true);
+            }
+        }
         if let Some(held) = entries.inspector {
             let pair = session
                 .route()
@@ -518,7 +541,19 @@ where
 
     // A keyed lookup can replace a pane without a router write. Clear the
     // old placement before publishing the new mount, even on a delta turn.
-    pub(super) fn expire_inspector(&mut self) {
+    pub(super) fn expire_placements(&mut self) {
+        if let Some(session) = &self.session {
+            let entries = &mut self.view.entries;
+            while let Some(&(visit, slot)) = entries
+                .undimmed
+                .iter()
+                .find(|(_, s)| session.reader().get(*s).is_none())
+            {
+                entries.interaction(visit, slot, false);
+                self.view.covered.clear();
+                self.view.status.changed(true);
+            }
+        }
         let (Some(held), Some(session)) = (self.view.entries.inspector, &self.session) else {
             return;
         };
@@ -533,6 +568,49 @@ where
     #[cfg(exact_host_appkit)]
     pub fn inspector_column(&self) -> Option<exact_route::ColumnRect> {
         self.view.entries.inspector_column
+    }
+
+    /// Accept the native sheet's current interaction policy only for its mounted root.
+    pub fn set_sheet_interaction(
+        &mut self,
+        visit: u64,
+        owner: exact_engine_api::ContentOwnerId,
+        live: bool,
+    ) -> Verdict {
+        self.drain();
+        let Some(slot) = self
+            .session
+            .as_ref()
+            .and_then(|s| s.shown_target(&self.view.numbers, owner.node, owner.generation))
+        else {
+            return Verdict::Idle;
+        };
+        let Some(&(root, _)) = self.view.scene.snapshot().rows::<Entry>().get(&visit) else {
+            return Verdict::Idle;
+        };
+        let entries = &mut self.view.entries;
+        if root.node != owner.node
+            || root.modal_group == 0
+            || !entries.rows.get(&visit).is_some_and(|(r, _)| {
+                r.modal_group == root.modal_group
+                    && r.route == root.route
+                    && r.presenter_live() != live
+            })
+            || !self
+                .plan
+                .route_sheet_options
+                .iter()
+                .any(|o| o.route.0 + 1 == root.route && !self.plan.str(o.undimmed).is_empty())
+            || entries.rows.values().any(|(r, _)| {
+                r.modal_group == root.modal_group && r.stack_order() < root.stack_order()
+            })
+        {
+            return Verdict::Idle;
+        }
+        entries.interaction(visit, slot, live);
+        self.view.covered.clear();
+        self.view.status.changed(true);
+        Verdict::Accepted
     }
 
     /// Only the controller hosting the presented visit can settle its placement.

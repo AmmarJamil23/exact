@@ -82,6 +82,13 @@ fn seeded_history_bounds_the_conversation_and_keeps_text_intact() {
     app.dispatch(Input::Stroke("End", Held::default(), false), |f, _| Ok(f))
         .unwrap();
     visible(&app, 4095);
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "PEN").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    assert_eq!(app.host.text("matches").as_deref(), Some("4096 matches"));
+    assert!(app.host.presented().unwrap().controls.len() < 40);
+    visible(&app, 0);
     rows.push(rows[0].clone());
     assert!(open(&document(&rows)).host.find("error").is_some());
     for text in ["x".repeat(16385), "bad\0text".into()] {
@@ -125,4 +132,62 @@ fn seeded_refuse_incomplete_or_non_text_conversations() {
     ] {
         assert!(open(input).host.find("error").is_some(), "{input}");
     }
+}
+
+#[test]
+fn seeded_search_uses_whole_messages_and_intersects_the_reply_filter() {
+    let body = format!("{}\nMango 海 🥭", "x".repeat(120));
+    let mut messages = vec![serde_json::json!({"role":"user","content":"Mango tea"}); 96];
+    messages[4] = serde_json::json!({"role":"assistant","content":body});
+    messages[95] = serde_json::json!({"role":"assistant","content":"Coffee"});
+    let mut app = open(&serde_json::json!({"messages":messages}).to_string());
+    let key = |app: &mut Display<History>, name| {
+        app.dispatch(Input::Stroke(name, Held::default(), false), |f, _| Ok(f))
+            .unwrap();
+    };
+    key(&mut app, "End");
+    let (face, shown) = app.input_face().expect("search the conversation");
+    assert_eq!(face.label, "Search messages");
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let targets = app.targets();
+    let mut search = |app: &mut Display<History>, text: &str| {
+        let edit = draft.replace(0..draft.units(), text).unwrap().unwrap();
+        app.deliver(targets.edit(edit), |f, _| Ok(f)).unwrap();
+        assert_eq!(app.host.unanswered(), 0);
+    };
+    search(&mut app, "mAnGo");
+    assert_eq!(app.host.text("position").as_deref(), Some("1 of 96"));
+    assert_eq!(app.host.text("matches").as_deref(), Some("95 matches"));
+    visible(&app, 0);
+    search(&mut app, "");
+    assert_eq!(app.host.text("position").as_deref(), Some("1 of 96"));
+    visible(&app, 0);
+    search(&mut app, "mAnGo");
+    key(&mut app, "F5");
+    assert_eq!(app.host.text("position").as_deref(), Some("5 of 96"));
+    assert_eq!(app.host.text("matches").as_deref(), Some("1 match"));
+    assert_eq!(app.host.text("body").as_ref(), Some(&body));
+    search(&mut app, "tea");
+    assert!(app.host.find("empty-search").is_some());
+    assert!(app.host.find("copy").is_none());
+    search(&mut app, "海 🥭");
+    let (tx, rx) = mpsc::channel();
+    app.host
+        .on_copy(move |text| tx.send(text.to_owned()).unwrap());
+    app.dispatch(
+        Input::Stroke(
+            "c",
+            Held {
+                control: true,
+                ..Held::default()
+            },
+            false,
+        ),
+        |f, _| Ok(f),
+    )
+    .unwrap();
+    assert_eq!(rx.try_recv().unwrap(), body);
+    search(&mut app, "");
+    key(&mut app, "End");
+    assert_eq!(app.host.text("body").as_deref(), Some("Coffee"));
 }

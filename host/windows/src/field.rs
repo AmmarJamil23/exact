@@ -158,6 +158,10 @@ impl Entry {
                 .is_some_and(|i| u64::from(i.node.generation) == field.generation)
     }
 
+    pub(crate) fn node(&self) -> u32 {
+        self.face.field.node
+    }
+
     pub(crate) fn focused<C: Sources>(&self, host: &Host<C>) -> bool {
         host.focus() == Some(self.face.field.node)
     }

@@ -152,9 +152,7 @@ impl DemandGraph {
         Ok(edge.input)
     }
 
-    fn retire(&mut self, id: CellId, journal: &mut TxnJournal) -> Result<(), CoreFault> {
-        let mut work = Vec::new();
-        push(&mut work, id)?;
+    fn retire(&mut self, mut work: Vec<CellId>, journal: &mut TxnJournal) -> Result<(), CoreFault> {
         while let Some(id) = work.pop() {
             let cell = self.get(id)?;
             if cell.expr.is_none() || !cell.state.unused() {
@@ -164,8 +162,7 @@ impl DemandGraph {
             self.edit(id, journal)?.committed = None;
             for (index, edge) in inputs.into_iter().enumerate() {
                 if edge.is_some() {
-                    let input = self.unlink(Port::new(id, index), journal)?;
-                    push(&mut work, input)?;
+                    push(&mut work, self.unlink(Port::new(id, index), journal)?)?;
                 }
             }
         }
@@ -191,6 +188,10 @@ impl DemandTurn {
         if let Some(live) = self.known_live(graph, id) {
             return Ok(live);
         }
+        let Some(head) = graph.get(id)?.state.links.head else {
+            graph.cells[id.0].live = Some((self.revision, false));
+            return Ok(false);
+        };
         // Reverse paths belong to the last committed DAG. Walking one is
         // scheduler work and does not consume the evaluator's call depth.
         self.traversal = self
@@ -198,13 +199,9 @@ impl DemandTurn {
             .checked_add(1)
             .ok_or(CoreFault::ResourceExhausted)?;
         let visiting = (self.stamp, self.traversal);
-        graph
-            .cells
-            .get_mut(id.0)
-            .ok_or(CoreFault::OutOfBounds)?
-            .visiting = visiting;
+        graph.cells[id.0].visiting = visiting;
         let mut path = Vec::new();
-        push(&mut path, (id, graph.get(id)?.state.links.head))?;
+        push(&mut path, (id, Some(head)))?;
         loop {
             let (cell, next) = path.last_mut().ok_or(CoreFault::InvalidPlan)?;
             let mut live = false;
@@ -283,11 +280,10 @@ impl DemandTurn {
     /// Remove obsolete links before installing the final DAG. An old operand
     /// can become a reader of its old caller when a guard changes direction.
     pub(super) fn reconcile(
-        &self,
+        &mut self,
         graph: &mut DemandGraph,
         journal: &mut TxnJournal,
     ) -> Result<(), CoreFault> {
-        let mut detached = Vec::new();
         for c in self
             .candidates
             .iter()
@@ -305,7 +301,7 @@ impl DemandTurn {
             {
                 if edge.is_some_and(|e| Some(e.input) != read.map(|r| r.id)) {
                     let input = graph.unlink(Port::new(c.id, index), journal)?;
-                    push(&mut detached, input)?;
+                    push(&mut self.released, input)?;
                 }
             }
         }
@@ -330,10 +326,7 @@ impl DemandTurn {
                 }
             }
         }
-        for id in detached.into_iter().chain(self.released.iter().copied()) {
-            graph.retire(id, journal)?;
-        }
-        Ok(())
+        graph.retire(core::mem::take(&mut self.released), journal)
     }
 }
 

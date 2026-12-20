@@ -382,3 +382,10 @@ paths = ["side"]
     assert_eq!(subset.commands.len(), 1);
     assert_eq!(subset.commands[0].status, "passed", "{subset:?}");
 }
+
+#[test]
+fn package_globs_count_characters() {
+    assert!(super::glob_matches("caf?", "café"));
+    assert!(super::glob_matches("*?λ", "caféλ"));
+    assert!(!super::glob_matches("caf??", "café"));
+}

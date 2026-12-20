@@ -854,3 +854,75 @@ fn compact_host_keeps_the_full_detail_without_overriding_authored_breakpoints() 
         }
     }
 }
+
+#[test]
+fn undimmed_requires_the_live_root_and_an_authored_limit() {
+    for limit in ["", r#" undimmed="300""#] {
+        let plan = compile(&SOURCE.replace("navigationInspector=true", "").replace(
+            r#"info "/info""#,
+            &format!(r#"info "/info" modal detents="300 large"{limit}"#),
+        ));
+        let mut engine = CoreEngine::new(&plan, 1, host(sample_at(390., 810.).viewport())).unwrap();
+        engine.open("/info").unwrap();
+        let mut scene = Snapshot::default();
+        sync_snapshot(&mut engine, &mut scene);
+        let root = node_id(&mut engine, "info");
+        let base = node_id(&mut engine, "sidebar");
+        let owner = ContentOwnerId {
+            node: root,
+            generation: scene.item(root).unwrap().node.generation,
+        };
+        let visit = scene
+            .entries()
+            .into_iter()
+            .find(|(r, _)| r.node == root)
+            .unwrap()
+            .0
+            .visit;
+        assert!(scene.inert(base));
+        assert_eq!(
+            engine.set_sheet_interaction(visit + 1, owner, true),
+            Verdict::Idle
+        );
+        assert_eq!(
+            engine.set_sheet_interaction(
+                visit,
+                ContentOwnerId {
+                    generation: owner.generation + 1,
+                    ..owner
+                },
+                true
+            ),
+            Verdict::Idle
+        );
+        if limit.is_empty() {
+            assert_eq!(
+                engine.set_sheet_interaction(visit, owner, true),
+                Verdict::Idle
+            );
+            continue;
+        }
+        assert_eq!(
+            engine.set_sheet_interaction(visit, owner, true),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert!(!scene.inert(base) && !scene.inert(root));
+        assert_eq!(
+            engine.set_sheet_interaction(visit, owner, true),
+            Verdict::Idle
+        );
+        assert_eq!(
+            engine.resize_with_sample(sample_at(430., 860.)),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert!(!scene.inert(base));
+        assert_eq!(
+            engine.set_sheet_interaction(visit, owner, false),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert!(scene.inert(base) && !scene.inert(root));
+    }
+}

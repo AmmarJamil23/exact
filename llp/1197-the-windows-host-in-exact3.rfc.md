@@ -46,7 +46,10 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   directory, parent and folders on the current page. Retire the
   previous keys on a successful read. Sort the full name list before
   requesting metadata for up to 128 entries. Keep a selection on the
-  current page. Clear it when the listing changes. Arrow keys move
+  current page by entry key. Clear it when the listing changes.
+  Filter that page in Contract without another directory read.
+  Hide the selection and its actions while the entry is filtered out.
+  Arrow keys move
   one row and Home and End reveal the first and last row on the page.
   Focus the selection action so Enter opens a selected folder. With
   the packaged clipboard grant, copy only the selected display name.
@@ -127,7 +130,10 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   Load one explicitly selected local conversation of at most 1 MiB.
   [Parse](../apps/chat/app.ts) up to 4,096 text messages in TypeScript.
   Reject unsupported content before displaying the thread. Keep
-  selection and reply filtering in Contract. Grant only clipboard
+  selection, full-message search and reply filtering in Contract.
+  Key the results pane by query so the first match stays visible
+  on a new search and after clearing the field. Retain the original
+  message number and body for each match. Grant only clipboard
   writing. Opening history cannot issue a network request.
   [Filter at the end of the list](../host/windows/tests/chat/app.rs)
   and verify the first reply is fully visible and the next can be copied.
@@ -167,6 +173,14 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     Deliver the first completion to the window even while minimized.
     [Check](../host/windows/tests/player/turn.rs) replacement followed by
     replay of the original track and a duplicate completion.
+  - With audio sources and `Sources::MEDIA_KEYS`, convert
+    [WM_APPCOMMAND](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-appcommand)
+    play, pause, play/pause, previous and next into unmodified desktop
+    keys. Keep the window and frame identity. Ignore device flags and
+    leave other commands to Windows. This registers no global shortcut.
+    [Check the full queue](../host/windows/tests/player/app.rs) through
+    wraparound, repeated play and pause, and automatic advance. Keep
+    the current row visible by its source ID.
 - **Tabular input.** [Open](../host/windows/sheet/main.rs) one regular
   UTF-8 table of at most 64 KiB at launch. Answer `tableText` from that
   snapshot. Keep the path out of the plan. Compile and check
@@ -252,6 +266,11 @@ outside scroll areas and conditional or repeated rows. Give it a
 constant initial string and a maximum of 1 to 4,096 UTF-16 units.
 Use the [form rules](../host/windows/src/field/admit.rs) for properties
 and the assignment. Only its input action may write the slot.
+In a packaged display the assignment can precede literal writes to
+other transient state. Accept only number, string and boolean literals.
+Reject a transformed input, another write to the field, a computed
+value or a persisted target. A search can then reset its cursor
+in the same action without replacing the editor.
 
 Take the field and frame number from `Display::input_face` after
 presentation. Capture splices with that window's `Targets::edit`.
@@ -261,6 +280,14 @@ surrogate, line break or overflow before changing the value. While the
 field has focus, send only Tab traversal through desktop key handling.
 [Filter a virtual list](../host/windows/tests/window.rs) with two edits
 from the same displayed frame and check the results after each.
+
+The [Windows presenter](../host/windows/src/win32/entry.rs) publishes
+the latest field bounds and focus after a successful frame. Drop the
+mailbox lock before any window call. Mount one child control, resize
+it in physical pixels and retain its draft. Offer keys to the text
+service first. Tab leaves the editor in display order. A pointer
+press in the parent returns focus to the display. The field can
+transfer selected text independently of a button's copy grant.
 
 The store uses a line-indexed rope. Locate UTF-16 positions by tree descent.
 Copy only the requested units on reads. A replacement publishes at most one

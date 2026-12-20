@@ -120,6 +120,7 @@ void exact_snapshot_visit_reorders(const void *, void *, ExactReorderRowEmit);
 typedef struct { float top, right, bottom, left; } ExactSafeAreaInsets;
 typedef struct { uint32_t node, generation; } ExactContentOwnerId;
 int32_t exact_session_attach_inspector(void *, uint64_t, ExactContentOwnerId, bool);
+int32_t exact_session_set_sheet_interaction(void *, uint64_t, ExactContentOwnerId, bool);
 typedef struct {
     float width, height;
     ExactSafeAreaInsets safe_area;

@@ -282,3 +282,71 @@ component FormSheet:
             text `Window bottom ${bottom} · Expected ${expected}`
             text compare(values(insets(owner)).bottom, expected) testId="sheet-form-bottom-band-verdict"
           RootChecks(name="sheet-form-sheet", box=box, chain=chain)
+
+component DetentScreen:
+  props:
+    routeKey: string
+    custom: action
+    medium: action
+  state taps = 0
+  action countTap:
+    taps = taps + 1
+  resource chain = exactNativeChain("sheet-detents-root") as shape Hierarchy
+  resource box = exactGeometry("sheet-detents-root") as shape Reading
+  view:
+    column navigationKey=routeKey navigationScroll="sheet-detents-root" class=Surface:
+      header:
+        text "Sheet detents" role="heading" aria-level=1
+      scroll id="sheet-detents-root" testId="sheet-detents-scroll" flex=1 min-height=0:
+        column padding=16 gap=12:
+          button "Press behind the sheet" press=countTap buttonStyle="bordered" testId="sheet-detents-behind"
+          text `Presses behind ${taps}` testId="sheet-detents-taps"
+          button "Open the 300 / large sheet" press=custom buttonStyle="filled" testId="sheet-detents-open"
+          button "Open the medium / large sheet" press=medium buttonStyle="filled" testId="sheet-detents-open-medium"
+          text "At 300 points, try the button above. Drag the sheet up to block the page, then down to use it again."
+          RootChecks(name="sheet-detents", box=box, chain=chain)
+
+type DockedKeyboard = { occupancy: Frame? }
+type DetentBox = { frame: Frame?, ownerSize: Size?, keyboard: DockedKeyboard? }
+
+fn dockedHeight(box: DetentBox) -> number = match box.keyboard {
+  case some(keys) => match keys.occupancy { case some(rect) => rect.height, case none => 0 },
+  case none => 0
+}
+
+fn sheetEdges(safe: Insets?, docked: number) -> Insets? = match safe {
+  case some(i) => some(Insets(top=i.top, right=i.right, bottom=max(i.bottom, docked), left=i.left)),
+  case none => none
+}
+
+component DetentSheet:
+  props:
+    routeKey: string
+    custom: bool
+    close: action
+  state note = ""
+  action write(value: string):
+    note = value
+  derive name = custom ? "sheet-detents-sheet" : "sheet-detents-medium"
+  resource customChain = exactNativeChain("sheet-detents-sheet") as shape Hierarchy
+  resource customBox = exactGeometry("sheet-detents-sheet") as shape DetentBox
+  resource mediumChain = exactNativeChain("sheet-detents-medium") as shape Hierarchy
+  resource mediumBox = exactGeometry("sheet-detents-medium") as shape DetentBox
+  derive box = custom ? customBox : mediumBox
+  derive chain = custom ? customChain : mediumChain
+  derive safe = insets(entries(chain).at(0))
+  derive docked = dockedHeight(box)
+  derive actual = distances(Reading(frame=box.frame, ownerSize=box.ownerSize))
+  derive height = match box.frame { case some(f) => f.height, case none => 0 }
+  view:
+    column navigationKey=routeKey navigationPresentation="modal" navigationBar="none" navigationScroll=name class=Surface:
+      scroll id=`sheet-detents-${custom ? "sheet" : "medium"}` testId=`${name}-scroll` flex=1 min-height=0:
+        column padding=16 gap=10:
+          row gap=12 align-items="center":
+            text `Content height ${round(height * 10) / 10}` flex=1 font-weight=600 testId=`${name}-height`
+            button "Done" press=close buttonStyle="filled" testId=`${name}-done`
+          input value=note input=write placeholder="Type to raise the keyboard" aria-label="Note" testId=`${name}-field`
+          column gap=8 testId=`${name}-content-root`:
+            text `Controller  ${reading(safe)}` testId=`${name}-band`
+            text `Docked keyboard  ${round(docked * 10) / 10}` testId=`${name}-keyboard`
+            EdgeChecks(prefix=`${name}-root`, label="Content edges", actual=actual, reference=sheetEdges(safe, docked))

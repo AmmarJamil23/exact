@@ -253,6 +253,11 @@ extension FrameObserver {
         if let stack = sheet as? UINavigationController,
           let page = stack.topViewController?.viewIfLoaded
         {
+          if let presentation = stack.sheetPresentationController {
+            reading["undimmed"] = presentation.largestUndimmedDetentIdentifier?.rawValue
+            reading["firstStop"] = presentation.detents.first?.identifier.rawValue
+            reading["edgeAttached"] = presentation.prefersEdgeAttachedInCompactHeight
+          }
           reading["sheetBounds"] = rect(page.bounds)
           reading["sheetFrame"] = rect(page.convert(page.bounds, to: window))
           reading["windowBounds"] = rect(window.bounds)
@@ -264,6 +269,7 @@ extension FrameObserver {
             page.convert(page.safeAreaLayoutGuide.layoutFrame, to: window))
           if let port = stack.topViewController?.contentScrollView(for: .top) {
             reading["sheetScrollFrame"] = rect(port.convert(port.bounds, to: window))
+            reading["sheetScrollHeight"] = port.bounds.height
           }
         }
       }
