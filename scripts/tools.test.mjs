@@ -736,12 +736,11 @@ test('web setup accepts a complete matching tool set for a Contract app and keep
   } finally { m.done(); }
 }, 60000);
 
-test('a fetched set runs only without Rust or when an origin is named, and never under EXACT_TOOLS_ORIGIN=none', () => {
+test('a fetched compiler needs matching inputs and either missing Rust or an explicit origin other than none', () => {
   for (const [rust, origin, taken] of [[true, undefined, false], [true, 'https://tools.example', true], [false, undefined, true], [false, 'none', false]]) {
-    const m = machine([{ source: 'fetched', inputs: ours, commit: 'd'.repeat(40) }], { rust });
+    const m = machine([ours, [], null, [null]].map(inputs => ({ source: 'fetched', inputs })), { rust });
     try {
-      const env = origin ? { ...m.env, EXACT_TOOLS_ORIGIN: origin } : m.env;
-      assert.equal(!!fromSets('contract', env), taken, `rust ${rust}, origin ${origin}`);
+      assert.equal(fromSets('contract', { ...m.env, EXACT_TOOLS_ORIGIN: origin })?.path, taken ? m.bin('contract') : undefined, `rust ${rust}, origin ${origin}`);
     } finally { m.done(); }
   }
 }, 60000);

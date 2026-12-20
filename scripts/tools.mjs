@@ -91,8 +91,8 @@ function sets(env = process.env, triple = hostTriple()) {
 /** Where product `name` of a set differs from this checkout: the first input whose bytes are not its own, or the
  * closure or workspace manifest; null when it matches. */
 function differs(product, root = ROOT) {
-  for (const [file, bytes] of product.inputs) if (digest(resolve(root, file)) !== bytes) return file;
   try {
+    for (const [file, bytes] of product.inputs) if (digest(resolve(root, file)) !== bytes) return file;
     if (JSON.stringify(lockClosure(root, product.crate)) !== JSON.stringify(product.closure)) return `Cargo.lock (${product.crate}'s closure)`;
     if (sha(JSON.stringify(workspaceManifest(root))) !== product.workspace) return 'Cargo.toml (the workspace manifest)';
   } catch (error) { return error.message; }
@@ -108,7 +108,7 @@ function productFile(set, name, product) {
     const path = resolve(set.dir, product.file), file = statSync(path);
     if (!file.isFile() || (product.size !== undefined && file.size !== product.size)) return null;
     if (process.platform !== 'win32' && EXECUTABLES.includes(name)) accessSync(path, constants.X_OK);
-    return path;
+    return Array.isArray(product.inputs) && product.inputs.length ? path : null;
   } catch { return null; }
 }
 
