@@ -1,0 +1,16 @@
+test "shorten the loan and pick its last day":
+  tap "change-limit"
+  expect text "limit" == "Last day · May 5"
+  expect state day == "2027-09-22"
+  expect text "picked" == "No day picked yet"
+  type "return-date" "2027-05-05"
+  expect text "picked" == "Picked 2027-05-05"
+  expect state day == "2027-05-05"
+
+test "clear the day and choose another in a narrow row":
+  tap "resize"
+  tap "clear"
+  expect state day == ""
+  type "return-date" "2027-11-18"
+  expect text "picked" == "Picked 2027-11-18"
+  expect state day == "2027-11-18"

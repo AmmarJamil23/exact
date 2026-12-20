@@ -1,0 +1,30 @@
+component App:
+  state day = "2027-09-22"
+  state shortLoan = false
+  state narrow = false
+  state note = "No day picked yet"
+  action pick(value: string):
+    day = value
+    note = `Picked ${value}`
+  action changeLimit():
+    shortLoan = !shortLoan
+  action resize():
+    narrow = !narrow
+  action clear():
+    day = ""
+    note = "No day picked yet"
+  view:
+    main width="100%" height="100%" background-color="-exact-background":
+      column width="100%" height="100%" padding=20 box-sizing="border-box" gap=12 align-items="flex-start" overflow-y="auto":
+        text "Borrowed book" font-size=17
+        text "Return by" font-size=30 font-weight=700
+        column width=(narrow ? 152 : 320) max-width="100%" align-items="flex-start":
+          input type="date" max-width="100%" value=day min="2027-01-01" max=(shortLoan ? "2027-05-05" : "2027-12-31") change=pick aria-label="Return by" testId="return-date"
+        text (shortLoan ? "Last day · May 5" : "Last day · Dec 31") font-size=17 testId="limit"
+        text note font-size=17 testId="picked"
+        button press=changeLimit testId="change-limit":
+          text (shortLoan ? "Extend loan" : "Shorten loan")
+        button press=clear testId="clear":
+          text "Clear date"
+        button press=resize testId="resize":
+          text (narrow ? "Wider field" : "Narrower field")

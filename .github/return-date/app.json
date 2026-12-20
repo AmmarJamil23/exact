@@ -1,0 +1,29 @@
+{
+  "name": "Loans",
+  "short_name": "Loans",
+  "id": "org.example.loans",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#ffffff",
+  "background_color": "#ffffff",
+  "app": {
+    "id": "org.example.loans",
+    "name": "Loans"
+  },
+  "host": {
+    "ios": {
+      "minimumOS": "26.0",
+      "deviceFamily": [
+        "iphone",
+        "ipad"
+      ]
+    }
+  },
+  "deploy": {
+    "store": {
+      "macos": "0",
+      "ios": "0"
+    }
+  },
+  "orientation": "portrait"
+}
