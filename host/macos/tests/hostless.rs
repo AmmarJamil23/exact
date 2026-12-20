@@ -1235,6 +1235,7 @@ fn macos_wave6_dogfood_regressions_hold() {
     let cfg = MacosAppConfig::parse_json(
         r#"{
           "app": { "name": "Chrono", "id": "com.exact.chrono", "version": "2.4.0", "buildNumber": "99" },
+          "start_url": "/open?x=1&y=2",
           "protocol_handlers": [{ "protocol": "chrono", "url": "/open?u=%s" }]
         }"#,
         "chrono",
@@ -1248,6 +1249,7 @@ fn macos_wave6_dogfood_regressions_hold() {
     assert!(plist.contains("<string>99</string>"));
     assert!(plist.contains("<key>CFBundleURLTypes</key>"));
     assert!(plist.contains("<string>chrono</string>"));
+    assert!(plist.contains("<string>/open?x=1&amp;y=2</string>"));
 
     // 4. `Images.swift`: post-decode EXIC persistence, `object-fit: none` full-res decode,
     //    broken-URL clear on failure, raster tinting, and SF Symbol layout crispness (`Wave 6b`).

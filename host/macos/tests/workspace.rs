@@ -293,3 +293,40 @@ component App:
     missing["rows"] = json!("absent");
     assert!(config(missing).unwrap().validate_workspace(&plan).is_err());
 }
+
+#[test]
+fn seeded_named_window_bounds_reach_the_bundle_independently() {
+    let mut manifest: Value = serde_json::from_str(include_str!("menus/links/app.json")).unwrap();
+    let parse = |input: &Value| MacosAppConfig::parse_json(&input.to_string(), "links");
+    let xml = render_info_plist(&parse(&manifest).unwrap()).unwrap();
+    let key = "<key>named</key>";
+    let (main, settings) = xml.split_once(key).expect("missing Settings bounds");
+    assert!(main.contains("<real>1140</real>") && main.contains("<real>820</real>"));
+    assert!(settings.trim_start().starts_with("<dict>"));
+    assert!(settings.contains("<key>settings</key>"));
+    assert!(settings.contains("<real>560</real>") && settings.contains("<real>520</real>"));
+    for (key, bad) in [
+        ("minWidth", json!(541)),
+        ("height", json!(0)),
+        ("width", json!("540")),
+        ("keepRunning", json!(true)),
+    ] {
+        let mut invalid = manifest.clone();
+        invalid["host"]["macos"]["window"]["named"]["settings"][key] = bad;
+        assert!(parse(&invalid).unwrap_err().contains("named"));
+    }
+    let size = manifest["host"]["macos"]["window"]["named"]["settings"].take();
+    let mut plist = |named| {
+        manifest["host"]["macos"]["window"]["named"] = named;
+        render_info_plist(&parse(&manifest)?)
+    };
+    let xml = plist(json!({"compose&send":size, "cafe":size, "café":size})).unwrap();
+    assert!(xml.contains("<key>compose&amp;send</key>"));
+    assert!(!plist(json!({})).unwrap().contains("<key>named</key>"));
+    let mut bad = |names| assert!(plist(names).unwrap_err().contains("named"));
+    bad(json!({"settings":{"width":540}}));
+    bad(json!({"café":size, "cafe\u{301}":size}));
+    for key in ["main", "_blank", "window-2", "\u{fffe}", "\u{ffff}"] {
+        bad(json!({(key):size}));
+    }
+}
