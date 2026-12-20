@@ -29,26 +29,23 @@ const FRAMED_ROOTS: &[&str] = &[
 pub(crate) const SVG_INNER_TAGS: &[&str] =
     &["g", "path", "circle", "rect", "line", "polyline", "polygon"];
 
-/// Attributes whose lowering depends on enclosing placement or document-root rules.
-const FRAMED_PLACED_ATTRS: &[&str] = &[
-    "-exact-menu-keys",
-    "-exact-menu-remove",
-    "contextTarget",
-    "delete",
-    "historyswipe",
-    "listStyle",
-    "navigate",
-    "popover",
-    "role",
-    "surface",
-    "swipeLeading",
-    "swipeTrailing",
-    "wheel",
-    "wrap-flow",
-];
+fn framed_placed(a: &Attr, local_actions: bool) -> bool {
+    if local_actions && a.name == "role" {
+        return !matches!(&a.value, Expr::Str(role, _) if matches!(role.as_str(),
+            "status" | "group" | "listbox" | "option" | "combobox"));
+    }
+    a.name == "wheel" || crate::components_admit::placement_sensitive(a)
+}
 
-fn framed_placed(a: &Attr) -> bool {
-    FRAMED_PLACED_ATTRS.contains(&a.name.as_str()) || a.name.starts_with("navigation")
+pub(super) fn local_declarations(c: &Component) -> bool {
+    c.mutations.is_empty()
+        && c.tasks.is_empty()
+        && c.sequences.is_empty()
+        && c.tools.is_empty()
+        && c.provides.is_empty()
+        && c.injects.is_empty()
+        && c.params.list.is_empty()
+        && c.anatomy.is_empty()
 }
 
 /// Check the closed interface before pruning nested uses. The result records
@@ -97,7 +94,10 @@ pub(crate) fn framed_candidate(
             }
             Node::Element { tag, attrs, .. } => {
                 saw_framed_feature |= matches!(tag.as_str(), "button" | "link" | "input");
-                // Native buttons require the caller's popover or dialog context.
+                // A fill can include a literal button as well as a component call.
+                if c.slot && tag == "button" && yields_slot(std::slice::from_ref(n)) {
+                    return Err("button-slot");
+                }
                 if tag == "button"
                     && attrs.iter().any(|a| {
                         a.name == "appearance" && matches!(&a.value, Expr::Str(s, _) if s == "auto")
@@ -112,7 +112,7 @@ pub(crate) fn framed_candidate(
                     return Err("disallowed-body-tag");
                 }
                 if attrs.iter().any(|a| {
-                    framed_placed(a)
+                    framed_placed(a, !c.actions.is_empty())
                         || (!classes && a.name == "class")
                         || a.value.walk().any(|e| {
                             matches!(e, Expr::Ident(id, _) if id == contract_syntax::EXACT_RM_RESOURCE)
@@ -160,9 +160,8 @@ fn stmts_pure_local(stmts: &[Stmt]) -> bool {
     })
 }
 
-/// Whether `c` has any `Node::Children` slot yield site.
-pub(crate) fn has_children_slot(c: &Component) -> bool {
-    Node::walk(&c.view).any(|n| matches!(n, Node::Children { .. }))
+pub(crate) fn yields_slot(view: &[Node]) -> bool {
+    Node::walk(view).any(|n| matches!(n, Node::Children { .. }))
 }
 
 /// Collect all `Node::Use` target component names referenced directly inside `c`'s view.
@@ -197,16 +196,9 @@ pub(crate) fn prune_nested_dag(file: &contract_syntax::File, keep: &mut BTreeSet
         c.states.is_empty()
             && c.actions.is_empty()
             && c.resources.is_empty()
-            && c.mutations.is_empty()
-            && c.tasks.is_empty()
-            && c.sequences.is_empty()
-            && c.tools.is_empty()
-            && c.provides.is_empty()
-            && c.injects.is_empty()
-            && c.params.list.is_empty()
-            && c.anatomy.is_empty()
+            && local_declarations(c)
             && direct_use_targets(c).is_empty()
-            && !has_children_slot(c)
+            && !yields_slot(&c.view)
             // A wheel veto depends on the caller's action, even through a wrapper.
             && !Node::walk(&c.view).any(|n| {
                 matches!(n, Node::Element { attrs, .. } if attrs.iter().any(|a| a.name == "wheel"))
@@ -226,7 +218,7 @@ pub(crate) fn prune_nested_dag(file: &contract_syntax::File, keep: &mut BTreeSet
                     name: target, args, ..
                 } => {
                     !keep.contains(target)
-                        && (has_children_slot(c)
+                        && (yields_slot(&c.view)
                             || !inlineable_pure_child(target)
                             || by_name.get(target.as_str()).is_some_and(|child| {
                                 crate::components_svg_tint::has_inline_unproved_svg_tint(
