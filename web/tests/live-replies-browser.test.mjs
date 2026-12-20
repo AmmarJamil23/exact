@@ -625,6 +625,11 @@ component App:
     openURL(body)
   action sendLink:
     share(title="Draft", url=body)
+  action replace(k: string):
+    if k == "F2":
+      setRangeText("draft", "Onboarding plan\\n\\nTwo runs failed on Tuesday.", 17, 61)
+    if k == "F3":
+      setRangeText("draft", "Two runs failed on Tuesday.\\n\\nOnboarding plan", 17, 61)
   action bold:
     format("draft", "bold")
   view:
@@ -633,7 +638,7 @@ component App:
       if !editing:
         button "Edit" press=openEditor
       else:
-        textarea id="draft" aria-label="Draft" value=body markup="markdown" data-markdown-paragraphs="true" input=edit select=inspect selectionchange=move
+        textarea id="draft" aria-label="Draft" value=body markup="markdown" data-markdown-paragraphs="true" input=edit select=inspect selectionchange=move keydown=replace
       button "Bold" press=bold
       button "Open" press=follow
       button "Share" press=sendLink
@@ -707,6 +712,17 @@ component LinkTool:
     await field.press('ControlOrMeta+Shift+z');
     expect(await value()).toBe('(**🐱**)');
     const edits=async()=>Number(await page.getByTestId('edits').textContent());
+    const draft='# Weekly review\n\nTwo runs failed on Tuesday.\n\nOnboarding plan';
+    await field.fill(draft);
+    await field.press('F2');
+    const changed=await value();
+    expect(changed).toBe('# Weekly review\n\nOnboarding plan\n\nTwo runs failed on Tuesday.');
+    await field.press('F3');
+    expect(await value()).toBe(draft);
+    await field.press('ControlOrMeta+z');
+    expect(await value()).toBe(changed);
+    await field.press('ControlOrMeta+z');
+    expect(await value()).toBe(draft);
     const rows=Array(32).fill('🐱 &lt; <em>café</em>');
     const source='('+rows.join('\n')+')',bold='('+rows.map(s=>'**'+s+'**').join('\n')+')';
     await field.fill(source);

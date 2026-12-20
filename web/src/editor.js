@@ -30,7 +30,7 @@ function insertLines(text){
   if(text.endsWith('\n')||text.includes('\0'))return;
   const span=document.createElement('span');
   span.textContent=text;
-  try{return document.execCommand?.('insertHTML',false,span.innerHTML)}
+  try{return document.execCommand?.('insertHTML',false,span.outerHTML)}
   catch{return false}
 }
 function replaceEditor(node,text,[start,end],first,last){
