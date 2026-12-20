@@ -1,5 +1,4 @@
-# Lab check only. No change to the DatePicker product.
-name: Measure the date title
+name: Check large text fits
 on:
   push:
     branches: [review/date-face-check]
@@ -7,7 +6,7 @@ on:
 permissions: {}
 jobs:
   measure:
-    name: Compare first fits on iOS ${{ matrix.os }}
+    name: Check large text fits on iOS ${{ matrix.os }}
     if: github.repository == 'expo/exact'
     strategy:
       fail-fast: false
@@ -40,7 +39,7 @@ jobs:
           git checkout -q --detach "$GITHUB_SHA"
           cp -R .github/date-face "$RUNNER_TEMP/checks"
           git show "$SCRIPT:.github/window-checks/ts-tools.sh" >"$RUNNER_TEMP/checks/ts-tools.sh"
-          git checkout -q --detach 5e712c4fd6ce2c32e5fa7b9981c59532a8ac39fb
+          git checkout -q --detach ddebe9cf638356db510d617293aa036adf70ffd3
           test -z "$(git status --porcelain)"
       - name: Record the host and prepare the pinned tools
         run: |
@@ -63,26 +62,14 @@ jobs:
           no-cache: true
       - name: Prepare Exact’s TypeScript tools
         run: bash "$RUNNER_TEMP/checks/ts-tools.sh"
-      - name: Run the real calendar test on both builds
+      - name: Run the real button and calendar tests on both builds
         id: calendar
         run: python3 "$RUNNER_TEMP/checks/calendar_pair.py" "${{ matrix.os }}" "$RUNNER_TEMP"
-      - name: Keep the calendar comparison
+      - name: Keep both comparisons
         if: ${{ !cancelled() && steps.calendar.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: calendar-scenes-${{ matrix.os }}
+          name: native-control-tests-${{ matrix.os }}
           path: ${{ runner.temp }}/calendar-results
-          retention-days: 5
-          if-no-files-found: error
-      - name: Compare date and button fits to UIKit in a live window
-        id: fits
-        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
-        run: python3 "$RUNNER_TEMP/checks/capture.py" "${{ matrix.os }}" "$RUNNER_TEMP"
-      - name: Keep fits, hardware details and any failure
-        if: ${{ !cancelled() && steps.fits.outcome != 'skipped' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: date-faces-${{ matrix.os }}
-          path: ${{ runner.temp }}/date-results
           retention-days: 5
           if-no-files-found: error
