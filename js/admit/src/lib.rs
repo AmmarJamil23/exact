@@ -1197,16 +1197,16 @@ pub fn entry_source(
     path: &std::path::Path,
     text: &str,
     mut grants: GrantedCapabilities,
-) -> Result<(String, GrantedCapabilities), &'static str> {
+) -> Result<(String, GrantedCapabilities, Vec<String>), &'static str> {
     if grants.timers {
         return Err(STATELESS_TIMER_ERROR);
     }
     let export = grant_export(path, text, &mut grants).map_err(|e| e.message)?;
     let mut source = text.to_owned();
-    if let Some(start) = export.map(|e| e.range.start) {
+    if let Some(start) = export.as_ref().map(|e| e.range.start) {
         source.replace_range(start..start + "export".len(), "      ");
     }
-    Ok((source, grants))
+    Ok((source, grants, export.map(|e| e.fetch).unwrap_or_default()))
 }
 
 #[derive(Debug)]

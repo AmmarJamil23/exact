@@ -140,12 +140,13 @@ pub fn compile_bundle(
     module_name: &str,
     input: &BundleInput<'_>,
     range: Option<Range<usize>>,
+    imports_http: bool,
 ) -> Result<CompiledModule, RuntimeFault> {
     let expected_range = range.ok_or_else(missing_export_range)?;
     if expected_range != input.range {
         return Err(invalid_export_range());
     }
-    if input.source.contains("\"exact:http\"") {
+    if imports_http {
         return compile_http_bundle(module_name, input.source);
     }
     let opts = CompileOptions {

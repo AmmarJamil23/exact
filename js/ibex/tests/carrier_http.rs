@@ -43,7 +43,7 @@ export { load };"#;
     let input =
         exact_js_ibex_compile::BundleInput::admit(source, range.clone(), &bindings).unwrap();
     let module =
-        exact_js_ibex_compile::compile_bundle("app.bundle.mjs", &input, Some(range)).unwrap();
+        exact_js_ibex_compile::compile_bundle("app.bundle.mjs", &input, Some(range), true).unwrap();
     let lines: Vec<String> = grants.iter().map(|g| g.to_string()).collect();
     let bytes = CompiledModule { ..module }.with_fetch_grants(&lines).bytes;
     let transport = Arc::new(Recorded::default());

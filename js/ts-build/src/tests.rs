@@ -200,7 +200,7 @@ fn admitted(source: &str, export: &str) -> BuiltBundle {
     };
     BuiltBundle {
         grants: Default::default(),
-        fetch: Vec::new(),
+        fetch: None,
         bundle_mjs,
         manifest,
         manifest_json: "{}".into(),

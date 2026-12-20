@@ -782,10 +782,6 @@ fn app_logic_imports_the_http_capability_and_nothing_else_virtual() {
         return;
     };
     let app = tempfile::tempdir().unwrap();
-    let write = |import: &str| {
-        let source = format!("export const grants = \"net.fetch https://api.example.test\";\n// @ts-ignore\nimport {{ fetch }} from \"{import}\";\nexport function load(): string {{ return fetch(\"https://api.example.test/x\"); }}\n");
-        std::fs::write(app.path().join("app.ts"), source).unwrap();
-    };
     let req = BuildRequest {
         app_dir: app.path(),
         entry_file: "app.ts",
@@ -795,13 +791,24 @@ fn app_logic_imports_the_http_capability_and_nothing_else_virtual() {
         grants: Default::default(),
         mode: BuildMode::Release,
     };
-    write("exact:http");
-    let built = build_with_default_tools(&req).unwrap();
-    let code = exact_js_ts_build::compile_to_ibc(&built).unwrap();
-    assert!(code.ends_with(b"net.fetch https://api.example.test"));
+    let grant = "net.fetch https://api.example.test";
+    let compile = |body: &str| {
+        let module = format!("export const grants = {grant:?};\n{body}");
+        std::fs::write(app.path().join("app.ts"), module).unwrap();
+        build_with_default_tools(&req).and_then(|b| exact_js_ts_build::compile_to_ibc(&b))
+    };
+    let literal = compile(r#"export function load() { return "exact:http"; }"#).unwrap();
+    assert!(!literal.ends_with(grant.as_bytes()));
+    let call = |name: &str| {
+        compile(&format!(
+            r#"// @ts-ignore
+import {{ fetch }} from "{name}";
+export function load(): string {{ return fetch("https://api.example.test/x"); }}"#
+        ))
+    };
+    assert!(call("exact:http").unwrap().ends_with(grant.as_bytes()));
     for other in ["exact:fs", "exact:env"] {
-        write(other);
-        let err = build_with_default_tools(&req).unwrap_err();
+        let err = call(other).unwrap_err();
         assert!(err.to_string().contains(other), "{other}: {err}");
     }
 }
