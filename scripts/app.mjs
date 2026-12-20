@@ -8,7 +8,7 @@ import { appleMetadataProblem, vendorPlistProblems } from '../host/apple/plist.m
 import { appleImplementations } from '../js/bake/src/typescript.mjs';
 import { webHostFiles, hostModuleSources, MODULE_PRELUDE } from '../host/web-js/glue.mjs';
 export { webHostFiles } from '../host/web-js/glue.mjs';
-import { appLock, buildScriptOutput, cargoLockPaths, compilerPaths, unitDepInfo, lockReadingUnits, cargoBakeInputs, cargoLibraryTarget, bakeSourceInputs, pendingSourceInputs, inputDigest, inputProducts, inputHashes, sourcePath, packageDirectories, directoryInputNames, buildInputCollector, binarySourceInputs, swiftTargetInputs, watchOutput, refreshCargoRustBindings, usesWasmGetrandom } from './cargo-dep-info.mjs';
+import { appLock, buildScriptOutput, cargoLockPaths, compilerPaths, unitDepInfo, lockReadingUnits, cargoBakeInputs, cargoLibraryTarget, bakeSourceInputs, pendingSourceInputs, inputDigest, inputProducts, inputHashes, sourcePath, packageDirectories, directoryInputNames, buildInputCollector, binarySourceInputs, swiftTargetInputs, outputRoots, watchOutput, refreshCargoRustBindings, usesWasmGetrandom } from './cargo-dep-info.mjs';
 import { notificationServiceBuildInventory, notificationServiceInputChanges, notificationServiceSourceRoot } from './notification-service.mjs';
 export { compilerPaths, unitDepInfo } from './cargo-dep-info.mjs';
 import { LIBRARY_CACHE, directDependencies, prepareLibrary, windowsLibraryProducts, addedSwiftPackageInputs, swiftPackageInventories, swiftPackageInputChanged } from './package-libraries.mjs';
@@ -1468,8 +1468,8 @@ export function developmentCandidate(build, plan, assets, surfaces) {
  * came from the previous compiler receipt, including absent watched inputs.
  * `includeSources` also checks replaceable artifacts for a packaged Windows drive. */
 export function pendingBuildInputs(build, { includeSources = false, launch, hashes } = {}) {
-  const changed=[];
-  try {if(build.binary.assetCatalogApp && canonicalBuild(appleAssetCatalogInventory(build.binary.assetCatalogApp, build.binary.assetCatalogApp.platform)) !== canonicalBuild(build.binary.metadata.appleAssetCatalogs ?? [])) changed.push('Apple asset catalogs');} catch {changed.push('Apple asset catalogs');}
+  const changed = [], resolved = new Map(), apple = build.binary.assetCatalogApp;
+  try {if(apple && canonicalBuild(appleAssetCatalogInventory(apple, apple.platform)) !== canonicalBuild(build.binary.metadata.appleAssetCatalogs ?? [])) changed.push('Apple asset catalogs');} catch {changed.push('Apple asset catalogs');}
   const resources=build.binary.nativeResourceApp, resourceKey=`host.${resources?.platform ?? 'macos'}.resources`; try {if(resources && canonicalBuild(nativeResourceInventory(resources, null, resources.platform)) !== canonicalBuild(build.binary.metadata.nativeResources)) changed.push(resourceKey);} catch {changed.push(resourceKey);}
   for (const { path, name, sha256 } of build.binary.inputs) {
     try { if (inputDigest(path, hashes) !== sha256) changed.push(name); }
@@ -1478,7 +1478,7 @@ export function pendingBuildInputs(build, { includeSources = false, launch, hash
   for(const path of [...build.binary.missing, ...(build.optionalInputs ?? [])])if(existsSync(path))changed.push(path);
   if((build.binary.lockOverride??null)!==lockOverride(process.env))changed.push('CARGO_RESOLVER_LOCKFILE_PATH'); // the lock Cargo resolved against in place of the workspace's, which also takes a data crate's id off its closure
   for(const {name} of build.settings?settingChanges(build.settings.env,process.env,build.settings.dir,{launch:launch??(['macos','windows'].includes(build.compat?.inputs?.platform)?process.env:null),windows:build.compat?.inputs?.platform==='windows'}):[])changed.push(`import.meta.env.${name}`); // a setting the module inlined, as its sources give it now (LLP 1153 D4); a marked name `launch`, the environment a drive starts the app with, sets is the launch's (LLP 1153.002 D2): unsaid, this one on a Mac or Windows, which a desktop process inherits
-  const output = watchOutput(build.binary.watchOutputs, build.binary.directories.map(({path}) => path));
+  const output = watchOutput([], build.binary.directories.map(({path}) => path), outputRoots(build.binary.watchOutputs, resolved));
   for(const {path,names} of build.binary.directories) {
     try {if(!statSync(path).isDirectory()||canonicalBuild(directoryInputNames(path,output))!==canonicalBuild(names))changed.push(path);}
     catch {changed.push(path);}
@@ -1486,14 +1486,13 @@ export function pendingBuildInputs(build, { includeSources = false, launch, hash
   for (const link of build.binary.links ?? []) {
     try { if (readlinkSync(link.path) !== link.target) changed.push(link.path); } catch { changed.push(link.path); }
   }
-  const apple = build.binary.assetCatalogApp;
   if (apple) changed.push(...addedSwiftPackageInputs(apple.dir, apple.platform, build.graph?.extensions, build.binary.inventories));
   for (const inventory of build.binary.inventories ?? []) {
     if (inventory.kind === 'swift-package') { if (swiftPackageInputChanged(inventory.path, inventory.identity)) changed.push(inventory.name); }
     else if (inventory.kind === 'web-lock') { if (webLockInputChanged(inventory.path, inventory.identity)) changed.push(inventory.name); }
     else for (const name of notificationServiceInputChanges(inventory.path, inventory.identity)) changed.push(name===notificationServiceSourceRoot?inventory.name:`${inventory.name}/${name}`);
   }
-  if (includeSources) changed.push(...pendingSourceInputs(build.sourceInputs, hashes));
+  if (includeSources) changed.push(...pendingSourceInputs(build.sourceInputs, hashes, resolved));
   return changed;
 }
 

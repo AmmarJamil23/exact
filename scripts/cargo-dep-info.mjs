@@ -41,11 +41,11 @@ function watchedPackage(path) {
   return existsSync(resolve(root, 'package.json')) ? root : null;
 }
 
-/** Resolve output aliases once for a collection of compiler inputs. */
-export function outputRoots(outputs = []) {
+export function outputRoots(outputs = [], resolved = new Map()) {
   // One Cargo target can cover hundreds of build script outputs. Resolve links before dropping descendants.
   const roots = [];
-  for (const path of outputs.filter(Boolean).map(path => outputPath(resolve(path))).sort((a, b) => a.length - b.length)) {
+  const paths = outputs.filter(Boolean).map(path => resolved.getOrInsertComputed(resolve(path), outputPath));
+  for (const path of paths.sort((a, b) => a.length - b.length)) {
     if (!roots.some(root => within(root, path))) roots.push(path);
   }
   return roots;
@@ -456,13 +456,12 @@ export function inputDigest(path, hashes, info = statSync(path, { bigint: !!hash
   return digest;
 }
 
-export function pendingSourceInputs(record, hashes) {
-  // Resolve links again on every launch, even when the file digests survive.
-  const roots = outputRoots(record.outputs);
+export function pendingSourceInputs({ inputs, outputs, inventory }, hashes, resolved = new Map()) {
+  // Share output paths with the binary check only for this launch. The inventory can exclude extra roots.
+  const roots = outputRoots(outputs, resolved);
   const scan = hashes ? { hashes, parents:new Map(), links:new Map() } : undefined;
-  const changed = record.inputs.filter(({path, sha256}) => digestWatches([path], roots, scan) !== sha256).map(({path}) => path);
-  const inventory = record.inventory;
-  if (watchedDigest(inventory.paths, inventory.outputs, {inventory:true}) !== inventory.sha256) changed.push('app source inventory');
+  const changed = inputs.filter(({path, sha256}) => digestWatches([path], roots, scan) !== sha256).map(({path}) => path);
+  if (digestWatches(inventory.paths, outputRoots(inventory.outputs, resolved), {inventory:true}) !== inventory.sha256) changed.push('app source inventory');
   return changed;
 }
 
