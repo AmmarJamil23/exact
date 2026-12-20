@@ -160,6 +160,8 @@ fn shadcn_keeps_a_themes_length_and_refuses_one_with_a_dark_side() {
 :root { --radius: 8px; --shadow-sm: 0 1px 2px var(--ring); --ring: #111111; --font-sans: Inter, sans-serif; --gap: 4px; }
 .dark { --gap: 6px; --ring: #eeeeee; }
 .theme-roomy { --radius: 12px; }
+:root { --floor: min(4px, 6px); --size: 7PX; --cap: max(8px, 10px); }
+.theme-snug { --radius: clamp(var(--floor), var(--size), var(--cap)); }
 "#;
     let import = shadcn::import(css, "shadcn", &parse(EMPTY).unwrap(), &vocab()).unwrap();
     let text = accepted(&import);
@@ -168,6 +170,7 @@ fn shadcn_keeps_a_themes_length_and_refuses_one_with_a_dark_side() {
         text.contains("  shadcn.radius: length = 8px\n    when theme=roomy: 12px\n"),
         "{text}"
     );
+    assert!(text.contains("when theme=snug: clamp(shadcn.floor, shadcn.size, shadcn.cap)"));
     assert!(
         text.contains("  shadcn.radius.sm: length = calc(shadcn.radius - 4px)\n"),
         "{text}"
