@@ -966,7 +966,7 @@ export async function publishWatchedTip(tree, stateFile, publishOne, retryAt, no
     renameSync(stateFile + '.tmp', stateFile);
   };
   if (tip !== state.tip) {
-    const range = state.tip ? gitAt(tree, 'rev-list', '--first-parent', '--boundary', `${state.tip}..${tip}`).split('\n') : [tip];
+    const range = state.tip ? gitAt(tree, 'rev-list', '--first-parent', '--exclude-first-parent-only', '--boundary', `${state.tip}..${tip}`).split('\n') : [tip];
     let prior = state.pending;
     if (state.tip && !range.includes('-' + state.tip)) {
       const history = new Set(gitAt(tree, 'rev-list', '--first-parent', tip).split('\n'));
