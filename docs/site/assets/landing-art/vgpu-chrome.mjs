@@ -78,9 +78,10 @@ export const chromeShading = `
     return normalize(vec3(d.x, c * d.y - s * d.z, s * d.y + c * d.z));
   }
 
-  vec3 environment(vec3 d, float spread) {
+  vec3 environment(vec3 direction, float spread) {
+    vec3 d = studioDirection(direction);
     vec2 uv = vec2(atan(d.x, -d.z) / 6.28318530718 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.14159265359);
-    float lod = clamp(log2(exp2(8.0) + spread), 0.0, 9.0);
+    float lod = clamp(log2(exp2(6.5) + spread), 0.0, 8.0);
     return textureLod(studio, uv, lod).rgb;
   }
 
@@ -93,37 +94,36 @@ export const chromeShading = `
     );
     // The logo's distance-field face mask becomes a smooth spherical silhouette mask.
     float faceMotion = smoothstep(0.08, 0.55, abs(dot(normal, view)));
-    vec3 n = normalize(normal + vec3(flow * 0.026 * faceMotion, 0.0));
+    vec3 n = normalize(normal + vec3(flow * 0.035 * faceMotion, 0.0));
     float k = 0.045 * edgeProgress;
-    vec3 rr = studioDirection(reflect(view, normalize(n * vec3(1.0 + k, 1.0 + k, 1.0))));
-    vec3 rg = studioDirection(reflect(view, n));
-    vec3 rb = studioDirection(reflect(view, normalize(n * vec3(1.0 - k, 1.0 - k, 1.0))));
+    vec3 rr = reflect(view, normalize(n * vec3(1.0 + k, 1.0 + k, 1.0)));
+    vec3 rg = reflect(view, n);
+    vec3 rb = reflect(view, normalize(n * vec3(1.0 - k, 1.0 - k, 1.0)));
     float reflectionSpread = spread + (1.0 - faceMotion) * 1.5;
     vec3 color = vec3(environment(rr, reflectionSpread).r, environment(rg, reflectionSpread).g, environment(rb, reflectionSpread).b);
-    // The shared motion clock starts the edge orbit after the reveal.
-    float angle = flowTime * 0.18;
-    float c = cos(angle), s = sin(angle);
-    mat2 orbit = mat2(c, s, -s, c);
-    rr.xy = orbit * rr.xy;
-    rg.xy = orbit * rg.xy;
-    rb.xy = orbit * rb.xy;
-    // The broad reflections share dispersion with the environment.
-    vec3 keyDirection = normalize(vec3(-0.58, 0.72, 0.0));
-    vec3 keyAlignment = vec3(dot(rr, keyDirection), dot(rg, keyDirection), dot(rb, keyDirection));
-    vec3 key = 0.5 + atan(keyAlignment * 4.0) / (2.0 * atan(4.0));
+    // Rear-facing lights concentrate the sharp reflections at grazing angles.
+    vec3 light = studioDirection(rg);
+    float key = pow(max(dot(light, normalize(vec3(-0.35, 0.65, -0.68))), 0.0), 12.0);
+    float blue = pow(max(dot(light, normalize(vec3(0.72, 0.25, -0.65))), 0.0), 90.0);
+    float violet = pow(max(dot(light, normalize(vec3(-0.7, -0.12, -0.7))), 0.0), 65.0);
+    float gold = pow(max(dot(light, normalize(vec3(0.3, -0.68, -0.67))), 0.0), 85.0);
     vec3 softboxDirection = normalize(vec3(-0.22, 0.3, -0.93));
-    vec3 softboxAlignment = vec3(dot(rr, softboxDirection), dot(rg, softboxDirection), dot(rb, softboxDirection));
-    vec3 softbox = pow(max(softboxAlignment, vec3(0.0)), vec3(8.0));
-    float reflection = clamp(max(key.g, softbox.g), 0.0, 1.0);
-    float transition = 4.0 * reflection * (1.0 - reflection);
-    float colorFlow = 0.5 + 0.5 * sin(dot(position, vec3(3.4, 2.6, -3.1)) + flowTime * 0.12);
-    vec3 fringe = mix(vec3(0.16, 0.35, 0.72), vec3(0.48, 0.24, 0.64), colorFlow);
-    float grazing = pow(1.0 - clamp(abs(dot(n, view)), 0.0, 1.0), 2.0);
-    float gold = pow(max(dot(rg, normalize(vec3(0.3, -0.68, -0.67))), 0.0), 48.0);
-    color = color * 0.3 + vec3(0.96, 0.98, 1.0) * key * 1.2
-      + vec3(0.98, 0.99, 1.0) * softbox * 0.7
-      + edgeProgress * (fringe * transition * 0.28
-        + vec3(1.0, 0.61, 0.24) * gold * grazing * 0.8);
+    float alignment = max(dot(light, softboxDirection), 0.0);
+    float softbox = pow(alignment, 12.0);
+    float glint = pow(alignment, 160.0);
+    vec3 right = normalize(cross(softboxDirection, vec3(0.0, 1.0, 0.0)));
+    vec3 up = cross(softboxDirection, right);
+    vec2 uv = vec2(dot(light, right), dot(light, up));
+    float rays = (exp(-abs(uv.x) * 16.0 - uv.y * uv.y * 6000.0)
+      + exp(-uv.x * uv.x * 6000.0 - abs(uv.y) * 16.0)) * smoothstep(0.93, 0.99, alignment);
+    float shimmer = 0.85 + 0.15 * sin(flowTime * 2.2 + position.x * 13.0 + position.y * 9.0);
+    float sparkle = (pow(alignment, 720.0) * 0.7 + rays * 0.3) * shimmer;
+    color += vec3(0.96, 0.98, 1.0) * key * 1.25
+      + vec3(0.98, 0.99, 1.0) * (softbox * 0.65 + glint * 1.6)
+      + vec3(0.96, 0.98, 1.0) * sparkle
+      + edgeProgress * (vec3(0.32, 0.58, 1.0) * blue * 2.0
+        + vec3(0.72, 0.78, 1.0) * violet * 0.35
+        + vec3(1.0, 0.61, 0.24) * gold * 1.35);
     return color * mix(1.08, 0.82, smoothstep(0.6, 1.0, abs(dot(n, view))));
   }
 

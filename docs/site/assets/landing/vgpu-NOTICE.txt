@@ -6,8 +6,7 @@ Revision: 34f8c565cb8582452832a442b0f545ab37f19127
 Adapted from WGSL to GLSL for a smooth sphere. Retains the studio environment,
 liquid reflection flow, dispersion and exposure curve. Uses spherical edge
 masking and a radial reveal. Compresses and blurs the studio environment,
-adds smooth silver reflections across the sphere and disperses their edges.
-Softens clipped highlights and removes sparkle rays.
+positions the analytic lights near the rim and softens clipped highlights.
 
 Studio HDR texture from the same MIT-licensed repository:
 https://github.com/vercel-labs/vgpu/blob/34f8c565cb8582452832a442b0f545ab37f19127/apps/docs/public/examples/chrome-logo/studio-small-08.rgbe.png
