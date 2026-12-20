@@ -1048,7 +1048,8 @@ test('private Windows tests share input reads across sessions and reloads only w
     save();
     await expect(run(() => writePackagedReceipt(app, build, output))).rejects.toThrow(/package receipt/);
     save();
-    for (const invalid of ['{}', 'null', '{']) {
+    const incomplete = { ...build, binary: { ...build.binary, directories: null } };
+    for (const invalid of ['{}', 'null', '{', JSON.stringify(incomplete)]) {
       await expect(run(() => write(receipt, invalid))).rejects.toThrow(/invalid compiler build receipt/);
       write(receipt, JSON.stringify(build));
     }
@@ -1073,9 +1074,7 @@ test('packaged native freshness rejects changed sources, binaries and static fil
     mkdirSync(resolve(root,'cargo')); writeFileSync(built,'exe');
     for(const path of [source,binary,gpu]) writeFileSync(path,path===binary?'exe':path);
     const build={version:1,trust:'development',binary:{inputs:[{path:source,name:'source',sha256:digest(source)}],missing:[],directories:[]},products:[built,gpu].map(path=>({path,sha256:digest(path)}))};
-    writeFileSync(receipt,JSON.stringify(build));
-    expect(changes()).toEqual(['invalid compiler build receipt']);
-    build.sourceInputs=bakeSourceInputs({dir:root,manifest:{}},[],[root]);
+    build.sourceInputs=bakeSourceInputs({dir:root,manifest:{}},[resolve(root,'optional.txt')],[root]);
     const files = ['shaders/fog.wgsl', 'assets/icon@2x.png', 'deck/sub/index.html'];
     const libraries = ['exact_web.dll', 'vcruntime140.DLL'].map(name => resolve(root, name));
     const paths = [...libraries, ...files.map(name => resolve(root, name))];
@@ -1086,6 +1085,19 @@ test('packaged native freshness rejects changed sources, binaries and static fil
     const assets = files.map(name => ({ name, bytes: 4, sha256: digest(resolve(root, name)) }));
     build.compat = { inputs: { app: app.id, platform: 'windows' }, embedded: { assets } };
     writePackagedReceipt(app, build, root, libraries.map(path => ({ path, sha256: digest(path) })));
+    for (const patch of [
+      { sourceInputs: { ...build.sourceInputs, inputs: [] } },
+      { sourceInputs: { ...build.sourceInputs, outputs: [null] } },
+      { sourceInputs: null }, { products: [null] },
+      { binary: { ...build.binary, links: [null] } },
+      { binary: { ...build.binary, inputs: [null] } },
+      { binary: { ...build.binary, files: build.binary.inputs, inputs: [] } },
+      { compat: { inputs: build.compat.inputs } },
+      { compat: { ...build.compat, target: 'another-target' } },
+    ]) {
+      writeFileSync(receipt, JSON.stringify({ ...build, ...patch }));
+      expect(changes()).toEqual(['invalid compiler build receipt']);
+    }
     writeFileSync(receipt, JSON.stringify(build));
     expect(changes()).toEqual([]);
     expect(changes({ ...app, dir: dirname(built) })).toEqual(['invalid compiler build receipt']);
@@ -1103,9 +1115,6 @@ test('packaged native freshness rejects changed sources, binaries and static fil
     writeFileSync(source,'changed'); expect(changes()).toEqual(['source']);
     writeFileSync(source,source); writeFileSync(gpu,'changed'); expect(changes()).toEqual([gpu]);
     rmSync(binary); expect(changes()).toEqual([binary,gpu]);
-    delete build.compat.embedded;
-    writeFileSync(receipt, JSON.stringify(build));
-    expect(changes()).toEqual(['invalid compiler build receipt']);
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
 

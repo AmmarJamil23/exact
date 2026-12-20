@@ -27,7 +27,7 @@ import { chooseSimulator, phone, simulatorLaunch, simulatorTempDirectory } from 
 import { selectedAppleBuild } from '../host/apple/link.mjs';
 import { androidDevice } from './agent-android.mjs';
 import { findLinuxBin } from './app-shells.mjs';
-import { packagedProducts, readPackagedBuild, readWindowsReceipt } from '../host/windows/build.mjs';
+import { packagedProducts, readPackagedBuild, readWindowsCompilerBuild } from '../host/windows/build.mjs';
 import { bakeOutput, carriesWebView, executableName, gpuModules, linuxBinary, moduleDirectory, pendingBuildInputs, readBuilds, resolveApp, windowsFile, shaderWatchRoots, webDist } from './app.mjs';
 import { directoryInputSnapshot, inputDigest, missingInputChanges, outputRoots, packageTests, sameWatchedDirectory, sameWatchedFile, sha256, watchedTree, watchLinkTrace, watchOutput } from './cargo-dep-info.mjs';
 import { HOST_CRATES } from './cargo-check.mjs';
@@ -873,10 +873,8 @@ export function depInfoChanges(bin, app = null) {
 
 /** Compare the Windows package and its sources with the private compiler receipt. */
 export function packagedBuildChanges(receipt, directory, app, { launch, hashes, packaged = readPackagedBuild(directory), exe = executableName(app) + '.exe' } = {}) {
-  const build = readWindowsReceipt(receipt), { inputs, embedded } = build?.compat ?? {};
-  if (!build && !existsSync(receipt)) return ['missing compiler build receipt'];
-  if (inputs?.platform !== 'windows' || inputs.app !== app.id || build.sourceInputs?.inventory?.paths?.[0] !== app.dir) return ['invalid compiler build receipt'];
-  if (build.version !== 1 || !Array.isArray(embedded?.assets) || !build.binary?.inputs || !build.sourceInputs.inputs || !build.sourceInputs.outputs || !build.products?.length) return ['invalid compiler build receipt'];
+  const build = readWindowsCompilerBuild(receipt, app);
+  if (!build) return [existsSync(receipt) ? 'invalid compiler build receipt' : 'missing compiler build receipt'];
   if (build.trust !== 'development') hashes = undefined;
   const changed = pendingBuildInputs(build, { includeSources: true, launch, hashes });
   if (!exe.endsWith('.exe') || !build.products.some(p => windowsFile(app, p.path) === exe)) changed.push('receipt has no executable');
@@ -885,7 +883,7 @@ export function packagedBuildChanges(receipt, directory, app, { launch, hashes, 
   if (!products.some(p => p.path === exe) || (carriesWebView(build) && !products.some(p => p.path === 'exact_web.dll'))) changed.push('incomplete Windows package receipt');
   changed.push(...new Set(packagedProductChanges(packagedProducts(build, products), directory, app)));
   // Only these three trees are copied beside the executable. A partial copy may lose compat.json too.
-  for (const { name, bytes, sha256 } of embedded.assets) {
+  for (const { name, bytes, sha256 } of build.compat.embedded.assets) {
     if (!/^(assets|deck|shaders)\//.test(name)) continue;
     const path = resolve(directory, name);
     if (slashRelative(directory, path) !== name) return ['invalid compiler build receipt'];
