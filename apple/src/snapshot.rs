@@ -640,10 +640,9 @@ pub unsafe extern "C" fn exact_snapshot_visit_reorders(
     ctx: *mut c_void,
     emit: Option<ExactReorderRowEmit>,
 ) {
-    let (Some(held), Some(emit)) = (raw.cast::<Held>().as_ref(), emit) else {
+    let (Some(Held { scene, .. }), Some(emit)) = (raw.cast::<Held>().as_ref(), emit) else {
         return;
     };
-    let scene = &held.scene;
     // A row's frame is relative to its card. The gesture uses list coordinates.
     let slot = |id, list| {
         let node = &scene.item(id)?.node;
