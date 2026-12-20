@@ -103,31 +103,26 @@ pub(super) fn direct_name_guard<'a>(
     let ops = exact_plan::bytecode::instructions(plan.code(region.subject))
         .map(|op| op.ok().map(|i| (i.op, i.args[0])))
         .collect::<Option<Vec<_>>>()?;
-    // Either operand of && is necessary. The extra Not in || rules it out.
-    let test = match ops.as_slice() {
-        [both @ .., (O::Jump, _), (O::LoadLocal, 0), (O::DropLocal, _), (O::Return, _)]
-            if split =>
-        {
-            let (left, tail) = both.split_at(both.iter().position(|op| op.0 == O::BindLocal)?);
-            let [(O::BindLocal, _), (O::LoadLocal, 0), (O::JumpIfFalse, _), (O::DropLocal, _), right @ ..] =
-                tail
-            else {
-                return None;
-            };
-            let flag = |ops: &[(O, u64)]| match ops {
-                [(op, _)] | [(op, _), (O::Not, _)] => matches!(op, O::LoadSlot | O::LoadDerive),
-                _ => false,
-            };
-            match (flag(left), flag(right)) {
-                (true, false) => right,
-                (false, true) => left,
-                _ => return None,
-            }
+    // In a conjunction, every operand must hold. Each && saves its left
+    // value and jumps over the right one on false. An || has an extra Not.
+    let body = ops.strip_suffix(&[(O::Return, 0)])?;
+    let mut test = None;
+    for (i, part) in body.split(|op| split && op.0 == O::BindLocal).enumerate() {
+        let mut term = match (i, part) {
+            (0, first) => first,
+            (_, [(O::LoadLocal, 0), (O::JumpIfFalse, _), (O::DropLocal, _), right @ ..]) => right,
+            _ => return None,
+        };
+        while let [rest @ .., (O::Jump, _), (O::LoadLocal, 0), (O::DropLocal, _)] = term {
+            term = rest;
         }
-        [test @ .., (O::Return, _)] => test,
-        _ => return None,
-    };
-    let (entry, index) = match test {
+        match term.strip_suffix(&[(O::Not, 0)]).unwrap_or(term) {
+            [(O::LoadSlot | O::LoadDerive, _)] => {}
+            _ if test.is_none() => test = Some(term),
+            _ => return None,
+        }
+    }
+    let (entry, index) = match test? {
         [entry @ .., (O::Str, n), (O::Eq, _)] | [(O::Str, n), entry @ .., (O::Eq, _)] => {
             (entry, *n as usize)
         }
