@@ -1228,22 +1228,6 @@ fn sign_out_and_drop_cancel_stalled_token_refresh_immediately() {
 fn notes_release_edits_survive_relaunch_in_the_right_account() {
     use exact_engine_api::{Answered, Engine as _, Question};
     use exact_plan::Value;
-    fn wait_for(host: &mut Host, ready: impl Fn(&mut Host) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        loop {
-            let seen = host.signal.count();
-            host.origin.pump();
-            host.present();
-            if ready(host) {
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the requested state never appeared"
-            );
-            host.signal.after(seen, deadline);
-        }
-    }
     fn visible(host: &mut Host, id: &str) -> bool {
         matches!(
             host.engine().sync(Question::Find { test_id: id.into() }),
@@ -1255,7 +1239,7 @@ fn notes_release_edits_survive_relaunch_in_the_right_account() {
     host.carrier.hold.store(true, SeqCst);
     host.sign_in("acct-a");
     host.add("original");
-    wait_for(&mut host, |host| host.notes() == ["original"]);
+    host.present_until(|host| host.notes() == ["original"]);
     let Some(Value::List(rows)) = host.engine().slot("notes") else {
         panic!("no notes after add");
     };
@@ -1282,7 +1266,7 @@ fn notes_release_edits_survive_relaunch_in_the_right_account() {
         host.engine().slot("title").unwrap().as_str(),
         Some("edited")
     );
-    wait_for(&mut host, |host| visible(host, "done"));
+    host.present_until(|host| visible(host, "done"));
     host.press("done");
     assert_eq!(host.notes(), ["edited"]);
     host.press(&open);
@@ -1293,10 +1277,10 @@ fn notes_release_edits_survive_relaunch_in_the_right_account() {
     assert!(request.url.ends_with("/api/me"));
     host.carrier.hold.store(false, SeqCst);
     post(host.engine(), "sign-out", None);
-    wait_for(&mut host, |host| host.phase() == Some(Phase::Outside));
+    host.present_until(|host| host.phase() == Some(Phase::Outside));
     host.carrier.pick("acct-b");
     post(host.engine(), "sign-in", None);
-    wait_for(&mut host, |host| {
+    host.present_until(|host| {
         host.phase() == Some(Phase::Inside)
             && host.origin.mount() != 0
             && host.profile().as_deref() == Some("acct-b")

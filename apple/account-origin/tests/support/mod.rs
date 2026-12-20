@@ -551,25 +551,38 @@ impl Host {
         self.first.first()
     }
 
-    /// Pump until nothing waits on a writer and every step and request the carrier took has
-    /// answered, but those it holds.
+    /// Present each revision until the test sees the requested state.
+    #[track_caller]
+    pub fn present_until(&mut self, ready: impl Fn(&mut Self) -> bool) {
+        self.drive(|host, _| ready(host));
+    }
+
+    /// Let the host finish every turn except requests the test deliberately holds.
+    #[track_caller]
     pub fn settle(&mut self) {
+        self.drive(|host, seen| {
+            let answered = match host.carrier.held() {
+                0 => host.origin.outstanding() == 0 && host.origin.settled(),
+                held => host.origin.outstanding() <= held,
+            };
+            let shown = host.origin.phase() != Some(Phase::Inside) || host.origin.mount() != 0;
+            answered && shown && host.signal.count() == seen
+        });
+    }
+
+    #[track_caller]
+    fn drive(&mut self, ready: impl Fn(&mut Self, u64) -> bool) {
         let deadline = Instant::now() + BOUND;
-        loop {
+        while Instant::now() < deadline {
             let seen = self.signal.count();
             self.origin.pump();
             self.present();
-            let waiting = self.origin.outstanding() > self.carrier.held();
-            let door = self.origin.outstanding() == 0 && self.origin.settled();
-            // A partition's engine is shown once its first read landed.
-            let shown = self.origin.phase() != Some(Phase::Inside) || self.origin.mount() != 0;
-            let held = self.carrier.held() > 0;
-            if !waiting && shown && (door || held) && self.signal.count() == seen {
+            if ready(self, seen) {
                 return;
             }
-            assert!(Instant::now() < deadline, "the origin never settled");
             // A token request reaches the carrier from a thread of its own, and holding it
             // wakes no one: look again soon while one is owed.
+            let waiting = self.origin.outstanding() > self.carrier.held();
             let soon = waiting.then(|| Instant::now() + Duration::from_millis(5));
             let until = [self.origin.deadline(), soon]
                 .into_iter()
@@ -578,6 +591,7 @@ impl Host {
             self.signal
                 .after(seen, until.max(Instant::now() + Duration::from_millis(1)));
         }
+        panic!("the host did not reach the requested state");
     }
 
     pub fn present(&mut self) {
