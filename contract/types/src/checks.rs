@@ -1384,36 +1384,31 @@ pub(super) fn check_attr(a: &Attr, scope: &Scope, shapes: &Shapes) -> Result<(),
         return glass_group_value(&a.value, scope, shapes).map(|_| ());
     }
     if super::component::handler_attr(&a.name) {
-        if let Some(checked) = handler_action(&a.name, &a.value, scope, shapes) {
-            return checked;
-        }
+        return handler_action(&a.name, &a.value, scope, shapes).map(|_| ());
     }
     infer(&a.value, scope, shapes).map(|_| ())
 }
 
-/// A handler call binds to the scoped action even if an expression
-/// with the same name builds a record or calls a function. Leave bare
-/// actions to `infer`, which preserves their event parameters.
-fn handler_action(
+/// Both a handler and an action prop bind the scoped action, even when a
+/// call in a value position would build a record or call a function.
+pub(super) fn handler_action(
     attr: &str,
     value: &Expr,
     scope: &Scope,
     shapes: &Shapes,
-) -> Option<Result<(), TypeError>> {
+) -> Result<Ty, TypeError> {
     let (name, args, span) = match value {
         Expr::Ident(n, span) => (n, None, *span),
         Expr::Call(n, args, span) => (n, Some(args), *span),
-        _ => return None,
+        _ => return infer(value, scope, shapes),
     };
-    match scope.lookup(name) {
-        Some((target @ (Ref::Action(_) | Ref::Prop(_)), Ty::Action(params))) => {
+    match (scope.lookup(name), args) {
+        (Some((target @ (Ref::Action(_) | Ref::Prop(_)), Ty::Action(params))), Some(args)) => {
             let params = params.as_deref();
-            let call =
-                super::component::action_call(name, target, params, args?, span, scope, shapes);
-            Some(call.map(|_| ()))
+            super::component::action_call(name, target, params, args, span, scope, shapes)
         }
-        Some(_) => None,
-        None => {
+        (Some(_), _) => infer(value, scope, shapes),
+        (None, _) => {
             let names =
                 format!("`{attr}=` names an action of its own component or an `action` prop");
             let message = match shapes.actions.get(name) {
@@ -1424,9 +1419,9 @@ fn handler_action(
                 None if shapes.fns.contains_key(name) => {
                     format!("`{name}` is a `fn`, not an action: {names}")
                 }
-                None => return None,
+                None => return infer(value, scope, shapes),
             };
-            Some(err("type-handler-action", message, span))
+            err("type-handler-action", message, span)
         }
     }
 }

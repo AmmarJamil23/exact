@@ -313,7 +313,9 @@ fn walk_uses_for_typed_actions(
                     else {
                         continue;
                     };
-                    let Ok(actual_ty) = infer(&arg.value, scope, &types.shapes) else {
+                    let Ok(actual_ty) =
+                        crate::checks::handler_action(&p.name, &arg.value, scope, &types.shapes)
+                    else {
                         continue;
                     };
                     let Ty::Action(actual_opt) = actual_ty else {

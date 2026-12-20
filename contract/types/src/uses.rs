@@ -272,7 +272,7 @@ fn walk_use_node(
                 span,
             );
         };
-        if matches!(target_t.props[i], Ty::Action(_)) {
+        let t = if matches!(target_t.props[i], Ty::Action(_)) {
             if !actions {
                 continue;
             }
@@ -283,8 +283,10 @@ fn walk_use_node(
                 computed_action(&arg.value, scope, types, file),
                 false,
             )?;
-        }
-        let t = infer(&arg.value, scope, &types.shapes)?;
+            checks::handler_action(&p.name, &arg.value, scope, &types.shapes)?
+        } else {
+            infer(&arg.value, scope, &types.shapes)?
+        };
         if !checks::accepts_expr(&target_t.props[i], &arg.value, &t, scope, &types.shapes) {
             return crate::err_for_type(
                 &t,

@@ -125,16 +125,14 @@ fn an_action_prop_called_last_runs_the_named_action_in_the_same_commit() {
 fn curried_arguments_reach_the_call_ahead_of_its_own() {
     let src = r#"component App
   state log = ""
-  action note(who: string, what: string)
+  action Picked(who: string, what: string)
     log = `${who}:${what}`
   view
     column
-      Row(done=note("ada"))
+      Row(done=Picked("ada"))
       text log testId="log"
 
-component Row
-  props
-    done: action
+component Row(done: action(string))
   state n = 0
   action finish
     n = n + 1
