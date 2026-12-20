@@ -1261,7 +1261,11 @@ impl Parser<'_> {
                             "focus" => format!("{EXPECT_READS}, not `focus`; for the node that holds the focus, write `expect focused \"<testId>\"`"),
                             _ => format!("{EXPECT_READS}, not `{other}`"),
                         };
-                        return Err(SyntaxError { id: "syntax-expected-step", message, span: word });
+                        return Err(SyntaxError {
+                            id: "syntax-expected-step",
+                            message,
+                            span: word,
+                        });
                     }
                 }
             }
