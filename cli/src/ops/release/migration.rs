@@ -114,7 +114,12 @@ pub(super) fn migration_checklist(
                 checklist.push(format!("{file}: ready for `exact migrate --write`."));
                 edits.push((path, source, after));
             }
-            Err(errors) => checklist.extend(errors.into_iter().map(|e| format!("{file}:{e}"))),
+            Err(errors) => {
+                checklist.extend(errors.into_iter().map(|e| format!("{file}:{e}")));
+                if let Ok(after) = contract_syntax::migrate::migrate(&source) {
+                    edits.push((path, source, after));
+                }
+            }
             Ok(_) => checklist.push(format!("{file}: unchanged")),
         }
     }

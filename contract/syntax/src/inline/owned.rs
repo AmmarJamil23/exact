@@ -233,8 +233,9 @@ pub(super) fn lift_tasks(
     span: crate::Span,
     routed: bool,
     ctx: &mut Ctx<'_>,
-) -> Option<Vec<Action>> {
-    if routed || !ctx.gates.is_empty() {
+) -> Vec<Action> {
+    let mut wrappers = Vec::new();
+    if !c.tasks.is_empty() && (routed || !ctx.gates.is_empty()) {
         let name = c.declared_name();
         let task = &c.tasks[0].name;
         ctx.refuse(
@@ -244,9 +245,9 @@ pub(super) fn lift_tasks(
             ),
             span,
         );
-        return None;
+        // A task binds no name in the view. Keep checking nested uses for migration.
+        return wrappers;
     }
-    let mut wrappers = Vec::new();
     for t in &c.tasks {
         let (delay, action, at) = &t.timer;
         let wrapper = || lifted(&format!("@task:{}", t.name), n);
@@ -262,7 +263,7 @@ pub(super) fn lift_tasks(
             span: t.span,
         });
     }
-    Some(wrappers)
+    wrappers
 }
 
 impl ResourceDecl {
