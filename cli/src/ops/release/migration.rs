@@ -9,6 +9,7 @@ pub fn migrate(request: &Request) -> Outcome {
         };
     }
     if request.flag("stability-inventory") {
+        let count = STABILITY_INVENTORY.len();
         return Outcome::new(
             json!({
                 "from_exact2": false,
@@ -16,10 +17,7 @@ pub fn migrate(request: &Request) -> Outcome {
                 "os_support_policy": BETA_OS_SUPPORT_POLICY,
                 "checklist": [],
             }),
-            format!(
-                "1.0 stability inventory: {} surface families",
-                STABILITY_INVENTORY.len()
-            ),
+            format!("1.0 stability inventory: {count} surface families"),
         );
     }
     let from_exact2 = request.flag("from-exact2");
@@ -28,7 +26,7 @@ pub fn migrate(request: &Request) -> Outcome {
         "data-layer: on all five hosts, replace `answer` with one named export per app source in `app.ts`. Declare HTTP requests in Contract `source` blocks. For account reads, web uses same-origin cookies, iOS and single-window macOS account builds fill `{secret:name}` headers and Linux allows only GET /api/me at the issuer. Android refuses account reads.",
         "collection: macOS and Linux admit local rows. iOS, single-window macOS and Linux admit account rows. Web and Android refuse collections. Local iOS rows require a qualification build.",
         "streams: web supports declared SSE via `event_streams` (LLP 1016.000). WebSocket actors are planned for web, iOS and Android (LLP 1209.001 D3).",
-        "packages: run `exact check <host>` for each target. Web supports selected standard package calls. Native hosts support the `writeText` statement. Standalone iOS also supports audio recording through `@exact/media`.",
+        "packages: run `exact check <host>` for each target. Web supports selected standard package calls. Native hosts support the `writeText` statement. Standalone iOS also supports audio recording through `@exact/media`. On iOS and the web, an app-owned provider with `fs.read app:/tmp` can retry a finished recording from `RecordingOutput.path`, when present, until removal or session end.",
         "persist: declare root settings on web, iOS, Android and macOS. Linux resets them at launch. Exact 2 migration by declaration is planned (LLP 1209.008 D4).",
         "secret.keep: allow for sign-in again. Preserving Exact 2 credentials under the same app ID in Apple Keychain and Android Keystore is planned (LLP 1209.008 D4).",
         "storage.fs: no host copies Exact 2 files automatically. Copying by key before activation is planned (LLP 1209.008 D4).",
@@ -49,16 +47,13 @@ pub fn migrate(request: &Request) -> Outcome {
 }
 
 fn report(from_exact2: bool, checklist: Vec<String>) -> Outcome {
-    let text = checklist.join("\n");
-    Outcome::new(
-        json!({
-            "from_exact2": from_exact2,
-            "stability_inventory": null,
-            "os_support_policy": BETA_OS_SUPPORT_POLICY,
-            "checklist": checklist,
-        }),
-        text,
-    )
+    let result = json!({
+        "from_exact2": from_exact2,
+        "stability_inventory": null,
+        "os_support_policy": BETA_OS_SUPPORT_POLICY,
+        "checklist": checklist,
+    });
+    Outcome::new(result, checklist.join("\n"))
 }
 
 fn rewrite(request: &Request) -> Result<Vec<String>, String> {
@@ -70,15 +65,11 @@ fn rewrite(request: &Request) -> Result<Vec<String>, String> {
     let path = request.cwd.join(file);
     let before = std::fs::read_to_string(&path).map_err(|e| format!("{file}: {e}"))?;
     let mut session = contract::CompileSession::new();
-    let render = |error| format!("{file}:{error}");
     let after = session
         .migrate_path_source(&path, &before)
         .map_err(|errors| {
-            errors
-                .into_iter()
-                .map(render)
-                .collect::<Vec<_>>()
-                .join("\n")
+            let lines = errors.into_iter().map(|e| format!("{file}:{e}"));
+            lines.collect::<Vec<_>>().join("\n")
         })?;
     let action = if before == after {
         "unchanged"
@@ -114,7 +105,12 @@ pub(super) fn migration_checklist(
                 checklist.push(format!("{file}: ready for `exact migrate --write`."));
                 edits.push((path, source, after));
             }
-            Err(errors) => checklist.extend(errors.into_iter().map(|e| format!("{file}:{e}"))),
+            Err(errors) => {
+                checklist.extend(errors.into_iter().map(|e| format!("{file}:{e}")));
+                if let Ok(after) = contract_syntax::migrate::migrate(&source) {
+                    edits.push((path, source, after));
+                }
+            }
             Ok(_) => checklist.push(format!("{file}: unchanged")),
         }
     }

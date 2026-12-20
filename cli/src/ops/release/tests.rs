@@ -11,13 +11,12 @@ component Dashboard
   action update
     let done = true
   view
-    column
+    if true and true
       Face()
       Face()
       Badge()
 component Badge
-  task expire mount
-    after(500, dismiss)
+  members "./expiry.contract"
   action dismiss
     let done = true
   view
@@ -34,21 +33,28 @@ component Clock
     after(5000, tick)
   action tick
     running = false
+  members "./old.contract"
   view
-    text "Clock"
+    text "Clock" --edge="var(--exact-safe-area-inset-left)"
 "#;
     std::fs::write(root.join("app.contract"), app).unwrap();
     std::fs::write(root.join("clock.contract"), clock).unwrap();
     std::fs::write(root.join("unrelated.contract"), app).unwrap();
+    let expiry = "members Badge\n  task expire mount\n    after(500, dismiss)\n";
+    let path = root.join("expiry.contract");
+    std::fs::write(&path, expiry).unwrap();
+    // An unrelated members file still needs its owner corrected.
+    std::fs::write(root.join("old.contract"), "members Other\n  state n = 0\n").unwrap();
     let mut steps = Vec::new();
     migration::migration_checklist(root, &mut steps).unwrap();
+    assert!(steps.iter().any(|s| s.contains("padding-left")));
     let warnings: Vec<_> = steps
         .iter()
         .filter(|s| s.contains("type-child-resource"))
         .collect();
     assert_eq!(warnings.len(), 3, "{steps:?}");
     for (site, child, task) in [
-        ("app.contract:13:3", "Badge", "expire"),
+        ("expiry.contract:2:3", "Badge", "expire"),
         ("clock.contract:5:3", "Clock", "pulse"),
         ("clock.contract:7:3", "Clock", "stop"),
     ] {
@@ -61,6 +67,9 @@ component Clock
             "{steps:?}"
         );
     }
+    let selected = contract::CompileSession::new().migration_task_warnings(&path, []);
+    assert_eq!(selected.len(), 1, "{selected:?}");
+    assert!(selected[0].starts_with("expiry.contract:2:3"));
     assert_eq!(
         std::fs::read_to_string(root.join("clock.contract")).unwrap(),
         clock

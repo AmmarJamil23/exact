@@ -38,6 +38,12 @@ app.contract: ready for `exact migrate --write`.
 - **`app.json`.** Each line names a field by its JSON pointer and says what Exact 3 expects there.
 - **Contract files.** The scan includes nested `.contract` files and labels each one ready, unchanged or in need of repair. It skips symbolic links, `.git`, `node_modules` and `target`. A line that gives a line and column needs a manual edit.
 
+## Keep the primary iOS icon
+
+If the checklist reports `app.json#/alternate_icons`, keep the app on Exact 2 while it needs named alternate icons. Exact 3 has no equivalent. Adding the other PNGs to `icons` puts them under the primary icon in a stamped iOS bundle and loses their names.
+
+To preview with the primary icon alone, remove `alternate_icons` from the Exact 3 copy of `app.json`, leave `icons` unchanged and run `exact check ios` in the app directory.
+
 ## Check Siri and Shortcuts metadata on iOS
 
 Exact 3 has no manifest equivalent for a custom Siri question when a value is missing or an offer to open the app on failure. For a tool named `addItem`, the migration checklist identifies both fields.
