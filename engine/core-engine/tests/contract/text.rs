@@ -803,33 +803,30 @@ fn date_input_keeps_accepted_verdict_when_change_is_refused_or_skipped() {
 
 #[cfg(exact_select_control)]
 #[test]
-fn native_popup_follows_the_host_font_within_authored_heights() {
-    let plan = contract::compile(
+fn native_popup_sizes_follow_the_host_font_within_authored_bounds() {
+    let (mut engine, mut scene) = super::popup_engine(
         r#"component App:
   view:
     column:
       select font-size="1rem" align-self="flex-start" min-height=44 aria-label="Size":
-        option "Tall" value="t"
-      select font-size="1rem" height=40 aria-label="Fixed":
-        option "Tall" value="t"
+        option "عربي" value="a"
+      select font-size="1rem" width=164 height=40 aria-label="Fixed":
+        option "Alpha" value="b"
 "#,
-    )
-    .unwrap();
-    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
-    engine.set_native_button_sizing(true);
-    engine.open("/").unwrap();
-    let mut scene = Snapshot::default();
-    for (step, font) in [16., 52., 16.].into_iter().enumerate() {
-        if step > 0 {
-            assert_eq!(
-                engine.resize(exact_engine_api::Viewport { font, ..VIEWPORT }),
-                Verdict::Accepted
-            );
+    );
+    // The grid measures the title at 2em. At 53 pt UIKit needs 54 more points.
+    for (font, space) in [(16., 40.), (53., 55.), (52., 54.), (40., 42.), (16., 40.)] {
+        if !scene.tables().roots.is_empty() {
+            let viewport = exact_engine_api::Viewport { font, ..VIEWPORT };
+            assert_eq!(engine.resize(viewport), Verdict::Accepted);
         }
         super::present(&mut engine, &mut scene);
         let controls = &scene.item(scene.tables().roots[0]).unwrap().children;
-        assert_eq!(scene.item(controls[0]).unwrap().node.height, font.max(44.));
-        assert_eq!(scene.item(controls[1]).unwrap().node.height, 40.);
+        let face = scene.item(controls[0]).unwrap().node;
+        let fixed = scene.item(controls[1]).unwrap().node;
+        assert_eq!(face.width, font * 2. + space);
+        assert_eq!(face.height, font.max(44.));
+        assert_eq!((fixed.width, fixed.height), (164., 40.));
     }
 }
 
