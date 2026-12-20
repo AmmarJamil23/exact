@@ -73,6 +73,9 @@ beforeAll(async () => {
   help "/help" render=build
 component App:
   state count = 0
+  state marked = false
+  action setMark(value: bool):
+    marked = value
   derive page = top(nav).name
   derive valuation = page == "research" || page == "appraisal"
   action visit(url: string):
@@ -84,6 +87,7 @@ component App:
     column:
       text count.toString() testId="count"
       text searchParam(top(nav), "q") testId="query"
+      input type="checkbox" checked=marked input=setMark aria-label="Mark" testId="mark"
       button "Edit" press=edit testId="edit"
       button "Next" press=visit("/solo") testId="next"
       link href="/solo" testId="plain":
@@ -430,6 +434,9 @@ for (const engine of Object.keys(engines)) {
         });
         await page.goto(origin);
         await page.waitForFunction(() => !!document.querySelector('[data-testid=link]').onclick);
+        const mark = page.getByTestId('mark');
+        await mark.click();
+        assert.ok(await mark.isChecked());
         const edit = action === 'next' || action === 'form';
         const button = page.getByTestId(edit ? 'next' : action);
         if (action === 'link') {
