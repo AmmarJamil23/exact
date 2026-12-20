@@ -176,6 +176,11 @@ fn has_nested_option(ty: &Ty) -> bool {
     }
 }
 
+enum Input<'a> {
+    Json(&'a JsonVal),
+    Inline(&'a Expr),
+}
+
 struct Validator<'a> {
     shapes: &'a Shapes,
     defaults: &'a BTreeMap<(&'a str, &'a str), &'a Expr>,
@@ -337,6 +342,20 @@ impl Validator<'_> {
         let JsonVal::Obj(entries) = json else {
             return self.mismatch(ptr, &format!("object (`shape {shape_name}`)"), json);
         };
+        let span = self.span;
+        let inputs = entries
+            .iter()
+            .map(|(k, v)| Ok((k.as_str(), Input::Json(v), span)));
+        self.record(shape_name, ptr, span, inputs)
+    }
+
+    fn record<'a>(
+        &mut self,
+        shape_name: &str,
+        ptr: &str,
+        span: Span,
+        inputs: impl Iterator<Item = Result<(&'a str, Input<'a>, Span), TypeError>>,
+    ) -> Result<Value, TypeError> {
         let Some(fields) = self.shapes.map.get(shape_name) else {
             return err(
                 "data-unsupported-type",
@@ -345,48 +364,57 @@ impl Validator<'_> {
                     self.display,
                     shown_ptr(ptr)
                 ),
-                self.span,
+                span,
             );
         };
-        let mut by_key: BTreeMap<&str, &JsonVal> = BTreeMap::new();
-        for (k, v) in entries {
+        let mut by_key = BTreeMap::new();
+        for input in inputs {
+            let (k, value, at) = input?;
             if !fields.iter().any(|(fname, _)| fname == k) {
                 let child_ptr = append_ptr(ptr, k);
                 return err(
                     "data-unknown-field",
                     format!(
-                        "`{}` at `{}`: unknown field `{k}` on `shape {shape_name}`",
-                        self.display,
-                        shown_ptr(&child_ptr)
+                        "`{}` at `{child_ptr}`: unknown field `{k}` on `shape {shape_name}`",
+                        self.display
                     ),
-                    self.span,
+                    at,
                 );
             }
-            by_key.insert(k.as_str(), v);
+            if by_key.insert(k, value).is_some() {
+                let child_ptr = append_ptr(ptr, k);
+                return err(
+                    "data-duplicate-key",
+                    format!(
+                        "`{}` at `{child_ptr}`: duplicate field `{k}` on `shape {shape_name}`",
+                        self.display
+                    ),
+                    at,
+                );
+            }
         }
         let mut out = Vec::with_capacity(fields.len());
         for (fname, fty) in fields {
+            let key = (shape_name, fname.as_str());
             let child_ptr = append_ptr(ptr, fname);
-            let val = match by_key.get(fname.as_str()) {
-                Some(jval) => self.validate(jval, fty, &child_ptr)?,
-                None => match self.defaults.get(&(shape_name, fname.as_str())) {
-                    Some(expr) => self.eval(expr, fty, &child_ptr)?,
-                    None if matches!(fty, Ty::Option(_)) => Value::NONE,
-                    _ => {
-                        return err(
-                            "data-missing-field",
-                            format!(
-                                "`{}` at `{}`: missing required field `{fname}` (`{fty}`) on `shape {shape_name}`",
-                                self.display,
-                                shown_ptr(&child_ptr)
-                            ),
-                            self.span,
-                        );
-                    }
-                },
+            let input = by_key
+                .remove(fname.as_str())
+                .or_else(|| self.defaults.get(&key).map(|expr| Input::Inline(expr)));
+            let (val, at) = match input {
+                Some(Input::Json(v)) => (self.validate(v, fty, &child_ptr)?, span),
+                Some(Input::Inline(v)) => (self.eval(v, fty, &child_ptr)?, v.span()),
+                None if matches!(fty, Ty::Option(_)) => (Value::NONE, span),
+                None => return err(
+                    "data-missing-field",
+                    format!(
+                        "`{}` at `{child_ptr}`: missing required field `{fname}` (`{fty}`) on `shape {shape_name}`",
+                        self.display
+                    ),
+                    span,
+                ),
             };
-            if let Some(r) = self.field_refinements.get(&(shape_name, fname.as_str())) {
-                check_refinement_value(&val, &r.kind, &child_ptr, self.display, self.span)?;
+            if let Some(r) = self.field_refinements.get(&key) {
+                check_refinement_value(&val, &r.kind, &child_ptr, self.display, at)?;
             }
             out.push(val);
         }
@@ -1328,81 +1356,18 @@ impl Validator<'_> {
                 *span,
             );
         }
-        let Some(fields) = self.shapes.map.get(shape_name) else {
-            return err(
-                "data-unsupported-type",
+        let display = self.display;
+        self.record(shape_name, ptr, *span, args.iter().map(|arg| match arg {
+            Expr::NamedArg(k, v, at) => Ok((k.as_str(), Input::Inline(v), *at)),
+            _ => err(
+                "data-const-expr",
                 format!(
-                    "`{}` at `{}`: unknown shape `{shape_name}`",
-                    self.display,
+                    "`{display}` at `{}`: record literal `{shape_name}(...)` in `data` requires named field arguments",
                     shown_ptr(ptr)
                 ),
-                *span,
-            );
-        };
-        let mut by_key: BTreeMap<&str, &Expr> = BTreeMap::new();
-        for arg in args {
-            let Expr::NamedArg(k, v, arg_span) = arg else {
-                return err(
-                    "data-const-expr",
-                    format!(
-                        "`{}` at `{}`: record literal `{shape_name}(...)` in `data` requires named field arguments",
-                        self.display,
-                        shown_ptr(ptr)
-                    ),
-                    arg.span(),
-                );
-            };
-            if !fields.iter().any(|(fname, _)| fname == k) {
-                let child_ptr = append_ptr(ptr, k);
-                return err(
-                    "data-unknown-field",
-                    format!(
-                        "`{}` at `{}`: unknown field `{k}` on `shape {shape_name}`",
-                        self.display,
-                        shown_ptr(&child_ptr)
-                    ),
-                    *arg_span,
-                );
-            }
-            if by_key.insert(k.as_str(), v.as_ref()).is_some() {
-                let child_ptr = append_ptr(ptr, k);
-                return err(
-                    "data-duplicate-key",
-                    format!(
-                        "`{}` at `{}`: duplicate field `{k}` on `shape {shape_name}`",
-                        self.display,
-                        shown_ptr(&child_ptr)
-                    ),
-                    *arg_span,
-                );
-            }
-        }
-        let mut out = Vec::with_capacity(fields.len());
-        for (fname, fty) in fields {
-            let child_ptr = append_ptr(ptr, fname);
-            let val = match by_key.get(fname.as_str()) {
-                Some(fexpr) => self.eval(fexpr, fty, &child_ptr)?,
-                None => match fty {
-                    Ty::Option(_) => Value::Option(None),
-                    _ => {
-                        return err(
-                            "data-missing-field",
-                            format!(
-                                "`{}` at `{}`: missing required field `{fname}` (`{fty}`) on `shape {shape_name}`",
-                                self.display,
-                                shown_ptr(&child_ptr)
-                            ),
-                            *span,
-                        );
-                    }
-                },
-            };
-            if let Some(r) = self.field_refinements.get(&(shape_name, fname.as_str())) {
-                check_refinement_value(&val, &r.kind, &child_ptr, self.display, *span)?;
-            }
-            out.push(val);
-        }
-        Ok(Value::record(out))
+                arg.span(),
+            ),
+        }))
     }
 }
 
@@ -1433,4 +1398,26 @@ data loaded: Note[] from "./notes.json"
     });
     let data = crate::check_declarations(&file, None).unwrap().static_data;
     assert_eq!(data["loaded"], data["inline"]);
+}
+
+#[test]
+fn static_data_points_at_the_invalid_default() {
+    use contract_syntax::{LoadedDataFile, StaticDataFormat};
+    for source in [r#"from "./notes.json""#, "= [Note()]"] {
+        let mut file = contract_syntax::parse(&format!(
+            "type Note = {{ n: number where 0..10 = 11 }}\ndata rows: Note[] {source}\n"
+        ))
+        .unwrap();
+        let decl = &mut file.names.vnext_mut().data_decls[0];
+        if decl.inline_expr.is_none() {
+            decl.loaded = Some(LoadedDataFile {
+                format: StaticDataFormat::Json,
+                display_path: "notes.json".into(),
+                text: "[{}]".into(),
+            });
+        }
+        let err = crate::check_declarations(&file, None).err().unwrap();
+        assert_eq!(err.id, "data-refinement-violated");
+        assert_eq!((err.span.line, err.span.col), (1, 39));
+    }
 }
