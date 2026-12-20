@@ -138,9 +138,7 @@ fn select_collection(
     if !qualify && origin.account.is_none() {
         return Err(origin.window_refusal(source));
     }
-    if app.join("app.ibc").is_file()
-        || (app.join("app.ts").is_file() && exact_core_plan::has_app_sources(&plan.0))
-    {
+    if exact_core_plan::has_app_sources(&plan.0) || app.join("app.ibc").is_file() {
         let why = "iOS origin collections cannot run TypeScript app sources (`app.ibc`). Use a declared HTTP source for network reads or remove the app source.";
         return Err(refusal(source, origin.range, why.into()));
     }

@@ -278,9 +278,7 @@ fn account_sources_require_the_selected_account_archive() {
 
     let check = || {
         let compiled = contract::compile_path_collection_mapped(&source).unwrap();
-        origin::admit_ios_collection(&source, compiled)
-            .map(drop)
-            .map_err(|e| e.to_string())
+        origin::admit_ios_collection(&source, compiled).map(drop)
     };
     let text = fs::read_to_string(&source).unwrap();
     let script = app.path().join("app.ts");
@@ -290,7 +288,10 @@ fn account_sources_require_the_selected_account_archive() {
     fs::write(&script, unused).unwrap();
     check().unwrap();
     fs::write(&source, text.replace("= whoAmI()", "= readHost()")).unwrap();
-    assert!(check().unwrap_err().contains("app.ibc"));
+    let reason = check().unwrap_err().to_string();
+    assert!(reason.contains("app.ibc"));
+    fs::remove_file(script).unwrap();
+    assert_eq!(check().unwrap_err().to_string(), reason);
 
     // A URL opener that waits for a reply is unavailable on every UIKit product.
     let text = text.replace("column:", "column id=\"status\":").replace(
@@ -301,7 +302,7 @@ fn account_sources_require_the_selected_account_archive() {
     let (plan, origin) = account_product(app.path());
     let error = origin::admit_engine(&plan, Some(&origin)).unwrap_err();
     assert!(error.contains("command.openURL.reply"), "{error}");
-    let error = check().unwrap_err();
+    let error = check().unwrap_err().to_string();
     assert!(error.contains("command.openURL.reply"), "{error}");
 }
 
