@@ -10,7 +10,7 @@ use exact_schema::{NodeType, PropId};
 use std::collections::BTreeSet;
 
 pub const MESSAGE: &str = "UIKit needs an unambiguous popover target and a supported opener";
-pub const GUIDANCE: &str = "Point a button at a unique popover id outside repeated content, or open a menu from a navigation bar button, a button beside it or a routed link.";
+pub const GUIDANCE: &str = r#"Point a button at a unique popover id outside repeated content. Open a menu from a sibling button, a navigation bar button or a routed link. Give each choice a press handler, the matching popovertarget and popovertargetaction="hide"."#;
 
 pub fn last_prop(plan: &Plan, node: &NodesRow, prop: PropId) -> Option<BindingsRow> {
     node.bindings

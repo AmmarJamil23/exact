@@ -1213,6 +1213,10 @@ fn page_button_opens_the_menu_beside_it() {
     let (dir, plan) = compile_ios_plan(source);
     admit_ios_plan(&plan, dir.path(), false).unwrap();
     assert!(product_menus(&plan).unwrap());
+    let (dir, inert) = compile_ios_plan(&source.replace("press=pick(a) ", ""));
+    let errors = admit_ios_plan(&inert, dir.path(), false).unwrap_err();
+    let mut hints = errors.iter().filter_map(|r| r.guidance.as_deref());
+    assert!(hints.any(|g| g.contains("press") && g.contains("popovertargetaction=\"hide\"")));
     for (from, to) in [
         (
             "        button popovertarget=",
@@ -1220,7 +1224,6 @@ fn page_button_opens_the_menu_beside_it() {
         ),
         ("      row:", "      for n in [1, 2] key=n:"),
         ("\"picker\"", "\"\""),
-        ("press=pick(a) ", ""),
         ("action=\"hide\"", "action=\"show\""),
         ("aria-checked=(a == picked) ", ""),
         ("popover=\"auto\"", "popover=\"manual\""),

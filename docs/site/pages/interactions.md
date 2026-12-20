@@ -114,7 +114,7 @@ component Notes:
         text "Deleted" role="status"
 ```
 
-A menu is a `column popover="auto" role="menu"` of buttons, which a button's `popovertarget` opens. Each item closes it with `popovertarget` and `popovertargetaction="hide"`.
+Give a `column popover="auto" role="menu"` an `id` and set the opening button's `popovertarget` to that `id`. Give each choice a `press` action, the same `popovertarget` and `popovertargetaction="hide"` to close the menu.
 
 ```contract
 component Sort:
@@ -130,7 +130,7 @@ component Sort:
       text `Sorted by ${by}`
 ```
 
-- The web, macOS, Android and Linux draw a standalone menu like the one above. iOS refuses a standalone menu in the page body, and draws a native menu only in a routed navigation bar (`header` `row role="group"` inside a `navigationKey`) or as a long-press context menu on a routed `link`.
+- The web, macOS, Android and Linux draw this menu. On iOS, **Sort** opens a native pull-down. Keep one opener and its menu under the same parent outside a loop. Give the menu a unique, constant `id`. The choices can repeat. A routed navigation bar (`header` with a `row role="group"` inside a `navigationKey`) can also open a menu.
 - A long-press menu is the same column, named by `contextPopover` on the element, with a `contextmenu` action. The web, macOS and Android draw it on elements, and iOS draws it on routed `link` elements.
 - A route with `navigationPresentation="modal"` is a sheet. The web, iOS, macOS and Android present it, and Linux refuses it. `contract vocab modal` shows one.
 
