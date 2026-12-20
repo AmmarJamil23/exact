@@ -293,21 +293,27 @@ fn terminal_lengths_follow_design_aliases_and_all_overrides() {
 }
 
 #[test]
-fn grouped_reorder_is_refused_before_writing_the_windows_or_terminal_plan() {
+fn host_refusals_point_to_the_first_unsupported_feature_before_writing_a_plan() {
     let app = crate::diagnostics::App::new("section-reorder");
-    app.write(
-        "app.contract",
-        include_str!("../../../tests/fixtures/section-reorder.contract"),
+    let source = include_str!("../../../tests/fixtures/section-reorder.contract");
+    let both = source.replace(
+        "  view:",
+        "  action count(e: MouseEvent):\n    moved = e.detail.toString()\n  view:",
     );
-    for (flag, target) in [("--target", "windows"), ("--surface", "terminal")] {
+    let reorder = "lower-reorder-collection";
+    let remove = "remove `reorderdrop`";
+    for (input, flag, target, id, line, hint) in [
+        (source, "--surface", "terminal", reorder, 8, remove),
+        (source, "--target", "windows", reorder, 8, remove),
+        (&both, "--target", "windows", reorder, 10, remove),
+        (&both, "--target", "ios", "mouse-detail-target", 7, "Omit"),
+    ] {
+        app.write("app.contract", input);
         let built = app.run(&["app.contract", "-o", "app.plan", flag, target, "--json"]);
-        let said = crate::diagnostics::diagnostics(&built, 1);
-        assert_eq!(said[0]["id"], "lower-reorder-collection");
-        assert_eq!(said[0]["line"], 8);
-        assert!(said[0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("remove `reorderdrop`"));
+        let said = &crate::diagnostics::diagnostics(&built, 1)[0];
+        assert_eq!(said["id"], id, "{said}");
+        assert_eq!(said["line"], line);
+        assert!(said["message"].as_str().unwrap().contains(hint));
         assert!(!app.0.join("app.plan").exists());
     }
 }
