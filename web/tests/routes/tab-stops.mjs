@@ -641,12 +641,21 @@ export function tabStopTests({test,tab,afterAll}) {
     for(const [name,run] of Object.entries(recovery)){
       test(`tab lists recovery ${name}/${mode}`,()=>serve('local-recovery',mode,run),300000);
     }
-    for(const shadow of [true,false]){
-      test(`tab lists recovery fragment shadow=${shadow}/${mode}`,()=>serve('local-static',mode,async p=>{
+    for(const shadow of [true,false])for(const action of ['enter','blur','refocus']){
+      test(`tab lists recovery fragment ${action} shadow=${shadow}/${mode}`,()=>serve('local-static',mode,async p=>{
         await mountFragment(p,readFileSync(join(output,'local-fragment-recovery',mode,'index.html'),'utf8'),shadow);
-        await p.evaluate("embeddedTabs.querySelector('[data-testid=first]').focus()");
-        await key(p,'Enter');
-        assert.equal(await p.evaluate('embeddedTabs.getRootNode().activeElement?.dataset.testid'),'last');
+        const first="embeddedTabs.querySelector('[data-testid=first]')";
+        await p.evaluate(`${first}.focus()`);
+        if(action==='refocus')await p.evaluate(`${first}.blur();${first}.focus()`);
+        if(action==='blur'){
+          await p.evaluate(`${first}.blur()`);
+          await p.evaluate(`${first}.click()`);
+          assert.equal(await p.evaluate('document.activeElement===document.body'),true);
+        }else{
+          await key(p,'Enter');
+          assert.equal(await p.evaluate('embeddedTabs.getRootNode().activeElement?.dataset.testid'),'last');
+        }
+        assert.equal(await p.evaluate(`${first}===null`),true);
         await walk(p,'before','one','two','inner-0');
       }),300000);
     }

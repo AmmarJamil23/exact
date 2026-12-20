@@ -42,10 +42,10 @@ root.addEventListener('focusin',e=>{
     focused=e.target;
     update(group(focused));
 });
-root.addEventListener('focusout',e=>{
-    if(e.relatedTarget)focused=null;
+root.addEventListener('focusout',({target,relatedTarget})=>{
+    if(relatedTarget)focused=null;
     else queueMicrotask(()=>{
-        if(focused===e.target&&eligible(focused))focused=null;
+        if(focused===target&&eligible(target))focused=doc.activeElement;
     });
 });
 function scan(node,dirty){
