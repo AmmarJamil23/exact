@@ -513,16 +513,24 @@ async function viewportPixels(s) {
 }
 
 /** Apple can sample extended-range layers. Other graphical hosts supply the displayed sRGB PNG. */
-export async function samplePoints(s, points, strict = false) {
-  if (['mac', 'macos', 'ios', 'tvos', 'host', 'host-ios'].includes(s.host))
+export async function samplePoints(s, points, strict = false, box) {
+  if (['mac', 'macos', 'ios', 'tvos', 'host', 'host-ios'].includes(s.host)) {
+    if (box) points = points.map(([x, y]) => [box.x + x, box.y + y]);
     return s.op({ op: 'sample', points, strict });
+  }
   const { png, w, h, capture } = await viewportPixels(s);
+  // A decimal offset on a pixel boundary must stay there through both addition and scaling.
   const values = points.map(([x, y]) => {
-    if (!(x >= 0 && x < w && y >= 0 && y < h)) throw new Error(`sample (${x}, ${y}) is outside the ${w}×${h} viewport`);
-    const px = Math.floor((x + capture.x) * png.width / capture.w);
-    const py = Math.floor((y + capture.y) * png.height / capture.h);
-    if (px < 0 || py < 0 || px >= png.width || py >= png.height)
-      throw new Error(`sample (${x}, ${y}) falls outside the ${capture.w}×${capture.h} capture`);
+    const location = () => `sample (${x + (box?.x ?? 0)}, ${y + (box?.y ?? 0)})`;
+    const pixel = (offset, start, limit, inset, size, pixels) => {
+      const { units: [local, origin, end, shift, extent] } = decimalUnits(offset, start, limit, inset, size);
+      const point = origin + local, position = point + shift;
+      if (point < 0n || point >= end) throw new Error(`${location()} is outside the ${w}×${h} viewport`);
+      if (position < 0n || position >= extent) throw new Error(`${location()} falls outside the ${capture.w}×${capture.h} capture`);
+      return Number(position * BigInt(pixels) / extent);
+    };
+    const px = pixel(x, box?.x ?? 0, w, capture.x, capture.w, png.width);
+    const py = pixel(y, box?.y ?? 0, h, capture.y, capture.h, png.height);
     const i = 4 * (py * png.width + px);
     return Array.from(png.data.subarray(i, i + 4), v => v / 255);
   });
@@ -554,8 +562,8 @@ export async function compareBox(s, box, path) {
 }
 
 // Compare the reported decimals with the authored distances without rounding away small offsets.
-export function offsetBoxMeasure(left, right, offset, within) {
-  const values = [left, right, offset, within].map(value => {
+function decimalUnits(...coordinates) {
+  const values = coordinates.map(value => {
     if (!Number.isFinite(value)) throw new Error(`expect layout needs finite point values, found ${value}`);
     const [digits, power = '0'] = String(value).split('e');
     const decimals = digits.split('.')[1]?.length ?? 0;
@@ -563,7 +571,11 @@ export function offsetBoxMeasure(left, right, offset, within) {
   });
   // Finite doubles bound the common decimal representation to fewer than 640 digits.
   const scale = -Math.min(0, ...values.map(({ power }) => power));
-  const [lhs, rhs, shift, tolerance] = values.map(({ coefficient, power }) => coefficient * 10n ** BigInt(power + scale));
+  return { scale, units: values.map(({ coefficient, power }) => coefficient * 10n ** BigInt(power + scale)) };
+}
+
+export function offsetBoxMeasure(left, right, offset, within) {
+  const { scale, units: [lhs, rhs, shift, tolerance] } = decimalUnits(left, right, offset, within);
   const target = rhs + shift;
   function formatTarget() {
     if (scale === 0) return String(target);

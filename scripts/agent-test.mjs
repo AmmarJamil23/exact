@@ -67,9 +67,9 @@ export async function layoutExpectation(s, nodes, st) {
   return compareLayoutMeasures(lhs, rhs, st);
 }
 
-async function paintExpectation(s, st, file) {
+export async function paintExpectation(s, st, file) {
   if (st.op === 'expect-sample' && st.target === null)
-    return compareSample(s, st, 'screen', st.x, st.y);
+    return compareSample(s, st, 'screen');
   const nodes = (await s.tree()).nodes, node = targetNode(nodes, st.target);
   if (!node) return `no view carries testId "${st.target}"${unopenedHint(nodes)}`;
   if (node.unshown) return `testId "${st.target}" is in the tree, but ${node.unshown}`;
@@ -80,11 +80,11 @@ async function paintExpectation(s, st, file) {
   if (st.op === 'expect-screenshot') return compareBox(s, box, resolve(dirname(file), st.reference));
   if (!(st.x >= 0 && st.x < box.w && st.y >= 0 && st.y < box.h))
     return `sample (${st.x}, ${st.y}) is outside "${st.target}" (${box.w}×${box.h})`;
-  return compareSample(s, st, `"${st.target}"`, box.x + st.x, box.y + st.y);
+  return compareSample(s, st, `"${st.target}"`, box);
 }
 
-async function compareSample(s, st, origin, x, y) {
-  const sampled = await samplePoints(s, [[x, y]], true);
+async function compareSample(s, st, origin, box) {
+  const sampled = await samplePoints(s, [[st.x, st.y]], true, box);
   if (sampled.error) return sampled.error;
   const rgba = sampled.values?.[0];
   if (!['extended-linear-srgb', 'srgb'].includes(sampled.space) || rgba?.length !== 4 || !rgba.every(Number.isFinite))

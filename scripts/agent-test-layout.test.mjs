@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { planDragStep } from './agent-drag-during.mjs';
 import { open } from './agent.mjs';
-import { layoutExpectation, runTests } from './agent-test.mjs';
+import { encodePng } from './png.mjs';
+import { layoutExpectation, paintExpectation, runTests } from './agent-test.mjs';
 import { serveBuildTree } from '../host/web/serve.mjs';
 import { engineTests } from './coverage.mjs';
 import { contractTool } from './tools.mjs';
@@ -90,61 +91,59 @@ test('expect layout bounds the width or height `layout <target>` prints, and say
   expect((await boxless(9)).message).toBe('width of "boxless" is unknown: the host reports no box for it');
 });
 
+test('expect sample keeps a fractional offset on the same pixel as the screen', async () => {
+  for (const [size, pixels, start, offset, screen, index] of [[200, 250, 97.6, 0.8, 98.4, 123], [160, 400, 0.1, 16.3, 16.4, 41]]) {
+    const data = Buffer.alloc(pixels * pixels * 4, 255);
+    data.set([0, 0, 0, 255], (index * pixels + index) * 4);
+    const png = encodePng({ width: pixels, height: pixels, data });
+    const viewport = { x: start, y: start, w: 80, h: 28.8 };
+    const s = {
+      host: 'windows',
+      tree: () => ({ nodes: [{ id: 1, props: { testId: 'words' } }] }),
+      layout: () => ({ node: { space: { viewport } } }),
+      screenshot(screenshot) {
+        writeFileSync(screenshot, png);
+        return { screenshot, w: size, h: size };
+      },
+    };
+    const sample = (target, at, color) => paintExpectation(s, { op: 'expect-sample', target, x: at, y: at, color, tolerance: 0 });
+    expect(await sample(null, screen, '#000000')).toBeNull();
+    expect(await sample('words', offset - offset * Number.EPSILON, '#ffffff')).toBeNull();
+    expect(await sample('words', offset, '#000000')).toBeNull();
+  }
+});
+
 test('expect layout compares right-hand box measures with offsets, within, and two-decimal boundaries', async () => {
   const tree = [
     { id: 1, type: 'View', props: { testId: 'row' } },
     { id: 2, type: 'View', props: { testId: 'row-at' } },
   ];
   const makeSession = (rowTop, restTop) => ({
-    layout: async (id) => ({
-      node: {
-        id,
-        type: 'View',
-        props: { testId: id === 1 ? 'row' : 'row-at' },
-        space: { viewport: id === 1 ? { x: 0, y: rowTop, w: 120, h: 40 } : { x: 0, y: restTop, w: 120, h: 40 } },
-      },
-    }),
+    layout: async id => {
+      const viewport = { x: 0, y: id === 1 ? rowTop : restTop, w: 120, h: 40 };
+      return { node: { ...tree[id - 1], space: { viewport } } };
+    },
   });
   const check = (rowTop, restTop, comparison, offset, tolerance) =>
     layoutExpectation(makeSession(rowTop, restTop), tree, {
-      target: 'row',
-      dimension: 'top',
-      comparison,
+      target: 'row', dimension: 'top', comparison,
       value: { target: 'row-at', dimension: 'top', ...(offset === undefined ? {} : { offset }) },
       ...(tolerance === undefined ? {} : { tolerance }),
     });
 
   // An exact two-decimal boundary must hold even when binary addition rounds it.
-  for (const base of [20, 1.14]) {
-    const below = Number((base + 1.99).toFixed(2));
-    const exact = Number((base + 2.00).toFixed(2));
-    const above = Number((base + 2.01).toFixed(2));
-    expect(await check(below, base, 'at-least', 2)).not.toBeNull();
-    expect(await check(below, base, 'equal', 2)).not.toBeNull();
-    expect(await check(below, base, 'at-most', 2)).toBeNull();
-
-    expect(await check(exact, base, 'at-least', 2)).toBeNull();
-    expect(await check(exact, base, 'equal', 2)).toBeNull();
-    expect(await check(exact, base, 'at-most', 2)).toBeNull();
-
-    expect(await check(above, base, 'at-least', 2)).toBeNull();
-    expect(await check(above, base, 'equal', 2)).not.toBeNull();
-    expect(await check(above, base, 'at-most', 2)).not.toBeNull();
+  for (const [base, offset, below, exact, above] of [
+    [20, 2, 21.99, 22, 22.01],
+    [1.14, 2, 3.13, 3.14, 3.15],
+    [20, -2, 17.99, 18, 18.01],
+  ]) {
+    for (const op of ['equal', 'at-most', 'at-least']) {
+      expect(await check(exact, base, op, offset)).toBeNull();
+      expect(await check(below, base, op, offset) === null).toBe(op === 'at-most');
+      expect(await check(above, base, op, offset) === null).toBe(op === 'at-least');
+    }
   }
-
-  // A subtraction offset on each operator and a fractional addition.
-  expect(await check(17.99, 20, 'at-most', -2)).toBeNull();
-  expect(await check(17.99, 20, 'equal', -2)).not.toBeNull();
-  expect(await check(17.99, 20, 'at-least', -2)).not.toBeNull();
-  expect(await check(18.00, 20, 'at-most', -2)).toBeNull();
-  expect(await check(18.00, 20, 'equal', -2)).toBeNull();
-  expect(await check(18.00, 20, 'at-least', -2)).toBeNull();
-  expect(await check(18.01, 20, 'at-most', -2)).not.toBeNull();
-  expect(await check(18.01, 20, 'equal', -2)).not.toBeNull();
-  expect(await check(18.01, 20, 'at-least', -2)).toBeNull();
-  expect(await check(0.3, 0.1, 'equal', 0.2)).toBeNull();
-  expect(await check(0.3, 0.1, 'at-least', 0.2)).toBeNull();
-  expect(await check(0.3, 0.1, 'at-most', 0.2)).toBeNull();
+  for (const op of ['equal', 'at-most', 'at-least']) expect(await check(0.3, 0.1, op, 0.2)).toBeNull();
 
   // `within` applies to the right side after its offset on every operator.
   expect(await check(21.49, 20, 'at-least', 2, 0.5)).not.toBeNull();
@@ -167,24 +166,18 @@ test('expect layout compares right-hand box measures with offsets, within, and t
   }
 
   // Failure messages name both measured values, the offset, the target, and the operator.
-  expect((await check(20, 25, 'equal', 0)).message).toBe(
-    'top of "row" is 20, expected == top of "row-at" + 0 (25 + 0 = 25) (its box is 120×40)',
-  );
-  expect((await check(20, 20, 'at-least', 2)).message).toBe(
-    'top of "row" is 20, expected >= top of "row-at" + 2 (20 + 2 = 22) (its box is 120×40)',
-  );
-  expect((await check(20, 20, 'at-most', -2)).message).toBe(
-    'top of "row" is 20, expected <= top of "row-at" - 2 (20 - 2 = 18) (its box is 120×40)',
-  );
-  expect((await check(20, 20, 'equal', 2)).message).toBe(
-    'top of "row" is 20, expected == top of "row-at" + 2 (20 + 2 = 22) (its box is 120×40)',
-  );
-  expect((await check(20, 20, 'at-least', 2, 0.5)).message).toBe(
-    'top of "row" is 20, expected >= top of "row-at" + 2 (20 + 2 = 22) within 0.5 pt (its box is 120×40)',
-  );
-  expect((await check(3.13, 1.14, 'at-least', 2)).message).toBe(
-    'top of "row" is 3.13, expected >= top of "row-at" + 2 (1.14 + 2 = 3.14) (its box is 120×40)',
-  );
+  for (const [value, base, op, offset, tolerance, expected] of [
+    [20, 25, 'equal', 0, undefined, '== top of "row-at" + 0 (25 + 0 = 25)'],
+    [20, 20, 'at-least', 2, undefined, '>= top of "row-at" + 2 (20 + 2 = 22)'],
+    [20, 20, 'at-most', -2, undefined, '<= top of "row-at" - 2 (20 - 2 = 18)'],
+    [20, 20, 'equal', 2, undefined, '== top of "row-at" + 2 (20 + 2 = 22)'],
+    [20, 20, 'at-least', 2, 0.5, '>= top of "row-at" + 2 (20 + 2 = 22) within 0.5 pt'],
+    [3.13, 1.14, 'at-least', 2, undefined, '>= top of "row-at" + 2 (1.14 + 2 = 3.14)'],
+    [20, 25, 'equal', undefined, undefined, 'top of "row-at" (25)'],
+  ]) {
+    const failure = await check(value, base, op, offset, tolerance);
+    expect(failure.message).toBe(`top of "row" is ${value}, expected ${expected} (its box is 120×40)`);
+  }
   for (const pos of [0, 20, 1000]) {
     expect(await check(pos, pos, 'at-least', 1e-16)).not.toBeNull();
     expect(await check(pos, pos, 'equal', 1e-16)).not.toBeNull();
@@ -203,25 +196,17 @@ test('expect layout compares right-hand box measures with offsets, within, and t
   expect(await check(22, 20, 'at-least', 2.0000000000000004, 3e-16)).not.toBeNull();
   expect(await check(22, 20, 'at-least', 2.0000000000000004, 4e-16)).toBeNull();
   // Shifted target keeps full precision so the failure message shows the difference that missed.
-  expect((await check(22, 20, 'at-least', 2.00000000001)).message).toBe(
-    'top of "row" is 22, expected >= top of "row-at" + 2.00000000001 (20 + 2.00000000001 = 22.00000000001) (its box is 120×40)',
-  );
-  expect((await check(22, 20, 'at-least', 2.0000000000000004)).message).toBe(
-    'top of "row" is 22, expected >= top of "row-at" + 2.0000000000000004 (20 + 2.0000000000000004 = 22.0000000000000004) (its box is 120×40)',
-  );
-  expect((await check(0, 0, 'at-least', 1e-16)).message).toBe(
-    'top of "row" is 0, expected >= top of "row-at" + 1e-16 (0 + 1e-16 = 0.0000000000000001) (its box is 120×40)',
-  );
-  expect((await check(20, 20, 'at-least', 1e-16)).message).toBe(
-    'top of "row" is 20, expected >= top of "row-at" + 1e-16 (20 + 1e-16 = 20.0000000000000001) (its box is 120×40)',
-  );
-  expect((await check(-20, -20, 'at-least', 1e-50)).message).toBe(
-    `top of "row" is -20, expected >= top of "row-at" + 1e-50 (-20 + 1e-50 = -19.${'9'.repeat(50)}) (its box is 120×40)`,
-  );
-  // Without an offset, the failure message stays unchanged.
-  expect((await check(20, 25, 'equal', undefined)).message).toBe(
-    'top of "row" is 20, expected top of "row-at" (25) (its box is 120×40)',
-  );
+  for (const [value, base, offset, expected] of [
+    [22, 20, 2.00000000001, '22.00000000001'],
+    [22, 20, 2.0000000000000004, '22.0000000000000004'],
+    [0, 0, 1e-16, '0.0000000000000001'],
+    [20, 20, 1e-16, '20.0000000000000001'],
+    [-20, -20, 1e-50, `-19.${'9'.repeat(50)}`],
+  ]) {
+    expect((await check(value, base, 'at-least', offset)).message).toBe(
+      `top of "row" is ${value}, expected >= top of "row-at" + ${offset} (${base} + ${offset} = ${expected}) (its box is 120×40)`,
+    );
+  }
 });
 
 engineTest.chromium('expect layout offset proves a pressed face translates while held on the web JS target and fails at rest', async () => {
