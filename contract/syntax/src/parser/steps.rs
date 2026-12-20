@@ -1143,7 +1143,7 @@ impl Parser<'_> {
                         let target = self.str_lit("a control's testId")?;
                         self.expect_punct("==")?;
                         let value = self.str_lit("the accessible name")?;
-                        if target.trim().is_empty() || value.trim().is_empty() {
+                        if blank_control_name(&target) || blank_control_name(&value) {
                             return self.err(
                                 "syntax-expected-step",
                                 "`expect name` requires a nonblank testId and accessible name",

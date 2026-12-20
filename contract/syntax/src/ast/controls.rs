@@ -113,6 +113,11 @@ pub enum PropertyTest {
     Stays(PropertyValue),
 }
 
+/// White space and byte order marks alone give a control no name (LLP 1172.024 V4).
+pub fn blank_control_name(value: &str) -> bool {
+    value.chars().all(|c| c.is_whitespace() || c == '\u{feff}')
+}
+
 /// Whether `positional` is the word `document` in `scroll document`: the
 /// view's scroll container is the page's (LLP 1048.003 D4). It is a word,
 /// never a name in scope, so checking and lowering read it by spelling.

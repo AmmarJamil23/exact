@@ -1,14 +1,8 @@
 //! Post-inlining control-flow-aware `a11y-merge=true` pass (`LLP 1223.001` D4).
 //!
-//! Runs on the expanded root view BEFORE `components::prepare` and `warnings::names::refusals`:
-//! - Refuses explicit `aria-label=` alongside `a11y-merge=true` (`lower-a11y-merge-conflict`).
-//! - Refuses non-bool literal `a11y-merge` (`lower-attr-value`).
-//! - Walks expanded descendants (`text`, `p`, `strong`, `em`, `time`, child `aria-label`/`alt`,
-//!   skipping `aria-hidden="true"` and `display="none"`), synthesizing `Expr::Ternary` for
-//!   `Node::When`, `Expr::Match` for `Node::Match`, and `Expr::EnumMatch` for `Node::MatchArms`
-//!   with empty-segment separator elision (never leaving a dangling `", "`).
-//! - Marks merged passive text leaves `aria-hidden="true"` without turning native buttons bare.
-//! - Refuses `Node::Each` (`lower-a11y-merge-dynamic-list`) and textless subtrees (`lower-a11y-merge-empty`).
+//! Run on the expanded root before component preparation and name checks.
+//! Each merged subtree supplies one label. Preserve interactive descendants
+//! as separate controls and hide the passive leaves that supplied the label.
 
 use crate::{err, LowerError};
 use contract_syntax::ast::vnext::EnumMatchArm;
@@ -93,17 +87,14 @@ fn walk_nodes(
                     continue;
                 };
                 let merge_attr = attrs.remove(pos);
-                let enabled = match &merge_attr.value {
-                    Expr::Bool(b, _) => *b,
-                    _ => {
-                        errors.push(LowerError {
-                            id: "lower-attr-value",
-                            message: "`a11y-merge` expects a boolean literal (`true` or `false`)"
-                                .into(),
-                            span: merge_attr.span,
-                        });
-                        continue;
-                    }
+                let Expr::Bool(enabled, _) = merge_attr.value else {
+                    errors.push(LowerError {
+                        id: "lower-attr-value",
+                        message: "`a11y-merge` expects a boolean literal (`true` or `false`)"
+                            .into(),
+                        span: merge_attr.span,
+                    });
+                    continue;
                 };
                 if !enabled {
                     continue;
@@ -117,21 +108,17 @@ fn walk_nodes(
                     continue;
                 }
                 match extract_nodes(children, *span, templates) {
-                    Ok(Some(label_expr)) => {
-                        attrs.push(Attr {
-                            name: "aria-label".into(),
-                            value: label_expr,
-                            span: merge_attr.span,
-                            written: false,
-                        });
-                    }
-                    Ok(None) => {
-                        errors.push(LowerError {
-                            id: "lower-a11y-merge-empty",
-                            message: "`a11y-merge=true` found no visible text or child `aria-label`/`alt` to merge".into(),
-                            span: merge_attr.span,
-                        });
-                    }
+                    Ok(Some(label_expr)) => attrs.push(Attr {
+                        name: "aria-label".into(),
+                        value: label_expr,
+                        span: merge_attr.span,
+                        written: false,
+                    }),
+                    Ok(None) => errors.push(LowerError {
+                        id: "lower-a11y-merge-empty",
+                        message: "`a11y-merge=true` found no visible text or child `aria-label`/`alt` to merge".into(),
+                        span: merge_attr.span,
+                    }),
                     Err(e) => errors.push(e),
                 }
             }
@@ -160,6 +147,14 @@ fn extract_nodes(
     Ok(join_parts(parts, span))
 }
 
+/// Both spellings write AccessibilityLabel. Read the last write as the scene does.
+pub(crate) fn explicit_label(attrs: &[Attr]) -> Option<&Expr> {
+    attrs
+        .iter()
+        .rfind(|a| a.name == "aria-label" || a.name == "alt")
+        .map(|a| &a.value)
+}
+
 fn extract_node(
     node: &mut Node,
     span: Span,
@@ -185,12 +180,7 @@ fn extract_node(
                             Expr::Str(r, _) if matches!(r.as_str(), "button" | "link" | "tab" | "menuitem" | "checkbox" | "switch" | "radio")
                         )
                 });
-            // Explicit child `aria-label` or `alt` takes precedence as this subtree's label.
-            if let Some(lbl) = attrs
-                .iter()
-                .find(|a| a.name == "aria-label" || a.name == "alt")
-                .map(|a| a.value.clone())
-            {
+            if let Some(lbl) = explicit_label(attrs).cloned() {
                 if !interactive {
                     mark_aria_hidden(attrs, *el_span);
                 }
@@ -358,7 +348,7 @@ fn extract_nodes_readonly(
     extract_nodes(&mut cloned, span, templates)
 }
 
-fn is_hidden_from_a11y(attrs: &[Attr]) -> bool {
+pub(crate) fn is_hidden_from_a11y(attrs: &[Attr]) -> bool {
     attrs.iter().any(|a| {
         (a.name == "aria-hidden"
             && (matches!(&a.value, Expr::Str(s, _) if s == "true")
