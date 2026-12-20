@@ -11,7 +11,8 @@ before adding a package to `app.json`.
 On **iOS, Android, macOS and Linux**, Contract can call
 `writeText(text=value)` from `@exact/clipboard` as a statement. In a
 standalone iOS app without collections, Canvas drawers or `worlds`, it
-can also call `startAudioRecording` and `stopAudioRecording` from
+can also call [`getInfo`](#exactdevice) and record audio with
+`startAudioRecording` and `stopAudioRecording` from
 [`@exact/media`](#exactmedia). Standalone iOS and macOS apps can also call
 [`scheduleLocal`](#exactnotifications) without collections.
 For other device features, check the [built-ins](BUILTINS.md) or supply
@@ -100,7 +101,7 @@ or permissions.
 
 ## Call an operation
 
-This example reads device information on the web. Import the operations
+This example reads device information on the web or iOS. Import the operations
 and result shapes you need with `use`. Send an operation that returns a
 value to a mutation. The mutation's `then`
 action runs after a successful reply. Call an operation that returns
@@ -191,7 +192,9 @@ button press. All five targets refuse the `writePng` import with
 
 ### `@exact/device`
 
-Web only. Reads details about the device and its network connection.
+The web supports both operations. Standalone iOS apps without collections
+can call `getInfo()` for the OS, architecture and active processor count.
+This call needs no grant and starts no network monitor.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|

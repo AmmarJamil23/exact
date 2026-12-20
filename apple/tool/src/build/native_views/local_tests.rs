@@ -1408,3 +1408,51 @@ fn standalone_reminders_compile_for_both_apple_hosts() {
         pkg.attach_swift(&ctx, &mut Vec::new(), false).unwrap();
     });
 }
+
+#[test]
+fn notes_links_static_device_info_only_on_ios() {
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path();
+    let entry = root.join("app.contract");
+    fs::write(
+        root.join("app.json"),
+        r#"{"app":{"id":"dev.exact.notes","name":"Notes"},"packages":["@exact/device"]}"#,
+    )
+    .unwrap();
+    let compile = |host, source: &str| {
+        fs::write(&entry, source).unwrap();
+        let contract::PortCompiled::Ordinary(plan, _) =
+            contract::compile_path_ported_for_target(&entry, host).unwrap()
+        else {
+            panic!("expected an ordinary app")
+        };
+        plan
+    };
+    let read = r#"use getInfo, DeviceInfo from "@exact/device"
+component App:
+  mutation info as shape DeviceInfo
+  action read:
+    send info = getInfo()
+  view:
+    button "Read device" press=read
+"#;
+    let notes = compile("ios", read);
+    crate::admit_ios_plan(&notes, root, false).unwrap();
+    let pkg = ios(&notes, root).unwrap();
+    assert!(pkg.calls && !pkg.background_calls && !pkg.temporary_files);
+    assert_eq!(pkg.operations.len(), 1);
+    assert_eq!(pkg.operations[0].key, "local/@exact/device.getInfo");
+    let provider = &pkg.providers[0];
+    assert!(provider.bindings.contains("extension DeviceInfo: Codable"));
+    assert!(!provider.bindings.contains("NetworkState"));
+    assert!(provider.sources.iter().all(|source| source.is_file()));
+
+    let network = read
+        .replace("getInfo", "getNetwork")
+        .replace("DeviceInfo", "NetworkState");
+    assert!(crate::admit_ios_plan(&compile("ios", &network), root, false).is_err());
+    let mac = compile("macos", read);
+    assert!(!macos(&mac, root).unwrap().selected());
+    let hello = compile("ios", "component App:\n  view:\n    text \"Hello\"\n");
+    assert!(!ios(&hello, root).unwrap().selected());
+}
