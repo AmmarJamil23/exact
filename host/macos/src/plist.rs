@@ -145,8 +145,21 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
     let window = &config.window;
     flag(&mut xml, "keepRunning", window.keep_running, "    ");
     flag(&mut xml, "compactToolbar", window.compact_toolbar, "    ");
-    for (key, value) in window.dimensions() {
-        writeln!(xml, "    <key>{key}</key>\n    <real>{value}</real>").unwrap();
+    let dimensions = |xml: &mut String, size: &crate::WindowConfig| {
+        for (key, value) in size.dimensions() {
+            writeln!(xml, "    <key>{key}</key>\n    <real>{value}</real>").unwrap();
+        }
+    };
+    dimensions(&mut xml, window);
+    if !config.named_windows.is_empty() {
+        xml.push_str("    <key>named</key>\n    <dict>\n");
+        for (name, size) in &config.named_windows {
+            let key = xml_escape(name);
+            writeln!(xml, "      <key>{key}</key>\n      <dict>").unwrap();
+            dimensions(&mut xml, size);
+            xml.push_str("      </dict>\n");
+        }
+        xml.push_str("    </dict>\n");
     }
     xml.push_str("  </dict>\n</dict>\n</plist>\n");
     Ok(xml)

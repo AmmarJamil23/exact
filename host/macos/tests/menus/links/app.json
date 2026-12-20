@@ -1,4 +1,18 @@
 {
   "app": { "name": "Links", "id": "org.example.links" },
-  "host": { "macos": { "window": { "minWidth": 820, "minHeight": 540, "keepRunning": true } } }
+  "host": {
+    "macos": {
+      "window": {
+        "width": 1140,
+        "height": 720,
+        "minWidth": 820,
+        "minHeight": 540,
+        "keepRunning": true,
+        "named": {
+          "settings": { "width": 540, "height": 560, "minWidth": 540, "minHeight": 520 },
+          "\u0301note": { "width": 360, "height": 440, "minWidth": 300, "minHeight": 400 }
+        }
+      }
+    }
+  }
 }

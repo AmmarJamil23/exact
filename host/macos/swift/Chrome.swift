@@ -175,10 +175,14 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     return id
   }
 
+  private func name(of target: String?) -> String? {
+    let prefix = "exact:window:".utf8
+    guard let bytes = target?.utf8, bytes.starts(with: prefix) else { return nil }
+    return String(decoding: bytes.dropFirst(prefix.count), as: UTF8.self)
+  }
+
   func windowName(_ sessionId: UInt64) -> String {
-    let prefix = "exact:window:"
-    guard let target = requests[sessionId]?.target, target.hasPrefix(prefix) else { return "" }
-    return String(target.dropFirst(prefix.count))
+    name(of: requests[sessionId]?.target) ?? ""
   }
 
   func findWindow(sessionId: UInt64, targetId: String?) -> ExactWindow? {
@@ -189,11 +193,9 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     }
     for (id, request) in requests where request.target == targetId {
       guard let win = windows[id], let host = win.sessionView else { continue }
-      if host.snapshot == nil || targetId.hasPrefix("exact:window:") { return win }
-      if let session = host.session, stringBytes({ exact_session_url(session, $0) }) == request.url
-      {
-        return win
-      }
+      if host.snapshot == nil || name(of: targetId) != nil { return win }
+      guard let session = host.session else { continue }
+      if stringBytes({ exact_session_url(session, $0) }) == request.url { return win }
     }
     return nil
   }
@@ -213,16 +215,16 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     }
   }
 
-  func openAuxiliaryWindow(
+  @MainActor func openAuxiliaryWindow(
     planData: Data, url: String, title: String, size: NSSize, targetId: String? = nil,
     reuse: Bool, epoch: UInt64
   ) -> ExactWindow {
-    let named = targetId?.hasPrefix("exact:window:") == true
-    let settings = targetId == "exact:window:settings"
+    let name = self.name(of: targetId)
+    let settings = name == "settings"
     if reuse, let targetId, !targetId.isEmpty {
       let existingSid = findAppWindowByTarget(appHandle, targetId)
       if let existing = findWindow(sessionId: existingSid, targetId: targetId) {
-        if named, let host = existing.sessionView,
+        if name != nil, let host = existing.sessionView,
           let session = host.session, !(settings && requests[host.sessionId]?.url == url),
           stringBytes({ exact_session_url(session, $0) }) != url
         {
@@ -240,23 +242,22 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     }
     let sessionId = nextId
     nextId += 1
+    let custom = name.flatMap { macNamedWindowSize($0) }
     let win = ExactWindow(
-      title: title, contentRect: NSRect(origin: .zero, size: size),
-      style: settings
-        ? [.titled, .closable, .resizable] : [.titled, .closable, .miniaturizable, .resizable],
-      named: named)
-    var frame = win.frame
-    var startURL = url
+      title: title, opening: custom?.opening ?? NSRect(origin: .zero, size: size),
+      minimum: name == nil ? nil : (custom ?? ExactWindow.primary).minimum, canMinimize: !settings)
     if settings {
       win.tabbingMode = .disallowed
       win.collectionBehavior.insert(.fullScreenNone)
       win.standardWindowButton(.zoomButton)?.isEnabled = false
-      if let saved = lastSettings, saved.epoch == epoch, saved.root == url {
-        startURL = saved.pane
-        frame = saved.frame
-      }
     }
-    if named {
+    var frame = win.frame
+    var startURL = url
+    if settings, let saved = lastSettings, saved.epoch == epoch, saved.root == url {
+      startURL = saved.pane
+      frame = saved.frame
+    }
+    if name != nil {
       // setFrame bypasses AppKit's minimum for an inherited or restored frame.
       let minimum = win.minSize
       frame.size.width = max(frame.width, minimum.width)
@@ -278,7 +279,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     win.initialFirstResponder = view
     _ = register(win, sessionId: sessionId)
     requests[sessionId] = (targetId, url, epoch)
-    MainActor.assumeIsolated { installMacWorkspace(win, view) }
+    installMacWorkspace(win, view)
     view.bootIfNeeded()
     if windows[sessionId] != nil && !ExactWindow.headless {
       win.makeKeyAndOrderFront(nil)
@@ -321,3 +322,5 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
 
   var liveCount: Int { windows.count }
 }
+
+private func macNamedWindowSize(_: some StringProtocol) -> ExactWindow.Dimensions? { nil }

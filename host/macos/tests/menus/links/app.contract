@@ -19,8 +19,11 @@ component Links:
           text "Configure"
         link href="/preferences" target="_blank" width=160 height=40 testId="fresh":
           text "New window"
-        link href="/preferences" target="compose" width=160 height=40 testId="compose":
-          text "Compose"
+        box display="flex":
+          link href="/preferences" target="compose" width=160 height=40 testId="compose":
+            text "Compose"
+          link href="/preferences" target="\u{301}note" width=160 height=40 testId="note":
+            text "Quick note"
         link href="/privacy" target="settings" width=160 height=40 testId="privacy":
           text "Edit privacy"
         button -exact-menu="dock" aria-label="Pin" press=pin:

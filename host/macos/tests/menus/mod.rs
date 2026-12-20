@@ -258,12 +258,35 @@ fn a_title_selects_tooltips_independently_of_menus() {
 #[test]
 fn links_select_window_support_only_when_the_target_can_open_a_window() {
     use exact_macos::{build::select_for_plan, MacosAppConfig};
-    let app = include_str!("links/app.contract");
     let config = MacosAppConfig::defaults_for("Links");
-    let plain = app
-        .replace(r#" target="_blank""#, "")
-        .replace(r#" target="compose""#, "")
-        .replace(r#" target="settings""#, "");
+    let check = |href, target, shortcut, field, windows| {
+        let plan = contract::compile(&format!(
+            r#"routes nav:
+  home "/"
+  preferences "/preferences"
+
+type WindowState = {{ {field}: string }}
+component Links:
+  resource page = exactPage() as shape WindowState
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=`${{top(nav).id}}` navigate=follow:
+      link href="{href}"{target} aria-keyshortcuts="{shortcut}":
+        text page.{field}
+"#
+        ))
+        .unwrap();
+        assert!(plan.route_windows.is_empty());
+        let selected = select_for_plan(&plan, &config, true);
+        assert_eq!(selected.multi_window, windows, "{href}{target} {shortcut}");
+        let (header, _) = exact_macos::links::emit_links(&selected);
+        assert_eq!(
+            header.contains("exact_app_for_window("),
+            windows && field == "name",
+            "{href}{target} {shortcut} reading {field}"
+        );
+    };
     let local = "/preferences";
     for (href, target, windows) in [
         (local, "", true),
@@ -283,39 +306,15 @@ fn links_select_window_support_only_when_the_target_can_open_a_window() {
         (local, r#" window="auto""#, true),
         ("https://example.org/", r#" target="_blank""#, false),
     ] {
-        let source = plain
-            .replacen(r#"href="/preferences""#, &format!(r#"href="{href}""#), 1)
-            .replacen(
-                " aria-keyshortcuts",
-                &format!("{target} aria-keyshortcuts"),
-                1,
-            );
-        let plan = contract::compile(&source).unwrap();
-        assert!(plan.route_windows.is_empty());
-        let selected = select_for_plan(&plan, &config, true);
-        assert_eq!(selected.multi_window, windows, "{href} {target:?}");
-        let (header, _) = exact_macos::links::emit_links(&selected);
-        assert_eq!(header.contains("exact_app_for_window("), windows);
+        check(href, target, "Meta+,", "name", windows);
     }
-    let no_names = app
-        .replace("name: string", "platform: string")
-        .replace("page.name", "page.platform");
-    let plan = contract::compile(&no_names).unwrap();
-    let selected = select_for_plan(&plan, &config, true);
-    assert!(selected.multi_window);
-    let (header, _) = exact_macos::links::emit_links(&selected);
-    assert!(!header.contains("exact_app_for_window("));
+    check(local, r#" target="settings""#, "Meta+,", "platform", true);
     for (shortcut, windows) in [
         ("Meta+P", false),
         ("Meta+Shift+,", false),
         ("Meta+P Command+Comma", true),
     ] {
-        let plan = contract::compile(&plain.replace("Meta+,", shortcut)).unwrap();
-        assert_eq!(
-            select_for_plan(&plan, &config, true).multi_window,
-            windows,
-            "{shortcut}"
-        );
+        check(local, "", shortcut, "name", windows);
     }
 }
 

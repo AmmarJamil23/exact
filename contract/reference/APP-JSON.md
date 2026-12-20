@@ -343,7 +343,8 @@ Do not edit the four `toolchain` keys by hand.
 All four dimensions in `host.macos.window` measure the content area in points. A standard title bar takes additional space above it.
 
 - `width` and `height` set the main window's opening size. They default to 900 by 640.
-- `minWidth` and `minHeight` set the minimum size for the main window and windows opened by name, including Settings. They default to 320 by 240.
+- `minWidth` and `minHeight` set the default minimum for the main window and windows opened by name. They default to 320 by 240.
+- Under `named`, give a secondary window all four dimensions to override its opening size and minimum. Use its link target as the key. For example, `"named": { "settings": { "width": 540, "height": 560, "minWidth": 540, "minHeight": 520 } }` lets Settings open narrower than the main window. Reusing a window preserves its size. A saved Settings frame takes precedence over the opening size, subject to the minimum.
 
 Each dimension must be positive. The minimum width and height cannot exceed the corresponding opening dimensions.
 

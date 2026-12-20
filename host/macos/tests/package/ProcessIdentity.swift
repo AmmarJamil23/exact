@@ -24,7 +24,7 @@ extension ExactMacAppDelegate {
     let plan = Data(referencing: bundledPlan!)
     let second = SessionView(
       planData: plan, startURL: "/", frame: first.frame, sessionId: 2, isPrimary: false)
-    let other = ExactWindow(title: "Second", contentRect: first.frame, style: .titled, named: false)
+    let other = ExactWindow(title: "Second", opening: first.frame, minimum: nil)
     other.contentView = second
     other.sessionView = second
     second.bootIfNeeded()
