@@ -122,15 +122,16 @@ async function staticArchiveFixture(check) {
     const swiftPackages = [{ url: 'https://fixture.invalid/vendor.git', exactVersion: '1.0.0', products: ['Vendor'] }];
     writeFileSync(join(dir, 'Package.resolved'), JSON.stringify({ version: 3, pins: [{ identity: 'vendor', location: swiftPackages[0].url,
       state: { version: '1.0.0', revision: 'a'.repeat(40) } }] }));
-    let manifest;
+    let manifest, scratch;
     swift = spyOn(appleToolchain, 'spawnSync').mockImplementation((command, args, opts) => {
+      if (args.includes('--scratch-path')) scratch = args[args.indexOf('--scratch-path') + 1];
       if (command === 'swift') manifest = readFileSync(join(opts.cwd, 'Package.swift'), 'utf8');
       return { status: 0, stdout: args.includes('--show-bin-path') ? `${bin}\n` : '', stderr: '' };
     });
     const place = (destination, packages = []) => packageCompiler({
       app: { dir, target: dir, manifest: { host: { ios: { swiftPackages } } } }, packages, extensions: {},
       packageDir: destination, packageTargets: new Map([[destination, ['iphonesimulator', ['-target', 'arm64-apple-ios17.0-simulator']]]]),
-      packageCopies: packages.map(() => []), seam: join(dir, 'Package.resolved'), packagesRoot: dir, swiftc: 'fixture', ios: true }).place(destination);
+      packageCopies: packages.map(() => []), seam: join(dir, 'Package.resolved'), packagesRoot: dir, swiftc: 'fixture', ios: true }).place(destination).then(() => scratch);
     await place(join(dir, 'modules'));
     const [, encodedFlags] = manifest.match(/linkerSettings: \[\.unsafeFlags\((.*)\)\]\)\]\)$/m);
     const flags = JSON.parse(encodedFlags);
@@ -146,7 +147,7 @@ test('SwiftPM force-loads its copies of static binary targets', async () => stat
 
 test('a changed SwiftPM product rebuilds only implementations that link it (#1612)', () =>
   staticArchiveFixture(async ({ dir, product, place, swiftPackages }) => {
-    const packages = [{ module: 'Plain' }, { module: 'Consumer', swiftPackages }];
+    const packages = [{ module: 'Plain' }, { module: 'Consumer', swiftPackages, swiftPackagesSource: join(dir, 'apple', 'exact.json') }];
     const jobs = [];
     const compiler = spyOn(appleToolchain, 'spawn').mockImplementation((_, args) => {
       for (const flag of ['-o', '-emit-tbd-path', '-emit-module-path']) {
@@ -158,13 +159,18 @@ test('a changed SwiftPM product rebuilds only implementations that link it (#161
       return child;
     });
     try {
-      await place(join(dir, 'cold'), packages);
+      const cold = await place(join(dir, 'cold'), packages);
       expect(jobs).toHaveLength(5);
       jobs.length = 0;
+      packages[1].swiftPackagesSource = join(dir, 'installed', 'apple', 'exact.json');
+      expect(await place(join(dir, 'moved'), packages)).toBe(cold);
+      expect(jobs).toHaveLength(0);
       writeFileSync(product, 'new SDK');
       const warm = join(dir, 'warm');
       await place(warm, packages);
       expect(jobs).toEqual(['Consumer.o', 'Consumer.dylib'].map(name => join(warm, name)));
+      swiftPackages[0].products.push('Another');
+      expect(await place(join(dir, 'expanded'), packages)).not.toBe(cold);
     } finally { compiler.mockRestore(); }
   }));
 

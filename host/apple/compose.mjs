@@ -988,9 +988,10 @@ function buildSwiftDependencies({ app, graph, declarations, traitChecks, compile
     '-Xlinker', '-headerpad_max_install_names'];
   const output = resolve(directory, `lib${name}.dylib`);
   const locked = assertSwiftLock(app, graph);
-  // Invocation-private module-cache paths do not identify the app's dependency build.
+  // A declaration's source names the manifest in diagnostics. A local package's path and digest remain build inputs.
+  const inputs = rows => rows.map(({ source, ...input }) => input);
   const options = args => args.map(arg => isAbsolute(arg) ? '<path>' : arg);
-  const key = createHash('sha256').update(JSON.stringify([graph, declarations, name, options(compile), options(link), sdkName])).digest('hex').slice(0, 20);
+  const key = createHash('sha256').update(JSON.stringify([inputs(graph), inputs(declarations), name, options(compile), options(link), sdkName])).digest('hex').slice(0, 20);
   const dir = resolve(swiftRoot(app), key), sourceDir = resolve(dir, 'Sources');
   mkdirSync(sourceDir, { recursive: true });
   const source = resolve(sourceDir, 'Dependencies.swift'), content = 'public enum ExactSwiftDependencies {}\n';
