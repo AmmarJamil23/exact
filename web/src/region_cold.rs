@@ -220,20 +220,12 @@ pub(super) fn attach_stack(
 }
 
 fn ancestors(plan: &Plan, index: usize) -> Vec<usize> {
-    let row = &plan.routes[index];
-    let mut next = if row.notfound {
-        plan.routes
-            .iter()
-            .position(|r| !r.notfound && r.parent.is_none())
-    } else {
-        row.parent.map(|id| id.0 as usize)
-    };
-    let mut chain = Vec::new();
-    while let Some(i) = next {
-        chain.push(i);
-        next = plan.routes[i].parent.map(|id| id.0 as usize);
+    if plan.routes[index].notfound {
+        return crate::routes::first_root(plan).into_iter().collect();
     }
-    chain
+    let parent = crate::routes::stack_parent(plan);
+    let next = |i: usize| parent(&plan.routes[i]).map(|id| id as usize);
+    std::iter::successors(next(index), |&i| next(i)).collect()
 }
 
 fn captured(plan: &Plan, index: usize) -> bool {
@@ -257,10 +249,11 @@ pub(super) fn capture(plan: &Plan) -> Result<String, String> {
     let mut script = format!("const scopeKey={};", resource::quote(&key));
     let tabs = expanded(plan);
     if tabs {
+        let parent = crate::routes::stack_parent(plan);
         let roots: Vec<_> = plan
             .routes
             .iter()
-            .filter(|r| !r.notfound && r.parent.is_none())
+            .filter(|r| !r.notfound && parent(r).is_none())
             .map(|r| {
                 (
                     plan.str(r.name),
