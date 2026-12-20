@@ -1,0 +1,72 @@
+# Test each product checkout without this workflow in its tree.
+name: Check the child timer scopes
+on:
+  push:
+    branches: [checks/child-timer-scope-056e3a]
+    paths: [.github/workflows/check-issue-fixes.yml]
+permissions: {}
+jobs:
+  gate:
+    if: github.repository == 'expo/exact'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 190
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - check: child-timer
+            base: '318e91c83c92a653d2049b53cd9274f67922bf85'
+            base_tree: '5087c4015fb3c05f39da93f537b9f1d29d665c75'
+            product: '87c80e3584665d1544849cf787f7a0a0f30a4dc5'
+            product_tree: '0e555558ea78467fa8fcd48a8615df43b4efc933'
+          - check: free-name-walk
+            base: '551b60b7ef63d3282ef5ed66556f744ce60c6be2'
+            base_tree: '5edf688e8dd99f7b1200b26363b015b11def05b5'
+            product: '9a9ab19fce02a8aee13eafe31b273f720e44e8d9'
+            product_tree: 'd651f4deffff6b03763188d6beae3d1496a47f54'
+    env:
+      HARNESS: a386536628e09f8e253462d8da8861943ea979bf
+      PRODUCT: ${{ matrix.product }}
+      PRODUCT_TREE: ${{ matrix.product_tree }}
+      BASE: ${{ matrix.base }}
+      BASE_TREE: ${{ matrix.base_tree }}
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Read the pinned recipe
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          git fetch -q origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          mkdir "$RUNNER_TEMP/receipts"
+          git log -1 --format='%H %T %s' FETCH_HEAD >"$RUNNER_TEMP/receipts/recipe.txt"
+          git fetch -q origin "$HARNESS"
+          test "$(git rev-parse FETCH_HEAD)" = "$HARNESS"
+          git show FETCH_HEAD:.github/field-review/gate.sh >"$RUNNER_TEMP/check.sh"
+          git log -1 --format='%H %T' FETCH_HEAD >"$RUNNER_TEMP/receipts/harness.txt"
+          sha256sum "$RUNNER_TEMP/check.sh" >>"$RUNNER_TEMP/receipts/harness.txt"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Prepare the Linux build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev \
+            spirv-tools mesa-vulkan-drivers vulkan-tools valgrind
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update \
+            --component clippy --component rustfmt --component llvm-tools \
+            --target wasm32-unknown-unknown --target aarch64-linux-android --target aarch64-apple-darwin
+          JAVA_HOME="$JAVA_HOME_21_X64" "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;27.1.12297006" </dev/null
+      - name: Run the cold and warm gates
+        run: bash "$RUNNER_TEMP/check.sh"
+      - name: Keep each verdict
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.check }}-gate
+          path: ${{ runner.temp }}/receipts
+          if-no-files-found: error
+          retention-days: 5
