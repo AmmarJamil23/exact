@@ -12,11 +12,11 @@ type Item = {
 source read(id: string) -> Item:
   url "https://routes.example/items/{id}"
 
-type Access = { signedIn: bool, offline: bool }
+type Access = { signedIn: bool, role: string, offline: bool }
 
 component Stack:
   state mode = "full"
-  state access = Access(signedIn=true, offline=false)
+  state access = Access(signedIn=true, role="reader", offline=false)
   action toggle:
     mode = mode == "full" ? "compact" : "full"
   derive identity = top(nav).name == "item" ? top(nav).params.id : ""
@@ -51,11 +51,12 @@ component Stack:
             text "No cold entry of home fetches it" testId="item-first-5"
             button press=back testId="back":
               text "Back"
-        if (mode == "full" || access.offline) && "item" == e.name && access.signedIn && e.params.id != "hidden":
-          column testId="item-second-view":
-            text "Second stack item view" testId="item-second"
-            text `Second stack view of ${e.params.id}` testId="item-second-id"
-            text "It is drawn by the second branch on the item route" testId="item-second-1"
-            text "It moves with the first into the item module" testId="item-second-2"
-        if !access.offline && (e.name == "item" && "full" != mode):
+        for guest in [access] key=guest.role:
+          if (mode == "full" || access.offline) && "item" == e.name && access.signedIn && e.params.id != "hidden" && guest.role == "reader":
+            column testId="item-second-view":
+              text "Second stack item view" testId="item-second"
+              text `Second stack view of ${e.params.id}` testId="item-second-id"
+              text "It is drawn by the second branch on the item route" testId="item-second-1"
+              text "It moves with the first into the item module" testId="item-second-2"
+        if "reader" == access.role && !access.offline && (e.name == "item" && "full" != mode):
           text "Details hidden" testId="summary"
