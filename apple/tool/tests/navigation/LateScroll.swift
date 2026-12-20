@@ -239,6 +239,18 @@ extension NavigationChecks {
 }
 
 extension SessionView {
+  func listAndHeading(_ text: String, in page: UIView) -> (UIScrollView, UILabel)? {
+    guard
+      let list = views.values.compactMap({ $0 as? UIScrollView }).first(where: {
+        $0.isDescendant(of: page)
+      }),
+      let heading = views.values.compactMap({ $0 as? UILabel }).first(where: {
+        $0.text == text && $0.isDescendant(of: list)
+      })
+    else { return nil }
+    return (list, heading)
+  }
+
   func withZeroScrollView(in controller: UIViewController, check: () -> Void) {
     let scroll = UIScrollView()
     let previous = views.updateValue(scroll, forKey: 0)
@@ -248,5 +260,77 @@ extension SessionView {
       scroll.removeFromSuperview()
     }
     check()
+  }
+}
+
+// The link retains this probe from before the press until the first settled frame.
+final class PanelPush {
+  private let checks: NavigationChecks
+  private let deadline = CACurrentMediaTime() + 7
+  private var frames: [(list: CGFloat, card: CGFloat, heading: CGFloat)] = []
+
+  init(_ checks: NavigationChecks) {
+    self.checks = checks
+  }
+
+  func start() {
+    let link = CADisplayLink(target: self, selector: #selector(sample(_:)))
+    link.add(to: .main, forMode: .common)
+  }
+
+  @objc private func sample(_ link: CADisplayLink) {
+    func finish(_ error: String? = nil) {
+      link.invalidate()
+      if let error { checks.check(false, error) }
+      checks.finish()
+    }
+    guard link.timestamp < deadline else { return finish("panel push did not settle") }
+    if checks.stage == 1 {
+      checks.stage = 2
+      checks.press("Show amount")
+      return
+    }
+    guard let host = checks.host, let nav = host.navigation.values.first,
+      let page = nav.topViewController, let view = page.viewIfLoaded, let window = view.window,
+      nav.viewControllers.count == 3, view.layer.presentation() != nil
+    else {
+      if !frames.isEmpty { finish("panel disappeared during push") }
+      return
+    }
+    guard let snapshot = host.snapshot,
+      let (list, heading) = host.listAndHeading("Amount", in: view),
+      let section = UInt32(exactly: snapshot.parent(snapshot.parent(heading.tag))),
+      let id = snapshot.children(section).last,
+      let card = host.views[id]?.layer ?? host.layers[id]
+    else { return finish("missing panel list, card or heading") }
+    guard let port = list.layer.presentation(), let box = card.presentation(),
+      let title = heading.layer.presentation(), let screen = window.layer.presentation()
+    else { return finish("missing panel presentation") }
+
+    func inset(_ layer: CALayer, in port: CALayer) -> CGFloat {
+      layer.convert(layer.bounds, to: port).minX - port.bounds.minX
+    }
+    let x = inset(port, in: screen)
+    frames.append((x, inset(box, in: port), inset(title, in: port)))
+    guard nav.transitionCoordinator == nil, host.acknowledgement == nil, !host.barsMoving()
+    else { return }
+
+    let cardX = inset(card, in: list.layer)
+    let headingX = inset(heading.layer, in: list.layer)
+    checks.geometry.append([
+      "respectsMinimum": page.viewRespectsSystemMinimumLayoutMargins,
+      "minimum": page.systemMinimumLayoutMargins.leading, "window": screen.bounds.width,
+      "card": cardX, "heading": headingX,
+      "frames": frames.map { [$0.list, $0.card, $0.heading] },
+    ])
+    checks.check(
+      (frames.first?.list ?? 0) > screen.bounds.midX && abs(x - 16) <= 0.5
+        && frames.contains { $0.list < screen.bounds.width && $0.list > x + 1 },
+      "expected to see the panel slide in and settle at its list margin")
+    for (index, frame) in frames.enumerated() {
+      checks.check(abs(frame.card - cardX) <= 0.5, "card moved at frame \(index)")
+      checks.check(abs(frame.heading - headingX) <= 0.5, "heading moved at frame \(index)")
+    }
+    finish()
   }
 }

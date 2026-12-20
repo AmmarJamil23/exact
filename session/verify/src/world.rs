@@ -208,15 +208,7 @@ const ROUNDS: usize = 64;
 impl World {
     /// A world whose calls `answers` answers; with none, a call is an error.
     pub fn new(answers: Option<Box<dyn Answers>>) -> World {
-        World {
-            answers,
-            unanswered: None,
-            kept: BTreeMap::new(),
-            #[cfg(test)]
-            seed_cache_stateful: false,
-            #[cfg(test)]
-            seed_omit_state_key: false,
-        }
+        World { answers, ..World::default() }
     }
 
     pub fn reset(&mut self) {

@@ -864,10 +864,17 @@ fn pushed_list_opens_at_the_top_below_the_bar() -> Result<()> {
         Ok(())
     };
     let list = include_str!("navigation/pushed_list.contract");
-    let inset = list.replace(
-        r#"listStyle="inset-grouped" width="100%""#,
-        r#"listStyle="inset-grouped" margin-left=6 margin-right=16"#,
-    );
+    // The pinned phone's 16 pt minimum matches the fallback. Opt the panel
+    // out on one pass so a late controller report must move both edges.
+    let inset = list
+        .replace(
+            r#"listStyle="inset-grouped" width="100%""#,
+            r#"listStyle="inset-grouped" margin-left=6 margin-right=16"#,
+        )
+        .replace(
+            r#"-exact-respects-system-minimum-layout-margins="true""#,
+            r#"-exact-respects-system-minimum-layout-margins="false""#,
+        );
     for (name, source, start) in [
         ("pushed-list", list, 0.),
         ("pushed-inset", inset.as_str(), 6.),
@@ -876,6 +883,11 @@ fn pushed_list_opens_at_the_top_below_the_bar() -> Result<()> {
             let card = &row["geometry"][1];
             assert!(card["nativeCard"].is_number(), "{row}");
             assert_eq!(card["listStart"].as_f64(), Some(start), "{row}");
+            let panel = &row["geometry"][2];
+            assert_eq!(panel["respectsMinimum"], start == 0., "{row}");
+            if start != 0. {
+                assert_eq!(panel["card"].as_f64(), Some(0.), "{row}");
+            }
             check(row)
         })?;
     }
