@@ -6,10 +6,12 @@ import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { captureWebProducts, cargoContractReads, changedContractReads, containsPath, contractReadReceipt, firstSegmentUnder, loopWebDist, privateNativeBuild, privateWebBuild, siteSourceMap, WEB_OUTPUT_MARK, webOutputRefusal } from './web-build.mjs';
+import { captureMacHelper } from '../host/apple/assets.mjs';
+import { signNativeCode } from '../host/apple/bundle.mjs';
 import { appleArtifacts } from '../host/apple/build.mjs';
 import { buildFirst, failureSummary, nativeBuild, planOverride } from './agent-build.mjs';
 import { oneScheme, webBuildFailure } from './app-cli.mjs';
-import { BESIDE_APP_MARKER, generatedPin } from './app-shells.mjs';
+import { BESIDE_APP_MARKER, bakeTargets, generatedPin } from './app-shells.mjs';
 import { linkedBakeDir } from './linked-plan.mjs';
 import { bakeTarget, buildBake, pendingBuildInputs, resolveApp } from './app.mjs';
 import { pinned } from './test-workspace.mjs';
@@ -403,6 +405,96 @@ const hostCrate = target => ({
     std::fs::write(out.join("compat.json"), r#"${JSON.stringify({ target, inputs: { platform: 'macos', app: 'APP_ID', keys: [], store: { L: '0' } } })}"#.replace("APP_ID", &id)).unwrap();
     std::fs::write(out.join("artifacts.json"), r#"{"version":1,"artifacts":[],"sources":{}}"#).unwrap();
   }`,
+});
+
+test('a Mac companion cannot share Cargo dependency files with the app archive', () => {
+  const root = { id: 'host', targets: [{ name: 'receipt_apple', kind: ['lib'] }] };
+  const data = { name: 'tools', id: 'data', targets: ['mcp', 'libreceipt_apple', 'LibReceipt_Apple'].map(name => ({ name, kind: ['bin'] })) };
+  const graph = { root, metadata: { packages: [data], workspace_members: [data.id] }, roles: new Set([data.id]) };
+  const plan = helper => bakeTargets({ manifest: { rust: { data: { crate: data.name } } } }, graph, 'macos', null, helper);
+  expect(plan('mcp').map(({ unit }) => unit.name)).toEqual(['mcp', 'receipt_apple']);
+  for (const bin of data.targets.slice(1)) expect(() => plan(bin.name)).toThrow(/host.macos.helper.*dependency file/);
+});
+
+test('a Mac companion and its app use the tools from their recorded profile', () => {
+  const root = realpathSync(mkdtempSync(resolve(tmpdir(), 'exact-helper-')));
+  const dir = resolve(root, 'app'), target = 'aarch64-apple-darwin', tool = resolve(root, 'tool.rs');
+  const app = { dir, manifest: {}, workspace: root, target: resolve(dir, 'target'), crate: () => 'receipt-apple' };
+  const bin = resolve(app.target, target, 'debug/mcp'), receipt = resolve(app.target, 'receipt.json');
+  try {
+    mkdirSync(dirname(bin), { recursive: true });
+    writeFileSync(tool, ''); utimesSync(tool, new Date('2026-01-02'), new Date('2026-01-02'));
+    const archive = resolve(dirname(bin), 'libreceipt_apple'), other = resolve(dirname(bin), '../release/libreceipt_apple.d');
+    mkdirSync(dirname(other));
+    writeFileSync(archive + '.d', 'host: tool.rs\n');
+    utimesSync(archive + '.d', 1, 1);
+    writeFileSync(other, 'host: \n');
+    writeFileSync(bin + '.d', 'mcp: \n');
+    const host = {}, binary = { metadata: { host }, inputs: [], missing: [], directories: [] };
+    const products = [{ path: bin }, { path: archive + '.a' }];
+    const save = () => writeFileSync(receipt, JSON.stringify({ target, started: '2026-01-01', build: { binary, products } }));
+    host.helper = 'mcp';
+    save();
+    expect(receiptChanges(receipt, app)).toEqual([tool]);
+    writeFileSync(archive + '.d', 'host: \n');
+    writeFileSync(bin + '.d', 'mcp: tool.rs\n');
+    expect(receiptChanges(receipt, app)).toEqual([tool]);
+    expect(receiptChanges(receipt, app, { retained: true })).toEqual([]);
+    rmSync(bin + '.d');
+    expect(receiptChanges(receipt, app)).toEqual([bin + '.d']);
+    expect(receiptChanges(receipt, app, { retained: true })).toEqual([]);
+    delete host.helper;
+    save();
+    expect(receiptChanges(receipt, app)).toEqual([]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test.skipIf(process.platform !== 'darwin')('a Mac companion comes from the data crate and shares the app build receipt', () => {
+  const dir = pinned(realpathSync(mkdtempSync(resolve(tmpdir(), 'exact-companion-'))));
+  const target = bakeTarget('macos'), host = hostCrate(target);
+  const manifest = { app: { id: 'test.receipt', name: 'Receipt' }, rust: { data: { crate: 'mcp', type: 'mcp::Data' } }, host: { macos: {} } };
+  const app = { dir, workspace: dir, target: resolve(dir, 'target'), name: 'receipt', id: manifest.app.id, manifest, crate: () => 'receipt-apple' };
+  const bake = () => buildBake(app, 'macos', target, { profile: 'dev', env: { FIXTURE_APP: app.id, EXACT_UPDATE_TRUST: 'development' } });
+  try {
+    for (const [path, text] of Object.entries({
+      ...host, 'Cargo.toml': host['Cargo.toml'] + '[workspace]\nmembers=["data"]\nexclude=["one","two","other"]\n[dependencies]\nmcp={path="data",default-features=false}\n',
+      ...Object.fromEntries([['one', 'mcp', '1.0.0'], ['two', 'mcp', '2.0.0'], ['other', 'receipt-apple', '0.0.3']].flatMap(([dep, name, version]) => [
+        [`${dep}/Cargo.toml`, `[package]\nname="${name}"\nversion="${version}"\nedition="2021"\n`],
+        [`${dep}/build.rs`, 'fn main(){ std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("value.rs"),env!("CARGO_PKG_VERSION_MAJOR")).unwrap(); }'],
+        [`${dep}/src/lib.rs`, 'pub const VALUE: usize = include!(concat!(env!("OUT_DIR"), "/value.rs"));'],
+      ])),
+      'app.contract': 'component App\n  text "Receipt"\n',
+      'data/Cargo.toml': '[package]\nname="mcp"\nversion="0.1.0"\nedition="2021"\n[lib]\ncrate-type=["rlib","staticlib"]\n[features]\ndefault=["cli"]\ncli=[]\n[dependencies]\nother={path="../other",package="receipt-apple"}\none={path="../one",package="mcp"}\ntwo={path="../two",package="mcp"}\n',
+      'data/build.rs': 'fn main() { std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("mode.rs"), cfg!(feature="cli").to_string()).unwrap(); }',
+      'data/src/lib.rs': 'pub struct Data; pub const CLI: bool = include!(concat!(env!("OUT_DIR"), "/mode.rs"));',
+      'data/src/bin/mcp.rs': 'fn main() { assert!(mcp::CLI); assert_eq!((one::VALUE, two::VALUE, other::VALUE), (1, 2, 0)); println!("ready {}", std::io::stdin().lines().next().unwrap().unwrap()); }',
+    })) {
+      mkdirSync(dirname(resolve(dir, path)), { recursive: true });
+      writeFileSync(resolve(dir, path), text);
+    }
+    const bin = resolve(app.target, target, 'debug/mcp');
+    bake();
+    expect(existsSync(bin)).toBe(false);
+    manifest.host.macos.helper = 'mcp';
+    const receipt = bake();
+    expect(receipt.products.map(p => p.path)).toEqual([bin, resolve(dirname(bin), 'libreceipt_apple.a')]);
+    const inputs = file => receipt.binary.inputs.filter(input => input.path.endsWith('/' + file))
+      .map(input => readFileSync(input.path, 'utf8')).sort();
+    expect(inputs('mode.rs')).toEqual(['false', 'true']);
+    expect(inputs('value.rs')).toEqual(['0', '1', '2']);
+    const bundle = resolve(app.target, 'Receipt.app'), helper = resolve(bundle, 'Contents/Helpers/mcp'), signed = [];
+    captureMacHelper(manifest, receipt, dirname(bin), app.target);
+    signNativeCode(bundle, manifest, app.target, receipt.compat, path => signed.push(path));
+    expect(signed).toEqual([helper]);
+    expect(statSync(helper).mode & 0o777).toBe(0o755);
+    expect(() => signNativeCode(bundle, manifest, app.target, receipt.compat, () => {})).toThrow(/EEXIST/);
+    expect(spawnSync(helper, [], { input: 'ping\n', encoding: 'utf8' }).stdout).toBe('ready ping\n');
+    expect(pendingBuildInputs(receipt)).toEqual([]);
+    writeFileSync(resolve(dir, 'data/src/bin/mcp.rs'), 'fn main() {}');
+    expect(pendingBuildInputs(receipt).some(path => path.endsWith('mcp.rs'))).toBe(true);
+    manifest.host.macos.helper = 'unknown';
+    expect(bake).toThrow(/host.macos.helper/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test.skipIf(process.platform !== 'darwin')('each Apple receipt stays fresh after Cargo builds the other install', () => {

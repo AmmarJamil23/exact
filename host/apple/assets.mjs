@@ -920,6 +920,19 @@ export const resourceIdentities = (appDir, manifest) => new Set(['macos', 'ios']
  *  app.schema.json and the shipped-data recipe list them too (LLP 1168.000 D7.1). */
 export const RESERVED_RESOURCE_ROOTS = new Set(['assets', 'deck', 'gpu', 'fonts', 'strings', 'web', 'apple', 'linux', 'src', 'data', 'modules', 'node_modules', 'target', 'dist']);
 
+export function captureMacHelper(manifest, receipt, cargoLibDir, capture) {
+  const helper = macHelper(manifest);
+  if (helper) captureAppleProduct(receipt, resolve(cargoLibDir, helper), resolve(capture, 'companion'));
+}
+
+export function macHelper(manifest) {
+  const name = manifest.host?.macos?.helper;
+  if (name === undefined) return;
+  if (typeof name !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(name) || !manifest.rust?.data?.crate)
+    throw new Error('host.macos.helper must name a binary target of rust.data.crate');
+  return name;
+}
+
 /** Native files are binary inputs, never plan assets or TypeScript sources:
  *  `host.macos.resources` under the Mac's `Contents`, `host.ios.resources`
  *  (iOS and tvOS) under `IOS_RESOURCE_ROOT`, as resources only. */
@@ -929,6 +942,7 @@ export function nativeResourceMappings(manifest, platform = 'macos') {
   const safe = path => typeof path === 'string' && path.length && !isAbsolute(path)
     && !path.includes('\\') && !path.includes('\0') && path.split('/').every(p => p && p !== '.' && p !== '..');
   const overlap = (a, b) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
+  const helper = mac && macHelper(manifest);
   const reserved = RESERVED_RESOURCE_ROOTS;
   for (const [i, entry] of mappings.entries()) {
     // A root Exact owns says which, and what to name instead (the chat benchmark's `data` was refused unexplained).
@@ -941,6 +955,8 @@ export function nativeResourceMappings(manifest, platform = 'macos') {
       || MAC_RESOURCES_WRITTEN.some(name => overlap(entry.to, `Resources/${name}`))
       || entry.to.split('/').some(p => p.endsWith('.lproj')))
       throw new Error(`${key}.to must name a private path under ${mac ? 'Resources/, Helpers/ or Frameworks/' : 'Resources/'}`);
+    if (helper && overlap(entry.to.toLowerCase(), 'helpers/' + helper.toLowerCase()))
+      throw new Error(`${key}.to overlaps host.macos.helper at Helpers/${helper}`);
     if (mappings.slice(0, i).some(other => overlap(other.from, entry.from) || overlap(other.to, entry.to)))
       throw new Error(`${key} entries must not overlap`);
     if (Object.keys(manifest.typescript?.sources ?? {}).some(name => overlap(name, entry.from)))

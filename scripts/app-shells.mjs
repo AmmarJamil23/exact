@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cargoLibraryTarget } from './cargo-dep-info.mjs';
 import { cargoCheckout, cargoEnvironment, checkoutPathRefusal, lockedMetadata, pathFrom, patchLines, readManifest as readAppManifest } from './app.mjs';
 import { checkoutHead, dependencyTables, pathWithin, useShellCheckout } from './paths.mjs';
 import { baseManifest } from './variants.mjs';
@@ -1446,4 +1447,25 @@ export function bakeSelection(graph, part) {
   if (part && !['gpu','host'].includes(part)) throw new Error(`unknown bake part: ${part}`);
   const gpu = [graph.surface, ...(graph.modules ?? [])];
   return (part === 'gpu' ? gpu : part === 'host' ? [graph.root] : [...gpu,graph.root]).filter(Boolean);
+}
+
+export function bakeTargets(app, graph, kind, part, helper) {
+  const hostBin = kind === 'linux' ? findLinuxBin(app) : null;
+  const selected = bakeSelection(graph, part).map(pkg => {
+    const bins = pkg.targets.filter(t => t.kind.includes('bin'));
+    const unit = pkg.id === graph.root.id && ['linux', 'windows'].includes(kind)
+      ? bins.find(t => t.name === hostBin) ?? bins[0] : cargoLibraryTarget(pkg);
+    if (!unit) throw new Error(`Cargo has no buildable target for ${pkg.name}`);
+    return { pkg, unit };
+  });
+  if (helper) {
+    const pkg = graph.metadata.packages.find(p => p.name === app.manifest.rust.data.crate
+      && graph.metadata.workspace_members.includes(p.id) && graph.roles.has(p.id));
+    const unit = pkg?.targets.find(t => t.name === helper && t.kind.includes('bin'));
+    if (!unit) throw new Error(`host.macos.helper: declare a binary named ${helper} in rust.data.crate`);
+    if (selected.some(lib => helper.toLowerCase() === 'lib' + lib.unit.name.toLowerCase()))
+      throw new Error(`host.macos.helper: choose another binary name. A library overwrites Cargo’s dependency file ${helper}.d`);
+    selected.unshift({ pkg, unit });
+  }
+  return selected;
 }

@@ -231,6 +231,16 @@ export function missingInputChanges(missing, directories) {
   });
 }
 
+// Cargo can link a local crate alongside the same release from a registry or Git.
+// Distinguish only collisions. Keep source URLs and checkout paths out of receipts.
+export function receiptVersions(packages, hash) {
+  const labels = new Map();
+  for (const group of Map.groupBy(packages, p => p.name + '@' + p.version).values()) {
+    if (group.length > 1) for (const p of group) if (p.source) labels.set(p, p.version + '#' + hash(p.source));
+  }
+  return p => labels.get(p) ?? p.version;
+}
+
 /** Capture compiler inputs by bytes, directory membership and the targets written in links. */
 export function buildInputCollector({outputs, nameOf, hashes, replaced}) {
   const inputs = new Map(), absent = new Map(), directories = new Map(), links = new Map();
@@ -848,21 +858,10 @@ export function rawCompilerPaths(text, workspace) {
   const first = text.replace(/\\\r?\n/g, '').split('\n')[0];
   const at = first.indexOf(': ');
   if (at < 0) throw new Error('rustc dep-info has no dependency rule');
-  const paths = []; let word = '', escape = false;
   const dependencies = first.slice(at + 2);
-  // Nearly every rule has no escape in it, and a receipt reads three hundred of them, each twice.
+  // rustc escapes spaces. Other backslashes belong to the path on every host.
   if (!dependencies.includes('\\')) return dependencies.split(/\s+/).filter(Boolean).map(path => joined(workspace, path));
-  for (let index = 0; index < dependencies.length; index++) {
-    const ch = dependencies[index];
-    if (escape) { word += ch; escape = false; }
-    // rustc escapes spaces in dep-info but leaves Windows path separators raw.
-    else if (ch === '\\' && (process.platform !== 'win32' || /[\s#]/.test(dependencies[index + 1] ?? ''))) escape = true;
-    else if (/\s/.test(ch)) { if (word) { paths.push(joined(workspace, word)); word = ''; } }
-    else word += ch;
-  }
-  if (escape) throw new Error('rustc dep-info has a truncated escape');
-  if (word) paths.push(joined(workspace, word));
-  return paths;
+  return dependencies.split(/(?<!\\)\s+/).filter(Boolean).map(path => joined(workspace, path.replaceAll('\\ ', ' ')));
 }
 
 export function compilerPaths(text, workspace) {

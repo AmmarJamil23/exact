@@ -4,7 +4,17 @@ import * as fs from 'node:fs';
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
-import { buildScriptOutput, crateDir, fresh, freshCompiler, generatedBinding, outputRoots, refreshWorkspaceBindings, unitDepInfo, watchedDigest, watchOutput } from './cargo-dep-info.mjs';
+import { buildScriptOutput, receiptVersions, crateDir, fresh, freshCompiler, generatedBinding, outputRoots, refreshWorkspaceBindings, unitDepInfo, watchedDigest, watchOutput } from './cargo-dep-info.mjs';
+
+test('a Mac companion tracks equal releases from different Cargo sources independently', () => {
+  const local = { name: 'tool', version: '1', source: null };
+  const registry = { ...local, source: 'registry' }, git = { ...local, source: 'git' };
+  const other = { ...registry, version: '2' };
+  const labels = packages => packages.map(receiptVersions(packages, source => source.length));
+  assert.deepEqual(labels([local, registry, git, other]), ['1', '1#8', '1#3', '2']);
+  assert.deepEqual(labels([registry, local]), ['1#8', '1']);
+  assert.deepEqual(labels([registry]), ['1']);
+});
 
 function makeCase(fn) {
   const root = mkdtempSync(resolve(tmpdir(), 'exact-dep-info-'));
@@ -41,7 +51,7 @@ test('unitDepInfo keeps crate names starting with lib intact for non-lib-prefixe
       makeCase(root => {
         const profile = resolve(root, 'target/release');
         const executable = mode === 'out-unhashed';
-        const src = resolve(root, executable ? 'src/main.rs' : 'src/lib.rs');
+        const src = resolve(root, executable ? 'src/Team\\Tools #1/main.rs' : 'src/lib.rs');
         const out = resolve(profile, 'build/libfoo/a11ce00000000000/out');
         const hash = mode === 'out-hashed' || mode === 'out-direct' ? '-a11ce00000000000' : '';
         const unitFile = `${stem}${hash}${ext}`;
@@ -52,7 +62,7 @@ test('unitDepInfo keeps crate names starting with lib intact for non-lib-prefixe
         writeFileSync(reported, 'selected-bytes');
         writeFileSync(resolve(out, unitFile), 'selected-bytes');
         const expected = resolve(out, depFile);
-        writeFileSync(expected, `${expected}: ${src}\n`);
+        writeFileSync(expected, `${expected}: ${src.replaceAll(' ', '\\ ')}\n`);
         // Non-lib-prefixed products retain `lib` in the crate name.
         if (!prefix) {
           const decoy = resolve(out, depFile.replace(/^lib/, ''));

@@ -1094,8 +1094,7 @@ export function receiptChanges(receipt, app, { hashed = false, launch, retained 
   }
   // Unsaid, an iOS app's launch is a simulator's, which gives it this environment's `SIMCTL_CHILD_` variables.
   launch ??= build?.compat?.inputs?.platform === 'ios' ? simulatorLaunch() : undefined;
-  // A file edited while the build ran is newer than what it read, though older than the receipt written at its end
-  // (LLP 1116.008 D2): the build's own start bounds it, else (an older receipt) the receipt's time.
+  // An edit during the build can predate the receipt. Use the build's start (LLP 1116.008 D2).
   const since = Math.min(statSync(receipt).mtimeMs, Date.parse(started) || Infinity);
   // A Contract file the build did not compile (one no `use` reaches) is no input of it; a receipt without the list keeps all.
   const { contractSources, watchContractSources } = build?.graph ?? {};
@@ -1108,29 +1107,30 @@ export function receiptChanges(receipt, app, { hashed = false, launch, retained 
   // The Apple crates are read by digest below; every other host's are no input.
   const hosts = otherHosts(app);
   const own = newerThan(since, [app.dir], (path, directory) => hosts(path) || ignored(path, directory) || game(path));
-  // Platform-local modules live under the host crate directory skipped above,
-  // but their separate dylib's sources are absent from the binary receipt.
+  // The receipt omits the separate module dylib's sources under the skipped host directory.
   const platform = target.includes('-ios') ? 'ios' : 'macos';
   own.push(...newerThan(since, [moduleDirectory(app.dir, platform)], skip));
-  // The receipt names what the binary links, not what built it: the Rust
-  // archive's own dep-info also names its build script's (the compiler, the bake).
-  const archive = `lib${app.crate(platform).replace(/-/g, '_')}.d`;
-  let infos = []; try { if (!retained) infos = readdirSync(resolve(app.target, target)).map(p => resolve(app.target, target, p, archive)).filter(existsSync); } catch {}
-  const info = infos.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
-  // It names every source the bake captured (its rerun-if-changed): of the app's own, those the
-  // walk above skips are no input here either (a backend app.ts never imports); one gone still counts.
-  const skipped = path => { const at = resolve(ROOT, path); return within(app.dir, at) && existsSync(at) && skip(at); };
-  // A file the build wrote and then read (a game's generated shells, declarations and baked assets; the GPU dylib it
-  // signs beside Cargo's) postdates the build's start by construction. The receipt records the bytes the host compile
-  // read or the bundle captured (captureAppleProduct): those decide, not its time. Every other input keeps the
-  // build's start as its bound.
   const products = new Map((build?.products ?? []).map(p => [resolve(p.path), p.sha256]));
-  const inputs = new Set([...(info ? depInfoInputs(null, info, app.workspace) : []),
+  // A newer Cargo profile can name different tools. Read the archive and companion the build used.
+  const archive = `lib${app.crate(platform).replace(/-/g, '_')}`, deps = [];
+  const helper = platform === 'macos' && build?.binary?.metadata?.host?.helper;
+  if (!retained) for (const { path, input } of build?.products ?? []) {
+    if (input) continue;
+    if (basename(path) === archive + '.a') deps.push(resolve(dirname(path), archive + '.d'));
+    if (basename(path) === helper) deps.push(path + '.d');
+  }
+  if (!retained && !deps.length) try {
+    const root = resolve(app.target, target);
+    deps.push(...readdirSync(root).map(p => resolve(root, p, archive + '.d')).filter(existsSync));
+  } catch { /* no Cargo output */ }
+  for (const info of deps) if (!existsSync(info)) return [shown(info)];
+  // Skip unrelated app files even when Cargo watched them. A deleted input still counts.
+  const skipped = path => { const at = resolve(ROOT, path); return within(app.dir, at) && existsSync(at) && skip(at); };
+  // Generated shells and signed GPU copies can postdate the build's start. Check their recorded bytes.
+  const inputs = new Set([...deps.flatMap(info => depInfoInputs(null, info, app.workspace)),
     ...(retained ? [] : build?.products ?? []).filter(p => p.input).map(p => resolve(p.path))]);
   const replaced = [...inputs].filter(path => products.has(path) && fileDigest(path) !== products.get(path)).map(shown);
-  // A linked plan's bake ran before Cargo: the dep-info names what it wrote, the receipt's copy of its record
-  // (`linkedInputs`) what it read. Its `inputs.json` is the latest bake's, which may be a later, failed build's.
-  // A receipt without that copy says nothing of what its bake read: the build is stale.
+  // Only the linked plan's own record proves which inputs it read. A later bake can replace inputs.json.
   let baked = [], missing = [], unread = [], directories = build?.watchedDirectories ?? [];
   const outputs = build?.binary?.watchOutputs ?? [app.target];
   if (build?.linkedPlan) {
@@ -1144,7 +1144,7 @@ export function receiptChanges(receipt, app, { hashed = false, launch, retained 
   }
   // Absence recorded by Cargo or the linked bake is unchanged while absent; first creation counts even at an old mtime.
   const absent = new Set([...(build?.binary?.missing ?? []), ...missing]), stillAbsent = path => { const at = resolve(ROOT, path); return absent.has(at) && !existsSync(at); };
-  const tools = info || retained ? [...(info ? depInfoNewer(since, null, info, app.workspace, directories, products, outputs) : []), ...watchedNewer(since, baked, directories, products, outputs)].filter(path => !skipped(path) && !products.has(resolve(ROOT, path)) && !stillAbsent(path)) : [];
+  const tools = deps.length || retained ? [...deps.flatMap(info => depInfoNewer(since, null, info, app.workspace, directories, products, outputs)), ...watchedNewer(since, baked, directories, products, outputs)].filter(path => !skipped(path) && !products.has(resolve(ROOT, path)) && !stillAbsent(path)) : [];
   const recorded = new Map(directories.flatMap(row => row.entries?.map(entry => [resolve(row.path, entry.name), entry]) ?? [[row.path, row]]));
   const newer = own.filter(name => { const path = resolve(ROOT, name), file = recorded.get(path); return !products.has(path) && !(file?.sha256 && sameWatchedFile(path, file)); });
   return [...new Set([...(build?.binary && !hashed ? pendingBuildInputs(build, { launch }) : []), ...newer, ...sourceInputChanges(build?.typescriptSources).filter(path => !products.has(resolve(path))).map(shown), ...tools, ...unread, ...replaced])];

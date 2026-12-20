@@ -958,6 +958,10 @@
             },
             "presenter": {"enum": ["native", "painted"], "description": "Absent: native. Painted builds the app’s <macos-crate>-painted binary as a benchmark carrier; distribution is refused until LLP 1149’s accessibility gate."},
             "icon": {"type": "string", "minLength": 1, "description": "Primary Icon Composer .icon directory, relative to app.json and inside the app. Compiled with the app's catalogs; conflicts with an .appiconset in those catalogs are refused. Absent: use icons."},
+            "helper": {
+              "type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$",
+              "description": "Binary target of rust.data.crate to build with the Mac app and sign at Contents/Helpers/<name>. Update existing client registrations in the app."
+            },
             "resources": {
               "description": "Native-only resource trees, copied under Contents with modes and internal relative symlinks preserved, before the bundle is sealed (a build stamp placed here is inside the seal). Excluded from plan assets and TypeScript capture; changing them requires a new binary. A `from` under a directory Exact owns is refused, as `host.ios.resources`' is. Mach-O code is signed with the bundle; a helper executable needing a hardened-runtime exception names it in the source's grants, as `runtime.allow-jit Helpers/node/bin/node`; the app's own executable takes none (LLP 1069.008 D9).",
               "type": "array",
