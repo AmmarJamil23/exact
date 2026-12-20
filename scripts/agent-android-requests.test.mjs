@@ -95,26 +95,16 @@ test('readerScreenshotReply attaches logical viewport w/h from layout alongside 
 test('samplePoints and compareBox map viewport points through capture after keyboard shrink and system-bar inset', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'exact-android-sample-'));
   try {
-    // 2x screencap of a 390×844 window (780×1688 px):
-    // - status bar: y in [0, 36) pt (blue)
-    // - page viewport: 390×509 pt at capture origin (0, 36)
-    // - focus ring at viewport y in [232, 234.5) => screen y in [268, 270.5) (red)
-    // - white field interior at viewport y in [234.5, 288) => screen y in [270.5, 324) (white)
-    // - page background elsewhere above keyboard (grey), keyboard below y=545 (black)
-    const width = 780, height = 1688, data = Buffer.alloc(width * height * 4);
+    // At 2× the status bar shifts the focus ring from viewport y=232 to row 536.
+    const width = 780, height = 1688, data = Buffer.alloc(width * height * 4, Buffer.from([220, 220, 220, 255]));
     const fill = (y0, y1, rgba) => data.fill(Buffer.from(rgba), y0 * width * 4, y1 * width * 4);
-    fill(0, 72, [0, 0, 255, 255]);
-    fill(72, 1090, [220, 220, 220, 255]);
-    fill(536, 541, [200, 40, 20, 255]);
-    fill(541, 648, [255, 255, 255, 255]);
-    fill(1090, 1688, [16, 16, 16, 255]);
-    const pngBytes = encodePng({ width, height, data });
-
-    const session = capture => ({ host: 'android', async screenshot(path) {
-      writeFileSync(path, pngBytes);
-      return { screenshot: path, device: true, w: 390, h: 509, capture };
-    } });
-
+    fill(0, 72, [0, 0, 255, 255]); // status bar
+    fill(536, 541, [200, 40, 20, 255]); // ring
+    fill(541, 648, [255, 255, 255, 255]); // field
+    fill(1090, height, [16, 16, 16, 255]); // keyboard
+    const screenshot = join(dir, 'window.png');
+    writeFileSync(screenshot, encodePng({ width, height, data }));
+    const session = capture => ({ host: 'android', screenshot: async () => ({ screenshot, device: true, w: 390, h: 509, capture }) });
     const field = session({ x: 0, y: 36, w: 390, h: 844 });
     const got = await samplePoints(field, [[100, 232.75], [100, 240]]);
     expect(got.space).toBe('srgb');
@@ -132,6 +122,8 @@ test('samplePoints and compareBox map viewport points through capture after keyb
     };
     await check(field, 240, 40, 20, 40, 20);
     await check(field, 240, 40.4, 20, 81, 40);
+    // At 125%, the right edge at 129.2 pt is pixel 161.5 and rounds to 162.
+    await check(session({ x: 0, y: 0, w: 624, h: 1350.4 }), 440, 49.2, 20, 62, 25);
     await check(session({ x: 0, y: 480, w: width, h: height }), 97.6, 120, 28.8, 120, 28);
   } finally {
     rmSync(dir, { recursive: true, force: true });

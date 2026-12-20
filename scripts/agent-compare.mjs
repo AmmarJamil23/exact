@@ -540,18 +540,24 @@ export async function samplePoints(s, points, strict = false, box) {
 /** Compare the target's border box on the same point grid as a full-screen reference. */
 export async function compareBox(s, box, path) {
   const { png, w, h, capture } = await viewportPixels(s);
-  if (!(box.w > 0 && box.h > 0 && box.x >= 0 && box.y >= 0 && box.x + box.w <= w && box.y + box.h <= h))
-    throw new Error('the full border box must be visible in the viewport to compare it');
-  const axis = (start, size, pixels, points) => {
-    const first = Math.round(start * pixels / points), end = Math.round((start + size) * pixels / points);
+  const axis = (start, size, limit, inset, points, pixels) => {
+    const { units: [origin, length, bound, shift, extent] } = decimalUnits(start, size, limit, inset, points);
+    if (origin < 0n || length <= 0n || origin + length > bound)
+      throw new Error('the full border box must be visible in the viewport to compare it');
+    // Round decimal edges once. BigInt division would truncate a negative result toward zero.
+    const edge = point => {
+      const biased = (point + shift) * BigInt(pixels) + extent / 2n;
+      return biased < 0n ? -1 : Number(biased / extent);
+    };
+    const first = edge(origin), end = edge(origin + length);
     if (first < 0 || end > pixels) throw new Error('the target falls outside the capture');
     // At 1× the rounded edges can span one fewer pixel than the rounded size.
     const span = end - first, cells = Math.round(size);
     if (!span || !cells || (span < cells && pixels < points)) throw new Error('the capture needs at least one pixel per point of the target');
     return [first, span, Math.min(span, cells)];
   };
-  const [x, width, cols] = axis(box.x + capture.x, box.w, png.width, capture.w);
-  const [y, height, rows] = axis(box.y + capture.y, box.h, png.height, capture.h);
+  const [x, width, cols] = axis(box.x, box.w, w, capture.x, capture.w, png.width);
+  const [y, height, rows] = axis(box.y, box.h, h, capture.y, capture.h, png.height);
   const ref = decodePng(readFileSync(path));
   // Rounding the box to points can change its shape. A reference the exact size of the pixel crop already fits.
   if (ref.width !== width || ref.height !== height) referenceScale(ref, cols, rows);
