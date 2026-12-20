@@ -208,14 +208,16 @@ fn element_attrs(attrs: &[Attr], styles: &Styles<'_>) -> Result<Vec<Attr>, Synta
     if !reachable || rows.is_empty() {
         return Ok(own);
     }
-    let class = match own.iter().find(|a| a.name == "class") {
-        Some(a) if crate::class::validate(&a.value).is_ok() => {
-            resolve_style_item(&a.value, &[], styles)?
-        }
-        _ => Vec::new(),
-    };
+    let class = class_rows(own.iter().find(|a| a.name == "class"), styles)?;
     fold_media_rows(&mut own, rows, &class)?;
     Ok(own)
+}
+
+fn class_rows(class: Option<&Attr>, styles: &Styles<'_>) -> Result<Vec<Attr>, SyntaxError> {
+    let Some(a) = class.filter(|a| crate::class::validate(&a.value).is_ok()) else {
+        return Ok(Vec::new());
+    };
+    resolve_style_item(&a.value, &[], styles)
 }
 
 /// Expand `style=[base, cond ? active : none, chip(active)]` into merged node attributes,
@@ -233,28 +235,23 @@ fn expand_style_list_attrs(attrs: &[Attr], styles: &Styles<'_>) -> Result<Vec<At
     };
 
     // Keep a leading static style as the class, so host looks keep their origin.
-    let leading = match items.first() {
-        Some(Expr::Ident(name, _)) if !explicit.iter().any(|a| a.name == "class") => styles
-            .named
-            .get(name.as_str())
-            .filter(|s| s.params.is_empty()),
-        _ => None,
-    };
-    let static_class = leading.map(|_| Attr {
+    let class = explicit.iter().find(|a| a.name == "class");
+    let leading = matches!(
+        (class, items.first()),
+        (None, Some(Expr::Ident(name, _)))
+            if styles.named.get(name.as_str()).is_some_and(|s| s.params.is_empty())
+    );
+    let static_class = leading.then(|| Attr {
         name: "class".into(),
         value: items[0].clone(),
         span: style_attr.span,
         written: true,
     });
-    let rest = &items[usize::from(leading.is_some())..];
+    let rest = &items[usize::from(leading)..];
     if rest.is_empty() {
         return Ok(static_class.into_iter().chain(explicit).collect());
     }
-    let base = if leading.is_some() {
-        resolve_style_item(&items[0], &[], styles)?
-    } else {
-        Vec::new()
-    };
+    let base = class_rows(static_class.as_ref().or(class), styles)?;
     let mut prior = base.clone();
     for item in rest {
         prior = merge_attrs(&prior, &resolve_style_item(item, &prior, styles)?);

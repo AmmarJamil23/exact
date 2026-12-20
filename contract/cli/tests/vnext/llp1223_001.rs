@@ -1244,6 +1244,7 @@ component App:
       text("card", class=Card, testId="card")
       text("choice", style=[Base, active ? Wide : none], testId="choice")
       text("argument", style=[Base, !active ? none : wide(0.9)], testId="argument")
+      text("mixed", class=(active ? Base : none), style=[Wide], testId="mixed")
       text("named", class=Card, testId="named"):
         @media (max-width: 599px):
           opacity=0.5
@@ -1267,7 +1268,7 @@ component App:
         (400.0, 0.2, 0.5),
     ] {
         r.set_viewport(width, 800.0).unwrap();
-        for id in ["card", "choice", "argument"] {
+        for id in ["card", "choice", "argument", "mixed"] {
             assert_eq!(opacity(&r, id), card, "{id} at {width}");
         }
         let named = if width < 600.0 { narrow } else { card };
