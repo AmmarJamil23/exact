@@ -20,8 +20,10 @@ extension ExactMacAppDelegate {
     }
 
     var values = [read(first), read(first, refresh: true)]
+    // The single-window app drops the delegate’s plan after boot.
+    let plan = Data(referencing: bundledPlan!)
     let second = SessionView(
-      planData: planData, startURL: "/", frame: first.frame, sessionId: 2, isPrimary: false)
+      planData: plan, startURL: "/", frame: first.frame, sessionId: 2, isPrimary: false)
     let other = ExactWindow(title: "Second", contentRect: first.frame, style: .titled, named: false)
     other.contentView = second
     other.sessionView = second
@@ -33,7 +35,7 @@ extension ExactMacAppDelegate {
     precondition(original != nil)
     first.callsStorage = nil
     precondition(original == nil)
-    precondition(startMacCalls(first, planData))
+    precondition(startMacCalls(first, plan))
     values.append(read(first, refresh: true))
     try! JSONEncoder().encode(values).write(to: URL(fileURLWithPath: "identity.json"))
     second.teardownForTermination()
