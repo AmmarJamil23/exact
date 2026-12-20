@@ -215,7 +215,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     }
   }
 
-  func openAuxiliaryWindow(
+  @MainActor func openAuxiliaryWindow(
     planData: Data, url: String, title: String, size: NSSize, targetId: String? = nil,
     reuse: Bool, epoch: UInt64
   ) -> ExactWindow {
@@ -233,10 +233,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
           }
           if opened { host.take() }
         }
-        if !ExactWindow.headless {
-          existing.makeKeyAndOrderFront(nil)
-          NSApp.activate(ignoringOtherApps: true)
-        }
+        showMacWindow(existing)
         return existing
       }
     }
@@ -283,9 +280,10 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     win.initialFirstResponder = view
     _ = register(win, sessionId: sessionId)
     requests[sessionId] = (targetId, url, epoch)
-    MainActor.assumeIsolated { installMacWorkspace(win, view) }
+    installMacWorkspace(win, view)
     view.bootIfNeeded()
     if windows[sessionId] != nil && !ExactWindow.headless {
+      refreshMacDock()
       win.makeKeyAndOrderFront(nil)
     }
     return win
@@ -313,6 +311,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     if let pair = windows.first(where: { $0.value === win }) {
       windows.removeValue(forKey: pair.key)
       requests.removeValue(forKey: pair.key)
+      refreshMacDock()
     }
   }
 
