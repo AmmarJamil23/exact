@@ -63,7 +63,8 @@ extension ExactMacAppDelegate {
     NSLog("Checking saved frame %@", NSStringFromRect(saved))
     window.performClose(nil)
     check("settings only", 1, hidden: true)
-    let panel = NSPanel(contentRect: NSRect(x: 100, y: 100, width: 200, height: 120),
+    let panel = NSPanel(
+      contentRect: NSRect(x: 100, y: 100, width: 200, height: 120),
       styleMask: [.titled, .utilityWindow], backing: .buffered, defer: false)
     panel.hidesOnDeactivate = false
     panel.orderFront(nil)
@@ -94,18 +95,34 @@ extension ExactMacAppDelegate {
     }
     document.close()
     check("last document closed", 0, hidden: true)
-    guard let menus = host.menuHostStorage as? MacMenuHost,
-      let status = menus.statusStorage as? MacStatusItems,
-      let button = status.items[find("tray")]?.button,
-      let content = host.views[find("panel")]
-    else { fatalError("missing status popover") }
-    button.performClick(nil)
-    until("status popover") {
-      guard let owner = content.window else { return false }
-      return owner !== window && owner.isVisible
+    // Return to AppKit for the change to accessory and the status item relayout.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+      guard let menus = host.menuHostStorage as? MacMenuHost,
+        let status = menus.statusStorage as? MacStatusItems,
+        let item = status.items[find("tray")], item.menu == nil, let button = item.button,
+        let dialogs = host.dialogHostStorage as? MacDialogHost
+      else { fatalError("missing status popover") }
+      until("status button layout") {
+        guard let owner = button.window, owner.isVisible, let screen = owner.screen else {
+          return false
+        }
+        return owner.frame.minX > screen.frame.minX && owner.frame.maxX < screen.frame.maxX
+          && owner.frame.maxY == screen.frame.maxY && !button.visibleRect.isEmpty
+      }
+      let id = find("panel")
+      NSLog(
+        "Checking status button enabled %d, app active %d", button.isEnabled ? 1 : 0,
+        NSApp.isActive ? 1 : 0)
+      button.performClick(nil)
+      NSLog("Checking dialog opened %d", dialogs.openDialogIds.contains(id) ? 1 : 0)
+      until("status popover") {
+        guard let owner = host.views[id]?.window else { return false }
+        return owner !== window && owner.isVisible
+      }
+      check("popover only", 0, hidden: true)
+      precondition(dialogs.openDialogIds.contains(id) && !window.isVisible)
+      precondition(FileManager.default.createFile(atPath: "checked", contents: nil))
+      exit(EXIT_SUCCESS)
     }
-    check("popover only", 0, hidden: true)
-    precondition(FileManager.default.createFile(atPath: "checked", contents: nil))
-    exit(EXIT_SUCCESS)
   }
 }

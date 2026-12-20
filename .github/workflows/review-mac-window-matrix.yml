@@ -19,7 +19,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
       BASE: a5040cd000ace49a03f5155b2e67ac285a8ee6bb
-      HEAD: d4b91609bbe552a6ae5bed755bc7f91d62836662
+      HEAD: cc52ee9a3ea8b1436a63e3f788a663abc01c343d
     steps:
       - name: Verify the host and fixture inputs
         run: |
@@ -44,6 +44,7 @@ jobs:
       - name: Exercise the status app in AppKit on both revisions
         run: |
           set -eu
+          failed=0
           for version in "$HEAD" "$BASE"; do
             git checkout -q --detach "$version"
             test "$(git rev-parse HEAD)" = "$version"
@@ -60,7 +61,8 @@ jobs:
             fi
             for policy in $policies; do
               echo "Checking $policy on $version"
-              WINDOW_POLICY="$policy" cargo test --locked -p exact-macos --test appkit_hardware -- --ignored --nocapture --exact menu_window_matrix
+              WINDOW_POLICY="$policy" cargo test --locked -p exact-macos --test appkit_hardware -- --ignored --nocapture --exact menu_window_matrix || failed=1
             done
             git restore host/macos/tests/appkit_hardware.rs
           done
+          exit "$failed"
