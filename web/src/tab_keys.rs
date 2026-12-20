@@ -32,9 +32,11 @@ pub(crate) fn select(plan: &Plan) -> Selection {
     let mut failures = vec![None; guarded.regions.len()];
     for (id, node) in plan.nodes.iter().enumerate() {
         let role = props::binding(plan, id, PropId::AccessibilityRole);
-        let button = node.node_type == NodeType::Control as u8
-            || node.node_type == NodeType::Pressable as u8;
-        if (role.is_none() && !button) || !crate::regions::included(&guarded, node.parent, node.arm)
+        let member = node.node_type == NodeType::Control as u8
+            || node.node_type == NodeType::Pressable as u8
+            || node.node_type == NodeType::Text as u8
+                && props::binding(plan, id, PropId::Href).is_some();
+        if (role.is_none() && !member) || !crate::regions::included(&guarded, node.parent, node.arm)
         {
             continue;
         }
@@ -63,7 +65,7 @@ pub(crate) fn select(plan: &Plan) -> Selection {
                 authored.insert(id as u32);
             }
             lists.insert(id as u32, roles);
-        } else if button {
+        } else if member {
             members.push((id, roles, handles_keys));
         }
     }
@@ -100,27 +102,22 @@ pub(crate) fn select(plan: &Plan) -> Selection {
             }
         }
     }
-    let mut script = None;
-    for (id, groups) in lists {
-        if authored.contains(&id) {
-            continue;
-        }
-        if roving.contains(&id) {
-            script = Some(Script::Roving);
-            break;
-        }
-        if groups.contains("tablist") {
-            script = Some(if authored.is_empty() {
-                Script::Tabs
-            } else {
-                Script::Guarded
-            });
-        }
+    let script = if !roving.is_subset(&authored) {
+        Script::Roving
+    } else if !lists
+        .iter()
+        .any(|(id, groups)| groups.contains("tablist") && !authored.contains(id))
+    {
+        return Selection::default();
+    } else if authored.is_empty() {
+        Script::Tabs
+    } else {
+        Script::Guarded
+    };
+    Selection {
+        script: Some(script),
+        authored,
     }
-    if script.is_none() {
-        authored.clear();
-    }
-    Selection { script, authored }
 }
 
 pub(crate) fn select_arms(plan: &Plan, arms: BTreeMap<u32, usize>) -> Selection {

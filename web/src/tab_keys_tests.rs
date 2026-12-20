@@ -26,32 +26,31 @@ fn select_detects_unauthored_and_authored_tablists() {
 
 #[test]
 fn recovery_is_selected_by_the_group_that_can_lose_its_stop() {
+    let roving = Some(Script::Roving);
     let cases = [
         (
             "tablist",
             r#"button "One" role="tab" disabled=gone"#,
-            Some(Script::Roving),
+            roving,
         ),
         (
             "tablist",
             "if !gone:\n        button \"One\" role=\"tab\"",
-            Some(Script::Roving),
+            roving,
         ),
         (
             "toolbar",
             r#"button "One" tabindex=(gone ? -1 : 0)"#,
-            Some(Script::Roving),
+            roving,
         ),
         ("toolbar", r#"button "One""#, None),
-        (
-            "radiogroup",
-            r#"button "One" role="radio""#,
-            Some(Script::Roving),
-        ),
+        ("radiogroup", r#"button "One" role="radio""#, roving),
+        ("menu", "button \"Open\"\n      button \"Save\"", roving),
+        ("menu", r#"text "Label""#, None),
         (
             "menu",
-            "button \"Open\"\n      button \"Save\"",
-            Some(Script::Roving),
+            "text:\n        text \"Help\" href=\"https://example.com\"",
+            roving,
         ),
         ("group", r#"button "One" disabled=gone tabindex=0"#, None),
     ];
