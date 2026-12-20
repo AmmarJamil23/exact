@@ -584,10 +584,17 @@ mod tests {
 
     #[test]
     fn record_defaults_respect_refinements_without_a_constructor() {
+        use contract_syntax::scope::{rescope, Kind, Scope};
+
+        let mut scope = Scope::default();
+        scope
+            .names
+            .insert((Kind::Call, "Note".into()), "Note__archive".into());
         for field in ["number where 0..10 = 11", r#"string where !isEmpty = """#] {
             let src =
                 format!("type Note = {{ n: {field} }}\ncomponent App:\n  view:\n    text \"ok\"\n");
-            let file = contract_syntax::parse(&src).unwrap();
+            let mut file = contract_syntax::parse(&src).unwrap();
+            rescope(&mut file, &scope).unwrap();
             let error = crate::check(&file, |_| false).err().expect(field);
             assert_eq!(error.id, "type-refinement-violated");
             assert_eq!(error.span.col, src.rfind("= ").unwrap() as u32 + 3);

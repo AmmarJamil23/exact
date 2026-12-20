@@ -675,30 +675,17 @@ impl<'a> Rewriter<'a> {
             vn.chrome.insert(comp, ch);
         }
         for r in &mut vn.refinements {
-            match &mut r.target {
-                crate::ast::vnext::RefinementTarget::ShapeField { shape, .. } => {
-                    if let Some(to) = self.scope.get(Kind::Call, shape) {
-                        *shape = to.to_owned();
-                    }
-                }
-                crate::ast::vnext::RefinementTarget::FnParam { func, .. }
-                | crate::ast::vnext::RefinementTarget::FnRet { func } => {
-                    if let Some(to) = self.scope.get(Kind::Call, func) {
-                        *func = to.to_owned();
-                    }
-                }
-                crate::ast::vnext::RefinementTarget::Prop { component, .. }
-                | crate::ast::vnext::RefinementTarget::State { component, .. }
-                | crate::ast::vnext::RefinementTarget::ActionParam { component, .. } => {
-                    if let Some(to) = self.scope.get(Kind::Component, component) {
-                        *component = to.to_owned();
-                    }
-                }
-                crate::ast::vnext::RefinementTarget::Data { name } => {
-                    if let Some(to) = self.scope.get(Kind::Call, name) {
-                        *name = to.to_owned();
-                    }
-                }
+            use crate::ast::vnext::RefinementTarget::*;
+            let (kind, name) = match &mut r.target {
+                ShapeField { shape, .. } => (Kind::Call, shape),
+                FnParam { func, .. } | FnRet { func } => (Kind::Call, func),
+                Data { name } => (Kind::Call, name),
+                Prop { component, .. }
+                | State { component, .. }
+                | ActionParam { component, .. } => (Kind::Component, component),
+            };
+            if let Some(to) = self.scope.get(kind, name) {
+                to.clone_into(name);
             }
         }
         for d in &mut vn.data_decls {
