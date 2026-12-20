@@ -66,6 +66,22 @@ pub struct GestureDsl {
     pub relations: Vec<DslRelation>,
 }
 
+impl GestureDsl {
+    pub(super) fn shares_transform(&self, i: usize) -> bool {
+        self.relations.iter().any(|rel| {
+            let other = match *rel {
+                DslRelation::Simultaneous(a, b) if a == i => b,
+                DslRelation::Simultaneous(a, b) if b == i => a,
+                _ => return false,
+            };
+            matches!(
+                self.clauses.get(other),
+                Some(GestureClause::Program(GestureProgram::TransformPair(_)))
+            )
+        })
+    }
+}
+
 /// Parses and validates a declarative `gesture="..."` string (`LLP 1215.002` D1).
 ///
 /// Clauses are separated by `;` (or top-level commas outside parentheses).
@@ -81,7 +97,16 @@ pub struct GestureDsl {
 /// - `rotate([min-deg=5] [, scroll=...])`
 /// - Combinators: `simultaneous(i, j)`, `exclusive(i, j)`, `sequence(i, j [, gap=0.25])`,
 ///   `require-failure(i, j)`.
-pub fn parse_gesture_dsl<'a>(input: &'a str) -> Result<GestureDsl, GestureError> {
+pub fn parse_gesture_dsl(input: &str) -> Result<GestureDsl, GestureError> {
+    let parsed = parse_clauses(input)?;
+    if !parsed.relations.is_empty() {
+        // Validate combinators against the same recognizer groups the runtime installs.
+        super::GestureRuntime::new().register_clauses(1, &parsed)?;
+    }
+    Ok(parsed)
+}
+
+pub(super) fn parse_clauses<'a>(input: &'a str) -> Result<GestureDsl, GestureError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(GestureError::InvalidSpec(
@@ -165,66 +190,37 @@ pub fn parse_gesture_dsl<'a>(input: &'a str) -> Result<GestureDsl, GestureError>
         return Err(GestureError::RecognizerLimitExceeded);
     }
 
-    if relations.is_empty() {
-        for clause in &clauses {
-            match clause {
-                GestureClause::Program(prog) => prog.validate()?,
-                GestureClause::Recognizer { spec, .. } => spec.validate()?,
-            }
-        }
-        return Ok(GestureDsl { clauses, relations });
-    }
-
-    // Dry-run validate every program and build a temporary GestureArena to enforce
-    // all spec limits, scroll policies, and DAG cycle/depth invariants fail-closed!
-    let mut arena = GestureArena::new();
-    let mut clause_gids: Vec<GestureId> = Vec::with_capacity(clauses.len());
     for clause in &clauses {
         match clause {
-            GestureClause::Program(prog) => {
-                prog.validate()?;
-                let gid = match prog {
-                    GestureProgram::Single(s) => arena.register(
-                        1,
-                        GestureSpec::pan(match s.channel {
-                            crate::gesture::program::InputChannel::PanX => PanAxes::Horizontal,
-                            crate::gesture::program::InputChannel::PanY => PanAxes::Vertical,
-                            _ => PanAxes::Any,
-                        }),
-                        s.scroll,
-                    )?,
-                    GestureProgram::TransformPair(t) => {
-                        arena.register(1, GestureSpec::pinch(), t.scroll)?
-                    }
-                };
-                clause_gids.push(gid);
-            }
-            GestureClause::Recognizer { spec, scroll } => {
-                let gid = arena.register(1, spec.clone(), *scroll)?;
-                clause_gids.push(gid);
-            }
+            GestureClause::Program(prog) => prog.validate()?,
+            GestureClause::Recognizer { spec, .. } => spec.validate()?,
         }
     }
-    add_relations(&mut arena, &relations, &clause_gids)?;
     Ok(GestureDsl { clauses, relations })
 }
 
 pub(super) fn add_relations(
     arena: &mut GestureArena,
     relations: &[DslRelation],
-    clause_gids: &[GestureId],
+    groups: &[std::ops::RangeInclusive<u32>],
 ) -> Result<(), GestureError> {
+    let group = |idx: usize| {
+        groups.get(idx).ok_or(GestureError::InvalidSpec(
+            "combinator clause index out of bounds",
+        ))
+    };
+    let lookup = |idx: usize| group(idx).map(|g| GestureId(*g.start()));
     for rel in relations {
-        let lookup = |idx: usize| -> Result<GestureId, GestureError> {
-            clause_gids
-                .get(idx)
-                .copied()
-                .ok_or(GestureError::InvalidSpec(
-                    "combinator clause index out of bounds",
-                ))
-        };
         let arena_rel = match *rel {
-            DslRelation::Simultaneous(a, b) => Relation::Simultaneous(lookup(a)?, lookup(b)?),
+            DslRelation::Simultaneous(a, b) => {
+                // A photo's pinch and rotation coexist with the other clause just as its pan does.
+                for x in group(a)?.clone() {
+                    for y in group(b)?.clone() {
+                        arena.add_relation(Relation::Simultaneous(GestureId(x), GestureId(y)))?;
+                    }
+                }
+                continue;
+            }
             DslRelation::Exclusive { winner, loser } => Relation::Exclusive {
                 winner: lookup(winner)?,
                 loser: lookup(loser)?,

@@ -387,13 +387,13 @@ pub(crate) fn apply_recognizer_event(
                         },
                         Some(crate::SpringConfig::default()),
                     );
+                    push_life(
+                        out,
+                        GestureEventKind::Ended,
+                        Some(Value::new(0.0, 0.0)),
+                        [vx, vy],
+                    );
                 }
-                push_life(
-                    out,
-                    GestureEventKind::Ended,
-                    Some(Value::new(0.0, 0.0)),
-                    [vx, vy],
-                );
                 out.push(GestureProgramEvent::Commit(GestureCommit {
                     node,
                     kind: GestureCommitKind::PanRelease { vx, vy },
