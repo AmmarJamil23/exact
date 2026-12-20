@@ -1,0 +1,13 @@
+test "a link pushes 40 trains and the first row responds"
+  tap "today-icons-40"
+  expect tree has "train-40"
+  expect tree missing "train-41"
+  tap "board-1"
+  expect text "status-1" == "On train 1"
+
+test "the same row works without icons"
+  tap "today-boxes-20"
+  expect tree has "train-20"
+  expect tree missing "train-21"
+  tap "board-1"
+  expect text "status-1" == "On train 1"
