@@ -136,31 +136,21 @@ fn query_independent(plan: &Plan) -> bool {
     if !plan.resources.is_empty() || !plan.mutations.is_empty() {
         return false;
     }
-    for (i, node) in plan
+    for node in plan
         .nodes
         .iter()
-        .enumerate()
-        .filter(|(_, n)| n.node_type == exact_kernel_style::NodeType::Head as u8)
+        .filter(|n| n.node_type == exact_kernel_style::NodeType::Head as u8)
     {
-        let mut codes = node
+        let guards = plan.arm_path(node.arm).flat_map(|(_, id)| {
+            let region = plan.region(id);
+            [region.subject, region.key]
+        });
+        if node
             .bindings
             .iter()
             .map(|b| plan.binding(b).expr)
-            .collect::<Vec<_>>();
-        let mut parent = Some(exact_plan::NodesId(i as u32));
-        while let Some(id) = parent {
-            let node = plan.node(id);
-            let mut arm = node.arm;
-            while let Some(id) = arm {
-                let region = plan.region(plan.arm(id).region);
-                codes.extend([region.subject, region.key]);
-                arm = region.arm;
-            }
-            parent = node.parent;
-        }
-        if codes
-            .into_iter()
-            .any(|c| crate::url_inputs::reads(plan, c, false).is_some())
+            .chain(guards)
+            .any(|code| crate::url_inputs::reads(plan, code, false).is_some())
         {
             return false;
         }

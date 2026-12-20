@@ -1,7 +1,7 @@
 //! Synchronous host-owned fact resources (`exactTime`, `exactDelivery`, `exactActivities`,
 //! and `exactSurface(name)`). Linked via `SourceLinks::with_host_facts()` so products that
 //! declare none pay zero bytes.
-use super::*;
+use super::{viewport::project_record, *};
 use alloc::borrow::Cow;
 use exact_plan::{page::Page, Opcode, ResourcesRow, StrId};
 
@@ -133,12 +133,6 @@ impl Default for HostFacts {
 
 pub type Project = fn(&Plan, &ResourcesRow, &HostFacts) -> Option<Value>;
 
-pub(super) struct Samples {
-    pub rows: Vec<usize>,
-    pub facts: HostFacts,
-    pub project: Project,
-}
-
 /// Whether `source` is a host-owned resource projected by [`project`].
 pub fn is_host_resource(source: &str) -> bool {
     matches!(
@@ -179,26 +173,13 @@ pub fn project(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Option<Val
     }
 }
 
-fn project_record(
-    plan: &Plan,
-    ty: TypesId,
-    mut read: impl FnMut(&str) -> Option<Value>,
-) -> Option<Value> {
-    let record = plan.type_(ty);
-    let members = (record.kind == TypeKind::Record).then_some(record.fields)?;
-    crate::viewport::collect_record::<16>(members, |index| {
-        let field = plan.field(index);
-        read(plan.str(field.name)).filter(|v| v.conforms(plan, field.ty))
-    })
-}
-
 fn project_time(plan: &Plan, ty: TypesId, facts: &HostFacts) -> Option<Value> {
     let format_locale = if facts.format_locale.is_empty() {
         &facts.locale
     } else {
         &facts.format_locale
     };
-    project_record(plan, ty, |name| {
+    project_record::<16>(plan, ty, |name, _| {
         Some(match name {
             "epochAtZero" => Value::Number(facts.epoch_at_zero),
             "utcOffset" => Value::Number(facts.utc_offset),
@@ -263,7 +244,7 @@ pub fn project_page(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Optio
     let window_name = if cfg!(exact_host_appkit) { "main" } else { "" };
     #[cfg(any(exact_host_appkit, not(exact_core_product)))]
     let window_name = facts.window_name.as_deref().unwrap_or(window_name);
-    project_record(plan, row.ty, |name| {
+    project_record::<16>(plan, row.ty, |name, _| {
         Some(match name {
             "name" => Value::str(window_name),
             "canShare" if NATIVE_SHARE => Value::Bool(true),
@@ -281,7 +262,7 @@ pub fn project_page(plan: &Plan, row: &ResourcesRow, facts: &HostFacts) -> Optio
 pub const PRODUCTION: &str = "production";
 
 fn project_delivery(plan: &Plan, ty: TypesId, d: &DeliveryFacts) -> Option<Value> {
-    project_record(plan, ty, |name| {
+    project_record::<16>(plan, ty, |name, _| {
         Some(match name {
             "stream" => Value::str(&d.stream),
             "seq" => Value::Number(d.seq as f64),
@@ -605,21 +586,10 @@ impl<'a> JsonReader<'a> {
                         b'r' => '\r',
                         b't' => '\t',
                         b'u' => {
-                            let cp = self.hex4()?;
-                            if (0xD800..=0xDBFF).contains(&cp) {
-                                self.lit(b"\\u")?;
-                                let lo = self.hex4()?;
-                                if !(0xDC00..=0xDFFF).contains(&lo) {
-                                    return None;
-                                }
-                                char::from_u32(
-                                    0x10000
-                                        + (((cp - 0xD800) as u32) << 10)
-                                        + ((lo - 0xDC00) as u32),
-                                )?
-                            } else {
-                                char::from_u32(cp as u32)?
-                            }
+                            let mut chars = bytes[self.at..].iter().copied().map(char::from);
+                            let ch = exact_plan::value::json_unicode_escape(&mut chars)?;
+                            self.at = bytes.len() - chars.len();
+                            ch
                         }
                         _ => return None,
                     };
@@ -634,13 +604,6 @@ impl<'a> JsonReader<'a> {
             }
         }
         None
-    }
-    fn hex4(&mut self) -> Option<u16> {
-        let four = self.bytes.get(self.at..self.at + 4)?;
-        self.at += 4;
-        four.iter().try_fold(0u16, |v, &b| {
-            Some((v << 4) | (b as char).to_digit(16)? as u16)
-        })
     }
     fn digits(&mut self) -> Option<()> {
         let s = self.at;

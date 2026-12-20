@@ -1,4 +1,5 @@
 //! Platform turns retain list regions as DOM ranges; no element wraps their rows.
+use crate::control_emission::pick;
 use crate::{expr::Scope, plan::Plan};
 use exact_plan::RegionKind;
 type Checked<T> = Result<T, String>;
@@ -194,11 +195,7 @@ pub(crate) fn dom(plan: &Plan, mut source: String, retire: &str) -> Checked<Stri
         source.push_str(&hook(
             STYLE_RUNTIME,
             "/*viewport.style*/",
-            if plan.facts.development {
-                "$work.patchRows+=rows.length;"
-            } else {
-                ""
-            },
+            pick(plan.facts.development, "$work.patchRows+=rows.length;"),
         )?);
     }
     Ok(source)
@@ -237,11 +234,10 @@ pub(crate) fn preserve(plan: &Plan, source: String, retire: &str, window: bool) 
     } else {
         "const wanted=new Set(rows.map(row=>row.key));"
     };
-    let count = if plan.facts.development && platforms {
-        "$work.patchRows+=rows.length;$work.domScans+=old.size;"
-    } else {
-        ""
-    };
+    let count = pick(
+        plan.facts.development && platforms,
+        "$work.patchRows+=rows.length;$work.domScans+=old.size;",
+    );
     let reuse = platforms && !plan.facts.compared_rows.borrow().is_empty();
     let (open, close) = if reuse {
         ("if(!ordered&&old.size){", "}")

@@ -145,7 +145,7 @@ impl ColdOutlet<'_> {
                         props::binding(plan, node.0 as usize, PropId::NavigationKey)
                     };
                     let (a, b) = (key(root)?, key(site)?);
-                    let same_scope = enclosing_arm(plan, root) == enclosing_arm(plan, site);
+                    let same_scope = plan.node(root).arm == plan.node(site).arm;
                     Some(same_scope && plan.code(a.expr) == plan.code(b.expr))
                 };
                 !outlet.and_then(same_key).unwrap_or(false)
@@ -154,34 +154,13 @@ impl ColdOutlet<'_> {
     }
 }
 
-pub(crate) fn enclosing_arm(plan: &crate::plan::Plan, mut node: NodesId) -> Option<ArmsId> {
-    loop {
-        let row = plan.node(node);
-        if row.arm.is_some() {
-            return row.arm;
-        }
-        node = row.parent?;
-    }
-}
-
-pub(crate) fn enclosing_region_arm(
-    plan: &crate::plan::Plan,
-    region: &exact_plan::RegionsRow,
-) -> Option<ArmsId> {
-    region
-        .arm
-        .or_else(|| region.parent.and_then(|node| enclosing_arm(plan, node)))
-}
-
 pub(crate) fn frame_region<'a>(
     plan: &'a crate::plan::Plan,
-    mut arm: Option<ArmsId>,
+    arm: Option<ArmsId>,
     depth: u64,
 ) -> Option<&'a exact_plan::RegionsRow> {
-    for _ in 0..depth {
-        arm = enclosing_region_arm(plan, plan.region(plan.arm(arm?).region));
-    }
-    Some(plan.region(plan.arm(arm?).region))
+    let (_, id) = plan.arm_path(arm).nth(depth as usize)?;
+    Some(plan.region(id))
 }
 
 #[derive(Clone, Copy)]
@@ -215,7 +194,7 @@ fn cold_route_row(plan: &crate::plan::Plan, arm: Option<ArmsId>, depth: u64) -> 
         (true, _, Opcode::Field, 1) => Some(RouteRow::Tab),
         (_, Opcode::LoadItem, Opcode::Field, 1)
             if matches!(
-                cold_route_row(plan, enclosing_region_arm(plan, region), load.args[0]),
+                cold_route_row(plan, region.arm, load.args[0]),
                 Some(RouteRow::Tab)
             ) =>
         {
@@ -231,7 +210,7 @@ fn pattern_key_is_stable(plan: &crate::plan::Plan, site: NodesId) -> bool {
         return true;
     };
     let code = crate::active::walk(plan, vec![key.expr]);
-    let arm = enclosing_arm(plan, site);
+    let arm = plan.node(site).arm;
     code.iter().enumerate().all(|(i, op)| {
         let next = code.get(i + 1);
         let field = next.filter(|op| op.op == O::Field).map(|op| op.args[0]);

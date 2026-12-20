@@ -236,23 +236,11 @@ fn changing_inputs(plan: &crate::plan::Plan, codes: Vec<exact_plan::Code>) -> bo
                     }))
     })
 }
-fn changing_control_membership(
-    plan: &crate::plan::Plan,
-    parent: Option<exact_plan::NodesId>,
-    arm: Option<exact_plan::ArmsId>,
-) -> bool {
-    match (parent, arm) {
-        (Some(id), _) => {
-            let n = plan.node(id);
-            changing_control_membership(plan, n.parent, n.arm)
-        }
-        (_, Some(id)) => {
-            let r = plan.region(plan.arm(id).region);
-            changing_inputs(plan, vec![r.subject, r.key])
-                || changing_control_membership(plan, r.parent, r.arm)
-        }
-        _ => false,
-    }
+fn changing_control_membership(plan: &crate::plan::Plan, arm: Option<exact_plan::ArmsId>) -> bool {
+    plan.arm_path(arm).any(|(_, id)| {
+        let region = plan.region(id);
+        changing_inputs(plan, vec![region.subject, region.key])
+    })
 }
 
 pub(crate) fn needs_control(
@@ -286,7 +274,7 @@ pub(crate) fn needs_control(
         return true;
     }
     tag == "select"
-        && (changing_control_membership(plan, node.parent, node.arm)
+        && (changing_control_membership(plan, node.arm)
             || changing_inputs(
                 plan,
                 crate::bindings::codes(plan, Some(exact_plan::NodesId(site as u32)), node.arm).0,
@@ -367,7 +355,7 @@ fn turned_textarea(plan: &crate::plan::Plan, node: &NodesRow) -> bool {
         && (bound_value(plan, node)
             || reads_control(plan, node)
             || !plan.resources.is_empty()
-            || changing_control_membership(plan, node.parent, node.arm))
+            || changing_control_membership(plan, node.arm))
 }
 
 /// Whether the page links the control writer: it has a control that writes.
@@ -401,7 +389,7 @@ pub(crate) fn unread_control(plan: &crate::plan::Plan, site: usize, node: &Nodes
 
 pub(crate) fn scoped_ids(plan: &crate::plan::Plan) -> bool {
     plan.view_nodes().any(|(site, n)| {
-        crate::admission::repeated(plan, n.parent, n.arm)
+        plan.repeated(n.arm)
             && n.bindings.iter().any(|b| {
                 let b = plan.binding(b);
                 b.kind == exact_plan::BindingKind::Prop

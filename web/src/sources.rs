@@ -2,6 +2,7 @@
 //! records; decoding adds JSON shape validation and declared-field projection.
 use super::{quote, transactional, Checked};
 use crate::active::events::replace_once;
+use crate::control_emission::pick;
 use crate::expr::request_expr;
 use crate::plan::Plan;
 use exact_plan::{Code, TypeKind, TypesId};
@@ -260,11 +261,10 @@ fn spent(
     late: bool,
 ) -> Checked<String> {
     let recovery = retry_turn(plan);
-    let clock = if crate::admission::clock::enabled(plan) && reuse {
-        "/*clock.release*/"
-    } else {
-        ""
-    };
+    let clock = pick(
+        crate::admission::clock::enabled(plan) && reuse,
+        "/*clock.release*/",
+    );
     let scan = if read_only(plan) {
         ""
     } else {
@@ -345,11 +345,7 @@ fn spent(
     if viewport {
         runtime.push_str("viewportBegin();try{");
     }
-    let sync = if reuse && !plan.mutations.is_empty() {
-        "sync();"
-    } else {
-        ""
-    };
+    let sync = pick(reuse && !plan.mutations.is_empty(), "sync();");
     if recovery {
         runtime.push_str(if reuse {
             "return turn(()=>{})"

@@ -1,6 +1,7 @@
 //! The development host runtime: the host template of a development page, its reply hook,
 //! and the omitted-style and member-target hooks it places in that template.
 use super::*;
+use crate::control_emission::pick;
 use std::fmt::Write;
 const MEMBER_TARGET: &str = "hostTargets[0][e.resource]";
 pub(super) fn mutation_sends(plan: &Plan) -> Checked<(bool, bool)> {
@@ -138,11 +139,10 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
         });
         runtime.push_str(include_str!("host-mode-stamp-end.js"));
         runtime.push_str(include_str!("host-mode-trace.js"));
-        let tuple = if census.sites.iter().any(|s| s.get("tuple").is_some()) {
-            "hostSites[node.dataset.site].tuple??"
-        } else {
-            ""
-        };
+        let tuple = pick(
+            census.sites.iter().any(|s| s.get("tuple").is_some()),
+            "hostSites[node.dataset.site].tuple??",
+        );
         let _ = writeln!(runtime, "    const node=nodes[row.node], tuple={tuple}node.closest('[data-exact-mode]')?.dataset.exactMode;");
         runtime.push_str(include_str!("host-mode.js"));
     }
@@ -220,11 +220,7 @@ pub(super) fn reply_recovery(
     reply_cause: bool,
 ) -> Checked<String> {
     let recovery = "turn(apply({failure:['error',turn.error.message,'']}))";
-    let observe = if reply_cause {
-        "reply.refused?.(turn.error),"
-    } else {
-        ""
-    };
+    let observe = pick(reply_cause, "reply.refused?.(turn.error),");
     let with_verdict = format!("({observe}{recovery},verdict=result)");
     crate::active::events::replace_once(
         template,
@@ -418,11 +414,7 @@ pub(super) fn route_turn(
     };
     let commit = crate::routes::commit_body(plan, true);
     let blur = plan.facts.route_blur.get();
-    let paint = if blur {
-        "function routePaint(){patch(r,prepared);}"
-    } else {
-        ""
-    };
+    let paint = pick(blur, "function routePaint(){patch(r,prepared);}");
     runtime = hook(&runtime, prepare_hook, gates)?;
     if blur && (!local || !plan.timers.is_empty() || crate::web_persist::has_persisted_slots(plan))
     {
@@ -438,11 +430,10 @@ pub(super) fn route_turn(
             )?;
             ("const {timing}=routeBlur;", "routeBlur.timing=timing;")
         };
-        let jobs = if !local && crate::app_data::esm::enabled(plan) {
-            "$appPending=saved.jobs.concat($appPending);"
-        } else {
-            ""
-        };
+        let jobs = pick(
+            !local && crate::app_data::esm::enabled(plan),
+            "$appPending=saved.jobs.concat($appPending);",
+        );
         runtime = hook(
             &runtime,
             "/*clock.release*/",

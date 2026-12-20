@@ -59,12 +59,6 @@ impl Sample {
 
 pub type Project = fn(&Plan, TypesId, &Sample) -> Option<Value>;
 
-pub(super) struct Samples {
-    pub rows: Vec<usize>,
-    pub sample: Sample,
-    pub project: Project,
-}
-
 pub(crate) fn collect_record<const N: usize>(
     fields: exact_plan::FieldsRange,
     mut build: impl FnMut(exact_plan::FieldsId) -> Option<Value>,
@@ -84,21 +78,28 @@ pub(crate) fn collect_record<const N: usize>(
     Some(Value::record(out))
 }
 
-fn project_segment(plan: &Plan, ty: TypesId, seg: SegmentRect) -> Option<Value> {
+pub(super) fn project_record<const N: usize>(
+    plan: &Plan,
+    ty: TypesId,
+    mut read: impl FnMut(&str, TypesId) -> Option<Value>,
+) -> Option<Value> {
     let record = plan.type_(ty);
-    if record.kind != TypeKind::Record {
-        return None;
-    }
-    collect_record::<4>(record.fields, |index| {
+    let members = (record.kind == TypeKind::Record).then_some(record.fields)?;
+    collect_record::<N>(members, |index| {
         let field = plan.field(index);
-        let value = match plan.str(field.name) {
+        read(plan.str(field.name), field.ty).filter(|v| v.conforms(plan, field.ty))
+    })
+}
+
+fn project_segment(plan: &Plan, ty: TypesId, seg: SegmentRect) -> Option<Value> {
+    project_record::<4>(plan, ty, |name, _| {
+        Some(match name {
             "x" => Value::Number(f64::from(seg.x)),
             "y" => Value::Number(f64::from(seg.y)),
             "width" => Value::Number(f64::from(seg.width)),
             "height" => Value::Number(f64::from(seg.height)),
             _ => return None,
-        };
-        value.conforms(plan, field.ty).then_some(value)
+        })
     })
 }
 

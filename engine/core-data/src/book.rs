@@ -349,21 +349,21 @@ impl<
         &mut self,
         page: Option<exact_plan::page::Page>,
     ) -> Option<exact_plan::page::Page> {
-        let facts = &mut self.host_facts.as_mut()?.facts;
+        let facts = &mut self.host_facts.as_mut()?.sample;
         core::mem::replace(&mut facts.window_page, page)
     }
     fn host_fact_rows(&self) -> &[usize] {
         self.host_facts.as_ref().map_or(&[], |h| &h.rows)
     }
     fn host_facts(&self) -> Option<&host_facts::HostFacts> {
-        self.host_facts.as_ref().map(|h| &h.facts)
+        self.host_facts.as_ref().map(|h| &h.sample)
     }
     fn replace_host_facts(
         &mut self,
         facts: host_facts::HostFacts,
     ) -> Option<host_facts::HostFacts> {
         let host = self.host_facts.as_mut()?;
-        (host.facts != facts).then(|| core::mem::replace(&mut host.facts, facts))
+        (host.sample != facts).then(|| core::mem::replace(&mut host.sample, facts))
     }
     #[cfg(not(exact_core_no_std))]
     fn enable_accounts(&mut self) -> String {
@@ -476,7 +476,7 @@ impl<
             SampleKind::HostFact => self
                 .host_facts
                 .as_ref()
-                .and_then(|h| (h.project)(plan, &plan.resources[index], &h.facts)),
+                .and_then(|h| (h.project)(plan, &plan.resources[index], &h.sample)),
             SampleKind::Poll(entry) => self.polls.as_ref().map(|p| p.entries[entry].value.clone()),
             #[cfg(not(exact_core_no_std))]
             SampleKind::Account => self.account.as_deref().and_then(|a| a.cached.clone()),

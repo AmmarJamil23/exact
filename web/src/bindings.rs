@@ -120,36 +120,7 @@ pub(crate) fn dead_length_arms<'a>(plan: &'a Plan<'_>) -> &'a BTreeSet<ArmsId> {
 
 pub(crate) fn dead_length_site(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     let dead = dead_length_arms(plan);
-    if dead.is_empty() {
-        return false;
-    }
-    let (mut parent, mut arm) = (node.parent, node.arm);
-    loop {
-        if let Some(id) = parent {
-            let parent_node = plan.node(id);
-            (parent, arm) = (parent_node.parent, parent_node.arm);
-        } else if let Some(id) = arm {
-            if dead.contains(&id) {
-                return true;
-            }
-            let region = plan.region(plan.arm(id).region);
-            (parent, arm) = (region.parent, region.arm);
-        } else {
-            return false;
-        }
-    }
-}
-
-pub(crate) fn containing_node(
-    plan: &Plan,
-    mut parent: Option<NodesId>,
-    mut arm: Option<ArmsId>,
-) -> Option<NodesId> {
-    while parent.is_none() {
-        let region = plan.region(plan.arm(arm?).region);
-        (parent, arm) = (region.parent, region.arm);
-    }
-    parent
+    !dead.is_empty() && plan.arm_path(node.arm).any(|(arm, _)| dead.contains(&arm))
 }
 
 pub(crate) fn reachable_length(plan: &Plan) -> bool {
@@ -160,7 +131,7 @@ pub(crate) fn reachable_length(plan: &Plan) -> bool {
             .any(|id| live_length(plan, &plan.binding(id)))
             && !dead_length_site(plan, &node)
             && std::iter::successors(Some(node), |node| {
-                containing_node(plan, node.parent, node.arm).map(|id| plan.node(id))
+                crate::mode::parent(plan, node).map(|id| plan.node(id))
             })
             .all(|node| node.node_type != NodeType::Head as u8)
     })

@@ -31,7 +31,8 @@ pub fn listed(
         }
         held => (held, None),
     };
-    let (value, shifted) = selected_listed::<select::Converted>(plan, row, ty, body, held);
+    let (value, shifted) =
+        with_selection(plan, row, ty, held, |sel| select::select_listed(body, sel));
     let value = value?;
     let asked = resource.is_some_and(|resource| asks(plan, resource as u32));
     let need_places = asked

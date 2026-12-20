@@ -310,46 +310,24 @@ impl Door<'_> {
     }
 }
 
-/// How a reply is staged.
-type Stage = fn(
-    &Plan,
-    &State,
-    &mut Turn<'_>,
-    &mut Candidate<Value>,
-    &mut BTreeSet<usize>,
-    usize,
-    Answer,
-) -> Result<(), CoreFault>;
-#[inline(always)]
-pub(super) const fn staged<const SELECT: u32>() -> Stage {
-    if SELECT & DELIVERED == 0 {
-        data::stage_reply
-    } else {
-        stage_reply
-    }
-}
-
-/// [`data::stage_reply`] of the answer, or of the list whose landing the turn shows. Where
+/// [`data::Staging::reply`] of the answer, or of the list whose landing the turn shows. Where
 /// that is the held list, it is staged and found unchanged. The decoder of any other compared
 /// the two and found that they differ, and a turn stages one value for a resource: a value of
 /// another kind is staged, which no comparison reads a list for, and gives the list its place.
-fn stage_reply(
-    plan: &Plan,
-    state: &State,
+pub(super) fn stage_reply(
+    staging: &mut data::Staging<'_>,
     turn: &mut Turn<'_>,
-    candidate: &mut Candidate<Value>,
-    affected: &mut BTreeSet<usize>,
     resource: usize,
     answer: Answer,
 ) -> Result<(), CoreFault> {
-    let (answer, list) = match Landing::of(state.landing(plan)) {
+    let (answer, list) = match Landing::of(staging.state.landing(staging.plan)) {
         Some(l) if Items::ptr_eq(l.reply, l.held) => (Ok(Value::List(l.reply.clone())), None),
         Some(l) => (Ok(Value::Unit), Some(l.reply.clone())),
         None => (answer, None),
     };
-    data::stage_reply(plan, state, turn, candidate, affected, resource, answer)?;
-    let cell = exact_core_data::cell(plan, resource, exact_core_eval::ResourcePart::Value);
-    if let (Some(list), Some(place)) = (list, candidate.changes.get_mut(&cell)) {
+    staging.reply(turn, resource, answer)?;
+    let cell = exact_core_data::cell(staging.plan, resource, exact_core_eval::ResourcePart::Value);
+    if let (Some(list), Some(place)) = (list, staging.candidate.changes.get_mut(&cell)) {
         *place = Value::List(list);
     }
     Ok(())

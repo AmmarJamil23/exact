@@ -79,15 +79,12 @@ pub(crate) fn select<P: Numbers + Default>(
     select_with(body, selection, P::default())
 }
 
-pub(crate) fn select_listed<P: Numbers + Default>(
-    body: &[u8],
-    selection: &Selection<'_>,
-) -> (Option<Value>, bool) {
+pub(crate) fn select_listed(body: &[u8], selection: &Selection<'_>) -> (Option<Value>, bool) {
     let mut shifted = false;
     let (value, _) = select_with_failure(
         body,
         selection,
-        P::default(),
+        Converted,
         &mut None,
         Some(&mut shifted),
         Whole,
@@ -100,7 +97,7 @@ pub(crate) fn select_with<P: Numbers>(
     selection: &Selection<'_>,
     policy: P,
 ) -> (Option<Value>, Counts) {
-    select_with_failure(body, selection, policy, &mut None, None, Whole)
+    select_with_by(body, selection, policy, Whole)
 }
 
 pub(crate) fn select_with_by<P: Numbers>(
@@ -110,14 +107,6 @@ pub(crate) fn select_with_by<P: Numbers>(
     doc: impl Document,
 ) -> (Option<Value>, Counts) {
     select_with_failure(body, selection, policy, &mut None, None, doc)
-}
-
-pub(crate) fn select_spelled(
-    body: &[u8],
-    selection: &Selection<'_>,
-    failure: &mut Option<MappedFieldFailure>,
-) -> (Option<Value>, Counts) {
-    select_spelled_by(body, selection, failure, Whole)
 }
 
 pub(crate) fn select_spelled_by(
@@ -159,48 +148,33 @@ fn select_with_failure<P: Numbers>(
     selection: &Selection<'_>,
     policy: P,
     failure: &mut Option<MappedFieldFailure>,
-    mut shifted_out: Option<&mut bool>,
+    shifted_out: Option<&mut bool>,
     doc: impl Document,
 ) -> (Option<Value>, Counts) {
     let mut counts = Counts::default();
     // A root that is both projected and checked for errors is read twice.
     let twice = selection.errors && selection.pointer.first().is_none_or(|t| t == "errors");
+    let projected = read(body, &mut counts, policy, |reader| {
+        let selected = Selection {
+            errors: selection.errors && !twice,
+            ..*selection
+        };
+        let result = doc.read(reader, &selected);
+        if P::FLAT_FAILURE {
+            *failure = reader.failed_row;
+        }
+        if let Some(shifted) = shifted_out {
+            *shifted |= reader.shifted;
+        }
+        result
+    });
     let result = if twice {
-        let projected = read(body, &mut counts, policy, |reader| {
-            let result = doc.read(
-                reader,
-                &Selection {
-                    pointer: selection.pointer,
-                    shape: selection.shape,
-                    errors: false,
-                    held: selection.held,
-                    #[cfg(test)]
-                    repeat: false,
-                },
-            );
-            if P::FLAT_FAILURE {
-                *failure = reader.failed_row;
-            }
-            if let Some(s) = shifted_out.as_deref_mut() {
-                *s |= reader.shifted;
-            }
-            result
-        });
         let errors = read(body, &mut counts, P::Errors::default(), |reader| {
             reader.errors_only()
         });
         projected.map(|value| value.filter(|_| errors == Ok(false)))
     } else {
-        read(body, &mut counts, policy, |reader| {
-            let result = doc.read(reader, selection);
-            if P::FLAT_FAILURE {
-                *failure = reader.failed_row;
-            }
-            if let Some(s) = shifted_out.as_deref_mut() {
-                *s |= reader.shifted;
-            }
-            result
-        })
+        projected
     };
     #[cfg(test)]
     let result = if selection.repeat {

@@ -1,7 +1,7 @@
 //! Build-time font-stack inspection and shared `font-stacks.json` serialization (`LLP 1019`, `P9`, `P11`).
 use crate::predicates::binds_style;
 use exact_kernel_style::StyleId;
-use exact_plan::Plan;
+use exact_plan::{value::quote_json, Plan};
 use std::fmt::Write;
 
 /// Whether `p` declares any custom font stack (`stacks.len() > 8`), declared font family
@@ -28,24 +28,6 @@ pub fn plan_uses_android_typography(p: &Plan) -> bool {
         StyleId::WhiteSpace,
     ];
     plan_uses_font_typography(p) || crate::plan_uses_paragraphs(p) || binds_style(p, &styles)
-}
-
-fn write_escaped(out: &mut String, s: &str) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
 }
 
 /// Serialize custom font stacks (`index >= 8`) and declared family face records from `plan`
@@ -75,7 +57,7 @@ pub fn serialize_custom_font_stacks(plan: &Plan) -> Option<Vec<u8>> {
             } else {
                 out.push(',');
             }
-            write_escaped(&mut out, name);
+            quote_json(name, &mut out);
         }
         if !first {
             out.push(']');
@@ -99,13 +81,13 @@ pub fn serialize_custom_font_stacks(plan: &Plan) -> Option<Vec<u8>> {
                 if out.len() > faces_start {
                     out.push(',');
                 }
-                write_escaped(&mut out, name);
+                quote_json(name, &mut out);
                 out.push_str(":[");
             } else {
                 out.push(',');
             }
             out.push_str("{\"source\":");
-            write_escaped(&mut out, src);
+            quote_json(src, &mut out);
             let (w, m, it) = (f.weight, f.weight_max, f.italic);
             let _ = write!(out, ",\"weight\":{w},\"weightMax\":{m},\"italic\":{it}}}");
         }

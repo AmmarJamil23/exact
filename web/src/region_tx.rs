@@ -1,5 +1,6 @@
 //! Single-session transactional route-template splitting, validation-safe derive pruning,
 //! and constant-derive folding.
+use crate::control_emission::pick;
 use crate::projection::nodes::LiveRows;
 use crate::{
     active, census::Census, chunk_api, native_route::SplitOutcome, plan::Plan, regions, resource,
@@ -765,11 +766,7 @@ const loadNav=()=>navMod?Promise.resolve(navMod):(navLoad??=loadRegion(regionNav
     } else {
         (";", "")
     };
-    let mut_decl = if any_hoisted_mutations {
-        "function regionRegisterMutations(srcs,muts){for(const[s,req]of srcs)if(!sources[s])sources[s]=req;for(const[m,dec,th]of muts)if(!mutations[m].decode){mutations[m].decode=dec;mutations[m].then=th;}}"
-    } else {
-        ""
-    };
+    let mut_decl = pick(any_hoisted_mutations, "function regionRegisterMutations(srcs,muts){for(const[s,req]of srcs)if(!sources[s])sources[s]=req;for(const[m,dec,th]of muts)if(!mutations[m].decode){mutations[m].decode=dec;mutations[m].then=th;}}");
     type RouteMeta = (String, BTreeMap<String, String>, Option<(String, String)>);
     let mut route_meta: std::collections::HashMap<(&str, bool), RouteMeta> = Default::default();
     let mut entries = BTreeMap::new();
@@ -803,11 +800,7 @@ const loadNav=()=>navMod?Promise.resolve(navMod):(navLoad??=loadRegion(regionNav
             });
         let css_json = serde_json::to_string(&extract_inlined_classes(html)).unwrap();
         let route_lit = resource::quote(&doc.route_name);
-        let tabs_flag = if doc.has_inline_tabs {
-            "r._exactTabs=1;"
-        } else {
-            ""
-        };
+        let tabs_flag = pick(doc.has_inline_tabs, "r._exactTabs=1;");
         let load_fn = if doc_has_keep {
             format!(
                 "const coldRoute={route_lit};let coldReady=false,regionNavSeq=0,regionScope;\

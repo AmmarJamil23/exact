@@ -724,10 +724,6 @@ impl<'a, 'b> AssetWalker<'a, 'b> {
         }
     }
 
-    fn enclosing_use_arm(&self, parent: Option<NodesId>, arm: Option<ArmsId>) -> Option<ArmsId> {
-        arm.or_else(|| parent.and_then(|n| crate::projection::enclosing_arm(self.plan, n)))
-    }
-
     /// Slot fills inherit the caller's scope. Only lexical regions consume depth.
     fn scope_region(
         &self,
@@ -743,13 +739,13 @@ impl<'a, 'b> AssetWalker<'a, 'b> {
                     return None;
                 }
                 let u = self.plan.component_use(uid);
-                arm = self.enclosing_use_arm(u.parent, u.arm);
+                arm = self.plan.caller_arm(u);
             } else if depth == 0 {
                 return Some(rid);
             } else {
                 depth -= 1;
                 hops = 0;
-                arm = crate::projection::enclosing_region_arm(self.plan, self.plan.region(rid));
+                arm = self.plan.region(rid).arm;
             }
         }
         None
@@ -786,7 +782,7 @@ impl<'a, 'b> AssetWalker<'a, 'b> {
                 if let Some(arg) = self.plan.handler(hid).args.iter().nth(pidx as usize) {
                     self.queue.push((
                         self.plan.arg(arg).expr,
-                        crate::projection::enclosing_arm(self.plan, site),
+                        self.plan.node(site).arm,
                         active_use,
                         projection.clone(),
                     ));
@@ -802,7 +798,7 @@ impl<'a, 'b> AssetWalker<'a, 'b> {
                 if let Some(arg) = ua.curried.iter().nth(pidx as usize) {
                     self.queue.push((
                         self.plan.arg(arg).expr,
-                        self.enclosing_use_arm(u.parent, u.arm),
+                        self.plan.caller_arm(u),
                         None,
                         projection.clone(),
                     ));
@@ -843,7 +839,7 @@ impl<'a, 'b> AssetWalker<'a, 'b> {
                 }
                 let u = plan.component_use(uid);
                 if let Some(arg) = u.args.iter().nth(index as usize) {
-                    let arm = self.enclosing_use_arm(u.parent, u.arm);
+                    let arm = self.plan.caller_arm(u);
                     self.queue
                         .push((plan.arg(arg).expr, arm, None, projection.clone()));
                 }
@@ -929,7 +925,7 @@ impl<'a, 'b> AssetWalker<'a, 'b> {
                         let region = self.plan.region(rid);
                         let key = (rid.0, context, projection.clone());
                         if region.kind == expected && self.seen_regions.insert(key) {
-                            let outer = crate::projection::enclosing_region_arm(self.plan, region);
+                            let outer = region.arm;
                             self.queue
                                 .push((region.subject, outer, context, projection));
                         }
@@ -975,7 +971,7 @@ pub(crate) fn collect(
     let mut result = Collected::default();
     let mut sources = Vec::new();
     let mut dynamic_seeds: Vec<(Code, Option<ArmsId>)> = Vec::new();
-    for (site, node) in plan.view_nodes() {
+    for (_, node) in plan.view_nodes() {
         for bid in node.bindings.iter() {
             let binding = plan.binding(bid);
             let is_media_src = binding.id == PropId::Src as u16
@@ -992,10 +988,7 @@ pub(crate) fn collect(
                     value: crate::lowering::Expr::Text(source),
                     ..
                 }) => sources.push(source),
-                _ => dynamic_seeds.push((
-                    binding.expr,
-                    crate::projection::enclosing_arm(plan, NodesId(site as u32)),
-                )),
+                _ => dynamic_seeds.push((binding.expr, node.arm)),
             }
         }
     }

@@ -338,7 +338,6 @@ pub(crate) fn ink_reach(plan: &Plan) -> Lowered<Vec<Ink>> {
         return Ok(reach);
     }
     let mut colors = vec![None; plan.nodes.len()];
-    let scope = |arm: Option<ArmsId>| arm.map_or_else(Scope::default, |id| Scope::at_arm(plan, id));
     for (site, node) in plan.nodes.iter().enumerate() {
         let pin = style(plan, &node, StyleId::Mode).is_some();
         let scheme = style(plan, &node, StyleId::ColorScheme).is_some();
@@ -350,8 +349,9 @@ pub(crate) fn ink_reach(plan: &Plan) -> Lowered<Vec<Ink>> {
                 let ancestor = plan.node(id);
                 let binding = style(plan, &ancestor, StyleId::TextColor)?;
                 let index = id.0 as usize;
-                let token = colors[index]
-                    .get_or_insert_with(|| ink_token(plan, &binding, &scope(ancestor.arm)));
+                let token = colors[index].get_or_insert_with(|| {
+                    ink_token(plan, &binding, &Scope::at_arm(plan, ancestor.arm))
+                });
                 Some((index, *token))
             })
             .collect();
@@ -361,7 +361,7 @@ pub(crate) fn ink_reach(plan: &Plan) -> Lowered<Vec<Ink>> {
         }
         let mut themed = false;
         let tuples = varies
-            .then(|| compose(plan, NodesId(site as u32), &scope(node.arm)))
+            .then(|| compose(plan, NodesId(site as u32), &Scope::at_arm(plan, node.arm)))
             .transpose()?
             .map_or_else(Tuples::new, |(_, set)| set);
         for (ancestor, token) in path.into_iter().rev() {

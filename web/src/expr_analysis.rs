@@ -162,9 +162,7 @@ pub(crate) fn constant_guards<'a>(plan: &'a Plan) -> &'a [(u32, usize)] {
             .enumerate()
             .filter(|(_, region)| region.kind == exact_plan::RegionKind::When)
             .filter_map(|(id, region)| {
-                let scope = crate::projection::enclosing_region_arm(plan, &region)
-                    .map(|a| Scope::with_arm_cache(plan, a, &mut failures))
-                    .unwrap_or_default();
+                let scope = Scope::with_arm_cache(plan, region.arm, &mut failures);
                 let Some(Value::Bool(yes)) = constant(plan, region.subject, &scope) else {
                     return None;
                 };
@@ -175,42 +173,37 @@ pub(crate) fn constant_guards<'a>(plan: &'a Plan) -> &'a [(u32, usize)] {
 }
 
 impl Scope {
-    pub fn at_arm(plan: &Plan, arm: ArmsId) -> Self {
-        Self::with_arm_cache(plan, arm, &mut [])
+    pub fn at_arm(plan: &Plan, arm: impl Into<Option<ArmsId>>) -> Self {
+        Self::with_arm_cache(plan, arm.into(), &mut [])
     }
-    pub(crate) fn with_arm_cache(plan: &Plan, arm: ArmsId, failures: &mut [Option<bool>]) -> Self {
-        let mut arms = vec![];
-        let mut enclosing = Some(arm);
-        while let Some(arm) = enclosing {
-            let id = plan.arm(arm).region;
-            arms.push((arm, id));
-            enclosing = crate::projection::enclosing_region_arm(plan, &plan.region(id));
-        }
+
+    /// Sites in one analysis pass share a failure classification per match region.
+    /// Keep the cache local to the pass so script emission still selects its helpers.
+    pub(crate) fn with_arm_cache(
+        plan: &Plan,
+        arm: Option<ArmsId>,
+        failures: &mut [Option<bool>],
+    ) -> Self {
+        let arms = plan.arm_path(arm).collect();
         Self::default().with_arms(plan, arms, failures)
     }
 
     /// A slot fill runs in its caller's scope. Its carrier arm adds no
     /// frame, so row and match operands keep their original depths.
     pub(crate) fn at_use(plan: &Plan, caller: &exact_plan::ComponentUsesRow) -> Self {
-        let site = |u: &exact_plan::ComponentUsesRow| {
-            u.arm.or_else(|| {
-                u.parent
-                    .and_then(|n| crate::projection::enclosing_arm(plan, n))
-            })
-        };
-        let mut enclosing = site(caller);
+        let mut enclosing = plan.caller_arm(caller);
         let mut arms = Vec::new();
         let mut scope = Self::default();
         while let Some(arm) = enclosing {
             let id = plan.arm(arm).region;
-            enclosing = crate::projection::enclosing_region_arm(plan, plan.region(id));
+            enclosing = plan.region(id).arm;
             if enclosing.is_none() {
                 if let Some(fill) = plan
                     .component_use_frames
                     .iter()
                     .find(|f| f.slot_arm == Some(arm))
                 {
-                    enclosing = site(plan.component_use(fill.use_id));
+                    enclosing = plan.caller_arm(plan.component_use(fill.use_id));
                     continue;
                 }
                 if let Some((i, d)) = plan

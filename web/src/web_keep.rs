@@ -127,6 +127,7 @@ function keptPersist(i,req,reply){{if(!KEPT_IDS.has(i)||typeof reply?.body!=='st
 
 #[cfg(test)]
 mod tests {
+    use crate::tests::options;
     use std::path::Path;
     use std::process::Command;
 
@@ -137,12 +138,7 @@ mod tests {
 
         // Hello has no kept resources.
         let hello_out = temp.path().join("hello");
-        let hello_res = crate::build_unmeasured(&crate::Build {
-            app: root.join("apps/hello"),
-            out: hello_out.clone(),
-            development: false,
-            fragment: None,
-        });
+        let hello_res = crate::build_unmeasured(&options(&root.join("apps/hello"), &hello_out));
         assert_eq!(hello_res.exit_code, 0, "{:?}", hello_res.findings);
         let hello_html = std::fs::read_to_string(hello_out.join("index.html")).unwrap();
         assert!(
@@ -156,23 +152,13 @@ mod tests {
 
         // Notes exercises hydration during adoption. The split publication test covers Shop.
         let notes_out = temp.path().join("notes");
-        let notes_res = crate::build_unmeasured(&crate::Build {
-            app: root.join("apps/notes"),
-            out: notes_out.clone(),
-            development: false,
-            fragment: None,
-        });
+        let notes_res = crate::build_unmeasured(&options(&root.join("apps/notes"), &notes_out));
         assert_eq!(notes_res.exit_code, 0, "{:?}", notes_res.findings);
 
         // Embedding Notes must omit the kept runtime.
         let embed_out = temp.path().join("notes-embed");
         let embed_res = crate::build_embed(
-            &crate::Build {
-                app: root.join("apps/notes"),
-                out: embed_out.clone(),
-                development: false,
-                fragment: None,
-            },
+            &options(&root.join("apps/notes"), &embed_out),
             &crate::EmbedBuild {
                 history: crate::route_embed::HistoryMode::Memory,
                 custom_element: None,

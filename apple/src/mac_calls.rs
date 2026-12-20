@@ -1,6 +1,6 @@
-//! Off-main app work for native Mac windows (LLP 1252, P2, P14).
+//! Off-main app work for Apple sessions (LLP 1208, LLP 1252, P2, P14).
 //! Only owned requests cross the thread boundary. Session pointers stay on the caller's thread.
-use crate::{BootBytes, CoreEngine, Session};
+use crate::{BootBytes, Interim, Session};
 use exact_engine_api::{Call, CallFailure, CallFailureKind, Engine, Reply};
 use std::{
     ffi::{c_char, c_void, CStr},
@@ -16,7 +16,7 @@ mod app_store {
     include!(env!("EXACT_MAC_STORE"));
 }
 
-type Ticket = <CoreEngine as Engine>::Capability;
+type Ticket = <Interim as Engine>::Capability;
 type Batch = Vec<Call<Ticket>>;
 type Answers = Vec<(Ticket, Reply)>;
 type Callback = unsafe extern "C" fn(*mut c_void);

@@ -279,7 +279,7 @@ pub(crate) fn prove_row_ids(plan: &Plan) {
         if node.handlers.len == 0 || !idref::repeated_site(plan, site) {
             continue;
         }
-        let mut scope = idref::site_scope(plan, node.parent, node.arm);
+        let mut scope = crate::expr::Scope::at_arm(plan, node.arm);
         scope.turns = true;
         for id in node.handlers.iter() {
             let handler = plan.handler(id);

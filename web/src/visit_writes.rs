@@ -38,7 +38,7 @@ fn sensitive(plan: &Plan, failures: &mut [Option<bool>], site: usize, node: &Nod
             if let Some(value) = crate::routes::split::literal_value(plan, binding.expr) {
                 return test(value);
             }
-            let mut scope = props::site_scope_cached(plan, node.parent, node.arm, failures);
+            let mut scope = crate::expr::Scope::with_arm_cache(plan, node.arm, failures);
             scope.finite_items = true;
             scope.budget = Some(Default::default());
             crate::expr::finite(
@@ -96,7 +96,7 @@ fn credential<'p>(
                 return test(value);
             }
             let plan = probe.get_or_init(|| Plan::new(raw));
-            let mut scope = props::site_scope_cached(plan, node.parent, node.arm, failures);
+            let mut scope = crate::expr::Scope::with_arm_cache(plan, node.arm, failures);
             scope.finite_items = true;
             crate::expr::any_finite_alternative(plan, binding.expr, &scope, test)
         })
@@ -214,7 +214,7 @@ impl Graph {
             .iter()
             .map(|arm| {
                 let owner = plan.region(arm.region);
-                graph.site_scope(plan, owner.parent, owner.arm)
+                graph.scope(owner.arm)
             })
             .collect();
         Ok(graph)
@@ -236,7 +236,7 @@ impl Graph {
         }
         for site in &plan.component_uses {
             let def = plan.component_def(site.def);
-            let scope = self.site_scope(plan, site.parent, site.arm);
+            let scope = self.scope(plan.caller_arm(site));
             for (arg, prop) in site.args.iter().zip(def.props.iter()) {
                 let value = self.code(plan, plan.arg(arg).expr, 0, scope, None)?;
                 self.edge(value, self.derives + prop.0 as usize);
@@ -247,7 +247,7 @@ impl Graph {
             let Some(def) = plan.def_frame(site.def) else {
                 continue;
             };
-            let scope = self.site_scope(plan, site.parent, site.arm);
+            let scope = self.scope(plan.caller_arm(site));
             for (id, prop) in frame.action_args.iter().zip(def.action_props.iter()) {
                 let binding = plan.component_use_action(id);
                 let target = self.actions[binding.target.0 as usize].params;
@@ -274,7 +274,7 @@ impl Graph {
             self.resource_address(plan, id, resource)?;
         }
         for region in &plan.regions {
-            let outer = self.site_scope(plan, region.parent, region.arm);
+            let outer = self.scope(region.arm);
             let bound = if region.kind != RegionKind::When {
                 self.code(plan, region.subject, 0, outer, None)?
             } else {
@@ -285,7 +285,7 @@ impl Graph {
             }
         }
         for (site, node) in plan.nodes.iter().enumerate() {
-            let scope = self.site_scope(plan, node.parent, node.arm);
+            let scope = self.scope(node.arm);
             for handler in node.handlers.iter().map(|id| plan.handler(id)) {
                 let action = handler.action.0 as usize;
                 let params = self.actions[action].params;
@@ -329,21 +329,6 @@ impl Graph {
         }
         self.sink(Sink::Resource(id), url);
         Ok(())
-    }
-
-    fn site_scope(
-        &self,
-        plan: &Plan,
-        mut parent: Option<exact_plan::NodesId>,
-        mut arm: Option<exact_plan::ArmsId>,
-    ) -> usize {
-        while arm.is_none() {
-            let Some(site) = parent else { break };
-            let node = plan.node(site);
-            parent = node.parent;
-            arm = node.arm;
-        }
-        self.scope(arm)
     }
 
     fn frame_at(&self, mut frame: usize, depth: usize) -> usize {

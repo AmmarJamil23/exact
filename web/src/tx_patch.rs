@@ -5,6 +5,7 @@
 //! hook intact while skipping empty-parent `Map` allocations, `Object.entries()` array allocations,
 //! and fresh `getAttribute` / `firstChild` / `textContent` reads, and preserving `node.dataset.k`.
 use crate::active::events;
+use crate::control_emission::pick;
 use crate::resource::range_rows::{PRESS, WRITE_KEY};
 
 /// Wire single-pass settled cold activation (`coldPatch`), lazy `_door` allocation,
@@ -28,11 +29,7 @@ pub(crate) fn wire_cold_patch(
     };
     // Use `createElement('template')` for head markers so `nodes.rs`'s single-site
     // `document.createElement(row.tag)` SVG rewrite targets exclusively the main row creator.
-    let head_append = if has_head {
-        "if(coldHeads){const anchors=coldHeads.map(([i])=>coldKids[i]||null);for(let i=0;i<coldHeads.length;i++){const row=coldHeads[i][1],node=document.createElement('template');node._k=row.key;node.dataset.k=row.key;for(const name in row.attrs)node.setAttribute(name,row.attrs[name]);node._row=row;parent.insertBefore(node,anchors[i]);}}"
-    } else {
-        ""
-    };
+    let head_append = pick(has_head, "if(coldHeads){const anchors=coldHeads.map(([i])=>coldKids[i]||null);for(let i=0;i<coldHeads.length;i++){const row=coldHeads[i][1],node=document.createElement('template');node._k=row.key;node.dataset.k=row.key;for(const name in row.attrs)node.setAttribute(name,row.attrs[name]);node._row=row;parent.insertBefore(node,anchors[i]);}}");
     let remove_body = remove
         .strip_prefix("for(const node of old.values())")
         .map(|s| s.trim_start_matches('{').trim_end_matches('}'))

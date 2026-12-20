@@ -1,9 +1,6 @@
 use std::{collections::BTreeSet, path::Path};
 
-use crate::{
-    plan::Plan,
-    projection::{enclosing_region_arm, frame_region},
-};
+use crate::{plan::Plan, projection::frame_region};
 use exact_diag::Diagnostic;
 use exact_plan::bytecode::{instructions, Instruction};
 use exact_plan::{ArmsId, Code, NodesId, Opcode, Operand, RegionKind, Stdlib, TypeKind, TypesId};
@@ -31,7 +28,7 @@ pub(crate) fn first_read(plan: &Plan, query_snapshot: bool) -> Option<Input> {
     *plan.facts.url_input[usize::from(query_snapshot)].get_or_init(|| {
         let mut analyzer = Analyzer::new(plan, query_snapshot);
         for (site, node) in plan.nodes.iter().enumerate() {
-            let arm = crate::projection::enclosing_arm(plan, NodesId(site as u32));
+            let arm = node.arm;
             for binding in node.bindings.iter() {
                 if let Some(input) = analyzer.reads(plan.binding(binding).expr, arm) {
                     return Some((input, Some(site)));
@@ -39,7 +36,7 @@ pub(crate) fn first_read(plan: &Plan, query_snapshot: bool) -> Option<Input> {
             }
         }
         for (index, region) in plan.regions.iter().enumerate() {
-            let arm = crate::projection::enclosing_region_arm(plan, region);
+            let arm = region.arm;
             for code in [region.subject, region.key] {
                 if let Some(input) = analyzer.reads(code, arm) {
                     let dependent = plan.nodes.iter().position(|node| {
@@ -134,7 +131,7 @@ impl<'a, 'b> Analyzer<'a, 'b> {
         else {
             return AbsTy::Unknown;
         };
-        let outer = enclosing_region_arm(self.plan, region);
+        let outer = region.arm;
         match self.analyze_body(region.subject, outer, false) {
             Ok(AbsTy::Known(ty)) => {
                 let row = self.plan.type_(ty);
@@ -456,15 +453,10 @@ pub(crate) fn needed(plan: &Plan) -> bool {
 pub(crate) fn shared_hrefs(plan: &Plan) -> BTreeSet<exact_plan::NodesId> {
     use crate::projection::props;
     plan.view_nodes()
-        .filter_map(|(site, _)| {
+        .filter_map(|(site, node)| {
             let href = props::binding(plan, site, exact_kernel_style::PropId::Href)?;
             let site = NodesId(site as u32);
-            shared_href(
-                plan,
-                href.expr,
-                crate::projection::enclosing_arm(plan, site),
-            )
-            .then_some(site)
+            shared_href(plan, href.expr, node.arm).then_some(site)
         })
         .collect()
 }
@@ -488,7 +480,7 @@ fn shared_href(plan: &Plan, expression: Code, arm: Option<ArmsId>) -> bool {
                     else {
                         return true;
                     };
-                    pending.push((region.subject, enclosing_region_arm(plan, region)));
+                    pending.push((region.subject, region.arm));
                 }
                 Opcode::LoadDerive => {
                     let derive = &plan.derives[id as usize];

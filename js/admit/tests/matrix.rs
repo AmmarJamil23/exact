@@ -172,7 +172,7 @@ fn seeded_ungranted_globals_and_lazy_trap_rewrite() {
         admit_and_rewrite_traps(in_fn, ModuleOrigin::NodeModules, Default::default()).unwrap();
     assert_eq!(rep.admitted_traps.len(), 1);
     assert!(rewritten.contains("{ window: 1 }"));
-    assert!(rewritten.contains("ExactForbiddenGlobalError(\"window\")"));
+    assert!(rewritten.contains("may not read `window`"));
 
     // Shorthand object property `{ window }` in node_modules rewrites to valid `window: <trap>`.
     let shorthand_fn = "export function snap() { return { window, ok: 1 }; }";
@@ -181,9 +181,12 @@ fn seeded_ungranted_globals_and_lazy_trap_rewrite() {
             .unwrap();
     assert_eq!(sh_rep.admitted_traps.len(), 1);
     assert!(sh_rep.admitted_traps[0].shorthand_key);
-    assert!(
-        sh_rewritten.contains("window: (()=>{throw new ExactForbiddenGlobalError(\"window\");})()"),
-        "expected valid shorthand rewrite, got: {sh_rewritten}"
+    // The trap throws the error a read of an absent global raises, with a message that
+    // names the global. `js/ibex` runs this text
+    // (`seeded_a_trapped_read_throws_an_error_that_names_the_global`).
+    assert_eq!(
+        sh_rewritten,
+        "export function snap() { return { window: (()=>{throw new ReferenceError(\"Native code may not read `window`\");})(), ok: 1 }; }"
     );
 
     // Assignment/update/destructuring LHS targets are refused rather than emitting invalid JS.
@@ -690,7 +693,7 @@ fn digest_requires_a_direct_call_and_crypto_grant() {
             .unwrap();
     assert!(report.passed_after_trap_rewrite(), "{report:?}");
     assert!(
-        rewritten.contains("ExactForbiddenGlobalError(\"crypto.subtle.digest\")"),
+        rewritten.contains("may not read `crypto.subtle.digest`"),
         "{rewritten}"
     );
 }
@@ -897,7 +900,7 @@ fn seeded_typeof_guard_admits_no_read_that_runs() {
     let (out, report) =
         admit_and_rewrite_traps(src, ModuleOrigin::NodeModules, Default::default()).unwrap();
     assert_eq!(report.admitted_traps.len(), 1);
-    assert!(out.contains(r#"ExactForbiddenGlobalError("navigator")"#));
+    assert!(out.contains("may not read `navigator`"));
 }
 
 /// The guard exempts one plain read of the name it tests. Everything else in the
@@ -932,4 +935,97 @@ fn seeded_typeof_guard_exempts_only_a_plain_read_of_its_own_name() {
             assert!(found, "{origin:?} {src}: {report:?}");
         }
     }
+}
+
+/// Only `typeof` of a bare name evaluates nothing. `typeof navigator.userAgent` evaluates
+/// `navigator` and throws where it is absent, so admission must report that read: as a
+/// refusal in app code, and as a trap anywhere in a package, which may hold the probe
+/// behind a guard admission does not recognize. Every other read is checked as before.
+#[test]
+fn seeded_typeof_of_a_member_reads_the_absent_global() {
+    // The read admission must report, then the expression.
+    let probes = r#"
+        navigator       typeof navigator.userAgent
+        navigator       typeof navigator.userAgent === "string"
+        process         typeof process.env
+        setInterval     typeof setInterval.name
+        setTimeout      typeof setTimeout.name
+        XMLHttpRequest  typeof XMLHttpRequest.DONE
+        navigator       typeof navigator !== "undefined" && typeof typeof navigator.userAgent
+        navigator       typeof navigator !== "undefined" || typeof navigator.userAgent
+        navigator       typeof navigator === "undefined" && typeof navigator.userAgent
+        navigator       typeof window !== "undefined" && typeof navigator.userAgent
+        navigator       flag || typeof navigator !== "undefined" ? typeof navigator.userAgent : 0
+    "#;
+    // Not the probe `typeof X.p`: refused at the top level of a package too.
+    let reads = r#"
+        navigator       navigator.userAgent
+        navigator       typeof navigator?.userAgent
+        navigator       typeof navigator["userAgent"]
+        navigator       typeof navigator.userAgent.length
+        navigator       typeof navigator()
+        navigator       typeof (navigator.userAgent)
+        navigator       typeof navigator !== "undefined" && typeof navigator.userAgent.length
+    "#;
+    // The name is bare, behind its own guard, defined in every native realm, or a local.
+    let admitted = r#"
+        typeof navigator
+        typeof navigator === "undefined"
+        typeof navigator !== "undefined" && typeof navigator.userAgent === "string"
+        typeof navigator !== "undefined" ? typeof navigator.userAgent : "absent"
+        typeof process === "object" && typeof process.nextTick === "function"
+        typeof window < "u" && typeof window.document < "u"
+        typeof globalThis.navigator
+        typeof Math.random
+        typeof Date.now
+        typeof crypto.randomUUID
+        ((navigator) => typeof navigator.userAgent)({})
+    "#;
+    let cases = |text: &'static str| text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let admit = |expr: &str, origin| {
+        let src = format!("const flag = 1;\nconst r = {};", expr.trim());
+        admit_source(&src, origin, GrantedCapabilities::default())
+    };
+    let count =
+        |found: &[Finding], symbol: &str| found.iter().filter(|f| f.symbol == symbol).count();
+    for case in cases(probes) {
+        let (symbol, expr) = case.split_once(' ').unwrap();
+        let app = admit(expr, ModuleOrigin::AppAuthored);
+        assert_eq!(count(&app.findings, symbol), 1, "{expr}: {app:?}");
+        let package = admit(expr, ModuleOrigin::NodeModules);
+        assert!(package.findings.is_empty(), "{expr}: {package:?}");
+        assert_eq!(
+            count(&package.admitted_traps, symbol),
+            1,
+            "{expr}: {package:?}"
+        );
+    }
+    for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
+        for case in cases(reads) {
+            let (symbol, expr) = case.split_once(' ').unwrap();
+            let report = admit(expr, origin);
+            assert_eq!(
+                count(&report.findings, symbol),
+                1,
+                "{origin:?} {expr}: {report:?}"
+            );
+        }
+        for expr in cases(admitted) {
+            let report = admit(expr, origin);
+            assert!(report.passed(), "{origin:?} {expr}: {report:?}");
+        }
+    }
+    // A package that probes inside an `if` block builds, with the probe's read trapped.
+    let block = r#"let kind = "absent";
+if (typeof navigator !== "undefined") { kind = typeof navigator.userAgent; }"#;
+    let (out, _) =
+        admit_and_rewrite_traps(block, ModuleOrigin::NodeModules, Default::default()).unwrap();
+    assert_eq!(
+        out,
+        block.replace(
+            "typeof navigator.userAgent",
+            "typeof (()=>{throw new ReferenceError(\"Native code may not read `navigator`\");})().userAgent"
+        )
+    );
+    admit_and_rewrite_traps(block, ModuleOrigin::AppAuthored, Default::default()).unwrap_err();
 }

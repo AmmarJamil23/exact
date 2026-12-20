@@ -1,4 +1,5 @@
 //! Specialize initial documents and sibling modules for a shared route session.
+use crate::control_emission::pick;
 use crate::{
     active::{self, events},
     plan::Plan,
@@ -377,24 +378,11 @@ pub(crate) fn is_unconditional_static_keep(
     }
     // 1. Verify entire ancestry from cold route root is unconditionally mounted
     // (only baked route arms allowed; never inside dynamic When/Match/Each).
-    let mut cur_parent = node.parent;
-    let mut cur_arm = node.arm;
-    loop {
-        if let Some(arm_id) = cur_arm {
-            let region_id = plan.arm(arm_id).region;
-            if plan.route_arm(region_id.0).is_none() {
-                return false;
-            }
-            let region = plan.region(region_id);
-            cur_parent = region.parent;
-            cur_arm = region.arm;
-        } else if let Some(p_id) = cur_parent {
-            let p = plan.node(p_id);
-            cur_parent = p.parent;
-            cur_arm = p.arm;
-        } else {
-            break;
-        }
+    if plan
+        .arm_path(node.arm)
+        .any(|(_, id)| plan.route_arm(id.0).is_none())
+    {
+        return false;
     }
     // 2. Verify entire subtree below `id` is static-pure (no state/resource/mutation reads,
     // no handlers, no controls, no <head> metadata, no dynamic regions).
@@ -623,11 +611,7 @@ pub(crate) fn cold_nav_core(plan: &Plan, full_session: &str) -> Result<String, S
         .matches(",routeRevision=0")
         .next()
         .unwrap_or_default();
-    let paint = if plan.facts.route_blur.get() {
-        "routePaint();"
-    } else {
-        ""
-    };
+    let paint = pick(plan.facts.route_blur.get(), "routePaint();");
     let expanded = crate::routes::expanded(plan);
     let tabs_helpers = if expanded {
         let mut idx_entries = Vec::new();
@@ -796,11 +780,10 @@ pub(crate) fn cold_nav_init(
 /// parallel loading of `regions/nav-<hash>.js` and destination/cold route chunks.
 pub(crate) fn cold_nav_intercept(plan: &Plan) -> Result<String, String> {
     let authored = crate::routes::has_navigate_handler(plan);
-    let action = if authored {
-        "if(owner){owner._navigateRun({location:raw,stopPropagation(){}});return;}"
-    } else {
-        ""
-    };
+    let action = pick(
+        authored,
+        "if(owner){owner._navigateRun({location:raw,stopPropagation(){}});return;}",
+    );
     let owner_expr = crate::routes::link_owner(authored);
     let native = crate::routes::NATIVE_LINK;
     let external = crate::routes::external_guard(plan, "a");
@@ -910,11 +893,10 @@ pub(crate) fn build_nav_module(plan: &Plan) -> Result<String, String> {
     // Use local `_routeMove` inside `onEntryChange` and elsewhere in nav module.
     tail_part = tail_part.replace("routeMove(", "_routeMove(");
 
-    let scroll_assign = if tail_part.contains("function routeScrollRestore(") {
-        "routeScrollRestore=_routeScrollRestore;"
-    } else {
-        ""
-    };
+    let scroll_assign = pick(
+        tail_part.contains("function routeScrollRestore("),
+        "routeScrollRestore=_routeScrollRestore;",
+    );
     if !scroll_assign.is_empty() {
         tail_part = tail_part.replace("routeScrollRestore(", "_routeScrollRestore(");
     }

@@ -1,4 +1,5 @@
 //! Pattern documents and their URL projection (LLP 1172.011).
+use crate::control_emission::pick;
 use crate::route_scroll::{client, private_paths, scalar_session, scroll_kinds, scroll_session};
 use crate::{
     active::events::replace_once,
@@ -190,11 +191,10 @@ fn navigation_helpers(
     let authored = has_navigate_handler(plan);
     let mode = if scroll { "scroll:'manual'," } else { "" };
     // A departing field can defer the turn beyond the intercept handler.
-    let reset = if scroll && !plan.facts.blur_redirects() {
-        "routeScrollRestore(false);"
-    } else {
-        ""
-    };
+    let reset = pick(
+        scroll && !plan.facts.blur_redirects(),
+        "routeScrollRestore(false);",
+    );
     let stack_hash = plan.facts.route_options.stack_hash;
     let hash = |include| if include { "+url.hash" } else { "" };
     let mut js = checked_route_hooks(
@@ -207,11 +207,7 @@ fn navigation_helpers(
             ("/*stack-hash*/", hash(stack_hash)),
             (
                 "/*fragment*/\n",
-                if fragments {
-                    "  if(a&&r.contains(a)&&event.cancelable&&windowRepeatFragment(event.destination.url)){event.preventDefault();return true;}\n"
-                } else {
-                    ""
-                },
+                pick(fragments, "  if(a&&r.contains(a)&&event.cancelable&&windowRepeatFragment(event.destination.url)){event.preventDefault();return true;}\n"),
             ),
             (
                 "/*listener*/",
@@ -969,24 +965,22 @@ pub(crate) fn defers_until_stamp(plan: &Plan, data_module: bool) -> bool {
 
 pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     use exact_kernel_style::PropId;
-    use exact_plan::{BindingKind, Opcode, RoutesRow};
+    use exact_plan::{Opcode, RoutesRow};
     let (root, _) = plan
         .nodes_at(None, None)
         .next()
         .ok_or("route landing needs a root node")?;
     let root = format!("r.querySelector('[data-k=n{root}]')");
-    let frames =
-        plan.nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(id, node)| {
-                let binding = node.bindings.iter().map(|b| plan.binding(b)).find(|b| {
-                    b.kind == BindingKind::Prop && b.id == PropId::NavigationKey as u16
-                })?;
-                let item = !crate::active::access(plan, binding.expr, Opcode::LoadItem).is_empty();
-                item.then(|| format!("[data-k^='n{id}[']"))
-            })
-            .collect::<Vec<_>>();
+    let frames = plan
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(id, node)| {
+            let binding = crate::plan::first_prop(plan, &node, PropId::NavigationKey)?;
+            let item = !crate::active::access(plan, binding.expr, Opcode::LoadItem).is_empty();
+            item.then(|| format!("[data-k^='n{id}[']"))
+        })
+        .collect::<Vec<_>>();
     let pane = match frames.as_slice() {
         [] => root,
         [frame] => format!(r#"r.querySelector(`[data-k$=',"${{visit[0]}}:0"]]']{frame}`)||{root}"#),

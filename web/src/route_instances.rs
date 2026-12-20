@@ -19,27 +19,22 @@ pub(crate) fn instances(
 ) -> Result<String, String> {
     let reached = crate::resource::slots(plan);
     let mut depths = vec![0isize; reached.len()];
+    let framed = |owner| {
+        plan.component_def_frames
+            .iter()
+            .any(|df| plan.component_def(df.def).arm == owner)
+    };
     let mut framed_slots = false;
     for (i, id) in reached.iter().enumerate() {
-        let mut arm = plan.slots[*id as usize].owner;
-        if let Some(depth) = slots.kept_depth(i) {
-            depths[i] = depth as isize;
-            continue;
-        }
-        if arm.is_some_and(|owner| {
-            plan.component_def_frames
-                .iter()
-                .any(|df| plan.component_def(df.def).arm == owner)
-        }) {
-            depths[i] = -1;
+        let arm = plan.slots[*id as usize].owner;
+        depths[i] = if let Some(depth) = slots.kept_depth(i) {
+            depth as isize
+        } else if arm.is_some_and(framed) {
             framed_slots = true;
-            continue;
-        }
-        while let Some(a) = arm {
-            let region = plan.region(plan.arm(a).region);
-            depths[i] += isize::from(region.kind == exact_plan::RegionKind::Each);
-            arm = region.arm;
-        }
+            -1
+        } else {
+            plan.repeat_regions(arm).count() as isize
+        };
     }
     if !plan.facts.flat_view.get() {
         let mut instrument = Census::default();
@@ -48,11 +43,7 @@ pub(crate) fn instances(
         instrument.sites = census.sites.clone();
         for (i, id) in reached.iter().enumerate() {
             if let Some(owner) = plan.slots[*id as usize].owner {
-                if plan
-                    .component_def_frames
-                    .iter()
-                    .any(|df| plan.component_def(df.def).arm == owner)
-                {
+                if framed(owner) {
                     continue;
                 }
                 if !plan

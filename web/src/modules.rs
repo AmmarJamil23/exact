@@ -509,7 +509,7 @@ pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census) -> String {
 }
 
 pub(crate) fn native_view_tag<'a>(plan: &'a exact_plan::Plan, node: &NodesRow) -> Option<&'a str> {
-    use exact_plan::{BindingKind, Opcode, StrId};
+    use exact_plan::BindingKind;
     if node.node_type != NodeType::NativeView as u8 {
         return None;
     }
@@ -518,11 +518,7 @@ pub(crate) fn native_view_tag<'a>(plan: &'a exact_plan::Plan, node: &NodesRow) -
         if b.kind != BindingKind::Prop || b.id != PropId::NativeViewModuleName as u16 {
             return None;
         }
-        let mut ops = exact_plan::bytecode::instructions(plan.code(b.expr));
-        let first = ops.next()?.ok()?;
-        let second = ops.next()?.ok()?;
-        (first.op == Opcode::Str && second.op == Opcode::Return && ops.next().is_none())
-            .then(|| plan.str(StrId(first.args[0] as u32)))
+        crate::plan::literal_string(plan, b.expr)
     })
 }
 

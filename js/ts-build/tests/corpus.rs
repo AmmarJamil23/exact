@@ -244,9 +244,7 @@ fn corpus_in_tree_schema_library_tracks_origin_and_rewrites_lazy_trap() {
         .iter()
         .any(|m| m.path == "app.ts" && m.origin == "app"));
     assert!(
-        built
-            .bundle_mjs
-            .contains("ExactForbiddenGlobalError(\"window\")"),
+        built.bundle_mjs.contains("may not read `window`"),
         "expected LLP 1192 D3 lazy trap rewrite in node_modules:\n{}",
         &*built.bundle_mjs
     );
@@ -773,7 +771,8 @@ export function probe(): boolean { return typeof process === "undefined"; }
     assert_eq!(err.code(), "contract-ts-admission");
 }
 
-/// A dependency that reads `navigator` only behind `typeof navigator` builds to bytecode.
+/// A dependency that reads `navigator` only behind `typeof navigator`, or probes
+/// `typeof navigator.userAgent` in an `if` block, builds to bytecode.
 #[test]
 fn a_package_reading_navigator_behind_its_guard_builds() {
     let Some(_) = resolve_tools_or_skip("guarded_navigator") else {
@@ -789,7 +788,9 @@ fn a_package_reading_navigator_behind_its_guard_builds() {
     .unwrap();
     std::fs::write(
         pkg.join("index.js"),
-        "export const agent = typeof navigator !== \"undefined\" ? navigator.userAgent : \"none\";\n",
+        r#"export let agent = typeof navigator !== "undefined" ? navigator.userAgent : "none";
+if (typeof navigator !== "undefined") { agent += typeof navigator.userAgent; }
+"#,
     )
     .unwrap();
     std::fs::write(

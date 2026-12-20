@@ -639,7 +639,7 @@ pub(crate) fn prove(
         let site = runner.view_site(id).unwrap();
         let row = plan.node(site);
         let node = runner.view_node(id).unwrap();
-        let arm = crate::projection::enclosing_arm(plan, site);
+        let arm = row.arm;
         for binding in row.bindings.iter().map(|b| plan.binding(b)) {
             if let Some(reason) = check_expr_reason(
                 plan,
@@ -677,7 +677,7 @@ pub(crate) fn prove(
             && region.arm.is_none_or(|arm| active_arms.contains(&arm))
         {
             let location = region.parent.map(|site| node_location(site, map, app));
-            let arm = crate::projection::enclosing_region_arm(plan, region);
+            let arm = region.arm;
             for code in [region.subject, region.key] {
                 if let Some(reason) =
                     check_expr_reason(plan, code, arm, persisted, written, location.clone())

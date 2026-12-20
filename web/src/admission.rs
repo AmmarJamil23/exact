@@ -128,7 +128,7 @@ pub(crate) fn snapshot_data(
             .map(|id| plan.binding(id))
             .filter(props::dataset)
         {
-            let scope = props::site_scope(plan, node.parent, node.arm);
+            let scope = crate::expr::Scope::at_arm(plan, node.arm);
             let diagnostic = |why: String| {
                 let mut diagnostic = refusal(
                     STATIC,
@@ -175,7 +175,8 @@ pub(crate) fn omit_native_hatch_props(plan: &mut exact_plan::Plan) {
             .map(|id| plan.binding(id))
             .find(props::hatch);
         if let Some(hatch) = hatch.filter(|h| {
-            props::hatch_word(plan, h.expr).is_some_and(|word| !plan.handles_hatch(word, "web"))
+            crate::plan::literal_string(plan, h.expr)
+                .is_some_and(|word| !plan.handles_hatch(word, "web"))
         }) {
             for id in node.bindings.iter() {
                 let binding = plan.binding(id);
@@ -207,7 +208,7 @@ fn authored_hatches(
             .map(|id| plan.binding(id))
             .filter(props::hatch)
         {
-            let word = props::hatch_word(plan, binding.expr);
+            let word = crate::plan::literal_string(plan, binding.expr);
             let (message, fix) = match word {
                 Some(word) if plan.handles_hatch(word, "web") => {
                     let hosts = manifest["hatches"]
@@ -442,10 +443,7 @@ pub(crate) fn admit_static(
                     && !crate::bindings::fixed_style(plan, &b)
                     && crate::active::reads_state(plan, b.expr)
             });
-        if active
-            && repeated(plan, node.parent, node.arm)
-            && !crate::bindings::dead_length_site(plan, &node)
-        {
+        if active && plan.repeated(node.arm) && !crate::bindings::dead_length_site(plan, &node) {
             let d = refusal(
                 crate::diagnostic::REPEATED,
                 format!("Node {site} is an active site inside a repeated region"),
@@ -507,21 +505,6 @@ fn reject(
         Err(e) => d.message.push_str(&format!("; {e}")),
     }
     d
-}
-
-// A loop may enclose ordinary nodes and conditional regions before the active site.
-pub(crate) fn repeated(
-    plan: &Plan,
-    parent: Option<exact_plan::NodesId>,
-    arm: Option<exact_plan::ArmsId>,
-) -> bool {
-    parent.is_some_and(|id| {
-        let node = plan.node(id);
-        repeated(plan, node.parent, node.arm)
-    }) || arm.is_some_and(|id| {
-        let region = &plan.regions[plan.arms[id.0 as usize].region.0 as usize];
-        region.kind == exact_plan::RegionKind::Each || repeated(plan, region.parent, region.arm)
-    })
 }
 
 #[cfg(test)]

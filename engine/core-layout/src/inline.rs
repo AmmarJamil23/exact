@@ -42,17 +42,14 @@ impl Shaper for LateShaper {
     }
 }
 
-/// Function pointer installed only by `driver_all_with_inline` so Tier-1
-/// builds (`hello`) link zero bytes of `exact-text` (`P9`).
-type TightWidthFn =
-    fn(&mut dyn Shaper, &str, &TextStyle, Direction, LayoutUnit, LayoutUnit) -> Option<i32>;
-
 /// Per-session settled inline line IDs, host shaper, multi-run synthetic
 /// inline children, and environment revision tracked transactionally for Tier-2 text.
 pub(crate) struct InlineState {
     native_hyphens: Option<u16>,
     pub(crate) shaper: Rc<RefCell<dyn Shaper>>,
-    pub(crate) tight_width: TightWidthFn,
+    // Only drivers with a shaper link the glyph encoder and width search (P9).
+    pub(crate) glyph_lines: fn(&CoreLayoutDriver, SlotId, u8) -> Option<String>,
+    pub(crate) tight_width: fn(&CoreLayoutDriver, SlotId, i32, i32) -> Option<i32>,
     pub(crate) env_revision: u64,
     inline_box: Rc<BoxStyle>,
     pub(crate) lines: BTreeMap<SlotId, LinesId>,
@@ -64,7 +61,8 @@ impl InlineState {
         Self {
             shaper,
             native_hyphens: None,
-            tight_width: tight_width_with_exact_text,
+            glyph_lines: CoreLayoutDriver::encode_slot_glyph_lines,
+            tight_width: CoreLayoutDriver::compute_tight_text_width,
             env_revision: 0,
             inline_box: Rc::new(BoxStyle {
                 display: Display::Inline,
@@ -74,29 +72,6 @@ impl InlineState {
             run_children: BTreeMap::new(),
         }
     }
-}
-
-fn tight_width_with_exact_text(
-    shaper: &mut dyn Shaper,
-    text: &str,
-    style: &TextStyle,
-    direction: Direction,
-    max_w: LayoutUnit,
-    prec: LayoutUnit,
-) -> Option<i32> {
-    let items = exact_text::items::Items::plain(text);
-    let styles = core::slice::from_ref(style);
-    let settings = exact_text::lines::Settings {
-        width: max_w,
-        direction,
-        ..Default::default()
-    };
-    let prepared = exact_text::lines::Prepared::new(&items, styles, settings, shaper).ok()?;
-    let tight = prepared
-        .core
-        .tight_width_exact(max_w, prec, Some(shaper))
-        .ok()?;
-    Some(tight.raw())
 }
 
 fn default_balance_policy() -> exact_text::lines::BalancePolicy {
@@ -744,12 +719,7 @@ impl CoreLayoutDriver {
 
     /// Computes the exact minimal width (in 1/64 px) preserving the wrapped line
     /// count of a Tier-2 text slot at `max_width` (`LLP 1186.004` D4).
-    pub(crate) fn compute_tight_text_width(
-        &mut self,
-        id: SlotId,
-        max_width: i32,
-        precision: i32,
-    ) -> Option<i32> {
+    fn compute_tight_text_width(&self, id: SlotId, max_width: i32, precision: i32) -> Option<i32> {
         let inline = self.inline.as_ref()?;
         let meta = self.nodes.find(&slot_key(id))?;
         if meta.kind != LayoutKind::Text
@@ -767,14 +737,27 @@ impl CoreLayoutDriver {
         };
         let style = text_style(meta.kind, &meta.style);
         let mut shaper = inline.shaper.borrow_mut();
-        (inline.tight_width)(&mut *shaper, &meta.text, &style, direction, max_w, prec)
+        let items = exact_text::items::Items::plain(&meta.text);
+        let settings = exact_text::lines::Settings {
+            width: max_w,
+            direction,
+            ..Default::default()
+        };
+        let prepared = exact_text::lines::Prepared::new(
+            &items,
+            core::slice::from_ref(&style),
+            settings,
+            &mut *shaper,
+        )
+        .ok()?;
+        prepared
+            .core
+            .tight_width_exact(max_w, prec, Some(&mut *shaper))
+            .ok()
+            .map(LayoutUnit::raw)
     }
 
-    pub(crate) fn encode_slot_glyph_lines(
-        &self,
-        id: SlotId,
-        extra_decorations: u8,
-    ) -> Option<String> {
+    fn encode_slot_glyph_lines(&self, id: SlotId, extra_decorations: u8) -> Option<String> {
         let inline = self.inline.as_ref()?;
         let lines_id = *inline.lines.get(&id)?;
         let meta = self.nodes.find(&slot_key(id))?;

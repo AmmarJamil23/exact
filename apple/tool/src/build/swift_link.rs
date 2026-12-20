@@ -427,7 +427,6 @@ pub(super) fn compile_and_link(
         bridge.push_str(native_views::calls::HEADER);
         if ctx.hooks.ibex_carrier {
             bridge.push_str(native_views::calls::WORKER);
-            sources.retain(|p| !p.ends_with("apple/swift/IbexCarrier.swift"));
             sources.push(root().join("apple/native-views/ModuleCarrier.swift"));
         }
     }

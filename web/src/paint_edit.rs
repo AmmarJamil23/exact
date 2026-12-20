@@ -1,10 +1,11 @@
 //! A development publication keeps the positions of its editable CSS declarations.
+use crate::plan::style_literal as value;
 use crate::{census::Census, paint_ranges::Shift, plan::Plan as WebPlan};
 use exact_kernel_style::{
     style::theme::{self, Kind},
     Color, StyleId,
 };
-use exact_plan::{BindingKind, BindingsRow, Code, Opcode, Operand, Plan, StrId, Value};
+use exact_plan::{BindingKind, BindingsRow, Code, Operand, Plan, StrId, Value};
 use serde_json::Value as Json;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -326,19 +327,6 @@ pub(crate) fn eligible(row: &BindingsRow) -> bool {
                     | BoxShadow
             )
         )
-}
-
-fn value(plan: &Plan, code: Code) -> Option<Value> {
-    let mut ops = exact_plan::bytecode::instructions(plan.code(code));
-    let value = ops.next()?.ok()?;
-    if ops.next()?.ok()?.op != Opcode::Return || ops.next().is_some() {
-        return None;
-    }
-    match value.op {
-        Opcode::Number => Some(Value::Number(value.number)),
-        Opcode::Str => Some(Value::str(plan.str(StrId(value.args[0] as u32)))),
-        _ => None,
-    }
 }
 
 fn literal(plan: &Plan, row: BindingsRow) -> Option<Value> {

@@ -131,13 +131,8 @@ pub(crate) fn binds_numeric_state(plan: &Plan, code: Code) -> bool {
 }
 
 pub(crate) fn direct_read(plan: &Plan, code: Code) -> Option<(Opcode, u32)> {
-    let mut ops = instructions(plan.code(code));
-    let read = ops.next()?.ok()?;
-    if ops.next()?.ok()?.op == Opcode::Return && ops.next().is_none() {
-        Some((read.op, read.args[0] as u32))
-    } else {
-        None
-    }
+    let read = crate::plan::direct(plan, code)?;
+    Some((read.op, read.args[0] as u32))
 }
 
 fn prove(

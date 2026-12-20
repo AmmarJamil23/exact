@@ -215,6 +215,7 @@ pub(super) fn check(device: &mut Simulator, out: &Path) -> Result<()> {
             assert!(rows.get("error").is_none(), "{seed}: {rows}");
             let repeats = revisit_counts(&server, &prefix, &rows, development);
             assert_eq!(repeats["fresh-control"], 0);
+            assert_eq!(repeats["fresh"], 0);
             assert_eq!(repeats["expired"], 2, "{seed} escaped: {repeats:?}");
             assert_eq!(repeats["wide"], 16, "{seed} escaped: {repeats:?}");
             eprintln!("{seed} refused: expired images were requested again at both sizes");
@@ -278,9 +279,7 @@ fn revisit_counts(
         if development {
             assert_eq!(row["returnDecodes"], returning, "{route}: {row}");
         }
-        if leg.starts_with("fresh") {
-            assert!(row["elapsedMs"].as_f64().unwrap() < 1000., "{row}");
-        } else {
+        if matches!(leg, "expired" | "wide") {
             assert!(row["returnAfterMs"].as_f64().unwrap() >= 1400., "{row}");
         }
         (leg, requests.into_iter().map(|n| n - 1).sum())

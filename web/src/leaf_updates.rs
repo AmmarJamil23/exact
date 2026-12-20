@@ -102,19 +102,7 @@ pub(crate) fn slots<'a>(plan: &'a Plan) -> &'a BTreeSet<u32> {
                     props::has_prop(plan, parent.0 as usize, PropId::Virtualized)
                 });
             let leaf = matches!(plan.children(Some(NodesId(id as u32)), node.arm), ([], []));
-            let mut arm = node.arm;
-            let mut repeated = false;
-            while let Some(current) = arm {
-                let region = plan.region(plan.arm(current).region);
-                repeated |= region.kind == exact_plan::RegionKind::Each;
-                arm = region.arm;
-                let mut parent = region.parent;
-                while let Some(id) = parent {
-                    let node = plan.node(id);
-                    parent = node.parent;
-                    arm = node.arm;
-                }
-            }
+            let repeated = plan.repeated(node.arm);
             for binding in node.bindings.iter().map(|id| plan.binding(id)) {
                 let reads = active::access(plan, binding.expr, Opcode::LoadSlot);
                 if repeated {

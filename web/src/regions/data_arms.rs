@@ -68,7 +68,7 @@ fn direct<'p>(plan: &'p Plan, id: usize) -> Option<&'p str> {
     if plan.facts.publication_work.item_frame_zero && *depth != 0 {
         return None;
     }
-    let arm = crate::projection::enclosing_region_arm(plan, row)?;
+    let arm = row.arm?;
     let each = crate::expr::Scope::at_arm(plan, arm).frame_region(*depth)?;
     let row = plan.region(each);
     (row.kind == RegionKind::Each

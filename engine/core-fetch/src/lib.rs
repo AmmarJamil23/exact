@@ -360,7 +360,7 @@ pub fn decode_bound_flat(
 ) -> (Option<Value>, Option<MappedFieldFailure>, select::Counts) {
     let mut failure = None;
     let (value, counts) = with_selection(plan, row, ty, None, |sel| {
-        select::select_spelled(body, sel, &mut failure)
+        select::select_spelled_by(body, sel, &mut failure, select::Whole)
     });
     let value = value.filter(|v| select::conforms_spelled(plan, ty, v));
     (value, failure, counts)
@@ -403,31 +403,14 @@ fn selected<P: select::Numbers + Default>(
 }
 
 #[inline(always)]
-fn selected_listed<P: select::Numbers + Default>(
-    plan: &Plan,
-    row: &FetchesRow,
-    ty: TypesId,
-    body: &[u8],
-    held: Option<&Value>,
-) -> (Option<Value>, bool) {
-    let mut shifted = false;
-    let (value, _) = with_selection(plan, row, ty, held, |sel| {
-        let (v, s) = select::select_listed::<P>(body, sel);
-        shifted = s;
-        (v, select::Counts::default())
-    });
-    (value, shifted)
-}
-
-#[inline(always)]
-fn with_selection<T>(
+fn with_selection<T, U: Default>(
     plan: &Plan,
     row: &FetchesRow,
     ty: TypesId,
     held: Option<&Value>,
-    f: impl FnOnce(&select::Selection<'_>) -> (Option<T>, select::Counts),
-) -> (Option<T>, select::Counts) {
-    let refused = (None, select::Counts::default());
+    f: impl FnOnce(&select::Selection<'_>) -> (Option<T>, U),
+) -> (Option<T>, U) {
+    let refused = (None, U::default());
     let Ok(shape) = Shape::from_plan(plan, ty) else {
         return refused;
     };

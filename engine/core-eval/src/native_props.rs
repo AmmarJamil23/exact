@@ -1,7 +1,7 @@
 //! `Opcode::NativeProps` serialization matching `exact_runner::stdlib::native_props`,
 //! implemented without `std` or `serde_json` so `exact-core-eval` remains `#![no_std]`.
-use crate::record::quote;
 use alloc::{borrow::Cow, string::String, vec::Vec};
+use exact_plan::value::quote_json as quote;
 use exact_plan::Value;
 
 const MAX_SCHEMA_DEPTH: usize = 64;
@@ -325,11 +325,7 @@ impl<'a> Parser<'a> {
                 0..=0x1F => return None,
                 _ => {
                     let run = self.pos;
-                    while self.pos < bytes.len()
-                        && !matches!(bytes[self.pos], b'"' | b'\\' | 0..=0x1F)
-                    {
-                        self.pos += 1;
-                    }
+                    self.pos = exact_plan::value::scan_plain_json_bytes(bytes, run);
                     if let Some(buf) = &mut out {
                         buf.push_str(&self.s[run..self.pos]);
                     }

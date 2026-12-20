@@ -9,6 +9,7 @@
 //! compact synchronous capture-phase Wake-Up Door preserves 0-RTT inline delivery (zero extra
 //! HTTP requests on Safari/4G) while eliminating cold load JS execution and waking
 //! synchronously on the first user gesture (or settled pre-launched route request).
+use crate::control_emission::pick;
 use crate::{census::Census, plan::Plan, resource::range_rows::plain_label};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -411,11 +412,10 @@ fn build_wrap_payload(
 
     // A reload or a return after eviction must restore the entry before a
     // traversal can move the browser to another record.
-    let resume = if plan.router.is_some() {
-        "if(!aw&&(nv?nv.currentEntry?.getState()?.router:history.state?.router))wake();"
-    } else {
-        ""
-    };
+    let resume = pick(
+        plan.router.is_some(),
+        "if(!aw&&(nv?nv.currentEntry?.getState()?.router:history.state?.router))wake();",
+    );
     if external {
         let kept_wake = match kept_prefix {
             Some(prefix) if is_startup => format!(
@@ -424,11 +424,10 @@ fn build_wrap_payload(
             _ => String::new(),
         };
         let kept_check = if kept_wake.is_empty() { "" } else { "hk||" };
-        let on_settle = if is_startup {
-            "else r.exactLaunchScript?.exactLaunch?.onSettled?.(wake);"
-        } else {
-            ""
-        };
+        let on_settle = pick(
+            is_startup,
+            "else r.exactLaunchScript?.exactLaunch?.onSettled?.(wake);",
+        );
         let settle_hook = format!(
             "r._eac?.abort();const eq=r._eq?.splice(0)||[];delete r._eq;delete r._eac;\
 const ed=r._ed;delete r._ed;if(ed)for(const n of ed)dirty.add(n);\
@@ -624,7 +623,7 @@ on(nv,'currententrychange',e=>{{if(!aw&&e.navigationType==='traverse')wake().ec?
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{build, Build};
+    use crate::{build, tests::options};
 
     #[test]
     fn seeded_tx_lazy_door_wraps_large_cold_patch_and_skips_small_apps() {
@@ -695,12 +694,7 @@ component App
         )
         .unwrap();
         std::fs::write(dir.join("app.contract"), src).unwrap();
-        let built = build(&Build {
-            app: dir.clone(),
-            out: out_dir.clone(),
-            development: false,
-            fragment: None,
-        });
+        let built = build(&options(&dir, &out_dir));
         assert_eq!(built.exit_code, 0, "{:?}", built.findings);
         let html = std::fs::read_to_string(out_dir.join("index.html")).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
@@ -796,12 +790,7 @@ let coldPatch=true;",
         )
         .unwrap();
         let plan = Plan::new(&compiled);
-        let opts = Build {
-            app: std::path::PathBuf::from("."),
-            out: std::path::PathBuf::from("out"),
-            development: false,
-            fragment: None,
-        };
+        let opts = options(".".as_ref(), "out".as_ref());
         let mut census = Census::default();
         let pad = " ".repeat(SHARED_EXTERNAL_MIN_BYTES);
         let make_doc = |slug: &str, extra: &str| {

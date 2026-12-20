@@ -1148,7 +1148,7 @@ pub(crate) fn changing_regions(plan: &Plan) -> bool {
     let mut pending: Vec<_> = plan
         .regions
         .iter()
-        .filter(|r| plan.baked_path(r.parent, r.arm))
+        .filter(|r| plan.baked_path(r.arm))
         .flat_map(|r| [r.subject, r.key])
         .collect();
     let mut seen = BTreeSet::new();

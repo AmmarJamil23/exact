@@ -152,7 +152,7 @@ fn seeded_crypto_binding_across_origins() {
     assert!(err.message.contains("`crypto` in app"), "{err}");
     let trapped = bundle("function id() { return crypto.randomUUID(); }", "{}");
     let (rewritten, _, _) = admit(&trapped).unwrap();
-    assert!(rewritten.contains("ExactForbiddenGlobalError(\"crypto.randomUUID\")"));
+    assert!(rewritten.contains("may not read `crypto.randomUUID`"));
     let err = admit(&bundle("var id = crypto.randomUUID();", "{}")).unwrap_err();
     assert!(
         err.message.contains("`crypto.randomUUID` in package `pkg`"),
@@ -223,7 +223,7 @@ fn seeded_cross_origin_exports_preserve_only_resolved_browser_names() {
         assert!(err.message.contains("bundle line 4"), "{err}");
         let dep = bundle.replace("return 1;", &format!("return {name};"));
         let (rewritten, _, _) = admit(&dep).unwrap();
-        assert!(rewritten.contains(&format!("ExactForbiddenGlobalError(\"{name}\")")));
+        assert!(rewritten.contains(&format!("may not read `{name}`")));
     }
 }
 
@@ -250,7 +250,7 @@ fn seeded_origin_attribution_separates_app_and_node_modules() {
     )
     .expect("node_modules in-function window rewrites to lazy trap");
     assert!(!uses_intl);
-    assert!(admitted.contains("ExactForbiddenGlobalError(\"window\")"));
+    assert!(admitted.contains("may not read `window`"));
     assert!(check_forbidden_globals(&admitted).is_ok());
 
     // Seeded mutation 1: top-level window in node_modules is still build-refused (LLP 1192 D3).

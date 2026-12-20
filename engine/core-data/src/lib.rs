@@ -647,6 +647,26 @@ pub struct Events {
     pub cancelled: Vec<u64>,
 }
 
+struct Samples<T, P> {
+    rows: Vec<usize>,
+    sample: T,
+    project: P,
+}
+
+impl<T, P> Samples<T, P> {
+    fn register(slot: &mut Option<Box<Self>>, index: usize, sample: T, project: P) {
+        slot.get_or_insert_with(|| {
+            Box::new(Self {
+                rows: Vec::new(),
+                sample,
+                project,
+            })
+        })
+        .rows
+        .push(index);
+    }
+}
+
 #[derive(Default)]
 struct Data<
     const SENDS: bool = true,
@@ -656,9 +676,9 @@ struct Data<
     const F: usize = 0,
 > {
     pub resources: Vec<Resource>,
-    viewport: Option<Box<viewport::Samples>>,
-    terminal_surface: Option<Box<terminal_surface::Samples>>,
-    host_facts: Option<Box<host_facts::Samples>>,
+    viewport: Option<Box<Samples<viewport::Sample, viewport::Project>>>,
+    terminal_surface: Option<Box<Samples<terminal_surface::Sample, terminal_surface::Project>>>,
+    host_facts: Option<Box<Samples<host_facts::HostFacts, host_facts::Project>>>,
     polls: Option<Box<polls::Samples>>,
     local_slots: usize,
     failure_readers: Vec<usize>,
@@ -1102,16 +1122,7 @@ fn lower<
             if row.args.len != 0 || each.is_some() || project(plan, ty, &sample).is_none() {
                 return Err(format!("declare the viewport fields observed by {name}"));
             }
-            samples
-                .get_or_insert_with(|| {
-                    Box::new(viewport::Samples {
-                        rows: Vec::new(),
-                        sample,
-                        project,
-                    })
-                })
-                .rows
-                .push(index);
+            Samples::register(&mut samples, index, sample, project);
             SampleKind::Viewport
         } else if sampled_surface {
             let project = terminal_surface.ok_or("link terminal surface sampling")?;
@@ -1121,16 +1132,7 @@ fn lower<
                     "declare the terminal surface fields observed by {name}"
                 ));
             }
-            term_samples
-                .get_or_insert_with(|| {
-                    Box::new(terminal_surface::Samples {
-                        rows: Vec::new(),
-                        sample,
-                        project,
-                    })
-                })
-                .rows
-                .push(index);
+            Samples::register(&mut term_samples, index, sample, project);
             SampleKind::TerminalSurface
         } else if sampled_host {
             let project = host_facts.ok_or("link host facts sampling")?;
@@ -1138,16 +1140,7 @@ fn lower<
             if each.is_some() || project(plan, row, &facts).is_none() {
                 return Err(format!("declare the host fact fields observed by {name}"));
             }
-            host_samples
-                .get_or_insert_with(|| {
-                    Box::new(host_facts::Samples {
-                        rows: Vec::new(),
-                        facts,
-                        project,
-                    })
-                })
-                .rows
-                .push(index);
+            Samples::register(&mut host_samples, index, facts, project);
             SampleKind::HostFact
         } else if let Some(module) = sampled_poll {
             if each.is_some() {

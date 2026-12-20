@@ -164,43 +164,6 @@ pub(super) fn mutation_cell(start: usize, index: usize, failed: bool) -> usize {
     start + index * 2 + usize::from(failed)
 }
 
-fn stage_cell(
-    state: &State,
-    turn: &mut Turn<'_>,
-    candidate: &mut Candidate<Value>,
-    affected: &mut BTreeSet<usize>,
-    index: usize,
-    value: Value,
-) -> Result<(), CoreFault> {
-    candidate.stage(
-        &state.graph,
-        turn,
-        index,
-        value,
-        affected,
-        exact_core_eval::equivalent,
-    )
-}
-
-pub(super) fn stage_mutations(
-    state: &State,
-    turn: &mut Turn<'_>,
-    candidate: &mut Candidate<Value>,
-    affected: &mut BTreeSet<usize>,
-    mutations: &MutationEffects,
-) -> Result<(), CoreFault> {
-    for (index, pending, failure) in &mutations.flags {
-        for (is_failed, value) in [
-            (false, Value::Bool(*pending)),
-            (true, exact_core_data::Failure::option(failure.as_ref())),
-        ] {
-            let cell = mutation_cell(state.mutation_start, *index, is_failed);
-            stage_cell(state, turn, candidate, affected, cell, value)?;
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn ask(
     plan: &Plan,
     state: &State,
@@ -287,143 +250,161 @@ pub(super) fn boot_question<const SELECT: u32>(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn stage_flags(
-    plan: &Plan,
-    state: &State,
-    turn: &mut Turn<'_>,
-    candidate: &mut Candidate<Value>,
-    affected: &mut BTreeSet<usize>,
-    resource: usize,
-    pending: bool,
-    failed: bool,
-    current: bool,
-) -> Result<(), CoreFault> {
-    for (part, value) in [(Pending, pending), (Failed, failed), (Current, current)] {
-        stage_cell(
-            state,
-            turn,
-            candidate,
-            affected,
-            cell(plan, resource, part),
-            Value::Bool(value),
-        )?;
-    }
-    Ok(())
+/// Writes and subscriptions for one settlement, held until the turn commits.
+pub(super) struct Staging<'a> {
+    pub plan: &'a Plan,
+    pub state: &'a State,
+    pub candidate: Candidate<Value>,
+    pub affected: BTreeSet<usize>,
+    pub questions: BTreeMap<usize, Question>,
 }
 
-pub(super) fn stage_question<const SELECT: u32>(
-    plan: &Plan,
-    state: &State,
-    turn: &mut Turn<'_>,
-    candidate: &mut Candidate<Value>,
-    affected: &mut BTreeSet<usize>,
-    resource: usize,
-    question: &Question,
-) -> Result<(), CoreFault> {
-    let data = state.data.as_ref().ok_or(CoreFault::InvalidPlan)?;
-    let current = data.question_current(resource, question);
-    stage_flags(
-        plan,
-        state,
-        turn,
-        candidate,
-        affected,
-        resource,
-        question.pending(),
-        question.failed(),
-        current,
-    )?;
-    if let Some(flags) = tail_flags::<SELECT>(question) {
-        let start = data.cell(resource, ResourcePart::HasMore);
-        for (offset, value) in flags.into_iter().enumerate() {
-            stage_cell(state, turn, candidate, affected, start + offset, value)?;
-        }
-    }
-    if let Some(index) = state.failure_cell(resource) {
-        let cause = exact_core_data::Failure::option(data.cause(resource, question));
-        stage_cell(state, turn, candidate, affected, index, cause)?;
-    }
-    let value = match question {
-        Question::Sample(v) | Question::Baked { value: v, .. } | Question::Unmount(v) => {
-            Some(v.clone())
-        }
-        Question::Ask { args, .. } if !data.is_current(resource) => state
-            .kept_seed
-            .as_deref()
-            .and_then(|kept| kept.match_resource(plan, resource, args)),
-        _ => None,
-    };
-    if let Some(value) = value {
-        let next = state.resource_write(resource, value);
-        stage_cell(
-            state,
+impl Staging<'_> {
+    pub fn stage(
+        &mut self,
+        turn: &mut Turn<'_>,
+        index: usize,
+        value: Value,
+    ) -> Result<(), CoreFault> {
+        self.candidate.stage(
+            &self.state.graph,
             turn,
-            candidate,
-            affected,
-            cell(plan, resource, ResourcePart::Value),
-            next,
-        )?;
+            index,
+            value,
+            &mut self.affected,
+            exact_core_eval::equivalent,
+        )
     }
-    if question.list_changed() {
-        let index = cell(plan, resource, ResourcePart::Value);
-        if const { SELECT & crate::PAGINATED != 0 } {
-            if let Some(lengths) = question.page_lengths() {
+
+    pub fn mutations(
+        &mut self,
+        turn: &mut Turn<'_>,
+        mutations: &MutationEffects,
+    ) -> Result<(), CoreFault> {
+        for (index, pending, failure) in &mutations.flags {
+            for (is_failed, value) in [
+                (false, Value::Bool(*pending)),
+                (true, exact_core_data::Failure::option(failure.as_ref())),
+            ] {
+                let cell = mutation_cell(self.state.mutation_start, *index, is_failed);
+                self.stage(turn, cell, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn flags(
+        &mut self,
+        turn: &mut Turn<'_>,
+        resource: usize,
+        pending: bool,
+        failed: bool,
+        current: bool,
+    ) -> Result<(), CoreFault> {
+        for (part, value) in [(Pending, pending), (Failed, failed), (Current, current)] {
+            self.stage(turn, cell(self.plan, resource, part), Value::Bool(value))?;
+        }
+        Ok(())
+    }
+
+    pub fn value(
+        &mut self,
+        turn: &mut Turn<'_>,
+        resource: usize,
+        value: Value,
+    ) -> Result<(), CoreFault> {
+        let next = self.state.resource_write(resource, value);
+        self.stage(turn, cell(self.plan, resource, ResourcePart::Value), next)
+    }
+
+    pub fn question<const SELECT: u32>(
+        &mut self,
+        turn: &mut Turn<'_>,
+        resource: usize,
+        question: Question,
+    ) -> Result<(), CoreFault> {
+        let data = self.state.data.as_ref().ok_or(CoreFault::InvalidPlan)?;
+        let current = data.question_current(resource, &question);
+        self.flags(
+            turn,
+            resource,
+            question.pending(),
+            question.failed(),
+            current,
+        )?;
+        if let Some(flags) = tail_flags::<SELECT>(&question) {
+            let start = data.cell(resource, ResourcePart::HasMore);
+            for (offset, value) in flags.into_iter().enumerate() {
+                self.stage(turn, start + offset, value)?;
+            }
+        }
+        if let Some(index) = self.state.failure_cell(resource) {
+            let cause = exact_core_data::Failure::option(data.cause(resource, &question));
+            self.stage(turn, index, cause)?;
+        }
+        let value = match &question {
+            Question::Sample(v) | Question::Baked { value: v, .. } | Question::Unmount(v) => {
+                Some(v.clone())
+            }
+            Question::Ask { args, .. } if !data.is_current(resource) => self
+                .state
+                .kept_seed
+                .as_deref()
+                .and_then(|kept| kept.match_resource(self.plan, resource, args)),
+            _ => None,
+        };
+        if let Some(value) = value {
+            self.value(turn, resource, value)?;
+        }
+        if question.list_changed() {
+            let index = cell(self.plan, resource, ResourcePart::Value);
+            let lengths = if const { SELECT & crate::PAGINATED != 0 } {
+                question.page_lengths()
+            } else {
+                None
+            };
+            if let Some(lengths) = lengths {
                 // An empty append and an equal-length refresh also replace
                 // the page chain. Each landing owns a fresh set of lengths.
-                return candidate.stage(
-                    &state.graph,
+                self.candidate.stage(
+                    &self.state.graph,
                     turn,
                     index,
                     lengths,
-                    affected,
+                    &mut self.affected,
                     exact_core_eval::same,
-                );
+                )?;
+            } else {
+                let changed = self.state.graph.slots[index].value != Value::Bool(true);
+                self.stage(turn, index, Value::Bool(changed))?;
             }
         }
-        let turn_value = Value::Bool(state.graph.slots[index].value != Value::Bool(true));
-        stage_cell(state, turn, candidate, affected, index, turn_value)?;
+        self.questions.insert(resource, question);
+        Ok(())
     }
-    Ok(())
-}
 
-pub(super) fn stage_reply(
-    plan: &Plan,
-    state: &State,
-    turn: &mut Turn<'_>,
-    candidate: &mut Candidate<Value>,
-    affected: &mut BTreeSet<usize>,
-    resource: usize,
-    answer: exact_core_data::Answer,
-) -> Result<(), CoreFault> {
-    let current = answer.is_ok() || state.data.as_ref().is_some_and(|d| d.is_current(resource));
-    stage_flags(
-        plan,
-        state,
-        turn,
-        candidate,
-        affected,
-        resource,
-        false,
-        answer.is_err(),
-        current,
-    )?;
-    if let Some(index) = state.failure_cell(resource) {
-        let cause = exact_core_data::Failure::option(answer.as_ref().err());
-        stage_cell(state, turn, candidate, affected, index, cause)?;
+    pub fn reply(
+        &mut self,
+        turn: &mut Turn<'_>,
+        resource: usize,
+        answer: exact_core_data::Answer,
+    ) -> Result<(), CoreFault> {
+        let current = answer.is_ok()
+            || self
+                .state
+                .data
+                .as_ref()
+                .is_some_and(|d| d.is_current(resource));
+        self.flags(turn, resource, false, answer.is_err(), current)?;
+        if let Some(index) = self.state.failure_cell(resource) {
+            let cause = exact_core_data::Failure::option(answer.as_ref().err());
+            self.stage(turn, index, cause)?;
+        }
+        if let Ok(value) = answer {
+            self.value(turn, resource, value)?;
+        }
+        Ok(())
     }
-    if let Ok(value) = answer {
-        let next = state.resource_write(resource, value);
-        stage_cell(
-            state,
-            turn,
-            candidate,
-            affected,
-            cell(plan, resource, ResourcePart::Value),
-            next,
-        )?;
-    }
-    Ok(())
 }
 
 /// The committed writes at the carrier boundary. A continuation is a second turn and can

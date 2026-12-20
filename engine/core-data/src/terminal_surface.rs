@@ -3,8 +3,8 @@
 //! Linked only via `exact_core_link::terminal()` so mobile and web builds pay zero bytes
 //! for terminal surface projection (P9).
 
-use super::{Plan, TypeKind, TypesId, Value};
-use alloc::{string::String, vec::Vec};
+use super::{viewport::project_record, Plan, TypesId, Value};
+use alloc::string::String;
 
 /// Host-supplied terminal surface snapshot observed synchronously by
 /// `resource terminal = exactSurface("terminal") as shape Terminal`.
@@ -33,20 +33,9 @@ impl Default for Sample {
 
 pub type Project = fn(&Plan, TypesId, &Sample) -> Option<Value>;
 
-pub(super) struct Samples {
-    pub rows: Vec<usize>,
-    pub sample: Sample,
-    pub project: Project,
-}
-
 pub fn project(plan: &Plan, ty: TypesId, sample: &Sample) -> Option<Value> {
-    let record = plan.type_(ty);
-    if record.kind != TypeKind::Record {
-        return None;
-    }
-    super::viewport::collect_record::<6>(record.fields, |index| {
-        let field = plan.field(index);
-        let value = match plan.str(field.name) {
+    project_record::<6>(plan, ty, |name, _| {
+        Some(match name {
             "mode" => Value::str(&sample.mode),
             "images" => Value::str(&sample.images),
             "colors" => Value::Number(f64::from(sample.colors)),
@@ -54,7 +43,6 @@ pub fn project(plan: &Plan, ty: TypesId, sample: &Sample) -> Option<Value> {
             "printed" => Value::str(&sample.printed),
             "seq" => Value::Number(sample.seq as f64),
             _ => return None,
-        };
-        value.conforms(plan, field.ty).then_some(value)
+        })
     })
 }

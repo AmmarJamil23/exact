@@ -16,8 +16,10 @@ pub use row_number::{row_number, RowNumber};
 pub mod calls;
 mod expressions;
 pub mod native_props;
-mod record;
-pub use record::untyped;
+/// Write records positionally, integers below 10^15 in magnitude as integers
+/// and other finite numbers as their shortest decimal. Escape only quotes,
+/// backslashes and control bytes in strings.
+pub use exact_plan::value::untyped_json as untyped;
 /// The `en-US` and localized formatters, owned by `exact-core-eval`.
 #[allow(dead_code)]
 pub mod format;

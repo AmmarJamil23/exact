@@ -177,13 +177,16 @@ fn the_module_worker_wake_forwards_imports_before_requesting_a_take() {
 
     assert!(WORKER.contains("bool exact_mac_calls_transfer(void *, void *);"));
     assert!(!HEADER.contains("exact_mac_calls_transfer"));
-    let carrier = include_str!("../../../native-views/ModuleCarrier.swift");
+    let imports = include_str!("../../../native-views/ModuleCarrier.swift");
+    let (guard, forward) = imports.split_once("exact_mac_calls_transfer(").unwrap();
+    assert!(guard.contains("acknowledgement != nil"));
+    assert!(forward.contains("pumpAppModules()"));
+    let carrier = include_str!("../../../swift/IbexCarrier.swift");
     let wake = carrier.split_once("func schedule(").unwrap().1;
-    let (guard, transfer) = wake.split_once("exact_mac_calls_transfer(").unwrap();
+    let (guard, transfer) = wake.split_once("owner.transferIbexImports(").unwrap();
     assert!(guard.contains("carrier.wake === self"));
-    assert!(guard.contains("owner.acknowledgement != nil"));
     let (forward, _) = transfer.split_once("owner.take()").unwrap();
-    assert!(forward.contains("owner.pumpAppModules()"));
+    assert!(forward.contains("owner.dispatchIbexImports()"));
     assert!(!forward.contains("exact_mac_calls_pump("));
 }
 

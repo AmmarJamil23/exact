@@ -147,9 +147,7 @@ fn guard_scopes_reuse_match_classification_only_within_the_probe() {
     .unwrap();
     let plan = Plan::new(&compiled);
     let mut failures = vec![None; plan.regions.len()];
-    let cached = |arm, cache: &mut [Option<bool>]| {
-        crate::projection::props::site_scope_cached(&plan, None, Some(arm), cache)
-    };
+    let cached = |arm, cache: &mut [Option<bool>]| Scope::with_arm_cache(&plan, Some(arm), cache);
     for (index, region) in plan.regions.iter().enumerate() {
         if region.kind != exact_plan::RegionKind::Match {
             continue;

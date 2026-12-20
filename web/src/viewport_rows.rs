@@ -5,6 +5,7 @@ use super::{
     keyed, platform, platforms, topology, value, viewport_placeholder, viewport_size, Checked,
     Plan, VIEWPORT_PLACEHOLDER_REFUSAL,
 };
+use crate::control_emission::pick;
 use exact_plan::TypeKind;
 use exact_plan_analysis::viewport_reads::Reads;
 
@@ -446,16 +447,11 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
         } else {
             "snapshot()"
         };
-        let ranges = if crate::viewport_list::enabled(plan) {
-            "viewportRegions.clear();"
-        } else {
-            ""
-        };
-        let cached = if plan.facts.cache_journal.get() {
-            "bindingCache.clear();regionCache.clear();if(typeof deriveCache!=='undefined')deriveCache.clear();"
-        } else {
-            ""
-        };
+        let ranges = pick(
+            crate::viewport_list::enabled(plan),
+            "viewportRegions.clear();",
+        );
+        let cached = pick(plan.facts.cache_journal.get(), "bindingCache.clear();regionCache.clear();if(typeof deriveCache!=='undefined')deriveCache.clear();");
         use std::fmt::Write;
         writeln!(runtime, "let platformBeforeAdoption={snapshot};function platformFirst(){{putBack(platformBeforeAdoption);platformBeforeAdoption=null;{ranges}{cached}platformSample(true);}}").unwrap();
     } else {
@@ -648,19 +644,14 @@ fn platform_helpers(
     for (anchor, hook) in [
         (
             "/*platform.sample*/",
-            if development && !projected {
-                PLATFORM_SAMPLE_COUNT
-            } else {
-                ""
-            },
+            pick(development && !projected, PLATFORM_SAMPLE_COUNT),
         ),
         (
             "/*platform.turn-facts*/",
-            if projected && gated {
-                "platformTurnFacts=platformSampling?platformFacts:undefined;"
-            } else {
-                ""
-            },
+            pick(
+                projected && gated,
+                "platformTurnFacts=platformSampling?platformFacts:undefined;",
+            ),
         ),
         (
             "/*platform.gate-read*/",
@@ -672,27 +663,18 @@ fn platform_helpers(
         ),
         (
             "/*platform.gate-dirty*/",
-            if projected && gated {
-                "platformNeedsProjection||=!equal(facts,platformFacts);"
-            } else {
-                ""
-            },
+            pick(
+                projected && gated,
+                "platformNeedsProjection||=!equal(facts,platformFacts);",
+            ),
         ),
         (
             "/*platform.capability*/",
-            if development {
-                "capabilities.push(platformCapability);"
-            } else {
-                ""
-            },
+            pick(development, "capabilities.push(platformCapability);"),
         ),
         (
             "/*platform.indices*/",
-            if scalar_resize {
-                ""
-            } else {
-                ",platformIndices=new Set(platformRows)"
-            },
+            pick(!scalar_resize, ",platformIndices=new Set(platformRows)"),
         ),
         (
             "/*platform.index-invalid*/",

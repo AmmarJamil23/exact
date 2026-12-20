@@ -85,11 +85,7 @@ fn typed_view(plan: &Plan, code: Code) -> Option<(String, exact_plan::TypesId)> 
     if let Some(flat) = page_projection(plan, body) {
         return Some((field_view(flat), flat.item));
     }
-    let mut ops = instructions(body);
-    let first = ops.next()?.ok()?;
-    if ops.next()?.ok()?.op != Opcode::Return || ops.next().is_some() {
-        return None;
-    }
+    let first = crate::plan::direct(plan, code)?;
     loaded_view(plan, first.op, first.args[0] as u32)
 }
 
@@ -340,7 +336,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         };
         let d = &plan.derives[id as usize];
         let joined = d.owner.is_some() && crate::routes::joined(plan);
-        let mut declared = d.owner.map(|a| Scope::at_arm(plan, a)).unwrap_or_default();
+        let mut declared = Scope::at_arm(plan, d.owner);
         declared.turns = true;
         declared.pending_derives = Some(pending.clone());
         // A cached root can be reached first by either a view or a request.

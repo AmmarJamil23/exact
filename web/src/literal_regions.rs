@@ -287,7 +287,7 @@ pub(crate) fn admitted(
         if !link && !markdown {
             return true;
         }
-        let repeated = crate::admission::repeated(plan, node.parent, node.arm);
+        let repeated = plan.repeated(node.arm);
         !(repeated && link)
             && (!markdown
                 || crate::markup::content(plan, site).is_ok_and(|content| {

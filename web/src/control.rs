@@ -17,7 +17,7 @@ mod ordinary;
 #[path = "control/text.rs"]
 mod text;
 
-use crate::control_emission::{owned, parts, RowHooks};
+use crate::control_emission::{owned, parts, pick, RowHooks};
 use crate::plan::Plan;
 use crate::projection::{
     nodes::{bound_value, managed_text, needs_control, reads_control, textarea},
@@ -53,7 +53,7 @@ pub(crate) fn retain_focus(plan: &Plan) -> bool {
             .facts
             .route_arms
             .clone_from(&plan.facts.route_arms);
-        let scope = props::site_scope(&selection, node.parent, node.arm);
+        let scope = crate::expr::Scope::at_arm(&selection, node.arm);
         crate::focus::reachable(&selection, site)
             && crate::expr::constant(&selection, binding.expr, &scope)
                 != Some(exact_plan::Value::Bool(false))
@@ -1479,14 +1479,6 @@ fn compact_parts(template: &str, parts_: &[(&str, &str)]) -> Result<String, Stri
         .lines()
         .map(str::trim_start)
         .collect())
-}
-
-fn pick(needed: bool, script: &'static str) -> &'static str {
-    if needed {
-        script
-    } else {
-        ""
-    }
 }
 
 #[cfg(test)]

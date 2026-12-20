@@ -1,6 +1,7 @@
 //! Compile the plan's typed URL codec and static redirects. Guards run after
 //! slot initialization so the same URL reader works at cold entry (LLP 1212 D4).
 
+use crate::control_emission::{pick, when};
 use crate::plan::Plan;
 use crate::resource::quote;
 use serde_json::{json, Value as Json};
@@ -655,6 +656,7 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
         ));
     }
 
+    let path = when(has_path_params);
     let notfound_filter = if has_fallback { "!r.notfound&&" } else { "" };
     let param_match = if has_static_pages {
         "!!segments[i]&&(!r.pages||r.pages.includes(segments[i]))"
@@ -696,16 +698,8 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
 
     // Without queries only path parameters can remain, and only names need sorting.
     if !has_queries && !has_scoped_queries && spec.numbered_queries.is_empty() && !has_typed {
-        let sort = if spec.preserve_query_order {
-            ""
-        } else {
-            ".sort()"
-        };
-        let check = if has_path_params {
-            "if(!row.parts.includes(':'+k))"
-        } else {
-            ""
-        };
+        let sort = pick(!spec.preserve_query_order, ".sort()");
+        let check = path("if(!row.parts.includes(':'+k))");
         js.push_str(&format!("const keys=[...values.keys()]{sort};for(const k of keys){check}urlRefuse('UnknownParameter',k,'use a parameter declared on this destination');"));
         if has_path_params {
             js.push_str(r"for(const k of keys)if(/^[.]{0,2}$|[\/\\\0]/.test(values.get(k)))urlRefuse('Type',k,'exclude ., .., separators and NUL from path segments');");
@@ -731,11 +725,7 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
             } else {
                 "true"
             };
-            let path_ok = if has_path_params {
-                "&&!row.parts.includes(':'+name)"
-            } else {
-                ""
-            };
+            let path_ok = path("&&!row.parts.includes(':'+name)");
             js.push_str(&format!(
             "for(const [name]of ordered)if({query_ok}{path_ok}{name_check})urlRefuse('UnknownParameter',name,'use a parameter declared on this destination');"
         ));
@@ -783,20 +773,15 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
     } else {
         "routePathname"
     };
-    let fallback = if has_fallback {
-        "unmatched?new URL('http://x/'+segments.map(urlEncode).join('/')).pathname:"
-    } else {
-        ""
-    };
+    let fallback = pick(
+        has_fallback,
+        "unmatched?new URL('http://x/'+segments.map(urlEncode).join('/')).pathname:",
+    );
     let path_expr = format!("{fallback}{formatter}(row,params)");
     let url_expr = if has_tab_contexts && !has_queries && spec.numbered_queries.is_empty() {
         format!("({path_expr})+(ctxUrl===undefined?'':'?_context='+urlEncode(ctxUrl))")
     } else if has_queries || has_tab_contexts {
-        let filter = if has_path_params {
-            ".filter(([n])=>!row.parts.includes(':'+n))"
-        } else {
-            ""
-        };
+        let filter = path(".filter(([n])=>!row.parts.includes(':'+n))");
         if has_tab_contexts {
             js.push_str(&format!(
                 "const qPairs={query_list}{filter}.slice();if(ctxUrl!==undefined){{qPairs.push(['_context',ctxUrl]);qPairs.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);}}const suffix=qPairs.map(([n,v])=>urlEncode(n)+'='+urlEncode(v)).join('&');"
@@ -815,11 +800,7 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
         (_, true) => ",fragment,redirected,status",
         _ => ",fragment",
     };
-    let ctx_extra = if has_tab_contexts {
-        ",ctx:ctxParsed"
-    } else {
-        ""
-    };
+    let ctx_extra = pick(has_tab_contexts, ",ctx:ctxParsed");
     js.push_str(&format!(
         "return {{row,params,url:{url_expr}{extra}{ctx_extra}}};}}"
     ));

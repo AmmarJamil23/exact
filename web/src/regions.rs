@@ -640,28 +640,23 @@ fn false_reads(
 
 pub(crate) fn included(
     plan: &Plan,
-    mut parent: Option<exact_plan::NodesId>,
-    mut arm: Option<exact_plan::ArmsId>,
+    parent: Option<exact_plan::NodesId>,
+    arm: Option<exact_plan::ArmsId>,
 ) -> bool {
-    loop {
-        while let Some(id) = arm {
-            let region = plan.region(plan.arm(id).region);
-            if !plan.baked_arm(id)
-                || plan
-                    .route_arm(plan.arm(id).region.0)
-                    .is_some_and(|n| region.arms.iter().nth(n) != Some(id))
-            {
-                return false;
-            }
-            arm = region.arm;
-        }
-        let Some(id) = parent else {
-            return true;
-        };
-        let node = plan.node(id);
-        parent = node.parent;
-        arm = node.arm;
-    }
+    let visible = |arm| {
+        plan.arm_path(arm).all(|(id, region)| {
+            plan.baked_arm(id)
+                && plan
+                    .route_arm(region.0)
+                    .is_none_or(|n| plan.region(region).arms.iter().nth(n) == Some(id))
+        })
+    };
+    // A component use can also inherit its caller's arm.
+    visible(arm)
+        && parent.is_none_or(|id| {
+            let outer = plan.node(id).arm;
+            outer == arm || visible(outer)
+        })
 }
 fn handler_events<'a>(plan: &'a Plan<'_>) -> impl Iterator<Item = exact_plan::EventKind> + 'a {
     let cold = plan.facts.cold_region.is_some();

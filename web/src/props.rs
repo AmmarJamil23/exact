@@ -8,7 +8,7 @@ pub(crate) mod destructive;
 #[path = "idref.rs"]
 pub(crate) mod idref;
 use idref::{instance_id, repeated_site};
-pub(crate) use idref::{site_scope, site_scope_cached, target_site, MountedIds};
+pub(crate) use idref::{target_site, MountedIds};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Printer {
@@ -344,15 +344,6 @@ pub(crate) fn inert_binding(binding: &exact_plan::BindingsRow) -> bool {
 
 pub(crate) fn hatch(binding: &exact_plan::BindingsRow) -> bool {
     binding.kind == exact_plan::BindingKind::Prop && binding.id == PropId::Hatch as u16
-}
-
-pub(crate) fn hatch_word(plan: &exact_plan::Plan, code: exact_plan::Code) -> Option<&str> {
-    use exact_plan::{Opcode, StrId};
-    let mut ops = exact_plan::bytecode::instructions(plan.code(code));
-    let word = ops.next()?.ok()?;
-    let end = ops.next()?.ok()?;
-    (word.op == Opcode::Str && end.op == Opcode::Return && ops.next().is_none())
-        .then(|| plan.str(StrId(word.args[0] as u32)))
 }
 
 pub(crate) use crate::events::dataset;
@@ -918,11 +909,8 @@ pub(crate) fn binding(
     site: usize,
     id: PropId,
 ) -> Option<exact_plan::BindingsRow> {
-    plan.node(exact_plan::NodesId(site as u32))
-        .bindings
-        .iter()
-        .map(|b| plan.binding(b))
-        .find(|b| b.kind == exact_plan::BindingKind::Prop && b.id == id as u16)
+    let node = plan.node(exact_plan::NodesId(site as u32));
+    crate::plan::first_prop(plan, &node, id)
 }
 pub(crate) fn literal(plan: &Plan, site: usize, id: PropId) -> Option<String> {
     let code = binding(plan, site, id)?.expr;

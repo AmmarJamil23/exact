@@ -13,23 +13,10 @@ pub(crate) fn uses_ink(plan: &Plan, site: usize) -> bool {
     }) {
         return false;
     }
-    let (mut parent, mut arm) = (node.parent, node.arm);
-    loop {
-        if let Some(id) = parent {
-            if literal(plan, id.0 as usize, PropId::ListStyle)
-                .is_some_and(|style| matches!(style.as_str(), "grouped" | "inset-grouped"))
-            {
-                return false;
-            }
-            let ancestor = plan.node(id);
-            (parent, arm) = (ancestor.parent, ancestor.arm);
-        } else if let Some(id) = arm {
-            let region = plan.region(plan.arm(id).region);
-            (parent, arm) = (region.parent, region.arm);
-        } else {
-            return true;
-        }
-    }
+    !crate::mode::ancestry(plan, crate::mode::parent(plan, &node)).any(|id| {
+        literal(plan, id.0 as usize, PropId::ListStyle)
+            .is_some_and(|style| matches!(style.as_str(), "grouped" | "inset-grouped"))
+    })
 }
 
 pub(crate) fn live(
@@ -85,7 +72,7 @@ pub(crate) fn live(
                 crate::expr::constant(
                     plan,
                     binding.expr,
-                    &super::site_scope(plan, node.parent, node.arm)
+                    &crate::expr::Scope::at_arm(plan, node.arm)
                 ),
                 Some(exact_plan::Value::Bool(false))
             );

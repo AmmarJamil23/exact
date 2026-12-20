@@ -726,6 +726,7 @@ fn inspect(
 
             // Guarded probe 2: ONLY non-evaluating `typeof <ident>` or `typeof <ident>.<prop>`
             // (must NOT be followed by `.`, `?.`, `(`, `[`, or `` ` ``).
+            let mut absent_member = false;
             if prev_is_typeof {
                 let dot_member = if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::Dot))
                 {
@@ -747,11 +748,20 @@ fn inspect(
                     Some(_) => (String::new(), 0, 0),
                     None => (format!("typeof {name}"), i + 1, tok.end),
                 };
-                if !sym.is_empty()
+                let probe = !sym.is_empty()
                     && tokens
                         .get(after_idx)
-                        .is_none_or(|t| !is_continuation(&t.kind))
-                {
+                        .is_none_or(|t| !is_continuation(&t.kind));
+                // The member form evaluates `<ident>` and throws where no native realm
+                // defines it, so a name this pass knows to be absent is checked below as
+                // a read. A package may hold the probe behind a guard this pass does not
+                // recognize, so there the read is trapped at the top level too.
+                absent_member = probe
+                    && dot_member.is_some()
+                    && (is_foreign_global(name)
+                        || is_nondeterministic_global(name)
+                        || name == "setTimeout");
+                if probe && !absent_member {
                     report.guarded_probes.push(Finding {
                         symbol: sym,
                         line: tok.line,
@@ -1010,7 +1020,7 @@ fn inspect(
                         tok.start,
                         tok.end,
                         origin,
-                        in_fn && !bare_assign_lhs,
+                        (in_fn || absent_member) && !bare_assign_lhs,
                         is_shorthand,
                         "ungranted setTimeout",
                     );
@@ -1030,7 +1040,7 @@ fn inspect(
                     tok.start,
                     tok.end,
                     origin,
-                    in_fn && !bare_assign_lhs,
+                    (in_fn || absent_member) && !bare_assign_lhs,
                     is_shorthand,
                     "foreign host or nondeterministic global",
                 );
@@ -1043,9 +1053,10 @@ fn inspect(
     report
 }
 
-/// Runs admission and rewrites any admitted `node_modules` lazy-trap sites to
-/// explicit `ExactForbiddenGlobalError` throws so emitted bundles never retain
-/// unrewritten forbidden globals, preserving valid syntax for shorthand object properties.
+/// Runs admission and rewrites any admitted `node_modules` lazy-trap sites to explicit
+/// throws so emitted bundles never retain unrewritten forbidden globals, preserving
+/// valid syntax for shorthand object properties. A trap throws the `ReferenceError`
+/// that a read of an absent global raises, with a message that names the global.
 pub fn admit_and_rewrite_traps(
     src: &str,
     origin: ModuleOrigin,
@@ -1061,7 +1072,7 @@ fn rewrite<'a>(src: &'a str, report: &AdmissionReport) -> Cow<'a, str> {
         return Cow::Borrowed(src);
     }
     let traps = &report.admitted_traps;
-    let mut rewritten = String::with_capacity(src.len() + traps.len() * 64);
+    let mut rewritten = String::with_capacity(src.len() + traps.len() * 72);
     let mut cursor = 0usize;
     // Inspection consumes each trap's tokens before it records the next site.
     for trap in traps {
@@ -1070,7 +1081,7 @@ fn rewrite<'a>(src: &'a str, report: &AdmissionReport) -> Cow<'a, str> {
             rewritten.push_str(&src[trap.byte_start..trap.byte_end]);
             rewritten.push_str(": ");
         }
-        rewritten.push_str("(()=>{throw new ExactForbiddenGlobalError(\"");
+        rewritten.push_str("(()=>{throw new ReferenceError(\"Native code may not read `");
         for ch in trap.symbol.chars() {
             match ch {
                 '\\' => rewritten.push_str("\\\\"),
@@ -1078,7 +1089,7 @@ fn rewrite<'a>(src: &'a str, report: &AdmissionReport) -> Cow<'a, str> {
                 _ => rewritten.push(ch),
             }
         }
-        rewritten.push_str("\");})()");
+        rewritten.push_str("`\");})()");
         cursor = trap.byte_end;
     }
     rewritten.push_str(&src[cursor..]);
@@ -1163,10 +1174,10 @@ fn may_have_ts_type_annotation(tokens: &[Tok<'_>]) -> bool {
     false
 }
 
-/// `typeof X !== "undefined" && X.p` (or `? X.p`, `=== "object"`, or the bundler's
-/// `typeof X < "u"`): a foreign global no native realm defines, read only behind a
-/// check that it exists, so the read never runs. Returns the property, the read's
-/// first token, its end byte and the index after it.
+/// `typeof X !== "undefined" && X.p` (or `? X.p`, `&& typeof X.p`, `=== "object"`, or
+/// the bundler's `typeof X < "u"`): a foreign global no native realm defines, read only
+/// behind a check that it exists, so the read never runs. Returns the property, the
+/// read's first token, its end byte and the index after it.
 fn guarded_read<'a>(
     tokens: &'a [Tok<'a>],
     at: usize,
@@ -1222,6 +1233,10 @@ fn guarded_read<'a>(
     } else {
         return None;
     };
+    // `typeof X.p` behind the guard is the same read of `X`.
+    if matches!(tokens.get(i).map(|t| &t.kind), Some(Ident(word)) if word == "typeof") {
+        i += 1;
+    }
     if !matches!(tokens.get(i).map(|t| &t.kind), Some(TokKind::Ident(n)) if n == name) {
         return None;
     }
@@ -1259,7 +1274,7 @@ fn record_ungranted(
                 in_function: true,
                 shorthand_key,
                 disposition: Disposition::AdmittedLazyTrap,
-                reason: "wrapped as ExactForbiddenGlobalError runtime trap",
+                reason: "replaced by a throw that names the global",
             });
         }
         _ => {

@@ -1,6 +1,7 @@
 //! Plan facts shared by cold projection and the browser window.
+use crate::control_emission::{pick, when};
 use crate::events::reach::EdgeMargin;
-use crate::plan::Plan;
+use crate::plan::{first_prop, first_style, scalar_literal, Plan};
 use exact_kernel_style::{Dimension, NodeType, PropId, RowValue, StyleId, StyleProps, StyleValue};
 use exact_plan::{BindingKind, EventKind, NodesId, NodesRow, Opcode, RegionKind, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -85,17 +86,17 @@ impl Window {
     }
 }
 
-fn binding(
+pub(crate) fn single_row(
     plan: &Plan,
-    node: &NodesRow,
-    kind: BindingKind,
-    id: u16,
-) -> Option<exact_plan::BindingsRow> {
-    node.bindings
-        .iter()
-        .map(|id| plan.binding(id))
-        .find(|b| b.kind == kind && b.id == id)
+    region: &exact_plan::RegionsRow,
+) -> Option<(exact_plan::ArmsId, usize, NodesRow)> {
+    let mut arms = region.arms.iter();
+    let arm = arms.next()?;
+    let mut rows = plan.nodes_at(None, Some(arm));
+    let (root, row) = rows.next()?;
+    (arms.next().is_none() && rows.next().is_none()).then_some((arm, root, row))
 }
+
 fn positive(value: Value) -> Option<f64> {
     match value {
         Value::Number(n) if n.is_finite() && n > 0.0 => Some(n),
@@ -119,28 +120,11 @@ fn fixed_pixels(value: Value) -> Option<f64> {
     }
 }
 
-fn constant(plan: &Plan, binding: exact_plan::BindingsRow) -> Option<Value> {
-    let mut ops = exact_plan::bytecode::instructions(plan.code(binding.expr));
-    let value = ops.next()?.ok()?;
-    if ops.next()?.ok()?.op != Opcode::Return || ops.next().is_some() {
-        return None;
-    }
-    Some(match value.op {
-        Opcode::Number => Value::Number(value.number),
-        Opcode::Bool => Value::Bool(value.args[0] != 0),
-        Opcode::Str => Value::str(plan.str(exact_plan::StrId(value.args[0] as u32))),
-        _ => return None,
-    })
-}
-
 fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
     use StyleId::*;
-    let prop =
-        |n: &NodesRow, p: PropId| constant(plan, binding(plan, n, BindingKind::Prop, p as u16)?);
-    let style =
-        |n: &NodesRow, s: StyleId| constant(plan, binding(plan, n, BindingKind::Style, s as u16)?);
-    let has_style =
-        |n: &NodesRow, s: StyleId| binding(plan, n, BindingKind::Style, s as u16).is_some();
+    let prop = |n: &NodesRow, p: PropId| scalar_literal(plan, first_prop(plan, n, p)?.expr);
+    let style = |n: &NodesRow, s: StyleId| scalar_literal(plan, first_style(plan, n, s)?.expr);
+    let has_style = |n: &NodesRow, s: StyleId| first_style(plan, n, s).is_some();
     let in_flow = |n: &NodesRow| {
         (!has_style(n, PositionType)
             || matches!(
@@ -168,17 +152,12 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
     if region.kind != RegionKind::Each || region.key.len == 0 || regions.next().is_some() {
         return None;
     }
-    let mut arms = region.arms.iter();
-    let arm = arms.next()?;
-    let mut rows = plan.nodes_at(None, Some(arm));
-    let (root, row) = rows.next()?;
+    let (arm, root, row) = single_row(plan, &region)?;
     // The platform button bezel can impose its own minimum height.
     let button = row.node_type == NodeType::Pressable as u8
         && style(&row, Appearance).as_ref().and_then(Value::as_str) == Some("none")
         && style(&row, Display).as_ref().and_then(Value::as_str) == Some("block");
-    if rows.next().is_some()
-        || arms.next().is_some()
-        || plan.regions_at(None, Some(arm)).next().is_some()
+    if plan.regions_at(None, Some(arm)).next().is_some()
         || !button
             && !matches!(
                 NodeType::from_wire(row.node_type),
@@ -230,53 +209,38 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
         {
             return None;
         }
-        let mut parent = node.parent;
-        let mut arm = node.arm;
-        while parent.is_some() || arm.is_some() {
-            if let Some(site) = parent {
-                let owner = plan.node(site);
-                if matches!(
-                    NodeType::from_wire(owner.node_type),
-                    Some(NodeType::ScrollView | NodeType::List)
-                ) || !in_flow(&owner)
-                    // A constrained ancestor can shrink the auto-overflow list into its own port.
-                    || [OverflowY, OverflowX, Height, MaxHeight, FlexBasis]
-                        .into_iter()
-                        .any(|s| {
-                            has_style(&owner, s)
-                                && !matches!(
-                                    style(&owner, s).as_ref().and_then(Value::as_str),
-                                    Some("auto" | "none") if !matches!(s, OverflowY | OverflowX)
-                                )
-                        })
-                {
-                    return None;
-                }
-                parent = owner.parent;
-                arm = owner.arm;
-            } else {
-                let region = plan.region(plan.arm(arm?).region);
-                parent = region.parent;
-                arm = region.arm;
+        for site in crate::mode::ancestry(plan, crate::mode::parent(plan, node)) {
+            // A constrained ancestor can shrink the auto-overflow list into its own port.
+            let owner = plan.node(site);
+            if matches!(
+                NodeType::from_wire(owner.node_type),
+                Some(NodeType::ScrollView | NodeType::List)
+            ) || !in_flow(&owner)
+                || [OverflowY, OverflowX, Height, MaxHeight, FlexBasis]
+                    .into_iter()
+                    .any(|s| {
+                        has_style(&owner, s)
+                            && !matches!(
+                                style(&owner, s).as_ref().and_then(Value::as_str),
+                                Some("auto" | "none") if !matches!(s, OverflowY | OverflowX)
+                            )
+                    })
+            {
+                return None;
             }
         }
     } else if has_style(node, Height) && port.is_none() {
         return None;
     }
-    let keep = binding(plan, node, BindingKind::Prop, PropId::KeepMounted as u16).map(|b| b.expr);
-    let estimate = binding(
-        plan,
-        node,
-        BindingKind::Prop,
-        PropId::EstimatedItemHeight as u16,
-    );
-    let pitch = match (fixed, estimate.and_then(|b| constant(plan, b))) {
+    let keep = first_prop(plan, node, PropId::KeepMounted).map(|b| b.expr);
+    let estimate = first_prop(plan, node, PropId::EstimatedItemHeight);
+    let pitch = match (fixed, estimate.and_then(|b| scalar_literal(plan, b.expr))) {
         (Some(n), _) => n,
         (None, Some(value)) => positive(value)?,
         _ => 32.0,
     };
     let estimate = estimate
-        .filter(|&b| fixed.is_none() && constant(plan, b).is_none())
+        .filter(|&b| fixed.is_none() && scalar_literal(plan, b.expr).is_none())
         .map(|b| b.expr);
     let start = node
         .handlers
@@ -287,7 +251,7 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
             h.event == EventKind::Scroll && plan.action(h.action).params.len > h.args.len + 2
         });
     let row_id = |node: &NodesRow, depth| {
-        binding(plan, node, BindingKind::Prop, PropId::Id as u16).is_some_and(|id| {
+        first_prop(plan, node, PropId::Id).is_some_and(|id| {
             [Opcode::LoadItem, Opcode::LoadIndex]
                 .into_iter()
                 .any(|op| crate::active::access(plan, id.expr, op).contains(&depth))
@@ -314,7 +278,7 @@ fn admit(plan: &Plan, id: NodesId, node: &NodesRow) -> Option<Window> {
         .any(|h| plan.handler(h).event == EventKind::Reachend);
     let margin = match prop(node, PropId::ReachMargin) {
         Some(value) => value.as_str().and_then(EdgeMargin::parse),
-        None if binding(plan, node, BindingKind::Prop, PropId::ReachMargin as u16).is_none() => {
+        None if first_prop(plan, node, PropId::ReachMargin).is_none() => {
             Some(EdgeMargin::default())
         }
         None => None,
@@ -401,7 +365,7 @@ fn can_pin(plan: &Plan, node: &NodesRow) -> bool {
             .any(|p| *p as u16 == b.id)
     }) || kind == Some(NodeType::Text)
         && !matches!(
-            binding(plan, node, BindingKind::Style, StyleId::UserSelect as u16)
+            first_style(plan, node, StyleId::UserSelect)
                 .and_then(|b| exact_plan::bytecode::instructions(plan.code(b.expr))
                     .next()?
                     .ok())
@@ -484,38 +448,20 @@ fn window_regions(plan: &Plan) -> BTreeSet<usize> {
 }
 
 pub(crate) fn owns_intersection(plan: &Plan, node: &NodesRow) -> bool {
-    contains(plan, node.parent, node.arm, true)
-        || binding(
-            plan,
-            node,
-            BindingKind::Prop,
-            PropId::IntersectMargin as u16,
-        )
-        .is_some()
+    contains(plan, node, true) || first_prop(plan, node, PropId::IntersectMargin).is_some()
 }
 
 pub(crate) fn contains_node(plan: &Plan, node: &NodesRow) -> bool {
-    contains(plan, node.parent, node.arm, false)
+    contains(plan, node, false)
 }
 
-fn contains(
-    plan: &Plan,
-    mut parent: Option<NodesId>,
-    mut arm: Option<exact_plan::ArmsId>,
-    stop_at_list: bool,
-) -> bool {
-    while parent.is_some() || arm.is_some() {
-        if let Some(site) = parent {
-            let node = plan.node(site);
-            match NodeType::from_wire(node.node_type) {
-                Some(NodeType::List) if pitch(plan, site).is_some() => return true,
-                Some(NodeType::List) if stop_at_list => return false,
-                _ => {}
+fn contains(plan: &Plan, node: &NodesRow, stop_at_list: bool) -> bool {
+    for site in crate::mode::ancestry(plan, crate::mode::parent(plan, node)) {
+        if NodeType::from_wire(plan.node(site).node_type) == Some(NodeType::List) {
+            let window = pitch(plan, site).is_some();
+            if window || stop_at_list {
+                return window;
             }
-            (parent, arm) = (node.parent, node.arm);
-        } else if let Some(id) = arm {
-            let owner = plan.region(plan.arm(id).region);
-            (parent, arm) = (owner.parent, owner.arm);
         }
     }
     false
@@ -523,24 +469,6 @@ fn contains(
 
 pub(crate) fn enabled(plan: &Plan) -> bool {
     !windows(plan).is_empty()
-}
-
-fn has_enclosing_repeat(plan: &Plan, node: &NodesRow) -> bool {
-    let (mut parent, mut arm) = (node.parent, node.arm);
-    loop {
-        if let Some(id) = parent {
-            let node = plan.node(id);
-            (parent, arm) = (node.parent, node.arm);
-        } else if let Some(id) = arm {
-            let region = plan.region(plan.arm(id).region);
-            if region.kind == RegionKind::Each {
-                return true;
-            }
-            (parent, arm) = (region.parent, region.arm);
-        } else {
-            return false;
-        }
-    }
 }
 
 pub(crate) fn kept_ports(plan: &Plan, qualified_keys: bool) -> Option<(bool, bool)> {
@@ -554,7 +482,7 @@ pub(crate) fn kept_ports(plan: &Plan, qualified_keys: bool) -> Option<(bool, boo
             continue;
         }
         // A short enclosing key disables height reuse for the whole document.
-        if !qualified_keys && has_enclosing_repeat(plan, &node) {
+        if !qualified_keys && plan.repeated(node.arm) {
             return None;
         }
         ports = (true, ports.1 || window.document);
@@ -623,14 +551,16 @@ pub(crate) fn route_restore(
 }
 
 pub(crate) fn styles_rows(plan: &Plan, virtualized: exact_plan::BindingsRow) -> bool {
-    !matches!(constant(plan, virtualized), Some(Value::Bool(false)))
+    !matches!(
+        scalar_literal(plan, virtualized.expr),
+        Some(Value::Bool(false))
+    )
 }
 
 pub(crate) fn containment(plan: &Plan) -> bool {
     plan.nodes.iter().enumerate().any(|(i, node)| {
         !windows(plan).contains_key(&i)
-            && binding(plan, &node, BindingKind::Prop, PropId::Virtualized as u16)
-                .is_some_and(|b| styles_rows(plan, b))
+            && first_prop(plan, &node, PropId::Virtualized).is_some_and(|b| styles_rows(plan, b))
     })
 }
 
@@ -781,7 +711,6 @@ pub(crate) fn runtime(
     let kept = keep_heights && selection.estimated;
     let fresh = kept && selection.measured_reach;
     let save_height = selection.reach || selection.measured_element;
-    let when = |enabled| move |body| if enabled { body } else { "" };
     let counter = when(development);
     let pins = when(selection.pins || selection.edge_margin);
     let focus = when(selection.pins);
@@ -796,6 +725,8 @@ pub(crate) fn runtime(
     let fragment_count = child("node.windowRowWork.fragmentNodes=0;");
     let either_port = selection.document && selection.element;
     let mixed_extent = selection.proven && selection.estimated;
+    let variable_extent = when(mixed_extent);
+    let height_guard = variable_extent("if(state.heights)");
     let mixed_pins = selection.pins && selection.unpinned;
     let mixed_margin = selection.edge_margin && selection.no_edge_margin;
     let mixed_items = selection.patch_items && selection.literal_items;
@@ -929,11 +860,7 @@ pub(crate) fn runtime(
     };
     // A retained key must move inside the last index unless the list grows.
     // Remember the transition here; two accepted turns can precede one band.
-    let rearm = if selection.end {
-        "const len=rows.length;if(!len||keys.get(before.at(-1)?.key)<len-(len<=before.length))state.arm=true;"
-    } else {
-        ""
-    };
+    let rearm = pick(selection.end, "const len=rows.length;if(!len||keys.get(before.at(-1)?.key)<len-(len<=before.length))state.arm=true;");
     #[rustfmt::skip]
     let mut source = crate::control_emission::parts(
         include_str!("list-window.js"),
@@ -948,8 +875,7 @@ pub(crate) fn runtime(
             ("height-holder", keep("const windowHeights=new Map();")),
             ("reuse-heights", keep("if(state.reuse){state.reuse=0;state.revise(rows);}")),
             ("keep-leading", &if kept {
-                let guard = if mixed_extent { "if(state.heights)" } else { "" };
-                format!("{guard}for(const key of state.heights.keys())if(!state.keys.has(key))state.heights.delete(key);")
+                format!("{height_guard}for(const key of state.heights.keys())if(!state.keys.has(key))state.heights.delete(key);")
             } else { String::new() }),
             ("retry-before", keep("const i=state.indexed;")),
             ("retry-after", &if kept {
@@ -957,19 +883,16 @@ pub(crate) fn runtime(
                 format!("i!==state.indexed&&{identity}&&routeScrollRestore(true);")
             } else { String::new() }),
             ("leading", &if kept {
-                let guard = if mixed_extent { "if(state.heights)" } else { "" };
                 let document = kept_port("", ",scrollY+offset-actual", ",port===node?undefined:scrollY+offset-actual");
                 let scrolled = kept_port("", "&&scrollY>0", "&&(port===node||scrollY>0)");
-                format!("// The last band records the row before route placement can clamp the port.\n  {guard}state.leading=offset>0{scrolled}&&rows[start]?[rows[start].key,offset-offsetAt(start),{raw}{document}]:null;\n  ")
+                format!("// The last band records the row before route placement can clamp the port.\n  {height_guard}state.leading=offset>0{scrolled}&&rows[start]?[rows[start].key,offset-offsetAt(start),{raw}{document}]:null;\n  ")
             } else { String::new() }),
             ("cold-rail", cold("node.firstElementChild||")),
             ("cold-style", cold("if(!rail.style.position)")),
             ("port", port_part("node", "document.scrollingElement", "row.windowDocument?document.scrollingElement:node")),
             ("scroll-target", port_part("node", "document", "port===node?node:document")),
             ("queue-inset", inset),
-            ("make-extent", if selection.proven {
-                "offsetAt:i=>i*pitch,rowAt:y=>Math.max(0,Math.floor(y/pitch)),"
-            } else { "" }),
+            ("make-extent", pick(selection.proven, "offsetAt:i=>i*pitch,rowAt:y=>Math.max(0,Math.floor(y/pitch)),")),
             ("item-selection", if mixed_items { "patchItems:row.windowPatch," } else { "" }),
             ("padding-selection", padded("padded:row.windowPadded,")),
             ("read-padding", padded("state.inset=state.padded?parseFloat(getComputedStyle(node).paddingTop)||0:0;")),
@@ -1014,11 +937,7 @@ pub(crate) fn runtime(
             (
                 "measured-port",
                 &if selection.estimated {
-                    let guard = if mixed_extent {
-                        "if(row.windowEstimate)"
-                    } else {
-                        ""
-                    };
+                    let guard = variable_extent("if(row.windowEstimate)");
                     format!(
                         "{guard}measuredWindowExtent(state,observer,{width_argument}signal,scrollTarget);"
                     )
@@ -1049,9 +968,7 @@ pub(crate) fn runtime(
                     format!("event=>{{{scroll}{scroll_report}onScroll(event);}}")
                 },
             ),
-            ("report-scroll", if selection.scroll {
-                "if(state.scrollPending){state.scrollPending=false;state.reportScroll?.(windowScrollEvent(state));}"
-            } else { "" }),
+            ("report-scroll", pick(selection.scroll, "if(state.scrollPending){state.scrollPending=false;state.reportScroll?.(windowScrollEvent(state));}")),
             ("disconnect-intersection", if intersection { "node._windowIntersection?.disconnect();" } else { "" }),
             (
                 "mark-keys",
@@ -1109,11 +1026,7 @@ pub(crate) fn runtime(
             ("adopt", cold("windowAdopt(state,rows);")),
             (
                 "edge-margin",
-                if mixed_margin {
-                    "edgeMargin:row.windowMargin,"
-                } else {
-                    ""
-                },
+                pick(mixed_margin, "edgeMargin:row.windowMargin,"),
             ),
             (
                 "read-pins",
@@ -1125,11 +1038,7 @@ pub(crate) fn runtime(
                         "const pins=[];"
                     }),
                     focus("selection=document.getSelection();"),
-                    if mixed_pins {
-                        "if(node._windowPins)"
-                    } else {
-                        ""
-                    },
+                    pick(mixed_pins, "if(node._windowPins)"),
                     focus(concat!(
                         "for(let target of [document.activeElement,",
                         "selection?.isCollapsed?null:selection?.anchorNode,selection?.isCollapsed?null:selection?.focusNode]){",

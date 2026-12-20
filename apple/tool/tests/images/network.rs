@@ -191,8 +191,15 @@ impl Server {
                     let cache = if path.contains("/same-turn/") || path.starts_with("/mount/") {
                         "Cache-Control: no-store".into()
                     } else if reuse.is_some() {
-                        let age = if path.contains("/fresh-control/") { 60 } else { 1 };
-                        format!("Date: {}\r\nCache-Control: public, max-age={age}", http_date())
+                        let policy = if path.contains("/fresh-control/") {
+                            "max-age=60"
+                        } else if path.contains("/fresh/") {
+                            // Only HTTP freshness can satisfy this revisit, even in the same session.
+                            "max-age=60, must-revalidate"
+                        } else {
+                            "max-age=1"
+                        };
+                        format!("Date: {}\r\nCache-Control: public, {policy}", http_date())
                     } else {
                         "Cache-Control: max-age=60".into()
                     };

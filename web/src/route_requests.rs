@@ -1,4 +1,5 @@
 //! The request started by the document is handed to the first accepted turn.
+use crate::control_emission::pick;
 use crate::{active, mutation, plan::Plan, regions, resource::quote, resource::sources};
 use exact_core_engine::DevStyleSnapshot;
 use exact_plan::launch_set::{Launch as Term, LaunchSet};
@@ -682,11 +683,7 @@ fn startup_carrier(sender: &str, launch: bool, transport: Transport) -> String {
         String::new()
     };
     let held = if launch { ",held" } else { "" };
-    let mutation = if transport.mutations {
-        "||entry.mutation!==undefined"
-    } else {
-        ""
-    };
+    let mutation = pick(transport.mutations, "||entry.mutation!==undefined");
     let accepts = if transport.development {
         STARTUP_ACCEPTS
     } else {
@@ -726,11 +723,7 @@ pub(crate) fn wire_transport(
     } else {
         format!("const requestFor=(source,args)=>{factory};")
     };
-    let encode = if launch {
-        ""
-    } else {
-        "const encode=value=>encodeURIComponent(String(value)).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());"
-    };
+    let encode = pick(!launch, "const encode=value=>encodeURIComponent(String(value)).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());");
     // Only a deferred boot needs to wake on settlement before adoption.
     let mut response = if transport.eager {
         String::new()

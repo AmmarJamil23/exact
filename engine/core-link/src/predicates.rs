@@ -325,6 +325,9 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
         })
     };
     let parse_checked = |b: &exact_plan::BindingsRow, v: &Value| -> Option<Declaration> {
+        if matches!(v, Value::Option(None)) {
+            return Some(Declaration::Clear);
+        }
         if v.as_str().is_some_and(theme_needs_role) {
             return None;
         }
@@ -335,9 +338,6 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
         Some(decl)
     };
     let non_border_value_role_free = |b: &exact_plan::BindingsRow, v: &Value| -> bool {
-        if matches!(v, Value::Option(None)) {
-            return true;
-        }
         match parse_checked(b, v) {
             Some(Declaration::Clear) => true,
             Some(Declaration::Set(StyleValue::Color(_) | StyleValue::ColorPair(_))) => true,
@@ -349,50 +349,55 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
             _ => false,
         }
     };
-    let border_color_value_literal = |b: &exact_plan::BindingsRow, v: &Value| -> bool {
-        if matches!(v, Value::Option(None)) {
-            return false;
+    #[derive(Clone, Copy)]
+    enum BorderColor {
+        Literal,
+        NeedsText,
+        InsetOnly,
+        NeedsRole,
+    }
+    let border_color = |b: &BindingsRow| {
+        // Only distinct conditional arms can prove a side supplies its own colour.
+        let all = |allow_identical, check: &dyn Fn(PaintValue) -> bool| {
+            exact_core_plan::binding_closed_values_with::<{ crate::STYLE_CHOICES }>(
+                p,
+                b,
+                allow_identical,
+                |v| {
+                    each_expanded(p, b, &v, |ev| match parse_checked(b, ev) {
+                        Some(Declaration::Clear) => check(PaintValue::Current),
+                        Some(Declaration::Paint(op)) => check(op.value),
+                        _ => false,
+                    })
+                    .then_some(())
+                },
+            )
+            .is_some()
+        };
+        if all(false, &|v| matches!(v, PaintValue::Pair(_))) {
+            BorderColor::Literal
+        } else if all(true, &|v| {
+            matches!(v, PaintValue::Pair(_) | PaintValue::Current)
+        }) {
+            BorderColor::NeedsText
+        } else if all(true, &|v| {
+            matches!(
+                v,
+                PaintValue::Pair(_) | PaintValue::Current | PaintValue::None
+            )
+        }) {
+            BorderColor::InsetOnly
+        } else {
+            BorderColor::NeedsRole
         }
-        matches!(
-            parse_checked(b, v),
-            Some(Declaration::Paint(op)) if matches!(op.value, PaintValue::Pair(_))
-        )
     };
     let text_color_value_literal = |b: &exact_plan::BindingsRow, v: &Value| -> bool {
-        if matches!(v, Value::Option(None)) {
-            return false;
-        }
         matches!(
             parse_checked(b, v),
             Some(Declaration::Set(
                 StyleValue::Color(_) | StyleValue::ColorPair(_)
             ))
         )
-    };
-    let border_color_value_role_free = |b: &exact_plan::BindingsRow, v: &Value| -> bool {
-        if matches!(v, Value::Option(None)) {
-            return true;
-        }
-        match parse_checked(b, v) {
-            Some(Declaration::Clear) => true,
-            Some(Declaration::Paint(op)) => matches!(
-                op.value,
-                PaintValue::Pair(_) | PaintValue::None | PaintValue::Current
-            ),
-            _ => false,
-        }
-    };
-    let border_color_value_literal_or_current = |b: &exact_plan::BindingsRow, v: &Value| -> bool {
-        if matches!(v, Value::Option(None)) {
-            return true;
-        }
-        match parse_checked(b, v) {
-            Some(Declaration::Clear) => true,
-            Some(Declaration::Paint(op)) => {
-                matches!(op.value, PaintValue::Pair(_) | PaintValue::Current)
-            }
-            _ => false,
-        }
     };
     let border_style_value_silent = |b: &exact_plan::BindingsRow, v: &Value| -> bool {
         if matches!(v, Value::Option(None)) {
@@ -414,19 +419,17 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
     // the default 3.0 width intact in `eligibility::tree_gaps`).
     let border_width_literal_zero = |b: &exact_plan::BindingsRow| -> bool {
         exact_core_plan::binding_literal_value(p, b).is_some_and(|v| {
-            !matches!(v, Value::Option(None))
-                && matches!(
-                    parse_checked(b, &v),
-                    Some(Declaration::Set(StyleValue::Factor(bits))) if f32::from_bits(bits) == 0.0
-                )
+            matches!(
+                parse_checked(b, &v),
+                Some(Declaration::Set(StyleValue::Factor(bits))) if f32::from_bits(bits) == 0.0
+            )
         })
     };
     // `parse_checked` enforces both role/platform refusal (`allow_roles = true` rejects shadow
     // colour roles in `core-link::style`) and `theme_needs_role` for sliced or role-overridden
     // theme tokens.
-    let box_shadow_role_free = |b: &exact_plan::BindingsRow, v: &Value| -> bool {
-        matches!(v, Value::Option(None)) || parse_checked(b, v).is_some()
-    };
+    let box_shadow_role_free =
+        |b: &exact_plan::BindingsRow, v: &Value| -> bool { parse_checked(b, v).is_some() };
 
     for b in p.bindings.iter() {
         if b.kind != BindingKind::Style {
@@ -460,9 +463,7 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
         let mut style_can_draw = [false; 4];
         let mut style_always_inset = [false; 4];
         let mut width_can_draw = [true; 4];
-        let mut color_always_literal = [false; 4];
-        let mut color_literal_or_current = [true; 4];
-        let mut color_role_free = [true; 4];
+        let mut colors = [BorderColor::NeedsText; 4];
         let mut text_always_literal = false;
         for bid in node.bindings.iter() {
             let b = p.binding(bid);
@@ -478,22 +479,6 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
                 // literal border-style bindings (`BoxStyle::inspect`).
                 style_always_inset[side] = exact_core_plan::binding_literal_value(p, &b)
                     .is_some_and(|v| border_style_value_inset(&b, &v));
-            };
-            let mut set_color = |side: usize| {
-                let all = |allow_identical, check: &dyn Fn(&BindingsRow, &Value) -> bool| {
-                    exact_core_plan::binding_closed_values_with::<{ crate::STYLE_CHOICES }>(
-                        p,
-                        &b,
-                        allow_identical,
-                        |v| each_expanded(p, &b, &v, |ev| check(&b, ev)).then_some(()),
-                    )
-                    .is_some()
-                };
-                color_always_literal[side] = all(false, &border_color_value_literal);
-                color_literal_or_current[side] =
-                    color_always_literal[side] || all(true, &border_color_value_literal_or_current);
-                color_role_free[side] =
-                    color_literal_or_current[side] || all(true, &border_color_value_role_free);
             };
             match sid {
                 StyleId::TextColor => {
@@ -520,20 +505,20 @@ pub fn plan_uses_colour_roles(p: &Plan) -> bool {
                 StyleId::BorderWidthLeft => {
                     width_can_draw[3] = !border_width_literal_zero(&b);
                 }
-                StyleId::BorderColorTop => set_color(0),
-                StyleId::BorderColorRight => set_color(1),
-                StyleId::BorderColorBottom => set_color(2),
-                StyleId::BorderColorLeft => set_color(3),
+                StyleId::BorderColorTop => colors[0] = border_color(&b),
+                StyleId::BorderColorRight => colors[1] = border_color(&b),
+                StyleId::BorderColorBottom => colors[2] = border_color(&b),
+                StyleId::BorderColorLeft => colors[3] = border_color(&b),
                 _ => {}
             }
         }
         for side in 0..4 {
             if style_can_draw[side] && width_can_draw[side] {
-                let safe = if style_always_inset[side] {
-                    color_role_free[side]
-                } else {
-                    color_always_literal[side]
-                        || (text_always_literal && color_literal_or_current[side])
+                let safe = match colors[side] {
+                    BorderColor::Literal => true,
+                    BorderColor::NeedsText => text_always_literal || style_always_inset[side],
+                    BorderColor::InsetOnly => style_always_inset[side],
+                    BorderColor::NeedsRole => false,
                 };
                 if !safe {
                     return true;

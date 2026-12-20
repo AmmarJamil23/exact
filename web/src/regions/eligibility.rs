@@ -41,25 +41,11 @@ pub(crate) fn guarded_frames(plan: &Plan) -> bool {
         if !crate::routes::entry_frame(plan, &node) {
             return false;
         }
-        let (mut parent, mut arm) = (node.parent, node.arm);
-        loop {
-            if let Some(id) = arm {
-                let region = plan.arm(id).region;
-                if !plan.baked_arm(id)
-                    || guards.indexed.contains(&region.0)
-                    || guards.other.contains(&region.0)
-                {
-                    return true;
-                }
-                arm = plan.region(region).arm;
-                continue;
-            }
-            let Some(id) = parent else {
-                return false;
-            };
-            let node = plan.node(id);
-            (parent, arm) = (node.parent, node.arm);
-        }
+        plan.arm_path(node.arm).any(|(id, region)| {
+            !plan.baked_arm(id)
+                || guards.indexed.contains(&region.0)
+                || guards.other.contains(&region.0)
+        })
     })
 }
 

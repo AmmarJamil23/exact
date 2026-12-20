@@ -7,6 +7,7 @@
 //! matching `location::canonical_entity_key`, and `BroadcastChannel` in-place reuse navigation
 //! with ACK fallback.
 
+use crate::control_emission::{pick, when};
 use crate::plan::Plan;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -80,33 +81,15 @@ pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census, data_module: 
         .map(|s| s.trim_end_matches('/'))
         .filter(|s| !s.is_empty())
         .unwrap_or("");
-    let has_guards = !plan.route_guards.is_empty();
-    let send_auth = if has_guards {
-        ",authGen:routeAuthGen"
-    } else {
-        ""
-    };
-    let check_auth = if has_guards {
-        "if(m.authGen!==routeAuthGen)return;"
-    } else {
-        ""
-    };
-    let admit_nav = if has_guards {
-        "if(typeof routeAdmit==='function')nd=routeAdmit(nd);"
-    } else {
-        ""
-    };
+    let guarded = when(!plan.route_guards.is_empty());
+    let send_auth = guarded(",authGen:routeAuthGen");
+    let check_auth = guarded("if(m.authGen!==routeAuthGen)return;");
+    let admit_nav = guarded("if(typeof routeAdmit==='function')nd=routeAdmit(nd);");
     // Loading a route view can replay the entire action. Validate each attempt
     // but open the window only on acceptance. Links can run outside a turn.
     let (deliver, end) = if crate::commands::selected(plan).queues_window(plan, data_module) {
-        let (issue, check) = if has_guards {
-            (
-                "const issued=routeAuthGen;",
-                "if(issued!==routeAuthGen)return;",
-            )
-        } else {
-            ("", "")
-        };
+        let issue = guarded("const issued=routeAuthGen;");
+        let check = guarded("if(issued!==routeAuthGen)return;");
         let queue =
             "if(browserCommands)browserCommands.push([deliverWindow]);else deliverWindow();";
         (
@@ -116,11 +99,7 @@ pub(crate) fn runtime(plan: &Plan, census: &crate::census::Census, data_module: 
     } else {
         (String::new(), "")
     };
-    let link_click = if has_link_window(plan) {
-        "r.addEventListener('click',e=>{if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;const a=(e.composedPath?e.composedPath():[e.target]).find(n=>n&&n.nodeType===1&&n.tagName==='A'&&n.dataset&&n.dataset.routeWindow);if(!a)return;const m=a.dataset.routeWindow,h=a.getAttribute('href');if(!h)return;/*external*/e.preventDefault();routeOpenWindow(h,m==='reuse'?true:m==='new'?false:undefined);});"
-    } else {
-        ""
-    };
+    let link_click = pick(has_link_window(plan), "r.addEventListener('click',e=>{if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;const a=(e.composedPath?e.composedPath():[e.target]).find(n=>n&&n.nodeType===1&&n.tagName==='A'&&n.dataset&&n.dataset.routeWindow);if(!a)return;const m=a.dataset.routeWindow,h=a.getAttribute('href');if(!h)return;/*external*/e.preventDefault();routeOpenWindow(h,m==='reuse'?true:m==='new'?false:undefined);});");
     let link_click = link_click.replace("/*external*/", &crate::routes::external_guard(plan, "a"));
     format!(
         "const routeWinPolicies={policies},routeWinIdQ={id_q},routeWinOrigin={origin_js},routeWins=new Map(),routeWinAcks=new Map();\

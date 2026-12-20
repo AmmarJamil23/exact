@@ -1,4 +1,5 @@
 //! Window setters publish at the same commit point as retained pin boundaries.
+use crate::control_emission::pick;
 use crate::{
     active::events::replace_once as hook, census::Census, mode, plan::Plan, resource::quote,
 };
@@ -15,7 +16,7 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
 }
 
 pub(crate) fn argument(plan: &Plan) -> &'static str {
-    select(enabled(plan), "mode")
+    pick(enabled(plan), "mode")
 }
 
 pub(crate) fn initial(plan: &Plan, runner: &DevStyleSnapshot) -> String {
@@ -93,14 +94,6 @@ fn literal_tuple(plan: &Plan, axis: &str, value: &str) -> Option<u32> {
         .flatten()
 }
 
-fn select(yes: bool, js: &str) -> &str {
-    if yes {
-        js
-    } else {
-        ""
-    }
-}
-
 pub(crate) fn runtime(plan: &Plan, initial: &str, census: &Census, pins: bool) -> String {
     if !enabled(plan) {
         return String::new();
@@ -123,13 +116,13 @@ pub(crate) fn runtime(plan: &Plan, initial: &str, census: &Census, pins: bool) -
             "if(!modeWords.includes(r.dataset.exactMode))r.dataset.exactMode={initial};"
         ));
     }
-    js.push_str(select(
+    js.push_str(pick(
         !final_write,
         "let modeTuple=r.dataset.exactMode,modeTurn;",
     ));
     if validate {
         let message = "console.warn('setMode requires a declared axis and value:',axis,value);";
-        let warn = select(census.development, message);
+        let warn = pick(census.development, message);
         let check = if final_write {
             "if(modeWords.includes(word)){mode.word=word;return;}"
         } else {
@@ -155,7 +148,7 @@ pub(crate) fn runtime(plan: &Plan, initial: &str, census: &Census, pins: bool) -
   if(p.parent)for(const edit of mode.edits)p.edits.push(edit);
 ",
         );
-        js.push_str(select(census.development, "  p.present=mode.present;\n"));
+        js.push_str(pick(census.development, "  p.present=mode.present;\n"));
         if pins {
             js.push_str(
                 "  for(const node of mode.dirty||[])(p.dirty??=new Set()).add(node);
@@ -165,10 +158,10 @@ pub(crate) fn runtime(plan: &Plan, initial: &str, census: &Census, pins: bool) -
         }
         js.push('}');
     }
-    let pin_writes = select(pins, "paintPins(changed?modePins.keys():dirty,word);");
+    let pin_writes = pick(pins, "paintPins(changed?modePins.keys():dirty,word);");
     let keep = "if(p.present&&mode.present)p.present=mode.present;";
-    let latest = select(census.development, keep);
-    let present = select(census.development, "mode.present?.(committed);");
+    let latest = pick(census.development, keep);
+    let present = pick(census.development, "mode.present?.(committed);");
     js + &format!("function writeMode(word,dirty){{const changed=modeTuple!==word;modeTuple=word;if(changed&&r.dataset.exactMode!==word)r.setAttribute('data-exact-mode',word);{pin_writes}}}
 function publishMode(mode){{if(mode.word)mode.undo=modeTuple;writeMode(mode.word?overlayMode(modeTuple,mode.word):modeTuple,mode.dirty);}}
 function acceptMode(mode){{
@@ -189,11 +182,11 @@ pub(crate) fn turn(plan: &Plan, mut source: String, pins: bool) -> Result<String
         "if(mode.dirty||mode.innerWrites&&mode.edits.length){prepared=view();commitView();}";
     // The route snapshot restores pin rows too. Recommitting the departure
     // here would overwrite the entry that Back has already reached.
-    let repair = select(
+    let repair = pick(
         !plan.facts.route_blur.get() && !crate::resource::sources::platforms(plan),
         repair,
     );
-    let prune = select(pins, "prunePins(mode);");
+    let prune = pick(pins, "prunePins(mode);");
     let refuse = format!("{repair}}}finally{{modeTurn=mode.parent;{prune}if(mode.undo!==undefined||mode.dirty)writeMode(mode.undo??modeTuple,mode.dirty);}}");
     let local = final_write(plan);
     let begin = "const mode={parent:modeTurn,saved:saved.slots};modeTurn=mode;";
@@ -219,7 +212,7 @@ pub(crate) fn turn(plan: &Plan, mut source: String, pins: bool) -> Result<String
         if enabled(plan) {
             source = hook(&source, anchor, code)?;
         } else {
-            let default = select(anchor == "/*mode.body*/", "body();");
+            let default = pick(anchor == "/*mode.body*/", "body();");
             source = source.replace(anchor, default);
         }
     }

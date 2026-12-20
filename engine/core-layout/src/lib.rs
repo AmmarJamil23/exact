@@ -1363,11 +1363,11 @@ impl LayoutDriver for CoreLayoutDriver {
     }
 
     fn glyph_lines(&self, id: SlotId) -> Option<String> {
-        self.encode_slot_glyph_lines(id, 0)
+        self.glyph_lines_styled(id, 0)
     }
 
     fn glyph_lines_styled(&self, id: SlotId, default_decorations: u8) -> Option<String> {
-        self.encode_slot_glyph_lines(id, default_decorations)
+        (self.inline.as_ref()?.glyph_lines)(self, id, default_decorations)
     }
 
     fn set_env_revision(&mut self, rev: u64) {
@@ -1375,7 +1375,7 @@ impl LayoutDriver for CoreLayoutDriver {
     }
 
     fn tight_text_width(&mut self, id: SlotId, max_width: i32, precision: i32) -> Option<i32> {
-        self.compute_tight_text_width(id, max_width, precision)
+        (self.inline.as_ref()?.tight_width)(self, id, max_width, precision)
     }
 }
 

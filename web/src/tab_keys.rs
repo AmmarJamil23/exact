@@ -45,8 +45,7 @@ pub(crate) fn select_arms(plan: &Plan, mut arms: BTreeMap<u32, usize>) -> Select
         }
         let mut roles = BTreeSet::new();
         if let Some(binding) = role {
-            let mut scope =
-                props::site_scope_cached(&guarded, node.parent, node.arm, &mut failures);
+            let mut scope = crate::expr::Scope::with_arm_cache(&guarded, node.arm, &mut failures);
             scope.finite_items = true;
             scope.budget = Some(Default::default());
             let _ = expr::finite(&guarded, binding.expr, &scope, &mut |value| {
