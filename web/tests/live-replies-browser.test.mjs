@@ -630,6 +630,10 @@ component App:
       setRangeText("draft", "Onboarding plan\\n\\nTwo runs failed on Tuesday.", 17, 61)
     if k == "F3":
       setRangeText("draft", "Two runs failed on Tuesday.\\n\\nOnboarding plan", 17, 61)
+    if k == "F4":
+      setRangeText("draft", "Onboarding plan\\n\\n# Weekly review", 0, 32)
+    if k == "F5":
+      setRangeText("draft", "# Weekly review\\n\\nOnboarding plan", 0, 32)
   action bold:
     format("draft", "bold")
   view:
@@ -712,17 +716,29 @@ component LinkTool:
     await field.press('ControlOrMeta+Shift+z');
     expect(await value()).toBe('(**🐱**)');
     const edits=async()=>Number(await page.getByTestId('edits').textContent());
+    // Move the last paragraph to the beginning and back. Undo must
+    // restore the first replacement even after overlapping edits.
     const draft='# Weekly review\n\nTwo runs failed on Tuesday.\n\nOnboarding plan';
+    const middle='# Weekly review\n\nOnboarding plan\n\nTwo runs failed on Tuesday.';
+    const front='Onboarding plan\n\n# Weekly review\n\nTwo runs failed on Tuesday.';
     await field.fill(draft);
-    await field.press('F2');
-    const changed=await value();
-    expect(changed).toBe('# Weekly review\n\nOnboarding plan\n\nTwo runs failed on Tuesday.');
-    await field.press('F3');
-    expect(await value()).toBe(draft);
-    await field.press('ControlOrMeta+z');
-    expect(await value()).toBe(changed);
-    await field.press('ControlOrMeta+z');
-    expect(await value()).toBe(draft);
+    const initial=await edits();
+    const press=async(key,expected)=>{
+      await field.press(key);
+      expect(await value()).toBe(expected);
+    };
+    await press('F2',middle);
+    await press('F3',draft);
+    await press('ControlOrMeta+z',middle);
+    await press('ControlOrMeta+z',draft);
+    await press('F2',middle);
+    await press('F4',front);
+    await press('F5',middle);
+    await press('F3',draft);
+    for(const previous of [middle,front,middle,draft])await press('ControlOrMeta+z',previous);
+    if(!styled)expect(await field.evaluate(n=>[n.selectionStart,n.selectionEnd])).toEqual([17,61]);
+    for(const next of [middle,front,middle,draft])await press('ControlOrMeta+Shift+z',next);
+    expect(await edits()).toBe(initial+16);
     const rows=Array(32).fill('🐱 &lt; <em>café</em>');
     const source='('+rows.join('\n')+')',bold='('+rows.map(s=>'**'+s+'**').join('\n')+')';
     await field.fill(source);
