@@ -6,16 +6,15 @@ use exact_game_host::Refusal;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 /// One world's save and any refused envelopes set aside beside it. One session
 /// holds a world's files at a time: the lock is taken non-blockingly before the
 /// save is read, on the frame thread, and let go when the store drops there.
 pub struct SaveStore {
     dir: PathBuf,
-    stem: String,
     save: PathBuf,
-    inhibit_save: AtomicBool,
+    inhibit_save: Mutex<bool>,
     _lock: File,
 }
 
@@ -60,8 +59,7 @@ impl SaveStore {
         Ok(Self {
             dir: dir.to_path_buf(),
             save: dir.join(format!("{stem}.save")),
-            stem,
-            inhibit_save: AtomicBool::new(false),
+            inhibit_save: Mutex::new(false),
             _lock: lock,
         })
     }
@@ -78,7 +76,8 @@ impl SaveStore {
     /// Replaces the save whole, unless a refused envelope could not be set
     /// aside durably in this session.
     pub fn keep(&self, bytes: &[u8]) -> Result<(), Refusal> {
-        if self.inhibit_save.load(Ordering::SeqCst) {
+        let inhibited = self.inhibit_save.lock().unwrap();
+        if *inhibited {
             return Err(Refusal(format!(
                 "refused to replace {} because a previous refused save could not be set aside; fix: make {} writable and preserve the existing save",
                 self.save.display(),
@@ -90,9 +89,9 @@ impl SaveStore {
 
     fn aside_path(&self, slot: u32) -> PathBuf {
         if slot == 1 {
-            self.dir.join(format!("{}.aside", self.stem))
+            self.save.with_extension("aside")
         } else {
-            self.dir.join(format!("{}.aside.{slot}", self.stem))
+            self.save.with_extension(format!("aside.{slot}"))
         }
     }
 
@@ -101,50 +100,42 @@ impl SaveStore {
     /// replacements of `world.save` are inhibited so the refused save is not
     /// lost.
     pub fn set_aside(&self, bytes: &[u8]) -> Result<(), Refusal> {
-        let mut slot = 1u32;
-        loop {
+        let mut inhibited = self.inhibit_save.lock().unwrap();
+        self.preserve(bytes).inspect_err(|_| *inhibited = true)
+    }
+
+    fn preserve(&self, bytes: &[u8]) -> Result<(), Refusal> {
+        for slot in 1..=u32::MAX {
             let path = self.aside_path(slot);
-            match path.try_exists() {
-                Ok(true) => match fs::read(&path) {
-                    Ok(existing) if existing == bytes => return Ok(()),
-                    Ok(_) => {
-                        slot = slot.checked_add(1).ok_or_else(|| {
-                            self.inhibit_save.store(true, Ordering::SeqCst);
-                            Refusal(format!(
-                                "too many set-aside saves in {}; fix: clear old set-aside files",
-                                self.dir.display()
-                            ))
-                        })?;
-                    }
-                    Err(why) => {
-                        self.inhibit_save.store(true, Ordering::SeqCst);
-                        return Err(failure(&self.dir, "read its set-aside save", why));
-                    }
-                },
-                Ok(false) => {
-                    let result = self.write_whole(&path, bytes);
-                    if result.is_err() {
-                        self.inhibit_save.store(true, Ordering::SeqCst);
-                    }
-                    return result;
+            match fs::read(&path) {
+                Ok(existing) if existing == bytes => return Ok(()),
+                Ok(_) => continue,
+                Err(why) if why.kind() == ErrorKind::NotFound => {
+                    return self.write_whole(&path, bytes);
                 }
-                Err(why) => {
-                    self.inhibit_save.store(true, Ordering::SeqCst);
-                    return Err(failure(&self.dir, "look for its set-aside save", why));
-                }
+                Err(why) => return Err(failure(&self.dir, "read its set-aside save", why)),
             }
         }
+        Err(Refusal(format!(
+            "too many set-aside saves in {}; fix: clear old set-aside files",
+            self.dir.display()
+        )))
     }
 
     /// The bytes reach the disk under a name of their own, are synced, and
     /// then replace `to` by a rename, which is synced too: a crash leaves the
     /// old file or the new one, never part of one.
     fn write_whole(&self, to: &Path, bytes: &[u8]) -> Result<(), Refusal> {
-        let mut partial = to.as_os_str().to_owned();
-        partial.push(".partial");
-        let partial = PathBuf::from(partial);
+        let partial = to.with_added_extension("partial");
         let written = (|| {
-            let mut file = File::create(&partial)?;
+            let mut file = match File::create_new(&partial) {
+                Err(why) if why.kind() == ErrorKind::AlreadyExists => {
+                    // Writes are serialized. Unlink a leftover without following links.
+                    fs::remove_file(&partial)?;
+                    File::create_new(&partial)?
+                }
+                result => result?,
+            };
             file.write_all(bytes)?;
             file.sync_all()?;
             drop(file);
@@ -179,9 +170,13 @@ mod tests {
         let store = SaveStore::open(&dir, "world").unwrap();
         assert_eq!(store.load().unwrap(), None);
         store.keep(b"one").unwrap();
+        // A stale staging name must not let a write truncate a durable file.
+        fs::hard_link(dir.join("world.save"), dir.join("world.aside.partial")).unwrap();
+        store.set_aside(b"refused-a").unwrap();
+        assert_eq!(store.load().unwrap().unwrap(), b"one");
+        fs::hard_link(dir.join("world.aside"), dir.join("world.save.partial")).unwrap();
         store.keep(b"two").unwrap();
         assert_eq!(store.load().unwrap().as_deref(), Some(&b"two"[..]));
-        store.set_aside(b"refused-a").unwrap();
         store.set_aside(b"refused-a").unwrap();
         store.set_aside(b"refused-b").unwrap();
         assert_eq!(fs::read(dir.join("world.aside")).unwrap(), b"refused-a");
