@@ -3,7 +3,7 @@ use oxc_ast::{
     ast::{
         AssignmentOperator::{self, Addition, Assign},
         AssignmentTarget, BinaryOperator, Expression, Statement, UnaryOperator,
-        VariableDeclarationKind::{Const, Let},
+        VariableDeclarationKind::{Const, Let, Var},
     },
     AstKind,
 };
@@ -364,8 +364,7 @@ fn converted_at(semantic: &Semantic<'_>, id: NodeId) -> Option<u32> {
     matches!(parents.next()?, FunctionBody(_)).then_some(end)
 }
 
-// Between testing a parameter and returning it directly, no code can
-// change its value. Two reads of a getter need not agree.
+// Two reads of a parameter agree here. Getter reads can differ.
 fn checked_parameter(kind: AstKind<'_>, semantic: &Semantic<'_>) -> Option<ReferenceId> {
     let c = kind.as_conditional_expression()?;
     let Expression::BinaryExpression(test) = c.test.get_inner_expression() else {
@@ -378,12 +377,9 @@ fn checked_parameter(kind: AstKind<'_>, semantic: &Semantic<'_>) -> Option<Refer
     };
     let id = arm.get_identifier_reference()?;
     let read = id.reference_id.get()?;
-    let scopes = semantic.scoping();
-    let symbol = scopes.get_reference(read).symbol_id()?;
-    semantic
-        .nodes()
-        .kind(scopes.symbol_declaration(symbol))
-        .as_formal_parameter()?;
+    let symbol = semantic.scoping().get_reference(read).symbol_id()?;
+    let declaration = semantic.symbol_declaration(symbol);
+    declaration.kind().as_formal_parameter()?;
     (test.right.is_specific_string_literal("number")
         && matches!(test.left.get_inner_expression(), Expression::UnaryExpression(u)
             if u.operator.is_typeof() && u.argument.is_specific_id(id.name)))
@@ -391,34 +387,38 @@ fn checked_parameter(kind: AstKind<'_>, semantic: &Semantic<'_>) -> Option<Refer
 }
 
 fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
+    use AstKind::{FormalParameter, VariableDeclaration, VariableDeclarator};
     let nodes = semantic.nodes();
     let scopes = semantic.scoping();
-    let mut numbers: HashSet<_> = nodes
+    let guarded: HashSet<_> = nodes
         .iter()
         .filter_map(|n| checked_parameter(n.kind(), semantic))
         .collect();
+    let mut numbers = guarded.clone();
     let mut uses = HashMap::new();
     // Initializers need earlier candidates. A later write can copy a cursor back.
     for symbol in scopes.symbol_ids() {
-        let decl_id = scopes.symbol_declaration(symbol);
-        let parent = nodes.parent_id(decl_id);
-        let (AstKind::VariableDeclarator(decl), AstKind::VariableDeclaration(vars)) =
-            (nodes.kind(decl_id), nodes.kind(parent))
-        else {
-            continue;
+        let decl = semantic.symbol_declaration(symbol);
+        let parent = nodes.parent_id(decl.id());
+        let (kind, init) = match (decl.kind(), nodes.kind(parent)) {
+            (VariableDeclarator(d), VariableDeclaration(v)) if !v.declare => (
+                v.kind,
+                d.init.as_ref().filter(|_| d.id.is_binding_identifier()),
+            ),
+            // Strict module parameters have no alias through arguments.
+            (FormalParameter(_), _) => (Let, None),
+            _ => continue,
         };
         let scope = scopes.symbol_scope_id(symbol);
         let mut record = |id| {
             uses.entry(id).or_insert_with(Vec::new).push(symbol);
             true
         };
-        let initializer = |init| numeric(init, &mut |r| numbers.contains(&r) && record(r), 0);
         let initialized =
-            decl.id.is_binding_identifier() && decl.init.as_ref().is_some_and(initializer);
-        if vars.declare
-            || scopes.scope_flags(scope).is_ts_module_block()
+            init.is_some_and(|e| numeric(e, &mut |r| numbers.contains(&r) && record(r), 0));
+        if scopes.scope_flags(scope).is_ts_module_block()
             || !scopes.symbol_redeclarations(symbol).is_empty()
-            || (scope == scopes.root_scope_id() && vars.kind != Const)
+            || (scope == scopes.root_scope_id() && kind != Const)
             || scopes.get_resolved_references(symbol).any(|r| {
                 r.is_write()
                     && !preserves_number(nodes.parent_kind(r.node_id()), initialized, &mut record)
@@ -427,31 +427,29 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
             continue;
         }
         let refs = scopes.get_resolved_reference_ids(symbol);
-        if initialized && matches!(vars.kind, Let | Const) {
-            numbers.extend(refs);
-        } else {
-            let range = if initialized && vars.kind.is_var() {
-                initialized_until(semantic, parent).map(|end| decl.span.end..end)
-            } else if vars.kind == Let && scopes.scope_flags(scope).is_function() {
-                scopes
-                    .get_resolved_references(symbol)
-                    .filter(|r| r.is_write() && r.scope_id() == scope)
-                    .find_map(|r| converted_at(semantic, r.node_id()))
-                    .map(|start| start..u32::MAX)
-            } else {
-                None
-            };
-            let Some(range) = range else { continue };
-            // A captured function can run before the hoisted initializer.
-            for &id in refs {
-                let r = scopes.get_reference(id);
-                let pos = nodes.get_node(r.node_id()).span().start;
-                let function = scopes
-                    .scope_ancestors(r.scope_id())
-                    .find(|&s| scopes.scope_flags(s).is_function());
-                if range.contains(&pos) && function == Some(scope) {
-                    numbers.insert(id);
-                }
+        let range = match kind {
+            Let | Const if initialized => {
+                numbers.extend(refs);
+                continue;
+            }
+            Var if initialized => initialized_until(semantic, parent).map(|n| decl.span().end..n),
+            Let if scopes.scope_flags(scope).is_function() => scopes
+                .get_resolved_references(symbol)
+                .filter(|r| r.is_write() && r.scope_id() == scope)
+                .find_map(|r| converted_at(semantic, r.node_id()))
+                .map(|start| start..u32::MAX),
+            _ => None,
+        };
+        let Some(range) = range else { continue };
+        // A captured function can run before the hoisted initializer.
+        for &id in refs {
+            let r = scopes.get_reference(id);
+            let pos = nodes.get_node(r.node_id()).span().start;
+            let function = scopes
+                .scope_ancestors(r.scope_id())
+                .find(|&s| scopes.scope_flags(s).is_function());
+            if range.contains(&pos) && function == Some(scope) {
+                numbers.insert(id);
             }
         }
     }
@@ -464,7 +462,11 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
     let mut removed = HashSet::new();
     while let Some(symbol) = pending.pop() {
         if removed.insert(symbol) {
+            // A direct check proves its read even when the binding can change.
             for id in scopes.get_resolved_reference_ids(symbol) {
+                if guarded.contains(id) {
+                    continue;
+                }
                 numbers.remove(id);
                 pending.extend(uses.remove(id).into_iter().flatten());
             }
