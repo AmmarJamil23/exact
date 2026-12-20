@@ -1035,7 +1035,9 @@ fn toolbar_facts_use_utf16_and_distinguish_mixed_content() {
     let code = selection("```rust\nlet x = 1;\n```", Range::caret(10));
     assert_eq!(code.formats, "codeblock");
     assert!(code.unavailable.split_whitespace().any(|s| s == "bold"));
-    assert!(wire::edit("```\nx\n```", Range::caret(5), "bold", "").contains("unavailable"));
+    for range in [Range::caret(5), Range::new(0, 1), Range::new(6, 9)] {
+        assert!(wire::edit("```\nx\n```", range, "bold", "").contains("unavailable"));
+    }
 }
 
 #[test]
