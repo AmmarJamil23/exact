@@ -10,6 +10,10 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 
+// A mark's origin can overshoot the line. Keep the excess in its x offset.
+internal fun glyphAdvance(pen: Float, nextX: Float, total: Float): Float =
+    (minOf(nextX, total) - pen).coerceAtLeast(0f)
+
 // A mark can split one unit's advance across several glyphs. Accept
 // only runs whose glyph advances reproduce every moving unit exactly.
 internal fun glyphSources(
@@ -34,7 +38,11 @@ internal fun glyphSources(
         }
         if (remaining != 0f) return estimate()
     }
-    return if (i == count) sources else estimate()
+    if (i == count) return sources
+    // Only a trailing mark has no following cluster to belong to.
+    if (i == 0 || glyphs.indexOfLast { it != 0f } >= i) return estimate()
+    sources.fill(sources[i - 1], i)
+    return sources
 }
 
 /** Session-owned shaping bridge for exact-text-android (LLP 1186.003). */
@@ -42,7 +50,6 @@ class Tier2Shaper(private val fontRegistry: ExactFontRegistry? = null) {
     private fun makePaint(faceKey: String, sizePx: Float, weight: Int, langTag: String): Paint {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         paint.textSize = sizePx
-        val isBold = weight >= 600 || faceKey.contains(":bold")
         val isItalic = faceKey.contains(":italic")
         val customTypeface = when {
             faceKey.startsWith("stack:") -> fontRegistry?.resolveStackKeyTypeface(faceKey, weight, isItalic)
@@ -60,17 +67,7 @@ class Tier2Shaper(private val fontRegistry: ExactFontRegistry? = null) {
                 faceKey.startsWith("monospace") -> Typeface.MONOSPACE
                 else -> Typeface.SANS_SERIF
             }
-            paint.typeface = if (Build.VERSION.SDK_INT >= 28) {
-                Typeface.create(baseFamily, weight.coerceIn(100, 900), isItalic)
-            } else {
-                val style = when {
-                    isBold && isItalic -> Typeface.BOLD_ITALIC
-                    isBold -> Typeface.BOLD
-                    isItalic -> Typeface.ITALIC
-                    else -> Typeface.NORMAL
-                }
-                Typeface.create(baseFamily, style)
-            }
+            paint.typeface = Typeface.create(baseFamily, weight.coerceIn(100, 900), isItalic)
         }
         if (langTag.isNotEmpty()) {
             paint.textLocale = Locale.forLanguageTag(langTag)
@@ -139,10 +136,8 @@ class Tier2Shaper(private val fontRegistry: ExactFontRegistry? = null) {
                 gIds[i] = shaped.getGlyphId(i)
                 val gx = shaped.getGlyphX(i)
                 val gy = shaped.getGlyphY(i)
-                // Marks can move backward. Keep the pen monotone and put
-                // the difference in the offset so the glyph stays at gx.
                 val nextX = if (i + 1 < count) shaped.getGlyphX(i + 1) else totalAdvance
-                val adv = (nextX - pen).coerceAtLeast(0f)
+                val adv = glyphAdvance(pen, nextX, totalAdvance)
                 gAdv[i] = adv
                 gXOff[i] = gx - pen
                 gYOff[i] = -gy
