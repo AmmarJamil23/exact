@@ -1,26 +1,24 @@
-# One-off test for #1375. Keep the workflow and sample app out of the merge.
-name: Build the 40-row board at the release tag
-
+name: Time a first visit when the data arrives
 on:
   push:
-    branches: [checks/first-data-reply-056e3a]
+    branches: [checks/visit-after-data-056e3a]
     paths: [.github/workflows/review-first-row.yml, '.github/first-row/**']
 
 permissions:
-  contents: read
+  actions: read
 
 jobs:
-  build:
+  visit:
     if: github.repository == 'expo/exact'
     runs-on: xcode-27
-    timeout-minutes: 120
+    timeout-minutes: 100
     defaults:
       run:
         shell: bash
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
+      VISIT: 55e84cb0d548c1a11ee752fddc324bafe5da3bd1
+      INSPECT: 3bff7e61d4f08c6ecd03d15c0d57b4642a2affbf
     steps:
       - name: Read the sample app and driver
         run: |
@@ -30,19 +28,38 @@ jobs:
           git fetch --quiet origin "$GITHUB_SHA"
           git checkout --quiet --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          cp -R .github/first-row "$RUNNER_TEMP/driver"
+          d="$RUNNER_TEMP/driver"
+          cp -R .github/first-row "$d"
+          for pin in "$VISIT" "$INSPECT"; do
+            git fetch -q origin "$pin"
+            test "$(git rev-parse FETCH_HEAD)" = "$pin"
+          done
+          git show "$VISIT:.github/first-row/visit.mjs" >"$d/prior-visits.mjs"
+          git show "$VISIT:.github/first-row/bundle.py" >"$d/installed.py"
+          git show "$VISIT:.github/first-row/no-hello.py" >"$d/no-hello.py"
+          git show "$INSPECT:.github/notebook-save/process.c" >"$d/inspect.c"
+          xcrun --sdk macosx clang -Wall -Werror "$d/inspect.c" -o "$d/inspect"
           git log -1 --format='%H %T %s' >"$RUNNER_TEMP/results/driver.txt"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: 1.4.2
           no-cache: true
-      - name: Verify the same inputs and build the signed app
+      - name: Read the signed station
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50635346010
+          artifact-ids: 17371515406
+          merge-multiple: true
+          path: ${{ runner.temp }}/signed
+      - name: Load a board and buy a ticket
+        id: visit
         run: bash "$RUNNER_TEMP/driver/check.sh"
-      - name: Keep the app and the build log
-        if: ${{ !cancelled() }}
+      - name: Keep the request, touch and screen times
+        if: ${{ !cancelled() && (steps.visit.outcome == 'success' || steps.visit.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: station-at-exact2-final
+          name: visit-with-a-reply
           path: ${{ runner.temp }}/results
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7
