@@ -35,6 +35,14 @@ trap cleanup EXIT
 xcrun simctl boot "$sim"
 xcrun simctl bootstatus "$sim"
 xcrun simctl list -j devices | python3 -c 'import json,sys;print(json.dumps({r:d for r,ds in json.load(sys.stdin)["devices"].items() for d in ds if d["udid"]==sys.argv[1]}))' "$sim" >"$out/sim.json"
+# Install the host tools used to generate the native crate, and the target's offline inputs.
+if bun "$EXACT/scripts/exact.mjs" setup --check --platform ios >"$out/prerequisites.txt" 2>&1; then
+  echo 0 >"$out/prerequisites.exit"
+else
+  echo "$?" >"$out/prerequisites.exit"
+fi
+bash "$driver/native-tools.sh"
+bun "$EXACT/scripts/exact.mjs" setup --check --platform ios 2>&1 | tee "$out/ready.txt"
 bun exact.mjs ios --release --sim "$sim" --json >"$out/build.json" 2>"$out/build.log" ||
   { tail -c 2500 "$out/build.log"; exit 1; }
 bundle=$(xcrun simctl get_app_container "$sim" org.example.rowvisit app)
