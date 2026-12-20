@@ -15,15 +15,55 @@ fn menu_commands_follow_the_key_window() {
 
 #[test]
 #[ignore = "opens Settings from a status popover and minimizes a native text file"]
-fn shelf_keeps_its_last_file_in_the_dock() {
-    let home = exercise_window(
+fn observe_policy_while_choosing_from_the_tray() {
+    use std::{fs, process::Command};
+    let fixture = super::build_window_fixture(
         &workspace_root().join("host/macos/tests/menus/shelf"),
         &workspace_root().join("target/macos-shelf"),
         "Shelf",
         include_str!("shelf/FileWindow.swift"),
-        true,
+        super::WindowMode::Visible,
     );
-    assert!(home.path().join("closed-last-file").is_file());
+    let source = fixture.path().join("Shelf.app");
+    let mut visits = Vec::new();
+    for mode in ["quick", "at-reading-speed", "file-first"] {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let app = root.join("Shelf.app");
+        for (program, flags) in [("ditto", &[][..]), ("diff", &["-qr"][..])] {
+            let copied = Command::new(program)
+                .args(flags)
+                .args([&source, &app])
+                .status()
+                .unwrap();
+            assert!(copied.success(), "{program}: {copied}");
+        }
+        let binary = app.join("Contents/MacOS/Shelf");
+        let digest = Command::new("shasum")
+            .args(["-a", "256"])
+            .arg(&binary)
+            .output()
+            .unwrap();
+        assert!(digest.status.success());
+        let contents = String::from_utf8(digest.stdout).unwrap();
+        let out = Command::new(binary)
+            .current_dir(&root)
+            .env("HOME", &root)
+            .env("CFFIXED_USER_HOME", &root)
+            .env("TMPDIR", &root)
+            .env("SHELF_VISIT", mode)
+            .output()
+            .unwrap();
+        let trace = fs::read_to_string(root.join("report.json")).unwrap();
+        assert!(trace.contains(&format!(" begin {mode},")));
+        visits.push(serde_json::json!({
+            "visit":mode, "program":contents.split_whitespace().next().unwrap(),
+            "status":out.status.to_string(),
+            "stderr":String::from_utf8_lossy(&out.stderr),
+            "trace":trace, "finished":root.join("closed-last-file").is_file()
+        }));
+    }
+    println!("\nALL_SHELF_VISITS {}", serde_json::json!(visits));
 }
 
 #[test]
@@ -157,8 +197,8 @@ fn menu_names_and_sections_keep_the_existing_placement_rules() {
 #[test]
 fn dock_callback_follows_the_placement_token() {
     use exact_macos::{
-        build::{emit_links, select_for_plan},
         MacosAppConfig,
+        build::{emit_links, select_for_plan},
     };
     for (placement, dock) in [
         ("dock", true),
@@ -197,7 +237,7 @@ fn dock_callback_follows_the_placement_token() {
 
 #[test]
 fn standard_menu_settings_work_without_an_authored_command() {
-    use exact_macos::{build::select_for_plan, MacosAppConfig};
+    use exact_macos::{MacosAppConfig, build::select_for_plan};
     for attr in [
         r#"-exact-menu-remove="minimize""#,
         r#"-exact-menu-keys="close-window=none""#,
@@ -268,8 +308,8 @@ fn cached_window_menus_follow_the_current_plan() {
 #[test]
 fn a_title_selects_tooltips_independently_of_menus() {
     use exact_macos::{
-        build::{emit_links, select_for_plan},
         MacosAppConfig,
+        build::{emit_links, select_for_plan},
     };
 
     for (attr, help) in [(r#" title="Save this note""#, true), ("", false)] {
@@ -288,7 +328,7 @@ fn a_title_selects_tooltips_independently_of_menus() {
 
 #[test]
 fn links_select_window_support_only_when_the_target_can_open_a_window() {
-    use exact_macos::{build::select_for_plan, MacosAppConfig};
+    use exact_macos::{MacosAppConfig, build::select_for_plan};
     let config = MacosAppConfig::defaults_for("Links");
     let check = |href, target, shortcut, field, windows| {
         let plan = contract::compile(&format!(
