@@ -230,11 +230,11 @@ export function modules(rows, bound = {}, views = {}, events = {}) {
     // A send that raises another source's value when `raise.when` matches and its optional `raise.grant` is declared.
     const answers = sibling(row, row.sub.answers);
     if (answers) {
-      const value = decide(answers, false).now ?? {};
-      const when = row.sub.raise?.when;
-      const grant = row.sub.raise?.grant;
+      const answer = decide(answers, false);
+      if (answer.hold) return { now: { error: "NotSupportedError" } };
+      const { when, grant } = row.sub.raise ?? {};
       const granted = typeof grant !== "string" || activeGrants().split("\n").some(l => l.trim().split(/\s+/)[0] === grant);
-      return granted && when && Object.entries(when).every(([k, v]) => value[k] === v) ? { hold: "raise" } : { now: value };
+      return granted && when && Object.entries(when).every(([k, v]) => answer.now?.[k] === v) ? { hold: "raise" } : answer;
     }
     const from = sibling(row, row.sub.from), v = from && prefers(from);
     if (v !== undefined) return { now: v };

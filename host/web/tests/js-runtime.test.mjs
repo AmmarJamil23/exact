@@ -909,10 +909,12 @@ test('a declared check refuses a send on the JS target, and leaves its state', a
 test('a send with nothing preferred answers its declared default, a copy each time', async () => {
   const { modules } = await import(resolve(dir, 'modules.js'));
   modules({ read: ['dflt.read', true, { default: { token: null, status: 0 } }, 'u', 'never', null, false], find: ['dflt.find', true, { default: [] }, 'u', 'never', null, false],
-    bare: ['dflt.bare', true, {}, 'u', 'never', null, false] }, {});
+    status: ['dflt.status', false, { default: null }, ['?', { available: 'b' }]],
+    ask: ['dflt.ask', true, { answers: 'status', raise: { when: { available: true } } }, ['?', { available: 'b' }]],
+    bare: ['dflt.bare', true, {}, 'u', 'never', null, false] });
   const call = send => globalThis.exact.extensions.call({ extension: 'dflt', send, args: {} });
   (await call('read')).status = 1;
-  expect([await call('read'), await call('find'), await call('bare')]).toEqual([{ token: null, status: 0 }, [], { error: 'NotSupportedError' }]);
+  expect(await Promise.all(['read', 'find', 'ask', 'bare'].map(call))).toEqual([{ token: null, status: 0 }, [], null, { error: 'NotSupportedError' }]);
 });
 
 test.each(['device.geolocation-approximate', 'device.geolocation'])('a precision substitute respects the app grant %s', async grant => {
