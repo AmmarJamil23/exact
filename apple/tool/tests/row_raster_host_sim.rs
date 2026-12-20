@@ -686,7 +686,15 @@ struct RowRasterHostSimTests {
     view.resetRecycledScroll(2, scroll)
     check(RowRasterHost.attached(to: view)?.shelf.isScrolling == true, "a second scroll is still active")
     RowRasterHost.setScrollerActive(view, scrollId: 9, active: false)
-    check(RowRasterHost.attached(to: view)?.shelf.isScrolling == false, "recycling needs no end callback")
+    let raster = RowRasterHost.ensure(on: view)
+    check(!raster.shelf.isScrolling, "recycling needs no end callback")
+    retired.simulatedDrag = false
+    raster.recordScroll(retired, at: 1)
+    retired.contentOffset.y = 30
+    raster.recordScroll(retired, at: 1.02)
+    check(raster.shelf.isScrolling, "a programmatic move protects the shelf")
+    view.resetRecycledScroll(2, retired)
+    check(!raster.shelf.isScrolling, "a programmatic move can retire without an end callback")
     scroll.simulatedDrag = false
     view.scrollViewDidEndDecelerating(scroll)
     view.flushReports()

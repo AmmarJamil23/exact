@@ -134,6 +134,7 @@ final class RowRasterHost {
       host.activeScrollers.insert(scrollId)
     } else {
       host.activeScrollers.remove(scrollId)
+      host.lastScrollSample[scrollId] = nil
     }
     let anyActive = !host.activeScrollers.isEmpty
     host.shelf.isScrolling = anyActive
@@ -150,40 +151,16 @@ final class RowRasterHost {
 
   // Recycling can stop motion while the delegate is disconnected.
   func retireScroller(_ id: UInt32) {
-    lastScrollSample[id] = nil
-    if activeScrollers.remove(id) != nil { shelf.isScrolling = !activeScrollers.isEmpty }
+    let sampled = lastScrollSample.removeValue(forKey: id) != nil
+    guard activeScrollers.remove(id) != nil || sampled, activeScrollers.isEmpty, shelf.isScrolling
+    else { return }
+    shelf.isScrolling = lastScrollSample.keys.contains { currentScrollVelocity($0) > 100 }
   }
 
-  /// Fail-closed visibility proximity guard (`LLP 1250.002` D2): tracks instantaneous scroll
-  /// velocity and synchronously materializes approaching off-screen rows before they enter the
-  /// visible rect (zero blank frames guaranteed).
+  /// Materialize approaching rows before they enter the viewport (`LLP 1250.002` D2).
   static func materializeApproachingRows(_ view: SessionView, scroll: UIScrollView) {
     guard let host = attached(to: view) else { return }
-    let sid = UInt32(clamping: scroll.tag)
-    let y = scroll.contentOffset.y
-    let now = CACurrentMediaTime()
-    if let prev = host.lastScrollSample[sid] {
-      let dt = now - prev.t
-      if dt > 0.0005 && dt < 0.25 {
-        let dy = abs(y - prev.y)
-        let instVel = dy / CGFloat(dt)
-        let smoothVel =
-          dy < max(400, scroll.bounds.height * 2.5)
-          ? (prev.vel * 0.5 + instVel * 0.5)
-          : 0
-        host.lastScrollSample[sid] = (y, now, smoothVel)
-      } else {
-        host.lastScrollSample[sid] = (y, now, 0)
-      }
-    } else {
-      host.lastScrollSample[sid] = (y, now, 0)
-    }
-    // Keep shelf aware of programmatic scrolling too (`isDragging`/`isDecelerating` are false
-    // for CADisplayLink drivers, so mark scrolling true while velocity > 0).
-    let moving = (host.lastScrollSample[sid]?.vel ?? 0) > 100
-    if moving && !host.shelf.isScrolling {
-      host.shelf.isScrolling = true
-    }
+    host.recordScroll(scroll, at: CACurrentMediaTime())
     if !host.deferredAssetRepaints.isEmpty {
       host.flushDeferredAssetRepaints(view: view, scroll: scroll)
     }
@@ -194,11 +171,25 @@ final class RowRasterHost {
     host.materializeApproaching(view: view, scroll: scroll)
   }
 
-  func currentScrollVelocity(_ scrollId: UInt32) -> CGFloat {
-    guard let sample = lastScrollSample[scrollId], CACurrentMediaTime() - sample.t < 0.15 else {
-      return 0
+  // A display link can move a list without a drag or a deceleration callback.
+  func recordScroll(_ scroll: UIScrollView, at now: CFTimeInterval) {
+    let id = UInt32(clamping: scroll.tag)
+    let y = scroll.contentOffset.y
+    var speed: CGFloat = 0
+    if let prev = lastScrollSample[id] {
+      let dt = now - prev.t
+      let dy = abs(y - prev.y)
+      if dt > 0.0005, dt < 0.25, dy < max(400, scroll.bounds.height * 2.5) {
+        speed = prev.vel * 0.5 + dy / CGFloat(dt) * 0.5
+      }
     }
-    return sample.vel
+    lastScrollSample[id] = (y, now, speed)
+    if speed > 100 && !shelf.isScrolling { shelf.isScrolling = true }
+  }
+
+  func currentScrollVelocity(_ scrollId: UInt32) -> CGFloat {
+    guard let sample = lastScrollSample[scrollId] else { return 0 }
+    return CACurrentMediaTime() - sample.t < 0.15 ? sample.vel : 0
   }
 
   private func isExtremeScrollVelocity(_ scrollId: UInt32) -> Bool {
