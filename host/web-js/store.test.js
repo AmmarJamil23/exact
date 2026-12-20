@@ -79,18 +79,15 @@ test("a lease tells readers when it discovers a peer change or loses a secret", 
     expect([store.pending.size, disk.size, seen.splice(0)]).toEqual([0, 0, [['token', 'new'], ['token', undefined]]]);
     // WebKit can grant the lock before it delivers a sign-out or a recovery marker.
     const denied = async () => { throw Error('query denied'); };
-    navigator.storage = { persisted: denied, estimate: denied };
+    navigator.storage = { persisted: denied, estimate: denied, getDirectory: denied };
     Object.defineProperty(globalThis, 'caches', { configurable: true, value: { has: denied } });
     Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: { databases: denied } });
-    const fallbacks = [[navigator.storage, 'estimate'], [caches, 'has'], [indexedDB, 'databases'], [navigator.locks, 'query']];
-    for (const [target, fallback] of fallbacks) {
+    const logout = () => disk.delete('test.token'), interrupt = () => disk.set('exact.exclusive.test.token', '1');
+    for (const [target, fallback, deliver] of [[navigator.storage, 'estimate', interrupt], [caches, 'has', interrupt],
+        [indexedDB, 'databases', logout], [navigator.storage, 'getDirectory', logout], [navigator.locks, 'query', interrupt]]) {
       store.map.set('token', 'spent');
       disk.set('test.token', 'spent');
-      target[fallback] = async () => {
-        await Promise.resolve();
-        if (target === indexedDB) disk.delete('test.token');
-        else disk.set('exact.exclusive.test.token', '1');
-      };
+      target[fallback] = async () => { await Promise.resolve(); deliver(); };
       expect([await read(), disk.size]).toEqual([undefined, 0]);
       disk.set('test.token', 'current');
       let published;

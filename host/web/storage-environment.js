@@ -166,8 +166,10 @@ async function sync() {
   try { return await navigator.storage.persisted(); } catch {}
   try { return await navigator.storage.estimate(); } catch {}
   try { return await caches.has('exact.tables'); } catch {}
-  // With cache access denied, give storage and lock notifications a turn without opening a database.
-  try { await indexedDB.databases(); } catch {}
+  // If database names are unavailable, ask for the private root handle. Neither query reads files.
+  for (const read of [() => indexedDB.databases(), () => navigator.storage.getDirectory()]) {
+    try { await read(); break; } catch {}
+  }
   try { await navigator.locks.query(); } catch {}
 }
 // Give Firefox a task boundary to publish the write before releasing the lock.
