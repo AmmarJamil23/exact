@@ -14,13 +14,21 @@ internal object OrientationNative {
     @JvmStatic external fun sample(handle: Long, base: Int, natural: Int, observed: Int, stamp: LongArray): Boolean
 }
 
-// Physical rotations in DisplayRotation order, indexed by Surface.ROTATION_*.
-internal fun interfaceBit(natural: Int, rotation: Int): Int = when (rotation) {
-    Surface.ROTATION_0 -> natural
-    Surface.ROTATION_90 -> if (natural == 1) 4 else 2
-    Surface.ROTATION_180 -> natural shl 1
-    Surface.ROTATION_270 -> if (natural == 1) 8 else 1
-    else -> 0
+// When a letterboxed window disagrees with the display, its turn is unknown.
+// Keep "current" pending so it cannot release another holder's lock.
+internal fun interfaceBit(natural: Int, rotation: Int, window: Int): Int {
+    val axis = when (window) {
+        Configuration.ORIENTATION_PORTRAIT -> 3
+        Configuration.ORIENTATION_LANDSCAPE -> 12
+        else -> return 0
+    }
+    return axis and when (rotation) {
+        Surface.ROTATION_0 -> natural
+        Surface.ROTATION_90 -> if (natural == 1) 4 else 2
+        Surface.ROTATION_180 -> natural shl 1
+        Surface.ROTATION_270 -> if (natural == 1) 8 else 1
+        else -> 0
+    }
 }
 
 open class OrientationActivity : WakeActivity(), DisplayManager.DisplayListener {
@@ -63,7 +71,8 @@ open class OrientationActivity : WakeActivity(), DisplayManager.DisplayListener 
             SCREEN_ORIENTATION_UNSPECIFIED, SCREEN_ORIENTATION_FULL_USER -> 15
             else -> intArrayOf(1, 2, 3, 4, 8, 12).first { policy(it) == declared }
         }
-        val sample = Sample(natural, interfaceBit(natural, screen.rotation), base and supported)
+        val observed = interfaceBit(natural, screen.rotation, resources.configuration.orientation)
+        val sample = Sample(natural, observed, base and supported)
         if (feedback == sample) return
         feedback = sample
         refresh()

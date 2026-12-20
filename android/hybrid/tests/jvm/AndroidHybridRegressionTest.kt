@@ -52,6 +52,7 @@ object AndroidHybridRegressionTest {
             return
         }
         testMeasurementKeepRules(java.io.File(args.single()).readText())
+        testInterfaceRotation()
         testUnboxedFieldDispatch()
         testFieldResults()
         testOwnerGateCommands()
