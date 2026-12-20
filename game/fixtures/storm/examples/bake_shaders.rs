@@ -11,14 +11,9 @@ fn main() {
 fn main() {
     use exact_game_bake::{write_bundle, ShaderCapture, TargetKind};
     use exact_game_core::{Settings, Sim, Size, View, ViewId};
-    use exact_game_render_core::Renderer;
     use exact_game_storm::{producers, ApproachingStorm, StormArgs, IDENTITY};
     use exact_gpu_device::{Handle, PresentTarget, SurfaceId};
 
-    #[cfg(target_os = "macos")]
-    let bake_target = TargetKind::MetalMacOs;
-    #[cfg(target_os = "linux")]
-    let bake_target = TargetKind::Vulkan;
     let mut capture = ShaderCapture::default();
 
     let mut sim = Sim::new::<ApproachingStorm>(StormArgs, 1228, IDENTITY).unwrap();
@@ -31,10 +26,7 @@ fn main() {
         1.0,
     )
     .lit();
-    let mut renderer = Renderer::for_post(bake_target.capabilities(), 1, 1);
-    renderer
-        .record_selections()
-        .expect("shader selection recording");
+    let (bake_target, mut renderer) = TargetKind::window_renderer().expect("window renderer");
     producers(&mut renderer);
     renderer.advance(&mut sim, &mut [&mut view], 2, &Settings::default());
     let frame = renderer.frame(

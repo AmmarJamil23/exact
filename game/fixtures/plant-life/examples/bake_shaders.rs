@@ -163,12 +163,10 @@ fn ambient_render_decls(
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn bake_contract(
-    target_name: &str,
-    out: &std::path::Path,
-    meta: Option<&std::path::Path>,
+fn with_contract_spec<T>(
     assets_path: Option<&std::path::Path>,
-) {
+    run: impl FnOnce(&exact_game_bake::AssetBakeSpec<'_>) -> T,
+) -> T {
     use exact_game_bake::{AssetBakeSpec, RendererKind};
     use exact_game_host::ViewFacts;
     use exact_game_plant_life::contract_hud::{
@@ -176,10 +174,6 @@ fn bake_contract(
     };
     use exact_game_plant_life::Args;
 
-    let target = exact_game_bake::TargetKind::parse(target_name).unwrap_or_else(|e| {
-        eprintln!("{e}");
-        std::process::exit(1);
-    });
     let asset_bytes = assets_path.map(|p| {
         std::fs::read(p).unwrap_or_else(|e| {
             eprintln!("read asset bundle {} failed: {e}", p.display());
@@ -208,7 +202,24 @@ fn bake_contract(
         compute_shaders: Some(ambient_compute_decls),
         render_shaders: Some(ambient_render_decls),
     };
-    let report = exact_game_bake::bake_asset_spec(&spec, target).unwrap_or_else(|e| {
+    run(&spec)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn bake_contract(
+    target_name: &str,
+    out: &std::path::Path,
+    meta: Option<&std::path::Path>,
+    assets_path: Option<&std::path::Path>,
+) {
+    let target = exact_game_bake::TargetKind::parse(target_name).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1);
+    });
+    let report = with_contract_spec(assets_path, |spec| {
+        exact_game_bake::bake_asset_spec(spec, target)
+    })
+    .unwrap_or_else(|e| {
         eprintln!("plant-life shader bake failed: {e}");
         std::process::exit(1);
     });
@@ -241,13 +252,6 @@ fn verify_contract(
     path: &std::path::Path,
     assets_path: Option<&std::path::Path>,
 ) {
-    use exact_game_bake::{AssetBakeSpec, RendererKind};
-    use exact_game_host::ViewFacts;
-    use exact_game_plant_life::contract_hud::{
-        contract_producers_with_assets, hosted_with_assets_for,
-    };
-    use exact_game_plant_life::Args;
-
     let target = exact_game_bake::TargetKind::parse(target_name).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1);
@@ -256,35 +260,10 @@ fn verify_contract(
         eprintln!("read shader bundle {} failed: {e}", path.display());
         std::process::exit(1);
     });
-    let asset_bytes = assets_path.map(|p| {
-        std::fs::read(p).unwrap_or_else(|e| {
-            eprintln!("read asset bundle {} failed: {e}", p.display());
-            std::process::exit(1);
-        })
-    });
-    let producers = |r: &mut exact_game_render_core::Renderer, caps| {
-        contract_producers_with_assets(asset_bytes.as_deref(), caps, r)
-    };
-    let make_world = |caps, eager| {
-        hosted_with_assets_for(Args::default(), None, asset_bytes.as_deref(), caps, eager)
-    };
-    let spec = AssetBakeSpec {
-        name: "plant-life",
-        renderer: RendererKind::ForPost,
-        producers: &producers,
-        make_world: &make_world,
-        view: ViewFacts {
-            points: [390.0, 844.0],
-            scale: 2.0,
-            safe: [0.0; 4],
-        },
-        frames: 8,
-        period_ns: 16_666_667,
-        probes: CONTRACT_PROBES,
-        compute_shaders: Some(ambient_compute_decls),
-        render_shaders: Some(ambient_render_decls),
-    };
-    let report = exact_game_bake::verify_asset_bundle(&spec, &bytes, target).unwrap_or_else(|e| {
+    let report = with_contract_spec(assets_path, |spec| {
+        exact_game_bake::verify_asset_bundle(spec, &bytes, target)
+    })
+    .unwrap_or_else(|e| {
         eprintln!("verify shader bundle {} failed: {e}", path.display());
         std::process::exit(1);
     });
@@ -388,18 +367,11 @@ fn main() {
     use exact_game_render_core::Renderer;
     use exact_gpu_device::{Handle, PresentTarget, SurfaceId};
 
-    #[cfg(target_os = "macos")]
-    let bake_target = TargetKind::MetalMacOs;
-    #[cfg(target_os = "linux")]
-    let bake_target = TargetKind::Vulkan;
     let mut capture = ShaderCapture::default();
 
     let art = exact_game_plant_life::art::baked(&window::baked())
         .expect("bake Plant Life art first (`sh game/fixtures/plant-life/scripts/art`)");
-    let mut renderer = Renderer::for_post(bake_target.capabilities(), 1, 1);
-    renderer
-        .record_selections()
-        .expect("shader selection recording");
+    let (bake_target, mut renderer) = TargetKind::window_renderer().expect("window renderer");
     window::producers(&art, &mut renderer);
 
     let mut sim = Sim::new::<Windowed>(Args::default(), SEED, IDENTITY).expect("Windowed sim");

@@ -43,6 +43,19 @@ pub enum TargetKind {
 }
 
 impl TargetKind {
+    /// Record a desktop game's post-processing pipelines for its native window.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn window_renderer() -> Result<(Self, Renderer), String> {
+        #[cfg(target_os = "macos")]
+        let target = Self::MetalMacOs;
+        #[cfg(target_os = "linux")]
+        let target = Self::Vulkan;
+        let mut renderer = Renderer::for_post(target.capabilities(), 1, 1);
+        renderer.set_target_format(target.target_format())?;
+        renderer.record_selections()?;
+        Ok((target, renderer))
+    }
+
     /// Parse a CLI target name (`vulkan`, `macos`, `ios`, `ios-sim`).
     pub fn parse(name: &str) -> Result<Self, String> {
         match name {
@@ -515,6 +528,13 @@ impl ShaderCapture {
         renderer: &Renderer,
         target: TargetKind,
     ) -> Result<BakeReport, String> {
+        let profile = (target.capabilities(), target.target_format());
+        if (renderer.capabilities(), renderer.target_format()) != profile {
+            return Err(format!(
+                "{world}: renderer profile mismatch; capture {} with {profile:?}",
+                target.name()
+            ));
+        }
         let table = renderer.shader_table(exact_gpu_manifest::shader_text_key)?;
         bake_for_target(world, self.finalize(world, table)?, target)
     }

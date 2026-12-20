@@ -260,6 +260,24 @@ fn seeded_missing_or_wrong_version_spirv_val_fails_closed() {
     }
 }
 
+#[test]
+fn seeded_window_bake_refuses_a_different_renderer_profile() {
+    let target = TargetKind::MetalMacOs;
+    let (caps, format) = (target.capabilities(), target.target_format());
+    for (capabilities, attachment, expected) in [
+        (caps, Format::Rgba8Unorm, "renderer profile"),
+        (Capabilities(0), format, "renderer profile"),
+        (caps, format, "zero shader modules"),
+    ] {
+        let mut renderer = Renderer::for_post(capabilities, 1, 1);
+        renderer.set_target_format(attachment).unwrap();
+        let err = ShaderCapture::default()
+            .bake("window", &renderer, target)
+            .unwrap_err();
+        assert!(err.contains(expected), "{err}");
+    }
+}
+
 /// W1 seed 2(e): Metal bundle compiled for IosSimulator where Ios is requested must be refused.
 #[test]
 fn seeded_metal_target_and_resealed_vertex_kind_mismatches_are_refused() {
@@ -323,32 +341,19 @@ fn seeded_metal_target_and_resealed_vertex_kind_mismatches_are_refused() {
     };
     let bundle = sealed(reflection.clone());
 
-    // Control: matching target (IosSimulator) succeeds.
-    verify_bundle_with_captured(
-        "synthetic",
-        &bundle,
-        &captured,
-        TargetKind::MetalIosSimulator,
-        None,
-    )
-    .expect("matching IosSimulator target verifies");
-
-    // Seed: requesting Ios refuses the IosSimulator bundle.
-    let err =
-        verify_bundle_with_captured("synthetic", &bundle, &captured, TargetKind::MetalIos, None)
-            .expect_err("IosSimulator bundle must be refused when Ios is requested");
+    let verify = |bytes: &[u8], target| {
+        verify_bundle_with_captured("synthetic", bytes, &captured, target, None)
+    };
+    let simulator = TargetKind::MetalIosSimulator;
+    verify(&bundle, simulator).expect("matching IosSimulator target verifies");
+    let err = verify(&bundle, TargetKind::MetalIos)
+        .expect_err("IosSimulator bundle must be refused when Ios is requested");
     assert!(err.contains("Metal library target mismatch"), "{err}");
 
     // Neither integer kind is served by the empty layout, so the stage list still fits.
     reflection.entries[1].vertex_inputs[0].kind = ScalarKind::Sint;
-    let err = verify_bundle_with_captured(
-        "synthetic",
-        &sealed(reflection),
-        &captured,
-        TargetKind::MetalIosSimulator,
-        None,
-    )
-    .expect_err("the unserved entry still belongs to the same WGSL module");
+    let err = verify(&sealed(reflection), simulator)
+        .expect_err("the unserved entry still belongs to the same WGSL module");
     assert!(
         err.contains("reflection disagrees with captured WGSL"),
         "{err}"
