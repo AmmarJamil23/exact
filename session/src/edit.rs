@@ -568,7 +568,7 @@ fn offset(text: &str, at: Span) -> usize {
         - 1
 }
 
-fn byte_range(text: &str, begin: Span, end: Span) -> Range<usize> {
+pub(crate) fn byte_range(text: &str, begin: Span, end: Span) -> Range<usize> {
     if begin.line == end.line {
         let line = offset(text, Span::point(begin.line, 1));
         return (line + begin.col as usize - 1)..(line + end.end_col as usize - 1);

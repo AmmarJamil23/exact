@@ -1,6 +1,6 @@
 //! Compiler admission for state waits; the engine evaluates the resulting bytecode.
 use crate::api::Until;
-use contract_syntax::{BinOp, Expr, Lexer, TokenKind};
+use contract_syntax::{BinOp, Expr};
 use std::path::Path;
 
 pub fn compile(app: &Path, expression: &str) -> Result<Until, String> {
@@ -21,12 +21,21 @@ fn compile_checked(app: &Path, expression: &str, boolean: bool) -> Result<Until,
     let mut expressions = vec![expression.to_string()];
     if let Expr::Binary(
         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge,
-        _,
-        _,
+        left,
+        right,
         _,
     ) = &root.derives[0].expr
     {
-        expressions.extend(operands(expression)?);
+        if expression.trim().contains('\n') {
+            return Err("give a single-line state expression".into());
+        }
+        for operand in [left, right] {
+            let (first, last) = file
+                .names
+                .expression(operand)
+                .ok_or("compiler comparison has no operand range")?;
+            expressions.push(probe[crate::edit::byte_range(&probe, first, last)].to_owned());
+        }
     }
     let parsed = contract_syntax::parse(&source).map_err(|e| e.to_string())?;
     let next = parsed
@@ -72,50 +81,6 @@ fn compile_checked(app: &Path, expression: &str, boolean: bool) -> Result<Until,
         plan,
         names,
     })
-}
-
-// The parser identifies the comparison; its lexer's ranges retain whole operands.
-fn operands(mut source: &str) -> Result<[String; 2], String> {
-    source = source.trim();
-    if source.contains('\n') {
-        return Err("give a single-line state expression".into());
-    }
-    loop {
-        let tokens = Lexer::tokenize(source, 1).map_err(|e| e.message)?;
-        let mut depth = 0;
-        let mut split = None;
-        let mut outer_end = None;
-        for token in &tokens {
-            let TokenKind::Punct(punct) = token.kind else {
-                continue;
-            };
-            match punct {
-                "(" | "[" | "{" => depth += 1,
-                ")" | "]" | "}" => {
-                    depth -= 1;
-                    if depth == 0 && outer_end.is_none() {
-                        outer_end = Some(token.span.col as usize - 1);
-                    }
-                }
-                "==" | "!=" | "<" | "<=" | ">" | ">="
-                    if split.is_none_or(|(at, _, _)| depth <= at) =>
-                {
-                    split = Some((
-                        depth,
-                        token.span.col as usize - 1,
-                        token.span.end_col as usize - 1,
-                    ))
-                }
-                _ => {}
-            }
-        }
-        if source.starts_with('(') && outer_end == Some(source.len() - 1) {
-            source = source[1..source.len() - 1].trim();
-            continue;
-        }
-        let (_, start, end) = split.ok_or("compiler comparison has no operator range")?;
-        return Ok([source[..start].trim().into(), source[end..].trim().into()]);
-    }
 }
 
 /// Whether the expression holds over a host's (or the session engine's) answer for its

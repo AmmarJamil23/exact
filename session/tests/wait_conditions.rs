@@ -11,14 +11,22 @@ fn state_and_presented_cli() {
     let hold = state("draft == Draft.Clean");
     eprintln!("engine state hold: {hold}");
     assert_eq!(hold["verdict"], "pass");
-    let arithmetic = state("(1 + 2) == 3");
-    assert!(
-        arithmetic["result"]["held"]
-            .as_str()
-            .unwrap()
-            .contains("left = 3"),
-        "{arithmetic}"
-    );
+    for (expr, expected) in [
+        ("(1 + 2) == 3", "left = 3"),
+        (
+            "openId == parseId<Note, string>(top(nav).params.id)",
+            "right = \"1\"",
+        ),
+        ("isOpen == top(nav).params.id.length > 0", "right = true"),
+    ] {
+        let answer = state(expr);
+        assert!(
+            answer["result"]["held"]
+                .as_str()
+                .is_some_and(|text| text.contains(expected)),
+            "{answer}"
+        );
+    }
     let miss = state("draft == Draft.Editing(openId, \"ready\")");
     eprintln!("engine state miss: {miss}");
     assert_eq!(miss["findings"][0]["id"], "session.wait-missed");
