@@ -4,7 +4,7 @@
 // and the checkout's node_modules, installed from its lock when it has none or one did not finish (`installedModules`).
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -89,15 +89,21 @@ function executable(fromSet = true) {
   if (binary) return binary;
   const directory = helperDirectory();
   const suffix = process.platform === 'win32' ? '.exe' : '';
-  // A caller that checked the helper itself may name its captured copy in `EXACT_FILESYSTEM_HELPER`
-  // for the processes it spawns (the bake does, once per process, for its many Bun calls). The copy
-  // is taken after confirming it is this checkout's and still has the digest its name gives;
-  // anything else is checked here as usual
-  const inherited = process.env[HELPER];
-  if (inherited && dirname(inherited) === directory) {
-    const digest = new RegExp(`^exact-filesystem-([0-9a-f]{64})${suffix.replace('.', '\\.')}$`).exec(basename(inherited))?.[1];
-    if (digest && existsSync(inherited) && createHash('sha256').update(readFileSync(inherited)).digest('hex') === digest) return binary = inherited;
+  // Both a parent's helper and a local record name a capture in this checkout.
+  function capture(name) {
+    const digest = new RegExp(`^exact-filesystem-([0-9a-f]{64})${suffix.replace('.', '\\.')}$`).exec(name)?.[1];
+    if (digest) try {
+      const path = resolve(directory, name);
+      if (process.platform !== 'win32') accessSync(path, constants.X_OK);
+      if (createHash('sha256').update(readFileSync(path)).digest('hex') === digest) return path;
+    } catch { /* missing or unreadable */ }
   }
+  function recorded(inputs) {
+    if (inputs) try { return capture(readFileSync(resolve(directory, `checked-${inputs}`), 'utf8').trim()); } catch {}
+  }
+  const inherited = process.env[HELPER];
+  const named = inherited && dirname(inherited) === directory && capture(basename(inherited));
+  if (named) return binary = named;
   // The host's deployment target always, whether a build script's (an app's macOS minimum) or not: its own target directory.
   const own = { ...process.env, HERMES_LEAN_SYS_OFFLINE: '1' };
   delete own.MACOSX_DEPLOYMENT_TARGET;
@@ -107,9 +113,7 @@ function executable(fromSet = true) {
     if (env[name] && basename(env[name]) === 'clippy-driver') delete env[name];
   }
   delete env.CLIPPY_ARGS;
-  // A helper another process checked from these same inputs: a record named by the digest of what the build reads
-  // (`helperInputs`, never trusted by time), naming a capture whose bytes still have the digest its name gives.
-  const checked = helperCapture(directory, suffix, helperInputs(env));
+  const checked = recorded(helperInputs(env));
   if (checked) return binary = checked;
   // Else a tool set's whose inputs are this checkout's, and Cargo only after it (LLP 1174 D5).
   if (fromSet) {
@@ -143,7 +147,7 @@ function executable(fromSet = true) {
   try {
     // A builder ahead of us may have published a capture. Inputs may have changed while we waited.
     const inputs = helperInputs(env), record = inputs && resolve(directory, `checked-${inputs}`);
-    const checked = helperCapture(directory, suffix, inputs);
+    const checked = recorded(inputs);
     if (checked) return binary = checked;
     const build = () => spawnSync('cargo', ['build', '--quiet', '--locked', '--offline', '-p', 'exact-filesystem', '--target-dir', directory], { cwd: root, env, encoding: 'utf8' });
     let built = build();
@@ -158,8 +162,8 @@ function executable(fromSet = true) {
     if (built.error) throw built.error;
     if (built.status !== 0) throw new Error(built.stderr || `could not build exact-filesystem (status ${built.status}, signal ${built.signal ?? 'none'})`);
     const bytes = readFileSync(target), digest = createHash('sha256').update(bytes).digest('hex');
-    const captured = resolve(directory, `exact-filesystem-${digest}${suffix}`);
-    if (!existsSync(captured)) {
+    const name = `exact-filesystem-${digest}${suffix}`, captured = resolve(directory, name);
+    if (!capture(name)) {
       const temporary = `${captured}.${owner}.tmp`;
       try {
         writeFileSync(temporary, bytes, { flag: 'wx', mode: 0o755 });
@@ -170,19 +174,10 @@ function executable(fromSet = true) {
     // Recorded only when the inputs are what they were before the build: an edit while it ran could be in either.
     if (record && helperInputs(env) === inputs) {
       const temporary = `${record}.${owner}.tmp`;
-      try { writeFileSync(temporary, basename(captured)); renameSync(temporary, record); } catch { rmSync(temporary, { force: true }); }
+      try { writeFileSync(temporary, name); renameSync(temporary, record); } catch { rmSync(temporary, { force: true }); }
     }
     return captured;
   } finally { release(); }
-}
-
-function helperCapture(directory, suffix, inputs) {
-  if (inputs) try {
-    const named = readFileSync(resolve(directory, `checked-${inputs}`), 'utf8').trim();
-    const digest = new RegExp(`^exact-filesystem-([0-9a-f]{64})${suffix.replace('.', '\\.')}$`).exec(named)?.[1];
-    const captured = resolve(directory, named);
-    if (digest && createHash('sha256').update(readFileSync(captured)).digest('hex') === digest) return captured;
-  } catch { /* none checked yet */ }
 }
 
 /** The digest of what building the helper with `env` reads: its crate's files, the workspace manifest, lock and

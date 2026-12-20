@@ -619,11 +619,11 @@ test('concurrent helper callers share a checked build and validate it against in
     assert.equal(builds(),2,'changed inputs require one fresh build for all waiting callers');
 
     const current=join(directory,records().find(name=>join(directory,name)!==original));
+    const editedCapture=readFileSync(current,'utf8');
     rmSync(current);writeFileSync(choosing,'');
     const corruptNames=['corrupt-a','corrupt-b'], corrupt=corruptNames.map(start);
     await wait(corruptNames);
-    const invalid=`exact-filesystem-${'0'.repeat(64)}${process.platform==='win32'?'.exe':''}`;
-    writeFileSync(join(directory,invalid),'corrupt');writeFileSync(current,invalid);
+    writeFileSync(join(directory,editedCapture),'corrupt');writeFileSync(current,editedCapture);
     rmSync(choosing);
     await finished(corrupt,'edited');
     assert.equal(builds(),3,'a capture whose bytes do not match its digest is rebuilt');
@@ -654,28 +654,26 @@ chmod 755 target/exact-filesystem-tool/debug/exact-filesystem
     delete env.EXACT_FILESYSTEM_HELPER;
     const named=spawnSync(process.execPath,['scripts/filesystem.mjs','--helper'],{cwd:dir,encoding:'utf8',env});
     assert.equal(named.status,0,named.stderr);
-    writeFileSync(join(dir,'helper-source'),helper('rebuilt'));
-    const get=(helperPath)=>spawnSync(process.execPath,['--eval',"import {filesystem} from './scripts/filesystem.mjs';console.log(filesystem({op:'get'}));"],
-      {cwd:dir,encoding:'utf8',env:{...env,EXACT_FILESYSTEM_HELPER:helperPath}});
+    const check=(helperPath,value,count)=>{
+      const run=spawnSync(process.execPath,['--eval',"import {filesystem} from './scripts/filesystem.mjs';console.log(filesystem({op:'get'}));"],
+        {cwd:dir,encoding:'utf8',env:{...env,EXACT_FILESYSTEM_HELPER:helperPath}});
+      assert.equal(run.status,0,run.stderr);
+      assert.equal(run.stdout.trim(),value);
+      assert.equal(readFileSync(join(dir,'builds'),'utf8').length,count);
+    };
     const claim=join(dirname(named.stdout),'.bootstrap.lock');
     writeFileSync(claim,`${process.pid}-${'0'.repeat(24)}`);
-    let run=get(named.stdout);
+    check(named.stdout,'checked',1);
     assert.equal(readFileSync(claim,'utf8'),`${process.pid}-${'0'.repeat(24)}`,'a valid named capture bypasses even a live build claim');
     rmSync(claim);
-    assert.equal(run.status,0,run.stderr);
-    assert.equal(run.stdout.trim(),'checked');
-    assert.equal(readFileSync(join(dir,'builds'),'utf8'),'x','a named helper needs no build');
-    // A copy whose bytes no longer give the digest in its name is checked as usual
+    // A restored capture can have the right bytes and still fail to launch.
+    chmodSync(named.stdout,0o644);
+    check(named.stdout,'checked',2);
+    writeFileSync(join(dir,'helper-source'),helper('rebuilt'));
     const tampered=join(dirname(named.stdout),`exact-filesystem-${'0'.repeat(64)}`);
     writeFileSync(tampered,helper('tampered'),{mode:0o755});
-    run=get(tampered);
-    assert.equal(run.status,0,run.stderr);
-    assert.equal(run.stdout.trim(),'rebuilt');
-    assert.equal(readFileSync(join(dir,'builds'),'utf8'),'xx');
-    // As is one outside this checkout's helper directory
-    run=get(join(dir,'helper-source'));
-    assert.equal(run.stdout.trim(),'rebuilt');
-    assert.equal(readFileSync(join(dir,'builds'),'utf8'),'xxx');
+    check(tampered,'rebuilt',3);
+    check(join(dir,'helper-source'),'rebuilt',4);
   } finally {rmSync(dir,{recursive:true,force:true});}
 }, 200_000);
 
