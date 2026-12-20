@@ -770,6 +770,8 @@ fn seeded_array_annotations_leave_runtime_keys_checked() {
 #[test]
 fn seeded_numeric_indices() {
     let proven = [
+        "function f(a, x) { let {i} = x; if (i) for (a[i++] = 1; i < 16; i++) a[i] = 0; }",
+        "function f(a, x) { let {i} = x; if (i) { a[i++] = 1; for (; i < 16; i++) a[i] = 0; } }",
         "function f(a, x) { let i = x; return a[(i &= 3) + 1] + a[i]; }",
         "function f(a, x) { let i = x; return parseInt(a[i++], 36) + a[i]; }",
         "function f(a, x) { let i = x; return [a[i++], a[i]].join(''); }",
@@ -827,6 +829,9 @@ fn seeded_numeric_indices() {
         "function f(a) { let i = 0; { let i = 'word'; i = 'other'; } return a[i]; }",
     ];
     let unknown = [
+        "function f(a, x) { let i = x; for (; i < 16; i++) a[i] = 0; }",
+        "function f(a, x) { let i = x; if (i) { i++; } return a[i]; }",
+        "function f(a, x) { let i = x; if (i) { i++; g(); a[i]; } function g() { i = x; } }",
         "function f(a, x) { let i = x; read?.((i &= 3) + 1); return a[i]; }",
         "function f(a, x) { let i = x; read?.(a[i++]); return a[i]; }",
         "function f(a, x) { let i = x; return [a[i], a[i++]]; }",

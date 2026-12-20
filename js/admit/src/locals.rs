@@ -8,7 +8,7 @@ use oxc_ast::{
     AstKind,
 };
 use oxc_parser::{Parser, ParserReturn};
-use oxc_semantic::{NodeId, ReferenceId, Semantic, SemanticBuilder};
+use oxc_semantic::{NodeId, ReferenceId, ScopeId, Semantic, SemanticBuilder};
 use oxc_span::{GetSpan, SourceType, Span};
 use std::collections::{HashMap, HashSet};
 
@@ -328,17 +328,20 @@ fn preserves_number(
 }
 
 // A var initializer dominates later statements only in its own block.
-fn initialized_until(semantic: &Semantic<'_>, declaration: NodeId) -> Option<u32> {
+fn initialized_scope(semantic: &Semantic<'_>, declaration: NodeId) -> Option<ScopeId> {
     let nodes = semantic.nodes();
-    let block_end = |id| match nodes.parent_kind(id) {
-        block @ (AstKind::FunctionBody(_) | AstKind::BlockStatement(_)) => Some(block.span().end),
+    use AstKind::*;
+    let block = |id| match nodes.parent_kind(id) {
+        FunctionBody(_) | BlockStatement(_) => Some(nodes.get_node(id).scope_id()),
         _ => None,
     };
-    let AstKind::ForStatement(stmt) = nodes.parent_kind(declaration) else {
-        return block_end(declaration);
+    let ForStatement(stmt) = nodes.parent_kind(declaration) else {
+        return block(declaration);
     };
-    (stmt.init.as_ref()?.node_id() == declaration)
-        .then(|| block_end(nodes.parent_id(declaration)).unwrap_or(stmt.span.end))
+    if stmt.init.as_ref()?.node_id() != declaration {
+        return None;
+    }
+    block(nodes.parent_id(declaration)).or_else(|| stmt.scope_id.get())
 }
 
 // Only unconditional writes checked by preserves_number can prove later reads.
@@ -357,11 +360,12 @@ fn converted_at(semantic: &Semantic<'_>, id: NodeId) -> Option<u32> {
             ComputedMemberExpression(m) if !m.optional => {}
             StaticMemberExpression(m) if !m.optional => {}
             AssignmentExpression(a) if end <= a.left.span().end => {}
+            ForStatement(stmt) => return (end <= stmt.init.as_ref()?.span().end).then_some(end),
             ExpressionStatement(_) | ReturnStatement(_) | VariableDeclaration(_) => break,
             _ => return None,
         }
     }
-    matches!(parents.next()?, FunctionBody(_)).then_some(end)
+    matches!(parents.next()?, FunctionBody(_) | BlockStatement(_)).then_some(end)
 }
 
 fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
@@ -386,43 +390,48 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
         let initializer = |init| numeric(init, &mut |r| numbers.contains(&r) && record(r), 0);
         let initialized =
             decl.id.is_binding_identifier() && decl.init.as_ref().is_some_and(initializer);
+        let refs = scopes.get_resolved_reference_ids(symbol);
+        let resolved = || scopes.get_resolved_references(symbol);
+        let writes = || resolved().filter(|r| r.is_write());
         if vars.declare
             || scopes.scope_flags(scope).is_ts_module_block()
             || !scopes.symbol_redeclarations(symbol).is_empty()
             || (scope == scopes.root_scope_id() && vars.kind != Const)
-            || scopes.get_resolved_references(symbol).any(|r| {
-                r.is_write()
-                    && !preserves_number(nodes.parent_kind(r.node_id()), initialized, &mut record)
+            || writes().any(|r| {
+                !preserves_number(nodes.parent_kind(r.node_id()), initialized, &mut record)
             })
         {
             continue;
         }
-        let refs = scopes.get_resolved_reference_ids(symbol);
         if initialized && matches!(vars.kind, Let | Const) {
             numbers.extend(refs);
-        } else {
-            let range = if initialized && vars.kind.is_var() {
-                initialized_until(semantic, parent).map(|end| decl.span.end..end)
-            } else if vars.kind == Let && scopes.scope_flags(scope).is_function() {
-                scopes
-                    .get_resolved_references(symbol)
-                    .filter(|r| r.is_write() && r.scope_id() == scope)
-                    .find_map(|r| converted_at(semantic, r.node_id()))
-                    .map(|start| start..u32::MAX)
-            } else {
-                None
-            };
-            let Some(range) = range else { continue };
-            // A captured function can run before the hoisted initializer.
-            for &id in refs {
-                let r = scopes.get_reference(id);
-                let pos = nodes.get_node(r.node_id()).span().start;
-                let function = scopes
-                    .scope_ancestors(r.scope_id())
-                    .find(|&s| scopes.scope_flags(s).is_function());
-                if range.contains(&pos) && function == Some(scope) {
-                    numbers.insert(id);
+            continue;
+        }
+        let mut starts = HashMap::new();
+        if initialized && vars.kind.is_var() {
+            if let Some(block) = initialized_scope(semantic, parent) {
+                starts.insert(block, decl.span.end);
+            }
+        } else if vars.kind == Let && scopes.scope_flags(scope).is_function() {
+            for r in writes() {
+                if let Some(start) = converted_at(semantic, r.node_id()) {
+                    let first = starts.entry(r.scope_id()).or_insert(start);
+                    *first = (*first).min(start);
                 }
+            }
+        }
+        if starts.is_empty() {
+            continue;
+        }
+        for &id in refs {
+            let r = scopes.get_reference(id);
+            let pos = nodes.get_node(r.node_id()).span().start;
+            let ancestors = || scopes.scope_ancestors(r.scope_id());
+            // A captured function can run before the write.
+            if ancestors().find(|&s| scopes.scope_flags(s).is_function()) == Some(scope)
+                && ancestors().any(|s| starts.get(&s).is_some_and(|&start| start <= pos))
+            {
+                numbers.insert(id);
             }
         }
     }
