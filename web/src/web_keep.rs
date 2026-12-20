@@ -58,14 +58,7 @@ pub(crate) fn plan_digest12(plan: &Plan) -> String {
     format!("{:x}", h.finalize())[..12].to_owned()
 }
 
-/// Inject `keptHydrate` and `keptPersist` into `runtime` and routed `head` when `has_kept`.
-pub(crate) fn wire_runtime(
-    plan: &Plan,
-    indices: &[usize],
-    routed: bool,
-    runtime: String,
-    head: &mut String,
-) -> String {
+pub(crate) fn wire_runtime(plan: &Plan, indices: &[usize], runtime: String) -> String {
     if indices.is_empty() {
         return runtime;
     }
@@ -89,12 +82,6 @@ pub(crate) fn wire_runtime(
         "if(success)row.value=answer.value;",
         "if(success){row.value=answer.value;keptPersist(row.family??entry.resource,entry.request,reply);}",
     );
-    if routed {
-        *head = head.replace(
-            "row.active={resource:index,request:row.request(),forced:!!row.force||row.enabled===false};",
-            "const req=row.request();row.active={resource:index,request:req,forced:!!row.force||row.enabled===false};keptHydrate(index,row,req);",
-        );
-    }
     rt
 }
 

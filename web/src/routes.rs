@@ -944,6 +944,7 @@ pub(crate) struct Session {
     pub(crate) startup: bool,
     pub(crate) data_module: bool,
     pub(crate) kept_windows: (bool, bool),
+    pub(crate) hydrate: bool,
 }
 
 // Only the data split knows which views moved. Leave its hooks intact,
@@ -1056,7 +1057,8 @@ pub(crate) fn session(plan: &Plan, options: Session) -> Result<String, String> {
     let source = select_template(&source, "continuation", options.has_continuation);
     let source = select_template(&source, "startup", options.startup);
     let viewport = crate::resource::sources::platforms(plan);
-    let mut source = select_template(&source, "refresh", requests::refreshable(plan));
+    let source = select_template(&source, "refresh", requests::refreshable(plan));
+    let mut source = select_template(&source, "hydrate", options.hydrate);
     if plan.facts.development {
         source = replace_once(&source, "crypto.randomUUID()", crate::mutation::PREVIEW_ID)?;
     }

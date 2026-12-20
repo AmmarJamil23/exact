@@ -470,3 +470,40 @@ fn seeded_embed_keeps_quoted_document_apis() {
     }
     assert!(!js.contains("const r=document.currentScript.parentElement;"));
 }
+
+#[test]
+fn seeded_kept_resource_preserves_a_quoted_request() {
+    let request = "row.active={resource:index,request:row.request(),forced:!!row.force||row.enabled===false};";
+    let (_dir, mut build) = crate::regressions_tests::fixture(&format!(
+        r#"routes nav:
+  home "/" render=build
+  catalog "/catalog" render=build
+source fetchCart() as shape string:
+  url "https://shop.example/cart"
+component App:
+  state note = "{request}"
+  resource cart = fetchCart() as shape string else empty() keep
+  action clear:
+    note = ""
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    column navigationKey=`${{top(nav).id}}` navigate=follow:
+      text `${{note}} ${{top(nav).name}}`
+      text cart
+      link href="/catalog":
+        text "Catalog"
+      button "Clear" press=clear
+"#
+    ));
+    std::fs::write(
+        build.app.join("app.json"),
+        r#"{"app":{"id":"test.shop","name":"Shop"},"grants":["net.fetch https://shop.example"]}"#,
+    )
+    .unwrap();
+    build.development = false;
+    let site = crate::prepare(&build).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    assert!(html.contains(&format!(r#""{request}""#)));
+    assert_eq!(html.matches("keptHydrate(index,row,req);").count(), 1);
+}
