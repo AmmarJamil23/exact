@@ -34,7 +34,7 @@ def program(arm, sdk):
     test = source(PINS["trial"][0], "apple/tool/tests/native_bar_identifiers.rs")
     files[-1].write_bytes(extract(test))
     binary = OUT / arm
-    args = ["xcrun", "swiftc", "-parse-as-library", "-whole-module-optimization", "-swift-version", "5",
+    args = ["xcrun", "--sdk", "iphonesimulator", "swiftc", "-parse-as-library", "-whole-module-optimization", "-swift-version", "5",
             "-sdk", sdk, "-target", "arm64-apple-ios17.0-simulator",
             "-framework", "UIKit", "-framework", "Foundation", *map(str, files), "-o", str(binary)]
     write(OUT / (arm + ".json"), dict(argv=args, inputs={
@@ -49,7 +49,7 @@ def main():
     sdk = sp.check_output(["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"], text=True).strip()
     probes = {arm: program(arm, sdk) for arm in PINS}
     failed = []
-    with iphone("delegate", "27.1") as device:
+    with iphone("delegate", "27.1", "iPhone-Duo") as device:
         for arm, binary in probes.items():
             argv = [*CTL, "spawn", device, str(binary), "clean"]
             p = sp.run(argv, capture_output=True, text=True, timeout=120)
