@@ -27,7 +27,7 @@ const sources: Sources = {
   state now = 0
   resource session = currentSession() with time.epochAtZero + now as shape Session else empty(userId="", anonymous=true, expiresAt=0)
   resource loadedNotes = notes(session.userId) with session.expiresAt when session.userId != "" and not failed(session) as shape Note[] else empty()
-  derive notes = current(loadedNotes) ? loadedNotes : []
+  derive notes = not pending(session) and current(loadedNotes) ? loadedNotes : []
   mutation started as shape Reply refreshes session
   mutation saved as shape Reply queue refreshes loadedNotes
   task renew mount
@@ -43,7 +43,7 @@ const sources: Sources = {
     send saved = save(text, session.userId, time.epochAtZero + performanceNow())
 ```
 
-A failed session read hides `notes` and skips sign-in. Give rows test IDs like `note-1`.
+Session checks hide `notes` until they succeed. Use row test IDs like `note-1`.
 
 ```contract-test
 test "session unavailable"
