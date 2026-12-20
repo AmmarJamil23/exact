@@ -93,6 +93,7 @@ def verify(steps, pending, visit):
 
 
 def drive(unit, want, apps, visit, last, dest):
+    print(dest.name, visit.name, visit.build, flush=True)
     cell = want["cases"][visit.build]
     d = dest / visit.name
     d.mkdir()
@@ -110,10 +111,10 @@ def drive(unit, want, apps, visit, last, dest):
     raw = prefix / "test.log"
     result = prefix / "observe.xcresult"
     os.environ.update(TEST_RUNNER_ACCOUNT_APP=want["id"], TEST_RUNNER_ACCOUNT_SCRIPT=";".join(visit.steps))
-    can_film = cell["program"] == "Notebook"  # Never film a sign-in sheet.
+    can_film = os.environ.get("FILM_LOCAL_WALK") == "1" and cell["program"] == "Notebook"  # Never film a sign-in sheet.
     movie = record(unit, prefix, d) if can_film and visit.film else nullcontext()
     try:
-        with movie, live_app(unit, want["id"], actual / cell["program"], d):
+        with movie, live_app(unit, want["id"], actual / cell["program"], d, abrupt=visit.abrupt):
             logged(raw, *COMMAND, "-destination", f"id={unit}", "-resultBundlePath", result,
                    "test-without-building", "-only-testing:Observe/Observe/testScript", timeout=1200)
     finally:
@@ -121,8 +122,19 @@ def drive(unit, want, apps, visit, last, dest):
             shutil.copyfile(raw.with_suffix(".step.json"), d / "run.json")
             steps, shots, pending = observations(raw.read_text(errors="replace").splitlines())
             write(d / "seen.json", dict(steps=steps, snapshots=shots, pending=pending))
+            passed = [s for _, s in steps]
+            assert visit.steps[:len(passed)] == passed
+            partial = visit._replace(steps=passed)
+            if result.is_dir() and any(s.startswith("book ") for s in passed):
+                failing = sys.exc_info()[0] is not None
+                try:
+                    photos(unit, result, partial, d)
+                except Exception as err:
+                    write(d/"missing-images.json", dict(kind=type(err).__name__))
+                    if not failing:
+                        raise
     verify(steps, pending, visit)
-    photos(unit, result, visit, d)
+    assert (d/"screens.json").is_file()
     return visit.build
 
 
@@ -161,14 +173,17 @@ def main(suite):
     if suite == "local":
         runs["priorities"] = priorities()
     errors = {}
-    for name, story in runs.items():
-        dest = OUT / name
-        try:
-            with fresh_phone(dest, ios["identifier"], used) as unit:
-                journey(unit, want, apps, story, dest)
-        except Exception as error:
-            frames = [(Path(f.filename).name, f.lineno, f.name) for f in traceback.extract_tb(error.__traceback__)]
-            errors[name] = dict(kind=type(error).__name__, frames=frames)
+    runtime = ios["identifier"]
+    with fresh_phone(OUT/"template", runtime, used) as template:
+        logged(OUT/"shutdown.log", *SIM, "shutdown", template, timeout=300)
+        for name, story in runs.items():
+            dest = OUT / name
+            try:
+                with fresh_phone(dest, runtime, used, template) as unit:
+                    journey(unit, want, apps, story, dest)
+            except Exception as error:
+                frames = [(Path(f.filename).name, f.lineno, f.name) for f in traceback.extract_tb(error.__traceback__)]
+                errors[name] = dict(kind=type(error).__name__, frames=frames)
     write(OUT / "failures.json", errors)
     if errors:
         sys.exit(", ".join(errors))

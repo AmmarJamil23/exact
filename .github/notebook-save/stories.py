@@ -11,6 +11,7 @@ class Visit(NamedTuple):
     steps: list
     film: bool = False
     login: str = ""
+    abrupt: bool = False
 
 
 ALL = dict.fromkeys([
@@ -49,7 +50,7 @@ def titles(account):
         check("edit", editor="New notes"), "tap Save", "tap Done",
         check("saved", "Monday", "New note", "New notes"), "open New notes",
         "append Title=!", check("unsaved", editor="New notes!"), "quit",
-    ], film=True, login=a)
+    ], film=True, login=a, abrupt=True)
     saved = ("Monday", "New note", "New notes")
     exit_account = ["tap Sign out", "wait Sign in"] if account else []
     yield Visit("offline", "defaults", ["activate", check("offline", *saved), *exit_account, "quit"], film=True)

@@ -12,9 +12,7 @@ extension Observe {
   func savedStep(_ app: XCUIApplication, _ verb: String, _ rest: String) throws -> Bool {
     switch verb {
     case "quit":
-      guard app.state == .runningForeground, markLastScreen() else { return false }
-      app.terminate()
-      return app.wait(for: .notRunning, timeout: Self.bound)
+      return app.state == .runningForeground && markLastScreen()
     case "open":
       let first = app.buttons.matching(NSPredicate(format: "label == %@", rest)).firstMatch
       guard first.waitForExistence(timeout: Self.bound) else { return false }
@@ -74,7 +72,7 @@ extension Observe {
     let server = socket(AF_INET, SOCK_STREAM, 0)
     guard server >= 0 else { return false }
     defer { close(server) }
-    var limit = timeval(tv_sec: 10, tv_usec: 0)
+    var limit = timeval(tv_sec: 240, tv_usec: 0)
     for option in [SO_SNDTIMEO, SO_RCVTIMEO] {
       if setsockopt(server, SOL_SOCKET, option, &limit, socklen_t(MemoryLayout<timeval>.size)) != 0 {
         return false

@@ -3,13 +3,17 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Event
-import os, re, select, socket, time, uuid
+import os, re, select, signal, socket, time, uuid
 from cold import SIM
-from receipts import read, write
+from receipts import logged, read, write
 
 
 @contextmanager
-def live_app(unit, app_id, program, dest):
+def live_app(unit, app_id, program, dest, *, abrupt):
+    assert app_id in ("org.exact.skeleton.notebook-origin.release", "org.exact.skeleton.account-origin.release")
+    assert program.suffix == "" and program.name in ("Notes", "Notebook") and program.parent.suffix == ".app"
+    device = Path.home()/"Library/Developer/CoreSimulator/Devices"/str(uuid.UUID(unit)).upper()
+    assert device.resolve(strict=True) / "data/Containers/Bundle/Application" in program.parents
     caller = [*SIM, "launch", unit, app_id]
     requested = time.time()
     output = read(*caller)
@@ -39,6 +43,8 @@ def live_app(unit, app_id, program, dest):
         server.settimeout(1)
         stop = Event()
 
+        state = {"phase": "awaiting last screen"}
+
         def last_screen():
             while not stop.is_set():
                 try:
@@ -48,10 +54,24 @@ def live_app(unit, app_id, program, dest):
                 with conn, conn.makefile("rb") as incoming:
                     conn.settimeout(10)
                     assert incoming.read(len(stamp)) == stamp.encode()
+                    state.update(phase="reading process")
                     observed = identity()
                     assert original == observed
                     write(dest / "last-screen.json", dict(last=time.time(), **observed))
+                    how = "SIGKILL at the unsaved edit" if abrupt else "simctl terminate"
+                    state.update(phase="stopping", how=how, start=time.time())
+                    if abrupt:
+                        assert identity() == original
+                        os.kill(pid, signal.SIGKILL)
+                    else:
+                        logged(dest/"stop.log", *SIM, "terminate", unit, app_id, timeout=180)
+                    state.update(phase="waiting for exit")
+                    event, = queue.control(None, 1, 30)
+                    assert event.filter == select.KQ_FILTER_PROC and event.ident == pid and event.fflags & select.KQ_NOTE_EXIT
+                    write(dest/"exit.json", dict(pid=pid, how=how, note="NOTE_EXIT", end=time.time()))
+                    state.update(phase="exited")
                     conn.sendall(b"1")
+                    state.update(phase="replied")
                 return True
             return False
 
@@ -66,7 +86,11 @@ def live_app(unit, app_id, program, dest):
                 del os.environ[k]
             os.environ.update(old)
             stop.set()
-        assert job.result(), "the last-screen check never ran"
-        event, = queue.control(None, 1, 60)
-        assert event.filter == select.KQ_FILTER_PROC and event.ident == pid and event.fflags & select.KQ_NOTE_EXIT
-        write(dest / "exit.json", dict(pid=pid, note="NOTE_EXIT", end=time.time()))
+            try:
+                done = job.result()
+            except Exception as error:
+                state.update(fault=type(error).__name__)
+                raise
+            finally:
+                write(dest/"stop-result.json", state)
+        assert done, "the last-screen check never ran"
