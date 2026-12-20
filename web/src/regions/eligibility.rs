@@ -46,7 +46,7 @@ pub(crate) fn guarded_frames(plan: &Plan) -> bool {
             if let Some(id) = arm {
                 let region = plan.arm(id).region;
                 if !plan.baked_arm(id)
-                    || guards.indexed.contains(&region.0)
+                    || guards.names.contains_key(&region.0)
                     || guards.other.contains(&region.0)
                 {
                     return true;

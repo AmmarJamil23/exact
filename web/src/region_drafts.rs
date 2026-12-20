@@ -587,19 +587,11 @@ pub(super) fn split_drafts(
 }
 
 fn navigation_manifest(plan: &Plan, paths: &str) -> String {
-    let rows = plan
+    let rows: Vec<_> = plan
         .routes
         .iter()
-        .map(|r| {
-            [
-                serde_json::json!(plan.str(r.name)),
-                serde_json::json!(plan.str(r.pattern)),
-                serde_json::json!(r.notfound),
-            ]
-        })
-        .collect::<Vec<_>>();
-    format!(
-        "const regionPaths={paths},regionRows={};",
-        quote_rows(&rows)
-    )
+        .map(|r| (plan.str(r.name), plan.str(r.pattern), r.notfound))
+        .collect();
+    let rows = quote_rows(&rows);
+    format!("const regionPaths={paths},regionRows={rows};")
 }
