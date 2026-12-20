@@ -323,33 +323,37 @@ package final class ControlHost: NSObject {
         var sizes: [(UInt32, CGSize?)] = []
         for owner in owners {
             if let changed, stands(owner, changed, touched, touchedMemo: &touchedMemo) { continue }
-            let native = owner.style["appearance"]?.string != "none"
             let control = control(for: owner)
-            if !native {
+            if owner.style["appearance"]?.string == "none" {
                 // The author's box is the look; the node keeps its role.
                 control.removeFromSuperview()
                 continue
             }
             let mount = owner.controlMount
             if control.superview !== mount { mount.addSubview(control) }
-            if control.isHidden != owner.cssVisibilityHidden { control.isHidden = owner.cssVisibilityHidden }
-            if let b = control as? NativeButtonIOS { configureNative(b, owner, accent: owner.carriedAccent) }
-            else { family.configure(control, owner, checked: owner.props["checked"].map { $0 == "true" }) }
-            if !(control is NativeButtonIOS) {
-                let disabled = owner.props["disabled"]
-                if appliedDisabled[owner.id] != disabled {
-                    appliedDisabled[owner.id] = disabled
-                    assign(control, \.isEnabled, !owner.disabled)
-                }
-                assign(control, \.accessibilityLabel, owner.controlLabel)
-                // An authored label replaces UIKit's title on a pop-up button, so expose the chosen option as its value.
-                if owner.props["type"] == "select" { assign(control, \.accessibilityValue, selectValue(for: owner)) }
-                assign(control, \.accessibilityIdentifier, owner.props["testId"])
+            assign(control, \.isHidden, owner.cssVisibilityHidden)
+            if let button = control as? NativeButtonIOS {
+                configureNative(button, owner, accent: owner.carriedAccent)
+                let frame = button.frame(forAlignmentRect: owner.bounds)
+                let old = button.frame
+                guard frame != old else { continue }
+                button.frame = frame
+                // During a rotation, UIKit can resize a button and leave its title and image at the old center.
+                if frame.size != old.size { button.setNeedsLayout() }
+                continue
             }
-            // A native button's box is its frame (below): its natural size is
-            // the kernel's, from the measurement, and asked here of none.
-            var natural = control is NativeButtonIOS ? .zero : family.naturalSize(control, owner)
-            let box = control is NativeButtonIOS ? owner.bounds : owner.contentBox()
+            family.configure(control, owner, checked: owner.props["checked"].map { $0 == "true" })
+            let disabled = owner.props["disabled"]
+            if appliedDisabled[owner.id] != disabled {
+                appliedDisabled[owner.id] = disabled
+                assign(control, \.isEnabled, !owner.disabled)
+            }
+            assign(control, \.accessibilityLabel, owner.controlLabel)
+            // An authored label replaces UIKit's title on a pop-up button, so expose the chosen option as its value.
+            if owner.props["type"] == "select" { assign(control, \.accessibilityValue, selectValue(for: owner)) }
+            assign(control, \.accessibilityIdentifier, owner.props["testId"])
+            var natural = family.naturalSize(control, owner)
+            let box = owner.contentBox()
             #if os(iOS)
             // A select its box holds narrower than its natural size wraps its
             // title and grows taller, as a pop-up button does under Auto Layout,
@@ -364,10 +368,6 @@ package final class ControlHost: NSObject {
             #endif
             if fillsSelect {
                 assign(control, \.frame, box)
-            } else if control is NativeButtonIOS {
-                // The box is the button's alignment rect, as its natural size is.
-                let frame = control.frame(forAlignmentRect: box)
-                if control.frame != frame { control.frame = frame }
             } else {
                 #if os(tvOS)
                 let width = natural.width
@@ -387,12 +387,10 @@ package final class ControlHost: NSObject {
                 assign(control, \.frame, CGRect(x: x, y: box.midY - natural.height / 2,
                                                 width: width, height: natural.height))
             }
-            if !(control is NativeButtonIOS) {
-                let report = ReportedControlSize(size: natural, fontSize: owner.style["font_size"]?.number)
-                if reported[owner.id] != report {
-                    reported[owner.id] = report
-                    sizes.append((owner.id, natural))
-                }
+            let report = ReportedControlSize(size: natural, fontSize: owner.style["font_size"]?.number)
+            if reported[owner.id] != report {
+                reported[owner.id] = report
+                sizes.append((owner.id, natural))
             }
         }
         if !sizes.isEmpty {
