@@ -91,24 +91,18 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
     if matches!(scope, Scope::Module) && might_use_intl(src) {
         intl_usage(src, &built.semantic, &mut locals);
     }
-    if parsed.program.source_type.is_typescript() {
-        // A type-only declaration cannot establish a runtime binding.
-        for node in built.semantic.nodes().iter() {
-            if let AstKind::TSTypeAnnotation(annotation) = node.kind() {
-                locals
-                    .annotations
-                    .push((annotation.span.start as usize, annotation.span.end as usize));
-            }
-        }
-        locals.annotations.sort_unstable_by_key(|&(start, _)| start);
-        return locals;
-    }
+    let typed = parsed.program.source_type.is_typescript();
+    let bounds = |s: oxc_span::Span| (s.start as usize, s.end as usize);
     let scoping = built.semantic.scoping();
     let mut numbers: Option<HashSet<ReferenceId>> = None;
-    let checked_name = |name: &str| name == "crypto" || super::is_foreign_global(name);
+    let checked_name = |name: &str| name == "crypto" || (!typed && super::is_foreign_global(name));
     for node in built.semantic.nodes().iter() {
-        let span = match node.kind() {
-            AstKind::ComputedMemberExpression(member) => {
+        let (span, symbol) = match node.kind() {
+            AstKind::TSTypeAnnotation(a) => {
+                locals.annotations.push(bounds(a.span));
+                continue;
+            }
+            AstKind::ComputedMemberExpression(member) if !typed => {
                 let nums = numbers.get_or_insert_with(|| numeric_references(&built.semantic));
                 if numeric(&member.expression, Some(nums), 0) {
                     locals.numeric_members.insert(member.span.end as usize);
@@ -116,24 +110,28 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
                 continue;
             }
             AstKind::ExportSpecifier(spec) if spec.exported.name() == "crypto" => {
-                spec.exported.span()
+                locals.names.insert(bounds(spec.exported.span()));
+                continue;
             }
-            AstKind::BindingIdentifier(id) if checked_name(&id.name) => id.span,
-            AstKind::IdentifierReference(id)
-                if checked_name(&id.name)
-                    && id
-                        .reference_id
-                        .get()
-                        .is_some_and(|r| scoping.has_binding(r)) =>
-            {
-                id.span
+            AstKind::BindingIdentifier(id) if checked_name(&id.name) => {
+                (id.span, id.symbol_id.get())
             }
+            AstKind::IdentifierReference(id) if checked_name(&id.name) => (
+                id.span,
+                id.reference_id
+                    .get()
+                    .and_then(|r| scoping.get_reference(r).symbol_id()),
+            ),
             _ => continue,
         };
-        locals
-            .names
-            .insert((span.start as usize, span.end as usize));
+        if let Some(symbol) = symbol {
+            let flags = scoping.symbol_flags(symbol);
+            if !typed || (flags.is_variable() && !flags.is_ambient()) {
+                locals.names.insert(bounds(span));
+            }
+        }
     }
+    locals.annotations.sort_unstable();
     locals
 }
 

@@ -23,6 +23,24 @@ fn seeded_native_intl_distinguishes_type_names_and_runtime_values() {
 }
 
 #[test]
+fn standalone_crypto_needs_a_runtime_binding() {
+    let check = |src: &str| check_standalone(src, Default::default());
+    check("export function f(crypto: string) { return crypto; }").unwrap();
+    check("const crypto: number = 3; export const n = crypto;").unwrap();
+    let mixed = "function f(crypto: string) { return crypto; } crypto.randomUUID();";
+    assert_eq!(
+        check(mixed).unwrap_err().byte_start,
+        mixed.rfind("crypto").unwrap()
+    );
+    for src in [
+        "declare const crypto: Crypto; crypto.randomUUID();",
+        "import type { crypto } from 'types'; crypto.randomUUID();",
+    ] {
+        assert!(check(src).is_err(), "{src}");
+    }
+}
+
+#[test]
 fn only_cooked_fetch_grant_lines_reach_the_app_check() {
     let source = r#"
         const example = "net.fetch https:";
