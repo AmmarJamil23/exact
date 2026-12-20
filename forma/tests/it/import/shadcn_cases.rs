@@ -47,10 +47,13 @@ fn a_fixed_role_can_adopt_an_imported_pair() {
 }
 
 #[test]
-fn a_low_contrast_alias_stays_a_token_without_rebinding_the_accent() {
+fn a_dark_root_override_keeps_a_low_contrast_alias_out_of_the_accent() {
     let imported = proposal(
         EMPTY,
-        ":root { --brand: #002255; --primary: var(--brand); } .dark { --brand: #ffffff; }",
+        ":root { --brand: #002255; --primary: var(--brand); }
+        HTML:Root.dark { --brand: #ffffff; }
+        .dark { --brand: #002255; }
+        html:root.DARK { --brand: #002255; }",
     );
     let offer = imported
         .offers

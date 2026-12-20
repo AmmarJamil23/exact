@@ -581,7 +581,11 @@ pub fn split_compound(w: &str) -> impl Iterator<Item = &str> {
     ends.chain(std::iter::once(w.len())).map(move |end| {
         let part = &w[start..end];
         start = end;
-        part
+        // Match the pseudo-class and HTML names without folding class names.
+        [":root", "html", "body"]
+            .into_iter()
+            .find(|name| part.eq_ignore_ascii_case(name))
+            .unwrap_or(part)
     })
 }
 
