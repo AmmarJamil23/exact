@@ -9,7 +9,7 @@
 
 use crate::{expr, LowerError, Lowerer};
 use contract_syntax::{Expr, Node, Span, Stmt};
-use contract_types::{Ref, Scope, Shapes, Ty};
+use contract_types::{Scope, Shapes, Ty};
 use exact_plan::asm::Asm;
 use exact_plan::{ActionsId, Opcode};
 use std::collections::BTreeSet;
@@ -28,7 +28,8 @@ impl Lowerer<'_> {
             origin.set_action(action);
         }
         let mut asm = Asm::new();
-        self.block(action, &mut asm, body, scope, &mut 0, 0)?;
+        self.block(action, &mut asm, body, scope, &mut 0, 0)
+            .map_err(|error| *error)?;
         let code = self.b.code(asm);
         if let Some(sites) = &mut self.sites {
             // The runtime identifies a write by its action and instruction offset.
@@ -55,6 +56,7 @@ impl Lowerer<'_> {
     /// Lower a block of statements in `scope`. Each `let` is evaluated once
     /// where it stands and read from the locals stack by the statements
     /// after it; the block drops its locals before control leaves it.
+    /// Box refusals once so recursive calls need only a pointer on success.
     fn block(
         &mut self,
         action: ActionsId,
@@ -63,22 +65,13 @@ impl Lowerer<'_> {
         scope: &Scope,
         locals: &mut u16,
         mut arguments: usize,
-    ) -> Result<(), LowerError> {
+    ) -> Result<(), Box<LowerError>> {
         let mut scope = scope.clone();
         let start = *locals;
         while let Some((stmt, rest)) = stmts.split_first() {
             stmts = rest;
             let parameter = arguments > 0;
             arguments = arguments.saturating_sub(1);
-            if let Stmt::Command { args, span, .. } = stmt {
-                let shapes = &self.types.shapes;
-                if shapes.named_origin_add(*span) && uses_write_id(stmts, *span, shapes) {
-                    self.origin_write(asm, args, *span, &scope, *locals, true)?;
-                    let at = crate::next_local(locals, *span)?;
-                    scope.push_write_id(*span, u32::from(at));
-                    continue;
-                }
-            }
             if let Stmt::Call { args, body, .. } = stmt {
                 // A final call can drop its locals together with the caller's.
                 if stmts.is_empty() {
@@ -102,8 +95,45 @@ impl Lowerer<'_> {
                 asm.place(els);
                 self.block(action, asm, otherwise, &scope, locals, 0)?;
                 asm.place(end);
+            } else if let Stmt::MatchArms {
+                subject,
+                outcome,
+                arms,
+                span,
+            } = stmt
+            {
+                use crate::expr::LocalScope;
+                let branches = crate::tagged_enums::LocalMatch::start(
+                    self,
+                    asm,
+                    subject,
+                    outcome.as_deref(),
+                    *span,
+                    LocalScope {
+                        scope: &scope,
+                        locals,
+                    },
+                )?;
+                for (idx, arm) in arms.iter().enumerate() {
+                    let last = idx + 1 == arms.len();
+                    let start = *locals;
+                    let (inner, next) = branches.arm(
+                        self,
+                        asm,
+                        &arm.pattern,
+                        arm.span,
+                        last,
+                        LocalScope {
+                            scope: &scope,
+                            locals,
+                        },
+                    )?;
+                    self.block(action, asm, &arm.body, &inner, locals, 0)?;
+                    branches.close(asm, locals, start, last, next);
+                }
+                branches.finish(asm, locals);
             } else {
-                self.stmt(action, asm, stmt, &mut scope, locals, parameter)?;
+                self.stmt(action, asm, (stmt, stmts), &mut scope, locals, parameter)?;
             }
         }
         while *locals > start {
@@ -190,7 +220,9 @@ impl Lowerer<'_> {
     ) -> Result<(), LowerError> {
         let root = self.root;
         match stmt {
-            Stmt::Call { .. } | Stmt::If { .. } => unreachable!("handled by the block"),
+            Stmt::Call { .. } | Stmt::If { .. } | Stmt::MatchArms { .. } => {
+                unreachable!("handled by the block")
+            }
             Stmt::Assign { target, expr, span } => {
                 let have = expr::compile(self, asm, expr, scope, locals)?;
                 if let Some(Ok(si)) = self.slot_names.get(target.as_str()).copied() {
@@ -364,7 +396,7 @@ impl Lowerer<'_> {
                 }
                 self.emit_command(asm, action, name, args.len() + usize::from(iframe), *span)?;
             }
-            Stmt::Let { .. } | Stmt::Match { .. } | Stmt::MatchArms { .. } => {
+            Stmt::Let { .. } | Stmt::Match { .. } => {
                 unreachable!("handled by stmt")
             }
         }
@@ -375,11 +407,20 @@ impl Lowerer<'_> {
         &mut self,
         action: ActionsId,
         asm: &mut Asm,
-        stmt: &Stmt,
+        (stmt, rest): (&Stmt, &[Stmt]),
         scope: &mut Scope,
         locals: &mut u16,
         parameter: bool,
-    ) -> Result<(), LowerError> {
+    ) -> Result<(), Box<LowerError>> {
+        if let Stmt::Command { args, span, .. } = stmt {
+            let shapes = &self.types.shapes;
+            if shapes.named_origin_add(*span) && uses_write_id(rest, *span, shapes) {
+                self.origin_write(asm, args, *span, scope, *locals, true)?;
+                let at = crate::next_local(locals, *span)?;
+                scope.push_write_id(*span, u32::from(at));
+                return Ok(());
+            }
+        }
         match stmt {
             Stmt::Let { name, expr, .. } => {
                 // Expanded calls start with a let for each capture and argument.
@@ -413,11 +454,7 @@ impl Lowerer<'_> {
                 asm.bind_local();
                 let index = crate::next_local(locals, subject.span())?;
                 let mut inner = scope.clone();
-                inner.push(vec![(
-                    some.0.clone(),
-                    Ref::Local(u32::from(index)),
-                    bound_ty,
-                )]);
+                inner.push_let(&some.0, u32::from(index), bound_ty);
                 self.block(action, asm, &some.1, &inner, locals, 0)?;
                 *locals -= 1;
                 asm.drop_local();
@@ -427,92 +464,7 @@ impl Lowerer<'_> {
                 self.block(action, asm, none, scope, locals, 0)?;
                 asm.place(end);
             }
-            Stmt::MatchArms {
-                subject,
-                outcome,
-                arms,
-                span,
-            } => {
-                let kind = crate::match_view::classify_subject(
-                    self,
-                    subject,
-                    outcome.as_deref(),
-                    scope,
-                    *span,
-                )?;
-                let subj_local = if outcome.is_none() {
-                    expr::compile(self, asm, subject, scope, locals)?;
-                    asm.bind_local();
-                    Some(crate::next_local(locals, subject.span())?)
-                } else {
-                    None
-                };
-                let mut load_subject =
-                    |_: &mut Lowerer<'_>, asm: &mut Asm, _: &Scope, _: &mut u16| {
-                        if let Some(slot) = subj_local {
-                            asm.load_local(slot);
-                        }
-                        Ok(())
-                    };
-                let end = asm.label();
-                for (idx, arm) in arms.iter().enumerate() {
-                    let is_last = idx + 1 == arms.len();
-                    let next = asm.label();
-                    if !is_last {
-                        crate::match_view::emit_pattern_cond(
-                            self,
-                            asm,
-                            &kind,
-                            &arm.pattern,
-                            scope,
-                            locals,
-                            &mut load_subject,
-                        )?;
-                        asm.jump_if_false(next);
-                    }
-                    let bindings = crate::match_view::resolve_arm_bindings(
-                        self,
-                        &kind,
-                        &arm.pattern,
-                        arm.span,
-                    )?;
-                    let mut inner = scope.clone();
-                    let mut bound_count = 0u16;
-                    let mut bound_entries = Vec::new();
-                    for (bname, bty, source) in bindings {
-                        crate::match_view::emit_arm_binding_value(
-                            self,
-                            asm,
-                            &source,
-                            &bty,
-                            scope,
-                            locals,
-                            &mut load_subject,
-                        )?;
-                        asm.bind_local();
-                        let slot_idx = crate::next_local(locals, arm.span)?;
-                        bound_count += 1;
-                        bound_entries.push((bname, Ref::Local(u32::from(slot_idx)), bty));
-                    }
-                    if !bound_entries.is_empty() {
-                        inner.push(bound_entries);
-                    }
-                    self.block(action, asm, &arm.body, &inner, locals, 0)?;
-                    for _ in 0..bound_count {
-                        *locals -= 1;
-                        asm.drop_local();
-                    }
-                    if !is_last {
-                        asm.jump(end);
-                        asm.place(next);
-                    }
-                }
-                asm.place(end);
-                if subj_local.is_some() {
-                    *locals -= 1;
-                    asm.drop_local();
-                }
-            }
+            Stmt::MatchArms { .. } => unreachable!("handled by the block"),
             _ => self.effect(action, asm, stmt, scope, locals)?,
         }
         Ok(())

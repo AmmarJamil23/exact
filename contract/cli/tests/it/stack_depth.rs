@@ -131,7 +131,9 @@ fn expanded_action_calls_fit_a_small_stack() {
         source.push_str(&format!("  view\n    button \"Go\" press=a{last}\n"));
         (source, None)
     };
-    check_stack_pass(chain(510, "if n < 1\n      ").0, "lower".into(), 2048);
+    for guard in ["if n < 1\n      ", "match \"go\"\n      case _\n        "] {
+        check_stack_pass(chain(510, guard).0, "lower".into(), 2048);
+    }
     assert_small_stack(vec![
         chain(159, ""),
         chain(127, "if n < 1\n      "),
