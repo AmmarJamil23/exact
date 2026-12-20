@@ -773,6 +773,8 @@ fn seeded_numeric_indices() {
         "function f(a, x) { let {i} = x; if (i) for (a[i++] = 1; i < 16; i++) a[i] = 0; }",
         "function f(a, x) { let {i} = x; if (i) { a[i++] = 1; for (; i < 16; i++) a[i] = 0; } }",
         "function f(a, i) { return a[typeof i === 'number' ? i : 0]; }",
+        "function f(a, i) { return a[typeof i == 'number' ? i : 0]; }",
+        "function f(a, i) { return a[typeof i != 'number' ? 0 : i]; }",
         "function f(a, i) { const j = typeof i !== 'number' ? 0 : i; a[j] = 1; }",
         "function f(a, x) { let i = x; return a[(i &= 3) + 1] + a[i]; }",
         "function f(a, x) { let i = x; return parseInt(a[i++], 36) + a[i]; }",

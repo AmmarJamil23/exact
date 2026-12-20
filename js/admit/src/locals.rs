@@ -381,8 +381,8 @@ fn checked_parameter(kind: AstKind<'_>, semantic: &Semantic<'_>) -> Option<Refer
         return None;
     };
     let arm = match test.operator {
-        BinaryOperator::StrictEquality => &c.consequent,
-        BinaryOperator::StrictInequality => &c.alternate,
+        BinaryOperator::Equality | BinaryOperator::StrictEquality => &c.consequent,
+        BinaryOperator::Inequality | BinaryOperator::StrictInequality => &c.alternate,
         _ => return None,
     };
     let id = arm.get_identifier_reference()?;
