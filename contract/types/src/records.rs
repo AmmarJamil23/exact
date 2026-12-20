@@ -203,11 +203,6 @@ pub(crate) fn infer_fields(
     shapes: &Shapes,
     mode: Fields<'_>,
 ) -> Result<Ty, TypeError> {
-    let generated_key = match mode {
-        Fields::Add(key) => Some(key),
-        _ => None,
-    };
-    let fields = &shapes.map[shape];
     let base = base(args);
     if let Some(stray) = args
         .iter()
@@ -240,19 +235,20 @@ pub(crate) fn infer_fields(
     }
     let given = check_named_fields(shape, args, scope, shapes, mode)?;
     if base.is_none() && !matches!(mode, Fields::Set(_) | Fields::Update) {
-        let missing: Vec<&str> = fields
-            .iter()
-            .enumerate()
-            .filter(|(i, (f, _))| Some(f.as_str()) != generated_key && !given[*i])
-            .map(|(_, (f, _))| f.as_str())
-            .collect();
+        let mut missing = Vec::new();
+        let mut options_only = matches!(mode, Fields::Record);
+        for ((name, ty), supplied) in shapes.map[shape].iter().zip(given) {
+            if !supplied && !matches!(mode, Fields::Add(key) if key == name) {
+                missing.push(name.as_str());
+                options_only &= matches!(ty, Ty::Option(_));
+            }
+        }
         if !missing.is_empty() {
-            let fields = missing
-                .iter()
-                .map(|f| format!("`{f}`"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let message = if matches!(mode, Fields::Record) {
+            let fields = format!("`{}`", missing.join("`, `"));
+            let message = if options_only {
+                let args = missing.join("=none, ");
+                format!("`{shape}(…)` is missing {fields}. For unknown values, add `{args}=none`.")
+            } else if matches!(mode, Fields::Record) {
                 format!(
                     "`{shape}(…)` names every field, and {} {} missing: a field is never defaulted; `base with {{ field: value }}` copies the rest from `base`",
                     fields,
@@ -400,9 +396,13 @@ mod tests {
 "#;
         let file = contract_syntax::parse(src).unwrap();
         crate::check(&file, |_| false).unwrap();
-        let incomplete = contract_syntax::parse(&src.replace(", duration=none", "")).unwrap();
-        let err = crate::check(&incomplete, |_| false).err().unwrap();
-        assert_eq!(err.id, "type-record-missing", "{err}");
+        for unknown in ["duration=none", "width=none, height=none, duration=none"] {
+            let input = src.replace(&format!(", {unknown}"), "");
+            let incomplete = contract_syntax::parse(&input).unwrap();
+            let err = crate::check(&incomplete, |_| false).err().unwrap();
+            assert_eq!(err.id, "type-record-missing", "{err}");
+            assert!(err.message.contains(unknown), "{err}");
+        }
     }
 
     #[test]
