@@ -70,18 +70,19 @@ def once(source, before, after):
     return source.replace(before, after)
 
 
-def example(original, app, case):
+def example(original, case):
     if case == "plain":
         return original
     fields = "type Note = {\n  id: string,\n  title: string,"
-    if case == "defaults":
-        source = once(original, fields, '''type Note = {
-  id: string = "unused",
-  title: string = "New note",''')
-        if app == "local":
-            return once(source, "notes.add(Note(title=draft, ", "notes.add(Note(")
-        return source
-    suffix = {"new-field": " = 3", "required-field": ""}[case]
+    if case in ("key", "title", "defaults"):
+        declaration = fields
+        if case != "title":
+            declaration = once(declaration, "id: string,", 'id: string = "unused",')
+        if case != "key":
+            declaration = once(declaration, "title: string,", 'title: string = "New note",')
+            original = once(original, "notes.add(Note(title=draft, ", "notes.add(Note(")
+        return once(original, fields, declaration)
+    suffix = {"new-field": " = 3", "changed-default": " = 7", "required-field": ""}[case]
     source = once(original, fields, fields + f"\n  priority: number{suffix},")
     source = once(source, "text n.title\n", "text `${n.title} · ${n.priority}`\n")
     if case == "required-field":
@@ -116,20 +117,23 @@ def measure(product, out):
         sp.run(["xcrun", "size", "-m", binary.name], cwd=bundle, stdout=log, check=True)
     write(out / "bundle.json", {str(p.relative_to(bundle)): sha(p)
                                 for p in sorted(bundle.rglob("*")) if p.is_file()})
-    link_map = bundle.parent / "LinkMap.txt"
-    if link_map.is_file():
-        shutil.copyfile(link_map, out / link_map.name)
+    link_map = bundle.parent / "link.map"
+    assert link_map.stat().st_size > 0
+    shutil.copyfile(link_map, out / link_map.name)
     archive(bundle, out)
 
 
 def pairs(suite, arm):
-    if arm != "main":
+    if arm in ("peer", "selected"):
+        for key in ("key", "title"):
+            yield suite, key, "plan-only"
+    if arm == "selected":
         yield suite, "defaults", "release"
     yield suite, "plain", "release"
     if suite == "local":
         yield "hello", "plain", "release"
         if arm == "selected":
-            for case in ("new-field", "required-field"):
+            for case in ("new-field", "required-field", "changed-default"):
                 yield suite, case, "release"
     elif arm == "selected":
         yield suite, "defaults", "development"
@@ -154,7 +158,7 @@ def main(suite, arm):
         print(arm, out.name, flush=True)
         out.mkdir()
         path = SOURCES[app]
-        body = example(path.read_text(), app, case)
+        body = example(path.read_text(), case)
         start = time.monotonic()
         clean()
         try:
@@ -164,19 +168,38 @@ def main(suite, arm):
                 delta = git("diff")
                 (out / "fixture.diff").write_bytes(delta)
                 receipt = out / "result.json"
-                args = [str(driver), app, mode, str(path), str(receipt)]
-                write(out / "command.json", args)
+                def invoke(log, mode, result):
+                    args = [str(driver), app, mode, str(path), str(result)]
+                    write(out / f"{mode}-command.json", args)
+                    sp.run(args, stdout=log, stderr=sp.STDOUT, check=True)
+                    assert git("diff") == delta
+                    return json.loads(result.read_bytes())
+
                 with (out / "build.log").open("w") as log:
                     if app != "hello":
-                        sp.run([driver, app, "plan", path, out / "collection.plan"],
-                               stdout=log, stderr=sp.STDOUT, check=True)
-                    sp.run(args, stdout=log, stderr=sp.STDOUT, check=True)
-                reply = json.loads(receipt.read_bytes())
-                assert git("diff") == delta
-            if case == "defaults" and arm == "peer":
-                reason = reply.get("refusal", "")
-                assert "field_defaults" in reason and "64" in reason, reply
+                        plan = invoke(log, "plan", out / "plan-result.json")
+                        if mode == "plan-only" and arm == "peer":
+                            reason = plan.get("refusal", {})
+                            want = ("types", "type-write-add-key") if case == "key" else (
+                                "lower", "lower-collection-plan")
+                            assert (reason.get("pass"), reason.get("id")) == want, plan
+                            assert Path(reason["file"]).resolve() == path
+                            line = body.splitlines()[reason["line"]-1]
+                            assert reason["first"] < reason["end"] <= len(line) + 1
+                            if case == "title":
+                                assert reason["message"] == 'UnadmittedTable { id: 64, table: "field_defaults" }'
+                        else:
+                            assert plan.get("bytes", 0) > 0, plan
+                            assert plan["bytes"] == (out / "collection.plan").stat().st_size
+                    if mode == "plan-only":
+                        continue
+                    reply = invoke(log, mode, receipt)
+            if app == "local" and arm == "main":
+                refusal = ("origin qualification needs the shown or inputs Rust archive, "
+                           "but this plan selects rust-native/shown")
+                assert reply == {"refusal": refusal}, reply
             else:
+                assert "product" in reply, reply
                 measure(reply["product"], out)
         except Exception as error:
             failures[out.name] = repr(error)

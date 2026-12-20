@@ -71,6 +71,21 @@ jobs:
             ${{ runner.temp }}/results/recipe.txt
           retention-days: 5
           if-no-files-found: error
+      - name: Build against builder
+        id: builder
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: python3 "$RUNNER_TEMP/recipe/build.py" "${{ matrix.app }}" builder
+      - name: Keep builder apps and receipts
+        if: ${{ !cancelled() && steps.builder.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.app }}-notes-builder
+          path: |
+            ${{ runner.temp }}/results/builder
+            ${{ runner.temp }}/results/machine.txt
+            ${{ runner.temp }}/results/recipe.txt
+          retention-days: 5
+          if-no-files-found: error
       - name: Build against peer
         id: peer
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
