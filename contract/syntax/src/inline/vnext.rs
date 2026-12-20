@@ -224,12 +224,14 @@ pub(super) fn inline_let(
     ctx: &mut Ctx<'_>,
     out: &mut Vec<Node>,
 ) -> Result<(), SyntaxError> {
-    let value = subst_expr(value, subst);
-    let body = inline_nodes(body, subst, ctx)?;
+    ctx.view_lets
+        .push((name.to_owned(), subst_expr(value, subst)));
+    let body = inline_nodes(body, subst, ctx);
+    let (name, value) = ctx.view_lets.pop().unwrap();
     out.push(Node::Let {
-        name: name.to_owned(),
+        name,
         value,
-        body,
+        body: body?,
         span,
     });
     Ok(())
