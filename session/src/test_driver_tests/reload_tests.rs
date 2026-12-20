@@ -154,6 +154,12 @@ test "unconfigured":
     assert_eq!(out.text, "5 tests, 0 failed", "{:?}", out.findings);
 }
 
+fn run_files(dir: &Dir, app: &str, tests: &str) -> exact_op::Outcome {
+    std::fs::write(dir.0.join("app.contract"), app).unwrap();
+    std::fs::write(dir.0.join("app.test.contract"), tests).unwrap();
+    exact_test(&dir.0, "app.test.contract")
+}
+
 #[test]
 fn seeded_collection_launch_checks_the_clock_and_refuses_stored_settings() {
     let dir = Dir::fresh().unwrap();
@@ -162,8 +168,8 @@ fn seeded_collection_launch_checks_the_clock_and_refuses_stored_settings() {
         r#"{"app":{"id":"dev.exact.clock","name":"Clock"}}"#,
     )
     .unwrap();
-    std::fs::write(
-        dir.0.join("app.contract"),
+    let out = run_files(
+        &dir,
         r#"type Note = { id: string }
 collection notes: Note key id origin:
   order (id)
@@ -181,10 +187,6 @@ component App:
         for note in notes:
           text note.id
 "#,
-    )
-    .unwrap();
-    std::fs::write(
-        dir.0.join("app.test.contract"),
         r#"test "unknown zone":
   time-zone "Invalid/City"
 test "invalid date":
@@ -200,9 +202,7 @@ test "fixed offset":
 test "collection setting":
   stored draft "old note"
 "#,
-    )
-    .unwrap();
-    let out = exact_test(&dir.0, "app.test.contract");
+    );
     assert_eq!(out.text, "4 tests, 3 failed", "{:?}", out.findings);
     let rows = failures(&out);
     assert!(rows[0].1[0].contains("unknown time zone"));
@@ -218,8 +218,8 @@ test "collection setting":
 #[test]
 fn seeded_preferences_reach_the_first_view_and_follow_the_test_through_reload() {
     let dir = Dir::fresh().unwrap();
-    std::fs::write(
-        dir.0.join("app.contract"),
+    let out = run_files(
+        &dir,
         r#"type Media = { prefersReducedMotion: bool, prefersColorScheme: string, width: number, keyboardHeight: number }
 type Page = { visibilityState: string, hasFocus: bool, persisted: bool, restores: number }
 component App:
@@ -236,10 +236,6 @@ component AtLaunch(reduced: bool):
   view:
     text (initial ? "Still" : "Moving") testId="launch"
 "#,
-    )
-    .unwrap();
-    std::fs::write(
-        dir.0.join("app.test.contract"),
         r#"prefer prefers-color-scheme dark
 
 test "motion and text size":
@@ -288,9 +284,7 @@ test "unknown name":
   expect layout "unit" width == 17
   prefer unknown banana
 "#,
-    )
-    .unwrap();
-    let out = exact_test(&dir.0, "app.test.contract");
+    );
     assert_eq!(out.text, "7 tests, 4 failed", "{:?}", out.findings);
     let rows = failures(&out);
     for (row, word) in rows[3..]
