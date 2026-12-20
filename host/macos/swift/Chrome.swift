@@ -175,10 +175,14 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     return id
   }
 
-  func windowName(_ sessionId: UInt64) -> String {
+  private func name(of target: String?) -> String? {
     let prefix = "exact:window:"
-    guard let target = requests[sessionId]?.target, target.hasPrefix(prefix) else { return "" }
+    guard let target, target.hasPrefix(prefix) else { return nil }
     return String(target.dropFirst(prefix.count))
+  }
+
+  func windowName(_ sessionId: UInt64) -> String {
+    name(of: requests[sessionId]?.target) ?? ""
   }
 
   func findWindow(sessionId: UInt64, targetId: String?) -> ExactWindow? {
@@ -217,12 +221,12 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     planData: Data, url: String, title: String, size: NSSize, targetId: String? = nil,
     reuse: Bool, epoch: UInt64
   ) -> ExactWindow {
-    let named = targetId?.hasPrefix("exact:window:") == true
-    let settings = targetId == "exact:window:settings"
+    let name = self.name(of: targetId)
+    let settings = name == "settings"
     if reuse, let targetId, !targetId.isEmpty {
       let existingSid = findAppWindowByTarget(appHandle, targetId)
       if let existing = findWindow(sessionId: existingSid, targetId: targetId) {
-        if named, let host = existing.sessionView,
+        if name != nil, let host = existing.sessionView,
           let session = host.session, !(settings && requests[host.sessionId]?.url == url),
           stringBytes({ exact_session_url(session, $0) }) != url
         {
@@ -240,11 +244,14 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     }
     let sessionId = nextId
     nextId += 1
+    let sizes = ExactWindow.options["named"] as? [String: [String: Any]]
+    let custom = name.flatMap { sizes?[$0] }
     let win = ExactWindow(
-      title: title, contentRect: NSRect(origin: .zero, size: size),
+      title: title,
+      contentRect: custom.map(ExactWindow.openingBounds) ?? NSRect(origin: .zero, size: size),
       style: settings
         ? [.titled, .closable, .resizable] : [.titled, .closable, .miniaturizable, .resizable],
-      named: named)
+      bounds: name == nil ? nil : (custom ?? ExactWindow.options))
     var frame = win.frame
     var startURL = url
     if settings {
@@ -256,7 +263,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
         frame = saved.frame
       }
     }
-    if named {
+    if name != nil {
       // setFrame bypasses AppKit's minimum for an inherited or restored frame.
       let minimum = win.minSize
       frame.size.width = max(frame.width, minimum.width)
