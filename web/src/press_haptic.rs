@@ -1,6 +1,6 @@
 //! Pointer-down feedback for the pressed control, including controls mounted after startup.
 
-use crate::{plan::Plan, projection::Page};
+use crate::plan::Plan;
 use exact_core_plan::active_press_cue;
 use exact_plan::{EventKind, NodesId};
 
@@ -37,12 +37,4 @@ pub(crate) fn marker(plan: &Plan, id: NodesId, tag: &str) -> Option<&'static str
 
 pub(crate) fn install(arguments: &str) -> String {
     format!("({})({arguments});", include_str!("press-haptic.js"))
-}
-
-pub(crate) fn publish(page: &mut Page) {
-    page.html.push_str("<script>");
-    page.html
-        .push_str(&install("document.currentScript.parentElement"));
-    page.html.push_str("</script>");
-    page.has_inline_script = true;
 }

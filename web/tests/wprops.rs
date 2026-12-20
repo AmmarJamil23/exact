@@ -119,6 +119,8 @@ fn wprops_nested_row_ids_publish() {
     ));
     assert_eq!(result.exit_code, 0, "{:?}", result.findings);
     let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+    // Only the reference to the enclosing group needs a prefix of the row keys.
+    assert!(html.matches("$ids.slice(").count() <= 1);
     if let Some(out) = std::env::var_os("EXACT_WPROPS_NESTED_PAGE") {
         std::fs::write(out, html).unwrap();
     }

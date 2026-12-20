@@ -24,10 +24,6 @@ pub(crate) fn read(manifest: &serde_json::Value, plan: &Plan) -> Result<Option<P
 
 pub(crate) fn publish(policy: &Policy, page: &mut Page) {
     let flags = crate::sanitize::escape_inline_script(&serde_json::to_string(policy).unwrap());
-    page.html.push_str("<script>{const policy=");
-    page.html.push_str(&flags);
-    page.html.push(';');
-    page.html.push_str(include_str!("shortcuts.js"));
-    page.html.push_str("}</script>");
-    page.has_inline_script = true;
+    let script = include_str!("shortcuts.js");
+    page.inline_script(&format!("{{const policy={flags};{script}}}"));
 }

@@ -1,7 +1,6 @@
 import { test, expect } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { suiteBrowser } from '../../../tools/browser/launch.mjs';
 
 // Hold the parser before activation. Clearing the field is an edit even
 // when it leaves the same text as the original HTML.
@@ -48,9 +47,9 @@ export function registerPublications(build, visit, read, cli) {
     const {result, out} = build('tooltip-popovers', source, false);
     expect(result.exitCode, result.stdout.toString()).toBe(0);
     await visit(readFileSync(join(out, 'index.html'), 'utf8'), async (page, url) => {
-      await page.goto(url.href);
       await page.clock.install();
       await page.clock.pauseAt(new Date(Date.now() + 1000));
+      await page.goto(url.href);
       const open = () => page.locator(':popover-open').allTextContents();
       const showMenu = () => page.locator('#menu').evaluate(menu => {
         menu.showPopover();
@@ -58,7 +57,9 @@ export function registerPublications(build, visit, read, cli) {
       });
       const help = page.getByRole('button', {name:'Help'});
       await help.hover();
-      await page.clock.runFor(380);
+      await page.clock.runFor(379);
+      expect(await open()).toEqual([]);
+      await page.clock.runFor(1);
       const toast = page.locator('#toast');
       await toast.evaluate(node => node.showPopover());
       expect(await open()).toEqual(['Learn more', 'Saved']);
@@ -246,7 +247,7 @@ component App:
           await page.goto(url.href);
           expect(await draft.inputValue()).toBe(fits);
           expect(await page.getByRole('button', { name: 'Enlarge' }).count()).toBe(1);
-        }, undefined, await suiteBrowser(engine));
+        }, undefined, engine);
       }, 30000);
     }
     test(`storage events commit changed origin settings once (dev=${dev})`, async () => {

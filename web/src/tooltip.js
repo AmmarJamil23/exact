@@ -1,6 +1,6 @@
 {
   const root = document.currentScript.parentElement;
-  let current, timer;
+  let current, timer, touch, pointerX, pointerY;
   const observer = new MutationObserver(() => {
     if (current && !valid(current)) dismiss();
   });
@@ -24,27 +24,47 @@
     if (plus) parts.push('Plus');
     return parts.map(key => names.get(key) ?? (key === 'Plus' ? '+' : key)).join(apple ? '' : '+');
   }/*}else{*//*}chord*/
-  function hasContent(tip) {
-    return tip.textContent.trim() || tip.querySelector('img,svg,math,canvas,video,audio[controls],[role=img]');
-  }
   function valid({anchor, tip, dialog}) {
     return root.contains(anchor) && tooltipFor(anchor) === tip && anchor.getClientRects().length &&
-      anchor.closest('dialog') === dialog && (!dialog || dialog.open && dialog.contains(tip)) && hasContent(tip);
+      anchor.closest('dialog') === dialog && (!dialog || dialog.open && dialog.contains(tip)) &&
+      (tip.textContent.trim() || tip.querySelector('img,svg,math,canvas,video,audio[controls],[role=img]'));
   }
   function restoreLimits(entry) {
-    for (const [property, previous, limit] of entry?.limits ?? []) {
+    for (const [property, previous, limit] of entry.limits ?? []) {
       if (entry.tip.style[property] === limit) entry.tip.style[property] = previous;
     }
-    if (entry) entry.limits = undefined;
+    entry.limits = undefined;
   }
-  function dismiss() {
+  function inScrollport(anchor, node) {
+    const {left, right, top, bottom} = anchor.getBoundingClientRect();
+    const port = node === document ? document.documentElement : node;
+    if (!port.clientWidth || !port.clientHeight) return false;
+    if (node === document) return bottom > 0 && top < port.clientHeight && right > 0 && left < port.clientWidth;
+    // Client bounds exclude borders and scrollbars. Compare in the same rounded, unscaled CSS pixels.
+    const box = port.getBoundingClientRect();
+    const x = port.offsetWidth / box.width, y = port.offsetHeight / box.height;
+    return Math.round((bottom - box.top) * y) > port.clientTop &&
+      Math.round((top - box.top) * y) < port.clientTop + port.clientHeight &&
+      Math.round((right - box.left) * x) > port.clientLeft &&
+      Math.round((left - box.left) * x) < port.clientLeft + port.clientWidth;
+  }
+  function dismiss(event) {
+    // Text inputs can match :focus-visible even when a tap focused them.
+    if (event?.type === 'pointerdown') touch = event.pointerType === 'touch';
+    if (event?.type === 'blur' || event?.type === 'pointercancel') touch = false;
+    if (!current) return;
+    const {anchor, tip, keyboard} = current;
+    const open = tip.matches(':popover-open');
+    // Tab can scroll a row into view before or after focusin.
+    if (!open && keyboard && event?.type === 'scroll' && event.target.contains?.(anchor) &&
+        inScrollport(anchor, event.target)) return;
     clearTimeout(timer);
     observer.disconnect();
-    if (current?.tip.matches(':popover-open')) current.tip.hidePopover();
-    /*chord{*/current?.tip.removeAttribute('data-tooltip-shortcut');/*}else{*//*}chord*/
+    /*chord{*/tip.removeAttribute('data-tooltip-shortcut');/*}else{*//*}chord*/
     restoreLimits(current);
     /*follow{*/resizeObserver?.disconnect(); cancelAnimationFrame(tracking);/*}else{*//*}follow*/
     current = undefined;
+    if (open) tip.hidePopover();
   }
   function position(entry) {
     const {anchor, tip} = entry;
@@ -100,7 +120,10 @@
     const fraction = keyboard || !rect.width ? 0.5 : Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
     const entry = {anchor, tip, keyboard, fraction, dialog: anchor.closest('dialog')};
     current = entry;
-    timer = setTimeout(() => {
+    const reveal = keyboard && new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    timer = setTimeout(async () => {
+      if (keyboard) await reveal;
+      if (entry !== current) return;
       if (!valid(entry)) return dismiss();
       /*chord{*/if (anchor.getAttribute('aria-controls')?.split(/\s+/).includes(tip.id)) {
         const label = shortcutLabel(anchor);
@@ -120,7 +143,6 @@
     if (current?.keyboard === keyboard && current.anchor.contains(event.target) &&
         !current.anchor.contains(event.relatedTarget instanceof Node ? event.relatedTarget : null)) dismiss();
   }
-  let pointerX, pointerY;
   function hover(event) {
     if (event.pointerType === 'touch') return;
     const moved = event.clientX !== pointerX || event.clientY !== pointerY;
@@ -130,13 +152,11 @@
     /*drag{*/if (event.buttons) return;/*}else{*//*}drag*/
     if (current?.keyboard ? moved && !event.buttons : event.type === 'pointerover') arm(event, false);
   }
-  /*background{*/// Below a short body, the browser targets the document element.
-  const pointerRoot = root === document.body ? document.documentElement : root;
-  pointerRoot.addEventListener('pointerover', hover);
-  pointerRoot.addEventListener('pointermove', hover);/*}else{*/root.addEventListener('pointerover', hover);
-  root.addEventListener('pointermove', hover);/*}background*/
+  // Below a short body, the browser targets the document element.
+  const pointerRoot = /*background{*/root === document.body ? document.documentElement : /*}else{*//*}background*/root;
+  for (const type of ['pointerover', 'pointermove']) pointerRoot.addEventListener(type, hover);
   root.addEventListener('pointerout', event => leave(event, false));
-  root.addEventListener('focusin', event => arm(event, true));
+  root.addEventListener('focusin', event => !touch && arm(event, true));
   root.addEventListener('focusout', event => leave(event, true));
   for (const type of ['pointerdown', 'pointercancel', 'scroll', 'close'])
     root.addEventListener(type, dismiss, true);
@@ -144,7 +164,8 @@
     if (current && event.newState === 'open' && event.target !== current.tip && event.target.popover === 'auto') dismiss();
   }, true);
   root.addEventListener('keydown', event => {
-    /*keydown{*/if (current) dismiss();/*}else{*/if (event.key !== 'Escape' || !current) return;
+    touch = false;
+    /*keydown{*/dismiss();/*}else{*/if (event.key !== 'Escape' || !current) return;
     if (current.tip.matches(':popover-open')) event.preventDefault();
     dismiss();/*}keydown*/
   }, true);

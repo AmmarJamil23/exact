@@ -81,6 +81,11 @@ pub(crate) struct Page {
 }
 
 impl Page {
+    pub(crate) fn inline_script(&mut self, source: &str) {
+        self.html.extend(["<script>", source, "</script>"]);
+        self.has_inline_script = true;
+    }
+
     fn region_site(&mut self, site: NodesId) {
         self.region_sites
             .entry(site)
@@ -502,9 +507,7 @@ pub(crate) fn project_plan<'p>(
     );
     // The cold doors write only scripts.
     page.has_inline_script |= page.html.len() > before;
-    if !page.shape_data.is_empty() {
-        page.html.push_str(&page.shape_data);
-    }
+    page.html.push_str(&page.shape_data);
     if plan
         .facts
         .part_rules
@@ -512,10 +515,7 @@ pub(crate) fn project_plan<'p>(
         .iter()
         .any(|rule| rule.starts_with("input[data-exact-slider-fill="))
     {
-        page.html.push_str("<script>");
-        page.html.push_str(include_str!("slider.js"));
-        page.html.push_str("</script>");
-        page.has_inline_script = true;
+        page.inline_script(include_str!("slider.js"));
     }
     if plan.view_nodes().any(|(site, _)| {
         props::literal(plan, site, PropId::AccessibilityRole).as_deref() == Some("tooltip")
@@ -525,7 +525,8 @@ pub(crate) fn project_plan<'p>(
     }
     page.press_haptic = plan.facts.emitted_press_haptic.get();
     if page.press_haptic && context.census.embed.is_none() {
-        crate::press_haptic::publish(&mut page);
+        let script = crate::press_haptic::install("document.currentScript.parentElement");
+        page.inline_script(&script);
     }
     if let Some(policy) = &plan.facts.shortcuts {
         crate::shortcuts::publish(policy, &mut page);

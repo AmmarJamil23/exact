@@ -109,9 +109,9 @@ async function visitHints(build, visit, name, contract, run, policy = {}) {
   expect(result.exitCode, result.stdout.toString()).toBe(0);
   await visit(readFileSync(join(out,'index.html'),'utf8'), async (page, url) => {
     await page.setViewportSize({width:800,height:600});
-    await page.goto(url.href);
     await page.clock.install();
     await page.clock.pauseAt(new Date(Date.now()+1000));
+    await page.goto(url.href);
     const tip = page.locator('[role=tooltip]:popover-open');
     const center = async (anchor, offset) => {
       expect(await tip.count()).toBe(1);
@@ -136,6 +136,22 @@ async function visitHints(build, visit, name, contract, run, policy = {}) {
 
 export async function followingHints(build, visit) {
   const contract = source.replace('Use the preview controls to zoom in or out. '.repeat(12), 'Fit graph');
+  await visitHints(build, visit, 'immediate-hints', contract, async (page, tip) => {
+    const anchor = page.getByRole('button', {name:'Read help'});
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    // The first frame can run before the focus scroll reaches the control.
+    await page.clock.runFor(16);
+    await anchor.evaluate(node => node.parentElement.dispatchEvent(new Event('scroll')));
+    await page.clock.runFor(16);
+    expect(await tip.allTextContents()).toEqual(['Fit graph']);
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await page.clock.runFor(0);
+    await page.keyboard.press('Escape');
+    await page.clock.runFor(32);
+    expect(await tip.count()).toBe(0);
+  }, {focus_delay_ms:0});
   await visitHints(build, visit, 'following-hints', contract, async (page, tip, center, resize) => {
     await page.addStyleTag({content:'button[aria-controls]{width:160px;margin-left:15vw;padding:0;border:0}'});
     const change = async text => tip.evaluate((node, text) => new Promise(resolve => {
@@ -275,6 +291,8 @@ export async function pointerHints(build, visit, engine) {
         button "Inner" width=100 height=40 aria-controls="inner-hint"
       text "Outer hint" id="outer-hint" role="tooltip" popover="manual"
       text "Inner hint" id="inner-hint" role="tooltip" popover="manual"
+      input aria-label="Filter" aria-describedby="field-hint" width=140 height=40
+      text "Search" id="field-hint" role="tooltip" popover="manual"
 `;
   await visitHints(build, visit, 'pointer-hints-' + engine, contract, async (page, tip, center) => {
     const a = page.getByRole('button', {name:'A'}), b = page.getByRole('button', {name:'B'});
@@ -331,6 +349,15 @@ export async function pointerHints(build, visit, engine) {
     await page.clock.runFor(380);
     await center(b, x - box.x);
     await page.mouse.up();
+
+    await page.getByRole('textbox').tap();
+    await page.clock.runFor(380);
+    expect(await page.locator('input:focus').count()).toBe(1);
+    expect(await tip.count()).toBe(0);
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await page.clock.runFor(100);
+    expect(await tip.allTextContents()).toEqual(['Search']);
   });
 }
 
