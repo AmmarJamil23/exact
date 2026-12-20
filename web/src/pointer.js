@@ -1,4 +1,3 @@
-const pointerHandlers=new WeakMap();
 let activePointer;
 function retirePointer(node){
   if(activePointer?.node!==node)return;
@@ -6,42 +5,41 @@ function retirePointer(node){
   activePointer=null;
   if(node.hasPointerCapture(id))node.releasePointerCapture(id);
 }
+function samplePointer(e){
+  const {currentTarget:node,pointerId:id,type}=e,drag=activePointer;
+  if(!e.isPrimary||node._retired)return;
+  if(drag&&(drag.node!==node||drag.id!==id))return;
+  const calls=node._pointer;
+  if(!calls.paired)return calls[type](e);
+  if(type==='pointerdown'){
+    if(drag||e.button!==0)return;
+    calls.suppress=null;
+    node.setPointerCapture(id);
+    activePointer={node,id,x:e.clientX,y:e.clientY};
+  }else if(drag){
+    if(Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>4)calls.suppress=id;
+    if(type==='pointerup')retirePointer(node);
+  }else if(type==='pointerup')return;
+  calls[type]?.(e);
+}
 function attachPointer(node,type,run){
-  let handlers=pointerHandlers.get(node);
-  if(!handlers){
-    handlers={};
-    pointerHandlers.set(node,handlers);
-  }
-  handlers[type]=run;
-  node.addEventListener(type,e=>{
-    if(!e.isPrimary||node._retired)return;
-    const id=e.pointerId,drag=activePointer;
-    if(drag&&(drag.node!==node||drag.id!==id))return;
-    if(!handlers.paired)return run(e);
-    if(type==='pointerdown'){
-      if(drag||e.button!==0)return;
-      handlers.suppress=null;
-      node.setPointerCapture(id);
-      activePointer={node,id,x:e.clientX,y:e.clientY};
-    }else if(drag){
-      if(Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>4)handlers.suppress=id;
-      if(type==='pointerup')retirePointer(node);
-    }else if(type==='pointerup')return;
-    run(e);
-  });
-  if(handlers.paired||!handlers.pointerdown||!handlers.pointerup)return;
-  handlers.paired=true;
+  const calls=node._pointer??={};
+  calls[type]=run;
+  node.addEventListener(type,samplePointer);
+  if(calls.paired||!calls.pointerdown||!calls.pointerup)return;
+  calls.paired=true;
+  node.addEventListener('pointermove',samplePointer);
   const cancel=e=>{
     if(activePointer?.node!==node||activePointer.id!==e.pointerId)return;
-    handlers.suppress=e.pointerId;
+    calls.suppress=e.pointerId;
     retirePointer(node);
-    handlers.pointerup(e);
+    calls.pointerup(e);
   };
   node.addEventListener('pointercancel',cancel);
   node.addEventListener('lostpointercapture',cancel);
   node.addEventListener('click',e=>{
-    if(e.detail&&handlers.suppress===e.pointerId){
-      handlers.suppress=null;
+    if(e.detail&&calls.suppress===e.pointerId){
+      calls.suppress=null;
       e.preventDefault();
       e.stopImmediatePropagation();
     }

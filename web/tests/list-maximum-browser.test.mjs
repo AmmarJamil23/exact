@@ -996,18 +996,18 @@ test('captured pointers stay on the pressed row and finish once', async () => {
     const hold = await page.getByRole('button', { name: 'Hold' }).boundingBox();
     const cdp = await page.context().newCDPSession(page);
     const point = { x: hold.x + 40, y: hold.y + 20 };
-    for (const [type, counts] of [['touchCancel', '7/6/3'], ['touchEnd', '8/7/4']]) {
+    for (const [type, moves, counts] of [
+      ['touchCancel', [], '7/6/3'], ['touchEnd', [], '8/7/4'],
+      ['touchEnd', [5, 0], '9/8/4'], ['touchEnd', [4, 0], '10/9/5'],
+    ]) {
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+      for (const dx of moves)
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: point.x + dx, y: point.y }] });
       await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: [] });
       expect(await read(page, 'counts')).toBe(counts);
     }
   });
 });
-
-function replaceOne(html, anchor, replacement) {
-  expect(html.split(anchor)).toHaveLength(2);
-  return html.replace(anchor, replacement);
-}
 
 test('control paint follows press, placeholder and keyboard focus', async () => {
   const html = publish('control-paint', `component App:
@@ -1403,13 +1403,13 @@ exact_logic_abi::export!(Rows, Rows);
     for (const lists of [1, 64]) for (const items of [8, 64])
       check(await observe(html, lists, items), lists);
     check(await observe(html, 1, 65), 0);
-    const relaxed = replaceOne(html, 'if(v.length>n)', 'if(v.length>n+1)');
+    const relaxed = once(html, 'if(v.length>n)', 'if(v.length>n+1)');
     const acceptedTooMany = await observe(relaxed, 1, 65);
     expect(acceptedTooMany).toEqual(dev ? ['ok', '1', 1] : ['ok', '1']);
     expect(() => check(acceptedTooMany, 0)).toThrow();
     if (dev) {
       const count = '$work.maxima=($work.maxima||0)+1;';
-      const repeated = replaceOne(html, count, count + "if(v.length>n)throw Error('seeded list limit');" + count);
+      const repeated = once(html, count, count + "if(v.length>n)throw Error('seeded list limit');" + count);
       const repeatedWork = await observe(repeated, 64, 8);
       expect(repeatedWork).toEqual(['ok', '64', 128]);
       expect(() => check(repeatedWork, 64)).toThrow();
@@ -1442,7 +1442,7 @@ for (const dev of [false, true]) {
       const instrument = origin => {
         const page = html(origin);
         if (!dev) return page;
-        return replaceOne(page, 'return {value:row.decode(parsed)};',
+        return once(page, 'return {value:row.decode(parsed)};',
           "return {value:new Proxy(row.decode(parsed),{get(list,key){if(globalThis.countItems&&typeof key==='string'&&/^[0-9]+$/.test(key))globalThis.itemVisits++;return Reflect.get(list,key)}})};");
       };
       await visit(instrument, async (page, url) => {
@@ -1489,7 +1489,7 @@ for (const dev of [false, true]) {
       const work = await inspect(fixture(''), items, bounded);
       if (dev) {
         accepts(work, bounded);
-        const seeded = await inspect(fixture('-repeat', html => replaceOne(html,
+        const seeded = await inspect(fixture('-repeat', html => once(html,
           'function write(i,v){edits.push([i,v]);}',
           'function write(i,v){v.forEach(item=>$max(item[0],2,"saved[].values"));edits.push([i,v]);}',
         )), items, bounded);
