@@ -95,54 +95,76 @@ pub(super) fn direct_name_guard<'a>(
     region: &exact_plan::RegionsRow,
     split: bool,
 ) -> Option<&'a str> {
-    use Opcode::{self as O, Filter, Jump, JumpIfFalse, JumpIfNone, Map};
-    let router = u64::from(plan.router?.0);
-    let ops = exact_plan::bytecode::instructions(plan.code(region.subject))
-        .map(|op| op.ok().map(|i| (i.op, i.args[0])))
-        .collect::<Option<Vec<_>>>()?;
-    // In a conjunction, every operand must hold. Each && saves its left
-    // value and jumps over the right one on false. An || has an extra Not.
-    let body = ops.strip_suffix(&[(O::Return, 0)])?;
-    let jumps = |op| matches!(op, Jump | JumpIfFalse | JumpIfNone | Map | Filter);
-    let mut test = None;
-    for (i, part) in body.split(|op| split && op.0 == O::BindLocal).enumerate() {
+    use crate::route_scroll::{entry_tabs, router_projection};
+    use std::option::Option::{None, Some};
+    use Opcode::*;
+    let read = |code| {
+        exact_plan::bytecode::instructions(plan.code(code))
+            .map(|op| op.ok().map(|i| (i.op, i.args[0])))
+            .collect::<Option<Vec<_>>>()
+    };
+    let current = [
+        (LoadSlot, u64::from(plan.router?.0)),
+        (Call, Stdlib::Top as u64),
+        (Field, 1),
+    ];
+    let projects_name = |operand: &[(Opcode, u64)]| {
+        let mut entry = operand;
+        let mut expected = &current[..];
+        let mut body;
+        for _ in 0..=plan.derives.len() {
+            if entry == expected {
+                return Some(());
+            }
+            let (true, [(LoadDerive, id), suffix @ ..]) = (split, entry) else {
+                return None;
+            };
+            let d = &plan.derives[*id as usize];
+            if d.owner.is_some() {
+                return None;
+            }
+            expected = expected.strip_suffix(suffix)?;
+            body = read(d.body)?;
+            entry = body.strip_suffix(&[(Return, 0)])?;
+        }
+        None
+    };
+    let ops = read(region.subject)?;
+    let body = ops.strip_suffix(&[(Return, 0)])?;
+    let mut page = None;
+    let mut item = None;
+    // Each && jumps over its right operand on false. Reject any branch
+    // that could bypass a comparison, even after finding a route name.
+    for (i, part) in body.split(|op| split && op.0 == BindLocal).enumerate() {
         let mut term = match (i, part) {
             (0, first) => first,
-            (_, [(O::LoadLocal, 0), (JumpIfFalse, _), (O::DropLocal, _), right @ ..]) => right,
+            (_, [(LoadLocal, 0), (JumpIfFalse, _), (DropLocal, _), right @ ..]) => right,
             _ => return None,
         };
-        while let [rest @ .., (Jump, _), (O::LoadLocal, 0), (O::DropLocal, _)] = term {
+        while let [rest @ .., (Jump, _), (LoadLocal, 0), (DropLocal, _)] = term {
             term = rest;
         }
-        if term.iter().any(|i| jumps(i.0)) {
+        if term
+            .iter()
+            .any(|i| matches!(i.0, Jump | JumpIfFalse | JumpIfNone | Map | Filter))
+        {
             return None;
         }
-        if let [entry @ .., (O::Str, n), (O::Eq, _)] | [(O::Str, n), entry @ .., (O::Eq, _)] = term
-        {
-            if term.len() == body.len() || entry.ends_with(&[(O::Field, 1)]) {
-                test = Some((entry, plan.strings.get(*n as usize)?));
+        if let [entry @ .., (Str, n), (Eq, _)] | [(Str, n), entry @ .., (Eq, _)] = term {
+            let name = plan.strings.get(*n as usize)?;
+            #[cfg(test)]
+            if split && plan.facts.publication_work.any_route_test {
+                return Some(name);
+            }
+            if let (true, [(LoadItem, depth), (Field, 1)]) = (split, entry) {
+                item = Some((depth, name));
+            } else if projects_name(entry).is_some() {
+                page = Some(name);
             }
         }
     }
-    let (entry, name) = test?;
-    if let [(O::LoadSlot, slot), (O::Call, top), (O::Field, 1)] = entry {
-        return (*slot == router && *top == Stdlib::Top as u64).then_some(name);
-    }
-    if !split {
-        return None;
-    }
-    #[cfg(test)]
-    if plan.facts.publication_work.any_route_test {
-        return Some(name);
-    }
-    let router =
-        |code, f: Stdlib| crate::route_scroll::router_projection(plan, code, O::Call, f as u64);
-    if let [(O::LoadDerive, id), (O::Field, 1)] = entry {
-        let d = &plan.derives[*id as usize];
-        return (d.owner.is_none() && router(d.body, Stdlib::Top)).then_some(name);
-    }
-    let [(O::LoadItem, depth), (O::Field, 1)] = entry else {
-        return None;
+    let Some((depth, name)) = item else {
+        return page;
     };
     #[cfg(test)]
     if plan.facts.publication_work.item_frame_zero && *depth != 0 {
@@ -152,8 +174,8 @@ pub(super) fn direct_name_guard<'a>(
     let each = crate::expr::Scope::at_arm(plan, arm).frame_region(*depth)?;
     let row = plan.region(each);
     (row.kind == RegionKind::Each
-        && (router(row.subject, Stdlib::Stack)
-            || crate::route_scroll::entry_tabs(plan, each).is_some()))
+        && (router_projection(plan, row.subject, Call, Stdlib::Stack as u64)
+            || entry_tabs(plan, each).is_some()))
     .then_some(name)
 }
 
