@@ -190,7 +190,6 @@ fn inspect(
     const BRACE_ASYNC: u8 = 1 << 1;
     const BRACE_OBJ: u8 = 1 << 2;
     const BRACE_EXPR: u8 = 1 << 3;
-    const BRACE_CLASS: u8 = 1 << 4;
     let mut brace_flags: Vec<u8> = Vec::with_capacity(16);
     let mut paren_for_state: Vec<Option<bool>> = Vec::with_capacity(8); // Some(saw_semi) when `for (...)`
     let mut fn_depth = 0usize;
@@ -298,9 +297,6 @@ fn inspect(
                 if is_expr {
                     flags |= BRACE_EXPR;
                 }
-                if is_class {
-                    flags |= BRACE_CLASS;
-                }
                 brace_flags.push(flags);
             }
             TokKind::RBrace => {
@@ -325,7 +321,6 @@ fn inspect(
         let in_fn = fn_depth > 0;
         let top_brace = brace_flags.last().copied().unwrap_or(0);
         let in_obj_literal = top_brace & BRACE_OBJ != 0;
-        let in_class_body = top_brace & BRACE_CLASS != 0;
         let prev_is_member = i > 0 && is_member_op(&tokens[i - 1].kind);
         let prev_is_typeof =
             i > 0 && matches!(&tokens[i - 1].kind, TokKind::Ident(id) if id == "typeof");
@@ -573,38 +568,24 @@ fn inspect(
             i += 1;
             continue;
         }
-        // Destructured or bare `constructor` identifier is build-refused everywhere except
-        // a class-element `constructor(...)` method definition (including ASI-separated elements
-        // and `static`/`async`, while refusing `=`, `(`, `,`, `:`, `.`, `?.` expression positions).
-        if matches!(&tok.kind, TokKind::Ident(id) if id == "constructor") {
-            let prev_is_expr_op = i > 0
-                && matches!(
-                    &tokens[i - 1].kind,
-                    TokKind::LParen
-                        | TokKind::LBracket
-                        | TokKind::Dot
-                        | TokKind::OptDot
-                        | TokKind::Other(
-                            '=' | ',' | ':' | '?' | '!' | '+' | '-' | '*' | '/' | '&' | '|' | '^'
-                        )
-                );
-            let is_class_ctor = in_class_body
-                && !prev_is_expr_op
-                && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen));
-            if !is_class_ctor {
-                report.findings.push(Finding {
-                    symbol: "constructor".into(),
-                    line: tok.line,
-                    byte_start: tok.start,
-                    byte_end: tok.end,
-                    in_function: in_fn,
-                    shorthand_key: false,
-                    disposition: Disposition::Refused,
-                    reason: "constructor identifier/destructuring access is build-refused",
-                });
-                i += 1;
-                continue;
-            }
+        if matches!(&tok.kind, TokKind::Ident(id) if id == "constructor")
+            && !bundle
+                .locals()
+                .names
+                .contains(&(base + tok.start, base + tok.end))
+        {
+            report.findings.push(Finding {
+                symbol: "constructor".into(),
+                line: tok.line,
+                byte_start: tok.start,
+                byte_end: tok.end,
+                in_function: in_fn,
+                shorthand_key: false,
+                disposition: Disposition::Refused,
+                reason: "constructor identifier/destructuring access is build-refused",
+            });
+            i += 1;
+            continue;
         }
         if matches!(&tok.kind, TokKind::Ident(id) if id == "require") {
             if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen)) {

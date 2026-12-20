@@ -70,22 +70,32 @@ pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
     if matches!(scope, Scope::Module) {
         intl_usage(src, &built.semantic, &mut locals);
     }
-    if parsed.program.source_type.is_typescript() {
-        // A type-only declaration cannot establish a runtime binding.
-        for node in built.semantic.nodes().iter() {
-            if let AstKind::TSTypeAnnotation(annotation) = node.kind() {
+    let typed = parsed.program.source_type.is_typescript();
+    let nodes = built.semantic.nodes();
+    let scoping = built.semantic.scoping();
+    let numbers = (!typed)
+        .then(|| numeric_references(&built.semantic))
+        .unwrap_or_default();
+    let checked_name = |name: &str| name == "crypto" || super::is_foreign_global(name);
+    for node in nodes.iter() {
+        let parent = || nodes.parent_kind(node.id());
+        let span = match node.kind() {
+            AstKind::MethodDefinition(m) if !m.computed && m.key.is_specific_id("constructor") => {
+                m.key.span()
+            }
+            AstKind::TSTypeAnnotation(a) => {
                 locals
                     .annotations
-                    .insert(annotation.span.start as usize, annotation.span.end as usize);
+                    .insert(a.span.start as usize, a.span.end as usize);
+                continue;
             }
-        }
-        return locals;
-    }
-    let scoping = built.semantic.scoping();
-    let numbers = numeric_references(&built.semantic);
-    let checked_name = |name: &str| name == "crypto" || super::is_foreign_global(name);
-    for node in built.semantic.nodes().iter() {
-        let span = match node.kind() {
+            // Type-only declarations cannot establish runtime bindings.
+            _ if typed => continue,
+            AstKind::BindingIdentifier(id)
+                if id.name == "constructor" && matches!(parent(), AstKind::FormalParameter(_)) =>
+            {
+                id.span
+            }
             AstKind::ComputedMemberExpression(member) => {
                 if numeric(&member.expression, &numbers, 0) {
                     locals.numeric_members.insert(member.span.end as usize);
@@ -97,7 +107,9 @@ pub(crate) fn analyze(src: &str, scope: Scope) -> Locals {
             }
             AstKind::BindingIdentifier(id) if checked_name(&id.name) => id.span,
             AstKind::IdentifierReference(id)
-                if checked_name(&id.name)
+                if (checked_name(&id.name)
+                    || (id.name == "constructor"
+                        && matches!(parent(), AstKind::CallExpression(c) if c.callee.span() == id.span)))
                     && id
                         .reference_id
                         .get()

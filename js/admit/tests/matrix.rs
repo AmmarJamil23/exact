@@ -91,6 +91,7 @@ fn guarded_probes_safe_math_and_granted_e14_globals_admitted_across_origins() {
         export async function load(item) { return await [item]; }
         export function factory(item) { return async () => await [item]; }
         export function parenAsync(item) { return (async function () { return await [item]; }); }
+        export const wrap = (params, constructor) => (key, ...args) => constructor(key, ...args);
         export const Cls = (class { x = 1
             constructor(v) { this.v = v; }
             static constructor() { return 1; }
@@ -211,6 +212,9 @@ fn seeded_residual_dynamic_regex_terminator_escape_probe_and_constructor_bypasse
     let ls_eval = "// comment\u{2028}eval(\"1\");";
     let ps_eval = "// comment\u{2029}eval(\"1\");";
     let cases: &[(&str, &str)] = &[
+        ("free call after a parameter", "const f = constructor => constructor(); constructor();"),
+        ("parameter and member", "function f(constructor) { return constructor.constructor; }"),
+        ("parameter and assignment", "function f(constructor) { ({constructor} = f); }"),
         ("regex quote before eval", "let x = /\"/; eval(\"code\");"),
         (
             "regex char class quote before eval",
