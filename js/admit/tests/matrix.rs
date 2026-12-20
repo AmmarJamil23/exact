@@ -192,19 +192,25 @@ fn seeded_ungranted_globals_and_lazy_trap_rewrite() {
         admit_and_rewrite_traps(in_fn, ModuleOrigin::NodeModules, Default::default()).unwrap();
     assert_eq!(rep.admitted_traps.len(), 1);
     assert!(rewritten.contains("{ window: 1 }"));
-    assert!(rewritten.contains("ExactForbiddenGlobalError(\"window\")"));
+    assert!(rewritten.contains("globalThis.Error(\"window\")"));
 
     // Shorthand object property `{ window }` in node_modules rewrites to valid `window: <trap>`.
-    let shorthand_fn = "export function snap() { return { window, ok: 1 }; }";
+    let shorthand_fn =
+        "export function snap(Error, ExactForbiddenGlobalError) { return { window, ok: 1 }; }";
     let (sh_rewritten, sh_rep) =
         admit_and_rewrite_traps(shorthand_fn, ModuleOrigin::NodeModules, Default::default())
             .unwrap();
     assert_eq!(sh_rep.admitted_traps.len(), 1);
     assert!(sh_rep.admitted_traps[0].shorthand_key);
-    assert!(
-        sh_rewritten.contains("window: (()=>{throw new ExactForbiddenGlobalError(\"window\");})()"),
-        "expected valid shorthand rewrite, got: {sh_rewritten}"
-    );
+    let check = r#"
+        import {throws} from "node:assert/strict";
+        throws(snap, e => e instanceof Error && e.name === "ExactForbiddenGlobalError" && e.message === "window");
+    "#;
+    assert!(std::process::Command::new("bun")
+        .args(["-e", &format!("{sh_rewritten}\n{check}")])
+        .status()
+        .unwrap()
+        .success());
 
     // Assignment/update/destructuring LHS targets are refused rather than emitting invalid JS.
     for op in "= += -= *= /= %= &= |= ^= **= <<= >>= &&= ||= ??= >>>=".split_whitespace() {
@@ -731,7 +737,7 @@ fn digest_requires_a_direct_call_and_crypto_grant() {
             .unwrap();
     assert!(report.passed_after_trap_rewrite(), "{report:?}");
     assert!(
-        rewritten.contains("ExactForbiddenGlobalError(\"crypto.subtle.digest\")"),
+        rewritten.contains("globalThis.Error(\"crypto.subtle.digest\")"),
         "{rewritten}"
     );
 }

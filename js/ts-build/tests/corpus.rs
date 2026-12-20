@@ -243,13 +243,7 @@ fn corpus_in_tree_schema_library_tracks_origin_and_rewrites_lazy_trap() {
         .modules
         .iter()
         .any(|m| m.path == "app.ts" && m.origin == "app"));
-    assert!(
-        built
-            .bundle_mjs
-            .contains("ExactForbiddenGlobalError(\"window\")"),
-        "expected LLP 1192 D3 lazy trap rewrite in node_modules:\n{}",
-        &*built.bundle_mjs
-    );
+    assert!(built.bundle_mjs.contains("globalThis.Error(\"window\")"));
     assert!(check_forbidden_globals(&built.bundle_mjs).is_ok());
 }
 
