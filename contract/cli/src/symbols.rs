@@ -7,7 +7,7 @@ use crate::{
 };
 use contract_syntax::scope::Kind;
 use contract_syntax::*;
-use contract_types::{Ref, Scope, Ty, Types};
+use contract_types::{records, Ref, Scope, Ty, Types};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Write,
@@ -1257,7 +1257,7 @@ impl<'a> Resolver<'a> {
                 }
             }
             Expr::Call(name, args, span) => {
-                if contract_types::records::is_record_call(name, &self.types.shapes) {
+                if records::constructs(name, args, &self.scope, &self.types.shapes) {
                     // `Shape(field=…)` (LLP 1035.005.000 D3): the shape and
                     // each field it names.
                     if self.callee("shape", name, *span) {

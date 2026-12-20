@@ -172,7 +172,7 @@ pub(crate) fn infer_record_update(
 }
 
 /// A scoped action takes positional arguments where a compiler record needs named fields.
-pub(super) fn constructs(name: &str, args: &[Expr], scope: &Scope, shapes: &Shapes) -> bool {
+pub fn constructs(name: &str, args: &[Expr], scope: &Scope, shapes: &Shapes) -> bool {
     is_record_call(name, shapes)
         && (shapes.declared.contains(name)
             || matches!(args.first(), Some(Expr::NamedArg(..)))
