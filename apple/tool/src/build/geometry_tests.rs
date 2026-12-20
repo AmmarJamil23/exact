@@ -201,7 +201,7 @@ fn development_scroll_policy_requires_the_viewport_writer() {
             for reader in [
                 "func scrollPolicyHook(",
                 "ViewportScrollInsets.Policy",
-                "func appliedScrollMarginWidth(",
+                "func appliedScrollMargin(",
             ] {
                 assert_eq!(
                     out.contains(reader),
@@ -237,7 +237,7 @@ fn authored_scroll_policy_selects_the_existing_viewport_writer() {
         hooks.emit(&mut out);
         assert_eq!(out.contains("ExactSceneScrollPolicy"), selected);
         assert_eq!(
-            out.contains("func appliedScrollMarginWidth("),
+            out.contains("func appliedScrollMargin("),
             declaration.starts_with("-exact-scroll-content-inset=")
         );
         assert_eq!(out.contains("exact_session_scroll_terms("), selected);

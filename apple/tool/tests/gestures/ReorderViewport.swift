@@ -164,11 +164,22 @@
     contact.retireIfLost(false)?.interruptReorder()
     precondition(second.state == .failed && contact.allowsAction)
     var scrolling: UInt32?
-    precondition(finishedReorderScroll(&scrolling, next: 10) == nil)
-    precondition(finishedReorderScroll(&scrolling, next: 10) == nil)
-    precondition(finishedReorderScroll(&scrolling, next: 11) == 10, "lost final scroll on handoff")
-    precondition(finishedReorderScroll(&scrolling, next: nil) == 11)
-    precondition(finishedReorderScroll(&scrolling, next: nil) == nil)
+    let a = UIScrollView()
+    let b = UIScrollView()
+    a.tag = 10
+    b.tag = 11
+    var views: [UInt32: UIView] = [10: a, 11: b]
+    func finish(_ owner: UIScrollView?, _ next: UInt32?) -> UIScrollView? {
+      finishedReorderScroll(&scrolling, next: next, owner: owner, views: views)
+    }
+    precondition(finish(nil, 10) == nil && finish(a, 10) == nil)
+    precondition(finish(a, 11) === a, "lost final scroll on handoff")
+    precondition(finish(b, nil) === b && finish(nil, nil) == nil)
+    scrolling = 10
+    views[10] = UIScrollView()
+    precondition(finish(a, 11) == nil, "handoff must not stop a replacement list")
+    b.tag = 12
+    precondition(finish(b, nil) == nil, "a recycled view now belongs to a different list")
     let handle = UIView()
     final class InsetList: UIScrollView {
       var edges = UIEdgeInsets.zero { didSet { safeAreaInsetsDidChange() } }
