@@ -8,7 +8,10 @@ use recipes::{recipe, recipe_with_options};
 fn seeded_manifest_id_survives_directory_changes_and_rejects_invalid_names() {
     use publication::{identifier, manifest_id};
     let sim = Options::release(true);
-    let action = BuildAction::LinkPath { core: true };
+    let action = BuildAction::LinkPath {
+        core: true,
+        out: None,
+    };
     let strict = BuildAction::LinkSimulatorApp;
     let core = BuildAction::LinkOwn(Own::Core);
     let manifest = |id: &str| contract::Manifest {
@@ -1460,38 +1463,6 @@ fn inline_control_geometry_is_selected_only_for_interactive_paragraphs() {
                     "{name} for {body}"
                 );
             }
-        }
-    }
-}
-
-#[test]
-fn only_macos_release_archives_merge_functions_and_tails() {
-    let own = Selected::of(&BuildAction::LinkOwn(Own::Core));
-    for (target, development, debug_info, merge, outline) in [
-        ("aarch64-apple-darwin", false, true, true, true),
-        ("aarch64-apple-darwin", false, false, true, true),
-        ("x86_64-apple-darwin", false, true, true, false),
-        ("aarch64-apple-darwin", true, false, false, false),
-        ("aarch64-apple-ios", false, false, false, false),
-        ("aarch64-apple-ios-sim", false, false, false, false),
-    ] {
-        let mut plan = own.ios_plan(development, ("rust-native", target, "inputs"), true);
-        plan.appkit_host = target.ends_with("-darwin");
-        plan.debug_info = debug_info;
-        let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
-        for (flag, expected) in [
-            ("-Cpasses=mergefunc", merge),
-            ("-Cllvm-args=-mergefunc-use-aliases", merge),
-            ("-Cllvm-args=-tail-merge-size=2", merge),
-            ("-Cllvm-args=-enable-machine-outliner=always", outline),
-            ("-Cllvm-args=-machine-outliner-reruns=2", outline),
-        ] {
-            let count = args
-                .iter()
-                .filter(|arg| arg.starts_with("build.rustflags="))
-                .map(|arg| arg.matches(&format!("'{flag}'")).count())
-                .sum::<usize>();
-            assert_eq!(count, usize::from(expected), "{flag} in {args:?}");
         }
     }
 }

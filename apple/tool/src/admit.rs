@@ -258,6 +258,9 @@ pub fn check_ios_plan(
         .is_some_and(|worlds| !worlds.is_empty());
     let canvas = !has_world && crate::selection::app_drawers_requested(plan, app_dir, false);
     let standalone = !is_origin && !canvas && !has_world;
+    if let Err(message) = manifest.admit_data_actor(standalone, true) {
+        refusals.push(app_error(Some("dataActor".into()), message, None));
+    }
     if let Err(message) = crate::build::clipboard::select(plan, &manifest.json, standalone) {
         refusals.push(app_error(Some("command.copyText".into()), message, None));
     }

@@ -334,6 +334,7 @@ pub(crate) fn script(
         }
         js.push_str(&session);
     }
+    js.push_str(&crate::texts::runtime(plan));
     let persisted_slots = crate::web_persist::eligible_slots(plan, census, &reached);
     if !persisted_slots.is_empty() {
         js.push_str(&crate::web_persist::runtime(

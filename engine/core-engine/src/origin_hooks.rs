@@ -633,6 +633,11 @@ where
         if ids.is_empty() {
             return Ok(None);
         }
+        Ok(Some((self.metadata_revision()?, ids)))
+    }
+
+    /// Give a host metadata change the same acknowledgement as a visible edit.
+    pub(super) fn metadata_revision(&mut self) -> Result<Revision, String> {
         #[cfg(exact_native)]
         let revision = self.view.scene.effect_revision()?;
         #[cfg(not(exact_native))]
@@ -641,7 +646,7 @@ where
             self.view.scene.empty_delta(&last.tables.roots)?
         };
         self.freeze_revision(Some(&revision))?;
-        Ok(Some((revision, ids)))
+        Ok(revision)
     }
 
     /// Whether a text edit for this displayed field target is waiting in the input queue.

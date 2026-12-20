@@ -211,12 +211,17 @@ fn navigation_helpers(
     );
     let stack_hash = plan.facts.route_options.stack_hash;
     let hash = |include| if include { "+url.hash" } else { "" };
+    let mut external = external_guard(plan, "a");
+    // A sign-out link can dispatch navigate after click() returns.
+    if plan.fetch_named("exactSignOut").is_some() {
+        external.push_str("if(a?.exactSignOut)return;");
+    }
     let mut js = checked_route_hooks(
         include_str!("route-links.js").into(),
         &[
             ("/*startup*/", if startup { "adoption||" } else { "" }),
             ("/*native-link*/", NATIVE_LINK),
-            ("/*external*/", &external_guard(plan, "a")),
+            ("/*external*/", &external),
             ("/*raw-hash*/", hash(fragments || stack_hash)),
             ("/*stack-hash*/", hash(stack_hash)),
             (

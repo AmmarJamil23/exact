@@ -85,7 +85,15 @@ pub(crate) fn compile_mapped(
         ),
         None => Default::default(),
     };
-    let bytes = calls::compile(dir, &declarations, &sources, release, &env)?;
+    let manifest = contract::Manifest::read(dir)?;
+    let bytes = calls::compile_app(
+        dir,
+        &declarations,
+        &sources,
+        release,
+        &env,
+        manifest.data_actor(),
+    )?;
     Ok((!sources.is_empty()).then_some(bytes))
 }
 

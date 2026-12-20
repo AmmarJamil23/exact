@@ -1097,6 +1097,22 @@
       },
       "x-ios-impact": "native-binary"
     },
+    "dataActor": {
+      "description": "Keep one app.ts source in a private realm until navigation resets or the session ends.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "sources"],
+      "properties": {
+        "scope": { "const": "session-reset" },
+        "sources": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      },
+      "x-ios-impact": "native-binary"
+    },
     "background_tasks": {
       "type": "array",
       "uniqueItems": true,

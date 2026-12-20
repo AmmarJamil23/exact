@@ -3,13 +3,14 @@
 **Type:** RFC
 **Status:** Draft, 2026-11-25
 **Systems:** `engine/api/`, `engine/wire/`, `data/actor-api/`, `store/`, `loader/`, `data/`, `js/admit/`, `web/`, `apple/`, `explore/`
-**Governs:** `engine/wire/tables/actor_v2.toml`, `engine/wire/src/budget.rs`, `data/actor-api/`, `js/admit/`, `loader/src/lib.rs`
+**Governs:** `engine/wire/tables/actor_v2.toml`, `engine/wire/src/budget.rs`, `data/actor-api/`, `js/admit/`, `loader/src/lib.rs`, `apple/src/mac_calls/`, `js/ibex/src/actor.rs`
 **Related:** LLP 1172 (P1, P2, P3, P5, P9, P11, P12, P13, P14, P16), LLP 1172.000, LLP 1172.003, LLP 1172.005, LLP 1172.006, LLP 1172.008, LLP 1172.009, LLP 1172.016, LLP 1172.017, LLP 1172.024, LLP 1172.026, LLP 1172.026.004, LLP 1172.026.004.000, LLP 1172.026.004.001, LLP 1177, LLP 1177.010, LLP 1177.023, LLP 1185, LLP 1185.000, LLP 1185.002, LLP 1191, LLP 1193, LLP 1194, LLP 1203, LLP 1203.000, LLP 1207
 
 ## Properties
 
 | Id | Statement | Check | Status |
 |---|---|---|---|
+| `1192/apple-session-actor` | One Apple source keeps its realm between navigation resets. Other exports stay isolated. A reset or a containment failure revokes pending work (D1). | `cargo test -p exact-apple-session --features data-actor --lib seeded_data_actor` | holds |
 | `1192/stateful-actor-wire-v2` | `data/actor-api/` and generated table `engine/wire/tables/actor_v2.toml` govern stateful data actors with stream sequencing, credit bounds, `DecodeBudget`, ordering keys, durable `op_id`/`Unknown` recovery, cancellation at `Engine::deliver`, and binary transferable framing (D1). | — | unmeasured |
 | `1192/collection-vertical-slice` | Retired (`store/collection-slice/` is retired per LLP 1207 D4): effective-row overlay and durable outbox moved above the collection into `sync/` (LLP 1203 D1; in-engine versions superseded), rekey on confirmation is not needed while keys are drawn on the client (LLP 1203.000), secondary orders and counted prefixes are not owed by `store/collection` (LLP 1203 D1), and the resident bound and `Overflowed` state are deferred with no beta app consumer (D2). | — | unmeasured |
 | `1192/web-storage-bakeoff-gate` | Retired (superseded by LLP 1207 D4): Exact's own byte store ships on every platform behind `store/api` (browser Format 1 on web, native Format 2 on devices), with `store/sqlite` kept only as the native measurement yardstick and power-cut rig arm (D2). | — | unmeasured |
@@ -29,6 +30,34 @@ This RFC establishes four buildable decisions (**D1–D4**), stages the Collecti
 ## 1. Decisions (D1–D4)
 
 ### D1. Version 2 Stateful Data-Actor Contract (`engine/wire/tables/actor_v2.toml` + `data/actor-api/`)
+
+#### One Apple source per session between navigation resets
+
+The beta waiver pending owner ratification covers standalone iOS and macOS
+development apps. In `app.json`, `dataActor` has scope `session-reset` and a
+`sources` array naming exactly one Contract app source exported by `app.ts`.
+The worker selects by source name. Every other export keeps the fresh
+realm per call required by LLP 1208 D3, even in the same bytecode file.
+
+The first call creates a realm on the session worker. Its key combines the
+session, navigation reset epoch, SHA-256 of the admitted bytecode and runtime
+generation. Standalone apps have no host login. The author must reset navigation
+at sign-out and on every change of user. State changes alone preserve the
+realm. Every navigation reset retires it. Unguarded resets stay local to the
+window. Guarded routes keep their existing shared authentication fence.
+Closing the session or replacing the worker on reload, update or rollback
+ends the instance. Queued calls cannot start in the replacement.
+
+The pump records the epoch of each outgoing actor ticket. It sends every
+completion through `Engine::deliver` with the original capability, replacing
+a retired actor's result with a source-named failure. Ordinary replies pass
+through unchanged. The engine decides whether the caller can still receive
+the answer. A provider operation belongs to the actor instance so that losing
+one caller does not strand others waiting on the same promise.
+
+This slice uses request and reply only. The wider wire protocol below
+remains unmeasured. LLP 1209.001 D1 specifies the supported operations and
+the effect of a failure.
 
 #### Design
 

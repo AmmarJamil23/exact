@@ -17,6 +17,36 @@ const CANVAS_ROTATION: &str =
 const ANDROID_DETENT: &str =
     "Remove `navigationDetent` from this element. Android applies it only to `dialog` sheets.";
 
+fn check_actor(
+    request: &Request,
+    host: &str,
+    plan: &exact_plan::Plan,
+    map: &contract::SourceMap,
+) -> Result<(), String> {
+    let Some((manifest, _)) = map
+        .admitted_manifest()
+        .filter(|(m, _)| m.data_actor().is_some())
+    else {
+        return Ok(());
+    };
+    let arg = |name| request.args.get(name).and_then(|_| request.string(name));
+    let flag = |name| request.flags.get(name) == Some(&true);
+    let standalone = matches!(host, "ios" | "macos" | "preview")
+        && arg("host-pack").is_none()
+        && !flag("export-host-pack")
+        && !flag("allow-unpinned-host-pack")
+        && std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none();
+    manifest.admit_data_actor(
+        standalone,
+        !flag("release") && arg("profile").unwrap_or("direct") == "direct",
+    )?;
+    if host == "ios" {
+        exact_apple_stamp::classify::standalone_sdk(arg("sdk"), flag("unsigned"))?;
+        exact_apple_tool::build::actor::check(plan, map)?;
+    }
+    Ok(())
+}
+
 fn diag_id_for(error: &contract::CompileError) -> Id {
     if error.is_warning() {
         return match error.id.as_str() {
@@ -117,10 +147,13 @@ pub(super) fn configured(request: &Request, target: &str, stdin: bool) -> Option
         return None;
     }
     let manifest = contract::Manifest::read(path.parent()?).ok()?;
-    let hosts = ["ios", "macos", "android", "web", "linux"]
+    let mut hosts = ["ios", "macos", "android", "web", "linux"]
         .into_iter()
         .filter(|&host| manifest.json["host"][host].is_object())
         .collect::<Vec<_>>();
+    if hosts.is_empty() && manifest.data_actor().is_some() {
+        hosts.push("ios");
+    }
     if hosts.is_empty() {
         return None;
     }
@@ -384,6 +417,9 @@ pub(super) fn check_source(
     }
     if let Some((host, plan, ref map, is_origin)) = admission_plan {
         let app_dir = map.compiled_app_root();
+        if let Err(why) = check_actor(request, host, &plan, map) {
+            findings.push(Diagnostic::new(ids::CHECK_FINDING, why));
+        }
         let ctx = admit::AdmissionContext {
             plan: &plan,
             map,
