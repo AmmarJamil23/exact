@@ -109,12 +109,13 @@ struct TabImageProbe {
       precondition(image.renderingMode == .alwaysOriginal)
       precondition(image.size.width == 23 && image.scale > 1)
       let n = image.cgImage!.width
-      var data = [UInt8](repeating: 0, count: n * n * 4)
       let ctx = CGContext(
-        data: &data, width: n, height: n, bitsPerComponent: 8, bytesPerRow: 4 * n,
+        data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: 4 * n,
         space: CGColorSpaceCreateDeviceRGB(),
         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+      ctx.setBlendMode(.copy)
       ctx.draw(image.cgImage!, in: CGRect(x: 0, y: 0, width: n, height: n))
+      let data = Data(bytes: ctx.data!, count: n * n * 4)
       precondition(data[(n / 2 * n + 2) * 4] > 230, "cover crop")
       precondition(data[3] == (radius == 0 ? 255 : 0), "square corner")
       let inset = Int(image.scale * 2)
