@@ -220,11 +220,14 @@ const fTwo = faceJson(['@abcdef', 'Abcdef'], ['@ghijkl', 'Ghijkl']);
 
 export const deleteWordForward = process.platform === 'darwin' ? 'Alt+Delete' : 'Control+Delete';
 
-// Firefox 2-range and 3-range cases with expected [rangeCount, start, end, dir] before edit and
-// [value, start, end, dir, rangeCount] after edit recorded directly from origin/main.
+// Firefox selections before [rangeCount, start, end, dir] and after [value, start, end, dir, rangeCount].
 export const firefoxMultiRangeCases = [
-  { name: 'R13-A1 immediate', src: '@bob\n@abcdef tail', mount: fEmpty, stored: 0, ranges: [[1, 1, 1, 2], [1, 4, 1, 12]], settleBefore: true, face: fBobAbcdef, settleAfter: false, edit: 'setRangeText', expected: { before: [1, 5, 17, 'forward'], after: ['@bob\nX', 0, 6, 'forward', 1] } },
-  { name: 'R13-A1 settled', src: '@bob\n@abcdef tail', mount: fEmpty, stored: 0, ranges: [[1, 1, 1, 2], [1, 4, 1, 12]], settleBefore: true, face: fBobAbcdef, settleAfter: true, edit: 'setRangeText', expected: { before: [1, 0, 17, 'forward'], after: ['X', 0, 1, 'none', 1] } },
+  // Both ranges start on line two. Waiting for selectionchange must not pull in the pill on line one.
+  ...[false, true].map(settleAfter => ({
+    name: settleAfter ? 'R13-A1 settled' : 'R13-A1 immediate', src: '@bob\n@abcdef tail', mount: fEmpty, stored: 0,
+    ranges: [[1, 1, 1, 2], [1, 4, 1, 12]], settleBefore: true, face: fBobAbcdef, settleAfter, edit: 'setRangeText',
+    expected: { before: [1, 5, 17, 'forward'], after: ['@bob\nX', 5, 6, 'none', 1] },
+  })),
   { name: 'R13-A2 delete word', src: 'hi @abcdef there', mount: fEmpty, stored: 0, ranges: [[0, 0, 0, 2], [0, 5, 0, 5]], settleBefore: true, face: fAbcdef, settleAfter: true, edit: deleteWordForward, expected: { before: [1, 10, 10, 'none'], after: ['hi @abcdef', 10, 10, 'none', 1] } },
   { name: 'R13-A2 unsettled', src: 'hi @abcdef there', mount: fEmpty, stored: 0, ranges: [[0, 0, 0, 2], [0, 5, 0, 5]], settleBefore: false, face: fAbcdef, settleAfter: true, edit: deleteWordForward, expected: { before: [2, 0, 0, 'none'], after: ['i @abcdef there', 0, 0, 'none', 1] } },
   { name: 'R13-B1 2-range type x', src: 'hi @abcdef there', mount: fEmpty, stored: 0, ranges: [[0, 5, 0, 6], [0, 16, 0, 16]], settleBefore: true, face: fAbcdef, settleAfter: true, edit: 'x', expected: { before: [2, 0, 0, 'none'], after: ['xhi @abcdef there', 1, 1, 'none', 1] } },

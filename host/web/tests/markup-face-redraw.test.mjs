@@ -1138,7 +1138,7 @@ for (const engine of engines) {
   }), 60_000);
 }
 
-engineTest.firefox('firefox: 2-range and 3-range face changes match origin/main', async () => {
+engineTest.firefox('firefox: face changes preserve the active range in multi-range selections', async () => {
   const wrong = [];
   await withEditor('firefox', doc, async page => {
     for (const c of firefoxMultiRangeCases) {
@@ -1149,7 +1149,7 @@ engineTest.firefox('firefox: 2-range and 3-range face changes match origin/main'
       }
     }
   });
-  console.log(`firefox multi-range vs origin/main: ${firefoxMultiRangeCases.length} 2- and 3-range cases, ${wrong.length} wrong`);
+  console.log(`firefox multi-range: ${firefoxMultiRangeCases.length} 2- and 3-range cases, ${wrong.length} wrong`);
   expect(wrong).toEqual([]);
 }, 90_000);
 
