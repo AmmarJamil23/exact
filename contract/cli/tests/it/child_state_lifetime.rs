@@ -361,13 +361,26 @@ type P = {{
   n: number,
 }}
 component App
+  state count = 0
+  action inc
+    count = count + 1
   resource items = items() as shape P[]
   view
     column
+      text count.toString() testId="count"
+      Twice()
+        Clock(fire=inc)
       Twice()
         Counter(start=0, id="twice")
       Rows(items=items)
         Counter(start=10, id="row")
+component Clock(fire: action()):
+  action tick:
+    fire()
+  task refresh mount:
+    every(1000, tick)
+  view:
+    text("clock")
 {COUNTER}{SLOTS}"#
     );
     let mut r = boot(&src);
@@ -379,6 +392,9 @@ component App
     assert_eq!(texts(&r, "twice"), ["2", "0"]);
     press(&mut r, "row").unwrap();
     assert_eq!(texts(&r, "row"), ["11", "10"]);
+    // Even without local state, each clock calls the parent.
+    r.advance_timed(1_000.0);
+    assert_eq!(text(&r, "count"), "2");
 }
 
 #[test]
