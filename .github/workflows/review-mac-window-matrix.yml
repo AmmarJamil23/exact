@@ -19,7 +19,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
       BASE: a5040cd000ace49a03f5155b2e67ac285a8ee6bb
-      HEAD: e867c6bafe6f31041961fc94b3b41df889fee144
+      HEAD: d4b91609bbe552a6ae5bed755bc7f91d62836662
     steps:
       - name: Verify the host and fixture inputs
         run: |
@@ -65,6 +65,8 @@ jobs:
             git restore host/macos/tests/appkit_hardware.rs
           done
       - name: Check the named window and fixed accessory policies in AppKit
+        if: success() || failure()
         run: |
+          git restore host/macos/tests/appkit_hardware.rs
           git checkout -q --detach "$HEAD"
           cargo test --locked -p exact-macos --test appkit_hardware -- --ignored --test-threads=1 --exact menus::settings_link_opens_and_reuses_its_own_window menus::accessory_status_window_on_main menus::accessory_status_window_on_worker
