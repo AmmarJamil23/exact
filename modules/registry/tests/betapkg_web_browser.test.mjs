@@ -309,7 +309,7 @@ component App:
   }
 }, 30000);
 
-test("a local provider can retry a stopped recording and discard it", async () => {
+test("a local provider can retry and discard a finished recording but gets no cancelled clip", async () => {
   const exact = tool(ROOT, "exact", ["-p", "exact-cli", "--bin", "exact"]);
   const app = mkdtempSync(join(tmpdir(), "exact-voice-"));
   const site = join(app, "release");
@@ -382,6 +382,14 @@ export function implementation({storage}) {
       try {
         await page.addInitScript(() => {
           window.chunks = [];
+          const devices = navigator.mediaDevices;
+          const open = devices.getUserMedia.bind(devices);
+          devices.getUserMedia = async constraints => {
+            devices.getUserMedia = open;
+            const stream = await open(constraints);
+            window.track = stream.getAudioTracks()[0];
+            return new Promise(resolve => { window.grant = () => resolve(stream); });
+          };
           window.MediaRecorder = class extends MediaRecorder {
             start() {
               this.addEventListener("dataavailable", e => chunks.push(e.data));
@@ -391,6 +399,12 @@ export function implementation({storage}) {
         });
         await page.goto(origin);
         const click = name => page.getByRole("button", {name}).click({timeout: 5000});
+        await click("Record");
+        await page.waitForFunction(() => !!window.grant, null, {timeout: 5000});
+        await click("Stop");
+        await page.getByText("No clip", {exact: true}).waitFor({timeout: 5000});
+        await page.evaluate(() => grant());
+        await page.waitForFunction(() => track.readyState === "ended", null, {timeout: 5000});
         await click("Record");
         await page.waitForFunction(() => chunks.filter(chunk => chunk.size).length >= 2, null, {timeout: 5000});
         await click("Stop");
