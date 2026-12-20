@@ -655,12 +655,6 @@ fn cold_home(app: &str, work: PublicationWork) -> (String, BTreeMap<String, Stri
 
 #[test]
 fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
-    let app = tempfile::tempdir().unwrap();
-    std::fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"id":"test.local.routes","name":"Routes"}}"#,
-    )
-    .unwrap();
     let mut source = String::from("routes nav:\n  home \"/\" render=client\n");
     for i in 1..8 {
         source.push_str(&format!("  page{i} \"/page{i}\" render=client\n"));
@@ -678,6 +672,9 @@ fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
       button "Next" press=visit("/page1")
       if top(nav).name == "home":
         text "Welcome"
+      if top(nav).name == "page1":
+        text formatNumber(count, "decimal")
+        text formatNumber(count, "currency", "USD")
 "#,
     );
     for i in 1..8 {
@@ -686,10 +683,13 @@ fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
             source.push_str(&format!("        text \"Screen {i} row {row}\"\n"));
         }
     }
-    std::fs::write(app.path().join("app.contract"), source).unwrap();
-    let (cold, modules) = cold_home(app.path().to_str().unwrap(), Default::default());
+    let (_temp, build) = crate::regressions_tests::fixture(&source);
+    let (cold, modules) = cold_home(build.app.to_str().unwrap(), Default::default());
     assert!(!cold.contains("Screen "), "home fetches another screen");
     assert!(cold.contains("routeRows"));
+    assert!(!cold.contains("Intl.NumberFormat"));
+    assert!(!cold.contains("$formats"));
+    assert_eq!(modules["page1"].matches("Intl.NumberFormat").count(), 2);
     for i in 1..8 {
         let module = &modules[&format!("page{i}")];
         assert!(module.contains(&format!("Screen {i} row 0")));
