@@ -2,23 +2,34 @@ use super::{finding, finding_sites, run};
 
 #[test]
 fn selectable_label_names_the_wrap_conflict_and_accepts_the_repair() {
-    let app = r#"component App:
-  view:
-    text "Copy this" user-select="text" font-family="monospace" overflow-wrap="anywhere"
-"#;
+    let label = r#"text "Copy this" user-select="text" font-family="monospace""#;
+    let anywhere = r#" overflow-wrap="anywhere""#;
     let check = |s: &str| run("exact check ios", &[("app.contract", s.as_bytes())]).0;
-    let refused = check(app);
-    let error = finding(&refused, "value.style.user_select").unwrap();
-    let range = error.range.as_ref().unwrap();
-    assert_eq!((range.line, range.column), (3, 22));
-    for term in [
-        r#"overflow-wrap="anywhere""#,
-        r#"overflow-wrap="break-word""#,
+    for (body, at) in [
+        (format!("column{anywhere}:\n      {label}"), (4, 24)),
+        (format!("{label}{anywhere}"), (3, 22)),
     ] {
-        assert!(error.message.contains(term), "{error:?}");
+        let app = format!("component App:\n  view:\n    {body}\n");
+        let refused = check(&app);
+        let error = finding(&refused, "value.style.user_select").unwrap();
+        let range = error.range.as_ref().unwrap();
+        assert_eq!((range.line, range.column), at);
+        let rule = &error
+            .related
+            .first()
+            .expect("missing wrap declaration")
+            .range;
+        assert_eq!(&app[rule.start..rule.end], "overflow-wrap");
+        let repair = r#"overflow-wrap="break-word""#;
+        for term in [anywhere.trim(), repair] {
+            assert!(error.message.contains(term), "{error:?}");
+        }
+        let fixed = check(
+            &app.replace(anywhere, "")
+                .replace(label, &format!("{label} {repair}")),
+        );
+        assert_eq!(fixed.exit_code, 0, "{:?}", fixed.findings);
     }
-    let fixed = check(&app.replace("anywhere", "break-word"));
-    assert_eq!(fixed.exit_code, 0, "{:?}", fixed.findings);
 }
 
 #[test]

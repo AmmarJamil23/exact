@@ -16,14 +16,6 @@ mod overlays;
 const CANVAS_ROTATION: &str =
     "Use a literal angle around the z axis on a view, text, image or button with no children.";
 
-fn selection_repair(plan: &exact_plan::Plan) -> Option<String> {
-    use exact_core_plan::{selectable_text, tier2_text_promotions};
-    tier2_text_promotions(plan, &Default::default()).iter().any(|site| {
-        site.property == "overflow_wrap"
-            && selectable_text::<{ u32::MAX }>(plan, exact_plan::NodesId(site.node))
-    }).then(|| r#"Native selection cannot use `overflow-wrap="anywhere"`. Try `overflow-wrap="break-word"` on the selectable label. This can increase its minimum width."#.into())
-}
-
 fn diag_id_for(error: &contract::CompileError) -> Id {
     if error.is_warning() {
         return match error.id.as_str() {
@@ -411,7 +403,6 @@ pub(super) fn check_source(
                         "The preview cannot report whether a URL opened. Call openURL(url).".into(),
                     ),
                     (true, _, _) => None,
-                    (_, "ios", "value.style.user_select") => selection_repair(&plan),
                     (_, "android", "command.openURL.reply") => {
                         android_url.as_ref().map(|(_, message)| message.clone())
                     }
