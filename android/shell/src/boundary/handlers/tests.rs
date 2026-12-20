@@ -26,17 +26,14 @@ const STAMP: (u64, u64) = (800, 8);
 const TINY_DENSITY: f32 = f32::MIN_POSITIVE;
 
 fn mounted() -> (Surface<u32>, FrameHandle<u32>) {
-    let (main, frame) = ShellCrossing::new().split();
-    (
-        Surface::open(
-            main,
-            || STAMP,
-            Arc::new(|_| panic!("unexpected failure")),
-            |_| Ok(()),
-        )
-        .unwrap(),
-        frame,
-    )
+    mount(ShellCrossing::new())
+}
+
+fn mount<W: Send + 'static>(shell: ShellCrossing<W>) -> (Surface<W>, FrameHandle<W>) {
+    let (main, frame) = shell.split();
+    let report = Arc::new(|result| panic!("unexpected report: {result:?}"));
+    let surface = Surface::open(main, || STAMP, report, |_| Ok(())).unwrap();
+    (surface, frame)
 }
 
 fn window(surface: &mut Surface<u32>) -> WindowId {
@@ -672,8 +669,7 @@ fn destroying_after_zero_width_releases_the_pending_owner_on_the_frame() {
         }
     }
 
-    let (main, mut frame) = ShellCrossing::new().split();
-    let mut surface = Surface::open(main, || STAMP, Arc::new(|_| panic!()), |_| Ok(())).unwrap();
+    let (mut surface, mut frame) = mount(ShellCrossing::new());
     let (sent, released) = channel();
     surface.created(HOLDER, Some(Owner(sent)), STAMP);
     assert_eq!(
@@ -746,21 +742,29 @@ fn seeded_null_window_reports_without_closing_the_crossing() {
     println!("{reason}");
 }
 
-fn holder_end_case(
-    destroy: impl FnOnce(&mut Surface<u32>, u64) -> Option<WaitOutcome>,
-) -> Result<(), String> {
-    let (main, mut frame) = ShellCrossing::with_bound(std::time::Duration::ZERO).split();
-    let mut surface = Surface::open(
-        main,
-        || STAMP,
-        Arc::new(|_| panic!("unexpected failure")),
-        |_| Ok(()),
-    )
-    .unwrap();
+fn holder_end_case(stamps: (u64, u64)) -> Option<u64> {
+    let (mut surface, mut frame) = mount(ShellCrossing::with_bound(std::time::Duration::ZERO));
     window(&mut surface);
+    assert!(surface.main.lifecycle(Lifecycle::Resume, 600, 6));
+    assert!(surface.main.lifecycle(Lifecycle::WindowFocus(true), 700, 7));
     let old = frame.drain().window.unwrap();
+    // Each down consumes one slot and reserves another for its release.
+    let mut sample = motion_sample();
+    for id in 0..32 {
+        sample.id = id;
+        sample.primary = id == 0;
+        assert!(surface.main.input(Input::Pointer(sample)));
+    }
     assert_eq!(old.opened_at_ns(), STAMP.0);
-    assert_eq!(destroy(&mut surface, 900), Some(WaitOutcome::TimedOut));
+    assert_eq!(
+        surface.destroyed_at(HOLDER, stamps),
+        Some(WaitOutcome::TimedOut)
+    );
+    let mut inputs = frame.drain().inputs;
+    assert_eq!(inputs.len(), 33);
+    assert_eq!(inputs.pop_back(), Some(Input::Cancel { at_ns: stamps.1 }));
+    sample.phase = Phase::Move;
+    assert!(!surface.main.input(Input::Pointer(sample)));
     surface.created(HOLDER, Some(18), (1300, 13));
     surface.changed(HOLDER, 200, 300, 3.0, STAMP.0).unwrap();
     assert_eq!(
@@ -772,22 +776,17 @@ fn holder_end_case(
     assert_eq!(new.opened_at_ns(), 1300);
     assert_eq!(*new.owner(), 18);
     assert_eq!(new.end_requested_at_ns(), None);
-    let end = old.end_requested_at_ns();
-    (end == Some(900))
-        .then_some(())
-        .ok_or_else(|| format!("holder end was stamped {end:?}, expected Some(900)"))
+    old.end_requested_at_ns()
 }
 
 #[test]
 fn stalled_frame_sees_the_holder_end_and_replacement_creation_times() {
-    holder_end_case(|surface, at| surface.destroyed(HOLDER, at)).unwrap();
+    assert_eq!(holder_end_case((900, 9)), Some(900));
 }
 
 #[test]
 fn seeded_zero_holder_end_stamp() {
-    let reason = holder_end_case(|surface, _| surface.destroyed(HOLDER, 0)).unwrap_err();
-    assert_eq!(reason, "holder end was stamped Some(0), expected Some(900)");
-    println!("{reason}");
+    assert_eq!(holder_end_case((0, 900)), Some(0));
 }
 
 fn stamp_case(
@@ -835,8 +834,8 @@ fn stamp_case(
     Ok(())
 }
 
-fn motion_sample() -> Input {
-    Input::Pointer(PointerSample {
+fn motion_sample() -> PointerSample {
+    PointerSample {
         id: 17,
         phase: Phase::Down,
         at_ns: STAMP.1,
@@ -844,7 +843,7 @@ fn motion_sample() -> Input {
         y_px: 43.25,
         density: 1.0,
         primary: true,
-    })
+    }
 }
 
 fn key_sample() -> Input {
@@ -868,7 +867,7 @@ fn focused() -> (Surface<u32>, FrameHandle<u32>) {
 
 fn event_case(name: &str, decode: impl FnOnce(&MainHandle<u32>) -> bool) -> Result<(), String> {
     let expected = match name {
-        "nativeTouch" => motion_sample(),
+        "nativeTouch" => Input::Pointer(motion_sample()),
         "nativeKey" => key_sample(),
         _ => panic!("missing expected {name} record"),
     };
@@ -987,7 +986,7 @@ macro_rules! verify {
         let (mut surface, mut frame) = mounted();
         window(&mut surface);
         assert_eq!(
-            reap_pending(&mut frame, || surface.$handler(HOLDER, STAMP.0)),
+            reap_pending(&mut frame, || surface.$handler(HOLDER, STAMP)),
             Some(WaitOutcome::Completed),
             stringify!($name)
         );

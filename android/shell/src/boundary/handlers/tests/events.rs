@@ -266,9 +266,7 @@ fn canceled_pointer_up_contract(mutate: impl FnOnce(&mut Motion)) -> Result<(), 
     if last != Some(Input::Pointer(second)) {
         return Err(format!("expected indexed cancellation, got {last:?}"));
     }
-    let Input::Pointer(first) = motion_sample() else {
-        unreachable!()
-    };
+    let first = motion_sample();
     assert_eq!(
         records,
         [
@@ -324,9 +322,7 @@ fn canceled_action_up_releases_the_single_contact_as_a_cancel() {
     event.flags = 0x20;
     event.current.at_ns = 9;
     assert!(decode_motion!(event, post));
-    let Input::Pointer(down) = motion_sample() else {
-        unreachable!()
-    };
+    let down = motion_sample();
     assert_eq!(
         frame.drain().inputs,
         [

@@ -16,7 +16,7 @@ macro_rules! boundary {
                 "activity handle, holder window token, surface reference", surface(created);
             nativeSurfaceChanged, "(JJIIIF)V", "long handle, long holder, int format, int width, int height, float density",
                 "activity handle, holder window token, pixel format, pixels, pixels, pixels per point", extent(changed);
-            nativeSurfaceDestroyed, "(JJ)J", "long handle, long holder", "activity handle, holder window token, remaining handle or zero", holder(destroyed);
+            nativeSurfaceDestroyed, "(JJ)J", "long handle, long holder", "activity handle, holder window token, remaining handle or zero", holder(destroyed_at);
             nativeInsets, "(JLandroid/graphics/Insets;Landroid/graphics/Insets;Landroid/graphics/Insets;Landroid/graphics/Insets;F)V",
                 "long handle, Insets status, Insets navigation, Insets caption, Insets cutout, float density",
                 "activity handle, stable status-bar, navigation-bar, caption-bar and cutout pixels, pixels per point", insets(insets);

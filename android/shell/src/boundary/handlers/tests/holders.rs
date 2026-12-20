@@ -209,8 +209,7 @@ fn seeded_queued_extent_survives_a_superseding_projection_refusal() {
 }
 
 fn overlap_insets(destroy_staged: bool, route_to_staged: bool) -> Result<(), &'static str> {
-    let (main, mut frame) = ShellCrossing::with_bound(std::time::Duration::ZERO).split();
-    let mut surface = Surface::open(main, || STAMP, Arc::new(|_| panic!()), |_| Ok(())).unwrap();
+    let (mut surface, mut frame) = mount(ShellCrossing::with_bound(std::time::Duration::ZERO));
     let id = window(&mut surface);
     let owner = frame.drain().window.unwrap();
     surface.created(2, Some(23), (100, 10));
@@ -270,7 +269,7 @@ fn seeded_routing_activity_insets_to_an_unsized_holder_misses_the_live_holder() 
 }
 
 fn supersession_stamp(at_ns: u64) -> Result<(), Option<u64>> {
-    let (mut surface, mut frame) = mounted();
+    let (mut surface, mut frame) = focused();
     window(&mut surface);
     let first = frame.drain().window.unwrap();
     surface.created(2, Some(23), (100, 10));
@@ -279,6 +278,11 @@ fn supersession_stamp(at_ns: u64) -> Result<(), Option<u64>> {
     let second = frame.drain().window.unwrap();
     assert_eq!(second.opened_at_ns(), 100);
     let end = first.end_requested_at_ns();
+    drop(first);
+    assert!(surface.main.input(Input::Pointer(motion_sample())));
+    frame.drain();
+    assert_eq!(surface.destroyed(HOLDER, 900), Some(WaitOutcome::Completed));
+    assert!(frame.drain().inputs.is_empty());
     if end == Some(200) {
         Ok(())
     } else {
@@ -664,14 +668,7 @@ fn holder_destroyed_before_size_waits_for_release_on_the_frame_thread() {
             self.0.send(thread::current().id()).unwrap();
         }
     }
-    let (main, mut frame) = ShellCrossing::new().split();
-    let mut surface = Surface::open(
-        main,
-        || STAMP,
-        Arc::new(|result| panic!("{result:?}")),
-        |_| Ok(()),
-    )
-    .unwrap();
+    let (mut surface, mut frame) = mount(ShellCrossing::new());
     let (release, released) = channel();
     surface.created(HOLDER, Some(Owner(release)), STAMP);
     assert!(frame.drain().window.is_none());

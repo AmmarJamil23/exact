@@ -166,7 +166,7 @@ macro_rules! adapt {
     ($name:ident, holder($handler:ident)) => {
         entry!($name(_env, handle: jlong, holder: jlong) -> jlong {
             let mut activity = unsafe { Box::from_raw(handle as *mut Activity) };
-            activity.surface.$handler(holder, activity.clock.stamps().0);
+            activity.surface.$handler(holder, activity.clock.stamps());
             Ok(if activity.surface.retains_handle(activity.thermal.is_some()) { Box::into_raw(activity) as jlong } else { 0 })
         });
     };

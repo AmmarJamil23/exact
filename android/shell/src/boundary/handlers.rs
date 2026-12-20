@@ -95,20 +95,17 @@ impl<W: Send + 'static> Surface<W> {
 
     fn publish_facts(&mut self, token: i64, reported: RawViewFacts, at_ns: u64) -> bool {
         let holder = &self.holders[&token];
-        let published = if self.created == Some(token) {
-            let published = self.main.publish_window(&holder.id, reported, at_ns);
-            if published {
-                self.window = self.created.take();
+        if self.created == Some(token) {
+            if !self.main.publish_window(&holder.id, reported, at_ns) {
+                return false;
             }
-            published
-        } else {
-            self.main.update_facts(&holder.id, reported)
-        };
-        if published {
-            self.last_accepted_extent = holder.extent;
-            self.reported = reported;
+            self.window = self.created.take();
+        } else if !self.main.update_facts(&holder.id, reported) {
+            return false;
         }
-        published
+        self.last_accepted_extent = holder.extent;
+        self.reported = reported;
+        true
     }
 
     pub fn created(&mut self, token: i64, window: Option<W>, (wall, input): (u64, u64)) {
@@ -186,15 +183,23 @@ impl<W: Send + 'static> Surface<W> {
         open || !self.holders.is_empty()
     }
 
+    /// End a holder when the wall and input clocks share one timestamp.
     pub fn destroyed(&mut self, token: i64, at_ns: u64) -> Option<WaitOutcome> {
+        self.destroyed_at(token, (at_ns, at_ns))
+    }
+
+    pub(crate) fn destroyed_at(&mut self, token: i64, stamps: (u64, u64)) -> Option<WaitOutcome> {
+        let (wall, input) = stamps;
         let holder = self.holders.remove(&token)?;
         if self.created == Some(token) {
             self.created = None;
         }
         if self.window == Some(token) {
             self.window = None;
+            // A surface can disappear while the Activity keeps focus.
+            self.main.input(Input::Cancel { at_ns: input });
         }
-        Some(self.main.surface_destroyed(&holder.id, at_ns))
+        Some(self.main.surface_destroyed(&holder.id, wall))
     }
 
     pub fn insets(
@@ -204,14 +209,10 @@ impl<W: Send + 'static> Surface<W> {
         at_ns: u64,
     ) -> Result<(), InsetRefusal> {
         fn read_insets(sides: [i32; 4]) -> Result<Insets, InsetRefusal> {
-            let [left, top, right, bottom] = sides.map(u32::try_from);
-            let side = |value: Result<_, _>| value.map_err(|_| InsetRefusal::Negative);
-            Ok(Insets([
-                side(left)?,
-                side(top)?,
-                side(right)?,
-                side(bottom)?,
-            ]))
+            if sides.iter().any(|&side| side < 0) {
+                return Err(InsetRefusal::Negative);
+            }
+            Ok(Insets(sides.map(|side| side as u32)))
         }
         let [width_px, height_px] = self.last_accepted_extent;
         let mut reported = RawViewFacts {
