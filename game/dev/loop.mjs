@@ -605,7 +605,6 @@ export function startWebReloadServer({
   const resources = new Set(shell.files);
   const streams = new Set();
   let page, pageDigest;
-  const gensRoot = join(cacheRoot, 'gen');
   const webRoot = resolve(import.meta.dir, '../web');
   const engineRoot = resolve(import.meta.dir, '../..');
   const modules = new Map([
@@ -710,7 +709,7 @@ function publish({ bridgeWire, publications, messagesOut }, options, data, repor
       let file = modules.get(pathname);
       if (pathname.startsWith('/gen/')) {
         if (pathname.includes('..')) return new Response('Forbidden', { status: 403 });
-        file = join(gensRoot, pathname.slice('/gen/'.length));
+        file = join(cacheRoot, 'gen', pathname.slice('/gen/'.length));
       }
       if (file) {
         const body = Bun.file(file);

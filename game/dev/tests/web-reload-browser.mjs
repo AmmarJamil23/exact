@@ -734,7 +734,9 @@ try {
     document.body.style.width = '960px';
     const style = document.createElement('style');
     style.id = 'game-css';
-    style.textContent = 'canvas { margin-left:40px; max-width:640px; transform:scale(.5); transform-origin:0 0 }';
+    style.textContent = `
+      canvas { margin-left:40px; max-width:640px; position:relative; z-index:1; transform-origin:0 0 }
+      @media(max-width:700px) { canvas { transform:scale(.5) } }`;
     document.head.append(style);
     const canvas = document.querySelector('canvas');
     canvas.style.cssText = 'width:100%;max-width:640px;height:360px;margin:auto';
@@ -750,6 +752,13 @@ try {
     assert.equal(input.width, Math.min(width, 640) * scale * 0.5);
     assert.deepEqual(picture, input);
   }
+  await metrics.send('Emulation.setDeviceMetricsOverride', {
+    width: 760, height: 430, deviceScaleFactor: 2, mobile: false,
+  });
+  await hud.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const surfaces = await hud.evaluate(() => [...document.querySelectorAll('canvas')].map(c =>
+    [c.getBoundingClientRect().width, getComputedStyle(c).zIndex]));
+  assert.deepEqual(surfaces, [[320, '1'], [320, '1']]);
   await hud.evaluate(() => {
     window.__exactReload.close();
     document.getElementById('game-css').remove();

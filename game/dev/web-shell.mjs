@@ -191,7 +191,7 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     view.canvas.style.width = authorCanvas.offsetWidth + 'px';
     view.canvas.style.height = authorCanvas.offsetHeight + 'px';
     const style = getComputedStyle(authorCanvas);
-    for (const key of ['transform', 'transformOrigin', 'scale', 'rotate', 'translate']) view.canvas.style[key] = style[key];
+    for (const key of ['zIndex', 'transform', 'transformOrigin', 'scale', 'rotate', 'translate']) view.canvas.style[key] = style[key];
     const { width, height } = authorCanvas.getBoundingClientRect();
     const size = { width, height, scale: scale() };
     if (hold || view.resizing || !width || !height || JSON.stringify(size) === JSON.stringify(view.size)) return;
@@ -232,6 +232,7 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
 
   function watchInput(bridge) {
     const controller = new AbortController();
+    window.addEventListener('resize', resized, { signal: controller.signal });
     function ratioChanged() {
       const query = matchMedia(`(resolution: ${devicePixelRatio}dppx)`);
       query.addEventListener('change', ratioChanged, { once: true, signal: controller.signal });
