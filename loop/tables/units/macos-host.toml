@@ -49,6 +49,7 @@ paths = [
     "apple/kinds.rs",
     "engine/core-link/src/reader.rs",
     "apple/scene/SceneReads.swift",
+    "apple/scene/MarkdownRuns.swift",
     "scene/images/generator",
     "scene/tables/scene.json",
     "apple/include",

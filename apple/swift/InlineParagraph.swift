@@ -42,7 +42,15 @@ func inlineParagraph(
 ) -> NSAttributedString? {
   guard let snapshot = host.snapshot else { return nil }
   let children = paragraphChildren(snapshot, id)
-  guard !children.isEmpty else { return nil }
+  func styled(_ child: UInt32, _ attributes: [NSAttributedString.Key: Any]) -> NSAttributedString? {
+    guard let label else { return nil }
+    return markdownLabel(host, child, attributes) { font in
+      lineAttributes(
+        font, height, label.textAlignment, label.lineBreakMode,
+        CGFloat(host.textStyle(child)?.spacing ?? 0), direction, hyphenate: hyphenate)
+    }
+  }
+  if children.isEmpty { return styled(id, [:]).map { paragraphText($0, white) } }
   func isLink(_ node: UInt32) -> Bool {
     #if HREFS
       return snapshot.row(node, .href) as ExactSceneHref? != nil
@@ -111,7 +119,8 @@ func inlineParagraph(
     #endif
     // Keep ownership through whitespace collapse, styled descendants and repeated words.
     if let control { attributes[inlineTarget] = NSNumber(value: control) }
-    content.append(NSAttributedString(string: text, attributes: attributes))
+    content.append(
+      styled(child, attributes) ?? NSAttributedString(string: text, attributes: attributes))
   }
   let final = paragraphText(content, white)
   if let owner = host.views[id], snapshot.role(id) != .none,
@@ -125,5 +134,10 @@ func inlineParagraph(
   }
   return final
 }
+
+private func markdownLabel(
+  _: some UIView, _: UInt32, _: [NSAttributedString.Key: Any],
+  _: (UIFont) -> [NSAttributedString.Key: Any]
+) -> NSAttributedString? { nil }
 
 let inlineTarget = NSAttributedString.Key("ExactInlineTarget")

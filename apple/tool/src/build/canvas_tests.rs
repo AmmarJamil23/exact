@@ -36,6 +36,23 @@ fn canvas_shim_selects_the_call_provider_for_each_host() {
 }
 
 #[test]
+fn canvas_markdown_archive_selection() {
+    for (markup, expected) in [("", false), (r#" markup="markdown""#, true)] {
+        let source = include_str!("../../tests/canvas/resident/app.contract")
+            .replace(r#"text "Change""#, &format!(r#"text "Change"{markup}"#));
+        let selected = Configuration::for_plan(&contract::compile(&source).unwrap());
+        let standalone = Host::Standalone {
+            ibex_carrier: false,
+        };
+        let resident = Host::Resident(ResidentKind::Canvas);
+        for (host, enabled) in [(standalone, expected), (resident, true)] {
+            let flags = selected.rust_flags(host, false);
+            assert_eq!(flags.contains("exact_mac_markdown"), enabled, "{flags}");
+        }
+    }
+}
+
+#[test]
 fn canvas_clock_follows_the_plan_without_adding_an_archive() {
     for (source, clock) in [
         (
@@ -261,7 +278,7 @@ pub extern "C" fn canvas_source() -> *const u8 { file!().as_ptr() }
             host,
             &target,
             &manifest,
-            &configuration.rust_flags(kind, true),
+            &configuration.rust_flags(Host::Resident(kind), true),
         )
         .unwrap();
         if !kind.calls() {

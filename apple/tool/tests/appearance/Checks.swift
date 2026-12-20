@@ -453,6 +453,22 @@ final class AppearanceChecks {
       return
     }
     checkMountedPaint(host)
+    let reply = host.views.values.first { $0.accessibilityIdentifier == "reply" } as? UILabel
+    if stage == 2 {
+      check(reply?.text == "`bold` and **code** - item one - item two", "literal reply")
+    } else if let runs = reply?.attributedText,
+      runs.string == "bold and code\n\n• item one\n• item two"
+    {
+      func traits(_ offset: Int) -> UIFontDescriptor.SymbolicTraits? {
+        let font = runs.attribute(.font, at: offset, effectiveRange: nil) as? UIFont
+        return font?.fontDescriptor.symbolicTraits
+      }
+      check(traits(stage == 0 ? 0 : 9)?.contains(.traitBold) == true, "bold reply")
+      check(traits(stage == 0 ? 9 : 0)?.contains(.traitMonoSpace) == true, "code reply")
+      check(reply?.bounds.height == 88, "reply line breaks")
+    } else {
+      check(false, "missing Markdown reply")
+    }
     let text = stage == 2 ? "Known peak" : "Known tree 🌲"
     check(label.text == text, "paragraph text \(label.text ?? "")")
     check(label.bounds.height > 0, "paragraph has no height")

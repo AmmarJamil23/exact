@@ -888,7 +888,7 @@ impl Turn<'_> {
     pub fn set_markdown(&mut self, id: SlotId, enabled: bool) -> Result<(), CoreFault> {
         #[cfg(exact_markdown_runs)]
         if self.session.layout.markdown_runs.is_some() {
-            return self.set_markdown_runs(id, enabled);
+            self.set_markdown_runs(id, enabled)?;
         }
         self.stage(|s| {
             if let Some(driver) = s.layout_links.driver.as_mut() {

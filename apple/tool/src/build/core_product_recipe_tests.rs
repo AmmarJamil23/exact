@@ -1,5 +1,38 @@
 use super::*;
 
+#[test]
+fn ios_markdown_labels_select_styled_runs() {
+    for (markup, expected) in [
+        (r#"markup="markdown""#, true),
+        (r#"markup=(styled ? "markdown" : "none")"#, true),
+        (r#"markup="none""#, false),
+        ("", false),
+    ] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state styled = true
+  view:
+    column padding=40 padding-top=120:
+      text "**bold** and `code`\n- item one\n- item two" {markup}
+"#
+        ))
+        .unwrap();
+        let hints = crate::selection::native_hints(&plan);
+        let args = native_archive_args(&plan, hints);
+        assert_eq!(
+            args.join(" ").contains("exact_mac_markdown"),
+            expected,
+            "{markup}"
+        );
+        assert!(!expected || hints);
+        assert_eq!(
+            SessionArchive::for_plan(&plan, false, None)
+                .is_some_and(|archive| archive.markdown_labels),
+            expected
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn recipe(
     directory: &str,
