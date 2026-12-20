@@ -215,22 +215,34 @@ impl<E, D: Device, H: FrameHost<D>> Mount<E, D, H> {
 
     /// Drive the executor wait until the mount retires.
     pub fn run(&mut self, bound: Duration) -> Result<(), Failed> {
-        while !matches!(self.advance(bound, true)?, Turn::Ended) {}
+        self.drive(bound, true)
+    }
+
+    /// Like [`Self::run`], but let the caller publish the terminal refusal
+    /// after its own pending work. Recoverable refusals still reach the host.
+    pub fn run_returning_failure(&mut self, bound: Duration) -> Result<(), Failed> {
+        self.drive(bound, false)
+    }
+
+    fn drive(&mut self, bound: Duration, report: bool) -> Result<(), Failed> {
+        while !matches!(self.advance(bound, true, report)?, Turn::Ended) {}
         Ok(())
     }
     /// A dispatcher's turn returns its next absolute idle deadline. The continuous
     /// driver parks through the executor with exactly that schedule.
     pub fn turn(&mut self, bound: Duration) -> Result<Turn, Failed> {
-        self.advance(bound, false)
+        self.advance(bound, false, true)
     }
 
-    fn advance(&mut self, bound: Duration, park: bool) -> Result<Turn, Failed> {
+    fn advance(&mut self, bound: Duration, park: bool, report: bool) -> Result<Turn, Failed> {
         if self.world.is_none() {
             return Ok(Turn::Ended);
         }
         let result = self.step(bound, park);
         if let Err(failure) = &result {
-            self.host.output(Output::Refused(failure.why.clone()));
+            if report {
+                self.host.output(Output::Refused(failure.why.clone()));
+            }
             let at = self.host.wall();
             if self.world.is_some() {
                 let _ = self.close(at, false);

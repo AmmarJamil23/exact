@@ -307,8 +307,7 @@ impl Kept {
     }
 }
 
-/// Opens the mount on the frame thread and runs it until it retires. A
-/// construction refusal is stored and announced through the wake.
+/// Run on the frame thread. One caller reports every terminal failure.
 fn run<D, H, M>(
     host: H,
     device: D,
@@ -316,31 +315,23 @@ fn run<D, H, M>(
     launch: Launch<'_, M, AppleWindow>,
     status: &Status,
     wake: &(dyn Fn() + Send + Sync),
-) where
+) -> Result<(), Refusal>
+where
     D: exact_gpu_device::Device,
     H: FrameHost<D, Window = AppleWindow>,
     M: FnOnce(&str, Option<&[u8]>, WallTime) -> Result<Made<AppleDeviceEvent>, Refusal>,
 {
-    match Mount::open(host, device, notices, launch) {
-        Ok(Some(mut mount)) => {
-            status.ready.store(true, Ordering::SeqCst);
-            // The view may already have drained construction wakes, before input was ready.
-            if status.wants_gamepad.load(Ordering::SeqCst) {
-                wake();
-            }
-            // A failed turn reaches the host as a refusal before the mount closes.
-            if let Err(failed) = mount.run(REST_BOUND) {
-                status.report_terminal_fault(&failed.why.0);
-            }
-        }
-        Ok(None) => {}
-        Err(why) => {
-            let text = why.0.clone();
-            status.refuse(why);
-            status.report_terminal_fault(&text);
+    if let Some(mut mount) = Mount::open(host, device, notices, launch)? {
+        status.ready.store(true, Ordering::SeqCst);
+        // The view may have drained construction wakes before input was ready.
+        if status.wants_gamepad.load(Ordering::SeqCst) {
             wake();
         }
+        mount
+            .run_returning_failure(REST_BOUND)
+            .map_err(|failed| failed.why)?;
     }
+    Ok(())
 }
 
 fn bind_caps<M>(
@@ -543,7 +534,7 @@ impl WorldSession {
         let clocks = AppleClocks::new();
         let status = sides.status;
         status.claim(clocks)?;
-        status.set_fault_sink(sides.fault_sink.clone());
+        let fault_sink = sides.fault_sink;
         let (handle, notices) = channel::<AppleDeviceEvent, AppleWindow>();
         let shared = status.clone();
         let wake = sides.wake.clone();
@@ -558,25 +549,17 @@ impl WorldSession {
                 Kept::Store(_) if seed == hosted::Seed::IgnoreStore => Kept::Given(None),
                 kept => kept,
             };
-            match kept.open(&surface) {
-                Ok((store, bytes)) => {
-                    shared.opened(store);
-                    Some(bytes)
-                }
-                Err(why) => {
-                    shared.refuse(why.clone());
-                    shared.report_terminal_fault(&why.0);
-                    None
-                }
-            }
+            let (store, bytes) = kept.open(&surface)?;
+            shared.opened(store);
+            Ok::<_, Refusal>(bytes)
         };
         const EMPTY_ARGS: &str = "{}";
-        let body: Box<dyn FnOnce() + Send> = match window {
+        let body: Box<dyn FnOnce() -> Result<(), Refusal> + Send> = match window {
             #[cfg(any(feature = "fixture", not(target_vendor = "apple")))]
             AppleWindow::Headless => {
                 let (shared, wake) = (shared.clone(), wake.clone());
                 Box::new(move || {
-                    let Some(kept) = opened(&shared) else { return };
+                    let kept = opened(&shared)?;
                     let host = HeadlessHost::new(clocks, shared.clone(), wake.clone());
                     let launch = Launch {
                         make: bind_caps(make, exact_gpu_device::Capabilities::default()),
@@ -586,7 +569,7 @@ impl WorldSession {
                         window: AppleWindow::Headless,
                         facts,
                     };
-                    run(host, NullDevice::new(1), notices, launch, &shared, &*wake);
+                    run(host, NullDevice::new(1), notices, launch, &shared, &*wake)
                 })
             }
             #[cfg(not(any(feature = "fixture", not(target_vendor = "apple"))))]
@@ -614,15 +597,8 @@ impl WorldSession {
                             _ => exact_gpu_metal::MetalDevice::new(caps),
                         },
                     );
-                    let (device, granted_caps) = match opened_device {
-                        Ok(pair) => pair,
-                        Err(why) => {
-                            shared.refuse(Refusal(why.clone()));
-                            shared.report_terminal_fault(&why);
-                            return;
-                        }
-                    };
-                    let Some(kept) = opened(&shared) else { return };
+                    let (device, granted_caps) = opened_device.map_err(Refusal)?;
+                    let kept = opened(&shared)?;
                     let host = AppleMetalHost::new(
                         clocks,
                         host_layer,
@@ -638,7 +614,7 @@ impl WorldSession {
                         window,
                         facts,
                     };
-                    run(host, device, notices, launch, &shared, &*wake);
+                    run(host, device, notices, launch, &shared, &*wake)
                 })
             }
         };
@@ -649,24 +625,26 @@ impl WorldSession {
         #[cfg(not(test))]
         let marks = true;
         let body = move || {
-            if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)) {
-                let why = payload
-                    .downcast_ref::<&str>()
-                    .map(|s| (*s).to_string())
-                    .or_else(|| payload.downcast_ref::<String>().cloned())
-                    .or_else(|| {
-                        payload
-                            .downcast_ref::<exact_game_core::data::refusal::Fragment>()
-                            .map(|f| format!("{f:?}"))
-                    })
-                    .unwrap_or_else(|| "non-string panic".into());
-                let msg =
-                    format!("world frame thread panicked: {why}; fix: reopen or reset the world");
-                ending.0.refuse(Refusal(msg.clone()));
-                ending.0.report_terminal_fault(&msg);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+                .unwrap_or_else(|payload| {
+                    let why = payload
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_string())
+                        .or_else(|| payload.downcast_ref::<String>().cloned())
+                        .or_else(|| {
+                            payload
+                                .downcast_ref::<exact_game_core::data::refusal::Fragment>()
+                                .map(|f| format!("{f:?}"))
+                        })
+                        .unwrap_or_else(|| "non-string panic".into());
+                    Err(Refusal(format!(
+                        "world frame thread panicked: {why}; fix: reopen or reset the world"
+                    )))
+                });
+            if let (Err(why), Some(sink)) = (&result, fault_sink) {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink(&why.0)));
             }
-            ending.0.finish_saves();
-            ending.0.ended.store(marks, Ordering::SeqCst);
+            ending.0.finish(result.err(), marks);
             (ending.1)();
         };
         let thread = thread::Builder::new()
