@@ -267,6 +267,19 @@ struct GlassButtonProbeMain {
     check(snap.effectReads == 0, "enabled filled button must not read effect table")
     btn.layoutIfNeeded()
 
+    // The title transformer captures its font even when layout keeps the same frame.
+    host.platformFonts[2] = .systemFont(ofSize: 33)
+    host.refreshButtonFonts(host.traitCollection)
+    @MainActor func titleSize() -> CGFloat? {
+      btn.configuration?.titleTextAttributesTransformer?.transform(AttributeContainer()).uiKit.font?
+        .pointSize
+    }
+    check(titleSize() == 22, "an unchanged text category replaced the title font")
+    let large = host.traitCollection.preferredContentSizeCategory == .large
+    host.refreshButtonFonts(
+      UITraitCollection(preferredContentSizeCategory: large ? .small : .large))
+    check(titleSize() == 33, "a fixed frame kept the old title font")
+
     #if !VISUAL_STYLE
       // Without VISUAL_STYLE, even a disabled filled button must not read effect rows (B3).
       // Mutate the title so applyButtonStyle actually runs rather than hitting the signature cache.
