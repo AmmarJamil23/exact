@@ -10,7 +10,7 @@
 //! A document loads its own routes before activation.
 use super::data_library::{read, splice, through};
 use crate::plan::Plan;
-use exact_plan::{Opcode as O, RegionKind, RegionsId, Stdlib};
+use exact_plan::{bytecode::instructions, Opcode as O, RegionKind, RegionsId, Stdlib};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A route module's handle on the library.
@@ -33,22 +33,41 @@ const NAMES: [&str; 9] = [
     "regionModule",
 ];
 
+// A false first operand must reach Return unchanged. Follow its path
+// through every &&, stopping at any other use such as (a && b) || c.
+fn first_term(code: &[u8], ops: &[(O, u64)]) -> Option<usize> {
+    let n = ops.iter().take_while(|i| i.0 != O::BindLocal).count();
+    let mut tail = &ops[n..];
+    let mut positions = instructions(code).flatten().enumerate();
+    while !tail.is_empty() {
+        let [(O::BindLocal, _), (O::LoadLocal, 0), (O::JumpIfFalse, target), ..] = tail else {
+            return None;
+        };
+        let (next, _) = positions.find(|(_, i)| i.pc == *target as usize)?;
+        tail = ops[next..].strip_prefix(&[(O::LoadLocal, 0), (O::DropLocal, 0)])?;
+    }
+    Some(n)
+}
+
 /// The test, entry or name can have several aliases. Only follow root
 /// derives, whose dependencies the compiler has checked for cycles.
 pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
     let router = u64::from(plan.router?.0);
-    let derive = |mut id: u64| loop {
+    let root = |id: u64| {
         let d = &plan.derives[id as usize];
-        let ops = d.owner.is_none().then(|| super::ops(plan, d.body))?;
+        d.owner.is_none().then(|| plan.code(d.body))
+    };
+    let resolve = |mut code, guard: bool| loop {
+        let mut ops = super::ops(code)?;
+        if guard {
+            ops.truncate(first_term(code, &ops)?);
+        }
         match ops[..] {
-            [(O::LoadDerive, next), (O::Return, _)] => id = next,
+            [(O::LoadDerive, id)] => code = root(id)?,
             _ => return Some(ops),
         }
     };
-    let mut test = super::ops(plan, plan.regions[region].subject);
-    if let [(O::LoadDerive, id), (O::Return, _)] = test[..] {
-        test = derive(id)?;
-    }
+    let test = resolve(plan.code(plan.regions[region].subject), true)?;
     let (mut entry, name) = super::name_comparison(&test)?;
     let name = plan.strings.get(name)?;
     plan.routes.iter().find(|r| plan.str(r.name) == name)?;
@@ -58,15 +77,15 @@ pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
     }
     let projected;
     if let [(O::LoadDerive, d)] = entry {
-        projected = derive(*d)?;
-        entry = projected.strip_suffix(&[(O::Return, 0)])?;
+        projected = resolve(root(*d)?, false)?;
+        entry = &projected;
     }
-    let read = |f: Stdlib| [(O::LoadSlot, router), (O::Call, f as u64), (O::Return, 0)];
+    let read = |f: Stdlib| [(O::LoadSlot, router), (O::Call, f as u64)];
     let selects = match entry {
         [(O::LoadSlot, slot), (O::Call, f), (O::Field, 1)] => {
             *slot == router && *f == Stdlib::Top as u64
         }
-        [(O::LoadDerive, d), (O::Field, 1)] => derive(*d)? == read(Stdlib::Top),
+        [(O::LoadDerive, d), (O::Field, 1)] => resolve(root(*d)?, false)? == read(Stdlib::Top),
         [(O::LoadItem, depth), (O::Field, 1)] => {
             #[cfg(test)]
             if plan.facts.publication_work.item_frame_zero && *depth != 0 {
@@ -79,7 +98,7 @@ pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
             }
             let each = plan.region(id);
             each.kind == RegionKind::Each
-                && (super::ops(plan, each.subject) == read(Stdlib::Stack)
+                && (super::ops(plan.code(each.subject))? == read(Stdlib::Stack)
                     || crate::route_scroll::entry_tabs(plan, id).is_some())
         }
         _ => false,

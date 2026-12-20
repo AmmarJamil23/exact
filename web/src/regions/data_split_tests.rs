@@ -662,18 +662,24 @@ fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
     main navigationKey=top(nav).id.toString() navigate=visit:
       button count.toString() press=increment
       button "Next" press=visit("/page1")
+      if (top(nav).name == "page2" && count > 0) || count == 0:
+        text "Shared message"
       if top(nav).name == "home":
         text "Welcome"
 "#,
     );
     for i in 1..8 {
-        source.push_str(&format!("      if top(nav).name == \"page{i}\":\n"));
+        let condition = if i % 2 == 0 { " && count > 0" } else { "" };
+        source.push_str(&format!(
+            "      if top(nav).name == \"page{i}\"{condition}:\n"
+        ));
         for row in 0..20 {
             source.push_str(&format!("        text \"Screen {i} row {row}\"\n"));
         }
     }
     std::fs::write(app.path().join("app.contract"), source).unwrap();
     let (cold, modules) = cold_home(app.path().to_str().unwrap(), Default::default());
+    assert!(!modules["page2"].contains("Shared message"));
     assert!(!cold.contains("Screen "), "home fetches another screen");
     assert!(cold.contains("routeRows"));
     for i in 1..8 {
@@ -694,79 +700,49 @@ fn shared_start_keeps_global_reads_outside_the_loaders_scope() {
     assert!(modules.values().all(|module| module == start));
 }
 
-/// A route drawn by two separate branches draws both from its module: neither is in what a
-/// cold `/` fetches. A seed that moves only one arm a route selects is refused.
+/// Both item arms travel with the route. A query matching a route name stays shared.
 #[test]
 fn a_route_draws_every_branch_from_its_module() {
     let markers = ["First item view", "Second item view"];
     let (cold, modules) = cold_home(READ, Default::default());
     for marker in markers {
-        assert!(!cold.contains(marker), "a cold / fetches {marker:?}");
-        assert!(
-            modules["item"].contains(marker),
-            "the item module draws {marker:?}"
-        );
+        assert!(!cold.contains(marker), "home fetches {marker}");
+        assert!(modules["item"].contains(marker), "item lacks {marker}");
     }
-    let seeded = PublicationWork {
+    let query = "Asked about: the query names a route";
+    assert!(cold.contains(query));
+    for (route, module) in &modules {
+        assert!(!module.contains(query), "{route} holds the query branch");
+    }
+    let seed = PublicationWork {
         one_data_arm: true,
         ..Default::default()
     };
-    let (cold, _) = cold_home(READ, seeded);
-    assert!(
-        markers.iter().any(|marker| cold.contains(marker)),
-        "the seed that moves one arm was not refused"
-    );
+    let (cold, _) = cold_home(READ, seed);
+    assert!(markers.iter().any(|marker| cold.contains(marker)));
+    let seed = PublicationWork {
+        any_route_test: true,
+        ..Default::default()
+    };
+    let (_, modules) = cold_home(READ, seed);
+    assert!(modules["about"].contains(query));
 }
 
-/// In a stack view the compiler gives a `notfound` screen, each authored branch stands in the
-/// `else` of that screen and reads its entry one frame out (LLP 1116.009 D2). Both branches
-/// of the item route still draw from its module, and neither is in what a cold `/` fetches. A
-/// seed that reads the entry only from the `each` the branch stands in is refused.
+/// The compiler's notfound screen places the stack entry one frame out (LLP 1116.009 D2).
 #[test]
 fn a_stack_route_behind_the_written_notfound_draws_from_its_module() {
     let markers = ["First stack item view", "Second stack item view"];
     let (cold, modules) = cold_home(STACK_ROUTES, Default::default());
-    for marker in markers {
-        assert!(!cold.contains(marker), "a cold / fetches {marker:?}");
-        assert!(
-            modules["item"].contains(marker),
-            "the item module draws {marker:?}"
-        );
-    }
     let seeded = PublicationWork {
         item_frame_zero: true,
         ..Default::default()
     };
-    let (cold, _) = cold_home(STACK_ROUTES, seeded);
-    assert!(
-        markers.iter().all(|marker| cold.contains(marker)),
-        "the seed that reads the entry at frame zero was not refused"
-    );
-}
-
-/// The home view's branch on `query == "about"` compares a query with a route's name and
-/// selects no route: it stays in what every document fetches, and no route module holds it.
-/// A seed that takes every comparison with a route's name for a selector is refused.
-#[test]
-fn a_query_compared_with_a_route_name_selects_no_route() {
-    let marker = "Asked about: the query names a route";
-    let (cold, modules) = cold_home(READ, Default::default());
-    assert!(cold.contains(marker), "a cold / lacks the query's branch");
-    for (route, module) in &modules {
-        assert!(
-            !module.contains(marker),
-            "the {route} module holds the query's branch"
-        );
+    let (wrong, _) = cold_home(STACK_ROUTES, seeded);
+    for marker in markers {
+        assert!(!cold.contains(marker), "home fetches {marker}");
+        assert!(modules["item"].contains(marker), "item lacks {marker}");
+        assert!(wrong.contains(marker), "frame zero still splits {marker}");
     }
-    let seeded = PublicationWork {
-        any_route_test: true,
-        ..Default::default()
-    };
-    let (_, modules) = cold_home(READ, seeded);
-    assert!(
-        modules["about"].contains(marker),
-        "the seed that takes any comparison for a selector was not refused"
-    );
 }
 
 #[test]
