@@ -529,9 +529,15 @@ fn emit_multi_window_and_host_command_links(
 }
 @inline(__always) func settleMacAccessory(_ host: SessionView) {}
 @inline(__always) func hideMacWindowIfKept(_ window: ExactWindow) -> Bool { false }
-@inline(__always) func refreshMacDock() {}
 @inline(__always) func clearMacReopen(_ window: ExactWindow) {}
 "#);
+    if selected.dock_when_open {
+        swift.push_str(include_str!("../swift/DockPolicy.swift"));
+        swift_sources!(swift; selected.workspace => [include_str!("../swift/FileDockPolicy.swift")]
+            else "func hasMacFileWindow() -> Bool { false }\n");
+    } else {
+        swift.push_str("@inline(__always) func refreshMacDock() {}\n");
+    }
     let has_registry = selected.has_window_registry();
     let install = optional(retains_window, "win.delegate = app");
     swift_sources!(swift; has_registry => [r#"func registerAppWindow(_ app: ExactMacAppDelegate, _ win: ExactWindow, sessionId: UInt64 = 1) {
@@ -548,8 +554,8 @@ fn emit_multi_window_and_host_command_links(
   reg.applyAppSchemeToAllWindows(scheme)
   return true
 }"#], "false";
-        "appLiveWindowCount(_ app: ExactMacAppDelegate?) -> Int" =>
-            "(app?.windowRegistryStorage as? MacWindowRegistry)?.liveCount ?? 1", "1";
+        "registeredMacWindowCount(_ app: ExactMacAppDelegate?) -> Int?" =>
+            "(app?.windowRegistryStorage as? MacWindowRegistry)?.liveCount", "nil";
     }
 
     // A URL opens Core immediately. Captured windows also open "/" for null links.

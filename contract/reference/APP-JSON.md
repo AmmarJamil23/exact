@@ -337,7 +337,7 @@ Do not edit the four `toolchain` keys by hand.
 
 ### macOS Dock visibility
 
-Set `host.macos.activationPolicy` to `regular` (the default) for a permanent Dock tile or `accessory` to launch without one. With `regularWhenOpen`, the app launches as an accessory and joins the Dock while it has an open window, including Settings and minimized windows. Closing a primary window kept by a status item removes it from the count. Status popovers do not count. Both accessory launch modes require a launch handler other than `navigate-new`.
+The default `host.macos.activationPolicy` is `regular`. Use `accessory` to stay out of the Dock. With `regularWhenOpen`, a menu bar app appears in the Dock when you open a window, including Settings or a text file. A minimized window still counts. Panels, status popovers and a main window hidden by Close do not. On the last close the app returns to accessory mode. Neither accessory mode accepts `navigate-new`.
 
 ### macOS window size
 

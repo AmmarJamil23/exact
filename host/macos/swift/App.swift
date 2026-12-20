@@ -166,6 +166,10 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
     }
   }
 
+  @MainActor var sessionWindowCount: Int {
+    registeredMacWindowCount(self) ?? (window == nil ? 0 : 1)
+  }
+
   func releasePrimaryWindow(_ closed: NSWindow) {
     guard window === closed else { return }
     sessionView = nil

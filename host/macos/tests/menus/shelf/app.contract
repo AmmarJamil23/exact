@@ -1,0 +1,39 @@
+routes nav:
+  library "/"
+  settings "/settings"
+
+component Shelf:
+  state primary = 172
+  state secondary = 220
+  state body = "Meet at the clock at six."
+  state title = "Last train"
+  action follow(url: string):
+    nav = go(nav, url)
+  action show:
+    focus()
+  view:
+    main navigationKey=`${top(nav).id}` navigate=follow width="100%" height="100%":
+      if top(nav).name == "settings":
+        column padding=24 gap=8:
+          text "Shelf settings" font-size=22 font-weight=700
+          text "File format" testId="format" font-weight=600
+          text "Plain text (UTF-8)"
+      else:
+        button "Shelf" -exact-menu="status" commandfor="tray" command="toggle-popover" testId="status"
+        column id="tray" popover="auto" width="15rem" padding=16 gap=12 testId="tray":
+          text title font-size=17 font-weight=600
+          button "Open Shelf" press=show popovertarget="tray" popovertargetaction="hide" testId="open"
+          link href="/settings" target="settings" testId="settings":
+            text "Settings"
+        row padding=16 gap=16:
+          column testId="source" width=primary:
+            text "Shelf" font-weight=700
+            text "Trips"
+            input type="range" min=128 max=420 bind=primary aria-label="Shelf width" testId="source-width"
+          column testId="items" width=secondary:
+            scroll testId="rows" height=180:
+              text title
+            input type="range" min=160 max=520 bind=secondary aria-label="List width" testId="items-width"
+          column testId="detail" flex=1 gap=12:
+            input bind=title aria-label="Title" testId="title"
+            textarea bind=body aria-label="Text" testId="body" height=200
