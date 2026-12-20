@@ -12,12 +12,29 @@ function popoverCommand([method,id,source],key){
     return node;
   });
 }
-/*context{*/function contextPopover(e){
-  const trigger=e.target.closest('[data-exact-context]');
+/*context{*/function contextPopover(e,trigger=e.target.closest('[data-exact-context]')){
   if(!trigger?.dataset.exactContext||!r.contains(trigger))return;
-  const menu=popoverCommand(['showPopover',trigger.dataset.exactContext,trigger],trigger.dataset.k?.replace(/^n[0-9]+/,''));
+  const {exactContext:id,k}=trigger.dataset;
+  const key=k?.replace(/^n[0-9]+/,'');
+  // A release outside an auto popover can dismiss it before its first paint.
+  if(e.buttons===2&&e.type==='contextmenu'){
+    if(!focusById(id,key,n=>n.popover!=null))return;
+    e.preventDefault();
+    const press=new AbortController();
+    const finish=end=>{
+      press.abort();
+      // A handler can move the invoker. Only pointerup preserves subpixel coordinates.
+      const still=Math.abs(end.clientX-e.clientX)<1&&Math.abs(end.clientY-e.clientY)<1;
+      if(end.type==='pointerup'&&end.button===2&&(still||end.composedPath().includes(trigger))&&
+        trigger.dataset.exactContext===id&&trigger.dataset.k===k)contextPopover(end,trigger);
+    };
+    for(const type of ['pointerup','pointercancel','pointerdown','keydown'])
+      window.addEventListener(type,finish,{capture:true,signal:press.signal});
+    return;
+  }
+  const menu=popoverCommand(['showPopover',id,trigger],key);
   if(!menu)return;
-  e.preventDefault();
+  if(e.type==='contextmenu')e.preventDefault();
   if(!menu.contains(menu.getRootNode().activeElement))
     menu.querySelector('button:enabled:not([aria-disabled=true]),a[href],[tabindex="0"]')?.focus();
 }

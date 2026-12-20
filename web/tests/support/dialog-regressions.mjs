@@ -80,9 +80,18 @@ export function registerDialogRegressions({modes, page, publish, publisher, pres
       expect(await p.evaluate("choices.getBoundingClientRect().top >= trigger.getBoundingClientRect().bottom - 1")).toBe(true);
       await press(p, '#first');
       expect(await p.evaluate('document.activeElement.id')).toBe('trigger');
-      const point = await pointerAt(p, '#trigger');
-      for (const type of ['mousePressed','mouseReleased'])
-        await p.send('Input.dispatchMouseEvent', {type, ...point, button:'right', clickCount:1});
+      for (const cancel of [true, false]) {
+        const point = await pointerAt(p, '#trigger');
+        const right = type => p.send('Input.dispatchMouseEvent', {
+          type, ...point, button:'right', buttons:type==='mousePressed'?2:0, clickCount:1
+        });
+        await right('mousePressed');
+        expect(await p.evaluate("choices.matches(':popover-open')")).toBe(false);
+        if (cancel) await p.evaluate("trigger.dispatchEvent(new PointerEvent('pointercancel',{bubbles:true}))");
+        else await p.evaluate("trigger.style.transform='translateY(80px)'");
+        await right('mouseReleased');
+        if (cancel) expect(await p.evaluate("choices.matches(':popover-open')")).toBe(false);
+      }
       expect(await p.evaluate("choices.matches(':popover-open') && document.activeElement.id==='first'")).toBe(true);
       expect(await p.evaluate("first.dispatchEvent(new MouseEvent('click',{altKey:true,bubbles:true,cancelable:true}))")).toBe(false);
       await fixtureReady(p, 'menu', "document.querySelector('#status').textContent==='closed'");

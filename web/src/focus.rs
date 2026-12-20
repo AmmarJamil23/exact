@@ -151,57 +151,33 @@ pub(crate) fn runtime(
     mounted: bool,
 ) -> Result<String, String> {
     let custom = select_text || reveal || geometry || target_action;
+    let with_action = |code| if custom { code } else { "" };
+    let targets = if mounted {
+        "liveTargets(group.nodes)"
+    } else {
+        "group.nodes"
+    };
+    let on_refusal = |warning| if development { warning } else { "return;" };
     let mut script = crate::control_emission::parts(
         include_str!("focus-target.js"),
         &[
-            (
-                "targets",
-                if mounted {
-                    "liveTargets(group.nodes)"
-                } else {
-                    "group.nodes"
-                },
-            ),
-            ("target-arg", if custom { ",apply" } else { "" }),
-            (
-                "target-action",
-                if custom {
-                    "if(apply)return apply(node);"
-                } else {
-                    ""
-                },
-            ),
+            ("targets", targets),
+            ("target-arg", with_action(",apply")),
+            ("target-action", with_action("if(apply)return apply(node);")),
             (
                 "focus-missing",
-                if development {
-                    "const outside=r.ownerDocument.getElementById(id);return warnFocus(id,outside&&!r.contains(outside)?'outside the mount':'missing');"
-                } else {
-                    "return;"
-                },
+                on_refusal(
+                    "const outside=r.ownerDocument.getElementById(id);return warnFocus(id,outside&&!r.contains(outside)?'outside the mount':'missing');",
+                ),
             ),
             (
                 "focus-ambiguous",
-                if development {
-                    "return warnFocus(id,'ambiguous');"
-                } else {
-                    "return;"
-                },
+                on_refusal("return warnFocus(id,'ambiguous');"),
             ),
-            (
-                "focus-inert",
-                if development {
-                    "return warnFocus(id,'inert');"
-                } else {
-                    "return;"
-                },
-            ),
+            ("focus-inert", on_refusal("return warnFocus(id,'inert');")),
             (
                 "focus-hidden",
-                if development {
-                    "return warnFocus(id,'aria-hidden');"
-                } else {
-                    "return;"
-                },
+                on_refusal("return warnFocus(id,'aria-hidden');"),
             ),
         ],
     )?;
