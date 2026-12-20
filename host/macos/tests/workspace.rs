@@ -9,14 +9,12 @@ fn config(workspace: Value) -> Result<MacosAppConfig, String> {
     )
 }
 
+fn shelf_manifest() -> Value {
+    serde_json::from_str(include_str!("menus/shelf/app.json")).unwrap()
+}
+
 fn workspace() -> Value {
-    json!({
-      "panes": ["source", "items", "detail"],
-      "dividers": ["source-width", "items-width"],
-      "documentField": "body",
-      "documentTitle": "title",
-      "rows": "rows"
-    })
+    shelf_manifest()["host"]["macos"]["workspace"].clone()
 }
 
 #[test]
@@ -257,24 +255,7 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
 
 #[test]
 fn seeded_workspace_requires_mounted_control_kinds() {
-    let plan = contract::compile(r#"
-component App:
-  state primary = 216
-  state secondary = 280
-  state body = ""
-  state title = ""
-  view:
-    row:
-      box(testId="source"):
-        input(type="range", min=128, max=420, bind=primary, aria-label="primary", testId="source-width")
-        input(type="range", min=160, max=520, bind=secondary, aria-label="secondary", testId="items-width")
-      box(testId="items"):
-        scroll(testId="rows", height=180):
-          text "Empty"
-      box(testId="detail"):
-        input(testId="title", bind=title, aria-label="title")
-        textarea(testId="body", bind=body, aria-label="body")
-"#).unwrap();
+    let plan = contract::compile(include_str!("menus/shelf/app.contract")).unwrap();
     config(workspace())
         .unwrap()
         .validate_workspace(&plan)
@@ -297,6 +278,26 @@ component App:
     let mut missing = workspace();
     missing["rows"] = json!("absent");
     assert!(config(missing).unwrap().validate_workspace(&plan).is_err());
+}
+
+#[test]
+fn only_dynamic_workspaces_link_file_window_callbacks() {
+    let plan = contract::compile(include_str!("menus/shelf/app.contract")).unwrap();
+    let mut input = shelf_manifest();
+    for policy in ["regular", "accessory", "regularWhenOpen"] {
+        input["host"]["macos"]["activationPolicy"] = json!(policy);
+        let config = MacosAppConfig::parse_json(&input.to_string(), "Shelf").unwrap();
+        config.validate_workspace(&plan).unwrap();
+        let (_, swift) = exact_macos::build::emit_links(&exact_macos::build::select_for_plan(
+            &plan, &config, true,
+        ));
+        let dynamic = policy == "regularWhenOpen";
+        assert_eq!(swift.contains("ExactDockWhenOpen"), dynamic);
+        assert_eq!(
+            swift.contains("override func removeWindowController("),
+            dynamic
+        );
+    }
 }
 
 #[test]
@@ -330,6 +331,7 @@ fn seeded_named_window_bounds_reach_the_bundle_independently() {
     let (_, links) = exact_macos::build::emit_links(&selected);
     assert!(links.contains("@MainActor func drainAppWindowIntents("));
     assert!(links.contains("ExactDockWhenOpen"));
+    assert!(!links.contains("override func removeWindowController("));
     let size = manifest["host"]["macos"]["window"]["named"]["settings"].take();
     let mut plist = |named| {
         manifest["host"]["macos"]["window"]["named"] = named;

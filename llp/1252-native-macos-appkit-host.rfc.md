@@ -2102,11 +2102,12 @@ each launch. Offscreen runs of regular apps keep the regular menu policy.
 
 Drain window intents and present auxiliary windows on the main actor.
 With `regularWhenOpen`, launch as an accessory with the same restrictions.
-While the app has a document or Settings window, switch to regular
-activation. Count registered sessions, including minimized windows,
-except the hidden primary. Status popovers and panels do not register.
-Return to accessory without activating a window when the count reaches
-zero. Offscreen runs keep their launch policy.
+Use regular activation while a document or Settings window is open,
+even if it is minimized. Count a text file from when AppKit installs
+its window controller to when it removes it. Ignore panels, status
+popovers and the primary window after Close hides it. On the last
+close, return to accessory without activating a window. Offscreen
+runs keep their launch policy.
 
 An accessory waits for its primary session to place status items in the
 first accepted frame. With an enabled item, keep the window hidden until
