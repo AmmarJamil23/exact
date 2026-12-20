@@ -1,9 +1,9 @@
 //! Refusal effects of the runner's standard calls, over admitted arguments
 //! and linked capabilities. The plan roster supplies the exhaustive domain.
 
-use exact_core_eval::{Scope, Step, Trap};
+use exact_core_eval::{lower, run_with_locals, Trap};
 use exact_plan::bytecode::{stdlib_checks_string_extent, stdlib_list_stepped};
-use exact_plan::{SlotsId, Stdlib, Value};
+use exact_plan::{asm::Asm, Plan, Stdlib, Value};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallCheck {
@@ -47,43 +47,22 @@ pub(crate) fn can_refuse(function: Stdlib) -> bool {
     check(function) != CallCheck::Total
 }
 
-pub(super) struct CallScope<'a> {
-    pub(super) params: &'a [Value],
-}
-impl Scope for CallScope<'_> {
-    fn slot(&mut self, _: SlotsId, pc: usize) -> Result<Value, Trap> {
-        Err(Trap::Malformed { pc })
+pub(super) fn evaluate(plan: &Plan, f: Stdlib, args: &[Value]) -> Option<Result<Value, Trap>> {
+    let mut code = Asm::new();
+    for i in 0..f.arity() {
+        code.load_local(i as u16);
     }
-    fn executable(&self, _: u32) -> Option<std::rc::Rc<[Step]>> {
-        None
-    }
-    fn cut(&self, _: Option<u32>) -> Option<u16> {
-        Some(0)
-    }
-    fn param(&self, index: u16, pc: usize) -> Result<Value, Trap> {
-        self.params
-            .get(index as usize)
-            .cloned()
-            .ok_or(Trap::BadParam { pc, index })
-    }
+    code.call(f);
+    let steps = lower(&code.finish()).ok()?;
+    let mut scope = crate::bindings::ConstantScope::default();
+    Some(run_with_locals(&steps, plan, &mut scope, args))
 }
 
-#[cfg(test)]
 #[test]
 fn runner_refusals_are_ordered_standard_calls() {
-    use exact_core_eval::{lower, run};
-    use exact_plan::{asm::Asm, builder::PlanBuilder};
-
-    let mut builder = PlanBuilder::new(exact_kernel_style::SCHEMA_DIGEST, 1);
-    let programs = Stdlib::ALL.map(|function| {
-        let mut code = Asm::new();
-        for i in 0..function.arity() {
-            code.load_param(i as u16);
-        }
-        code.call(function);
-        (function, builder.code(code))
-    });
-    let plan = builder.finish().unwrap();
+    let plan = exact_plan::builder::PlanBuilder::new(exact_kernel_style::SCHEMA_DIGEST, 1)
+        .finish()
+        .unwrap();
     const MAX_LIST_STEPS: usize = 65_536;
     let large = MAX_LIST_STEPS + 1;
     let number = Value::Number(1.);
@@ -93,10 +72,7 @@ fn runner_refusals_are_ordered_standard_calls() {
     let text = Value::str(&"a".repeat(large));
     let variants = [&numbers, &words, &nested];
     let mut refuses = Vec::new();
-    for (function, code) in programs {
-        let Ok(steps) = lower(plan.code(code)) else {
-            continue;
-        };
+    for function in Stdlib::ALL {
         for (variant, list) in variants.into_iter().enumerate() {
             let mut args = function
                 .params()
@@ -115,30 +91,14 @@ fn runner_refusals_are_ordered_standard_calls() {
             if function.localized() {
                 args.push(Value::str(""));
             }
-            let mut scope = CallScope { params: &args };
-            if matches!(run(&steps, &plan, &mut scope), Err(error) if !matches!(error, Trap::TypeMismatch { .. } | Trap::MissingCapability { .. }))
+            if matches!(evaluate(&plan, function, &args), Some(Err(error)) if !matches!(error, Trap::TypeMismatch { .. } | Trap::MissingCapability { .. }))
             {
                 refuses.push(function);
                 break;
             }
         }
     }
-    let unordered = |classified: fn(Stdlib) -> bool| {
-        refuses
-            .iter()
-            .copied()
-            .filter(|f| !classified(*f))
-            .collect::<Vec<_>>()
-    };
-    println!(
-        "{} standard calls, {} observed runner refusals: {refuses:?}",
-        Stdlib::ALL.len(),
-        refuses.len()
-    );
     assert!(refuses.len() >= 8);
-    assert_eq!(unordered(can_refuse), []);
-    assert_eq!(
-        unordered(|f| f != Stdlib::EncodeRouteSegment && can_refuse(f)),
-        [Stdlib::EncodeRouteSegment],
-    );
+    assert!(refuses.iter().copied().all(can_refuse), "{refuses:?}");
+    assert!(refuses.contains(&Stdlib::EncodeRouteSegment));
 }

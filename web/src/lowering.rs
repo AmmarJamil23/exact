@@ -168,8 +168,16 @@ impl Expr {
         }
     }
 
-    fn known_value(&self) -> Option<Value> {
+    fn known_value(&self, plan: &Plan, formatting: bool) -> Option<Value> {
         match self {
+            Self::Slot(id) if formatting && crate::bindings::fixed_slot(plan, *id) => {
+                crate::bindings::constant_value(plan, plan.slots[*id as usize].init)
+            }
+            Self::Op(op, args) if formatting => expr::fold_arithmetic(
+                plan,
+                *op,
+                args.iter().map(|a| a.known_value(plan, formatting)),
+            ),
             Self::Number(value) => Some(Value::Number(*value)),
             Self::Text(value) => Some(Value::str(value)),
             Self::Bool(value) => Some(Value::Bool(*value)),
@@ -515,7 +523,7 @@ fn call(plan: &Plan, f: Stdlib, args: Args) -> Expr {
     if f != Stdlib::ToString {
         let constant = args
             .iter()
-            .map(|arg| arg.known_value())
+            .map(|arg| arg.known_value(plan, f == Stdlib::FormatNumber))
             .collect::<Option<Vec<_>>>();
         if let Some(value) = constant
             .and_then(|values| expr::fold_function(plan, f, &values))

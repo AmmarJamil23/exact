@@ -223,21 +223,29 @@ pub(super) fn optional_result(f: Stdlib) -> bool {
     stdlib_returns_option(f)
 }
 
+pub(crate) fn fold_arithmetic(
+    plan: &Plan,
+    op: Opcode,
+    args: impl Iterator<Item = Option<Value>>,
+) -> Option<Value> {
+    use Opcode::*;
+    if !matches!(op, Add | Sub | Mul | Div | Rem | Neg) {
+        return Option::None;
+    }
+    let mut asm = exact_plan::asm::Asm::new();
+    for arg in args {
+        asm.number(arg?.as_number()?);
+    }
+    asm.op(op, &[]);
+    let steps = exact_core_eval::lower(&asm.finish()).ok()?;
+    exact_core_eval::run(&steps, plan, &mut crate::bindings::ConstantScope::default()).ok()
+}
+
 /// Apply the evaluator's standard function to arguments the build knows.
 pub(crate) fn fold_function(plan: &Plan, f: Stdlib, args: &[Value]) -> Option<Value> {
-    if f.arity() == 0 || f == Stdlib::PerformanceNow {
-        return None;
-    }
+    (f.arity() > 0 && f != Stdlib::PerformanceNow).then_some(())?;
     exact_core_eval::calls::handler(f)?;
-    let mut asm = exact_plan::asm::Asm::new();
-    for i in 0..f.arity() {
-        asm.load_param(i as u16);
-    }
-    asm.call(f);
-    let bytes = asm.finish();
-    let steps = exact_core_eval::lower(&bytes).ok()?;
-    let mut scope = super::calls::CallScope { params: args };
-    exact_core_eval::run(&steps, plan, &mut scope).ok()
+    super::calls::evaluate(plan, f, args)?.ok()
 }
 
 pub(crate) fn event_arguments(

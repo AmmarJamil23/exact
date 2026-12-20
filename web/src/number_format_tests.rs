@@ -25,14 +25,22 @@ fn live_number_styles_select_only_the_required_formatter() {
                 assert!(html.contains(">999<"));
             }
 
-            let fixed = source.replace("  state count", "  state fixed = 1234.5\n  state count");
-            for number in ["1234.5", "fixed"] {
-                let fixed =
-                    fixed.replace("formatNumber(count,", &format!("formatNumber({number},"));
-                let html = build(&fixed).unwrap();
-                assert!(html.contains(&format!(">{expected}<")), "{fixed}");
-                assert!(!html.contains("Intl.NumberFormat"), "{fixed}");
+            let states = "  state fixed = 1234.5\n  derive price = fixed\n  state count";
+            let mut fixed = source
+                .replace("  state count", states)
+                .replace("formatNumber(count,", "formatNumber(fixed,");
+            fixed.push_str(&format!("      text formatNumber(1234.5, {style})\n"));
+            let inputs = ["1234.5", "fixed", "price", "fixed + 0", "-(-fixed)"];
+            for n in inputs {
+                fixed.push_str(&format!(
+                    "      text `${{count}} / ${{formatNumber({n}, {style})}}`\n"
+                ));
             }
+            let html = build(&fixed).unwrap();
+            let label = format!(">999 / {expected}<");
+            assert_eq!(html.matches(&format!(">{expected}<")).count(), 2, "{fixed}");
+            assert_eq!(html.matches(&label).count(), inputs.len(), "{fixed}");
+            assert!(!html.contains("Intl.NumberFormat"), "{fixed}");
 
             request.development = false;
             add_format_locales(&request);

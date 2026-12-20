@@ -28,8 +28,8 @@ use analysis::{hint_values, reused, Navigation};
 pub(crate) use calls::{can_refuse as call_can_refuse, check as call_check, CallCheck};
 use printer::{call, literal, merge_entries, optional_result};
 pub(crate) use printer::{
-    can_refuse, check_format, conditional, event_arguments, fold_function, page_read, primitive,
-    primitive_arity, print, request_expr,
+    can_refuse, check_format, conditional, event_arguments, fold_arithmetic, fold_function,
+    page_read, primitive, primitive_arity, print, request_expr,
 };
 pub(crate) use scripts::{finite_helper, script, SCRIPT_START};
 
@@ -632,6 +632,15 @@ fn lower_checked(
         let frame = scope.frame(i.args[0]);
         let is_option = |ty| plan.type_(ty).kind == TypeKind::Option;
         let next = (|| -> Checked<Option<Entry>> {
+            if format_numbers && i.op == Opcode::LoadDerive && scope.component_def.is_none() {
+                let d = &plan.derives[id as usize];
+                if d.owner.is_none() && plan.type_(d.ty).kind == TypeKind::Number {
+                    if let Some(value) = crate::bindings::fixed_value(plan, d.body).and_then(known)
+                    {
+                        return Ok(Some(value));
+                    }
+                }
+            }
             let length =
                 crate::derive::length_input(plan, &ops[at..], callbacks.last().map(|c| c.0));
             Ok(match i.op {
@@ -1117,6 +1126,11 @@ fn lower_checked(
                         }
                         value
                     };
+                    if format_numbers {
+                        value.value =
+                            fold_arithmetic(plan, i.op, args.iter().map(|a| a.value.clone()))
+                                .or(value.value);
+                    }
                     if scope.numeric_style.is_some() && i.op == Opcode::Concat {
                         value.template = finite_eval::Template::join(&args[0], &args[1]);
                         value.unbounded_text = value.template.is_none();
