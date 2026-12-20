@@ -8,7 +8,7 @@ import { stageRuntime } from './tests/stand-ins.mjs';
 for (const storage of ['available', 'absent', 'refused', 'unprepared', 'full']) {
   test(storage === 'available' ? 'picked files follow equal-size writes and deletion with a fixed storage clock'
     : storage === 'full' ? 'a file input cancels the entire selection when its last file does not fit'
-    : storage === 'unprepared' ? 'picked files remain viewable when their storage directory cannot be created'
+    : storage === 'unprepared' ? 'when the directory cannot be created the pick stays viewable and the next pick retries'
     : `picked files remain viewable when app storage is ${storage}`, async () => {
     const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
       const path = new URL(request.url).pathname;
@@ -26,26 +26,23 @@ for (const storage of ['available', 'absent', 'refused', 'unprepared', 'full']) 
       await page.setInputFiles('input', storage === 'full' ? [{ ...file, name: 'first.txt' }, file] : file);
       const result = await page.evaluate(async storage => {
         Date.now = () => 1000;
+        const appId = 'picker-url-test', dir = 'app:/tmp/picked', path = dir + '/notes.txt';
+        const failAt = { unprepared: dir, full: path }[storage];
         let refused = false;
-        if (storage === 'unprepared' || storage === 'full') {
+        if (failAt) {
           const put = IDBObjectStore.prototype.put;
           IDBObjectStore.prototype.put = function (value, ...args) {
-            if (value.path === (storage === 'full' ? 'app:/tmp/picked/notes.txt' : 'app:/tmp/picked')) {
-              refused = true;
-              throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
-            }
-            return put.call(this, value, ...args);
+            if (value.path !== failAt) return put.call(this, value, ...args);
+            IDBObjectStore.prototype.put = put;
+            refused = true;
+            throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
           };
         }
         if (storage === 'refused') indexedDB.open = () => {
-          const request = {};
-          queueMicrotask(() => {
-            request.error = new DOMException('Storage is disabled', 'SecurityError');
-            request.onerror();
-          });
+          const request = { error: new DOMException('Storage is disabled', 'SecurityError') };
+          queueMicrotask(() => request.onerror());
           return request;
         };
-        const appId = 'picker-url-test', path = 'app:/tmp/picked/notes.txt';
         globalThis.exact = {compat:{inputs:{app:appId}}};
         const { picked } = await import('/picker-glue.js');
         const {assetDelivery} = await import('/gpu-assets.js');
@@ -54,22 +51,20 @@ for (const storage of ['available', 'absent', 'refused', 'unprepared', 'full']) 
           dispatch: (...args) => sent.push(args), log: line => log.push(line) });
         const input = document.querySelector('input');
         await picker.change(input, 7);
-        if (storage === 'full') return {
-          refused, sent, log, value: input.value, fallback: picked.has(path),
-          first: await picker.appURL('app:/tmp/picked/first.txt'),
-        };
+        if (storage === 'full') return { refused, sent, log, value: input.value,
+          fallback: picked.has(path), first: await picker.appURL(dir + '/first.txt') };
+        const readURL = async url => url ? (await fetch(url)).text() : '';
         async function readers() {
           const frame = document.createElement('iframe');
           let error = false;
           frame.addEventListener('error', () => { error = true; });
           const state = { path, live: true };
           await picker.appFrame(frame, state);
-          const direct = error ? '' : await (await fetch(frame.src)).text();
+          const direct = error ? '' : await readURL(frame.src);
           if (state.url) URL.revokeObjectURL(state.url);
           const given = { path: `/assets/view.html?file=${encodeURIComponent(path)}`, live: true, dispose() {} };
           await picker.appFrame(frame, given, () => {}, src => frame.setAttribute('src', src));
-          const url = new URL(frame.src).searchParams.get('file');
-          const page = url ? await (await fetch(url)).text() : '';
+          const page = await readURL(new URL(frame.src).searchParams.get('file'));
           given.dispose();
           let shared = '';
           Object.defineProperties(navigator, {
@@ -98,11 +93,9 @@ for (const storage of ['available', 'absent', 'refused', 'unprepared', 'full']) 
         };
         const original = await picker.appURL(path);
         const result = {
-          sent, fallback: picked.has(path),
-          original: original ? await (await fetch(original)).text() : '',
+          sent, fallback: picked.has(path), original: await readURL(original),
           cached: await picker.appURL(path) === original,
-          missing: await picker.appURL('app:/tmp/picked/missing.txt'),
-          readers: await readers(),
+          missing: await picker.appURL(dir + '/missing.txt'), readers: await readers(),
         };
         if (storage !== 'available' && storage !== 'unprepared') return result;
         const { storageKey } = await import('/storage-environment.js');
@@ -110,12 +103,14 @@ for (const storage of ['available', 'absent', 'refused', 'unprepared', 'full']) 
         const store = createFileStore(storageKey(appId));
         try {
           if (storage === 'unprepared') {
-            const other = 'app:/data/kept.txt';
+            // A second tab can make a pick before this tab retries.
+            const other = dir + '/other.txt', kept = 'app:/data/kept.txt';
+            await store.mkdir(dir);
             await store.writeFile(other, new TextEncoder().encode('stored'));
-            const url = await picker.appURL(other);
-            result.directoryRefused = refused;
-            result.otherFile = await (await fetch(url)).text();
-            return result;
+            await picker.answer(8, [{ name: 'retry.txt', bytes: btoa('retry') }]);
+            await store.copyFile(dir + '/retry.txt', kept);
+            return { ...result, directoryRefused: refused, otherFile: await readURL(await picker.appURL(other)),
+              kept: new TextDecoder().decode(await store.readFile(kept)) };
           }
           const before = await store.stat(path);
           await store.writeFile(path, new TextEncoder().encode('replaced'));
@@ -124,7 +119,7 @@ for (const storage of ['available', 'absent', 'refused', 'unprepared', 'full']) 
           Object.assign(result, {
             sameMetadata: before.modifiedMs === (await store.stat(path)).modifiedMs && before.size === (await store.stat(path)).size,
             stored: new TextDecoder().decode(await store.readFile(path)),
-            updated: await (await fetch(updated)).text(),
+            updated: await readURL(updated),
             cachedUpdate: await picker.appURL(path) === updated,
             originalRetired,
             updatedReaders: await readers(),
@@ -134,7 +129,7 @@ for (const storage of ['available', 'absent', 'refused', 'unprepared', 'full']) 
           await store.putBlob(path, new File(['recreate'], 'notes.txt', { type: 'text/plain' }));
           const recreated = await picker.appURL(path);
           result.updatedRetired = await retirement(updated);
-          result.recreated = await (await fetch(recreated)).text();
+          result.recreated = await readURL(recreated);
           await store.rm(path);
           result.deleted = await picker.appURL(path);
           result.recreatedRetired = await retirement(recreated);
@@ -148,10 +143,11 @@ for (const storage of ['available', 'absent', 'refused', 'unprepared', 'full']) 
       }
       const retired = { held: true, revoked: true };
       expect(result).toEqual({
-        sent: [[7, 26, 'app:/tmp/picked/notes.txt\tnotes.txt\ttext/plain\t8\t\t\t']],
+        sent: [[7, 26, 'app:/tmp/picked/notes.txt\tnotes.txt\ttext/plain\t8\t\t\t'],
+          ...(storage === 'unprepared' ? [[8, 26, 'app:/tmp/picked/retry.txt\tretry.txt\ttext/plain\t5\t\t\t']] : [])],
         original: 'original', cached: true, missing: '', fallback: storage !== 'available',
         readers: { direct: 'original', page: 'original', shared: 'original', gpu: 'original', share: 'share: shared' },
-        ...(storage === 'unprepared' ? { directoryRefused: true, otherFile: 'stored' } : {}),
+        ...(storage === 'unprepared' ? { directoryRefused: true, otherFile: 'stored', kept: 'retry' } : {}),
         ...(storage === 'available' ? { sameMetadata: true, stored: 'replaced', updated: 'replaced', cachedUpdate: true,
           originalRetired: retired, recreated: 'recreate', updatedRetired: retired, deleted: '', recreatedRetired: retired,
           updatedReaders: { direct: 'replaced', page: 'replaced', shared: 'replaced', gpu: 'replaced', share: 'share: shared' },

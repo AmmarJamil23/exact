@@ -12,7 +12,7 @@ const picked = new Map(); // Files kept only when the store or picked directory 
 const urls = new Map(); // app:/… → [its object URL, the version it was made from], for `image`/`video` (D7)
 const urlReaders = new Map(); // app:/… → Set<(url: string) => void>, for mounted readers when a URL is replaced or retired
 let opened; // the app's file store, or null when it has none (a drive without --storage)
-let emptied; // the store once `app:/tmp/picked/` is emptied, at this page's first pick (D4)
+let emptied, prepared;
 let lastAppId;
 
 // The store the app's own sources open (storage-environment.js `storageKey`,
@@ -214,13 +214,16 @@ globalThis.exact.picker = function install(host) {
   // load after a restart); each takes its `since()` before its first await.
   let pinned;
   const since = () => { const g = pinned ?? host.generation?.(); return (id, kind, payload) => { if (host.generation?.() === g) host.dispatch(id, kind, payload); }; };
-  // What the last page picked is gone (D4).
-  const pickStore = () => emptied ??= fileStore(host.appId).then(async s => {
+  // Retry a failed mkdir on the next pick. Empty the folder only once (D4)
+  // because another tab may have stored a file in the meantime.
+  const pickStore = () => prepared ??= fileStore(host.appId).then(async s => {
     if (!s) return null;
-    await s.rm('app:/tmp/picked').catch(() => {});
-    await s.mkdir('app:/tmp/picked');
+    const dir = 'app:/tmp/picked';
+    await (emptied ??= s.rm(dir).catch(() => {}));
+    await s.mkdir(dir);
     return s;
   }).catch(error => {
+    prepared = undefined;
     console.warn('exact: picked files are not stored', String(error));
     return null;
   });
