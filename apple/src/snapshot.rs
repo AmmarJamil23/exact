@@ -640,13 +640,9 @@ pub unsafe extern "C" fn exact_snapshot_visit_reorders(
     ctx: *mut c_void,
     emit: Option<ExactReorderRowEmit>,
 ) {
-    if raw.is_null() {
-        return;
-    }
-    let Some(emit) = emit else {
+    let (Some(Held { scene, .. }), Some(emit)) = (raw.cast::<Held>().as_ref(), emit) else {
         return;
     };
-    let scene = &(*raw.cast::<Held>()).scene;
     for (row, text) in scene.rows::<exact_scene::Reorder>().values() {
         let (row_y, row_height) = if row.role == 1 {
             // Include the section and card offsets in the scroll document.
