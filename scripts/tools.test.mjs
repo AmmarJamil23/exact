@@ -159,6 +159,17 @@ test('fetch authenticates the whole set before the cache can run it and falls ba
       assert.equal(await fetchSet(), true);
       assert.deepEqual(readFileSync(fromSets('contract', env, false).path), tool);
     }
+    // A compiler can match while its recorded web workspace is stale.
+    const name = 'exact-web-js', web = { ...product, file: name, crate: name, closure: lockClosure(ROOT, name) };
+    writeFileSync(resolve(dir, name), tool);
+    const publishWeb = inputs => publishToolSet(origin, { dir, manifest: { version: 1, triple, source: 'built', commit: head,
+      products: { [name]: web }, metadata: { inputs, record: {} } } }, privateKey);
+    const matching = await publishWeb(ours);
+    const outdated = await publishWeb([['Cargo.lock', '0'.repeat(64)]]);
+    await fetchToolSet(mirror, name, [publicKey], env, { requireMetadata: true });
+    assert.deepEqual(readdirSync(m.cache).sort(), [good, matching].sort());
+    await fetchToolSet(mirror, name, [publicKey], env);
+    assert.ok(readdirSync(m.cache).includes(outdated));
   } finally { server.stop(true); m.done(); }
 }, 60000);
 
