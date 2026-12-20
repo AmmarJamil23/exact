@@ -8,6 +8,7 @@ use super::{
 };
 use crate::ast::vnext::{EnumMatchArm, MatchPattern, OutcomeSubject, ViewMatchArm};
 use crate::{Attr, Expr, File, Node, Span, SyntaxError};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Expand any non-compiled `Node::Use` inside compiled component bodies (e.g., an inline
@@ -35,8 +36,9 @@ pub(super) fn inline_non_compiled_body_uses(
         }
         let body = c.clone();
         let root = std::mem::replace(&mut called.components[0], body);
+        let source = Cow::Borrowed(&*called);
         let (sub_ex, mut sub_err) =
-            expand_prepared(called, capture_callers, false, Some(compiled), sites);
+            expand_prepared(source, capture_callers, false, Some(compiled), sites);
         called.components[0] = root;
         let c = &mut called.components[idx];
         if sub_err.is_empty()

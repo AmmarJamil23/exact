@@ -1402,7 +1402,7 @@ fn check_with_sites(
     posts::check_targets(file, &types.shapes.ambiguous, &mut sink);
     // Each component's calls of its own actions, expanded in its own scope
     // before any body is checked (LLP 1089 D7): a child's body holds them.
-    let (called, refused) = contract_syntax::inline::calls::expand_file(file);
+    let (mut called, refused) = contract_syntax::inline::calls::expand_file(file);
     if !refused.is_empty() {
         for e in refused {
             sink.push(TypeError::new(e.id, e.message, e.span));
@@ -1411,27 +1411,23 @@ fn check_with_sites(
         return (Err(sink.errors), sink.holes);
     }
     vnext::check_children(&called, &mut types, &mut sink);
-    // The root is checked against its inlined view, so a handler's real call
-    // site (behind a child's prop) types the action's parameters.
-    // The expanded root (LLP 1017 P4c): the inlined view plus every stateful
-    // child's own declarations, lifted in — what lowering will lower.
-    // A use that cannot be expanded is refused and left out; the rest of the
-    // root is still checked, what it lacked reading as `?`.
-    // Classify strictly closed-interface components that can stay unexpanded during frontend
-    // checking (`LLP 1243.002` D4 / Wave 4), preventing O(2^D) slot blowup and O(U * |C|)
-    // expansion cost before lowering.
+    // Check the root with children lifted so a handler's actual call site
+    // determines its parameter types (LLP 1017 P4c). Closed interfaces can
+    // stay unexpanded to avoid duplicating slots (LLP 1243.002 D4).
     let unexpanded = if allow_unexpanded && sink.errors.is_empty() {
         closed::select_unexpanded(&called, &types)
     } else {
         std::collections::BTreeSet::new()
     };
-    let (mut expanded, refused) = if !unexpanded.is_empty() {
-        contract_syntax::inline::expand_checked_selective(&called, capture_callers, &unexpanded)
-    } else if capture_callers {
-        contract_syntax::expand_checked(&called, capture_sites)
+    // Only the comparison check for inlined children needs the expanded
+    // declarations again. For a lone root we can move its actions into place.
+    let prepared = if called.components.len() == 1 {
+        std::mem::replace(&mut called, std::borrow::Cow::Borrowed(file))
     } else {
-        contract_syntax::inline::expand_checked_for_verification(&called)
+        std::borrow::Cow::Borrowed(&*called)
     };
+    let (mut expanded, refused) =
+        contract_syntax::inline::calls::lift(prepared, capture_callers, unexpanded);
     for e in refused {
         sink.push(TypeError::new(e.id, e.message, e.span));
     }
