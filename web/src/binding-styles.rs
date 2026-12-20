@@ -16,7 +16,7 @@ pub(crate) fn live_choice(plan: &Plan, b: &BindingsRow) -> bool {
             Some(StyleId::PressColor | StyleId::PressBackgroundColor | StyleId::PressCursor) => {
                 crate::expr::constant(plan, b.expr, &Scope::default()).is_none()
             }
-            Some(StyleId::Filter | StyleId::BackgroundColor) => {
+            Some(StyleId::Display | StyleId::Filter | StyleId::BackgroundColor) => {
                 crate::active::depends(plan, b.expr)
             }
             Some(
