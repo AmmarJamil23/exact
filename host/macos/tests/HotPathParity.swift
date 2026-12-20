@@ -45,7 +45,7 @@ enum SceneRole: UInt32 {
   case treeitem, tree, table, grid, cell, gridcell, columnheader, rowheader
   case checkbox, radio, link, slider, meter, toolbar, region, group, dialog
   case main, navigation, complementary, search, article, note, tooltip, application, code, tab,
-    option
+    option, tablist, radiogroup
 }
 
 enum SceneFlag {
@@ -239,6 +239,8 @@ final class Snapshot {
   var paintorders: [UInt32: ExactScenePaintOrder] = [:]
   var inertSet: Set<UInt32> = []
   var authored: [UInt32: ExactSceneAuthored] = [:]
+  var roles: [UInt32: SceneRole] = [:]
+  var texts: [UInt32: String] = [:]
   var all: [UInt32] = []
   var hiddenRoots = Set<UInt32>()
   var hasHiddenRoots: Bool { !hiddenRoots.isEmpty }
@@ -272,14 +274,14 @@ final class Snapshot {
   }
   func hiddenByAuthor(_ id: UInt32) -> Bool { false }
   func isAccessibilityHidden(_ id: UInt32) -> Bool { inert(id) }
-  func role(_ id: UInt32) -> SceneRole { .none }
+  func role(_ id: UInt32) -> SceneRole { roles[id] ?? .none }
   func name(_ id: UInt32) -> String { "" }
-  func text(_ id: UInt32) -> String { "" }
+  func text(_ id: UInt32) -> String { texts[id] ?? "" }
   func font(_ id: UInt32) -> Float? { nil }
   func place(_ id: UInt32) -> Int? { all.firstIndex(of: id) }
 
   func tier(_ node: ExactSceneNode) -> SceneTier {
-    if node.kind != SceneKind.box.rawValue { return .view }
+    if node.kind != SceneKind.box.rawValue || macTabContainer(self, node.node) { return .view }
     if paints[node.node] != nil || clips[node.node] != nil || paintorders[node.node] != nil {
       return .view
     }
@@ -645,7 +647,6 @@ final class TestBackdrop: NSView {}
 func isAppBackdropSubview(_ v: NSView) -> Bool { v is TestBackdrop }
 func isFormControlSceneKind(_ kind: UInt32) -> Bool { false }
 func macHeaderCovered(_ s: Snapshot, _ id: UInt32) -> Bool { false }
-func macTabContainer(_ s: Snapshot, _ id: UInt32) -> Bool { false }
 func postAppNativeEvent(
   _ s: UnsafeMutableRawPointer, _ t: ExactSceneTarget, _ k: Int32, _ m: String, _ snap: Snapshot
 ) -> Bool { false }
@@ -700,7 +701,6 @@ func applyAppColourScopes(
 ) {}
 func syncAppCaretRevision(_ h: SessionView, _ r: Revision, _ t: Bool) {}
 func syncAppCaret(_ h: SessionView) {}
-func syncMacTabs(_ h: SessionView, _ s: Snapshot, _ p: [UInt32]) {}
 func syncMacWorkspace(
   _ h: SessionView, _ s: Snapshot, _ w: Bool, _ t: Set<UInt32>, _ rm: [UInt32], _ r: Revision
 ) {}
@@ -1473,6 +1473,7 @@ private func checkKeyListenersFocusPlacementAndScrollExtent() {
   precondition(horizontal.frame.minX == 4 && horizontal.axHidden && vertical.axHidden)
   precondition(vertical.configurations == 3, "inertness reconfigured a stationary label")
   checkInheritedState(host, &revNum)
+  checkInertTabs(host, &revNum)
 }
 
 MainActor.assumeIsolated {

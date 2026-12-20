@@ -23,7 +23,7 @@ The schema covers more than any one host supports. Run `exact check ios` or `exa
 }
 ```
 
-Rebuild each target after changing the manifest or grants. Run `exact build ios` for iOS or `exact --static-web build . --out dist` for a static site.
+Rebuild each target after changing the manifest or grants. Run `exact build ios --unsigned` for an iOS device or `exact --static-web build . --out dist` for a static site.
 
 ## Identity and install
 

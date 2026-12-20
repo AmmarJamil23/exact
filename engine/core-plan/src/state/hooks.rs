@@ -890,7 +890,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
                     out.extend_from_slice(&bytes);
                 }
-                if let (Some(routes), Some(r_slot)) = (&state.routes, router_slot) {
+                if let (Some((routes, _)), Some(r_slot)) = (state.routing(), router_slot) {
                     if let Some(router) = routes.router(&state.graph.slots[r_slot].value) {
                         out.push(1);
                         out.extend_from_slice(&(router.tab.len() as u64).to_le_bytes());

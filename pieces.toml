@@ -1436,7 +1436,7 @@ grow = [
   [19, "Restore a fixed navigation outlet after a display resize publishes no new placement (LLP 1245.000 S3)."],
   [-328, "Share keyframe sampling, UIKit pane reports and carrier setup. Keep 150 of the 478 lines saved (LLP 1172.012 E1, LLP 1245.000 S3 and LLP 1208 S1)."],
   [233, "Make UIKit button faces (plain and configured), symbols, plain disabled appearance, and hatches idempotent across layout updates and re-layer hatches when a button face changes (LLP 1075.003.000)."],
-  [25, "Measure rows inside section cards and allow initial keyboard focus on the grouped list with grips (LLP 1215.004 D3)."],
+  [-150, "Share Swift hook signatures and host selections in the Apple build tool. Keep 250 of the 400 lines saved (LLP 1177.010 W5 and LLP 1172.006 E9)."],
 ]
 
 [[piece]]
@@ -3708,6 +3708,7 @@ grow = [
   [-110, "Move bounded Unicode transfer to the shared Windows host and keep selection edits in the form (LLP 1197 D2)."],
   [-1878, "Move the native field control to the shared Windows library and keep the form's focus and event policy here (LLP 1197 D2)."],
   [-215, "Share input validation and the projection of field properties with packaged displays (LLP 1197 D2)."],
+  [28, "Queue a Windows document save after pending edits and retry a failed write without closing the window (LLP 1197 D6)."],
 ]
 
 [[piece]]
@@ -3833,6 +3834,15 @@ grow = [
   [1, "Route Ctrl+A to desktop shortcuts so Sheet can select every cell (LLP 1197 D1)."],
   [1937, "Share the form's field control, text services and accessibility provider through the optional fields feature (LLP 1197 D2)."],
   [461, "Validate and deliver ordered edits to one permanent input beside changing list rows using the form's field rules (LLP 1197 D2)."],
+  [260, "Keep a native input mounted alongside virtual lists and route keyboard focus through the displayed controls (LLP 1197 D2)."],
+  [42, "Let a packaged input reset transient selection with the same edit while preserving the sole writer of the draft (LLP 1197 D2)."],
+  [34, "Deliver media commands to an opted-in Windows audio window using the displayed keyboard targets (LLP 1197 D1)."],
+  [2, "Dispatch Ctrl+Z and Ctrl+Y to the desktop outside the native text field for Sheet undo and redo (LLP 1197 D1)."],
+  [1, "Expose Ctrl+F to desktop key handlers so Files and Chat can focus their search fields (LLP 1197 D1)."],
+  [8, "Offer Ctrl+S to the Windows document host after text service dispatch (LLP 1197 D2, D6)."],
+  [41, "Read a bounded text preview with the Windows folder worker and keep file keys separate from navigation (LLP 1197 D1)."],
+  [14, "Identify the bound field and required assignment order in Windows input diagnostics (LLP 1197 D2)."],
+  [60, "Project the current document title into each Windows display caption and coalesce changes on its window thread (LLP 1197 D1)."],
 ]
 
 [[piece]]
@@ -4063,6 +4073,7 @@ grow = [
   [17, "Target a secondary press at a visible enabled desktop control without firing its primary action (LLP 1197 D1)."],
   [122, "Resolve one flat desktop shortcut menu per window and reject a changed or reused choice (LLP 1197 D1)."],
   [2, "Keep the held modifiers and repeat bit through desktop key dispatch (LLP 1197 D1, LLP 1231 D10)."],
+  [5, "Recognize the five play, pause and track key names in desktop button shortcuts (LLP 1231 D10)."],
 ]
 
 [[piece]]

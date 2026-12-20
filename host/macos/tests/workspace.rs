@@ -202,6 +202,7 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
             include_str!("../swift/IdentifiedView.swift"),
             include_str!("../swift/Borders.swift"),
             include_str!("../swift/Controls.swift"),
+            include_str!("../swift/TabStrip.swift"),
             include_str!("../swift/WorkspaceRules.swift"),
             &scroll_links,
             include_str!("../swift/Scroll.swift"),
@@ -225,8 +226,12 @@ fn appkit_hot_path_layer_placement_keys_and_scroll_extent_parity() {
             exact_scene::SHADOW_SWIFT,
             &format!("let shadowWire = {wire:?}, layeredWire = {layered:?}"),
             &format!(
-                "let macDisplayNoneMask: UInt32 = {}",
-                exact_scene::state::DISPLAYNONE
+                "let macDisplayNoneMask: UInt32 = {}\n\
+                 let macSelectedMask: UInt32 = {}\n\
+                 let macCheckedMask: UInt32 = {}",
+                exact_scene::state::DISPLAYNONE,
+                exact_scene::state::SELECTED,
+                exact_scene::state::CHECKED
             ),
             include_str!("HiddenViews.swift"),
             include_str!("HotPathReuse.swift"),

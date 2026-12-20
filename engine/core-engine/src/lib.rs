@@ -1269,7 +1269,7 @@ where
             return Ok(None);
         }
         if ROUTES {
-            self.expire_inspector();
+            self.expire_placements();
         }
         #[cfg(exact_native)]
         let moved = self

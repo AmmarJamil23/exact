@@ -2,24 +2,26 @@
 use exact_plan::{Plan, Value};
 use exact_windows::{Answer, Calls, Script, Sources};
 
-pub struct Document {
+pub struct Document<const FIELD: bool> {
     text: String,
     script: Script,
 }
 
-impl Document {
+impl<const FIELD: bool> Document<FIELD> {
     pub fn new(plan: &Plan, text: String) -> Result<Self, String> {
         let script = Script::verified(plan, super::MODULE.to_vec(), &[super::INPUT.into()])?;
         Ok(Self { text, script })
     }
 }
 
-impl Sources for Document {
+impl<const FIELD: bool> Sources for Document<FIELD> {
+    #[cfg(feature = "fields")]
+    const SINGLE_INPUT: bool = FIELD;
     const NAMES: &'static [&'static str] = &[super::INPUT, super::EXPORT];
     const MANIFEST: Option<&'static str> = Some(super::MANIFEST);
 }
 
-impl Calls for Document {
+impl<const FIELD: bool> Calls for Document<FIELD> {
     fn call(&mut self, name: &str, args: &[Value], answer: Answer) {
         match name {
             super::INPUT if args.is_empty() => answer.give(Ok(Value::str(&self.text))),

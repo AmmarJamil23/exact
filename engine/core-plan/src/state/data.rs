@@ -14,15 +14,28 @@ pub(super) struct Baked {
 }
 
 impl Baked {
+    fn decode(state: &State, index: usize) -> Value {
+        let plan = state.plan.as_ref().expect("mounted plan");
+        Value::from_bytes(plan.bytes(plan.resources[index].initial)).expect("validated at mount")
+    }
+
     pub(super) fn read(&self, state: &State, index: usize, expression: bool) -> &Value {
         if expression {
             self.kept.set(true);
         }
-        self.decoded.get_or_init(|| {
-            let plan = state.plan.as_ref().expect("mounted plan");
-            Value::from_bytes(plan.bytes(plan.resources[index].initial))
-                .expect("validated at mount")
-        })
+        self.decoded.get_or_init(|| Self::decode(state, index))
+    }
+
+    fn matches(&self, state: &State, index: usize, value: &Value) -> bool {
+        let decoded;
+        let base = match self.decoded.get() {
+            Some(cached) => cached,
+            None => {
+                decoded = Self::decode(state, index);
+                &decoded
+            }
+        };
+        exact_core_eval::equivalent(base, value)
     }
 
     fn release(&mut self, slot: &mut Value) {
@@ -54,7 +67,7 @@ impl State {
     // An equal write, including a revert in the same turn, keeps the cell empty.
     pub(super) fn resource_write(&self, i: usize, value: Value) -> Value {
         match self.released_baked(i) {
-            Some(b) if exact_core_eval::equivalent(b.read(self, i, false), &value) => Value::Unit,
+            Some(b) if b.matches(self, i, &value) => Value::Unit,
             _ => value,
         }
     }
@@ -151,6 +164,24 @@ pub(super) fn mutation_cell(start: usize, index: usize, failed: bool) -> usize {
     start + index * 2 + usize::from(failed)
 }
 
+fn stage_cell(
+    state: &State,
+    turn: &mut Turn<'_>,
+    candidate: &mut Candidate<Value>,
+    affected: &mut BTreeSet<usize>,
+    index: usize,
+    value: Value,
+) -> Result<(), CoreFault> {
+    candidate.stage(
+        &state.graph,
+        turn,
+        index,
+        value,
+        affected,
+        exact_core_eval::equivalent,
+    )
+}
+
 pub(super) fn stage_mutations(
     state: &State,
     turn: &mut Turn<'_>,
@@ -163,14 +194,8 @@ pub(super) fn stage_mutations(
             (false, Value::Bool(*pending)),
             (true, exact_core_data::Failure::option(failure.as_ref())),
         ] {
-            candidate.stage(
-                &state.graph,
-                turn,
-                mutation_cell(state.mutation_start, *index, is_failed),
-                value,
-                affected,
-                exact_core_eval::equivalent,
-            )?;
+            let cell = mutation_cell(state.mutation_start, *index, is_failed);
+            stage_cell(state, turn, candidate, affected, cell, value)?;
         }
     }
     Ok(())
@@ -275,13 +300,13 @@ pub(super) fn stage_flags(
     current: bool,
 ) -> Result<(), CoreFault> {
     for (part, value) in [(Pending, pending), (Failed, failed), (Current, current)] {
-        candidate.stage(
-            &state.graph,
+        stage_cell(
+            state,
             turn,
+            candidate,
+            affected,
             cell(plan, resource, part),
             Value::Bool(value),
-            affected,
-            exact_core_eval::equivalent,
         )?;
     }
     Ok(())
@@ -297,6 +322,7 @@ pub(super) fn stage_question<const SELECT: u32>(
     question: &Question,
 ) -> Result<(), CoreFault> {
     let data = state.data.as_ref().ok_or(CoreFault::InvalidPlan)?;
+    let current = data.question_current(resource, question);
     stage_flags(
         plan,
         state,
@@ -306,31 +332,21 @@ pub(super) fn stage_question<const SELECT: u32>(
         resource,
         question.pending(),
         question.failed(),
-        data.question_current(resource, question),
+        current,
     )?;
-    let mut stage = |index, value| {
-        candidate.stage(
-            &state.graph,
-            turn,
-            index,
-            value,
-            affected,
-            exact_core_eval::equivalent,
-        )
-    };
     if let Some(flags) = tail_flags::<SELECT>(question) {
         let start = data.cell(resource, ResourcePart::HasMore);
         for (offset, value) in flags.into_iter().enumerate() {
-            stage(start + offset, value)?;
+            stage_cell(state, turn, candidate, affected, start + offset, value)?;
         }
     }
     if let Some(index) = state.failure_cell(resource) {
-        let cause = data.cause(resource, question);
-        stage(index, exact_core_data::Failure::option(cause))?;
+        let cause = exact_core_data::Failure::option(data.cause(resource, question));
+        stage_cell(state, turn, candidate, affected, index, cause)?;
     }
     let value = match question {
-        Question::Sample(value) | Question::Baked { value, .. } | Question::Unmount(value) => {
-            Some(value.clone())
+        Question::Sample(v) | Question::Baked { value: v, .. } | Question::Unmount(v) => {
+            Some(v.clone())
         }
         Question::Ask { args, .. } if !data.is_current(resource) => state
             .kept_seed
@@ -340,7 +356,14 @@ pub(super) fn stage_question<const SELECT: u32>(
     };
     if let Some(value) = value {
         let next = state.resource_write(resource, value);
-        stage(cell(plan, resource, ResourcePart::Value), next)?;
+        stage_cell(
+            state,
+            turn,
+            candidate,
+            affected,
+            cell(plan, resource, ResourcePart::Value),
+            next,
+        )?;
     }
     if question.list_changed() {
         let index = cell(plan, resource, ResourcePart::Value);
@@ -359,7 +382,7 @@ pub(super) fn stage_question<const SELECT: u32>(
             }
         }
         let turn_value = Value::Bool(state.graph.slots[index].value != Value::Bool(true));
-        stage(index, turn_value)?;
+        stage_cell(state, turn, candidate, affected, index, turn_value)?;
     }
     Ok(())
 }
@@ -386,23 +409,18 @@ pub(super) fn stage_reply(
         current,
     )?;
     if let Some(index) = state.failure_cell(resource) {
-        candidate.stage(
-            &state.graph,
-            turn,
-            index,
-            exact_core_data::Failure::option(answer.as_ref().err()),
-            affected,
-            exact_core_eval::equivalent,
-        )?;
+        let cause = exact_core_data::Failure::option(answer.as_ref().err());
+        stage_cell(state, turn, candidate, affected, index, cause)?;
     }
     if let Ok(value) = answer {
-        candidate.stage(
-            &state.graph,
+        let next = state.resource_write(resource, value);
+        stage_cell(
+            state,
             turn,
-            cell(plan, resource, ResourcePart::Value),
-            state.resource_write(resource, value),
+            candidate,
             affected,
-            exact_core_eval::equivalent,
+            cell(plan, resource, ResourcePart::Value),
+            next,
         )?;
     }
     Ok(())
@@ -422,56 +440,40 @@ impl<const SELECT: u32> Session<true, SELECT> {
     #[cfg(debug_assertions)]
     #[doc(hidden)]
     pub fn retained_work(&self) -> Option<String> {
-        self.state
-            .as_ref()?
-            .data
-            .as_ref()
-            .map(|d| d.retained_work())
+        self.data().map(|d| d.retained_work())
     }
 
     /// Member record reads and reply writes at this family, including projections.
     #[cfg(debug_assertions)]
     pub fn member_work(&self, family: usize) -> Option<(usize, usize)> {
-        self.state.as_ref()?.data.as_ref()?.member_work(family)
+        self.data()?.member_work(family)
     }
 
     /// The aggregate recorded by a successful member call, while no member is failed.
     pub fn member_call_write(&self, family: usize) -> Option<&Value> {
-        let data = self.state.as_ref()?.data.as_ref()?;
-        if data.failed_family(family) {
-            return None;
-        }
-        data.aggregate(family, None)
+        let data = self.data()?;
+        (!data.failed_family(family)).then(|| data.aggregate(family, None))?
     }
 
     /// The canonical asked arguments currently held for root resource `index`, if any.
     pub fn resource_asked(&self, index: usize) -> Option<&[Value]> {
-        self.state.as_ref()?.data.as_ref()?.resource_asked(index)
+        self.data()?.resource_asked(index)
     }
     pub fn work_state(&self, cap: Capability) -> TicketState {
-        self.state
-            .as_ref()
-            .and_then(|state| state.data.as_ref())
-            .map_or(TicketState::Unknown, |data| data.state(cap))
+        self.data().map_or(TicketState::Unknown, |d| d.state(cap))
     }
 
     pub fn take_calls(&mut self) -> Vec<Issued> {
-        self.state
-            .as_mut()
-            .and_then(|state| state.data.as_mut())
-            .map_or_else(Vec::new, |data| data.take_calls())
+        self.data_mut().map_or_else(Vec::new, |d| d.take_calls())
     }
 
     pub fn take_http(&mut self) -> Vec<IssuedHttp> {
-        self.state
-            .as_mut()
-            .and_then(|state| state.data.as_mut())
-            .map_or_else(Vec::new, |data| data.take_http())
+        self.data_mut().map_or_else(Vec::new, |d| d.take_http())
     }
 
     /// The target of a live capability, from its issuing record.
     pub fn work_target(&self, cap: Capability) -> Option<exact_core_data::Target> {
-        self.state.as_ref()?.data.as_ref()?.target(cap)
+        self.data()?.target(cap)
     }
 
     /// Resolve the source and any single resource in the issuing session.
@@ -487,28 +489,24 @@ impl<const SELECT: u32> Session<true, SELECT> {
     }
 
     pub fn is_http(&self, cap: Capability) -> bool {
-        let data = self.state.as_ref().and_then(|state| state.data.as_ref());
-        data.zip(self.work_target(cap))
-            .is_some_and(|(data, target)| data.is_http(target))
+        self.data()
+            .zip(self.work_target(cap))
+            .is_some_and(|(d, t)| d.is_http(t))
     }
 
     pub fn take_cancelled(&mut self) -> Vec<u64> {
-        self.state
-            .as_mut()
-            .and_then(|state| state.data.as_mut())
-            .map_or_else(Vec::new, |data| data.take_cancelled())
+        self.data_mut()
+            .map_or_else(Vec::new, |d| d.take_cancelled())
     }
 
     pub fn work_events(&mut self) -> Events {
-        self.state
-            .as_mut()
-            .and_then(|state| state.data.as_mut())
-            .map_or_else(Events::default, |data| data.take_events())
+        self.data_mut()
+            .map_or_else(Events::default, |d| d.take_events())
     }
 
     /// The result type from the issuing record of a live app call.
     pub fn call_type(&self, cap: Capability) -> Option<exact_plan::TypesId> {
-        let data = self.state.as_ref()?.data.as_ref()?;
+        let data = self.data()?;
         let target = data.target(cap)?;
         (!data.is_http(target)).then(|| data.reply_type(&self.plan, target))
     }
@@ -516,17 +514,12 @@ impl<const SELECT: u32> Session<true, SELECT> {
     /// A live module call can fill only the space left by the retained pages.
     #[inline]
     pub fn call_page_budget(&self, cap: Capability) -> Option<(u64, usize)> {
-        if SELECT & crate::PAGINATED == 0 {
-            return None;
-        }
-        self.state.as_ref()?.data.as_ref()?.page_budget(cap)
+        (SELECT & crate::PAGINATED != 0).then(|| self.data()?.page_budget(cap))?
     }
 
     /// Waiting sends exclude the in-flight head.
     pub fn queued(&self, index: usize) -> usize {
-        self.state
-            .as_ref()
-            .and_then(|s| s.data.as_ref())
+        self.data()
             .filter(|_| index < self.plan.mutations.len())
             .map_or(0, |d| d.waiting(index))
     }
@@ -697,12 +690,16 @@ impl<const SELECT: u32> Session<true, SELECT> {
 }
 
 impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
+    fn data(&self) -> Option<&dyn exact_core_data::Book> {
+        DATA.then(|| self.state.as_ref()?.data.as_deref()).flatten()
+    }
+    fn data_mut(&mut self) -> Option<&mut dyn exact_core_data::Book> {
+        DATA.then(|| self.state.as_mut()?.data.as_deref_mut())
+            .flatten()
+    }
     /// Whether root resource `index` currently holds a live-confirmed answer (`current(r)`).
     pub fn is_resource_current(&self, index: usize) -> bool {
-        self.state
-            .as_ref()
-            .and_then(|s| s.data.as_ref())
-            .is_some_and(|d| d.is_current(index))
+        self.data().is_some_and(|d| d.is_current(index))
     }
 
     pub fn resource_value(&self, index: usize) -> Option<&Value> {
@@ -765,11 +762,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// First deadline that can run application work during a seek.
     pub fn task_due(&self, live: bool) -> Option<(f64, crate::Due)> {
         let state = self.state.as_ref()?;
-        let data = if DATA {
-            state.data.as_ref().and_then(|d| d.due())
-        } else {
-            None
-        };
+        let data = self.data().and_then(|d| d.due());
         let timer = if const { SELECT & crate::TIMERS != 0 } {
             timers::due(
                 &state.timers,
@@ -882,31 +875,30 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     /// Mark a mutation's queued head as deferred (stalled) or ready again.
     pub fn defer_due_mutation(&mut self, index: usize, deferred: bool) -> bool {
-        if !DATA {
-            return false;
-        }
-        self.state
-            .as_mut()
-            .and_then(|s| s.data.as_mut())
+        self.data_mut()
             .is_some_and(|book| book.defer(index, deferred))
     }
 
     /// Snapshot of root slots, derives, and resources used to detect whether a
     /// standing commit changed state since a stalled queue head refused.
     pub fn queue_stall_basis(&self) -> Vec<Value> {
-        let mut basis = Vec::new();
-        for (i, slot) in self.plan.slots.iter().enumerate() {
-            if slot.owner.is_none() {
-                if let Some(v) = self.slot(SlotsId(i as u32)) {
-                    basis.push(v.clone());
-                }
-            }
-        }
-        for i in 0..self.plan.derives.len() {
-            if let Some(v) = self.derive(exact_plan::DerivesId(i as u32)) {
-                basis.push(v.clone());
-            }
-        }
+        let mut basis = Vec::with_capacity(
+            self.plan.slots.len()
+                + self.plan.derives.len()
+                + if DATA { self.plan.resources.len() } else { 0 },
+        );
+        basis.extend(
+            self.plan
+                .slots
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| slot.owner.is_none())
+                .filter_map(|(i, _)| self.slot(SlotsId(i as u32)).cloned()),
+        );
+        basis.extend(
+            (0..self.plan.derives.len())
+                .filter_map(|i| self.derive(exact_plan::DerivesId(i as u32)).cloned()),
+        );
         if DATA {
             basis.extend(
                 (0..self.plan.resources.len()).filter_map(|i| self.resource_value(i).cloned()),
@@ -931,19 +923,17 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 timers::step(self, index, live, cutoff)
             }
             crate::Due::Poll(index) if DATA => {
-                let (old_key, now_ms, resource) = {
+                let (old_key, resource) = {
                     let state = self.state.as_mut().ok_or(ActionError::MissingRouter)?;
                     let old_key = state.change_key;
-                    let now_ms = self.now_ms;
                     let resource = state
                         .data
                         .as_mut()
-                        .and_then(|d| d.step_poll(index, &self.plan, now_ms, at, live, cutoff))
+                        .and_then(|d| d.step_poll(index, &self.plan, self.now_ms, at, live, cutoff))
                         .ok_or(ActionError::MissingRouter)?;
                     state.change_key = Some(at);
-                    (old_key, now_ms, resource)
+                    (old_key, resource)
                 };
-                let _ = now_ms;
                 let res = self.settle(
                     &Context::default(),
                     |_, _| {
@@ -973,13 +963,30 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     /// Drained work events for turn records; empty on products without data links.
     pub fn take_work_events(&mut self) -> Events {
-        if DATA {
-            self.state
-                .as_mut()
-                .and_then(|s| s.data.as_mut())
-                .map_or_else(Events::default, |d| d.take_events())
-        } else {
-            Events::default()
-        }
+        self.data_mut()
+            .map_or_else(Events::default, |d| d.take_events())
     }
+}
+
+#[test]
+fn equal_resource_writes_leave_the_baked_value_released() {
+    use exact_plan::{builder::PlanBuilder, ResourcesId};
+    let source =
+        "component App\n  resource label = read() as shape string\n  view\n    text \"Ready\"\n";
+    let mut builder = PlanBuilder::from_plan(contract::compile(source).unwrap());
+    let value = Value::str(&"hello".repeat(512));
+    builder.set_resource_initial(ResourcesId(0), &value);
+    builder.set_resource_initial_args(ResourcesId(0), &[]);
+    let mut session = crate::boot(
+        &builder.finish().unwrap(),
+        7,
+        Constraints::new(20480, 40960),
+    )
+    .unwrap();
+    session.visit_baked(|_, _, v| assert_eq!(v, &value));
+    let state = session.state.as_ref().unwrap();
+    let baked = state.released_baked(0).unwrap();
+    assert_eq!(state.resource_write(0, value.clone()), Value::Unit);
+    assert!(baked.decoded.get().is_none());
+    assert_eq!(state.resource_cell(0), &value);
 }

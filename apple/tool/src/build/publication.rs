@@ -428,6 +428,7 @@ pub(super) fn record_product(
     bundle: PathBuf,
     executable: PathBuf,
     identifier: String,
+    device: Option<exact_apple_stamp::plist::Entitlements>,
 ) -> Result<Product> {
     let executable_bytes = fs::metadata(&executable).map_err(|e| e.to_string())?.len();
     let ledger = ledger::of_bundle(&out.join("link.map"), &bundle, &executable)?;
@@ -446,9 +447,22 @@ pub(super) fn record_product(
         executable_bytes,
         ledger,
     };
+    let mut receipt = serde_json::to_value(&product).unwrap();
+    receipt["signed"] = device.is_none().into();
+    if let Some(entitlements) = device {
+        let nested_code =
+            exact_apple_stamp::stamp::nested_code(&product.bundle).map_err(|e| e.message)?;
+        fs::write(out.join("entitlements.plist"), entitlements.plist(false))
+            .map_err(|e| e.to_string())?;
+        receipt["signing_inputs"] = serde_json::to_value(exact_apple_stamp::stamp::SigningInputs {
+            entitlements,
+            nested_code,
+        })
+        .unwrap();
+    }
     fs::write(
         out.join("product.json"),
-        serde_json::to_vec_pretty(&product).unwrap(),
+        serde_json::to_vec_pretty(&receipt).unwrap(),
     )
     .map_err(|e| e.to_string())?;
     Ok(product)
@@ -619,11 +633,11 @@ pub(super) fn finalize_bundle(
     executable: PathBuf,
     identifier: String,
     plist: &str,
-    simulator: bool,
+    device: Option<exact_apple_stamp::plist::Entitlements>,
 ) -> Result<Product> {
     crate::run("xcrun", &["strip".into(), executable.display().to_string()])?;
     fs::write(bundle.join("Info.plist"), plist).map_err(|e| e.to_string())?;
-    if simulator {
+    if device.is_none() {
         native_views::sign_frameworks(&bundle, "-", false)?;
         crate::run(
             "/usr/bin/codesign",
@@ -635,5 +649,5 @@ pub(super) fn finalize_bundle(
             ],
         )?;
     }
-    record_product(out, bundle, executable, identifier)
+    record_product(out, bundle, executable, identifier, device)
 }

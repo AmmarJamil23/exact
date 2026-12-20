@@ -6,6 +6,62 @@ const CLIENT: &str = "EXACT_TEST_REVIEW_BUTTON";
 #[cfg(feature = "documents")]
 #[test]
 #[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_save_retries_a_locked_note_without_closing() -> Result<()> {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Walk.md");
+    std::fs::write(&path, "").unwrap();
+    reflow::run(
+        include_str!("../../../../../apps/notes/document/app.contract"),
+        Trial::Save(&path),
+    )
+}
+
+#[cfg(feature = "documents")]
+pub(super) unsafe fn check_save(
+    window: &Window,
+    events: &Receiver<Event>,
+    form: &mut Form,
+    mut saves: save::Saves,
+    path: &std::path::Path,
+) -> Result<()> {
+    use std::{fs, os::windows::fs::OpenOptionsExt};
+    let reader = fs::File::options()
+        .read(true)
+        .share_mode(windows::Win32::Storage::FileSystem::FILE_SHARE_READ.0)
+        .open(path)
+        .unwrap();
+    window.activate(0);
+    let note = &window.children().fields[0];
+    let mut save = |ch: char| -> Result<()> {
+        note.handle(window, WM_CHAR, WPARAM(ch as usize), LPARAM(1))?;
+        reflow::press_key(window, note, VK_S, true, false, 1)?;
+        reflow::press_key(window, note, VK_S, true, false, 0x40000002)?;
+        let mut input = events.try_iter().filter(|e| !matches!(e, Event::Paint(_)));
+        let Some(Event::Edit(edit)) = input.next() else {
+            panic!("missing edit")
+        };
+        form.edit(edit).unwrap();
+        saves.changed();
+        assert!(matches!(input.next(), Some(Event::Save)), "missing save");
+        saves.write(form, false);
+        assert!(saves.wait().is_none());
+        assert!(input.next().is_none(), "held shortcut saved twice");
+        Ok(())
+    };
+    save('A')?;
+    assert_eq!(fs::read(path).unwrap(), b"");
+    drop(reader);
+    save('B')?;
+    assert_eq!(fs::read(path).unwrap(), b"AB");
+    saves.changed();
+    assert!(saves.wait().is_some(), "autosave stayed disabled");
+    assert_eq!(GetFocus(), note.hwnd);
+    Ok(())
+}
+
+#[cfg(feature = "documents")]
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
 fn seeded_find_wraps_in_both_directions_without_editing() -> Result<()> {
     let source = include_str!("../../letter.contract")
         .replace("textarea value", r#"textarea markup="markdown" value"#)
@@ -181,7 +237,7 @@ pub(super) unsafe fn check_submit(
                     form.press(button, displayed).unwrap();
                     count += 1;
                 }
-                Event::Back | Event::Close => panic!("unexpected navigation during submit"),
+                _ => panic!("unexpected form action during submit"),
             }
         }
         count
@@ -453,6 +509,114 @@ fn seeded_drag_ends_where_the_button_lifts() -> Result<()> {
         .replace("Weekend plans", "red green blue")
         .replace("A walk by the river?", "red green blue");
     reflow::run(&source, Trial::Drag)
+}
+
+pub(super) unsafe fn check_drag(window: &Window, index: usize) -> Result<()> {
+    use exact_windows_editor::tsf::Motion;
+    let field = &window.children().fields[index];
+    let hwnd = field.hwnd;
+    let mut area = RECT::default();
+    GetClientRect(hwnd, &mut area)?;
+    let horizontal = index == 0;
+    let edge = if horizontal { area.right } else { area.bottom };
+    let pointer = |msg, along: i32| {
+        let (x, y) = if horizontal {
+            (along, area.bottom / 2)
+        } else {
+            (0, along)
+        };
+        let point = LPARAM((y as isize) << 16 | x as u16 as isize);
+        field.handle(window, msg, WPARAM(usize::from(msg != WM_LBUTTONUP)), point)
+    };
+    let selection = || field.store().selection();
+    let timer = || {
+        let start = std::time::Instant::now();
+        let mut msg = MSG::default();
+        while !PeekMessageW(&mut msg, Some(hwnd), WM_TIMER, WM_TIMER, PM_REMOVE).as_bool() {
+            assert!(start.elapsed().as_secs() < 2, "drag stopped at the edge");
+            MsgWaitForMultipleObjectsEx(None, 100, QS_TIMER, MWMO_INPUTAVAILABLE);
+        }
+        msg
+    };
+    let tick = |msg: MSG| {
+        DispatchMessageW(&msg);
+    };
+    let outside = edge + 30;
+    if !horizontal {
+        let store = field.store();
+        store.navigate(Motion::Home, false)?;
+        for _ in 0..50 {
+            store.navigate(Motion::ParagraphDown, false)?;
+        }
+    }
+    pointer(WM_LBUTTONDOWN, edge - 16)?;
+    assert_eq!(GetCapture(), hwnd);
+    pointer(WM_MOUSEMOVE, -30)?;
+    let first = selection();
+    let stale = timer();
+    tick(stale);
+    let second = selection();
+    assert_eq!(first.end, second.end);
+    assert!(second.start < first.start);
+    pointer(WM_LBUTTONUP, -30)?;
+    assert_ne!(GetCapture(), hwnd);
+    tick(stale);
+    assert_eq!(selection(), second);
+
+    if horizontal {
+        field.store().navigate(Motion::Home, false)?;
+    }
+    pointer(WM_LBUTTONDOWN, 20)?;
+    pointer(WM_MOUSEMOVE, outside)?;
+    let first = selection();
+    for _ in 0..50 {
+        pointer(WM_MOUSEMOVE, outside)?;
+    }
+    assert_eq!(selection(), first, "pointer rate changed the scroll speed");
+    tick(stale);
+    assert_eq!(selection(), first, "old tick advanced the new drag");
+    tick(timer());
+    let second = selection();
+    assert_eq!(first.start, second.start);
+    assert!(second.end > first.end);
+    let queued = timer();
+    pointer(WM_LBUTTONUP, 20)?;
+    assert_ne!(GetCapture(), hwnd);
+    let released = selection();
+    assert_ne!(released, second);
+    tick(queued);
+    assert_eq!(selection(), released, "scroll continued after release");
+
+    pointer(WM_LBUTTONDOWN, 20)?;
+    pointer(WM_MOUSEMOVE, outside)?;
+    let queued = timer();
+    pointer(WM_MOUSEMOVE, 20)?;
+    let inside = selection();
+    tick(queued);
+    assert_eq!(selection(), inside, "scroll continued inside");
+
+    pointer(WM_MOUSEMOVE, outside)?;
+    let queued = timer();
+    SetCapture(window.hwnd);
+    assert_eq!(GetCapture(), window.hwnd);
+    let before = selection();
+    tick(queued);
+    assert_eq!(selection(), before);
+    ReleaseCapture()?;
+    pointer(WM_LBUTTONDOWN, 20)?;
+    pointer(WM_MOUSEMOVE, outside)?;
+    let queued = timer();
+    pointer(WM_CANCELMODE, 0)?;
+    assert_ne!(GetCapture(), hwnd);
+    let before = selection();
+    tick(queued);
+    assert_eq!(selection(), before);
+    pointer(WM_LBUTTONDOWN, 20)?;
+    pointer(WM_MOUSEMOVE, outside)?;
+    window.activate(if index == 1 { 0 } else { 1 });
+    assert_ne!(GetCapture(), hwnd, "drag survived a focus switch");
+    window.activate(index);
+    Ok(())
 }
 
 // Use two completed UI Automation requests. Neither changes the text.

@@ -183,6 +183,22 @@ fn seeded_path_build_uses_manifest_identity_in_the_receipt_and_plist() {
                 );
             }
             assert_eq!(product["identifier"], id);
+            let out = bundle.parent().unwrap();
+            let receipt: serde_json::Value =
+                serde_json::from_slice(&fs::read(out.join("product.json")).unwrap()).unwrap();
+            assert_eq!(receipt["signed"], target == "simulator");
+            if target == "device" {
+                let inputs = &receipt["signing_inputs"];
+                assert_eq!(inputs["nested_code"], serde_json::json!([]));
+                assert_eq!(
+                    inputs["entitlements"]["application-identifier"],
+                    format!("$(AppIdentifierPrefix){id}")
+                );
+                assert!(inputs["entitlements"]
+                    .get("keychain-access-groups")
+                    .is_none());
+                assert!(out.join("entitlements.plist").is_file());
+            }
         }
         manifest["host"]["ios"] =
             serde_json::json!({"bundleId":"org.example.2048-ios","buildNumber":"23"});

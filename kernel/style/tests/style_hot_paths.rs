@@ -631,3 +631,52 @@ fn toggling_the_only_prop_reuses_its_slot() {
     });
     assert_eq!(allocs, 0);
 }
+
+#[test]
+fn corner_outline_allocates_only_the_path() {
+    use exact_kernel_style::corner::{outline, CornerShape};
+    let (path, count, _, _) = measure(|| {
+        let shape =
+            CornerShape::check("squircle -exact-continuous SUPERELLIPSE(1.5) notch").unwrap();
+        outline((0., 0., 400., 400.), [(120., 110.); 4], &shape)
+    });
+    assert_eq!(path.0.len(), 97 + 73 + 97 + 3 + 1);
+    assert_eq!(count, 1);
+    assert_eq!(path.0.capacity(), path.0.len());
+}
+
+#[test]
+fn interpolated_gradients_allocate_the_ramp_and_spill_after_eight_stops() {
+    use exact_kernel_style::gradient::BackgroundImage;
+    for n in [8, 9] {
+        let colors = ["#f00", "#00f"]
+            .into_iter()
+            .cycle()
+            .take(n)
+            .collect::<Vec<_>>();
+        let image =
+            BackgroundImage::check(&format!("linear-gradient(in oklab, {})", colors.join(", ")))
+                .unwrap();
+        let g = &image.layers()[0];
+        let (ramp, count, _, _) = measure(|| g.resolved(false));
+        assert_eq!(ramp.len(), 1 + 16 * (n - 1));
+        assert_eq!(ramp[0].0, 0.);
+        assert_eq!(ramp.last().unwrap().0, 1.);
+        assert_eq!(count, if n == 8 { 1 } else { 2 });
+        assert_eq!(ramp.capacity(), ramp.len());
+    }
+}
+
+#[test]
+fn filter_lists_write_each_css_string_in_one_allocation() {
+    use exact_kernel_style::style::{link_backdrop_filter, BackdropFilter};
+    use exact_kernel_style::svg::filter::FilterList;
+    link_backdrop_filter();
+    let (backdrop, parse_count, _, _) =
+        measure(|| BackdropFilter::check("BLUR(2px) Saturate(50%)").unwrap());
+    let svg = FilterList::parse("DROP-shadow(1px 2px 3px) BLUR(2px)").unwrap();
+    let (css, count, _, _) = measure(|| (backdrop.css(), svg.css()));
+    assert_eq!(css.0, "blur(2px) saturate(0.5)");
+    assert_eq!(css.1, "drop-shadow(1px 2px 3px) blur(2px)");
+    assert_eq!((parse_count, count), (1, 2));
+}

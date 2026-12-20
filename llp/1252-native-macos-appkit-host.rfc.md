@@ -925,6 +925,14 @@ keeps the locations removed by Back until a new branch or tab replaces them
 
 #### Pointer input on boxes and buttons
 
+Test siblings in reverse paint order, including ties. A disabled button
+absorbs a click without taking focus, firing a press or starting a window
+drag. An explicit pointer opt-out skips the button but lets a child opt
+back in. Skip an inert box and its native children. Keep a native tab
+strip mounted with its selection intact while it is inert.
+`appkit_hot_path_layer_placement_keys_and_scroll_extent_parity` checks
+overlapping buttons and a tab strip as their ancestors change state.
+
 Start a window hit at the top of the AppKit view hierarchy in window coordinates. A toolbar can take the point before the next scene moves the underlying control. Use a hit for hover, cursor, context menus, pointer capture or text drops only when it belongs to the active viewport. An uncovered control can accept input inside additional safe-area padding. A safe-area rectangle cannot decide which view owns the point.
 
 When the window loses key status, end the drag and the hover independently. Send one leave to the live hover owner and clear the local cursor without setting the cursor in another window. Ignore late motion and cursor updates while inactive. The pointer exercises check the leave count and the next entry after reactivation.

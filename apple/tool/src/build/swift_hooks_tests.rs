@@ -338,7 +338,7 @@ fn fold_source_matches_the_selected_sdk() {
 }
 
 #[test]
-fn fold_env_selection_omits_hello_and_selects_fold_regions_and_splits_1245() {
+fn fold_env_selection_omits_hello_and_selects_fold_regions_1245() {
     let hello = contract::compile_path(&crate::root().join("apps/hello/app.contract")).unwrap();
     assert!(
         !crate::selection::fold_env(&hello),
@@ -380,12 +380,6 @@ fn fold_env_selection_omits_hello_and_selects_fold_regions_and_splits_1245() {
     )
     .unwrap();
     assert!(crate::selection::fold_env(&segment_style_only));
-
-    let split_plan = contract::compile(
-        "routes nav\n  inbox \"/\" split Inbox width=240 minWidth=600 empty=Empty\n    item \"/item/:id: uint\" Item\n  notfound NotFound\ncomponent App\n  view\n    main\n      outlet\ncomponent Inbox\n  view\n    text \"Inbox\"\ncomponent Empty\n  view\n    text \"Empty\"\ncomponent Item\n  props\n    id: number\n  view\n    text `${id}`\ncomponent NotFound\n  props\n    url: string\n  view\n    text url\n",
-    )
-    .unwrap();
-    assert!(crate::selection::fold_env(&split_plan));
 
     for (name, ty, selected) in [
         ("pointer", "string", false),

@@ -16,7 +16,7 @@ each `apple/` directory compile for iOS and macOS.
 ```sh
 exact build ios --sdk simulator
 exact build macos --release
-exact build ios --profile app-drop
+exact build ios --profile app-drop --unsigned
 ```
 
 For web, run `bun install --ignore-scripts --frozen-lockfile` and

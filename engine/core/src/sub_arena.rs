@@ -1,7 +1,10 @@
 //! Opt-in quota- and capability-isolated sub-arenas inside a host `CoreSession`
 //! (`LLP 1210.000` D1–D2, `LLP 1222.000` D1). Adds zero bytes to `CoreSession` when unused (`P9`).
 
-use crate::{slot::PagedColumn, CoreFault, CoreSession, CoreVerdict, SlotId, Turn};
+use crate::{
+    slot::{PagedColumn, RemovedPages},
+    CoreFault, CoreSession, CoreVerdict, SlotId, Turn,
+};
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 
 /// Stable identity of an isolated sub-arena anchored inside a host `CoreSession`.
@@ -368,6 +371,7 @@ impl SubArenaTable {
         let before = entry.slots.len();
         let next_epoch = session.reader().epoch().saturating_add(1);
         let mut undo = core::mem::take(&mut self.undo_scratch);
+        let mut removed = RemovedPages::default();
         let result = session.turn(|turn| {
             let mut scoped = SubArenaTurn {
                 table: self,
@@ -375,28 +379,35 @@ impl SubArenaTable {
                 arena,
                 next_epoch,
                 undo: &mut undo,
+                removed: &mut removed,
             };
             action(&mut scoped)
         });
-        if result.is_err() {
-            self.rollback(&mut undo);
-        } else if !undo.is_empty() {
-            undo.clear();
+        if result.is_err() || !undo.is_empty() {
+            if result.is_err() {
+                self.rollback(&mut undo, &mut removed);
+                Self::trim_buffer(&mut self.quarantined);
+            }
             let slots = &mut self.arenas.get_mut(&arena).unwrap().slots;
             self.live_slots = self.live_slots - before + slots.len();
-            if slots.is_empty() && slots.capacity() > 16 {
-                *slots = Vec::new();
-            } else if slots.capacity() > 64 && slots.len() * 4 <= slots.capacity() {
-                slots.shrink_to(16);
-            }
-            if self.live_slots == 0 {
-                self.slot_usage = PagedColumn::default();
-            }
+            Self::trim_buffer(slots);
+            // Rollback needs the original pages until it restores every removed slot.
+            removed.drain(|page| self.slot_usage.drop_empty_page(page));
+            self.slot_usage.rows.trim();
+            undo.clear();
+            undo.shrink_to(if self.live_slots == 0 { 0 } else { 16 });
         }
-        undo.shrink_to(64);
         self.undo_scratch = undo;
         self.debug_assert_ledger_consistent();
         result
+    }
+
+    fn trim_buffer<T>(items: &mut Vec<T>) {
+        if items.is_empty() && items.capacity() > 16 {
+            *items = Vec::new();
+        } else if items.capacity() > 64 && items.len() * 4 <= items.capacity() {
+            items.shrink_to(16);
+        }
     }
 
     /// Release ack-quarantined slot counts once the host acknowledges `epoch`.
@@ -422,9 +433,7 @@ impl SubArenaTable {
                 true
             }
         });
-        if self.quarantined.is_empty() && self.quarantined.capacity() > 16 {
-            self.quarantined.shrink_to(16);
-        }
+        Self::trim_buffer(&mut self.quarantined);
     }
 
     /// Unmount every live slot owned by `arena` inside one atomic turn (for list eviction).
@@ -497,10 +506,11 @@ impl SubArenaTable {
         })
     }
 
-    fn rollback(&mut self, undo: &mut Vec<SubArenaUndo>) {
+    fn rollback(&mut self, undo: &mut Vec<SubArenaUndo>, pages: &mut RemovedPages) {
         while let Some(step) = undo.pop() {
             match step {
                 SubArenaUndo::SlotAllocated { arena, slot, bytes } => {
+                    pages.mark(slot);
                     let removed = self.slot_usage.remove(slot);
                     if let Some(entry) = self.arenas.get_mut(&arena) {
                         entry.bytes_used = entry.bytes_used.saturating_sub(bytes);
@@ -626,6 +636,7 @@ pub struct SubArenaTurn<'a, 'b> {
     arena: SubArenaId,
     next_epoch: u64,
     undo: &'a mut Vec<SubArenaUndo>,
+    removed: &'a mut RemovedPages,
 }
 
 impl<'a, 'b> SubArenaTurn<'a, 'b> {
@@ -796,6 +807,7 @@ impl<'a, 'b> SubArenaTurn<'a, 'b> {
             .slot_usage
             .remove(id)
             .ok_or(CoreFault::StaleScope)?;
+        self.removed.mark(id);
         let refunded_bytes = usage.total_bytes();
         let quarantined_epoch = was_visible.then_some(self.next_epoch);
         let mut incarnation = 0u64;
@@ -897,8 +909,10 @@ mod tests {
                 t.remove(fp_slots[0])?;
                 t.remove(fp_slots[5])?;
                 t.remove(fp_slots[17])?;
-                let tmp = t.create_text("ephemeral")?;
-                t.remove(tmp)?;
+                for _ in 0..128 {
+                    let tmp = t.create_text("ephemeral")?;
+                    t.remove(tmp)?;
+                }
                 Err::<(), _>(CoreFault::BudgetExceeded)
             })
             .unwrap_err();
@@ -908,6 +922,8 @@ mod tests {
         );
         assert!(table.slot_index_consistent(fp));
         assert_eq!(table.live_slots(fp), 32);
+        assert_eq!(table.slot_usage.rows.pages.len(), 1);
+        assert!(table.undo_scratch.capacity() <= 16);
         for &slot in &fp_slots {
             assert_eq!(table.owner_of(slot), Some(fp));
         }
@@ -925,6 +941,35 @@ mod tests {
         assert!(table.slot_index_consistent(sb));
         assert_eq!(table.live_slots(sb), 16);
         assert_eq!(table.arenas[&fp].slots.capacity(), 0);
+        table
+            .run_turn(&mut session, fp, SubArenaProfile::FirstParty, |t| {
+                for _ in 0..128 {
+                    t.create_text("burst")?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let epoch = session.take_revision().unwrap().epoch;
+        session.acknowledge(epoch).unwrap();
+        let old = table.arenas[&fp].slots.clone();
+        let page = old[64].slot as usize / crate::slot::PAGE_SIZE;
+        table
+            .run_turn(&mut session, fp, SubArenaProfile::FirstParty, |t| {
+                for slot in old {
+                    t.remove(slot)?;
+                    t.create_text("replacement")?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert!(table.arenas[&fp]
+            .slots
+            .iter()
+            .all(|id| id.slot as usize / crate::slot::PAGE_SIZE != page));
+        assert!(table.slot_usage.rows.pages[page].is_none());
+        table.evict(&mut session, fp).unwrap();
+        assert_eq!(table.slot_usage.rows.pages.len(), 1);
+        assert!(table.slot_index_consistent(sb));
         table.evict(&mut session, sb).unwrap();
         assert!(table.slot_usage.rows.pages.is_empty());
     }

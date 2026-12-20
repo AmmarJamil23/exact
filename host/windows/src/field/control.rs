@@ -53,6 +53,10 @@ pub trait FieldHost {
     unsafe fn reveal_area(&self, area: RECT, top: Option<bool>) -> Result<()>;
     unsafe fn traverse(&self, from: HWND, back: bool) -> Result<()>;
     unsafe fn install(&self) -> Result<()>;
+    #[cfg(feature = "field-markdown")]
+    unsafe fn save(&self, _control: &Control, _repeat: bool) -> Result<bool> {
+        Ok(false)
+    }
     unsafe fn find(
         &self,
         _control: &Control,
@@ -889,6 +893,10 @@ impl Control {
             self.resume(window, true)?;
         }
         match key {
+            #[cfg(feature = "field-markdown")]
+            VK_S if ctrl && !shift && self.multiline && self.private.is_none() => {
+                return window.save(self, msg.lParam.0 & (1 << 30) != 0);
+            }
             VK_F | VK_F3
                 if self.multiline
                     && self.private.is_none()

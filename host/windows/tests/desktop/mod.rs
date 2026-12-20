@@ -319,6 +319,16 @@ fn run(source: &str, drive: Drive) {
         );
         find_window(app.process.id())
     });
+    let caption = |expected: &str| {
+        until(expected, || {
+            let mut text = [0; 64];
+            let len = unsafe { GetWindowTextW(hwnd, text.as_mut_ptr(), text.len() as i32) };
+            (String::from_utf16_lossy(&text[..len as usize]) == expected).then_some(())
+        })
+    };
+    if matches!(drive, Drive::Posted) {
+        caption("来場者 0");
+    }
     unsafe {
         assert_ne!(
             SetWindowPos(
@@ -424,6 +434,9 @@ fn run(source: &str, drive: Drive) {
             post(WM_LBUTTONUP, 0, point);
         }
         expect(hwnd, rect, added, &changed, "after activation");
+        if matches!(drive, Drive::Posted) {
+            caption("来場者 1");
+        }
         unsafe {
             let mut info = GUITHREADINFO {
                 cbSize: size_of::<GUITHREADINFO>() as u32,
@@ -453,6 +466,9 @@ fn run(source: &str, drive: Drive) {
             }
         }
         expect(hwnd, rect, &initial, &changed, "return to initial state");
+        if matches!(drive, Drive::Posted) {
+            caption("来場者 0");
+        }
     }
     post(WM_CLOSE, 0, 0);
     let status = until("clean shutdown", || app.process.try_wait().unwrap());
@@ -471,7 +487,7 @@ fn presented_hello_and_tally() {
         include_str!("../../../../apps/hello/app.contract"),
         Drive::Hello,
     );
-    run(include_str!("../tally.contract"), Drive::Posted);
+    run(&super::tally_with(super::TITLE), Drive::Posted);
     run(
         r##"component App:
   state on = false

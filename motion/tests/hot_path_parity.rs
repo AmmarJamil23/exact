@@ -11,6 +11,18 @@ use exact_motion::property::{Property, Value};
 use exact_motion::transition::{TimingFunction, TransitionProperty, Transitions};
 
 #[test]
+fn one_transition_allocates_only_its_declaration() {
+    let (parsed, count, _, _) = allocations::measure(|| Transitions::parse("Opacity 200ms ease"));
+    let transitions = parsed.unwrap();
+    assert_eq!(
+        transitions.0[0].property,
+        TransitionProperty::Property(Property::Opacity)
+    );
+    assert_eq!(count, 1);
+    assert_eq!(transitions.0.capacity(), 1);
+}
+
+#[test]
 fn transition_shorthand_parsing_edge_cases_and_case_folding() {
     let parsed = Transitions::parse(
         "OPACITY 250MS EASE-IN-OUT 50MS, Border-Color 0.4S Cubic-Bezier(0.2, 0.0, 0.0, 1.0), \
@@ -185,4 +197,64 @@ fn steady_pan_allocates_only_the_returned_event_list() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].kind, GestureEventKind::Changed);
     assert_eq!(count, 1);
+}
+
+#[test]
+fn a_full_set_of_thresholds_fires_in_travel_order_without_a_scratch_allocation() {
+    use exact_motion::gesture::*;
+    let GestureProgram::Single(mut swipe) =
+        GestureProgram::default_swipe(1, CommitDirection::Positive)
+    else {
+        unreachable!()
+    };
+    swipe.haptics = (1..=MAX_HAPTIC_THRESHOLDS)
+        .rev()
+        .map(|i| HapticThreshold {
+            value: i as f64,
+            kind: if i == 1 {
+                HapticKind::Selection
+            } else {
+                HapticKind::Commit
+            },
+            hysteresis: 0.,
+            direction: CrossingDirection::Both,
+        })
+        .collect();
+    let mut rt = GestureRuntime::new();
+    rt.register(GestureProgram::Single(swipe)).unwrap();
+    let mut engine = exact_motion::Engine::new();
+    engine
+        .observe(exact_motion::Change {
+            node: 1,
+            property: Property::Translate,
+            value: Value::ZERO,
+            velocity: None,
+        })
+        .unwrap();
+    rt.step_down(
+        PointerSample::new(1, PointerPhase::Down, 0., 0., 0.),
+        &[1],
+        &mut engine,
+    )
+    .unwrap();
+    let mut drag = |x, t| {
+        rt.step(
+            PointerSample::new(1, PointerPhase::Move, x, 0., t),
+            &mut engine,
+        )
+        .unwrap()
+    };
+    drag(20., 0.01);
+    for (x, t, first) in [(50., 0.02, 0), (20., 0.03, MAX_HAPTIC_THRESHOLDS - 1)] {
+        let (events, count, _, _) = allocations::measure(|| drag(x, t));
+        assert_eq!(events.len(), MAX_HAPTIC_THRESHOLDS + 2);
+        for (i, event) in events[..MAX_HAPTIC_THRESHOLDS].iter().enumerate() {
+            let GestureProgramEvent::Haptic(cue) = event else {
+                panic!("expected threshold")
+            };
+            assert_eq!(cue.kind == HapticKind::Selection, i == first);
+        }
+        // The arena returns its events. The output grows once for all cues.
+        assert!(count <= 3, "{count} allocations");
+    }
 }

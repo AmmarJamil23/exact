@@ -130,8 +130,8 @@ pub fn with_styled_measurement<T>(
     single_line: bool,
     call: impl FnOnce(&[MeasureRun], &MeasureParagraph, &[u8], f32) -> T,
 ) -> T {
-    const MAX_RUNS: usize = 4;
-    const MAX_BYTES: usize = 512;
+    const MAX_RUNS: usize = 16;
+    const MAX_BYTES: usize = 2048;
     let inline = r.runs.len() <= MAX_RUNS
         && r.paragraph.strut.font_variations.is_empty()
         && r.paragraph.strut.font_features.is_empty()

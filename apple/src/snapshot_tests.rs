@@ -818,6 +818,49 @@ fn session_snapshot_visit_reorders_syncs_empty_and_populated_scenes() {
 }
 
 #[test]
+fn a_reused_node_keeps_the_new_generations_modal_role() {
+    use exact_scene::*;
+    let mut producer = Producer::new(1, 1).unwrap();
+    let mut held = Held::default();
+    for (generation, modal) in [(1, true), (2, true), (2, false)] {
+        let mut tables = Tables::default();
+        tables.roots.push(1);
+        tables.items.push(Item {
+            node: Node {
+                node: 1,
+                generation,
+                ..Default::default()
+            },
+            children: vec![],
+        });
+        if modal {
+            let role = Authored {
+                node: 1,
+                role: Role::Alertdialog as u32,
+                ..Default::default()
+            };
+            tables.sides.roles.insert(1, (role, String::new()));
+        }
+        let mut change = producer.next(tables).unwrap().unwrap();
+        if !modal {
+            change.header.tables = 0;
+        }
+        let raw = ptr::from_mut(&mut held).cast();
+        unsafe {
+            assert!(exact_snapshot_apply(raw, ptr::from_ref(&change).cast()));
+            assert_eq!(
+                exact_snapshot_has_modal(raw),
+                modal,
+                "generation {generation}"
+            );
+        }
+        producer
+            .acknowledge(&Acknowledgement::new(1, change.header.revision, 1))
+            .unwrap();
+    }
+}
+
+#[test]
 fn snapshot_delta_entries_dfs_all_and_post_burst_trim_hold() {
     use exact_scene::*;
 
@@ -948,11 +991,13 @@ fn snapshot_delta_entries_dfs_all_and_post_burst_trim_hold() {
         assert_eq!(delta_entries, burst_entries.as_slice());
 
         // 3. Delta removing entries updates cached entries immediately.
-        let delta_fewer_entries = producer
+        let mut delta_fewer_entries = producer
             .next(make_tables(150, 2, 1024, 8.))
             .unwrap()
             .unwrap();
         assert_eq!(delta_fewer_entries.header.whole, 0);
+        // The scene accepts removals with an incomplete table hint.
+        delta_fewer_entries.header.tables = 0;
         assert!(exact_snapshot_apply(
             snap,
             ptr::from_ref(&delta_fewer_entries).cast()
@@ -967,7 +1012,22 @@ fn snapshot_delta_entries_dfs_all_and_post_burst_trim_hold() {
         let _ = exact_snapshot_entries(snap, &mut ent_len);
         assert_eq!(ent_len, 2);
 
-        // 4. Whole reset to a small scene reclaims Held's burst capacities.
+        // A shrinking delta releases the traversal buffers before the next read.
+        let shrink = producer.next(make_tables(2, 1, 8, 0.)).unwrap().unwrap();
+        assert_eq!(shrink.header.whole, 0);
+        assert!(exact_snapshot_apply(snap, ptr::from_ref(&shrink).cast()));
+        (*snap.cast::<Held>()).assert_compact();
+
+        // Refill the buffers before checking a whole reset.
+        producer.refused();
+        let refill = producer
+            .next(make_tables(150, 90, 1024, 0.))
+            .unwrap()
+            .unwrap();
+        assert!(exact_snapshot_apply(snap, ptr::from_ref(&refill).cast()));
+        exact_snapshot_all(snap, &mut all_len);
+        exact_snapshot_order(snap, &mut ord_len);
+        assert_eq!((all_len, ord_len), (301, 301));
         producer.refused();
         let small = producer.next(make_tables(2, 1, 8, 0.)).unwrap().unwrap();
         assert_eq!(small.header.whole, 1);

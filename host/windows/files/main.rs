@@ -1,6 +1,6 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
-use exact_fs::{run_document, DocumentLease, FsOp, FsResult};
+use exact_fs::{run_with_context, DocumentLease, FsContext, FsOp, FsResult};
 use exact_grants::GrantSet;
 use exact_plan::{Plan, Value};
 use exact_windows::{Answer, Calls, Sources};
@@ -16,6 +16,7 @@ use std::{
 mod tests;
 
 const PAGE: usize = 128;
+const TEXT_BYTES: usize = 12 * 1024;
 
 fn plan() -> Result<Plan, String> {
     Plan::decode(include_bytes!(concat!(env!("OUT_DIR"), "/files.plan")))
@@ -27,6 +28,7 @@ struct Folder {
     name: String,
     grants: GrantSet,
     ids: HashMap<String, String>,
+    files: HashMap<String, String>,
 }
 
 struct Entry {
@@ -97,6 +99,7 @@ impl Folder {
                 .into_owned(),
             grants: GrantSet::parse("fs.read doc:/1").map_err(|e| e.to_string())?,
             ids: HashMap::new(),
+            files: HashMap::new(),
         })
     }
 
@@ -104,7 +107,13 @@ impl Folder {
         let lease = DocumentLease::directory(self.root.clone(), relative.to_owned(), Arc::new(()))
             .map_err(|e| e.to_string())?;
         let provider = move |_: &str, _| Ok(lease.clone());
-        run_document(&self.grants, Some(&provider), op, "doc:/1", None).map_err(|e| e.to_string())
+        let mut context = FsContext::new(&self.grants);
+        context.documents = Some(&provider);
+        if op == FsOp::ReadFile {
+            // The filesystem charges for the encoded byte result and its envelope.
+            context.limits.bytes = TEXT_BYTES.div_ceil(3) * 4 + 13;
+        }
+        run_with_context(&context, op, "doc:/1", None, None).map_err(|e| e.to_string())
     }
 
     fn read(&mut self, id: &str, page: usize) -> Result<Page, String> {
@@ -126,6 +135,7 @@ impl Folder {
             .filter(|&n| n < total || n == 0)
             .ok_or("This page is no longer available.")?;
         let mut ids = HashMap::new();
+        let mut files = HashMap::new();
         let prefix = getrandom::u64().map_err(|e| e.to_string())?;
         let up = if let Some((parent, _)) = relative.rsplit_once('/') {
             let up = format!("{prefix}-up");
@@ -154,6 +164,8 @@ impl Folder {
             let key = format!("{prefix}-{}", entries.len());
             if folder {
                 ids.insert(key.clone(), child);
+            } else if file {
+                files.insert(key.clone(), child);
             }
             entries.push(Entry {
                 id: key,
@@ -164,6 +176,7 @@ impl Folder {
             });
         }
         self.ids = ids;
+        self.files = files;
         Ok(Page {
             location,
             up,
@@ -173,13 +186,35 @@ impl Folder {
         })
     }
 
+    fn text(&self, id: &str) -> Result<String, String> {
+        let child = self.files.get(id).ok_or("Select a file on this page.")?;
+        let FsResult::Bytes(bytes) = self.query(FsOp::ReadFile, child)? else {
+            return Err("Expected a file.".into());
+        };
+        let text = String::from_utf8(bytes).map_err(|_| "Expected UTF-8 text.")?;
+        if text.len() > TEXT_BYTES
+            || text
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+        {
+            return Err("Expected a small text file.".into());
+        }
+        Ok(text
+            .strip_prefix('\u{feff}')
+            .map(str::to_owned)
+            .unwrap_or(text))
+    }
+
     fn worker(mut self) -> Result<DirectoryCalls, String> {
-        let (send, recv) = mpsc::sync_channel::<(String, usize, Answer)>(1);
+        let (send, recv) = mpsc::sync_channel::<(Request, Answer)>(2);
         std::thread::Builder::new()
             .name("Directory".into())
             .spawn(move || {
-                for (key, page, answer) in recv {
-                    answer.give(self.read(&key, page).map(Page::value));
+                for (request, answer) in recv {
+                    answer.give(match request {
+                        Request::Folder(key, page) => self.read(&key, page).map(Page::value),
+                        Request::Text(key) => self.text(&key).map(Value::from),
+                    });
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -187,25 +222,35 @@ impl Folder {
     }
 }
 
-struct DirectoryCalls(mpsc::SyncSender<(String, usize, Answer)>);
+enum Request {
+    Folder(String, usize),
+    Text(String),
+}
+
+struct DirectoryCalls(mpsc::SyncSender<(Request, Answer)>);
 
 impl Sources for DirectoryCalls {
-    const NAMES: &'static [&'static str] = &["folder"];
+    const SINGLE_INPUT: bool = true;
+    const NAMES: &'static [&'static str] = &["folder", "fileText"];
     const MANIFEST: Option<&'static str> = Some(include_str!("../../../apps/files/app.json"));
 }
 
 impl Calls for DirectoryCalls {
-    fn call(&mut self, _: &str, args: &[Value], answer: Answer) {
-        let [key, Value::Number(page), Value::Number(_)] = args else {
-            return answer.give(Err("Expected a folder, page and revision.".into()));
-        };
-        let Some(key) = key.as_str().filter(|_| *page >= 0. && page.fract() == 0.) else {
-            return answer.give(Err("Invalid folder or page.".into()));
+    fn call(&mut self, name: &str, args: &[Value], answer: Answer) {
+        let key = args.first().and_then(Value::as_str);
+        let request = match (name, key, args) {
+            ("folder", Some(key), [_, Value::Number(page), Value::Number(_)])
+                if *page >= 0. && page.fract() == 0. =>
+            {
+                Request::Folder(key.to_owned(), *page as usize)
+            }
+            ("fileText", Some(key), [_]) => Request::Text(key.to_owned()),
+            _ => return answer.give(Err("Invalid file or folder request.".into())),
         };
         use mpsc::TrySendError::{Disconnected, Full};
-        match self.0.try_send((key.to_owned(), *page as usize, answer)) {
+        match self.0.try_send((request, answer)) {
             Ok(()) => (),
-            Err(Full((_, _, answer)) | Disconnected((_, _, answer))) => {
+            Err(Full((_, answer)) | Disconnected((_, answer))) => {
                 answer.give(Err("The folder is busy. Try again.".into()));
             }
         }

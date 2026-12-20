@@ -50,7 +50,7 @@ impl Parser<'_> {
                 });
             };
             let low = weight(n, token.span)?;
-            let high = match p.peek_kind().clone() {
+            let high = match *p.peek_kind() {
                 TokenKind::Number(n) => {
                     let span = p.next().span;
                     let high = weight(n, span)?;
@@ -92,15 +92,18 @@ impl Parser<'_> {
     }
 
     pub(super) fn str_lit(&mut self, what: &str) -> R<String> {
-        match self.peek_kind().clone() {
-            TokenKind::Str(s) => {
-                self.next();
-                Ok(s)
-            }
-            other => self.err(
+        if let TokenKind::Str(s) = self.peek_kind() {
+            let s = s.clone();
+            self.bump();
+            Ok(s)
+        } else {
+            self.err(
                 "syntax-expected-string",
-                format!("expected {what} in quotes, found {}", describe(&other)),
-            ),
+                format!(
+                    "expected {what} in quotes, found {}",
+                    describe(self.peek_kind())
+                ),
+            )
         }
     }
 

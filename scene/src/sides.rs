@@ -32,42 +32,77 @@ fn text_slice<'a>(
     .ok_or_else(|| "a string is not UTF-8".into())
 }
 
-/// Coalesce strictly ascending node IDs into maximal inclusive `(first, last)` runs.
-pub(crate) fn collect_runs(sorted: &[u32]) -> Vec<(u32, u32)> {
-    let Some(&first) = sorted.first() else {
-        return Vec::new();
-    };
-    let mut runs = Vec::new();
-    let (mut start, mut prev) = (first, first);
-    for &id in &sorted[1..] {
-        if prev.checked_add(1) == Some(id) {
-            prev = id;
-        } else if id != prev {
-            runs.push((start, prev));
-            start = id;
-            prev = id;
+/// Maximal inclusive `(first, last)` node ID runs with zero heap allocation for 0 or 1 run.
+pub(crate) enum Runs {
+    Empty,
+    Single([(u32, u32); 1]),
+    Many(Vec<(u32, u32)>),
+}
+
+impl Runs {
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[(u32, u32)] {
+        match self {
+            Self::Empty => &[],
+            Self::Single(one) => one,
+            Self::Many(many) => many,
         }
     }
-    runs.push((start, prev));
-    runs
+
+    fn from_sorted(ids: impl IntoIterator<Item = u32>) -> Self {
+        let mut ids = ids.into_iter();
+        let Some(first) = ids.next() else {
+            return Self::Empty;
+        };
+        let mut runs = Self::Empty;
+        let (mut start, mut prev) = (first, first);
+        for id in ids {
+            if id > prev.saturating_add(1) {
+                runs.push((start, prev));
+                start = id;
+            }
+            prev = id;
+        }
+        runs.push((start, prev));
+        runs
+    }
+
+    pub(crate) fn from_removals(removals: &[Removal]) -> Self {
+        let ids = removals.iter().map(|r| r.key as u32);
+        if ids.clone().is_sorted() {
+            return Self::from_sorted(ids);
+        }
+        let mut sorted: Vec<_> = ids.collect();
+        sorted.sort_unstable();
+        Self::from_sorted(sorted)
+    }
+
+    fn push(&mut self, run: (u32, u32)) {
+        match self {
+            Self::Empty => *self = Self::Single([run]),
+            Self::Single([first]) => *self = Self::Many(alloc::vec![*first, run]),
+            Self::Many(many) => many.push(run),
+        }
+    }
 }
 
 /// Sorted node IDs removed by a change, with O(1) lookup for single runs and compact ranges.
 pub(crate) struct GoneSet {
     sorted: Vec<u32>,
-    runs: Vec<(u32, u32)>,
+    runs: Runs,
     bits: Vec<u64>,
 }
 
 impl GoneSet {
     pub(crate) fn from_sorted(sorted: Vec<u32>) -> Self {
         if sorted.is_empty() {
-            return Self { sorted, runs: Vec::new(), bits: Vec::new() };
+            return Self { sorted, runs: Runs::Empty, bits: Vec::new() };
         }
-        let runs = collect_runs(&sorted);
-        let bits = if runs.len() > 1 {
-            let min = runs[0].0;
-            let max = runs[runs.len() - 1].1;
+        let runs = Runs::from_sorted(sorted.iter().copied());
+        let slice = runs.as_slice();
+        let bits = if slice.len() > 1 {
+            let min = slice[0].0;
+            let max = slice[slice.len() - 1].1;
             let span = max - min;
             // Keep the bitset no larger than the id vector for sparse removals.
             if span <= 65_536 && (span as usize) < sorted.len().saturating_mul(32) {
@@ -99,7 +134,7 @@ impl GoneSet {
     #[cfg(any(test, exact_chunked_rows))]
     #[inline]
     pub(crate) fn runs(&self) -> &[(u32, u32)] {
-        &self.runs
+        self.runs.as_slice()
     }
 
     #[inline]
@@ -109,15 +144,16 @@ impl GoneSet {
 
     #[inline]
     pub(crate) fn contains(&self, node: u32) -> bool {
-        if self.runs.is_empty() {
+        let runs = self.runs.as_slice();
+        if runs.is_empty() {
             return false;
         }
-        let first = self.runs[0].0;
-        let last = self.runs[self.runs.len() - 1].1;
+        let first = runs[0].0;
+        let last = runs[runs.len() - 1].1;
         if node < first || node > last {
             return false;
         }
-        if self.runs.len() == 1 {
+        if runs.len() == 1 {
             return true;
         }
         if !self.bits.is_empty() {

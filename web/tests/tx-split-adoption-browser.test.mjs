@@ -92,10 +92,10 @@ test('Waves 0-2 & Cold-Dormant Wake-Up, fast /order hydration, zero SSR destruct
     expect(homeBoot.src.includes('regionHashes='), '/ boot module embeds Merkle-chained chunk hashes').toBe(true);
     expect(cateringBoot.src.includes('regionHashes='), '/catering boot module embeds Merkle-chained chunk hashes').toBe(true);
 
-    // `/order` (reactive Each + tabs) stays eager 0-RTT inline with fast
-    // cold-boot scopeRetire, flat each loop, and zero-JSON.parse nested keys.
+    // `/order` has reactive rows and tabs but no local state to retire.
     expect(extractBootModule(orderHtml, dir), '/order keeps multi-entry importmap (eager 0-RTT inline)').toBeNull();
-    expect(orderJs.includes('function addAll(s)'), '/order specializes scopeRetire cold-boot fast path').toBe(true);
+    expect(orderJs.includes('function scopeRetire(old,next){const entries='), '/order retires cache entries').toBe(true);
+    expect(orderJs.includes('scopeRefs'), '/order omits local reference counts').toBe(false);
     expect(orderJs.includes('JSON.parse(parentKey'), '/order eliminates JSON.parse in nested each keys').toBe(false);
 
     for (const [label, html, js] of [
@@ -190,7 +190,7 @@ test('Waves 0-2 & Cold-Dormant Wake-Up, fast /order hydration, zero SSR destruct
     }
 
     // 2A. In-memory lazy 0-RTT cold activation check on `/order`:
-    // zero work on cold load, then synchronous 0-fetch single-pass coldPatch with 0 data-k writes on first gesture.
+    // On the first gesture, only repeated rows need full keys for focus and scroll restoration.
     {
       regionRequests = [];
       const {targetId, evaluate} = await openPage('/order');
@@ -223,12 +223,13 @@ test('Waves 0-2 & Cold-Dormant Wake-Up, fast /order hydration, zero SSR destruct
 
         const woke = await evaluate(`(() => {
           const tx = window.__TX;
-          let dataKMuts = 0;
           const mo = new MutationObserver(() => {});
           mo.observe(document.body, {attributes: true, attributeFilter: ['data-k'], subtree: true});
           document.querySelector('button').dispatchEvent(new Event('pointerdown', {bubbles: true}));
-          dataKMuts = mo.takeRecords().length;
+          const writes = mo.takeRecords().map(record => record.target);
           mo.disconnect();
+          const repeated = Array.from(document.body.querySelectorAll('*')).filter(n => n._k?.includes('['));
+          const written = new Set(writes);
           const postButtons = Array.from(document.querySelectorAll('button'));
           const postArticles = Array.from(document.querySelectorAll('article'));
           return {
@@ -236,7 +237,9 @@ test('Waves 0-2 & Cold-Dormant Wake-Up, fast /order hydration, zero SSR destruct
             viewCalls: tx.viewCalls,
             patchFresh: tx.patchFresh,
             attrLoops: tx.attrLoops,
-            dataKMuts,
+            dataKMuts: writes.length,
+            repeated: repeated.length,
+            fullKeys: repeated.every(n => written.has(n) && n.dataset.k === n._k),
             buttonsSame: tx.preButtons.length === postButtons.length && tx.preButtons.every((b, i) => b === postButtons[i]),
             articlesSame: tx.preArticles.length === postArticles.length && tx.preArticles.every((a, i) => a === postArticles[i]),
           };
@@ -247,7 +250,9 @@ test('Waves 0-2 & Cold-Dormant Wake-Up, fast /order hydration, zero SSR destruct
         expect(woke.coldHits).toBeGreaterThan(0);
         expect(woke.patchFresh).toBe(0);
         expect(woke.attrLoops).toBe(0);
-        expect(woke.dataKMuts, 'coldPatch uses in-memory _k with 0 data-k DOM writes').toBe(0);
+        expect(woke.repeated).toBeGreaterThan(0);
+        expect(woke.dataKMuts, 'coldPatch writes each repeated key once and leaves static keys alone').toBe(woke.repeated);
+        expect(woke.fullKeys).toBe(true);
         expect(woke.buttonsSame).toBe(true);
         expect(woke.articlesSame).toBe(true);
       } finally {

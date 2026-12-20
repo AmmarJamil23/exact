@@ -21,6 +21,14 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
 `exact3`'s Windows UI host owns its Win32 window class, `CreateWindowExW`, `WndProc`, and message loop directly over `windows` / `windows-sys`. (`exact3`'s standalone `game/native` harness stays governed by `LLP 1183`.)
 
 - **Admission.** Derive capabilities from the selected links. Inspect the entire validated plan, including inactive routes, conditional bodies, application calls and the declared update envelope. Check at bake and again before creating a window or replacing a revision. Name the unsupported feature. The loose-plan preview checks at load and has no update channel.
+- **Window title.** Admit one permanent `head` with only a title
+  directly under the root view of a display. Use the shared desktop
+  title after a successful turn, including a track change while
+  minimized. Keep the latest change in the window's mailbox. Post
+  once while a change is pending. Release the mailbox before setting
+  the caption on the window thread. Use **Exact** for absent, empty,
+  null-containing or oversized titles. Limit titles to 4,096 UTF-8
+  bytes. [Check a changing Unicode title](../host/windows/tests/desktop/mod.rs).
 - **Application functions.** A packaged display can bind a trusted
   Contract to a window's [source provider](../host/windows/src/lib.rs).
   Reject a reference outside its declared names before opening the
@@ -43,11 +51,21 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   launch and a read grant for one [document](../host/windows/files/main.rs).
   Keep paths and handles in the worker. Return display names, sizes,
   kinds and opaque navigation keys. Resolve only the root, current
-  directory, parent and folders on the current page. Retire the
-  previous keys on a successful read. Sort the full name list before
+  directory, parent and folders on the current page for navigation.
+  Keep separate keys for regular files. Only **Preview** requests
+  their contents. Read through the same document grant and directory
+  handle. Limit the filesystem result to 12 KiB of UTF-8 before
+  decoding. Strip one leading byte order mark. Reject control characters
+  except tabs and line endings. Render plain text. Close the preview
+  when the filter or selection changes. Retire previous keys on a
+  successful directory read. Sort the full name list before
   requesting metadata for up to 128 entries. Keep a selection on the
-  current page. Clear it when the listing changes. Arrow keys move
-  one row and Home and End reveal the first and last row on the page.
+  current page by entry key. Clear it when the listing changes.
+  Filter that page in Contract without another directory read.
+  Match the row highlight by the same key. Filtering changes the row
+  number. Hide the selection and its actions while the entry is filtered out.
+  Arrow keys move one row. Home and End reveal the first and last
+  row on the page.
   Focus the selection action so Enter opens a selected folder. With
   the packaged clipboard grant, copy only the selected display name.
   [Check navigation,
@@ -127,7 +145,10 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   Load one explicitly selected local conversation of at most 1 MiB.
   [Parse](../apps/chat/app.ts) up to 4,096 text messages in TypeScript.
   Reject unsupported content before displaying the thread. Keep
-  selection and reply filtering in Contract. Grant only clipboard
+  selection, full-message search and reply filtering in Contract.
+  Key the results pane by query so the first match stays visible
+  on a new search and after clearing the field. Retain the original
+  message number and body for each match. Grant only clipboard
   writing. Opening history cannot issue a network request.
   [Filter at the end of the list](../host/windows/tests/chat/app.rs)
   and verify the first reply is fully visible and the next can be copied.
@@ -167,13 +188,31 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
     Deliver the first completion to the window even while minimized.
     [Check](../host/windows/tests/player/turn.rs) replacement followed by
     replay of the original track and a duplicate completion.
+  - With audio sources and `Sources::MEDIA_KEYS`, convert
+    [WM_APPCOMMAND](https://learn.microsoft.com/en-us/windows/win32/inputdev/wm-appcommand)
+    play, pause, play/pause, previous and next into unmodified desktop
+    keys. Keep the window and frame identity. Ignore device flags and
+    leave other commands to Windows. This registers no global shortcut.
+    [Check the full queue](../host/windows/tests/player/app.rs) through
+    wraparound, repeated play and pause, and automatic advance. Keep
+    the current row visible by its source ID.
 - **Tabular input.** [Open](../host/windows/sheet/main.rs) one regular
   UTF-8 table of at most 64 KiB at launch. Answer `tableText` from that
   snapshot. Keep the path out of the plan. Compile and check
   [the calculation module](../apps/sheet/app.ts) against the remaining
-  Contract sources. Limit the first viewer to 512 rows and six columns.
+  Contract sources. Limit the grid to 512 rows and six columns.
   A formula can read numbers and cell references, never executable
   code or host services. Selection and formula display stay in Contract.
+  - Keep a replacement draft in the native field. Apply it to one
+    selected cell only on an explicit command. Keep up to 128 edits
+    of at most 256 UTF-16 units each in window state. Undo and redo
+    move through the applied prefix. After undo, a new edit replaces
+    the remaining history. The input owns its editing keys while focused.
+  - Recalculate the snapshot and applied prefix in TypeScript. Typing
+    into the draft issues no calculation. Disable copying while a result
+    is pending. [Check](../host/windows/tests/sheet/app.rs) dependent
+    references, cycles, undo, redo, formula export and an edit to F512.
+    A window cannot write to the original file.
 - **One application owner.** Use LLP 1172.017 E11 and LLP 1212.000 D1. The app owns shared facts and durable writes. Each session owns its router, viewport, focus, capture, scroll offsets, presentation and live edit. Navigation causes zero writes or wakes in another window. Both windows see an app-scoped write within one commit. Close A during a reply and verify that B continues without duplicate work. Keep the preview single-window until these checks pass.
 - **Input at acquisition.** Publish the displayed window, revision, target
   identities, clips and physical transform as one immutable result. Capture
@@ -252,6 +291,13 @@ outside scroll areas and conditional or repeated rows. Give it a
 constant initial string and a maximum of 1 to 4,096 UTF-16 units.
 Use the [form rules](../host/windows/src/field/admit.rs) for properties
 and the assignment. Only its input action may write the slot.
+In a packaged display the assignment can precede literal writes to
+other transient state. Accept only number, string and boolean literals.
+Reject a transformed input, another write to the field, a computed
+value or a persisted target. A search can then reset its cursor
+in the same action without replacing the editor. When the assignment
+fails admission, name the bound state. Explain that in a display the
+direct assignment must come first.
 
 Take the field and frame number from `Display::input_face` after
 presentation. Capture splices with that window's `Targets::edit`.
@@ -261,6 +307,19 @@ surrogate, line break or overflow before changing the value. While the
 field has focus, send only Tab traversal through desktop key handling.
 [Filter a virtual list](../host/windows/tests/window.rs) with two edits
 from the same displayed frame and check the results after each.
+Outside the editor, send Ctrl+F through desktop key handling. Files
+and Chat request focus in Contract. Reserve space beside Chat's field
+for the match count. [Check its bounds](../host/windows/tests/chat/app.rs)
+with no query and with zero, one and multiple matches. This keeps
+the old child rectangle from covering text in a new frame.
+
+The [Windows presenter](../host/windows/src/win32/entry.rs) publishes
+the latest field bounds and focus after a successful frame. Drop the
+mailbox lock before any window call. Mount one child control, resize
+it in physical pixels and retain its draft. Offer keys to the text
+service first. Tab leaves the editor in display order. A pointer
+press in the parent returns focus to the display. The field can
+transfer selected text independently of a button's copy grant.
 
 The store uses a line-indexed rope. Locate UTF-16 positions by tree descent.
 Copy only the requested units on reads. A replacement publishes at most one
@@ -5062,11 +5121,17 @@ At the next opportunity, flush a sibling file, check the original content
 and replace the file. Keep a displaced version if it changed during
 replacement. A new file must still be absent. Only a successful write
 acknowledges the field revision. Finish queued input before closing.
-On failure, keep the draft available for copying and retry on close.
-Discard requires an explicit choice.
+In a file-backed window, Ctrl+S queues a save behind pending input.
+Give the text service first refusal and ignore held-key repeats.
+On failure, pause automatic saves and keep the draft available for
+copying. Retry on Ctrl+S or close with the same conflict checks.
+Resume automatic saves after a successful retry. Discard requires
+an explicit choice.
 
 [Check](../host/windows/form/tests/document.rs) Unicode edits, restart,
-a second writer, conflicting content and invalid input. A process exit
+a second writer, conflicting content and invalid input. [Hold the file
+open](../host/windows/form/tests/desktop/actions.rs) across Ctrl+S,
+release it, edit again and retry in place. A process exit
 can lose work since the last successful save. Collection storage, power
 loss and signed update qualification remain open.
 

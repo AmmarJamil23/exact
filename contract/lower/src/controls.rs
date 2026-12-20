@@ -20,22 +20,36 @@ pub(crate) fn canonical_type_attrs(
         return None;
     }
     let type_attr = attrs.iter().find(|a| a.name == "type")?;
+    if !needs_type_lowercase(&type_attr.value) {
+        return None;
+    }
     let value = canonical_type_expr(&type_attr.value)?;
-    (value != type_attr.value).then(|| {
+    Some(
         attrs
             .iter()
             .map(|a| {
                 if a.name == "type" {
                     contract_syntax::Attr {
+                        name: a.name.clone(),
                         value: value.clone(),
-                        ..a.clone()
+                        span: a.span,
+                        written: a.written,
                     }
                 } else {
                     a.clone()
                 }
             })
-            .collect()
-    })
+            .collect(),
+    )
+}
+
+fn needs_type_lowercase(value: &Expr) -> bool {
+    match value {
+        Expr::Str(kind, _) => kind.bytes().any(|b| b.is_ascii_uppercase()),
+        Expr::Ternary(_, yes, no, _) => needs_type_lowercase(yes) || needs_type_lowercase(no),
+        Expr::Let { body, .. } => needs_type_lowercase(body),
+        _ => false,
+    }
 }
 
 fn canonical_type_expr(value: &Expr) -> Option<Expr> {
@@ -127,17 +141,25 @@ pub(crate) fn check_link_interactions(
     kind: NodeType,
     attrs: &[contract_syntax::Attr],
 ) -> Result<(), LowerError> {
-    if let Some(a) = attrs.iter().find(|a| {
-        matches!(
-            a.name.as_str(),
+    let (mut drag_first, mut drop_first, mut springload) = (None, None, None);
+    for a in attrs {
+        match a.name.as_str() {
             "draggable"
-                | "dataTransfer"
-                | "dragstart"
-                | "dragend"
-                | "-exact-lift-shape"
-                | "-exact-lift-background"
-        )
-    }) {
+            | "dataTransfer"
+            | "dragstart"
+            | "dragend"
+            | "-exact-lift-shape"
+            | "-exact-lift-background"
+                if drag_first.is_none() =>
+            {
+                drag_first = Some(a);
+            }
+            "dropAccept" | "dropReject" if drop_first.is_none() => drop_first = Some(a),
+            "springload" if springload.is_none() => springload = Some(a),
+            _ => {}
+        }
+    }
+    if let Some(a) = drag_first {
         if tag != "link"
             || !["href", "draggable", "dataTransfer"]
                 .iter()
@@ -150,10 +172,7 @@ pub(crate) fn check_link_interactions(
             );
         }
     }
-    if let Some(first) = attrs
-        .iter()
-        .find(|a| matches!(a.name.as_str(), "dropAccept" | "dropReject"))
-    {
+    if let Some(first) = drop_first {
         if !matches!(
             kind,
             NodeType::View | NodeType::Pressable | NodeType::ScrollView | NodeType::List
@@ -183,15 +202,14 @@ pub(crate) fn check_link_interactions(
             );
         }
     }
-    let Some(request) = attrs.iter().find(|a| a.name == "springload") else {
-        return Ok(());
-    };
-    if tag != "link" || !attrs.iter().any(|a| a.name == "href") {
-        return err(
-            "lower-attr-tag",
-            "use springload on a link with an href",
-            request.span,
-        );
+    if let Some(request) = springload {
+        if tag != "link" || !attrs.iter().any(|a| a.name == "href") {
+            return err(
+                "lower-attr-tag",
+                "use springload on a link with an href",
+                request.span,
+            );
+        }
     }
     Ok(())
 }

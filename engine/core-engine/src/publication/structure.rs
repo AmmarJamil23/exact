@@ -423,6 +423,7 @@ impl Built {
         numbers: &mut NodeNumbers,
         last: &mut Projection,
         #[cfg(exact_native)] pushed: &BTreeSet<u64>,
+        #[cfg(exact_native)] plan: &exact_plan::Plan,
     ) -> Result<(), String> {
         numbers.install(self.numbers).map_err(fault)?;
         let tables = &mut last.tables;
@@ -504,7 +505,13 @@ impl Built {
                     nav.apply(node, update);
                 }
                 if !self.nav_unchanged {
-                    nav.publish(&core.reader(), numbers, &mut last.tables.sides, pushed)?;
+                    nav.publish(
+                        &core.reader(),
+                        numbers,
+                        &mut last.tables.sides,
+                        pushed,
+                        plan,
+                    )?;
                 }
             }
             if self.has_dialogs {

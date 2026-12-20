@@ -80,7 +80,8 @@ impl Rows {
     ) -> (Vec<Placed<Value>>, Vec<(usize, Placed<Value>)>) {
         // Combine unchanged surviving runs with any updated rows whose identity already
         // stands in `self.at`, coalescing adjacent runs so tail edits stay O(1).
-        let mut all_runs = runs.to_vec();
+        let mut all_runs = Vec::with_capacity(runs.len() + keyed.len());
+        all_runs.extend_from_slice(runs);
         let mut inserted = Vec::new();
         for (idx, k) in keyed {
             match self.at.get(k.identity.as_str()) {

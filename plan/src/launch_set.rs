@@ -113,8 +113,12 @@ impl<'p> Reads<'p> {
     /// `f`'s headers, each as `(name, value)`.
     #[inline]
     pub fn headers(&mut self, f: &FetchesRow) -> Vec<(&'p str, &'p str)> {
+        self.header_parts(f).collect()
+    }
+
+    fn header_parts(&mut self, f: &FetchesRow) -> impl Iterator<Item = (&'p str, &'p str)> + 'p {
         self.visits[4] += f.headers.len;
-        self.plan.fetch_parts(f.headers).collect()
+        self.plan.fetch_parts(f.headers)
     }
 
     /// The name of token `t`.
@@ -134,19 +138,25 @@ pub trait Lookup<'p> {
 }
 
 /// Each declared source by name and each Forma token's name, each read once.
-pub struct Index<'p>(Vec<(&'p str, &'p FetchesRow)>, Vec<StrId>);
+pub struct Index<'p> {
+    fetches: &'p [FetchesRow],
+    sources: Vec<(&'p str, usize)>,
+    tokens: Vec<StrId>,
+}
 
 impl<'p> Index<'p> {
     /// The index of the plan `reads` reads.
     #[inline]
     pub fn new(reads: &mut Reads<'p>) -> Self {
         let plan = reads.plan;
-        let mut sources = Vec::with_capacity(plan.fetches.len());
-        for f in &plan.fetches {
-            sources.push((reads.source(f), f));
-        }
-        // Stable sort preserves the first declared fetch for any duplicate name.
-        sources.sort_by_key(|&(name, _)| name);
+        let mut sources: Vec<_> = plan
+            .fetches
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (reads.source(f), i))
+            .collect();
+        // The declaration index breaks ties for duplicate source names.
+        sources.sort_unstable();
         sources.dedup_by(|a, b| a.0 == b.0);
         let mut tokens = Vec::with_capacity(plan.theme.len());
         for t in &plan.theme {
@@ -154,22 +164,26 @@ impl<'p> Index<'p> {
         }
         tokens.sort_unstable();
         tokens.dedup();
-        Self(sources, tokens)
+        Self {
+            fetches: &plan.fetches,
+            sources,
+            tokens,
+        }
     }
 }
 
 impl<'p> Lookup<'p> for Index<'p> {
     #[inline]
     fn source(&mut self, _: &mut Reads<'p>, name: &str) -> Option<&'p FetchesRow> {
-        self.0
+        self.sources
             .binary_search_by_key(&name, |&(k, _)| k)
             .ok()
-            .map(|i| self.0[i].1)
+            .map(|i| &self.fetches[self.sources[i].1])
     }
 
     #[inline]
     fn token(&mut self, _: &mut Reads<'p>, s: StrId) -> bool {
-        self.1.binary_search(&s).is_ok()
+        self.tokens.binary_search(&s).is_ok()
     }
 }
 
@@ -202,10 +216,16 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
             spent: [0; 3],
         };
         let mut lookup = lookup(&mut reads);
-        let mut asked = Vec::with_capacity(plan.resources.len());
+        let mut asked = if plan.resources.len() > 1 {
+            Vec::with_capacity(plan.resources.len())
+        } else {
+            Vec::new()
+        };
         let mut placeholder = Vec::new();
         for r in &plan.resources {
-            asked.push(r.source);
+            if plan.resources.len() > 1 {
+                asked.push(r.source);
+            }
             if let Some(p) = r.placeholder {
                 if placeholder.is_empty() {
                     placeholder.resize(plan.resources.len(), false);
@@ -215,9 +235,14 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
         }
         asked.sort_unstable();
         let is_duplicate = |s: StrId| {
+            if asked.is_empty() {
+                return false;
+            }
             let i = asked.partition_point(|&x| x < s);
             i + 1 < asked.len() && asked[i + 1] == s
         };
+        let mut scratch = Scratch::default();
+        let mut headers_buf: Vec<(&'p str, &'p str)> = Vec::new();
         for (idx, r) in plan.resources.iter().enumerate() {
             let placeholder = placeholder.get(idx).copied().unwrap_or(false);
             reads.visits[0] += 1;
@@ -230,7 +255,7 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
             reads.visits[2] = reads.visits[2].saturating_add(reads.spent[1]);
             let mut gate = (r.gate.iter().next())
                 .map_or(Ok(Launch::Literal(Value::Bool(true))), |g| {
-                    decided(plan.arg(g).expr, (&mut reads, &mut lookup))
+                    decided(plan.arg(g).expr, &mut scratch, (&mut reads, &mut lookup))
                 });
             let why = match fetch {
                 _ if !r.each.is_empty() || placeholder => "not a root resource",
@@ -247,14 +272,16 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
                     "not a GET"
                 }
                 _ if is_duplicate(r.source) => "another resource asks its source",
-                Some(f) => match (reads.headers(f), &mut lookup) {
-                    (parts, _) if parts.iter().any(|(_, v)| v.contains("{secret:")) => {
-                        "names a secret"
-                    }
-                    (parts, _) if parts.iter().any(|(_, v)| v.contains('{')) => {
-                        "a templated header"
-                    }
-                    (parts, lookup) => match read(r, &mut gate, &parts, (&mut reads, lookup)) {
+                Some(f) => {
+                    headers_buf.clear();
+                    headers_buf.extend(reads.header_parts(f));
+                    match read(
+                        r,
+                        &mut gate,
+                        &headers_buf,
+                        &mut scratch,
+                        (&mut reads, &mut lookup),
+                    ) {
                         Err(why) => why,
                         Ok((gate, args)) => {
                             let is_post = plan.str(f.method) == "POST";
@@ -295,9 +322,10 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
                                 continue;
                             }
                             let text = |id| S::from(plan.str(id));
-                            let accept =
-                                parts.iter().any(|(n, _)| n.eq_ignore_ascii_case("accept"));
-                            let content_type = parts
+                            let accept = headers_buf
+                                .iter()
+                                .any(|(n, _)| n.eq_ignore_ascii_case("accept"));
+                            let content_type = headers_buf
                                 .iter()
                                 .any(|(n, _)| n.eq_ignore_ascii_case("content-type"));
                             let default_accept =
@@ -305,13 +333,14 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
                             let default_ct = (is_post && !content_type)
                                 .then_some(("Content-Type", "application/json"));
                             let mut headers = Vec::with_capacity(
-                                parts.len()
+                                headers_buf.len()
                                     + usize::from(default_accept.is_some())
                                     + usize::from(default_ct.is_some()),
                             );
                             headers.extend(
-                                parts
-                                    .into_iter()
+                                headers_buf
+                                    .iter()
+                                    .copied()
                                     .chain(default_accept)
                                     .chain(default_ct)
                                     .map(|(n, v)| (n.into(), v.into())),
@@ -336,8 +365,8 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
                             });
                             continue;
                         }
-                    },
-                },
+                    }
+                }
             };
             refused.push((name.into(), why, gate.ok()));
         }
@@ -354,6 +383,12 @@ impl<S: for<'a> From<&'a str>> LaunchSet<S> {
     }
 }
 
+#[derive(Default)]
+struct Scratch {
+    stack: Vec<Abs>,
+    locals: Vec<(Abs, bool)>,
+}
+
 /// A root resource's arguments as what the launch URL decides, beside its gate, within the
 /// resource's allowance: so a fork per branch stays linear in its code, and a local read
 /// twice per application cannot double its term past 256 nodes. The row copies its source's
@@ -363,14 +398,21 @@ fn read<'p, L: Lookup<'p>>(
     r: &crate::ResourcesRow,
     gate: &mut Result<Launch, &'static str>,
     headers: &[(&str, &str)],
+    scratch: &mut Scratch,
     (reads, lookup): (&mut Reads<'p>, &mut L),
 ) -> Result<(Launch, Vec<Launch>), &'static str> {
+    if headers.iter().any(|(_, v)| v.contains("{secret:")) {
+        return Err("names a secret");
+    }
+    if headers.iter().any(|(_, v)| v.contains('{')) {
+        return Err("a templated header");
+    }
     let never = *gate.as_ref().map_err(|why| *why)? == Launch::Literal(Value::Bool(false));
     let text = (headers.iter()).fold(0, |n: usize, (k, v)| n.saturating_add(k.len() + v.len()));
     reads.spend([0, 0, u32::try_from(text).unwrap_or(u32::MAX)])?;
     let mut args = Vec::new();
     for a in r.args.iter() {
-        let val = decided(reads.plan.arg(a).expr, (reads, &mut *lookup))?;
+        let val = decided(reads.plan.arg(a).expr, scratch, (reads, &mut *lookup))?;
         if args.is_empty() {
             args.reserve_exact(r.args.len.min(TERM_NODES) as usize);
         }
@@ -397,9 +439,12 @@ fn read<'p, L: Lookup<'p>>(
 /// What the launch URL decides of `code`.
 fn decided<'p, L: Lookup<'p>>(
     code: crate::Code,
+    scratch: &mut Scratch,
     at: (&mut Reads<'p>, &mut L),
 ) -> Result<Launch, &'static str> {
-    match body(code, 0, vec![], vec![], at)? {
+    scratch.stack.clear();
+    scratch.locals.clear();
+    match body(code, 0, 0, 0, scratch, at)? {
         Abs::Term(t) => Ok(t),
         _ => Err("computed"),
     }
@@ -411,12 +456,24 @@ fn decided<'p, L: Lookup<'p>>(
 fn body<'p, L: Lookup<'p>>(
     code: crate::Code,
     mut pc: usize,
-    mut stack: Vec<Abs>,
-    mut locals: Vec<(Abs, bool)>,
+    stack_base: usize,
+    locals_base: usize,
+    scratch: &mut Scratch,
     (reads, lookup): (&mut Reads<'p>, &mut L),
 ) -> Result<Abs, &'static str> {
     let plan = reads.plan;
     let bytes = reads.code.get(code).expect("validated code range");
+    let pop_abs = |stack: &mut Vec<Abs>| {
+        if stack.len() > stack_base {
+            stack.pop()
+        } else {
+            None
+        }
+    };
+    let pop_term = |stack: &mut Vec<Abs>| match pop_abs(stack) {
+        Some(Abs::Term(t)) => Ok(t),
+        _ => Err("computed"),
+    };
     loop {
         reads.spend([1, 0, 0])?;
         let mut r = Reader::new(&bytes[pc..]);
@@ -437,21 +494,20 @@ fn body<'p, L: Lookup<'p>>(
             (O::Number, _) => literal(Value::Number(f64::from_bits(n))),
             (O::Bool, _) => literal(Value::Bool(n != 0)),
             (O::None, _) => literal(Value::NONE),
-            (O::Some, _) => Abs::Term(Launch::OptSome(Box::new(term(&mut stack)?))),
+            (O::Some, _) => Abs::Term(Launch::OptSome(Box::new(pop_term(&mut scratch.stack)?))),
             (O::Record, _) => {
                 let ty = plan.types.get(n as usize).ok_or("computed")?;
                 let field_count = ty.fields.len as usize;
-                if stack.len() < field_count {
+                if scratch.stack.len() - stack_base < field_count {
                     return Err("computed");
                 }
-                let mut vals = Vec::with_capacity(field_count);
-                for _ in 0..field_count {
-                    vals.push(term(&mut stack)?);
-                }
-                vals.reverse();
+                let start = scratch.stack.len() - field_count;
                 let mut pairs = Vec::with_capacity(field_count);
                 let mut text_bytes = 0u32;
-                for (idx, val) in ty.fields.iter().zip(vals) {
+                for (idx, item) in ty.fields.iter().zip(scratch.stack.drain(start..)) {
+                    let Abs::Term(val) = item else {
+                        return Err("computed");
+                    };
                     let fname = plan.str(plan.field(idx).name);
                     text_bytes = text_bytes.saturating_add(fname.len() as u32);
                     pairs.push((String::from(fname), val));
@@ -469,20 +525,25 @@ fn body<'p, L: Lookup<'p>>(
             (O::LoadSlot, _) if plan.router.is_some_and(|s| u64::from(s.0) == n) => Abs::Router,
             (O::LoadSlot, _) => return Err("reads state"),
             (_, [Operand::Idx("resources" | "mutations")]) => return Err("reads a reply"),
-            (O::LoadDerive, _) if plan.derives[n as usize].owner.is_none() => body(
-                plan.derives[n as usize].body,
-                0,
-                vec![],
-                vec![],
-                (reads, lookup),
-            )?,
+            (O::LoadDerive, _) if plan.derives[n as usize].owner.is_none() => {
+                let sb = scratch.stack.len();
+                let lb = scratch.locals.len();
+                body(
+                    plan.derives[n as usize].body,
+                    0,
+                    sb,
+                    lb,
+                    scratch,
+                    (reads, lookup),
+                )?
+            }
             (O::LoadParam | O::LoadItem | O::LoadBound | O::LoadIndex | O::LoadDerive, _) => {
                 return Err("reads below the root")
             }
-            (O::Call, _) => match (Stdlib::from_wire(n as u8), stack.pop()) {
+            (O::Call, _) => match (Stdlib::from_wire(n as u8), pop_abs(&mut scratch.stack)) {
                 (Some(Stdlib::Top), Some(Abs::Router)) => Abs::Entry,
                 (Some(Stdlib::SearchParam), Some(Abs::Term(Launch::Literal(q)))) => {
-                    match (stack.pop(), q.as_str()) {
+                    match (pop_abs(&mut scratch.stack), q.as_str()) {
                         (Some(Abs::Entry), Some(q)) => Abs::Term(Launch::Query(q.into())),
                         _ => return Err("a query parameter not named by a literal"),
                     }
@@ -495,17 +556,17 @@ fn body<'p, L: Lookup<'p>>(
                 }
                 _ => return Err("computed"),
             },
-            (O::Field, _) => match (stack.pop(), n) {
+            (O::Field, _) => match (pop_abs(&mut scratch.stack), n) {
                 (Some(Abs::Entry), 1) => Abs::Term(Launch::RouteName),
                 (Some(Abs::Entry), 4) => Abs::Params,
                 (Some(Abs::Params), k) => Abs::Term(Launch::Param(k as u16)),
                 _ => return Err("reads the launch URL beyond its route name and parameters"),
             },
             (O::Eq | O::Ne | O::Not, _) => {
-                let b = term(&mut stack)?;
+                let b = pop_term(&mut scratch.stack)?;
                 let t = match (op, b) {
                     (O::Not, b) => b,
-                    (_, b) => match (term(&mut stack)?, b) {
+                    (_, b) => match (pop_term(&mut scratch.stack)?, b) {
                         // The machine traps comparing two kinds, refusing `Open`.
                         (a, b) if kind(&a).is_none() || kind(&a) != kind(&b) => {
                             return Err("compares values of different kinds")
@@ -523,37 +584,59 @@ fn body<'p, L: Lookup<'p>>(
                 })
             }
             (O::BindLocal, _) => {
-                locals.push((stack.pop().ok_or("computed")?, false));
+                scratch
+                    .locals
+                    .push((pop_abs(&mut scratch.stack).ok_or("computed")?, false));
                 continue;
             }
             (O::LoadLocal, _) => {
                 // A local's first read is where its text is kept, charged as the local was
                 // made; a later read copies it.
-                let (a, read) = locals.get_mut(n as usize).ok_or("computed")?;
+                let (a, read) = scratch
+                    .locals
+                    .get_mut(locals_base + n as usize)
+                    .ok_or("computed")?;
                 let [made, text] = nodes([&*a]);
                 reads.spend([0, made, if *read { text } else { 0 }])?;
                 *read = true;
-                stack.push(a.clone());
+                scratch.stack.push(a.clone());
                 continue;
             }
             (O::DropLocal, _) => {
-                locals.pop();
+                if scratch.locals.len() > locals_base {
+                    scratch.locals.pop();
+                }
                 continue;
             }
             (O::Jump, _) => {
                 pc = n as usize;
                 continue;
             }
-            (O::JumpIfFalse, _) => match term(&mut stack)? {
+            (O::JumpIfFalse, _) => match pop_term(&mut scratch.stack)? {
                 Launch::Literal(Value::Bool(b)) => {
                     pc = if b { pc } else { n as usize };
                     continue;
                 }
                 c => {
-                    let [made, text] = nodes(stack.iter().chain(locals.iter().map(|l| &l.0)));
+                    let [made, text] = nodes(
+                        scratch.stack[stack_base..]
+                            .iter()
+                            .chain(scratch.locals[locals_base..].iter().map(|l| &l.0)),
+                    );
                     reads.spend([0, made, text])?;
-                    let yes = body(code, pc, stack.clone(), locals.clone(), (reads, lookup))?;
-                    let no = body(code, n as usize, stack, locals, (reads, lookup))?;
+                    let mut fork = Scratch {
+                        stack: scratch.stack[stack_base..].to_vec(),
+                        locals: scratch.locals[locals_base..].to_vec(),
+                    };
+                    let yes = body(code, pc, 0, 0, &mut fork, (reads, lookup))?;
+                    let no = body(
+                        code,
+                        n as usize,
+                        stack_base,
+                        locals_base,
+                        scratch,
+                        (reads, lookup),
+                    )?;
                     return match (yes, no) {
                         (Abs::Term(a), Abs::Term(b)) => {
                             reads.spend([0, 1, 0])?;
@@ -563,7 +646,12 @@ fn body<'p, L: Lookup<'p>>(
                     };
                 }
             },
-            (O::Return, _) => return stack.pop().ok_or("computed"),
+            (O::Return, _) => {
+                let ret = pop_abs(&mut scratch.stack).ok_or("computed")?;
+                scratch.stack.truncate(stack_base);
+                scratch.locals.truncate(locals_base);
+                return Ok(ret);
+            }
             _ => return Err("computed"),
         };
         // The term nodes this step made: a `!=`'s `Eq` and `Not`, and one for any other term;
@@ -576,7 +664,7 @@ fn body<'p, L: Lookup<'p>>(
             _ => [1, 0],
         };
         reads.spend([0, made, text])?;
-        stack.push(pushed);
+        scratch.stack.push(pushed);
     }
 }
 
@@ -761,12 +849,4 @@ pub fn is_readonly_graphql_document(doc: &str) -> bool {
         i += 1;
     }
     depth == 0 && has_query
-}
-
-/// The top of `stack` as what the launch URL decides.
-fn term<V>(stack: &mut Vec<Abs<V>>) -> Result<Launch<V>, &'static str> {
-    match stack.pop() {
-        Some(Abs::Term(t)) => Ok(t),
-        _ => Err("computed"),
-    }
 }

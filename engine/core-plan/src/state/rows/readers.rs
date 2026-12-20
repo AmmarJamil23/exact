@@ -1,11 +1,8 @@
 //! The occurrences that read each cell. The index is persistent: a turn stages the readers
 //! it leaves beside those that stand, copying only the paths it writes, and installing them
 //! is a move, which allocates nothing.
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    rc::Rc,
-    vec::Vec,
-};
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{rc::Rc, vec::Vec};
 use exact_core::Ordered;
 
 #[derive(Clone, Default)]
@@ -57,11 +54,15 @@ pub(super) struct Edits(BTreeMap<usize, Vec<(Rc<str>, bool)>>);
 
 impl Edits {
     pub fn change(&mut self, id: &Rc<str>, before: &BTreeSet<usize>, after: &BTreeSet<usize>) {
-        for &cell in before.symmetric_difference(after) {
-            self.0
-                .entry(cell)
-                .or_default()
-                .push((id.clone(), after.contains(&cell)));
+        let mut push = |cell, add| self.0.entry(cell).or_default().push((id.clone(), add));
+        if before.is_empty() {
+            after.iter().for_each(|&c| push(c, true));
+        } else if after.is_empty() {
+            before.iter().for_each(|&c| push(c, false));
+        } else {
+            before
+                .symmetric_difference(after)
+                .for_each(|&c| push(c, after.contains(&c)));
         }
     }
 
@@ -79,7 +80,9 @@ impl Edits {
 
     pub fn apply(self, readers: &mut Readers) {
         for (cell, ops) in self.0 {
-            let mut ids = readers.0.get(&cell).cloned().unwrap_or_default();
+            let existing = readers.0.get(&cell);
+            let existed = existing.is_some();
+            let mut ids = existing.cloned().unwrap_or_default();
             for (id, reads) in ops {
                 if reads {
                     ids.insert(id, ());
@@ -87,10 +90,10 @@ impl Edits {
                     ids.remove(&*id);
                 }
             }
-            if ids.is_empty() {
-                readers.0.remove(&cell);
-            } else {
+            if !ids.is_empty() {
                 readers.0.insert(cell, ids);
+            } else if existed {
+                readers.0.remove(&cell);
             }
         }
     }

@@ -23,7 +23,7 @@ fn idle_turns_share_both_maps_and_removal_only_copies_the_affected_map() {
         .turn(|t| Ok((t.create_text("")?, t.create_text("")?)))
         .unwrap();
     let mut live = LiveTimes::new(&crate::COLUMNS, None);
-    Rc::make_mut(&mut live.nodes).insert(
+    live.nodes.insert(
         clock,
         LiveNode {
             is_time: true,
@@ -40,12 +40,20 @@ fn idle_turns_share_both_maps_and_removal_only_copies_the_affected_map() {
     );
     live.next_due = Some(1000.);
     let mut names = exact_core::scene_names::Names::default();
-    let (idle, changed) = core
-        .turn(|t| live.stage(t, &mut names, 10., &live.context))
+    let idle = core
+        .turn(|t| {
+            let mut staged = None;
+            let allocations = crate::state::work_tests::allocations(|| {
+                staged = Some(live.stage(t, &mut names, 10., &live.context));
+            });
+            assert_eq!(allocations, 0);
+            let (idle, changed) = staged.unwrap()?;
+            assert!(!changed);
+            Ok(idle)
+        })
         .unwrap();
-    assert!(!changed);
     assert!(Rc::ptr_eq(&idle.context, &live.context));
-    assert!(Rc::ptr_eq(&idle.nodes, &live.nodes));
+    assert!(idle.nodes.ptr_eq(&live.nodes));
     assert!(Rc::ptr_eq(&idle.intervals, &live.intervals));
     let (next, _) = core
         .turn(|t| {
@@ -58,6 +66,44 @@ fn idle_turns_share_both_maps_and_removal_only_copies_the_affected_map() {
     assert!(Rc::ptr_eq(&next.intervals, &live.intervals));
     assert_eq!(live.due(), Some(1000.));
     assert_eq!(next.due(), Some(1500.));
+}
+
+#[test]
+fn one_due_timer_copies_only_its_search_path() {
+    let mut core = exact_core::CoreSession::new(1);
+    let mut live = LiveTimes::new(&crate::COLUMNS, None);
+    let mut names = exact_core::scene_names::Names::default();
+    let clocks = core
+        .turn(|t| {
+            (0..127)
+                .map(|_| t.create_text("00:00"))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .unwrap();
+    for &id in &clocks {
+        live.nodes.insert(
+            id,
+            LiveNode {
+                is_time: true,
+                datetime: Some(if id == clocks[0] { 0. } else { 500. }),
+                format: Some(format_index("timer")),
+                due: Some(if id == clocks[0] { 1000. } else { 1500. }),
+                text: Some("00:00".into()),
+                ..Default::default()
+            },
+        );
+    }
+    live.next_due = Some(1000.);
+    let (next, changed) = core
+        .turn(|t| live.stage(t, &mut names, 1000., &live.context))
+        .unwrap();
+    assert!(changed);
+    assert_eq!(core.reader().get(clocks[0]).unwrap().text, "00:01");
+    assert_eq!(live.due(), Some(1000.));
+    assert_eq!(next.due(), Some(1500.));
+    // A 127-node AVL tree has at most ten levels.
+    let copied = next.nodes.copied_from(&live.nodes);
+    assert!(copied <= 10, "copied {copied} of {} timers", clocks.len());
 }
 
 #[test]

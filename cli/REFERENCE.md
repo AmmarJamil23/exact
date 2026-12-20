@@ -4815,7 +4815,7 @@ Arguments:
 Flags:
   --release                   Request release packaging.
   --plan                      Show the host and blockers without a build or download.
-  --unsigned                  Emit an unsigned .app and entitlements.plist.
+  --unsigned                  Emit unsigned .app (required on iOS device).
   --allow-unpinned-host-pack  Allow an iOS --host-pack whose commit differs from core.commit (ABI and digest checks still apply).
   --export-host-pack          Save this macOS Core archive and manifest in MacHostPack.
   --dmg                       Package a macOS --release .app bundle into a UDZO .dmg image.

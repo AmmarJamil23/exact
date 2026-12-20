@@ -44,6 +44,33 @@ fn pointer_and_keyboard_reach_the_visible_controls() {
     assert_ne!(frames[0], added);
 }
 
+const TITLE: &str = "head title=`来場者 ${count}`";
+
+fn tally_with(head: &str) -> String {
+    format!(
+        "{}\n      {head}\n",
+        include_str!("tally.contract").trim_end()
+    )
+}
+
+#[test]
+fn seeded_caption_cannot_depend_on_mount_order() {
+    let with = |head| contract::compile(&tally_with(head)).unwrap();
+    let mut display = Display::boot(with(TITLE), (320, 240), 96).unwrap();
+    display.dispatch(Expose, |f, _| Ok(f)).unwrap();
+    assert_eq!(display.host.title(), Some("来場者 0"));
+    for invalid in [
+        "head title=\"A\"\n      head title=\"B\"",
+        "if count == 1\n        head title=\"A\"",
+        "head title=\"A\" description=\"B\"",
+    ] {
+        assert!(
+            Display::boot(with(invalid), (320, 240), 96).is_err(),
+            "{invalid}"
+        );
+    }
+}
+
 #[test]
 fn seeded_keyboard_record_keeps_the_key_modifiers_and_repeat() {
     let source = r#"component App:
@@ -795,10 +822,38 @@ mod entry {
           text item height=32 testId=item
 "#;
     #[test]
+    fn seeded_input_error_names_the_field_and_assignment_order() {
+        let source = SOURCE
+            .replace("  action update", "  state row = 1\n  action update")
+            .replace("query = value", "row = 0\n    query = value");
+        let plan = contract::compile(&source).unwrap();
+        let error = Display::with_calls(plan, App, (360, 200), 96, || {})
+            .err()
+            .expect("accepted a reset before the input assignment");
+        assert!(
+            error.contains("query") && error.contains("first"),
+            "{error}"
+        );
+        let corrected = source.replace("row = 0\n    query = value", "query = value\n    row = 0");
+        let plan = contract::compile(&corrected).unwrap();
+        Display::with_calls(plan, App, (360, 200), 96, || {}).unwrap();
+    }
+    #[test]
     fn seeded_persistent_input_rejects_other_writers_and_unstable_mounts() {
         let input = SOURCE.lines().find(|s| s.contains("input value")).unwrap();
         for invalid in [
             SOURCE.replace("input value", "textarea value"),
+            SOURCE.replace("query = value", "query = value.toLowerCase()"),
+            SOURCE.replace("query = value", "query = value\n    query = \"other\""),
+            SOURCE
+                .replace("  action update", "  state row = 0\n  action update")
+                .replace("query = value", "query = value\n    row = value.length"),
+            SOURCE
+                .replace(
+                    "  action update",
+                    "  state row = 1 persist\n  action update",
+                )
+                .replace("query = value", "query = value\n    row = 0"),
             SOURCE.replace("maxlength=80", "maxlength=4097"),
             SOURCE.replace("maxlength=80", ""),
             SOURCE.replace("input=update", "readonly=true"),

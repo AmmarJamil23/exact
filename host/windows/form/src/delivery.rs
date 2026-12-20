@@ -30,6 +30,8 @@ pub(crate) enum Event {
     },
     Back,
     Paint(Viewport),
+    #[cfg(feature = "documents")]
+    Save,
     Close,
 }
 

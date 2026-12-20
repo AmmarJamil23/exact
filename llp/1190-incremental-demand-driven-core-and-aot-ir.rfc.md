@@ -271,6 +271,8 @@ A write updates each branch count by the change in its edited child’s count. S
 
 `Revision` is a session-wide `u64` evaluation clock. Scene epochs and acknowledgements have their own identities. Each turn obtains a fresh per-slot deduplication stamp from a strictly increasing clock. Per-column first-touch and dedup mark arrays live in non-rollback bookkeeping outside `TxnJournal`, so journal replay never restores burned marks. Neither clock nor its issued marks rewinds on refusal. Reserve sufficient stamp space and bounded protocol outcome storage **before admission consumes the completion**; a failed reservation is an admission refusal that consumes nothing, runs no turn and skips both refusal steps. Retire the issuing session before wraparound.
 
+The session reuses eight demand scratch lists across turns. Commit and rollback clear each list and keep at most 2 KiB of its storage. Only commit swaps the new notification list with the published one. A refused burst leaves the previous notifications intact (`demand_scratch_survives_commit_and_bounds_refused_bursts`).
+
 The chronological phase order of an accepted turn is strictly fixed:
 
 | Phase | Source image and verification rule |

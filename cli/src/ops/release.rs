@@ -268,6 +268,11 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         }
     };
     let unsigned = request.flag("unsigned");
+    if sdk == SdkTarget::Device && !release && !request.flag("plan") && !unsigned {
+        return Outcome::refused(vec![signing_refusal(
+            "An iOS device requires a provisioning profile. Pass `--unsigned` and sign the app externally.".into(),
+        )]);
+    }
     let allow_unpinned = request.flag("allow-unpinned-host-pack");
     let host_target = current_target();
     let env = detect_host_env(ReleasePlatform::Ios);
@@ -406,8 +411,7 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         )]);
     }
 
-    // A stamped development bundle signs on any host that has a signer (`LLP 1242` D3).
-    let signer = match sign::configured_for_stamp(unsigned) {
+    let signer = match sign::configured_for_simulator(unsigned) {
         Ok(signer) => signer,
         Err(reason) => return Outcome::refused(vec![signing_refusal(reason)]),
     };
@@ -436,13 +440,13 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         });
 
     let sign = signer.map(|signer| {
-        move |bundle: &Path, entitlements: &Path| {
+        move |bundle: &Path| {
             let failure = |message| exact_apple_stamp::StampError::new("stamp.signing", message);
             if module_link {
                 exact_apple_tool::build::native_views::sign_frameworks(bundle, "-", false)
                     .map_err(failure)?;
             }
-            signer.sign(sdk, bundle, entitlements).map_err(failure)
+            signer.sign(bundle).map_err(failure)
         }
     });
     let stamped = match assemble(

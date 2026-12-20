@@ -1,6 +1,5 @@
-//! Ad hoc signing for stamped iOS development bundles (LLP 1242 D3).
+//! Ad hoc signing for stamped Simulator bundles (LLP 1242 D3).
 
-use exact_apple_stamp::SdkTarget;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,28 +17,22 @@ impl Signer {
         Self::Codesign("/usr/bin/codesign".into())
     }
 
-    // Simulator entitlements come from the linker sections. A device entitlement
-    // file can stop the simulator from launching the app.
-    pub(crate) fn command(&self, sdk: SdkTarget, bundle: &Path, entitlements: &Path) -> Command {
-        let (program, args, flag): (&Path, &[&str], &str) = match self {
-            Self::Codesign(path) => (path, &["--force", "--sign", "-"], "--entitlements"),
-            Self::Rcodesign(path) => (path, &["sign"], "--entitlements-xml-file"),
+    pub(crate) fn command(&self, bundle: &Path) -> Command {
+        let (program, args): (&Path, &[&str]) = match self {
+            Self::Codesign(path) => (path, &["--force", "--sign", "-"]),
+            Self::Rcodesign(path) => (path, &["sign"]),
         };
         let mut command = if cfg!(target_os = "macos") {
             crate::tool_command(program)
         } else {
             Command::new(program)
         };
-        command.args(args);
-        if sdk == SdkTarget::Device {
-            command.arg(flag).arg(entitlements);
-        }
-        command.arg(bundle);
+        command.args(args).arg(bundle);
         command
     }
 
-    pub fn sign(&self, sdk: SdkTarget, bundle: &Path, entitlements: &Path) -> Result<(), String> {
-        let mut command = self.command(sdk, bundle, entitlements);
+    pub fn sign(&self, bundle: &Path) -> Result<(), String> {
+        let mut command = self.command(bundle);
         // The CLI owns both streams for its result and build events.
         let result = command.output();
         let program = Path::new(command.get_program()).display();
@@ -58,7 +51,7 @@ impl Signer {
     }
 }
 
-pub fn configured_for_stamp(unsigned: bool) -> Result<Option<Signer>, String> {
+pub fn configured_for_simulator(unsigned: bool) -> Result<Option<Signer>, String> {
     if unsigned {
         return Ok(None);
     }

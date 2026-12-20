@@ -60,6 +60,8 @@ fields = [
 ]
 field-markdown = ["fields", "exact-windows-editor/markdown"]
 player = [
+    "list-seek",
+    "windows-sys/Win32_System_SystemServices",
     "display/desktop-audio",
     "directwrite",
     "dep:contract",
@@ -78,10 +80,10 @@ clipboard-write = ["windows/Win32_System_DataExchange", "windows/Win32_System_Me
 clipboard-paste = ["clipboard-write"]
 copy-text = ["clipboard-write", "display/copy-output", "dep:serde_json"]
 script = ["display/script-worker"]
-sheet = ["script-file", "list-seek"]
+sheet = ["fields", "script-file", "list-seek"]
 list-seek = ["display/list-seek"]
 shortcut-menu = ["display/shortcut-menu"]
-chat = ["script-file", "list-seek", "windows/Win32_UI_Shell", "windows/Win32_UI_Shell_Common"]
+chat = ["fields", "script-file", "list-seek", "windows/Win32_UI_Shell", "windows/Win32_UI_Shell_Common"]
 script-file = [
     "copy-text",
     "script",
@@ -92,6 +94,7 @@ script-file = [
     "windows/Win32_Storage_FileSystem",
 ]
 files = [
+    "fields",
     "shortcut-menu",
     "list-seek",
     "copy-text",

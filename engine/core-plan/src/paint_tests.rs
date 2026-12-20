@@ -479,3 +479,25 @@ fn corner_literal_scan_borrows_and_repeated_reads_reuse_scratch() {
     });
     assert!(allocs < 64, "repeated reads allocated {allocs} times");
 }
+
+#[test]
+fn dynamic_colour_hits_borrow_the_lookup_text() {
+    let p = plan(
+        r##"component App
+  state ink = "#112233"
+  view
+    view background-color=(ink == "" ? "#123456" : ink)
+"##,
+    );
+    let paint = rows(&p).unwrap();
+    let field = StyleId::BackgroundColor as u16;
+    let value = Value::str("#445566");
+    let lookup = || paint.choice_index(&p, 0, field, &value).unwrap();
+    let index = lookup();
+    let hits = state::work_tests::allocations(|| {
+        for _ in 0..512 {
+            assert_eq!(lookup(), index);
+        }
+    });
+    assert_eq!(hits, 0);
+}

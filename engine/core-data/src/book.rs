@@ -776,11 +776,9 @@ impl<
             if let Some(pages) = PAGINATED.then(|| row.pages()).flatten() {
                 out.push(2);
                 pages.canonical_encode(omit_cached, out);
-            } else if let Some(family) = row.family() {
+            } else if let Some(set) = MEMBERS.then(|| row.family()).flatten() {
                 out.push(1);
-                family
-                    .live
-                    .canonical_encode(omit_cached, &mut ticket_map, out);
+                set.live.canonical_encode(omit_cached, &mut ticket_map, out);
             } else {
                 out.push(0);
             }

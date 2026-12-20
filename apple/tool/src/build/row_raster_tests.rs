@@ -103,28 +103,51 @@ fn launch_hooks_use_transport_app_delegate_and_delivery_hooks_transfer_single_op
 
 #[test]
 fn worker_engine_disqualifies_incompatible_companion_features() {
-    let dir = std::path::Path::new(".");
-    // Baseline eligible release device core virtualized list app enables worker engine.
-    assert!(super::worker_engine_enabled(
-        true, false, false, true, true, false, false, false, false, false, false, false, false,
-        dir,
-    ));
-    // Eligible release device core translate + clock app enables worker engine too.
-    assert!(super::worker_engine_enabled(
-        false, true, true, true, true, false, false, false, false, false, false, false, false, dir,
-    ));
-    // Each incompatible companion feature (`field`, `ibex_carrier`, `tier2`, `worlds`)
-    // must fail-closed to false so `*mut WorkerSession` is never cast to `*mut Session`.
-    assert!(!super::worker_engine_enabled(
-        true, false, false, true, true, false, false, true, false, false, false, false, false, dir,
-    ));
-    assert!(!super::worker_engine_enabled(
-        true, false, false, true, true, false, false, false, true, false, false, false, false, dir,
-    ));
-    assert!(!super::worker_engine_enabled(
-        true, false, false, true, true, false, false, false, false, true, false, false, false, dir,
-    ));
-    assert!(!super::worker_engine_enabled(
-        true, false, false, true, true, false, false, false, false, false, true, false, false, dir,
-    ));
+    let worker = |hooks: &SwiftHooks| {
+        hooks.worker_engine_enabled(std::path::Path::new("."), true, false, false)
+    };
+    let list = || SwiftHooks {
+        text_styles: true,
+        row_recycle: true,
+        ..Default::default()
+    };
+    assert!(worker(&list()));
+    assert!(worker(&SwiftHooks {
+        row_recycle: false,
+        uses_transform: true,
+        clock: true,
+        ..list()
+    }));
+    let hinted = SwiftHooks {
+        native_hints: true,
+        ..list()
+    };
+    assert!(!worker(&hinted));
+    assert!(hinted.worker_engine_enabled(std::path::Path::new("."), true, true, false));
+    assert!(!worker(&SwiftHooks {
+        window_host: true,
+        ..list()
+    }));
+    assert!(!worker(&SwiftHooks {
+        row_recycle: false,
+        uses_transform: true,
+        ..list()
+    }));
+    // These companions cast a handle to Session instead of WorkerSession.
+    assert!(!worker(&SwiftHooks {
+        field: true,
+        ..list()
+    }));
+    assert!(!worker(&SwiftHooks {
+        ibex_carrier: true,
+        ..list()
+    }));
+    assert!(!worker(&SwiftHooks {
+        tier2_text: true,
+        ..list()
+    }));
+    assert!(!worker(&SwiftHooks {
+        worlds: true,
+        ..list()
+    }));
 }

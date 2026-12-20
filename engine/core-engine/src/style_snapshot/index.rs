@@ -246,7 +246,11 @@ impl PlanIndex {
                         return None;
                     };
                     let name = fields.get(query.field_idx as usize)?.as_str()?;
-                    map.entry(name.to_owned()).or_default().push(i);
+                    if let Some(bucket) = map.get_mut(name) {
+                        bucket.push(i);
+                    } else {
+                        map.insert(name.to_owned(), vec![i]);
+                    }
                 }
                 Some(map)
             });

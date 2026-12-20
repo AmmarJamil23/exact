@@ -308,7 +308,8 @@ fn apply_labels<V>(
     }
     // Compare against the original receipt, including repeated IDs. A change
     // can become redundant after an earlier update to the same slot.
-    let mut changes = Vec::with_capacity(edits.len());
+    let mut changes = Vec::new();
+    let count = edits.len();
     for edit in edits {
         let Placed::Update { id, node } = edit else {
             unreachable!()
@@ -319,6 +320,9 @@ fn apply_labels<V>(
             .unwrap()
             .with_text_field(1, |s| s == value)?
         {
+            if changes.is_empty() {
+                changes.try_reserve_exact(count)?;
+            }
             changes.push((*id, core::mem::take(&mut node.row.key), value));
         }
     }
@@ -542,22 +546,21 @@ pub fn place_prepared<V: Clone>(
         .count(|c| c.rows_reconciled += edits.len() as u64);
     let mut slots = Vec::new();
     if !apply_labels(turn, parent, &mut edits, text)? {
-        let mut keyed = Vec::with_capacity(edits.len());
+        let mut keyed = Vec::new();
+        let count = edits.len();
         // Take only receipt fields. Keep the bindings and children in the
         // edits until the receipt has placed every row.
         for edit in &mut edits {
-            match edit {
-                Placed::Delete(id) => keyed.push(KeyedEdit::Delete(*id)),
-                Placed::Move { id, to } => keyed.push(KeyedEdit::Move {
+            let change = match edit {
+                Placed::Delete(id) => KeyedEdit::Delete(*id),
+                Placed::Move { id, to } => KeyedEdit::Move {
                     id: *id,
                     dest_after_removal: *to,
-                }),
-                Placed::Insert { at, node } => {
-                    keyed.push(KeyedEdit::Insert {
-                        at: *at,
-                        fields: take_fields(node, text),
-                    });
-                }
+                },
+                Placed::Insert { at, node } => KeyedEdit::Insert {
+                    at: *at,
+                    fields: take_fields(node, text),
+                },
                 Placed::Update { id, node } => {
                     let value = node.row.text.as_ref().map(text);
                     let name = node.row.test_id.as_ref().map(text);
@@ -574,9 +577,13 @@ pub fn place_prepared<V: Clone>(
                         |s| s,
                         [Scalar::U32(node.declaration), Scalar::U32(node.kind as u32)],
                     );
-                    keyed.push(KeyedEdit::Update { id: *id, fields });
+                    KeyedEdit::Update { id: *id, fields }
                 }
+            };
+            if keyed.is_empty() {
+                keyed.try_reserve_exact(count)?;
             }
+            keyed.push(change);
         }
         if !keyed.is_empty() {
             let base = turn

@@ -32,9 +32,11 @@ fn release_idle_shrinks_paged_directory_and_scratch_buffers() {
     pages.reserve_one().unwrap();
     pages.pages[0].reserve(128);
     scratch.touched.reserve(4096);
+    scratch.timers.reserve(4096);
     scratch.release_idle();
     assert!(scratch.journal.layout_preimages.pages[0].capacity() <= 8);
-    assert!(scratch.touched.capacity() * core::mem::size_of::<SlotId>() <= 2 * 1024);
+    assert!(scratch.touched.capacity() * size_of::<SlotId>() <= IDLE_RETAINED);
+    assert!(scratch.timers.capacity() * size_of::<CapabilityRecord>() <= IDLE_RETAINED);
 }
 
 #[test]

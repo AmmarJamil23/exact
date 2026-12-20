@@ -313,6 +313,7 @@ admission! {
         ("table.route_windows", Metadata),
         ("table.route_inspectors", Metadata),
         ("table.route_sheet_sizes", Metadata),
+        ("table.route_sheet_options", Metadata),
         ("command.openWindow", Metadata),
         ("route_params.kind.text", Metadata),
         ("route_params.kind.safe-uint", Metadata),

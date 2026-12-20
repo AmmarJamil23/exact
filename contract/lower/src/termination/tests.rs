@@ -346,6 +346,7 @@ fn plan_tables_require_a_decision_for_new_input_surfaces() {
         ("route_windows", "route policy"),
         ("route_inspectors", "route"),
         ("route_sheet_sizes", "route form"),
+        ("route_sheet_options", "route undimmed edge_attached"),
         ("query_params", "name"),
         // Hosts or authored state.
         ("header", "app_id router locale format snapshot_entry surface snapshot_refresh"),

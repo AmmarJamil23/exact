@@ -585,6 +585,15 @@ pub enum StateChange {
     Focus(bool),
     Attribute(u16, Option<u16>),
 }
+impl StateChange {
+    fn into_input(self) -> (Input, Option<u16>) {
+        match self {
+            Self::Hover(on) => (Input::Hover, on.then_some(1)),
+            Self::Focus(on) => (Input::Focus, on.then_some(1)),
+            Self::Attribute(k, v) => (Input::Attribute(k), v),
+        }
+    }
+}
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct StyleIr {
     rules: Vec<StyleRule>,
@@ -642,29 +651,21 @@ impl StyleSite {
             return Ok(false);
         }
         let ir = self.0.as_ref().expect("subscribed program");
-        // Only this input changes. A matching conjunction can therefore only
-        // enter or leave when its own predicate changes.
-        let mut next = state.try_copy()?;
-        if !next.set(input, value)? {
+        let old = state.get(input);
+        if !state.set(input, value)? {
             return Ok(false);
         }
-        let changed = subscribers.iter().any(|&(_, i)| {
+        Ok(subscribers.iter().any(|&(_, i)| {
             let selector = ir.rules[i].selector;
-            state.matches(selector) != next.matches(selector)
-        });
-        *state = next;
-        Ok(changed)
+            state.matches_with(selector, Some((input, old))) != state.matches(selector)
+        }))
     }
     pub(crate) fn event(
         &self,
         state: &mut SelectorState,
         change: StateChange,
     ) -> Result<bool, CoreFault> {
-        let (input, value) = match change {
-            StateChange::Hover(on) => (Input::Hover, on.then_some(1)),
-            StateChange::Focus(on) => (Input::Focus, on.then_some(1)),
-            StateChange::Attribute(k, v) => (Input::Attribute(k), v),
-        };
+        let (input, value) = change.into_input();
         self.update(state, input, value)
     }
     pub(crate) fn reads_state(&self) -> bool {
@@ -1127,22 +1128,27 @@ impl ComputedStyle {
             && self.shrink_bits == other.shrink_bits
             && self.grow_bits == other.grow_bits
             && self.flex_basis == other.flex_basis
-            && self.extension(StylePropId::SAFE_AREA) == other.extension(StylePropId::SAFE_AREA)
-            && (!cfg!(exact_button_metrics)
-                || self.button_configuration() == other.button_configuration())
-            && self.content_sized_field() == other.content_sized_field()
-            && self.grid_columns() == other.grid_columns()
-            && self.justify_items() == other.justify_items()
-            && self.grid_column() == other.grid_column()
-            && self.grid_row() == other.grid_row()
-            && self.grid_rem().to_bits() == other.grid_rem().to_bits()
-            && self.extension(StylePropId::ASPECT_RATIO)
-                == other.extension(StylePropId::ASPECT_RATIO)
-            && self.measurement_typography() == other.measurement_typography()
             && self.position == other.position
             && self.insets == other.insets
             && self.wrap == other.wrap
             && self.align == other.align
+            && (match (&self.tokens.0, &other.tokens.0) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            } || (self.extension(StylePropId::SAFE_AREA)
+                == other.extension(StylePropId::SAFE_AREA)
+                && (!cfg!(exact_button_metrics)
+                    || self.button_configuration() == other.button_configuration())
+                && self.content_sized_field() == other.content_sized_field()
+                && self.grid_columns() == other.grid_columns()
+                && self.justify_items() == other.justify_items()
+                && self.grid_column() == other.grid_column()
+                && self.grid_row() == other.grid_row()
+                && self.grid_rem().to_bits() == other.grid_rem().to_bits()
+                && self.extension(StylePropId::ASPECT_RATIO)
+                    == other.extension(StylePropId::ASPECT_RATIO)
+                && self.measurement_typography() == other.measurement_typography()))
     }
     #[inline]
     pub(crate) fn has_custom_tokens(&self) -> bool {

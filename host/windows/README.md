@@ -9,6 +9,21 @@ for the build, tests and file transfers. Wait on Windows. Interactive
 tests need the signed-in desktop and run one at a time. Record
 [private desktop and foreground results separately](../../llp/1197-the-windows-host-in-exact3.rfc.md#d7-native-windows-msvc-ci-by-capability-class-and-m3-platform-order).
 
+## Name a display window
+
+Put one `head` directly inside the root column or row. Bind its
+`title` to the whole caption you want users to see in the task
+switcher. For example, [Player](../../apps/player/app.contract)
+uses the current track.
+
+```text
+      head title=(track.title == "" ? "Player" : `${track.title} — Player`)
+```
+
+Keep the head mounted. Only the title is supported. An absent or
+empty title, a null character or more than 4,096 UTF-8 bytes gives
+the window the default title, **Exact**.
+
 ## Answer a Contract resource in a packaged app
 
 Embed the trusted plan in the product. Give each window an implementation
@@ -60,10 +75,18 @@ queue. Select a row to play it. Playback continues while minimized
 and stops at the end of the queue. If Windows cannot decode a track,
 choose another row or press Play to retry.
 
+With Player active, try the play, pause, previous and next keys on your
+keyboard. Player responds when Windows sends the command to its window.
+Changing tracks brings the selected row into view.
+
 To add playback to a packaged app, implement [Sources::audio](src/lib.rs)
 with a map of private IDs to audio bytes. Bind one audio element's source
 to an ID and set `paused` explicitly. Handle `ended` and `error` in Contract.
-The preview has no video, seek bar or system media controls.
+Set `Sources::MEDIA_KEYS` to accept Windows media commands. Add
+`MediaPlayPause`, `MediaTrackPrevious` or `MediaTrackNext` to a button's
+space-separated `aria-keyshortcuts`. Handle `MediaPlay` and `MediaPause`
+in a `keydown` action to set the state directly. Player does not register
+with the system transport panel. Video and seeking remain unsupported.
 
 ## Read a conversation offline
 
@@ -87,10 +110,15 @@ Use system, user and assistant messages. The file can hold up to 4,096
 messages in 1 MiB, with up to 16,384 UTF-16 units per message. Images,
 tool calls and separate reasoning fields are unsupported.
 
-Use Up and Down to move between messages. Home and End jump to the
-first and last message. F5 switches between all messages and assistant
-replies. Ctrl+C copies the full selected text. This preview cannot send
-messages or contact a service.
+Press Ctrl+F and type part of a message. The search covers the
+whole conversation, including text beyond the previews. It ignores
+case. Press Ctrl+A and Backspace to clear the field. Tab returns to
+the conversation.
+
+Use Up and Down to move between matches. Home and End jump to the
+first and last match. F5 switches between all messages and assistant
+replies within the results. Ctrl+C copies the full selected message.
+This preview cannot send messages or contact a service.
 
 The list keeps stable message numbers across filters. Enable
 `list-seek` and call `scrollIntoView("timeline", key, block="nearest")`
@@ -121,7 +149,18 @@ cargo build --release -p exact-windows --features sheet --bin exact-sheet
 ```
 
 Open the [market sample](../../apps/sheet/Market.tsv) with no arguments.
-Select D8 to inspect the total. Use the arrows, Home and End to move.
+Select B2 and enter `=20+20` in **New value or formula**. Press Tab
+and Enter or click **Apply to B2**. D2 becomes 140. Press End to see
+426.5 after fees. The input keeps the last replacement. Select its
+contents to type another. An empty input offers to clear the cell.
+
+Sheet keeps up to 128 changes in this window. Ctrl+Z and Ctrl+Y undo
+and redo a cell change in the grid. Inside the input, they edit the
+draft. A new change after Undo drops the redo history. Closing the
+window discards the changes. To keep them, show formulas with F5,
+press Ctrl+A and Ctrl+C in the grid and paste into a new TSV file.
+
+Use the arrows, Home and End to move.
 Hold Shift while moving to select a rectangle. Press Ctrl+A or choose
 **All** to select the table. Escape returns to the active cell.
 F5 switches between values and formulas. Press Ctrl+C or choose
@@ -132,7 +171,9 @@ exceeds 64 KiB, select a smaller range.
 Drop a UTF-8 `.tsv` file onto
 the executable to open your own table. Each tab starts a cell and each
 line break starts a row. The preview opens up to 64 KiB, 512 rows and
-six columns. Omit null characters. It cannot edit or save a table.
+six columns. Omit null characters. A replacement can contain up to
+256 UTF-16 units and no tabs or line breaks. The original file stays
+unchanged. Sheet recalculates after each applied change.
 
 For a packaged app that needs to copy text, enable `copy-text` and
 embed [app.json](../../apps/sheet/app.json) in `Sources::MANIFEST`.
@@ -152,10 +193,21 @@ cargo build --release -p exact-windows --features files --bin exact-files
 ```
 
 Choose a local folder at launch or pass its path as the only argument.
+Press Ctrl+F or click **Filter this page** and type part of a name. The
+filter applies to the current page of up to 128 items. It stays active
+as you change folders and pages. Press Ctrl+A and Backspace in the
+field to clear it. Press Tab to return to the folder controls.
+
 Click a folder to enter it or a file to see its byte count.
 Right-click a row for **Open folder**, **Copy name** and **Refresh**.
-Only folders allow **Open folder**. Files cannot change the directory
-or open file contents.
+Only folders allow **Open folder**. Files cannot change your files.
+
+Select a file and choose **Preview** to read UTF-8 text up to 12 KiB.
+From the keyboard, select the file with the arrows, press Tab to reach
+**Preview** and press Enter. Escape or **Hide** closes the preview.
+Changing the selection or filter closes it too. A preview shows the
+file as it was when you opened it. Close and reopen it to read changes.
+Only the preview command requests file contents.
 
 Use Up and Down to select a row. Home and End jump to the first and
 last rows on the page. Enter opens the selected folder or clears a
@@ -178,6 +230,36 @@ of at most 256 UTF-8 bytes. The trigger's optional `contextmenu`
 action can update selection before Windows reads the labels and
 disabled states. See [Files](../../apps/files/app.contract).
 
+## Filter a list with a native text input
+
+Enable `fields` and set `const SINGLE_INPUT: bool = true;` in the
+packaged app's [Sources](files/main.rs) implementation. Put one
+permanent, single-line input above the list. Give it a label and a
+maximum length of 1 to 4,096 UTF-16 units. Bind its value to a local
+string. The input action alone writes that string. Its first statement
+must assign the argument directly to the bound state, before any reset.
+
+```text
+  state query = ""
+  action filterPage(value: string):
+    query = value
+  view:
+    column:
+      input value=query input=filterPage inputmode="search" aria-label="Filter this page" maxlength=128 height=34
+```
+
+Derive the matching rows in Contract. Track selection with a stable
+row key to keep the same item across filters. To start at the first
+match instead, follow `query = value` with `cursor = 0` in the same
+action. After assigning the input, you can set other local states to
+number, boolean or string literals. Keep those states transient.
+[Chat](../../apps/chat/app.contract) keys the results pane by query
+so its scroll position resets with the cursor.
+
+The window keeps the editor mounted across frames. While the field has
+focus, Windows handles text and editing shortcuts. Tab and Shift+Tab
+use the display's reading order.
+
 ## Open a Markdown note
 
 Build the [Notes document](../../apps/notes/document/app.contract) on Windows.
@@ -192,8 +274,9 @@ cargo run -p contract --bin contract -- build apps/notes/document/app.contract -
 Keep the executable and plan together. Choose a local `.md` file or
 type a new name. You can also drop a file onto the executable. Use
 test copies. The editor saves automatically, including on close.
-A dot before the file name means a save is pending. Closing another
-window lets you reopen the same file. The empty `.exact-lock` file
+A dot before the file name means a save is pending. Press Ctrl+S
+in the note to save immediately. Close the first
+window before reopening the same file. The empty `.exact-lock` file
 can stay beside the note.
 
 Select text and press Ctrl+B or Ctrl+I to toggle bold or italic.
@@ -204,8 +287,11 @@ Press Ctrl+F to find text in the active note. Select a short phrase
 first to put it in the Find box. F3 repeats the search and Shift+F3
 searches backward. Both wrap at the end of the note.
 
-If another program changes your file, copy the draft before closing.
-The editor retries on close and asks before discarding unsaved text.
+If a save fails, automatic saving pauses. Copy the draft to a safe
+place. After resolving a file lock, press Ctrl+S to retry. A successful
+save resumes automatic saving. If another program changed the file,
+the editor refuses to overwrite it. Closing retries the save and asks
+before discarding unsaved text.
 An interruption can lose changes since the last save. The document
 preview works offline and independently of the Notes account.
 

@@ -206,6 +206,7 @@ pub(crate) const fn disposition(id: PropId) -> Disposition {
         P::Markup => Elsewhere("constant reader pieces lower into ordinary child elements"),
         P::SemanticTag => Element,
         P::NavigationKey => Route,
+        P::NavigationSelectedDetent | P::NavigationDetentRequest => Inert("the browser has no native route sheet detents"),
         P::NavigationBack => Inert("browser history owns Back; the native bar hint emits no element"),
         P::FocusGuide => Inert("browser focus and activation own the web path; the native focus guide emits no element"),
         P::FontShorthand => Elsewhere("the compiler expands font shorthand into its style rows"),

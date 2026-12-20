@@ -548,7 +548,10 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
             configureSheetDetents(
               sheet, overrideDetents: self.routeDetents[root.route],
               declared: { self.declaredRouteDetents(root.route, visit: root.visit) },
-              declaredInitial: { routeInitialDetent(self, root.route) })
+              declaredInitial: {
+                requestedSheetStop(self, root) ?? routeInitialDetent(self, root.route)
+              })
+            if self.routeDetents[root.route] == nil { routeSheetOptions(self, root.route, sheet) }
           }
         }
       }
@@ -602,15 +605,24 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
   }
   func syncModalContainerBounds() {
     guard let session else { return }
+    var interactionChanged = false
     var changedGroups: [UInt32] = []
     var failure: String?
     for item in modalEntryGroups() {
       guard item.presentation != .fullscreen,
         let nav = modals.navigation[item.group], nav.viewIfLoaded?.window != nil,
         !nav.isBeingDismissed,
-        let top = item.entries.last, controllers[top.visit]?.isViewLoaded == true,
-        let size = changedModalSize(top)
+        let top = item.entries.last, controllers[top.visit]?.isViewLoaded == true
       else { continue }
+      if let root = item.entries.first, let sheet = nav.sheetPresentationController {
+        let result = reportSheetInteraction(self, root, sheet)
+        if result < 0 {
+          failure = sessionError()
+          break
+        }
+        if result > 0 { interactionChanged = true }
+      }
+      guard let size = changedModalSize(top) else { continue }
       let status = exact_session_set_modal_bounds(
         session, item.group, Float(size.width), Float(size.height))
       if status < 0 {
@@ -620,7 +632,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       modals.reportedBounds[item.group] = size
       if status > 0 { changedGroups.append(item.group) }
     }
-    if !changedGroups.isEmpty {
+    if interactionChanged || !changedGroups.isEmpty {
       take()
       for group in changedGroups {
         modals.navigation[group]?.sheetPresentationController?.invalidateDetents()
@@ -778,8 +790,8 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     #endif
     return old.node != entry.node || old.outlet != entry.outlet
       || old.presentation != entry.presentation || old.route != entry.route
-      || old.modal_group != entry.modal_group || old.stackOrder != entry.stackOrder
-      || old.column != entry.column || old.backGuarded != entry.backGuarded
+      || old.modal_group != entry.modal_group || old.order != entry.order
+      || old.column != entry.column
   }
 
   func finishPendingPops() {
@@ -1410,7 +1422,14 @@ private func searchDetailBase<T: UIViewController>(_ controller: T?) -> UInt64? 
   nil
 }
 @MainActor private func refreshSystemBars<T: UIView>(_: T) {}
+private func routeSheetOptions(_: some UIView, _: UInt32, _: UISheetPresentationController) {}
+private func reportSheetInteraction(
+  _: some UIView, _: ExactSceneEntry, _: UISheetPresentationController
+) -> Int32 { 0 }
 private func routeSheetStyle(_: some UIView, _: UInt32) -> UIModalPresentationStyle { .automatic }
+private func requestedSheetStop(_: some UIView, _: ExactSceneEntry) -> UISheetPresentationController
+  .Detent.Identifier?
+{ nil }
 private func routeInitialDetent(_: some UIView, _: UInt32) -> UISheetPresentationController.Detent
   .Identifier?
 { nil }

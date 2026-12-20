@@ -262,13 +262,32 @@ struct Frozen {
 }
 
 #[derive(Default)]
+pub(crate) struct RemovedPages([u64; PAGE_COUNT / 64]);
+
+impl RemovedPages {
+    pub(crate) fn mark(&mut self, id: SlotId) {
+        let page = id.slot as usize / PAGE_SIZE;
+        self.0[page / 64] |= 1 << (page % 64);
+    }
+
+    pub(crate) fn drain(&mut self, mut visit: impl FnMut(usize)) {
+        for (i, word) in self.0.iter_mut().enumerate() {
+            while *word != 0 {
+                visit(i * 64 + word.trailing_zeros() as usize);
+                *word &= *word - 1;
+            }
+        }
+    }
+}
+
+#[derive(Default)]
 pub struct SlotAllocator {
     pub(crate) heads: Heads,
     pub(crate) rows: Pages<Meta>,
     frozen: Option<Frozen>,
     // Acknowledgement can unlink the frozen batch before records are released.
     // A rollback can leave a bit set, so release checks that the page is empty.
-    removed: Option<Box<[[u64; PAGE_COUNT / 64]; 1]>>,
+    removed: Option<Box<[RemovedPages; 1]>>,
 }
 impl SlotAllocator {
     pub(crate) fn mount(&self, id: SlotId) -> u32 {
@@ -306,13 +325,9 @@ impl SlotAllocator {
             }
         })
     }
-    pub(crate) fn drain_removed_pages(&mut self, mut visit: impl FnMut(usize)) {
-        let words = self.removed.iter_mut().flat_map(|pages| &mut pages[0]);
-        for (i, word) in words.enumerate() {
-            while *word != 0 {
-                visit(i * 64 + word.trailing_zeros() as usize);
-                *word &= *word - 1;
-            }
+    pub(crate) fn drain_removed_pages(&mut self, visit: impl FnMut(usize)) {
+        if let Some([removed]) = self.removed.as_deref_mut() {
+            removed.drain(visit);
         }
     }
     pub fn advance_ack(&mut self, epoch: u64) {
@@ -431,10 +446,9 @@ impl SlotAllocator {
             }
         }
         if self.removed.is_none() {
-            self.removed = Some(try_box([0; PAGE_COUNT / 64])?);
+            self.removed = Some(try_box(RemovedPages::default())?);
         }
-        let page = id.slot as usize / PAGE_SIZE;
-        self.removed.as_mut().unwrap()[0][page / 64] |= 1 << (page % 64);
+        self.removed.as_mut().unwrap()[0].mark(id);
         self.write(id.slot, meta, journal)
     }
 }

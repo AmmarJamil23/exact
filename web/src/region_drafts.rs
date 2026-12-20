@@ -202,15 +202,14 @@ pub(super) fn split_drafts(
         let Some(document) = scripts.get(file) else {
             continue;
         };
-        let original = String::from_utf8(files[file].clone()).map_err(|e| e.to_string())?;
+        let original_bytes = &files[file];
+        let _ = std::str::from_utf8(original_bytes).map_err(|e| e.to_string())?;
         let start = document
             .activation
             .start
             .checked_sub(document.shape_bytes)
             .ok_or("Document shape table range")?;
         let activation = start..document.activation.end;
-        let before = &original[..start];
-        let after = &original[document.activation.end..];
         let runner = if document.draft.is_none() {
             Some(plan.boot(url).map_err(|d| d.message)?)
         } else {
@@ -334,7 +333,8 @@ pub(super) fn split_drafts(
             cold::attach_stack(plan, index, runner.as_ref(), &mut code, true, false)?;
             carries_timers |= !timers.is_empty();
             outcome.shells.push((file.clone(), shell.clone()));
-            files.insert(shell.clone(), original.clone().into_bytes());
+            let copy = files[file].clone();
+            files.insert(shell.clone(), copy);
             cold_documents.push((
                 shell.clone(),
                 activation.clone(),
@@ -364,7 +364,11 @@ pub(super) fn split_drafts(
             cold_documents.push((file.clone(), activation, code, source, needs_cover, index));
         } else {
             outcome.stripped.insert(file.clone());
-            files.insert(file.clone(), format!("{before}{after}").into_bytes());
+            let bytes = &files[file];
+            let mut stripped = Vec::with_capacity(start + (bytes.len() - document.activation.end));
+            stripped.extend_from_slice(&bytes[..start]);
+            stripped.extend_from_slice(&bytes[document.activation.end..]);
+            files.insert(file.clone(), stripped);
         }
     }
     if !query_shells.is_empty() {
