@@ -953,9 +953,7 @@ test('captured pointers stay on the pressed row and finish once', async () => {
   await visit(html, async (page, url) => {
     await page.goto(url.href);
     const row = page.getByRole('button').last();
-    await page.evaluate(() => {
-      document.addEventListener('contextmenu', e => { globalThis.menuEvent = e; }, {capture: true, once: true});
-    });
+    await row.evaluate(n => n.addEventListener('contextmenu', e => { globalThis.menuEvent = e; }, {capture: true, once: true}));
     await row.click({button: 'right'});
     expect(await read(page, 'sample')).toBe('1/mouse/2');
     expect(await page.evaluate(() => globalThis.menuEvent.defaultPrevented)).toBe(true);
@@ -993,13 +991,14 @@ test('captured pointers stay on the pressed row and finish once', async () => {
     await row.click();
     expect(await read(page, 'counts')).toBe('6/5/3');
 
-    const hold = await page.getByRole('button', { name: 'Hold' }).boundingBox();
     const cdp = await page.context().newCDPSession(page);
-    const point = { x: hold.x + 40, y: hold.y + 20 };
-    for (const [type, moves, counts] of [
-      ['touchCancel', [], '7/6/3'], ['touchEnd', [], '8/7/4'],
-      ['touchEnd', [5, 0], '9/8/4'], ['touchEnd', [4, 0], '10/9/5'],
+    for (const [name, type, moves, counts] of [
+      ['Hold', 'touchCancel', [], '7/6/3'], ['Hold', 'touchEnd', [], '8/7/4'],
+      ['Hold', 'touchEnd', [5, 0], '9/8/4'], ['Hold', 'touchEnd', [4, 0], '10/9/5'],
+      ['Next', 'touchEnd', [5, 0], '11/10/5'],
     ]) {
+      const box = await page.getByRole('button', { name }).boundingBox();
+      const point = { x: box.x + 40, y: box.y + 20 };
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
       for (const dx of moves)
         await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: point.x + dx, y: point.y }] });
