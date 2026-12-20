@@ -10,13 +10,15 @@ const MAX_JSON_DEPTH: usize = 32;
 /// Maximum surface record payload accepted on the host boundary (16 MiB, matching `MAX_HOST_WORK_BYTES`).
 pub const MAX_SURFACE_BYTES: usize = 16 * 1024 * 1024;
 
+fn is_surface(plan: &Plan, row: &ResourcesRow, name: &str) -> bool {
+    row.each.len == 0
+        && plan.str(row.source) == "exactSurface"
+        && surface_name(plan, row) == Some(name)
+}
+
 /// Whether `plan` declares at least one `exactSurface(name)` resource reading `name`.
 pub fn plan_reads_surface(plan: &Plan, name: &str) -> bool {
-    plan.resources.iter().any(|row| {
-        row.each.len == 0
-            && plan.str(row.source) == "exactSurface"
-            && surface_name(plan, row) == Some(name)
-    })
+    plan.resources.iter().any(|row| is_surface(plan, row, name))
 }
 
 /// Validate a surface JSON payload against every `exactSurface(name)` resource in `plan`.
@@ -25,21 +27,18 @@ pub fn validate_surface_record(plan: &Plan, name: &str, text: &str) -> bool {
     if text.len() > MAX_SURFACE_BYTES {
         return false;
     }
-    let mut matched = false;
+    let mut last_ty = None;
     for row in &plan.resources {
-        if row.each.len == 0
-            && plan.str(row.source) == "exactSurface"
-            && surface_name(plan, row) == Some(name)
-        {
-            matched = true;
+        if is_surface(plan, row, name) && last_ty != Some(row.ty) {
             if plan.type_(row.ty).kind != TypeKind::Record
                 || JsonReader::run(plan, Some(row.ty), text, None, false).is_none()
             {
                 return false;
             }
+            last_ty = Some(row.ty);
         }
     }
-    matched || JsonReader::run(plan, None, text, None, false).is_some()
+    last_ty.is_some() || JsonReader::run(plan, None, text, None, false).is_some()
 }
 
 /// Wire order for the generated Swift check status and the Contract projection.
@@ -184,17 +183,17 @@ fn project_record(
 }
 
 fn project_time(plan: &Plan, ty: TypesId, facts: &HostFacts) -> Option<Value> {
-    let format_locale = if facts.format_locale.is_empty() {
-        facts.locale.as_str()
+    let fl = if facts.format_locale.is_empty() {
+        &facts.locale
     } else {
-        facts.format_locale.as_str()
+        &facts.format_locale
     };
     project_record(plan, ty, |name| {
         Some(match name {
             "epochAtZero" => Value::Number(facts.epoch_at_zero),
             "utcOffset" => Value::Number(facts.utc_offset),
             "locale" => Value::str(&facts.locale),
-            "formatLocale" => Value::str(format_locale),
+            "formatLocale" => Value::str(fl),
             "resolvedLocale" => Value::str(&facts.resolved_locale),
             "timeZone" => Value::str(&facts.time_zone),
             "seed" => Value::Number(facts.seed),
@@ -298,6 +297,7 @@ fn project_surface(plan: &Plan, ty: TypesId, text: Option<&str>) -> Option<Value
 
 struct JsonReader<'a> {
     plan: &'a Plan,
+    text: &'a str,
     bytes: &'a [u8],
     at: usize,
     /// Activity records require every field. Only the host supplies root linkage.
@@ -317,6 +317,7 @@ impl<'a> JsonReader<'a> {
     ) -> Option<Value> {
         let mut r = Self {
             plan,
+            text,
             bytes: text.as_bytes(),
             at: 0,
             linked,
@@ -343,25 +344,17 @@ impl<'a> JsonReader<'a> {
         self.bytes.get(self.at).copied()
     }
     fn lit(&mut self, s: &[u8]) -> Option<()> {
-        if !self.bytes[self.at..].starts_with(s) {
-            return None;
-        }
-        self.at += s.len();
-        Some(())
+        self.bytes[self.at..]
+            .starts_with(s)
+            .then(|| self.at += s.len())
     }
     fn more(&mut self, close: u8) -> Option<bool> {
         self.ws();
-        match self.peek()? {
-            b',' => {
-                self.at += 1;
-                Some(true)
-            }
-            b if b == close => {
-                self.at += 1;
-                Some(false)
-            }
-            _ => None,
-        }
+        let b = self.peek()?;
+        (b == b',' || b == close).then(|| {
+            self.at += 1;
+            b == b','
+        })
     }
     fn keep(&self, f: impl FnOnce() -> Value) -> Value {
         if self.build {
@@ -389,19 +382,16 @@ impl<'a> JsonReader<'a> {
             (None | Some(TypeKind::Record), b'{') => self.object(ty, json_depth, type_depth),
             (None | Some(TypeKind::List), b'[') => self.array(ty, json_depth, type_depth),
             (None | Some(TypeKind::String), b'"') => {
-                let s = self.str_span()?.unwrap_or(self.scratch.as_str());
+                let s = self.str_span()?.unwrap_or(&self.scratch);
                 let Some(row) = row else {
                     return Some(Value::Unit);
                 };
-                if !row.fields.is_empty()
-                    && !row
+                let ok = row.fields.is_empty()
+                    || row
                         .fields
                         .iter()
-                        .any(|f| self.plan.str(self.plan.field(f).name) == s)
-                {
-                    return None;
-                }
-                Some(self.keep(|| Value::str(s)))
+                        .any(|f| self.plan.str(self.plan.field(f).name) == s);
+                ok.then(|| self.keep(|| Value::str(s)))
             }
             (None | Some(TypeKind::Number), b'-' | b'0'..=b'9') => self.number().map(Value::Number),
             (None | Some(TypeKind::Bool), b't') => self.lit(b"true").map(|()| Value::Bool(true)),
@@ -485,9 +475,9 @@ impl<'a> JsonReader<'a> {
                 self.items[base + i] = Value::Bool(val);
             }
         }
-        // Most records fit the mask. A tree bounds the cost of out-of-order
-        // keys in wider records and in objects the schema does not read.
+        // Most records fit the mask; small ignored/extra objects stay on the stack.
         let mut mask = 0u64;
+        let (mut small, mut small_len) = ([""; 8], 0usize);
         let mut extras = BTreeSet::new();
         let mut seen = usize::from(linked.is_some());
         self.at += 1;
@@ -509,10 +499,19 @@ impl<'a> JsonReader<'a> {
                         return None;
                     }
                     mask |= 1u64 << i;
-                } else if !extras
-                    .insert(span.map_or_else(|| Cow::Owned(self.scratch.clone()), Cow::Borrowed))
-                {
-                    return None;
+                } else if let Some(s) = span.filter(|_| extras.is_empty() && small_len < 8) {
+                    if small[..small_len].contains(&s) {
+                        return None;
+                    }
+                    small[small_len] = s;
+                    small_len += 1;
+                } else {
+                    extras.extend(small[..small_len].iter().copied().map(Cow::Borrowed));
+                    small_len = 0;
+                    let k = span.map_or_else(|| Cow::Owned(self.scratch.clone()), Cow::Borrowed);
+                    if !extras.insert(k) {
+                        return None;
+                    }
                 }
                 if let Some(i) = matched.filter(|&i| linked.is_none_or(|(slot, _)| slot != i)) {
                     seen += 1;
@@ -539,7 +538,12 @@ impl<'a> JsonReader<'a> {
                 let set = if i < 64 {
                     mask & (1u64 << i) != 0
                 } else {
-                    extras.contains(self.plan.str(field.name))
+                    let name = self.plan.str(field.name);
+                    if extras.is_empty() {
+                        small[..small_len].contains(&name)
+                    } else {
+                        extras.contains(name)
+                    }
                 };
                 if !set {
                     self.items[base + i] = zero(self.plan, field.ty)?;
@@ -557,11 +561,10 @@ impl<'a> JsonReader<'a> {
         let at = exact_plan::value::scan_plain_json_bytes(bytes, start);
         if at < bytes.len() && bytes[at] == b'"' {
             self.at = at + 1;
-            return Some(Some(core::str::from_utf8(&bytes[start..at]).ok()?));
+            return Some(Some(&self.text[start..at]));
         }
         self.scratch.clear();
-        self.scratch
-            .push_str(core::str::from_utf8(&bytes[start..at]).ok()?);
+        self.scratch.push_str(&self.text[start..at]);
         self.at = at;
         while self.at < bytes.len() {
             match bytes[self.at] {
@@ -605,8 +608,7 @@ impl<'a> JsonReader<'a> {
                 _ => {
                     let start = self.at;
                     self.at = exact_plan::value::scan_plain_json_bytes(bytes, start);
-                    self.scratch
-                        .push_str(core::str::from_utf8(&bytes[start..self.at]).ok()?);
+                    self.scratch.push_str(&self.text[start..self.at]);
                 }
             }
         }
@@ -631,18 +633,24 @@ impl<'a> JsonReader<'a> {
             1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
             1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
         ];
-        let (bytes, start) = (self.bytes, self.at);
+        let start = self.at;
         let neg = self.peek() == Some(b'-');
         self.at += usize::from(neg);
         let (mut sig, mut digits) = (0u64, 0usize);
+        let mut push = |c, skip_zero: bool| {
+            if skip_zero && digits == 0 && c == b'0' {
+                return;
+            }
+            if digits < 16 {
+                sig = sig * 10 + u64::from(c - b'0');
+            }
+            digits += 1;
+        };
         match self.peek()? {
             b'0' => self.at += 1,
             b'1'..=b'9' => {
                 while let Some(c @ b'0'..=b'9') = self.peek() {
-                    if digits < 16 {
-                        sig = sig * 10 + u64::from(c - b'0');
-                    }
-                    digits += 1;
+                    push(c, false);
                     self.at += 1;
                 }
             }
@@ -652,12 +660,7 @@ impl<'a> JsonReader<'a> {
         if self.peek() == Some(b'.') {
             self.at += 1;
             while let Some(c @ b'0'..=b'9') = self.peek() {
-                if digits != 0 || c != b'0' {
-                    if digits < 16 {
-                        sig = sig * 10 + u64::from(c - b'0');
-                    }
-                    digits += 1;
-                }
+                push(c, true);
                 frac += 1;
                 self.at += 1;
             }
@@ -675,10 +678,7 @@ impl<'a> JsonReader<'a> {
             let v = (sig as f64) / POW10[frac];
             return Some(if neg { -v } else { v });
         }
-        let n = core::str::from_utf8(&bytes[start..self.at])
-            .ok()?
-            .parse::<f64>()
-            .ok()?;
+        let n = self.text[start..self.at].parse::<f64>().ok()?;
         n.is_finite().then_some(n)
     }
 }
