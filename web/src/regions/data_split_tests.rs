@@ -1224,26 +1224,31 @@ component App:
 "#,
     );
     let details = r#"(page == "appraisal" || page == "research") && open"#;
-    let editor = r#"open && screen == "extensions" && session.mode == "full""#;
-    for (guard, marker, rows) in [
-        (editor, "Mode", 20),
+    let mode = r#"open && screen == "extensions" && session.mode == "full""#;
+    let editor = r#"display == "other" && screen == "extensions""#;
+    let mixed = r#"open && screen == "extensions" && (session.mode == "full" || session.active)"#;
+    let optional = r#"(page == "home" && session.active) || open"#;
+    let deferred = [
+        (mode, "Mode", 20),
+        (mixed, "Mixed", 20),
         (r#"open && "generator" == page"#, "Reversed late", 20),
         ("valuation", "Valuation", 320),
         (details, "Details", 20),
         (r#"tool == "bulk""#, "Batch", 20),
         (r#"open && page == "generator""#, "Late", 20),
         (r#"display == "other" && "extra" == page"#, "Reversed", 20),
-        (
-            r#"display == "other" && screen == "extensions""#,
-            "Editor",
-            20,
-        ),
+        (editor, "Editor", 20),
+    ];
+    let eager = [
         (r#"open && display == "other""#, "Mutable", 20),
         (r#"open || top(nav).name == "extra""#, "Either", 20),
         (r#"page == "home" || open"#, "Unrestricted", 20),
+        (optional, "Optional", 20),
         (r#"page != "bulkResults""#, "Common", 320),
         (r#"page == "other" || page == "extra""#, "Small group", 20),
-    ] {
+    ];
+    let cases = deferred.into_iter().chain(eager);
+    for (guard, marker, rows) in cases.clone() {
         source.push_str(&format!("      if {guard}:\n"));
         for row in 0..rows {
             source.push_str(&format!(
@@ -1265,21 +1270,9 @@ component App:
     assert_eq!(shared.matches("Valuation workspace").count(), 320);
     assert_eq!(shared.matches("Details workspace").count(), 20);
     let runtime = read(regions["continuation"].as_str().unwrap());
-    for marker in ["Unrestricted", "Small group", "Either", "Mutable"] {
-        assert!(runtime.contains(&format!("{marker} workspace")), "{marker}");
-    }
-    for marker in [
-        "Valuation",
-        "Details",
-        "Mode",
-        "Late",
-        "Reversed late",
-        "Editor",
-    ] {
-        assert!(
-            !runtime.contains(&format!("{marker} workspace")),
-            "{marker}"
-        );
+    for case @ (guard, marker, _) in cases {
+        let present = runtime.contains(&format!("{marker} workspace"));
+        assert_eq!(present, eager.contains(&case), "{guard}");
     }
     let import = format!("import({:?})", path.trim_start_matches('/'));
     for (file, entry) in regions["entries"].as_object().unwrap() {

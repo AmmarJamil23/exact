@@ -131,25 +131,46 @@ pub(super) fn direct_name_guard<'a>(
     };
     let ops = read(region.subject)?;
     let body = ops.strip_suffix(&[(Return, 0)])?;
-    let mut page = None;
-    let mut item = None;
-    // Each && jumps over its right operand on false. Reject any branch
-    // that could bypass a comparison, even after finding a route name.
+    let stack_entry = |depth| {
+        #[cfg(test)]
+        if plan.facts.publication_work.item_frame_zero && depth != 0 {
+            return None;
+        }
+        let arm = crate::projection::enclosing_region_arm(plan, region)?;
+        let each = crate::expr::Scope::at_arm(plan, arm).frame_region(depth)?;
+        let row = plan.region(each);
+        (row.kind == RegionKind::Each
+            && (router_projection(plan, row.subject, Call, Stdlib::Stack as u64)
+                || entry_tabs(plan, each).is_some()))
+        .then_some(())
+    };
+
+    // Keep the left requirement of &&. Neither side of || is required,
+    // so its result cannot supply a name to an enclosing conjunction.
+    let mut left = Vec::new();
+    let mut required = (None, None);
     for (i, part) in body.split(|op| split && op.0 == BindLocal).enumerate() {
-        let mut term = match (i, part) {
+        let part = match (i, part) {
             (0, first) => first,
-            (_, [(LoadLocal, 0), (JumpIfFalse, _), (DropLocal, _), right @ ..]) => right,
+            (_, [(LoadLocal, 0), (JumpIfFalse, _), (DropLocal, _), right @ ..]) => {
+                left.push(Some(required));
+                right
+            }
+            (_, [(LoadLocal, 0), (Not, _), (JumpIfFalse, _), (DropLocal, _), right @ ..]) => {
+                left.push(None);
+                right
+            }
             _ => return None,
         };
-        while let [rest @ .., (Jump, _), (LoadLocal, 0), (DropLocal, _)] = term {
-            term = rest;
-        }
+        let mut ends = part.split(|i| i.0 == Jump);
+        let term = ends.next()?;
         if term
             .iter()
-            .any(|i| matches!(i.0, Jump | JumpIfFalse | JumpIfNone | Map | Filter))
+            .any(|i| matches!(i.0, JumpIfFalse | JumpIfNone | Map | Filter))
         {
             return None;
         }
+        required = (None, None);
         if let [entry @ .., (Str, n), (Eq, _)] | [(Str, n), entry @ .., (Eq, _)] = term {
             let name = plan.strings.get(*n as usize)?;
             #[cfg(test)]
@@ -157,26 +178,22 @@ pub(super) fn direct_name_guard<'a>(
                 return Some(name);
             }
             if let (true, [(LoadItem, depth), (Field, 1)]) = (split, entry) {
-                item = Some((depth, name));
+                required.0 = stack_entry(*depth).map(|()| name);
             } else if projects_name(entry).is_some() {
-                page = Some(name);
+                required.1 = Some(name);
             }
         }
+        for tail in ends {
+            if !matches!(tail, [(LoadLocal, 0), (DropLocal, _)]) {
+                return None;
+            }
+            required = match left.pop()? {
+                Some((item, page)) => (required.0.or(item), required.1.or(page)),
+                None => (None, None),
+            };
+        }
     }
-    let Some((depth, name)) = item else {
-        return page;
-    };
-    #[cfg(test)]
-    if plan.facts.publication_work.item_frame_zero && *depth != 0 {
-        return None;
-    }
-    let arm = crate::projection::enclosing_region_arm(plan, region)?;
-    let each = crate::expr::Scope::at_arm(plan, arm).frame_region(*depth)?;
-    let row = plan.region(each);
-    (row.kind == RegionKind::Each
-        && (router_projection(plan, row.subject, Call, Stdlib::Stack as u64)
-            || entry_tabs(plan, each).is_some()))
-    .then_some(name)
+    left.is_empty().then_some(required.0.or(required.1))?
 }
 
 pub(crate) fn unmatched_name_guard(plan: &Plan, id: u32) -> bool {
