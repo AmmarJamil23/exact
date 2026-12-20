@@ -86,12 +86,41 @@ extension SessionView: UIContextMenuInteractionDelegate {
   func contextMenuInteraction(
     _ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
     highlightPreviewForItemWithIdentifier identifier: NSCopying
-  ) -> UITargetedPreview? {
+  ) -> UITargetedPreview? { linkMenuPreview(interaction) }
+
+  func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
+    dismissalPreviewForItemWithIdentifier identifier: NSCopying
+  ) -> UITargetedPreview? { linkMenuPreview(interaction) }
+
+  private func linkMenuPreview(_ interaction: UIContextMenuInteraction) -> UITargetedPreview? {
     guard let link = interaction as? LinkMenu, link.source(self) != nil,
-      let view = link.view, let target = linkPreviewTarget(view)
+      var view = link.view, let scene = snapshot
     else { return nil }
     let parameters = UIPreviewParameters()
     parameters.backgroundColor = .clear
+    // Lift a mounted list row with its controls, never the card shared by several rows.
+    if let id = UInt32(exactly: scene.parent(link.id)), let row = views[id],
+      view.superview === row, let parent = row.superview
+    {
+      let site: ExactSceneSite? = scene.row(id, .site)
+      let grouped = (site?.grouped_edges ?? 0) & 1 != 0
+      if grouped || UInt32(exactly: scene.parent(id)).map(scene.role) == .list {
+        view = row
+        if row.layer.backgroundColor == nil, let paint: ExactScenePaint = scene.row(id, .paint) {
+          let fill = packedControlColour(paint.background_light, paint.background_dark)
+          parameters.backgroundColor = fill.resolvedColor(with: row.traitCollection)
+        }
+        if grouped, let mask = parent.layer.mask as? CAShapeLayer, let path = mask.path {
+          let origin = row.convert(mask.frame.origin, from: parent)
+          let outline = UIBezierPath(cgPath: path)
+          outline.apply(CGAffineTransform(translationX: origin.x, y: origin.y))
+          let bounds = CGPath(rect: row.bounds, transform: nil)
+          parameters.visiblePath = UIBezierPath(cgPath: outline.cgPath.intersection(bounds))
+        }
+      }
+    }
+    guard let target = linkPreviewTarget(view) else { return nil }
     return UITargetedPreview(view: view, parameters: parameters, target: target)
   }
 
