@@ -220,14 +220,12 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
   }
 
   function watchInput(bridge) {
-    const controller = new AbortController();
-    const listen = (target, type, handler) =>
-      target.addEventListener(type, handler, { signal: controller.signal });
+    const abort = new AbortController();
     bind({
       canvas: authorCanvas, options, keys: keyMap, BRIDGE: bridge,
-      held: heldCodes, contacts, buttons, listen, request, failure,
+      held: heldCodes, contacts, buttons, abort, request, failure,
     });
-    return controller;
+    return abort;
   }
 
   let bridge = !!options.keyTarget;

@@ -715,8 +715,8 @@ export function startWebReloadServer({
   // Use the same page input seam as a delivery. The author still owns the module
   // that calls open, and only the reload shell transfers a presentation canvas.
   const host = readFileSync(join(webRoot, 'host.mjs'), 'utf8');
-  const keys = host.match(/\/\* PAGE_KEYS \*\/([\s\S]*?)\/\* PAGE_KEYS_END \*\//);
-  if (!keys) throw new Error('missing page input binding; fix: restore PAGE_KEYS in game/web/host.mjs');
+  const keys = host.match(/(  const listen = [\s\S]*?)  PAGE_KEYS_SETUP\s+\/\* PAGE_KEYS \*\/([\s\S]*?)\/\* PAGE_KEYS_END \*\//);
+  if (!keys) throw new Error('missing page input binding; fix: restore listen and PAGE_KEYS in game/web/host.mjs');
   // Importing the host reserves startup for the author, even if play waits
   // for a button. The default for a bare canvas imports it only as needed.
   const pageHost = `import { mountReloadShell } from '/dev/web-shell.mjs';
@@ -730,9 +730,9 @@ export async function open(canvas, options = {}) {
   window.__exactReloadReady = Promise.resolve(shell);
   return shell.ready;
 }
-function bind({ canvas, options, keys, BRIDGE, held, contacts, buttons, listen, request, failure }) {
+function bind({ canvas, options, keys, BRIDGE, held, contacts, buttons, abort, request, failure }) {
   const resting = () => document.hidden;
-  ${keys[1]}
+${keys[1]}${keys[2]}
   listen(document, 'visibilitychange', e => { if (document.hidden) release(e); });
 }`;
   let generation;

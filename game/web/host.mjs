@@ -64,12 +64,6 @@ export async function open(canvas, options = {}) {
     if (BRIDGE && !(EMBED && options.onPacket) && data.error && p.message) report(data.error);
   };
   worker.onerror = event => { event.preventDefault(); failure(`${event.message}; fix: reload the game`, undefined, true); };
-  const listen = (target, name, fn, capture = false) => target.addEventListener(name, fn, { signal: abort.signal, capture });
-  const onDetach = (cancel, locked) => {
-    const check = e => { if (!canvas.hasPointerCapture(e.pointerId)) cancel(e); };
-    for (const name of ['lostpointercapture', 'pointerup', 'pointercancel']) listen(document, name, check, true);
-    listen(canvas, 'pointermove', e => { if (e.pointerType === 'touch' && !locked?.()) check(e); }, true);
-  };
   // The worker is suspended while its caller suspends it or the page is hidden: each posts the union, not its own part.
   const resting = () => suspended || document.hidden;
   // Listen until audio starts so a refused resume can retry. Escape and touch down do not activate the page.
@@ -95,6 +89,12 @@ export async function open(canvas, options = {}) {
     options.signal?.addEventListener('abort', cancelled, { once: true });
     if (options.signal?.aborted) { cancelled(); throw Error('mount cancelled'); }
   }
+  const listen = (target, name, fn, capture = false) => target.addEventListener(name, fn, { signal: abort.signal, capture });
+  const onDetach = (cancel, locked) => {
+    const check = e => { if (!canvas.hasPointerCapture(e.pointerId)) cancel(e); };
+    for (const name of ['lostpointercapture', 'pointerup', 'pointercancel']) listen(document, name, check, true);
+    listen(canvas, 'pointermove', e => { if (e.pointerType === 'touch' && !locked?.()) check(e); }, true);
+  };
   const editing = target => target.isContentEditable || target.closest?.('input, textarea, select');
   const outside = event => event.defaultPrevented || editing(event.target) || (['Space', 'Enter'].includes(event.code) && event.target.closest?.('button, a[href]'));
   PAGE_KEYS_SETUP

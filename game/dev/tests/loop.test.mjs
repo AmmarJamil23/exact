@@ -323,35 +323,7 @@ describe('Slice 4 resident game dev loop (LLP 1183.009 & LLP 1229)', () => {
     await loop.close();
   });
 
-  test('reload keeps the page bootstrap and substitutes the development host at its import', async () => {
-    const game = makeFakeGame();
-    const author = `<canvas></canvas>
-<script type="module">window.before = true;</script>
-<script type="module">
-import {open} from './host.mjs';
-window.game = open(document.querySelector('canvas')).then(game => {
-  document.title = 'Ready';
-  return game;
-});
-</script>`;
-    mkdirSync(join(game.dir, 'web'), { recursive: true });
-    writeFileSync(join(game.dir, 'web/index.html'), author);
-    const server = startWebReloadServer({ game, cacheRoot: makeTemp('exact-loop-input-') });
-    try {
-      const html = await (await fetch(server.url)).text();
-      expect(html).toContain(author);
-      const host = await fetch(server.url + '/host.mjs');
-      expect(host.status).toBe(200);
-      expect(host.headers.get('content-type')).toContain('text/javascript');
-      const source = await host.text();
-      expect(source).toContain('/dev/web-shell.mjs');
-      expect(source).not.toContain('transferControlToOffscreen');
-    } finally {
-      server.stop();
-    }
-  });
-
-  test('reload and delivery serve only declared page files at their import URLs', async () => {
+  test('reload keeps the page bootstrap and input handlers while both hosts serve only declared files', async () => {
     const { serve } = await import('../../web/build.mjs');
     const game = makeFakeGame();
     const cacheRoot = makeTemp('exact-loop-files-');
@@ -367,6 +339,14 @@ window.game = open(document.querySelector('canvas')).then(game => {
       mkdirSync(join(dir, 'web'), { recursive: true });
       for (const [name, , body] of files) writeFileSync(join(dir, name), body);
     }
+    const author = `<canvas></canvas>
+<script type="module">window.before = true;</script>
+<script type="module">
+import {open} from './host.mjs';
+window.game = await open(document.querySelector('canvas'));
+document.title = 'Ready';
+</script>`;
+    writeFileSync(join(game.dir, 'web/index.html'), author);
     writeFileSync(join(game.dir, 'web/private.js'), 'not declared');
     const server = startWebReloadServer({ game, cacheRoot, ...await loadPageShellOptions(game.dir) });
     const page = serve(0, dist);
@@ -376,6 +356,24 @@ window.game = open(document.querySelector('canvas')).then(game => {
       generateSchema: async () => ({ ok: true, schemaSource: 'export {};' }),
     });
     try {
+      expect(await (await fetch(server.url)).text()).toContain(author);
+      const host = await fetch(server.url + '/host.mjs');
+      expect(host.status).toBe(200);
+      expect(host.headers.get('content-type')).toContain('text/javascript');
+      const source = await host.text();
+      expect(source).toContain('/dev/web-shell.mjs');
+      expect(source).not.toContain('transferControlToOffscreen');
+      const doc = new EventTarget(), canvas = new EventTarget(), abort = new AbortController();
+      const code = source.slice(source.indexOf('function bind('));
+      const bind = new Function('window', 'document', code + '\nreturn bind;')(doc, doc);
+      canvas.hasPointerCapture = () => false;
+      const contacts = new Map([[7, {}]]), phases = [];
+      const request = async (_, { kind }) => phases.push(kind[0].phase.name);
+      bind({ canvas, options: {}, abort, contacts, request, listen() {} });
+      const lift = Object.assign(new Event('pointerup'), { pointerId: 7 });
+      doc.dispatchEvent(lift);
+      doc.dispatchEvent(lift);
+      expect(phases).toEqual(['Cancel']);
       const first = await loop.trigger();
       for (const base of [server.url, page.url]) {
         for (const [name, type, body] of files) {
