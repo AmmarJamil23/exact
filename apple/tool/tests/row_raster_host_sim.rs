@@ -691,6 +691,10 @@ struct RowRasterHostSimTests {
     for driver in [retired, scroll] {
       driver.simulatedDrag = false
       let now = CACurrentMediaTime()
+      raster.recordScroll(driver, at: now - 1.02)
+      driver.contentOffset.y = 15
+      raster.recordScroll(driver, at: now - 1)
+      check(!raster.shelf.isScrolling, "movement without an end callback must expire")
       driver.contentOffset.y = 30
       raster.recordScroll(driver, at: now - 0.02)
       driver.contentOffset.y = 0
