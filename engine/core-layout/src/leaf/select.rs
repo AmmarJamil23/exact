@@ -59,9 +59,12 @@ impl CoreLeaf {
         let Some((w, h)) = self.reservation_bounds(&self.measurer.borrow(), font)? else {
             return Ok(default);
         };
-        // UIKit can add title insets for some scripts even with zero configured insets.
+        // At a 53 pt body size the indicator and title insets can take 54 pt.
+        // Leave a point for pixel rounding and keep the usual allowance at small sizes.
+        let em = font.size.units;
+        let chrome = em.saturating_add(2 * 64).clamp(40 * 64, 55 * 64);
         let m = Measurement {
-            width: default[0].max(w.saturating_add(40 * 64)),
+            width: default[0].max(w.saturating_add(chrome)),
             height: default[1].max(h),
             ..Measurement::default()
         };
