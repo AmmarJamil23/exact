@@ -177,18 +177,18 @@ component Share:
 
 #[test]
 fn worlds_manifest_plist_and_swift_hooks_add_zero_cost_to_hello() {
-    // Missing or empty worlds map succeeds with empty map.
     assert!(worlds(&json!({})).unwrap().is_empty());
     assert!(worlds(&json!({"worlds": {}})).unwrap().is_empty());
 
-    // Valid worlds map parses surface -> crate cleanly.
     let parsed = worlds(&json!({"worlds": {"world": "exact-game-plant-life"}})).unwrap();
-    assert_eq!(
-        parsed.get("world").map(String::as_str),
-        Some("exact-game-plant-life")
-    );
+    assert_eq!(parsed["world"], "exact-game-plant-life");
 
-    // Invalid worlds declarations refuse with actionable errors.
+    let pair = json!({"worlds": {"Plot": "game", "plot": "game"}});
+    let error = worlds(&pair).unwrap_err().to_string();
+    assert!(
+        error.contains("Plot") && error.contains("plot") && error.contains("save"),
+        "{error}"
+    );
     for bad in [
         json!({"worlds": []}),
         json!({"worlds": {"world": ""}}),
@@ -198,7 +198,6 @@ fn worlds_manifest_plist_and_swift_hooks_add_zero_cost_to_hello() {
         assert!(worlds(&bad).is_err(), "expected refusal for {bad}");
     }
 
-    // Schema documents the optional worlds object.
     let schema: serde_json::Value =
         serde_json::from_str(include_str!("../../app.schema.json")).unwrap();
     assert_eq!(schema["properties"]["worlds"]["type"], "object");

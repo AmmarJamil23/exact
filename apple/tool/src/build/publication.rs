@@ -367,24 +367,30 @@ pub(super) fn plist_options(
         .map_err(|e| e.to_string().into())
 }
 
-pub(super) fn worlds(
-    manifest: &serde_json::Value,
-) -> Result<std::collections::BTreeMap<String, String>> {
-    let mut out = std::collections::BTreeMap::new();
+pub(super) fn worlds(manifest: &serde_json::Value) -> Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
     let Some(raw) = manifest.get("worlds") else {
         return Ok(out);
     };
     let map = raw
         .as_object()
-        .ok_or("worlds must be an object mapping canvas surface names to world package names")?;
+        .ok_or_else(|| Failure::check("worlds must map surface names to world package names"))?;
+    let mut saves = BTreeMap::new();
     for (surface, pkg) in map {
         if surface.trim().is_empty() {
-            return Err("worlds surface name must not be empty".into());
+            return Err(Failure::check("worlds surface name must not be empty"));
         }
-        let crate_name = pkg
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| format!("worlds.{surface} must be a non-empty world package name"))?;
+        // The save store escapes non-ASCII bytes, so only ASCII case can alias.
+        if let Some(other) = saves.insert(surface.to_ascii_lowercase(), surface) {
+            return Err(Failure::check(format!(
+                "worlds.{other} and worlds.{surface} share a save on case-insensitive volumes. Give them names that differ by more than case."
+            )));
+        }
+        let Some(crate_name) = pkg.as_str().filter(|s| !s.trim().is_empty()) else {
+            return Err(Failure::check(format!(
+                "Give worlds.{surface} a world package name."
+            )));
+        };
         out.insert(surface.clone(), crate_name.to_string());
     }
     Ok(out)
