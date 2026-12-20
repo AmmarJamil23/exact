@@ -204,6 +204,13 @@ component App:
 "#,
     )
     .unwrap();
+    let require = |grant: &str, manifest: &mut serde_json::Value| {
+        let source = format!("module:\n  requires {grant}\n  present scan() -> string\n");
+        fs::write(dir.join("module.contract"), source).unwrap();
+        manifest["grants"] = serde_json::json!([grant]);
+        fs::write(root.join("app.json"), manifest.to_string()).unwrap();
+        contract::compile_path(&entry).unwrap()
+    };
     let mut manifest =
         serde_json::json!({"app":{"name":"Scan","id":"test.scan"},"packages":["local/camera"]});
     for (grant, key, capture) in [
@@ -211,38 +218,25 @@ component App:
         ("media.microphone", "NSMicrophoneUsageDescription", true),
         ("geolocation", "NSLocationWhenInUseUsageDescription", false),
     ] {
-        fs::write(
-            dir.join("module.contract"),
-            format!("module:\n  requires {grant}\n  present scan() -> string\n"),
-        )
-        .unwrap();
-        manifest["grants"] = serde_json::json!([grant]);
-        fs::write(root.join("app.json"), manifest.to_string()).unwrap();
-        let plan = contract::compile_path(&entry).unwrap();
+        let plan = require(grant, &mut manifest);
         let errors = crate::admit::admit_ios_plan(&plan, root, false).unwrap_err();
-        let [refused] = errors.as_slice() else {
-            panic!("expected a missing purpose for {grant}, got {errors:?}");
-        };
+        let [refused]: [_; 1] = errors.try_into().unwrap();
         let field = format!("apple.permissions.{key}");
         assert_eq!(refused.key.as_deref(), Some(field.as_str()));
         assert!(refused.message.contains(grant), "{refused:?}");
         let hint = refused.guidance.as_deref().unwrap();
         assert!(hint.contains("app.json") && hint.contains(&field), "{hint}");
-        manifest["apple"]["permissions"][key] = "Find an item.".into();
+        manifest["apple"]["permissions"][key] = "Find\0it".into();
+        fs::write(root.join("app.json"), manifest.to_string()).unwrap();
+        let error = ios(&plan, root).err().unwrap();
+        assert!(error.contains(&field) && error.contains("U+0000"));
+        manifest["apple"]["permissions"][key] = "Scan".into();
         fs::write(root.join("app.json"), manifest.to_string()).unwrap();
         let package = ios(&plan, root).unwrap();
-        assert_eq!(package.purposes.len(), 1);
-        assert_eq!(package.purposes[key], "Find an item.");
+        assert_eq!(package.purposes, [(key.into(), "Scan".into())].into());
         assert_eq!(package.needs_capture_permission(), capture);
     }
-    fs::write(
-        dir.join("module.contract"),
-        "module:\n  requires auth.redirect\n  present scan() -> string\n",
-    )
-    .unwrap();
-    manifest["grants"] = serde_json::json!(["auth.redirect"]);
-    fs::write(root.join("app.json"), manifest.to_string()).unwrap();
-    let plan = contract::compile_path(&entry).unwrap();
+    let plan = require("auth.redirect", &mut manifest);
     let refused = resolve(&plan, root, Target::Ios).err().unwrap();
     assert!(refused.contains("urlSchemes"), "{refused}");
     manifest["host"] = serde_json::json!({"ios":{"urlSchemes":["appauth"]}});

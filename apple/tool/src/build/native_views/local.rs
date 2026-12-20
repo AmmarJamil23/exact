@@ -140,11 +140,7 @@ pub(crate) enum RefusalCause {
 
 impl From<String> for ViewRefusal {
     fn from(message: String) -> Self {
-        Self {
-            node: None,
-            message,
-            cause: RefusalCause::Configuration,
-        }
+        Self::from(local::AppleAccessError::from(message))
     }
 }
 
@@ -346,6 +342,10 @@ fn resolve_packages(
             directory: provider.directory,
             bindings,
         });
+    }
+    for (key, purpose) in &result.purposes {
+        let field = format!("apple.permissions.{key}");
+        exact_apple_stamp::plist::validate_plist_xml_string(&field, purpose)?;
     }
     result.calls |= !result.operations.is_empty() || !result.commands.is_empty();
     result
