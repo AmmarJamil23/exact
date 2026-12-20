@@ -164,6 +164,9 @@ export function keyStore(name, indexedDB, say) {
 /** A kept session's read/modify/write spans every tab sharing its localStorage key. */
 export function exclusiveSecret(store, prefix, name, work) {
   if (!globalThis.navigator?.locks) return Promise.reject(Object.assign(new Error('This browser cannot coordinate shared secret updates'), { name: 'NotSupportedError' }));
+  // WebKit can grant a lock before it delivers another tab's storage writes. Ask the storage process
+  // on both sides of the handoff. A denied query leaves the normal lock and task ordering in place.
+  const sync = async () => { try { await navigator.storage?.persisted?.(); } catch {} };
   const key = prefix + name, marker = `exact.exclusive.${key}`;
   return navigator.locks.request(key, async () => {
     const discard = () => {
@@ -171,7 +174,7 @@ export function exclusiveSecret(store, prefix, name, work) {
       if (store.writes) store.writes = store.writes.filter(([key]) => key !== name);
     };
     const forget = () => { try { localStorage.removeItem(key); } finally { store.peer(name, null); } };
-    // A prior failed write belongs to an older snapshot, never this lease.
+    await sync();
     discard();
     if (localStorage.getItem(marker) != null) {
       forget(); localStorage.removeItem(marker);
@@ -201,7 +204,7 @@ export function exclusiveSecret(store, prefix, name, work) {
           const channel = new MessageChannel();
           channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(); };
           channel.port2.postMessage(null);
-        });
+        }).then(sync);
       }
     }
   });
