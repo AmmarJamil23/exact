@@ -299,9 +299,8 @@ fn seeded_named_window_bounds_reach_the_bundle_independently() {
     let mut manifest: Value = serde_json::from_str(include_str!("menus/links/app.json")).unwrap();
     let parse = |input: &Value| MacosAppConfig::parse_json(&input.to_string(), "links");
     let xml = render_info_plist(&parse(&manifest).unwrap()).unwrap();
-    let (main, settings) = xml
-        .split_once("<key>settings</key>")
-        .expect("missing Settings bounds");
+    let key = "<key>settings</key>";
+    let (main, settings) = xml.split_once(key).expect("missing Settings bounds");
     assert!(main.contains("<real>1140</real>") && main.contains("<real>820</real>"));
     assert!(settings.contains("<real>560</real>") && settings.contains("<real>520</real>"));
     for (key, bad) in [
@@ -314,20 +313,18 @@ fn seeded_named_window_bounds_reach_the_bundle_independently() {
         invalid["host"]["macos"]["window"]["named"]["settings"][key] = bad;
         assert!(parse(&invalid).unwrap_err().contains("named"));
     }
-    let named = &mut manifest["host"]["macos"]["window"]["named"];
-    let size = named["settings"].take();
-    *named = json!({"compose&send": size});
-    assert!(render_info_plist(&parse(&manifest).unwrap())
-        .unwrap()
-        .contains("<key>compose&amp;send</key>"));
-    manifest["host"]["macos"]["window"]["named"] = json!({"settings":{"width":540}});
-    assert!(parse(&manifest).unwrap_err().contains("named"));
+    let size = manifest["host"]["macos"]["window"]["named"]["settings"].take();
+    let mut plist = |named| {
+        manifest["host"]["macos"]["window"]["named"] = named;
+        render_info_plist(&parse(&manifest)?)
+    };
+    let xml = plist(json!({"compose&send":size, "cafe":size, "café":size})).unwrap();
+    assert!(xml.contains("<key>compose&amp;send</key>"));
+    assert!(!plist(json!({})).unwrap().contains("<key>named</key>"));
+    let mut bad = |names| assert!(plist(names).unwrap_err().contains("named"));
+    bad(json!({"settings":{"width":540}}));
+    bad(json!({"café":size, "cafe\u{301}":size}));
     for key in ["main", "_blank", "window-2", "\u{fffe}", "\u{ffff}"] {
-        manifest["host"]["macos"]["window"]["named"] = json!({(key):size});
-        assert!(parse(&manifest).unwrap_err().contains("named"));
+        bad(json!({(key):size}));
     }
-    manifest["host"]["macos"]["window"]["named"] = json!({});
-    assert!(!render_info_plist(&parse(&manifest).unwrap())
-        .unwrap()
-        .contains("<key>named</key>"));
 }
