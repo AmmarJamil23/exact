@@ -582,9 +582,11 @@ test('layout refuses stale nodes, records mismatches and checks the replay’s o
   tap "submit"
 test "a width mismatch still runs the tap and compares the row before and after"
   expect layout "row" width == 40
-  screenshot "row.png"
-  expect screenshot "row" matches "row.png"
-  tap "submit"
+  perf
+    screenshot "row.png"
+    expect screenshot "row" matches "row.png"
+    tap "submit"
+    screenshot "after/row.png"
   expect screenshot "row" matches "row.png"
   screenshot "row.png"
   expect screenshot "row" matches "row.png"
@@ -604,6 +606,7 @@ mock.module(${JSON.stringify(join(root, 'scripts/agent.mjs'))}, () => ({
     const id = ++run, row = { id: 1, type: 'View', props: { testId: 'row' } };
     return {
       host: 'linux', session: 'main', now: 0, carrier: { hostLines: [] },
+      async perf() { return { plan: 'row', sites: [] }; },
       async screenshot(path) {
         writeFileSync(path, image(taps.at(-1)?.[0] === id ? 0 : 255));
         return { screenshot: path, w: 120, h: 40 };
@@ -632,7 +635,7 @@ console.log(JSON.stringify({ taps, failures: r.results.map(x => x.failures) }));
   expect(failures.map(list => list.length)).toEqual([1, 2, 0]);
   expect(failures[0][0]).toContain('layout: stale node #1');
   expect(failures[1][0]).toContain('width of "row" is 120, expected 40');
-  expect(failures[1][1]).toContain('line 9: 4800 of 4800 points differ');
+  expect(failures[1][1]).toContain('line 11: 4800 of 4800 points differ');
 });
 
 test('drag layout preflight stays within one bounded snapshot and rejects >64 distinct targets before input', async () => {

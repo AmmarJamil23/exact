@@ -1186,7 +1186,7 @@ export async function runTests({ host, browser, file, authored: precompiled, pla
           // route popped. Nothing to go back from fails the step; a Back the app refuses (a disabled control, closedby="none") is a note.
           case 'back': { const r = await s.back(); delivered(r); if (r?.refused) notes.push(`line ${st.line}: back refused: ${r.refused}`); input = st.line; break; }
           case 'screenshot': {
-            const path = replayShots ? resolve(replayShots, `t${n}-s${t.steps.indexOf(st)}-${basename(st.path)}`) : resolve(st.path);
+            const path = replayShots ? resolve(replayShots, `t${index}-s${shots.length}-${basename(st.path)}`) : resolve(st.path);
             if (replayShots) mkdirSync(replayShots, { recursive: true });
             await s.screenshot(path);
             if (replayShots) replayed.set(resolve(st.path), path);
