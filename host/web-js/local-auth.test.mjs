@@ -285,8 +285,12 @@ test('the real local-auth web cell stays unavailable and unsupported', () => wor
   }
 }, { web: true }));
 
-test('a preferred status error survives web fields and host facts', () => world(async w => {
+test('a status error survives web fields, host facts and a grant', () => world(async w => {
   const error = { error: 'NotAllowedError' };
   await w.prefer({ extension: { 'local-auth.localAuthStatus': error } });
   expect(await w.read()).toEqual(error);
-}, { web: true }));
+  await w.prefer({ permission: { 'local-auth': 'granted' } });
+  expect(await w.read()).toEqual(error);
+}, { web: true, configure(fixture) {
+  fixture.localAuthStatus[2].permission.allow = { available: { 'device.local-auth': true } };
+} }));

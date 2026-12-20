@@ -1106,7 +1106,7 @@ export function modules(rows, bound = {}, views = {}, events = {}) {
     for (const row of byKey.values()) {
       if (row.sub.permission?.name !== name || !statusesOf(row).length) continue;
       const value = valueOf(row);
-      if (value === null) continue;
+      if (value === null || errorCode(value)) continue;
       const { [row.sub.permission.field]: _, ...status } = value ?? {};
       for (const [field, byLine] of Object.entries(row.sub.permission.allow ?? {})) {
         const line = Object.keys(byLine).filter(l => grants.includes(l)).sort((a, b) => b.length - a.length)[0];
