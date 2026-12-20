@@ -149,7 +149,8 @@ export async function sdkSource(checkout, app, lookup) {
   const root = out(git(checkout, ['rev-parse', '--show-toplevel'])) || checkout, head = out(git(root, ['rev-parse', 'HEAD']));
   const remotes = out(git(root, ['remote', '-v'])).split('\n').map((line) => line.split(/\s+/));
   const release = name => `refs/remotes/${name}/exact2-release`;
-  const remote = remotes.find(([name, url]) => /expo\/exact(\.git)?\/?$/i.test(url ?? '') && out(git(root, ['rev-parse', '-q', '--verify', release(name)])))?.[0] ?? 'origin';
+  const remote = remotes.find(([name, url, use]) => use === '(fetch)' && /(?:^|[/:])expo\/exact(\.git)?\/?$/i.test(url)
+    && out(git(root, ['rev-parse', '-q', '--verify', release(name)])))?.[0] ?? 'origin';
   const commit = out(git(root, ['merge-base', head, release(remote)])) || head;
   const inside = relative(root, app), parts = inside.split(sep), paths = ['--', '.'];
   if (inside && !isAbsolute(inside) && parts[0] !== '..') paths.push(`:(exclude,literal)${parts.join('/')}`);

@@ -179,6 +179,12 @@ test('a linked worktree sends both pending and committed changes to the Exact 2 
     expect(git(main, 'write-tree')).toBe(git(linked, 'rev-parse', 'HEAD^{tree}'));
     expect(await source()).toEqual(pending);
     await expect(sdkSource(linked, resolve(dir, 'app'), async () => ({ upstream: 'f'.repeat(40) }))).rejects.toThrow(/git fetch of the SDK snapshot's commit/);
+    git(main, 'remote', 'add', 'origin', 'git@example.invalid:myexpo/exact.git');
+    git(main, 'remote', 'set-url', '--push', 'origin', 'git@example.invalid:expo/exact.git');
+    git(main, 'remote', 'add', 'upstream', 'https://example.invalid/expo/exact');
+    git(main, 'update-ref', 'refs/remotes/upstream/exact2-release', head);
+    git(linked, 'update-ref', 'refs/remotes/origin/exact2-release', 'HEAD');
+    expect(await source()).toEqual(pending);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
