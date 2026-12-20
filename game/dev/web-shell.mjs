@@ -202,6 +202,8 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
       if (active === view) resized();
     });
   }
+  const styles = new MutationObserver(resized);
+  styles.observe(authorCanvas, { attributeFilter: ['style', 'class', 'hidden'] });
   const resize = new ResizeObserver(resized);
   resize.observe(authorCanvas);
   resize.observe(wrapper);
@@ -233,6 +235,7 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
   function watchInput(bridge) {
     const controller = new AbortController();
     window.addEventListener('resize', resized, { signal: controller.signal });
+    for (const event of ['transitionend', 'animationend']) authorCanvas.addEventListener(event, resized, { signal: controller.signal });
     function ratioChanged() {
       const query = matchMedia(`(resolution: ${devicePixelRatio}dppx)`);
       query.addEventListener('change', ratioChanged, { once: true, signal: controller.signal });
@@ -445,12 +448,10 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
   }
 
   const sse = new EventSource('/dev/reload/stream');
-  const onGeneration = ev => enqueue(() => applyGenerationNow(JSON.parse(ev.data), 'reload', true), ev.lastEventId);
-  const onDiagnostic = ev => enqueue(() => {
+  sse.addEventListener('generation', ev => enqueue(() => applyGenerationNow(JSON.parse(ev.data), 'reload', true), ev.lastEventId));
+  sse.addEventListener('diagnostic', ev => enqueue(() => {
     if (!closed) statusBar.textContent = JSON.parse(ev.data).message ?? lastStatus;
-  });
-  sse.addEventListener('generation', onGeneration);
-  sse.addEventListener('diagnostic', onDiagnostic);
+  }));
 
   const shell = {
     get canvas() { return closed ? null : authorCanvas; },
@@ -468,11 +469,10 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
       heldCodes.clear();
       buttons.clear();
       contacts.clear();
+      styles.disconnect();
       resize.disconnect();
       listeners.abort();
       ready.reject(new Error('session closed; fix: open a new game'));
-      sse.removeEventListener('generation', onGeneration);
-      sse.removeEventListener('diagnostic', onDiagnostic);
       sse.close();
       active?.client?.terminate();
       active?.canvas?.remove();

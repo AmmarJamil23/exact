@@ -759,6 +759,12 @@ try {
   const surfaces = await hud.evaluate(() => [...document.querySelectorAll('canvas')].map(c =>
     [c.getBoundingClientRect().width, getComputedStyle(c).zIndex]));
   assert.deepEqual(surfaces, [[320, '1'], [320, '1']]);
+  for (const scale of [0, 1]) {
+    await hud.evaluate(k => { document.querySelector('canvas').style.transform = 'scale(' + k + ')'; }, scale);
+    await hud.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const widths = await hud.evaluate(() => [...document.querySelectorAll('canvas')].map(c => c.getBoundingClientRect().width));
+    assert.deepEqual(widths, [320 * scale, 320 * scale]);
+  }
   await hud.evaluate(() => {
     window.__exactReload.close();
     document.getElementById('game-css').remove();
