@@ -1,5 +1,25 @@
 import UIKit
 
+private final class LinkMenuContainer: UIView {
+  static func abovePage(_ owner: UIView) -> UIView {
+    #if NAVIGATION || ALERTS
+      if !(owner is SessionView || owner is SceneContent) { return owner }
+    #else
+      if !(owner is SessionView) { return owner }
+    #endif
+    if let existing = owner.subviews.last(where: { $0 is LinkMenuContainer }) { return existing }
+    let container = LinkMenuContainer(frame: owner.bounds)
+    container.isOpaque = false
+    container.isUserInteractionEnabled = false
+    container.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    // UIKit lifts at depth zero inside the target. Scene paint ranks can reach twice
+    // Z_MAX. Stay above them even when a live edit reorders the page during the press.
+    container.layer.zPosition = CGFloat(Float(UInt32.max).nextUp)
+    owner.addSubview(container)
+    return container
+  }
+}
+
 @MainActor
 final class LinkMenu: UIContextMenuInteraction {
   // Two different links can produce identical visible actions. The menu
@@ -130,7 +150,8 @@ extension SessionView: UIContextMenuInteractionDelegate {
         }
       }
     }
-    guard let target = linkPreviewTarget(view) else { return nil }
+    guard let target = linkPreviewTarget(view, containerInOwner: LinkMenuContainer.abovePage)
+    else { return nil }
     return UITargetedPreview(view: view, parameters: parameters, target: target)
   }
 
