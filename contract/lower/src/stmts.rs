@@ -7,7 +7,10 @@
 //! (LLP 1089 D8). Still no loops or recursion; a body always terminates
 //! (LLP 1005 §2).
 
+use crate::expr::LocalScope;
+use crate::tagged_enums::LocalMatch;
 use crate::{expr, LowerError, Lowerer};
+use contract_syntax::ast::vnext::StmtMatchArm;
 use contract_syntax::{Expr, Node, Span, Stmt};
 use contract_types::{Scope, Shapes, Ty};
 use exact_plan::asm::Asm;
@@ -102,36 +105,16 @@ impl Lowerer<'_> {
                 span,
             } = stmt
             {
-                use crate::expr::LocalScope;
-                let branches = crate::tagged_enums::LocalMatch::start(
+                let scope = &scope;
+                let branches = LocalMatch::start(
                     self,
                     asm,
                     subject,
                     outcome.as_deref(),
                     *span,
-                    LocalScope {
-                        scope: &scope,
-                        locals,
-                    },
+                    LocalScope { scope, locals },
                 )?;
-                for (idx, arm) in arms.iter().enumerate() {
-                    let last = idx + 1 == arms.len();
-                    let start = *locals;
-                    let (inner, next) = branches.arm(
-                        self,
-                        asm,
-                        &arm.pattern,
-                        arm.span,
-                        last,
-                        LocalScope {
-                            scope: &scope,
-                            locals,
-                        },
-                    )?;
-                    self.block(action, asm, &arm.body, &inner, locals, 0)?;
-                    branches.close(asm, locals, start, last, next);
-                }
-                branches.finish(asm, locals);
+                self.match_arms(action, asm, branches, arms, scope, locals)?;
             } else {
                 self.stmt(action, asm, (stmt, stmts), &mut scope, locals, parameter)?;
             }
@@ -140,6 +123,34 @@ impl Lowerer<'_> {
             *locals -= 1;
             asm.drop_local();
         }
+        Ok(())
+    }
+
+    // An if chain needs none of the binding state of a match arm.
+    fn match_arms(
+        &mut self,
+        action: ActionsId,
+        asm: &mut Asm,
+        branches: LocalMatch<'_>,
+        arms: &[StmtMatchArm],
+        scope: &Scope,
+        locals: &mut u16,
+    ) -> Result<(), Box<LowerError>> {
+        for (idx, arm) in arms.iter().enumerate() {
+            let last = idx + 1 == arms.len();
+            let start = *locals;
+            let (inner, next) = branches.arm(
+                self,
+                asm,
+                &arm.pattern,
+                arm.span,
+                last,
+                LocalScope { scope, locals },
+            )?;
+            self.block(action, asm, &arm.body, &inner, locals, 0)?;
+            branches.close(asm, locals, start, last, next);
+        }
+        branches.finish(asm, locals);
         Ok(())
     }
 
