@@ -300,6 +300,9 @@ component App:
   mutation saved as shape Receipt
   action store:
     send saved = save("Tea")
+  state editing = true
+  action finish:
+    editing = false
   action ask:
     showModal("confirm")
   view:
@@ -307,6 +310,13 @@ component App:
       if !pending(saved):
         button "Save" press=store testId="save"
       input aria-label="Title" testId="title"
+      column focusin=store:
+        input aria-label="Note" testId="note"
+      input aria-label="Draft" testId="draft" focus=store blur=finish
+      if editing:
+        input aria-label="Old" testId="old" focus=store
+      else:
+        input aria-label="New" autofocus focus=finish
       button "Ask" press=ask testId="ask"
       dialog id="confirm" aria-label="Save?" close=store:
         button "Done" commandfor="confirm" command="request-close" testId="done"
@@ -357,6 +367,17 @@ test "the second press needs Save to remain mounted":
   tap "unreachable"
 test "a missing field cannot refuse an edit":
   type "absent" "Tea" expect refusal
+test "the parent saves on focus":
+  tap "note"
+  expect fetch "https://example.org/items" has header "Authorization"
+test "the same field does not regain focus":
+  tap "draft"
+  tap "draft"
+  expect fetch "https://example.org/items" has header "Authorization"
+test "autofocus cannot stand in for a removed field":
+  tap "draft"
+  tap "old"
+  expect fetch "https://example.org/items" has header "Authorization"
 "#;
     std::fs::write(app.0.join("app.contract"), source).unwrap();
     std::fs::write(app.0.join("app.test.contract"), tests).unwrap();
@@ -367,14 +388,21 @@ test "a missing field cannot refuse an edit":
     }
     let rows = tested["result"]["tests"].as_array().unwrap_or_else(|| panic!("{tested}"));
     let props = verified["result"]["properties"].as_array().unwrap_or_else(|| panic!("{verified}"));
-    assert_eq!((rows.len(), props.len()), (9, 9));
-    assert_eq!(rows[6]["unknown"], "press title did not run its input handler");
-    assert_eq!(props[6]["obligation"], rows[6]["unknown"]);
-    assert_eq!(rows[6]["inputs"], serde_json::json!(["open /", "press save", "press title"]));
-    assert!(rows[6]["checkpoint"].is_string());
-    assert!(rows[0].get("unknown").is_none());
-    assert_eq!(rows[0]["failures"], serde_json::json!([]));
-    assert_eq!(props[0]["verdict"], "held", "{props:?}");
+    assert_eq!((rows.len(), props.len()), (12, 12));
+    for i in [0, 9] {
+        assert!(rows[i].get("unknown").is_none(), "{}", rows[i]);
+        assert_eq!(rows[i]["failures"], serde_json::json!([]));
+        assert_eq!(props[i]["verdict"], "held", "{props:?}");
+    }
+    for (i, first, target) in [(6, "save", "title"), (10, "draft", "draft"), (11, "draft", "old")] {
+        assert_eq!(rows[i]["unknown"], format!("press {target} did not run its input handler"));
+        assert_eq!(props[i]["obligation"], rows[i]["unknown"]);
+        assert_eq!(
+            rows[i]["inputs"],
+            serde_json::json!(["open /", format!("press {first}"), format!("press {target}")])
+        );
+        assert!(rows[i]["checkpoint"].is_string());
+    }
     for (i, reason) in [
         (1, r#"last fetch "https://example.org/items" missing header "X-Missing""#),
         (2, r#"last fetch "https://example.org/other" missing header "Authorization""#),

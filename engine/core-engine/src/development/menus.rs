@@ -201,10 +201,14 @@ where
         }
         let context = matches!(event, Event::ContextMenu { .. });
         if !context && self.authored_kind(id, EventKind::Press) == EventKind::Focus {
-            return Some(match self.focus_mount(id) {
-                Some(target) => self.transfer_focus(Some(target), writes),
-                None => Verdict::Dropped,
-            });
+            let Some(target) = self.focus_mount(id) else {
+                return Some(Verdict::Dropped);
+            };
+            // A replacement field can autofocus when this turn settles.
+            self.inspect.dev.as_mut()?.field_tap = true;
+            let verdict = self.transfer_focus(Some(target), writes);
+            self.inspect.dev.as_mut()?.field_tap = false;
+            return Some(verdict);
         }
         if self.visible_mount(id).is_none() {
             return Some(Verdict::Dropped);

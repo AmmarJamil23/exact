@@ -25,7 +25,7 @@ mod viewport;
 pub struct Detail {
     /// The test id of the node the input was aimed at.
     pub target: Option<String>,
-    /// The direct action, or the first handler on the navigation root or dialog.
+    /// The direct action or the first handler that received the delegated input.
     pub handler: Option<String>,
     /// Each write's value before the turn, in the turn's order; none at launch.
     pub old: Vec<Option<String>>,
@@ -190,6 +190,7 @@ impl Compiled {
 pub(super) struct DevState {
     pub(super) authored: bool,
     focused: Option<focus::Mount>,
+    pub(super) field_tap: bool,
     autofocus: Option<Box<focus::Autofocus>>,
     pub(super) tracks_context: bool,
     pub(super) open_menu: Option<(exact_core::SlotId, u32)>,
@@ -213,6 +214,7 @@ impl DevState {
         Self {
             authored: false,
             focused: None,
+            field_tap: false,
             autofocus: None,
             tracks_context: false,
             open_menu: None,
@@ -682,7 +684,11 @@ where
             Event::Paste { .. } | Event::Pick { wire: Some(_), .. } => {
                 self.edit_kind(id).unwrap_or(kind)
             }
-            Event::Press { .. } => self.authored_kind(id, kind),
+            Event::Press { .. } => match self.authored_kind(id, kind) {
+                // A repeated tap or a blur that retires the field can skip the focus route.
+                EventKind::Focus => return Some((target, None, old)),
+                kind => kind,
+            },
             _ => kind,
         };
         let handler = session

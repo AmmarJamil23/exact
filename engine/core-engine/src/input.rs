@@ -963,9 +963,12 @@ where
         let sample = self.prepare_input();
         let session = self.session.as_mut().expect("mounted target");
         #[cfg(exact_engine_development)]
-        if let (Some(dev), EventKind::Navigate | EventKind::Cancel | EventKind::Close) =
-            (&mut self.inspect.dev, kind)
-        {
+        if let Some(dev) = self.inspect.dev.as_mut().filter(|dev| {
+            matches!(
+                kind,
+                EventKind::Navigate | EventKind::Cancel | EventKind::Close
+            ) || dev.field_tap && matches!(kind, EventKind::Focus | EventKind::Focusin)
+        }) {
             if let Some(action) = session.handler(id, kind) {
                 let detail = dev.details.entry(self.log.next_index()).or_default();
                 detail.handler.get_or_insert_with(|| {
