@@ -157,10 +157,11 @@ Normal termination releases session views before launch parts.
 A window can close while a scene is being applied. Keep its session until the next main
 queue turn or drain it at termination before releasing the shared application handle.
 
-Any of these inputs selects an app-specific development build. The builder stages
-declared resources under `Contents/Resources` before signing. It compares source identities
-at admission and copy time, rejects links and special files, and reserves host paths
-and case-equivalent destinations. A failed build leaves the last published bundle intact.
+These inputs select an app-specific development build. The manifest requires
+destinations under `Resources/` so migration flags Exact 2 helpers. Before signing,
+the builder rechecks source identity and stages files under `Contents/Resources`.
+It refuses links, special files, host paths and case-equivalent destinations.
+A failed build preserves the published bundle.
 
 Both macOS builders keep an ordinary `plan.bin` in raw `EXPL` form unless
 LZFSE saves at least 32 KiB including the 16-byte header. This reserves two

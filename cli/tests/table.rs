@@ -55,6 +55,10 @@ fn migration_checklist_inspects_the_named_project_without_writing() {
     let copy = b"type Entry = { id: string }\ncomponent App:\n  state entry = Entry(id=\"a\")\n  derive next = Entry(entry, id=\"b\")\n  view:\n    text next.id\n";
     let manifest = br#"{
         "app": {"id": "example.diary", "name": "Diary"},
+        "host": {"macos": {"resources": [
+            {"from": "model", "to": "Resources/model"},
+            {"from": "speech", "to": "Helpers/speech"}
+        ]}},
         "intents": {"tools": {"log": {
             "title": "Log",
             "apple": {"systemImage": "pencil", "openOnFailure": true, "tool": "log"},
@@ -62,72 +66,50 @@ fn migration_checklist_inspects_the_named_project_without_writing() {
         }}}
     }"#;
     let digest = format!("{:x}", Sha256::digest(manifest));
-    let (out, dir) = run(
-        "exact migrate port --from-exact2",
-        &[
-            ("port/app.json", manifest),
-            ("port/.shells/app-source.sha256", digest.as_bytes()),
-            (
-                "port/.shells/app.json",
-                br#"{"app":{"id":"example.diary","name":"Diary"}}"#,
-            ),
-            ("port/views/welcome.contract", old),
-            ("port/copy.contract", copy),
-            ("port/broken.contract", b"component :\n"),
-            (
-                "port/current.contract",
-                b"component App:\n  view:\n    text \"Hi\"\n",
-            ),
-            ("port/node_modules/old.contract", old),
-            ("outside.contract", old),
-        ],
-    );
-    let steps = out.result["checklist"].as_array().unwrap();
-    let steps = steps
-        .iter()
-        .map(|s| s.as_str().unwrap())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let manifest_steps: Vec<_> = steps
-        .lines()
-        .filter(|s| s.starts_with("app.json"))
-        .collect();
-    assert_eq!(manifest_steps.len(), 4, "{steps}");
-    assert!(
-        manifest_steps.iter().all(|step| !step.contains("Replace")),
-        "{steps}"
-    );
-    for pointer in [
-        "apple/openOnFailure",
-        "apple/systemImage",
-        "apple/tool",
-        "parameters/meal/prompt",
-    ] {
-        assert!(
-            manifest_steps
-                .iter()
-                .any(|s| s.starts_with(&format!("app.json#/intents/tools/log/{pointer}: "))),
-            "{steps}"
-        );
+    let files: Files = &[
+        ("port/app.json", manifest),
+        ("port/.shells/app-source.sha256", digest.as_bytes()),
+        (
+            "port/.shells/app.json",
+            br#"{"app":{"id":"example.diary","name":"Diary"}}"#,
+        ),
+        ("port/views/welcome.contract", old),
+        ("port/copy.contract", copy),
+        ("port/broken.contract", b"component :\n"),
+        (
+            "port/current.contract",
+            b"component App:\n  view:\n    text \"Hi\"\n",
+        ),
+        ("port/node_modules/old.contract", old),
+        ("outside.contract", old),
+    ];
+    let (out, dir) = run("exact migrate port --from-exact2", files);
+    for (name, bytes) in files {
+        assert_eq!(std::fs::read(dir.0.join(name)).unwrap(), *bytes);
     }
-    assert_eq!(
-        std::fs::read(dir.0.join("port/app.json")).unwrap(),
-        manifest
-    );
-    assert!(steps.contains("views/welcome.contract: ready"), "{steps}");
-    assert!(steps.contains("broken.contract:1:"), "{steps}");
-    assert!(steps.contains("copy.contract: ready"), "{steps}");
-    assert_eq!(
-        std::fs::read(dir.0.join("port/copy.contract")).unwrap(),
-        copy
-    );
-    for absent in ["current.contract", "outside.contract", "node_modules"] {
+    let steps = out.text;
+    let lines: Vec<_> = steps.lines().collect();
+    assert_eq!(out.result["checklist"], serde_json::json!(lines));
+    let mut fields = steps.lines().filter(|s| s.starts_with("app.json"));
+    assert_eq!(fields.clone().count(), 5, "{steps}");
+    assert!(fields.all(|s| !s.contains("Replace")));
+    for prefix in [
+        "app.json#/intents/tools/log/apple/openOnFailure: ",
+        "app.json#/intents/tools/log/apple/systemImage: ",
+        "app.json#/intents/tools/log/apple/tool: ",
+        "app.json#/intents/tools/log/parameters/meal/prompt: ",
+        "app.json#/host/macos/resources/1/to: ",
+        "views/welcome.contract: ready",
+        "broken.contract:1:",
+        "copy.contract: ready",
+        "current.contract: unchanged",
+    ] {
+        assert!(lines.iter().any(|s| s.starts_with(prefix)), "{steps}");
+    }
+    assert!(steps.contains("signed executable in Contents/Helpers, keep it on Exact 2"));
+    for absent in ["outside.contract", "node_modules"] {
         assert!(!steps.contains(absent), "{steps}");
     }
-    assert_eq!(
-        std::fs::read(dir.0.join("port/views/welcome.contract")).unwrap(),
-        old
-    );
 }
 
 #[test]

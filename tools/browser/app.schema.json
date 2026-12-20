@@ -1883,6 +1883,22 @@
           "type": "object",
           "description": "The macos host's settings.",
           "properties": {
+            "resources": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["from", "to"],
+                "additionalProperties": false,
+                "properties": {
+                  "from": { "type": "string", "minLength": 1 },
+                  "to": {
+                    "type": "string",
+                    "pattern": "^Resources/[^/]",
+                    "x-hint": "Put data under Resources/. If your app needs a signed executable in Contents/Helpers, keep it on Exact 2."
+                  }
+                }
+              }
+            },
             "urlSchemes": {
               "type": "array",
               "items": {
