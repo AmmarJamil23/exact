@@ -53,10 +53,11 @@ fn resolve<'a>(
         if values.values().all(Option::is_some) {
             break;
         }
-        let path = match app.join(file).canonicalize() {
+        let entry = app.join(file);
+        let path = match entry.canonicalize() {
             Ok(path) if path.starts_with(app) && path.is_file() => path,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            _ => return Err(format!("Keep {file} inside the app directory")),
+            Err(_) if crate::cx::missing_file_key(&entry).is_some() => continue,
+            _ => return Err(format!("Use a readable {file} inside the app directory")),
         };
         let text = read_bounded_under(policy.as_deref_mut(), app, &path, false)
             .map_err(|e| format!("Cannot read {file}: {e}"))?;
