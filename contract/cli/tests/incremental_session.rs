@@ -552,7 +552,13 @@ component App:
         fs::write(&local, format!("TEST_API_BASE={bad}")).unwrap();
         refused();
     }
-    fs::remove_file(local).unwrap();
+    fs::remove_file(&local).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("missing", &local).unwrap();
+        refused();
+        fs::remove_file(local).unwrap();
+    }
     fs::remove_file(tmp.path().join(".env")).unwrap();
     refused();
 }
