@@ -11,6 +11,7 @@
 use super::data_library::{read, splice, through};
 use crate::plan::Plan;
 use exact_plan::{bytecode::instructions, Opcode as O, RegionKind, RegionsId, Stdlib};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A route module's handle on the library.
@@ -87,37 +88,29 @@ pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
     None
 }
 
-fn selected<'p>(plan: &'p Plan, region: usize, term: &[(O, u64)]) -> Option<&'p str> {
-    let (mut entry, name) = super::name_comparison(term)?;
-    let router = u64::from(plan.router?.0);
-    let resolve = |mut id: u64| loop {
+fn unalias<'a>(plan: &Plan, input: &'a [(O, u64)]) -> Option<Cow<'a, [(O, u64)]>> {
+    let mut ops = Cow::Borrowed(input);
+    while let [(O::LoadDerive, id)] = *ops {
         let d = &plan.derives[id as usize];
         if d.owner.is_some() {
             return None;
         }
-        let ops = super::ops(plan.code(d.body))?;
-        match ops[..] {
-            [(O::LoadDerive, next)] => id = next,
-            _ => return Some(ops),
-        }
-    };
+        ops = Cow::Owned(super::ops(plan.code(d.body))?);
+    }
+    Some(ops)
+}
+
+fn selected<'p>(plan: &'p Plan, region: usize, term: &[(O, u64)]) -> Option<&'p str> {
+    let (entry, name) = super::name_comparison(term)?;
+    let router = u64::from(plan.router?.0);
     let name = plan.strings.get(name)?;
     plan.routes.iter().find(|r| plan.str(r.name) == name)?;
     #[cfg(test)]
     if plan.facts.publication_work.any_route_test {
         return Some(name);
     }
-    let projected;
-    if let [(O::LoadDerive, d)] = entry {
-        projected = resolve(*d)?;
-        entry = &projected;
-    }
     let read = |f: Stdlib| [(O::LoadSlot, router), (O::Call, f as u64)];
-    let selects = match entry {
-        [(O::LoadSlot, slot), (O::Call, f), (O::Field, 1)] => {
-            *slot == router && *f == Stdlib::Top as u64
-        }
-        [(O::LoadDerive, d), (O::Field, 1)] => resolve(*d)? == read(Stdlib::Top),
+    let selects = match &*unalias(plan, entry)? {
         [(O::LoadItem, depth), (O::Field, 1)] => {
             #[cfg(test)]
             if plan.facts.publication_work.item_frame_zero && *depth != 0 {
@@ -129,10 +122,12 @@ fn selected<'p>(plan: &'p Plan, region: usize, term: &[(O, u64)]) -> Option<&'p 
                 id = plan.arm(arm).region;
             }
             let each = plan.region(id);
+            let source = super::ops(plan.code(each.subject))?;
             each.kind == RegionKind::Each
-                && (super::ops(plan.code(each.subject))? == read(Stdlib::Stack)
+                && (*unalias(plan, &source)? == read(Stdlib::Stack)
                     || crate::route_scroll::entry_tabs(plan, id).is_some())
         }
+        [base @ .., (O::Field, 1)] => *unalias(plan, base)? == read(Stdlib::Top),
         _ => false,
     };
     selects.then_some(name)

@@ -617,6 +617,7 @@ fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
     source.push_str(
         r#"component App:
   state count = 0
+  derive visits = stack(nav)
   action increment:
     count = count + 1
   action visit(url: string):
@@ -634,7 +635,15 @@ fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
 "#,
     );
     for i in 1..8 {
-        let route = format!(r#"top(nav).name == "page{i}""#);
+        if i == 6 {
+            source.push_str("      for entry in visits key=entry.id:\n");
+        }
+        let (indent, entry) = if i < 6 {
+            ("", "top(nav)")
+        } else {
+            ("  ", "entry")
+        };
+        let route = format!(r#"{entry}.name == "page{i}""#);
         let condition = match i {
             2 => format!("{route} && count > 0"),
             3 => format!("count > 0 && {route}"),
@@ -642,9 +651,9 @@ fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
             5 => format!("count > 0 && (count < 10 && {route})"),
             _ => route,
         };
-        source.push_str(&format!("      if {condition}:\n"));
+        source.push_str(&format!("      {indent}if {condition}:\n"));
         for row in 0..20 {
-            source.push_str(&format!("        text \"Screen {i} row {row}\"\n"));
+            source.push_str(&format!("        {indent}text \"Screen {i} row {row}\"\n"));
         }
     }
     let (_temp, build) = crate::regressions_tests::fixture(&source);
