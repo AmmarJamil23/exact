@@ -141,7 +141,8 @@ fn android_links_both_colours_of_a_grouped_button_with_bound_disabled() {
 fn android_links_refuse_missing_canvas_effects() {
     for (style, reason) in [
         (r#"transition="translate -exact-spring()""#, "translate"),
-        (r#"transition="all 1s, translate 0s""#, "opacity"),
+        (r#"transition="all 1s, rotate 0s, translate 0s""#, "opacity"),
+        (r#"transition="all 1s, translate 0s""#, "rotate"),
         (r#"transition=(on ? "opacity 2s" : "none")"#, "opacity"),
         ("transition=timing", "literal"),
         (r#"border-right-style="dashed""#, "solid"),
