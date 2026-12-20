@@ -1,5 +1,5 @@
 //! Run an authored hostless test against an isolated session.
-use crate::api::{Answer, Op, Range, Recorded, Until};
+use crate::api::{Answer, Handler, Op, Range, Recorded, Until};
 use crate::client::Client;
 use crate::startup::AppPlan;
 use crate::test_faults::Faults;
@@ -469,7 +469,22 @@ fn format_requests(issued: &[Request]) -> String {
         .join(", ")
 }
 
-pub fn checks_requests(steps: &[Step]) -> bool {
+/// Without a handler, a tap can pass a request check on an earlier release.
+pub fn missed_input(test: &TestDecl, turns: &[Recorded]) -> Option<String> {
+    use crate::api::Input::{Enter, Paste, Press, Type};
+    if !checks_requests(&test.steps) {
+        return None;
+    }
+    let missed = turns.iter().find(|t| {
+        matches!(
+            t.input,
+            Press { .. } | Type { .. } | Paste { .. } | Enter { .. }
+        ) && !matches!(t.handler, Handler::Action { .. })
+    })?;
+    Some(format!("{} did not run its input handler", missed.input))
+}
+
+fn checks_requests(steps: &[Step]) -> bool {
     steps.iter().any(|step| {
         matches!(
             step,
