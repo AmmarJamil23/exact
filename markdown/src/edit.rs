@@ -693,29 +693,19 @@ fn newline(source: &str, mut sel: B, paragraph: bool) -> Draft {
     let line = lines.start(sel.start)..lines.end(sel.start);
     let analysis = analyze_selection(source, &sel);
     // Return in a fence keeps the indent alone.
-    let coded = analysis.blocks.iter().any(|b| {
-        matches!(b.kind, BlockKind::Code | BlockKind::Fence)
-            && b.range.start <= sel.start
-            && sel.start <= b.range.end
-    });
+    let group_at = |at| {
+        analysis
+            .blocks
+            .iter()
+            .find(|b| b.group.start <= at && at <= b.group.end)
+    };
+    let first = group_at(sel.start);
+    let coded = first.is_some_and(|b| b.kind == BlockKind::Fence);
     let p = prefix(source, &line);
     let block = p.kind.is_some() || p.quoted;
-    let prose = |at| match analysis
-        .blocks
-        .iter()
-        .find(|b| b.range.start <= at && at <= b.range.end)
-    {
-        Some(b) => b.kind == BlockKind::Body && b.depth == 0 && b.quote == 0,
-        None => {
-            at != source.len()
-                || analysis.blocks.last().is_none_or(|b| match b.kind {
-                    BlockKind::Code => false,
-                    BlockKind::Fence => b.range.start != b.group.start,
-                    _ => true,
-                })
-        }
-    };
-    let spaced = paragraph && !coded && !block && prose(sel.start) && prose(sel.end);
+    let prose = |b: &block::Block| b.kind == BlockKind::Body && b.depth == 0 && b.quote == 0;
+    let spaced =
+        paragraph && !block && first.is_none_or(prose) && group_at(sel.end).is_none_or(prose);
     let mut active = Vec::new();
     if !coded {
         let split = block || spaced;
