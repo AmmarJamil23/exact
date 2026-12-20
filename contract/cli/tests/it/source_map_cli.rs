@@ -75,6 +75,42 @@ component Label:
 }
 
 #[test]
+fn detailed_map_keeps_style_literals_at_the_call_that_supplied_them() {
+    let app = App::new("map-args");
+    let file = app.write(
+        "app.contract",
+        r#"component App:
+  state live = 16
+  view:
+    column:
+      Price(size=14)
+      Price(size=19)
+      Price(size=live)
+
+component Price:
+  props:
+    size: number
+  view:
+    text "Price" font-size=size margin-top=(size + 1)
+"#,
+    );
+    let (plan, map) = contract::compile_path_mapped(&file).unwrap();
+    let doc: Value = serde_json::from_str(&map.detailed_plan_map(&plan, &plan.encode())).unwrap();
+    let calls = &doc["component_uses"];
+    assert_eq!(
+        doc["nodes"][1]["styles"]["font_size"],
+        json!({"computed":true})
+    );
+    let size = doc["nodes"][1]["style_params"]["font_size"]
+        .as_str()
+        .unwrap();
+    assert_eq!(calls[0]["style_args"][size], 14.0);
+    assert_eq!(calls[1]["style_args"][size], 19.0);
+    assert!(doc["nodes"][1]["style_params"].get("margin_top").is_none());
+    assert!(calls[2].get("style_args").is_none());
+}
+
+#[test]
 fn map_cli_writes_a_matching_pair_and_preserves_it_on_compile_failure() {
     let app = App::new("map-cli");
     app.write("app.contract", "component App\n  view\n    text \"hi\"\n");
