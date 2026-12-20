@@ -5,29 +5,22 @@
       "61cbfbccf75318126df4c42e251ab5ce67b6c4d6"
     ]
   },
+  "before": {
+    "pin": [
+      "bc25295ee0e7aeefda286e1f43f2c09ad5a20385",
+      "87e33cccb6c1f05069ede06deb461422ac0838d5"
+    ]
+  },
   "settings": {
     "pin": [
       "31873dbcbc907c9a73a6960568101909d275fdf9",
       "d900f1b32eb8189c7b088906aae7e46504bfb64c"
     ]
   },
-  "both": {
+  "after": {
     "pin": [
-      "bc25295ee0e7aeefda286e1f43f2c09ad5a20385",
-      "87e33cccb6c1f05069ede06deb461422ac0838d5"
+      "aef14225bb9f3046990518807b0d7e298c1a7ffa",
+      "d71bdcd9d3dd86389f4daeebd7a8d7b6226d54fb"
     ]
-  },
-  "resized": {
-    "pin": [
-      "1320a7046ed9be2abb5b78e4bf8dc5c499d1fc86",
-      "61cbfbccf75318126df4c42e251ab5ce67b6c4d6"
-    ],
-    "fixture": "31873dbcbc907c9a73a6960568101909d275fdf9",
-    "files": [
-      "host/macos/tests/menus/links/LinkWindow.swift",
-      "host/macos/tests/menus/links/app.contract",
-      "host/macos/tests/menus/links/app.json"
-    ],
-    "test_tree": "7d0369aec6466b3f2ac49e6a90a9550c546f4ff8"
   }
 }

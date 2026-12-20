@@ -60,11 +60,12 @@ TESTS={
 }
 def check(arm, case, code, log):
     assert "running 1 test" in log and TESTS[case][0] in log, "did not run the selected test"
-    if arm=="resized":
-        assert case=="links" and code==101
-        assert "Fatal error: General has (820.0, 540.0), expected (540.0, 560.0)" in log, "wrong failure"
-        assert "0 passed; 1 failed;" in log
-        return "Settings inherited the shrunk main window’s size"
+    if arm=="before":
+        assert case=="launch" and code==101
+        errors=re.findall(r"(?m)^.+App\.swift:\d+:\d+: error: (.+)$",log)
+        assert errors==["cannot find 'registeredMacWindowCount' in scope"], "wrong failure"
+        assert "compile ColdBoot harness:" in log and "0 passed; 1 failed;" in log
+        return "cold start needed a window registry"
     assert code==0 and "test result: ok. 1 passed;" in log, "test failed"
     return "passed"
 
@@ -88,10 +89,10 @@ def main(arm,stage):
     cell=cells[arm]
     if stage=="prepare":return prepare(cell)
     queue={
-        "stock":{"first":["floor"],"windows":["links"]},
-        "resized":{"first":["links"]},
-        "settings":{"first":["floor"],"windows":["links","selection","identity"]},
-        "both":{"first":["floor"],"windows":["shelf","links","selection","identity"]},
+        "stock":{"first":["launch"],"windows":["worker","ordinary"]},
+        "settings":{"first":["launch"],"windows":["worker","ordinary"]},
+        "before":{"first":["launch"]},
+        "after":{"first":["launch","floor"],"windows":["shelf","links","worker","ordinary","identity","fieldbook","selection"]},
     }[arm][stage]
     out=OUT/stage
     out.mkdir()
@@ -107,7 +108,7 @@ def main(arm,stage):
             results[case]=tb.format_exc()
             failed.append(case)
     record(out/"finished.json",dict(tree=verify(cell),results=results))
-    if stage=="windows":
+    if stage=="windows" and arm=="after":
         name="host-options.log"
         command=["cargo","test","--locked","-p","exact-macos","--test","workspace",
                  "--","--include-ignored","--test-threads=1","--nocapture"]

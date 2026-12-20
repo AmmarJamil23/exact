@@ -1,8 +1,7 @@
-# The old-code arm only borrows the three test files listed in its record.
-name: What does Hello pay for other windows?
+name: Check launch with and without the Dock policy
 on:
   push:
-    branches: [checks/mac-size-without-settings-056e3a]
+    branches: [checks/dock-at-cold-boot-056e3a]
     paths: [.github/workflows/document-checks.yml, '.github/document-checks/**']
 permissions: {}
 jobs:
@@ -15,7 +14,7 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        arm: [stock, settings, both, resized]
+        arm: [after, before, stock, settings]
     defaults:
       run:
         shell: bash
@@ -54,7 +53,7 @@ jobs:
           bash "$RUNNER_TEMP/document-checks/ts-tools.sh"
           cargo fetch --locked
           { df -h .; sw_vers; uname -m; xcodebuild -version; bun -v; rustc -Vv; } >"$RUNNER_TEMP/results/machine"
-      - name: Read the Hello size or reproduce the old Settings size
+      - name: Start without a registry
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: python3 -Bu "$RUNNER_TEMP/document-checks/window.py" "$ARM" first
       - name: Save the first check
@@ -65,11 +64,11 @@ jobs:
           path: ${{ runner.temp }}/results/first
           if-no-files-found: error
           retention-days: 7
-      - name: Open the windows
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.arm != 'resized' }}
+      - name: Check each window policy
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.arm != 'before' }}
         run: python3 -Bu "$RUNNER_TEMP/document-checks/window.py" "$ARM" windows
       - name: Save the windows check
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.arm != 'resized' }}
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.arm != 'before' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: windows-${{ matrix.arm }}
