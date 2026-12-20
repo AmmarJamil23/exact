@@ -116,19 +116,18 @@ pub(super) fn direct_name_guard<'a>(
         while let [rest @ .., (O::Jump, _), (O::LoadLocal, 0), (O::DropLocal, _)] = term {
             term = rest;
         }
-        match term.strip_suffix(&[(O::Not, 0)]).unwrap_or(term) {
-            [(O::LoadSlot | O::LoadDerive, _)] => {}
-            _ if test.is_none() => test = Some(term),
+        match term {
+            [(O::LoadSlot | O::LoadDerive, _)] | [_, (O::Not, _)] => {}
+            [_, _, (O::Eq | O::Ne, _)] if term.len() < body.len() => {}
+            [entry @ .., (O::Str, n), (O::Eq, _)] | [(O::Str, n), entry @ .., (O::Eq, _)]
+                if test.is_none() =>
+            {
+                test = Some((entry, plan.strings.get(*n as usize)?));
+            }
             _ => return None,
         }
     }
-    let (entry, index) = match test? {
-        [entry @ .., (O::Str, n), (O::Eq, _)] | [(O::Str, n), entry @ .., (O::Eq, _)] => {
-            (entry, *n as usize)
-        }
-        _ => return None,
-    };
-    let name = plan.strings.get(index)?;
+    let (entry, name) = test?;
     if let [(O::LoadSlot, slot), (O::Call, top), (O::Field, 1)] = entry {
         return (*slot == router && *top == Stdlib::Top as u64).then_some(name);
     }
