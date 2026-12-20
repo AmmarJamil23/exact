@@ -326,7 +326,8 @@ export function readWindowsCompilerBuild(path, app) {
   if (!hasDigests(binary?.inputs) || (binary.files && binary.files.length !== binary.inputs.length)) return null;
   if (![binary.missing, binary.watchOutputs ?? [], build.optionalInputs ?? []].every(pathList)) return null;
   if (!hasPaths(binary.directories) || !hasPaths(binary.links ?? [])) return null;
-  if (!hasDigests(products) || !products.length || (settings && !settings.env)) return null;
+  if (!hasDigests(products) || !products.length) return null;
+  if (settings && (!settings.env || settings.dir !== app.dir)) return null;
   const assets = compat.embedded?.assets;
   return Array.isArray(assets) && assets.every(asset => typeof asset?.name === 'string') ? build : null;
 }

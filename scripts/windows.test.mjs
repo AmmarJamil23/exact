@@ -1040,6 +1040,12 @@ test('private Windows tests share input reads across sessions and reloads only w
     write(source, 'one');
     await expect(run(() => { delete env.PROBE_ENDPOINT; })).rejects.toThrow(/import\.meta\.env\.PROBE_ENDPOINT/);
     env.PROBE_ENDPOINT = 'launch';
+    await expect(run(() => {
+      delete env.PROBE_ENDPOINT;
+      write(receipt, JSON.stringify({ ...build, settings: { env: build.settings.env } }));
+    })).rejects.toThrow(/invalid compiler build receipt/);
+    write(receipt, JSON.stringify(build));
+    env.PROBE_ENDPOINT = 'launch';
     for (const path of [exe, web]) {
       await expect(run(() => write(path, 'two'))).rejects.toThrow(`build is stale: ${path}`);
       write(path, 'one');
