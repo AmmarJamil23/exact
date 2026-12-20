@@ -577,16 +577,16 @@ def archive_files(archive, meta, signed):
     info = plistlib.loads((archive / "Info.plist").read_bytes())
     check(info["ApplicationProperties"]["ApplicationPath"] == f"Applications/{app.name}",
           "archive path does not identify the application")
-    symbols = only(archive / "dSYMs", "*.app.dSYM")
     binary, plan = apple_files(app, meta, signed)
-    nonempty(symbols / "Contents/Resources/DWARF" / binary.name)
-    return app, binary, symbols, plan
+    dwarf = only(archive / "dSYMs", "*.app.dSYM") / "Contents/Resources/DWARF" / binary.name
+    nonempty(dwarf)
+    return app, binary, dwarf, plan
 
 
 def apple_archive(archive, meta, signed=True):
-    app, binary, symbols, plan = archive_files(archive, meta, signed)
+    app, binary, dwarf, plan = archive_files(archive, meta, signed)
     native = apple_native(app, binary, meta, signed)
-    check(uuid(symbols) == native, "dSYM UUID mismatch")
+    check(uuid(dwarf) == native, "dSYM UUID mismatch")
     return native, plan
 
 

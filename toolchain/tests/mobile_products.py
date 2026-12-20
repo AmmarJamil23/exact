@@ -756,28 +756,51 @@ class Products(unittest.TestCase):
         manifest.write_bytes(release.encode(config))
         meta["source"] = release.source_id(self.app)
 
-    def test_plan_checks_apple_archive_before_requesting_signing_tools(self):
+    def archive_fixture(self, signed=False):
         root, meta = self.prepared("ios")
         archive = root / "App.xcarchive"
-        app = archive / "Products/Applications/Shop.app"
+        name = "Shop" if signed else "Hello"
+        app = archive / f"Products/Applications/{name}.app"
         app.mkdir(parents=True)
         plist = release.plistlib.dumps
         (archive / "Info.plist").write_bytes(plist({
-            "ApplicationProperties": {"ApplicationPath": "Applications/Shop.app"}}))
+            "ArchiveVersion": 2, "ApplicationProperties": {"ApplicationPath": f"Applications/{app.name}"}}))
         info = dict(CFBundleIdentifier=meta["id"], CFBundleVersion="1",
                     CFBundleShortVersionString="1.0", CFBundlePackageType="APPL",
-                    CFBundleExecutable="Shop", CFBundleIcons={"CFBundlePrimaryIcon": {}})
+                    CFBundleExecutable=name, CFBundleIcons={"CFBundlePrimaryIcon": {}})
+        files = [name, "hello.plan", "launch.exls", "Assets.car"]
+        dwarf = archive / f"dSYMs/{app.name}.dSYM/Contents/Resources/DWARF/{name}"
+        if signed:
+            (app / "_CodeSignature").mkdir()
+            files.extend(["embedded.mobileprovision", "_CodeSignature/CodeResources"])
+        else:
+            meta.update(product="ios", rehearsal=True)
+            info.update(DTPlatformName="iphoneos", DTSDKName="iphoneos27.2",
+                        MinimumOSVersion="16.0", DTPlatformBuild="test", DTXcode="2720")
+            info["CFBundleIcons"]["CFBundlePrimaryIcon"]["CFBundleIconName"] = "AppIcon"
+        for file in files:
+            (app / file).write_bytes(b"plan")
         (app / "Info.plist").write_bytes(plist(info))
         (app / "PrivacyInfo.xcprivacy").write_bytes(plist({}))
-        (app / "_CodeSignature").mkdir()
-        for name in ("Shop", "hello.plan", "launch.exls", "Assets.car",
-                     "embedded.mobileprovision", "_CodeSignature/CodeResources"):
-            (app / name).write_bytes(b"plan")
-        with self.assertRaisesRegex(ValueError, "dSYM"):
-            self.preview(root, meta)
-        dwarf = archive / "dSYMs/Shop.app.dSYM/Contents/Resources/DWARF/Shop"
         dwarf.parent.mkdir(parents=True)
         dwarf.write_bytes(b"debug info")
+        return root, meta, app, info, dwarf
+
+    def test_archive_checks_the_dwarf_file_named_by_the_executable(self):
+        root, meta, _, _, dwarf = self.archive_fixture()
+        with patch.object(release, "apple_native", return_value=meta["native"]), \
+             patch.object(release, "run", return_value=f"UUID: {meta['native']} (arm64)") as dump:
+            release.apple_archive(root / "App.xcarchive", meta, signed=False)
+            dump.assert_called_once_with("xcrun", "dwarfdump", "--uuid", dwarf)
+
+    def test_plan_checks_apple_archive_before_requesting_signing_tools(self):
+        root, meta, app, info, dwarf = self.archive_fixture(signed=True)
+        archive = root / "App.xcarchive"
+        dsym = archive / "dSYMs/Shop.app.dSYM"
+        backup = dsym.rename(self.root / "backup")
+        with self.assertRaisesRegex(ValueError, "dSYM"):
+            self.preview(root, meta)
+        backup.rename(dsym)
         result = self.preview(root, meta)
         self.assertIn("archive-layout", result["checked"])
         self.assertIn("native-uuid", result["pending"])
@@ -798,39 +821,15 @@ class Products(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "NSCameraUsageDescription"):
             self.preview(root, meta)
         info["NSCameraUsageDescription"] = "Scan items."
-        (app / "Info.plist").write_bytes(plist(info))
+        (app / "Info.plist").write_bytes(release.plistlib.dumps(info))
         self.assertIn("archive-layout", self.preview(root, meta)["checked"])
-        (archive / "Info.plist").write_bytes(plist({
+        (archive / "Info.plist").write_bytes(release.plistlib.dumps({
             "ApplicationProperties": {"ApplicationPath": "Applications/Other.app"}}))
         with self.assertRaisesRegex(ValueError, "archive path"):
             self.preview(root, meta)
 
-    def unsigned_archive(self):
-        root, meta = self.prepared("ios")
-        meta.update(product="ios", rehearsal=True)
-        archive = root / "App.xcarchive"
-        app = archive / "Products/Applications/Hello.app"
-        app.mkdir(parents=True)
-        plist = release.plistlib.dumps
-        (archive / "Info.plist").write_bytes(plist({
-            "ArchiveVersion": 2, "ApplicationProperties": {"ApplicationPath": "Applications/Hello.app"}}))
-        info = dict(CFBundleIdentifier=meta["id"], CFBundleVersion="1",
-                    CFBundleShortVersionString="1.0", CFBundlePackageType="APPL",
-                    CFBundleExecutable="Hello", CFBundleIcons={"CFBundlePrimaryIcon": {
-                        "CFBundleIconName": "AppIcon"}}, DTPlatformName="iphoneos",
-                    DTSDKName="iphoneos27.2", MinimumOSVersion="16.0",
-                    DTPlatformBuild="test", DTXcode="2720")
-        (app / "Info.plist").write_bytes(plist(info))
-        (app / "PrivacyInfo.xcprivacy").write_bytes(plist({}))
-        for name in ("Hello", "hello.plan", "launch.exls", "Assets.car"):
-            (app / name).write_bytes(b"plan")
-        dwarf = archive / "dSYMs/Hello.app.dSYM/Contents/Resources/DWARF/Hello"
-        dwarf.parent.mkdir(parents=True)
-        dwarf.write_bytes(b"debug info")
-        return root, meta, app, info
-
     def test_store_checks_declared_apple_purposes_without_a_provider(self):
-        root, meta, app, info = self.unsigned_archive()
+        root, meta, app, info, _ = self.archive_fixture()
         key = "NSMicrophoneUsageDescription"
         self.declare_apple_purposes(meta, {key: "Record a probe note."})
         meta["rehearsal"] = False
@@ -850,7 +849,7 @@ class Products(unittest.TestCase):
         self.assertIn("bundle-metadata", self.preview(root, meta)["checked"])
 
     def test_unsigned_archive_has_its_own_inspection_and_cannot_sign_a_rehearsal(self):
-        root, meta, app, info = self.unsigned_archive()
+        root, meta, app, info, _ = self.archive_fixture()
         result = self.preview(root, meta)
         self.assertTrue(result["rehearsal"])
         self.assertIn("archive-layout", result["checked"])
