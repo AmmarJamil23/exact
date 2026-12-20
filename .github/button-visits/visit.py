@@ -64,15 +64,26 @@ def drive(unit,role,app,category,height,d):
     d.mkdir(parents=True)
     info=plistlib.loads((app/"Info.plist").read_bytes())
     identifier=info["CFBundleIdentifier"]
-    category_command=[*SIM,"ui",unit,"content_size"]
-    assert read(*category_command)==category
     logged(d/"install.log",*SIM,"install",unit,app,timeout=150)
+    try:
+        return observe(unit,role,app,category,height,d,info,identifier)
+    finally:
+        # A second install of the same bundle ID can reuse files from the first.
+        logged(d/"remove.log",*SIM,"uninstall",unit,identifier,timeout=150)
+
+def observe(unit,role,app,category,height,d,info,identifier):
+    def check_size(phase):
+        path=d/(phase+".log")
+        logged(path,*SIM,"ui",unit,"content_size",timeout=180)
+        assert path.read_text().strip()==category
+    check_size("before")
     installed=Path(read(*SIM,"get_app_container",unit,identifier,"app")).resolve()
     copies.verify(installed)
-    hashes={str(p.relative_to(app)):sha(p) for p in app.rglob("*") if p.is_file()}
-    assert tree(installed)==tree(app)
+    actual,want=tree(installed),tree(app)
+    hashes={str(p.relative_to(installed)):sha(p) for p in installed.rglob("*") if p.is_file()}
     write(d/"installed.json",dict(unit=unit,role=role,bundle=identifier,folder=str(installed),
-        files=hashes,tree=tree(installed),category=category))
+        files=hashes,tree=actual,expected=want,category=category))
+    assert actual==want
     raw=HERE/"raw"/category/role/"drive.log"
     raw.parent.mkdir(parents=True)
     result=raw.with_suffix(".xcresult")
@@ -98,7 +109,8 @@ def drive(unit,role,app,category,height,d):
     assert uuid.UUID(system["phone"])==uuid.UUID(unit) and system["version"]=="27.2.0"
     build=json.loads((OUT/"runtime.json").read_bytes())["build"]
     assert system["system"].endswith("(Build "+build+")"), system
-    assert steps==script and not ended and read(*category_command)==category
+    check_size("after")
+    assert steps==script and not ended
     if role=="native":
         data=Path(read(*SIM,"get_app_container",unit,identifier,"data"))
         receipt=data/"Documents/first-frame.json"

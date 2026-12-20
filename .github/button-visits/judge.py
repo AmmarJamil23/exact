@@ -27,7 +27,19 @@ def process(root,role,size):
         assert stamp<=shots[name]["when"]<last["last"]
         stamp=shots[name]["when"]
         assert sha256((root/(name+".png")).read_bytes()).hexdigest()==shots[name]["sha256"]
-    return start["requested"],death["end"],install["unit"],seen["frames"]
+    assert sha256(json.dumps(install["files"],sort_keys=True).encode()).hexdigest()==install["tree"]==install["expected"]
+    arrived,left=[data(root,step+".step") for step in ("install","remove")]
+    def size_read(phase,earliest,latest):
+        saved=data(root,phase+".step")
+        assert saved["exit"]==0 and earliest<=saved["start"]<=saved["end"]<=latest
+        assert saved["argv"][-3:]==["ui",install["unit"],"content_size"]
+        assert (root/(phase+".log")).read_text().strip()==size
+    size_read("before",arrived["end"],start["requested"])
+    size_read("after",test["end"],left["start"])
+    assert arrived["exit"]==0 and arrived["end"]<start["requested"]
+    assert left["exit"]==0 and test["end"]<left["start"]
+    assert left["argv"][-3:]==["uninstall",install["unit"],install["bundle"]]
+    return arrived["start"],left["end"],install["unit"],seen["frames"]
 
 def close(a,b):return math.isclose(a,b,abs_tol=1e-5,rel_tol=0)
 
