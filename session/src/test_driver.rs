@@ -827,11 +827,15 @@ fn run_lines(
                 {
                     let _ = take_requests(client)?;
                 }
-                if let Err(err) = drive(client, step, Some(fixtures)) {
-                    if let Some(t) = target.filter(|_| err.contains("found no ")) {
-                        return Err(format!("{err}{}", did_you_mean(t, &known_ids)));
+                let mismatch = drive(client, step, Some(fixtures)).map_err(|err| match target {
+                    Some(t) if err.contains("found no ") => {
+                        format!("{err}{}", did_you_mean(t, &known_ids))
                     }
-                    return Err(err);
+                    _ => err,
+                })?;
+                if let Some(why) = mismatch {
+                    assertions.push(why);
+                    break;
                 }
             }
         }
@@ -970,10 +974,12 @@ pub(crate) fn photo<'a>(root: &Path, path: &'a str) -> Option<(&'a str, &'static
 
 /// The steps shared by the authored test runner and the verifier's replays.
 pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
-    drive(client, step, None)
+    drive(client, step, None)?.map_or(Ok(()), Err)
 }
 
-fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), String> {
+/// A failed expectation ends the script with an observation the verifier can replay.
+fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<Option<String>, String> {
+    let done = |()| None;
     let require = |target: &str, kind: &str| {
         find(client, target)?.ok_or_else(|| format!("the Contract test found no {kind} {target:?}"))
     };
@@ -995,14 +1001,16 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
             let wire = (!rows.is_empty()).then(|| rows.join("\0"));
             Event::Pick { node, wire }
         }
-        Step::At { location, .. } => return open(client, location, false),
+        Step::At { location, .. } => return open(client, location, false).map(done),
         Step::KeyboardHeight { points, .. } => Event::KeyboardHeight {
             points: points.map(|n| n as f32),
         },
-        Step::Resize { width, height, .. } => return resize(client, size(*width, *height), None),
+        Step::Resize { width, height, .. } => {
+            return resize(client, size(*width, *height), None).map(done)
+        }
         Step::Prefer { .. } => {
             configure(client, step)?;
-            return settle(client);
+            return settle(client).map(done);
         }
         Step::Tap {
             form,
@@ -1058,10 +1066,10 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
             Event::Text { node, text }
         }
         Step::Back { .. } => Event::Back,
-        Step::Clock { arg, .. } if arg == "data" => return settle(client),
-        Step::Clock { arg, .. } if arg == "settle" => return clock_settle(client),
+        Step::Clock { arg, .. } if arg == "data" => return settle(client).map(done),
+        Step::Clock { arg, .. } if arg == "settle" => return clock_settle(client).map(done),
         Step::Clock { arg, .. } if arg.starts_with("until ") => {
-            return clock_until(client, arg);
+            return clock_until(client, arg).map(done);
         }
         Step::Clock { arg, .. } if arg == "held" || arg.starts_with("held ") => {
             return Err("the hostless test cannot wait for held requests with `clock held`".into());
@@ -1077,9 +1085,9 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
             } else {
                 advance(client, TestClock::Advance(ms))?;
             }
-            return settle(client);
+            return settle(client).map(done);
         }
-        Step::BeforeData { .. } => return Ok(()),
+        Step::BeforeData { .. } => return Ok(None),
         _ => return Err(format!("the hostless test cannot run {}", step.kind())),
     };
     let refused = || format!("the Contract test's {} was refused", step.kind());
@@ -1088,9 +1096,9 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
             let kind = if matches!(step, Step::TapRefusal { .. }) { "Tap" } else { "Type" };
             match verdict {
                 Answer::Verdict(Verdict::CommitRefused | Verdict::Dropped) => settle(client),
-                Answer::Verdict(Verdict::Accepted) => Err(format!(
+                Answer::Verdict(Verdict::Accepted) => return Ok(Some(format!(
                     "the Contract test expected {kind} to be refused, but it was accepted"
-                )),
+                ))),
                 other => Err(format!("the Contract test expected {kind} to be refused, got {other:?}")),
             }
         }
@@ -1109,7 +1117,7 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
             _ => Err(refused()),
         },
         _ => Err(refused()),
-    }
+    }.map(done)
 }
 
 fn advance(client: &Client, mut step: TestClock) -> Result<(), String> {
