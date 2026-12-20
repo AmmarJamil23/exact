@@ -196,7 +196,6 @@ fn fallback(symbol: &str, path: &str) -> &'static str {
         ("Function", "zod/v4/core/util.js") => "yes, allowsEval catches the probe",
         ("Function", "zod/v4/core/doc.js") => "yes, allowsEval gates fast parsing",
         ("Function", "zod/v4/core/compile.js") => "default compile falls back, strict rethrows",
-        ("crypto", "@noble/hashes/esm/crypto.js") => "n/a, local binding shadows crypto",
         ("globalThis.crypto", _) => "no, presence check only",
         ("process", "@noble/hashes/esm/sha2.js" | "zod/v4/core/json-schema-generator.js")
         | ("with", "zod/v4/classic/schemas.js") => "n/a, method name",
@@ -214,7 +213,7 @@ fn fallback(symbol: &str, path: &str) -> &'static str {
 
 #[test]
 fn seeded_census_keeps_later_segments_and_repeated_sites() {
-    let raw = "all[name];\nfunction f(x, k) { return x[k] + x[k] + x.constructor + window; }\n";
+    let raw = "all[name];\nfunction f(x, k) { return x[k] + x[k] + x.constructor + window + x[k++] + x[k << 1]; }\n";
     let map = r#"{"version":3,"sources":["node_modules/dep.js"],"mappings":";AAAA"}"#;
     let rows = census("seed", raw, map, &["node_modules/dep.js"]);
     assert_eq!(
