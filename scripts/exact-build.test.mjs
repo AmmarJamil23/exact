@@ -226,8 +226,7 @@ test('buildIpa rides out a server restart, and never sends a POST again unless i
   try {
     const checkout = resolve(dir, 'checkout'), appDir = resolve(dir, 'app'), ipa = new Uint8Array([0x50, 0x4b, 3, 4, 7]);
     mkdirSync(checkout); git(checkout, 'init', '-q');
-    writeFileSync(resolve(checkout, 'sdk.txt'), 'one\n');
-    git(checkout, 'add', '.'); git(checkout, 'commit', '-qm', 'one');
+    git(checkout, 'commit', '--allow-empty', '-qm', 'one');
     mkdirSync(resolve(appDir, '.exact'), { recursive: true }); writeFileSync(resolve(appDir, 'app.contract'), 'component App\n  view\n    text "ok"\n');
     const free = () => new Promise((done) => { const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => done(port)); }); });
     const run = (port, said) => {
@@ -266,15 +265,12 @@ test('buildIpa rides out a server restart, and never sends a POST again unless i
     }
     const raw = (answer) => {
       const server = createServer((socket) => {
-        let data = Buffer.alloc(0);
-        socket.on('data', (chunk) => {
-          data = Buffer.concat([data, chunk]);
-          const end = data.indexOf('\r\n\r\n'); if (end < 0) return;
-          const head = data.subarray(0, end).toString(), length = Number(/content-length: *(\d+)/i.exec(head)?.[1] ?? 0);
-          if (data.length - end - 4 < length) return;
-          data = Buffer.alloc(0);
-          const [method, path] = head.split(' ');
-          answer(`${method} ${path}`, socket);
+        let data = '';
+        socket.setEncoding('latin1').on('data', (chunk) => {
+          data += chunk;
+          const end = data.indexOf('\r\n\r\n');
+          if (end < 0 || data.length - end - 4 < Number(/content-length: *(\d+)/i.exec(data.slice(0, end))?.[1] ?? 0)) return;
+          answer(data.slice(0, data.indexOf(' HTTP/')), socket);
         });
         socket.on('error', () => {});
       }).listen(0, '127.0.0.1');
@@ -290,7 +286,8 @@ test('buildIpa rides out a server restart, and never sends a POST again unless i
       const n = reads.filter((s) => s === line).length;
       if (line.startsWith('POST /build')) whole(socket, JSON.stringify({ id: 'b1', missing: [] }));
       else if (line === 'GET /b1/' && n === 1) cut(socket, 'timeout', 408);
-      else if (line === 'GET /b1/') (n === 2 ? cut : whole)(socket, status);
+      else if (line === 'GET /b1/' && n <= 3) socket.end('HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n' + (n === 2 ? '{"status":' : ''));
+      else if (line === 'GET /b1/') (n === 4 ? cut : whole)(socket, status);
       else if (line === 'GET /b1.ipa') (n === 1 ? cut : whole)(socket, file);
       else socket.end('HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
     });
@@ -300,8 +297,8 @@ test('buildIpa rides out a server restart, and never sends a POST again unless i
       .mockReturnValueOnce(AbortSignal.abort(new DOMException('poll expired', 'TimeoutError')));
     try { await run(readPort, readSaid); } finally { clock.mockRestore(); }
     expect(new Uint8Array(readFileSync(resolve(dir, 'out.ipa')))).toEqual(ipa);
-    expect(reads.map((line) => line.split('?')[0])).toEqual(['POST /build', 'GET /b1/', 'GET /b1/', 'GET /b1/', 'GET /b1.ipa', 'GET /b1.ipa']);
-    expect(readSaid.filter(line => line.includes('unreachable'))).toHaveLength(4);
+    expect(reads.map((line) => line.split('?')[0])).toEqual(['POST /build', ...Array(5).fill('GET /b1/'), 'GET /b1.ipa', 'GET /b1.ipa']);
+    expect(readSaid.filter(line => line.includes('unreachable'))).toHaveLength(6);
     for (const drop of [socket => socket.destroy(), socket => cut(socket, JSON.stringify({ id: 'b1', missing: [] }))]) {
       let posts = 0;
       const port = await raw((line, socket) => { posts++; drop(socket); });

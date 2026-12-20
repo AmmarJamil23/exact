@@ -57,7 +57,7 @@ export function exactBuildReason(env = process.env, os = process.platform, run =
 // Retry 429 or 503 with Retry-After for up to ten minutes. During a restart, retry refused connections
 // for two minutes. Only GETs can also retry a dropped or timed-out connection or a gateway failure.
 // The server may already have accepted a POST, and a second POST /build spends another build.
-async function call(base, path, { token, body, type, say, encoding } = {}) {
+async function call(base, path, { token, body, type, say, encoding, download } = {}) {
   const giveUp = Date.now() + 600_000, read = body === undefined;
   let restartEnds;
   const restarting = async (why) => {
@@ -75,14 +75,16 @@ async function call(base, path, { token, body, type, say, encoding } = {}) {
         method: read ? 'GET' : 'POST', body, redirect: 'error', signal,
         headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(type ? { 'Content-Type': type } : {}), ...(encoding ? { 'Content-Encoding': encoding } : {}) },
       });
-      // Keep incomplete GET bodies inside the retry loop. A POST may have started a build.
-      if (response.ok) return read ? new Response(await response.arrayBuffer(), response) : response;
+      if (response.ok && read) return download ? await response.bytes() : JSON.parse(await response.text());
+      if (response.ok) return response;
     } catch (error) {
       // Bun puts the system error's code on the error, Node's fetch on its cause. Bun on macOS names a refused
       // connection ConnectionRefused.
       const raw = error.code ?? error.cause?.code, code = raw === 'ConnectionRefused' ? 'ECONNREFUSED' : raw;
-      const interrupted = read && (signal.aborted || code === 'ECONNRESET');
-      if ((interrupted || code === 'ECONNREFUSED') && await restarting(signal.aborted ? 'timeout' : code)) continue;
+      // With a close-delimited reply, only the JSON parser can tell that a status may be incomplete.
+      const incomplete = error instanceof SyntaxError && response?.ok && !response.headers.has('content-length') && !response.headers.has('transfer-encoding');
+      const interrupted = read && (signal.aborted || incomplete || code === 'ECONNRESET');
+      if ((interrupted || code === 'ECONNREFUSED') && await restarting(incomplete ? 'incomplete JSON' : signal.aborted ? 'timeout' : code)) continue;
       throw error;
     }
     const { status } = response, wait = Number(response.headers.get('retry-after'));
@@ -211,7 +213,7 @@ export async function buildIpa(app, ipa, { checkout, options = {}, env = process
   }
   const request = (path, init = {}) => call(base, path, { token: saved, say, ...init });
   const lookup = async (commit) => {
-    try { return await (await request(`/sdk?exact=${commit}`)).json(); } catch (error) { if (error.status === 404) return null; throw error; }
+    try { return await request(`/sdk?exact=${commit}`); } catch (error) { if (error.status === 404) return null; throw error; }
   };
   const { commit, patch } = await sdkSource(checkout, app.dir, lookup);
   const record = resolve(app.dir, '.exact/exact-build.json');
@@ -237,7 +239,7 @@ export async function buildIpa(app, ipa, { checkout, options = {}, env = process
   await flush();
   let status;
   for (const deadline = Date.now() + 30 * 60_000; ; await Bun.sleep(1000)) {
-    status = await (await request(`/${accepted.id}/`)).json();
+    status = await request(`/${accepted.id}/`);
     if (status.status === 'failed') {
       for (const d of status.diagnostics ?? []) say(`${d.file}:${d.line}:${d.col} [${d.id}] ${d.message}`);
       if (!status.diagnostics?.length) say(String(status.error ?? '').slice(-8000));
@@ -247,7 +249,7 @@ export async function buildIpa(app, ipa, { checkout, options = {}, env = process
     if (Date.now() > deadline) throw Object.assign(new Error(`share: Exact Build build ${accepted.id} did not finish in 30 minutes`), { code: 'build_failed' });
   }
   for (const note of [status.note, status.sdk?.note]) if (note) say(`share: Exact Build: ${note}`);
-  const bytes = Buffer.from(await (await request(`/${accepted.id}.ipa`)).arrayBuffer());
+  const bytes = await request(`/${accepted.id}.ipa`, { download: true });
   if (status.bytes != null && bytes.length !== status.bytes) throw Object.assign(new Error(`share: the IPA from Exact Build is ${bytes.length} bytes, not the ${status.bytes} its status said`), { code: 'build_failed' });
   mkdirSync(dirname(ipa), { recursive: true });
   writeFileSync(`${ipa}.part`, bytes);
