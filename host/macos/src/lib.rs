@@ -163,6 +163,10 @@ impl MacosAppConfig {
     pub fn parse_json(text: &str, fallback_slug: &str) -> Result<Self, String> {
         let value: serde_json::Value =
             serde_json::from_str(text).map_err(|e| format!("parse app.json: {e}"))?;
+        let presenter = value.pointer("/host/macos/presenter");
+        if presenter.is_some_and(|p| p != "native") {
+            return Err("Exact 3 uses AppKit. Remove host.macos.presenter to fix app.json".into());
+        }
         let mut config = Self::defaults_for(fallback_slug);
         let app = value.get("app");
         let field = |key: &str| app.and_then(|a| a.get(key)).or_else(|| value.get(key));
