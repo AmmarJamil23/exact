@@ -961,6 +961,17 @@ where
     ) -> Verdict {
         let sample = self.prepare_input();
         let session = self.session.as_mut().expect("mounted target");
+        #[cfg(exact_engine_development)]
+        if let (Some(dev), EventKind::Navigate | EventKind::Cancel | EventKind::Close) =
+            (&mut self.inspect.dev, kind)
+        {
+            if let Some(action) = session.handler(id, kind) {
+                let detail = dev.details.entry(self.log.next_index()).or_default();
+                detail.handler.get_or_insert_with(|| {
+                    self.plan.str(self.plan.action(action).name).to_string()
+                });
+            }
+        }
         let result = session.dispatch_at(id, kind, payload, sample);
         self.finish_input(id, kind, result, writes)
     }
