@@ -106,6 +106,7 @@ final class ButtonSnapshot {
       button.traitOverrides.preferredContentSizeCategory = traits.preferredContentSizeCategory
       button.traitOverrides.legibilityWeight = traits.legibilityWeight
       button.traitOverrides.displayScale = scale
+      button.updateTraitsIfNeeded()
     }
     var configuration = buttonConfiguration(style: face.style, size: face.size, traits: traits)
     let offer = CGSize(width: 4096, height: 4096)
