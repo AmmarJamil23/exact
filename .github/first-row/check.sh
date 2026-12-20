@@ -30,27 +30,38 @@ cleanup() { xcrun simctl shutdown "$sim" || true; xcrun simctl delete "$sim"; }
 trap cleanup EXIT
 export EXACT_SIM="$sim"
 
-saved="$RUNNER_TEMP/saved"
-(cd "$saved" && shasum -a256 -c "$driver/product.sha256")
-cmp "$saved/inputs.sha256" "$driver/inputs.sha256"
-cmp "$saved/bundle.json" "$saved/installed.json"
-cp "$saved/bundle.json" "$out"
-cp "$driver/product.sha256" "$out"
-archive="$saved/app.zip"
-ditto -x -k "$archive" "$RUNNER_TEMP/product"
-python3 - "$saved/build.json" "$RUNNER_TEMP/product" >"$out/build.json" <<'PY'
-import json, sys
+cd "$RUNNER_TEMP"
+for arm in stock lookup; do
+  saved="$RUNNER_TEMP/$arm"
+  dest="$out/$arm"
+  ditto -x -k "$arm.zip" "$saved"
+  cmp "$saved/inputs.sha256" "$driver/inputs.sha256"
+  mkdir "$dest"
+  cp "$saved/"{driver.txt,host.txt,bundle.json} "$dest"
+  ditto -x -k "$saved/app.zip" "$saved/product"
+done
+python3 - "$out" <<'PY'
+import json,sys,subprocess as sp
 from pathlib import Path
-build = json.load(open(sys.argv[1]))
-(app,) = Path(sys.argv[2]).iterdir()
-assert app.name == Path(build["path"]).name and not app.is_symlink()
-build["path"] = str(app)
-print(json.dumps(build))
+source = Path.cwd()
+sys.path.insert(0, str(source / "driver"))
+from bundle import inventory, write
+for name in ("stock", "lookup"):
+    original = source / name
+    dest = Path(sys.argv[1]) / name
+    (app,) = (original / "product").iterdir()
+    build = json.loads((original / "build.json").read_bytes())
+    assert app.name == Path(build["path"]).name and not app.is_symlink()
+    write(dest / "build.json", {**build, "path": str(app)})
+    assert inventory(app, "org.example.rowvisit") == json.loads((dest / "bundle.json").read_bytes())
+    with (dest / "catalog.json").open("w") as f, (dest / "catalog.log").open("w") as log:
+        listing = sp.run(["xcrun", "assetutil", "--info", app / "Assets.car"], stdout=f, stderr=log)
+    (dest / "catalog.exit").write_text(str(listing.returncode))
 PY
-id=org.example.rowvisit
+cd "$app"
 xcrun simctl boot "$sim"
 xcrun simctl bootstatus "$sim"
 xcrun simctl list -j devices | python3 -c 'import json,sys;print(json.dumps({r:d for r,ds in json.load(sys.stdin)["devices"].items() for d in ds if d["udid"]==sys.argv[1]}))' "$sim" >"$out/sim.json"
-python3 "$driver/bundle.py" install "$out" "$id" "$sim"
 test -z "$(git -C "$EXACT" status --porcelain)"
 bun "$driver/visit.mjs" "$sim" "$out"
+test -z "$(git -C "$EXACT" status --porcelain)"

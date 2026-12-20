@@ -1,4 +1,4 @@
-"""Retain the Exact release build and check that the simulator installs that app."""
+"""Check the signed app before the first visit and after the last."""
 import hashlib
 import json
 import os
@@ -18,6 +18,7 @@ def call(*args):
 
 
 def inventory(bundle, expected):
+    bundle = Path(bundle).resolve(strict=True)
     info = plistlib.loads((bundle / "Info.plist").read_bytes())
     require(info["CFBundleIdentifier"] == expected, "Wrong app")
     platforms = info.get("CFBundleSupportedPlatforms")
@@ -52,9 +53,6 @@ def main(verb, folder, app_id, sim):
     states = json.loads(call("xcrun", "simctl", "list", "-j", "devices"))
     (device,) = (d for ds in states["devices"].values() for d in ds if d["udid"] == sim)
     write(out / f"device-{verb}.json", device)
-    if verb == "before":
-        require(device["state"] == "Shutdown", "Simulator already booted")
-        return
     built = json.loads((out / "build.json").read_bytes())
     require((built["target"], built["trust"]) == ("ios-simulator", "production")
             and "installed" not in built, "Unexpected build")
@@ -62,22 +60,15 @@ def main(verb, folder, app_id, sim):
     require(app.suffix == ".app", "Missing app bundle")
     manifest = inventory(app, app_id)
     saved = out / "bundle.json"
-    if verb == "retain":
-        require(device["state"] == "Shutdown", "Simulator booted during build")
-        write(saved, manifest)
-        archive = out / "app.zip"
-        require(not archive.exists(), "Duplicate app")
-        call("ditto", "-c", "-k", "--keepParent", app, archive)
-    elif verb == "install":
-        require(device["state"] == "Booted", "Simulator not booted")
-        require(manifest == json.loads(saved.read_bytes()), "App changed before install")
+    require(manifest == json.loads(saved.read_bytes()), "Wrong release archive")
+    require(device["state"] == "Booted", "Simulator not booted")
+    require(verb in ("install", "after"), "Unknown step")
+    if verb == "install":
         call("xcrun", "simctl", "install", sim, app)
-        placed = call("xcrun", "simctl", "get_app_container", sim, app_id, "app")
-        installed = inventory(Path(placed).resolve(strict=True), app_id)
-        write(out / "installed.json", installed)
-        require(installed == manifest, "Installed app differs")
-    else:
-        raise ValueError(verb)
+    placed = call("xcrun", "simctl", "get_app_container", sim, app_id, "app")
+    installed = inventory(placed, app_id)
+    write(out / f"{verb}.json", installed)
+    require(installed == manifest, "Installed app differs")
 
 
 if __name__ == "__main__":

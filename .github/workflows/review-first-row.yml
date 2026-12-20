@@ -1,5 +1,5 @@
 # One-off test for #1375. Keep the workflow and sample app out of the merge.
-name: Tap through the signed train app on iPhone
+name: Time the same train page on two builds
 
 on:
   push:
@@ -12,7 +12,7 @@ jobs:
   visit:
     if: github.repository == 'expo/exact'
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 120
     permissions:
       actions: read
     defaults:
@@ -37,20 +37,25 @@ jobs:
         with:
           bun-version: 1.4.2
           no-cache: true
-      - name: Get the kept app from run 50579991126
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: final-first-row
-          run-id: 50579991126
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/saved
-      - name: Install the verified app and board a train
+      - name: Get the two signed builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP"
+          gh api "repos/expo/exact/actions/artifacts/17348960020/zip" >stock.zip
+          gh api "repos/expo/exact/actions/artifacts/17350748959/zip" >lookup.zip
+          cat >results/builds.sha256 <<'SHA'
+          ee1b496b8c0e7913c5b80e79cf7e5e2ed41197eb12c4113606dc9b7cf3aecc52  stock.zip
+          2679f457fc9d18bcbb776ef7792c71a838e9b6bbf73b5616672e9ad23a999864  lookup.zip
+          SHA
+          shasum -a256 -c results/builds.sha256
+      - name: Board a train in matched pairs
         run: bash "$RUNNER_TEMP/driver/check.sh"
-      - name: Keep the app, traces and frames
+      - name: Keep the measurements and frames
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: signed-train-visits
+          name: matched-train-visits
           path: ${{ runner.temp }}/results
           if-no-files-found: error
           retention-days: 3

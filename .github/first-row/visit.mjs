@@ -1,8 +1,8 @@
-// #1375. Time a cold push in a fresh release process using the app's marks.
+// #1375. Give each app the same cold pushes in the same order within a pair.
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, closeSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, copyFileSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const host = process.env.EXACT + '/host/apple';
@@ -43,8 +43,15 @@ async function visit(touches, udid, out, tmp, days, kind, count, mode) {
   async function locate(label) {
     for (const until = Date.now() + 20000; ; await sleep(200)) {
       try {
+        const start = Date.now();
         tree = await readTree(req => touches.ask(req));
-        const aim = tapPoint(tree, label);
+        const end = Date.now();
+        let aim;
+        try {
+          aim = tapPoint(tree, label);
+        } finally {
+          log({ lookup: label, start, end, found: Boolean(aim) });
+        }
         assert.equal(aim.e.label, label);
         log({ label, aim });
         return [aim.x, aim.y];
@@ -72,7 +79,7 @@ async function visit(touches, udid, out, tmp, days, kind, count, mode) {
     shot('home');
     if (mode === 'video' || mode === 'sample') {
       const [cmd, args] = mode === 'video' ? ['xcrun', ['simctl', 'io', udid, 'recordVideo', dir + '/visit.mp4']]
-        : ['sample', [String(pid), '60', '2', '-file', dir + '/sample.txt']];
+        : ['sample', [String(pid), '12', '1', '-file', dir + '/sample.txt']];
       const fd = openSync(dir + '/capture.log', 'w');
       log({ starting: cmd, args });
       const p = spawn(cmd, args, { stdio: ['ignore', fd, fd], timeout: 120000 });
@@ -94,8 +101,8 @@ async function visit(touches, udid, out, tmp, days, kind, count, mode) {
       injection = played.gestures.find(g => g.kind === 'tap');
     } else injection = await tap(point);
 
-    // Leave the app alone until it reports interactive, including on visits
-    // longer than feel's 1.8 s transition window.
+    // Probe the tree during the push only in this separate trial.
+    if (mode === 'tree') await locate('Board 1');
     let metrics;
     for (const end = Date.now() + 90000; ; await sleep(100)) {
       const file = readdirSync(tmp).find(f => f.startsWith('first-visit-' + pid + '-') && f.endsWith('.jsonl'));
@@ -106,6 +113,10 @@ async function visit(touches, udid, out, tmp, days, kind, count, mode) {
         break;
       }
       if (Date.now() > end) throw Error('No interactive mark for ' + url);
+    }
+    if (mode === 'sample') {
+      await stop();
+      stop = undefined;
     }
     const board = await locate('Board 1');
     shot('first-row');
@@ -123,24 +134,60 @@ async function visit(touches, udid, out, tmp, days, kind, count, mode) {
   }
 }
 
+export function schedule() {
+  const plain = [];
+  for (const days of ['today', 'fortnight'])
+    for (const kind of ['icons', 'boxes'])
+      for (const n of [5, 20, 40, 80]) plain.push([days, kind, n, 'marks']);
+
+  const diagnostics = [];
+  for (const mode of ['tree', 'feel', 'sample', 'video'])
+    for (const kind of ['icons', 'boxes']) diagnostics.push(['fortnight', kind, 80, mode]);
+
+  const blocks = [];
+  for (let pair = 0; pair < 10; pair++) {
+    // Each plain case lands in each pair of positions once over the eight rounds.
+    const cases = pair < 8
+      ? plain.map((_, i) => plain[(5 * i + 2 * pair) % plain.length])
+      : pair === 8 ? diagnostics : [...diagnostics].reverse();
+    for (const arm of pair % 2 ? ['lookup', 'stock'] : ['stock', 'lookup'])
+      blocks.push({ pair, arm, cases });
+  }
+  return blocks;
+}
+
+async function block(udid, root, { pair, arm, cases }) {
+  const out = root + '/' + pair + '-' + arm;
+  mkdirSync(out);
+  for (const f of ['bundle.json', 'build.json']) copyFileSync(root + '/' + arm + '/' + f, out + '/' + f);
+  const verify = verb => execFileSync('python3', [import.meta.dir + '/bundle.py', verb, out, appId, udid]);
+  verify('install');
+  try {
+    const tmp = sim(['get_app_container', udid, appId, 'data']) + '/tmp';
+    const opened = performance.now();
+    let touches;
+    try { touches = await openTouches({ udid, appId }); }
+    finally {
+      writeFileSync(out + '/tap-setup.json', JSON.stringify({ ready: Boolean(touches), ms: performance.now() - opened }));
+    }
+    try {
+      for (const args of cases) {
+        const start = Date.now();
+        const value = await visit(touches, udid, out, tmp, ...args);
+        const row = JSON.stringify({ pair, arm, start, end: Date.now(), ...value });
+        console.log(row);
+        appendFileSync(out + '/times.jsonl', row + '\n');
+      }
+    } finally { await touches.close(); }
+  } finally {
+    try { verify('after'); }
+    finally { sim(['uninstall', udid, appId]); }
+  }
+}
+
 if (import.meta.main) {
   const [udid, out] = process.argv.slice(2);
-  const tmp = sim(['get_app_container', udid, appId, 'data']) + '/tmp';
-  const opened = performance.now();
-  console.log('Starting the touch driver');
-  let touches;
-  try { touches = await openTouches({ udid, appId }); }
-  finally {
-    writeFileSync(out + '/tap-setup.json', JSON.stringify({ ready: Boolean(touches), ms: performance.now() - opened }));
-  }
-  try {
-    for (const mode of ['marks', 'feel', 'video', 'sample'])
-      for (const days of mode === 'sample' ? ['fortnight'] : ['today', 'fortnight'])
-        for (const count of mode === 'marks' ? [40, 5, 20, 80] : [40])
-          for (const kind of ['icons', 'boxes']) {
-            const row = await visit(touches, udid, out, tmp, days, kind, count, mode);
-            console.log(JSON.stringify(row));
-            appendFileSync(out + '/times.jsonl', JSON.stringify(row) + '\n');
-          }
-  } finally { await touches.close(); }
+  const plan = { primary: ['fortnight', 'icons', 80, 'marks', 'interactive_ms'], blocks: schedule() };
+  writeFileSync(out + '/plan.json', JSON.stringify(plan), { flag: 'wx' });
+  for (const entry of plan.blocks) await block(udid, out, entry);
 }
