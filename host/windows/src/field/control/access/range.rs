@@ -10,7 +10,7 @@ use windows::Win32::{
         Variant::{VARENUM, VT_BSTR, VT_R8, VT_UNKNOWN},
     },
 };
-use windows_core::Ref;
+use windows_core::{Error, Ref};
 
 fn range(owner: ComObject<Provider>, at: Option<Range<usize>>) -> Result<ITextRangeProvider> {
     let span = RefCell::new(owner.live()?.track(at)?);
@@ -184,7 +184,7 @@ impl Text {
         _backward: bool,
     ) -> Result<Option<Range<usize>>> {
         let at = self.at();
-        #[cfg(feature = "markdown")]
+        #[cfg(feature = "field-markdown")]
         if let Some(style) = _style {
             if let Some(mut md) = self.owner.live()?.markdown()? {
                 return Ok(md.find_style(at, present, _backward, style));

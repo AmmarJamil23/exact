@@ -127,10 +127,10 @@ pub(super) struct Access {
     target: RefCell<Option<std::ops::Range<usize>>>,
 }
 
-#[cfg(test)]
 impl Control {
-    pub(in crate::desktop) fn automation(&self) -> IRawElementProviderSimple {
-        self.access.as_ref().unwrap().provider.to_interface()
+    pub fn automation(&self) -> Result<IRawElementProviderSimple> {
+        let access = self.access.as_ref().ok_or(E_ACCESSDENIED)?;
+        Ok(access.provider.to_interface())
     }
 }
 

@@ -507,7 +507,7 @@ impl SwiftHooks {
             "  @inline(__always) func controlFace(_ id: UInt32) {{ {} {} }}",
             if self.field { "fieldFace(id);" } else { "" },
             match (self.button, self.images) {
-                (true, true) => "buttonFace(id, symbolSource: buttonSymbol)",
+                (true, true) => "buttonFace(id, symbolUpdate: buttonSymbolUpdate)",
                 (true, false) => "buttonFace(id)",
                 _ => "",
             }
@@ -1093,6 +1093,9 @@ impl SwiftHooks {
         }
         if self.images && !self.grouped_rows {
             out.push_str("@inline(__always) func listSymbolConfiguration(_ snapshot: Snapshot, _ id: UInt32) -> UIImage.SymbolConfiguration? { nil }\n");
+        }
+        if self.images && self.button {
+            out.push_str(include_str!("../../../image-pipeline/ButtonSymbol.swift"));
         }
         if self.images && self.symbol_paint {
             out.push_str(exact_scene_images::SYMBOL_INK_SWIFT);

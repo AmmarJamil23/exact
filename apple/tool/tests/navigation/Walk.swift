@@ -273,6 +273,7 @@ extension FrameObserver {
         if let stack = sheet as? UINavigationController,
           let page = stack.topViewController?.viewIfLoaded
         {
+          reading["sheetBounds"] = rect(page.bounds)
           reading["sheetContentFrame"] = rect(
             page.convert(page.safeAreaLayoutGuide.layoutFrame, to: window))
           if let port = stack.topViewController?.contentScrollView(for: .top) {
@@ -341,8 +342,7 @@ extension FrameObserver {
           "entryBackings": nav.viewControllers.map { $0.view.backgroundColor?.cgColor.alpha ?? -1 },
           "opaque": nav.view.isOpaque,
           "insidePresentedController": presented.map { nav.view.isDescendant(of: $0) } ?? false,
-          "ownedByPresentedController": nav.parent != nil
-            && nav.parent === controller.presentedViewController,
+          "ownedByPresentedController": nav.parent != nil && nav.parent === sheets.first,
         ]
       }
       if let scroll = h.views.values.compactMap({ $0 as? UIScrollView }).first {

@@ -8,14 +8,14 @@ use windows_core::{Owned, PWSTR};
 const REDO: u32 = 1;
 const SELECT_ALL: u32 = 2;
 const RECONVERT: u32 = 3;
-#[cfg(feature = "markdown")]
+#[cfg(feature = "field-markdown")]
 const STYLES: [(Format, PCWSTR); 4] = [
     (Format::Bold, w!("&Bold\tCtrl+B")),
     (Format::Italic, w!("&Italic\tCtrl+I")),
     (Format::Code, w!("Inline c&ode")),
     (Format::Strike, w!("&Strikethrough")),
 ];
-#[cfg(feature = "markdown")]
+#[cfg(feature = "field-markdown")]
 const FORMAT: u32 = 4;
 const SUGGESTION: u32 = 0x1000;
 
@@ -107,7 +107,7 @@ unsafe fn build(
         separator()?;
         add(RECONVERT, w!("Reco&nvert"), true)?;
     }
-    #[cfg(feature = "markdown")]
+    #[cfg(feature = "field-markdown")]
     if !private && writable && store.markdown()?.is_some() {
         separator()?;
         for (index, (_, label)) in STYLES.iter().enumerate() {
@@ -156,9 +156,9 @@ impl Control {
         Ok(point)
     }
 
-    pub(in crate::desktop) unsafe fn menu_with(
+    pub unsafe fn menu_with(
         &self,
-        window: &Window,
+        window: &dyn FieldHost,
         param: LPARAM,
         pick: impl FnOnce(HMENU, POINT) -> u32,
     ) -> Result<()> {
@@ -244,7 +244,7 @@ impl Control {
                     self.paint()?;
                 }
             }
-            #[cfg(feature = "markdown")]
+            #[cfg(feature = "field-markdown")]
             FORMAT.. => {
                 if let Some(&(style, _)) = STYLES.get((command - FORMAT) as usize) {
                     self.edit_key(window, EditKey::Format(style), 1)?;

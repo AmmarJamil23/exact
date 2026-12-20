@@ -493,19 +493,11 @@ impl Packages {
     /// Compile only the selected app code. The caller supplies the matching host
     /// object and links the two SDK archives once in the final executable.
     pub fn attach_installed(&self, ctx: &Build<'_>, sdk_dir: &Path) -> Result<Vec<String>, String> {
-        if !self.can_reuse_host() {
-            return Err("installed Swift providers require local packages without legacy modules/apple sources".into());
-        }
-        for name in ["ExactModules", "ExactAppModules"] {
-            for file in [format!("{name}.swiftmodule"), format!("lib{name}.a")] {
-                let path = sdk_dir.join(file);
-                if !path.is_file() {
-                    return Err(format!(
-                        "missing installed Swift SDK input {}",
-                        path.display()
-                    ));
-                }
-            }
+        if !self.can_register(ctx.has_exact_modules) {
+            return Err(
+                "the installed host requires a clipboard writer or supported local Swift providers"
+                    .into(),
+            );
         }
         fs::create_dir_all(ctx.out).map_err(|e| e.to_string())?;
         let mode = Composition::Installed(sdk_dir);
@@ -574,8 +566,12 @@ impl Packages {
     }
 
     pub fn can_reuse_host(&self) -> bool {
+        self.can_register(false)
+    }
+
+    fn can_register(&self, clipboard: bool) -> bool {
         !self.temporary_files
-            && !self.providers.is_empty()
+            && (clipboard || !self.providers.is_empty())
             && self.legacy.is_empty()
             && self.legacy_root.is_none()
     }
@@ -630,7 +626,7 @@ impl Packages {
             graph.select(root)?;
             graph.frameworks(root, ctx.sdk_name)?;
         }
-        if self.providers.is_empty() {
+        if self.providers.is_empty() && !matches!(mode, Composition::Installed(_)) {
             search.extend(graph.build(ctx, &self.lock, &mut args)?);
             args.extend_from_slice(&search);
             graph.link(ctx.resources, ctx.triple, &mut args)?;

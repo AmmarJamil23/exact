@@ -1,4 +1,7 @@
-type Cell = { address: string, source: string, value: string, issue: boolean }
+type Cell = {
+  address: string, source: string, value: string, issue: boolean,
+  sourceBytes: number, valueBytes: number,
+}
 type Row = { index: number, cells: Cell[] }
 type Sheet = { columns: string[], rows: Row[], formulas: number, error: string }
 
@@ -81,9 +84,22 @@ function formula(source: string, read: (row: number, col: number) => number): nu
   return n
 }
 
+function byteLength(text: string): number {
+  let bytes = 0
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i)
+    if (unit < 128) bytes++
+    else if (unit < 2048) bytes += 2
+    else if (unit >= 0xd800 && unit <= 0xdfff) bytes += 2
+    else bytes += 3
+  }
+  return bytes
+}
+
 export function calculate(input: string): Sheet {
   const empty = (error: string): Sheet => ({ columns: [], rows: [], formulas: 0, error })
   if (input.length > 65536) return empty("Open a smaller table (64 KiB maximum).")
+  if (input.includes("\u0000")) return empty("Remove null characters before opening this table.")
   const lines = input.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n")
   if (lines.at(-1) === "") lines.pop()
   if (lines.length === 0) return empty("This table is empty.")
@@ -129,6 +145,8 @@ export function calculate(input: string): Sheet {
   }
   for (let r = 0; r < data.length; r++) {
     const cells: Cell[] = []
+    let sources = 0
+    let values = 0
     for (let c = 0; c < width; c++) {
       const address = letters.charAt(c) + String(r + 1)
       const source = data.at(r)?.at(c) || ""
@@ -143,7 +161,17 @@ export function calculate(input: string): Sheet {
           value = typeof e === "string" ? e : "#ERROR!"
         }
       }
-      cells.push({ address, source, value, issue })
+      // Prefix sums include one separator per cell. A rectangle needs four
+      // lookups and drops the final separator before checking the copy limit.
+      const size = byteLength(source)
+      sources += size + 1
+      values += (value === source ? size : byteLength(value)) + 1
+      const above = rows.at(r - 1)?.cells.at(c)
+      cells.push({
+        address, source, value, issue,
+        sourceBytes: sources + (above?.sourceBytes || 0),
+        valueBytes: values + (above?.valueBytes || 0),
+      })
     }
     rows.push({ index: r, cells })
   }

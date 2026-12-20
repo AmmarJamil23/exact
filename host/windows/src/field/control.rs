@@ -1,16 +1,68 @@
 mod access;
 mod menu;
-use super::*;
-#[cfg(feature = "markdown")]
+use super::{Face, Keyboard};
+use crate::clipboard;
+#[cfg(feature = "field-markdown")]
 use exact_windows_editor::Format;
 use exact_windows_editor::{
     tsf::{Binding, EditTarget, Line, Motion, Store},
-    Document, Refused,
+    Document, Edit, Field, Refused,
 };
 use exact_windows_password::{Element, Focus, Password};
-use std::{cell::RefCell, collections::VecDeque, rc::Rc};
-use windows::Win32::{System::Diagnostics::Debug::MessageBeep, UI::TextServices::TS_E_NOLAYOUT};
-use windows_core::{ComObject, PCWSTR};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    ffi::c_void,
+    rc::Rc,
+};
+use windows::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    System::{Diagnostics::Debug::MessageBeep, LibraryLoader::GetModuleHandleW},
+    UI::{
+        HiDpi::*, Input::KeyboardAndMouse::*, TextServices::TS_E_NOLAYOUT, WindowsAndMessaging::*,
+    },
+};
+use windows_core::{w, ComObject, Result, PCWSTR};
+
+const REVEAL_RANGE: u32 = WM_APP + 4;
+
+pub unsafe fn wheel_lines(remainder: &Cell<i32>, w: WPARAM, page: i32) -> Result<i32> {
+    let units = remainder.get() - (w.0 >> 16) as i16 as i32;
+    remainder.set(units % WHEEL_DELTA as i32);
+    let steps = units / WHEEL_DELTA as i32;
+    if steps == 0 {
+        return Ok(0);
+    }
+    let mut lines = 0u32;
+    SystemParametersInfoW(
+        SPI_GETWHEELSCROLLLINES,
+        0,
+        Some((&raw mut lines).cast()),
+        Default::default(),
+    )?;
+    Ok(steps.saturating_mul(lines.min(page as u32) as i32))
+}
+
+/// The window owns focus traversal, presentation and the ordered edit queue.
+pub trait FieldHost {
+    fn closing(&self) -> bool;
+    fn edit(&self, edit: Edit) -> Result<()>;
+    fn submit(&self, field: Field, displayed: u64, revision: u64) -> Result<()>;
+    unsafe fn focused(&self, hwnd: HWND) -> Result<()>;
+    unsafe fn reveal_area(&self, area: RECT, top: Option<bool>) -> Result<()>;
+    unsafe fn traverse(&self, from: HWND, back: bool) -> Result<()>;
+    unsafe fn install(&self) -> Result<()>;
+    unsafe fn find(
+        &self,
+        _control: &Control,
+        _open: bool,
+        _back: bool,
+        _repeat: bool,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+}
 
 const HORIZONTAL_PADDING: i32 = 10;
 
@@ -32,7 +84,7 @@ enum Input {
 
 #[derive(Clone, Copy)]
 enum EditKey {
-    #[cfg(feature = "markdown")]
+    #[cfg(feature = "field-markdown")]
     Format(Format),
     Break,
     Delete {
@@ -50,7 +102,7 @@ impl EditKey {
     // An unavailable history step needs no edit notification or repaint.
     fn apply(self, store: &Store, count: u16) -> Result<bool> {
         match self {
-            #[cfg(feature = "markdown")]
+            #[cfg(feature = "field-markdown")]
             Self::Format(style) => return store.format(style),
             Self::Break => store.insert_breaks(count)?,
             Self::Delete { forward } => store.delete_repeated(forward, count)?,
@@ -106,8 +158,8 @@ impl Pending {
     }
 }
 
-pub(super) struct Control {
-    pub id: exact_windows_editor::Field,
+pub struct Control {
+    pub id: Field,
     pub hwnd: HWND,
     pub area: Cell<RECT>,
     pub revision: Cell<u64>,
@@ -123,7 +175,7 @@ pub(super) struct Control {
     drag_point: Cell<Option<LPARAM>>,
     drag_timer: Cell<usize>,
     gesture: Cell<Option<Drag>>,
-    pub(super) line: Line,
+    pub line: Line,
 }
 
 impl Control {
@@ -131,7 +183,7 @@ impl Control {
         parent: HWND,
         face: &Face,
         revision: u64,
-        #[cfg(feature = "gpu-fields")] device: &exact_windows_editor::tsf::FieldDevice,
+        make_line: impl FnOnce(HWND) -> Result<Line>,
     ) -> Result<Self> {
         let title: Vec<_> = face.label.encode_utf16().chain([0]).collect();
         let hwnd = CreateWindowExW(
@@ -159,14 +211,13 @@ impl Control {
             None
         };
         let document = Document::new(face.field, revision, &face.initial).map_err(|_| E_FAIL)?;
-        #[cfg(feature = "markdown")]
+        #[cfg(feature = "field-markdown")]
         let document = if face.markdown {
             document.with_markdown()
         } else {
             document
         };
         let scope = face.keyboard.map(|mode| {
-            use exact_windows_form::Keyboard;
             use windows::Win32::UI::TextServices::*;
             match mode {
                 Keyboard::Text => IS_TEXT,
@@ -187,11 +238,7 @@ impl Control {
         let line = if face.secure {
             Line::new()?
         } else {
-            #[cfg(feature = "gpu-fields")]
-            let line = device.line(hwnd)?;
-            #[cfg(not(feature = "gpu-fields"))]
-            let line = Line::interactive(hwnd)?;
-            line
+            make_line(hwnd)?
         };
         Ok(Self {
             id: face.field,
@@ -217,7 +264,7 @@ impl Control {
         })
     }
 
-    pub(super) fn set_width(&self, dips: i32) -> Result<()> {
+    pub fn set_width(&self, dips: i32) -> Result<()> {
         if self.multiline {
             self.store()
                 .set_wrap_width((dips - 2 * HORIZONTAL_PADDING).max(1))?;
@@ -225,14 +272,14 @@ impl Control {
         Ok(())
     }
 
-    pub(super) fn fit_text(&self, scale: f32, dpi: u32, area: RECT) -> Result<()> {
+    pub fn fit_text(&self, scale: f32, dpi: u32, area: RECT) -> Result<()> {
         // A fixed box must still show a full row between its focus borders.
         let room = (area.bottom - area.top - 4) as f32;
         let limit = room / (22. * dpi as f32 / 96.);
         self.store().set_text_scale(scale.min(limit.max(1.)))
     }
 
-    pub(super) fn set_limit(&self, limit: Option<u32>) {
+    pub fn set_limit(&self, limit: Option<u32>) {
         let units = limit.map_or(i32::MAX as usize, |n| n as usize);
         match &self.private {
             Some(private) => private.password.borrow_mut().set_limit(units),
@@ -240,7 +287,7 @@ impl Control {
         }
     }
 
-    pub(super) fn store(&self) -> ComObject<Store> {
+    pub fn store(&self) -> ComObject<Store> {
         self.store.borrow().clone()
     }
 
@@ -251,16 +298,16 @@ impl Control {
             .is_some_and(|current| Rc::ptr_eq(current, binding))
     }
 
-    fn post(&self, window: &Window, mut edit: Edit) -> Result<()> {
+    fn post(&self, window: &dyn FieldHost, mut edit: Edit) -> Result<()> {
         edit.displayed = self.revision.get();
-        window.post(Event::Edit(edit))?;
+        window.edit(edit)?;
         if self.active.borrow().is_some() {
             unsafe { window.reveal_area(self.area.get(), None)? };
         }
         Ok(())
     }
 
-    fn flush(&self, window: &Window) -> Result<()> {
+    fn flush(&self, window: &dyn FieldHost) -> Result<()> {
         let store = self.store();
         let edits = store.take_edits();
         let changed = !edits.is_empty();
@@ -278,7 +325,7 @@ impl Control {
 
     fn change(
         &self,
-        window: &Window,
+        window: &dyn FieldHost,
         private: &Private,
         apply: impl FnOnce(&mut Password) -> std::result::Result<Option<Edit>, Refused>,
     ) -> Result<()> {
@@ -306,7 +353,7 @@ impl Control {
 
     // Only a visual movement needs the missing geometry. Apply edits
     // directly to the live store until such a movement arrives.
-    unsafe fn buffer(&self, window: &Window, mut input: Input) -> Result<bool> {
+    unsafe fn buffer(&self, window: &dyn FieldHost, mut input: Input) -> Result<bool> {
         if self.private.is_some() {
             return Ok(false);
         }
@@ -357,7 +404,7 @@ impl Control {
         Ok(true)
     }
 
-    unsafe fn resume(&self, window: &Window, force: bool) -> Result<()> {
+    unsafe fn resume(&self, window: &dyn FieldHost, force: bool) -> Result<()> {
         let store = self.store();
         let Some(mut pending) = self.take_pending(&store) else {
             return Ok(());
@@ -589,7 +636,7 @@ impl Control {
         Ok(())
     }
 
-    unsafe fn drag(&self, window: &Window, point: LPARAM, msg: u32) -> Result<()> {
+    unsafe fn drag(&self, window: &dyn FieldHost, point: LPARAM, msg: u32) -> Result<()> {
         self.resume(window, true)?;
         if GetCapture() != self.hwnd || GetFocus() != self.hwnd {
             return self.stop_scroll();
@@ -625,15 +672,15 @@ impl Control {
         Ok(())
     }
 
-    unsafe fn transfer(&self, window: &Window, command: u32) -> Result<()> {
+    unsafe fn transfer(&self, window: &dyn FieldHost, command: u32) -> Result<()> {
         self.transfer_with(window, command, |store| {
             clipboard::replacement(self.hwnd, store, command, self.multiline)
         })
     }
 
-    pub(super) unsafe fn transfer_with(
+    pub unsafe fn transfer_with(
         &self,
-        window: &Window,
+        window: &dyn FieldHost,
         command: u32,
         resolve: impl FnOnce(&Store) -> Result<Option<String>>,
     ) -> Result<()> {
@@ -687,12 +734,12 @@ impl Control {
     }
 
     // Menu commands and WM_UNDO require the result before returning.
-    unsafe fn history(&self, window: &Window, redo: bool) -> Result<bool> {
+    unsafe fn history(&self, window: &dyn FieldHost, redo: bool) -> Result<bool> {
         self.resume(window, true)?;
         self.edit_key(window, EditKey::History { redo }, 1)
     }
 
-    unsafe fn edit_key(&self, window: &Window, key: EditKey, count: u16) -> Result<bool> {
+    unsafe fn edit_key(&self, window: &dyn FieldHost, key: EditKey, count: u16) -> Result<bool> {
         if self.private.is_some() || self.store.borrow().is_read_only() {
             return Ok(false);
         }
@@ -704,7 +751,7 @@ impl Control {
         Ok(true)
     }
 
-    unsafe fn character(&self, window: &Window, unit: u16, count: u16) -> Result<bool> {
+    unsafe fn character(&self, window: &dyn FieldHost, unit: u16, count: u16) -> Result<bool> {
         let active = self.active.borrow().clone();
         match active.as_deref() {
             Some(Active::Plain(binding)) => {
@@ -727,9 +774,9 @@ impl Control {
         Ok(true)
     }
 
-    pub(super) unsafe fn characters(
+    pub unsafe fn characters(
         &self,
-        window: &Window,
+        window: &dyn FieldHost,
         msg: MSG,
         next: impl FnMut() -> Option<MSG>,
     ) -> Result<Option<MSG>> {
@@ -748,7 +795,7 @@ impl Control {
 
     unsafe fn collect_characters(
         &self,
-        window: &Window,
+        window: &dyn FieldHost,
         mut msg: MSG,
         mut next: impl FnMut() -> Option<MSG>,
     ) -> Result<(Option<MSG>, bool)> {
@@ -790,12 +837,12 @@ impl Control {
         Ok((following, changed))
     }
 
-    pub(super) unsafe fn finish_input(&self, window: &Window) -> Result<()> {
+    pub unsafe fn finish_input(&self, window: &dyn FieldHost) -> Result<()> {
         self.resume(window, true)?;
         self.flush(window)
     }
 
-    pub(super) unsafe fn prepare_command(&self, window: &Window) -> Result<bool> {
+    pub unsafe fn prepare_command(&self, window: &dyn FieldHost) -> Result<bool> {
         self.finish_input(window)?;
         let store = self.store();
         if GetFocus() != self.hwnd || store.edit_target().is_none() {
@@ -805,7 +852,7 @@ impl Control {
         Ok(true)
     }
 
-    pub unsafe fn key(&self, window: &Window, msg: &MSG) -> Result<bool> {
+    pub unsafe fn key(&self, window: &dyn FieldHost, msg: &MSG) -> Result<bool> {
         if !matches!(msg.message, WM_KEYDOWN | WM_KEYUP) {
             return Ok(false);
         }
@@ -842,19 +889,15 @@ impl Control {
             self.resume(window, true)?;
         }
         match key {
-            #[cfg(feature = "documents")]
             VK_F | VK_F3
                 if self.multiline
                     && self.private.is_none()
                     && ((key == VK_F && ctrl && !shift)
                         || (key == VK_F3 && !ctrl && GetKeyState(VK_MENU.0.into()) >= 0)) =>
             {
-                if msg.lParam.0 & (1 << 30) == 0 && self.prepare_command(window)? {
-                    let find = window.find.get_or_init(Default::default);
-                    find.start(window, self, key == VK_F, shift)?;
-                }
+                return window.find(self, key == VK_F, shift, msg.lParam.0 & (1 << 30) != 0);
             }
-            #[cfg(feature = "markdown")]
+            #[cfg(feature = "field-markdown")]
             VK_B | VK_I if ctrl && !shift && self.store().markdown()?.is_some() => {
                 if msg.lParam.0 & (1 << 30) == 0 {
                     let style = if key == VK_B {
@@ -878,7 +921,7 @@ impl Control {
             }
             VK_TAB => {
                 drop(active);
-                window.tab(Some(self.hwnd), shift)?;
+                window.traverse(self.hwnd, shift)?;
             }
             VK_RETURN if self.multiline => {
                 self.edit_key(window, EditKey::Break, count)?;
@@ -895,11 +938,7 @@ impl Control {
                 let store = self.store();
                 if let Some((field, revision)) = store.submit_target() {
                     store.stop_group();
-                    window.post(Event::Submit {
-                        field,
-                        displayed,
-                        revision,
-                    })?;
+                    window.submit(field, displayed, revision)?;
                 }
             }
             VK_DELETE | VK_BACK => {
@@ -949,7 +988,7 @@ impl Control {
 
     pub unsafe fn handle(
         &self,
-        window: &Window,
+        window: &dyn FieldHost,
         msg: u32,
         w: WPARAM,
         l: LPARAM,
@@ -994,8 +1033,7 @@ impl Control {
                 return Ok(LRESULT(1));
             }
             WM_SETFOCUS => {
-                window.last.set(self.hwnd);
-                window.reveal()?;
+                window.focused(self.hwnd)?;
                 let active = if self.private.is_some() {
                     Active::Secure(Focus::acquire(self.hwnd)?)
                 } else {

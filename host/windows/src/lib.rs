@@ -20,6 +20,8 @@ use std::{collections::HashMap, time::Duration};
 mod choose;
 #[cfg(all(windows, feature = "clipboard-write"))]
 pub mod clipboard;
+#[cfg(feature = "fields")]
+pub mod field;
 #[cfg(windows)]
 mod win32;
 #[cfg(all(windows, any(feature = "files", feature = "player", feature = "chat")))]

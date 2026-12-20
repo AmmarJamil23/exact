@@ -129,7 +129,12 @@ fn link_app(input: LinkInput<'_>) -> Result<()> {
     if crate::selection::needs_tier2_text(plan) {
         return Err("the installed module host cannot present Tier-2 text".into());
     }
-    let packages = native_views::local::ios(plan, app)?;
+    let mut packages = native_views::local::ios(plan, app)?;
+    if packages.receipt.is_none() {
+        use exact_module_schema::{local, Target};
+        let record = local::inspect(app, plan, Target::Ios)?;
+        packages.receipt = Some(serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?);
+    }
     let (triple, minimum) = swift_link::deployment_target(simulator, Some(manifest))?;
     plist.minimum_os = minimum;
     packages.apply_plist(plist);

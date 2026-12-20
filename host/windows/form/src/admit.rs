@@ -23,31 +23,7 @@ pub(super) const LINKS: Links = Links {
     ..exact_core_link::dynamic(StyleColumn::Neutral)
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Keyboard {
-    Text,
-    Digits,
-    Decimal,
-    Email,
-    Tel,
-    Url,
-    Search,
-}
-
-impl Keyboard {
-    pub(super) fn parse(mode: &str) -> Result<Self, String> {
-        match mode.to_ascii_lowercase().as_str() {
-            "text" => Ok(Self::Text),
-            "numeric" | "number" => Ok(Self::Digits),
-            "decimal" => Ok(Self::Decimal),
-            "email" => Ok(Self::Email),
-            "tel" => Ok(Self::Tel),
-            "url" => Ok(Self::Url),
-            "search" => Ok(Self::Search),
-            _ => Err("use text, numeric, decimal, email, tel, url or search for inputmode".into()),
-        }
-    }
-}
+use exact_windows::field::Keyboard;
 
 pub enum AppPlan {
     Display(exact_windows::Program),

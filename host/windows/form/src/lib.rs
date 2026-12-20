@@ -6,28 +6,13 @@ mod document;
 #[cfg(test)]
 #[path = "../tests/edits/mod.rs"]
 mod edits;
-pub use admit::{AppPlan, FormPlan, Keyboard};
+pub use admit::{AppPlan, FormPlan};
 use display::{Host, Painted, Rect};
 use exact_scene::{flag, Font, Kind, Text, TextColour};
 use exact_windows_editor::{Edit, Field};
 use std::sync::Arc;
 
-#[derive(Clone)]
-pub struct Face {
-    pub field: Field,
-    pub area: Rect,
-    pub label: String,
-    pub placeholder: Option<(String, u32)>,
-    pub read_only: bool,
-    pub spellcheck: bool,
-    pub secure: bool,
-    pub multiline: bool,
-    pub markdown: bool,
-    pub submit: bool,
-    pub max_length: Option<u32>,
-    pub keyboard: Option<Keyboard>,
-    pub initial: Arc<str>,
-}
+pub use exact_windows::field::{Face, Keyboard};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ButtonId {

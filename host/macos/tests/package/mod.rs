@@ -222,6 +222,7 @@ fn seeded_probe_waits_only_for_the_named_mount() {
   view:
     column:
       button "Play" testId="playtest" press=play
+      button "Locked" testId="locked" disabled=true press=step
       sample-panel phase=playing message=receive width=50 height=50
       if ready:
         button "Step" testId="Step" press=step
@@ -256,15 +257,21 @@ final class Panel: ExactNativeInstance {
         run_with_probe_and_script(&host.executable, &app.join("report"), Some(script))
     };
 
+    let refused = run("press:locked");
+    for metric in ["median_ms", "p95_ms", "max_ms"] {
+        assert_eq!(refused["script"][metric].as_f64(), Some(0.0), "{refused}");
+    }
+
     // An already mounted target must not yield to the queued callback.
     let misses = [
+        "press:locked",
         "press:Step",
         "wait-for:playtest",
         "wait-for:playtest:5001",
         "wait-for::25",
     ];
     let early = run(&format!(
-        "press:playtest;wait-for:playtest:5000;{}",
+        "press:playtest;wait-for:locked:5000;{}",
         misses.join(";")
     ));
     let ready = run("press:playtest;wait-for:Step:2000;press:Step");

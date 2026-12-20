@@ -183,3 +183,59 @@ component InnerSheet:
           text "The outer sheet is now the presenter. Close this sheet to return to it."
           RootChecks(name="sheet-nested-inner", box=box, chain=chain)
           PresenterChecks(name="sheet-nested-inner", title="Inner", chain=chain, probe=probe)
+
+fn dimensions(w: number, h: number) -> string = `${w} × ${h}`
+fn allocation(box: Reading) -> string = match box.ownerSize { case some(s) => dimensions(round(s.width * 10) / 10, round(s.height * 10) / 10), case none => "Unavailable" }
+
+component PageScreen:
+  props:
+    routeKey: string
+    width: number
+    height: number
+    open: action
+  resource chain = exactNativeChain("sheet-page-root") as shape Hierarchy
+  resource box = exactGeometry("sheet-page-root") as shape Reading
+  derive viewport = dimensions(width, height)
+  state remembered = ""
+  action remember:
+    remembered = viewport
+  view:
+    column navigationKey=routeKey navigationScroll="sheet-page-root" class=Surface:
+      header:
+        text "Page sheet" role="heading" aria-level=1
+      scroll id="sheet-page-root" testId="sheet-page-scroll" flex=1 min-height=0:
+        column padding=16 gap=14:
+          text "Remember the viewport, then open the sheet. The document should keep its size even as it recedes behind the sheet."
+          button "Remember the viewport" press=remember buttonStyle="bordered" testId="sheet-page-remember"
+          button "Open the page sheet" press=open buttonStyle="filled" testId="sheet-page-open"
+          column gap=6:
+            text `Viewport ${viewport}` testId="sheet-page-viewport"
+            text `Document ${allocation(box)}` testId="sheet-page-document"
+            if remembered != "":
+              row gap=8:
+                text `Saved ${remembered}`
+                text (remembered == viewport ? "holds" : "size changed") testId="sheet-page-viewport-kept-verdict"
+          RootChecks(name="sheet-page", box=box, chain=chain)
+
+component PageSheet:
+  props:
+    routeKey: string
+    width: number
+    height: number
+    close: action
+  resource chain = exactNativeChain("sheet-page-sheet") as shape Hierarchy
+  resource box = exactGeometry("sheet-page-sheet") as shape Reading
+  resource probe = exactGeometry("sheet-page-sheet-probe") as shape Probe
+  view:
+    column navigationKey=routeKey navigationPresentation="modal" navigationScroll="sheet-page-sheet" class=Surface:
+      header testId="sheet-page-sheet-header":
+        text "Page sheet" role="heading" aria-level=2
+      scroll id="sheet-page-sheet" testId="sheet-page-sheet-scroll" flex=1 min-height=0:
+        column padding=16 gap=14:
+          button "Done" press=close buttonStyle="filled" testId="sheet-page-done"
+          text "Drag the sheet down a little and let go. It should return to the same size."
+          column gap=6:
+            text `Sheet ${allocation(box)}` font-weight=600 testId="sheet-page-size"
+            text `Window ${dimensions(width, height)}`
+          RootChecks(name="sheet-page-sheet", box=box, chain=chain)
+          PresenterChecks(name="sheet-page-sheet", title="Page", chain=chain, probe=probe)

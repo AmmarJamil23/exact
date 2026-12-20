@@ -628,3 +628,74 @@ fn duo_nested_sheets_follow_the_immediate_presenter() -> Result<()> {
     assert_eq!(states[1]["sheetScrollFrame"], states[5]["sheetScrollFrame"]);
     Ok(())
 }
+
+#[test]
+#[ignore = "check Duo Lab page sheet and document sizes against UIKit"]
+fn duo_page_sheet_keeps_the_document_allocation() -> Result<()> {
+    let route = "/safe-areas/sheet-page";
+    let remember = "Remember the viewport";
+    let open = "Open the page sheet";
+    let steps = [
+        json!({"press": remember}),
+        json!({"press": open}),
+        json!({"press": "Done"}),
+    ];
+    let states = duo_presentations("page", route, &steps)?;
+    assert_eq!(states.len(), 4);
+    let document = &states[0]["stack"]["frame"];
+    for (index, state) in states.iter().enumerate() {
+        let labels = state["labels"].as_array().unwrap();
+        let check_size = |title: &str, bounds: &super::Value| {
+            let value = labels
+                .iter()
+                .filter_map(|l| l["text"].as_str())
+                .find_map(|s| s.strip_prefix(title))
+                .unwrap();
+            let (width, height) = value.split_once(" × ").unwrap();
+            for (axis, text) in [(2, width), (3, height)] {
+                let expected = bounds[axis].as_f64().unwrap();
+                assert!(
+                    (text.parse::<f64>().unwrap() - expected).abs() <= 0.5,
+                    "step {index} {title}{value} vs {bounds}"
+                );
+            }
+        };
+        check_size("Viewport ", document);
+        check_size("Document ", document);
+        if index > 0 {
+            check_size("Saved ", document);
+        }
+        let count = labels.iter().filter(|l| l["text"] == "holds").count();
+        assert_eq!(count, [4, 5, 11, 5][index], "step {index}");
+        if index == 2 {
+            assert_eq!(state["url"], "/safe-areas/sheet-page/sheet");
+            assert_eq!(state["modalDepth"], 1);
+            assert_ne!(state["hits"][open], open);
+            assert_ne!(state["hits"][remember], remember);
+            assert_eq!(state["hits"]["Done"], "Done");
+            let sheet = &state["sheetBounds"];
+            check_size("Sheet ", sheet);
+            check_size("Window ", document);
+            assert!(sheet[3].as_f64().unwrap() < document[3].as_f64().unwrap());
+            check_guide(
+                index,
+                &state["sheetScrollFrame"],
+                &state["sheetContentFrame"],
+            );
+        } else {
+            assert_eq!(state["url"], route);
+            assert_eq!(state["modalDepth"], 0);
+            assert_eq!(state["hits"][open], open);
+            check_guide(
+                index,
+                &state["contentScroll"]["frame"],
+                &state["stack"]["contentFrame"],
+            );
+        }
+    }
+    assert_eq!(
+        states[0]["contentScroll"]["frame"],
+        states[3]["contentScroll"]["frame"]
+    );
+    Ok(())
+}

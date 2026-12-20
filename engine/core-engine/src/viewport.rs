@@ -33,81 +33,17 @@ pub enum KeyboardPolicy {
     Overlay,
 }
 
-fn to_core_segment(s: exact_engine_api::SegmentRect) -> exact_core::layout_seam::SegmentRect {
-    exact_core::layout_seam::SegmentRect {
-        x: s.x,
-        y: s.y,
-        width: s.width,
-        height: s.height,
-    }
-}
-
-fn to_core_fold(f: exact_engine_api::ViewportFold) -> exact_core::layout_seam::ViewportFold {
-    exact_core::layout_seam::ViewportFold {
-        posture: f.posture,
-        cols: f.cols,
-        rows: f.rows,
-        separating: f.separating,
-        hinge_x: f.hinge_x,
-        hinge_w: f.hinge_w,
-        hinge_y: f.hinge_y,
-        hinge_h: f.hinge_h,
-        segment_count: f.segment_count,
-        segments: [
-            to_core_segment(f.segments[0]),
-            to_core_segment(f.segments[1]),
-            to_core_segment(f.segments[2]),
-            to_core_segment(f.segments[3]),
-        ],
-    }
-}
-
-fn to_core_regions(r: exact_engine_api::LayoutRegions) -> exact_core::layout_seam::LayoutRegions {
-    exact_core::layout_seam::LayoutRegions {
-        present: r.present,
-        edges: r.edges,
-    }
-}
-
 pub(super) fn to_core_env(sample: &ViewportSample) -> exact_core::layout_seam::LayoutEnv {
     exact_core::layout_seam::LayoutEnv {
         safe_area: inset_edges(sample.safe_area),
         viewport: [sample.width, sample.height],
-        regions: to_core_regions(sample.regions),
-        fold: to_core_fold(sample.fold),
+        regions: sample.regions,
+        fold: sample.fold,
         keyboard_height: sample.keyboard_height,
         keyboard_gap: 0.,
         window_content: None,
         screen: None,
         titlebar_area: None,
-    }
-}
-
-pub(super) fn from_core_fold(
-    f: exact_core::layout_seam::ViewportFold,
-) -> exact_engine_api::ViewportFold {
-    let seg = |s: exact_core::layout_seam::SegmentRect| exact_engine_api::SegmentRect {
-        x: s.x,
-        y: s.y,
-        width: s.width,
-        height: s.height,
-    };
-    exact_engine_api::ViewportFold {
-        posture: f.posture,
-        cols: f.cols,
-        rows: f.rows,
-        separating: f.separating,
-        hinge_x: f.hinge_x,
-        hinge_w: f.hinge_w,
-        hinge_y: f.hinge_y,
-        hinge_h: f.hinge_h,
-        segment_count: f.segment_count,
-        segments: [
-            seg(f.segments[0]),
-            seg(f.segments[1]),
-            seg(f.segments[2]),
-            seg(f.segments[3]),
-        ],
     }
 }
 
@@ -117,12 +53,9 @@ pub(super) fn from_core_env(env: &exact_core::layout_seam::LayoutEnv, font: f32)
         height: env.viewport[1],
         font,
         safe_area: insets(env.safe_area),
-        regions: exact_engine_api::LayoutRegions {
-            present: env.regions.present,
-            edges: env.regions.edges,
-        },
+        regions: env.regions,
         keyboard_height: env.keyboard_height,
-        fold: from_core_fold(env.fold),
+        fold: env.fold,
         preferences: 0,
     }
 }
@@ -836,7 +769,7 @@ where
 
     /// Return the current committed canonical [`exact_engine_api::ViewportFold`].
     pub fn viewport_fold(&self) -> exact_engine_api::ViewportFold {
-        from_core_fold(self.window.fold())
+        *self.window.fold()
     }
 
     /// Project only the primary scroll views referenced by the published route bars.

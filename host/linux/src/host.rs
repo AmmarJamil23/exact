@@ -766,7 +766,7 @@ where
                 }
                 return Ok(self.after());
             }
-            if self.heard(name)? {
+            if self.heard(name, Held::default(), repeat)? {
                 return Ok(self.after());
             }
         }
@@ -798,7 +798,7 @@ where
     /// Let the page's `keydown` handlers hear a key, at the focus and up from it, or at
     /// the open dialog. Says whether one kept the key with `preventDefault()`, or the app
     /// closed.
-    fn heard(&mut self, name: &str) -> Result<bool, String> {
+    fn heard(&mut self, name: &str, held: Held, repeat: bool) -> Result<bool, String> {
         self.prevented = false;
         let dialog = self
             .companion
@@ -806,7 +806,9 @@ where
             .last()
             .and_then(|id| self.find(id));
         let focus = self.live_focus();
-        self.engine.dispatch_terminal_key(focus, dialog, name)?;
+        let modifiers = [held.shift, held.control, held.alt, held.meta];
+        self.engine
+            .dispatch_display_key(focus, dialog, name, Some((modifiers, repeat)))?;
         self.settle()?;
         Ok(self.prevented || self.closed)
     }

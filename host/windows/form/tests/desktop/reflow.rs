@@ -98,7 +98,7 @@ pub(super) unsafe fn check_scroll(
     let children = window.children();
     let email = &children.fields[0];
     // Query both provider types against the same moving window.
-    let plain = email.automation();
+    let plain = email.automation()?;
     let secure = exact_windows_password::Element::new(email.hwnd, "Private code".into());
     let check_visibility = |offscreen: bool| -> Result<()> {
         for provider in [&plain, secure.provider()] {
@@ -704,7 +704,7 @@ pub(super) unsafe fn check_read_only(window: &Window, events: &Receiver<Event>) 
     let background = |field: &Control| -> Result<()> {
         assert_eq!(GetFocus(), field.hwnd);
         assert_ne!(GetForegroundWindow(), window.hwnd);
-        let provider = field.automation();
+        let provider = field.automation()?;
         let focused = bool::try_from(&provider.GetPropertyValue(UIA_HasKeyboardFocusPropertyId)?)?;
         let text: ITextProvider2 = provider.GetPatternProvider(UIA_TextPattern2Id)?.cast()?;
         let mut active = Default::default();
@@ -1229,7 +1229,7 @@ pub(super) unsafe fn check(
         document.Pop(TF_POPF_ALL)?;
         let service = windows_core::ComObject::new(Listener {
             text: text.clone(),
-            provider: field.automation(),
+            provider: field.automation()?,
             reply,
             fired: Cell::new(false),
         });

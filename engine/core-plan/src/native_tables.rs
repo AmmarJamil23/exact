@@ -1119,8 +1119,8 @@ pub fn scroll_edges(
 /// Dynamic tags can become a different control while retaining the handler.
 pub(super) fn is_textarea(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     node.node_type == crate::vocab::NodeType::TextInput as u8
-        && crate::sites::literal_prop(plan, node, crate::vocab::PropId::SemanticTag)
-            .is_some_and(|id| plan.str(id) == "textarea")
+        && crate::sites::literal_text(plan, node, crate::vocab::PropId::SemanticTag)
+            == Some("textarea")
 }
 
 /// Whether `node_type` is a `<scroll>` or `<list>` node eligible for pull-to-refresh.
@@ -1148,8 +1148,8 @@ pub fn binding_is_refreshing(p: &Plan, id: exact_plan::BindingsId) -> bool {
 /// Contract lowers audio to a video leaf with a fixed semantic tag (LLP 1042).
 pub fn is_audio(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     node.node_type == crate::vocab::NodeType::Video as u8
-        && crate::sites::literal_prop(plan, node, crate::vocab::PropId::SemanticTag)
-            .is_some_and(|tag| plan.str(tag) == "audio")
+        && crate::sites::literal_text(plan, node, crate::vocab::PropId::SemanticTag)
+            == Some("audio")
 }
 
 pub fn uses_audio(plan: &Plan) -> bool {

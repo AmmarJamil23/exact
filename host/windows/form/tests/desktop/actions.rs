@@ -313,7 +313,7 @@ unsafe fn inspect(button: HWND, pid: u32) -> Result<()> {
 }
 
 pub(super) unsafe fn text_provider(note: &Control) -> Result<ITextProvider2> {
-    note.automation()
+    note.automation()?
         .GetPatternProvider(UIA_TextPattern2Id)?
         .cast()
 }

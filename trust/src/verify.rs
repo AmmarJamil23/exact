@@ -177,7 +177,27 @@ pub fn verify_root_self_signature(
     policy: VerifierPolicy,
 ) -> Result<RootMetadata, TrustError> {
     let now = now_opt.ok_or(TrustError::ClockUnavailable)?;
+    verify_initial_root(root_bytes, Some(now), verifier, policy)
+}
+
+/// Verify the embedded root at its own issue time for offline launch.
+/// Online checks still require a clock and enforce expiry.
+pub fn verify_embedded_root(
+    root_bytes: &[u8],
+    verifier: &dyn Ed25519Verifier,
+    policy: VerifierPolicy,
+) -> Result<RootMetadata, TrustError> {
+    verify_initial_root(root_bytes, None, verifier, policy)
+}
+
+fn verify_initial_root(
+    root_bytes: &[u8],
+    at: Option<u64>,
+    verifier: &dyn Ed25519Verifier,
+    policy: VerifierPolicy,
+) -> Result<RootMetadata, TrustError> {
     let (env, meta) = parse_root(root_bytes)?;
+    let now = at.unwrap_or(meta.issued_at);
     check_issued_at("root", meta.issued_at, now)?;
     let mut checks = 0usize;
     verify_threshold(

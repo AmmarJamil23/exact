@@ -3,6 +3,8 @@ type Cell = {
   source: string,
   value: string,
   issue: bool,
+  sourceBytes: number,
+  valueBytes: number,
 }
 
 type SheetRow = {
@@ -21,50 +23,66 @@ fn readCell(rows: SheetRow[], r: number, c: number) -> Cell:
   match rows.at(r) {
     case some(row) => match row.cells.at(c) {
       case some(cell) => cell,
-      case none => Cell(address="", source="", value="", issue=false)
+      case none => Cell(address="", source="", value="", issue=false, sourceBytes=0, valueBytes=0)
     },
-    case none => Cell(address="", source="", value="", issue=false)
+    case none => Cell(address="", source="", value="", issue=false, sourceBytes=0, valueBytes=0)
   }
+
+fn step(index: number, size: number, key: string, back: string, forward: string) -> number:
+  key == "Home" ? 0 : key == "End" ? size - 1 : key == forward ? min(index + 1, size - 1) : key == back ? max(index - 1, 0) : index
+
+fn bytesAt(rows: SheetRow[], r: number, c: number, formulas: bool) -> number:
+  r < 0 || c < 0 ? 0 : formulas ? readCell(rows, r, c).sourceBytes : readCell(rows, r, c).valueBytes
 
 component SheetApp:
   state activeRow = 0
   state activeColumn = 0
+  state anchorRow = 0
+  state anchorColumn = 0
   state showFormulas = false
   resource input = tableText() as shape string
   resource sheet = calculate(input) as shape Sheet else empty()
   derive active = readCell(sheet.rows, activeRow, activeColumn)
+  derive top = min(activeRow, anchorRow)
+  derive bottom = max(activeRow, anchorRow)
+  derive left = min(activeColumn, anchorColumn)
+  derive right = max(activeColumn, anchorColumn)
+  derive multiple = activeRow != anchorRow || activeColumn != anchorColumn
+  derive bytesThroughBottom = bytesAt(sheet.rows, bottom, right, showFormulas) - bytesAt(sheet.rows, bottom, left - 1, showFormulas)
+  derive bytesAboveTop = bytesAt(sheet.rows, top - 1, right, showFormulas) - bytesAt(sheet.rows, top - 1, left - 1, showFormulas)
+  derive tooLarge = bytesThroughBottom - bytesAboveTop - 1 > 65536
   action choose(r: number, c: number):
     activeRow = r
     activeColumn = c
+    anchorRow = r
+    anchorColumn = c
     focus("selection")
   action toggle:
     showFormulas = !showFormulas
+  action selectAll:
+    activeRow = 0
+    activeColumn = 0
+    anchorRow = sheet.rows.length - 1
+    anchorColumn = sheet.columns.length - 1
+    focus("selection")
+    scrollIntoView("grid", 0, block="start")
   action copyCell:
-    copyText(showFormulas ? active.source : active.value)
-  action move(key: string):
-    if key == "Home" || key == "End" || key == "ArrowRight" || key == "ArrowLeft" || key == "ArrowDown" || key == "ArrowUp":
+    let rows = sheet.rows.slice(top, bottom + 1)
+    copyText(rows.map(line => line.cells.slice(left, right + 1).map(item => showFormulas ? item.source : item.value).join("\t")).join("\n"))
+  action move(key: string, event: KeyboardEvent):
+    if key == "Escape":
+      anchorRow = activeRow
+      anchorColumn = activeColumn
+    if sheet.rows.length > 0 && (key == "Home" || key == "End" || key == "ArrowRight" || key == "ArrowLeft" || key == "ArrowDown" || key == "ArrowUp"):
+      let r = step(activeRow, sheet.rows.length, key, "ArrowUp", "ArrowDown")
+      let c = step(activeColumn, sheet.columns.length, key, "ArrowLeft", "ArrowRight")
+      if !event.shiftKey:
+        anchorRow = r
+        anchorColumn = c
+      activeRow = r
+      activeColumn = c
       focus("selection")
-    if key == "Home" && sheet.rows.length > 0:
-      activeRow = 0
-      activeColumn = 0
-    if key == "End" && sheet.rows.length > 0:
-      activeRow = sheet.rows.length - 1
-      activeColumn = sheet.columns.length - 1
-    if key == "ArrowRight" && activeColumn + 1 < sheet.columns.length:
-      scrollIntoView(readCell(sheet.rows, activeRow, activeColumn + 1).address, block="nearest")
-      activeColumn = activeColumn + 1
-      preventDefault()
-    if key == "ArrowLeft" && activeColumn > 0:
-      scrollIntoView(readCell(sheet.rows, activeRow, activeColumn - 1).address, block="nearest")
-      activeColumn = activeColumn - 1
-      preventDefault()
-    if key == "ArrowDown" && activeRow + 1 < sheet.rows.length:
-      scrollIntoView(readCell(sheet.rows, activeRow + 1, activeColumn).address, block="nearest")
-      activeRow = activeRow + 1
-      preventDefault()
-    if key == "ArrowUp" && activeRow > 0:
-      scrollIntoView(readCell(sheet.rows, activeRow - 1, activeColumn).address, block="nearest")
-      activeRow = activeRow - 1
+      scrollIntoView("grid", r, block="nearest")
       preventDefault()
   view:
     column keydown=move width="100%" height="100%" padding=16 box-sizing="border-box" gap=10 background-color="light-dark(#f4f6f9, #171e28)":
@@ -72,7 +90,7 @@ component SheetApp:
         column width=6 height=24 border-radius=3 background-color="light-dark(#3964bf, #94b7fc)"
         text "Sheet" font-size=23 font-weight=700 color="light-dark(#192f55, #e3edff)" flex=1
         if active.address != "":
-          button "Copy cell" press=copyCell aria-keyshortcuts="Control+C" testId="copy" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#ffffff, #283447)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=96 height=32 font-size=14 font-weight=600
+          button (multiple ? "Copy range" : "Copy cell") press=copyCell disabled=tooLarge aria-keyshortcuts="Control+C" testId="copy" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#ffffff, #283447)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=108 height=32 font-size=14 font-weight=600
         button (showFormulas ? "Show values" : "Show formulas") press=toggle aria-keyshortcuts="F5" testId="toggle" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=136 height=32 font-size=14 font-weight=600
       if failed(input) || failed(sheet):
         text "Could not calculate the table." testId="failed" color="light-dark(#a33025, #ffafa9)"
@@ -86,21 +104,29 @@ component SheetApp:
             row height=36 align-items="center" gap=12 flex-shrink=0 background-color="light-dark(#ffffff, #283447)" border-radius=5 padding-left=12:
               box width=42 height=28 border-radius=4 justify-content="center" align-items="center" tabindex=0 testId="selection" aria-label=`Cell ${active.address}, ${active.value}`:
                 text active.address color="light-dark(#244996, #b3d1ff)" font-size=16 font-weight=700 testId="address"
-              text active.source color="light-dark(#203956, #deecff)" font-size=15 flex=1 white-space="nowrap" overflow="hidden" testId="expression"
-              text active.value color="light-dark(#244996, #b3d1ff)" font-weight=600 max-width="35%" padding-right=12 white-space="nowrap" overflow="hidden" testId="result"
+              text active.source color="light-dark(#203956, #deecff)" font-size=15 flex=1 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="expression"
+              text active.value color="light-dark(#244996, #b3d1ff)" font-weight=600 max-width="35%" padding-right=12 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="result"
             column flex=1 gap=1 min-height=0 background-color="light-dark(#dce3ee, #38475c)":
               row height=28 gap=1 flex-shrink=0:
-                column width=40 background-color="light-dark(#e4ebf6, #283447)"
+                button "All" press=selectAll tabindex=-1 aria-label="Select all cells" aria-keyshortcuts="Control+A" testId="all" width=40 height=28 padding=0 appearance="none" display="flex" align-items="center" justify-content="center" background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)" font-size=13 font-weight=600
                 for letter in sheet.columns key=letter:
                   column justify-content="center" align-items="center" flex=1 background-color="light-dark(#e4ebf6, #283447)":
                     text letter color="light-dark(#324d75, #c9d7eb)" font-size=14 font-weight=600
-              list flex=1 virtualized=true estimated-item-height=35 min-height=0 testId="grid":
+              list id="grid" flex=1 virtualized=true estimated-item-height=35 min-height=0 testId="grid":
                 for line in sheet.rows key=line.index:
                   row height=35 gap=1 padding-bottom=1 box-sizing="border-box":
                     column width=40 justify-content="center" align-items="center" background-color="light-dark(#e4ebf6, #283447)":
                       text `${line.index + 1}` color="light-dark(#324d75, #c9d7eb)" font-size=13
                     for cell, i in line.cells key=cell.address:
                       button press=choose(line.index, i) tabindex=-1 appearance="none" aria-label=`${cell.address} ${cell.value}` flex=1 min-width=0 height=34 padding=0 testId=cell.address:
-                        column width="100%" height=34 box-sizing="border-box" justify-content="center" padding-left=9 padding-right=9 background-color=(active.address == cell.address ? "light-dark(#c7dcff, #254779)" : "light-dark(#ffffff, #1c2837)"):
+                        column width="100%" height=34 box-sizing="border-box" justify-content="center" padding-left=9 padding-right=9 background-color=(active.address == cell.address ? "light-dark(#abcafa, #315f9a)" : line.index >= top && line.index <= bottom && i >= left && i <= right ? "light-dark(#dceafe, #254779)" : "light-dark(#ffffff, #1c2837)"):
                           text (showFormulas ? cell.source : cell.value) font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" color=(cell.issue ? "light-dark(#a33025, #ffafa9)" : "light-dark(#152f4d, #e3edff)") testId=`value-${cell.address}`
-            text `${sheet.rows.length} ${sheet.rows.length == 1 ? "row" : "rows"}    /    ${sheet.columns.length} ${sheet.columns.length == 1 ? "column" : "columns"}    /    ${sheet.formulas} ${sheet.formulas == 1 ? "formula" : "formulas"}` font-size=14 height=22 color="light-dark(#445a78, #b7cbe5)" testId="count" flex-shrink=0
+            if multiple:
+              row height=22 flex-shrink=0 align-items="center" gap=16:
+                text `${readCell(sheet.rows, top, left).address}:${readCell(sheet.rows, bottom, right).address}` font-size=14 font-weight=700 color="light-dark(#254d92, #c5dcff)" testId="range"
+                if tooLarge:
+                  text "Select less to copy up to 64 KiB." testId="copy-limit" font-size=14 color="light-dark(#a33025, #ffafa9)"
+                else:
+                  text `${(bottom - top + 1) * (right - left + 1)} cells selected` font-size=14 color="light-dark(#445a78, #b7cbe5)"
+            else:
+              text `${sheet.rows.length} ${sheet.rows.length == 1 ? "row" : "rows"}    /    ${sheet.columns.length} ${sheet.columns.length == 1 ? "column" : "columns"}    /    ${sheet.formulas} ${sheet.formulas == 1 ? "formula" : "formulas"}` font-size=14 height=22 color="light-dark(#445a78, #b7cbe5)" testId="count" flex-shrink=0
