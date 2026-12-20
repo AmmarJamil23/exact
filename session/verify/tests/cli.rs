@@ -221,42 +221,9 @@ fn set_save_guard(app: &Path, guard: &str) {
 }
 
 #[test]
-fn unexpected_acceptance_stops_at_the_replayed_input() {
-    let app = Copy::of("../../apps/notes", "second-save");
-    std::fs::write(
-        app.0.join("app.test.contract"),
-        r#"test "reject the second press":
-  at "/notes/1"
-  before data
-  type "title" "Tea"
-  tap "save"
-  tap "save" expect refusal
-  tap "unreachable"
-test "reject the edit":
-  at "/notes/1"
-  before data
-  type "title" "Tea" expect refusal
-"#,
-    )
-    .unwrap();
-    let tested = run_any(&app.0, &["test"]);
-    let verified = run(&app.0, &["verify", "--depth", "0"]);
-    for (i, turns) in [4, 2].into_iter().enumerate() {
-        let row = &tested["result"]["tests"][i];
-        let claim = &verified["result"]["properties"][i];
-        assert_eq!(claim["verdict"], "false", "{claim}");
-        assert_eq!(claim["detail"], row["failures"][0]);
-        assert_eq!(claim["counterexample"]["inputs"], row["inputs"]);
-        assert_eq!(row["inputs"].as_array().unwrap().len(), turns);
-    }
-}
-
-#[test]
-fn seeded_fetch_counts_survive_batch_checks_edits_and_reload() {
+fn seeded_fetch_counts_and_unexpected_acceptance_in_notes() {
     let app = Copy::of("../../apps/notes", "fetch-counts");
-    std::fs::write(
-        app.0.join("app.test.contract"),
-        r#"test "the batch and the count are independent":
+    let tests = r#"test "the batch and the count are independent":
   at "/notes/1"
   before data
   expect fetch "https://notes.example/notes" times == 2
@@ -285,24 +252,40 @@ test "a later edit cannot hide a save":
   type "title" "Another edit"
   expect no requests
   expect fetch "https://notes.example/notes/1" method PATCH times == 0
-"#,
-    )
-    .unwrap();
+test "reject the second press":
+  at "/notes/1"
+  before data
+  type "title" "Tea"
+  tap "save"
+  tap "save" expect refusal
+  tap "unreachable"
+test "reject the edit":
+  at "/notes/1"
+  before data
+  type "title" "Tea" expect refusal
+"#;
+    std::fs::write(app.0.join("app.test.contract"), tests).unwrap();
     let tested = run_any(&app.0, &["test"]);
     let rows = tested["result"]["tests"].as_array().unwrap_or_else(|| panic!("{tested}"));
-    assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0]["failures"], serde_json::json!([]));
-    assert_eq!(rows[1]["failures"], serde_json::json!([]));
-    assert_eq!(rows[1]["injected"].as_array().unwrap().len(), 2);
-    let mismatch = r#"fetch "https://notes.example/notes/1" method PATCH expected 0, got 1"#;
-    assert_eq!(rows[2]["failures"], serde_json::json!([mismatch]));
+    assert_eq!(rows.len(), 5);
     let verified = run(&app.0, &["verify"]);
     let props = &verified["result"]["properties"];
-    assert_eq!(props[0]["verdict"], "held", "{props}");
-    assert_eq!(props[1]["verdict"], "held", "{props}");
-    assert_eq!(props[2]["verdict"], "false", "{props}");
-    assert_eq!(props[2]["detail"], mismatch);
-    assert_eq!(props[2]["counterexample"]["inputs"], rows[2]["inputs"]);
+    for i in 0..2 {
+        assert_eq!(rows[i]["failures"], serde_json::json!([]));
+        assert_eq!(props[i]["verdict"], "held", "{props}");
+    }
+    assert_eq!(rows[1]["injected"].as_array().unwrap().len(), 2);
+    for (i, reason, turns) in [
+        (2, r#"fetch "https://notes.example/notes/1" method PATCH expected 0, got 1"#, 4),
+        (3, "the Contract test expected Tap to be refused, but it was accepted", 4),
+        (4, "the Contract test expected Type to be refused, but it was accepted", 2),
+    ] {
+        assert_eq!(rows[i]["failures"], serde_json::json!([reason]));
+        assert_eq!(props[i]["verdict"], "false", "{props}");
+        assert_eq!(props[i]["detail"], reason);
+        assert_eq!(props[i]["counterexample"]["inputs"], rows[i]["inputs"]);
+        assert_eq!(rows[i]["inputs"].as_array().unwrap().len(), turns);
+    }
 }
 
 #[test]
