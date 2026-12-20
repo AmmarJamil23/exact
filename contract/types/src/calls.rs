@@ -230,12 +230,15 @@ impl Scope {
 
 /// The action `e` calls for its value, if it is a call of an action, an
 /// action prop or an injected action: what `infer` would type as an action
-/// reference (`fn`s and the router's verbs first).
+/// reference. Record constructors, functions and router verbs take precedence.
 fn action_head<'e>(e: &'e Expr, scope: &Scope, shapes: &Shapes) -> Option<(&'e str, Span)> {
     let Expr::Call(name, args, span) = e else {
         return None;
     };
-    if shapes.fns.contains_key(name) || routes::value_call(name, args, scope, shapes) {
+    if shapes.fns.contains_key(name)
+        || records::is_record_call(name, shapes)
+        || routes::value_call(name, args, scope, shapes)
+    {
         return None;
     }
     matches!(

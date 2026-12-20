@@ -1391,13 +1391,9 @@ pub(super) fn check_attr(a: &Attr, scope: &Scope, shapes: &Shapes) -> Result<(),
     infer(&a.value, scope, shapes).map(|_| ())
 }
 
-/// A handler's value where `infer` would read it as something else. A
-/// handler names an action of its own component or an action prop, as
-/// lowering binds it (and analyze's `check_handler` holds it to): a call
-/// is the action's even where an app `fn` shares the name, which a call in
-/// an expression reaches first; a name that is only a `fn`, or another
-/// component's action, is refused as a handler's, not typed as the fn or
-/// left to the roster's refusal. `None` leaves the value to `infer`.
+/// A handler call binds to the scoped action even if an expression
+/// with the same name builds a record or calls a function. Leave bare
+/// actions to `infer`, which preserves their event parameters.
 fn handler_action(
     attr: &str,
     value: &Expr,
@@ -1405,27 +1401,16 @@ fn handler_action(
     shapes: &Shapes,
 ) -> Option<Result<(), TypeError>> {
     let (name, args, span) = match value {
-        Expr::Ident(n, span) => (n, &[][..], *span),
-        Expr::Call(n, args, span) => (n, args.as_slice(), *span),
+        Expr::Ident(n, span) => (n, None, *span),
+        Expr::Call(n, args, span) => (n, Some(args), *span),
         _ => return None,
     };
     match scope.lookup(name) {
         Some((target @ (Ref::Action(_) | Ref::Prop(_)), Ty::Action(params))) => {
-            // A call with any count of arguments, `pick()` too: `infer`
-            // would type it as the fn.
-            if matches!(value, Expr::Call(..)) && shapes.fns.contains_key(name) {
-                let checked = super::component::action_call(
-                    name,
-                    target,
-                    params.as_deref(),
-                    args,
-                    span,
-                    scope,
-                    shapes,
-                );
-                return Some(checked.map(|_| ()));
-            }
-            None
+            let params = params.as_deref();
+            let call =
+                super::component::action_call(name, target, params, args?, span, scope, shapes);
+            Some(call.map(|_| ()))
         }
         Some(_) => None,
         None => {

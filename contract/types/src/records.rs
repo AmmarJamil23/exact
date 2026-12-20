@@ -387,12 +387,12 @@ mod tests {
     fn camera_metadata_can_enter_a_picked_file_list() {
         let src = r#"component App:
   state taken: Picked[] = []
-  action addOne(path: string):
+  action Picked(path: string):
     addTaken(Picked(path=path, name="a.jpg", type="image/jpeg", size=10, width=none, height=none, duration=none))
   action addTaken(p: Picked):
     taken = taken.concat([p with { name: "cover.jpg" }])
   view:
-    text `${taken.length}`
+    button `Add (${taken.length})` press=Picked("app:/photo.jpg")
 "#;
         let file = contract_syntax::parse(src).unwrap();
         crate::check(&file, |_| false).unwrap();
