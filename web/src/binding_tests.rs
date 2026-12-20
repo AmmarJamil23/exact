@@ -362,7 +362,7 @@ assert.throws(() => links('blue'), /Expected #RRGGBB/);
 }
 
 #[test]
-fn exit_animation_warns_per_node_and_leaves_no_published_bytes() {
+fn exit_animation_warns_per_node_and_adds_no_release_bytes() {
     let source = r#"keyframes leave:
   to opacity=0
 style Fade:
@@ -409,6 +409,124 @@ component App:
         }
     }
     assert_eq!(plain.files, site.files);
+}
+
+#[test]
+fn exit_animation_checks_native_values_before_omission() {
+    for (state, value, code, line) in [
+        (
+            "",
+            r#""leave 1s steps(2)""#,
+            "value.style.exit_animation",
+            5,
+        ),
+        (
+            "  state s = \"missing 1s\"\n",
+            "s",
+            "style-binding.computed",
+            6,
+        ),
+    ] {
+        let source = format!(
+            r#"keyframes leave:
+  to opacity=0
+component App:
+{state}  view:
+    text "Bye" -exact-exit-animation={value}
+"#
+        );
+        let (_dir, request) = crate::regressions_tests::fixture(&source);
+        for errors in [
+            crate::check_source(&request.app.join("app.contract"), &source),
+            crate::build_unmeasured(&request).findings,
+        ] {
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            let error = &errors[0];
+            assert_eq!(error.id, "check.finding", "{errors:?}");
+            assert_eq!(error.severity, exact_diag::Severity::Error);
+            assert_eq!(error.actual.as_deref(), Some(code));
+            let at = error.range.as_ref().unwrap();
+            assert_eq!((at.line, at.column), (line, 16));
+        }
+        assert!(!request.out.exists());
+    }
+}
+
+#[test]
+fn exit_animation_warns_once_across_expansions_of_one_authored_node() {
+    let source = r#"keyframes leave:
+  to opacity=0
+component App:
+  view:
+    column:
+      Banner()
+      Banner()
+component Banner:
+  props:
+    exit: string = "leave 1s"
+  view:
+    text "Bye" -exact-exit-animation=exit
+"#;
+    compare_exit_release(source, " -exact-exit-animation=exit", &[12]);
+}
+
+fn compare_exit_release(source: &str, declaration: &str, lines: &[usize]) {
+    let (_dir, mut req) = crate::regressions_tests::fixture(source);
+    req.development = false;
+    let entry = req.app.join("app.contract");
+    let site = crate::prepare(&req).unwrap();
+    for warnings in [crate::check_source(&entry, source), site.warnings] {
+        assert_eq!(warnings.len(), lines.len());
+        for (warning, &line) in warnings.iter().zip(lines) {
+            assert_eq!(warning.id, "web.exit-skipped");
+            assert_eq!(warning.range.as_ref().unwrap().line, line);
+        }
+    }
+    let plain = source.replace(declaration, "");
+    assert_ne!(plain, source);
+    std::fs::write(entry, plain).unwrap();
+    let control = crate::prepare(&req).unwrap();
+    assert!(control.warnings.is_empty());
+    assert!(
+        site.files == control.files,
+        "release differs with {declaration}"
+    );
+}
+
+#[test]
+fn exit_animation_only_viewport_read_adds_no_release_bytes() {
+    compare_exit_release(
+        r#"keyframes leave:
+  to opacity=0
+type VP = {
+  prefersReducedMotion: bool,
+}
+component App:
+  resource vp = exactViewport() as shape VP
+  view:
+    text "Bye" -exact-exit-animation=(vp.prefersReducedMotion ? "none" : "leave 1s")
+"#,
+        r#" -exact-exit-animation=(vp.prefersReducedMotion ? "none" : "leave 1s")"#,
+        &[9],
+    );
+}
+
+#[test]
+fn exit_animation_only_reduced_motion_guard_adds_no_release_bytes() {
+    compare_exit_release(
+        r#"keyframes leave:
+  to opacity=0
+style Fade:
+  opacity=0.8
+  when env.reducedMotion:
+    -exact-exit-animation="leave 1s"
+component App:
+  view:
+    text "Bye" class=Fade
+"#,
+        "  when env.reducedMotion:\n    -exact-exit-animation=\"leave 1s\"\n",
+        &[9],
+    );
 }
 
 #[test]
@@ -461,11 +579,5 @@ component App:
       column overflow="hidden" -exact-exit-animation="leave 1s":
         text "Badge" position="absolute"
 "#;
-    let (_dir, mut req) = crate::regressions_tests::fixture(source);
-    req.development = false;
-    let site = crate::prepare(&req).unwrap();
-    let plain = source.replace(r#" -exact-exit-animation="leave 1s""#, "");
-    std::fs::write(req.app.join("app.contract"), plain).unwrap();
-    let plain = crate::prepare(&req).unwrap();
-    assert_eq!(site.files, plain.files);
+    compare_exit_release(source, r#" -exact-exit-animation="leave 1s""#, &[7, 9, 11]);
 }

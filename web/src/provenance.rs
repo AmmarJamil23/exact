@@ -396,7 +396,7 @@ fn style_origins(
             }
             Ok(None) => {}
         }
-        let origin = if let Some(s) = table.get(3, key) {
+        let mut origin = if let Some(s) = table.get(3, key) {
             json!({"kind":"authored","range":style_range(s)})
         } else if let Some(s) = table.get(4, key) {
             json!({"kind":"shared","declaration":style_range(s),"applying":style_range(table.get(7,key).expect("a shared binding has an applying site"))})
@@ -405,6 +405,9 @@ fn style_origins(
         } else {
             continue;
         };
+        if row == exact_kernel_style::StyleId::ExitAnimation {
+            origin["playback"] = json!("skipped-on-web");
+        }
         origins["bindings"][row.name()] = origin;
     }
     origins

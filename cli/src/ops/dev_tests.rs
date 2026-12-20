@@ -139,6 +139,30 @@ fn dev_once_builds_and_returns_valid_envelope() {
 }
 
 #[test]
+fn dev_web_once_forwards_successful_build_warnings() {
+    let dir = temp_dir("once-warning");
+    let source = r#"keyframes leave:
+  to opacity=0
+component App:
+  state shown = true
+  view:
+    column:
+      if shown:
+        text "Banner" testId="banner" -exact-exit-animation="leave 2s ease-in both"
+"#;
+    fs::write(dir.join("app.contract"), source).unwrap();
+    fs::write(dir.join("app.json"), SAMPLE_MANIFEST).unwrap();
+    let env = crate::run(&["dev", "web", "--once", "--json"].map(String::from), &dir);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(env.verdict, Verdict::Pass, "{:?}", env.findings);
+    assert_eq!(env.findings.len(), 1);
+    let warning = &env.findings[0];
+    assert_eq!(warning.id, "web.exit-skipped");
+    assert_eq!(warning.actual.as_deref(), Some("banner"));
+    assert_eq!(warning.range.as_ref().unwrap().line, 8);
+}
+
+#[test]
 fn dev_server_serves_pages_routes_redirects_404_and_reload_script() {
     let dir = temp_dir("routes");
     fs::write(dir.join("app.contract"), ROUTED_APP).unwrap();

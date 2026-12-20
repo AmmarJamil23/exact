@@ -86,6 +86,61 @@ enum Source<'a> {
     Declaration(&'a str),
 }
 
+/// Run the native value checks before projection removes the exits. Other
+/// bindings and platform resources still follow the web admission rules.
+pub(crate) fn exit_animations(
+    plan: &exact_plan::Plan,
+    map: &contract::SourceMap,
+    app: &Path,
+) -> Result<Vec<Diagnostic>, Box<Diagnostic>> {
+    use exact_core_plan::{AdmissionHost, AdmissionSite, StyleColumn};
+    use exact_diag::ids::CHECK_FINDING;
+    use exact_plan::{BindingKind, NodesId};
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut errors = Vec::new();
+    if map.web_exit_nodes().is_empty() {
+        return Ok(errors);
+    }
+    let mut sites = BTreeMap::new();
+    let admission = exact_core_link::dynamic_images(StyleColumn::Ios)
+        .admit_on(AdmissionHost::UIKit, plan, |site, key| {
+            if let AdmissionSite::Binding(id) | AdmissionSite::NodeBinding(_, id) = site {
+                let binding = plan.binding(id);
+                if binding.kind == BindingKind::Style
+                    && binding.id == exact_kernel_style::StyleId::ExitAnimation as u16
+                {
+                    sites.insert(id.0, key.to_owned());
+                }
+            }
+        })
+        .map_err(|why| Diagnostic::new(CHECK_FINDING, why))?;
+    sites.retain(|_, key| admission.missing.contains_key(key));
+    if sites.is_empty() {
+        return Ok(errors);
+    }
+    let mut reported = BTreeSet::new();
+    for &node in map.web_exit_nodes() {
+        for id in plan.node(NodesId(node as u32)).bindings.iter() {
+            let Some(key) = sites.get(&id.0) else {
+                continue;
+            };
+            if !reported.insert((map.node(node), key)) {
+                continue;
+            }
+            let mut error = Diagnostic::new(
+                CHECK_FINDING,
+                format!("Invalid `-exact-exit-animation` ({key}). Use a declared keyframes name with a finite duration and a supported easing such as `ease`."),
+            )
+            .actual(key);
+            error.range = provenance::binding(map, node, &plan.binding(id), app)
+                .map(|(_, range)| range)
+                .or_else(|| provenance::range(map, node, app).ok());
+            errors.push(error);
+        }
+    }
+    Ok(errors)
+}
+
 pub(crate) fn authored_account(manifest: &serde_json::Value) -> Result<(), Box<Diagnostic>> {
     if let Some((message, fix)) = contract::Manifest::web_account_refusal(manifest) {
         return Err(refusal(STATIC, message, fix).into());

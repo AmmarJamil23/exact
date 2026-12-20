@@ -129,6 +129,14 @@ test('the browser runs the document’s selected keyframes and changes animation
             expect(report).toContain('web.exit-skipped');
             expect(report).toContain('banner');
             expect(names).toEqual([]);
+            if (dev) {
+              const exit = await page.evaluate(() =>
+                document.body.sessionHost.styleTrace('banner', 'exit_animation')[0]);
+              expect(exit.value).toBe('none');
+              expect(exit.origin).toMatchObject({
+                kind: 'authored', range: {file: 'app.contract', line: 13}, playback: 'skipped-on-web',
+              });
+            }
             await checkExit(page);
           } else if (name === 'scroll') {
             expect(names).toEqual(['grow']);

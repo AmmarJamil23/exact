@@ -331,7 +331,7 @@ fn run_once(app: &Path, host: Option<&str>, sim_arg: Option<&str>) -> Outcome {
         ),
         None => "exact dev --once: web build passed\n".to_string(),
     };
-    Outcome::new(
+    let mut outcome = Outcome::new(
         json!({
             "url": Value::Null,
             "host": host,
@@ -340,7 +340,9 @@ fn run_once(app: &Path, host: Option<&str>, sim_arg: Option<&str>) -> Outcome {
             "interactive": false,
         }),
         text,
-    )
+    );
+    outcome.findings = envelope.findings;
+    outcome
 }
 
 fn resolve_simulator_noninteractive(

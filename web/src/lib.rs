@@ -465,10 +465,11 @@ fn prepare_inner(
         );
     }
     admission::account_sources(compiled, map, &app, manifest)?;
-    let mut addresses = address_check::diagnostics(compiled, map, &app)
+    let mut errors = address_check::diagnostics(compiled, map, &app)
         .map_err(|why| refusal(INPUT, why, "Repair the plan expression or URL template"))?;
-    if let Some(last) = addresses.pop() {
-        census.additional_refusals = addresses;
+    errors.extend(admission::exit_animations(compiled, map, &app)?);
+    if let Some(last) = errors.pop() {
+        census.additional_refusals = errors;
         return Err(last.into());
     }
     let authored = compiled;
@@ -1145,7 +1146,11 @@ fn prepare_inner(
     }
     let mut ranges = provenance::NodeRanges::new(map);
     let mut warnings = collected.warnings;
+    let mut warned = std::collections::BTreeSet::new();
     for &site in map.web_exit_nodes() {
+        if map.node(site).is_some_and(|at| !warned.insert(at)) {
+            continue;
+        }
         let mut note = Diagnostic::new(
             diagnostic::EXIT_SKIPPED,
             "During the beta, the web removes this node immediately and skips `-exact-exit-animation`.",
