@@ -30,8 +30,7 @@ function refreshFocusTarget(node){
   focusEntries.set(node,{id,key,group,rowNodes});
 }
 
-function rememberFocusRow(node,row){
-  const next=row.focus;
+function rememberFocusRow(node,{focus:next}){
   if(!next)return;
   const previous=focusRows.get(node);
   if(previous&&previous[0]===next[0]&&previous[1]===next[1])return;
@@ -79,10 +78,11 @@ function focusById(id,key/*control.target-arg*/){
   const nodes=focusRowTargets(group.rows,key)||/*control.targets*/;
   if(nodes.size!==1){/*control.focus-ambiguous*/}
   const node=nodes.values().next().value;
-  for(let parent=node;;parent=parent.parentElement){
-    if(parent.hasAttribute('inert')){/*control.focus-inert*/}
+  for(let parent=node,checkInert=true;parent;parent=parent.parentElement){
+    if(checkInert&&parent.hasAttribute('inert')){/*control.focus-inert*/}
     if(parent.getAttribute('aria-hidden')==='true'){/*control.focus-hidden*/}
     if(parent===r)break;
+    if(parent.localName==='dialog'&&parent.matches(':modal'))checkInert=false;
   }
   /*control.target-action*/node.focus?.();
 }

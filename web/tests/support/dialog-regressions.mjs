@@ -176,19 +176,23 @@ export function registerDialogRegressions({modes, page, publish, publisher, pres
   action reveal:
     shown = true
     showModal("notice")
+    focus("done")
   action dismiss:
     close("notice")
   view:
     column:
       button "Open" id="launch" press=reveal
       if shown:
-        dialog id="notice":
-          button "Close" id="done" press=dismiss
+        column inert=true:
+          dialog id="notice":
+            button "First"
+            button "Close" id="done" press=dismiss
 `;
     const product = await publish('release', source, undefined, {mountedRefs:true});
     await page('release', product, async p => {
       await press(p, '#launch');
       expect(await p.evaluate("notice.matches(':modal')")).toBe(true);
+      expect(await p.evaluate('document.activeElement.id')).toBe('done');
       await press(p, '#done');
       expect(await p.evaluate('notice.open')).toBe(false);
       await p.evaluate("notice.after(notice.cloneNode())");
@@ -283,6 +287,8 @@ export function registerDialogRegressions({modes, page, publish, publisher, pres
 `;
   }
 
+  const routedDialogButtons = readFileSync('web/tests/fixtures/dialog-shared-button.contract', 'utf8');
+  const conditionalDialog = readFileSync('web/tests/fixtures/dialog-conditional-copy.contract', 'utf8');
   for (const mode of modes) {
     for (const kind of ['conditional arm', 'keyed row']) {
       test(`${mode} a dialog turn cannot remove its own ${kind}`, async () => {
@@ -298,11 +304,7 @@ export function registerDialogRegressions({modes, page, publish, publisher, pres
         }]);
       });
     }
-  }
 
-  const routedDialogButtons = readFileSync('web/tests/fixtures/dialog-shared-button.contract', 'utf8');
-
-  for (const mode of modes) {
     test(`${mode} sibling button shapes keep the opening visit's row keys`, async () => {
       const control = replaceOnce(routedDialogButtons, 'showModal("confirm")', 'label = "Opened"');
       const {html} = await publish(mode, control);
@@ -316,9 +318,7 @@ export function registerDialogRegressions({modes, page, publish, publisher, pres
         expect(await openDialogs(p), 'the second visit opens the dialog with its captured row keys').toEqual([ids[1]]);
       });
     });
-  }
 
-  for (const mode of modes) {
     test(`${mode} focus resolves the modal's expanded id in the current visit`, async () => {
       const source = replaceOnce(dialogCopySource, '    showModal(`${prefix}-confirmation`)\n',
         '    showModal(`${prefix}-confirmation`)\n    focus("pushed-workspace-confirmation")\n');
@@ -337,11 +337,7 @@ export function registerDialogRegressions({modes, page, publish, publisher, pres
         expect(await p.evaluate('document.activeElement.id')).toBe(id);
       });
     });
-  }
 
-  const conditionalDialog = readFileSync('web/tests/fixtures/dialog-conditional-copy.contract', 'utf8');
-
-  for (const mode of modes) {
     test(`${mode} conditional dialog copies cannot share a document id`, async () => {
       const {status, result, outputExists} = await publish(mode, conditionalDialog, publisher, {inspect:true});
       expect(status, 'two conditional dialog copies sharing one id must be refused').toBe(1);
