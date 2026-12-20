@@ -105,6 +105,8 @@ pub struct Sites {
     pub mouse_detail: Option<Span>,
     /// First applied dialog backdrop declaration.
     pub backdrop: Option<Span>,
+    /// First grouped list that needs section-local drops.
+    pub section_reorder: Option<Span>,
     /// Authored translation calls that contribute keys to the locale tables.
     pub translations: Option<std::collections::BTreeSet<Span>>,
     /// Authored commands and sends keyed by action and instruction offset.
@@ -406,6 +408,7 @@ impl Sites {
             },
             mouse_detail: None,
             backdrop: None,
+            section_reorder: None,
             translations: (capture == CaptureSites::Admission).then(Default::default),
             commands: matches!(
                 capture,

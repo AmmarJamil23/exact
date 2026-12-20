@@ -435,38 +435,119 @@ fn a_lists_projection_is_its_list_style() {
     }
 }
 
-#[test]
-fn grouped_reorder_advice_offers_two_forms_that_compile() {
-    let source = r#"component App
-  state rows = ["a", "b"]
-  state moved = ""
-  action drop(item: string, before: option<string>)
-    moved = item
-  view
-    list id="items" height=200 listStyle="inset-grouped" reorderdrop=drop
-      section
-        for item in rows key=item
-          row reorderFor="items"
-            text item
-"#;
+const GROUPED: &str = include_str!("../../tests/fixtures/section-reorder.contract");
+
+fn refused_section(source: &str) {
     let errors = compile(source, false).unwrap_err();
-    let error = &errors[0];
-    assert_eq!(error.id, "lower-reorder-collection");
-    for hint in [
-        "remove `reorderdrop` and `reorderFor`",
-        "flat `list virtualized=true` without `listStyle` or `section`",
-        "one direct `for` keyed by a string",
-    ] {
-        assert!(error.message.contains(hint), "{error}");
+    let e = &errors[0];
+    assert_eq!(e.id, "lower-reorder-collection", "{source}\n{errors:?}");
+    assert!(e.message.contains("remove `reorderdrop`"), "{e}");
+    let line = source.lines().nth(e.span.line as usize - 1).unwrap();
+    assert!(line.contains("reorderdrop"), "{e}");
+}
+
+#[test]
+fn grouped_reorder_requires_literal_elements() {
+    let plain = GROUPED.replace(r#" aria-disabled=(item == "A")"#, "");
+    for start in ["list id=", "section:", "row height=", "box reorderFor"] {
+        let (head, rest) = plain.split_once(start).unwrap();
+        let pad = head.rsplit_once('\n').unwrap().1;
+        let end = rest
+            .match_indices('\n')
+            .find(|(i, _)| !rest[i + 1..].starts_with(&format!("{pad}  ")));
+        let (body, tail) = rest.split_at(end.unwrap().0);
+        let body = format!("{start}{body}").replace(&format!("\n{pad}"), "\n    ");
+        let decl = format!("  fragment handle():\n    {body}\n  view:");
+        refused_section(
+            &format!("{head}handle aria-disabled=true{tail}").replace("  view:", &decl),
+        );
     }
-    let grouped = source
-        .replace(" reorderdrop=drop", "")
-        .replace(r#" reorderFor="items""#, "");
-    compile(&grouped, false).unwrap();
-    let flat = source
-        .replace(r#"listStyle="inset-grouped""#, "virtualized=true")
-        .replace("      section\n", "");
-    compile(&flat, false).unwrap();
+    for source in [
+        GROUPED.replace("box reorderFor", "box style=[] reorderFor"),
+        GROUPED.replace("text item", "text item\n              empty"),
+    ] {
+        refused_section(&source);
+    }
+}
+
+#[test]
+fn grouped_reorder_label_requires_a_string() {
+    let source = GROUPED.replace("box reorderFor", "box aria-label=i reorderFor");
+    let e = compile(&source, false).unwrap_err().remove(0);
+    assert_eq!(e.id, "lower-attr-type");
+    assert!(e.message.contains("string"));
+}
+
+#[test]
+fn grouped_reorder_uses_one_plain_loop_with_one_reachable_grip() {
+    let source = GROUPED.replace("  view:", "  state hidden = false\n  action hide():\n    hidden = true\n  action remove(id: string):\n    rows = rows.filter(k => k != id)\n  action hold():\n    rows = [\"a\"]\n  view:");
+    compile(&source, false).unwrap();
+    let section = "section:\n          header:";
+    let grip = "box reorderFor";
+    for (old, new) in [
+        ("height=60:", "height=60 delete=remove(item):"),
+        ("section:", "section reorderFor=\"items\":"),
+        (grip, "box display=(hidden ? \"none\" : \"flex\") reorderFor"),
+        (grip, "box aria-labelledby=`move-${item}` reorderFor"),
+        ("height=60:", "height=60 display=(item == \"a\" ? \"none\" : \"flex\"):"),
+        (section, "section id=\"items\":\n          header:"),
+        (section, "section id=(\"it\" + \"ems\"):\n          header:"),
+        (grip, "box gesture=\"long-press(duration=0.35)\" longpress=hold reorderFor"),
+        (section, "section role=\"button\" aria-label=\"Open\":\n          header:"),
+        ("column:", "link href=\"/\":"),
+        ("column:", "column role=\"button\":"),
+        ("text \"Bottom\"", "text \"Bottom\"\n      box reorderFor=\"items\" width=44 height=44"),
+        ("text \"Bottom\"", "text \"Bottom\"\n      list id=\"other\" height=120 listStyle=\"inset-grouped\":\n        section:\n          for v in rows key=v:\n            row:\n              box reorderFor=\"other\" width=44 height=44\n              text v"),
+        ("aria-disabled=(item == \"A\")\n              text item", "aria-disabled=(item == \"A\"):\n                text `Move ${item}`\n              text \"\""),
+        ("row:\n            text \"Bottom\"", "section:\n            row:\n              text \"Bottom\""),
+        ("height=60:", "height=60 role=\"button\":"),
+        ("height=60:", "height=60 press=hold:"),
+        ("height=60:", "height=60 class=Hidden:"),
+        (grip, "link href=\"/\" reorderFor"),
+        (grip, "box press=hold reorderFor"),
+        (r#"aria-disabled=(item == "A")"#, ":\n                img \"symbol:reorder\" width=18 height=18"),
+        ("key=item", "key=i"),
+        ("height=60:", "height=0:"),
+        ("width=44", "width=0"),
+        ("id=\"items\" ", ""),
+        ("reorderFor=\"items\"", "reorderFor=\"other\""),
+        ("reorderFor=\"items\"", ""),
+        ("height=460", "reorderGroup=\"board\" height=460"),
+        ("text item", "box reorderFor=\"items\""),
+        ("row height=60:", "if true:\n              row height=60:"),
+    ] {
+        let mut invalid = source.replacen(old, new, 1);
+        assert_ne!(source, invalid);
+        if new.starts_with("box display") {
+            invalid = invalid.replace("column:", "column:\n      button \"Hide\" press=hide");
+        }
+        if new.contains("labelledby") {
+            invalid = invalid.replace("text item", "text \"Name\"\n              text `Move ${item}` id=`move-${item}`");
+        }
+        if new.contains("class=") {
+            invalid = format!("style Hidden:\n  display=\"none\"\n{invalid}");
+        }
+        if new.starts_with("if ") {
+            invalid = invalid.replace("              box", "                box").replace("              text item", "                text item");
+        }
+        refused_section(&invalid);
+    }
+}
+
+#[test]
+fn grouped_reorder_excludes_components_and_repeated_lists() {
+    let (list, _) = GROUPED.split_once("            row height").unwrap();
+    let component = GROUPED.replace("component App:", "component Choices:");
+    let (_, keyed) = GROUPED.split_once("text \"Top\"\n").unwrap();
+    for source in [
+        GROUPED.replace("in rows key=item", "in [1,2] key=item").replace(r#"item == "A""#, "item == 1"),
+        format!("{list}            Choice(item)\ncomponent Choice(item: string):\n  view:\n    row:\n      box reorderFor=\"items\" width=44 height=44\n      text item\n"),
+        format!("component App:\n  view:\n    column:\n      for i in [1, 2] key=i:\n        Choices()\n{component}"),
+        format!("{GROUPED}{keyed}"),
+    ] {
+        refused_section(&source);
+        compile(&source.replace(" reorderdrop=drop", ""), false).unwrap();
+    }
 }
 
 /// The press fixtures moved from `-exact-press-scale` to `:active` `scale`,

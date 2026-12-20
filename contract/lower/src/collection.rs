@@ -237,7 +237,174 @@ fn reach_margin(a: &Attr, virtualized: bool) -> Result<(), LowerError> {
     }
 }
 
+// Match the authored root, before component expansion or the grouped sheet
+// can erase a wrapper or turn an action into a scroll view (LLP 1215.004 D3).
+fn reorder_section(file: &contract_syntax::File, span: Span) -> Option<&Expr> {
+    fn part<'a>(node: &'a Node, name: &str, allowed: &[&str]) -> Option<(&'a [Attr], &'a [Node])> {
+        let Node::Element {
+            tag,
+            attrs,
+            children,
+            positional,
+            ..
+        } = node
+        else {
+            return None;
+        };
+        let content = match (name, positional.as_slice()) {
+            ("text", [_]) => true,
+            ("image", [Expr::Str(s, _)]) => s == "symbol:reorder",
+            ("image" | "text", _) => false,
+            (_, args) => args.is_empty(),
+        };
+        (tag == name && content && attrs.iter().all(|a| allowed.contains(&a.name.as_str())))
+            .then_some((attrs, children))
+    }
+    let text = |n| matches!(part(n, "text", &["testId"]), Some((_, [])));
+    let fixed = |n, tag| matches!(part(n, tag, &[]), Some((_, [title])) if text(title));
+    let app = file.components.first()?;
+    let rewritten = &file.names.view_rewrites;
+    if rewritten.contains(&app.span) {
+        return None;
+    }
+    let [root] = app.view.as_slice() else {
+        return None;
+    };
+    let list = match part(root, "column", &[]) {
+        Some((_, [list])) => list,
+        Some((_, [status, list])) if text(status) => list,
+        Some((_, [list, status])) if text(status) => list,
+        None => root,
+        _ => return None,
+    };
+    let (attrs, sections) = part(list, "list", &["id", "height", "listStyle", "reorderdrop"])?;
+    let id = literal(attrs, "id").and_then(string)?;
+    let style = literal(attrs, "listStyle").and_then(string)?;
+    let length = |attrs: &[Attr], name| numeric_literal(&literal(attrs, name)?.value);
+    if list.span() != span
+        || id.trim().is_empty()
+        || length(attrs, "height")? < 44.
+        || !matches!(style, "inset-grouped" | "grouped")
+    {
+        return None;
+    }
+    let mut keyed = None;
+    for section in sections {
+        let (_, rows) = part(section, "section", &[])?;
+        let rows = match rows {
+            [header, rows @ ..] if fixed(header, "header") => rows,
+            _ => rows,
+        };
+        match rows {
+            [Node::Each {
+                var,
+                key: Expr::Ident(key, _),
+                list,
+                body,
+                ..
+            }] if keyed.is_none() && var == key => keyed = Some((list, body)),
+            [_, ..] if rows.iter().all(|r| fixed(r, "row")) => (),
+            _ => return None,
+        }
+    }
+    let (list, body) = keyed?;
+    let [row] = body.as_slice() else { return None };
+    let (size, [grip, title]) = part(row, "row", &["height"])? else {
+        return None;
+    };
+    let allowed = [
+        "reorderFor",
+        "width",
+        "height",
+        "touch-action",
+        "aria-label",
+        "aria-disabled",
+        "testId",
+    ];
+    let (attrs, icon) = part(grip, "box", &allowed)?;
+    let square =
+        |attrs, side| Some(length(attrs, "width")? == side && length(attrs, "height")? == side);
+    if let [image] = icon {
+        let (dims, children) = part(image, "image", &["width", "height"])?;
+        if rewritten.contains(&image.span()) || !children.is_empty() || !square(dims, 18.)? {
+            return None;
+        }
+    } else if !icon.is_empty() {
+        return None;
+    }
+    (text(title)
+        && length(size, "height")? >= 44.
+        && square(attrs, 44.)?
+        && literal(attrs, "touch-action").and_then(string) == Some("none")
+        && literal(attrs, "reorderFor").and_then(string) == Some(id))
+    .then_some(list)
+}
+
+pub(super) const GRIP_NAME: &str = "@section-grip-name";
+
+pub(super) fn name_section_grip(rows: &mut [Node]) {
+    let [Node::Each { body, .. }] = rows else {
+        return;
+    };
+    let [Node::Element { children, .. }] = body.as_mut_slice() else {
+        return;
+    };
+    let [Node::Element { attrs, span, .. }, _] = children.as_mut_slice() else {
+        return;
+    };
+    let span = *span;
+    use crate::implied;
+    attrs.push(implied("flex-shrink", Expr::Number(0., span), span));
+    attrs.push(implied("role", Expr::Str("button".into(), span), span));
+    if let Some(a) = attrs.iter_mut().find(|a| a.name == "aria-label") {
+        a.value = Expr::Call(GRIP_NAME.into(), vec![a.value.clone()], a.span);
+    } else {
+        let value = Expr::Call(GRIP_NAME.into(), vec![], span);
+        attrs.push(implied("aria-label", value, span));
+    }
+}
+
+impl LowerError {
+    /// A grouped drop requires a host that can identify the originating card.
+    pub fn section_reorder(target: &str, span: Span) -> Self {
+        Self {
+            id: "lower-reorder-collection",
+            message: format!("The {target} host cannot reorder a grouped section. Target iOS or web, or remove `reorderdrop` and `reorderFor`."),
+            span,
+        }
+    }
+}
+
 impl Lowerer<'_> {
+    pub(super) fn check_section_drop(
+        &mut self,
+        span: Span,
+        drop: Span,
+        scope: &Scope,
+    ) -> Result<(), LowerError> {
+        let strings = reorder_section(self.authored, span)
+            .and_then(|rows| contract_types::infer(rows, scope, &self.types.shapes).ok());
+        if !matches!(strings, Some(Ty::List(item) | Ty::BoundedList(item, _)) if *item == Ty::String)
+        {
+            return err(
+                "lower-reorder-collection",
+                "Use one grouped list with a literal `id`, alone or beside text in a plain column. \
+                 In one section use `for item in strings key=item`. Give its row a 44 by 44 box \
+                 with `touch-action=\"none\"` and `reorderFor` naming the list, then text. \
+                 Set row and list heights to at least 44. Keep other sections fixed. \
+                 To disable reordering, remove `reorderdrop` and `reorderFor`.",
+                drop,
+            );
+        }
+        if self.profile == super::Profile::Terminal {
+            return Err(LowerError::section_reorder("terminal", span));
+        }
+        if let Some(sites) = &mut self.sites {
+            sites.section_reorder.get_or_insert(span);
+        }
+        Ok(())
+    }
+
     fn window_margin_text(&self, text: &str) -> Result<(), String> {
         let takes = |kind, _| kind == theme::Kind::Length;
         let check = |value: &str| window_margin(&StyleValue::Text(value.into()));
@@ -382,9 +549,6 @@ impl Lowerer<'_> {
         scope: &Scope,
         grouped: bool,
     ) -> Result<(), LowerError> {
-        // Reorder is a collection's (LLP 1010 §6, LLP 1043.000): every host drags only a
-        // virtualized list's measured rows, so anywhere else `reorderdrop` would never fire,
-        // on any host.
         let virtualized = is_virtual_list(tag, attrs);
         if !virtualized {
             if let Some(edge) = attrs
@@ -408,22 +572,13 @@ impl Lowerer<'_> {
             self.check_kept_keys(keep, children, scope)?;
         }
         let reorder = literal(attrs, "reorderdrop");
-        if let Some(reorder) = reorder.filter(|_| !virtualized) {
-            let message = if grouped {
-                "Grouped lists cannot be virtualized. To keep sections, remove `reorderdrop` and `reorderFor` \
-                 (and `reorderGroup` if set). \
-                 To reorder rows, use a flat `list virtualized=true` without `listStyle` or `section`. \
-                 Give it a height and one direct `for` keyed by a string. \
-                 Set each row handle's `reorderFor` to the list's `id`."
-                    .into()
+        if let Some(reorder) = reorder.filter(|_| !virtualized && !grouped) {
+            let target = if tag == "list" {
+                "a list that is not virtualized".to_string()
             } else {
-                let target = if tag == "list" {
-                    "a list that is not virtualized".to_string()
-                } else {
-                    format!("`{tag}`")
-                };
-                format!("`reorderdrop` reorders a virtualized list's rows, and every host drags only those: write `list virtualized=true` with one `for`, and give each row a handle with `reorderFor` naming the list's `id`; on {target} it would never fire")
+                format!("`{tag}`")
             };
+            let message = format!("`reorderdrop` reorders a virtualized list's rows, and every host drags only those: write `list virtualized=true` with one `for`, and give each row a handle with `reorderFor` naming the list's `id`; on {target} it would never fire");
             return err("lower-reorder-collection", message, reorder.span);
         }
         self.check_group(virtualized, attrs, children, scope)?;

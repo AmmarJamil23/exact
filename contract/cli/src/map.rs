@@ -184,6 +184,13 @@ pub fn contract_revision_label(revision: &[u8; 32]) -> String {
 
 impl SourceMap {
     pub(crate) fn check_host_support(&self, target: &str) -> Result<(), Vec<CompileError>> {
+        if let Some(span) = self.sites.section_reorder {
+            if !matches!(target, "ios" | "web") {
+                return Err(vec![self.sources.resolve(
+                    contract_lower::LowerError::section_reorder(target, span).into(),
+                )]);
+            }
+        }
         let (id, span, message) = match (self.sites.backdrop, self.sites.mouse_detail) {
             (Some(span), _) if target != "web" => (
                 "lower-attr-tag", span,

@@ -1,0 +1,45 @@
+a first a ready
+a last a ready
+a top a ready
+a bottom a ready
+a cancel a ready
+a up a ready
+a down a ready
+ab first ba b/a/items/items
+ab last ba a/end/items/items
+ab top ba b/a/items/items
+ab bottom ba a/end/items/items
+ab cancel ab ready
+ab up ba b/a/items/items
+ab down ba a/end/items/items
+abc first cab c/a/items/items
+abc last bca a/end/items/items
+abc top cab c/a/items/items
+abc bottom bca a/end/items/items
+abc cancel abc ready
+abc up acb c/b/items/items
+abc down bac a/c/items/items
+abcd first dabc d/a/items/items
+abcd last bcda a/end/items/items
+abcd top dabc d/a/items/items
+abcd bottom bcda a/end/items/items
+abcd cancel abcd ready
+abcd up abdc d/c/items/items
+abcd down bacd a/c/items/items
+ABC last ABC ready key [[" aria-disabled=(item == \"A\")"," aria-disabled=(item == \"A\") aria-label=item"]]
+XBC last XBC ready key [[" aria-disabled=(item == \"A\")"," aria-label=item"],["[\"a\", \"b\", \"c\", \"d\"]","[quad(quad(quad(quad(quad(\"A\"))))), \"B\", \"C\"]"],["component App:","fn quad(x: string) -> string = x + x + x + x\ncomponent App:"]]
+ABC down BAC A/C/items/items Reorder [[" aria-disabled=(item == \"A\")",""]]
+Yb down Yb ready
+Zb down bZ Z/end/items/items
+abc down bac a/c/items/items Reorder [[" aria-disabled=(item == \"A\")"," aria-label=\"\""],["component App:","fn trim(x: string) -> string = \"bad\"\ncomponent App:"]]
+abc last bca a/end/items/items Reorder [[" aria-disabled=(item == \"A\")"," aria-label=\"\""],["component App:","fn trim(x: string, y: string) -> string = y\ncomponent App:"]]
+abc up acb c/b/items/items Reorder [[" aria-disabled=(item == \"A\")"," aria-label=\"\":\n                image \"symbol:reorder\" width=18 height=18"]]
+abcd up abdc d/c/items/items Reorder [[" aria-disabled=(item == \"A\")"," aria-label=(item == \"a\" ? \" \" : \"\")"]]
+abcd last bcda a/end/items/items Move [[" aria-disabled=(item == \"A\")"," testId=`grip-${i}` aria-label=`Move ${item}` aria-disabled=(item == \"A\"):\n                image \"symbol:reorder\" width=18 height=18"],["text item","text item testId=`title-${i}`"]]
+abc first cab c/a/items/items Reorder [["    column:\n      text moved testId=\"payload\"\n",""],["        section:\n          row:\n            text \"Top\"\n",""],["        section:\n          row:\n            text \"Bottom\"\n",""],["text \"Agents\"","text moved testId=\"payload\""],["item, i in","item in"],[" aria-disabled=(item == \"A\")",""]]
+abc last bca a/end/items/items Reorder [["      text moved testId=\"payload\"\n",""],["        section:\n          row:\n            text \"Top\"\n","        section:\n          header:\n            text moved testId=\"payload\"\n          row:\n            text \"Top\"\n          row:\n            text \"More\"\n"],["        section:\n          row:\n            text \"Bottom\"\n",""],["          header:\n            text \"Agents\"\n",""],["height=60","height=44"]]
+abc up acb c/b/items/items Reorder [["      text moved testId=\"payload\"\n",""],["        section:\n          row:\n            text \"Top\"\n",""],["        section:\n          row:\n            text \"Bottom\"\n","        section:\n          row:\n            text \"Bottom\"\n        section:\n          row:\n            text \"Bottom\"\n      text moved testId=\"payload\"\n"],["state rows =","state rows: string[4] ="],["inset-grouped","grouped"]]
+ABC passive ABC ready none [[" reorderdrop=drop",""],[" aria-disabled=(item == \"A\")"," aria-label=item"]]
+abc last bca a/end/items/items Reorder [[" aria-disabled=(item == \"A\")"," aria-label=\"\""]]
+abc form abc ready none [["  view:\n    column:\n      text moved testId=\"payload\"\n      list id=\"items\" height=460 listStyle=\"inset-grouped\" reorderdrop=drop:\n        section:\n          row:\n            text \"Top\"\n        section:\n          header:\n            text \"Agents\"\n          for item, i in rows key=item:\n            row height=60:\n              box reorderFor=\"items\" width=44 height=44 touch-action=\"none\" aria-disabled=(item == \"A\")\n              text item\n        section:\n          row:\n            text \"Bottom\"\n","  state value = \"\"\n  action edit(text: string):\n    value = text\n  view:\n    list id=\"form\" height=400 listStyle=\"inset-grouped\":\n      section:\n        row:\n          input value=value input=edit aria-label=\"First field\"\n"]]
+abc last bca a/end/items/items flat [["\"items\" height=460 listStyle=\"inset-grouped\" reorderdrop=drop:\n        section:\n          row:\n            text \"Top\"\n        section:\n          header:\n            text \"Agents\"\n          for item, i in rows key=item:\n            row height=60:\n              box reorderFor=\"items\" width=44 height=44 touch-action=\"none\" aria-disabled=(item == \"A\")\n              text item\n        section:\n          row:\n            text \"Bottom\"\n","\"items\" height=400 virtualized=true estimated-item-height=60 reorderdrop=drop:\n        for item in rows key=item:\n          row height=60:\n            box reorderFor=\"items\" width=44 height=44 touch-action=\"none\"\n            text item\n      list height=120 listStyle=\"inset-grouped\":\n        section:\n          row:\n            text \"Info\"\n"]]

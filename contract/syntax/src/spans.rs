@@ -205,7 +205,7 @@ macro_rules! structs {
 }
 structs! {
     FetchAssertion { prefix, method, check }
-    NameSpans { extents, names, sources, margin_values, expressions, collections, vnext }
+    NameSpans { extents, names, sources, margin_values, view_rewrites, expressions, collections, vnext }
     CollectionSyntax { declarations, writes, reads }
     CollectionDecl { name, shape, shape_span, key, key_kw_span, second_key, order, descending, order_served, order_span, span, origin_span, served, partition, key_span, field_paths }
     CollectionPartition { span }

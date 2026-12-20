@@ -706,10 +706,13 @@ fn section(
             row(n, !cardless, swiped, class)
         }))
     };
-    let body = rows
+    let mut body = rows
         .iter()
         .map(|r| over(r, &mut styled))
         .collect::<Result<Vec<_>, _>>()?;
+    if list.reorder.is_some() {
+        crate::collection::name_section_grip(&mut body);
+    }
     let mut out: Vec<Node> = children[..head].iter().map(|h| label(h, false)).collect();
     out.push(Node::Element {
         tag: "column".into(),

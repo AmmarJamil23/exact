@@ -1,4 +1,8 @@
 use super::*;
+
+#[cfg(all(exact_native, feature = "gestures"))]
+mod section_reorder;
+
 struct Measured;
 impl Platform for Measured {
     fn measure(&self, text: &str, size: f32, width: f32) -> Metrics {
@@ -6,7 +10,7 @@ impl Platform for Measured {
         let w = (count * size * 0.5).min(width);
         Metrics {
             width: w,
-            height: size * (count * size * 0.5 / width).ceil().max(1.),
+            height: size * (count * size * 0.5 / width.max(size * 0.5)).ceil().max(1.),
             baseline: size * 0.8,
         }
     }

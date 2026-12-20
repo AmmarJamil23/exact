@@ -34,6 +34,8 @@ pub struct NameSpans {
     pub sources: BTreeMap<Span, Span>,
     /// Authored margin values for diagnostics on windowed flow roots.
     pub margin_values: BTreeMap<Span, (Span, Box<str>)>,
+    /// Elements whose tags were aliased and components whose view structure was expanded.
+    pub view_rewrites: Vec<Span>,
     pub(crate) expressions: ExpressionRanges,
     pub(crate) collections: Option<Box<CollectionSyntax>>,
     pub(crate) vnext: Option<Box<VNextSyntax>>,
@@ -62,6 +64,7 @@ impl NameSpans {
         self.names.extend(other.names);
         self.sources.extend(other.sources);
         self.margin_values.extend(other.margin_values);
+        self.view_rewrites.extend(other.view_rewrites);
         self.expressions.0.extend(other.expressions.0);
         if let Some(collections) = other.collections {
             let local = self.collections.get_or_insert_with(Box::default);

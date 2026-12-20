@@ -1,6 +1,7 @@
 //! Pay-for-use composable gesture, `motion.wasm`, and drag-to-reorder admission (`LLP 1241` D4, `LLP 1215.001`–`1215.004`).
 //! Emits zero bytes and zero files on plans that declare no gestures, gesture events, or reorder props.
 use crate::plan::Plan;
+use crate::routes::select_template;
 use exact_kernel_style::PropId;
 use exact_plan::{BindingKind, EventKind};
 use std::{
@@ -51,12 +52,15 @@ impl Motion {
         use sha2::Digest;
         let wasm = locate_motion_wasm(app, motion)?;
         inputs.insert("\0motion.wasm".into(), sha2::Sha256::digest(&wasm).to_vec());
-        let module = crate::routes::select_template(
-            include_str!("motion-runtime.js"),
-            "photo",
-            motion.photo_geometry,
-        );
-        let module = crate::routes::select_template(&module, "order", motion.reorder);
+        let runtime = include_str!("motion-runtime.js");
+        let module = select_template(runtime, "photo", motion.photo_geometry);
+        let sections = motion.reorder && exact_core_plan::lists::uses_section_reorder(plan);
+        let mut module = select_template(&module, "sections", sections);
+        if sections {
+            let limit = exact_motion::gesture::REORDER_DROP_MAX_PAYLOAD_BYTES;
+            module = module.replace("REORDER_DROP_MAX_PAYLOAD_BYTES", &limit.to_string());
+        }
+        let module = select_template(&module, "order", motion.reorder);
         assets.insert("exact-motion.mjs".into(), module.into_bytes());
         assets.insert("motion.wasm".into(), wasm);
         Ok(())

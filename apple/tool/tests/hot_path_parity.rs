@@ -107,7 +107,17 @@ import Foundation
 import QuartzCore
 import UIKit
 
-typealias SceneScrollBase = UIScrollView
+class SceneScrollBase: UIScrollView {
+  var searches = 0
+  override var preferredFocusEnvironments: [any UIFocusEnvironment] {
+    searches += 1
+    return []
+  }
+  override func focusItems(in rect: CGRect) -> [any UIFocusItem] {
+    searches += 1
+    return []
+  }
+}
 typealias SceneControlBase = UIControl
 func isSceneScrollSurface(_ view: UIView) -> Bool { view is SceneScroll }
 func hasGestureBridge(_ view: UIView) -> Bool { false }
@@ -770,6 +780,12 @@ final class MeasuredScroll: UIScrollView {
 @main @MainActor
 struct ParityMain {
   static func main() {
+    let form = SceneScroll()
+    form.addSubview(UITextField())
+    form.hasFocusableChildren = true
+    _ = form.preferredFocusEnvironments
+    _ = form.focusItems(in: form.bounds)
+    require(form.searches == 0, "idle form searched for focus")
     testListPlacement()
     testScrollEdgeHost()
     testBoxShadowHost()

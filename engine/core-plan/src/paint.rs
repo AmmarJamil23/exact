@@ -1373,6 +1373,24 @@ impl<'a> Reader<'a> {
     pub fn list_request(&self, id: SlotId) -> Option<crate::PlacementRequest> {
         self.windows?.request(id)
     }
+    pub fn has_reorder_drop(&self, declaration: u32) -> bool {
+        self.plan
+            .node(NodesId(declaration))
+            .handlers
+            .iter()
+            .any(|h| self.plan.handler(h).event == exact_plan::EventKind::Reorderdrop)
+    }
+
+    /// The innermost string identity, excluding numbered duplicate occurrences.
+    pub fn row_string_key(&self, id: SlotId) -> Option<&str> {
+        let exact_core::keyed::Scalar::Utf8(path) = self.repeated_row(id)?.key(0)? else {
+            return None;
+        };
+        exact_core_regions::template::occurrences(path)
+            .last()?
+            .strip_prefix("s:")
+    }
+
     pub fn list_total_count(&self, id: SlotId) -> Option<u32> {
         self.windows?.total_count(id)
     }

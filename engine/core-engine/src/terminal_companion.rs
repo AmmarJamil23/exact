@@ -904,11 +904,9 @@ where
                 self.view
                     .sites
                     .site(session.core(), slot)
-                    .is_some_and(|(_, s)| {
-                        s.node_type == exact_core_plan::vocab::NodeType::List as u8
-                    })
+                    .map(|(_, site)| site)
             },
-            |part| out.push(part),
+            |part, _| out.push(part),
         );
         out
     }

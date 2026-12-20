@@ -379,8 +379,11 @@ impl Lowerer<'_> {
         let mut sections = None;
         let (expanded, children) = match grouped {
             Some(list) => {
+                if let Some(drop) = list.reorder {
+                    self.check_section_drop(*span, drop, scope)?;
+                }
                 listed = grouped::list_rows(list.style, *span, cover, expanded);
-                sections = Some(grouped::sections(
+                let rows = sections.insert(grouped::sections(
                     list,
                     children,
                     grouped::ClassRows {
@@ -390,10 +393,7 @@ impl Lowerer<'_> {
                     },
                     &self.declaration_arms,
                 )?);
-                (
-                    listed.as_slice(),
-                    sections.as_deref().expect("sections just set"),
-                )
+                (listed.as_slice(), rows.as_slice())
             }
             None => (expanded, children),
         };
@@ -420,12 +420,7 @@ impl Lowerer<'_> {
             && !expanded.iter().any(|a| a.name == "min-width"))
         .then(|| {
             let mut attrs = expanded.to_vec();
-            attrs.push(contract_syntax::Attr {
-                name: "min-width".into(),
-                value: Expr::Number(0.0, *span),
-                span: *span,
-                written: IMPLIED,
-            });
+            attrs.push(crate::implied("min-width", Expr::Number(0., *span), *span));
             attrs
         });
         let expanded = row_list.as_deref().unwrap_or(expanded);
