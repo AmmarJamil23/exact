@@ -16,7 +16,7 @@
 
 use crate::ast::{
     Action, Attr, Binding, Component, Expr, File, MutationDecl, Node, Param, ResourceDecl, Stmt,
-    StmtMatchArm, TypeExpr,
+    TypeExpr,
 };
 use crate::notfound::{implicit_notfound, implicit_notfound_view};
 use crate::parser::SyntaxError;
@@ -1398,95 +1398,4 @@ fn bind_captures(body: &mut [Stmt], captures: &BTreeMap<&str, Vec<&Param>>) {
             _ => {}
         }
     }
-}
-
-/// A lifted body whose calls of an action prop or injected action, at
-/// every position, are marked with the action it named, its curried
-/// arguments first, for [`calls::resolve`].
-fn call_marked(
-    body: Vec<Stmt>,
-    called: &BTreeMap<String, (String, Vec<Expr>, crate::Span)>,
-) -> Vec<Stmt> {
-    if called.is_empty() {
-        return body;
-    }
-    body.into_iter()
-        .map(|s| match s {
-            Stmt::Command { name, args, span } => match called.get(name.as_str()) {
-                Some((target, held, binding)) => {
-                    let authored = args.len();
-                    let mut all = held.clone();
-                    all.extend(args);
-                    Stmt::Call {
-                        action: format!("{}{target}", calls::MARK),
-                        args: all,
-                        body: Vec::new(),
-                        authored,
-                        curried: 0,
-                        binding: Some(*binding),
-                        span,
-                    }
-                }
-                None => Stmt::Command { name, args, span },
-            },
-            Stmt::If {
-                cond,
-                then,
-                otherwise,
-                span,
-            } => Stmt::If {
-                cond,
-                then: call_marked(then, called),
-                otherwise: call_marked(otherwise, called),
-                span,
-            },
-            Stmt::Match {
-                subject,
-                some,
-                none,
-                span,
-            } => Stmt::Match {
-                subject,
-                some: (some.0, call_marked(some.1, called)),
-                none: call_marked(none, called),
-                span,
-            },
-            Stmt::MatchArms {
-                subject,
-                outcome,
-                arms,
-                span,
-            } => Stmt::MatchArms {
-                subject,
-                outcome,
-                arms: arms
-                    .into_iter()
-                    .map(|arm| StmtMatchArm {
-                        pattern: arm.pattern,
-                        body: call_marked(arm.body, called),
-                        span: arm.span,
-                    })
-                    .collect(),
-                span,
-            },
-            Stmt::Call {
-                action,
-                args,
-                body,
-                authored,
-                curried,
-                binding,
-                span,
-            } => Stmt::Call {
-                action,
-                args,
-                body: call_marked(body, called),
-                authored,
-                curried,
-                binding,
-                span,
-            },
-            other => other,
-        })
-        .collect()
 }
