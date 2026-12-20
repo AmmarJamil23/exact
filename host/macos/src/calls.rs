@@ -5,18 +5,48 @@ pub use exact_js_ts_build::calls::watch_inputs;
 use exact_plan::Plan;
 use std::{fs, path::Path};
 
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Maybe<T> {
+    Match(T),
+    Other(serde::de::IgnoredAny),
+}
+#[derive(serde::Deserialize)]
+struct ModulePkg {
+    #[serde(default)]
+    package: Option<Maybe<String>>,
+}
+#[derive(serde::Deserialize)]
+struct RustSection {
+    #[serde(default)]
+    module: Option<Maybe<ModulePkg>>,
+}
+#[derive(serde::Deserialize)]
+struct AppManifest {
+    #[serde(default)]
+    rust: Option<Maybe<RustSection>>,
+}
+
 fn module_name(dir: &Path) -> Result<Option<String>, String> {
     let path = dir.join("app.json");
     if !path.is_file() {
         return Ok(None);
     }
-    let json: serde_json::Value =
-        serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-    Ok(json
-        .pointer("/rust/module/package")
-        .and_then(|v| v.as_str())
-        .map(str::to_owned))
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    if bytes.trim_ascii_start().first() != Some(&b'{') {
+        serde_json::from_slice::<serde::de::IgnoredAny>(&bytes).map_err(|e| e.to_string())?;
+        return Ok(None);
+    }
+    let app: AppManifest = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    Ok(match app.rust {
+        Some(Maybe::Match(RustSection {
+            module:
+                Some(Maybe::Match(ModulePkg {
+                    package: Some(Maybe::Match(pkg)),
+                })),
+        })) => Some(pkg),
+        _ => None,
+    })
 }
 
 pub(super) fn store_package(
@@ -107,7 +137,11 @@ pub(crate) fn emit(
         );
     }
     let store = selected.archive_plan.mac_store.is_some();
-    swift.push_str(&format!("let macOpensStore = {store}\n"));
+    swift.push_str(if store {
+        "let macOpensStore = true\n"
+    } else {
+        "let macOpensStore = false\n"
+    });
     let calls = selected.archive_plan.ibex_carrier || store;
     if calls {
         header.push_str("bool exact_mac_calls_idle(void *);\n");
@@ -180,8 +214,12 @@ pub(crate) fn emit(
     } else {
         "exact_mac_calls_pump"
     };
-    header.push_str(&format!("bool {pump}(void *, void *);\n"));
-    swift.push_str(&format!("let pumpMacSessionCalls = {pump}\n"));
+    header.push_str("bool ");
+    header.push_str(pump);
+    header.push_str("(void *, void *);\n");
+    swift.push_str("let pumpMacSessionCalls = ");
+    swift.push_str(pump);
+    swift.push('\n');
     swift.push_str(
         r#"func startMacCalls(_ host: SessionView, _ plan: Data) -> Bool {
   if host.callsStorage is MacCalls { return true }

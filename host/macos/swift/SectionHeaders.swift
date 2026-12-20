@@ -4,11 +4,9 @@ struct MacHeaderFace: Equatable {
   var pinned = false
   var light: UInt32 = 0
   var dark: UInt32 = 0
-
   static func pins(_ node: ExactSceneNode) -> Bool {
     node.flags & SceneFlag.stickyTopHeader != 0
   }
-
   func ground(_ isDark: Bool) -> CGColor? {
     guard pinned else { return nil }
     let rgba = isDark ? dark : light
@@ -23,7 +21,6 @@ struct MacHeaderFace: Equatable {
     let natural: CGFloat
     let local: CGFloat
     let travel: CGFloat
-
     @MainActor func move(_ edge: CGFloat) {
       guard let view else { return }
       let y = local + min(travel, max(0, edge - natural))
@@ -35,14 +32,15 @@ struct MacHeaderFace: Equatable {
       }
     }
   }
-
   private var headers: [Header] = []
   private var active: Int?
   fileprivate private(set) var mounted = Set<UInt32>()
-
-  fileprivate func bind(
-    _ list: SceneScrollView, _ host: SessionView, _ snapshot: Snapshot
-  ) {
+  func reset() {
+    headers.removeAll(keepingCapacity: false)
+    active = nil
+    mounted.removeAll(keepingCapacity: false)
+  }
+  fileprivate func bind(_ list: SceneScrollView, _ host: SessionView, _ snapshot: Snapshot) {
     let (_, _, point, grid) = host.placement(list.nodeId, in: snapshot)
     let origin = point.y
     func edge(_ y: CGFloat) -> CGFloat { grid.snap(origin + y) - grid.snap(origin) }
@@ -50,7 +48,7 @@ struct MacHeaderFace: Equatable {
     let paint: ExactScenePaint? = snapshot.row(list.nodeId, .paint)
     let face = MacHeaderFace(
       pinned: true, light: paint?.background_light ?? 0, dark: paint?.background_dark ?? 0)
-    var next: [Header] = []
+    headers.removeAll(keepingCapacity: true)
     for section in snapshot.children(list.nodeId) {
       guard let id = snapshot.firstChild(section), let node = snapshot.node(id),
         MacHeaderFace.pins(node), let box = host.views[id] as? SceneBoxView,
@@ -60,23 +58,21 @@ struct MacHeaderFace: Equatable {
         box.headerFace = face
         box.needsDisplay = true
       }
-      // A section without paint may be flattened into the document.
       mounted.insert(id)
       let natural = edge(group.minY + node.frame.minY)
       let local = parent === list.flippedDoc ? natural : natural - parent.frame.minY
-      next.append(
+      headers.append(
         Header(
           view: box, shadows: appOuterShadowCarriers(host, id), natural: natural,
           local: local, travel: max(0, edge(group.maxY) - natural - box.frame.height)))
     }
-    headers = next.sorted { $0.natural < $1.natural }
+    headers.sort { $0.natural < $1.natural }
     active = nil
     position(list)
     for (index, header) in headers.enumerated() where index != active {
       header.move(header.natural)
     }
   }
-
   func position(_ list: SceneScrollView) {
     guard !headers.isEmpty else { return }
     let edge = list.visibleDocumentTop
@@ -99,6 +95,7 @@ struct MacHeaderFace: Equatable {
   _ host: SessionView, _ snapshot: Snapshot, _ placements: [UInt32],
   changed: Set<UInt32>?
 ) {
+  guard !placements.isEmpty else { return }
   var owners = Set<UInt32>()
   for id in placements {
     if let list = host.views[id] as? SceneScrollView {
@@ -108,15 +105,13 @@ struct MacHeaderFace: Equatable {
       continue
     }
     guard let parent = UInt32(exactly: snapshot.parent(id)) else { continue }
-    if let list = host.views[parent] as? SceneScrollView {
-      // When a section changes lists only the parents may be in the revision.
-      // Its new owner can be receiving its first pinned heading.
+    if !owners.contains(parent), let list = host.views[parent] as? SceneScrollView {
       if !list.sectionHeaders.mounted.isEmpty
         || snapshot.firstChild(id).flatMap({ snapshot.node($0) }).map(MacHeaderFace.pins) == true
       {
         owners.insert(parent)
       }
-    } else if let owner = UInt32(exactly: snapshot.parent(parent)),
+    } else if let owner = UInt32(exactly: snapshot.parent(parent)), !owners.contains(owner),
       let list = host.views[owner] as? SceneScrollView,
       list.sectionHeaders.mounted.contains(id) || snapshot.node(id).map(MacHeaderFace.pins) == true
     {

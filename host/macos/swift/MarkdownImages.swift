@@ -5,7 +5,6 @@ private final class MacInlineImage: NSTextAttachment {
   let markdown: String
   let units: Int
   let png: Data?
-
   private init(_ cg: CGImage, caption: String, source: String, png: Data?) {
     self.units = source.utf16.count
     self.markdown = source
@@ -18,9 +17,7 @@ private final class MacInlineImage: NSTextAttachment {
     image = picture
     bounds = NSRect(origin: .zero, size: size)
   }
-
   required init?(coder: NSCoder) { return nil }
-
   override func attachmentBounds(
     for textContainer: NSTextContainer?, proposedLineFragment line: NSRect,
     glyphPosition position: NSPoint, characterIndex index: Int
@@ -28,7 +25,6 @@ private final class MacInlineImage: NSTextAttachment {
     guard line.width > 0, line.width < bounds.width else { return bounds }
     return NSRect(x: 0, y: 0, width: line.width, height: bounds.height * line.width / bounds.width)
   }
-
   // A pasted TIFF may be much larger than its displayed pixels. Normalize it once.
   static func read(_ data: Data, type: String, caption: String = "Image", original: String? = nil)
     -> MacInlineImage?
@@ -82,7 +78,6 @@ final class MacMarkdownArea: SceneTextAreaView {
     defer { editingKey = saved }
     super.keyDown(with: event)
   }
-
   private func expanded(_ text: NSAttributedString, selection: inout NSRange) -> String {
     let all = NSRange(location: 0, length: text.length)
     guard text.containsAttachments(in: all) else { return text.string }
@@ -102,16 +97,15 @@ final class MacMarkdownArea: SceneTextAreaView {
     result += source.substring(from: cursor)
     return result
   }
-
+  private static let inlineImagePattern = try! NSRegularExpression(
+    pattern: #"!\[([^\[\]\r\n]*)\]\(data:image/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})\)"#)
   private func compacted(_ source: String, selection: inout NSRange, replacing: NSRange? = nil)
     -> NSAttributedString?
   {
-    guard source.contains("](data:image/"),
-      let pattern = try? NSRegularExpression(
-        pattern: #"!\[([^\[\]\r\n]*)\]\(data:image/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})\)"#)
-    else { return nil }
+    guard source.contains("](data:image/") else { return nil }
     let text = source as NSString
-    let matches = pattern.matches(in: source, range: NSRange(location: 0, length: text.length))
+    let matches = Self.inlineImagePattern.matches(
+      in: source, range: NSRange(location: 0, length: text.length))
     guard !matches.isEmpty else { return nil }
     // Check the image positions with the shared parser, without feeding it megabytes
     // of base64. Escaped syntax, inline code and fenced examples stay literal.
@@ -155,12 +149,10 @@ final class MacMarkdownArea: SceneTextAreaView {
       NSAttributedString(string: text.substring(from: cursor), attributes: typingAttributes))
     return result
   }
-
   override func sourceForSelection(_ selection: inout NSRange) -> String {
     guard formatting != nil, let storage = textStorage else { return string }
     return expanded(storage, selection: &selection)
   }
-
   override func editorRange(forSourceRange range: NSRange) -> NSRange? {
     guard formatting != nil, let storage = textStorage else { return range }
     let all = NSRange(location: 0, length: storage.length)
@@ -171,9 +163,10 @@ final class MacMarkdownArea: SceneTextAreaView {
       guard let image = value as? MacInlineImage else { return }
       // Earlier images have already collapsed. A partial image has no editor range.
       let encoded = NSRange(location: span.location, length: image.units)
-      if [result.location, NSMaxRange(result)].contains(where: {
-        $0 > encoded.location && $0 < NSMaxRange(encoded)
-      }) {
+      let (encEnd, resEnd) = (NSMaxRange(encoded), NSMaxRange(result))
+      if (result.location > encoded.location && result.location < encEnd)
+        || (resEnd > encoded.location && resEnd < encEnd)
+      {
         valid = false
         stop.pointee = true
         return
@@ -182,7 +175,6 @@ final class MacMarkdownArea: SceneTextAreaView {
     }
     return valid ? result : nil
   }
-
   override var editSource: String {
     get { sourceForInsertion(at: 0).0 }
     set {
@@ -194,20 +186,17 @@ final class MacMarkdownArea: SceneTextAreaView {
       }
     }
   }
-
   func expandImages() {
     guard let storage = textStorage, string.contains("\u{FFFC}") else { return }
     var selection = selectedRange()
     let source = expanded(storage, selection: &selection)
     if source != string { changeMode(NSAttributedString(string: source), selection) }
   }
-
   func collapseImages() {
     var selection = selectedRange()
     guard let text = compacted(string, selection: &selection) else { return }
     changeMode(text, selection)
   }
-
   private func changeMode(_ text: NSAttributedString, _ selection: NSRange) {
     // Undo ranges refer to the previous representation of the attachments.
     breakUndoCoalescing()
@@ -217,20 +206,17 @@ final class MacMarkdownArea: SceneTextAreaView {
     setSelectedRange(selection)
     writingValue = false
   }
-
   private var imageSelection: MacInlineImage? {
     let range = selectedRange()
     guard formatting != nil, range.length == 1 else { return nil }
     return textStorage?.attribute(.attachment, at: range.location, effectiveRange: nil)
       as? MacInlineImage
   }
-
   override var writablePasteboardTypes: [NSPasteboard.PasteboardType] {
     guard formatting != nil, selectedRanges.count == 1 else { return super.writablePasteboardTypes }
     let types: [NSPasteboard.PasteboardType] = [MacMarkdownPaste.markdown, .string, .html]
     return imageSelection?.png == nil ? types : [.png] + types
   }
-
   override func writeSelection(to board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
     if type == .png, let png = imageSelection?.png { return board.setData(png, forType: .png) }
     if type == .html, let renderer = formatting as? MacMarkdownEditor,
@@ -247,13 +233,11 @@ final class MacMarkdownArea: SceneTextAreaView {
     }
     return super.writeSelection(to: board, type: type)
   }
-
   override var readablePasteboardTypes: [NSPasteboard.PasteboardType] {
     let types = super.readablePasteboardTypes
     return formatting == nil
       ? types : [MacMarkdownPaste.markdown, .html, .rtf, .string, .png, .tiff] + types
   }
-
   override func readSelection(from board: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
     if formatting != nil, type == .png || type == .tiff {
       guard isEditable, !hasMarkedText(), let bytes = board.data(forType: type),
@@ -262,7 +246,9 @@ final class MacMarkdownArea: SceneTextAreaView {
       insertText(NSAttributedString(attachment: image), replacementRange: selectedRange())
       return true
     }
-    if formatting != nil, [MacMarkdownPaste.markdown, .html, .rtf, .string].contains(type) {
+    if formatting != nil,
+      type == MacMarkdownPaste.markdown || type == .html || type == .rtf || type == .string
+    {
       guard isEditable, !hasMarkedText(), !writingValue,
         let source = MacMarkdownPaste.read(board, type: type)
       else { return false }
@@ -273,7 +259,6 @@ final class MacMarkdownArea: SceneTextAreaView {
     }
     return super.readSelection(from: board, type: type)
   }
-
   override func insertText(_ value: Any, replacementRange: NSRange) {
     var unused = NSRange()
     let target = replacementRange.location == NSNotFound ? selectedRange() : replacementRange
@@ -288,39 +273,74 @@ final class MacMarkdownArea: SceneTextAreaView {
   }
 }
 
-// Never ask a document importer to load resources from the text being copied.
 @MainActor private func macMarkdownHTML(_ text: NSAttributedString) -> String {
-  func escape(_ value: String) -> String {
-    value.replacingOccurrences(of: "&", with: "&amp;")
-      .replacingOccurrences(of: "<", with: "&lt;")
-      .replacingOccurrences(of: ">", with: "&gt;")
-      .replacingOccurrences(of: "\"", with: "&quot;")
+  func appendEscaped(_ value: String, into out: inout String, newlines: Bool) {
+    let u = value.utf8
+    var (start, i) = (u.startIndex, u.startIndex)
+    while i < u.endIndex {
+      let rep: String? =
+        switch u[i] {
+        case 0x26: "&amp;"
+        case 0x3C: "&lt;"
+        case 0x3E: "&gt;"
+        case 0x22: "&quot;"
+        case 0x0A where newlines: "<br>"
+        default: nil
+        }
+      if let rep {
+        if start < i { out.append(contentsOf: value[start..<i]) }
+        out.append(rep)
+        u.formIndex(after: &i)
+        start = i
+      } else {
+        u.formIndex(after: &i)
+      }
+    }
+    if start < u.endIndex { out.append(contentsOf: value[start..<u.endIndex]) }
   }
-  var html = "<meta charset=\"utf-8\"><div style=\"white-space:pre-wrap\">"
-  let source = text.string as NSString
+  var html = ""
+  html.reserveCapacity(text.length + 128)
+  html.append("<meta charset=\"utf-8\"><div style=\"white-space:pre-wrap\">")
+  let (source, fm) = (text.string as NSString, NSFontManager.shared)
+  var fontFlags: [ObjectIdentifier: UInt8] = [:]
+  let tags = [("<code>", "</code>"), ("<strong>", "</strong>"), ("<em>", "</em>"), ("<s>", "</s>")]
   text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, range, _ in
     if attributes[.foregroundColor] as? NSColor == .clear { return }
-    var run: String
+    let link = attributes[.link] as? URL
+    if let link {
+      html.append("<a href=\"")
+      appendEscaped(link.absoluteString, into: &html, newlines: false)
+      html.append("\">")
+    }
     if let image = attributes[.attachment] as? MacInlineImage,
       let marker = image.markdown.range(of: "](data:image/")
     {
-      let src = image.markdown[marker.lowerBound...].dropFirst(2).dropLast()
-      let alt = image.image?.accessibilityDescription ?? "Image"
-      run = "<img alt=\"\(escape(alt))\" src=\"\(src)\">"
+      html.append("<img alt=\"")
+      appendEscaped(image.image?.accessibilityDescription ?? "Image", into: &html, newlines: false)
+      html.append("\" src=\"")
+      html.append(contentsOf: image.markdown[marker.lowerBound...].dropFirst(2).dropLast())
+      html.append("\">")
     } else {
-      run = escape(source.substring(with: range)).replacingOccurrences(of: "\n", with: "<br>")
+      var flags: UInt8 = attributes[.strikethroughStyle] != nil ? 8 : 0
       if let face = attributes[.font] as? NSFont {
-        let traits = NSFontManager.shared.traits(of: face)
-        if face.isFixedPitch { run = "<code>\(run)</code>" }
-        if traits.contains(.boldFontMask) { run = "<strong>\(run)</strong>" }
-        if traits.contains(.italicFontMask) { run = "<em>\(run)</em>" }
+        let key = ObjectIdentifier(face)
+        if let cached = fontFlags[key] {
+          flags |= cached
+        } else {
+          let t = fm.traits(of: face)
+          let f: UInt8 =
+            (face.isFixedPitch ? 1 : 0) | (t.contains(.boldFontMask) ? 2 : 0)
+            | (t.contains(.italicFontMask) ? 4 : 0)
+          fontFlags[key] = f
+          flags |= f
+        }
       }
-      if attributes[.strikethroughStyle] != nil { run = "<s>\(run)</s>" }
+      for bit in (0..<4).reversed() where flags & (1 << bit) != 0 { html.append(tags[bit].0) }
+      appendEscaped(source.substring(with: range), into: &html, newlines: true)
+      for bit in 0..<4 where flags & (1 << bit) != 0 { html.append(tags[bit].1) }
     }
-    if let link = attributes[.link] as? URL {
-      run = "<a href=\"\(escape(link.absoluteString))\">\(run)</a>"
-    }
-    html += run
+    if link != nil { html.append("</a>") }
   }
-  return html + "</div>"
+  html.append("</div>")
+  return html
 }

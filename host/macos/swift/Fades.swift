@@ -4,9 +4,7 @@
   /// Transform tracks add to the static transform the laid-out frame holds.
   typealias Track = (path: String, value: (MotionStopSpec) -> Double?)
   struct Basis: Equatable { let reduced: Bool, opacity, w, h, angle, x, y: Float }
-
   typealias Clock = (start: Double, pause: Double?)
-
   private struct State {
     weak var layer: CALayer?
     let generation: UInt32
@@ -15,18 +13,14 @@
     let exit: [MotionAnimSpec]
     let clocks: [Clock]
     let basis: Basis
-
     func clear() {
       for key in layer?.animationKeys() ?? [] where key.hasPrefix("exact.keyframe.") {
         layer?.removeAnimation(forKey: key)
       }
     }
   }
-
   private var states: [UInt32: State] = [:]
-
   func compact(floor: Int) { compactMacDict(&states, floor: floor) }
-
   func retire(
     _ host: SessionView, _ snapshot: Snapshot, _ removed: [UInt32], _ whole: Bool,
     _ recycled: (UInt32) -> Bool
@@ -34,41 +28,58 @@
     guard !states.isEmpty else { return }
     let gone = whole ? host.views.keys.filter { snapshot.node($0) == nil } : removed
     guard !gone.isEmpty else { return }
-    let retiring = Set(gone.compactMap { host.views[$0].map(ObjectIdentifier.init) })
+    var retiring: Set<ObjectIdentifier>?
+    var reduced: Bool?
     for id in gone {
       guard let old = states.removeValue(forKey: id) else { continue }
       defer { old.clear() }
-      guard !old.exit.isEmpty, !recycled(id),
-        !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-        let view = host.views[id], view.window != nil, !view.isHiddenOrHasHiddenAncestor,
-        let layer = old.layer, layer === view.layer
+      guard !old.exit.isEmpty, !recycled(id) else { continue }
+      let isReduced =
+        reduced
+        ?? {
+          let r = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+          reduced = r
+          return r
+        }()
+      guard !isReduced, let view = host.views[id], view.window != nil,
+        !view.isHiddenOrHasHiddenAncestor, let layer = old.layer, layer === view.layer
       else { continue }
+      let set =
+        retiring
+        ?? {
+          var s = Set<ObjectIdentifier>(minimumCapacity: gone.count)
+          for gid in gone { if let v = host.views[gid] { s.insert(ObjectIdentifier(v)) } }
+          retiring = s
+          return s
+        }()
       var parent = view.superview
-      while let item = parent, !retiring.contains(ObjectIdentifier(item)) {
-        parent = item.superview
-      }
+      while let item = parent, !set.contains(ObjectIdentifier(item)) { parent = item.superview }
       if parent == nil { depart(layer, old.exit, old.basis, scale: host.textScale) }
     }
   }
-
   func apply(_ host: SessionView, _ snapshot: Snapshot, _ updates: [UInt32]) {
     guard !states.isEmpty || snapshot.hasTable(.keyframeanim) else { return }
+    var reduced: Bool?
     for id in updates {
-      guard let view = host.views[id], let layer = view.layer,
-        let node = snapshot.node(id),
-        snapshot.row(id, .keyframeanim) as ExactSceneKeyframeAnim? != nil
+      guard snapshot.row(id, .keyframeanim) as ExactSceneKeyframeAnim? != nil,
+        let view = host.views[id], let layer = view.layer, let node = snapshot.node(id)
       else {
-        states.removeValue(forKey: id)?.clear()
+        if !states.isEmpty { states.removeValue(forKey: id)?.clear() }
         continue
       }
       let wire = snapshot.sideText(id, .keyframeanim)
       let r: ExactSceneTransform = snapshot.row(id, .transform) ?? .init()
       let (w, h) = (Float(view.bounds.width) / 100, Float(view.bounds.height) / 100)
+      let isReduced =
+        reduced
+        ?? {
+          let f = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+          reduced = f
+          return f
+        }()
       let basis = Basis(
-        reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, opacity: layer.opacity,
-        w: w, h: h,
-        angle: r.axis_z < 0 ? -r.angle : r.angle,
-        x: r.tx + r.tx_pct * w, y: r.ty + r.ty_pct * h)
+        reduced: isReduced, opacity: layer.opacity, w: w, h: h,
+        angle: r.axis_z < 0 ? -r.angle : r.angle, x: r.tx + r.tx_pct * w, y: r.ty + r.ty_pct * h)
       var old = states[id]
       if old?.layer !== layer || old?.generation != node.generation {
         old?.clear()
@@ -98,7 +109,6 @@
         exit: decoded.exit, clocks: clocks, basis: basis)
     }
   }
-
   func play(
     _ specs: [MotionAnimSpec], _ layer: CALayer, _ b: Basis, _ now: Double, clocks: [Clock]? = nil
   ) {
@@ -118,7 +128,6 @@
       play(specs[i], layer, key, elapsed, b.reduced, clocks == nil, now, track)
     }
   }
-
   private func play(
     _ spec: MotionAnimSpec, _ layer: CALayer, _ key: String, _ elapsed: Double,
     _ reduced: Bool, _ exit: Bool, _ now: Double, _ track: Track
@@ -147,7 +156,6 @@
         spec: spec, progress: progress, resting: resting, extract: track.value,
         lerp: { $0 + ($1 - $0) * $2 }) ?? resting
     }
-
     if spec.paused || reduced || active == 0 || delay + active <= 0 {
       let forward = spec.fillMode == 1 || spec.fillMode == 3
       let final = Self.finalDirectedProgress(
@@ -180,7 +188,6 @@
     if delay == 0 { anim.beginTime = now }
     add(anim)
   }
-
   // Only the image outlives the view. An exiting card neither receives
   // events nor remains in AppKit's accessibility tree.
   private func depart(_ source: CALayer, _ specs: [MotionAnimSpec], _ b: Basis, scale: CGFloat) {
