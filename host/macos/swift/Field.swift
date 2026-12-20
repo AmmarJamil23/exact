@@ -103,19 +103,16 @@ extension NSTextField {
 
   func applyPlaceholder(_ text: String, colour: NSColor?, dark: Bool = false) {
     let insetCell = cell as? MacInsetCell
-    guard !text.isEmpty else {
-      insetCell?.placeholderCache = nil
-      if placeholderAttributedString != nil { placeholderAttributedString = nil }
-      if placeholderString != "" { placeholderString = "" }
-      return
-    }
-    let resolved: NSColor
+    // AppKit draws plain placeholders at nearly full contrast in a bare field.
+    let resolved: NSColor?
     if let colour {
       resolved = colour
     } else if !isBezeled && !isBordered {
-      // AppKit draws plain placeholders at nearly full contrast in a bare field.
       resolved = dark ? macBareDark : macBareLight
     } else {
+      resolved = nil
+    }
+    guard !text.isEmpty, let resolved else {
       insetCell?.placeholderCache = nil
       if placeholderAttributedString != nil { placeholderAttributedString = nil }
       if !sameMacFieldValue(placeholderString ?? "", text) { placeholderString = text }
@@ -175,9 +172,7 @@ extension MacInsetCell {
     // AppKit notifies the delegate only when the shared field editor owns the edit.
     let editing = field.currentEditor() != nil
     write(text)
-    if !editing, let host = field.host {
-      _ = field.commitDraft(to: host, id: field.nodeId)
-    }
+    if !editing, let host = field.host { _ = field.commitDraft(to: host, id: field.nodeId) }
   }
 
   // The next edit can start in the same turn. Apply the last request as soon
@@ -416,8 +411,7 @@ class SceneTextAreaView: NSTextView {
 
   func sourceForInsertion(at index: Int) -> (String, Int) {
     var caret = NSRange(location: index, length: 0)
-    let source = sourceForSelection(&caret)
-    return (source, caret.location)
+    return (sourceForSelection(&caret), caret.location)
   }
 
   var editSource: String {
@@ -485,15 +479,6 @@ class SceneTextAreaView: NSTextView {
     autoresizingMask = [.width]
   }
 
-  private func makePlaceholder() -> NSTextField {
-    let f = NSTextField(labelWithString: "")
-    f.setAccessibilityElement(false)
-    f.isHidden = true
-    f.lineBreakMode = .byWordWrapping
-    f.maximumNumberOfLines = 0
-    return f
-  }
-
   func applyPlaceholder(_ text: String, colour: NSColor?) {
     guard !text.isEmpty else {
       placeholderCache = nil
@@ -503,8 +488,14 @@ class SceneTextAreaView: NSTextView {
       }
       return
     }
-    let placeholderField = self.placeholderField ?? makePlaceholder()
-    self.placeholderField = placeholderField
+    let placeholderField = self.placeholderField ?? NSTextField(labelWithString: "")
+    if self.placeholderField == nil {
+      placeholderField.setAccessibilityElement(false)
+      placeholderField.isHidden = true
+      placeholderField.lineBreakMode = .byWordWrapping
+      placeholderField.maximumNumberOfLines = 0
+      self.placeholderField = placeholderField
+    }
     let attached = placeholderField.superview != nil
     if !attached { addSubview(placeholderField) }
     let resolved =
@@ -531,18 +522,17 @@ class SceneTextAreaView: NSTextView {
     guard let placeholderField, placeholderField.superview != nil else { return }
     let show = utf16TextLength == 0
     if placeholderField.isHidden != !show { placeholderField.isHidden = !show }
-    if show {
-      let padX = textContainerOrigin.x + (textContainer?.lineFragmentPadding ?? 5)
-      let padY = textContainerOrigin.y
-      // Use enclosing clip view width when `NSTextView` itself hasn't grown yet so placeholder
-      // text never collapses to 20pt wide during first-frame or empty-state transitions (`Wave 2 B4`).
-      let hostW = enclosingScrollView?.contentView.bounds.width ?? bounds.width
-      let hostH = enclosingScrollView?.contentView.bounds.height ?? bounds.height
-      let availW = max(0, max(bounds.width, hostW) - padX - (contentEdges?.right ?? padX))
-      let availH = max(0, max(bounds.height, hostH) - padY - (contentEdges?.bottom ?? padY))
-      let targetFrame = NSRect(x: padX, y: padY, width: availW, height: availH)
-      if placeholderField.frame != targetFrame { placeholderField.frame = targetFrame }
-    }
+    guard show else { return }
+    let padX = textContainerOrigin.x + (textContainer?.lineFragmentPadding ?? 5)
+    let padY = textContainerOrigin.y
+    // Use enclosing clip view width when `NSTextView` itself hasn't grown yet so placeholder
+    // text never collapses to 20pt wide during first-frame or empty-state transitions (`Wave 2 B4`).
+    let hostSize = enclosingScrollView?.contentView.bounds.size ?? bounds.size
+    let availW = max(0, max(bounds.width, hostSize.width) - padX - (contentEdges?.right ?? padX))
+    let availH = max(
+      0, max(bounds.height, hostSize.height) - padY - (contentEdges?.bottom ?? padY))
+    let targetFrame = NSRect(x: padX, y: padY, width: availW, height: availH)
+    if placeholderField.frame != targetFrame { placeholderField.frame = targetFrame }
   }
 
   override func layout() {
@@ -570,7 +560,7 @@ class SceneTextAreaView: NSTextView {
 
   private func plainPaste(_ event: NSEvent, _ modifiers: NSEvent.ModifierFlags) -> Bool {
     guard modifiers == [.command, .shift],
-      event.charactersIgnoringModifiers?.lowercased() == "v", ownsShortcut(event)
+      let key = event.charactersIgnoringModifiers, key == "v" || key == "V", ownsShortcut(event)
     else { return false }
     pasteAsPlainText(nil)
     return true
@@ -582,7 +572,8 @@ class SceneTextAreaView: NSTextView {
       return super.performKeyEquivalent(with: event)
     }
     if plainPaste(event, modifiers) { return true }
-    let history = event.charactersIgnoringModifiers?.lowercased() == "z"
+    let key = event.charactersIgnoringModifiers
+    let history = key == "z" || key == "Z"
     if !history && formatting == nil { return super.performKeyEquivalent(with: event) }
     guard ownsShortcut(event) else { return false }
     if history { return applyHistory(redo: modifiers.contains(.shift)) }
@@ -664,13 +655,11 @@ class SceneTextAreaView: NSTextView {
   }
 
   override func becomeFirstResponder() -> Bool {
-    let ok = super.becomeFirstResponder()
-    if ok {
-      formatting?.refresh()
-      selectionWatch.focus(host, nodeId, enclosingScrollView ?? self, self)
-      host?.deliverFieldFocus(nodeId: nodeId, focused: true)
-    }
-    return ok
+    guard super.becomeFirstResponder() else { return false }
+    formatting?.refresh()
+    selectionWatch.focus(host, nodeId, enclosingScrollView ?? self, self)
+    host?.deliverFieldFocus(nodeId: nodeId, focused: true)
+    return true
   }
 
   override func resignFirstResponder() -> Bool {
@@ -682,20 +671,18 @@ class SceneTextAreaView: NSTextView {
       finishMacComposition()
       writingValue = false
     }
-    let ok = super.resignFirstResponder()
-    if ok {
-      formatting?.refresh()
-      if let pending = pendingValue {
-        pendingValue = nil
-        applyControlledValue(pending)
-      } else if (changeOnly || composing) && !sameMacFieldValue(editSource, lastAuthoredValue) {
-        lastAuthoredValue = editSource
-        host?.deliverFieldText(nodeId: nodeId, value: lastAuthoredValue)
-      }
-      selectionWatch.refresh()
-      host?.noteFieldBlur(nodeId)
+    guard super.resignFirstResponder() else { return false }
+    formatting?.refresh()
+    if let pending = pendingValue {
+      pendingValue = nil
+      applyControlledValue(pending)
+    } else if (changeOnly || composing) && !sameMacFieldValue(editSource, lastAuthoredValue) {
+      lastAuthoredValue = editSource
+      host?.deliverFieldText(nodeId: nodeId, value: lastAuthoredValue)
     }
-    return ok
+    selectionWatch.refresh()
+    host?.noteFieldBlur(nodeId)
+    return true
   }
 }
 
