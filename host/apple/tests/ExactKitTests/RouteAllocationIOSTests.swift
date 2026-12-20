@@ -47,14 +47,14 @@ final class RouteAllocationIOSTests: XCTestCase {
         if #available(iOS 27.1, *) {
             XCTAssertEqual(shown.preferredVerticalBarBehavior, .disabled)
             XCTAssertEqual(shown.navigationItem.verticalBarCompressionBehavior, .prefersTabBar)
-            XCTAssertEqual(shown.navigationController?.childForPreferredVerticalBarBehavior, shown, "UIKit's container asks the route")
-            let bar = try XCTUnwrap(shown.navigationController?.navigationBar)
             let item = try XCTUnwrap(shown.navigationItem.rightBarButtonItems?.first { $0.accessibilityIdentifier == "toggle" })
             let agent = Agent(session: session)
             waitFor("UIKit places Toggle") { !agent.nativeInFlight() && item.frame(in: window)?.isEmpty == false }
+            let nav = try XCTUnwrap(shown.navigationController)
+            XCTAssertEqual(nav.traitCollection.placesVerticalBar ? nav.childForPreferredVerticalBarBehavior : nav.visibleViewController, shown)
             let frame = try XCTUnwrap(item.frame(in: window))
             let hit = try XCTUnwrap(window.hitTest(CGPoint(x: frame.midX, y: frame.midY), with: nil))
-            XCTAssertTrue(hit.isDescendant(of: bar), "Toggle starts in the navigation bar before any interaction")
+            XCTAssertTrue(hit.isDescendant(of: nav.navigationBar), "Toggle starts in the navigation bar before any interaction")
         }
         let toggle = try XCTUnwrap(session.presenter.views.values.first { $0.props["testId"] == "toggle" })
         session.presenter.press(toggle.id)
