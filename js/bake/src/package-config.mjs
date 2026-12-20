@@ -135,7 +135,7 @@ const digest = (text) => createHash('sha256').update(text).digest('hex');
  * value is a binary input): each package's entry by `packages.<name>`, each value by its SHA-256 and an `env` value
  * also by the variable's name, so a key rotated is a new binary and no value is written to a receipt, even one pasted
  * where a variable belongs. */
-export function nativePackageConfig(manifest, target, env = process.env, development = env.EXACT_UPDATE_TRUST !== 'production', unbound) {
+export function nativePackageConfig(manifest, target, env = process.env, development = env.EXACT_UPDATE_TRUST !== 'production', boundPackages) {
   const out = {};
   for (const [name, choices] of Object.entries(manifest.implementations ?? {})) {
     // Receipt comparisons treat a bare null as an absent field.
@@ -143,7 +143,7 @@ export function nativePackageConfig(manifest, target, env = process.env, develop
   }
   if (!NATIVE.has(target)) return out;
   for (const [name, { given }] of targetConfigs(manifest, target, development)) {
-    if (!given || unbound?.has(name) || manifest.implementations?.[name]?.[target] === null) continue;
+    if (!given || (boundPackages ? !boundPackages.has(name) : manifest.implementations?.[name]?.[target] === null)) continue;
     out[`packages.${name}`] = Object.fromEntries(Object.entries(given).map(([key, value]) => [key, typeof value?.env === 'string'
       ? { env: value.env, ...(env[value.env] ? { sha256: digest(env[value.env]) } : {}) } : { sha256: digest(JSON.stringify(value)) }]));
   }

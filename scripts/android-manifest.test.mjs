@@ -79,9 +79,9 @@ test('an app can leave maps off Android without shipping its SDK or key', withPa
     const target = 'aarch64-linux-android', compat = { target, inputs: { platform: 'android' } };
     const fixture = { dir: app, manifest, target: resolve(app, 'target') };
     const snapshot = (extensions, empty = false) => {
-      const inventories = [], { required, unbound } = androidHostInputs(app, fixture, { extensions, inventories });
+      const inventories = [], { required, boundPackages } = androidHostInputs(app, fixture, { extensions, inventories });
       if (empty) for (const file of ['package.json', 'android/exact.json']) assert.ok(required.includes(resolve(app, provider, file)), file);
-      const metadata = nativeManifestMetadata(fixture.manifest, 'android', target, env, true, unbound);
+      const metadata = nativeManifestMetadata(fixture.manifest, 'android', target, env, true, boundPackages);
       assert.equal(metadata['packages.@exact/maps'], undefined);
       const binary = { inputs: [], missing: [], directories: [], inventories };
       const evidence = { metadata, files: [], directories: [], absent: [], links: [], inventories: inventories.map(i => ({ ...i, root: 'app', path: '' })) };
@@ -90,6 +90,9 @@ test('an app can leave maps off Android without shipping its SDK or key', withPa
         assert.deepEqual(binaryInputChanges(null, fixture, compat, [], evidence, {}, extensions), expected);
       };
     };
+    fixture.manifest = { app: manifest.app, packages: manifest.packages };
+    write('app.json', fixture.manifest);
+    snapshot({})([]);
     // Dropping a direct dependency leaves the package installed in a workspace.
     for (const exports of [entry, { contract: entry, default: './index.js' }, { default: entry }]) for (const mode of ['named', 'automatic', 'kotlin']) {
       write(`${provider}/package.json`, { exports });

@@ -297,7 +297,7 @@ export function binaryInputChanges(bytes, app, compat, appleIcons, evidence = bi
   const nativeResources = apple ? nativeResourceInventory(app, null, platform) : [];
   const android = platform === 'android' && extensions ? androidBindings(app.dir, extensions) : null;
   const metadata = { ...(appleAssetCatalogs.length ? { appleAssetCatalogs } : {}), ...(launchImage ? { launchImage } : {}), ...(nativeResources.length ? { nativeResources } : {}), ...(apple && evidence.metadata.appleExtensions !== undefined ? { appleExtensions: evidence.metadata.appleExtensions } : {}),
-    ...nativeManifestMetadata(app.manifest, platform, compat.target, env, compat.embedded?.trust !== 'production', android?.unbound), delivery: compat.delivery, store: compat.inputs.store, keys: compat.inputs.keys };
+    ...nativeManifestMetadata(app.manifest, platform, compat.target, env, compat.embedded?.trust !== 'production', android?.boundPackages), delivery: compat.delivery, store: compat.inputs.store, keys: compat.inputs.keys };
   const keys = new Set([...Object.keys(metadata), ...Object.keys(evidence.metadata)]);
   const changed = [...keys].filter(key => canonicalJson(metadata[key] ?? null) !== canonicalJson(evidence.metadata[key] ?? null));
   const roots = { app: app.dir, exact: ROOT, workspace: app.workspace ?? app.dir };
