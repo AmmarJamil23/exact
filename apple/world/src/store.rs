@@ -15,7 +15,17 @@ pub struct SaveStore {
     dir: PathBuf,
     save: PathBuf,
     inhibit_save: Mutex<bool>,
-    _lock: File,
+    lock: File,
+    owner: u32,
+}
+
+impl Drop for SaveStore {
+    fn drop(&mut self) {
+        // A child between fork and exec may still hold a copy of the descriptor.
+        if self.owner == std::process::id() {
+            let _ = self.lock.unlock();
+        }
+    }
 }
 
 /// A surface name as a file stem: letters, digits, `-` and `_` as they are,
@@ -44,13 +54,11 @@ impl SaveStore {
             .map_err(|why| refuse("be prepared", why))?;
         let stem = stem(surface);
         let mut options = OpenOptions::new();
+        options.create(true).write(true).truncate(false);
         // A lock that follows the save would stay on the old file after a rename.
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
         let lock = options
-            .create(true)
-            .truncate(false)
-            .write(true)
             .open(dir.join(format!("{stem}.lock")))
             .map_err(|why| refuse("open its lock", why))?;
         lock.try_lock().map_err(|why| match why {
@@ -63,7 +71,8 @@ impl SaveStore {
         Ok(Self {
             save: dir.join(format!("{stem}.save")),
             inhibit_save: Mutex::new(false),
-            _lock: lock,
+            lock,
+            owner: std::process::id(),
             dir,
         })
     }
@@ -221,6 +230,8 @@ mod tests {
             msg.contains("already locked") && msg.contains("fix:"),
             "{msg}"
         );
+        #[cfg(unix)]
+        let _inherited = first.lock.try_clone().unwrap();
         drop(first);
         drop(SaveStore::open(&dir, "world").unwrap());
         #[cfg(unix)]
