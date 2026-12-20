@@ -10,7 +10,7 @@ const ok = <T,>({ data, error }: { data: T; error: unknown }): T => { if (error)
 const sources: Sources = {
   currentSession: async ([now], store) => {
     const s = await session(store, now);
-    return { userId: s?.user.id ?? '', anonymous: s?.user.is_anonymous ?? true, expiresAt: s?.expires_at ?? 0 };
+    return { userId: s?.user.id ?? '', anonymous: !s || s.user.is_anonymous === true, expiresAt: s?.expires_at ?? 0 };
   },
   signInAnonymously: async ([now], store) => { await signInAnonymously(store, now); return { ok: true, error: '' }; },
   notes: async ([user], store) => ok(await (await supabase(store, undefined, user)).db.from('notes').select('id,text').order('id')) ?? [],
