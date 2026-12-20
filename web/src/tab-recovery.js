@@ -30,7 +30,7 @@ function update(p){
             prev.all.slice(0,i).reverse().find(n=>live.has(n));
     }
     stop??=all.find(n=>live.has(n)&&(n.ariaSelected==='true'||n.ariaChecked==='true'))||live.values().next().value;
-    state.set(p,{all,stop});
+    if(old||live.has(active))state.set(p,{all,stop});
     for(const n of all){
         const index=n===stop?0:-1;
         if(n.tabIndex!==index)n.tabIndex=index;
@@ -61,6 +61,6 @@ new MutationObserver(records=>{
         if(attributeName&&!p&&target.childElementCount)scan(target,dirty);
     }
     dirty.forEach(update);
-}).observe(root,{subtree:true,childList:true,attributeFilter:['role','disabled','aria-disabled','inert','open','hidden','tabindex','style','class']});
+}).observe(root,{subtree:true,childList:true,attributeFilter:['role','disabled','aria-disabled','aria-selected','aria-checked','inert','open','hidden','tabindex','style','class']});
 root.addEventListener('toggle',e=>e.target.querySelectorAll(groups).forEach(update),true);
 root.querySelectorAll(groups).forEach(update);

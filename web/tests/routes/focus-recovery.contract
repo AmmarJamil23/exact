@@ -24,14 +24,14 @@ component App:
     choice = "blue"
   view:
     main:
-      button "Before" testId="before"
+      button "Choose blue" testId="before" press=choose
       row role="toolbar" aria-label="Tools" keydown=move:
         for name, i in tools key=name:
           button name id=name testId=name tabindex=(i == active ? 0 : -1) press=cut
       row role="tablist" aria-label="Views":
-        button "One" role="tab" aria-selected=true testId="one"
+        button "One" role="tab" aria-selected=(choice == "red") testId="one"
         if !removed:
-          button "Two" role="tab" press=remove testId="two"
+          button "Two" role="tab" aria-selected=(choice == "blue") press=remove testId="two"
         button "Skip" role="tab" disabled=true testId="skip"
         button "Three" role="tab" disabled=blocked press=disable testId="three"
       row role="radiogroup" aria-label="Color":

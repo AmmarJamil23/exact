@@ -109,6 +109,13 @@ const recovery = {
     assert.equal(await active(p),'after');
     await stop(p,'tablist','one');
   },
+  async 'first group entry follows a change outside the group'(p) {
+    await focus(p,'before');
+    await key(p,'Enter','before');
+    assert.equal(await p.evaluate(`${node('blue')}.ariaChecked`),'true');
+    await stop(p,'radiogroup','blue');
+    await walk(p,'before','Bold','two','blue');
+  },
   async 'radio arrows press and menu arrows only focus'(p) {
     await focus(p,'red');
     assert.equal(await canceled(p,'ArrowRight','blue'),true);
