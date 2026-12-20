@@ -161,12 +161,21 @@ export function keyStore(name, indexedDB, say) {
   };
 }
 
+// WebKit can grant a lock before it delivers a peer's writes. Ask the storage process on both
+// sides of the handoff. If denied, the lock and task ordering still apply.
+async function sync() { try { await navigator.storage?.persisted?.(); } catch {} }
+// Give Firefox a task boundary to publish the write before releasing the lock.
+function publish() {
+  return new Promise(resolve => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => { port1.close(); port2.close(); resolve(); };
+    port2.postMessage(null);
+  }).then(sync);
+}
+
 /** A kept session's read/modify/write spans every tab sharing its localStorage key. */
 export function exclusiveSecret(store, prefix, name, work) {
   if (!globalThis.navigator?.locks) return Promise.reject(Object.assign(new Error('This browser cannot coordinate shared secret updates'), { name: 'NotSupportedError' }));
-  // WebKit can grant a lock before it delivers another tab's storage writes. Ask the storage process
-  // on both sides of the handoff. A denied query leaves the normal lock and task ordering in place.
-  const sync = async () => { try { await navigator.storage?.persisted?.(); } catch {} };
   const key = prefix + name, marker = `exact.exclusive.${key}`;
   return navigator.locks.request(key, async () => {
     const discard = () => {
@@ -199,12 +208,7 @@ export function exclusiveSecret(store, prefix, name, work) {
           try { localStorage.removeItem(marker); } catch (error) { if (completed) forget(); throw error; }
         }
       } finally {
-        // Firefox can grant the next tab the lock before it sees the previous task's storage changes.
-        if (armed) await new Promise(resolve => {
-          const channel = new MessageChannel();
-          channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(); };
-          channel.port2.postMessage(null);
-        }).then(sync);
+        if (armed) await publish();
       }
     }
   });
@@ -214,7 +218,10 @@ export function exclusiveSecret(store, prefix, name, work) {
 /** Automatic retries must share the lease; a value check alone races another tab. */
 export async function retrySecretWrite(key, current, write, locks = globalThis.navigator?.locks) {
   if (!locks) throw new Error('This browser cannot coordinate a secret write retry');
-  await locks.request(key, () => { if (current()) write(); });
+  await locks.request(key, async () => {
+    await sync();
+    if (current()) { write(); await publish(); }
+  });
 }
 
 if (globalThis.exact) globalThis.exact.retrySecretWrite = retrySecretWrite;
