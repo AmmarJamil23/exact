@@ -5,7 +5,7 @@
 use super::AnalyzeError;
 use contract_syntax::inline::calls::shown;
 use contract_syntax::inline::routes::collect_expr_idents;
-use contract_syntax::{Component, Expr, File, FnDecl, Stmt, Task, TaskKind};
+use contract_syntax::{Component, Expr, File, FnDecl, Span, Stmt, Task, TaskKind};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Task and sequence expressions that cannot observe a moving clock.
@@ -21,7 +21,7 @@ pub(super) fn check(c: &Component, file: &File) -> Vec<AnalyzeError> {
             ("delay", delay),
         ] {
             let Some(e) = e else { continue };
-            let Some(through) = clock_path(e, c, fns) else {
+            let Some((at, through)) = clock_path(e, c, fns) else {
                 continue;
             };
             let name = task_label(file, t);
@@ -37,7 +37,7 @@ pub(super) fn check(c: &Component, file: &File) -> Vec<AnalyzeError> {
             errors.push(AnalyzeError {
                 id,
                 message,
-                span: e.span(),
+                span: if t.name.contains('#') { at } else { e.span() },
                 related: Vec::new(),
             });
         }
@@ -57,7 +57,7 @@ pub(super) fn check(c: &Component, file: &File) -> Vec<AnalyzeError> {
         let play = [("tracks", Some(&q.tracks))].into_iter().chain(options);
         for (what, e) in gates.into_iter().chain(play) {
             let Some(e) = e else { continue };
-            let Some(through) = clock_path(e, c, fns) else {
+            let Some((_, through)) = clock_path(e, c, fns) else {
                 continue;
             };
             let gate = matches!(what, "gate" | "key");
@@ -76,7 +76,7 @@ pub(super) fn check(c: &Component, file: &File) -> Vec<AnalyzeError> {
     errors
 }
 
-fn clock_path(e: &Expr, c: &Component, fns: &[FnDecl]) -> Option<String> {
+fn clock_path(e: &Expr, c: &Component, fns: &[FnDecl]) -> Option<(Span, String)> {
     clock(e, c, fns, &mut BTreeSet::new(), &BTreeSet::new())
 }
 
@@ -88,21 +88,21 @@ fn clock<'a>(
     fns: &'a [FnDecl],
     seen: &mut BTreeSet<(&'static str, &'a str)>,
     bound: &BTreeSet<&'a str>,
-) -> Option<String> {
+) -> Option<(Span, String)> {
     match e {
         Expr::Call(name, args, _)
             if name == "performanceNow"
                 && args.is_empty()
                 && !fns.iter().any(|f| f.name == "performanceNow") =>
         {
-            Some(String::new())
+            Some((e.span(), String::new()))
         }
         Expr::Call(name, args, _) => {
             if let Some(f) = fns.iter().find(|f| &f.name == name) {
                 if seen.insert(("fn", &f.name)) {
                     let locals = f.params.iter().map(|p| p.name.as_str()).collect();
                     if clock(&f.body, c, fns, seen, &locals).is_some() {
-                        return Some(format!(" through `fn {}`", shown(name)));
+                        return Some((e.span(), format!(" through `fn {}`", shown(name))));
                     }
                 }
             }
@@ -113,7 +113,7 @@ fn clock<'a>(
                 if let Some(d) = c.derives.iter().find(|d| d.name == *name) {
                     // A derive's inputs belong to its declaration, not the caller's locals.
                     return clock(&d.expr, c, fns, seen, &BTreeSet::new())
-                        .map(|_| format!(" through `{}`", shown(name)));
+                        .map(|_| (d.span, format!(" through `{}`", shown(name))));
                 }
             }
             None
@@ -324,7 +324,7 @@ mod tests {
 component Clock(ms: number):
   state n = 0
   task refresh when performanceNow() > 0 key=n:
-    after(ms, tick)
+    after(ms + 10, tick)
   task loopBack key=n:
     change(tick)
   action tick:
