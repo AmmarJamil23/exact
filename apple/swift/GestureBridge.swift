@@ -131,9 +131,14 @@ struct ReorderContact {
   }
 }
 
-private func finishedReorderScroll(_ current: inout UInt32?, next: UInt32?) -> UInt32? {
+@MainActor
+private func finishedReorderScroll(
+  _ current: inout UInt32?, next: UInt32?, owner: UIScrollView?, views: [UInt32: UIView]
+) -> UIScrollView? {
   defer { current = next }
-  return current == next ? nil : current
+  guard let id = current, id != next, let owner, views[id] === owner, owner.tag == Int(id)
+  else { return nil }
+  return owner
 }
 
 private let gestureSessionAssocKey = UnsafeRawPointer(bitPattern: 0x6578_6773)!
@@ -163,6 +168,7 @@ final class GestureSessionHost {
   private var overlayOriginRow: UInt64 = 0
   private var overlayContainer: UIView?
   private var autoScrollListId: UInt32?
+  private weak var autoScrollView: UIScrollView?
   private var lastTickTime: Double = 0
   private var initialScrollReported: Set<UInt32> = []
 
@@ -405,12 +411,12 @@ final class GestureSessionHost {
         guard let ptr, let out else { return false }
         let p = ptr.assumingMemoryBound(to: SyncCtx.self)
         return MainActor.assumeIsolated {
-          guard let v = p.pointee.sv.views[lid] else { return false }
+          let sv = p.pointee.sv
+          guard let v = sv.views[lid] else { return false }
           p.pointee.activeLists.insert(lid)
           if let s = v as? UIScrollView, p.pointee.reported.insert(lid).inserted {
-            p.pointee.sv.reorderEnqueueScroll(s, interactive: false)
+            sv.reorderEnqueueScroll(s)
           }
-          let sv = p.pointee.sv
           return reorderViewport(v, in: sv, out, credit: reorderCredit(sv, lid))
         }
       },
@@ -499,6 +505,7 @@ final class GestureSessionHost {
     guard let raw, let sv = sessionView else { return false }
     var (autoList, autoAxis, autoVel) = (UInt64(0), UInt32(0), 0.0)
     var scrolling: UInt32?
+    var driver: UIScrollView?
     if exact_gesture_reorder_autoscroll(raw, &autoList, &autoAxis, &autoVel), abs(autoVel) > 0.5,
       let s = sv.views[UInt32(autoList)] as? UIScrollView
     {
@@ -511,13 +518,15 @@ final class GestureSessionHost {
         // UIKit may adjust the requested position as the bar collapses.
         refreshReorder(now: now)
         drainHaptics()
-        sv.reorderEnqueueScroll(s, interactive: true)
+        sv.reorderEnqueueScroll(s, autoScroll: true)
       }
       scrolling = UInt32(autoList)
+      driver = s
     }
-    if let prev = finishedReorderScroll(&autoScrollListId, next: scrolling) {
-      if let s = sv.views[prev] as? UIScrollView { sv.reorderEnqueueScroll(s, interactive: false) }
-    }
+    let finished = finishedReorderScroll(
+      &autoScrollListId, next: scrolling, owner: autoScrollView, views: sv.views)
+    autoScrollView = driver
+    if let s = finished { sv.reorderEnqueueScroll(s, autoScroll: false) }
 
     var nodes = [UInt64](repeating: 0, count: 4)
     var vals = [Double](repeating: 0, count: 9)

@@ -645,11 +645,18 @@ struct RowRasterHostSimTests {
     view.scrollViewDidEndDragging(scroll, willDecelerate: true)
     view.flushReports()
     check(test_scroll_ends() == before, "layout and liftoff before deceleration cannot settle")
+    let retired = TestScroll()
+    retired.tag = scroll.tag
+    view.scrollViewDidEndDecelerating(retired)
+    check(RowRasterHost.attached(to: view)?.shelf.isScrolling == true, "an old callback cannot stop the live scroller")
     view.scrollViewDidEndDecelerating(scroll)
     view.flushReports()
     view.scrollViewDidEndDecelerating(scroll)
     view.flushReports()
     check(test_scroll_ends() == before + 1, "one completion after momentum")
+    retired.simulatedDrag = true
+    view.scrollViewDidScroll(retired)
+    check(RowRasterHost.attached(to: view)?.shelf.isScrolling == false, "an old drag cannot restart the idle shelf")
     view.scrollViewWillBeginDragging(scroll)
     view.scrollViewDidEndDragging(scroll, willDecelerate: false)
     view.flushReports()
@@ -675,8 +682,37 @@ struct RowRasterHostSimTests {
     check(test_scroll_ends() == before + 4, "an animation ends on the delegate callback")
     scroll.simulatedDrag = true
     move(500)
+    RowRasterHost.setScrollerActive(view, scrollId: 9, active: true)
     view.resetRecycledScroll(2, scroll)
-    scroll.simulatedDrag = false
+    check(RowRasterHost.attached(to: view)?.shelf.isScrolling == true, "a second scroll is still active")
+    RowRasterHost.setScrollerActive(view, scrollId: 9, active: false)
+    let raster = RowRasterHost.ensure(on: view)
+    check(!raster.shelf.isScrolling, "recycling needs no end callback")
+    for driver in [retired, scroll] {
+      driver.simulatedDrag = false
+      let now = CACurrentMediaTime()
+      raster.recordScroll(driver, at: now - 1.02)
+      driver.contentOffset.y = 15
+      raster.recordScroll(driver, at: now - 1)
+      check(!raster.shelf.isScrolling, "movement without an end callback must expire")
+      driver.contentOffset.y = 30
+      raster.recordScroll(driver, at: now - 0.02)
+      driver.contentOffset.y = 0
+      raster.recordScroll(driver, at: now)
+      check(raster.shelf.isScrolling, "a programmatic move protects the shelf")
+      RowRasterHost.setScrollerActive(view, scrollId: 9, active: true)
+      RowRasterHost.setScrollerActive(view, scrollId: 9, active: false)
+      check(raster.shelf.isScrolling, "ending a drag must not trim another moving list")
+      if driver === scroll {
+        view.reorderEnqueueScroll(scroll)
+        check(raster.shelf.isScrolling, "initial position is not a stop")
+        view.reorderEnqueueScroll(scroll, autoScroll: true)
+        view.reorderEnqueueScroll(scroll, autoScroll: false)
+      } else {
+        view.resetRecycledScroll(2, driver)
+      }
+      check(!raster.shelf.isScrolling, "reorder stop and recycling both release the shelf")
+    }
     view.scrollViewDidEndDecelerating(scroll)
     view.flushReports()
     check(test_scroll_ends() == before + 4, "the replacement cannot inherit a completion")

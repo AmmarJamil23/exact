@@ -132,52 +132,31 @@ final class RowRasterHost {
     guard let host = attached(to: view) else { return }
     if active {
       host.activeScrollers.insert(scrollId)
-    } else {
-      host.activeScrollers.remove(scrollId)
+      host.shelf.isScrolling = true
+      return
     }
-    let anyActive = !host.activeScrollers.isEmpty
-    host.shelf.isScrolling = anyActive
-    if !anyActive {
-      host.shelf.trimRestingTo(targetBytes: host.shelf.maxBytes / 4)
-      host.upgradeDraftTilesIfNeeded(view: view)
-      if !host.deferredAssetRepaints.isEmpty,
-        let scroll = view.views[scrollId] as? UIScrollView
-      {
-        host.flushDeferredAssetRepaints(view: view, scroll: scroll)
-      }
+    host.retireScroller(scrollId)
+    guard !host.shelf.isScrolling else { return }
+    host.shelf.trimRestingTo(targetBytes: host.shelf.maxBytes / 4)
+    host.upgradeDraftTilesIfNeeded(view: view)
+    if !host.deferredAssetRepaints.isEmpty, let scroll = view.views[scrollId] as? UIScrollView {
+      host.flushDeferredAssetRepaints(view: view, scroll: scroll)
     }
   }
 
-  /// Fail-closed visibility proximity guard (`LLP 1250.002` D2): tracks instantaneous scroll
-  /// velocity and synchronously materializes approaching off-screen rows before they enter the
-  /// visible rect (zero blank frames guaranteed).
+  // Recycling can stop motion while the delegate is disconnected.
+  func retireScroller(_ id: UInt32) {
+    let sampled = lastScrollSample.removeValue(forKey: id) != nil
+    guard activeScrollers.remove(id) != nil || sampled, activeScrollers.isEmpty, shelf.isScrolling
+    else { return }
+    shelf.lastMotion =
+      lastScrollSample.values.lazy.filter { $0.vel > 100 }.map { $0.t }.max() ?? -.infinity
+  }
+
+  /// Materialize approaching rows before they enter the viewport (`LLP 1250.002` D2).
   static func materializeApproachingRows(_ view: SessionView, scroll: UIScrollView) {
     guard let host = attached(to: view) else { return }
-    let sid = UInt32(clamping: scroll.tag)
-    let y = scroll.contentOffset.y
-    let now = CACurrentMediaTime()
-    if let prev = host.lastScrollSample[sid] {
-      let dt = now - prev.t
-      if dt > 0.0005 && dt < 0.25 {
-        let dy = abs(y - prev.y)
-        let instVel = dy / CGFloat(dt)
-        let smoothVel =
-          dy < max(400, scroll.bounds.height * 2.5)
-          ? (prev.vel * 0.5 + instVel * 0.5)
-          : 0
-        host.lastScrollSample[sid] = (y, now, smoothVel)
-      } else {
-        host.lastScrollSample[sid] = (y, now, 0)
-      }
-    } else {
-      host.lastScrollSample[sid] = (y, now, 0)
-    }
-    // Keep shelf aware of programmatic scrolling too (`isDragging`/`isDecelerating` are false
-    // for CADisplayLink drivers, so mark scrolling true while velocity > 0).
-    let moving = (host.lastScrollSample[sid]?.vel ?? 0) > 100
-    if moving && !host.shelf.isScrolling {
-      host.shelf.isScrolling = true
-    }
+    host.recordScroll(scroll, at: CACurrentMediaTime())
     if !host.deferredAssetRepaints.isEmpty {
       host.flushDeferredAssetRepaints(view: view, scroll: scroll)
     }
@@ -188,24 +167,35 @@ final class RowRasterHost {
     host.materializeApproaching(view: view, scroll: scroll)
   }
 
-  func currentScrollVelocity(_ scrollId: UInt32) -> CGFloat {
-    guard let sample = lastScrollSample[scrollId], CACurrentMediaTime() - sample.t < 0.15 else {
-      return 0
+  // A display link can move a list without a drag or a deceleration callback.
+  func recordScroll(_ scroll: UIScrollView, at now: CFTimeInterval) {
+    let id = UInt32(clamping: scroll.tag)
+    let y = scroll.contentOffset.y
+    var speed: CGFloat = 0
+    if let prev = lastScrollSample[id] {
+      let dt = now - prev.t
+      let dy = abs(y - prev.y)
+      if dt > 0.0005, dt < 0.25, dy < max(400, scroll.bounds.height * 2.5) {
+        speed = prev.vel * 0.5 + dy / CGFloat(dt) * 0.5
+      }
     }
-    return sample.vel
+    lastScrollSample[id] = (y, now, speed)
+    if speed > 100 && activeScrollers.isEmpty { shelf.lastMotion = now }
+  }
+
+  func currentScrollVelocity(_ scrollId: UInt32) -> CGFloat {
+    guard let sample = lastScrollSample[scrollId] else { return 0 }
+    return RowRasterShelf.isRecent(sample.t) ? sample.vel : 0
   }
 
   private func isExtremeScrollVelocity(_ scrollId: UInt32) -> Bool {
     currentScrollVelocity(scrollId) >= 20_000
   }
 
-  private func rasterScaleForRow(
-    scrollId: Int64, baseScale: CGFloat
-  ) -> (scale: CGFloat, isDraft: Bool) {
-    if scrollId >= 0 && baseScale > 1.0 && isExtremeScrollVelocity(UInt32(scrollId)) {
-      return (1.0, true)
-    }
-    return (baseScale, false)
+  private func draft(_ snap: RowRasterSnapshot) -> RowRasterSnapshot {
+    RowRasterSnapshot(
+      key: draftKey(for: snap), sizePt: snap.sizePt, scale: 1.0,
+      isOpaque: snap.isOpaque, items: snap.items)
   }
 
   private func draftKey(for snap: RowRasterSnapshot) -> RowRasterKey {
@@ -245,15 +235,9 @@ final class RowRasterHost {
     if let cached = shelf.cachedImage(for: snap.key) {
       return (cached, snap.scale, snap.key, true)
     }
-    if fast && snap.scale > 1.0 {
-      let lowKey = draftKey(for: snap)
-      let lowSnap = RowRasterSnapshot(
-        key: lowKey, sizePt: snap.sizePt, scale: 1.0, isOpaque: snap.isOpaque, items: snap.items)
-      guard let img = RowRasterPainter.render(lowSnap, cache: renderCache) else { return nil }
-      return (img, 1.0, lowKey, false)
-    }
-    guard let img = RowRasterPainter.render(snap, cache: renderCache) else { return nil }
-    return (img, snap.scale, snap.key, false)
+    let target = fast && snap.scale > 1.0 ? draft(snap) : snap
+    guard let img = RowRasterPainter.render(target, cache: renderCache) else { return nil }
+    return (img, target.scale, target.key, false)
   }
 
   private func upgradeDraftTilesIfNeeded(view: SessionView) {
@@ -420,14 +404,8 @@ final class RowRasterHost {
     }
     DispatchQueue.concurrentPerform(iterations: count) { i in
       let snap = snapshots[i]
-      if fastVelocity && snap.scale > 1.0 {
-        let lowSnap = RowRasterSnapshot(
-          key: draftKey(for: snap), sizePt: snap.sizePt, scale: 1.0,
-          isOpaque: snap.isOpaque, items: snap.items)
-        imgs[i] = RowRasterPainter.render(lowSnap, cache: cache)
-      } else {
-        imgs[i] = RowRasterPainter.render(snap, cache: cache)
-      }
+      let target = fastVelocity && snap.scale > 1.0 ? draft(snap) : snap
+      imgs[i] = RowRasterPainter.render(target, cache: cache)
     }
     return (0..<count).map { imgs[$0] }
   }
@@ -1231,21 +1209,10 @@ final class RowRasterHost {
   @discardableResult
   func enqueueRaster(rowId: UInt32, nodeGeneration: UInt32, captured: CapturedRow) -> Bool {
     let scrollParent = owner?.snapshot?.parent(rowId) ?? -1
-    let (renderScale, fastOffscreen) = rasterScaleForRow(
-      scrollId: scrollParent, baseScale: captured.snapshot.scale)
-    let renderSnap: RowRasterSnapshot
-    if fastOffscreen {
-      let lowKey = draftKey(for: captured.snapshot)
-      renderSnap = RowRasterSnapshot(
-        key: lowKey,
-        sizePt: captured.snapshot.sizePt,
-        scale: renderScale,
-        isOpaque: captured.snapshot.isOpaque,
-        items: captured.snapshot.items
-      )
-    } else {
-      renderSnap = captured.snapshot
-    }
+    let fastOffscreen =
+      scrollParent >= 0 && captured.snapshot.scale > 1.0
+      && isExtremeScrollVelocity(UInt32(scrollParent))
+    let renderSnap = fastOffscreen ? draft(captured.snapshot) : captured.snapshot
     var admission = shelf.reserve(
       node: rowId,
       nodeGeneration: nodeGeneration,
@@ -1285,7 +1252,7 @@ final class RowRasterHost {
           self.pendingOffscreenRows.removeValue(forKey: rowId)
           self.installCapturedTile(
             rowId: rowId, nodeGeneration: nodeGeneration, snapshotKey: renderSnap.key,
-            image: image, scale: renderScale, captured: captured, view: owner, scene: scene,
+            image: image, scale: renderSnap.scale, captured: captured, view: owner, scene: scene,
             warmAssets: !fastOffscreen)
         }
       }
