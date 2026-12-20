@@ -999,9 +999,12 @@ test('the Supabase recipe reads the current session and retries only a lost refr
   reply = () => requests.length === 1 ? Promise.reject(Error('lost')) : Response.json({ error_code: 'session_expired' }, { status: 400 });
   expect(await session(store, 3600000)).toBeNull();
   expect([requests.length, shared]).toEqual([2, null]);
+  reply = () => Response.json(fresh);
+  shared = JSON.stringify({ ...JSON.parse(kept('expired')), expires_in: '3600', expires_at: 3600 + '3600' });
+  expect((await sources.currentSession([7200000], store)).expiresAt).toBe(10800);
+  expect(JSON.parse(shared).refresh_token).toBe('next');
   requests.length = 0;
   shared = kept('expired');
-  reply = () => Response.json(fresh);
   store.set = () => { throw Error('save refused'); };
   await expect(session(store, 3600000)).rejects.toThrow('save refused');
   expect(requests).toHaveLength(1);

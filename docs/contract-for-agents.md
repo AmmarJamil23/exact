@@ -2793,10 +2793,9 @@ async function auth(store: Store, now: number, path: string, body: object, user?
 export const signInAnonymously = (store: Store, now: number) =>
   exclusive(store, async () => kept(store) ?? auth(store, now, 'signup', { data: {} }));
 
-// Due for a refresh at `now` (`time.epochAtZero + performanceNow()`): a quarter of its life left, at most five
-// minutes, so the minute tick reaches a five-minute token in time.
+// Refresh an invalid deadline or a token with a quarter of its life left, at most five minutes early.
 const due = (s: Session | null, now?: number): s is Session => s !== null && now !== undefined
-  && s.expires_at * 1000 - now <= Math.min(300_000, s.expires_in * 250);
+  && (!Number.isSafeInteger(s.expires_at) || s.expires_at * 1000 - now <= Math.min(300_000, s.expires_in * 250));
 async function refresh(store: Store, s: Session, now: number): Promise<Session | null> {
   try {
     return await auth(store, now, 'token?grant_type=refresh_token', { refresh_token: s.refresh_token }, s.user.id);
