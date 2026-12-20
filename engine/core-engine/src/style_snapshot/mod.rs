@@ -26,7 +26,7 @@ use exact_plan::{
 };
 use exact_plan_kernel_helpers::bridge;
 pub(crate) use helpers::row_keys_for;
-use helpers::{parse_core_row_keys, static_resources, with_row_address};
+use helpers::{parse_core_row_keys, static_record, with_row_address};
 pub use index::PlanIndex;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -148,21 +148,35 @@ impl EvalState {
         }
     }
 
-    fn load_static_resources(&mut self, mark_pending: bool) {
+    fn load_static_resources(&mut self, web: bool) {
+        use exact_plan_analysis::{page, resource_placeholder, viewport};
+
         let plan = &self.index.plan;
-        let (values, placeholders) = static_resources(plan);
+        let mut values = Vec::with_capacity(plan.resources.len());
+        for (i, row) in plan.resources.iter().enumerate() {
+            let source = plan.str(row.source);
+            let is_viewport = source == viewport::SOURCE;
+            let initial = is_viewport
+                .then(|| static_record(plan, row))
+                .flatten()
+                .or_else(|| Value::from_bytes(plan.bytes(row.initial)).ok());
+            let unbaked = initial.is_none();
+            let value = initial.or_else(|| match source {
+                // The platform is known before the browser samples the page.
+                page::SOURCE if web && row.gate.is_empty() => static_record(plan, row),
+                _ => resource_placeholder(plan, row, &values, false),
+            });
+            let placeholder = unbaked && value.is_some();
+            self.resource_is_placeholder[i] = placeholder;
+            if web {
+                self.pending_resources[i] = placeholder;
+                self.current_resources[i] = !placeholder;
+            } else {
+                self.current_resources[i] = is_viewport || row.initial.len != 0;
+            }
+            values.push(value);
+        }
         self.resources = values.into_iter().map(OnceCell::from).collect();
-        self.current_resources = if mark_pending {
-            self.pending_resources = placeholders.clone();
-            placeholders.iter().map(|p| !*p).collect()
-        } else {
-            let vp = exact_plan_analysis::viewport::SOURCE;
-            plan.resources
-                .iter()
-                .map(|r| r.initial.len != 0 || plan.str(r.source) == vp)
-                .collect()
-        };
-        self.resource_is_placeholder = placeholders;
     }
 
     fn init_slots(&mut self, include: impl Fn(usize, &exact_plan::SlotsRow) -> bool) {

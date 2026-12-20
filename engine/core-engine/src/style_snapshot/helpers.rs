@@ -1,47 +1,18 @@
 //! Helpers for `style_snapshot` separated to keep every source file under the 1,500-line cap.
 use exact_plan::{Plan, TypeKind, Value};
-use exact_plan_analysis::viewport::{Viewport, SOURCE as VIEWPORT_SOURCE};
+use exact_plan_analysis::{page::Page, type_zero, viewport::Viewport};
 
-/// Build the initial resource values and placeholder flags for a static SSR snapshot.
-pub(super) fn static_resources(plan: &Plan) -> (Vec<Option<Value>>, Vec<bool>) {
-    let (mut values, mut is_placeholder) = (
-        Vec::with_capacity(plan.resources.len()),
-        Vec::with_capacity(plan.resources.len()),
-    );
-    let viewport = Viewport::default();
-    for row in &plan.resources {
-        let initial = (plan.str(row.source) == VIEWPORT_SOURCE)
-            .then(|| viewport_record(plan, row.ty, viewport))
-            .flatten()
-            .or_else(|| {
-                (row.initial.len != 0)
-                    .then(|| Value::from_bytes(plan.bytes(row.initial)).ok())
-                    .flatten()
-            });
-        if let Some(val) = initial {
-            values.push(Some(val));
-            is_placeholder.push(false);
-        } else {
-            let placeholder = exact_plan_analysis::resource_placeholder(plan, row, &values, false);
-            is_placeholder.push(placeholder.is_some());
-            values.push(placeholder);
-        }
-    }
-    (values, is_placeholder)
-}
-
-pub(super) fn viewport_record(
-    plan: &Plan,
-    ty: exact_plan::TypesId,
-    viewport: Viewport,
-) -> Option<Value> {
-    let row = plan.type_(ty);
+pub(super) fn static_record(plan: &Plan, resource: &exact_plan::ResourcesRow) -> Option<Value> {
+    let page = plan.str(resource.source) == exact_plan::page::SOURCE;
+    let row = plan.type_(resource.ty);
     if row.kind != TypeKind::Record {
         return None;
     }
     let mut fields = Vec::with_capacity(row.fields.len as usize);
     for field in row.fields.iter().map(|id| plan.field(id)) {
         fields.push(match plan.str(field.name) {
+            "platform" if page => Page::default().field("platform")?,
+            _ if page => type_zero(plan, field.ty)?,
             "safeAreaTop" | "safeAreaRight" | "safeAreaBottom" | "safeAreaLeft" => {
                 Value::Number(0.0)
             }
@@ -51,7 +22,7 @@ pub(super) fn viewport_record(
                 Value::Bool(false)
             }
             "accessibilityTextSize" => Value::Number(1.0),
-            other => viewport.field(other)?,
+            other => Viewport::default().field(other)?,
         });
     }
     Some(Value::record(fields))
