@@ -121,13 +121,12 @@ pub(crate) fn named(field: Field) -> Option<&'static str> {
     SUPPORT.iter().find(own)?.0.strip_prefix("prop.")
 }
 
-/// Android shares linear fills, layout motion, planar rotation and growing textareas
-/// with the Apple hosts. Only the Apple hosts read property transitions.
+/// Android and the Apple hosts share SVG transforms, linear fills, layout motion,
+/// planar rotation and growing textareas. Only the Apple hosts read property transitions.
 pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> Option<Lower> {
     let appkit = host == crate::AdmissionHost::AppKit;
     let apple = uikit || appkit;
-    let canvas = host == crate::AdmissionHost::AndroidCanvas;
-    let apple_canvas = apple || canvas;
+    let apple_canvas = apple || host == crate::AdmissionHost::AndroidCanvas;
     match key {
         #[cfg(any(not(exact_core_product), exact_native))]
         "prop.navigationHistory" if appkit => Some(Column(
@@ -140,7 +139,7 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
         "handlers.event.toggle" | "command.showPopover" | "command.hidePopover" if !appkit => None,
         "style.resize" if !appkit => None,
         #[cfg(any(not(exact_core_product), exact_vectors))]
-        "style.transform" if !canvas => None,
+        "style.transform" if !apple_canvas => None,
         "style.background_image" | "style.field_sizing" if !apple_canvas => None,
         "style.layout_transition" if !apple_canvas => None,
         "style.scroll_snap_stop" if !uikit => None,
