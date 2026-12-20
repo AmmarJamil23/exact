@@ -157,10 +157,9 @@ fn import_unbounded(
         }
         let (conditions, rules) = engine::scope(&block.context);
         let selectors = engine::nested(&rules);
-        let dark_media = conditions.iter().any(|p| engine::dark_media(p));
         let other = conditions.iter().find(|p| !engine::dark_media(p));
         let label = block.context.join(" ");
-        let matched = targets(&selectors, dark_media);
+        let matched = targets(&selectors, !conditions.is_empty());
         for (name, mut value) in block.decls {
             source += 1;
             if let Some(cond) = other {

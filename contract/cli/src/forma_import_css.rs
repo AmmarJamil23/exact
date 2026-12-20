@@ -15,7 +15,7 @@
 //! wins in each scheme. If any declaration or the resulting design is refused,
 //! the command reports each refusal by name, writes nothing and exits 1.
 
-use exact_forma::import::{css_read, take_important};
+use exact_forma::import::{css_read, dark_media, take_important};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -392,17 +392,6 @@ fn read(css: &str) -> (Vec<Token>, Refusals, bool) {
     (tokens, refused, scoped)
 }
 
-/// Allow spaces around punctuation, never inside a keyword.
-fn dark_query(rule: &str) -> bool {
-    let Some((at, query)) = rule.strip_suffix(')').and_then(|s| s.split_once('(')) else {
-        return false;
-    };
-    at.trim_ascii_end() == "@media"
-        && query.split_once(':').is_some_and(|(name, value)| {
-            name.trim_ascii() == "prefers-color-scheme" && value.trim_ascii() == "dark"
-        })
-}
-
 /// A root selector and a dark query can nest in either order. Return
 /// whether the rule is dark-only and its highest specificity (`:root`
 /// outranks `html`). Any other selector makes the scope unsupported.
@@ -413,7 +402,7 @@ fn scope(context: &[String]) -> Option<(bool, u8)> {
         match selector.to_ascii_lowercase().as_str() {
             ":root" => specificity = 2,
             "html" => specificity = specificity.max(1),
-            rule if dark_query(rule) => dark = true,
+            rule if dark_media(rule) => dark = true,
             _ => return None,
         }
     }

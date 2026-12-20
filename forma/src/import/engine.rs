@@ -537,15 +537,17 @@ pub(super) fn scope(context: &[String]) -> (Vec<&String>, Vec<&String>) {
         .partition(|p| p.starts_with('@'))
 }
 
-pub(super) fn condition(rule: &str, expected: &str) -> bool {
-    rule.split_whitespace()
-        .flat_map(str::bytes)
-        .map(|b| b.to_ascii_lowercase())
-        .eq(expected.bytes())
-}
-
-pub(super) fn dark_media(rule: &str) -> bool {
-    condition(rule, "@media(prefers-color-scheme:dark)")
+/// Allow spaces around punctuation, never inside a keyword.
+pub fn dark_media(rule: &str) -> bool {
+    let Some((at, query)) = rule.strip_suffix(')').and_then(|s| s.split_once('(')) else {
+        return false;
+    };
+    at.trim_ascii_end().eq_ignore_ascii_case("@media")
+        && query.split_once(':').is_some_and(|(name, value)| {
+            name.trim_ascii()
+                .eq_ignore_ascii_case("prefers-color-scheme")
+                && value.trim_ascii().eq_ignore_ascii_case("dark")
+        })
 }
 
 /// The selectors a nested rule's chain names, each in full: `&` is its
