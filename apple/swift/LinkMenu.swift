@@ -140,8 +140,11 @@ extension SessionView: UIContextMenuInteractionDelegate {
         }
         if grouped, let mask = parent.layer.mask as? CAShapeLayer, let path = mask.path {
           let origin = row.convert(mask.frame.origin, from: parent)
+          var local = row.transform.inverted()
+          local.tx = origin.x
+          local.ty = origin.y
           let outline = UIBezierPath(cgPath: path)
-          outline.apply(CGAffineTransform(translationX: origin.x, y: origin.y))
+          outline.apply(local)
           let bounds = CGPath(rect: row.bounds, transform: nil)
           parameters.visiblePath = UIBezierPath(cgPath: outline.cgPath.intersection(bounds))
         }

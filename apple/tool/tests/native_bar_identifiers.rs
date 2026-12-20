@@ -826,6 +826,14 @@ final class SessionView: UIView {
     corners(60, 180, top: false, bottom: false)
     corners(120, 180, top: false, bottom: true)
     corners(0, 60, top: true, bottom: true)
+    // The entire scaled row now fits inside the rounded card.
+    row.transform = CGAffineTransform(scaleX: 0.75, y: 0.75)
+    for preview in [highlight(), dismiss()] {
+      let path = preview?.parameters.visiblePath
+      check(path?.contains(CGPoint(x: 298, y: 58)) == true,
+            "the card mask clipped a scaled row")
+    }
+    row.transform = .identity
     card.layer.mask = nil
     control.isHidden = true
     check(highlight() == nil && dismiss() == nil, "a hidden link lifted a visible row")
@@ -1008,6 +1016,12 @@ final class SessionView: UIView {
         &["FIELD"],
         "Link menu passed",
         &[
+            Mutation {
+                file: "LinkMenu.swift",
+                anchor: "var local = row.transform.inverted()",
+                replacement: "var local = $active ? CGAffineTransform.identity : row.transform.inverted()",
+                failure: "the card mask clipped a scaled row",
+            },
             Mutation {
                 file: "LinkMenu.swift",
                 anchor: "!view.isHidden,",
