@@ -24,7 +24,7 @@
 //! declaration is refused by scope, one fixed sentence after the refusals names
 //! the scoped-theme importers.
 
-use exact_forma::import::{css_read, take_important};
+use exact_forma::import::{css_read, dark_media, take_important};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -442,17 +442,6 @@ fn scope_hint() -> String {
     )
 }
 
-/// Allow spaces around punctuation, never inside a keyword.
-fn dark_query(rule: &str) -> bool {
-    let Some((at, query)) = rule.strip_suffix(')').and_then(|s| s.split_once('(')) else {
-        return false;
-    };
-    at.trim_ascii_end() == "@media"
-        && query.split_once(':').is_some_and(|(name, value)| {
-            name.trim_ascii() == "prefers-color-scheme" && value.trim_ascii() == "dark"
-        })
-}
-
 /// The root and dark query can nest in either order. A pseudo-class
 /// outranks a type selector.
 fn scope(context: &[String]) -> Result<(bool, u8), String> {
@@ -470,7 +459,7 @@ fn scope(context: &[String]) -> Result<(bool, u8), String> {
         match selector.to_ascii_lowercase().as_str() {
             ":root" => specificity = 2,
             "html" => specificity = specificity.max(1),
-            rule if dark_query(rule) => dark = true,
+            rule if dark_media(rule) => dark = true,
             _ => return Err(refused()),
         }
     }

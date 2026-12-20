@@ -19,6 +19,7 @@ pub use crate::budget::{measured as measure_work, IMPORT as WORK_LIMIT};
 pub mod astryx;
 pub mod dtcg;
 mod engine;
+pub use engine::dark_media;
 mod kinds;
 mod landing;
 mod reach;

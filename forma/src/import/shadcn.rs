@@ -187,7 +187,6 @@ fn import_unbounded(
         }
         let (conditions, rules) = engine::scope(&block.context);
         let selectors = engine::nested(&rules);
-        let dark_media = conditions.iter().any(|p| engine::dark_media(p));
         let other = conditions.iter().find(|p| !engine::dark_media(p));
         let label = block.context.join(" ");
         for (name, mut value) in block.decls {
@@ -197,7 +196,7 @@ fn import_unbounded(
                 report(&mut unmapped, &label, &name, &value, why, None);
                 continue;
             }
-            match targets(&selectors, dark_media) {
+            match targets(&selectors, !conditions.is_empty()) {
                 Ok(mut targets) => {
                     if super::take_important(&mut value) {
                         for (_, weight) in &mut targets {

@@ -351,11 +351,17 @@ fn import_with_unbounded(
         // The stylesheet's own block: the root's or its dark side, as a
         // whole; any narrower rule or other condition is no theme's.
         let (ats, rules) = engine::scope(&block.context);
-        let variant_dark = |p: &str| engine::condition(p, "@variantdark");
+        let variant_dark = |p: &str| {
+            let mut words = p.split_ascii_whitespace();
+            words
+                .next()
+                .is_some_and(|s| s.eq_ignore_ascii_case("@variant"))
+                && words.next().is_some_and(|s| s.eq_ignore_ascii_case("dark"))
+                && words.next().is_none()
+        };
         let other = ats
             .iter()
             .find(|p| !engine::dark_media(p) && !variant_dark(p));
-        let dark_media = ats.iter().any(|p| engine::dark_media(p));
         let selectors = engine::nested(&rules);
         let side = if !rules.is_empty() && selectors.is_empty() {
             Err("a selector list too long to read".to_string())
@@ -403,7 +409,7 @@ fn import_with_unbounded(
                     block: label.clone(),
                     name,
                     value,
-                    dark: *dark || dark_media || variant,
+                    dark: *dark || !ats.is_empty(),
                     weight: *weight,
                     default: false,
                     inline: false,

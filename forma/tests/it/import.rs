@@ -33,6 +33,17 @@ fn token_value<'a>(text: &'a str, name: &str) -> &'a str {
         .unwrap_or_else(|| panic!("no {name} in\n{text}"))
 }
 
+fn reasons(import: &Import) -> impl Fn(&str) -> Vec<String> + '_ {
+    move |name: &str| -> Vec<String> {
+        import
+            .unmapped
+            .iter()
+            .filter(|u| u.name == name)
+            .map(|u| u.why.clone())
+            .collect()
+    }
+}
+
 #[test]
 fn shadcn_default_theme_imports_counted_and_again_proposes_nothing() {
     let css = fixture("shadcn-neutral.css");
@@ -212,6 +223,7 @@ fn shadcn_reads_css_as_css_and_maps_or_reports_every_declaration() {
 }
 @media (prefers-color-scheme: dark) { :root { --background: oklch(0.2 0 0); } }
 @media print { :root { --background: #ffffff; } }
+@media (prefers-color-scheme: d ark) { :root { --background: red; } }
 .light, :root { --accent: #666666; }
 .theme-blue, .theme-red { --primary: #0000ff; }
 .theme-default { --card: #777777; }
@@ -220,19 +232,12 @@ html.dark[ Data-Theme = 'blue' ] { --primary: #000088; }
 .dark .theme-blue { --primary: #000066; }
 "#;
     let import = shadcn::import(css, "shadcn", &parse(EMPTY).unwrap(), &vocab()).unwrap();
-    let why = |name: &str| -> Vec<String> {
-        import
-            .unmapped
-            .iter()
-            .filter(|u| u.name == name)
-            .map(|u| u.why.clone())
-            .collect()
-    };
+    let why = reasons(&import);
     assert_eq!(
         import.counted.mapped + import.counted.reported,
         import.counted.source
     );
-    assert_eq!(import.counted.source, 21);
+    assert_eq!(import.counted.source, 22);
     assert_eq!(
         why("--font"),
         ["not a colour, nor a length, shadow or family by its name and value"]
@@ -255,7 +260,10 @@ html.dark[ Data-Theme = 'blue' ] { --primary: #000088; }
     );
     assert_eq!(
         why("--background"),
-        ["inside `@media print`, which no theme block is"]
+        [
+            "inside `@media print`, which no theme block is",
+            "inside `@media (prefers-color-scheme: d ark)`, which no theme block is",
+        ]
     );
     assert_eq!(
         why("--card"),
@@ -326,14 +334,7 @@ fn shadcn_winners_nesting_and_recovery() {
 :root { --open: #343434;
 "#;
     let import = shadcn::import(css, "shadcn", &parse(EMPTY).unwrap(), &vocab()).unwrap();
-    let why = |name: &str| -> Vec<String> {
-        import
-            .unmapped
-            .iter()
-            .filter(|u| u.name == name)
-            .map(|u| u.why.clone())
-            .collect()
-    };
+    let why = reasons(&import);
     assert_eq!(
         import.counted.mapped + import.counted.reported,
         import.counted.source
@@ -469,14 +470,7 @@ fn shadcn_references_fold_as_css_reads_them_and_restricted_rules_are_reported() 
 :is(.theme-blue, .x) { --ignored: #030303; }
 "#;
     let import = shadcn::import(css, "shadcn", &parse(EMPTY).unwrap(), &vocab()).unwrap();
-    let why = |name: &str| -> Vec<String> {
-        import
-            .unmapped
-            .iter()
-            .filter(|u| u.name == name)
-            .map(|u| u.why.clone())
-            .collect()
-    };
+    let why = reasons(&import);
     assert_eq!(
         import.counted.mapped + import.counted.reported,
         import.counted.source
@@ -610,17 +604,11 @@ fn tailwind_reads_defaults_inline_keys_resets_and_whole_blocks_as_tailwind_does(
 .card { @variant dark { --color-x: teal; } }
 [data-theme=darker] { --color-x: olive; }
 @media (prefers-color-scheme: dark) { @theme { --color-y: #121212; } }
+@variantdark { --color-y: white; }
 @theme { --spacing-*: initial; --font-*: initial; }
 "#;
     let import = tailwind::import(css, "tw", &parse(EMPTY).unwrap()).unwrap();
-    let why = |name: &str| -> Vec<String> {
-        import
-            .unmapped
-            .iter()
-            .filter(|u| u.name == name)
-            .map(|u| u.why.clone())
-            .collect()
-    };
+    let why = reasons(&import);
     assert_eq!(
         import.counted.mapped + import.counted.reported,
         import.counted.source
@@ -680,14 +668,7 @@ fn tailwind_cascades_roots_defaults_inline_dependents_and_custom_variants() {
 @theme { --color-n: oklch(NONE 0 0); --color-m: hsl(none 0% 50% / none); }
 "#;
     let import = tailwind::import(css, "tw", &parse(EMPTY).unwrap()).unwrap();
-    let why = |name: &str| -> Vec<String> {
-        import
-            .unmapped
-            .iter()
-            .filter(|u| u.name == name)
-            .map(|u| u.why.clone())
-            .collect()
-    };
+    let why = reasons(&import);
     assert_eq!(
         import.counted.mapped + import.counted.reported,
         import.counted.source
