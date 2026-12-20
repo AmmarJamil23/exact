@@ -66,6 +66,15 @@ fn share_target_claim_and_hosts_scope_cohorts_per_target() {
     assert_eq!(ack_ios.inputs["shareTargetClaim"], "acknowledged");
     assert_ne!(ack_ios.id, omitted_ios.id);
 
+    // The iOS extension embeds its handler. Other hosts still open the same route.
+    let mut handled = base.clone();
+    handled.json["share_target"]["handle"] = json!("submitShared");
+    let handler_id = ios(&handled).id;
+    assert_ne!(handler_id, omitted_ios.id);
+    assert_eq!(mac(&handled).id, mac(&base).id);
+    handled.json["share_target"]["handle"] = json!("correctScore");
+    assert_ne!(ios(&handled).id, handler_id);
+
     // Included hosts match omitted hosts; excluded Apple hosts match having no share_target.
     let native = with_hosts(json!(["ios", "macos", "android"]));
     assert_eq!(ios(&native).id, omitted_ios.id);
@@ -98,17 +107,10 @@ fn share_target_claim_and_hosts_scope_cohorts_per_target() {
     assert!(links_share(&hello, &omitted_ios));
     assert!(links_share(&hello, &mac(&base)));
     assert!(!links_share(&hello, &ios(&web_only)));
+    let targets = [&base, &handled, &native, &ios_only, &mac_only, &web_only];
     for check in [&tvos as &dyn Fn(&Manifest) -> crate::Compat, &watchos] {
         let absent = check(&none);
-        for other in [
-            &base,
-            &native,
-            &ios_only,
-            &mac_only,
-            &web_only,
-            &ack,
-            &ack_web_only,
-        ] {
+        for other in targets.into_iter().chain([&ack, &ack_web_only]) {
             let got = check(other);
             assert!(!links_share(&hello, &got));
             assert!(links_share(&sender, &got));
@@ -121,12 +123,10 @@ fn share_target_claim_and_hosts_scope_cohorts_per_target() {
     // Android preserves origin/main's absent encoding for absent, omitted, and included targets,
     // and records `shareTarget: false` when `hosts` explicitly excludes Android so base-commit
     // receipts flag the removed intent filter.
-    let no_target_android = android(&none);
-    let omitted_android = android(&base);
-    assert!(no_target_android.inputs.get("shareTarget").is_none());
+    let omitted_android = android(&none);
     assert!(omitted_android.inputs.get("shareTarget").is_none());
-    assert_eq!(omitted_android.id, no_target_android.id);
-    for included in [&native, &with_hosts(json!(["android", "web"]))] {
+    let mobile_web = with_hosts(json!(["android", "web"]));
+    for included in [&base, &handled, &native, &mobile_web] {
         let got = android(included);
         assert!(got.inputs.get("shareTarget").is_none());
         assert_eq!(got.id, omitted_android.id);
@@ -141,14 +141,11 @@ fn share_target_claim_and_hosts_scope_cohorts_per_target() {
     }
 
     // Linux, Windows, and Web preserve origin/main's absent encoding across all share_target shapes.
-    for check in [
-        &linux as &dyn Fn(&Manifest) -> crate::Compat,
-        &windows,
-        &web,
-    ] {
+    let other_hosts: [&dyn Fn(&Manifest) -> crate::Compat; 3] = [&linux, &windows, &web];
+    for check in other_hosts {
         let absent = check(&none);
         assert!(absent.inputs.get("shareTarget").is_none());
-        for other in [&base, &native, &ios_only, &mac_only, &web_only] {
+        for other in targets {
             let got = check(other);
             assert!(got.inputs.get("shareTarget").is_none());
             assert_eq!(got.id, absent.id);

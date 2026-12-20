@@ -304,17 +304,15 @@ pub(crate) fn compatibility_id_inner(
     let mut owned = None;
     let entries = crate::icon_rules::entries(app_dir, entries, &mut owned)?;
     // Only iOS ships the handler. A widget called share still belongs to its own hosts.
+    let share = entries.get(exact_plan::SHARE_ENTRY).map(|e| &e.declaration);
     let mut filtered;
-    let entries = if platform != "ios"
-        && entries
-            .get(exact_plan::SHARE_ENTRY)
-            .is_some_and(|e| matches!(e.declaration, contract::snapshot::Declaration::Share(_)))
-    {
-        filtered = entries.clone();
-        filtered.remove(exact_plan::SHARE_ENTRY);
-        &filtered
-    } else {
-        entries
+    let entries = match (share, compat.inputs.get("shareHandle")) {
+        (Some(contract::snapshot::Declaration::Share(_)), None) => {
+            filtered = entries.clone();
+            filtered.remove(exact_plan::SHARE_ENTRY);
+            &filtered
+        }
+        _ => entries,
     };
     let out = std::env::var_os("OUT_DIR").map(std::path::PathBuf::from);
     let other = crate::icon_rules::shipped(app_dir, plan, out.as_deref())?;
@@ -873,7 +871,6 @@ fn compatibility_with_trust_host(
         inputs["quietPushWhenShown"] = Value::Bool(true);
     }
     let share_target = manifest.share_target_on(module_platform)?;
-    let raw_share_target = manifest.json.get("share_target").filter(|t| !t.is_null());
     if matches!(module_platform, "android" | "ios" | "tvos" | "macos") {
         if let Some(schemes) = manifest.json.pointer("/open_url/schemes") {
             inputs["capabilities"]["openUrlSchemes"] = schemes.clone();
@@ -889,7 +886,7 @@ fn compatibility_with_trust_host(
         if let Some(locales) = host.get("locales") {
             inputs["androidLocales"] = locales.clone();
         }
-        if raw_share_target.is_some() && share_target.is_none() {
+        if !manifest.json["share_target"].is_null() && share_target.is_none() {
             inputs["shareTarget"] = Value::Bool(false);
         }
     }
@@ -902,8 +899,11 @@ fn compatibility_with_trust_host(
         // tvOS and watchOS bake as iOS but package no share extension (LLP 1133.024 D4).
         if let Some(target) = share_target {
             inputs["shareTarget"] = Value::Bool(true);
-            if target.get("claim").and_then(Value::as_str) == Some("acknowledged") {
-                inputs["shareTargetClaim"] = Value::String("acknowledged".into());
+            if target["claim"] == "acknowledged" {
+                inputs["shareTargetClaim"] = target["claim"].clone();
+            }
+            if let Some(handle) = target.get("handle").filter(|_| module_platform == "ios") {
+                inputs["shareHandle"] = handle.clone();
             }
         }
         if let Some(handlers) = manifest.json.get("protocol_handlers") {
