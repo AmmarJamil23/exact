@@ -228,17 +228,8 @@ pub(super) fn entitle(
     bundle: &Path,
     entitlements: &exact_apple_stamp::plist::Entitlements,
 ) -> Result<()> {
-    let identifier = &entitlements.application_identifier;
-    if identifier.is_empty()
-        || !identifier
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
-    {
-        return Err(format!(
-            "the bundle identifier {identifier:?} is not letters, digits, `.` and `-`"
-        )
-        .into());
-    }
+    exact_apple_stamp::plist::validate_bundle_id(&entitlements.application_identifier)
+        .map_err(|error| Failure::check(error.message))?;
     let out = bundle
         .parent()
         .ok_or("the bundle has no product directory")?;

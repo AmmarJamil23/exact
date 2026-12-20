@@ -41,12 +41,12 @@ pub fn bundle_id_override(manifest: &contract::Manifest) -> Option<&str> {
 }
 
 pub fn validate_bundle_id(id: &str) -> Result<(), StampError> {
-    if id.contains('.') && valid_labels(id) {
+    if id.contains('.') && !id.contains('_') && valid_labels(id) {
         Ok(())
     } else {
         Err(StampError::new(
             "stamp.invalid-bundle-id",
-            format!("invalid CFBundleIdentifier {id:?}; use reverse-DNS ASCII labels"),
+            format!("invalid CFBundleIdentifier {id:?}. Use two or more dot-separated labels of ASCII letters, digits or hyphens."),
         ))
     }
 }

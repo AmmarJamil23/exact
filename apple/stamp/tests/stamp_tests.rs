@@ -703,6 +703,7 @@ fn seeded_xml_escaping_and_bundle_identity_validation() {
         "A &amp; B &lt;C&gt; &quot;D&quot; &apos;E&apos;"
     );
     assert!(validate_bundle_id("com.example.my-app").is_ok());
+    assert!(validate_bundle_id("org.example.play_app").is_err());
     assert!(validate_bundle_id("singlelabel").is_err());
     assert!(validate_bundle_id("com.example.bad id").is_err());
     assert!(validate_apple_version("CFBundleShortVersionString", "1.2.3").is_ok());
