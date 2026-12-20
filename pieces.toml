@@ -3820,6 +3820,7 @@ grow = [
   [348, "Play a queue of selected audio snapshots on one window worker and discard events from retired loads (LLP 1197 D1)."],
   [66, "Open local conversations with the same verified TypeScript file binding as Sheet and select keyed list scrolling (LLP 1197 D1)."],
   [10, "Trim nonwrapping DirectWrite labels with an ellipsis without reusing clipped layouts (LLP 1197 D3)."],
+  [1, "Supply the Files manifest for copying selected names (LLP 1197 D1)."],
 ]
 
 [[piece]]

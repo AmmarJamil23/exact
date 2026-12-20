@@ -15,30 +15,50 @@ type Directory = {
   entries: Entry[],
 }
 
+fn entryAt(entries: Entry[], index: number) -> Entry:
+  match entries.at(index) {
+    case some(item) => item,
+    case none => Entry(id="", name="", folder=false, file=false, size=0, index=-1)
+  }
+
+fn moveTo(key: string, index: number, count: number) -> number:
+  key == "Home" ? 0 : key == "End" ? count - 1 : key == "ArrowDown" ? min(index + 1, count - 1) : max(index - 1, 0)
+
 component Files:
   state folderId = ""
   state page = 0
   state revision = 0
-  state selected = ""
-  state detail = ""
+  state cursor = -1
   resource listing = folder(folderId, page, revision) as shape Directory else empty()
+  derive selected = entryAt(listing.entries, cursor)
   action browse(id: string, number: number):
     folderId = id
     page = number
-    selected = ""
-    detail = ""
+    cursor = -1
     revision = revision + 1
   action choose(item: Entry):
     if item.folder:
       folderId = item.id
       page = 0
-      selected = ""
-      detail = ""
+      cursor = -1
     else:
-      selected = item.id
-      detail = item.file ? `${item.name}    /    ${item.size} ${item.size == 1 ? "byte" : "bytes"}` : "This item is unavailable."
+      scrollIntoView("entries", item.id, block="nearest")
+      cursor = item.index
+  action copyName:
+    copyText(selected.name)
+  action enter:
+    if selected.folder:
+      folderId = selected.id
+      page = 0
+    cursor = -1
+  action navigate(key: string):
+    if listing.entries.length > 0 && (key == "Home" || key == "End" || key == "ArrowUp" || key == "ArrowDown"):
+      preventDefault()
+      focus("selection")
+      scrollIntoView("entries", entryAt(listing.entries, moveTo(key, cursor, listing.entries.length)).id, block="nearest")
+      cursor = moveTo(key, cursor, listing.entries.length)
   view:
-    column width="100%" height="100%" background-color="light-dark(#f6f8fa, #182027)" padding=18 gap=10 box-sizing="border-box":
+    column keydown=navigate width="100%" height="100%" background-color="light-dark(#f6f8fa, #182027)" padding=18 gap=10 box-sizing="border-box":
       row align-items="center" gap=10 height=36 flex-shrink=0:
         column width=6 height=24 border-radius=3 background-color="light-dark(#147563, #79d7c0)"
         text "Files" font-size=23 font-weight=700 color="light-dark(#173643, #e7f0f4)" flex=1
@@ -57,10 +77,10 @@ component Files:
           if listing.total == 0:
             text "This folder is empty." font-size=16 color="light-dark(#526374, #c1d2dd)" flex=1
           else:
-            list virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=42 background-color="light-dark(#ffffff, #202b34)" testId="entries":
+            list id="entries" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=42 background-color="light-dark(#ffffff, #202b34)" testId="entries":
               for item in listing.entries key=item.id:
                 button appearance="none" press=choose(item) padding=0 height=42 width="100%" aria-label=item.name testId=`open-${item.index}`:
-                  row width="100%" height=42 align-items="center" gap=12 box-sizing="border-box" padding-left=16 padding-right=18 background-color=(selected == item.id ? "light-dark(#daeee9, #194b45)" : "light-dark(#ffffff, #202b34)"):
+                  row width="100%" height=42 align-items="center" gap=12 box-sizing="border-box" padding-left=16 padding-right=18 background-color=(cursor == item.index ? "light-dark(#daeee9, #194b45)" : "light-dark(#ffffff, #202b34)"):
                     column width=20 height=20 justify-content="center" flex-shrink=0:
                       if item.folder:
                         column width=9 height=3 background-color="light-dark(#d68b12, #f2bf54)"
@@ -71,8 +91,11 @@ component Files:
                           column width=9 height=1 background-color="light-dark(#69889b, #bbcfdd)"
                     text item.name min-width=0 color="light-dark(#19313e, #e5f4fc)" font-size=15 flex=1 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`entry-${item.index}`
                     text (item.folder ? "Folder   ›" : item.file ? `${item.size} B` : "Unavailable") font-size=13 color="light-dark(#49616b, #adc7d3)" white-space="nowrap"
-          if selected != "":
-            text detail color="light-dark(#1a594f, #97e4d9)" height=22 font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" flex-shrink=0 testId="detail"
+          if cursor >= 0:
+            row height=32 flex-shrink=0 align-items="center" gap=8:
+              text (selected.folder ? `${selected.name}    /    Enter to open` : selected.file ? `${selected.name}    /    ${selected.size} ${selected.size == 1 ? "byte" : "bytes"}` : "This item is unavailable.") color="light-dark(#1a594f, #97e4d9)" flex=1 min-width=0 font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="detail"
+              button (selected.folder ? "Open" : "Clear") press=enter width=72 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)" testId="selection"
+              button "Copy name" press=copyName aria-keyshortcuts="Control+C" width=100 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 background-color="light-dark(#146657, #8cdeca)" color="light-dark(#ffffff, #173643)" font-size=14 font-weight=600 testId="copy"
           row height=34 align-items="center" gap=8 flex-shrink=0:
             text (listing.total == 1 ? "1 item" : `${listing.total} items`) color="light-dark(#425765, #c0cdd4)" font-size=14 flex=1 testId="count"
             if page != 0:

@@ -45,7 +45,12 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   kinds and opaque navigation keys. Resolve only the root, current
   directory, parent and folders on the current page. Retire the
   previous keys on a successful read. Sort the full name list before
-  requesting metadata for up to 128 entries. [Check navigation,
+  requesting metadata for up to 128 entries. Keep a selection on the
+  current page. Clear it when the listing changes. Arrow keys move
+  one row and Home and End reveal the first and last row on the page.
+  Focus the selection action so Enter opens a selected folder. With
+  the packaged clipboard grant, copy only the selected display name.
+  [Check navigation,
   virtualization, shortcuts and stale keys](../host/windows/tests/files/folder.rs).
 - **Display shortcuts.** Forward F5 and Alt+Up to the existing
   [shortcut dispatcher](../host/linux/src/host/typing.rs) with the

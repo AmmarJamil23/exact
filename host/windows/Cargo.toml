@@ -73,6 +73,8 @@ script-file = [
     "windows/Win32_Storage_FileSystem",
 ]
 files = [
+    "list-seek",
+    "copy-text",
     "directwrite",
     "dep:contract",
     "dep:exact-fs",
