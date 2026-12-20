@@ -17,10 +17,15 @@ source read(id: string) -> Item:
   url "https://routes.example/items/{id}"
 
 component Routes:
-  derive entry = top(nav)
+  derive current = top(nav)
+  derive entry = current
+  derive screen = entry.name
+  derive active = screen
   derive query = searchParam(entry, "q")
   derive order = searchParam(entry, "sort")
-  derive identity = entry.name == "item" ? entry.params.id : ""
+  derive isItem = entry.name == "item"
+  derive detail = isItem
+  derive identity = isItem ? entry.params.id : ""
   resource item = read(identity) when identity != "" as shape Item else empty()
   state count = 0
   state destination = ""
@@ -75,7 +80,7 @@ component Routes:
         text "About" testId="heading"
       if entry.name == "person":
         text entry.params.person testId="heading"
-      if entry.name == "item":
+      if detail:
         text item.title testId="heading"
         text `${pending(item)}` testId="pending"
         text `${failed(item)}` testId="failed"
@@ -98,7 +103,7 @@ component Routes:
           text "No route module holds it" testId="query-about-4"
           text "The comparison names a route only by its text" testId="query-about-5"
           text "So it selects nothing" testId="query-about-6"
-      if entry.name == "item":
+      if "item" == active:
         column testId="item-second-view":
           text "Second item view" testId="item-second"
           text `Second view of ${entry.params.id}` testId="item-second-id"
