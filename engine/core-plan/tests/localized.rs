@@ -69,6 +69,9 @@ fn the_clock_reports_the_same_table_as_t() {
         session.reader().node_at(0).unwrap().text,
         "fr-CA (fr) Sans paramètres"
     );
+    assert!(session.update_host_facts(place("de,fr-CA")).unwrap());
+    assert!(!session.update_host_facts(place("de,fr-FR")).unwrap());
+    assert!(session.update_host_facts(place("fr-CA")).unwrap());
     let limit = session.limits().outcome_records;
     session.limits().outcome_records = session.core().outcomes().len();
     assert!(session.update_host_facts(place("de")).is_err());
@@ -84,4 +87,20 @@ fn the_clock_reports_the_same_table_as_t() {
         session.reader().node_at(0).unwrap().text,
         "de (en) No placeholders"
     );
+}
+
+#[test]
+fn without_catalogs_the_clock_keeps_the_device_tag() {
+    let plan = contract::compile(
+        "component App:\n  resource wall = exactTime()\n  view:\n    text wall.resolvedLocale\n",
+    )
+    .unwrap();
+    let links = exact_core_link::dynamic(StyleColumn::Web);
+    let mut session = Admitted::<true, { u32::MAX }>::new(plan, links)
+        .unwrap()
+        .boot_with_facts(1, Default::default(), "/", 0., Some(place("ja-JP")))
+        .unwrap();
+    assert_eq!(session.reader().node_at(0).unwrap().text, "ja-JP");
+    session.update_host_facts(place("en-JP")).unwrap();
+    assert_eq!(session.reader().node_at(0).unwrap().text, "en-JP");
 }

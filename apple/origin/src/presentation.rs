@@ -373,6 +373,11 @@ fn location<'a>(url: *const u8, len: usize) -> Result<std::borrow::Cow<'a, str>,
     Ok(exact_apple_session::strip_app_scheme(url))
 }
 
+#[cfg(target_vendor = "apple")]
+entry!(exact_origin_view_refresh_languages(s) -> bool {
+    s.call(|engine| engine.refresh_languages(exact_apple_session::languages)).is_some()
+});
+
 entry!(exact_origin_view_open(s, url: *const u8, len: usize) -> bool {
     s.call(|engine| super::clock::open_location(engine, &location(url, len)?)).is_some()
 });

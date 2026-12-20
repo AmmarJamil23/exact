@@ -148,6 +148,8 @@ enum WorkerSignal {
     Deadline(ArmedDeadline, f64),
     #[cfg(exact_wall_clock)]
     WallClock,
+    #[cfg(all(exact_wall_clock, target_vendor = "apple"))]
+    Languages,
     #[cfg(all(exact_host_appkit, exact_native))]
     Shortcut(Target, ShownIdentity, u64),
     #[cfg(exact_canvas_images)]
@@ -334,6 +336,12 @@ impl WorkerCore {
                 }
                 #[cfg(exact_button_metrics)]
                 Some(WorkerSignal::Buttons(snapshot)) => snapshot.install(&mut self.loaded.engine),
+                #[cfg(all(exact_wall_clock, target_vendor = "apple"))]
+                Some(WorkerSignal::Languages) => self
+                    .loaded
+                    .engine
+                    .refresh_languages(exact_apple_session::languages)
+                    .map_or(Verdict::CommitRefused, |_| Verdict::Accepted),
                 #[cfg(exact_wall_clock)]
                 Some(WorkerSignal::WallClock) => match self.loaded.engine.refresh_wall_clock() {
                     Ok(()) => Verdict::Accepted,

@@ -264,6 +264,11 @@ worker_ffi! {
         }
     }
 
+    #[cfg(all(exact_wall_clock, target_vendor = "apple"))]
+    unsafe fn exact_worker_refresh_languages(&mut session) -> bool {
+        session.queue_signal(WorkerSignal::Languages).is_ok()
+    }
+
     unsafe fn exact_worker_deadline(
         &s,
         now: f64,

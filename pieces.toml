@@ -649,6 +649,7 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [92, "Sample preferred languages and refresh each mounted catalog session on iOS and macOS (LLP 1060 §2)."],
   [85, "Check UIKit panel targets before building or stamping an app and keep the panel anchored at compact widths (LLP 1258.003)."],
   [34, "Share the native cell inset between grouped list layout and separator painting in selected products (LLP 1263.004 D5)."],
   [14, "Refresh presented sheets when the window root changes and reuse unchanged document readings (LLP 1263.000 D6)."],
@@ -3481,6 +3482,7 @@ seeded = "cargo test -p exact-android"
 interface = "engine/api/src/lib.rs"
 ceiling = 1400
 grow = [
+  [13, "Apply ordered Android languages and skip refreshes when the device tag and selected catalog stay the same (LLP 1060 §2)."],
   [3, "Pass installed version fields with the window launch sample (LLP 1172.014 E8)."],
   [151, "Publish measured list ranges and placement requests and return gesture epochs, scroll reports and answers through JNI (LLP 1172.002.001)."],
   [-3, "Consolidate Android window entry points for app-owned previews and products (LLP 1172.008.003 D4)."],

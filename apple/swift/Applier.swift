@@ -413,6 +413,7 @@ final class SessionView: UIView {
     super.init(frame: frame)
     (backgroundColor, viewport) = (.systemBackground, frame.size)
     bindLinkDestination(self, self)
+    observeLanguages(self)
     #if !CANVAS
       if defersAppSession(SessionView.self) { return }
       do {
@@ -989,6 +990,7 @@ private func closeWorkerHost(_: some UIView) {}
 private func closeHapticCommands(_: some UIView) {}
 private func updateHapticWindow(_: some UIView) {}
 private func closeFoldHost(_: some UIView) {}
+private func observeLanguages(_: some UIView) {}
 private func disposeAccess(_: some UIView) {}
 private func disposeVideoViews(_: some UIView) {}
 private func beginHatchDispose(_: some UIView) -> Bool { true }

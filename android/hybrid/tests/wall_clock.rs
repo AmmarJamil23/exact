@@ -536,6 +536,8 @@ fn android_wall_clock_kotlin_and_build_script_contracts_hold() {
         "elapsedMs()",
         "Intent.ACTION_TIMEZONE_CHANGED",
         "Intent.ACTION_TIME_CHANGED",
+        "if (CATALOGS) addAction(Intent.ACTION_LOCALE_CHANGED)",
+        "locales.toLanguageTags()",
         "intent.getStringExtra(\"time-zone\")",
         "TimeZone.getDefault()",
         "Locale.getDefault(Locale.Category.DISPLAY)",
@@ -591,13 +593,14 @@ fn translations_use_the_device_place_without_exact_time() {
         viewport(),
         SafeAreaInsets::default(),
         FixedMeasure,
-        launch(sample(0., 0., "UTC", "fr-CA", "en-US")),
+        launch(sample(0., 0., "UTC", "de-DE,fr-CA", "en-US")),
     )
     .unwrap();
     let mut mirror = Mirror::default();
     mirror.apply(&session.take_and_acknowledge_delta().unwrap());
     assert_eq!(read_text(&mirror, "plain"), "Sans paramètres");
-    assert!(session.refresh_wall_clock(sample(0., 0., "UTC", "en", "en-US"), 0));
+    assert!(!session.refresh_wall_clock(sample(0., 0., "UTC", "de-DE,fr-FR", "en-US"), 0));
+    assert!(session.refresh_wall_clock(sample(0., 0., "UTC", "de-DE,en", "en-US"), 0));
     mirror.apply(&session.take_and_acknowledge_delta().unwrap());
     assert_eq!(read_text(&mirror, "plain"), "No placeholders");
 }

@@ -97,7 +97,7 @@ pub use core_product::{
     build_app_core, build_app_core_from, build_app_core_seed, build_core, build_core_seed,
     build_dev_device, build_observed_pair, build_path, build_simulator_app,
     build_target_core_archive, build_target_dynamic_core_archive, build_tier2, core_archive_recipe,
-    link_wall_clock, CoreArchivePlan,
+    link_languages, link_wall_clock, CoreArchivePlan,
 };
 pub mod dev_host;
 pub(crate) mod images;
@@ -878,6 +878,10 @@ fn build_at(
             );
         }
         own.emit_wall_clock(session_archive, worker_engine, &mut header, &mut registry);
+        if plan.locale.is_some() || dynamic_core {
+            let prefix = haptics::action_prefix(origin.as_ref(), None, worker_engine);
+            link_languages(&mut header, &mut registry, prefix, false);
+        }
         own.emit_image_sizes(
             images,
             selected_inputs,

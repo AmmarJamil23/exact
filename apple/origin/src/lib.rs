@@ -436,6 +436,8 @@ fn open_styled(
     let mut collecting =
         Collecting::from_styled_dynamic(selection, session, platform, viewport, origin)?;
     collecting.set_row_pairs(row_pairs);
+    #[cfg(target_vendor = "apple")]
+    collecting.refresh_languages(exact_apple_session::languages)?;
     Ok(OriginEngine(collecting))
 }
 

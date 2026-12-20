@@ -174,6 +174,11 @@ entry!(exact_account_view_development_sites(v, bytes: *const u8, len: usize) -> 
     v.call(|engine| engine.development_sites(table)).is_some()
 });
 
+#[cfg(target_vendor = "apple")]
+entry!(exact_account_view_refresh_languages(v) -> bool {
+    v.call(|engine| engine.refresh_languages(exact_apple_session::languages)).is_some()
+});
+
 entry!(exact_account_view_open(v, url: *const u8, len: usize) -> bool {
     v.call(|engine| {
         let url = read(url, len)?;

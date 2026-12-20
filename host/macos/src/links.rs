@@ -464,6 +464,18 @@ func closeAppTransport(_ host: SessionView) {{
     } else {
         ""
     };
+    let observer = if selected.archive_plan.catalogs {
+        let prefix = match (selected.origin, selected.worker_engine) {
+            (true, _) if selected.account.is_some() => "exact_account_view_",
+            (true, _) => "exact_origin_view_",
+            (_, true) => "exact_worker_",
+            _ => "exact_session_",
+        };
+        exact_apple_tool::build::link_languages(header, swift, prefix, true);
+        format!("{observer}\n  observeLanguages(host)")
+    } else {
+        observer.to_owned()
+    };
     let frame_paced = selected.frame_timers;
     swift_sources!(swift; selected.clock => [&format!(r#"@MainActor func installAppClock(_ host: SessionView, _ session: UnsafeMutableRawPointer) {{
   {observer}

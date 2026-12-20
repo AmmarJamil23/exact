@@ -25,7 +25,7 @@ pub struct WallClockSample {
     pub utc_offset_minutes: f64,
     /// IANA time zone identifier (`TimeZone.getDefault().id`, e.g. `"Asia/Singapore"`).
     pub time_zone: String,
-    /// BCP 47 display locale tag (`Locale.getDefault(Category.DISPLAY).toLanguageTag()`).
+    /// Display tag, or ordered Configuration locales for a plan with catalogs.
     pub locale: String,
     /// BCP 47 formatting locale tag (`Locale.getDefault(Category.FORMAT).toLanguageTag()`).
     pub format_locale: String,
@@ -36,7 +36,7 @@ pub struct WallClockSample {
 impl WallClockSample {
     /// Apply validated wall-clock and place fields onto `facts`, subtracting `elapsed_ms` to
     /// derive `epoch_at_zero`. Unavailable or malformed fields preserve the existing values.
-    fn apply(&self, facts: &mut HostFacts, elapsed_ms: f64) {
+    fn apply(&self, facts: &mut HostFacts, elapsed_ms: f64, catalogs: bool) {
         if (0.0..=MAX_WALL_CLOCK_MS).contains(&self.epoch_ms)
             && self.utc_offset_minutes.abs() <= MAX_UTC_OFFSET_MINUTES
         {
@@ -62,7 +62,9 @@ impl WallClockSample {
             facts.time_zone.clone_from(&self.time_zone);
         }
         let locale = normalize_locale_tag(&self.locale);
-        if let Some(loc) = &locale {
+        if catalogs {
+            facts.locale.clone_from(&self.locale);
+        } else if let Some(loc) = &locale {
             facts.locale.clone_from(loc);
             facts.resolved_locale.clone_from(loc);
         }
@@ -119,10 +121,11 @@ pub(crate) fn launch_facts(
     let Some(sample) = sample else { return facts };
     let clock = exact_origin_state::time::reads_wall_clock(engine.plan());
     let version = exact_core_plan::host_facts::reads_bundle_version(engine.plan());
+    let catalogs = engine.has_catalogs();
     if clock || version {
         engine.update_host_facts(|dst| {
             if clock {
-                sample.apply(dst, 0.0);
+                sample.apply(dst, 0.0, catalogs);
                 copy_wall_clock_facts(&mut facts, dst);
             }
             if let Some((name, code)) = sample.installed_version.as_ref().filter(|_| version) {
@@ -154,7 +157,17 @@ impl Session {
         #[cfg(not(any(not(exact_core_product), exact_clock)))]
         let elapsed_ms = 0.0;
         let mut candidate = self.wall_clock.clone();
-        sample.apply(&mut candidate, elapsed_ms);
+        let catalogs = self.engine.has_catalogs();
+        sample.apply(&mut candidate, elapsed_ms, catalogs);
+        if catalogs && candidate.locale != self.wall_clock.locale {
+            let key =
+                |facts: &HostFacts| self.engine.plan().resolve_locale(facts.locale.split(','));
+            if candidate.locale.split(',').next() == self.wall_clock.locale.split(',').next()
+                && key(&candidate) == key(&self.wall_clock)
+            {
+                candidate.locale.clone_from(&self.wall_clock.locale);
+            }
+        }
         if candidate == self.wall_clock {
             return false;
         }

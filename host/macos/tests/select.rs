@@ -835,6 +835,7 @@ fn wall_clock_follows_the_resource_even_without_a_timer() {
                 assert_eq!(links.contains(event), enabled);
             }
             assert_eq!(links.contains("observeWallClock(host)"), enabled);
+            assert!(!links.contains("currentLocaleDidChangeNotification"));
             for path in [None, Some("links.rs")] {
                 let recipe = exact_apple_tool::build::core_archive_recipe(
                     "target",

@@ -498,6 +498,11 @@ impl Collecting {
         self.engine.read_live_now().unwrap_or_else(|| self.now_ms())
     }
 
+    pub fn refresh_languages(&mut self, sample: fn() -> String) -> Result<(), String> {
+        self.turn(|engine| engine.refresh_languages(sample))
+            .map_err(Into::into)
+    }
+
     /// Publish one desktop wall sample without changing the elapsed clock or launch seed.
     pub fn refresh_wall_clock(&mut self, sample: &time::WallSample) -> Verdict {
         self.turn(|engine| {

@@ -94,6 +94,7 @@ impl Default for DeliveryFacts {
 pub struct HostFacts {
     pub epoch_at_zero: f64,
     pub utc_offset: f64,
+    /// A host may supply comma-separated language tags. The session retains the primary tag.
     pub locale: String,
     pub format_locale: String,
     pub resolved_locale: String,

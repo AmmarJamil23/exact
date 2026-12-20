@@ -3,6 +3,8 @@ package exact.android
 import java.util.Locale
 import java.util.TimeZone
 
+internal const val CATALOGS = true
+
 /**
  * JVM test suite for `ExactWallClock` time zone offset conversion, broadcast extra resolution,
  * and BCP 47 locale normalization (`LLP 1027.000.000`).
@@ -104,7 +106,7 @@ object WallClockTest {
         val sg = ExactWallClock.sample(
             epochMs = WINTER_EPOCH_MS,
             timeZone = TimeZone.getTimeZone("Asia/Singapore"),
-            displayLocale = Locale.forLanguageTag("en-SG"),
+            languages = "en-SG",
             formatLocale = Locale.forLanguageTag("en-SG"),
         )
         requireHybridEquals(WINTER_EPOCH_MS.toDouble(), sg.epochMs, "Singapore epochMs")
@@ -116,12 +118,12 @@ object WallClockTest {
         val split = ExactWallClock.sample(
             epochMs = WINTER_EPOCH_MS,
             timeZone = TimeZone.getTimeZone("America/St_Johns"),
-            displayLocale = Locale.forLanguageTag("en-CA"),
+            languages = "de-DE,ja-JP",
             formatLocale = Locale.forLanguageTag("fr-CA"),
         )
         requireHybridEquals(-210.0, split.utcOffsetMinutes, "St_Johns utcOffsetMinutes")
         requireHybridEquals("America/St_Johns", split.timeZone, "St_Johns timeZone")
-        requireHybridEquals("en-CA", split.locale, "St_Johns display locale")
+        requireHybridEquals("de-DE,ja-JP", split.locale, "ordered display languages")
         requireHybridEquals("fr-CA", split.formatLocale, "St_Johns format locale")
     }
 }

@@ -214,7 +214,10 @@ pub(super) fn command(
     (catalogue, piece): (&str, &str),
     (probe, selected, timer): (bool, OriginArchive, bool),
 ) -> Result<(std::process::Command, Vec<String>)> {
-    if !matches!((catalogue, piece), ("rust", "shown" | "inputs")) {
+    if !matches!(
+        (catalogue, piece),
+        ("rust" | "rust-native", "shown" | "inputs")
+    ) {
         return Err(format!(
             "origin qualification needs the shown or inputs Rust archive, but this plan selects {catalogue}/{piece}"
         )
@@ -226,6 +229,9 @@ pub(super) fn command(
         .to_str()
         .ok_or("the origin output path is not UTF-8")?;
     let mut args = rust_archive_in(target, directory, "exact-apple-origin");
+    let mut flags = Vec::new();
+    catalogue_flags(&mut flags, catalogue, false);
+    push_rustflags(&mut args, &flags);
     if probe {
         args.extend(strings(&["--features", "startup-probe"]));
     }

@@ -92,7 +92,8 @@ fn standalone_wall_clock_matches_the_first_elapsed_reading() {
             session
         };
         let after = unix_ms();
-        let engine = &session.engine().unwrap().engine;
+        let engine = &mut session.engine().unwrap().engine;
+        engine.refresh_languages(|| panic!("no catalogs")).unwrap();
         let Some(Value::Record(wall)) = engine.resource_by_name("wall") else {
             panic!("exactTime must settle at boot");
         };
@@ -1388,7 +1389,7 @@ fn translations_use_the_device_place_without_exact_time() {
         Session::boot::<false>(&plan.encode(), 1, 390., 700., 17., Box::new(Measured)).unwrap();
     let loaded = session.engine().unwrap();
     loaded.engine.set_wall_clock(|facts| {
-        core_product::clock_place::apply(facts, "UTC", "fr_CA");
+        facts.locale = "de-DE,fr-CA".into();
         Ok((0., 0.))
     });
     loaded.open("/").unwrap();
@@ -1397,11 +1398,7 @@ fn translations_use_the_device_place_without_exact_time() {
         "Sans paramètres"
     );
     let engine = &mut session.engine().unwrap().engine;
-    engine.set_wall_clock(|facts| {
-        core_product::clock_place::apply(facts, "UTC", "en_US");
-        Ok((0., 0.))
-    });
-    engine.refresh_wall_clock().unwrap();
+    engine.refresh_languages(|| "de-DE,en".into()).unwrap();
     assert!(session.run(), "{}", session.error);
     assert_eq!(
         String::from_utf8_lossy(&presented(&mut session).utf8),

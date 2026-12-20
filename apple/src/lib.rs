@@ -983,6 +983,11 @@ mod core_product;
 use core_product as exact_engine_selected;
 #[cfg(all(target_os = "macos", not(exact_core_product)))]
 pub use core_product::clock_place::device as device_place;
+#[cfg(all(
+    target_vendor = "apple",
+    any(exact_wall_clock, not(exact_core_product))
+))]
+pub use core_product::clock_place::languages;
 #[cfg(exact_apple_canvas)]
 #[path = "../canvas/session.rs"]
 pub mod canvas;

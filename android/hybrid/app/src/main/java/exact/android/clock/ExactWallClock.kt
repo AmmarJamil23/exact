@@ -26,7 +26,7 @@ internal fun createWithWallClock(
     window: WindowSample, measurer: TextMeasurer, waker: AuthFenceWaker, context: Context?,
 ): Long {
     if (ROOT_SETTINGS) check(sharedApp != 0L) { "Persisted state requires a shared Android app session" }
-    val clock = ExactWallClock.sample()
+    val clock = ExactWallClock.sample(context = context)
     val version = context?.let { installedVersion(it) }
     val created = WallClockNative.create(
         plan, sharedApp, sid, primary, rooted, initialUrl, savedNav, kept, ibc,
@@ -97,6 +97,7 @@ internal class ExactWallClock(
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
             addAction(Intent.ACTION_TIME_CHANGED)
+            if (CATALOGS) addAction(Intent.ACTION_LOCALE_CHANGED)
         }
         if (Build.VERSION.SDK_INT >= 33) {
             context.registerReceiver(r, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -137,7 +138,7 @@ internal class ExactWallClock(
             if (destroyed || owner.isClosed()) return@post
             val h = handleProvider()
             if (h == 0L) return@post
-            val snapshot = sample(timeZone = resolveTimeZone(overrideZoneId))
+            val snapshot = sample(timeZone = resolveTimeZone(overrideZoneId), context = context)
             if (snapshot.refresh(h, elapsedMs())) onChanged()
         }
     }
@@ -181,13 +182,16 @@ internal class ExactWallClock(
         fun sample(
             epochMs: Long = System.currentTimeMillis(),
             timeZone: TimeZone = TimeZone.getDefault(),
-            displayLocale: Locale = Locale.getDefault(Locale.Category.DISPLAY),
+            context: Context? = null,
+            languages: String = if (CATALOGS && context != null) {
+                context.resources.configuration.locales.toLanguageTags()
+            } else normalizeLanguageTag(Locale.getDefault(Locale.Category.DISPLAY)),
             formatLocale: Locale = Locale.getDefault(Locale.Category.FORMAT),
         ): WallClockSnapshot = WallClockSnapshot(
             epochMs = epochMs.toDouble(),
             utcOffsetMinutes = offsetMinutes(timeZone, epochMs),
             timeZone = timeZone.id ?: "",
-            locale = normalizeLanguageTag(displayLocale),
+            locale = languages,
             formatLocale = normalizeLanguageTag(formatLocale),
         )
     }

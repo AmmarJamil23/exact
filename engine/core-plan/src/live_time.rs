@@ -215,7 +215,11 @@ impl TimeContext {
         Self {
             epoch_at_zero: facts.epoch_at_zero,
             utc_offset: facts.utc_offset,
-            locale: facts.locale.clone(),
+            locale: if crate::CATALOGS {
+                facts.locale.split(',').next().unwrap_or_default().into()
+            } else {
+                facts.locale.clone()
+            },
             time_zone: facts.time_zone.clone(),
         }
     }

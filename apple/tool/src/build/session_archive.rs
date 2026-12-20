@@ -13,6 +13,7 @@ pub(super) struct SessionArchive {
     pub grouped_rows: bool,
     pub key_routes: bool,
     pub wall_clock: bool,
+    pub catalogs: bool,
     pub markdown_runs: bool,
     pub bundle_version: bool,
     pub development: bool,
@@ -55,6 +56,7 @@ impl SessionArchive {
             markdown_runs: crate::selection::markdown_labels(plan),
             bundle_version: exact_core_plan::host_facts::reads_bundle_version(plan),
             wall_clock: exact_origin_state::time::reads_wall_clock(plan),
+            catalogs: plan.locale.is_some(),
         };
         (archive != Self::default()).then_some(archive)
     }
@@ -92,6 +94,11 @@ impl SessionArchive {
                 "exact_bundle_version",
             ),
             (self.wall_clock, "-wall-clock", "exact_wall_clock"),
+            (
+                self.wall_clock && !self.catalogs,
+                "-no-catalogs",
+                "exact_no_catalogs",
+            ),
         ] {
             if needed {
                 dir.push_str(suffix);

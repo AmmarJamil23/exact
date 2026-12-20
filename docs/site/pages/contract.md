@@ -878,7 +878,7 @@ The middle line shows “Today” because `formatDay` compares `shown` with itse
 
 ### Translated text
 
-On iOS, Android, macOS and Linux, Exact uses the host's locale at launch to choose a table of strings for `t`. None of the five `exact check` targets, including the web, accepts `setLocale` to switch languages while the app runs.
+On iOS, Android and macOS, Exact tries each preferred language in order at launch and when languages change. The first matching table supplies the text for `t`. Linux uses the host locale at launch. The browser clock uses the browser’s language list. No target accepts `setLocale`.
 
 Put one flat JSON object per locale in `strings/<locale>.json` next to `app.contract`. The first argument to `t` is the key. Named arguments fill placeholders such as `{name}`.
 
@@ -900,7 +900,9 @@ component App:
     text(t("greeting", name="Exact"))
 ```
 
-When the host reports `de-AT`, Exact tries `de-AT` and then `de`, so the app shows “Hallo, Exact”. For `en-US` it shows “Hello, Exact”. On macOS, a bundle that lists only English can report an English locale even when the user prefers German.
+When the host reports `de-AT`, Exact tries `de-AT` and then `de`, so the app shows “Hallo, Exact”. For `en-US` it shows “Hello, Exact”. With `de-DE` ahead of `ja-JP`, an app that offers only `en`, `ja` and `zh-Hans` selects `ja`.
+
+If your server supplies translations, put `{}` in each of `strings/en.json`, `strings/ja.json` and `strings/zh-Hans.json` beside `app.contract`. These give you three selectable names with zero messages. Declare `resource clock = exactTime()` and send `clock.resolvedLocale` to the server. Without catalogs, send `clock.locale` for the primary device tag and let the server choose. The `locales` list in `app.json` is planned for 1.0.
 
 If no table matches or the chosen table lacks a key, Exact uses the base text. The base is `en` unless `app.json` names another with `"strings": { "base": "de" }`. The compiler checks each `t` call against the base table. It rejects translations that add an unknown key (`strings-unknown-key`) or placeholder (`strings-placeholder`).
 

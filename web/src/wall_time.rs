@@ -6,6 +6,10 @@ use crate::{
 use exact_plan::{Opcode, ResourcesRow, TypeKind};
 use std::collections::BTreeSet;
 
+#[cfg(test)]
+#[path = "locale_tests.rs"]
+mod regressions_tests;
+
 pub(crate) const SOURCE: &str = "exactTime";
 
 fn field_names<'a>(plan: &'a Plan, row: &ResourcesRow) -> impl Iterator<Item = &'a str> {
@@ -188,7 +192,22 @@ pub(crate) fn sample(plan: &Plan) -> String {
             .map(|row| quote(plan.str(row.name)))
             .collect::<Vec<_>>()
             .join(",");
-        js.push_str(&format!("const tags=[{tags}];let requested=navigator.language.toLowerCase(),resolved;while(requested){{resolved=tags.find(tag=>tag.toLowerCase()===requested);if(resolved)break;const end=requested.lastIndexOf('-');if(end<0)break;requested=requested.slice(0,end);}}"));
+        js.push_str(&format!("const tags=[{tags}];"));
+        js.push_str(
+            r#"let resolved;
+for(const language of navigator.languages){
+    if(!/^[a-z]{2,8}(-[a-z0-9]{2,8})*(-[a-wy-z0-9](-[a-z0-9]{2,8})+)*(-x(-[a-z0-9]{1,8})+)?$/i.test(language))continue;
+    const parts=language.toLowerCase().split("-");
+    while(parts.length){
+        const tag=parts.join("-");
+        resolved=tags.find(name=>name.toLowerCase()===tag);
+        if(resolved)break;
+        parts.pop();
+        if(parts.at(-1)?.length===1)parts.pop();
+    }
+    if(resolved)break;
+}"#,
+        );
         "resolved??tags[0]"
     } else {
         "''"

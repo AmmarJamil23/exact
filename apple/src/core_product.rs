@@ -324,7 +324,7 @@ pub const PAGE_LINKED: bool = match LINKS.data {
 mod local;
 
 #[cfg(any(exact_wall_clock, all(test, unix)))]
-fn wall_clock(
+fn wall_clock<const CATALOGS: bool>(
     facts: &mut exact_core_plan::host_facts::HostFacts,
 ) -> Result<(f64, f64), &'static str> {
     let mut now = core::mem::MaybeUninit::<libc::timespec>::uninit();
@@ -343,6 +343,9 @@ fn wall_clock(
     {
         let (zone, locale) = clock_place::device();
         clock_place::apply(facts, &zone, &locale);
+        if CATALOGS {
+            facts.locale = clock_place::languages();
+        }
     }
     #[cfg(not(target_vendor = "apple"))]
     let _ = facts;
@@ -351,7 +354,7 @@ fn wall_clock(
 
 #[cfg(any(
     all(exact_wall_clock, target_vendor = "apple"),
-    all(target_os = "macos", not(exact_core_product)),
+    all(target_vendor = "apple", not(exact_core_product)),
     all(test, unix)
 ))]
 #[path = "clock_place.rs"]
@@ -382,7 +385,11 @@ fn set_bundle_version(
 
 fn prepare_apple(engine: &mut Interim) {
     #[cfg(any(exact_wall_clock, all(test, unix)))]
-    engine.set_wall_clock(wall_clock);
+    engine.set_wall_clock(if engine.has_catalogs() {
+        wall_clock::<true>
+    } else {
+        wall_clock::<false>
+    });
     engine.set_native_button_sizing(true);
     // A newly constructed window is not key yet. Seed before the first open, including
     // secondary windows that run their launch actions inside the constructor.
@@ -390,6 +397,21 @@ fn prepare_apple(engine: &mut Interim) {
     if PAGE_LINKED {
         engine.set_window_focus(false);
     }
+}
+
+/// # Safety
+/// The caller owns the session exclusively during this notification.
+#[cfg(all(exact_wall_clock, target_vendor = "apple", not(exact_apple_canvas)))]
+#[no_mangle]
+pub unsafe extern "C" fn exact_session_refresh_languages(raw: *mut core::ffi::c_void) -> bool {
+    let session = &mut *raw.cast::<crate::Session>();
+    let settle = session.settler();
+    let result = session.engine().and_then(|loaded| {
+        loaded.engine.refresh_languages(clock_place::languages)?;
+        settle(loaded);
+        Ok(())
+    });
+    session.record(result)
 }
 
 /// # Safety

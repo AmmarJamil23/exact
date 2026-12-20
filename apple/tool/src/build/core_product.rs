@@ -76,6 +76,7 @@ pub(super) struct Selected {
     switch_control: bool,
     pub(super) grouped_rows: bool,
     wall_clock: bool,
+    catalogs: bool,
     markdown_runs: bool,
     bundle_version: bool,
     pub(super) button_metrics: bool,
@@ -521,6 +522,7 @@ impl Selected {
             self.select_control = exact_core_link::plan_uses_select(plan);
             self.key_routes = crate::selection::window_keys(plan);
             self.bundle_version = exact_core_plan::host_facts::reads_bundle_version(plan);
+            self.catalogs = plan.locale.is_some();
             self.wall_clock = exact_origin_state::time::reads_wall_clock(plan);
             self.root_settings = plan.root_settings_required();
             let mut gaps = Vec::new();
@@ -677,6 +679,7 @@ impl Selected {
             switch_control: self.switch_control,
             grouped_rows: self.grouped_rows,
             wall_clock: self.wall_clock,
+            catalogs: self.catalogs,
             markdown_runs: self.markdown_runs,
             bundle_version: self.bundle_version || self.delivery_check,
             button_metrics: self.button_metrics,
@@ -768,6 +771,30 @@ fn admit(_development: bool, catalogue: &str, piece: &str) -> Result<(&'static s
             &FIX,
         )
     })
+}
+
+/// Refresh the language fields without resampling the running clock.
+pub fn link_languages(header: &mut String, swift: &mut String, prefix: &str, mac: bool) {
+    let refresh = format!("{prefix}refresh_languages");
+    *header += &format!("bool {refresh}(void *);\n");
+    let refuse = if mac { "presentRefusal" } else { "refuse" };
+    *swift += &format!(
+        r#"@MainActor func observeLanguages(_ view: SessionView) {{
+  NotificationCenter.default.addObserver(
+    view, selector: #selector(SessionView.languageChanged(_:)),
+    name: NSLocale.currentLocaleDidChangeNotification, object: nil)
+}}
+extension SessionView {{
+  @objc fileprivate nonisolated func languageChanged(_ notification: Notification) {{
+    DispatchQueue.main.async {{ [weak self] in
+      guard let self, let session else {{ return }}
+      guard {refresh}(session) else {{ return {refuse}(sessionError()) }}
+      take()
+    }}
+  }}
+}}
+"#
+    );
 }
 
 /// Bind the wall clock refresh entry to the object that owns this session's engine.
@@ -862,6 +889,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         (plan.grouped_rows, "exact_grouped_rows"),
         (plan.root_settings, "exact_root_settings"),
         (plan.wall_clock, "exact_wall_clock"),
+        (plan.wall_clock && !plan.catalogs, "exact_no_catalogs"),
         (plan.bundle_version, "exact_bundle_version"),
     ] {
         if enabled {
@@ -1058,6 +1086,7 @@ pub struct CoreArchivePlan {
     pub switch_control: bool,
     pub grouped_rows: bool,
     pub wall_clock: bool,
+    pub catalogs: bool,
     pub bundle_version: bool,
     pub button_metrics: bool,
     pub root_settings: bool,

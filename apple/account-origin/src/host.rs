@@ -262,9 +262,16 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
             user_info,
         } = launch;
         self.profile = user_info.map(|url| (config.auth.issuer.clone(), url));
+        let open = product.opener();
+        #[cfg(target_vendor = "apple")]
+        let open: exact_auth_door::Opener = std::rc::Rc::new(move |selection, launched| {
+            let mut engine = open(selection, launched)?;
+            engine.refresh_languages(exact_apple_session::languages)?;
+            Ok(engine)
+        });
         let opened = store
             .backend()
-            .trying(|| AccountDoor::launch_in(config, product, store, directories, wake));
+            .trying(|| AccountDoor::open_in(config, store, directories, open, wake));
         match opened {
             Ok(door) => self.door = Some(door),
             Err(why) => self.failure = Some(why),

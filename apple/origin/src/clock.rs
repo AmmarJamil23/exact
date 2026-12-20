@@ -29,13 +29,6 @@ fn seed_wall(
     }
     let (date, elapsed) = sample();
     launch.time = Some(wall_time(date, launch.clock.unwrap_or(0.) + elapsed)?);
-    #[cfg(target_os = "macos")]
-    launch
-        .place
-        .get_or_insert_with(|| exact_origin_state::time::Place {
-            time_zone: exact_apple_session::device_place().0,
-            ..Default::default()
-        });
     Ok(())
 }
 
@@ -56,6 +49,19 @@ pub(super) fn refresh_wall(
 }
 
 pub(super) fn open_location(engine: &mut Collecting, url: &str) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    if !engine.is_open() && exact_origin_state::time::launch_place().is_none() {
+        // A synthetic Place for the zone would overwrite the sampled languages.
+        let time = exact_origin_state::time::launch_time();
+        if time != WallTime::default() {
+            let zone = exact_apple_session::device_place().0;
+            if engine.refresh_wall_clock(&exact_origin_state::time::WallSample { time, zone })
+                != Verdict::Accepted
+            {
+                return Err("could not sample the collection time zone".into());
+            }
+        }
+    }
     engine
         .open(url)
         .map_err(|error| format!("unknown location {url}: {error:?}; open exact3:///"))

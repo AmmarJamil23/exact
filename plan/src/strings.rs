@@ -158,14 +158,43 @@ pub fn format_tag(table: &str, format_locale: &str) -> String {
     }
 }
 
+// Check the host tag shape before truncation, so "ja-u" cannot match "ja".
+fn preference(tag: &str) -> bool {
+    let mut parts = tag.split('-').peekable();
+    let language = parts.next().unwrap_or_default();
+    if !(2..=8).contains(&language.len()) || !language.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    let mut private = false;
+    while let Some(part) = parts.next() {
+        if !(1..=8).contains(&part.len()) || !part.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return false;
+        }
+        if !private && part.len() == 1 {
+            private = part.eq_ignore_ascii_case("x");
+            if parts.peek().is_none_or(|next| !private && next.len() == 1) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 impl Plan {
-    /// The table the viewer's `requested` locale (BCP 47) reads: the
-    /// longest subtag prefix a table is named for, compared without case
-    /// (RFC 4647 lookup: `zh-Hant-TW`, `zh-Hant`, `zh`), else the base.
-    /// `None` when the plan has no strings.
-    pub fn resolve_locale(&self, requested: &str) -> Option<&str> {
-        let base = self.locales.first()?;
-        let mut tag = requested;
+    /// RFC 4647 §3.4 lookup. Exhaust each preference before trying the next.
+    /// Only the complete list can fall back to the base table.
+    pub fn resolve_locale<'a>(
+        &self,
+        preferences: impl IntoIterator<Item = &'a str>,
+    ) -> Option<&str> {
+        preferences
+            .into_iter()
+            .filter(|tag| preference(tag))
+            .find_map(|tag| self.lookup(tag))
+            .or_else(|| self.locales.first().map(|row| self.str(row.name)))
+    }
+
+    fn lookup(&self, mut tag: &str) -> Option<&str> {
         loop {
             if let Some(row) = self
                 .locales
@@ -174,10 +203,12 @@ impl Plan {
             {
                 return Some(self.str(row.name));
             }
-            match tag.rfind('-') {
-                Some(end) => tag = &tag[..end],
-                None => return Some(self.str(base.name)),
-            }
+            // Remove the extension or private-use singleton with its last subtag.
+            let (prefix, _) = tag.rsplit_once('-')?;
+            tag = match prefix.rsplit_once('-') {
+                Some((rest, singleton)) if singleton.len() == 1 => rest,
+                _ => prefix,
+            };
         }
     }
 
