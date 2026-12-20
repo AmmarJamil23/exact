@@ -120,8 +120,8 @@ impl StartRefused {
             ),
             Why::Store(why) => format!("the collection `{name}` cannot open: {why}"),
             Why::Descriptor => format!(
-                "the collection `{name}` was written by another declaration of its shape, and \
-                 this build has no migration yet"
+                "Your `{name}` collection is still here. This app can’t read its format. \
+                 Try the version that last opened it."
             ),
             Why::OtherApp { app, name: stored } => format!(
                 "the rows of the collection `{name}` are the collection `{stored}` of the app \
