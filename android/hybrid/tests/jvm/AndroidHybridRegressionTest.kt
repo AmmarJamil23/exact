@@ -32,17 +32,7 @@ internal fun requireThrows(label: String, block: () -> Unit) {
     requireHybridTrue(threw) { "$label: expected fail-closed exception" }
 }
 
-/**
- * JVM regression suite covering:
- * 1. `SceneState` recycled node cleanup, strict `ENTR`/`AXVL`/UTF-8/reorder wire decoding, and
- *    gesture ancestor updates on reparenting.
- * 2. `Tier2Host.applyTail` failing closed on truncated/negative `EXGL` tails without mutating state.
- * 3. `ExactFontRegistry` font-stack fallback resolution and `ImageStore.Flight` cancellation /
- *    late-demand / non-permanent `422` backoff behavior.
- * 4. `ExactWorldHost` unattached vs closed postMessage semantics.
- * 5. Wave 3 accessibility wire decoding, modal/sheet escape across hit-testing and ripples,
- *    ARIA role/state mapping, and `LiveRegionTracker` cadence and occlusion rules.
- */
+/** Runs the full host against JVM doubles. Pass the project's keep rules as the argument. */
 object AndroidHybridRegressionTest {
     @JvmStatic
     fun main(args: Array<String>) {
@@ -84,6 +74,13 @@ object AndroidHybridRegressionTest {
         val marks = floatArrayOf(8f, 0f, 9f, 10f)
         val logical = floatArrayOf(8f, 0f, 9f, 5f, 5f)
         requireHybridEquals(3, glyphSources(1, 5, false, marks, logical)[2], "B in x\u0301Bfi")
+        val split = floatArrayOf(18f, 23f, 12f, 7f)
+        val advances = floatArrayOf(18f, 0f, 23f, 19f, 0f)
+        requireHybridEquals(listOf(1, 3, 4, 4), glyphSources(1, 5, false, split, advances).toList(), "fiBq\u0300")
+        requireHybridEquals(listOf(4, 4, 3, 1), glyphSources(1, 5, true, split.reversedArray(), advances).toList(), "RTL mark")
+        val boundary = floatArrayOf(8f, 0f, 9f, 14f)
+        val trailing = floatArrayOf(8f, 0f, 9f, 14f, 0f)
+        requireHybridEquals(1, glyphSources(0, 5, false, boundary, trailing)[1], "mark at B's edge")
         testParagraphRuns()
         testSingleLineStyleChanges()
         testLabelInsets()

@@ -10,31 +10,31 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 
-// PositionedGlyphs omits source indices. Accept the UTF-16 advances only
-// when each moving unit matches a glyph in visual order. A ligature and a
-// combining mark can cancel in the count alone.
+// A mark can split one unit's advance across several glyphs. Accept
+// only runs whose glyph advances reproduce every moving unit exactly.
 internal fun glyphSources(
     start: Int, length: Int, rtl: Boolean, glyphs: FloatArray, units: FloatArray?,
 ): IntArray {
     val count = glyphs.size
     val sources = IntArray(count)
-    if (units != null && units.count { it > 0f } == count) {
-        var n = 0
-        for (unit in units.indices) {
-            if (units[unit] <= 0f) continue
-            val i = if (rtl) count - 1 - n else n
-            if (glyphs[i] != units[unit]) break
-            sources[i] = start + unit
-            n++
+    fun estimate(): IntArray {
+        for (i in sources.indices) {
+            val offset = (i.toLong() * length / count).toInt()
+            sources[i] = start + if (rtl) length - 1 - offset else offset
         }
-        if (n == count) return sources
+        return sources
     }
-    // Ligatures and multi-glyph clusters still need an estimate.
-    for (i in sources.indices) {
-        val offset = (i.toLong() * length / count).toInt()
-        sources[i] = start + if (rtl) length - 1 - offset else offset
+    if (units == null) return estimate()
+    var i = 0
+    for (unit in if (rtl) units.indices.reversed() else units.indices) {
+        var remaining = units[unit]
+        while (i < count && remaining > 0f && glyphs[i] > 0f) {
+            sources[i] = start + unit
+            remaining -= glyphs[i++]
+        }
+        if (remaining != 0f) return estimate()
     }
-    return sources
+    return if (i == count) sources else estimate()
 }
 
 /** Session-owned shaping bridge for exact-text-android (LLP 1186.003). */
