@@ -1058,50 +1058,49 @@ test('private Windows tests share input reads across sessions and reloads only w
   }
 });
 
-test('packaged native freshness rejects changed source, copied binary bytes and shaders', () => {
+test('packaged native freshness rejects changed sources, binaries and static files', () => {
   const root=mkdtempSync(resolve(tmpdir(),'exact-package-receipt-'));
   // Cargo's executable is the crate's; the package names it for the app, as Visual Studio would.
   const app={id:'com.exact.game',displayName:'Game: Two',crate:()=>'game-windows'};
-  const receipt=resolve(root,'build.json'), source=resolve(root,'source.rs'), built=resolve(root,'cargo/game-windows.exe'), binary=resolve(root,'Game- Two.exe'), gpu=resolve(root,'game.dll');
+  const receipt=resolve(root,'build.json'), copy=resolve(root,'compat.json'), source=resolve(root,'source.rs'), built=resolve(root,'cargo/game-windows.exe'), binary=resolve(root,'Game- Two.exe'), gpu=resolve(root,'game.dll');
   const digest=path=>createHash('sha256').update(readFileSync(path)).digest('hex');
+  const hashes = new Map(), changes = () => packagedBuildChanges(receipt, root, app, { hashes });
   try {
-    expect(packagedBuildChanges(receipt,root,app)).toEqual(['missing compiler build receipt']);
+    expect(changes()).toEqual(['missing compiler build receipt']);
     mkdirSync(resolve(root,'cargo')); writeFileSync(built,'exe');
     for(const path of [source,binary,gpu]) writeFileSync(path,path===binary?'exe':path);
-    const build={version:1,binary:{inputs:[{path:source,name:'source',sha256:digest(source)}],missing:[],directories:[]},products:[built,gpu].map(path=>({path,sha256:digest(path)}))};
+    const build={version:1,trust:'development',binary:{inputs:[{path:source,name:'source',sha256:digest(source)}],missing:[],directories:[]},products:[built,gpu].map(path=>({path,sha256:digest(path)}))};
     writeFileSync(receipt,JSON.stringify(build));
-    expect(packagedBuildChanges(receipt,root,app)).toEqual(['invalid compiler build receipt']);
+    expect(changes()).toEqual(['invalid compiler build receipt']);
     build.sourceInputs=bakeSourceInputs({dir:root,manifest:{}},[],[root]);
-    const name = 'shaders/fog.wgsl', shader = resolve(root, name), copy = resolve(root, 'compat.json');
-    mkdirSync(resolve(root, 'shaders'));
-    writeFileSync(shader, 'shader');
-    build.compat = { inputs: { platform: 'windows' }, embedded: { assets: [{ name, bytes: 6, sha256: digest(shader) }] } };
-    writeFileSync(copy, JSON.stringify(build.compat));
-    const web = resolve(root, 'exact_web.dll'), runtime = resolve(root, 'vcruntime140.DLL');
-    for (const path of [web, runtime]) writeFileSync(path, 'dll');
-    writePackagedReceipt(app, build, root, [web, runtime].map(path => ({ path, sha256: digest(path) })));
-    build.trust = 'development';
-    const hashes = new Map();
-    writeFileSync(receipt, JSON.stringify(build));
-    for (const path of [web, runtime]) {
-      writeFileSync(path, 'bad');
-      expect(packagedBuildChanges(receipt, root, app, { hashes })).toEqual([path]);
-      writeFileSync(path, 'dll');
+    const files = ['shaders/fog.wgsl', 'assets/icon@2x.png', 'deck/sub/index.html'];
+    const libraries = ['exact_web.dll', 'vcruntime140.DLL'].map(name => resolve(root, name));
+    const paths = [...libraries, ...files.map(name => resolve(root, name))];
+    for (const path of paths) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, 'copy');
     }
-    expect(packagedBuildChanges(receipt, root, app, { hashes })).toEqual([]);
-    writeFileSync(shader, 'edited');
-    expect(packagedBuildChanges(receipt, root, app, { hashes })).toEqual([shader]);
-    rmSync(copy);
-    expect(packagedBuildChanges(receipt, root, app, { hashes })).toEqual([shader]);
-    rmSync(shader);
-    expect(packagedBuildChanges(receipt, root, app, { hashes })).toEqual([shader]);
-    writeFileSync(shader, 'shader');
-    writeFileSync(source,'changed'); expect(packagedBuildChanges(receipt,root,app)).toEqual(['source']);
-    writeFileSync(source,source); writeFileSync(gpu,'changed'); expect(packagedBuildChanges(receipt,root,app)).toEqual([gpu]);
-    rmSync(binary); expect(packagedBuildChanges(receipt,root,app)).toEqual([binary,gpu]);
+    const assets = files.map(name => ({ name, bytes: 4, sha256: digest(resolve(root, name)) }));
+    build.compat = { inputs: { platform: 'windows' }, embedded: { assets } };
+    writePackagedReceipt(app, build, root, libraries.map(path => ({ path, sha256: digest(path) })));
+    writeFileSync(receipt, JSON.stringify(build));
+    expect(changes()).toEqual([]);
+    for (const path of paths) {
+      writeFileSync(copy, JSON.stringify(build.compat));
+      writeFileSync(path, 'edit');
+      expect(changes()).toEqual([path]);
+      rmSync(copy);
+      expect(changes()).toEqual([path]);
+      rmSync(path);
+      expect(changes()).toEqual([path]);
+      writeFileSync(path, 'copy');
+    }
+    writeFileSync(source,'changed'); expect(changes()).toEqual(['source']);
+    writeFileSync(source,source); writeFileSync(gpu,'changed'); expect(changes()).toEqual([gpu]);
+    rmSync(binary); expect(changes()).toEqual([binary,gpu]);
     delete build.compat.embedded;
     writeFileSync(receipt, JSON.stringify(build));
-    expect(packagedBuildChanges(receipt, root, app, { hashes })).toEqual(['invalid compiler build receipt']);
+    expect(changes()).toEqual(['invalid compiler build receipt']);
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
 

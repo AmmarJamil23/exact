@@ -436,8 +436,7 @@ export function bakeSourceInputs(app, paths, outputs) {
 
 // An editor can restore the modification time after a same-size write.
 // Reuse a digest only while the file identity and change time also match.
-export function inputDigest(path, hashes) {
-  const info = statSync(path, { bigint: !!hashes });
+export function inputDigest(path, hashes, info = statSync(path, { bigint: !!hashes })) {
   if (!info.isFile()) throw new Error(`expected a file at ${path}`);
   if (!hashes || !info.ino || !info.ctimeNs) return sha256(path);
   const identity = inputIdentity(info), prior = hashes.get(path);

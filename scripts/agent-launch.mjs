@@ -871,26 +871,27 @@ export function depInfoChanges(bin, app = null) {
   return [...new Set([...newer, ...replaced, ...sourceInputChanges(sources).map(shown)])];
 }
 
-/** A packaged Windows app keeps compiler provenance in the private bake cache.
- * Require both unchanged source inputs and the exact copied executable/DLLs. */
+/** Compare the Windows package and its sources with the private compiler receipt. */
 export function packagedBuildChanges(receipt, directory, app, { launch, hashes, packaged = readPackagedBuild(directory), exe = executableName(app) + '.exe' } = {}) {
   if (!existsSync(receipt)) return ['missing compiler build receipt'];
   const build = JSON.parse(readFileSync(receipt, 'utf8'));
   const assets = build.compat?.embedded?.assets;
   if (build.version !== 1 || !Array.isArray(assets) || !build.binary?.inputs || !build.sourceInputs?.inputs || !build.sourceInputs.inventory || !build.sourceInputs.outputs || !build.products?.length) return ['invalid compiler build receipt'];
-  const changed = pendingBuildInputs(build, { includeSources: true, launch, hashes: build.trust === 'development' ? hashes : undefined });
+  if (build.trust !== 'development') hashes = undefined;
+  const changed = pendingBuildInputs(build, { includeSources: true, launch, hashes });
   if (!exe.endsWith('.exe') || !build.products.some(p => windowsFile(app, p.path) === exe)) changed.push('receipt has no executable');
   // The package alone records the web view and runtime DLLs.
   const products = packaged?.products ?? [];
   if (!products.some(p => p.path === exe) || (carriesWebView(build) && !products.some(p => p.path === 'exact_web.dll'))) changed.push('incomplete Windows package receipt');
   changed.push(...new Set(packagedProductChanges(packagedProducts(build, products), directory, app)));
-  // A partial copy can lose both a shader and the packaged compat.json that lists it.
-  for (const asset of assets) {
-    if (!/^shaders\/[A-Za-z_][A-Za-z0-9_]*\.wgsl$/.test(asset.name)) continue;
-    const path = resolve(directory, asset.name);
+  // Only these three trees are copied beside the executable. A partial copy may lose compat.json too.
+  for (const { name, bytes, sha256 } of assets) {
+    if (!/^(assets|deck|shaders)\//.test(name)) continue;
+    const path = resolve(directory, name);
+    if (slashRelative(directory, path) !== name) return ['invalid compiler build receipt'];
     try {
-      const bytes = readFileSync(path);
-      if (bytes.length !== asset.bytes || createHash('sha256').update(bytes).digest('hex') !== asset.sha256) changed.push(path);
+      const info = statSync(path, { bigint: !!hashes });
+      if (Number(info.size) !== bytes || inputDigest(path, hashes, info) !== sha256) changed.push(path);
     } catch { changed.push(path); }
   }
   return changed;
