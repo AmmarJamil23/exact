@@ -8,27 +8,25 @@ use exact_motion::gesture::{
 use exact_motion::{Change, Engine, Property, Value};
 
 fn seed_all(engine: &mut Engine, node: u64, height: Option<f64>) {
-    for (p, v) in [
-        (Property::Translate, Value::new(0.0, 0.0)),
-        (Property::Scale, Value::new(1.0, 0.0)),
-        (Property::Rotate, Value::new(0.0, 0.0)),
-        (Property::Opacity, Value::new(1.0, 0.0)),
-    ] {
+    seed_offset(engine, node, height, Value::ZERO);
+}
+
+fn seed_offset(engine: &mut Engine, node: u64, height: Option<f64>, offset: Value) {
+    let slots = [
+        (Property::Translate, offset),
+        (Property::Scale, Value::scalar(1.)),
+        (Property::Rotate, Value::ZERO),
+        (Property::Opacity, Value::scalar(1.)),
+    ];
+    for (property, value) in slots
+        .into_iter()
+        .chain(height.map(|h| (Property::Height, Value::scalar(h))))
+    {
         engine
             .observe(Change {
                 node,
-                property: p,
-                value: v,
-                velocity: None,
-            })
-            .unwrap();
-    }
-    if let Some(h) = height {
-        engine
-            .observe(Change {
-                node,
-                property: Property::Height,
-                value: Value::scalar(h),
+                property,
+                value,
                 velocity: None,
             })
             .unwrap();
@@ -90,113 +88,42 @@ fn seeded_gesture_commit_projection_and_cancel_refusal() {
     seed_all(&mut engine, 1, None);
     rt.register_dsl(1, "swipe(both, knee=64)").unwrap();
 
-    // Drag left past knee (-80), dwell 120ms so velocity ~= 0, then release -> SwipeLeft!
-    rt.step_down(
-        PointerSample::new(1, PointerPhase::Down, 200.0, 50.0, 0.0),
-        &[1],
-        &mut engine,
-    )
-    .unwrap();
-    rt.step(
-        PointerSample::new(1, PointerPhase::Move, 180.0, 50.0, 0.01),
-        &mut engine,
-    )
-    .unwrap();
-    rt.step(
-        PointerSample::new(1, PointerPhase::Move, 110.0, 50.0, 0.04),
-        &mut engine,
-    )
-    .unwrap();
-    let evs = rt
-        .step(
-            PointerSample::new(1, PointerPhase::Up, 110.0, 50.0, 0.20),
-            &mut engine,
-        )
-        .unwrap();
-    let cs = commits(&evs);
+    use PointerPhase::{Cancel, Down, Move, Up};
+    let mut drag = |trace: &[_]| contact_trace(&mut rt, &mut engine, 1, trace).0;
+    let cs = drag(&[
+        (1, Down, 200., 50., 0.),
+        (1, Move, 180., 50., 0.01),
+        (1, Move, 110., 50., 0.04),
+        (1, Up, 110., 50., 0.20),
+    ]);
     assert_eq!(cs.len(), 1);
     assert_eq!(cs[0].node, 1);
     assert_eq!(cs[0].kind, GestureCommitKind::SwipeLeft);
     assert_eq!(cs[0].wire_id(), COMMIT_WIRE_SWIPE_LEFT);
     assert_eq!(cs[0].format_payload(), "");
 
-    // Sub-knee release -> ZERO commits!
-    rt.step_down(
-        PointerSample::new(2, PointerPhase::Down, 200.0, 50.0, 0.50),
-        &[1],
-        &mut engine,
-    )
-    .unwrap();
-    rt.step(
-        PointerSample::new(2, PointerPhase::Move, 210.0, 50.0, 0.51),
-        &mut engine,
-    )
-    .unwrap();
-    rt.step(
-        PointerSample::new(2, PointerPhase::Move, 235.0, 50.0, 0.52),
-        &mut engine,
-    )
-    .unwrap();
-    let sub = rt
-        .step(
-            PointerSample::new(2, PointerPhase::Up, 235.0, 50.0, 0.54),
-            &mut engine,
-        )
-        .unwrap();
-    assert!(commits(&sub).is_empty(), "sub-knee swipe must never commit");
+    let sub = drag(&[
+        (2, Down, 200., 50., 0.50),
+        (2, Move, 210., 50., 0.51),
+        (2, Move, 235., 50., 0.52),
+        (2, Up, 235., 50., 0.54),
+    ]);
+    assert!(sub.is_empty(), "sub-knee swipe must never commit");
 
-    // Cancel past knee -> ZERO commits!
-    rt.step_down(
-        PointerSample::new(3, PointerPhase::Down, 200.0, 50.0, 1.00),
-        &[1],
-        &mut engine,
-    )
-    .unwrap();
-    rt.step(
-        PointerSample::new(3, PointerPhase::Move, 212.0, 50.0, 1.01),
-        &mut engine,
-    )
-    .unwrap();
-    rt.step(
-        PointerSample::new(3, PointerPhase::Move, 320.0, 50.0, 1.03),
-        &mut engine,
-    )
-    .unwrap();
-    let cancelled = rt
-        .step(
-            PointerSample::new(3, PointerPhase::Cancel, 320.0, 50.0, 1.05),
-            &mut engine,
-        )
-        .unwrap();
-    assert!(
-        commits(&cancelled).is_empty(),
-        "Cancel must never emit GestureCommit"
-    );
+    let cancelled = drag(&[
+        (3, Down, 200., 50., 1.00),
+        (3, Move, 212., 50., 1.01),
+        (3, Move, 320., 50., 1.03),
+        (3, Cancel, 320., 50., 1.05),
+    ]);
+    assert!(cancelled.is_empty(), "Cancel must never emit GestureCommit");
 
-    // Swipe right past knee -> SwipeRight!
-    rt.step_down(
-        PointerSample::new(4, PointerPhase::Down, 200.0, 50.0, 1.50),
-        &[1],
-        &mut engine,
-    )
-    .unwrap();
-    rt.step(
-        PointerSample::new(4, PointerPhase::Move, 212.0, 50.0, 1.51),
-        &mut engine,
-    )
-    .unwrap();
-    rt.step(
-        PointerSample::new(4, PointerPhase::Move, 290.0, 50.0, 1.53),
-        &mut engine,
-    )
-    .unwrap();
-    let right = rt
-        .step(
-            PointerSample::new(4, PointerPhase::Up, 290.0, 50.0, 1.55),
-            &mut engine,
-        )
-        .unwrap();
-    let cs_r = commits(&right);
+    let cs_r = drag(&[
+        (4, Down, 200., 50., 1.50),
+        (4, Move, 212., 50., 1.51),
+        (4, Move, 290., 50., 1.53),
+        (4, Up, 290., 50., 1.55),
+    ]);
     assert_eq!(cs_r.len(), 1);
     assert_eq!(cs_r[0].kind, GestureCommitKind::SwipeRight);
     assert_eq!(cs_r[0].wire_id(), COMMIT_WIRE_SWIPE_RIGHT);
@@ -386,17 +313,8 @@ fn a_pan_moves_the_node_from_where_it_catches_it() {
 
     let mut engine = Engine::new();
     let mut rt = GestureRuntime::new();
-    seed_all(&mut engine, 8, None);
     let authored = Value::four(40.0, -12.0, 10.0, -5.0);
-    engine
-        .observe(Change {
-            node: 8,
-            property: Property::Translate,
-            value: authored,
-            velocity: None,
-        })
-        .unwrap();
-    engine.frame();
+    seed_offset(&mut engine, 8, None, authored);
     rt.register_dsl(8, "pan(any)").unwrap();
 
     let sample = |phase, x, y, time| PointerSample::new(1, phase, x, y, time);
@@ -433,6 +351,46 @@ fn a_pan_moves_the_node_from_where_it_catches_it() {
         .step(sample(PointerPhase::Move, 120.0, 100.0, 0.1), &mut engine)
         .unwrap();
     assert_eq!(presented(&began), Some(caught));
+}
+
+#[test]
+fn a_photo_pinch_keeps_the_remaining_finger_until_release() {
+    use GestureCommitKind::TransformRelease;
+    use PointerPhase::{Cancel, Down, Move, Up};
+
+    for end in [Up, Cancel] {
+        let mut engine = Engine::new();
+        let mut rt = GestureRuntime::new();
+        seed_all(&mut engine, 1, None);
+        rt.register_dsl(1, "photo-transform(cx=200,cy=200)")
+            .unwrap();
+        let point = |id, phase, x, t| PointerSample::new(id, phase, x, 200., t);
+        for (id, x) in [(1, 160.), (2, 240.)] {
+            rt.step_down(point(id, Down, x, 0.), &[1], &mut engine)
+                .unwrap();
+        }
+        // The pinch starts before the midpoint travels far enough for a pan.
+        rt.step(point(1, Move, 156., 0.01), &mut engine).unwrap();
+        rt.step(point(2, Move, 244., 0.02), &mut engine).unwrap();
+        let scale = engine.value(1, Property::Scale).unwrap().x;
+        let x = engine.value(1, Property::Translate).unwrap().x;
+        let first = rt.step(point(1, Up, 156., 0.03), &mut engine).unwrap();
+        assert!(commits(&first).is_empty(), "{first:?}");
+        rt.step(point(2, Move, 264., 0.04), &mut engine).unwrap();
+        let last = rt.step(point(2, end, 264., 0.05), &mut engine).unwrap();
+        let releases = commits(&last);
+        assert_eq!(releases.len(), usize::from(end == Up));
+        for release in releases {
+            let TransformRelease {
+                x: tx, scale: s, ..
+            } = release.kind
+            else {
+                panic!("{release:?}")
+            };
+            assert_eq!((tx, s), (x + 20., scale));
+        }
+        assert!(!engine.is_held(1, Property::Translate));
+    }
 }
 
 #[test]
@@ -545,5 +503,180 @@ fn seeded_compound_recognizer_commits_doubletap_longpress_and_sequence_pan() {
         ),
         "{:?}",
         rel[0].kind
+    );
+}
+
+fn contact_trace(
+    rt: &mut GestureRuntime,
+    engine: &mut Engine,
+    node: u64,
+    trace: &[(u32, PointerPhase, f64, f64, f64)],
+) -> (Vec<GestureCommit>, f64) {
+    let mut releases = Vec::new();
+    let mut peak = 1_f64;
+    for &(id, phase, x, y, time) in trace {
+        let sample = PointerSample::new(id, phase, x, y, time);
+        let events = if phase == PointerPhase::Down {
+            rt.step_down(sample, &[node], engine)
+        } else {
+            rt.step(sample, engine)
+        }
+        .unwrap();
+        releases.extend(commits(&events));
+        peak = peak.max(engine.value(node, Property::Scale).unwrap().x);
+    }
+    (releases, peak)
+}
+
+#[test]
+fn a_motion_profile_cannot_make_negative_slop_valid() {
+    use exact_motion::gesture::PlatformFeel;
+
+    for dsl in [
+        "pan(x,slop=-1); photo-transform(); simultaneous(0,1)",
+        "pan(x,slop=-1)",
+        "tap(slop=-1)",
+    ] {
+        let mut rt = GestureRuntime::new();
+        assert!(rt.register_dsl(1, dsl).is_err(), "{dsl}");
+        rt.set_platform_feel(PlatformFeel::ios());
+        assert!(rt.register_dsl(1, dsl).is_err(), "{dsl}");
+    }
+}
+
+#[test]
+fn a_short_pan_cannot_arm_the_next_pinch() {
+    use PointerPhase::{Down, Move, Up};
+
+    let mut engine = Engine::new();
+    let mut rt = GestureRuntime::new();
+    for (node, dsl, expected) in [
+        (1, "pan(x,slop=1)", 1),
+        (2, "pan(x,slop=1); photo-transform(); simultaneous(0,1)", 0),
+    ] {
+        seed_all(&mut engine, node, None);
+        rt.register_dsl(node, dsl).unwrap();
+        let t = node as f64;
+        let (releases, _) = contact_trace(
+            &mut rt,
+            &mut engine,
+            node,
+            &[
+                (1, Down, 150., 50., t),
+                (1, Move, 148., 50., t + 0.05),
+                (1, Up, 148., 50., t + 0.10),
+            ],
+        );
+        assert_eq!(releases.len(), expected);
+    }
+}
+
+#[test]
+fn photo_paging_reports_a_single_finger_before_the_transform() {
+    check_page_pan("pan(x); photo-transform(cx=100,cy=50); simultaneous(0,1)");
+    check_page_pan(
+        "pan(x,pointers=1..2); photo-transform(cx=100,cy=50); pinch(min-delta=0);
+             simultaneous(0,1); simultaneous(1,2); exclusive(2,0)",
+    );
+}
+
+fn check_page_pan(dsl: &str) {
+    use GestureCommitKind::{PanRelease, TransformRelease};
+    use PointerPhase::{Cancel, Down, LostCapture, Move, Up};
+
+    for end in [None, Some(Up), Some(Cancel), Some(LostCapture)] {
+        let mut engine = Engine::new();
+        let mut rt = GestureRuntime::new();
+        seed_offset(&mut engine, 1, None, Value::new(-25., 12.));
+        rt.register_dsl(1, dsl).unwrap();
+        let mut time = 0.;
+        let mut run = |trace: &[(u32, PointerPhase, f64)]| {
+            let mut releases = Vec::new();
+            let mut peak = 1_f64;
+            for &(id, phase, x) in trace {
+                time += 0.05;
+                let sample = PointerSample::new(id, phase, x, 50., time);
+                let events = if phase == Down {
+                    rt.step_down(sample, &[1], &mut engine)
+                } else {
+                    rt.step(sample, &mut engine)
+                }
+                .unwrap();
+                releases.extend(commits(&events).into_iter().map(|c| c.kind));
+                peak = peak.max(engine.value(1, Property::Scale).unwrap().x);
+            }
+            (releases, peak)
+        };
+        let drag = [(1, Down, 150.), (1, Move, 144.), (1, Move, 48.)];
+        run(&drag);
+        let Some(end) = end else {
+            let (releases, _) = run(&[(1, Up, 48.)]);
+            let [PanRelease { .. }, TransformRelease { x, y, scale, .. }] = releases.as_slice()
+            else {
+                panic!("{releases:?}");
+            };
+            assert_eq!((*x, *y, *scale), (-121., 12., 1.));
+            continue;
+        };
+        let (releases, peak) = run(&[
+            (2, Down, 128.),
+            (2, Move, 224.),
+            (2, Move, 128.),
+            (1, end, 48.),
+        ]);
+        assert!((peak - 2.2).abs() < 1e-6, "{peak}");
+        assert!(!releases.iter().any(|c| matches!(c, PanRelease { .. })));
+        // Neither replacement may start a fresh page turn while a finger remains.
+        let (releases, _) = run(&[
+            (3, Down, 224.),
+            (3, Move, 120.),
+            (2, Up, 128.),
+            (4, Down, 224.),
+            (4, Move, 210.),
+            (4, Move, 120.),
+            (4, Up, 120.),
+            (3, Up, 120.),
+        ]);
+        assert!(
+            !releases.iter().any(|c| matches!(c, PanRelease { .. })),
+            "{releases:?}"
+        );
+        run(&drag);
+        let (releases, _) = run(&[(1, Up, 48.)]);
+        assert!(
+            matches!(
+                releases.as_slice(),
+                [PanRelease { .. }, TransformRelease { .. }]
+            ),
+            "{releases:?}"
+        );
+    }
+}
+
+#[test]
+fn photo_pinch_releases_its_first_sample_before_the_pan_threshold() {
+    use PointerPhase::{Down, Move, Up};
+    let mut engine = Engine::new();
+    let mut rt = GestureRuntime::new();
+    seed_all(&mut engine, 1, None);
+    rt.register_dsl(1, "photo-transform(cx=200,cy=200)")
+        .unwrap();
+    let sample = |id, phase, x, t| PointerSample::new(id, phase, x, 200., t);
+    for (id, x) in [(1, 160.), (2, 240.)] {
+        rt.step_down(sample(id, Down, x, 0.), &[1], &mut engine)
+            .unwrap();
+    }
+    rt.step(sample(1, Move, 156., 0.01), &mut engine).unwrap();
+    let first = rt.step(sample(1, Up, 156., 0.02), &mut engine).unwrap();
+    let last = rt.step(sample(2, Up, 240., 0.03), &mut engine).unwrap();
+    let mut releases = commits(&first);
+    releases.extend(commits(&last));
+    assert_eq!(releases.len(), 1);
+    let GestureCommitKind::TransformRelease { x, y, scale, .. } = releases[0].kind else {
+        panic!("{releases:?}");
+    };
+    assert!(
+        (scale - 1.05).abs() < 1e-6 && (x + 2.).abs() < 1e-6 && y == 0.,
+        "{releases:?}"
     );
 }

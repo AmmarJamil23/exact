@@ -91,7 +91,30 @@ impl GestureArena {
             let Some(rec) = self.recognizers.get_mut(&id) else {
                 continue;
             };
+            if rec.single_contact && (!rec.bound.is_empty() || !rec.retired.is_empty()) {
+                // Every overlapping replacement keeps the page turn disqualified.
+                rec.retired.insert(key);
+                if rec.state.is_active() {
+                    self.cancel_or_fail_recognizer(id, sample.time_s, &mut out);
+                } else {
+                    self.fail_recognizer(id, &mut newly_failed);
+                }
+                continue;
+            }
             if rec.state.is_terminal() || rec.retired.contains(&key) {
+                // A replacement can outlive both contacts that cancelled the paging pan.
+                if !rec.retired.is_empty()
+                    && matches!(rec.spec, GestureSpec::Pan { .. })
+                    && self.exclusive.iter().any(|&(winner, loser)| {
+                        loser == id
+                            && self.recognizers[&winner].spec
+                                == GestureSpec::Pinch {
+                                    min_scale_delta: 0.,
+                                }
+                    })
+                {
+                    self.recognizers.get_mut(&id).unwrap().retired.insert(key);
+                }
                 continue;
             }
             let mut fail = false;
@@ -188,39 +211,11 @@ impl GestureArena {
                         {
                             newly_qualified.push(id);
                         }
-                        let new_centroid =
-                            centroid_of(&self.contacts, &rec.bound).unwrap_or([sample.x, sample.y]);
-                        if let SpecState::Pan {
-                            down_centroid,
-                            anchor_centroid,
-                            accumulated,
-                            cur_centroid,
-                            tracker,
-                            ..
-                        } = &mut rec.spec_state
-                        {
-                            if rec.state.is_active() {
-                                if let Some(prev) = old_centroid {
-                                    accumulated[0] += prev[0] - anchor_centroid[0];
-                                    accumulated[1] += prev[1] - anchor_centroid[1];
-                                }
-                                *anchor_centroid = new_centroid;
-                                *cur_centroid = new_centroid;
-                                tracker.push(
-                                    sample.time_s,
-                                    Value::new(accumulated[0], accumulated[1]),
-                                );
-                            } else {
-                                *down_centroid = Some(new_centroid);
-                                *anchor_centroid = new_centroid;
-                                *cur_centroid = new_centroid;
-                                tracker.reset();
-                                tracker.push(sample.time_s, Value::ZERO);
-                            }
-                        }
+                        let previous = old_centroid.filter(|_| rec.state.is_active());
+                        self.reanchor_pan(id, previous, sample.time_s);
                     }
                 }
-                GestureSpec::Pinch { .. } => {
+                GestureSpec::Pinch { min_scale_delta } => {
                     if rec.bound.len() < 2 {
                         rec.bound.insert(key);
                         if let Some(pair) =
@@ -242,9 +237,11 @@ impl GestureArena {
                                     *focal = f;
                                     if span >= MIN_PINCH_SPAN {
                                         *anchor = Some((span, f));
-                                        if rec.photo_handle {
-                                            newly_qualified.push(id);
-                                        }
+                                    }
+                                    if *min_scale_delta == 0.
+                                        || (rec.photo_handle && anchor.is_some())
+                                    {
+                                        newly_qualified.push(id);
                                     }
                                 }
                                 tracker.reset();
@@ -605,7 +602,6 @@ impl GestureArena {
             }
             let mut fail = false;
             let mut end = false;
-            let mut reanchor = false;
             let mut survivor = None;
             match rec.spec {
                 GestureSpec::Tap {
@@ -664,59 +660,49 @@ impl GestureArena {
                 }
                 GestureSpec::Pan { min_pointers, .. } => {
                     let old_centroid = centroid_of(&self.contacts, &rec.bound);
-                    let was_active = rec.state.is_active();
+                    // A pinch can start with a stationary midpoint. Start its pan before
+                    // either finger leaves so the survivor keeps the existing hold.
+                    if rec.state == RecState::Possible
+                        && rec.bound.len() == 2
+                        && rec.photo_pair.into_iter().flatten().any(|g| {
+                            self.recognizers
+                                .get(&g)
+                                .is_some_and(|r| r.state.is_active())
+                        })
+                    {
+                        self.reanchor_pan(id, None, sample.time_s);
+                        self.activate_qualified(&[id], sample.time_s, out);
+                    }
+                    let rec = self.recognizers.get_mut(&id).unwrap();
                     rec.bound.remove(&key);
                     let remaining_len = rec.bound.len();
-                    if was_active {
+                    if rec.state.is_active() {
                         if remaining_len < usize::from(min_pointers) {
                             // Update velocity estimate with final position before ending.
-                            if let (
-                                Some(c),
-                                SpecState::Pan {
+                            if let Some(c) = old_centroid {
+                                if let SpecState::Pan {
                                     anchor_centroid,
                                     accumulated,
                                     tracker,
                                     last_velocity,
                                     ..
-                                },
-                            ) = (old_centroid, &mut rec.spec_state)
-                            {
-                                let tr_x = accumulated[0] + (c[0] - anchor_centroid[0]);
-                                let tr_y = accumulated[1] + (c[1] - anchor_centroid[1]);
-                                tracker.push(sample.time_s, Value::new(tr_x, tr_y));
-                                let v = tracker.estimate(sample.time_s);
-                                *last_velocity = [v.x, v.y];
+                                } = &mut rec.spec_state
+                                {
+                                    let tr_x = accumulated[0] + (c[0] - anchor_centroid[0]);
+                                    let tr_y = accumulated[1] + (c[1] - anchor_centroid[1]);
+                                    tracker.push(sample.time_s, Value::new(tr_x, tr_y));
+                                    let v = tracker.estimate(sample.time_s);
+                                    *last_velocity = [v.x, v.y];
+                                }
                             }
-                            end = true;
+                            self.end_recognizer(id, sample.time_s, out);
                         } else {
-                            // Re-anchor smoothly on surviving pointers (zero jump, zero spike).
-                            let new_centroid = centroid_of(&self.contacts, &rec.bound);
-                            if let (
-                                Some(prev),
-                                Some(next),
-                                SpecState::Pan {
-                                    anchor_centroid,
-                                    accumulated,
-                                    cur_centroid,
-                                    tracker,
-                                    ..
-                                },
-                            ) = (old_centroid, new_centroid, &mut rec.spec_state)
-                            {
-                                accumulated[0] += prev[0] - anchor_centroid[0];
-                                accumulated[1] += prev[1] - anchor_centroid[1];
-                                *anchor_centroid = next;
-                                *cur_centroid = next;
-                                tracker.push(
-                                    sample.time_s,
-                                    Value::new(accumulated[0], accumulated[1]),
-                                );
-                            }
+                            self.reanchor_pan(id, old_centroid, sample.time_s);
                         }
                     } else if remaining_len == 0 {
-                        fail = true;
+                        self.fail_recognizer(id, &mut newly_failed);
                     } else {
-                        reanchor = true;
+                        self.reanchor_pan(id, None, sample.time_s);
                     }
                 }
                 GestureSpec::Pinch { .. } | GestureSpec::Rotate { .. } => {
@@ -740,8 +726,6 @@ impl GestureArena {
                 }
             } else if fail {
                 self.fail_recognizer(id, &mut newly_failed);
-            } else if reanchor {
-                self.reanchor_pan(id, sample.time_s);
             }
         }
 
@@ -899,7 +883,7 @@ impl GestureArena {
                 })
                 .collect();
             for second in to_unlock {
-                self.reanchor_pan(second, now_s);
+                self.reanchor_pan(second, None, now_s);
             }
         }
 
@@ -1085,31 +1069,32 @@ impl GestureArena {
         }
     }
 
-    /// Measures a pan that has not begun from where its contacts are now.
-    fn reanchor_pan(&mut self, id: GestureId, now_s: f64) {
-        let Some(rec) = self.recognizers.get_mut(&id) else {
+    /// Keep the distance already travelled by a live pan. A new pan starts here.
+    fn reanchor_pan(&mut self, id: GestureId, previous: Option<[f64; 2]>, now: f64) {
+        let Some(next) = centroid_of(&self.contacts, &self.recognizers[&id].bound) else {
             return;
         };
-        let centroid = centroid_of(&self.contacts, &rec.bound);
-        if let (
-            Some(c),
-            SpecState::Pan {
-                down_centroid,
-                anchor_centroid,
-                accumulated,
-                cur_centroid,
-                tracker,
-                last_velocity,
-            },
-        ) = (centroid, &mut rec.spec_state)
+        if let SpecState::Pan {
+            down_centroid,
+            anchor_centroid,
+            accumulated,
+            cur_centroid,
+            tracker,
+            last_velocity,
+        } = &mut self.recognizers.get_mut(&id).unwrap().spec_state
         {
-            *down_centroid = Some(c);
-            *anchor_centroid = c;
-            *accumulated = [0.0, 0.0];
-            *cur_centroid = c;
-            tracker.reset();
-            tracker.push(now_s, Value::ZERO);
-            *last_velocity = [0.0, 0.0];
+            if let Some(prev) = previous {
+                accumulated[0] += prev[0] - anchor_centroid[0];
+                accumulated[1] += prev[1] - anchor_centroid[1];
+            } else {
+                *down_centroid = Some(next);
+                *accumulated = [0.; 2];
+                tracker.reset();
+                *last_velocity = [0.; 2];
+            }
+            *anchor_centroid = next;
+            *cur_centroid = next;
+            tracker.push(now, Value::new(accumulated[0], accumulated[1]));
         }
     }
 
