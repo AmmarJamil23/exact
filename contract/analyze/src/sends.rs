@@ -161,35 +161,21 @@ struct Walk<'a> {
     errors: Vec<AnalyzeError>,
 }
 
-/// Every name `stmts` assigns, on any path, through calls too.
-fn assigned<'a>(stmts: &'a [Stmt], into: &mut BTreeSet<&'a str>) {
+/// A call continues the same path. Keep the branch analysis off the stack
+/// while following a chain of calls, retaining only the innermost call.
+fn through_calls<'a>(
+    stmts: &'a [Stmt],
+    frame: Frame<'a>,
+    visit: &mut impl FnMut(Frame<'a>, &'a Stmt),
+) {
     for stmt in stmts {
-        match stmt {
-            Stmt::Assign { target, .. } => {
-                into.insert(target);
-            }
-            Stmt::Call { body, .. } => assigned(body, into),
-            Stmt::If {
-                then, otherwise, ..
-            } => {
-                assigned(then, into);
-                assigned(otherwise, into);
-            }
-            Stmt::Match { some, none, .. } => {
-                assigned(&some.1, into);
-                assigned(none, into);
-            }
-            Stmt::MatchArms { arms, .. } => {
-                for arm in arms {
-                    assigned(&arm.body, into);
-                }
-            }
-            Stmt::Send { .. }
-            | Stmt::Let { .. }
-            | Stmt::Command { .. }
-            | Stmt::Refresh { .. }
-            | Stmt::More { .. }
-            | Stmt::Retry { .. } => {}
+        if let Stmt::Call {
+            action, span, body, ..
+        } = stmt
+        {
+            through_calls(body, Some((action, *span)), visit);
+        } else {
+            visit(frame, stmt);
         }
     }
 }
@@ -198,7 +184,9 @@ impl<'a> Walk<'a> {
     /// The block's statements on every path, from `guard` and what was sent
     /// before it; `guard` leaves holding what still holds after the block.
     fn block(&mut self, stmts: &'a [Stmt], guard: &mut Guard, sent: &mut Sent<'a>) {
-        for stmt in stmts {
+        let outer = self.frame;
+        through_calls(stmts, outer, &mut |frame, stmt| {
+            self.frame = frame;
             match stmt {
                 Stmt::Send { target, span, .. } => {
                     let mutation = self.c.mutations.iter().find(|m| &m.name == target);
@@ -206,17 +194,14 @@ impl<'a> Walk<'a> {
                     // each wait their turn, a parallel one's run together:
                     // none forgets another's reply.
                     if mutation.is_some_and(|m| m.mode != MutationMode::Newest) {
-                        continue;
+                        return;
                     }
                     let earlier = sent.entry(target).or_default();
                     if let Some((first, _, frame, armed)) =
                         earlier.iter().find(|(_, g, _, _)| !exclusive(g, guard))
                     {
-                        let reaches = match mutation {
-                            Some(m) => match &m.then {
-                                Some((then, _)) => format!("`then {then}`"),
-                                None => format!("`{target}`"),
-                            },
+                        let reaches = match mutation.and_then(|m| m.then.as_ref()) {
+                            Some((then, _)) => format!("`then {then}`"),
                             None => format!("`{target}`"),
                         };
                         let action = contract_syntax::inline::calls::shown(self.action);
@@ -274,13 +259,6 @@ impl<'a> Walk<'a> {
                     }
                     earlier.push((*span, guard.clone(), self.frame, self.arms > 0));
                     changed(target, guard, sent);
-                }
-                Stmt::Call {
-                    action, body, span, ..
-                } => {
-                    let outer = self.frame.replace((action, *span));
-                    self.block(body, guard, sent);
-                    self.frame = outer;
                 }
                 Stmt::Assign { target, .. } => changed(target, guard, sent),
                 Stmt::If {
@@ -348,8 +326,10 @@ impl<'a> Walk<'a> {
                 | Stmt::Refresh { .. }
                 | Stmt::More { .. }
                 | Stmt::Retry { .. } => {}
+                Stmt::Call { .. } => unreachable!(),
             }
-        }
+        });
+        self.frame = outer;
     }
 }
 
@@ -375,15 +355,18 @@ fn merge<'a>(into: &mut Sent<'a>, from: Sent<'a>) {
 pub(super) fn check(c: &Component) -> Vec<AnalyzeError> {
     let mut errors = Vec::new();
     for a in &c.actions {
-        let mut assigns = BTreeSet::new();
-        assigned(&a.body, &mut assigns);
+        let effects = a.effects();
+        if effects.iter().filter(|e| e.send).nth(1).is_none() {
+            continue;
+        }
+        let assigns = effects.iter().filter(|e| !e.send).map(|e| e.target);
         let mut walk = Walk {
             c,
             action: &a.name,
             frame: None,
             arms: 0,
             binders: Vec::new(),
-            assigns,
+            assigns: assigns.collect(),
             errors: Vec::new(),
         };
         walk.block(&a.body, &mut Guard::new(), &mut BTreeMap::new());
@@ -419,36 +402,23 @@ impl<'a> Both<'a> {
         sent: &mut Made<'a>,
         assigned: &mut Made<'a>,
     ) {
-        for stmt in stmts {
+        let outer = self.frame;
+        through_calls(stmts, outer, &mut |frame, stmt| {
+            self.frame = frame;
             match stmt {
-                Stmt::Send { target, span, .. } => {
+                Stmt::Send { target, span, .. } | Stmt::Assign { target, span, .. } => {
                     if self.newest_wins(target) {
-                        self.meet(target, *span, guard, assigned, "sends", "assigns");
-                        sent.entry(target)
-                            .or_default()
-                            .push((*span, guard.clone(), self.frame));
+                        let here = (*span, guard.clone(), self.frame);
+                        if matches!(stmt, Stmt::Send { .. }) {
+                            self.meet(target, *span, guard, assigned, "sends", "assigns");
+                            sent.entry(target).or_default().push(here);
+                        } else {
+                            self.meet(target, *span, guard, sent, "assigns", "sends");
+                            assigned.entry(target).or_default().push(here);
+                        }
                     }
                     moved(target, guard, sent);
                     moved(target, guard, assigned);
-                }
-                Stmt::Assign { target, span, .. } => {
-                    if self.newest_wins(target) {
-                        self.meet(target, *span, guard, sent, "assigns", "sends");
-                        assigned.entry(target).or_default().push((
-                            *span,
-                            guard.clone(),
-                            self.frame,
-                        ));
-                    }
-                    moved(target, guard, sent);
-                    moved(target, guard, assigned);
-                }
-                Stmt::Call {
-                    action, body, span, ..
-                } => {
-                    let outer = self.frame.replace((action, *span));
-                    self.block(body, guard, sent, assigned);
-                    self.frame = outer;
                 }
                 Stmt::If {
                     cond,
@@ -518,8 +488,10 @@ impl<'a> Both<'a> {
                 | Stmt::Refresh { .. }
                 | Stmt::More { .. }
                 | Stmt::Retry { .. } => {}
+                Stmt::Call { .. } => unreachable!(),
             }
-        }
+        });
+        self.frame = outer;
     }
 
     /// A newest-wins mutation: an assignment forgets its request in flight.
@@ -611,4 +583,28 @@ pub(super) fn send_assigned(c: &Component) -> Vec<AnalyzeError> {
         }
     }
     out
+}
+
+#[test]
+fn check_sends_through_a_full_chain() {
+    let src = "component App\n  mutation saved as shape string\n  action save\n    send saved = update()\n    send saved = update()\n    saved = none\n  view\n    text \"ok\"\n";
+    let mut file = contract_syntax::parse(src).unwrap();
+    let root = &mut file.components[0];
+    let action = &mut root.actions[0];
+    for i in 3..1024 {
+        action.body = vec![Stmt::Call {
+            action: format!("step{i}"),
+            args: vec![],
+            body: std::mem::take(&mut action.body),
+            authored: 0,
+            curried: 0,
+            binding: None,
+            span: action.span,
+        }];
+    }
+    let errors = check(root);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].id, "analyze-send-twice");
+    assert!(errors[0].message.contains("in `step3`"));
+    assert_eq!(send_assigned(root)[0].id, "analyze-send-assigned");
 }
