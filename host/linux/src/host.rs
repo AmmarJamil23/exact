@@ -1089,16 +1089,15 @@ where
         Ok(())
     }
 
-    /// Use `pictures` as the app's pictures: each image the scene holds shows the picture
-    /// given for its source. An app that draws (a graph, a camera's frame) wakes the loop
-    /// when it has a new picture, and the session asks for it as it settles.
+    /// Replace the picture provider and forget its predecessor's pixels. Wake the
+    /// loop when a new picture is ready so the session asks for it as it settles.
     pub fn pictures_with(&mut self, pictures: Pictures) {
+        self.stale |= !self.given.is_empty();
+        self.given.clear();
         self.pictures = Some(pictures);
         self.refresh();
     }
 
-    /// Ask the app for the picture of each image source the scene holds, and forget the
-    /// pictures of sources it no longer holds.
     fn refresh(&mut self) {
         let Some(pictures) = self.pictures.as_mut() else {
             return;
@@ -1107,10 +1106,8 @@ where
         let mut held: Vec<&str> = nodes.filter_map(|m| m.image_source.as_deref()).collect();
         held.sort_unstable();
         held.dedup();
-        let before = self.given.len();
         self.given
             .retain(|source, _| held.binary_search(&source.as_str()).is_ok());
-        self.stale |= self.given.len() != before;
         for source in held {
             if let Some(picture) = pictures(source) {
                 self.given.insert(source.to_string(), picture);

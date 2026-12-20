@@ -64,13 +64,11 @@ fn an_image_shows_the_picture_given_for_its_source() {
     drawn.borrow_mut().next = Some(picture([
         BLACK, GREY, CLEAR, BLACK, GREY, BLACK, BLACK, CLEAR,
     ]));
-    let mut row = |y| [0, 1, 2, 3, 4, 5, 6, 7].map(|x| at(&mut host, x, y));
+    let row = |y| [0, 1, 2, 3, 4, 5, 6, 7].map(|x| at(&mut host, x, y));
     let (black, grey, white) = (0x00_0000, 0x80_8080, 0xff_ffff);
     let top = [black, black, grey, grey, white, white, black, black];
     let bottom = [grey, grey, black, black, black, black, white, white];
-    assert_eq!(row(0), top);
-    assert_eq!(row(1), top, "each pixel covers two rows");
-    assert_eq!(row(3), bottom);
+    assert_eq!([0, 1, 2, 3].map(row), [top, top, bottom, bottom]);
     assert_eq!(at(&mut host, 8, 0), white, "outside the image");
 }
 
@@ -204,6 +202,10 @@ fn a_new_picture_replaces_the_last_and_none_keeps_it() {
     host.settle().unwrap();
     assert!(host.stale(), "a new picture is to be shown");
     assert_eq!(at(&mut host, 0, 0), 0x80_8080);
+
+    host.pictures_with(Box::new(|_| None));
+    assert!(host.stale(), "the previous provider's picture must go");
+    assert_eq!(at(&mut host, 0, 0), 0xff_ffff);
 }
 
 #[test]
