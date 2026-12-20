@@ -1,0 +1,66 @@
+name: Tap and watch both clocks
+on:
+  push:
+    branches: [checks/read-clocks-on-screen-056e3a]
+    paths: [.github/clock-visits/**, .github/workflows/read-the-clocks.yml]
+permissions:
+  actions: read
+jobs:
+  visit:
+    if: github.repository == 'expo/exact'
+    runs-on: xcode-27
+    timeout-minutes: 190
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      RECEIPTS: f6a11d03933b9a5a8fd6ba29d1057a4c210ce11f
+      COLD: f7e517039fdcca3dd191d35fd12da85ccfa25192
+      DRIVER: 2397b55c33eb2cefc5267d9db2174c81aa0b9c63
+      SAVED: 3bff7e61d4f08c6ecd03d15c0d57b4642a2affbf
+      TAPPER: 157a50127c833de39909a64e0ed4a91c96090006
+    steps:
+      - name: Prepare the Exact XCTest
+        shell: bash
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          for pin in "$RECEIPTS" "$COLD" "$DRIVER" "$SAVED" "$TAPPER" "$GITHUB_SHA"; do
+            git fetch -q origin "$pin"
+            test "$(git rev-parse FETCH_HEAD)" = "$pin"
+          done
+          d=$RUNNER_TEMP/test
+          mkdir "$d"
+          git archive "$SAVED:.github/notebook-save" setup.py screens.py process.py process.c Saved.swift | tar -xf - -C "$d"
+          git archive "$TAPPER:.github/button-visits" visit.py | tar -xf - -C "$d"
+          git archive "$GITHUB_SHA:.github/clock-visits" | tar -xf - -C "$d"
+          xcrun --sdk macosx clang -Wall -Werror "$d/process.c" -o "$d/inspect_note_pid"
+          python3 "$d/visit.py" prepare
+      - name: Read the two signed releases
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50633500088
+          artifact-ids: 17369940810,17368724423
+          merge-multiple: false
+          path: ${{ runner.temp }}/originals
+      - name: Seal the copies for the comparison
+        run: python3 -Bu "$RUNNER_TEMP/test/clocks.py" pack
+      - name: Keep only the two lab apps
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: two-clock-apps
+          path: ${{ runner.temp }}/clock-apps
+          if-no-files-found: error
+          retention-days: 7
+      - name: Tap both releases and both lab copies
+        id: visit
+        timeout-minutes: 105
+        run: python3 -Bu "$RUNNER_TEMP/test/clocks.py" visit
+      - name: Check who ticked
+        run: python3 -B "$RUNNER_TEMP/test/judge.py" "$RUNNER_TEMP/observations"
+      - name: Keep the raw readings, photos and app identities
+        if: ${{ !cancelled() && (steps.visit.outcome == 'success' || steps.visit.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: what-the-two-clocks-showed
+          path: ${{ runner.temp }}/observations
+          if-no-files-found: error
+          retention-days: 7
