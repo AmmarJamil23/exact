@@ -1055,31 +1055,6 @@ for await (const chunk of Bun.stdin.stream()) {
     }
   });
 
-  test('a schema repair during the first web build needs no second save', async () => {
-    const game = makeFakeGame();
-    const cacheRoot = makeTemp('exact-schema-repair-');
-    const file = join(game.dir, 'examples/schema.rs');
-    mkdirSync(join(game.dir, 'examples'), { recursive: true });
-    writeFileSync(file, 'broken');
-    const artifactPath = join(cacheRoot, 'built.wasm');
-    writeFileSync(artifactPath, 'wasm');
-    const events = [];
-    const loop = createWebBuildLoop({
-      game, cacheRoot,
-      webServer: { broadcast: name => events.push(name) },
-      compileWasm: async () => ({ ok: true, artifactPath }),
-      generateSchema: async ({ snapshotDir }) => {
-        const schemaSource = readFileSync(join(snapshotDir, 'examples/schema.rs'), 'utf8');
-        if (schemaSource === 'fixed') return { ok: true, schemaSource };
-        writeFileSync(file, 'fixed');
-        return { ok: false, stderr: 'unresolved field' };
-      },
-    });
-    expect((await loop.trigger()).ok).toBe(true);
-    expect(events).toEqual(['generation']);
-    expect(loop.idle()).toBeNull();
-  });
-
   test('window dev accepts a command split over writes and closes its input on quit', async () => {
     const game = makeFakeGame();
     const env = { EXACT_GAME_DEV_CACHE: makeTemp('exact-window-commands-') };

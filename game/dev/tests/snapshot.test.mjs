@@ -17,7 +17,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fakeGame } from './games.mjs';
-import { loadPageShellOptions } from '../loop.mjs';
+import { createWebBuildLoop, loadPageShellOptions } from '../loop.mjs';
 import {
   buildCacheKey,
   compileNativeCandidate,
@@ -44,6 +44,31 @@ afterEach(() => {
 });
 
 describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', () => {
+  test('a schema repair during the first web build needs no second save', async () => {
+    const game = fakeGame(makeTemp('schema-repair-'));
+    const cacheRoot = makeTemp('exact-schema-repair-');
+    const file = join(game.dir, 'examples/schema.rs');
+    mkdirSync(join(game.dir, 'examples'), { recursive: true });
+    writeFileSync(file, 'broken');
+    const artifactPath = join(cacheRoot, 'built.wasm');
+    writeFileSync(artifactPath, 'wasm');
+    const events = [];
+    const loop = createWebBuildLoop({
+      game, cacheRoot,
+      webServer: { broadcast: name => events.push(name) },
+      compileWasm: async () => ({ ok: true, artifactPath }),
+      generateSchema: async ({ snapshotDir }) => {
+        const schemaSource = readFileSync(join(snapshotDir, 'examples/schema.rs'), 'utf8');
+        if (schemaSource === 'fixed') return { ok: true, schemaSource };
+        writeFileSync(file, 'fixed');
+        return { ok: false, stderr: 'unresolved field' };
+      },
+    });
+    expect((await loop.trigger()).ok).toBe(true);
+    expect(events).toEqual(['generation']);
+    expect(loop.idle()).toBeNull();
+  });
+
   test('implicit HTML uses the frozen filesystem spelling without losing exact resource names', () => {
     const game = fakeGame(makeTemp('preview-'));
     const snap = makeTemp('preview-copy-');
