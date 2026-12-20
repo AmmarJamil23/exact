@@ -257,43 +257,13 @@ impl Plan {
         let regions = actions + self.actions.len();
         let total_nodes = regions + self.regions.len();
         let mut scoped_nodes = vec![false; total_nodes - derives];
-        let mut send_edges: Vec<(usize, usize)> = Vec::new();
+        let mut dependents = vec![Vec::new(); total_nodes];
         let mut code_reader = self.code.reader();
         let reply = |m: u32| slots + self.mutation(MutationsId(m)).slot.0 as usize;
-        for (i, row) in self.actions.iter().enumerate() {
-            let bytes = code_reader.get(row.body).expect("validated code range");
-            let mut reader = Reader::new(&bytes);
-            let mut visits = 0;
-            while !reader.is_empty() {
-                let pc = reader.position();
-                let Some((op, _)) = instruction(&mut reader, &mut visits) else {
-                    break;
-                };
-                if op != Opcode::Send {
-                    continue;
-                }
-                let slot = reply(word(&bytes, pc + 1));
-                send_edges.push((actions + i, slot));
-                // The host's reply is account data whatever the arguments read.
-                let name = self.str(StrId(word(&bytes, pc + 5)));
-                if (crate::is_account_source(name) || credentialed.contains(name))
-                    && !core::mem::replace(&mut scoped_nodes[slot - derives], true)
-                {
-                    scoped.push(slot);
-                }
-            }
-        }
-        if scoped.is_empty() {
-            return Vec::new();
-        }
-        let mut dependents = vec![Vec::new(); total_nodes];
-        for (action_node, slot) in send_edges {
-            dependents[action_node].push(slot);
-        }
         // A code unit owned by an arm reads the frames of the regions around
         // it: an item, a binding or a position `depth` frames out is a read of
         // that region's node. Each unit is scanned once.
-        let mut edges = |dependent, code, owner: Option<crate::ArmsId>| {
+        let mut edges = |dependent: usize, code, owner: Option<crate::ArmsId>| {
             let bytes = code_reader.get(code).expect("validated code range");
             let mut reader = Reader::new(&bytes);
             let mut visits = 0;
@@ -303,6 +273,18 @@ impl Plan {
                     break;
                 };
                 let read = match (op, op.operands()) {
+                    (Opcode::Send, _) => {
+                        let slot = reply(word(&bytes, pc + 1));
+                        dependents[dependent].push(slot);
+                        // An account source scopes its reply even with constant arguments.
+                        let name = self.str(StrId(word(&bytes, pc + 5)));
+                        if (crate::is_account_source(name) || credentialed.contains(name))
+                            && !core::mem::replace(&mut scoped_nodes[slot - derives], true)
+                        {
+                            scoped.push(slot);
+                        }
+                        continue;
+                    }
                     (Opcode::Refresh | Opcode::MoreResource | Opcode::RetryResource, _) => continue,
                     (_, [Operand::Idx("resources")]) => word(&bytes, pc + 1) as usize,
                     (_, [Operand::Idx("derives")]) => derives + word(&bytes, pc + 1) as usize,
@@ -404,6 +386,9 @@ impl Plan {
                 edges(action, code, None);
             }
         }
+        if scoped.is_empty() {
+            return Vec::new();
+        }
         for (i, row) in self.actions.iter().enumerate() {
             dependents[actions + i].extend(
                 row.writes
@@ -415,6 +400,9 @@ impl Plan {
             if let Some(then) = row.then {
                 dependents[slots + row.slot.0 as usize].push(actions + then.0 as usize);
             }
+        }
+        for handler in &self.mutation_failures {
+            dependents[reply(handler.mutation.0)].push(actions + handler.action.0 as usize);
         }
         for (i, row) in self.resources.iter().enumerate() {
             if let Some(placeholder) = row.placeholder {
