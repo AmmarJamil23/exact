@@ -1,4 +1,4 @@
-use super::{exercise_window, workspace_root};
+use super::{exercise_window, workspace_root, TestApp};
 
 #[test]
 #[ignore = "builds Pickup and exercises its native pop-up button offscreen"]
@@ -17,14 +17,8 @@ fn choosing_a_pickup_location() {
 #[ignore = "builds a range control and exercises native actions offscreen"]
 fn range_actions_follow_the_authored_step() {
     let app = tempfile::tempdir().unwrap();
-    std::fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"name":"Level","id":"org.example.level"},"host":{"macos":{"workerEngine":false}}}"#,
-    )
-    .unwrap();
-    std::fs::write(
-        app.path().join("app.contract"),
-        r#"component Level:
+    app.write_manifest(r#"{"app":{"name":"Level","id":"org.example.level"},"host":{"macos":{"workerEngine":false}}}"#);
+    app.write_contract(r#"component Level:
   state level = 100
   state stride = "5"
   state locked = false
@@ -48,9 +42,7 @@ fn range_actions_follow_the_authored_step() {
       button "Any step" press=setStep("any") aria-label="Any step"
       button "Lock" press=lock aria-label="Lock"
       text `${level}/${saved} ${inputs}/${changes}`
-"#,
-    )
-    .unwrap();
+"#);
     exercise_window(
         app.path(),
         &workspace_root().join("target/macos-range-window"),

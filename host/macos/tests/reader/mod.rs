@@ -1,4 +1,4 @@
-use super::{exercise_window, fs, workspace_root};
+use super::{exercise_window, fs, workspace_root, TestApp};
 
 #[test]
 #[ignore = "builds a signed macOS reader and exercises WebKit and Core layout"]
@@ -19,11 +19,7 @@ fn exercise_reader(worker: bool) {
         "target/macos-reader-window"
     });
     let app = tempfile::tempdir().unwrap();
-    fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"name":"Reader","id":"org.example.reader"},"host":{"macos":{"prewarmReader":true}}}"#,
-    )
-    .unwrap();
+    app.write_manifest(r#"{"app":{"name":"Reader","id":"org.example.reader"},"host":{"macos":{"prewarmReader":true}}}"#);
     let mut source = r#"component App:
   state loads = 0
   state showing = true
@@ -88,7 +84,7 @@ fn exercise_reader(worker: bool) {
 "#,
         );
     }
-    fs::write(app.path().join("app.contract"), source).unwrap();
+    app.write_contract(source);
     fs::write(app.path().join("message.html"), r#"<style>
 body { margin: 0 } p { margin: 0; height: 312px }
 @media (max-width: 440px) {
@@ -120,16 +116,12 @@ body { margin: 0 } p { margin: 0; height: 312px }
 #[ignore = "checks WebKit's fixed content and CSS viewports inside a mounted AppKit reader"]
 fn webkit_viewport_tracks_the_readers_own_safe_area() {
     let app = tempfile::tempdir().unwrap();
-    fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"name":"ReaderEdges","id":"org.example.readeredges"}}"#,
-    )
-    .unwrap();
-    fs::write(app.path().join("app.contract"), r#"component App:
+    app.write_manifest(r#"{"app":{"name":"ReaderEdges","id":"org.example.readeredges"}}"#);
+    app.write_contract(r#"component App:
   view:
     column width="100%" height="100%":
       iframe "/message.html" sandbox="" width="100%" height=130 position="absolute" bottom=10 testId="message"
-"#).unwrap();
+"#);
     fs::write(
         app.path().join("message.html"),
         r#"<style>

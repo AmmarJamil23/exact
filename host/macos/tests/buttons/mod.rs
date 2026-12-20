@@ -5,9 +5,7 @@ use super::*;
 fn repainting_a_mounted_container_leaves_its_children_in_place() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::write(
-        root.join("app.contract"),
-        r##"component Panel:
+    root.write_contract(r##"component Panel:
   state shifted = false
   state tinted = false
   state count = 100
@@ -28,9 +26,7 @@ fn repainting_a_mounted_container_leaves_its_children_in_place() {
       column width=300 height=800 margin-left=(shifted ? 1 : 0) background-color=(tinted ? "#234567" : "#e1e1e1"):
         for i in range(count) key=i:
           box width=120 height=1 background-color="#555555"
-"##,
-    )
-    .unwrap();
+"##);
     let output = workspace_root().join("target/macos-container-paint");
     let app = build_app(root, &release_in(output)).unwrap();
     let mut work = Vec::new();
@@ -58,8 +54,7 @@ fn repainting_a_mounted_container_leaves_its_children_in_place() {
 fn a_scroll_column_moves_its_rows_together() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::write(
-        root.join("app.contract"),
+    root.write_contract(
         r##"component Document:
   state shifted = false
   state count = 100
@@ -90,8 +85,7 @@ fn a_scroll_column_moves_its_rows_together() {
         if extra:
           box height=20
 "##,
-    )
-    .unwrap();
+    );
     let output = workspace_root().join("target/macos-scroll-column");
     let app = build_app(root, &release_in(output)).unwrap();
     for (steps, rows) in [
@@ -125,9 +119,7 @@ fn a_scroll_column_moves_its_rows_together() {
 fn flat_rows_share_the_document_translation() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::write(
-        root.join("app.contract"),
-        r##"component Rows:
+    root.write_contract(r##"component Rows:
   state shifted = false
   state left = false
   state count = 100
@@ -154,9 +146,7 @@ fn flat_rows_share_the_document_translation() {
         text "Measured row"
         for i in range(count) key=i:
           box width=120 height=44 background-color="#555555"
-"##,
-    )
-    .unwrap();
+"##);
     let output = workspace_root().join("target/macos-flat-rows");
     let app = build_app(root, &release_in(output)).unwrap();
     let run = |steps: &str| {
@@ -215,9 +205,7 @@ fn flat_rows_share_the_document_translation() {
 fn nested_buttons_survive_row_background_changes() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::write(
-        root.join("app.contract"),
-        r##"component Buttons:
+    root.write_contract(r##"component Buttons:
   state gray = true
   state hit = ""
   action flip:
@@ -239,9 +227,7 @@ fn nested_buttons_survive_row_background_changes() {
       button testId="clear" hover=clear:
         text "Clear"
       text `${gray ? "gray" : "clear"}:${hit}`
-"##,
-    )
-    .unwrap();
+"##);
     let output = workspace_root().join("target/macos-nested-buttons");
     let app = build_app(root, &release_in(output)).unwrap();
     // Scene text survives a detached view. Hover goes through AppKit hit testing.
@@ -304,14 +290,8 @@ fn appkit_symbol_captions_without_navigation() {
 
 fn caption_window(output: &str, routes: &str, root: &str) {
     let app = tempfile::tempdir().unwrap();
-    fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"name":"Captions","id":"org.example.captions"}}"#,
-    )
-    .unwrap();
-    fs::write(
-        app.path().join("app.contract"),
-        format!(r#"{routes}component App:
+    app.write_manifest(r#"{"app":{"name":"Captions","id":"org.example.captions"}}"#);
+    app.write_contract(format!(r#"{routes}component App:
   state open = false
   derive completed = open ? ["hike"] : []
   action toggle:
@@ -363,9 +343,7 @@ fn caption_window(output: &str, routes: &str, root: &str) {
           row:
             button press=toggle testId="largeBadge" aria-label="Mark complete":
               image "symbol:sf/checkmark.circle.fill" font-size=(open ? 14 : 44)
-"#),
-    )
-    .unwrap();
+"#));
     let out = workspace_root().join("target").join(output);
     let home = exercise_window(
         app.path(),
@@ -383,14 +361,8 @@ fn caption_window(output: &str, routes: &str, root: &str) {
 #[ignore = "drives symbol caption sizing through the off-main list window"]
 fn appkit_symbol_captions_on_worker() {
     let app = tempfile::tempdir().unwrap();
-    fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"name":"ListFace","id":"org.example.listface"},"host":{"macos":{"workerEngine":true}}}"#,
-    )
-    .unwrap();
-    fs::write(
-        app.path().join("app.contract"),
-        r#"component App:
+    app.write_manifest(r#"{"app":{"name":"ListFace","id":"org.example.listface"},"host":{"macos":{"workerEngine":true}}}"#);
+    app.write_contract(r#"component App:
   state open = false
   state rows = range(100)
   state position = 0
@@ -415,9 +387,7 @@ fn appkit_symbol_captions_on_worker() {
               text (open ? " trail " : " Trail ") font-size=14
       scroll height=100 testId="other" scrollend=settled(11):
         view height=600 flex-shrink=0
-"#,
-    )
-    .unwrap();
+"#);
     let out = workspace_root().join("target/macos-list-button-window");
     let _home = exercise_window(
         app.path(),
@@ -432,13 +402,8 @@ fn appkit_symbol_captions_on_worker() {
 #[ignore = "checks two native scroll views across a direct scene acknowledgement"]
 fn direct_jump_survives_another_scrollers_completion() {
     let app = tempfile::tempdir().unwrap();
-    fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"name":"Jumps","id":"org.example.jumps"},"host":{"macos":{"workerEngine":false}}}"#,
-    )
-    .unwrap();
-    fs::write(
-        app.path().join("app.contract"),
+    app.write_manifest(r#"{"app":{"name":"Jumps","id":"org.example.jumps"},"host":{"macos":{"workerEngine":false}}}"#);
+    app.write_contract(
         r#"component App:
   state first = 0
   state ends = 0
@@ -454,8 +419,7 @@ fn direct_jump_survives_another_scrollers_completion() {
       scroll height=100 scrollend=settled testId="second":
         view height=600 flex-shrink=0
 "#,
-    )
-    .unwrap();
+    );
     exercise_window(
         app.path(),
         &workspace_root().join("target/macos-direct-jumps"),
@@ -547,7 +511,7 @@ fn desktop_aria_roles_present_their_appkit_roles_and_subroles() {
     view.push_str(&node(8, "row", "row", ":"));
     view.push_str(&node(10, "box", "columnheader", " height=4"));
     view.push_str(&node(10, "box", "cell", " height=4"));
-    fs::write(app.path().join("app.contract"), view).unwrap();
+    app.write_contract(view);
     exercise_window(
         app.path(),
         &workspace_root().join("target/macos-desktop-roles"),
@@ -614,16 +578,8 @@ fn desktop_aria_roles_present_their_appkit_roles_and_subroles() {
 #[ignore = "mounts and retires native views in a release AppKit window"]
 fn retired_scene_leaves_reuse_only_clean_views() {
     let app = tempfile::tempdir().unwrap();
-    fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"name":"Leaves","id":"org.example.leaves"},"host":{"macos":{"workerEngine":false}}}"#,
-    )
-    .unwrap();
-    fs::write(
-        app.path().join("app.contract"),
-        include_str!("Leaves.contract"),
-    )
-    .unwrap();
+    app.write_manifest(r#"{"app":{"name":"Leaves","id":"org.example.leaves"},"host":{"macos":{"workerEngine":false}}}"#);
+    app.write_contract(include_str!("Leaves.contract"));
     exercise_window(
         app.path(),
         &workspace_root().join("target/macos-leaves"),
@@ -637,14 +593,8 @@ fn retired_scene_leaves_reuse_only_clean_views() {
 #[ignore = "sends clicks through a full-size AppKit window"]
 fn painted_controls_in_the_title_bar_receive_clicks() {
     let app = tempfile::tempdir().unwrap();
-    fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"name":"Title","id":"org.example.title"},"host":{"macos":{"workerEngine":false}}}"#,
-    )
-    .unwrap();
-    fs::write(
-        app.path().join("app.contract"),
-        r#"routes nav:
+    app.write_manifest(r#"{"app":{"name":"Title","id":"org.example.title"},"host":{"macos":{"workerEngine":false}}}"#);
+    app.write_contract(r#"routes nav:
   home "/"
 component App:
   state log = "-"
@@ -661,9 +611,7 @@ component App:
             box testId="ground" width=100 height=24 background-color="-exact-fill"
           button "Below" press=record("L") testId="below" margin-top=50
           text(log, testId="log")
-"#,
-    )
-    .unwrap();
+"#);
     exercise_window(
         app.path(),
         &workspace_root().join("target/macos-title"),
@@ -677,16 +625,8 @@ component App:
 #[ignore = "checks offscreen cold-mount RGBA, accessibility, and focus parity in AppKit"]
 fn cold_mount_matches_reference_pixels_accessibility_and_focus() {
     let app = tempfile::tempdir().unwrap();
-    fs::write(
-        app.path().join("app.json"),
-        r#"{"app":{"name":"ColdMount","id":"org.example.coldmount"},"host":{"macos":{"workerEngine":false}}}"#,
-    )
-    .unwrap();
-    fs::write(
-        app.path().join("app.contract"),
-        include_str!("ColdMount.contract"),
-    )
-    .unwrap();
+    app.write_manifest(r#"{"app":{"name":"ColdMount","id":"org.example.coldmount"},"host":{"macos":{"workerEngine":false}}}"#);
+    app.write_contract(include_str!("ColdMount.contract"));
     exercise_window(
         app.path(),
         &workspace_root().join("target/macos-cold-mount"),

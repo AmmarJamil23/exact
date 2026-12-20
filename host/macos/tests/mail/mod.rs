@@ -117,9 +117,7 @@ fn exercise_list_fonts(worker: bool) {
         dir.join("assets/fonts/square.ttf"),
     )
     .unwrap();
-    fs::write(
-        dir.join("app.contract"),
-        r#"font "Tiles" = "assets/fonts/square.ttf"
+    dir.write_contract(r#"font "Tiles" = "assets/fonts/square.ttf"
 component App
   state rows = range(80)
   view
@@ -152,17 +150,14 @@ component App
             text "Primary" font-family="Missing Face, system-ui" font-weight=550 font-style="italic" font-size=13 testId=`stack-${i}`
             text "\u{1f0}" font-family="Georgia" font-size=17 testId=`composed-${i}`
             text "j\u{30c}" font-family="Georgia" font-size=17 testId=`decomposed-${i}`
-"#,
-    ).unwrap();
-    fs::write(
-        dir.join("app.json"),
+"#);
+    dir.write_manifest(
         serde_json::json!({
             "app":{"name":"ListFonts","id":"org.example.listfonts"},
             "host":{"macos":{"workerEngine":worker}}
         })
         .to_string(),
-    )
-    .unwrap();
+    );
     let out = if worker {
         "target/macos-list-fonts"
     } else {
@@ -193,9 +188,7 @@ fn scroll_actions_on_main() {
 fn exercise_scroll_actions(worker: bool) {
     let app = tempfile::tempdir().unwrap();
     let dir = app.path();
-    fs::write(
-        dir.join("app.contract"),
-        r#"component App
+    dir.write_contract(r#"component App
   state count = 80
   state older = 0
   state extra = 0
@@ -308,17 +301,14 @@ fn exercise_scroll_actions(worker: bool) {
         column width=40 height=320 flex-shrink=0
           column height=140
           column height=20 scroll-margin-top=3 scroll-margin-bottom=-1 scroll-snap-align=(stage == 0 ? "start" : stage == 1 ? "center" : "end")
-"#,
-    ).unwrap();
-    fs::write(
-        dir.join("app.json"),
+"#);
+    dir.write_manifest(
         serde_json::json!({
             "app":{"name":"ScrollActions","id":"org.example.scrollactions"},
             "host":{"macos":{"workerEngine":worker}}
         })
         .to_string(),
-    )
-    .unwrap();
+    );
     let out = if worker {
         "target/macos-scroll-actions"
     } else {
@@ -826,7 +816,7 @@ fn exercise_list_fixture(
     let compact_toolbar = worker && matches!(case, "Search" | "Regions");
     let app = tempfile::tempdir().unwrap();
     let dir = app.path();
-    fs::write(dir.join("app.contract"), contract).unwrap();
+    dir.write_contract(contract);
     if case == "Spring" || case == "Share" {
         fs::create_dir(dir.join("assets")).unwrap();
         fs::write(
@@ -839,16 +829,12 @@ fn exercise_list_fixture(
         fs::create_dir(dir.join("assets")).unwrap();
         fs::write(dir.join("assets/clip.mp4"), include_bytes!("clip.mp4")).unwrap();
     }
-    fs::write(
-        dir.join("app.json"),
-        serde_json::json!({
+    dir.write_manifest(serde_json::json!({
             "data": if case == "Collection" { vec!["markdown-links"] } else { vec![] },
             "app":{"name":name,"id":format!("org.example.{}",name.to_lowercase())},
             "host":{"macos":{"workerEngine":worker,"window":{"keepRunning":case == "Windows", "compactToolbar":compact_toolbar}}}
         })
-        .to_string(),
-    )
-    .unwrap();
+        .to_string());
     let suffix = if worker { "" } else { "-direct" };
     let out = format!("target/macos-{}{suffix}", case.to_lowercase());
     exercise_window(
@@ -890,7 +876,7 @@ fn exercise_mail(ibex: bool) {
             manifest["host"]["macos"]["workerEngine"] = enabled.into();
         }
         manifest["host"]["macos"]["store"] = (!ibex).into();
-        fs::write(copy.join("app.json"), manifest.to_string()).unwrap();
+        copy.write_manifest(manifest.to_string());
         copy
     } else {
         app
@@ -1329,16 +1315,13 @@ fn exercise_list_share(worker: bool) {
 fn opening_keys_wait_for_local_rows() {
     let app = tempfile::tempdir().unwrap();
     let dir = app.path();
-    fs::write(
-        dir.join("app.json"),
+    dir.write_manifest(
         r#"{
         "app":{"name":"Opening","id":"org.example.opening"},
         "host":{"macos":{"store":true,"workerEngine":true}}
     }"#,
-    )
-    .unwrap();
-    fs::write(
-        dir.join("app.contract"),
+    );
+    dir.write_contract(
         r#"component App:
   state log = ""
   resource row = firstRow() as shape string else empty()
@@ -1353,8 +1336,7 @@ fn opening_keys_wait_for_local_rows() {
           row height=40:
             text `${row} ${i}`
 "#,
-    )
-    .unwrap();
+    );
     fs::write(
         dir.join("store.rs"),
         r#"pub struct Store;
@@ -1390,24 +1372,20 @@ fn mac_store_relinks_its_cargo_library() {
         .unwrap();
     let dir = app.path();
     let out = workspace_root().join("target/macos-store-package");
-    fs::write(
-        dir.join("app.json"),
+    dir.write_manifest(
         r#"{
         "app":{"name":"StoreMail","id":"org.example.storemail"},
         "host":{"macos":{"store":true,"workerEngine":true}},
         "rust":{"module":{"package":"mail-data"}}
     }"#,
-    )
-    .unwrap();
-    fs::write(
-        dir.join("app.contract"),
+    );
+    dir.write_contract(
         r#"component App:
   resource title = subject() as shape string
   view:
     text title testId="subject"
 "#,
-    )
-    .unwrap();
+    );
     fs::write(
         dir.join("store.rs"),
         r#"

@@ -47,16 +47,14 @@ export const folderTitle: TypeScriptSources["folderTitle"] = (n) => ({
         )
         .unwrap();
     }
-    fs::write(app.path().join("app.contract"), source).unwrap();
-    fs::write(
-        app.path().join("app.json"),
+    app.write_contract(source);
+    app.write_manifest(
         serde_json::json!({
             "app":{"name":"NetworkList","id":"org.example.networklist"},
             "host":{"macos":{"workerEngine":worker}}
         })
         .to_string(),
-    )
-    .unwrap();
+    );
     let out = workspace_root().join(if folders > 0 {
         "target/macos-network-ibex"
     } else if worker {

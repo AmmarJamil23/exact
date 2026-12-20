@@ -36,8 +36,7 @@ pub(crate) fn link_named_board(compile: &mut Command, ws: &Path, work: &Path, ro
 #[ignore = "writes committed actions through AppKit to a named pasteboard"]
 fn committed_text_reaches_the_pasteboard() {
     let app = tempfile::tempdir().unwrap();
-    fs::write(
-        app.path().join("app.contract"),
+    app.write_contract(
         r#"component App:
   state value = "Before"
   state rows = range(20)
@@ -58,14 +57,13 @@ fn committed_text_reaches_the_pasteboard() {
           row height=40:
             text `Row ${i}`
 "#,
-    )
-    .unwrap();
+    );
     for worker in [false, true] {
         let manifest = serde_json::json!({
             "app":{"id":"org.example.copy","name":"Copy"}, "grants":["clipboard.write"],
             "host":{"macos":{"workerEngine":worker}}
         });
-        fs::write(app.path().join("app.json"), manifest.to_string()).unwrap();
+        app.write_manifest(manifest.to_string());
         let out = workspace_root().join(format!("target/macos-clipboard-{worker}"));
         let exercise = format!(
             "private let expectsWorker = {worker}\n{}",

@@ -1,4 +1,4 @@
-use super::{build_app, fs, probe_texts, release_in, run_with_probe, workspace_root};
+use super::{build_app, probe_texts, release_in, run_with_probe, workspace_root, TestApp};
 use exact_macos::{build::select_for_plan, MacosAppConfig};
 
 #[test]
@@ -6,8 +6,7 @@ use exact_macos::{build::select_for_plan, MacosAppConfig};
 fn callbacks_reach_the_displayed_window() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    fs::write(
-        root.join("app.contract"),
+    root.write_contract(
         r#"component Geometry:
   state size = ""
   state visibility = ""
@@ -25,8 +24,7 @@ fn callbacks_reach_the_displayed_window() {
       view display="none" width=120 height=32 intersect=checkHidden
       text `${size} ${visibility} ${hidden}`
 "#,
-    )
-    .unwrap();
+    );
     let options = release_in(workspace_root().join("target/macos-geometry"));
     let app = build_app(root, &options).unwrap();
     let probe = run_with_probe(&app.executable, &root.join("geometry.json"));
@@ -59,7 +57,7 @@ fn probe_waits_for_visible_and_clipped_rows_on_the_worker() {
           row height=40 width="100%" intersect=see(i):
             text `Row ${i}`
 "#;
-    fs::write(root.join("app.contract"), source).unwrap();
+    root.write_contract(source);
     let plan = contract::compile(source).unwrap();
     let selected = select_for_plan(&plan, &MacosAppConfig::load(root).unwrap(), true);
     assert!(selected.worker_engine);
