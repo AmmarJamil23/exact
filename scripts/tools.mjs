@@ -676,7 +676,7 @@ function checkToolFiles(manifest) {
   if (manifest.metadata && !inputsValid(manifest.metadata.inputs)) throw new Error('invalid inputs in signed tool metadata');
 }
 
-/** Another process sees the set only once all its blobs match the signed manifest. */
+/** Return the first missing blob's name. Publish only a complete, verified set. */
 async function installSet(origin, cache, id, bytes, manifest) {
   const { blobPath } = await import('./origin.mjs');
   mkdirSync(cache, { recursive: true });
@@ -684,7 +684,8 @@ async function installSet(origin, cache, id, bytes, manifest) {
   try {
     for (const [name, product] of Object.entries(manifest.products)) {
       const body = await origin.get(blobPath(product.sha256));
-      if (body?.length !== product.size || sha(body) !== product.sha256) throw new Error(`${name} differs from its signed tool manifest`);
+      if (body === null) return name;
+      if (body.length !== product.size || sha(body) !== product.sha256) throw new Error(`${name} differs from its signed tool manifest`);
       const path = resolve(temp, product.file);
       writeFileSync(path, body);
       if (EXECUTABLES.includes(name)) chmodSync(path, 0o755);
@@ -707,7 +708,7 @@ export async function fetchToolSet(origin, name, keys, env = process.env, { requ
   if (!TOOL_FILES.includes(name)) throw new Error(`unknown tool ${name}`);
   if (!keys.length) throw new Error('this checkout has no tools producer public key');
   const tried = new Set();
-  let firstMismatch;
+  let firstMismatch, missing;
   async function take(id) {
     if (tried.has(id)) return false;
     tried.add(id);
@@ -718,12 +719,9 @@ export async function fetchToolSet(origin, name, keys, env = process.env, { requ
     const product = manifest.products[name];
     if (!product) return false;
     const at = differs(product) ?? (requireMetadata && !setMetadata({ manifest }) && 'Cargo metadata');
-    if (at) {
-      firstMismatch ??= { at, commit: manifest.commit };
-      return false;
-    }
-    await installSet(origin, cacheDir(env, triple), id, bytes, manifest);
-    return true;
+    if (at) firstMismatch ??= { at, commit: manifest.commit };
+    else missing = await installSet(origin, cacheDir(env, triple), id, bytes, manifest);
+    return !at && !missing;
   }
   const head = spawnSync('git', ['-C', ROOT, 'rev-parse', 'HEAD'], { encoding: 'utf8', env }).stdout?.trim();
   let builtHead = false;
@@ -733,6 +731,7 @@ export async function fetchToolSet(origin, name, keys, env = process.env, { requ
     if (builtHead && await take(manifestId(JSON.parse(mapped.toString('utf8'))))) return true;
   }
   for (const id of recentSets(await origin.get(`${base}/recent.json`)).slice(0, 8)) if (await take(id)) return true;
+  if (missing) throw new Error(`the tools origin is missing ${missing} from a matching set`);
   if (firstMismatch) {
     const { at, commit } = firstMismatch;
     let reason = `${at} differs from the tool set built at ${short(commit)}`;

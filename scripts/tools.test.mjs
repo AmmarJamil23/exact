@@ -144,14 +144,20 @@ test('fetch authenticates the whole set before the cache can run it and falls ba
     assert.deepEqual(readdirSync(m.cache), []);
     assert.equal(requests.includes(`${base}/recent.json`), false);
     writeFileSync(origin.path(blobPath(sha(wasm))), wasm);
+    const next = Buffer.concat([wasm, Buffer.from([0, 1, 0])]);
+    writeFileSync(resolve(dir, 'motion.wasm'), next);
+    const partial = await publish(head, { contract: product, 'motion.wasm': { ...products['motion.wasm'], size: next.length, sha256: sha(next) } });
+    rmSync(origin.path(blobPath(sha(next))));
+    writeFileSync(resolve(dir, 'motion.wasm'), wasm);
     const stale = await publish(head, { ...products, contract: { ...product, inputs: [[ours[0][0], '0'.repeat(64)]] } });
     await origin.put(`${base}/recent.json`, Buffer.from(JSON.stringify([stale])));
     await assert.rejects(fetchSet(), new RegExp(`rust-toolchain.toml differs from the tool set built at ${head.slice(0, 12)}`));
-    await origin.put(`${base}/recent.json`, Buffer.from(JSON.stringify([stale, good])));
+    await origin.put(`${base}/recent.json`, Buffer.from(JSON.stringify([stale, partial, good])));
     requests.length = 0;
     assert.deepEqual(await Promise.all([fetchSet(), fetchSet()]), [true, true]);
     assert.deepEqual(readdirSync(m.cache), [good]);
-    assert.deepEqual([...new Set(requests)].slice(0, 4), [`${base}/commits/${head}.json`, `${base}/manifests/${stale}.json`, `${base}/recent.json`, `${base}/manifests/${good}.json`]);
+    const distinct = [...new Set(requests)];
+    assert.deepEqual(distinct.filter(path => !path.includes('/blobs/')), [`${base}/commits/${head}.json`, `${base}/manifests/${stale}.json`, `${base}/recent.json`, `${base}/manifests/${partial}.json`, `${base}/manifests/${good}.json`]);
     assert.deepEqual(readFileSync(fromSets('contract', env).path), tool);
     assert.deepEqual(readFileSync(fromSets('motion.wasm', env).path), wasm);
     const failures = [path => writeFileSync(path, ''), path => writeFileSync(path, Buffer.alloc(tool.length)),
