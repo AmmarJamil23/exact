@@ -689,6 +689,12 @@ try {
   assert.equal(requests, 1);
   assert(await hud.evaluate(() => window.moves.at(-1) > 0));
   assert.equal(await hud.evaluate(() => sessionStorage.getItem('oldReader')), null);
+  // After a page edit, back restores the retained game inside the open document.
+  const previous = await hud.evaluate(() => window.__exactReload.back());
+  assert.equal(previous.outcome, 'rolled-back');
+  assert.equal(await hud.evaluate(() => window.__exactReload.activeGen()), 8);
+  assert.equal(requests, 1);
+  await move();
   // The first callback closes the page midway through a two-value packet.
   await hud.evaluate(async () => {
     const handle = await window.game;

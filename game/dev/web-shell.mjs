@@ -349,7 +349,7 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     }
     const old = active;
     // An empty marker is a preview awaiting its first snapshot. A custom host can omit the marker.
-    const refresh = (old || documentPage !== undefined) && genInfo.pageDigest !== (documentPage || old?.genInfo.pageDigest);
+    const refresh = command === 'reload' && (old || documentPage !== undefined) && genInfo.pageDigest !== (documentPage || old?.genInfo.pageDigest);
     if (refresh && !fromServer) {
       return record({ ok: false, outcome: 'refused', error: 'different page files' });
     }
