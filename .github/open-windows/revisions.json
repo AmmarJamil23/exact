@@ -1,0 +1,34 @@
+{
+  "main": {
+    "pin": [
+      "074ca7f1eabc9a0bcdd22411cdc574cb00e620de",
+      "08f828179b0941cba43c4c82283d22244888b3f1"
+    ]
+  },
+  "peer": {
+    "pin": [
+      "f9313f405cd95448459822fade8e52556b06e100",
+      "9978dfa8495bec5c85359e3d7c7c5be9f9014298"
+    ]
+  },
+  "trial": {
+    "pin": [
+      "c18890f40aa03c4c2aab3e46ac81cc44f2872ff0",
+      "d0a1bc0b15245218588ccce64a9f55420e8a8b74"
+    ]
+  },
+  "main-with-test": {
+    "pin": [
+      "074ca7f1eabc9a0bcdd22411cdc574cb00e620de",
+      "08f828179b0941cba43c4c82283d22244888b3f1"
+    ],
+    "fixture": "c18890f40aa03c4c2aab3e46ac81cc44f2872ff0",
+    "test_tree": "9d49be176a8e9741ba74b1bcca460a9bfc64c324",
+    "files": [
+      "host/macos/tests/menus/links/LinkWindow.swift",
+      "host/macos/tests/menus/links/app.contract",
+      "host/macos/tests/menus/links/app.json",
+      "host/macos/tests/menus/mod.rs"
+    ]
+  }
+}

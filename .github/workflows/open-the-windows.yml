@@ -1,0 +1,67 @@
+# The old-code arm only borrows the four test files listed in its record.
+name: Open the Mac windows
+on:
+  push:
+    branches: [checks/open-the-windows-056e3a]
+    paths: [.github/workflows/open-the-windows.yml, '.github/open-windows/**']
+permissions: {}
+jobs:
+  compare:
+    if: github.repository == 'expo/exact'
+    runs-on: xcode-27
+    timeout-minutes: 200
+    name: AppKit · ${{ matrix.arm }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        arm: [peer, trial, main-with-test, main]
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_BUILD_JOBS: '3'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      EXACT_FEEDBACK: '0'
+      ARM: ${{ matrix.arm }}
+      TOOLS: cb39b0c7d810c278dce5138f0128601729ff4c14
+    steps:
+      - name: Verify the product tree
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          git fetch -q origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          d="$RUNNER_TEMP/open-windows"
+          mkdir "$RUNNER_TEMP/results" "$d"
+          git archive "$GITHUB_SHA:.github/open-windows" | tar -xf - -C "$d"
+          git fetch -q origin "$TOOLS"
+          test "$(git rev-parse FETCH_HEAD)" = "$TOOLS"
+          git show "$TOOLS:.github/window-checks/ts-tools.sh" >"$d/ts-tools.sh"
+          python3 "$d/window.py" "$ARM" prepare
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Prepare Exact's tools
+        id: tools
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
+            --component rust-src --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
+          bash "$RUNNER_TEMP/open-windows/ts-tools.sh"
+          cargo fetch --locked
+          { df -h .; sw_vers; uname -m; xcodebuild -version; bun -v; rustc -Vv; } >"$RUNNER_TEMP/results/machine"
+      - name: Open Settings, reuse the note and measure the plain app
+        id: open
+        run: python3 -u "$RUNNER_TEMP/open-windows/window.py" "$ARM" test
+      - name: Keep the sizes and test outcomes
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mac-windows-${{ matrix.arm }}
+          path: ${{ runner.temp }}/results
+          if-no-files-found: error
+          retention-days: 7
