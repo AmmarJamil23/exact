@@ -70,10 +70,18 @@ pub fn authored_test(request: &Request) -> Outcome {
 
 pub type RustAnswers = std::collections::BTreeMap<(String, Vec<u8>), Vec<u8>>;
 
+pub struct TypeScriptInput<'a> {
+    pub app: &'a Path,
+    pub declarations: &'a str,
+    pub sources: &'a [String],
+    pub settings: std::collections::BTreeMap<String, Option<String>>,
+    pub api_bases: &'a std::collections::BTreeMap<String, String>,
+}
+
 /// The CLI owns the compilers. Device session libraries never link them.
 #[derive(Clone, Copy, Debug)]
 pub struct AppBuilder {
-    pub typescript: fn(&Path, &str, &[String]) -> Result<Vec<u8>, String>,
+    pub typescript: fn(TypeScriptInput<'_>) -> Result<Vec<u8>, String>,
     pub rust: fn(&Path, &exact_plan::Plan) -> Result<Option<RustAnswers>, String>,
 }
 

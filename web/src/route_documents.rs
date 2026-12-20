@@ -397,7 +397,7 @@ pub(crate) fn project(
         }
         let cover = page.covered || census.embed.is_some() && routes::joined(plan);
         let route_css = if cover && page.split_style.is_empty() {
-            output::covering_css(output::plan_has_tabpanel(plan))
+            output::covering_css(plan)
         } else {
             &page.split_style
         };

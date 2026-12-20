@@ -1216,7 +1216,7 @@ test "second"
             .bytes)
     }
     let build = crate::cli::AppBuilder {
-        typescript: build,
+        typescript: |input| build(input.app, input.declarations, input.sources),
         rust: |_, _| Ok(None),
     };
     let suite = crate::startup::SuitePlan::new(true, Some(build));

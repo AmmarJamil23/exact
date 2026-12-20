@@ -1,6 +1,4 @@
-use exact_js_ts_build::{
-    build_with_default_tools, build_with_hoisted_packages, compile_to_ibc, BuildMode, BuildRequest,
-};
+use exact_js_ts_build::{build_app, compile_to_ibc, BuildMode, BuildRequest, PublicEnv};
 use serde::Deserialize;
 use std::io;
 use std::path::PathBuf;
@@ -10,6 +8,10 @@ struct Request {
     app_dir: PathBuf,
     contract_dts: String,
     sources: Vec<String>,
+    #[serde(default)]
+    settings: std::collections::BTreeMap<String, Option<String>>,
+    #[serde(default)]
+    contract_reads: Vec<String>,
     dep_root: Option<PathBuf>,
     dev: bool,
     skip_typecheck: bool,
@@ -46,14 +48,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         grants: Default::default(),
         mode,
     };
-    // Without --dep-root, resolve packages the way native builds do: each from the
-    // nearest node_modules among the app's ancestors, so workspace hoisting works.
-    let built = if req.dep_root.is_some() {
-        build_with_default_tools(&req)
-    } else {
-        build_with_hoisted_packages(&req)
-    };
-    let result = built.and_then(|built| {
+    let env = PublicEnv::for_app(request.settings, request.contract_reads);
+    let result = build_app(&req, &env).and_then(|built| {
         let ibc = compile_to_ibc(&built)?;
         Ok([
             built.bundle_mjs.to_string(),

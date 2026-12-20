@@ -86,7 +86,7 @@ component App:
         text "Missing"
       for visit in stack(nav) key=visit.id:
         if visit.name == "home":
-          column navigationKey=\`\${visit.id}\` position="absolute" inset=0 testId="home-pane":
+          column navigationKey=\`\${visit.id}\` position="absolute" inset=0 background-color="#338866" testId="home-pane":
             head title="Home"
             button press=hitCovered position="absolute" left=16 top=16 width=140 height=48 testId="covered-route-target":
               text "Covered Route"
@@ -94,7 +94,7 @@ component App:
               text "Open Sheet"
             text \`\${covered}\` testId="route-covered-count"
         if visit.name == "sheet":
-          column navigationKey=\`\${visit.id}\` navigationPresentation="modal" position="absolute" left=0 right=0 top=160 bottom=0 testId="sheet-pane":
+          column navigationKey=\`\${visit.id}\` navigationPresentation="modal" position="absolute" left=0 right=0 top=160 bottom=0 background-color="transparent" testId="sheet-pane":
             head title="Sheet"
             text \`\${covered}\` testId="sheet-covered-count"
             text \`\${sheetClicks}\` testId="sheet-count"
@@ -314,7 +314,7 @@ describe('web pointer occlusion bypass refusal', () => {
     const product = await publish('route-modal', mode, routeModalSource);
     await withPage(
       product,
-      async ({evaluate, clickPoint, clickControl, boxOf, assertCleanPage}) => {
+      async ({evaluate, send, clickPoint, clickControl, boxOf, assertCleanPage}) => {
         const covered = await clickControl('covered-route-target');
         await fixtureReady({evaluate}, 'route baseline click', "get('route-covered-count')?.textContent === '1'");
 
@@ -323,6 +323,10 @@ describe('web pointer occlusion bypass refusal', () => {
         await evaluate(frames);
 
         const sheet = await boxOf('sheet-pane');
+        const {data} = await send('Page.captureScreenshot', {
+          format: 'png', clip: {x: sheet.cx, y: sheet.cy, width: 12, height: 12, scale: 1},
+        });
+        assertSolidPatch(decodePng(Buffer.from(data, 'base64')), 6, 6, 4, [51, 136, 102], `presenter through sheet (${mode})`);
         expect(pointInBox(covered.cx, covered.cy, sheet), 'inert route target must sit outside modal sheet box').toBe(
           false,
         );
@@ -441,7 +445,7 @@ describe('web pointer occlusion bypass refusal', () => {
     console.info(`seed refused: dialog-show-non-modal :: ${releaseRefusal}`);
   }, 60000);
 
-  test('inactive route behind modal route pane blocks trusted pointer hits and refuses dropped-inert seed', async () => {
+  test('a transparent modal keeps its presenter painted and blocks trusted pointer hits', async () => {
     const mutate = html => once(html, 'node.inert=inert;', '');
     for (const mode of modes) {
       await verifyRouteModalOcclusion(mode);

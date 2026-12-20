@@ -3880,6 +3880,7 @@ grow = [
   [20, "Give the document worker a typed snapshot so Sheet can distinguish CSV from TSV by extension (LLP 1197 D1)."],
   [7, "Distinguish the first plain Enter from a repeat or composition commit in a multiline field (LLP 1197 D2)."],
   [99, "Deliver coalesced playback time and duration for one opted-in Windows media load (LLP 1197 D1)."],
+  [163, "Serialize bounded seeks on the current Windows media load and invalidate clock reads and frames across a seek (LLP 1197 D1)."],
 ]
 
 [[piece]]
@@ -4120,6 +4121,8 @@ grow = [
   [49, "Check the requesting source and serialize one bounded local exchange per window (LLP 1197 D1)."],
   [-4, "Share the desktop cancellation key with packaged application workers (LLP 1197 D1)."],
   [1968, "Present ordinary Linux lists and local collections on a direct Wayland surface with keyboard input, accessible controls and a compiled opening frame (LLP 1231.000 D3)."],
+  [20, "Resolve the named media element for an opted-in desktop fastSeek command (LLP 1197 D1)."],
+  [51, "Combine focus feedback with a button action in one frame and bound the wait with a compositor callback (LLP 1231.000 D3)."],
 ]
 
 [[piece]]

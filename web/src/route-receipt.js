@@ -9,9 +9,16 @@ else if(changed)routeBlur.restore=null;
 /*}else{*//*}commit-blur*/published=nav;}finally{publishing--;}
 }
 /*route-delivery{*//*route-gates{*/function routeGates(){
+  /*esm-sweep{*/$appPending=[];/*}else{*//*}esm-sweep*/
   /*platform-gates{*/platformReplay();/*}else{*//*}platform-gates*/
   /*gate-sweep{*/let passes=0,changed;do{changed=false;/*}else{*//*}gate-sweep*/
   for(const [index,row]of resources.entries()){
+    /*esm-batch{*/if(row.appEsm)continue;/*}else{*//*}esm-batch*/
+    /*esm-sweep{*/if(row.appEsm){
+      if(appEsmSync(false,index))changed=true;
+      forced.delete(index);
+      continue;
+    }/*}else{*//*}esm-sweep*/
     /*world-gates{*/if(row.world)continue;/*}else{*//*}world-gates*/
     /*platform-gates{*/if(row.platform){
       /*gate-sweep{*/const before=row.enabled;/*}else{*//*}gate-sweep*/
@@ -35,6 +42,7 @@ else if(changed)routeBlur.restore=null;
     }
     row.identity=identity;row.enabled=enabled;
   }
+  /*esm-batch{*/appEsmSync();/*}else{*//*}esm-batch*/
   /*refresh{*/forced.clear();/*}else{*//*}refresh*/
   /*gate-sweep{*/if(changed&&++passes>resources.length)throw Error('resource gate cycle');}while(changed);/*}else{*//*}gate-sweep*/
 }/*}else{*/function routeGates(){forced.clear();}/*}route-gates*//*}else{*//*}route-delivery*/

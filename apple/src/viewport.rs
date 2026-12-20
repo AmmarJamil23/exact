@@ -490,6 +490,14 @@ macro_rules! viewport_entries {
         }
 
         /// # Safety
+        /// The caller owns the live session. Read once while loading its routes.
+        #[cfg(all(any(not(exact_core_product), exact_core_dynamic), not(any(exact_core_no_std, exact_apple_canvas))))]
+        #[cfg_attr($export, export_name = concat!($prefix, "inset_readers"))]
+        pub unsafe extern "C" fn exact_session_inset_readers(raw: *mut c_void) -> $crate::inset_readers::InsetReaders {
+            (*raw.cast::<$session>()).engine().map(|e| $crate::inset_readers::inset_readers(e.engine.plan())).unwrap_or_default()
+        }
+
+        /// # Safety
         /// The session is exclusive. The callback accepts its context synchronously
         /// and does not call back into the session.
         #[cfg(not(any(exact_core_no_std, exact_apple_canvas)))]

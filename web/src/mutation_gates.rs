@@ -219,13 +219,17 @@ component App:
   view:
     input value=top(nav).url blur=load aria-label="Query"
 "#;
-        let gates = |source: &str| {
-            let compiled = contract::compile(source).unwrap();
-            let mut plan = crate::plan::Plan::new(&compiled);
-            let runtime = crate::routes::session(&plan, Default::default()).unwrap();
+        let route_gates = |plan: &crate::plan::Plan| {
+            let runtime = crate::routes::session(plan, Default::default()).unwrap();
             let start = runtime.find("function routeGates(){").unwrap();
             let tail = &runtime[start..];
             let end = tail.find("navigation.addEventListener(").unwrap();
+            tail[..end].to_owned()
+        };
+        let (dependent, mut routed, app, [direct, covered]) = {
+            let compiled = contract::compile(source).unwrap();
+            let mut plan = crate::plan::Plan::new(&compiled);
+            let plain = route_gates(&plan);
             plan.facts.app_module.asset_path = "app.mjs".into();
             plan.facts
                 .route_blur
@@ -252,13 +256,15 @@ if(verdict!=='Accepted'||({journal}&&cacheUndo!==outer))throw Error('lost field 
 if(!job||$appPending.length!==1||$appPending[0]!==job||job[1]!==moduleRow.seq)throw Error('lost module request');"#)
             });
             (
-                tail[..end].to_owned(),
+                plain,
+                route_gates(&plan),
                 crate::app_data::esm::runtime(&plan),
                 commits,
             )
         };
-        let (dependent, app, [direct, covered]) = gates(source);
-        let (independent, ..) = gates(&source.replace("    when current(other)\n", ""));
+        let independent =
+            contract::compile(&source.replace("    when current(other)\n", "")).unwrap();
+        let independent = route_gates(&crate::plan::Plan::new(&independent));
         assert!(!independent.contains("resource gate cycle"));
         let helpers = crate::resource::sources::page_helpers(false);
         let check = r#"
@@ -302,7 +308,6 @@ if(error!=='resource gate cycle')throw Error('unbounded gates');
         )
         .unwrap();
         let runtime = crate::app_data::esm::wire(&plan, runtime, true).unwrap();
-        let mut routed = crate::app_data::esm::wire_route_gates(dependent.clone(), true);
         let runtime = super::order_page_gates(&plan, &mut routed, runtime).unwrap();
         let begin = runtime.find("function gates(){").unwrap();
         let end = runtime[begin..].find("function commitView(").unwrap();

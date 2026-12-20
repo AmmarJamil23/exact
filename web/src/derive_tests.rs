@@ -125,6 +125,27 @@ fn cache_leaves_distinguish_signed_zero_and_retain_nan() {
 }
 
 #[test]
+fn a_refused_dependency_leaves_its_caller_uncached() {
+    let compiled = contract::compile(
+        r#"component App:
+  derive clock = performanceNow()
+  derive seconds = clock / 1000
+  view:
+    text seconds.toString()
+"#,
+    )
+    .unwrap();
+    let plan = Plan::new(&compiled);
+    plan.facts.derive_cache.set(true);
+    for _ in 0..2 {
+        assert_eq!(
+            call(&plan, 1, &Scope::default()).unwrap_err(),
+            "resource standard function:PerformanceNow"
+        );
+    }
+}
+
+#[test]
 fn moving_a_row_preserves_its_field_and_forwarded_argument() {
     let source = "type Row = {\n  id: number,\n  label: string,\n}\ncomponent App:\n  state rows = [Row(id=1, label=\"one\"), Row(id=2, label=\"two\")]\n  view:\n    column:\n      for row in rows key=row.id:\n        Label(value=row.label)\ncomponent Label(value: string):\n  view:\n    Caption(label=value)\ncomponent Caption(label: string):\n  view:\n    text label\n";
     let compiled = contract::compile(source).unwrap();

@@ -341,6 +341,59 @@ fn a_live_single_stack_uses_the_open_branch_only_for_open() {
 }
 
 #[test]
+fn route_projection_lowers_a_viewport_derive_chain_on_workers() {
+    use std::fmt::Write as _;
+    let mut source = String::from(
+        r#"type View = { width: number }
+routes nav:
+  home "/":
+"#,
+    );
+    for n in 0..16 {
+        writeln!(source, "    item{n} \"/p{n}\"").unwrap();
+    }
+    source.push_str(
+        "  notfound render=build
+component App:
+  resource screen = exactViewport() as shape View
+  state d0 = 0
+",
+    );
+    for n in 1..=32 {
+        writeln!(source, "  derive d{n} = d{} + screen.width", n - 1).unwrap();
+    }
+    source.push_str(
+        r#"  action follow(url: string):
+    nav = go(nav, url)
+  action inc:
+    d0 = d0 + 1
+  view:
+    main(navigationKey=`${top(nav).id}`, navigate=follow):
+      for e in stack(nav) key=e.id:
+        column(navigationKey=`${e.id}`):
+          button("Add", press=inc)
+          text(`${d32}`)
+"#,
+    );
+    let (_dir, mut request) = crate::regressions_tests::fixture(&source);
+    request.development = false;
+    let mut census = Census::default();
+    std::rc::Rc::get_mut(&mut census.publication_work)
+        .unwrap()
+        .available_threads = Some(4);
+    let site = crate::prepare_recorded(&request, &mut census).unwrap();
+    assert_eq!(census.publication_work.projection_threads.borrow().len(), 4);
+    let page = std::str::from_utf8(&site.files["p15/index.html"]).unwrap();
+    for id in 0..32 {
+        assert_eq!(
+            page.matches(&format!("function d{id}(")).count(),
+            1,
+            "d{id}"
+        );
+    }
+}
+
+#[test]
 fn route_tab_lookup_is_constant_time_and_multi_route_publishes() {
     let count = 8;
     let loader = include_str!("../tests/route-loading/loader-law.mjs");

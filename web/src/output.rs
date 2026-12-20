@@ -13,23 +13,6 @@ use std::{
     path::Path,
 };
 
-// Normal declarations in the first layer yield to authored table collapse.
-// Important declarations there keep later layers from delaying the clip.
-macro_rules! cover {
-    ($panel:literal) => {
-        concat!(
-            r#"@layer{:where([data-route-pane=""][inert]){visibility:hidden}"#,
-            "[data-route-pane]{transition-behavior:normal!important}",
-            r#"[data-route-pane=""][inert]{clip-path:polygon(0 0)!important}"#,
-            $panel,
-            "}"
-        )
-    };
-}
-const COVERING_CSS: &str = cover!("");
-const TABPANEL_COVERING_CSS: &str = cover!(
-    r#"[role=tabpanel]:has(>[data-route-pane=""][inert]):not(:has(>[data-route-pane]:not([data-route-pane=""][inert]))){pointer-events:none!important}"#
-);
 pub(crate) const DOCUMENT_END: &str = "</body></html>";
 
 pub(crate) fn plan_has_tabpanel(plan: &Plan) -> bool {
@@ -99,20 +82,42 @@ pub(crate) fn is_tabpanel(plan: &Plan, site: usize) -> bool {
         .is_some_and(|role| role == "tabpanel")
 }
 
-pub(crate) fn covering_css(tabpanel: bool) -> &'static str {
-    if tabpanel {
-        TABPANEL_COVERING_CSS
-    } else {
-        COVERING_CSS
-    }
+// Normal declarations in the first layer yield to authored table collapse.
+// Important declarations there keep later layers from delaying the clip.
+pub(crate) fn covering_css<'a>(plan: &'a Plan) -> &'a str {
+    plan.facts.covering_css.get_or_init(|| {
+        // A modal leaves its immediate presenter inert but visible. A retained
+        // modal in another tab is itself inert and must reveal nothing.
+        let overlay = plan.bindings.iter().any(|b| {
+            b.kind == exact_plan::BindingKind::Prop
+                && b.id == exact_kernel_style::PropId::NavigationPresentation as u16
+                && crate::routes::split::literal_value(plan, b.expr)
+                    .is_none_or(|v| matches!(v, "modal" | "sheet"))
+        });
+        let covered = if overlay {
+            r#"[data-route-pane=""][inert]:not(:has(+[data-route-modal]:not([inert],[navigationpresentation=fullscreen])))"#
+        } else {
+            r#"[data-route-pane=""][inert]"#
+        };
+        let panel = if plan_has_tabpanel(plan) {
+            r#"[role=tabpanel]:has(>[data-route-pane=""][inert]):not(:has(>[data-route-pane]:not([data-route-pane=""][inert]))){pointer-events:none!important}"#
+        } else {
+            ""
+        };
+        format!(
+            "@layer{{:where({covered}){{visibility:hidden}}\
+             [data-route-pane]{{transition-behavior:normal!important}}\
+             {covered}{{clip-path:polygon(0 0)!important}}{panel}}}"
+        )
+    })
 }
 
-pub(crate) fn covering_script_if(needed: bool, tabpanel: bool) -> String {
-    match (needed, tabpanel) {
-        (false, _) => String::new(),
-        (true, true) => format!("document.head.insertAdjacentHTML('afterbegin','<style>{TABPANEL_COVERING_CSS}</style>');"),
-        (true, false) => format!("document.head.insertAdjacentHTML('afterbegin','<style>{COVERING_CSS}</style>');"),
+pub(crate) fn covering_script_if(plan: &Plan, needed: bool) -> String {
+    if !needed {
+        return String::new();
     }
+    let css = crate::sanitize::escape_inline_style(covering_css(plan));
+    format!("document.head.insertAdjacentHTML('afterbegin','<style>{css}</style>');")
 }
 
 pub(crate) fn append_scheme(css: &mut String, scheme: &str) {

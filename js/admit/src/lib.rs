@@ -548,7 +548,13 @@ fn inspect(
             continue;
         }
         let import_refusal = if import_meta_at(&tokens, i) {
-            let reason = "App logic has no module URL. Pass the URL as an argument or use an explicit configured URL.";
+            let reason = if static_member_after(&tokens, i + 2)
+                .is_some_and(|(key, _, _)| key == "env")
+            {
+                "Declare the public setting in app.json env and bundle the read as import.meta.env.NAME."
+            } else {
+                "App logic has no module URL. Pass the URL as an argument or use an explicit configured URL."
+            };
             Some(("import.meta", i + 2, reason))
         } else if matches!(&tok.kind, TokKind::Ident(id) if id == "import")
             && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen))

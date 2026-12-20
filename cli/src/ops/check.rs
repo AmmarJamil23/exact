@@ -283,14 +283,10 @@ pub(super) fn check_source(
             }
             Ok(Collection(coll)) => {
                 let admission = match host {
-                    "linux" => super::linux::collection(
-                        coll.map.compiled_app_root(),
-                        coll.envelope,
-                        &coll.plan,
-                        false,
-                        false,
-                    )
-                    .map(|_| ()),
+                    "linux" => {
+                        super::linux::collection(&coll.map, coll.envelope, &coll.plan, false, false)
+                            .map(|_| ())
+                    }
                     "macos" => exact_macos::admit::admit_collection(&coll),
                     _ => Ok(()),
                 };
@@ -505,7 +501,7 @@ pub(super) fn check_source(
         };
         if host == "linux" {
             if !is_origin {
-                match super::linux::check(app_dir, &plan) {
+                match super::linux::check(map, &plan) {
                     Ok(app) => {
                         if app.provider(&plan).has_activities() {
                             use exact_linux_api::activity;
@@ -572,9 +568,13 @@ pub(super) fn check_source(
                 }
             }
         } else if host == "macos" {
-            if let Err(refusals) =
-                exact_macos::admit::check_macos_plan(&plan, app_dir, is_origin, engine_admitted)
-            {
+            if let Err(refusals) = exact_macos::admit::check_macos_plan(
+                &plan,
+                app_dir,
+                Some(map),
+                is_origin,
+                engine_admitted,
+            ) {
                 for r in refusals {
                     refuse(r.message, r.key, r.guidance, r.sites);
                 }
@@ -649,13 +649,5 @@ fn read_bounded_stdin<R: std::io::Read>(reader: R, limit: usize) -> std::io::Res
 }
 
 #[cfg(test)]
-mod stdin_bound_tests {
-    use super::*;
-
-    #[test]
-    fn read_bounded_stdin_enforces_limit() {
-        assert_eq!(read_bounded_stdin(&b"ok"[..], 2).unwrap(), "ok");
-        let err = read_bounded_stdin(&b"too"[..], 2).expect_err("must reject oversized stdin");
-        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
-    }
-}
+#[path = "check_tests.rs"]
+mod tests;

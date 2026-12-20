@@ -95,11 +95,7 @@ pub fn bundle_app_sources(
 ) -> Result<Files, BuildError> {
     let tools = Tools::resolve()?;
     let mut types = contract_dts.to_owned();
-    types.push_str("\ndeclare global { interface ImportMeta { readonly env: {\n");
-    for key in settings.keys() {
-        types.push_str(&format!("readonly {key}?: string;\n"));
-    }
-    types.push_str("} } }\n");
+    crate::define::declare_settings(&mut types, settings);
     types.push_str(include_str!("web-storage.d.ts"));
     let req = BuildRequest {
         app_dir: app,
@@ -119,9 +115,6 @@ pub fn bundle_app_sources(
         Some(&mut roots),
         Some(&mut probes),
     );
-    if !settings.is_empty() {
-        probes.extend([".env.local", ".env"].map(|name| app.join(name)));
-    }
     for path in probes {
         observe(&path);
     }
@@ -148,30 +141,15 @@ pub fn bundle_app_sources(
     } else {
         None
     };
+    crate::define::check_settings(settings, &snapshot.work.env_reads, |key| {
+        contract_reads.contains_key(key)
+    })?;
     let stage = check_snapshot(&tools, &req, &mut snapshot, Some(&roots))?;
     if crate::local::enabled(&stage) {
         return Err(bundle_error(
             "Use the plain app.ts path for local package calls",
         ));
     }
-    let reads = &snapshot.work.env_reads;
-    if reads.contains("") {
-        return Err(bundle_error(
-            "Read each public setting as import.meta.env.NAME",
-        ));
-    }
-    if let Some(key) = reads.iter().find(|key| !settings.contains_key(*key)) {
-        return Err(bundle_error(format!("Declare {key} in app.json env")));
-    }
-    if let Some(key) = settings
-        .keys()
-        .find(|key| !reads.contains(*key) && !contract_reads.contains_key(*key))
-    {
-        return Err(bundle_error(format!(
-            "Remove unused {key} from app.json env"
-        )));
-    }
-
     // An entry point retains all its exports. Re-export just the selected methods.
     let exports = expected_sources
         .iter()
@@ -212,12 +190,7 @@ pub fn bundle_app_sources(
             "--metafile=meta.json",
             "--outdir=__exact_web",
         ])
-        .args(settings.iter().map(|(key, value)| {
-            let literal = value
-                .as_ref()
-                .map_or_else(|| "undefined".into(), |v| serde_json::json!(v).to_string());
-            format!("--define:import.meta.env.{key}={literal}")
-        }))
+        .args(crate::define::setting_args(settings))
         .arg(format!("--target={TARGET_ECMASCRIPT_EDITION}"))
         .env_remove("NODE_PATH")
         .output()?;

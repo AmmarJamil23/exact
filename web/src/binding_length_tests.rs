@@ -2,6 +2,46 @@ use super::*;
 use crate::regressions_tests::{fixture, refused};
 
 #[test]
+fn a_press_mounts_a_percentage_width_from_static_data() {
+    use crate::component_factories::component_dom;
+
+    let source = r#"type Item = { size: string }
+data item: Item from "./sample.json"
+component App:
+  state opened = false
+  action show:
+    opened = true
+  view:
+    column:
+      button("Open", press=show)
+      if opened:
+        row(width=100):
+          column(width=item.size, height=8)
+        text(item.size)
+"#;
+    let (_temp, mut request) = fixture(source);
+    request.development = false;
+    let data = request.app.join("sample.json");
+    std::fs::write(&data, r#"{"size":"oops"}"#).unwrap();
+    let range = refused(&request, "Width").range.unwrap();
+    assert_eq!(&source[range.start..range.end], "width");
+
+    std::fs::write(&data, r#"{"size":"77%"}"#).unwrap();
+    let site = crate::prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    component_dom::run(
+        &component_dom::extract_scripts(html),
+        r#"
+if (walk(root).includes('77%')) throw Error('label visible before Open');
+buttons(root)[0].onclick(ev());
+if (!walk(root).includes('77%')) throw Error('Open did not reveal the label');
+const bar = root.firstElementChild.children[1].firstElementChild;
+if (!bar.getAttribute('style').includes('width:77%;')) throw Error('lost the percentage');
+"#,
+    );
+}
+
+#[test]
 fn a_windowed_row_reaches_live_length_selection() {
     for virtualized in [false, true] {
         let compiled = contract::compile(&format!(

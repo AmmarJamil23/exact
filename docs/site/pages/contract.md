@@ -74,7 +74,7 @@ The web check also reads the folder's `app.json` manifest (see [Files, indentati
 
 - The web build refuses some expressions that read state, including the [record update](#records) and the call to `floor` in the [price function](#functions) (`web.static-required`).
 - iOS refuses a plain checkbox (`input(type="checkbox", ...)`), while accepting a switch (`input(type="checkbox", switch, ...)`) or `button(role="checkbox", aria-checked=...)`.
-- No host runs translated text yet (see [Translated text](#translated-text)).
+- `exact check` accepts [translated text](#translated-text) with `t` on iOS, Android, macOS and Linux. The web build refuses runtime lookups. All five hosts reject `setLocale`.
 
 ## Files, indentation and literals
 
@@ -878,14 +878,13 @@ The middle line shows “Today” because `formatDay` compares `shown` with itse
 
 ### Translated text
 
-The compiler checks translated text, but no host runs it yet: `exact check` refuses `t` and `setLocale` for every host.
+On iOS, Android, macOS and Linux, Exact uses the host's locale at launch to choose a table of strings for `t`. None of the five `exact check` targets, including the web, accepts `setLocale` to switch languages while the app runs.
 
-Put a table of strings for each language in `strings/<locale>.json` next to `app.contract`. Each table is a flat object of keys and texts, and `{name}` in a text is a placeholder. `t("key", name=value)` shows the text for the app's locale.
+Put one flat JSON object per locale in `strings/<locale>.json` next to `app.contract`. The first argument to `t` is the key. Named arguments fill placeholders such as `{name}`.
 
 ```json strings/en.json
 {
-  "greeting": "Hello, {name}",
-  "switch": "Deutsch"
+  "greeting": "Hello, {name}"
 }
 ```
 
@@ -897,15 +896,12 @@ Put a table of strings for each language in `strings/<locale>.json` next to `app
 
 ```contract
 component App:
-  state name = "Guest"
-  action german:
-    setLocale("de")
   view:
-    column(gap=8):
-      text(t("greeting", name=name))
-      button(t("switch"), press=german)
+    text(t("greeting", name="Exact"))
 ```
 
-- The base table is `en`, unless `app.json` names another with `"strings": { "base": "de" }`. A key missing from another table shows the base text.
-- The compiler checks every `t` call against the base table, and refuses a key or a placeholder in another table that the base table does not have (`strings-unknown-key`, `strings-placeholder`).
-- `setLocale("de")` switches the language, and `setLocale("")` goes back to the host's language.
+When the host reports `de-AT`, Exact tries `de-AT` and then `de`, so the app shows “Hallo, Exact”. For `en-US` it shows “Hello, Exact”. On macOS, a bundle that lists only English can report an English locale even when the user prefers German.
+
+If no table matches or the chosen table lacks a key, Exact uses the base text. The base is `en` unless `app.json` names another with `"strings": { "base": "de" }`. The compiler checks each `t` call against the base table. It rejects translations that add an unknown key (`strings-unknown-key`) or placeholder (`strings-placeholder`).
+
+`exact check web` refuses this example with `web.static-required` because it needs a runtime lookup. If `strings/en.json` is the only table and the message has no placeholders, the compiler replaces a call such as `t("title")` with the text at build time.

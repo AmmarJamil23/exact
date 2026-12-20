@@ -188,7 +188,7 @@ pub fn admit_plan(
     app_dir: &Path,
     is_origin: bool,
 ) -> Result<(), Vec<MacosAdmissionRefusal>> {
-    check_macos_plan(plan, app_dir, is_origin, true)
+    check_macos_plan(plan, app_dir, None, is_origin, true)
 }
 
 /// Opening a list at its end needs the scene consumer of placement requests, which only a
@@ -322,6 +322,7 @@ pub(super) fn plan_refusals(
 pub fn check_macos_plan(
     plan: &Plan,
     app_dir: &Path,
+    map: Option<&contract::SourceMap>,
     is_origin: bool,
     check_links: bool,
 ) -> Result<(), Vec<MacosAdmissionRefusal>> {
@@ -342,7 +343,7 @@ pub fn check_macos_plan(
             .map(|e| refusal(e.message, e.node))
             .collect::<Vec<_>>()
     })?;
-    crate::calls::compile(plan, app_dir, &config, is_origin, false).map_err(general)?;
+    crate::calls::compile_mapped(plan, app_dir, map, &config, is_origin, false).map_err(general)?;
     if config.store {
         crate::calls::store_package(app_dir, &config, false).map_err(general)?;
     }

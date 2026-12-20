@@ -193,6 +193,9 @@ pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     /// Deliver elapsed time and duration in seconds for the active media element.
     #[cfg(feature = "player")]
     const MEDIA_TIME: bool = false;
+    /// Accept fastSeek(id, seconds) on a loaded, timed media element.
+    #[cfg(feature = "player")]
+    const MEDIA_SEEK: bool = false;
     /// Publish play and pause for this window in the system media panel.
     /// Requires MEDIA_KEYS. Other apps can observe playback status.
     #[cfg(feature = "player")]
@@ -387,9 +390,17 @@ impl Program {
             use exact_core_plan::native_tables::NativeTables;
             Links {
                 native: Some(if video {
-                    &const { NativeTables::DESKTOP_VIDEO.with_media_time(C::MEDIA_TIME) }
+                    &const {
+                        NativeTables::DESKTOP_VIDEO
+                            .with_media_time(C::MEDIA_TIME)
+                            .with_media_seek(C::MEDIA_SEEK)
+                    }
                 } else {
-                    &const { NativeTables::DESKTOP_AUDIO.with_media_time(C::MEDIA_TIME) }
+                    &const {
+                        NativeTables::DESKTOP_AUDIO
+                            .with_media_time(C::MEDIA_TIME)
+                            .with_media_seek(C::MEDIA_SEEK)
+                    }
                 }),
                 ..links
             }
@@ -417,6 +428,7 @@ impl Program {
                 &const {
                     NativeTables::DESKTOP_AUDIO
                         .with_media_time(C::MEDIA_TIME)
+                        .with_media_seek(C::MEDIA_SEEK)
                         .with_text_export()
                 }
             } else {
@@ -496,6 +508,8 @@ impl Program {
             ("focus", 1) | ("preventDefault", 0) | ("scrollIntoView", 4) => false,
             ("scrollIntoView", 7) if cfg!(feature = "list-seek") => false,
             ("copyText", 1) if writer => false,
+            #[cfg(feature = "player")]
+            ("fastSeek", 2) if C::MEDIA_SEEK && C::MEDIA_TIME => false,
             #[cfg(feature = "text-export")]
             ("saveFile", 4) if C::TEXT_EXPORT => false,
             _ => {

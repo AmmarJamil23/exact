@@ -1,6 +1,6 @@
 // Build the route table once from the loaded plan. A fitted height, unlike its
 // declaration, belongs to one presentation and must follow that visit.
-private final class LoadedStops {
+private final class LoadedRoutes {
   typealias Detent = UISheetPresentationController.Detent
 
   struct Stop {
@@ -17,23 +17,25 @@ private final class LoadedStops {
     let undimmed: Int
   }
 
+  let insets: ExactInsetReaders
   var styles: [UInt32: UIModalPresentationStyle] = [:]
   var preferences: [UInt32: Preferences] = [:]
   var routes: [UInt32: [Stop]] = [:]
   var fitted: Set<UInt32> = []
 
   init(_ session: UnsafeMutableRawPointer) {
+    insets = exact_session_inset_readers(session)
     let context = Unmanaged.passUnretained(self).toOpaque()
     exact_session_sheet_preferences(
       session, context,
       { raw, route, form in
         guard let raw else { return }
-        let table = Unmanaged<LoadedStops>.fromOpaque(raw).takeUnretainedValue()
+        let table = Unmanaged<LoadedRoutes>.fromOpaque(raw).takeUnretainedValue()
         table.styles[route] = form ? .formSheet : .pageSheet
       },
       { raw, route, edge, expands, follows, limit in
         guard let raw else { return }
-        let table = Unmanaged<LoadedStops>.fromOpaque(raw).takeUnretainedValue()
+        let table = Unmanaged<LoadedRoutes>.fromOpaque(raw).takeUnretainedValue()
         table.preferences[route] = Preferences(
           edgeAttached: edge, scrollExpands: expands?.pointee,
           widthFollows: follows?.pointee, undimmed: limit)
@@ -41,7 +43,7 @@ private final class LoadedStops {
     exact_session_route_stops(session, context) {
       raw, route, index, unit, value in
       guard let raw, let unit else { return }
-      let table = Unmanaged<LoadedStops>.fromOpaque(raw).takeUnretainedValue()
+      let table = Unmanaged<LoadedRoutes>.fromOpaque(raw).takeUnretainedValue()
       let name = String(cString: unit)
       let id: Detent.Identifier
       switch name {
@@ -93,23 +95,25 @@ private final class LoadedStops {
   }
 }
 
-@MainActor private func loadedStops(_ view: SessionView) -> LoadedStops? {
+@MainActor private func loadedRoutes(_ view: SessionView) -> LoadedRoutes? {
   guard let session = view.session else { return nil }
-  let key = unsafeBitCast(LoadedStops.self, to: UnsafeRawPointer.self)
-  if let stops = objc_getAssociatedObject(view, key) as? LoadedStops { return stops }
-  let stops = LoadedStops(session)
+  let key = unsafeBitCast(LoadedRoutes.self, to: UnsafeRawPointer.self)
+  if let stops = objc_getAssociatedObject(view, key) as? LoadedRoutes { return stops }
+  let stops = LoadedRoutes(session)
   objc_setAssociatedObject(view, key, stops, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
   return stops
 }
 
 @MainActor func routeSheetStyle(_ view: SessionView, _ route: UInt32) -> UIModalPresentationStyle {
-  loadedStops(view)?.styles[route] ?? .automatic
+  loadedRoutes(view)?.styles[route] ?? .automatic
 }
 
 @MainActor func routeInitialDetent(_ view: SessionView, _ route: UInt32)
   -> UISheetPresentationController.Detent.Identifier?
 {
-  guard let stops = loadedStops(view)?.routes[route], stops.first?.declared != 0 else { return nil }
+  guard let stops = loadedRoutes(view)?.routes[route], stops.first?.declared != 0 else {
+    return nil
+  }
   return stops.first { $0.declared == 0 }?.id
 }
 
@@ -119,5 +123,5 @@ private final class LoadedStops {
   guard let row: ExactSceneChrome = view.snapshot?.row(root.node, .chrome),
     row.selected_detent > 0
   else { return nil }
-  return loadedStops(view)?.identifier(root.route, Int(row.selected_detent))
+  return loadedRoutes(view)?.identifier(root.route, Int(row.selected_detent))
 }

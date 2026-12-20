@@ -272,8 +272,8 @@ pub(crate) fn script(
     if routed {
         let split_active = crate::routes::split::active(plan, census);
         let cover = crate::output::covering_script_if(
+            plan,
             panes && !page.covered && census.embed.is_none() && !split_active,
-            tabpanel,
         );
         if census.split_regions && !cover.is_empty() {
             page.region_edits.push(Edit::covering(js.len(), &cover));
@@ -801,9 +801,6 @@ pub(crate) fn script(
     }
     runtime = crate::app_data::esm::wire(plan, runtime, delivery)?;
     runtime = crate::web_keep::wire_runtime(plan, &kept_indices, routed, runtime, &mut head);
-    if plan.facts.app_module.enabled() {
-        head = crate::app_data::esm::wire_route_gates(head, repeat_page_gates(plan));
-    }
     if delivery && !plan.resource_pages.is_empty() {
         runtime = gates::order_page_gates(plan, &mut head, runtime)?;
     }

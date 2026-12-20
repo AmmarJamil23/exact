@@ -1345,31 +1345,6 @@ pub(crate) fn wire(plan: &Plan, mut runtime: String, delivery: bool) -> Result<S
     Ok(runtime)
 }
 
-/// Wire `appEsmSync()` into routed `routeGates()` in `head` when present.
-pub(crate) fn wire_route_gates(mut head: String, repeat: bool) -> String {
-    if head.contains("function routeGates(") {
-        if repeat {
-            return head
-                .replacen("function routeGates(){", "function routeGates(){$appPending=[];", 1)
-                .replacen(
-                    "for(const [index,row]of resources.entries()){",
-                    concat!(
-                        "for(const [index,row]of resources.entries()){",
-                        "if(row.appEsm){if(appEsmSync(false,index))changed=true;forced.delete(index);continue;}"
-                    ),
-                    1,
-                );
-        }
-        head = head.replacen(
-            "for(const [index,row]of resources.entries()){",
-            "for(const [index,row]of resources.entries()){if(row.appEsm)continue;",
-            1,
-        );
-        head = head.replacen("forced.clear();", "appEsmSync();forced.clear();", 1);
-    }
-    head
-}
-
 /// Check that all `app.ts` resource rows are supported by the browser ESM carrier.
 pub(crate) fn admit_resources(plan: &exact_plan::Plan, names: &[String]) -> Result<(), String> {
     let wrapped = Plan::new(plan);

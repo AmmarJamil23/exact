@@ -1139,28 +1139,10 @@ pub fn spring_links(plan: &exact_plan::Plan) -> bool {
 pub fn hrefs(plan: &exact_plan::Plan) -> bool {
     native_property(plan, &[PropId::Href])
 }
-pub(crate) fn geometry_observations(plan: &exact_plan::Plan, regions_only: bool) -> bool {
-    plan.resources.iter().any(|row| {
-        plan.str(row.source) == "exactGeometry"
-            && plan.type_(row.ty).fields.iter().any(|field| {
-                let field = plan.field(field);
-                plan.str(field.name) == "observations"
-                    && (!regions_only
-                        || plan.type_(field.ty).elem.is_some_and(|ty| {
-                            plan.type_(ty).fields.iter().any(|id| {
-                                matches!(
-                                    plan.str(plan.field(id).name),
-                                    "safeAreaCorners"
-                                        | "layoutMargins"
-                                        | "layoutMarginsCorners"
-                                        | "readableContent"
-                                        | "readableContentCorners"
-                                )
-                            })
-                        }))
-            })
-    })
-}
+#[path = "../../inset_readers.rs"]
+pub(crate) mod inset_readers;
+pub(crate) use inset_readers::style_reads;
+use inset_readers::{geometry_observations, reads_local_safe_area, reads_window_safe_area};
 
 pub fn geometry_scroll(plan: &exact_plan::Plan) -> bool {
     reads_resource(plan, "exactGeometry", &["scroll"])
@@ -1178,20 +1160,6 @@ pub fn viewport(plan: &exact_plan::Plan) -> bool {
                 "safeAreaLeft",
             ],
         )
-}
-
-pub(crate) fn reads_local_safe_area(text: &str) -> bool {
-    text.contains(exact_kernel_style::style::env::LOCAL_PREFIX)
-}
-
-pub(crate) fn reads_window_safe_area(text: &str) -> bool {
-    text.split("env(").skip(1).any(|body| {
-        let name = body.trim_start();
-        name.starts_with("safe-area-inset-")
-            || exact_kernel_style::style::env::Region::ALL
-                .iter()
-                .any(|region| name.starts_with(region.prefix()))
-    })
 }
 
 // A local region adds one leading dash to the document name.
@@ -1274,23 +1242,6 @@ pub fn fold_env(plan: &exact_plan::Plan) -> bool {
             || text.contains("env(-exact-")
             || reads_layout_region(text)
     })
-}
-
-pub(crate) fn style_reads(
-    plan: &exact_plan::Plan,
-    reads: impl Fn(u16, exact_plan::Code, &str) -> bool,
-) -> bool {
-    use exact_plan::{BindingKind, Operand, StrId};
-    plan.bindings
-        .iter()
-        .filter(|b| b.kind == BindingKind::Style)
-        .any(|b| {
-            instructions_of(plan.code_at(b.expr)).flatten().any(|i| {
-                i.op.operands().iter().zip(i.args).any(|(kind, arg)| {
-                    matches!(kind, Operand::Str) && reads(b.id, b.expr, plan.str(StrId(arg as u32)))
-                })
-            })
-        })
 }
 
 /// SVG admission belongs to the build-time lowering, including every descendant's bindings.

@@ -96,6 +96,67 @@ fn seeded_clock_keeps_one_wake_and_closes_on_the_first_completion() {
 }
 
 #[test]
+fn seeded_seeks_rebase_the_clock_only_after_landing_on_the_current_load() {
+    use Sample::*;
+    let mut track = AudioTrack {
+        node: 2,
+        generation: 1,
+        source: "clip".into(),
+        paused: true,
+    };
+    let mut state = State::default();
+    state.update(Some(&track));
+    state.video = true;
+    let load = state.load;
+    let second = 10_000_000;
+    state.seek(&track, 30.);
+    assert!(!state.ready());
+    state.sample(load, Duration(60 * second));
+    state.sample(load, Position(42 * second));
+    assert!(matches!(
+        state.take_event(true),
+        Some(AudioEvent::DurationChange(60.))
+    ));
+    assert!(matches!(
+        state.take_event(true),
+        Some(AudioEvent::TimeUpdate(42.))
+    ));
+    let before = state.epoch();
+    state.seek(&track, f64::NAN);
+    state.seek(&track, 30.);
+    state.seek(&track, 30.);
+    state.seek(&track, 20.);
+    assert_eq!(state.begin_seek(load), Some(30 * second));
+    assert_eq!(state.begin_seek(load), None);
+    assert!(!state.sample(load, Position(43 * second)));
+    assert!(!state.wants_frame(load));
+    assert!(state.landed(load, 30 * second));
+    assert_ne!(state.epoch(), before);
+    assert!(!state.landed(load, 50 * second));
+    assert!(state.wants_frame(load));
+    assert_eq!(state.begin_seek(load), Some(30 * second));
+    state.minimized = true;
+    assert!(state.landed(load, 30 * second));
+    assert_eq!(state.begin_seek(load), Some(20 * second));
+    assert!(state.landed(load, 19 * second));
+    assert!(state.take_event(true).is_none());
+    state.minimized = false;
+    assert!(matches!(
+        state.take_event(true),
+        Some(AudioEvent::TimeUpdate(19.))
+    ));
+    assert!(state.track.as_ref().unwrap().paused);
+    state.seek(&track, 70.);
+    assert_eq!(state.begin_seek(load), Some(60 * second));
+    state.seek(&track, -1.);
+    track.generation += 1;
+    state.update(Some(&track));
+    assert!(!state.landed(load, 58 * second));
+    assert!(!state.ready());
+    assert!(state.take_event(true).is_none());
+}
+
+#[test]
 fn seeded_transport_only_publishes_the_latest_active_load() {
     assert!(<super::Playlist as exact_windows::Sources>::SYSTEM_PLAYBACK);
     assert!(!<() as exact_windows::Sources>::SYSTEM_PLAYBACK);

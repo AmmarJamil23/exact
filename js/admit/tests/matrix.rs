@@ -792,3 +792,11 @@ fn seeded_numeric_indices() {
         }
     }
 }
+
+#[test]
+fn standalone_refuses_unreplaced_settings_with_the_manifest_fix() {
+    let source = "export function base() { return import.meta.env.API_BASE; }";
+    let finding = check_standalone(source, GrantedCapabilities::default()).unwrap_err();
+    assert_eq!(finding.symbol, "import.meta");
+    assert!(finding.reason.contains("app.json env"), "{finding:?}");
+}

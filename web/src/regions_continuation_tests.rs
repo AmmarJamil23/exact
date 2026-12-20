@@ -56,7 +56,6 @@ fn seeded_final_continuation_checks_omitted_identifiers() {
                 literal_build: false,
                 redirects: false,
                 timers: false,
-                covering: false,
                 keep_covering: false,
                 ..Default::default()
             },
