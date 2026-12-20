@@ -1,0 +1,16 @@
+{
+  "before": {
+    "pin": [
+      "87174da81abf965630ee2bfceac9bcc7ed0bd365",
+      "933cbf4b864a5c8bdc8da2cceaacbf2b8981b633"
+    ],
+    "files": [
+      "host/macos/tests/menus/mod.rs",
+      "host/macos/tests/menus/shelf/FileWindow.swift",
+      "host/macos/tests/menus/shelf/app.contract",
+      "host/macos/tests/menus/shelf/app.json"
+    ],
+    "fixture": "1898a925f4c6e700ea87f51beda3d183758b9808",
+    "test_tree": "af4ddd43b8199c79158b01c86211c24bce7d7f84"
+  }
+}
