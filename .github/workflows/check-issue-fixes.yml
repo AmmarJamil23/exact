@@ -1,0 +1,87 @@
+# Test each product checkout without this workflow in its tree.
+name: Check the issue fixes
+on:
+  push:
+    branches: [checks/exact-fixes-056e3a]
+    paths: [.github/workflows/check-issue-fixes.yml]
+permissions: {}
+jobs:
+  gate:
+    if: github.repository == 'expo/exact'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 190
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - check: child-timer
+            base: '318e91c83c92a653d2049b53cd9274f67922bf85'
+            base_tree: '5087c4015fb3c05f39da93f537b9f1d29d665c75'
+            product: 'dd15eb12002f133b83423e62a74ccafc10e101a7'
+            product_tree: 'bbb76fdfed0ec3551a60f0e205e133a1571dbe34'
+          - check: field-defaults
+            base: 'fbe1bb06fa92f03f7ac157ddaf05d36631901ad5'
+            base_tree: '07e8940cdc0986f2a4857f124841a4d5737a7a3e'
+            product: '42bdb920ba5d7181d503732eb973544e0909c098'
+            product_tree: '489773c613c52ec8ce34852fed4791406a323a97'
+          - check: note-recovery
+            base: '81d05eacad48dce79a1c0edafaeecd08647011c0'
+            base_tree: '9e26ab97ce2774cfa746d424f6feaf769280e0bb'
+            product: '4d2353d1688479bbdfc42c203c8eaf60f8274a58'
+            product_tree: '92181bf34fae65cfe8766a525cb5f21841c5d108'
+          - check: notes-upgrade
+            base: '2397b55c33eb2cefc5267d9db2174c81aa0b9c63'
+            base_tree: '307e7c09a924a7a3fc526bd5eaf50d7a228411a7'
+            product: '931ecdf7872740a83562532a695bd966d4d57fe8'
+            product_tree: '116c1b89939ac3c16709f4fa027065a15e9a7d9d'
+          - check: timer-readers
+            base: '318e91c83c92a653d2049b53cd9274f67922bf85'
+            base_tree: '5087c4015fb3c05f39da93f537b9f1d29d665c75'
+            product: '551b60b7ef63d3282ef5ed66556f744ce60c6be2'
+            product_tree: '5edf688e8dd99f7b1200b26363b015b11def05b5'
+    env:
+      HARNESS: a386536628e09f8e253462d8da8861943ea979bf
+      PRODUCT: ${{ matrix.product }}
+      PRODUCT_TREE: ${{ matrix.product_tree }}
+      BASE: ${{ matrix.base }}
+      BASE_TREE: ${{ matrix.base_tree }}
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Read the pinned recipe
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          git fetch -q origin "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          mkdir "$RUNNER_TEMP/receipts"
+          git log -1 --format='%H %T %s' FETCH_HEAD >"$RUNNER_TEMP/receipts/recipe.txt"
+          git fetch -q origin "$HARNESS"
+          test "$(git rev-parse FETCH_HEAD)" = "$HARNESS"
+          git show FETCH_HEAD:.github/field-review/gate.sh >"$RUNNER_TEMP/check.sh"
+          git log -1 --format='%H %T' FETCH_HEAD >"$RUNNER_TEMP/receipts/harness.txt"
+          sha256sum "$RUNNER_TEMP/check.sh" >>"$RUNNER_TEMP/receipts/harness.txt"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+          no-cache: true
+      - name: Prepare the Linux build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev \
+            spirv-tools mesa-vulkan-drivers vulkan-tools valgrind
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update \
+            --component clippy --component rustfmt --component llvm-tools \
+            --target wasm32-unknown-unknown --target aarch64-linux-android --target aarch64-apple-darwin
+          JAVA_HOME="$JAVA_HOME_21_X64" "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "ndk;27.1.12297006" </dev/null
+      - name: Run the cold and warm gates
+        run: bash "$RUNNER_TEMP/check.sh"
+      - name: Keep each verdict
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.check }}-gate
+          path: ${{ runner.temp }}/receipts
+          if-no-files-found: error
+          retention-days: 5
