@@ -372,7 +372,9 @@ component App:
       expect(result.exitCode,result.stdout.toString()).toBe(0);
       await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
         await page.goto(url.href);
-        await run(page);
+        const ready = () => page.locator('[data-reorderfor][tabindex]').first().waitFor();
+        await ready();
+        await run(page,ready);
       }, path => ['/motion.wasm','/exact-motion.mjs'].includes(path) ? new Response(Bun.file(join(out,path))) : undefined);
     }
     test(`grouped reorder counts the full UTF-8 drop payload (dev=${dev})`, async () => {
@@ -484,7 +486,7 @@ component Grip():
   view:
     box reorderFor="pins" aria-label="" touch-action="none" width=44 height=44
 `;
-      await reorder(`section-order`,source,async page => {
+      await reorder('section-order',source,async (page,ready) => {
         const grip = name => page.getByRole('button',{name:'Reorder '+name});
         expect(await page.getByRole('button').first().getAttribute('aria-label')).toBe('Reorder Alpha');
         const alpha = grip('Alpha');
@@ -507,6 +509,7 @@ component Grip():
           await press('Enter');
           expect(await page.getByText('Ready').count()).toBe(1);
           await page.reload();
+          await ready();
         }
         const order = async (result, names) => {
           await page.getByText(result,{exact:true}).waitFor();
