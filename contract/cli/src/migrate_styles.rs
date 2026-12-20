@@ -1,6 +1,7 @@
 //! Rewrite retired syntax, scoped CSS values and type-checked record copies.
 mod css;
 
+use crate::sources::{load_partial_in, read_entry_source};
 use contract_syntax::lex_raw::{scan_raw, RawKind};
 use contract_syntax::{Attr, Expr, File, Node, Span, SyntaxError, TemplatePart};
 use css::Scope;
@@ -55,26 +56,19 @@ impl crate::CompileSession {
                 }
                 cx.contract_overlays.insert(path, after.into());
             }
-            let Ok(source) = crate::sources::read_entry_source(cx, &root, entry) else {
-                return Vec::new();
-            };
-            let Ok((file, sources)) = crate::sources::load_partial_in(
-                cx,
-                entry,
-                &source.text,
-                &root,
-                &mut Default::default(),
-            ) else {
-                return Vec::new();
-            };
-            let Some((app, children)) = file.components.split_first() else {
-                return Vec::new();
-            };
-            if children.iter().all(|c| c.tasks.is_empty()) {
-                return Vec::new();
+            let source = read_entry_source(cx, &root, entry).ok()?;
+            let (mut file, sources) =
+                load_partial_in(cx, entry, &source.text, &root, &mut Default::default()).ok()?;
+            // Only check task placement. A refused request would stop expansion
+            // before the inliner reaches timers in the component's children.
+            for child in file.components.iter_mut().skip(1) {
+                child.resources.clear();
+                child.mutations.clear();
             }
-            // Use the inliner's placement decision, including regions around slot fills.
-            // Several refused uses still require just one edit per declaration.
+            let (app, children) = file.components.split_first()?;
+            if children.iter().all(|c| c.tasks.is_empty()) {
+                return None;
+            }
             let (expanded, errors) = contract_syntax::inline::expand_checked(&file, true);
             let sites: BTreeSet<_> = errors
                 .iter()
@@ -112,8 +106,9 @@ impl crate::CompileSession {
                     ));
                 }
             }
-            warnings
+            Some(warnings)
         })
+        .unwrap_or_default()
     }
 
     /// Migrate one file in memory, resolving record shapes under this session's import policy.

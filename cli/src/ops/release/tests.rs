@@ -20,6 +20,7 @@ component Dashboard
 component Panel
   task fade mount
     after(100, finish)
+  mutation save as shape string
   action finish
     let done = true
   view
