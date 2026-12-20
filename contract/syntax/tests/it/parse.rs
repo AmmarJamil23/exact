@@ -1049,6 +1049,25 @@ test "independent":
 }
 
 #[test]
+fn expect_sent_distinguishes_http_from_released_app_calls() {
+    for check in ["save times == 0", "save.0 == \"Tea\""] {
+        let e = parse(&format!("test \"Example\":\n  expect sent {check}\n")).unwrap_err();
+        assert_eq!(e.id, "syntax-expected-step");
+        assert_eq!(e.span, Span::at(2, 10, 14, 0));
+        for hint in [
+            "expect fetch",
+            "expect request",
+            "exact requests --json",
+            ".result.calls[].args",
+            "released",
+            "queued",
+        ] {
+            assert!(e.message.contains(hint), "{e}");
+        }
+    }
+}
+
+#[test]
 fn midi_bytes_keep_leading_zeroes() {
     parse(
         r#"test "MIDI"

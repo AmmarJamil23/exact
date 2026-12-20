@@ -1034,22 +1034,13 @@ impl Parser<'_> {
                 span,
             },
             "expect" => {
-                // `state` is a keyword elsewhere; here it names the reply.
-                let what = match self.peek_kind().clone() {
-                    TokenKind::Ident(w) => {
-                        self.next();
-                        w
-                    }
-                    other => {
-                        return self.err(
-                            "syntax-expected-step",
-                            format!(
-                                "{EXPECT_READS}, found {}",
-                                describe(&other)
-                            ),
-                        )
-                    }
+                let TokenKind::Ident(what) = self.peek_kind().clone() else {
+                    return self.err(
+                        "syntax-expected-step",
+                        format!("{EXPECT_READS}, found {}", describe(self.peek_kind())),
+                    );
                 };
+                let word = self.bump();
                 match what.as_str() {
                     "drag" => {
                         let target = self.str_lit("a drag source testId")?;
@@ -1249,18 +1240,17 @@ impl Parser<'_> {
                         }
                     }
                     other => {
-                        // A field expectation uses `expect state`, not `expect value`.
-                        let hint = if other == "value" || other == "checked" {
-                            "; `expect text` reads a control's value too (a checkbox with a `checked` binding reads `true` or `false`)"
-                        } else if other == "focus" {
-                            "; for the node that holds the focus, write `expect focused \"<testId>\"`"
-                        } else {
-                            ""
+                        let message = match other {
+                            "sent" => "`expect sent` requires Exact 2. \
+                                For HTTP, count requests with `expect fetch` and check the body with `expect request`. \
+                                For app calls, repeat the action in a fresh `exact open /` session. \
+                                Run `exact requests --json` and parse `.result.calls[].args` as JSON. \
+                                Only released calls appear. Sends still queued are absent.".into(),
+                            "value" | "checked" => format!("{EXPECT_READS}, not `{other}`; `expect text` reads a control's value too (a checkbox with a `checked` binding reads `true` or `false`)"),
+                            "focus" => format!("{EXPECT_READS}, not `focus`; for the node that holds the focus, write `expect focused \"<testId>\"`"),
+                            _ => format!("{EXPECT_READS}, not `{other}`"),
                         };
-                        return self.err(
-                            "syntax-expected-step",
-                            format!("{EXPECT_READS}, not `{other}`{hint}"),
-                        );
+                        return Err(SyntaxError { id: "syntax-expected-step", message, span: word });
                     }
                 }
             }
