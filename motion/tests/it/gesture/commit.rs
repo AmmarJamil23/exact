@@ -447,6 +447,22 @@ fn contact_trace(
 }
 
 #[test]
+fn a_motion_profile_cannot_make_negative_slop_valid() {
+    use exact_motion::gesture::PlatformFeel;
+
+    for dsl in [
+        "pan(x,slop=-1); photo-transform(); simultaneous(0,1)",
+        "pan(x,slop=-1)",
+        "tap(slop=-1)",
+    ] {
+        let mut rt = GestureRuntime::new();
+        assert!(rt.register_dsl(1, dsl).is_err(), "{dsl}");
+        rt.set_platform_feel(PlatformFeel::ios());
+        assert!(rt.register_dsl(1, dsl).is_err(), "{dsl}");
+    }
+}
+
+#[test]
 fn a_short_pan_cannot_arm_the_next_pinch() {
     use PointerPhase::{Down, Move, Up};
 

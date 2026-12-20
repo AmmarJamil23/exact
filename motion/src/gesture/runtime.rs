@@ -275,6 +275,8 @@ impl GestureRuntime {
             let pid = match clause {
                 GestureClause::Program(prog) => self.register(prog.with_node(node))?,
                 GestureClause::Recognizer { mut spec, scroll } => {
+                    // A minimum slop must not make an invalid declaration valid.
+                    spec.validate()?;
                     let photo = parsed.shares_transform(i);
                     let slop = self.feel.map(|f| f.slop);
                     match (&mut spec, slop) {
