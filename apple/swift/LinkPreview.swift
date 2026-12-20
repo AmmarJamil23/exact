@@ -1,8 +1,13 @@
 import UIKit
 
 @MainActor
+func linkPreviewTarget(_ view: UIView) -> UIDragPreviewTarget? {
+  linkPreviewTarget(view, containerInOwner: { $0 })
+}
+
+@MainActor @inline(__always)
 func linkPreviewTarget(
-  _ view: UIView, containerInOwner: @MainActor (UIView) -> UIView = { $0 }
+  _ view: UIView, containerInOwner: @MainActor (UIView) -> UIView
 ) -> UIDragPreviewTarget? {
   guard !view.bounds.isEmpty, !view.isHidden, let window = view.window,
     var container = view.superview
