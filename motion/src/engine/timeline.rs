@@ -68,6 +68,10 @@ impl Timelines {
             || self.bound.iter().any(|b| b.0 == node)
             || self.scrolls.iter().any(|s| s.0 == node)
     }
+
+    pub(super) fn is_bound(&self, node: u64) -> bool {
+        self.bound.iter().any(|b| b.0 == node)
+    }
 }
 
 impl Engine {
