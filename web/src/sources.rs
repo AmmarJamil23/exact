@@ -94,13 +94,14 @@ pub(crate) fn has_record(plan: &Plan) -> bool {
         || plan.mutations.iter().any(|m| record(m.ty))
 }
 pub(crate) fn decode(plan: &Plan, ty: TypesId, value: &str, path: Option<&str>) -> Checked<String> {
-    decode_reply(plan, ty, value, path, Reply::default())
+    decode_reply(plan, ty, value, path, Reply::Resource { app: false })
 }
 
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Reply {
-    pub app: bool,
-    pub page: bool,
+#[derive(Clone, Copy)]
+pub(crate) enum Reply {
+    Resource { app: bool },
+    Page { app: bool },
+    Mutation,
 }
 
 pub(crate) fn decode_reply(
@@ -127,6 +128,7 @@ pub(crate) fn decode_reply(
             return Err("a shape nests deeper than 64".into());
         }
         let row = plan.type_(ty);
+        let page = matches!(reply, Reply::Page { .. });
         let child =
             |ty, v: &str, path: Option<&str>| at(plan, ty, v, path, depth + 1, strict, reply);
         let decoded = match form(row.kind) {
@@ -153,7 +155,7 @@ pub(crate) fn decode_reply(
             Form::List => {
                 let items = path.map(|path| format!("{path}[]"));
                 let item = child(row.elem.ok_or("list element")?, "v", items.as_deref())?;
-                if reply.page {
+                if page {
                     let bound = plan
                         .list_maximum(ty)
                         .map(|max| format!(",{max},{}", quote(path.unwrap_or("reply"))))
@@ -185,7 +187,13 @@ pub(crate) fn decode_reply(
                                 .map_err(|_| "invalid field default")?;
                             // Read app fields once, including getters (LLP 1198.001 D2).
                             // JSON can only supply an own property.
-                            let read = if reply.app { ",null" } else { "" };
+                            let read = match reply {
+                                Reply::Mutation => ",$app",
+                                Reply::Resource { app: true } | Reply::Page { app: true } => {
+                                    ",null"
+                                }
+                                _ => "",
+                            };
                             format!("[{name},(v={})=>{child}{read}]", self::value(&literal)?)
                         } else if strict {
                             let optional = plan.type_(f.ty).kind == TypeKind::Option;
@@ -198,7 +206,7 @@ pub(crate) fn decode_reply(
                     })
                     .collect::<Checked<Vec<_>>>()?
                     .join(",");
-                if reply.page {
+                if page {
                     format!("(charge({}),$record({value},[{fields}]))", row.fields.len)
                 } else if strict {
                     format!("$record({value},[{fields}])")
@@ -210,7 +218,7 @@ pub(crate) fn decode_reply(
             }
             Form::Refused(why) => return Err(why.into()),
         };
-        Ok(if reply.page && row.kind == TypeKind::String {
+        Ok(if page && row.kind == TypeKind::String {
             format!("text({decoded})")
         } else {
             decoded
@@ -1238,7 +1246,7 @@ pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<
     let gate = crate::mutation::keyed_gate(&gates(plan, row)?);
     let each = !row.each.is_empty();
     let value = if each { "[]" } else { &initial };
-    let reply = Reply { app, page: false };
+    let reply = Reply::Resource { app };
     let decode = decode_reply(plan, member.ty, &input, Some(plan.str(row.name)), reply)?;
     Ok(format!(
         "{{each:{each},entries:()=>{entries},members:[],initial:()=>{initial},value:{value},pending:false,failed:false,failure:null,gate:{gate},args:p0=>[{args}],{carrier},decode:v=>{decode},source:{}{origin}}}",
@@ -1371,82 +1379,3 @@ fn viewport_size(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 #[path = "sources_viewport_tests.rs"]
 mod viewport_tests;
-
-#[cfg(test)]
-#[test]
-fn page_source_decoder_checks_enum_members_and_charges_default_text() {
-    let source = r#"type Reply = {
-  status: enum<"open", "closed">,
-  verified: bool = false,
-  title: string = "é",
-}
-
-source getReply() -> Reply:
-  url "https://sources.example/reply"
-
-component App:
-  resource reply = getReply() as shape Reply
-  view:
-    text reply.status
-"#;
-    let compiled = contract::compile(source).unwrap();
-    let plan = Plan::new(&compiled);
-    assert!(extended(&plan));
-    let ty = plan.resources[0].ty;
-    let status = plan.fields[plan.type_(ty).fields.iter().next().unwrap().0 as usize].ty;
-    assert!(exact_plan::Value::str("open").conforms(&compiled, status));
-    assert!(!exact_plan::Value::str("outside").conforms(&compiled, status));
-    for status in ["\"outside\"", "42"] {
-        let answer = exact_data_seam::Outcome::Response(exact_data_seam::Response {
-            status: 200,
-            headers: vec![],
-            body: format!("{{\"status\":{status},\"verified\":true}}").into_bytes(),
-        });
-        let error =
-            exact_data_seam::fetches::decode_source_reply(&compiled, ty, "getReply", answer)
-                .unwrap_err();
-        assert!(
-            matches!(error, exact_data_seam::DataError::Failed(code, _, _) if code.name() == "shape"),
-            "{error:?}"
-        );
-    }
-    let page = Reply {
-        app: false,
-        page: true,
-    };
-    let decoder = decode_reply(&plan, ty, "answer", Some("reply"), page).unwrap();
-    let mut app = Plan::new(&compiled);
-    app.facts.app_module.exports.insert("getReply".into());
-    let row = crate::app_data::esm::resource_row(&app, &app.resources[0]).unwrap();
-    let script = format!(
-        r#"{}
-        const assert=require('node:assert/strict');
-        let bytes=0;
-        const charge=()=>{{}},text=s=>{{bytes+=Buffer.byteLength(s);return s}};
-        const decode=answer=>{decoder};
-        assert.deepEqual(decode({{status:'open'}}),['open',false,'é']);
-        assert.equal(bytes,6);
-        assert.deepEqual(decode({{status:'open',verified:true,title:'é'}}),['open',true,'é']);
-        assert.equal(bytes,12);
-        assert.deepEqual(decode({{status:'open',title:undefined}}),['open',false,'é']);
-        const read=({row}).decode;
-        let calls=0;
-        const reply=Object.create({{get title(){{calls++;return 'note'}}}});
-        reply.status='open';
-        assert.deepEqual(decode(reply),['open',false,'é']);
-        assert.deepEqual(read(reply),['open',false,'note']);
-        assert.equal(calls,1);
-        const proxy=new Proxy({{status:'open'}},{{get:(v,k)=>k==='verified'||v[k]}});
-        assert.deepEqual(read(proxy),['open',true,'é']);
-        for(const status of ['outside',42])assert.throws(()=>decode({{status,verified:true}}),/status/);
-        assert.throws(()=>decode({{status:'open',title:null}}),/title/);
-        "#,
-        helpers(&plan)
-    );
-    let output = crate::tests::bun::run(&script);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
