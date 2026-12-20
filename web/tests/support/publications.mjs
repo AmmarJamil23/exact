@@ -1,7 +1,6 @@
 import { test, expect } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { suiteBrowser } from '../../../tools/browser/launch.mjs';
 
 // Hold the parser before activation. Clearing the field is an edit even
 // when it leaves the same text as the original HTML.
@@ -246,7 +245,7 @@ component App:
           await page.goto(url.href);
           expect(await draft.inputValue()).toBe(fits);
           expect(await page.getByRole('button', { name: 'Enlarge' }).count()).toBe(1);
-        }, undefined, await suiteBrowser(engine));
+        }, undefined, engine);
       }, 30000);
     }
     test(`storage events commit changed origin settings once (dev=${dev})`, async () => {
