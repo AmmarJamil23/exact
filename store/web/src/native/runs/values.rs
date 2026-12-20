@@ -75,13 +75,17 @@ pub(crate) struct Pointer {
 }
 
 impl Pointer {
-    pub(crate) fn encode(self) -> Vec<u8> {
-        let mut b = Vec::with_capacity(crate::run::POINTER);
-        b.extend(self.file.to_le_bytes());
-        b.extend(self.offset.to_le_bytes());
-        b.extend(self.length.to_le_bytes());
-        b.extend(self.checksum.to_le_bytes());
+    pub(crate) fn encode_bytes(self) -> [u8; crate::run::POINTER] {
+        let mut b = [0; crate::run::POINTER];
+        b[0..4].copy_from_slice(&self.file.to_le_bytes());
+        b[4..12].copy_from_slice(&self.offset.to_le_bytes());
+        b[12..16].copy_from_slice(&self.length.to_le_bytes());
+        b[16..20].copy_from_slice(&self.checksum.to_le_bytes());
         b
+    }
+
+    pub(crate) fn encode(self) -> Vec<u8> {
+        self.encode_bytes().to_vec()
     }
 
     pub(crate) fn decode(b: &[u8]) -> Result<Self, Refusal> {
@@ -208,34 +212,60 @@ impl Parts {
             self.advise(files, &gather.extents, multiple);
         }
         // Each extent's members in file order, and whether its read was whole.
-        let mut members: Vec<(usize, u64, usize)> = (gather.places.iter().enumerate())
-            .filter_map(|(at, place)| place.map(|(extent, within)| (extent, within, at)))
-            .collect();
+        let mut members: Vec<(usize, u64, usize)> = Vec::with_capacity(pointers.len());
+        for (at, place) in gather.places.iter().enumerate() {
+            if let Some((extent, within)) = *place {
+                members.push((extent, within, at));
+            }
+        }
         members.sort_unstable();
         let mut values: Vec<Vec<u8>> = vec![Vec::new(); pointers.len()];
         let mut outcomes = Vec::with_capacity(gather.extents.len());
+        let mut cursor = 0;
+        let mut order: Vec<(usize, usize)> = Vec::new();
         for (extent, &(file, offset, length)) in gather.extents.iter().enumerate() {
-            let first = members.partition_point(|m| m.0 < extent);
-            let last = members.partition_point(|m| m.0 <= extent);
+            while cursor < members.len() && members[cursor].0 < extent {
+                cursor += 1;
+            }
+            let first = cursor;
+            while cursor < members.len() && members[cursor].0 == extent {
+                cursor += 1;
+            }
+            let last = cursor;
             let read = self.check(files, file, Some(true)).and_then(|()| {
-                for m in &members[first..last] {
-                    values[m.2] = vec![0; value_bytes(pointers[m.2]) as usize];
+                let count = last - first;
+                if count == 1 {
+                    let idx = members[first].2;
+                    values[idx] = vec![0; value_bytes(pointers[idx]) as usize];
+                    return match files.read_into(file, offset, &mut [values[idx].as_mut_slice()]) {
+                        Ok(()) => Ok(Outcome::Whole),
+                        Err(exact_store_files::Refusal::ShortRead) => Ok(Outcome::Refused),
+                        Err(error) => Err(file_error(error)),
+                    };
                 }
-                let mut slots: Vec<Option<&mut [u8]>> =
-                    values.iter_mut().map(|v| Some(v.as_mut_slice())).collect();
-                let mut outs: Vec<&mut [u8]> = members[first..last]
-                    .iter()
-                    .filter_map(|m| slots[m.2].take())
-                    .collect();
+                order.clear();
+                for (pos, m) in members[first..last].iter().enumerate() {
+                    values[m.2] = vec![0; value_bytes(pointers[m.2]) as usize];
+                    order.push((m.2, pos));
+                }
+                order.sort_unstable_by_key(|&(idx, _)| idx);
+                let mut outs: Vec<&mut [u8]> = Vec::with_capacity(count);
+                outs.resize_with(count, || &mut [][..]);
+                let mut rem: &mut [Vec<u8>] = &mut values;
+                let mut base = 0;
+                for &(idx, pos) in &order {
+                    let (_, tail) = rem.split_at_mut(idx - base);
+                    let (slot, rest) = tail.split_first_mut().expect("distinct member index");
+                    outs[pos] = slot.as_mut_slice();
+                    rem = rest;
+                    base = idx + 1;
+                }
                 match files.read_into(file, offset, &mut outs) {
                     Ok(()) => Ok(Outcome::Whole),
                     // A run reads short: each of its values is read alone, so the refusal
                     // is that value's. A value alone that reads short is refused as a get
                     // refuses it, at its turn among the requests.
-                    Err(exact_store_files::Refusal::ShortRead) if last - first > 1 => {
-                        Ok(Outcome::Short)
-                    }
-                    Err(exact_store_files::Refusal::ShortRead) => Ok(Outcome::Refused),
+                    Err(exact_store_files::Refusal::ShortRead) => Ok(Outcome::Short),
                     Err(error) => Err(file_error(error)),
                 }
             });
@@ -321,7 +351,7 @@ impl Parts {
             },
             _ => joins,
         };
-        Gather::planned(&self.files, pointers, joins)
+        Gather::planned(&self.files, pointers, joins, window.is_some())
     }
 
     /// Asks the host to read ahead each extent of a window's reads, where it reads two or
@@ -529,14 +559,23 @@ impl Gather {
             gap: 0,
             total: 0,
         };
-        Self::planned(files, pointers, joins)
+        Self::planned(files, pointers, joins, true)
     }
 
-    fn planned(files: &BTreeMap<u32, RunFile>, pointers: &[&[u8]], joins: Joins) -> Self {
-        let mut order: Vec<(Pointer, usize)> = (pointers.iter().enumerate())
-            .filter_map(|(at, pointer)| Some((Pointer::decode(pointer).ok()?, at)))
-            .filter(|&(p, _)| check_value_range(files, p).is_ok())
-            .collect();
+    fn planned(
+        files: &BTreeMap<u32, RunFile>,
+        pointers: &[&[u8]],
+        joins: Joins,
+        for_range: bool,
+    ) -> Self {
+        let mut order: Vec<(Pointer, usize)> = Vec::with_capacity(pointers.len());
+        for (at, pointer) in pointers.iter().enumerate() {
+            if let Ok(p) = Pointer::decode(pointer) {
+                if check_value_range(files, p).is_ok() {
+                    order.push((p, at));
+                }
+            }
+        }
         order.sort_unstable_by_key(|&(p, at)| (p.file, p.offset, at));
         let mut gather = Self {
             places: vec![None; pointers.len()],
@@ -556,19 +595,25 @@ impl Gather {
             match (joined, gather.extents.last_mut()) {
                 (Some(gap), Some((_, _, bytes))) => {
                     gather.places[at] = Some((extents - 1, *bytes + gap));
-                    gather.left[extents - 1] += 1;
+                    if for_range {
+                        gather.left[extents - 1] += 1;
+                    }
                     *bytes += gap + length;
                     gaps -= gap;
                 }
                 _ => {
                     gather.places[at] = Some((extents, 0));
                     gather.extents.push((p.file, p.offset, length));
-                    gather.left.push(1);
+                    if for_range {
+                        gather.left.push(1);
+                    }
                 }
             }
         }
-        gather.read = vec![Extent::Unread; gather.extents.len()];
-        gather.count = gather.left.clone();
+        if for_range {
+            gather.read = vec![Extent::Unread; gather.extents.len()];
+            gather.count = gather.left.clone();
+        }
         gather
     }
 }

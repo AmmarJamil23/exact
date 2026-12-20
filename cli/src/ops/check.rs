@@ -58,7 +58,7 @@ fn to_diag_fix(cwd: &Path, fix: &contract::DiagnosticFix) -> Fix {
 }
 
 pub fn run(request: &Request) -> Outcome {
-    let mut session = contract::CompileSession::new();
+    let mut overlays = None;
     if request.flag("overlays-stdin") {
         if request.host.as_deref() != Some("web")
             || ["stdin", "grammar-textmate", "grammar-treesitter"]
@@ -69,8 +69,8 @@ pub fn run(request: &Request) -> Outcome {
             return Outcome::refused(vec![Diagnostic::new(ids::CLI_ARGUMENT_MALFORMED,
                 "Use exact check web <entry> --overlays-stdin with a JSON buffer set as its only input mode.")]);
         }
-        session = match overlays::read(&request.cwd, std::io::stdin()) {
-            Ok(session) => session,
+        overlays = match overlays::read(&request.cwd, std::io::stdin()) {
+            Ok(session) => Some(session),
             Err(message) => {
                 return Outcome::refused(vec![Diagnostic::new(
                     ids::CLI_ARGUMENT_MALFORMED,
@@ -99,12 +99,7 @@ pub fn run(request: &Request) -> Outcome {
         .string("stdin-as")
         .or(request.target.as_deref())
         .unwrap_or("app.contract");
-    check_source(
-        request,
-        target,
-        request.flag("stdin"),
-        request.flag("overlays-stdin").then_some(session),
-    )
+    check_source(request, target, request.flag("stdin"), overlays)
 }
 
 /// Android and iOS release builds already run the full target check.
@@ -145,11 +140,10 @@ pub(super) fn check_source(
     stdin: bool,
     overlays: Option<contract::CompileSession>,
 ) -> Outcome {
-    let has_overlays = overlays.is_some();
-    let mut session = overlays.unwrap_or_else(contract::CompileSession::new);
+    let mut session = overlays;
     let path = request.cwd.join(target);
 
-    let mut report = if has_overlays {
+    let mut report = if let Some(session) = session.as_mut() {
         let source = session
             .contract_overlay(&path)
             .map(str::to_owned)
@@ -185,10 +179,11 @@ pub(super) fn check_source(
         if !report.ok && (preview || report.diagnostics.iter().any(blocks_admission)) {
             return None;
         }
+        let session = session.get_or_insert_with(contract::CompileSession::new);
         // Admission needs the same entry the editor checked, even before the first save.
         session.set_contract_overlay(&path, report.files[&report.file].as_str());
         if host == "web" {
-            target_findings = exact_static_web::check_session(&path, &mut session);
+            target_findings = exact_static_web::check_session(&path, session);
             if !report.ok
                 && target_findings
                     .iter()
@@ -265,7 +260,7 @@ pub(super) fn check_source(
     let mut activities = None;
     let mut regions = None;
 
-    let mut ranges = std::collections::BTreeMap::new();
+    let mut files_meta = std::collections::BTreeMap::new();
     for item in &report.diagnostics {
         let err = &item.error;
         let id = diag_id_for(err);
@@ -273,19 +268,24 @@ pub(super) fn check_source(
         let mut diag = compiler_diagnostic(id, err);
         let file = err.file.as_deref().unwrap_or(Path::new(&report.file));
         let key = file.to_string_lossy();
-        let rel_file = rel_display(&request.cwd, &key);
+        let src = report.files.get(key.as_ref());
+        let (rel_file, span_fn) = files_meta.entry(key).or_insert_with_key(|k| {
+            (
+                rel_display(&request.cwd, k),
+                src.map(|s| contract::edits::span_ranges(s)),
+            )
+        });
         if let Some(info) = &item.hole {
             diag = diag.expected(info.expected.clone()).actual("?");
             let mut h = contract::edits::hole_info_json(info);
-            h["file"] = json!(rel_file);
+            h["file"] = json!(rel_file.as_str());
             h["line"] = json!(err.span.line);
             h["col"] = json!(err.span.col);
             h["end_col"] = json!(err.span.end_col);
             holes.push(h);
         }
-        if let Some(src_text) = report.files.get(key.as_ref()) {
-            let index = || contract::edits::span_ranges(src_text);
-            if let Some((start, end)) = ranges.entry(key).or_insert_with(index)(err.span) {
+        if let (Some(src_text), Some(lookup)) = (src, span_fn.as_mut()) {
+            if let Some((start, end)) = lookup(err.span) {
                 let prefix = src_text[..start].rsplit('\n').next().unwrap();
                 diag = diag.range(Range {
                     file: rel_file.clone(),
@@ -545,10 +545,12 @@ pub(super) fn check_source(
         unmapped.join("\n")
     };
     if let Some((message, _)) = &activities {
-        text.push_str(&format!("\n{message}"));
+        text.push('\n');
+        text.push_str(message);
     }
     if let Some(profile) = regions {
-        text.push_str(&format!("\n{}", profile.summary()));
+        text.push('\n');
+        text.push_str(&profile.summary());
     }
     let mut out = Outcome::new(
         json!({ "file": target, "ok": overall_ok, "errors": error_count, "holes": holes, "grammar": null }),
