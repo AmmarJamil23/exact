@@ -102,12 +102,8 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
     use exact_schema::StyleId;
     use PropId::*;
     let mut accepted = BTreeSet::new();
-    if plan.router.is_none()
-        || !plan
-            .bindings
-            .iter()
-            .any(|b| b.kind == BindingKind::Prop && b.id == Popover as u16)
-    {
+    let popover = |b: BindingsRow| b.kind == BindingKind::Prop && b.id == Popover as u16;
+    if plan.router.is_none() || !plan.bindings.iter().any(popover) {
         return accepted;
     }
     let prop = |id, key| last_prop(plan, &plan.node(id), key);
@@ -182,30 +178,29 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                 !empty
             })
     };
-    let expr = |id, key| prop(id, key).map(|p| plan.read_code_at(p.expr).0);
-    // A forwarded binding can retain the outer expression. A reference
-    // written inside a repeat reads the same item through extra scopes.
-    // In either case, check the evaluated target again at publication.
+    let binding = |id, key| {
+        let (code, owner) = plan.read_code_at(prop(id, key)?.expr);
+        Some((code, owner.unwrap_or(plan.node(id).arm)))
+    };
+    let expr = |id, key| binding(id, key).map(|b| b.0);
+    // Compare reads in their lexical frames. A forwarded target can still
+    // read the visit while a local target with identical code reads a row.
     let points_to = |id, prop, root| -> Option<bool> {
-        let (_, invoker) = node_scope(plan, id)?;
-        let (_, owner) = node_scope(plan, root)?;
-        let distance = invoker.strip_suffix(owner.as_slice())?.len() as u64;
-        let from = expr(id, prop)?;
-        let to = expr(root, Id)?;
-        if from == to {
-            return Some(true);
-        }
-        if from.len() != to.len() {
-            return Some(false);
-        }
         use exact_plan::bytecode::instructions_of;
+        use Opcode::{LoadBound, LoadIndex, LoadItem};
+        let (from, caller) = binding(id, prop)?;
+        let (to, owner) = binding(root, Id)?;
+        plan.frame_cut(plan.node(id).arm, plan.node(root).arm)?;
+        let distance = plan.frame_cut(caller, owner);
+        if distance == Some(0) || from.len() != to.len() {
+            return Some(from == to);
+        }
         for (a, b) in instructions_of(from).zip(instructions_of(to)) {
             let mut a = a.ok()?;
-            let b = b.ok()?;
-            if a.op == exact_plan::Opcode::LoadItem {
-                a.args[0] = a.args[0].checked_sub(distance)?;
+            if matches!(a.op, LoadItem | LoadBound | LoadIndex) {
+                a.args[0] = a.args[0].checked_sub(u64::from(distance?))?;
             }
-            if a != b {
+            if a != b.ok()? {
                 return Some(false);
             }
         }
@@ -271,15 +266,23 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
         if region.kind != exact_plan::RegionKind::Each || plan.is_component_region(id) {
             return false;
         }
-        // A straight-line list constructor bounds the number of live menus.
+        // All paths to the return must produce at most one row. Even a
+        // jump after a singleton can be reached by skipping that list.
+        let mut unbounded = BTreeSet::new();
         let mut single = false;
         for op in exact_plan::bytecode::instructions_of(plan.code_at(region.subject)) {
             let Ok(op) = op else { return true };
+            let bounded = single && !unbounded.contains(&op.pc);
             match op.op {
-                Return => return !single,
-                Jump | JumpIfFalse | JumpIfNone | Map | Filter => return true,
-                _ => single = op.op == List && op.args[0] <= 1,
+                Return => return !bounded || op.pc + 1 != region.subject.len as usize,
+                Map | Filter => return true,
+                Jump if bounded => continue,
+                Jump | JumpIfFalse | JumpIfNone => {
+                    unbounded.insert(op.args[0] as usize);
+                }
+                _ => {}
             }
+            single = op.op == List && op.args[0] <= 1;
         }
         true
     };
