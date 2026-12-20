@@ -1,4 +1,4 @@
-"""Try the same native pixel check with both menu delegates before building apps."""
+"""Try the same native order check with both menu delegates before building apps."""
 import hashlib
 import subprocess as sp
 from pathlib import Path
@@ -49,10 +49,18 @@ def main():
     sdk = sp.check_output(["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"], text=True).strip()
     probes = {arm: program(arm, sdk) for arm in PINS}
     failed = []
-    with iphone("delegate", "27.1", "iPhone-Duo") as device:
+    with iphone("delegate", "27.2", "iPhone-17-Pro") as device:
         for arm, binary in probes.items():
             argv = [*CTL, "spawn", device, str(binary), "clean"]
-            p = sp.run(argv, capture_output=True, text=True, timeout=120)
+            try:
+                p = sp.run(argv, capture_output=True, text=True, timeout=120)
+            except sp.TimeoutExpired as error:
+                write(OUT / (arm + "-run.json"), dict(
+                    argv=argv, timeout=error.timeout,
+                    stdout=(error.stdout or b"").decode(errors="replace"),
+                    stderr=(error.stderr or b"").decode(errors="replace")))
+                failed.append(arm)
+                continue
             write(OUT / (arm + "-run.json"), dict(argv=argv, code=p.returncode, stdout=p.stdout, stderr=p.stderr))
             markers = {"Link menu passed", "FAIL: the page covered the lifting row"}
             lines = [line for line in (p.stderr + "\n" + p.stdout).splitlines() if line in markers]

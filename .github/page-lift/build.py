@@ -17,8 +17,8 @@ PINS = {
         "cb92e2061b922b9ff11ab2c5d8fa794b5a4143fd"
     ],
     "trial": [
-        "8a3c280088b6fb84e475a3d3aeb4b941ee6e4379",
-        "f1e2b521be0283ce49d2d8c985ce912e8a90e02a"
+        "7a3c20f55abc5ba62c215f752ba8cfde41ec7bf1",
+        "aac7ec423b690c956d3cacd53bb657644277cdd5"
     ]
 }
 HELLO = Path("apps/hello")

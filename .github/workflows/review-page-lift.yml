@@ -40,6 +40,7 @@ jobs:
           git log -1 --format='%H %T %s'
       - name: Check what can cover UIKit’s lift target
         id: order
+        continue-on-error: true
         run: python3 "$RUNNER_TEMP/checks/phone/delegate.py"
       - name: Keep the native order check
         if: ${{ !cancelled() && steps.order.outcome != 'skipped' }}
@@ -96,7 +97,7 @@ jobs:
       - name: Run the native menu checks and every inserted fault
         id: mutations
         run: |
-          git checkout --quiet --detach 8a3c280088b6fb84e475a3d3aeb4b941ee6e4379
+          git checkout --quiet --detach 7a3c20f55abc5ba62c215f752ba8cfde41ec7bf1
           test -z "$(git status --porcelain)"
           cargo test --locked -p exact-apple-tool --test native_bar_identifiers \
             link_menu_tracks_the_opening_and_live_submenu -- --ignored --exact --show-output \
@@ -110,3 +111,8 @@ jobs:
           path: ${{ runner.temp }}/results/native.log
           if-no-files-found: error
           retention-days: 3
+      - name: Report a failed order check after saving the builds
+        if: ${{ !cancelled() && steps.order.outcome == 'failure' }}
+        run: |
+          echo 'The native order check failed. See the lift-order artifact.'
+          exit 1
