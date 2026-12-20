@@ -184,14 +184,14 @@ impl Properties {
         field: StringProperty,
         read: impl FnOnce(&str) -> R,
     ) -> Option<R> {
-        self.0
-            .as_ref()?
-            .read(|f| f.own()?.string(field).map(|t| t.with_str(read)))
+        let handle = self.0.as_ref()?;
+        handle.read(|f| Some(f.own()?.string(field)?.with_str(read)))
     }
     pub(crate) fn has_string(&self, field: StringProperty) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|h| h.read(|f| f.own().and_then(|o| o.string(field)).is_some()))
+        self.with_string(field, |_| ()).is_some()
+    }
+    pub fn has_href(&self) -> bool {
+        self.with_string(StringProperty::Href, str::is_empty) == Some(false)
     }
     pub fn has_role_token(&self, token: &str) -> bool {
         self.with_string(StringProperty::RoleTokens, |roles| {

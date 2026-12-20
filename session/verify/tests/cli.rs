@@ -185,24 +185,19 @@ fn run_any(dir: &Path, words: &[&str]) -> Value {
 #[test]
 fn a_false_claim_is_a_finding_with_the_commands_that_replay_it() {
     let app = Copy::of("tests/apps/unnamed", "unnamed");
+    let file = app.0.join("app.contract");
+    let source = std::fs::read_to_string(&file).unwrap();
+    assert!(source.contains("label = \"\""));
+    std::fs::write(file, source.replace("\"\"", "\" \u{feff} \"")).unwrap();
     let envelope = run(&app.0, &["verify", "--depth", "1"]);
-    assert_eq!(
-        (envelope["verdict"].as_str(), envelope["exit_code"].as_i64()),
-        (Some("findings"), Some(1))
-    );
+    assert_eq!(envelope["verdict"], "findings");
+    assert_eq!(envelope["exit_code"], 1);
     assert_eq!(envelope["findings"][0]["id"], "verify.false");
-    let next: Vec<String> = (envelope["next"].as_array().unwrap().iter())
-        .map(|n| {
-            n["argv"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|a| a.as_str().unwrap())
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .collect();
-    assert_eq!(next, ["exact open /", "exact press clear", "exact explain verify.false"]);
+    let next = envelope["next"].as_array().unwrap();
+    assert_eq!(next.len(), 3);
+    assert_eq!(next[0]["argv"], serde_json::json!(["exact", "open", "/"]));
+    assert_eq!(next[1]["argv"], serde_json::json!(["exact", "press", "clear"]));
+    assert_eq!(next[2]["argv"], serde_json::json!(["exact", "explain", "verify.false"]));
 }
 
 #[test]
@@ -221,11 +216,9 @@ fn set_save_guard(app: &Path, guard: &str) {
 }
 
 #[test]
-fn seeded_fetch_counts_survive_batch_checks_edits_and_reload() {
+fn seeded_fetch_counts_and_unexpected_acceptance_in_notes() {
     let app = Copy::of("../../apps/notes", "fetch-counts");
-    std::fs::write(
-        app.0.join("app.test.contract"),
-        r#"test "the batch and the count are independent":
+    let tests = r#"test "the batch and the count are independent":
   at "/notes/1"
   before data
   expect fetch "https://notes.example/notes" times == 2
@@ -254,32 +247,46 @@ test "a later edit cannot hide a save":
   type "title" "Another edit"
   expect no requests
   expect fetch "https://notes.example/notes/1" method PATCH times == 0
-"#,
-    )
-    .unwrap();
+test "reject the second press":
+  at "/notes/1"
+  before data
+  type "title" "Tea"
+  tap "save"
+  tap "save" expect refusal
+  tap "unreachable"
+test "reject the edit":
+  at "/notes/1"
+  before data
+  type "title" "Tea" expect refusal
+"#;
+    std::fs::write(app.0.join("app.test.contract"), tests).unwrap();
     let tested = run_any(&app.0, &["test"]);
     let rows = tested["result"]["tests"].as_array().unwrap_or_else(|| panic!("{tested}"));
-    assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0]["failures"], serde_json::json!([]));
-    assert_eq!(rows[1]["failures"], serde_json::json!([]));
-    assert_eq!(rows[1]["injected"].as_array().unwrap().len(), 2);
-    let mismatch = r#"fetch "https://notes.example/notes/1" method PATCH expected 0, got 1"#;
-    assert_eq!(rows[2]["failures"], serde_json::json!([mismatch]));
+    assert_eq!(rows.len(), 5);
     let verified = run(&app.0, &["verify"]);
     let props = &verified["result"]["properties"];
-    assert_eq!(props[0]["verdict"], "held", "{props}");
-    assert_eq!(props[1]["verdict"], "held", "{props}");
-    assert_eq!(props[2]["verdict"], "false", "{props}");
-    assert_eq!(props[2]["detail"], mismatch);
-    assert_eq!(props[2]["counterexample"]["inputs"], rows[2]["inputs"]);
+    for i in 0..2 {
+        assert_eq!(rows[i]["failures"], serde_json::json!([]));
+        assert_eq!(props[i]["verdict"], "held", "{props}");
+    }
+    assert_eq!(rows[1]["injected"].as_array().unwrap().len(), 2);
+    for (i, reason, turns) in [
+        (2, r#"fetch "https://notes.example/notes/1" method PATCH expected 0, got 1"#, 4),
+        (3, "the Contract test expected Tap to be refused, but it was accepted", 4),
+        (4, "the Contract test expected Type to be refused, but it was accepted", 2),
+    ] {
+        assert_eq!(rows[i]["failures"], serde_json::json!([reason]));
+        assert_eq!(props[i]["verdict"], "false", "{props}");
+        assert_eq!(props[i]["detail"], reason);
+        assert_eq!(props[i]["counterexample"]["inputs"], rows[i]["inputs"]);
+        assert_eq!(rows[i]["inputs"].as_array().unwrap().len(), turns);
+    }
 }
 
 #[test]
 fn seeded_fetch_headers_follow_the_last_matching_release() {
     let app = Copy::of("tests/apps/unnamed", "fetch-headers");
-    std::fs::write(
-        app.0.join("app.contract"),
-        r#"type Receipt = { saved: bool }
+    let source = r#"type Receipt = { saved: bool }
 source save(value: string) -> Receipt:
   url "https://example.org/items"
   method "POST"
@@ -293,25 +300,32 @@ component App:
   mutation saved as shape Receipt
   action store:
     send saved = save("Tea")
+  action ask:
+    showModal("confirm")
   view:
-    button "Save" press=store testId="save"
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        app.0.join("app.test.contract"),
-        r#"test "Save":
+    main testId="pending":
+      if !pending(saved):
+        button "Save" press=store testId="save"
+      input aria-label="Title" testId="title"
+      button "Ask" press=ask testId="ask"
+      dialog id="confirm" aria-label="Save?" close=store:
+        button "Done" commandfor="confirm" command="request-close" testId="done"
+"#;
+    let tests = r#"test "Save":
   expect request GET "https://example.org/other"
   answer fetch "https://example.org/items" with 200 {"saved": true}
   tap "save"
   expect fetch "https://example.org/items" has header "Content-Type"
   expect request POST "https://example.org/items" {"value":"Tea"}
+  tap "pending" expect refusal
   expect fetch "https://example.org/items" has header "aUtHoRiZaTiOn"
   expect fetch "https://example.org/items" times == 1
 test "a response header cannot satisfy a request check":
   expect request GET "https://example.org/other"
   answer fetch "https://example.org/items" with 200 header "X-Missing" "yes" {"saved": true}
-  tap "save"
+  tap "ask"
+  tap "done"
+  expect fetch "https://example.org/items" has header "content-type"
   expect fetch "https://example.org/items" has header "X-Missing"
 test "only the POST carries the header":
   before data
@@ -327,9 +341,25 @@ test "reload releases a new GET":
 test "no POST in this test":
   before data
   expect fetch "https://example.org/" method POST has header "Authorization"
-"#,
-    )
-    .unwrap();
+test "Save disappears instead of becoming disabled":
+  expect enabled "save"
+  tap "save"
+  expect disabled "save"
+test "a missed press cannot reuse an earlier header":
+  before data
+  tap "save"
+  tap "title"
+  expect fetch "https://example.org/items" has header "Authorization"
+test "the second press needs Save to remain mounted":
+  tap "save"
+  expect fetch "https://example.org/items" has header "Content-Type"
+  tap "save" expect refusal
+  tap "unreachable"
+test "a missing field cannot refuse an edit":
+  type "absent" "Tea" expect refusal
+"#;
+    std::fs::write(app.0.join("app.contract"), source).unwrap();
+    std::fs::write(app.0.join("app.test.contract"), tests).unwrap();
     let tested = run_any(&app.0, &["test"]);
     let verified = run(&app.0, &["verify", "--depth", "0"]);
     for output in [&tested, &verified] {
@@ -337,7 +367,12 @@ test "no POST in this test":
     }
     let rows = tested["result"]["tests"].as_array().unwrap_or_else(|| panic!("{tested}"));
     let props = verified["result"]["properties"].as_array().unwrap_or_else(|| panic!("{verified}"));
-    assert_eq!((rows.len(), props.len()), (5, 5));
+    assert_eq!((rows.len(), props.len()), (9, 9));
+    assert_eq!(rows[6]["unknown"], "press title did not run its input handler");
+    assert_eq!(props[6]["obligation"], rows[6]["unknown"]);
+    assert_eq!(rows[6]["inputs"], serde_json::json!(["open /", "press save", "press title"]));
+    assert!(rows[6]["checkpoint"].is_string());
+    assert!(rows[0].get("unknown").is_none());
     assert_eq!(rows[0]["failures"], serde_json::json!([]));
     assert_eq!(props[0]["verdict"], "held", "{props:?}");
     for (i, reason) in [
@@ -345,10 +380,14 @@ test "no POST in this test":
         (2, r#"last fetch "https://example.org/other" missing header "Authorization""#),
         (3, r#"last fetch "https://example.org/" missing header "Content-Type""#),
         (4, r#"no matching fetch "https://example.org/" method POST"#),
+        (5, r#"no node has test ID "save""#),
+        (7, r#"the Contract test found no control "save""#),
+        (8, r#"the Contract test found no field "absent""#),
     ] {
         assert_eq!(rows[i]["failures"], serde_json::json!([reason]));
         assert_eq!(props[i]["verdict"], "false");
         assert_eq!(props[i]["detail"], reason);
+        assert_eq!(props[i]["counterexample"]["inputs"], rows[i]["inputs"]);
     }
 }
 
@@ -566,40 +605,37 @@ fn url_context_mismatch(claim: &Value) -> Result<(), String> {
 #[test]
 fn verify_checks_the_post_body_even_after_a_fixture_answers() {
     let app = Copy::of("tests/apps/unnamed", "answered-post");
-    std::fs::write(
-        app.0.join("app.contract"),
-        r#"type Note = { title: string }
+    let source = r#"type Note = { title: string }
 source save(title: string) -> Note:
   url "https://notes.example/notes"
   method "POST"
   body json
 
+routes nav:
+  home "/"
 component App:
   mutation saved as shape Note
-  action submit:
+  action submit(path: string):
     send saved = save("Draft")
   view:
-    main:
-      button "Save" press=submit testId="save"
+    main navigationKey=`${top(nav).id}` navigate=submit:
+      link "Save" href="/" testId="save"
       if failed(saved):
         text "Save failed" testId="failure"
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        app.0.join("app.test.contract"),
-        r#"answer fetch "https://notes.example/notes" method POST with 200 {"title":"Saved"}
+"#;
+    let tests = r#"answer fetch "https://notes.example/notes" method POST with 200 {"title":"Saved"}
 test "request body"
   before data
   tap "save"
+  expect fetch "https://notes.example/notes" has header "Content-Type"
   expect request POST "https://notes.example/notes" {"title":"Draft"}
 test "response body"
   before data
   tap "save"
   expect request POST "https://notes.example/notes" {"title":"Saved"}
-"#,
-    )
-    .unwrap();
+"#;
+    std::fs::write(app.0.join("app.contract"), source).unwrap();
+    std::fs::write(app.0.join("app.test.contract"), tests).unwrap();
 
     let receipt = run(&app.0, &["verify"]);
     let cases = &receipt["result"]["properties"];

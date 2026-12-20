@@ -103,9 +103,6 @@ impl Navigation {
         let owned = |key| props_read.owned(key).map_err(|e| format!("{e:?}"));
         let role = owned(StringProperty::RoleTokens)?;
         let semantic_tag = owned(StringProperty::SemanticTag)?;
-        let has_href = props_read
-            .string(StringProperty::Href)
-            .is_some_and(|s| !s.with_str(str::is_empty));
         let bar = owned(StringProperty::NavigationBar)?;
         let disabled = props_read
             .carried()
@@ -128,7 +125,7 @@ impl Navigation {
             heading_level: props_read.heading_level().map(i64::from),
             control_type: Some(site.control(plan).unwrap_or("text")),
             semantic_tag: semantic_tag.as_deref(),
-            has_href,
+            has_href: props_read.has_href(),
             has_popover,
             id: None,
             navigation_bar: bar.as_deref(),

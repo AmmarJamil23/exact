@@ -1,21 +1,17 @@
 use super::*;
 
-/// A control an authored test presses by its label and checks by state.
-const OPENED: &str = r#"component App:
-  state opened = false
-  action open:
-    opened = true
-  view:
-    button "View" press=open aria-label="Open Photo" testId="photo-1"
-"#;
-
-/// One control with a label that differs from its text and its test ID.
-const PHOTO: &str = r#"component App:
+const PHOTO: &str = r#"routes nav:
+  home "/"
+component App:
   state log = ""
   action open:
     log = log + "open "
+  action follow(path: string):
+    log = log + path
   view:
-    button "View" press=open aria-label="Open Photo" testId="photo-1"
+    main navigationKey=`${top(nav).id}` navigate=follow:
+      button "View" press=open aria-label="Open Photo" testId="photo-1"
+      text "View" href=(log == "" ? "" : "/photo") aria-label="Original" testId="full"
 "#;
 
 /// Controls named by their text alone, written on the button and as its child.
@@ -92,8 +88,7 @@ const DISABLED: &str = r#"component App:
     button "Archive" press=archive disabled=true testId="old-items"
 "#;
 
-/// A shown `Save` beside two that `display="none"` hides, on the control and above it;
-/// `Gone` and `Under` are only hidden.
+/// A shown `Save` beside controls hidden directly and by their parent.
 const HIDDEN: &str = r#"component App:
   state log = ""
   action shown:
@@ -102,7 +97,7 @@ const HIDDEN: &str = r#"component App:
     log = log + "hidden "
   view:
     column:
-      button "Save" press=shown
+      button "Save" press=shown testId="shown"
       button "Save" press=hidden display="none"
       button "Gone" press=hidden display="none"
       column display="none":
@@ -183,20 +178,20 @@ fn pressed(app: &str, steps: &str) -> String {
 fn a_tap_presses_the_control_its_label_names() {
     assert_eq!(pressed(PHOTO, "  tap \"Open Photo\"\n"), "open ");
     // The label is the name, so the text under it names no control.
-    let (failures, log) = tapped(PHOTO, "  tap \"View\"\n");
-    assert_eq!(failures, ["the Contract test found no control \"View\""]);
-    assert_eq!(log, "");
+    assert_missing(PHOTO, &["View"]);
 }
 
 #[test]
 fn a_tap_by_label_passes_an_authored_test() {
     let dir = Dir::fresh().unwrap();
-    std::fs::write(dir.0.join("app.contract"), OPENED).unwrap();
-    std::fs::write(
-        dir.0.join("app.test.contract"),
-        "test \"press by accessible name\"\n  tap \"Open Photo\"\n  expect state opened == true\n",
-    )
-    .unwrap();
+    std::fs::write(dir.0.join("app.contract"), PHOTO).unwrap();
+    let steps = r#"test "press by accessible name"
+  tap "Open Photo"
+  expect name "full" == "Original"
+  tap "Original"
+  expect state log == "open /photo"
+"#;
+    std::fs::write(dir.0.join("app.test.contract"), steps).unwrap();
     let outcome = exact_test(&dir.0, "app.test.contract");
     assert!(outcome.findings.is_empty(), "{:?}", outcome.findings);
     assert_eq!(outcome.text, "1 tests, 0 failed");
@@ -229,12 +224,7 @@ fn a_name_two_controls_share_is_refused_and_presses_neither() {
 #[test]
 fn an_inert_or_unmounted_control_does_not_share_a_name() {
     assert_eq!(pressed(INERT, "  tap \"Save\"\n"), "live ");
-    for name in ["Hidden", "Later"] {
-        let (failures, log) = tapped(INERT, &format!("  tap \"{name}\"\n"));
-        let refusal = format!("the Contract test found no control \"{name}\"");
-        assert_eq!(failures, [refusal], "{name}");
-        assert_eq!(log, "", "{name}");
-    }
+    assert_missing(INERT, &["Hidden", "Later"]);
     // Mounted, the third `Save` shares the name and `Later` is a control.
     let later = "  tap \"More\"\n  tap \"Later\"\n";
     assert_eq!(pressed(INERT, later), "later ");
@@ -255,18 +245,25 @@ fn a_disabled_control_found_by_name_is_refused_as_by_test_id() {
     assert_eq!(by_name.1, "");
 }
 
-/// The failure of a tap on a name no control a person can press has.
 fn missing(name: &str) -> [String; 1] {
     [format!("the Contract test found no control \"{name}\"")]
 }
 
-#[test]
-fn a_control_display_none_hides_does_not_share_a_name() {
-    assert_eq!(pressed(HIDDEN, "  tap \"Save\"\n"), "shown ");
-    for name in ["Gone", "Under"] {
-        let (failures, log) = tapped(HIDDEN, &format!("  tap \"{name}\"\n"));
+fn assert_missing(app: &str, names: &[&str]) {
+    for name in names {
+        let (failures, log) = tapped(app, &format!("  tap \"{name}\"\n"));
         assert_eq!(failures, missing(name), "{name}");
         assert_eq!(log, "", "{name}");
+    }
+}
+
+#[test]
+fn hidden_controls_do_not_share_an_accessible_name() {
+    let private = HIDDEN.replace(r#"display="none""#, "aria-hidden=true");
+    for app in [HIDDEN, &private] {
+        let steps = "  expect name \"shown\" == \"Save\"\n  tap \"Save\"\n";
+        assert_eq!(pressed(app, steps), "shown ");
+        assert_missing(app, &["Gone", "Under"]);
     }
 }
 
@@ -274,11 +271,7 @@ fn a_control_display_none_hides_does_not_share_a_name() {
 fn a_name_is_read_on_the_dialog_and_menu_a_person_sees() {
     // Closed, the dialog and the menu hold no control.
     assert_eq!(pressed(SURFACES, "  tap \"Save\"\n"), "page ");
-    for name in ["Done", "Share"] {
-        let (failures, log) = tapped(SURFACES, &format!("  tap \"{name}\"\n"));
-        assert_eq!(failures, missing(name), "{name}");
-        assert_eq!(log, "", "{name}");
-    }
+    assert_missing(SURFACES, &["Done", "Share"]);
     // The open dialog has its own `Save` and keeps the page's controls from the press.
     let (failures, log) = tapped(SURFACES, "  tap \"Edit\"\n  tap \"Save\"\n  tap \"More\"\n");
     assert_eq!(failures, missing("More"));

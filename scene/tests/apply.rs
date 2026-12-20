@@ -378,10 +378,12 @@ fn seeded_inline_speech_replaces_a_subtree_once_and_skips_hidden_runs() {
     for item in &mut t.items {
         item.node.kind = Kind::Text as u32;
     }
-    t.sides.roles.insert(3, (Authored::new(3, Role::Text as u32, state::HIDDEN, 0), String::new()));
     t.sides.labels.insert(5, (Label::new(5), "tree".into()));
     t.items.last_mut().unwrap().node.flags |= flag::AUTHOREDINERT;
-    assert_eq!(result_name(&t), ("Park tree!".into(), "Park tree!?".into()));
+    for hidden in [state::HIDDEN, state::DISPLAYNONE] {
+        t.sides.roles.insert(3, (Authored::new(3, Role::Text as u32, hidden, 0), String::new()));
+        assert_eq!(result_name(&t), ("Park tree!".into(), "Park tree!?".into()));
+    }
     t.sides.roles.clear();
     t.sides.labels.clear();
     assert_eq!(result_name(&t).0, "Park decoration🌲!");

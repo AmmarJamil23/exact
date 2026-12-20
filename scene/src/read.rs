@@ -200,9 +200,8 @@ impl Snapshot {
         let mut in_paragraph = false;
         self.walk_preorder(node, live, &mut |_| {}, &mut |item| {
             let id = item.node.node;
-            if id != node
-                && self.row::<Authored>(id).is_some_and(|(r, _)| r.state & state::HIDDEN != 0)
-            {
+            const HIDDEN: u32 = state::HIDDEN | state::DISPLAYNONE;
+            if id != node && self.row::<Authored>(id).is_some_and(|(r, _)| r.state & HIDDEN != 0) {
                 return false;
             }
             let text = item.node.kind == Kind::Text as u32;
@@ -234,10 +233,7 @@ impl Snapshot {
             }
             label.is_none()
         });
-        if let Some(first) = first_part {
-            return Some(String::from(first));
-        }
-        Some(name)
+        Some(first_part.map_or(name, String::from))
     }
 
     /// Whether authored inertness or a covered entry prevents input and accessibility.
