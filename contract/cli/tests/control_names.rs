@@ -32,6 +32,7 @@ const REFUSED: &[(&str, &str)] = &[
         "button press=go aria-label=\"\"\n  view width=20 height=20",
     ),
     ("lower-control-unnamed", "input value=q"),
+    ("lower-control-unnamed", "input aria-label=\" \u{feff} \""),
     (
         "lower-control-unnamed",
         "input value=q placeholder=\"Search\"",
@@ -101,6 +102,7 @@ const ACCEPTED: &[&str] = &[
     "button press=go aria-hidden=true width=20 height=20",
     "text \"Email\" id=\"email\"\ninput value=q aria-labelledby=\"email\"",
     "input value=q aria-label=\"Search\"",
+    "input aria-label=\"\u{feff}Search\"",
     "input type=\"hidden\" value=q",
     "textarea value=q aria-label=\"Notes\"",
     "select value=q aria-label=\"Size\"\n  option \"One\" value=\"x\"",
@@ -132,7 +134,7 @@ fn every_unnamed_control_is_refused_by_its_reason_and_every_name_is_seen() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!((REFUSED.len(), ACCEPTED.len()), (27, 19));
+    assert_eq!((REFUSED.len(), ACCEPTED.len()), (28, 20));
 }
 
 /// The bare form of each refusal is warned of nowhere: the refusal replaced the warning.

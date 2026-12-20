@@ -185,24 +185,19 @@ fn run_any(dir: &Path, words: &[&str]) -> Value {
 #[test]
 fn a_false_claim_is_a_finding_with_the_commands_that_replay_it() {
     let app = Copy::of("tests/apps/unnamed", "unnamed");
+    let file = app.0.join("app.contract");
+    let source = std::fs::read_to_string(&file).unwrap();
+    assert!(source.contains("label = \"\""));
+    std::fs::write(file, source.replace("\"\"", "\" \u{feff} \"")).unwrap();
     let envelope = run(&app.0, &["verify", "--depth", "1"]);
-    assert_eq!(
-        (envelope["verdict"].as_str(), envelope["exit_code"].as_i64()),
-        (Some("findings"), Some(1))
-    );
+    assert_eq!(envelope["verdict"], "findings");
+    assert_eq!(envelope["exit_code"], 1);
     assert_eq!(envelope["findings"][0]["id"], "verify.false");
-    let next: Vec<String> = (envelope["next"].as_array().unwrap().iter())
-        .map(|n| {
-            n["argv"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|a| a.as_str().unwrap())
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .collect();
-    assert_eq!(next, ["exact open /", "exact press clear", "exact explain verify.false"]);
+    let next = envelope["next"].as_array().unwrap();
+    assert_eq!(next.len(), 3);
+    assert_eq!(next[0]["argv"], serde_json::json!(["exact", "open", "/"]));
+    assert_eq!(next[1]["argv"], serde_json::json!(["exact", "press", "clear"]));
+    assert_eq!(next[2]["argv"], serde_json::json!(["exact", "explain", "verify.false"]));
 }
 
 #[test]

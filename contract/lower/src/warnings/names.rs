@@ -18,7 +18,7 @@
 
 use super::BOXES;
 use crate::LowerError;
-use contract_syntax::{Attr, Expr, Node, Span, TemplatePart};
+use contract_syntax::{blank_control_name, Attr, Expr, Node, Span, TemplatePart};
 use std::collections::BTreeSet;
 
 /// Why a control has no name, one diagnostic id each, in the order a better name wins: a
@@ -100,12 +100,12 @@ fn kind(tag: &str, attrs: &[Attr]) -> Option<(&'static str, bool)> {
     })
 }
 
-/// Whether a value is the empty string, or only white space, as written.
+/// Whether a value is a blank name as written.
 fn blank(value: &Expr) -> bool {
     match value {
-        Expr::Str(v, _) => v.trim().is_empty(),
+        Expr::Str(v, _) => blank_control_name(v),
         Expr::Template(parts, _) => parts.iter().all(|p| match p {
-            TemplatePart::Text(t) => t.trim().is_empty(),
+            TemplatePart::Text(t) => blank_control_name(t),
             TemplatePart::Expr(e) => blank(e),
         }),
         _ => false,
