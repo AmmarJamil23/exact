@@ -1,6 +1,6 @@
 import { navigation, navigationRoots, treeWatch, clickFromInput, suppressPointerClick, capturePointer, recapturePointer, holdsPointerCapture, releaseCapturedPointer, reconcileCapturedClick, focusStack, openLayers, viewChildren, knowsPopoverOpen, withOpenPopovers, linkDestination, menuRowFocusable } from './navigation.js';
 import { dragEvent, installPreGlueDropGuard } from './drag-in.js';
-import { performShortcut, replayShortcuts, replayMenuKeys, removalRecovery, radioGroup, radiosOf, radioUsable, roveAllowed, rove, radioStops, radioArrow, openMenuButton, watchMenuHover } from './shortcut-keys.js';
+import { DISABLED, performShortcut, replayShortcuts, replayMenuKeys, removalRecovery, radioGroup, radiosOf, radioUsable, roveAllowed, rove, radioStops, radioArrow, openMenuButton, watchMenuHover } from './shortcut-keys.js';
 // Input-only glue: loaded after the baked first pixel, independently of data readiness.
 import "./prompt-glue.js"; // a prompt's Return
 import "./alert-message.js"; // a grouped alert's message box
@@ -284,7 +284,6 @@ export function createInputHandlers(opts) {
       return null;
     }
   };
-  const DISABLED = ":disabled,[disabled]:not([disabled='false'])";
   const unavailable = el => !el.isConnected || !root.contains(el) || el.closest(`${DISABLED},[data-exiting]`) || inertAncestor(el);
   let held = null;
   const heldPress = el => held?.state === "active" && held.el === el;
