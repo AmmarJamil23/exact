@@ -254,13 +254,10 @@ pub fn clipboard_writer(
     }) {
         return Err("copyText takes one text argument".into());
     }
-    let granted = manifest
-        .get("grants")
-        .and_then(|v| v.as_array())
-        .into_iter()
-        .flatten()
-        .any(|v| v.as_str() == Some("clipboard.write"));
-    if !granted {
+    if !manifest["grants"]
+        .as_array()
+        .is_some_and(|grants| grants.iter().any(|grant| grant == "clipboard.write"))
+    {
         return Err("copyText(text) requires the clipboard.write grant in app.json".into());
     }
     Ok(true)
