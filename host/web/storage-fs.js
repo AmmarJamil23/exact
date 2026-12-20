@@ -413,13 +413,15 @@ export function createFileStore(appId, timers = ownTimers) {
       return run(true, (records, changes) => {
         const refused = refusal();
         if (refused) { refusedByCaller = true; throw refused; }
-        // Another page's first pick can clear the folder after the picker prepared it.
-        if (pickDir) ensureDirectory(records, changes, pickDir);
         const put = ({ path, contents, type, blob }) => {
-          directory(records, parentOf(path));
+          const parent = parentOf(path);
+          const cleared = parent === pickDir && !records.has(parent);
+          if (!cleared) directory(records, parent);
           const previous = records.has(path) && file(records, path);
           const request = changes.put(fileRec(path, contents, type, blob));
-          if (!previous) changes.touch(parentOf(path));
+          // Private WebKit can stall if a directory write precedes the File it refuses.
+          if (cleared) ensureDirectory(records, changes, parent);
+          else if (!previous) changes.touch(parent);
           return request;
         };
         // Private WebKit can leave a transaction pending when two File puts fail.

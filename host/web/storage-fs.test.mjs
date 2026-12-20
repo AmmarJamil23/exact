@@ -242,16 +242,16 @@ webkit('picked Files are stored together in a WebKit session that refuses a Blob
     try {
       const nine = new Uint8Array(9).fill(7);
       await store.putBlobs([
-        { path: 'app:/cache/picked.png', blob: new File([new Uint8Array([1, 2, 3, 4])], 'picked.png', { type: 'image/png' }) },
-        { path: 'app:/cache/picked-large.bin', blob: new File([nine], 'big.bin', { type: 'application/octet-stream' }) },
-      ]);
+        { path: 'app:/tmp/picked/picked.png', blob: new File([new Uint8Array([1, 2, 3, 4])], 'picked.png', { type: 'image/png' }) },
+        { path: 'app:/tmp/picked/picked-large.bin', blob: new File([nine], 'big.bin', { type: 'application/octet-stream' }) },
+      ], undefined, 'app:/tmp/picked');
       await store.writeFile('app:/cache/written-large.bin', nine);
-      const { blob } = await store.blob('app:/cache/picked.png', 'application/octet-stream');
-      const pickedBody = (await store.blob('app:/cache/picked-large.bin', '', 8, 'exactBodyFrom', true)).blob.size;
+      const { blob } = await store.blob('app:/tmp/picked/picked.png', 'application/octet-stream');
+      const pickedBody = (await store.blob('app:/tmp/picked/picked-large.bin', '', 8, 'exactBodyFrom', true)).blob.size;
       const writtenBody = await store.blob('app:/cache/written-large.bin', '', 8, 'exactBodyFrom', true).catch(e => e.code);
       return {
         refusal,
-        bytes: Array.from(new Uint8Array(await store.readFile('app:/cache/picked.png'))),
+        bytes: Array.from(new Uint8Array(await store.readFile('app:/tmp/picked/picked.png'))),
         type: blob.type,
         pickedBody,
         writtenBody,
