@@ -2,7 +2,7 @@
 //! its route addresses (`data_eligible`), share content-addressed modules in place of each
 //! carrying its whole activation inline.
 //!
-//! A document keeps an import map and a small inline boot where its activation was. The boot
+//! The document starts its body with the import map and a small inline boot. The boot
 //! fetches the shared runtime module and the modules of its document's routes at once, holds
 //! the presses that arrive before activation, and leaves typing to the fields, whose text the
 //! activation adopts (LLP 1177.022 I2). The runtime names each route's module first (`const
@@ -95,10 +95,8 @@ pub(crate) fn tab_panel_active_expr(
     ))
 }
 
-/// The inline boot, around the runtime's address and the document's routes, each with its
-/// module, the document's own first. It fetches them all at once. A press on a link navigates
-/// natively; any other press is held for the activation with the values its fields held when
-/// it was pressed, and a failed fetch refuses the presses held until then.
+/// Catch presses before the parser exposes controls. Fetch immediately but
+/// wait for the complete document before adopting its fields (LLP 1177.022 I2).
 fn boot(runtime: &str, routes: &[(&str, &str)], mouse: bool) -> String {
     let imports: String = routes
         .iter()
@@ -108,7 +106,8 @@ fn boot(runtime: &str, routes: &[(&str, &str)], mouse: bool) -> String {
     format!(
         concat!(
             "<script>{{const s=document.currentScript,r=s.parentElement,",
-            "open=()=>Promise.all([import({runtime}){imports}]).then(([m])=>m.default(s,{names},d))",
+            "parsed=new Promise(done=>document.addEventListener('readystatechange',done,{{once:true}})),",
+            "open=()=>Promise.all([import({runtime}){imports},parsed]).then(([m])=>m.default(s,{names},d))",
             ".catch(e=>{{d.held?.splice(0);console.error(e)}}),",
             "d=e=>{{if(e.target.closest('a[href]'))return;",
             "e.preventDefault();e.stopImmediatePropagation();d.held.push([e.target,d.values(){event}]);open();}};",
@@ -124,20 +123,15 @@ fn boot(runtime: &str, routes: &[(&str, &str)], mouse: bool) -> String {
     )
 }
 
-/// The routes a cold entry of `route` stands on, itself first: its parents, and the root under
-/// a not-found route, as the router opens it.
-fn chain<'p>(plan: &'p Plan, route: usize) -> Vec<&'p str> {
+/// A cold route's parents, starting at the root for a not-found route.
+fn parents<'p>(plan: &'p Plan<'p>, route: usize) -> impl Iterator<Item = &'p str> {
     let row = &plan.routes[route];
-    let mut chain = vec![plan.str(row.name)];
-    let mut parent = match row.notfound {
+    let parent = match row.notfound {
         true => (route != 0).then_some(0),
         false => row.parent.map(|p| p.0 as usize),
     };
-    while let Some(at) = parent {
-        chain.push(plan.str(plan.routes[at].name));
-        parent = plan.routes[at].parent.map(|p| p.0 as usize);
-    }
-    chain
+    std::iter::successors(parent, |&at| plan.routes[at].parent.map(|p| p.0 as usize))
+        .map(|at| plan.str(plan.routes[at].name))
 }
 
 /// Whether a routed app's documents share modules: the data rule admits it, and they serve
@@ -356,16 +350,14 @@ pub(crate) fn split(
                 select_waits(body, false)?,
                 SCRIPT_END
             );
-            html.splice(range, inline.bytes());
+            html.drain(range);
+            html.extend(inline.bytes());
             continue;
         };
         // Its own module, and the module of each route below it that holds a view of its own.
-        let mut routes: Vec<(&str, &str)> = vec![];
-        for name in chain(plan, index) {
-            let Some(path) = templates.get(name) else {
-                continue;
-            };
-            if routes.is_empty() || views.contains_key(name) {
+        let mut routes = vec![(route, template.as_str())];
+        for name in parents(plan, index) {
+            if let Some(path) = templates.get(name).filter(|_| views.contains_key(name)) {
                 routes.push((name, path));
             }
         }

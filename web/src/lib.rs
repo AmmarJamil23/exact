@@ -1311,8 +1311,11 @@ fn prepare_inner(
         if !page.region_links.is_empty() {
             region_links.insert(file.clone(), page.region_links);
         }
+        let mut html = html.into_bytes();
         if page.activation_module && !page.activation.is_empty() {
-            data_activations.insert(file.clone(), html.len() - page.activation.len()..html.len());
+            let body = html.len() - page.html.len() - page.request_head.html.len();
+            html[body..].rotate_right(page.activation.len());
+            data_activations.insert(file.clone(), body..body + page.activation.len());
         }
         if census.split_regions {
             if let Some(view) = page.activation_view {
@@ -1354,7 +1357,7 @@ fn prepare_inner(
         if census.embed.is_none() {
             document_files.insert(file.clone());
         }
-        files.insert(file.clone(), html.into_bytes());
+        files.insert(file.clone(), html);
     }
     census
         .css_sheet

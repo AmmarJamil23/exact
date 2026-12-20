@@ -284,8 +284,9 @@ fn data_split_failures(result: &Envelope, out: &Path) -> Result<Reading, Vec<Str
         let boot = format!("import({:?})", continuation.trim_start_matches('/'));
         // The least a document's activation can be: the runtime and its route's module.
         let activation = runtime.len() + smallest;
-        if !scripts.iter().any(|(_, body)| body.contains(&boot)) {
-            failures.push(format!("{file} has no boot that opens the runtime"));
+        let early = inline_scripts(html.split("<button").next().unwrap());
+        if !early.iter().any(|(_, body)| body.contains(&boot)) {
+            failures.push(format!("{file} must start loading before the first button"));
         }
         if scripts.iter().any(|(_, body)| body.contains("beforeinput")) {
             failures.push(format!("{file} refuses text typed before activation"));
