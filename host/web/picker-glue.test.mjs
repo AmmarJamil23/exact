@@ -125,8 +125,8 @@ for (const storage of ['available', 'absent', 'refused', 'unopened', 'unprepared
             updatedReaders: await readers(),
           });
           // Recreate without an intervening URL lookup, so deletion cannot clear the cache.
-          await store.rm(path);
-          await store.putBlob(path, new File(['recreate'], 'notes.txt', { type: 'text/plain' }));
+          await store.rm(dir); // Another tab emptied the folder and closed before recreating it.
+          await picker.answer(9, [{ name: 'notes.txt', bytes: btoa('recreate') }]);
           const recreated = await picker.appURL(path);
           result.updatedRetired = await retirement(updated);
           result.recreated = await readURL(recreated);
@@ -144,6 +144,7 @@ for (const storage of ['available', 'absent', 'refused', 'unopened', 'unprepared
       const retired = { held: true, revoked: true };
       expect(result).toEqual({
         sent: [[7, 26, 'app:/tmp/picked/notes.txt\tnotes.txt\ttext/plain\t8\t\t\t'],
+          ...(storage === 'available' ? [[9, 26, 'app:/tmp/picked/notes.txt\tnotes.txt\ttext/plain\t8\t\t\t']] : []),
           ...(retry ? [[8, 26, 'app:/tmp/picked/retry.txt\tretry.txt\ttext/plain\t5\t\t\t']] : [])],
         original: 'original', cached: true, missing: '', fallback: storage !== 'available',
         readers: { direct: 'original', page: 'original', shared: 'original', gpu: 'original', share: 'share: shared' },

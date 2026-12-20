@@ -12,7 +12,7 @@ const picked = new Map(); // Files kept only when the store or picked directory 
 const urls = new Map(); // app:/… → [its object URL, the version it was made from], for `image`/`video` (D7)
 const urlReaders = new Map(); // app:/… → Set<(url: string) => void>, for mounted readers when a URL is replaced or retired
 let opened; // the app's file store, or null when it has none (a drive without --storage)
-let lastAppId, prepared, firstPick = true; // Never clear another tab's later picks on a retry (D4).
+let lastAppId, cleanup;
 
 // The store the app's own sources open (storage-environment.js `storageKey`,
 // the page's launch URL's), so what a pick puts there the data module reads.
@@ -214,15 +214,13 @@ globalThis.exact.picker = function install(host) {
   // load after a restart); each takes its `since()` before its first await.
   let pinned;
   const since = () => { const g = pinned ?? host.generation?.(); return (id, kind, payload) => { if (host.generation?.() === g) host.dispatch(id, kind, payload); }; };
-  const pickStore = () => prepared ??= fileStore(host.appId).then(async s => {
+  const pickStore = () => fileStore(host.appId).then(async s => {
     const dir = 'app:/tmp/picked';
-    if (firstPick) await s?.rm(dir).catch(() => {});
-    firstPick = false;
-    if (s) await s.mkdir(dir);
-    else prepared = undefined;
+    // Share the first cleanup (D4). Another tab can remove the directory between picks.
+    await (cleanup ??= s?.rm(dir).catch(() => {}) ?? Promise.resolve());
+    await s?.mkdir(dir);
     return s;
   }).catch(error => {
-    prepared = undefined;
     console.warn('exact: picked files are not stored', String(error));
     return null;
   });
