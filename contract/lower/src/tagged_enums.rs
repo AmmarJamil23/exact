@@ -9,9 +9,10 @@
 
 use crate::expr::{compile, LocalScope};
 use crate::{err, LowerError, Lowerer};
+use contract_syntax::ast::vnext::{MatchPattern, OutcomeSubject};
 use contract_syntax::{EnumMatchArm, Expr, IdCarrier, Span};
 use contract_types::{Ref, Scope, Ty};
-use exact_plan::asm::Asm;
+use exact_plan::asm::{Asm, Label};
 use exact_plan::{Opcode, Stdlib, TypesId};
 
 /// Insert canonical number-to-string printing only where a number-carried
@@ -146,6 +147,105 @@ pub(crate) fn compile_variant(
     Ok(Ty::TaggedEnum(enum_name.to_owned()))
 }
 
+/// A statement or expression match keeps its subject in one local
+/// unless the patterns read an outcome directly from a slot.
+pub(crate) struct LocalMatch<'a> {
+    kind: crate::match_view::MatchSubject<'a>,
+    subject: Option<u16>,
+    end: Label,
+}
+
+impl<'a> LocalMatch<'a> {
+    pub(crate) fn start(
+        l: &mut Lowerer<'_>,
+        asm: &mut Asm,
+        subject: &Expr,
+        outcome: Option<&'a OutcomeSubject>,
+        span: Span,
+        LocalScope { scope, locals }: LocalScope<'_>,
+    ) -> Result<Self, LowerError> {
+        let kind = crate::match_view::classify_subject(l, subject, outcome, scope, span)?;
+        let subject = if outcome.is_none() {
+            compile(l, asm, subject, scope, locals)?;
+            asm.bind_local();
+            Some(crate::next_local(locals, subject.span())?)
+        } else {
+            None
+        };
+        Ok(Self {
+            kind,
+            subject,
+            end: asm.label(),
+        })
+    }
+
+    pub(crate) fn arm(
+        &self,
+        l: &mut Lowerer<'_>,
+        asm: &mut Asm,
+        pattern: &MatchPattern,
+        span: Span,
+        last: bool,
+        LocalScope { scope, locals }: LocalScope<'_>,
+    ) -> Result<(Scope, Label), LowerError> {
+        let next = asm.label();
+        let mut load = |_: &mut Lowerer<'_>, a: &mut Asm, _: &Scope, _: &mut u16| {
+            if let Some(slot) = self.subject {
+                a.load_local(slot);
+            }
+            Ok(())
+        };
+        if !last {
+            crate::match_view::emit_pattern_cond(
+                l, asm, &self.kind, pattern, scope, locals, &mut load,
+            )?;
+            asm.jump_if_false(next);
+        }
+        let mut inner = scope.clone();
+        let mut entries = Vec::new();
+        for (name, ty, source) in
+            crate::match_view::resolve_arm_bindings(l, &self.kind, pattern, span)?
+        {
+            crate::match_view::emit_arm_binding_value(
+                l, asm, &source, &ty, scope, locals, &mut load,
+            )?;
+            asm.bind_local();
+            let index = crate::next_local(locals, span)?;
+            entries.push((name, Ref::Local(u32::from(index)), ty));
+        }
+        if !entries.is_empty() {
+            inner.push(entries);
+        }
+        Ok((inner, next))
+    }
+
+    pub(crate) fn close(
+        &self,
+        asm: &mut Asm,
+        locals: &mut u16,
+        start: u16,
+        last: bool,
+        next: Label,
+    ) {
+        while *locals > start {
+            *locals -= 1;
+            asm.drop_local();
+        }
+        if !last {
+            asm.jump(self.end);
+            asm.place(next);
+        }
+    }
+
+    pub(crate) fn finish(self, asm: &mut Asm, locals: &mut u16) {
+        asm.place(self.end);
+        if self.subject.is_some() {
+            *locals -= 1;
+            asm.drop_local();
+        }
+    }
+}
+
 /// Lower exhaustive `match subject { case ... => body, … }` over tagged `enum`,
 /// string-vocab `enum`, or `Outcome` (`LLP 1196` D2b, `LLP 1223.001` D6).
 #[allow(clippy::too_many_arguments)]
@@ -154,89 +254,32 @@ pub(crate) fn compile_match(
     asm: &mut Asm,
     e: &Expr,
     subject: &Expr,
-    outcome: Option<&contract_syntax::ast::vnext::OutcomeSubject>,
+    outcome: Option<&OutcomeSubject>,
     arms: &[EnumMatchArm],
     span: Span,
     LocalScope { scope, locals }: LocalScope<'_>,
 ) -> Result<Ty, LowerError> {
-    let kind = crate::match_view::classify_subject(l, subject, outcome, scope, span)?;
+    let branches = LocalMatch::start(l, asm, subject, outcome, span, LocalScope { scope, locals })?;
     let want_ty = contract_types::infer(e, scope, &l.types.shapes).ok();
-
-    let subj_local = if outcome.is_none() {
-        let _ = compile(l, asm, subject, scope, locals)?;
-        asm.bind_local();
-        Some(crate::next_local(locals, subject.span())?)
-    } else {
-        None
-    };
-
-    let end = asm.label();
     let mut out_ty = Ty::Unknown;
     for (idx, arm) in arms.iter().enumerate() {
-        let is_last = idx + 1 == arms.len();
-        let next = asm.label();
-        if !is_last {
-            crate::match_view::emit_pattern_cond(
-                l,
-                asm,
-                &kind,
-                &arm.pattern,
-                scope,
-                locals,
-                &mut |_, asm, _, _| {
-                    if let Some(slot) = subj_local {
-                        asm.load_local(slot);
-                    }
-                    Ok(())
-                },
-            )?;
-            asm.jump_if_false(next);
-        }
-        let bindings = crate::match_view::resolve_arm_bindings(l, &kind, &arm.pattern, arm.span)?;
-        let mut inner = scope.clone();
-        let mut bound_count = 0u16;
-        let mut bound_entries = Vec::new();
-        for (bname, bty, source) in bindings {
-            crate::match_view::emit_arm_binding_value(
-                l,
-                asm,
-                &source,
-                &bty,
-                scope,
-                locals,
-                &mut |_, asm, _, _| {
-                    if let Some(slot) = subj_local {
-                        asm.load_local(slot);
-                    }
-                    Ok(())
-                },
-            )?;
-            asm.bind_local();
-            let slot_idx = crate::next_local(locals, arm.span)?;
-            bound_count += 1;
-            bound_entries.push((bname, Ref::Local(u32::from(slot_idx)), bty));
-        }
-        if !bound_entries.is_empty() {
-            inner.push(bound_entries);
-        }
+        let last = idx + 1 == arms.len();
+        let start = *locals;
+        let (inner, next) = branches.arm(
+            l,
+            asm,
+            &arm.pattern,
+            arm.span,
+            last,
+            LocalScope { scope, locals },
+        )?;
         let arm_ty = compile(l, asm, &arm.body, &inner, locals)?;
         if let Some(want) = &want_ty {
             coerce_id(asm, &arm_ty, want);
         }
         out_ty = out_ty.unify(&arm_ty).unwrap_or(arm_ty);
-        for _ in 0..bound_count {
-            *locals -= 1;
-            asm.drop_local();
-        }
-        if !is_last {
-            asm.jump(end);
-            asm.place(next);
-        }
+        branches.close(asm, locals, start, last, next);
     }
-    asm.place(end);
-    if subj_local.is_some() {
-        *locals -= 1;
-        asm.drop_local();
-    }
+    branches.finish(asm, locals);
     Ok(want_ty.unwrap_or(out_ty))
 }
