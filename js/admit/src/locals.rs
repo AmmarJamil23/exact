@@ -1,25 +1,26 @@
 use oxc_allocator::Allocator;
 use oxc_ast::{
     ast::{
-        AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression,
-        ForStatementInit, Statement, UnaryOperator, VariableDeclarationKind,
+        AssignmentOperator::{self, Addition, Assign},
+        AssignmentTarget, BinaryOperator, Expression, Statement, UnaryOperator,
+        VariableDeclarationKind::{Const, Let},
     },
     AstKind,
 };
 use oxc_parser::{Parser, ParserReturn};
-use oxc_semantic::{NodeId, ReferenceId, Semantic, SemanticBuilder};
-use oxc_span::{GetSpan, SourceType};
-use std::collections::HashSet;
+use oxc_semantic::{NodeId, ReferenceId, ScopeId, Semantic, SemanticBuilder};
+use oxc_span::{GetSpan, SourceType, Span};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(crate) struct Locals {
     pub uses_intl: bool,
     pub native_intl: Option<super::Finding>,
     pub names: HashSet<(usize, usize)>,
-    // Each computed member ends at its own closing bracket.
-    pub numeric_members: HashSet<usize>,
-    /// Sorted `(start, end)` spans of TypeScript type annotations.
-    pub annotations: Vec<(usize, usize)>,
+    // Type brackets and numeric lookups end at their own closing brackets.
+    pub proven_brackets: HashSet<usize>,
+    pub grouped_probes: HashSet<(usize, usize)>,
+    pub erased: Vec<(usize, usize)>,
 }
 
 pub(crate) enum Scope {
@@ -91,36 +92,67 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
     if matches!(scope, Scope::Module) && might_use_intl(src) {
         intl_usage(src, &built.semantic, &mut locals);
     }
-    if parsed.program.source_type.is_typescript() {
-        // A type-only declaration cannot establish a runtime binding.
-        for node in built.semantic.nodes().iter() {
-            if let AstKind::TSTypeAnnotation(annotation) = node.kind() {
-                locals
-                    .annotations
-                    .push((annotation.span.start as usize, annotation.span.end as usize));
-            }
-        }
-        locals.annotations.sort_unstable_by_key(|&(start, _)| start);
-        return locals;
-    }
+    let typed = parsed.program.source_type.is_typescript();
+    let nodes = built.semantic.nodes();
     let scoping = built.semantic.scoping();
-    let mut numbers: Option<HashSet<ReferenceId>> = None;
+    let mut numbers = None;
+    let bounds = |s: Span| (s.start as usize, s.end as usize);
     let checked_name = |name: &str| name == "crypto" || super::is_foreign_global(name);
-    for node in built.semantic.nodes().iter() {
+    for node in nodes.iter() {
+        let parent = || nodes.parent_kind(node.id());
         let span = match node.kind() {
-            AstKind::ComputedMemberExpression(member) => {
-                let nums = numbers.get_or_insert_with(|| numeric_references(&built.semantic));
-                if numeric(&member.expression, Some(nums), 0) {
-                    locals.numeric_members.insert(member.span.end as usize);
+            AstKind::MethodDefinition(m) if !m.computed => m.key.span(),
+            AstKind::TSMethodSignature(m) if !m.computed => m.key.span(),
+            AstKind::ObjectProperty(p)
+                if !p.computed
+                    && !p.key.is_specific_id("constructor")
+                    && (p.method || p.kind.is_accessor()) =>
+            {
+                p.key.span()
+            }
+            AstKind::UnaryExpression(op) if op.operator.is_typeof() => {
+                let span = op.argument.without_parentheses().span();
+                if span != op.argument.span() {
+                    locals.grouped_probes.insert(bounds(span));
                 }
                 continue;
+            }
+            AstKind::ComputedMemberExpression(member) if matches!(scope, Scope::Module) => {
+                let numbers = numbers.get_or_insert_with(|| numeric_references(&built.semantic));
+                let key = &member.expression;
+                if known_name(key) || numeric(key, &mut |r| numbers.contains(&r), 0) {
+                    locals.proven_brackets.insert(member.span.end as usize);
+                }
+                continue;
+            }
+            // A type-only declaration cannot shadow a global at runtime.
+            kind if typed => {
+                let end = node.span().end as usize;
+                let start = match kind {
+                    AstKind::TSTypeAnnotation(a) => a.span.start as usize,
+                    AstKind::TSNonNullExpression(_) => end - 1,
+                    AstKind::TSArrayType(_) | AstKind::TSIndexedAccessType(_) => {
+                        locals.proven_brackets.insert(end);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                locals.erased.push((start, end));
+                continue;
+            }
+            AstKind::BindingIdentifier(id)
+                if id.name == "constructor" && matches!(parent(), AstKind::FormalParameter(_)) =>
+            {
+                id.span
             }
             AstKind::ExportSpecifier(spec) if spec.exported.name() == "crypto" => {
                 spec.exported.span()
             }
             AstKind::BindingIdentifier(id) if checked_name(&id.name) => id.span,
             AstKind::IdentifierReference(id)
-                if checked_name(&id.name)
+                if (checked_name(&id.name)
+                    || (id.name == "constructor"
+                        && matches!(parent(), AstKind::CallExpression(c) if c.callee.span() == id.span)))
                     && id
                         .reference_id
                         .get()
@@ -130,11 +162,40 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
             }
             _ => continue,
         };
-        locals
-            .names
-            .insert((span.start as usize, span.end as usize));
+        locals.names.insert(bounds(span));
     }
+    locals.erased.sort_unstable();
     locals
+}
+
+fn known_name(expr: &Expression<'_>) -> bool {
+    match expr.get_inner_expression() {
+        Expression::UnaryExpression(op) => op.operator.is_typeof(),
+        Expression::ConditionalExpression(c) => [&c.consequent, &c.alternate].iter().all(|arm| {
+            matches!(arm.get_inner_expression(), Expression::StringLiteral(s)
+                if s.value.as_str().is_some_and(|n| !super::restricted_member(n) && !locale_method(n)))
+        }),
+        _ => false,
+    }
+}
+
+fn locale_call(name: &str) -> bool {
+    matches!(
+        name,
+        "toLocaleString" | "toLocaleDateString" | "toLocaleTimeString"
+    )
+}
+
+fn locale_method(name: &str) -> bool {
+    locale_call(name)
+        || matches!(
+            name,
+            "localeCompare"
+                | "toLocaleLowerCase"
+                | "toLocaleUpperCase"
+                | "formatToParts"
+                | "formatRangeToParts"
+        )
 }
 
 /// The manifest records possible uses. Only a runtime dependency on the
@@ -181,28 +242,19 @@ fn intl_usage(src: &str, semantic: &Semantic<'_>, locals: &mut Locals) {
                 else {
                     continue;
                 };
-                match name {
-                    "toLocaleString" | "toLocaleDateString" | "toLocaleTimeString" => {
-                        locals.uses_intl = true;
-                        let Some(AstKind::CallExpression(call)) = parent() else {
-                            continue;
-                        };
-                        if call.callee.get_inner_expression().span() != node.span() {
-                            continue;
-                        }
-                        name.to_owned()
-                    }
-                    "Intl" if member.object().is_specific_id("globalThis") => {
-                        locals.uses_intl = true;
-                        continue;
-                    }
-                    "localeCompare" | "toLocaleLowerCase" | "toLocaleUpperCase"
-                    | "formatToParts" | "formatRangeToParts" => {
-                        locals.uses_intl = true;
-                        continue;
-                    }
-                    _ => continue,
+                if !locale_method(name)
+                    && !(name == "Intl" && member.object().is_specific_id("globalThis"))
+                {
+                    continue;
                 }
+                locals.uses_intl = true;
+                if !locale_call(name)
+                    || !matches!(parent(), Some(AstKind::CallExpression(call))
+                    if call.callee.get_inner_expression().span() == node.span())
+                {
+                    continue;
+                }
+                name.to_owned()
             }
         };
         let start = node.span().start as usize;
@@ -225,124 +277,176 @@ fn intl_usage(src: &str, semantic: &Semantic<'_>, locals: &mut Locals) {
     }
 }
 
-// LLP 1192.000 D1. Check initializers and stores with an empty set so a
-// binding can never supply the proof of its own numeric type.
-fn numeric(expr: &Expression<'_>, numbers: Option<&HashSet<ReferenceId>>, depth: usize) -> bool {
+fn numeric(expr: &Expression, known: &mut dyn FnMut(ReferenceId) -> bool, depth: u8) -> bool {
     if depth > 16 {
         return false;
     }
-    let known =
-        |id: Option<ReferenceId>| numbers.is_some_and(|set| id.is_some_and(|r| set.contains(&r)));
-    let operand = |expr| numeric(expr, numbers, depth + 1);
-    match expr.without_parentheses() {
-        Expression::NumericLiteral(_) => true,
-        Expression::Identifier(id) => known(id.reference_id.get()),
-        Expression::UpdateExpression(_) => true,
-        Expression::UnaryExpression(unary) => matches!(
-            unary.operator,
-            UnaryOperator::UnaryPlus | UnaryOperator::UnaryNegation | UnaryOperator::BitwiseNot
-        ),
-        Expression::BinaryExpression(binary) => match binary.operator {
-            // Only binary `+` can concatenate strings.
-            BinaryOperator::Addition => operand(&binary.left) && operand(&binary.right),
-            operator => operator.is_arithmetic() || operator.is_bitwise(),
-        },
-        Expression::ConditionalExpression(cond) => {
-            operand(&cond.consequent) && operand(&cond.alternate)
+    let mut operand = |expr| numeric(expr, known, depth + 1);
+    match expr.get_inner_expression() {
+        // Even postfix ++ and -- return the old value after ToNumeric.
+        Expression::NumericLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::UpdateExpression(_) => true,
+        Expression::AssignmentExpression(a) if a.operator == Assign => operand(&a.right),
+        Expression::AssignmentExpression(a) => {
+            numeric_compound(a.operator)
+                || matches!(&a.left, AssignmentTarget::AssignmentTargetIdentifier(id)
+                    if id.reference_id.get().is_some_and(known))
         }
+        Expression::SequenceExpression(seq) => seq.expressions.last().is_some_and(operand),
+        Expression::Identifier(id) => id.reference_id.get().is_some_and(known),
+        Expression::UnaryExpression(u) => u.operator.is_arithmetic() || u.operator.is_bitwise(),
+        Expression::BinaryExpression(binary) => match binary.operator {
+            BinaryOperator::Addition => operand(&binary.left) && operand(&binary.right),
+            op => op.is_arithmetic() || op.is_bitwise(),
+        },
+        Expression::LogicalExpression(e) => operand(&e.left) && operand(&e.right),
+        Expression::ConditionalExpression(c) => operand(&c.consequent) && operand(&c.alternate),
         _ => false,
     }
 }
 
-fn independent_number(expr: &Expression<'_>) -> bool {
-    numeric(expr, None, 0)
+fn numeric_compound(op: AssignmentOperator) -> bool {
+    op.is_bitwise() || (op.is_arithmetic() && op != Addition)
 }
 
-fn preserves_number(parent: AstKind<'_>) -> bool {
-    use AssignmentOperator::{Addition, Assign, Subtraction};
+fn preserves_number(
+    parent: AstKind<'_>,
+    initialized: bool,
+    known: &mut dyn FnMut(ReferenceId) -> bool,
+) -> bool {
     match parent {
         AstKind::UpdateExpression(_) => true,
+        AstKind::AssignmentExpression(a) if numeric_compound(a.operator) => true,
         AstKind::AssignmentExpression(a) => {
-            matches!(a.left, AssignmentTarget::AssignmentTargetIdentifier(_))
-                && matches!(a.operator, Assign | Addition | Subtraction)
-                && independent_number(&a.right)
+            matches!(&a.left, AssignmentTarget::AssignmentTargetIdentifier(id)
+                if a.operator == Assign || initialized || id.reference_id.get().is_some_and(&mut *known))
+                && numeric(&a.right, known, 0)
         }
         _ => false,
     }
 }
 
-// A direct statement in a function body initializes the binding for later
-// statements. A loop inside a branch can only establish it within the loop.
-fn initialized_until(semantic: &Semantic<'_>, declaration: NodeId) -> Option<u32> {
+// A var initializer dominates later statements only in its own block.
+fn initialized_scope(semantic: &Semantic<'_>, declaration: NodeId) -> Option<ScopeId> {
     let nodes = semantic.nodes();
-    let statement = nodes.parent_id(declaration);
-    match nodes.kind(statement) {
-        AstKind::FunctionBody(body) => Some(body.span.end),
-        AstKind::ForStatement(stmt) => {
-            let Some(ForStatementInit::VariableDeclaration(init)) = &stmt.init else {
-                return None;
-            };
-            if init.node_id.get() != declaration {
-                return None;
-            }
-            Some(match nodes.parent_kind(statement) {
-                AstKind::FunctionBody(body) => body.span.end,
-                _ => stmt.span.end,
-            })
-        }
+    use AstKind::*;
+    let block = |id| match nodes.parent_kind(id) {
+        FunctionBody(_) | BlockStatement(_) => Some(nodes.get_node(id).scope_id()),
         _ => None,
+    };
+    let ForStatement(stmt) = nodes.parent_kind(declaration) else {
+        return block(declaration);
+    };
+    if stmt.init.as_ref()?.node_id() != declaration {
+        return None;
     }
+    block(nodes.parent_id(declaration)).or_else(|| stmt.scope_id.get())
+}
+
+// Only unconditional writes checked by preserves_number can prove later reads.
+fn converted_at(semantic: &Semantic<'_>, id: NodeId) -> Option<u32> {
+    use AstKind::*;
+    let mut parents = semantic.nodes().ancestor_kinds(id).take(16);
+    let end = parents.next()?.span().end;
+    loop {
+        match parents.next()? {
+            BinaryExpression(_)
+            | ParenthesizedExpression(_)
+            | SequenceExpression(_)
+            | VariableDeclarator(_)
+            | ArrayExpression(_) => {}
+            CallExpression(call) if !call.optional => {}
+            ComputedMemberExpression(m) if !m.optional => {}
+            StaticMemberExpression(m) if !m.optional => {}
+            AssignmentExpression(a) if !a.operator.is_logical() || end <= a.left.span().end => {}
+            ForStatement(stmt) => return (end <= stmt.init.as_ref()?.span().end).then_some(end),
+            ExpressionStatement(_) | ReturnStatement(_) | VariableDeclaration(_) => break,
+            _ => return None,
+        }
+    }
+    matches!(parents.next()?, FunctionBody(_) | BlockStatement(_)).then_some(end)
 }
 
 fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
     let nodes = semantic.nodes();
     let scopes = semantic.scoping();
     let mut numbers = HashSet::new();
+    let mut uses = HashMap::new();
+    // Initializers need earlier candidates. A later write can copy a cursor back.
     for symbol in scopes.symbol_ids() {
         let decl_id = scopes.symbol_declaration(symbol);
-        let AstKind::VariableDeclarator(decl) = nodes.kind(decl_id) else {
-            continue;
-        };
         let parent = nodes.parent_id(decl_id);
-        let AstKind::VariableDeclaration(vars) = nodes.kind(parent) else {
+        let (AstKind::VariableDeclarator(decl), AstKind::VariableDeclaration(vars)) =
+            (nodes.kind(decl_id), nodes.kind(parent))
+        else {
             continue;
         };
         let scope = scopes.symbol_scope_id(symbol);
-        if !matches!(decl.id, BindingPattern::BindingIdentifier(_))
-            || !scopes.symbol_redeclarations(symbol).is_empty()
-            || !decl.init.as_ref().is_some_and(independent_number)
-            // Other segments can write a mutable module binding.
-            || (scope == scopes.root_scope_id() && vars.kind != VariableDeclarationKind::Const)
-        {
-            continue;
-        }
-        if scopes
-            .get_resolved_references(symbol)
-            .any(|r| r.is_write() && !preserves_number(nodes.parent_kind(r.node_id())))
-        {
-            continue;
-        }
-
+        let mut record = |id| {
+            uses.entry(id).or_insert_with(Vec::new).push(symbol);
+            true
+        };
+        let initializer = |init| numeric(init, &mut |r| numbers.contains(&r) && record(r), 0);
+        let initialized =
+            decl.id.is_binding_identifier() && decl.init.as_ref().is_some_and(initializer);
         let refs = scopes.get_resolved_reference_ids(symbol);
-        if matches!(
-            vars.kind,
-            VariableDeclarationKind::Let | VariableDeclarationKind::Const
-        ) {
+        let resolved = || scopes.get_resolved_references(symbol);
+        let writes = || resolved().filter(|r| r.is_write());
+        if vars.declare
+            || scopes.scope_flags(scope).is_ts_module_block()
+            || !scopes.symbol_redeclarations(symbol).is_empty()
+            || (scope == scopes.root_scope_id() && vars.kind != Const)
+            || writes().any(|r| {
+                !preserves_number(nodes.parent_kind(r.node_id()), initialized, &mut record)
+            })
+        {
+            continue;
+        }
+        if initialized && matches!(vars.kind, Let | Const) {
             numbers.extend(refs);
-        } else if vars.kind.is_var() {
-            let Some(end) = initialized_until(semantic, parent) else {
-                continue;
-            };
-            // A captured function can run before the hoisted initializer.
-            for &id in refs {
-                let r = scopes.get_reference(id);
-                let pos = nodes.get_node(r.node_id()).span().start;
-                let function = scopes
-                    .scope_ancestors(r.scope_id())
-                    .find(|&s| scopes.scope_flags(s).is_function());
-                if (decl.span.end..end).contains(&pos) && function == Some(scope) {
-                    numbers.insert(id);
+            continue;
+        }
+        let mut starts = HashMap::new();
+        if initialized && vars.kind.is_var() {
+            if let Some(block) = initialized_scope(semantic, parent) {
+                starts.insert(block, decl.span.end);
+            }
+        } else if vars.kind == Let && scopes.scope_flags(scope).is_function() {
+            for r in writes() {
+                if let Some(start) = converted_at(semantic, r.node_id()) {
+                    let first = starts.entry(r.scope_id()).or_insert(start);
+                    *first = (*first).min(start);
                 }
+            }
+        }
+        if starts.is_empty() {
+            continue;
+        }
+        for &id in refs {
+            let r = scopes.get_reference(id);
+            let pos = nodes.get_node(r.node_id()).span().start;
+            let ancestors = || scopes.scope_ancestors(r.scope_id());
+            // A captured function can run before the write.
+            if ancestors().find(|&s| scopes.scope_flags(s).is_function()) == Some(scope)
+                && ancestors().any(|s| starts.get(&s).is_some_and(|&start| start <= pos))
+            {
+                numbers.insert(id);
+            }
+        }
+    }
+
+    // In i = j = n, both i and j depend on the same read of n.
+    let mut pending: Vec<_> = uses
+        .extract_if(|r, _| !numbers.contains(r))
+        .flat_map(|(_, targets)| targets)
+        .collect();
+    let mut removed = HashSet::new();
+    while let Some(symbol) = pending.pop() {
+        if removed.insert(symbol) {
+            for id in scopes.get_resolved_reference_ids(symbol) {
+                numbers.remove(id);
+                pending.extend(uses.remove(id).into_iter().flatten());
             }
         }
     }
