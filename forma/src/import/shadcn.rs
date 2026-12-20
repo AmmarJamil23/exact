@@ -26,7 +26,7 @@
 //! - Tailwind's own blocks (`@theme`, `@theme inline`), which map these
 //!   variables to utilities, are not the source and are not read.
 
-use super::engine::{self, specificity, Decl, Fate, Specificity, Target};
+use super::engine::{self, report, specificity, Decl, Fate, Specificity, Target};
 use super::{counted, css_read, forma_name, reconcile, Import, Mapped, Offer, Unmapped};
 use crate::edit::Op;
 use crate::{Design, Diagnostic, Vocab};
@@ -139,29 +139,10 @@ fn import_unbounded(
 ) -> Result<Import, Vec<Diagnostic>> {
     let mut source = 0;
     let mut unmapped = Vec::new();
-    let report = |unmapped: &mut Vec<Unmapped>,
-                  block: &str,
-                  name: &str,
-                  value: &str,
-                  why: String,
-                  token: Option<String>| {
-        unmapped.push(Unmapped {
-            block: block.to_string(),
-            name: name.to_string(),
-            value: value.to_string(),
-            why,
-            token,
-        });
-    };
     // Each declaration once, with the targets it sets.
     let mut decls: Vec<Decl> = Vec::new();
     let mut winners = HashMap::new();
     let mut outweighed = Vec::new();
-    let squash = |p: &str| {
-        p.split_whitespace()
-            .collect::<String>()
-            .to_ascii_lowercase()
-    };
     let (blocks, deep) = css_read(css);
     super::source_read(&blocks, &deep)?;
     // A rule the reader did not read: one value, reported with its line.
@@ -174,26 +155,10 @@ fn import_unbounded(
         if block.context.iter().any(|p| super::is_theme(p)) {
             continue;
         }
-        // The selectors, every nested rule resolved against its parents;
-        // every at-rule around them is a condition.
-        let rules: Vec<&String> = block
-            .context
-            .iter()
-            .filter(|p| !p.starts_with('@'))
-            .collect();
+        let (conditions, rules) = engine::scope(&block.context);
         let selectors = engine::nested(&rules);
-        let enclosing: Vec<&String> = block
-            .context
-            .iter()
-            .filter(|p| p.starts_with('@'))
-            .collect();
-        // `@layer` changes nothing here; a dark colour scheme is the dark
-        // side; any other condition is no theme block's.
-        let dark = |p: &&String| squash(p) == "@media(prefers-color-scheme:dark)";
-        let dark_media = enclosing.iter().any(dark);
-        let other = enclosing
-            .iter()
-            .find(|p| !p.starts_with("@layer") && !dark(p));
+        let dark_media = conditions.iter().any(|p| engine::dark_media(p));
+        let other = conditions.iter().find(|p| !engine::dark_media(p));
         let label = block.context.join(" ");
         let matched = targets(&selectors, dark_media);
         for (name, value) in block.decls {

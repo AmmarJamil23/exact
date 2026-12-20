@@ -28,7 +28,7 @@
 //! - A rule narrower than a whole block (`:root:not(.dark)`, `.dark .card`,
 //!   `.card { @variant dark { … } }`) is reported: it is no theme's.
 
-use super::engine::{self, Decl, Fate};
+use super::engine::{self, report, Decl, Fate};
 use super::{counted, css_read, forma_name, reconcile, Import, Unmapped};
 use crate::{Design, Diagnostic};
 use std::collections::{HashMap, HashSet};
@@ -116,23 +116,6 @@ fn contains_ascii_ci(haystack: &str, needle_lower: &[u8]) -> bool {
     }
     h.windows(needle_lower.len())
         .any(|w| w.eq_ignore_ascii_case(needle_lower))
-}
-
-fn eq_squashed_ascii_ci(s: &str, target_lower: &str) -> bool {
-    let mut tb = target_lower.bytes();
-    for c in s.chars() {
-        if c.is_whitespace() {
-            continue;
-        }
-        if !c.is_ascii() {
-            return false;
-        }
-        match tb.next() {
-            Some(expected) if (c as u8).to_ascii_lowercase() == expected => {}
-            _ => return false,
-        }
-    }
-    tb.next().is_none()
 }
 
 /// A variable in none of the namespaces Forma's mapping names.
@@ -331,22 +314,6 @@ fn import_with_unbounded(
 ) -> Result<Import, Vec<Diagnostic>> {
     let mut source = 0;
     let mut unmapped = Vec::new();
-    let report = |unmapped: &mut Vec<Unmapped>,
-                  block: &str,
-                  name: &str,
-                  value: &str,
-                  why: String,
-                  token: Option<String>| {
-        unmapped.push(Unmapped {
-            block: block.to_string(),
-            name: name.to_string(),
-            value: value.to_string(),
-            why,
-            token,
-        });
-    };
-    let dark_media = |p: &str| eq_squashed_ascii_ci(p, "@media(prefers-color-scheme:dark)");
-    let variant_dark = |p: &str| eq_squashed_ascii_ci(p, "@variantdark");
     // The theme's declarations in source order (`@theme` keys, light), and
     // the stylesheet's own blocks (`:root`, `.dark` …), each as an entry.
     let mut theme: Vec<Entry> = Vec::new();
@@ -396,19 +363,12 @@ fn import_with_unbounded(
         }
         // The stylesheet's own block: the root's or its dark side, as a
         // whole; any narrower rule or other condition is no theme's.
-        let rules: Vec<&String> = block
-            .context
-            .iter()
-            .filter(|p| !p.starts_with('@'))
-            .collect();
-        let ats: Vec<&String> = block
-            .context
-            .iter()
-            .filter(|p| p.starts_with('@'))
-            .collect();
+        let (ats, rules) = engine::scope(&block.context);
+        let variant_dark = |p: &str| engine::condition(p, "@variantdark");
         let other = ats
             .iter()
-            .find(|p| !p.starts_with("@layer") && !dark_media(p) && !variant_dark(p));
+            .find(|p| !engine::dark_media(p) && !variant_dark(p));
+        let dark_media = ats.iter().any(|p| engine::dark_media(p));
         let selectors = engine::nested(&rules);
         let side = if !rules.is_empty() && selectors.is_empty() {
             Err("a selector list too long to read".to_string())
@@ -459,7 +419,7 @@ fn import_with_unbounded(
                     block: label.clone(),
                     name,
                     value,
-                    dark: *dark || ats.iter().any(|p| dark_media(p) || variant_dark(p)),
+                    dark: *dark || dark_media || variant,
                     default: false,
                     inline: false,
                 }),

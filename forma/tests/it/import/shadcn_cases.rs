@@ -1,4 +1,5 @@
 use super::{accepted, parse, shadcn, token_value, vocab, Import, EMPTY};
+use exact_forma::import::tailwind;
 
 fn proposal(before: &str, css: &str) -> Import {
     shadcn::import(css, "shadcn", &parse(before).unwrap(), &vocab()).unwrap()
@@ -77,4 +78,23 @@ fn function_case_preserves_custom_property_names() {
     assert_eq!(imported.counted.mapped, 4, "{:?}", imported.unmapped);
     let text = accepted(EMPTY, &imported);
     assert!(text.contains("shadcn.copy = shadcn."), "{text}");
+}
+
+#[test]
+fn layer_matches_the_whole_keyword_in_any_ascii_case() {
+    let css = "
+        @LaYeR base { :root { --ink: white; } .dark { --ink: black; } }
+        @layered { .dark { --ink: red; } }
+    ";
+    let design = parse(EMPTY).unwrap();
+    let theme = format!("@theme {{ --color-ink: var(--ink); }} {css}");
+    for plan in [
+        shadcn::import(css, "ui", &design, &vocab()),
+        tailwind::import(&theme, "ui", &design),
+    ] {
+        let import = plan.unwrap();
+        let text = accepted(EMPTY, &import);
+        assert_eq!(token_value(&text, "ui.ink"), "light-dark(white, black)");
+        assert!(import.unmapped.iter().any(|u| u.block.contains("@layered")));
+    }
 }
