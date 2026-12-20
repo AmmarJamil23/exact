@@ -21,13 +21,12 @@ pub(crate) struct Motion {
 impl Motion {
     pub(crate) fn detect(plan: &exact_plan::Plan) -> Self {
         let handles = |event| plan.handlers.iter().any(|h| h.event == event);
-        let has_event = plan.handlers.iter().any(|h| is_motion_event(h.event));
         let has_prop = plan.bindings.iter().any(|b| {
             b.kind == BindingKind::Prop
                 && (matches!(b.id, x if x == PropId::ReorderFor as u16 || x == PropId::ReorderGroup as u16)
                     || crate::events::dataset_mentions(plan, &b, "exact-gesture"))
         });
-        let wasm = has_event || has_prop;
+        let wasm = has_prop || plan.handlers.iter().any(|h| is_motion_event(h.event));
         Self {
             enabled: wasm || handles(EventKind::Pan) || handles(EventKind::Panrelease),
             wasm,

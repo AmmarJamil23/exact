@@ -669,21 +669,22 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
     if !hooks.chrome_badges {
         no_chrome_badges(out);
     }
-    if policy.scroll_indicators || hooks.resident || (hooks.development && hooks.scroll) {
-        out.push_str(r#"@MainActor func applyScrollIndicators(_ view: UIView, _ node: ExactSceneNode) {
+    let owner = policy.enabled;
+    let mounted = hooks.window_host || hooks.alerts;
+    let window = owner && hooks.window_host;
+    let indicators =
+        policy.scroll_indicators || hooks.resident || (hooks.development && hooks.scroll);
+    let arranged = policy.arrangement && hooks.window_host && hooks.scroll;
+    let route_bar = policy.route_bar && hooks.window_host;
+    let detail = hooks.header_search && policy.search_detail;
+    swift_sources! { out;
+        indicators => [r#"@MainActor func applyScrollIndicators(_ view: UIView, _ node: ExactSceneNode) {
   guard node.flags & SceneFlag.scrolls != 0, let scroll = view as? UIScrollView else { return }
   let visible = node.flags & SceneFlag.scrollbarHidden == 0
   if scroll.showsVerticalScrollIndicator != visible { scroll.showsVerticalScrollIndicator = visible }
   if scroll.showsHorizontalScrollIndicator != visible { scroll.showsHorizontalScrollIndicator = visible }
 }
-"#);
-    } else {
-        out.push_str("@inline(__always) func applyScrollIndicators(_ view: UIView, _ node: ExactSceneNode) {}\n");
-    }
-    let arranged = policy.arrangement && hooks.window_host && hooks.scroll;
-    let route_bar = policy.route_bar && hooks.window_host;
-    let detail = hooks.header_search && policy.search_detail;
-    swift_sources! { out;
+"#] else "@inline(__always) func applyScrollIndicators(_ view: UIView, _ node: ExactSceneNode) {}\n";
         hooks.hrefs && (hooks.drag_links || hooks.spring_links) => [include_str!("../../../swift/LinkHit.swift")];
         hooks.hrefs && (hooks.drag_links || hooks.menu_interactions) => [include_str!("../../../swift/LinkPreview.swift")];
         hooks.hrefs && hooks.drag_links => [
@@ -700,59 +701,34 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         arranged || route_bar => [include_str!("../../../swift/ArrangementBar.swift")];
         route_bar => [include_str!("../../../swift/RouteBar.swift")];
         arranged => [include_str!("../../../swift/ArrangementHost.swift")];
-    }
-    let owner = policy.enabled;
-    if !detail {
-        out.push_str(r#"@MainActor @inline(__always) func bindSearchPanes(_ host: SessionView, _ scene: Snapshot, _ geometry: inout [UInt32]) {}
+        !detail => [r#"@MainActor @inline(__always) func bindSearchPanes(_ host: SessionView, _ scene: Snapshot, _ geometry: inout [UInt32]) {}
 @MainActor @inline(__always) func resultParent(_ host: SessionView, _ id: UInt32) -> UIView? { nil }
 @MainActor @inline(__always) func replacedSearchRoot(_ host: SessionView, _ scene: Snapshot) -> Bool { false }
 @MainActor @inline(__always) func layoutSearchPanes(_ host: SessionView) {}
 @MainActor @inline(__always) func reportSearchOwners(_ host: SessionView) {}
 @MainActor @inline(__always) func revealSearchResults(_ host: SessionView, _ bar: UISearchBar) {}
 @MainActor @inline(__always) func searchSidebar(_ host: SessionView, _ outlet: UInt32, _ frame: CGRect) -> CGRect { frame }
-"#);
-    }
-    let mounted = hooks.window_host || hooks.alerts;
-    let flag = |out: &mut String, selected, name: &str| {
-        if selected {
-            writeln!(
-                out,
-                "@MainActor func {name}(_ view: SessionView) -> Bool {{ true }}"
-            )
-            .unwrap();
-        }
-    };
-    flag(
-        out,
-        owner && hooks.window_host && policy.routed,
-        "usesOwnerViewport",
-    );
-    flag(out, policy.regions && mounted, "usesOwnerRegions");
-    if owner && hooks.window_host {
-        out.push_str("@MainActor func refreshMountedOwners(_ view: SessionView) {\n");
-        out.when(arranged, "  reportArrangedOwners(view)\n");
-        out.push_str(
-            r#"  reportSearchOwners(view)
+"#];
+        window && policy.routed => ["@MainActor func usesOwnerViewport(_ view: SessionView) -> Bool { true }\n"];
+        policy.regions && mounted => ["@MainActor func usesOwnerRegions(_ view: SessionView) -> Bool { true }\n"];
+        window => ["@MainActor func refreshMountedOwners(_ view: SessionView) {\n"];
+        window && arranged => ["  reportArrangedOwners(view)\n"];
+        window => [r#"  reportSearchOwners(view)
   for controller in view.controllers.values {
     if let content = controller.viewIfLoaded as? SceneContent, content.window != nil {
       view.scheduleOwnerReport(content)
     }
   }
 }
-"#,
-        );
-    }
-    flag(out, policy.owner_keyboard && mounted, "usesOwnerKeyboard");
-    if policy.owner_keyboard && hooks.window_host {
-        out.push_str(
-            r#"@MainActor func refreshOwnerKeyboards(_ view: SessionView) {
+"#];
+        policy.owner_keyboard && mounted => ["@MainActor func usesOwnerKeyboard(_ view: SessionView) -> Bool { true }\n"];
+        policy.owner_keyboard && hooks.window_host => [r#"@MainActor func refreshOwnerKeyboards(_ view: SessionView) {
   refreshMountedOwners(view)
 }
-"#,
-        );
+"#];
+        policy.keep_height => ["@MainActor func keepsViewportHeight(_ view: SessionView) -> Bool { true }\n"];
+        hooks.snap => [include_str!("../../../swift/SnapAreas.swift")];
     }
-    flag(out, policy.keep_height, "keepsViewportHeight");
-    out.when(hooks.snap, include_str!("../../../swift/SnapAreas.swift"));
     let needs_credit = (hooks.gestures && policy.reorder_credit)
         || ((hooks.snap || hooks.field) && policy.scroll_credit)
         || (policy.element_scroll && (policy.inset_padding || policy.scroll_credit));
