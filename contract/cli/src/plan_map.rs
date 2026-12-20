@@ -1,5 +1,5 @@
 use super::SourceMap;
-use exact_kernel_style::{PropId, StyleId};
+use exact_kernel_style::{NodeType, PropId, StyleId};
 use exact_plan::{ArmsId, BindingKind, BindingsRow, NodesId, Opcode, Plan, Value as Literal};
 use serde_json::{json, Value};
 
@@ -36,20 +36,35 @@ fn direct_prop(plan: &Plan, binding: &BindingsRow) -> Option<u32> {
 impl SourceMap {
     /// Add declaration placement and direct binding values to the compiler map.
     pub fn detailed_plan_map(&self, plan: &Plan, bytes: &[u8]) -> String {
-        let mut doc: Value = serde_json::from_str(&self.json(bytes)).expect("compiler map is JSON");
+        let mut doc: Value =
+            serde_json::from_str(&self.map_json(bytes, true)).expect("compiler map is JSON");
         let uses = crate::module_targets::module_uses(plan, self);
         if !uses.is_empty() {
             doc["moduleUses"] = json!(uses);
         }
         let mut style_params = vec![None; plan.derives.len()];
         let mut lines = Default::default();
+        let mut tag = |span: contract_syntax::Span| {
+            let [a, b] = self.source_range(span, span, &mut lines).ok()?;
+            self.sources.texts[span.source_id as usize].get(a as usize..b as usize)
+        };
+        doc["regions"] = self
+            .sites
+            .region_spans
+            .iter()
+            .map(|&(span, _)| {
+                json!({
+                    "file": self.sources.path(span).to_string_lossy(),
+                    "line": span.line, "col": span.col, "tag": tag(span)
+                })
+            })
+            .collect();
         for (i, node) in plan.nodes.iter().enumerate() {
             let entry = &mut doc["nodes"][i];
             place(entry, node.parent, node.arm, node.order);
+            entry["node_type"] = json!(NodeType::from_wire(node.node_type).unwrap().name());
             let span = self.sites.nodes[i].span;
-            let text = &self.sources.texts[span.source_id as usize];
-            let range = self.source_range(span, span, &mut lines).ok();
-            entry["tag"] = json!(range.and_then(|[a, b]| text.get(a as usize..b as usize)));
+            entry["tag"] = json!(tag(span));
             entry["props"] = json!({});
             entry["styles"] = json!({});
             for id in node.bindings.iter() {
@@ -82,7 +97,7 @@ impl SourceMap {
         for frame in &plan.component_use_frames {
             fills[frame.use_id.0 as usize] = frame.slot_arm.map(|a| a.0);
         }
-        for (i, &(_, id)) in self.sites.component_uses.iter().enumerate() {
+        for (i, &(id, _)) in self.sites.component_map_order.iter().enumerate() {
             let call = plan.component_use(id);
             let entry = &mut doc["component_uses"][i];
             place(entry, call.parent, call.arm, call.order);

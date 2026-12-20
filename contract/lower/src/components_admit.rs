@@ -457,6 +457,7 @@ fn use_contexts<'a>(
                 args,
                 children,
                 span,
+                ..
             } => {
                 let tint_ok =
                     crate::components_svg_tint::use_tint_proved(name, args, svg_tint_props);

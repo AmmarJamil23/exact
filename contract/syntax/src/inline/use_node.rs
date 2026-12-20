@@ -254,6 +254,7 @@ fn prepare_use<'a>(
         args,
         children,
         span,
+        ..
     } = node
     else {
         unreachable!("prepare_use only receives uses")

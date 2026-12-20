@@ -945,7 +945,9 @@ fn expand_fragments(
                 args,
                 children,
                 span,
+                caller,
             } => out.push(Node::Use {
+                caller: *caller,
                 name: name.clone(),
                 args: args.clone(),
                 children: expand_fragments(children, frags, stack)?,
@@ -1079,7 +1081,9 @@ fn substitute_fragment_children(nodes: &[Node], fill: &[Node]) -> Vec<Node> {
                 args,
                 children,
                 span,
+                caller,
             } => out.push(Node::Use {
+                caller: *caller,
                 name: name.clone(),
                 args: args.clone(),
                 children: substitute_fragment_children(children, fill),

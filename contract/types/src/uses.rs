@@ -162,6 +162,7 @@ fn walk_use(
             args,
             children,
             span,
+            ..
         } => walk_use_node(
             name, args, children, *span, scope, types, file, index, actions, sink,
         ),

@@ -410,6 +410,7 @@ impl Parser<'_> {
         let children = self.view_block()?;
         self.record_extent(span);
         out.push(Node::Use {
+            caller: 0,
             name: word,
             args,
             children,

@@ -76,8 +76,10 @@ pub struct Sites {
     pub extents: std::collections::BTreeMap<Span, Span>,
     /// The expanded app followed by each shared body, whose root has no caller.
     pub instances: Vec<Instance>,
-    /// Calls finish after their slot fills. Keep the plan ID beside each call site.
-    pub component_uses: Vec<(Span, exact_plan::ComponentUsesId)>,
+    /// Call sites indexed by plan use ID.
+    pub component_uses: Vec<Span>,
+    /// Both JSON maps list slot fills before the call that supplies them.
+    pub component_map_order: Vec<(exact_plan::ComponentUsesId, u32)>,
     /// The declaring instance of each plan region.
     pub regions: Vec<u32>,
     /// Each plan region's `if`, `for` or `match` declaration: its first token and its last.
@@ -422,6 +424,7 @@ impl Sites {
             extents: file.names.extents.clone(),
             instances: ex.instances.clone(),
             component_uses: Vec::new(),
+            component_map_order: Vec::new(),
             regions: Vec::new(),
             region_spans: Vec::new(),
             region_tags: ex.region_instances.clone(),

@@ -60,12 +60,20 @@ fn compiled_engine_reads_screen_state_scene_and_exclusions() {
     open = true
   view
     column
-      text "Count: " + count.toString() testId="label"
+      Panel()
+        text "Count: " + count.toString() testId="label"
       button "Bump" testId="bump" press=inc
       if open
-        text "Opened" testId="opened"
+        Panel()
+          text "Opened" testId="opened"
+component Panel
+  slot
+  view
+    row
+      children
 "#,
     );
+    assert_eq!(compiled.plan().component_uses.len(), 2);
     let mut engine = CoreEngine::compiled(&compiled, 1).unwrap();
     engine.open("/").unwrap();
     assert_eq!(engine.screen().unwrap(), ["Count: 0", "Bump"]);

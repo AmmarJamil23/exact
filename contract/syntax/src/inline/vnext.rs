@@ -205,6 +205,7 @@ pub(super) fn inline_compiled_use(
         inline_nodes(children, subst, ctx)?
     };
     out.push(Node::Use {
+        caller: ctx.instance,
         name: name.to_owned(),
         args,
         children,

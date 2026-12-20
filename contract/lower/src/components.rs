@@ -536,6 +536,7 @@ impl<'a> Lowerer<'a> {
         args: &[Attr],
         children: &[Node],
         span: Span,
+        caller: u32,
         parent: Option<NodesId>,
         arm: Option<ArmsId>,
         order: u32,
@@ -628,6 +629,9 @@ impl<'a> Lowerer<'a> {
             }
             action_bindings.push((target, curried_codes));
         }
+        if let Some(sites) = self.sites.as_mut().filter(|sites| sites.capture_uses) {
+            sites.component_uses.push(span);
+        }
         let slot_arm = if !children.is_empty() {
             let unit = self.b.constant(&Value::Unit);
             let fill_arm = self
@@ -670,7 +674,10 @@ impl<'a> Lowerer<'a> {
             self.b.component_use_frame(use_id, &action_refs, slot_arm);
         }
         if let Some(sites) = self.sites.as_mut().filter(|sites| sites.capture_uses) {
-            sites.component_uses.push((span, use_id));
+            sites.component_map_order.push((
+                use_id,
+                self.components.active_instance.unwrap_or(0) + caller,
+            ));
         }
         Ok(())
     }

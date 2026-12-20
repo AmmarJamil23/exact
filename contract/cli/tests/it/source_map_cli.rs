@@ -14,13 +14,22 @@ fn detailed_map_keeps_each_slot_fill_in_its_callers_branch() {
     column:
       if active:
         Card():
-          Label()
+          Wrapper()
           h2 "Title" font-size=24
       else:
         Card():
-          Label()
+          Wrapper()
           text "Other" font-size=size
-      text "Plain"
+      match Load.Ready:
+        Ready:
+          if active:
+            text "Plain"
+        Failed:
+          empty
+        Waiting:
+          empty
+
+enum Load = Ready | Failed | Waiting
 
 component Card:
   slot
@@ -31,7 +40,11 @@ component Card:
 
 component Label:
   view:
-    text "Label"
+    button "Label"
+
+component Wrapper:
+  view:
+    Label()
 "#,
     );
     let build = |flag| {
@@ -45,7 +58,16 @@ component Label:
     let (map, detailed) = build("--map-detail");
     assert_eq!(outputs, detailed);
     assert!(plain["nodes"][0].get("tag").is_none());
+    assert!(plain["nodes"][0].get("node_type").is_none());
     assert_eq!(plain["walk_steps"], map["walk_steps"]);
+    assert!(plain.get("regions").is_none());
+    let regions = map["regions"].as_array().unwrap();
+    let nested = &regions[regions.len() - 3..];
+    assert_eq!(nested[0]["tag"], "match");
+    assert_eq!(nested[0]["line"], 14);
+    assert_eq!(nested[0], nested[2]);
+    assert_eq!(nested[1]["tag"], "if");
+    assert_eq!(nested[1]["line"], 16);
     let nodes = &map["nodes"];
     assert_eq!(nodes[0]["tag"], "column");
     assert_eq!(nodes[0].get("parent"), Some(&Value::Null));
@@ -56,14 +78,22 @@ component Label:
     assert_eq!(nodes[2]["styles"]["font_size"], json!({"computed": true}));
     assert!(nodes[3]["styles"].get("font_size").is_none());
     assert_eq!(nodes[5]["parent"], 4);
+    assert_eq!(nodes[6]["tag"], "button");
+    assert_eq!(nodes[7]["tag"], "button");
+    assert_eq!(nodes[7]["parent"], 6);
+    assert_eq!(nodes[6]["node_type"], "Control");
+    assert_eq!(nodes[7]["node_type"], "Text");
     let slot = &map["component_slots"][0];
     assert_eq!(slot["parent"], 4);
     let calls = map["component_uses"].as_array().unwrap();
-    let at = |line: u32| calls.iter().find(|c| c["line"] == line).unwrap();
-    for (branch, line) in [7, 11].into_iter().enumerate() {
-        let call = at(line);
+    assert!(plain["component_uses"][0].get("chain").is_none());
+    for (branch, line) in [7u32, 11].into_iter().enumerate() {
+        let call = &calls[2 * branch + 1];
+        assert_eq!(call["line"], line);
         assert_eq!(call["body"], nodes[4]["arm"]);
-        let label = at(line + 1);
+        let label = &calls[2 * branch];
+        assert_eq!(label["line"], 38);
+        assert_eq!(label["chain"][0]["line"], line + 1);
         assert_eq!(label["arm"], call["slot_arm"]);
         assert_eq!(label["body"], nodes[6]["arm"]);
         assert_eq!(call["body"], slot["body"]);

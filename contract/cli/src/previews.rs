@@ -542,6 +542,7 @@ fn fill_omitted_action_props(
                 args,
                 children,
                 span,
+                ..
             } => {
                 if let Some((ci, target_c)) = base_file
                     .components
