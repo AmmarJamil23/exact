@@ -56,21 +56,8 @@ fn framed_placed(a: &Attr) -> bool {
 pub(crate) fn framed_candidate(
     c: &Component,
     ct: &ComponentTypes,
-    classes: bool,
+    ambient: impl Fn(&Attr) -> bool,
 ) -> Result<bool, &'static str> {
-    // Disallow constructs that require root-lifted host infrastructure or ambient context.
-    let own = c.resources.is_empty()
-        && c.mutations.is_empty()
-        && c.tasks.is_empty()
-        && c.sequences.is_empty()
-        && c.tools.is_empty()
-        && c.provides.is_empty()
-        && c.injects.is_empty()
-        && c.params.list.is_empty()
-        && c.anatomy.is_empty();
-    if !own {
-        return Err("has-host-or-ambient-decls");
-    }
     // Check that all value props, action prop parameters, local states, derives, and local
     // action parameters have complete types.
     let props_ok = ct.props.iter().all(|t| match t {
@@ -124,13 +111,7 @@ pub(crate) fn framed_candidate(
                 {
                     return Err("disallowed-body-tag");
                 }
-                if attrs.iter().any(|a| {
-                    framed_placed(a)
-                        || (!classes && a.name == "class")
-                        || a.value.walk().any(|e| {
-                            matches!(e, Expr::Ident(id, _) if id == contract_syntax::EXACT_RM_RESOURCE)
-                        })
-                }) {
+                if attrs.iter().any(|a| framed_placed(a) || ambient(a)) {
                     return Err("placed-or-ambient-attr");
                 }
             }

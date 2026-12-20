@@ -60,33 +60,23 @@ fn placed(a: &Attr) -> bool {
         || contract_analyze::is_handler(&a.name, &a.value)
 }
 
-/// Whether a declaration's own view can be lowered once, away from its uses. `classes`:
-/// whether a `class` may appear, which holds when no style brings a [`placed`] row.
-fn display_only(c: &Component, classes: bool) -> bool {
-    let Some(root_tag) = c.view.first().and_then(|root| {
-        (c.view.len() == 1)
-            .then(|| match root {
-                Node::Element { tag, .. } if ROOTS.contains(&tag.as_str()) => Some(tag.as_str()),
-                _ => None,
-            })
-            .flatten()
-    }) else {
+/// Whether a declaration's own view can be lowered once, away from its uses.
+fn display_only(c: &Component, ambient: impl Fn(&Attr) -> bool) -> bool {
+    let [Node::Element { tag, .. }] = c.view.as_slice() else {
         return false;
     };
-    let in_svg = root_tag == "svg";
+    if !ROOTS.contains(&tag.as_str()) {
+        return false;
+    }
+    let in_svg = tag == "svg";
     Node::walk(&c.view).all(|n| match n {
         Node::Element { tag, attrs, .. } => {
             BODY_TAGS.contains(&tag.as_str())
                 && (in_svg || !SVG_INNER_TAGS.contains(&tag.as_str()))
                 && (!in_svg || tag == "svg" || SVG_INNER_TAGS.contains(&tag.as_str()))
-                && attrs.iter().all(|a| {
-                    a.name != "a11y-merge"
-                        && !placed(a)
-                        && (classes || a.name != "class")
-                        && !a.value.walk().any(|e| {
-                            matches!(e, Expr::Ident(id, _) if id == contract_syntax::EXACT_RM_RESOURCE)
-                        })
-                })
+                && attrs
+                    .iter()
+                    .all(|a| a.name != "a11y-merge" && !placed(a) && !ambient(a))
         }
         // Build-time SVG vector baking (`exact-vector`) requires constant geometry and branch
         // selection; keep `<svg>` components with conditional children inlined so literal call
@@ -574,12 +564,31 @@ pub(crate) fn prepare_with_expanded_tier(
             *entry = (*entry).max(count);
         }
     }
-    let classes = !file.styles.iter().any(|s| s.attrs.iter().any(placed));
-    let style_map: BTreeMap<&str, &[Attr]> = file
+    // Only the root owns the viewport. A named style can hide the read from the element.
+    let reads_viewport = |a: &Attr| {
+        a.value
+            .walk()
+            .any(|e| matches!(e, Expr::Ident(id, _) if id == contract_syntax::EXACT_RM_RESOURCE))
+    };
+    let style_map: BTreeMap<_, _> = file
         .styles
         .iter()
         .map(|s| (s.name.as_str(), s.attrs.as_slice()))
         .collect();
+    let media: HashSet<_> = style_map
+        .iter()
+        .filter_map(|(&name, rows)| rows.iter().any(reads_viewport).then_some(name))
+        .collect();
+    let placed_classes = file.styles.iter().any(|s| s.attrs.iter().any(placed));
+    let ambient = |a: &Attr| {
+        let uses_media = || {
+            contract_syntax::class::style_names(&a.value)
+                .iter()
+                .any(|(name, _)| media.contains(name))
+        };
+        reads_viewport(a)
+            || a.name == "class" && (placed_classes || !media.is_empty() && uses_media())
+    };
     // Folded once, and only when a candidate's font or style rows need the design.
     let folded = std::cell::OnceCell::new();
     #[cfg(test)]
@@ -630,9 +639,7 @@ pub(crate) fn prepare_with_expanded_tier(
             }
             continue;
         };
-        let own = c.states.is_empty()
-            && c.actions.is_empty()
-            && c.resources.is_empty()
+        let local = c.resources.is_empty()
             && c.mutations.is_empty()
             && c.tasks.is_empty()
             && c.sequences.is_empty()
@@ -641,13 +648,16 @@ pub(crate) fn prepare_with_expanded_tier(
             && c.injects.is_empty()
             && c.params.list.is_empty()
             && c.anatomy.is_empty();
+        let own = local && c.states.is_empty() && c.actions.is_empty();
         let typed = (ct.props.iter())
             .all(|t| !matches!(t, contract_types::Ty::Action(_)) && t.is_complete())
             && ct.derives.iter().all(contract_types::Ty::is_complete);
-        let candidate = if own && typed && display_only(c, classes) {
+        let candidate = if own && typed && display_only(c, ambient) {
             Ok(false)
+        } else if allow_frames && !local {
+            Err("has-host-or-ambient-decls")
         } else if allow_frames {
-            crate::components_frames::framed_candidate(c, ct, classes)
+            crate::components_frames::framed_candidate(c, ct, ambient)
         } else if !own {
             Err("has-state-action-or-host-decls")
         } else if !typed {

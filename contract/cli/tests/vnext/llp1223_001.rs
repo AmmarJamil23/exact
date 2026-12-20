@@ -1234,10 +1234,14 @@ style Card = Base with:
 component App:
   view:
     column(testId="root"):
-      text("card", class=Card, testId="card")
+      Label(name="first")
+      Label(name="second")
       text("narrow", opacity=1, testId="narrow"):
         @media (max-width: 599px):
           opacity=0.5
+component Label(name: string):
+  view:
+    text("card", class=Card, testId=name)
 "##;
     let file = contract_syntax::parse(src).unwrap();
     let shape = file
@@ -1255,7 +1259,9 @@ component App:
         (400.0, 0.2, 0.5),
     ] {
         r.set_viewport(width, 800.0).unwrap();
-        assert_eq!(opacity(&r, "card"), card, "card at {width}");
+        for name in ["first", "second"] {
+            assert_eq!(opacity(&r, name), card, "{name} at {width}");
+        }
         assert_eq!(opacity(&r, "narrow"), narrow, "narrow at {width}");
     }
 }
