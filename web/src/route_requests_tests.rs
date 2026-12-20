@@ -425,24 +425,27 @@ component App:
         launched_keyed.html
     );
     for (keyed, mutations) in [(false, true), (false, false), (true, true), (true, false)] {
-        let wired = wire_transport(
-            include_str!("mutation.js"),
-            true,
-            Transport {
+        for defaults in [false, true] {
+            let transport = Transport {
                 keyed,
                 mutations,
+                app_mutations: mutations,
+                defaults,
                 ..Default::default()
-            },
-            true,
-            false,
-        )
-        .unwrap();
-        assert_eq!(
-            wired.contains("resources[e.resource]?.family??e.resource"),
-            keyed
-        );
-        assert_eq!(wired.contains("sourceNames[entry.source]"), mutations);
-        assert_eq!(wired.contains("origins[entry.source]"), mutations);
+            };
+            let template = include_str!("mutation.js");
+            let wired = wire_transport(template, true, transport, true, false).unwrap();
+            assert_eq!(
+                wired.contains("resources[e.resource]?.family??e.resource"),
+                keyed
+            );
+            assert_eq!(wired.contains("sourceNames[entry.source]"), mutations);
+            assert_eq!(wired.contains("origins[entry.source]"), mutations);
+            let marker = wired.contains("decode(reply.value, null)");
+            assert_eq!(marker, mutations && defaults);
+            let plain = wired.contains("decode(reply.value)");
+            assert_eq!(plain, mutations && !defaults);
+        }
     }
 
     // 3. Typed `SafeUint`/`SafeInt`/`Number` and `Bool` source parameters emit launch scripts
