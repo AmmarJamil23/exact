@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import QuartzCore
 import os
 
 /// Atomic cancellation token shared between main and one queued off-main raster job (`P12`).
@@ -105,7 +106,15 @@ public final class RowRasterShelf {
   public private(set) var envEpoch: UInt64 = 1
   public private(set) var reservedBytes: Int = 0
   public private(set) var residentBytes: Int = 0
-  public var isScrolling: Bool = false
+  // A gesture lasts until its delegate ends it. A driver may simply stop moving.
+  var lastMotion = -Double.infinity
+  static func isRecent(_ time: CFTimeInterval) -> Bool {
+    CACurrentMediaTime() - time < 0.15
+  }
+  public var isScrolling: Bool {
+    get { lastMotion.isInfinite ? lastMotion > 0 : Self.isRecent(lastMotion) }
+    set { lastMotion = newValue ? .infinity : -.infinity }
+  }
 
   private struct Slot {
     var key: RowRasterKey
