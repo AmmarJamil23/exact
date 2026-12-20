@@ -28,7 +28,7 @@ use analysis::{hint_values, reused, Navigation};
 pub(crate) use calls::{can_refuse as call_can_refuse, check as call_check, CallCheck};
 use printer::{call, literal, merge_entries, optional_result};
 pub(crate) use printer::{
-    check_format, conditional, event_arguments, fold_function, page_read, primitive,
+    can_refuse, check_format, conditional, event_arguments, fold_function, page_read, primitive,
     primitive_arity, print, request_expr,
 };
 pub(crate) use scripts::{finite_helper, script, SCRIPT_START};

@@ -242,25 +242,12 @@ where
             return false;
         };
         let core = session.core();
-        let reader = session.reader();
-        let mut stack: Vec<_> = self.view.sites.roots.iter().copied().rev().collect();
-        while let Some(slot) = stack.pop() {
-            if self
-                .view
+        self.mounted_slots(&session.reader()).any(|slot| {
+            self.view
                 .sites
                 .site(core, slot)
                 .is_some_and(|(_, site)| site.node_type == NodeType::Image as u8)
-            {
-                return true;
-            }
-            let order = reader.child_order(slot);
-            for i in (0..order.len()).rev() {
-                if let Some(child) = order.get(i) {
-                    stack.push(child);
-                }
-            }
-        }
-        false
+        })
     }
 
     /// Non-mutating scene tables projection of the live session.
@@ -268,12 +255,7 @@ where
         let Some(session) = &self.session else {
             return Ok(None);
         };
-        let mut numbers = self.view.numbers.clone();
-        let projection = self.view.sites.project::<EDITS>(
-            &session.style_reader(),
-            &self.view.entries,
-            &mut numbers,
-        )?;
+        let (projection, _) = self.view.project::<EDITS>(&session.style_reader())?;
         Ok(Some(projection.tables))
     }
 
@@ -299,11 +281,7 @@ where
         let core = session.core();
         let style_reader = session.style_reader();
         let reader = style_reader.reader();
-        let mut numbers = self.view.numbers.clone();
-        let projection =
-            self.view
-                .sites
-                .project::<EDITS>(&style_reader, &self.view.entries, &mut numbers)?;
+        let (projection, numbers) = self.view.project::<EDITS>(&style_reader)?;
         let (images, vectors) =
             self.collect_image_and_vector_rows(core, &style_reader, &reader, &numbers)?;
         let list_parents = self.virtualized_list_node_ids_with(&numbers);
@@ -319,17 +297,14 @@ where
         let core = session.core();
         let style_reader = session.style_reader();
         let reader = style_reader.reader();
-        let mut owned;
+        let owned;
         let numbers = if !self.view.status.dirty()
             && !self.view.status.recovering()
             && self.view.last.is_some()
         {
             &self.view.numbers
         } else {
-            owned = self.view.numbers.clone();
-            self.view
-                .sites
-                .project::<EDITS>(&style_reader, &self.view.entries, &mut owned)?;
+            (_, owned) = self.view.project::<EDITS>(&style_reader)?;
             &owned
         };
         self.collect_image_and_vector_rows(core, &style_reader, &reader, numbers)
@@ -348,8 +323,7 @@ where
         let portable = false;
         let mut images = Vec::new();
         let mut vectors = Vec::new();
-        let mut stack: Vec<_> = self.view.sites.roots.iter().copied().rev().collect();
-        while let Some(slot) = stack.pop() {
+        for slot in self.mounted_slots(reader) {
             if let Some((kind, site)) = self.view.sites.site(core, slot).filter(|(k, s)| {
                 s.node_type == NodeType::Image as u8
                     || matches!(k, exact_scene::Kind::Svg | exact_scene::Kind::SvgPart)
@@ -444,12 +418,6 @@ where
                             metrics: data.metrics.map(f32::to_bits),
                         });
                     }
-                }
-            }
-            let order = reader.child_order(slot);
-            for i in (0..order.len()).rev() {
-                if let Some(child) = order.get(i) {
-                    stack.push(child);
                 }
             }
         }
@@ -734,13 +702,7 @@ where
         loaded: bool,
     ) -> Result<(), String> {
         use exact_plan::EventKind;
-        let Some(session) = self.session.as_ref() else {
-            return Ok(());
-        };
-        let Some(slot) = session.shown_target(&self.view.numbers, image.node, generation) else {
-            return Ok(());
-        };
-        let Some(row) = session.reader().get(slot) else {
+        let Some(row) = self.shown_row(image.node, generation) else {
             return Ok(());
         };
         #[cfg(exact_canvas_images)]
@@ -765,17 +727,13 @@ where
 
     /// Live generation of host node `node` in the current mounted session, if mounted.
     pub fn node_generation(&self, node: u32) -> Option<u32> {
-        let session = self.session.as_ref()?;
-        let id = self.view.numbers.resolve(&session.reader(), node)?;
-        self.slot_generation(id)
+        self.slot_generation(self.mounted_node(node)?.1)
     }
 
     /// A companion can still show the old frame after an action covers or removes a scroller.
     pub fn image_scroll_visible(&self, node: u32, generation: u32) -> bool {
-        self.session
-            .as_ref()
-            .and_then(|session| session.shown_target(&self.view.numbers, node, generation))
-            .is_some_and(|id| !self.covers(id, node))
+        self.shown_node(node, generation)
+            .is_some_and(|(_, id)| !self.covers(id, node))
     }
 
     /// Record one scroll resolved by a companion scene publisher that presented its target.

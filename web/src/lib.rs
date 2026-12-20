@@ -986,8 +986,7 @@ fn prepare_inner(
                 if census.data_regions {
                     census.route_targets.observe(&plan, &runner);
                 }
-                let route_draws = plan.facts.drawings.on_route(&plan, &runner)
-                    || plan.facts.worlds.on_route(&plan, &runner);
+                let route_draws = drawing::route_draws(&plan, &runner);
                 let proof = (!client_shell
                     && routed
                     && options.fragment.is_none()

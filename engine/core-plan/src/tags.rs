@@ -1,5 +1,6 @@
 //! Layout supplied by a view's semantic tag. The descriptor carries the kernel's
 //! fixed defaults as implied rules, below the plan's style bindings.
+use crate::sites::{node_bindings, BindingKey};
 use crate::vocab::{NodeType, PropId, StyleId};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use exact_core::style_ir::{
@@ -16,7 +17,7 @@ fn tags<'a>(p: &'a Plan, n: &'a NodesRow) -> impl Iterator<Item = BindingsRow> +
     n.bindings
         .iter()
         .map(move |id| p.binding(id))
-        .filter(|b| b.kind == BindingKind::Prop && b.id == PropId::SemanticTag as u16)
+        .filter(|b| b.is_prop(PropId::SemanticTag))
 }
 
 /// Whether a generated product needs the implied margins on a region mount.
@@ -33,7 +34,7 @@ pub(super) fn conditional_scope(p: &Plan, n: &NodesRow, word: &str) -> bool {
     // A retained row republishes only changed fields. A second tag could leave stale margins.
     if tags(p, n).nth(1).is_some()
         || word == "dd" && inline_start::<true>(p, n).is_none()
-        || !n.bindings.iter().all(|id| known_margin(p, &p.binding(id)))
+        || !node_bindings(p, n).all(|b| known_margin(p, &b))
     {
         return false;
     }
@@ -90,11 +91,7 @@ fn known_margin(p: &Plan, b: &BindingsRow) -> bool {
 fn inline_start<const REGIONAL: bool>(p: &Plan, n: &NodesRow) -> Option<P> {
     let mut node = *n;
     loop {
-        let mut directions = node
-            .bindings
-            .iter()
-            .map(|id| p.binding(id))
-            .filter(|b| b.kind == BindingKind::Style && b.id == StyleId::Direction as u16);
+        let mut directions = node_bindings(p, &node).filter(|b| b.is_style(StyleId::Direction));
         if let Some(first) = directions.next() {
             let last = directions.last();
             let word = literal(p, &last.unwrap_or(first))?;
@@ -132,12 +129,7 @@ pub(super) fn inspect(
     for b in tags(p, n) {
         let fixed = literal(p, &b);
         let mut check = |word: &str| {
-            let prop = |id: PropId| {
-                n.bindings
-                    .iter()
-                    .map(|id| p.binding(id))
-                    .find(|b| b.kind == BindingKind::Prop && b.id == id as u16)
-            };
+            let prop = |id: PropId| node_bindings(p, n).find(|b| b.is_prop(id));
             if word == "textarea" && n.node_type == NodeType::TextInput as u8 {
                 let _ = prop(PropId::Rows);
             }
@@ -224,11 +216,8 @@ pub(crate) fn sheet_headers(p: &Plan) -> Vec<u32> {
     use crate::sites::literal_prop;
     let word = |node: &NodesRow, prop| literal_prop(p, node, prop).map(|id| p.str(id));
     let plain = |node: &NodesRow| {
-        !node.bindings.iter().any(|id| {
-            let b = p.binding(id);
-            b.written
-                && (b.kind == BindingKind::Style
-                    || b.kind == BindingKind::Prop && b.id == PropId::FontShorthand as u16)
+        !node_bindings(p, node).any(|b| {
+            b.written && (b.kind == BindingKind::Style || b.is_prop(PropId::FontShorthand))
         })
     };
     let mut headers = Vec::new();

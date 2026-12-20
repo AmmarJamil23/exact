@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// The most a persisted value's text may hold.
-pub const PERSIST_LIMIT: usize = 16 * 1024;
+pub const PERSIST_LIMIT: usize = 256 * 1024;
 
 /// Maximum input bytes accepted by [`decode_observed`].
 pub const OBSERVED_MAX_BYTES: usize = 2 * 1024 * 1024;

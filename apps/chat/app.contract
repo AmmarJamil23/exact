@@ -22,7 +22,7 @@ component Chat:
   state replies = false
   state returnTo = 0
   resource input = conversationText() as shape string
-  resource thread = history(input) as shape History else empty()
+  resource thread = history(input) when !pending(input) && !failed(input) as shape History else empty()
   derive needle = query.toLowerCase()
   derive matches = needle == "" ? thread.messages : thread.messages.filter(m => m.body.toLowerCase().includes(needle))
   derive answers = matches.filter(m => m.author == "Assistant")
@@ -30,6 +30,11 @@ component Chat:
   derive inContext = returnTo > 0
   derive messages = inContext ? thread.messages : results
   derive chosen = messageAt(messages, cursor)
+  action retry:
+    if failed(input):
+      refresh input
+    else:
+      refresh thread
   action search(value: string):
     query = value
     cursor = 0
@@ -94,6 +99,7 @@ component Chat:
           text (inContext ? "In context" : query == "" ? "Ctrl+F" : messages.length == 1 ? "1 match" : `${messages.length} matches`) font-size=14 font-weight=600 color="light-dark(#4741a9, #cec7ff)" testId="matches"
       if failed(input) || failed(thread):
         text "Could not load this conversation." testId="failed" color="light-dark(#922c19, #ffb7ac)"
+        button "Try again" press=retry testId="retry" width=108 height=34 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#514ab7, #bfb8ff)" color="light-dark(#ffffff, #282455)" border-radius=6
       else:
         if pending(input) || pending(thread):
           text "Opening conversation…" color="light-dark(#454960, #c5c9df)"

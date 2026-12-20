@@ -7,7 +7,8 @@ The sign-in flow depends on the host.
 - **iOS** signs in with OAuth 2.0 and PKCE, in an app that keeps its records per account (see [Keep records per account](#keep-records-per-account)). The host stores the tokens in the Keychain.
 - **The web** signs in through a cookie session that a server on the page's own origin keeps. The page never sees a token (see [Sign in on the web](#sign-in-on-the-web)).
 - **Linux** supports a local provider for testing with an account-partitioned collection. Use `http://127.0.0.1:<port>` as the issuer, `/oauth/authorize` and `/oauth/token` on that issuer as the endpoints and `<app.id>:/oauth` as the callback. The only API request allowed is `GET <issuer>/api/me` with `Authorization: Bearer {secret:<auth.secret>}`.
-- **Android and macOS** refuse an app that reads the account.
+- **macOS** can build a [single-window account app](#try-sign-in-on-macos). The AppKit flow is **unverified for distribution**.
+- **Android** refuses an app that reads the account.
 
 ## Configure sign-in
 
@@ -60,7 +61,7 @@ component Books:
   derive signedIn = account.state == "signed-in"
 ```
 
-- `state` is `"signed-out"`, `"signed-in"`, `"locked"` or `"unavailable"` on iOS and Linux. On the web, the page's server answers it (see [Sign in on the web](#sign-in-on-the-web)).
+- `state` is `"signed-out"`, `"signed-in"`, `"locked"` or `"unavailable"` on iOS, macOS and Linux. On the web, the page's server answers it (see [Sign in on the web](#sign-in-on-the-web)).
 - `subject` is the account's identifier at the provider, or `""` when no one is signed in.
 - `error` gives the error code if the host cannot read the account store.
 - Another field is refused with `type-account-shape`, so a token never reaches a Contract value. The resource takes no arguments and no `keep` (`type-account-keep`).
@@ -86,7 +87,7 @@ component Books:
     send signOutAttempt = exactSignOut()
 ```
 
-On iOS, `exactSignIn()` opens the provider's sign-in page in a system sheet (`ASWebAuthenticationSession`) and exchanges the code for tokens with PKCE. `exactSignOut()` clears the stored tokens.
+On iOS and macOS, `exactSignIn()` opens the provider's sign-in page in a system sheet (`ASWebAuthenticationSession`) and exchanges the code for tokens with PKCE. `exactSignOut()` clears the stored tokens.
 
 Both answer with a reply, whether they succeed or not. A sign-in that succeeds has `ok` true and the code `signed_in`, and a sign-out `signed_out`. One that does not has `ok` false, a code such as `access_denied` when the person cancels or `invalid_token_response` when the token endpoint's answer is not what Exact expects, a `message` to show, and `retryable`. The mutation holds an option until the first reply, so read it with `match`:
 
@@ -110,7 +111,7 @@ source me() -> Profile:
 
 - Use the name from `auth.secret` in `app.json` for the access token. It needs no separate grant.
 - A placeholder works only in a header, never in the URL.
-- On iOS the host fills the placeholder from the Keychain as the request leaves. With no token stored, as when no one is signed in, the request is refused before anything is sent. The Keychain item stays on the device and can be read only after the device is first unlocked.
+- On iOS and macOS the host fills the placeholder from the Keychain as the request leaves. With no token stored, as when no one is signed in, the request is refused before anything is sent. The Keychain item stays on the device and can be read only after the device is first unlocked.
 - When a request gets a 401, or the token has expired, the host refreshes the token once and sends the request again. A refusal of the refresh token (`invalid_grant`) signs the person out.
 - The web refuses a `{secret:…}` header with `web.static-required`. Send the request to the page's own server instead, and let it add the token (see [Sign in on the web](#sign-in-on-the-web)).
 
@@ -149,7 +150,7 @@ The token endpoint answers with JSON of at most 32 KiB, with these fields:
 
 ## Keep records per account
 
-On iOS, sign-in works only in an app whose collection keeps separate records for each account, with `partition account keep-sealed`. [Keep data on the device](data.md#keep-records-in-a-collection) covers collections. This app signs in, shows the account's name from the API above, and keeps each account's books apart:
+On iOS and macOS, sign-in works only in an app whose collection keeps separate records for each account, with `partition account keep-sealed`. [Keep data on the device](data.md#keep-records-in-a-collection) covers collections. This app signs in, shows the account's name from the API above, and keeps each account's books apart:
 
 ```contract
 type Book = {
@@ -205,6 +206,23 @@ With the `Account`, `AuthOutcome` and `Profile` types and the `me()` source from
 For an iOS app with an account partition, keep text fields simple. Use `value` and one `input` handler. Omit `submit`, `keycapture`, `keydown` and `hover`, and avoid combining `input` and `change` on one field.
 
 This host also excludes gestures, drag handles, reorder lists, images, vector drawings (`svg`), alerts, dialogs, back guards, `copyText`, `orientationlock`, wake lock, list placement, share commands and `-exact-control-size`. You can [declare grants in `app.ts`](#use-another-secret-in-a-header), but the iOS account host cannot run TypeScript functions or bundle `app.ibc`. Run `exact check ios app.contract` to find unsupported features.
+
+## Try sign-in on macOS
+
+Start with `apps/notes/release`. Its `host.macos` block sets the minimum system version and window size. The app uses the same account partition, callback and provider as on iOS. Check that your token endpoint returns `subject` and `issuer` on both sign-in and refresh.
+
+Run `exact check macos` in the app directory. Use one window, plain fields with one `input` handler and a virtualized list. The checker refuses a second window and features the account archive cannot serve, including images, gestures, dialogs and bundled bytecode. Leave out `app.ts`, native stores and `delivery.json`.
+
+Run one copy of the app. A second process launched with `open -n` shares the login and the account directory. Each account has a single writer. If the first copy has the collection open, the second cannot open it. Quit the first copy before reopening the app.
+
+`exact dev macos --once` builds the app. Launching an ad hoc build shows **Sign-in unavailable** before any sheet opens. The builder refuses `--sign-identity` for account apps because it cannot embed the required profile. To test with a signing identity, run `exact build macos --release --unsigned`. Embed the matching provisioning profile in `Contents/embedded.provisionprofile` and sign the app with its authorized `com.apple.application-identifier`. Leave `keychain-access-groups` absent or specify only that identifier. See [Apple’s Keychain access groups](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps) and [macOS keychains](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains).
+
+We tested Notes against the loopback provider with stand-ins for the system sheet and Keychain. Sign-in remains **unverified for distribution**. Before shipping, test a hardened, notarized Developer ID build on a second Mac.
+
+- Check a clean signed-out launch for an account directory and Keychain writes. The shared store currently writes a one-byte `lease.mark` to distinguish a locked Keychain from a storage error. It holds no credentials. The zero-item launch check is still open. Verify that the signature satisfies `anchor apple generic` and the embedded profile authorizes the app identifier. Check this device’s data protection Keychain after first unlock, the app’s private group, refusal without access, and no login Keychain item or prompt. An update with the same identity must retain access and a differently signed copy must fail.
+- Try the system sheet on the requesting window, close it to cancel, then sign in and fetch the profile. Test both loopback and a real HTTPS provider. Relaunch online and offline with a saved note. Offline, show the note without contacting the provider. Force a 401 and check for one refresh, a rotated token pair and one retry.
+- Sign out and relaunch. Check that the signed-out marker replaces the token slots, that drafts disappear and that another account cannot see the first account’s rows. Sign back in to recover those rows. Check a second process with `open -n` and scan files and logs for tokens, including after a failed request.
+- Recheck the size, launch time and absence of sign-in code in Hello and ordinary Notes on macOS and iOS. Keep second windows disabled until signing out refuses pending requests exactly once, blocks further use of the old token and clears both windows.
 
 ## Sign in on the web
 

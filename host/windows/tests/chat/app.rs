@@ -2,6 +2,9 @@ use super::*;
 use exact_windows::{Display, Held, Input};
 use std::{sync::mpsc, time::Duration};
 
+#[path = "../document/retry.rs"]
+mod retry;
+
 fn open(input: &str) -> Display<History> {
     let plan = plan().unwrap();
     let history = History::new(&plan, input.to_owned()).unwrap();
@@ -20,6 +23,13 @@ fn open(input: &str) -> Display<History> {
         "history failed to load"
     );
     window
+}
+
+#[test]
+fn seeded_retry_restores_the_open_conversation() {
+    let input = r#"{"messages":[{"role":"user","content":"Tea"}]}"#;
+    let app = retry::run(input, 1, |_| {});
+    assert_eq!(app.host.text("body").as_deref(), Some("Tea"));
 }
 
 #[test]

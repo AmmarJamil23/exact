@@ -9,8 +9,6 @@ mod cold;
 mod drafts;
 #[path = "literal_regions.rs"]
 pub(crate) mod literal;
-#[path = "local_delivery.rs"]
-mod local_delivery;
 #[path = "press_rows.rs"]
 mod press;
 #[path = "scalar_region.rs"]
@@ -314,7 +312,7 @@ fn continuation(
         "}finally{traversing=false;}};}"
     });
     if local {
-        local_delivery::check(&js)?;
+        crate::mutation::check_local_delivery(&js)?;
     }
     Ok(js)
 }

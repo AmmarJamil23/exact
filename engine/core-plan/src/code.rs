@@ -1,3 +1,4 @@
+use crate::sites::{node_bindings, BindingKey};
 use alloc::{vec, vec::Vec};
 use exact_plan::{bytecode::Instruction, bytes::Reader, BindingsRow, Opcode, Plan, Stdlib, StrId};
 
@@ -338,7 +339,7 @@ pub fn resource_evaluation_order(plan: &exact_plan::Plan) -> Result<Vec<usize>, 
 const MAX_CHOICE_DEPTH: usize = 32;
 
 mod domain {
-    use super::Scan;
+    use super::{node_bindings, BindingKey, Scan};
     use crate::direct;
     use alloc::collections::BTreeSet;
     use alloc::vec::Vec;
@@ -367,7 +368,7 @@ mod domain {
     }
 
     fn display(b: &BindingsRow) -> bool {
-        b.kind == exact_plan::BindingKind::Style && b.id == crate::vocab::StyleId::Display as u16
+        b.is_style(crate::vocab::StyleId::Display)
     }
 
     // The some arm discards the bound payload. The none arm pops the option
@@ -747,10 +748,8 @@ mod domain {
         // Region arms use a separate table of baked style alternatives.
         if !p.regions.is_empty()
             && p.nodes.iter().filter(|n| n.arm.is_some()).any(|n| {
-                n.bindings.iter().any(|id| {
-                    let b = p.binding(id);
-                    display(&b) && direct(&p.code_at(b.expr), LoadSlot) == Some(slot.0)
-                })
+                node_bindings(p, &n)
+                    .any(|b| display(&b) && direct(&p.code_at(b.expr), LoadSlot) == Some(slot.0))
             })
         {
             return None;
@@ -1374,14 +1373,11 @@ pub fn binding_closed_values_with<const SELECT: u32>(
 /// An authored press action or link can turn a label into a press target.
 pub fn has_press_action(plan: &exact_plan::Plan, node: &exact_plan::NodesRow) -> bool {
     crate::sites::press_handler(plan, node)
-        || node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
-            b.kind == exact_plan::BindingKind::Prop && b.id == crate::vocab::PropId::Href as u16
-        })
+        || node_bindings(plan, node).any(|b| b.is_prop(crate::vocab::PropId::Href))
 }
 
 fn press_cue(binding: &exact_plan::BindingsRow) -> bool {
-    binding.kind == exact_plan::BindingKind::Style
-        && binding.id == crate::vocab::StyleId::PressHaptic as u16
+    binding.is_style(crate::vocab::StyleId::PressHaptic)
 }
 
 /// A host needs a press cue if any reachable value can request feedback.

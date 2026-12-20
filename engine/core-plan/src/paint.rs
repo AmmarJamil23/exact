@@ -1,5 +1,6 @@
 //! Fixed declarations are shared by every mount of their plan node. An operation names
 //! its reader directly, so a product links only the readers its declarations use.
+use crate::sites::node_bindings;
 use crate::{Declaration, StyleLink};
 use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
@@ -1250,12 +1251,7 @@ fn prepare_node<const BOUND: bool, const DYNAMIC: bool, const ROWS: u32>(
         return 1;
     }
     let winners = &mut cache.winners;
-    for b in node
-        .bindings
-        .iter()
-        .map(|id| p.binding(id))
-        .filter(|&b| is_paint_style::<ROWS>(b))
-    {
+    for b in node_bindings(p, &node).filter(|&b| is_paint_style::<ROWS>(b)) {
         let key = binding_key(&b);
         // A fixed transition list supersedes earlier choices in the declaration's policy.
         if b.id == crate::vocab::StyleId::Transition as u16

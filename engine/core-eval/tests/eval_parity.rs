@@ -47,6 +47,33 @@ fn test_plan() -> (Plan, SlotsId, SlotsId) {
 }
 
 #[test]
+fn fixed_rounds_the_binary_value_and_decimal_places_whole_units() {
+    use exact_plan::Stdlib::{FormatDecimal, ToFixed};
+
+    let (plan, _, _) = test_plan();
+    for (function, value, digits, expected) in [
+        (ToFixed, 2.5, 0, "3"),
+        (ToFixed, -1.25, 1, "-1.3"),
+        (ToFixed, 0.375, 2, "0.38"),
+        (ToFixed, 1.005, 2, "1.00"),
+        (ToFixed, -0.001, 2, "-0.00"),
+        (ToFixed, -0.0, 2, "0.00"),
+        (ToFixed, 1e21, 2, "1e+21"),
+        (FormatDecimal, 1e21, 2, "10000000000000000000.00"),
+        (FormatDecimal, -7.0, 3, "-0.007"),
+        (FormatDecimal, 2.5, 1, ""),
+    ] {
+        let args = [Value::Number(value), Value::Number(f64::from(digits))];
+        let result = exact_core_eval::format::formatting(function, &args, &plan);
+        assert_eq!(
+            result,
+            Some(Value::str(expected)),
+            "{function:?}({value}, {digits})"
+        );
+    }
+}
+
+#[test]
 fn growing_stacks_isolate_derives_and_callbacks() {
     let (plan, s0, _) = test_plan();
     let mut a = Asm::new();

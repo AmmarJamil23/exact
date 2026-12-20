@@ -2507,22 +2507,22 @@ output = '''
 
 [[operation]]
 verb = "migrate"
-summary = "Emit the exact2-to-exact3 migration checklist or 1.0 stability inventory."
+summary = "Inspect an Exact 2 project or migrate one Contract file."
 description = """
-Prints the per-store-class exact2 migration checklist (LLP 1209.008 D4), or
-with `--stability-inventory` prints the generated P15 1.0 GA stability inventory
-and OS/SDK support policy (LLP 1209.008 D1, D3)."""
+Use --from-exact2 to inspect a directory, --write to rewrite one file,
+or --stability-inventory for the 1.0 inventory and OS policy."""
 handler = "crate::ops::release::migrate"
 hosts = []
-target = { name = "path", required = false, help = "Optional project directory." }
+target = { name = "path", required = false, help = "Project directory or .contract file." }
 flags = [
-  { name = "from-exact2", help = "Produce the exact2-to-exact3 migration checklist." },
-  { name = "stability-inventory", help = "Emit the P15 1.0 GA stability inventory and OS support policy." },
+  { name = "from-exact2", help = "Inspect the project recursively." },
+  { name = "write", help = "Rewrite one .contract file in place." },
+  { name = "stability-inventory", help = "Print the 1.0 inventory." },
 ]
-side_effects = []
+side_effects = ["writes-files"]
 progress = "none"
 cancellation = "instant"
-refusals = []
+refusals = ["check.finding"]
 output = '''
 {
   "type": "object",

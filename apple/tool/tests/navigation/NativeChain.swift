@@ -643,7 +643,22 @@ extension FoldHostProbeMain {
     let initial = probe_scroll()
     check(initial.frame.height == 120 && initial.content.height == 504.5, "lost manual scroll size")
     check(initial.adjusted.top == 0, "sampled unrequested adjustment")
+    let original = scroll.contentSize
+    for size in [CGSize(width: 240, height: 505), CGSize(width: 280, height: 505), .zero, original]
+    {
+      let calls = probe_scroll_calls()
+      scroll.contentSize = size
+      drainOwnerReports()
+      let content = probe_scroll().content
+      check(
+        content.width == Float(size.width) && content.height == Float(size.height)
+          && probe_scroll_calls() == calls + 1, "missed a manual content size change")
+    }
     let before = probe_scroll_calls()
+    scroll.contentSize.height += 30
+    scroll.contentSize = original
+    drainOwnerReports()
+    check(probe_scroll_calls() == before, "reported an intermediate content size")
     scroll.contentOffset.y = 40
     settle()
     check(probe_scroll_calls() == before, "size-only reader followed offset")

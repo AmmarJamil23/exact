@@ -1,6 +1,6 @@
 use super::*;
 
-type Select = fn(&Path, &CollectionPlan) -> std::result::Result<Option<String>, String>;
+type Select = fn(&Path, &CollectionPlan) -> std::result::Result<Option<Account>, String>;
 
 /// The admitted collection of the app at `dir`, when its plan declares one.
 fn collection(dir: &Path) -> Option<CollectionPlan> {
@@ -39,7 +39,7 @@ fn account_code(dir: &Path, select: Select) -> std::result::Result<Vec<String>, 
         return Ok(Vec::new());
     };
     let (mut header, mut swift, mut sources) = (String::new(), String::new(), Vec::new());
-    let record = select(dir, &plan)?;
+    let account = select(dir, &plan)?;
     super::super::origin_product::startup(
         &mut header,
         &mut swift,
@@ -47,7 +47,7 @@ fn account_code(dir: &Path, select: Select) -> std::result::Result<Vec<String>, 
         false,
         false,
         None,
-        record.as_deref(),
+        account.as_ref().map(|account| account.record.as_str()),
     );
     let names = |text: &str| {
         ["AccountOrigin", "exact_account"]
@@ -81,7 +81,7 @@ fn an_account_app_that_signs_in_selects_the_account_unit_with_its_record() {
     let found = account_code(app.path(), select).unwrap();
     assert_eq!(found.len(), 4, "{found:?}");
     let plan = collection(app.path()).unwrap();
-    let record = select(app.path(), &plan).unwrap().unwrap();
+    let record = select(app.path(), &plan).unwrap().unwrap().record;
     let lines: Vec<_> = record.lines().collect();
     assert_eq!(
         lines,
@@ -171,8 +171,11 @@ fn an_account_partition_without_a_sign_in_is_refused_at_build() {
 #[test]
 fn seeded_missing_auth_manifest_for_account_origin_is_refused() {
     // The seed: a selection that takes any account envelope for a signed-in one.
-    fn ignoring(_: &Path, plan: &CollectionPlan) -> std::result::Result<Option<String>, String> {
-        Ok(plan.account_partition().map(|_| "unsigned".to_owned()))
+    fn ignoring(_: &Path, plan: &CollectionPlan) -> std::result::Result<Option<Account>, String> {
+        Ok(plan.account_partition().map(|_| Account {
+            callback: "com.example.app:/oauth".into(),
+            record: "unsigned".into(),
+        }))
     }
     assert!(!refuses_unsigned(ignoring), "the check passed the seed");
 }
@@ -469,7 +472,7 @@ fn account_app_with(edits: &[(&str, &str)]) -> tempfile::TempDir {
 }
 
 /// What `select` answers for the fixture with `edits`.
-fn selected(edits: &[(&str, &str)]) -> std::result::Result<Option<String>, String> {
+fn selected(edits: &[(&str, &str)]) -> std::result::Result<Option<Account>, String> {
     let app = account_app_with(edits);
     let plan = collection(app.path()).expect("the fixture compiles");
     select(app.path(), &plan)

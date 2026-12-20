@@ -96,25 +96,40 @@ pub fn emit_module_js(source: &str) -> String {
     out
 }
 
-/// Compresses UTF-8 JS bytes with C Brotli best quality (matching `web/src/output.rs`).
+/// Measure the emitted module with the same Brotli settings as a publication.
 pub fn brotli_size(source: &str) -> usize {
-    use std::io::Read;
-    let emitted = emit_module_js(source);
-    let encoder = brotlic::BrotliEncoderOptions::new()
-        .quality(brotlic::Quality::best())
-        .window_size(brotlic::WindowSize::new(22).expect("22 is a valid Brotli window"))
-        .build()
-        .expect("brotli encoder options");
-    let mut reader = brotlic::CompressorReader::with_encoder(encoder, emitted.as_bytes());
-    let mut out = Vec::new();
-    reader.read_to_end(&mut out).unwrap();
-    out.len()
+    crate::output_measure::brotli_bytes(emit_module_js(source).as_bytes())
+        .expect("measure the emitted module")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
+    use std::path::Path;
+
+    #[track_caller]
+    pub(super) fn run(script: &str) {
+        run_at(
+            Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(),
+            script,
+        );
+    }
+
+    #[track_caller]
+    fn run_at(dir: &Path, script: &str) {
+        let out = std::process::Command::new("node")
+            .args(["--input-type=module", "-e", script])
+            .current_dir(dir)
+            .output()
+            .expect("run the module with Node");
+        assert!(
+            out.status.success(),
+            "Node exited with {}\nstdout: {}\nstderr: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 
     #[test]
     fn seeded_sdui_web_chunks_fit_brotli_ceilings_and_stay_zero_bytes_on_hello() {
@@ -181,17 +196,7 @@ mod tests {
             }
         }
         // Static `hello` app pays 0 B for SDUI chunks.
-        let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("site");
-        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello");
-        let built = crate::build(&crate::Build {
-            app,
-            out: out.clone(),
-            development: false,
-            fragment: None,
-        });
-        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
-        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let html = crate::tests::app_index("hello");
         assert!(!html.contains("X3WD") && !html.contains("WidgetCellGraph"));
     }
 
@@ -250,26 +255,10 @@ g.applyAssignments([{ target: 0, expr: { t: 1, i: 1 } }, { target: 1, expr: { t:
 if (g.vals[0].v !== 2 || g.vals[1].v !== 1) throw new Error("JS simultaneous swap failed");
 console.log("OK");
 "#;
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let out = Command::new("node")
-            .args(["--input-type=module", "-e", script])
-            .current_dir(&root)
-            .output()
-            .expect("node must run JS differential test");
-        assert!(
-            out.status.success(),
-            "JS differential test failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        run(script);
     }
 
-    #[test]
-    fn seeded_web_chart_enforces_hardened_svg_defs_namespacing_and_scrub() {
-        let script = r#"
-import assert from "node:assert/strict";
-import { createSafeSvg, mountChart, svgDefId, svgLocalRef } from "./web/src/sdui/chart.mjs";
-
+    const DOCUMENT: &str = r#"
 function makeMockDoc() {
   function mk(tag, ns = null) {
     return {
@@ -284,6 +273,13 @@ function makeMockDoc() {
   };
 }
 const doc = makeMockDoc();
+"#;
+
+    #[test]
+    fn seeded_web_chart_enforces_hardened_svg_defs_namespacing_and_scrub() {
+        let script = r#"
+import assert from "node:assert/strict";
+import { createSafeSvg, mountChart, svgDefId, svgLocalRef } from "./web/src/sdui/chart.mjs";
 
 // Seeded forbidden SVG tags and unnamespaced url(#...) must fail closed.
 for (const badTag of ["foreignObject", "use", "script", "filter", "mask", "pattern"]) {
@@ -325,18 +321,7 @@ pie.update([{ x: 1, y: 100 }, { x: 2, y: 100 }]);
 assert.equal(paths(pie.svg)[0], topToBottom + "Z");
 console.log("OK");
 "#;
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let out = Command::new("node")
-            .args(["--input-type=module", "-e", script])
-            .current_dir(&root)
-            .output()
-            .expect("node must run chart verification");
-        assert!(
-            out.status.success(),
-            "Web chart test failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        run(&[DOCUMENT, script].concat());
     }
 
     #[test]
@@ -344,21 +329,6 @@ console.log("OK");
         let script = r#"
 import { createSafeMathEl, mountMath } from "./web/src/sdui/math.mjs";
 import { mountDiagram } from "./web/src/sdui/diagram.mjs";
-
-function makeMockDoc() {
-  function mk(tag, ns = null) {
-    return {
-      tag, ns, attrs: {}, children: [], textContent: "", className: "",
-      setAttribute(k, v) { this.attrs[k] = v; },
-      appendChild(c) { this.children.push(c); return c; },
-    };
-  }
-  return {
-    createElement: (t) => mk(t, null),
-    createElementNS: (ns, t) => mk(t, ns),
-  };
-}
-const doc = makeMockDoc();
 
 // Seeded MathML XSS tags and attributes must fail closed.
 for (const badTag of ["annotation-xml", "maction", "mglyph", "semantics", "script", "foreignObject"]) {
@@ -408,33 +378,11 @@ if (d.overlay.children.length !== 1 || d.overlay.children[0].textContent !== "St
 }
 console.log("OK");
 "#;
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let out = Command::new("node")
-            .args(["--input-type=module", "-e", script])
-            .current_dir(&root)
-            .output()
-            .expect("node must run math/diagram verification");
-        assert!(
-            out.status.success(),
-            "Web math/diagram test failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        run(&[DOCUMENT, script].concat());
     }
 
-    #[test]
-    fn seeded_web_spt1_stream_decoder_slot_delta_and_server_action_guards() {
-        let script = r##"
-import {
-  decodeFrame,
-  applyRemoteSlotDelta,
-  patchRemoteDom,
-  verifyServerAction,
-  MAGIC_X3RS,
-  MAGIC_X3WD,
-} from "./web/src/sdui/host-core.mjs";
-
-// Helper to build minimal X3RS/X3WD wire frames in JS.
+    // The same frames and DOM exercise the source modules and their published forms.
+    const SURFACE: &str = r##"
 function u16(v) { return [v & 255, (v >>> 8) & 255]; }
 function u32(v) { return [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255]; }
 function u64(v) {
@@ -450,6 +398,36 @@ function bytes(arr) { return [...u32(arr.length), ...arr]; }
 function frame(magic, tag, body) {
   return new Uint8Array([...u32(magic), 1, tag, ...body]);
 }
+function makeEl(tag, ns = null) {
+  return {
+    tag, ns, textContent: "", value: "", checked: false, hidden: false, className: "",
+    children: [], attrs: {}, listeners: {},
+    style: { props: {}, display: "", setProperty(k, v) { this.props[k] = v; } },
+    setAttribute(k, v) { this.attrs[k] = v; },
+    appendChild(c) { this.children.push(c); return c; },
+    replaceChildren(...xs) { this.children = [...xs]; },
+    addEventListener(k, fn) { (this.listeners[k] ||= []).push(fn); },
+    querySelector() { return null; },
+  };
+}
+const mockDoc = {
+  createElement: (t) => makeEl(t, null),
+  createElementNS: (ns, t) => makeEl(t, ns),
+  createDocumentFragment: () => makeEl("#frag", null),
+};
+"##;
+
+    #[test]
+    fn seeded_web_spt1_stream_decoder_slot_delta_and_server_action_guards() {
+        let script = r##"
+import {
+  decodeFrame,
+  applyRemoteSlotDelta,
+  patchRemoteDom,
+  verifyServerAction,
+  MAGIC_X3RS,
+  MAGIC_X3WD,
+} from "./web/src/sdui/host-core.mjs";
 
 // 1. Seeded: raw SIR1 inside X3WD MUST be refused with ProfileMismatch.
 const sir1 = [0x53, 0x49, 0x52, 0x31, 1, 0, 0, 0];
@@ -494,21 +472,6 @@ verifyServerAction({ kind: 2, name: "save", digest: 11n }, { envelopeDigest: 11n
 if (refused !== 2) throw new Error(`verifyServerAction refusals=${refused}`);
 
 // 5. In-place SlotDelta patching preserves DOM node identity and refuses ComponentIsland target.
-function makeEl(tag) {
-  return {
-    tag, textContent: "", children: [], attrs: {},
-    style: { props: {}, setProperty(k, v) { this.props[k] = v; } },
-    setAttribute(k, v) { this.attrs[k] = v; },
-    appendChild(c) { this.children.push(c); return c; },
-    replaceChildren(...xs) { this.children = [...xs]; },
-    addEventListener() {},
-    querySelector() { return null; },
-  };
-}
-const mockDoc = {
-  createElement: makeEl,
-  createDocumentFragment: () => makeEl("#frag"),
-};
 const host = makeEl("div");
 host.ownerDocument = mockDoc;
 const skel = {
@@ -578,18 +541,7 @@ try { noDone.finish(); } catch (e) { err = e.message; }
 if (err !== "Truncated") throw new Error(`expected Truncated for missing Done, got ${err}`);
 console.log("OK");
 "##;
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let out = Command::new("node")
-            .args(["--input-type=module", "-e", script])
-            .current_dir(&root)
-            .output()
-            .expect("node must run SPT1/stream/SlotDelta verification");
-        assert!(
-            out.status.success(),
-            "Web SPT1/stream/SlotDelta test failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        run(&[SURFACE, script].concat());
     }
 
     #[test]
@@ -631,42 +583,9 @@ import { WidgetCellGraph, formatNumber } from "./cell-graph.mjs";
 import { mountChart } from "./chart.mjs";
 import { StreamDecoder, subscribeRemotePush, mountWidgetSurface } from "./surface-host.mjs";
 
-function u16(v) { return [v & 255, (v >>> 8) & 255]; }
-function u32(v) { return [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255]; }
-function u64(v) {
-  const b = new Uint8Array(8);
-  new DataView(b.buffer).setBigUint64(0, BigInt(v), true);
-  return [...b];
-}
-function str(s) {
-  const b = new TextEncoder().encode(s);
-  return [...u16(b.length), ...b];
-}
-function bytes(arr) { return [...u32(arr.length), ...arr]; }
-function frame(magic, tag, body) {
-  return new Uint8Array([...u32(magic), 1, tag, ...body]);
-}
 function framed(raw) {
   return new Uint8Array([...u32(raw.length), ...raw]);
 }
-function makeEl(tag, ns = null) {
-  return {
-    tag, ns, textContent: "", value: "", checked: false, hidden: false, className: "",
-    children: [], attrs: {}, listeners: {},
-    style: { props: {}, display: "", setProperty(k, v) { this.props[k] = v; } },
-    setAttribute(k, v) { this.attrs[k] = v; },
-    appendChild(c) { this.children.push(c); return c; },
-    replaceChildren(...xs) { this.children = [...xs]; },
-    addEventListener(k, fn) { (this.listeners[k] ||= []).push(fn); },
-    querySelector() { return null; },
-  };
-}
-const mockDoc = {
-  createElement: (t) => makeEl(t, null),
-  createElementNS: (ns, t) => makeEl(t, ns),
-  createDocumentFragment: () => makeEl("#frag", null),
-};
-
 // A. Fail-closed verifyServerAction refuses missing opts, missing digest, missing/non-array allowedActions.
 for (const badOpts of [undefined, {}, { envelopeDigest: 11n }, { allowedActions: ["save"] }, { envelopeDigest: 11n, allowedActions: "save" }]) {
   let ok = false;
@@ -846,86 +765,42 @@ const sentHeaders = [];
 let attempt = 0;
 let badFrameSignal = null;
 
-const mockPushFetch = async (_url, init) => {
-  attempt++;
-  sentHeaders.push({ ...init.headers });
-  if (attempt === 1) {
-    const chunks = [framed(initF), framed(skelF), framed(delta1F)];
-    let idx = 0;
-    return {
-      ok: true,
-      headers: { get: (k) => (k.toLowerCase() === "x-exact-push-epoch" ? "9001" : null) },
-      body: {
-        getReader() {
-          return {
-            async read() {
-              if (idx < chunks.length) return { value: chunks[idx++], done: false };
-              return { value: undefined, done: true };
-            },
-            async cancel() {},
-            releaseLock() {},
-          };
-        },
-      },
-    };
-  }
-  if (attempt === 2) {
-    badFrameSignal = init.signal;
-    let sent = false;
-    return {
-      ok: true,
-      headers: { get: (k) => (k.toLowerCase() === "x-exact-push-epoch" ? "9001" : null) },
-      body: {
-        getReader() {
-          return {
-            async read() {
-              if (!sent) { sent = true; return { value: framed(badF), done: false }; }
-              return { value: undefined, done: true };
-            },
-            async cancel() {},
-            releaseLock() {},
-          };
-        },
-      },
-    };
-  }
-  if (attempt === 3) {
-    let sent = false, cancelResolve = null;
-    return {
-      ok: true,
-      headers: { get: (k) => (k.toLowerCase() === "x-exact-push-epoch" ? "9001" : null) },
-      body: {
-        getReader() {
-          return {
-            read() {
-              if (!sent) { sent = true; return Promise.resolve({ value: new Uint8Array([0x10, 0x00]), done: false }); }
-              return new Promise((resolve) => { cancelResolve = resolve; });
-            },
-            async cancel() { if (cancelResolve) cancelResolve({ value: undefined, done: true }); },
-            releaseLock() {},
-          };
-        },
-      },
-    };
-  }
-  const chunks = [framed(initF), framed(skelF), framed(delta1F), framed(doneF), new Uint8Array([0, 0, 0, 0])];
-  let idx = 0;
+function pushResponse(chunks, stall = false) {
+  let index = 0;
+  let resume;
+  const end = { value: undefined, done: true };
   return {
     ok: true,
     headers: { get: (k) => (k.toLowerCase() === "x-exact-push-epoch" ? "9001" : null) },
     body: {
       getReader() {
         return {
-          async read() {
-            if (idx < chunks.length) return { value: chunks[idx++], done: false };
-            return { value: undefined, done: true };
+          read() {
+            if (index < chunks.length) return Promise.resolve({ value: chunks[index++], done: false });
+            if (stall) return new Promise(resolve => { resume = resolve; });
+            return Promise.resolve(end);
           },
-          async cancel() {},
+          async cancel() { resume?.(end); },
           releaseLock() {},
         };
       },
     },
   };
+}
+
+const mockPushFetch = async (_url, init) => {
+  attempt++;
+  sentHeaders.push({ ...init.headers });
+  if (attempt === 2) {
+    badFrameSignal = init.signal;
+    return pushResponse([framed(badF)]);
+  }
+  if (attempt === 3) {
+    return pushResponse([new Uint8Array([0x10, 0x00])], true);
+  }
+  const chunks = [framed(initF), framed(skelF), framed(delta1F)];
+  if (attempt !== 1) chunks.push(framed(doneF), new Uint8Array([0, 0, 0, 0]));
+  return pushResponse(chunks);
 };
 
 const sub = subscribeRemotePush(pushHost, "/api/stream", {
@@ -961,16 +836,6 @@ if (sentHeaders[4]["X-Exact-Push-Epoch"] !== "9001" || sentHeaders[4]["X-Exact-S
 }
 console.log("OK");
 "##;
-        let out = Command::new("node")
-            .args(["--input-type=module", "-e", script])
-            .current_dir(p)
-            .output()
-            .expect("node must run published JS resilience verification");
-        assert!(
-            out.status.success(),
-            "Published JS resilience test failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        run_at(p, &[SURFACE, script].concat());
     }
 }

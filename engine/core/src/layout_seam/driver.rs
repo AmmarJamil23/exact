@@ -10,8 +10,18 @@ use alloc::boxed::Box;
 #[derive(Clone, Default)]
 pub struct ViewRegions {
     pub edges: u16,
+    /// Edges read continuously since the last mounted measurement.
+    pub measured_edges: u16,
     pub generation: u32,
     pub measured: Option<alloc::rc::Rc<[[i32; 4]; 4]>>,
+}
+
+/// A mounted measurement can wait for publication while the style changes.
+#[derive(Default)]
+pub struct ViewReport {
+    pub generation: u32,
+    pub edges: u16,
+    pub bands: Option<[[i32; 4]; 4]>,
 }
 
 impl ViewRegions {
@@ -417,7 +427,7 @@ pub trait LayoutDriver: core::any::Any {
     fn view_regions(&self) -> Option<&alloc::collections::BTreeMap<SlotId, ViewRegions>> {
         None
     }
-    fn set_view_regions(&mut self, _id: SlotId, _generation: u32, _bands: Option<[[i32; 4]; 4]>) {}
+    fn set_view_regions(&mut self, _id: SlotId, _report: ViewReport) {}
     /// Settled padding and matching math inset limits, in 1/64 px.
     /// A matching source remains present while its inset is zero.
     fn scroll_padding(&self, _id: SlotId) -> ([i32; 4], [Option<i32>; 4]) {

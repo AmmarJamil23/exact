@@ -2,6 +2,9 @@ use super::*;
 use exact_windows::{Display, Held, Input};
 use std::{sync::mpsc, time::Duration};
 
+#[path = "../document/retry.rs"]
+mod retry;
+
 fn open(text: &str) -> Display<Table> {
     open_with_wake(text).0
 }
@@ -26,6 +29,22 @@ fn settle(display: &mut Display<Table>, rx: &mpsc::Receiver<()>) {
         display.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
     }
     assert!(display.host.find("failed").is_none(), "calculation failed");
+}
+
+#[test]
+fn seeded_retry_recalculates_the_edit_and_preserves_the_draft() {
+    let app = retry::run("2\t=A1*3", 2, |app| {
+        let (face, shown) = app.input_face().unwrap();
+        let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+        let edit = draft.replace(0..0, "5").unwrap().unwrap();
+        app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+        app.host.press(app.host.find("apply").unwrap()).unwrap();
+        app.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+    });
+    assert_eq!(app.host.text("value-B1").as_deref(), Some("15"));
+    let (face, _) = app.input_face().unwrap();
+    assert_eq!(app.host.field_text(face.field.node), "5");
+    assert_eq!(app.host.title(), Some("Sheet — Unsaved changes"));
 }
 
 #[test]

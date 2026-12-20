@@ -1,5 +1,6 @@
 //! Admission of the tables, bindings and nodes selected by a product.
 use super::*;
+use crate::sites::{node_bindings, BindingKey};
 
 mod resources;
 mod selected;
@@ -432,8 +433,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         rules.by_index_mut(rule_idx).2 += 1;
         let (key, rule, _, _) = rules.by_index(rule_idx);
         let rule = *rule;
-        if b.kind == BindingKind::Style
-            && b.id == exact_schema::StyleId::SafeArea as u16
+        if b.is_style(exact_schema::StyleId::SafeArea)
             && code::binding_values::<SELECT>(p, &b, true, false, |value| {
                 exact_schema::safe_area::Ignore::from_plan(value.as_str()?).map(|_| ())
             })
@@ -855,7 +855,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             };
             for id in n.bindings.iter().filter(|id| {
                 let b = p.binding(*id);
-                b.kind == BindingKind::Style && b.id == StyleId::Filter as u16
+                b.is_style(StyleId::Filter)
             }) {
                 if !is_leaf(i)
                     || (n.node_type != NodeType::Image as u8
@@ -887,15 +887,10 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         if has_semantic_tag
             && p.router.is_some()
             && n.parent.is_some_and(|id| {
-                p.node(id).bindings.iter().any(|id| {
-                    let b = p.binding(id);
-                    b.kind == BindingKind::Prop && b.id == vocab::PropId::NavigationKey as u16
-                })
+                node_bindings(p, &p.node(id)).any(|b| b.is_prop(PropId::NavigationKey))
             })
-            && n.bindings.iter().any(|id| {
-                let b = p.binding(id);
-                b.kind == BindingKind::Prop
-                    && b.id == PropId::SemanticTag as u16
+            && node_bindings(p, &n).any(|b| {
+                b.is_prop(PropId::SemanticTag)
                     && direct(&code_at(b.expr), Opcode::Str).is_none()
                     && code::closed_values(p, &b, |v| (v.as_str()? != "header").then_some(()))
                         .is_none()
@@ -978,11 +973,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         };
         for h in n.handlers.iter().map(|id| p.handler(id)) {
             if let Some(key) = match h.event {
-                E::Drop
-                    if !n.bindings.iter().map(|id| p.binding(id)).any(|b| {
-                        b.kind == BindingKind::Prop && b.id == PropId::DropAccept as u16
-                    }) =>
-                {
+                E::Drop if !node_bindings(p, &n).any(|b| b.is_prop(PropId::DropAccept)) => {
                     Some("handlers.drop-target")
                 }
                 E::Selectionchange if uikit && !native_tables::is_textarea(p, &n) => {
@@ -992,9 +983,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     if has_submit
                         && name != Some("NativeView")
                         && (name != Some("TextInput")
-                            || n.bindings.iter().map(|id| p.binding(id)).any(|b| {
-                                b.kind == BindingKind::Prop
-                                    && b.id == PropId::SemanticTag as u16
+                            || node_bindings(p, &n).any(|b| {
+                                b.is_prop(PropId::SemanticTag)
                                     && direct(&code_at(b.expr), Opcode::Str)
                                         .is_none_or(|id| p.str(exact_plan::StrId(id)) == "textarea")
                             })) =>
@@ -1119,20 +1109,19 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             }
             let b = p.binding(id);
             let (bname, rule, _, _) = rules.by_index(checked.rule_idx);
-            let is_style = |prop: StyleId| b.kind == BindingKind::Style && b.id == prop as u16;
             let location = AdmissionSite::NodeBinding(node_id, id);
             let mut mark = |at, key: &str, count: bool| {
                 site(at, key);
                 a.count_str(key, usize::from(count), true);
             };
             if (SELECT & LISTS != 0 || sites::BUTTON_METRICS)
-                && is_style(StyleId::ControlSize)
+                && b.is_style(StyleId::ControlSize)
                 && rule.is_some()
                 && !sites::control_sizing::<SELECT>(p, &n, &b)
             {
                 mark(location, "value.style.control_size", true);
             }
-            if is_style(StyleId::ClipRule) {
+            if b.is_style(StyleId::ClipRule) {
                 let svg = n.node_type == vocab::NodeType::Svg as u8 || sites::svg_part(&n);
                 let valid = literal_value(p, &b)
                     .is_some_and(|v| matches!(v.as_str(), Some("nonzero" | "evenodd")));
@@ -1141,10 +1130,11 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 }
             }
             #[cfg(any(not(exact_core_product), exact_vectors))]
-            if is_style(StyleId::Transform) && (checked.literal.is_none() || !sites::svg_part(&n)) {
+            if b.is_style(StyleId::Transform) && (checked.literal.is_none() || !sites::svg_part(&n))
+            {
                 mark(location, "value.style.transform", true);
             }
-            if (is_style(StyleId::FieldSizing) || is_style(StyleId::Resize))
+            if (b.is_style(StyleId::FieldSizing) || b.is_style(StyleId::Resize))
                 && rule.is_some()
                 && !sites::editor_sizing(p, &n, &b)
             {
@@ -1155,13 +1145,13 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             {
                 mark(location, "value.style.press_haptic", true);
             }
-            if is_style(StyleId::FlexDirection)
+            if b.is_style(StyleId::FlexDirection)
                 && matches!(name, Some("ScrollView" | "List"))
                 && sites::reverses_scroll(p, &b)
             {
                 mark(location, ReverseScroll.key(), true);
             }
-            if name != Some("View") && is_style(StyleId::BackgroundImage) {
+            if name != Some("View") && b.is_style(StyleId::BackgroundImage) {
                 mark(location, "value.style.background_image", true);
             }
             #[cfg(not(exact_core_no_std))]
@@ -1171,10 +1161,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 }
             }
             #[cfg(not(exact_core_no_std))]
-            if let Some(check) = rotations.filter(|_| {
-                (uikit || preview)
-                    && (b.kind, b.id) == (BindingKind::Prop, PropId::TransformDragFor as u16)
-            }) {
+            if let Some(check) =
+                rotations.filter(|_| (uikit || preview) && b.is_prop(PropId::TransformDragFor))
+            {
                 if let Some((at, key)) = match check.photo {
                     Some(photo) => photo(p, node_id)
                         .map(|(n, b)| (AdmissionSite::NodeBinding(n, b), "value.style.rotate")),
@@ -1193,7 +1182,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 mark(location, &format!("value.{bname}"), true);
             }
             #[cfg(not(exact_core_no_std))]
-            if is_style(StyleId::TransformOrigin)
+            if b.is_style(StyleId::TransformOrigin)
                 && (!apple
                     || !styles
                         .and_then(|unit| unit.paint?.scale_origin)
@@ -1203,7 +1192,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             }
             // A container declaration needs inherited invalidation on all its symbol descendants.
             if name != Some("Image")
-                && (is_style(StyleId::SymbolRendering) || is_style(StyleId::SymbolPalette))
+                && (b.is_style(StyleId::SymbolRendering) || b.is_style(StyleId::SymbolPalette))
             {
                 mark(location, &format!("value.{bname}"), true);
             }
@@ -1216,7 +1205,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     mark(AdmissionSite::Binding(id), key, true);
                 }
             }
-            if SELECT & BOUND_STYLE != 0 && checked.computed && is_style(StyleId::OverflowX) {
+            if SELECT & BOUND_STYLE != 0 && checked.computed && b.is_style(StyleId::OverflowX) {
                 // A scroll view can be a cell even when no list binds its own axis.
                 // Native frames omit the end padding the list adds at mount.
                 let list_parent = || {

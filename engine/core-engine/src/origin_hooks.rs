@@ -251,20 +251,8 @@ where
                 .plan
                 .router
                 .is_some_and(|s| session.slot(s) != prev_router.as_ref());
-        if routed {
-            routing::reproject::<DATA, ROUTES, SELECT>(
-                &self.plan,
-                session,
-                self.window.split_geometry(),
-                &mut self.url,
-                &mut self.view.entries,
-                &self.view.covered,
-            );
-        }
-        let (did_reset, opened) =
-            Self::collect_window_commit(session, &mut self.view, &mut self.window, &self.plan);
-        self.view.status.changed(routed);
-        self.apply_window_commit(routed, did_reset, opened);
+        let windows = self.project_window(routed, false);
+        self.apply_changes(windows);
         Ok(())
     }
 
@@ -324,27 +312,11 @@ where
         let Some(session) = self.session.as_mut() else {
             return Verdict::Ended;
         };
-        let index = self.log.forgotten + self.log.turns.len() as u64;
+        let index = self.log.next_index();
         match session.write_slots(writes, journal_lines) {
             Ok(changed) => {
-                let routed = ROUTES && self.plan.router.is_some_and(|s| changed.contains(&s));
-                if routed {
-                    routing::reproject::<DATA, ROUTES, SELECT>(
-                        &self.plan,
-                        session,
-                        self.window.split_geometry(),
-                        &mut self.url,
-                        &mut self.view.entries,
-                        &self.view.covered,
-                    );
-                }
-                let (did_reset, opened) = Self::collect_window_commit(
-                    session,
-                    &mut self.view,
-                    &mut self.window,
-                    &self.plan,
-                );
-                self.view.status.changed(routed);
+                let windows = self.project_changes(&changed, false);
+                let session = self.session.as_ref().expect("committed session");
                 let recorded: Vec<Write> = changed
                     .into_iter()
                     .map(|id| {
@@ -356,7 +328,7 @@ where
                     })
                     .collect();
                 self.record(Cause::Deliver(ticket), Verdict::Accepted, recorded);
-                self.apply_window_commit(routed, did_reset, opened);
+                self.apply_changes(windows);
                 Verdict::Accepted
             }
             Err(error) => {
@@ -409,10 +381,7 @@ where
             }
         }
         if let Some(session) = self.session.as_mut() {
-            let rem = (cutoff_ms - session.now()).max(0.);
-            if rem > 0. {
-                let _ = session.advance(rem);
-            }
+            clock_arm::advance_to(session, cutoff_ms);
         }
         first_refusal.unwrap_or(Verdict::Accepted)
     }
@@ -784,9 +753,7 @@ impl Placement {
     fn transform(&mut self, row: &exact_scene::Transform, width: f64, height: f64) {
         let tx = f64::from(row.tx) + f64::from(row.tx_pct) * 0.01 * width;
         let ty = f64::from(row.ty) + f64::from(row.ty_pct) * 0.01 * height;
-        let [dx, dy] = self.vector(tx, ty);
-        self.origin[0] += dx;
-        self.origin[1] += dy;
+        self.shift(tx, ty);
         if row.angle == 0. && row.scale == 1. {
             return;
         }

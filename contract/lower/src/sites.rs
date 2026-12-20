@@ -103,6 +103,8 @@ pub struct Sites {
     pub modal_detents: Box<[Span]>,
     /// First read of the click count, for hosts that cannot supply it.
     pub mouse_detail: Option<Span>,
+    /// First applied dialog backdrop declaration.
+    pub backdrop: Option<Span>,
     /// First grouped list that needs section-local drops.
     pub section_reorder: Option<Span>,
     /// Authored translation calls that contribute keys to the locale tables.
@@ -405,6 +407,7 @@ impl Sites {
                 Box::default()
             },
             mouse_detail: None,
+            backdrop: None,
             section_reorder: None,
             translations: (capture == CaptureSites::Admission).then(Default::default),
             commands: matches!(

@@ -1443,8 +1443,8 @@ pub(crate) use gates::{
 mod host;
 #[cfg(test)]
 pub(crate) use host::template_tests::{full_transaction, plan_transaction};
+pub(crate) use host::{check_local_delivery, replace_many, request};
 use host::{
     checkpoint, host_runtime, local_request_rows, reply_recovery, route_turn,
     transaction_with_requests,
 };
-pub(crate) use host::{replace_many, request};

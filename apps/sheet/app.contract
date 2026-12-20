@@ -51,7 +51,7 @@ component SheetApp:
   state revisions: Edit[] = []
   state applied = 0
   resource input = tableText() as shape string
-  resource sheet = calculate(input, revisions.slice(0, applied)) as shape Sheet else empty()
+  resource sheet = calculate(input, revisions.slice(0, applied)) when !pending(input) && !failed(input) as shape Sheet else empty()
   derive active = readCell(sheet.rows, activeRow, activeColumn)
   derive top = min(activeRow, anchorRow)
   derive bottom = max(activeRow, anchorRow)
@@ -66,13 +66,19 @@ component SheetApp:
   derive replacement = block.join("\n")
   derive fits = rectangular && last.address != ""
   derive existing = fits && last.address != active.address ? sheet.rows.slice(activeRow, activeRow + block.length).map(line => line.cells.slice(activeColumn, activeColumn + width).map(cell => cell.source).join("\t")).join("\n") : active.source
-  derive canApply = active.address != "" && !multiple && !pending(sheet) && applied < 128 && fits && replacement != existing
+  derive interrupted = failed(input) || failed(sheet)
+  derive canApply = active.address != "" && !interrupted && !multiple && !pending(sheet) && applied < 128 && fits && replacement != existing
   derive applyLabel = !fits || multiple ? "Apply" : last.address != active.address ? `Apply ${width * block.length} cells` : replacement == "" ? `Clear ${active.address}` : `Apply to ${active.address}`
   derive bytesThroughBottom = bytesAt(sheet.rows, bottom, right, showFormulas) - bytesAt(sheet.rows, bottom, left - 1, showFormulas)
   derive bytesAboveTop = bytesAt(sheet.rows, top - 1, right, showFormulas) - bytesAt(sheet.rows, top - 1, left - 1, showFormulas)
   derive tooLarge = bytesThroughBottom - bytesAboveTop - 1 > 65536
   action typeValue(value: string):
     draft = value
+  action retry:
+    if failed(input):
+      refresh input
+    else:
+      refresh sheet
   action apply:
     if canApply:
       revisions = revisions.slice(0, applied).concat([Edit(row=activeRow, column=activeColumn, text=replacement)])
@@ -105,7 +111,7 @@ component SheetApp:
     let rows = sheet.rows.slice(top, bottom + 1)
     copyText(rows.map(line => line.cells.slice(left, right + 1).map(item => showFormulas ? item.source : item.value).join("\t")).join("\n"))
   action saveCopy:
-    if !pending(sheet) && sheet.tsv != "":
+    if !interrupted && !pending(sheet) && sheet.tsv != "":
       saveFile("export", text=sheet.tsv, suggestedName="Table.tsv")
   action move(key: string, event: KeyboardEvent):
     if key == "Escape":
@@ -128,7 +134,7 @@ component SheetApp:
       row height=36 align-items="center" gap=10 flex-shrink=0:
         column width=6 height=24 border-radius=3 background-color="light-dark(#3964bf, #94b7fc)"
         text "Sheet" font-size=23 font-weight=700 color="light-dark(#192f55, #e3edff)" flex=1
-        if active.address != "":
+        if active.address != "" && !interrupted:
           button (sheet.tsv == "" ? "Over 64 KiB" : "Save a copy") press=saveCopy aria-keyshortcuts="Control+Shift+S" disabled=(sheet.tsv == "" || pending(sheet)) testId="export" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#ffffff, #283447)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=112 height=32 font-size=14 font-weight=600
           button (multiple ? "Copy range" : "Copy cell") press=copyCell disabled=(tooLarge || pending(sheet)) aria-keyshortcuts="Control+C" testId="copy" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#ffffff, #283447)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=108 height=32 font-size=14 font-weight=600
         button (showFormulas ? "Show values" : "Show formulas") press=toggle aria-keyshortcuts="F5" testId="toggle" appearance="none" display="flex" justify-content="center" align-items="center" background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)" border-radius=5 width=136 height=32 font-size=14 font-weight=600
@@ -137,8 +143,11 @@ component SheetApp:
         button applyLabel press=apply disabled=(!canApply) testId="apply" appearance="none" display="flex" align-items="center" justify-content="center" width=118 height=34 border-radius=5 font-size=14 font-weight=600 background-color=(canApply ? "light-dark(#244996, #b3d1ff)" : "light-dark(#e4ebf6, #283447)") color=(canApply ? "light-dark(#ffffff, #142540)" : "light-dark(#526384, #a3b1ca)")
         button "Undo" press=undo disabled=(applied == 0 || pending(sheet)) testId="undo" aria-keyshortcuts="Control+Z" appearance="none" display="flex" align-items="center" justify-content="center" width=64 height=34 border-radius=5 font-size=14 font-weight=600 background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)"
         button "Redo" press=redo disabled=(applied == revisions.length || pending(sheet)) testId="redo" aria-keyshortcuts="Control+Y" appearance="none" display="flex" align-items="center" justify-content="center" width=64 height=34 border-radius=5 font-size=14 font-weight=600 background-color="light-dark(#dee8fc, #2a466d)" color="light-dark(#254d92, #c5dcff)"
-      if failed(input) || failed(sheet):
+      if interrupted:
         text "Could not calculate the table." testId="failed" color="light-dark(#a33025, #ffafa9)"
+        if applied > 0:
+          text "Your edits are still in this window. Try again or undo the last change." font-size=14 color="light-dark(#445a78, #b7cbe5)"
+        button "Try again" press=retry testId="retry" width=108 height=34 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#254d92, #c5dcff)" color="light-dark(#ffffff, #152f4d)" border-radius=5
       else:
         if pending(input) || (pending(sheet) && sheet.rows.length == 0):
           text "Calculating…" testId="pending"

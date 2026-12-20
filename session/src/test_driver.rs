@@ -491,6 +491,7 @@ fn run_lines(
     let mut environment = std::collections::BTreeMap::new();
     let mut viewport = DEFAULT_VIEWPORT;
     let mut edges = None;
+    let mut folded = false;
     for step in launch {
         match step {
             Step::At { location: at, .. } => location = at,
@@ -515,9 +516,10 @@ fn run_lines(
     let launch = |client: &Client,
                   viewport,
                   edges: Option<[f32; 4]>,
+                  folded,
                   settings: &std::collections::BTreeMap<&String, &Step>| {
-        if viewport != DEFAULT_VIEWPORT || edges.is_some() {
-            resize(client, viewport, edges)?;
+        if viewport != DEFAULT_VIEWPORT || edges.is_some() || folded {
+            resize(client, viewport, edges, folded)?;
         }
         for step in settings.values() {
             configure(client, step)?;
@@ -525,7 +527,7 @@ fn run_lines(
         let before_data = faults.lock().before_data;
         open(client, location, before_data)
     };
-    launch(client, viewport, edges, &environment)?;
+    launch(client, viewport, edges, folded, &environment)?;
     let mut rotation = usize::from(viewport.width > viewport.height);
     let has_request_assertions = checks_requests(steps);
     let known_ids = std::cell::LazyCell::new(|| authored_test_ids(app));
@@ -542,13 +544,21 @@ fn run_lines(
                 result.turns.extend(recorded(client, Range::Since(None))?);
                 *client = restart()?;
                 watch.reload(faults.lock().hits.len());
-                launch(client, viewport, edges, &environment)?;
+                launch(client, viewport, edges, folded, &environment)?;
             }
             Step::Prefer { name, value, .. } if name == "safe-area" => {
                 let next = insets(value)?;
                 if next != edges.unwrap_or_default() {
                     edges = Some(next);
-                    resize(client, viewport, edges)?;
+                    resize(client, viewport, edges, folded)?;
+                    settle(client)?;
+                }
+            }
+            Step::Fold { degrees, .. } => {
+                let next = *degrees > 0. && *degrees < 180.;
+                if folded != next {
+                    folded = next;
+                    resize(client, viewport, edges, folded)?;
                     settle(client)?;
                 }
             }
@@ -570,13 +580,13 @@ fn run_lines(
                     std::mem::swap(&mut viewport.width, &mut viewport.height);
                 }
                 if before != (viewport, edges) {
-                    resize(client, viewport, edges)?;
+                    resize(client, viewport, edges, folded)?;
                     settle(client)?;
                 }
             }
             Step::Resize { width, height, .. } => {
                 viewport = size(*width, *height);
-                resize(client, viewport, edges)?;
+                resize(client, viewport, edges, folded)?;
             }
             Step::Prefer { name, .. } => {
                 run_step(client, step)?;
@@ -914,8 +924,13 @@ fn insets(value: &str) -> Result<[f32; 4], String> {
     Ok(edges)
 }
 
-fn resize(client: &Client, viewport: Viewport, edges: Option<[f32; 4]>) -> Result<(), String> {
-    match call(client, Op::TestViewport(viewport, edges))? {
+fn resize(
+    client: &Client,
+    viewport: Viewport,
+    edges: Option<[f32; 4]>,
+    folded: bool,
+) -> Result<(), String> {
+    match call(client, Op::TestViewport(viewport, edges, folded))? {
         Answer::Verdict(Verdict::Accepted) => Ok(()),
         _ => Err(format!(
             "the session refused the {} by {} viewport",
@@ -999,7 +1014,9 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
         Step::KeyboardHeight { points, .. } => Event::KeyboardHeight {
             points: points.map(|n| n as f32),
         },
-        Step::Resize { width, height, .. } => return resize(client, size(*width, *height), None),
+        Step::Resize { width, height, .. } => {
+            return resize(client, size(*width, *height), None, false)
+        }
         Step::Prefer { .. } => {
             configure(client, step)?;
             return settle(client);

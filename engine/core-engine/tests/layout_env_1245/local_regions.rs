@@ -1421,7 +1421,7 @@ component App
     column
       button testId="flip" press=flip "Flip"
       scroll height=180
-        column testId="card" width=320 height=64 box-sizing="border-box" direction=(rtl ? "rtl" : "ltr") padding-top="var(--exact-layout-margins-inset-start, 1px)"
+        column testId="card" width=320 height=64 box-sizing="border-box" direction=(rtl ? "rtl" : "ltr") padding-top="var(--exact-layout-margins-inset-start, 1px)" padding-left="var(--exact-layout-margins-inset-top, 1px)"
           column testId="inside" flex=1
 "#,
     );
@@ -1431,7 +1431,12 @@ component App
     sync_snapshot(&mut engine, &mut scene);
     let id = mounted(&mut engine, &scene, "card");
     let mut regions = LayoutRegions::some([[0.; 4]; 5]);
-    regions.edges[1] = [0., 5., 0., 30.];
+    regions.edges[1] = [9., 5., 0., 30.];
+    let check = |e: &mut CoreEngine, s: &mut Snapshot, margins: [f32; 4], start: usize| {
+        sync_snapshot(e, s);
+        let (_, _, w, h) = node_frame(e, s, "inside");
+        assert_eq!((w, h), (320. - margins[0], 64. - margins[start]));
+    };
     for (active, other) in [(3, 1), (1, 3), (3, 1)] {
         let mut cursor = 0;
         assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, 0b101)));
@@ -1440,24 +1445,25 @@ component App
             e.update_view_geometry(s.header.revision, id, r, None)
         };
         assert_eq!(report(&mut engine, &scene, regions), Verdict::Accepted);
-        sync_snapshot(&mut engine, &mut scene);
-        assert_eq!(
-            node_frame(&mut engine, &scene, "inside").3,
-            64. - regions.edges[1][active]
-        );
+        assert_eq!(report(&mut engine, &scene, regions), Verdict::Idle);
+        check(&mut engine, &mut scene, regions.edges[1], active);
         regions.edges[1][other] += 1.;
         assert_eq!(report(&mut engine, &scene, regions), Verdict::Idle);
         regions.edges[1][active] += 2.;
         assert_eq!(report(&mut engine, &scene, regions), Verdict::Accepted);
-        sync_snapshot(&mut engine, &mut scene);
-        assert_eq!(
-            node_frame(&mut engine, &scene, "inside").3,
-            64. - regions.edges[1][active]
-        );
+        check(&mut engine, &mut scene, regions.edges[1], active);
+        if active == 1 {
+            // Queue a report for the old direction before the next publication.
+            regions.edges[1][0] += 1.;
+            assert_eq!(report(&mut engine, &scene, regions), Verdict::Accepted);
+        }
         let node = node_id(&mut engine, "flip");
         engine.post(exact_engine_api::Event::Press { node });
         assert_eq!(engine.run(), Verdict::Accepted);
         sync_snapshot(&mut engine, &mut scene);
+        // Before the next native report only the newly selected edge needs a fallback.
+        let (_, _, w, h) = node_frame(&mut engine, &scene, "inside");
+        assert_eq!((w, h), (320. - regions.edges[1][0], 64.));
     }
 }
 

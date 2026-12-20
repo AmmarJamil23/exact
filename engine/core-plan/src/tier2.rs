@@ -2,6 +2,7 @@
 //!
 //! Single source of truth consumed by Apple (`apple/tool`), Android (`exact-core-link --has-tier2`),
 //! and Tier-2 product link emitters (`P11`, `P18`).
+use crate::sites::node_bindings;
 use alloc::collections::BTreeSet;
 use alloc::{format, string::String, vec::Vec};
 use exact_plan::{BindingKind, Code, Opcode, Operand, Plan, StrId};
@@ -68,12 +69,12 @@ pub fn tier2_text_promotions(plan: &Plan, skip_nodes: &BTreeSet<u32>) -> Vec<Tie
         if skip_nodes.contains(&node) {
             continue;
         }
-        let is_inline = n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
+        let is_inline = node_bindings(plan, &n).any(|b| {
             b.kind == BindingKind::Style
                 && u32::from(b.id) == S::Display as u32
                 && pushes_str(plan, b.expr, "inline")
         });
-        for b in n.bindings.iter().map(|id| plan.binding(id)) {
+        for b in node_bindings(plan, &n) {
             if b.kind != BindingKind::Style {
                 continue;
             }

@@ -3851,6 +3851,7 @@ grow = [
   [10, "Keep Pause available during a decoder change and retire the session on completion (LLP 1197 D1)."],
   [79, "Preview one selected image on the folder worker and hand its pixels to the owning Windows display (LLP 1197 D1)."],
   [9, "Draw two scaled keyboard focus borders without changing the DirectWrite label (LLP 1197 D1)."],
+  [138, "Confirm one dropped folder per window and pass its read-only directory handle to a new Files process (LLP 1197 D1)."],
 ]
 
 [[piece]]

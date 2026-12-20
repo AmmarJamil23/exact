@@ -1,12 +1,13 @@
 //! Project committed border boxes into explicitly requested resource fields.
 use super::*;
+use exact_core::layout_seam::driver::ViewReport;
 use exact_core::scene_delta::{ReaderProjection, StringProperty};
 use exact_plan::{ResourcesRow, TypeKind, TypesId};
 
 mod chain;
 pub use chain::NativeBand;
 
-pub(super) type PendingViews = BTreeMap<SlotId, (u32, Option<[[i32; 4]; 4]>)>;
+pub(super) type PendingViews = BTreeMap<SlotId, ViewReport>;
 
 pub(crate) type Project = fn(&Plan, &ResourcesRow, Option<&Reading>) -> Option<Value>;
 
@@ -607,8 +608,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         let reader = self.reader();
         if let Some(reports) = pending.as_mut() {
-            reports.retain(|&slot, (generation, _)| {
-                views.contains_key(&slot) && self.mount_stamp(&reader, slot) == Some(*generation)
+            reports.retain(|&slot, report| {
+                views.contains_key(&slot)
+                    && self.mount_stamp(&reader, slot) == Some(report.generation)
             });
         }
         // A collection can reuse a slot for a different mounted view.
@@ -620,7 +622,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     pending
                         .get_or_insert_with(Default::default)
                         .entry(slot)
-                        .or_insert((0, None));
+                        .or_default();
                 }
             }
         }
@@ -629,8 +631,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         };
         self.core
             .turn(|turn| {
-                for (&slot, &(generation, bands)) in reports.iter() {
-                    turn.set_view_regions(slot, generation, bands)?;
+                for (slot, report) in *reports {
+                    turn.set_view_regions(slot, report)?;
                 }
                 Ok(())
             })
@@ -692,14 +694,27 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         {
             let local = regions.map(|[_, a, b, c, d]| [a, b, c, d]);
             let pending = self.pending_views.as_ref().and_then(|p| p.get(&slot));
-            let (stamp, old) = match pending {
-                Some((stamp, old)) => (*stamp, old.as_ref()),
-                None => (reader.generation, reader.measured.as_deref()),
+            let (stamp, edges, old) = match pending {
+                Some(report) => (report.generation, report.edges, report.bands.as_ref()),
+                None => (
+                    reader.generation,
+                    reader.measured_edges,
+                    reader.measured.as_deref(),
+                ),
             };
-            if (stamp != generation && old.is_some()) || reader.changed(old, local.as_ref()) {
+            let missing = reader.edges & !edges != 0;
+            if (stamp != generation && old.is_some())
+                || (missing && local.is_some())
+                || reader.changed(old, local.as_ref())
+            {
+                let report = ViewReport {
+                    generation,
+                    edges: if local.is_some() { reader.edges } else { 0 },
+                    bands: local,
+                };
                 self.pending_views
                     .get_or_insert_with(Default::default)
-                    .insert(slot, (generation, local));
+                    .insert(slot, report);
                 changed = true;
             }
         }
