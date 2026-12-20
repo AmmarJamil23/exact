@@ -107,17 +107,28 @@ pub(super) fn direct_name_guard<'a>(
     let ops = exact_plan::bytecode::instructions(plan.code(region.subject))
         .map(|op| op.ok().map(|i| (i.op, i.args[0])))
         .collect::<Option<Vec<_>>>()?;
-    // A flag in flag && test stays live. Only the right side can select a route.
+    // Either operand of && is necessary. The extra Not in || rules it out.
     let test = match ops.as_slice() {
-        [(O::LoadSlot | O::LoadDerive, _), tail @ .., (O::Jump, _), (O::LoadLocal, 0), (O::DropLocal, _), (O::Return, _)]
+        [both @ .., (O::Jump, _), (O::LoadLocal, 0), (O::DropLocal, _), (O::Return, _)]
             if split =>
         {
-            let [(O::BindLocal, _), (O::LoadLocal, 0), (O::JumpIfFalse, _), (O::DropLocal, _), test @ ..] =
-                tail.strip_prefix(&[(O::Not, 0)]).unwrap_or(tail)
+            let (left, tail) = both.split_at(both.iter().position(|op| op.0 == O::BindLocal)?);
+            let [(O::BindLocal, _), (O::LoadLocal, 0), (O::JumpIfFalse, _), (O::DropLocal, _), right @ ..] =
+                tail
             else {
                 return None;
             };
-            test
+            let flag = |ops: &[(O, u64)]| {
+                matches!(
+                    ops.strip_suffix(&[(O::Not, 0)]).unwrap_or(ops),
+                    [(O::LoadSlot | O::LoadDerive, _)]
+                )
+            };
+            match (flag(left), flag(right)) {
+                (true, false) => right,
+                (false, true) => left,
+                _ => return None,
+            }
         }
         [test @ .., (O::Return, _)] => test,
         _ => return None,
