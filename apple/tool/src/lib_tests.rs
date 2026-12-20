@@ -336,8 +336,12 @@ fn build_request_checks_the_plan_before_prebuilding() {
       column id="picker" popover="auto" role="menu":
         button "Photo" press=pick popovertarget="picker" popovertargetaction="hide"
 "#;
+    fs::write(&unsupported, menu).unwrap();
+    build::resident::Resident::preflight("picker", &staging).unwrap();
+    let ready = build_request_from(&request, &unsupported, prebuild_probe);
+    assert_eq!(ready.findings[0].message, PREBUILD);
     for source in [
-        menu.to_owned(),
+        menu.replace(" press=pick", ""),
         menu.replace(
             "button \"Add\" popovertarget",
             "button \"Add\" press=pick contextmenu=pick contextPopover",
@@ -345,14 +349,10 @@ fn build_request_checks_the_plan_before_prebuilding() {
     ] {
         fs::write(&unsupported, source).unwrap();
         let resident = build::resident::Resident::preflight("picker", &staging).unwrap_err();
-        assert!(resident.to_string().contains("popover"), "{resident}");
         let refused = build_request_from(&request, &unsupported, prebuild_probe);
         assert_eq!(refused.findings[0].id, "apple.check-failed");
-        assert!(
-            refused.findings[0].message.contains("popover"),
-            "{:?}",
-            refused.findings
-        );
+        let message = &refused.findings[0].message;
+        assert!(message.contains("popover") && resident.to_string().starts_with(message));
     }
 
     // Cross-platform styles (cursor, text-transform, box-shadow, content-visibility,
