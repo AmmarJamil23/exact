@@ -385,7 +385,7 @@ impl<const META: bool> Lowering<'_, META> {
         }
     }
 
-    fn dynamic(&mut self, site: u32, kind: BindingKind, id: u16, name: &str, fix: &str) {
+    fn refuse_binding(&mut self, site: u32, kind: BindingKind, id: u16, what: String, fix: &str) {
         // The last declaration wins, just as in bindings(). Resolve only on refusal.
         let bindings = self.plan.node(NodesId(site)).bindings;
         let matching = bindings.iter().filter(|&idx| {
@@ -393,11 +393,12 @@ impl<const META: bool> Lowering<'_, META> {
             row.kind == kind && row.id == id
         });
         let binding = matching.last();
-        self.scratch.refusals.push(Refusal { site, binding, what: format!("a dynamic {name}"), fix: fix.into() });
+        self.scratch.refusals.push(Refusal { site, binding, what, fix: fix.into() });
     }
 
     fn dynamic_style(&mut self, site: u32, style: StyleId, fix: &str) {
-        self.dynamic(site, BindingKind::Style, style as u16, &attribute_name(style), fix);
+        let what = format!("a dynamic {}", attribute_name(style));
+        self.refuse_binding(site, BindingKind::Style, style as u16, what, fix);
     }
 
     fn root(&mut self, site: u32) -> (Option<String>, Option<(f32, f32)>) {
@@ -506,11 +507,13 @@ impl<const META: bool> Lowering<'_, META> {
         use NodeType::{SvgCircle, SvgEllipse, SvgGroup, SvgLine, SvgPath, SvgPolygon, SvgPolyline, SvgRect};
         if !matches!(ty, SvgGroup | SvgPath | SvgPolyline | SvgPolygon | SvgCircle | SvgLine | SvgRect | SvgEllipse) {
             let tag = ty.svg_tag().unwrap_or("?");
-            return self.refuse(
-                site,
-                format!("<{tag}> is not drawn by the vector catalogue"),
-                format!("Remove <{tag}>, or draw the icon as an image (refused: {})", REFUSED.join(", ")),
-            );
+            let fix = match self.catalogue {
+                Catalogue::Uikit => {
+                    r#"Remove this element. On iOS a bundled image "assets/icon.svg" becomes a PNG at build time. Its baked colours cannot track theme or state. Use inline SVG for bound paint."#
+                }
+                _ => "Remove this element, or use a PNG for fixed artwork.",
+            };
+            return self.refuse(site, format!("<{tag}>"), fix);
         }
         self.refuse_regions(site);
         let mut b = std::mem::take(&mut self.scratch.bindings_buf);
@@ -539,11 +542,11 @@ impl<const META: bool> Lowering<'_, META> {
                 }
                 Some(p) if PROPS.contains(&p) => match v {
                     Value::Bound if self.catalogue == Catalogue::Uikit && path_attribute(ty, p) => live_path = true,
-                    Value::Bound => self.dynamic(
+                    Value::Bound => self.refuse_binding(
                         site,
                         BindingKind::Prop,
                         id,
-                        &attribute_name(p),
+                        format!("a dynamic {}", attribute_name(p)),
                         "Use literal geometry. You can bind fill, stroke or color to state.",
                     ),
                     Value::Num(_) | Value::Str(_) => text[PROPS.iter().position(|&k| k == p).unwrap()] = Some(v),
@@ -591,10 +594,12 @@ impl<const META: bool> Lowering<'_, META> {
                 (StyleId::Opacity | StyleId::Transform, Value::Bound) => {
                     self.dynamic_style(site, s, "Write it as a literal")
                 }
-                (s, v) => self.refuse(
+                (s, v) => self.refuse_binding(
                     site,
+                    BindingKind::Style,
+                    id,
                     format!("{} {v:?} on <{}>", attribute_name(s), ty.svg_tag().unwrap_or("?")),
-                    format!("Remove it: the vector catalogue does not include it (refused: {})", REFUSED.join(", ")),
+                    "Remove this attribute, or use a PNG for fixed artwork.",
                 ),
             }
         }
@@ -923,32 +928,6 @@ impl<const META: bool> Lowering<'_, META> {
         }
     }
 }
-
-/// What of SVG this build refuses by name rather than draw wrong.
-pub const REFUSED: &[&str] = &[
-    "gradients",
-    "patterns",
-    "use",
-    "symbol",
-    "defs",
-    "text",
-    "filters",
-    "masks",
-    "clip paths",
-    "markers",
-    "nested svg",
-    "foreignObject",
-    "animations and transitions",
-    "pathLength",
-    "percentage lengths",
-    "paint-order",
-    "vector-effect",
-    "transform-origin",
-    "miter-clip and arcs joins",
-    "mix-blend-mode",
-    "visibility",
-    "dynamic points, non-path geometry, transform or opacity",
-];
 
 /// The paths of a one-colour icon. Each path fills independently, including
 /// overlapping shapes with an even-odd fill rule. No device parses path text.
