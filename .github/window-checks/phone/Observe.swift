@@ -1,0 +1,77 @@
+import Vision
+import XCTest
+
+@MainActor
+final class Preview: XCTestCase {
+  func testActive() throws { try visit("rows", "active back") }
+  func testOpacity() throws { try visit("rows", "press opacity") }
+  func testPlain() throws { try visit("rows", "three") }
+  func testFlatActive() throws { try visit("flat", "active back") }
+  func testFlatOpacity() throws { try visit("flat", "press opacity") }
+  func testFlatPlain() throws { try visit("flat", "three") }
+
+  private func visit(_ name: String, _ row: String) throws {
+    let app = XCUIApplication(bundleIdentifier: "org.example." + name)
+    app.launch()
+    defer { app.terminate() }
+    let frame = app.frame
+    XCTAssertLessThan(frame.width, frame.height)
+    print("Preview \(name) \(row) in \(frame)")
+    // First cancel the menu. A long press must leave the route and mark count alone.
+    try read(app, "Marks 0 Aimed 0", as: "Initial")
+    try read(app, row, as: "Before").press(forDuration: 1)
+    let actions = try read(app, "Open Entry", as: "Menu")
+    let corner = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.92))
+    print("Cancel at \(corner.screenPoint), action at \(actions.screenPoint)")
+    corner.tap()
+    try read(app, "Marks 0 Aimed 1", as: "Cancelled", excluding: "Open Entry")
+
+    // Then invoke a menu item and check that an ordinary tap still follows the link.
+    try read(app, row, as: "Restored").press(forDuration: 1)
+    try read(app, "Open Entry", as: "Reopened").tap()
+    try read(app, "Marks 1 Aimed 2", as: "Marked", excluding: "Open Entry")
+    try read(app, row, as: "Link").tap()
+    try read(app, "Detail page", as: "Destination")
+  }
+
+  private struct Missing: Error { let text: String }
+
+  // Locate text on the rendered screen so the touch also works on the lifted copy.
+  @discardableResult private func read(
+    _ app: XCUIApplication, _ word: String, as name: String, excluding: String? = nil
+  ) throws -> XCUICoordinate {
+    let end = ProcessInfo.processInfo.systemUptime + 15
+    while true {
+      let screen = XCUIScreen.main.screenshot()
+      let request = VNRecognizeTextRequest()
+      request.recognitionLevel = .accurate
+      try VNImageRequestHandler(data: screen.pngRepresentation, options: [:]).perform([request])
+      let lines = request.results ?? []
+      func matches(_ value: String) -> [VNRecognizedTextObservation] {
+        lines.filter {
+          $0.topCandidates(1).first?.string.localizedCaseInsensitiveContains(value) == true
+        }
+      }
+      let found = matches(word)
+      let ready = found.count == 1 && (excluding.map { matches($0).isEmpty } ?? true)
+      if ready || ProcessInfo.processInfo.systemUptime >= end {
+        let attachment = XCTAttachment(screenshot: screen)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        for line in lines {
+          print("\(name) \(line.boundingBox) \(line.topCandidates(1).first?.string ?? "")")
+        }
+        guard ready else {
+          print(app.debugDescription)
+          throw Missing(text: word)
+        }
+        let box = found[0].boundingBox
+        let target = app.coordinate(withNormalizedOffset: CGVector(dx: box.midX, dy: 1 - box.midY))
+        print("\(name) \(word) at \(target.screenPoint)")
+        return target
+      }
+      Thread.sleep(forTimeInterval: 0.25)
+    }
+  }
+}

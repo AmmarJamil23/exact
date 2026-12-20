@@ -1,9 +1,11 @@
-"""Run the row test and open the three release apps."""
+"""Open the three release apps on the reported runtimes and record each row gesture."""
 import hashlib
 import json
 import os
 import plistlib
 import subprocess as sp
+import shutil
+import signal
 import sys
 import time
 import traceback
@@ -74,13 +76,14 @@ CTL = ["xcrun", "simctl"]
 
 
 @contextmanager
-def iphone():
-    pin = json.loads(Path("apple/tool/simulator-pin.json").read_bytes())
+def iphone(name, version):
+    pin = {"runtime": "com.apple.CoreSimulator.SimRuntime.iOS-" + version.replace(".", "-"),
+           "device_type": "com.apple.CoreSimulator.SimDeviceType.iPhone-17"}
     device = sp.check_output([*CTL, "create", f"Preview {os.getpid()}",
                               pin["device_type"], pin["runtime"]], text=True).strip()
     uuid.UUID(device)
     try:
-        write(RESULTS / "screen.json", {**pin, "device": device})
+        write(RESULTS / f"{name}-screen.json", {**pin, "device": device})
         run(*CTL, "bootstatus", device, "-b", timeout=360)
         yield device
     finally:
@@ -106,15 +109,68 @@ def capture(device, folder, bundle, identifier):
         time.sleep(1)
 
 
-def row_regression():
-    name = "link_menu_tracks_the_opening_and_live_submenu"
-    args = ["cargo", "test", "--locked", "-p", "exact-apple-tool", "--test",
-            "native_bar_identifiers", name, "--", "--ignored", "--exact", "--show-output"]
-    with (RESULTS / "test.txt").open("w") as f:
-        run(*args, stdout=f)
-    lines = (RESULTS / "test.txt").read_text().splitlines()
-    if f"test {name} ... ok" not in lines:
-        raise RuntimeError("The row test did not run")
+PROJECT = HERE / "ui/Observe.xcodeproj"
+XCODE = ["xcodebuild", "-project", PROJECT, "-scheme", "Observe", "-derivedDataPath", HERE / "build",
+         "-parallel-testing-enabled", "NO", "ARCHS=arm64", "CODE_SIGNING_ALLOWED=NO"]
+
+
+def prepare_gestures():
+    shutil.copytree("apple/tool/tests/dialog_access/Observe.xcodeproj", PROJECT)
+    shutil.copy2(HERE / "Observe.swift", PROJECT.parent)
+    run(*XCODE, "-destination", "generic/platform=iOS Simulator", "build-for-testing", "-quiet")
+    return True
+
+
+def gestures(device):
+    result = HERE / "Preview.xcresult"
+    log = RESULTS / "gestures.txt"
+    video = RESULTS / "press.mp4"
+    try:
+        with sp.Popen([*CTL, "io", device, "recordVideo", video]) as recording, log.open("w") as f:
+            try:
+                run(*XCODE, "-destination", f"id={device}", "-resultBundlePath", result,
+                    "test-without-building", stdout=f, stderr=sp.STDOUT)
+            finally:
+                recording.send_signal(signal.SIGINT)
+                recording.wait(timeout=60)
+    finally:
+        if result.exists():
+            run("xcrun", "xcresulttool", "export", "attachments", "--path", result,
+                "--output-path", RESULTS / "presses")
+    if video.stat().st_size == 0:
+        raise ValueError("Missing continuous recording")
+    check_visits(log.read_text())
+
+
+def check_visits(log):
+    for prefix in ("", "Flat"):
+        for row in ("Active", "Opacity", "Plain"):
+            marker = f".Preview test{prefix}{row}]' passed ("
+            if not any(line.startswith("Test Case '-[") and marker in line for line in log.splitlines()):
+                raise ValueError(f"Missing {prefix}{row} test")
+
+
+def markdown_runtime():
+    preferred = "com.apple.CoreSimulator.SimRuntime.iOS-27-3"
+
+    def installed():
+        info = json.loads(sp.check_output([*CTL, "list", "runtimes", "-j"]))
+        write(RESULTS / "runtimes.json", info)
+        return any(row["identifier"] == preferred and row.get("isAvailable") is True
+                   for row in info["runtimes"])
+
+    if not installed():
+        try:
+            with (RESULTS / "platform.txt").open("w") as f:
+                env = {**os.environ, "DEVELOPER_DIR": "/Applications/Xcode_27.3.app/Contents/Developer"}
+                run("xcodebuild", "-downloadPlatform", "iOS", "-buildVersion", "27.3",
+                    "-architectureVariant", "arm64", env=env, stdout=f, stderr=sp.STDOUT, timeout=600)
+        except (sp.CalledProcessError, sp.TimeoutExpired):
+            traceback.print_exc()
+    if installed():
+        return "27.3"
+    print("::warning::iOS 27.3 is unavailable. Capture the paragraph on 27.2 and record the difference.")
+    return "27.2"
 
 
 def verify(rev, tree):
@@ -139,6 +195,7 @@ def main(label):
             errors[name] = traceback.format_exc()
             write(RESULTS / "failures.json", errors)
 
+    ui = attempt("Build the gesture tests", prepare_gestures)
     run("cargo", "build", "--locked", "-p", "exact-apple-tool", "--bin", "exact-apple-tool")
     built = {}
     for name, source in cases().items():
@@ -148,14 +205,25 @@ def main(label):
         if app:
             built[folder] = app
 
-    if label == "fix":
-        attempt("Row preview regression", row_regression)
     verify(rev, tree)
-    if built:
-        run("xcrun", "swiftc", HERE / "Text.swift", "-o", OCR)
-        with iphone() as device:
-            for folder, app in built.items():
-                attempt(f"Open {folder.name}", capture, device, folder, *app)
+    run("xcrun", "swiftc", HERE / "Text.swift", "-o", OCR)
+
+    def visit_rows():
+        rows = {path: app for path, app in built.items() if path.name != "paragraph"}
+        if rows:
+            with iphone("menu", "27.1") as device:
+                for path, app in rows.items():
+                    attempt(f"Open {path.name}", capture, device, path, *app)
+                if ui and len(rows) == 2:
+                    gestures(device)
+
+    def paragraph(path):
+        with iphone("paragraph", markdown_runtime()) as device:
+            capture(device, path, *built[path])
+
+    attempt("Open the row menu", visit_rows)
+    if RESULTS / "paragraph" in built:
+        attempt("Open the paragraph", paragraph, RESULTS / "paragraph")
     verify(rev, tree)
     if errors:
         raise RuntimeError(", ".join(errors))
