@@ -3,7 +3,7 @@
 use exact_engine_api::{Call, CallFailure, CallFailureKind, CapabilityInfo, Reply, Ticket};
 use exact_engine_carrier::{Answered, Asked, Carrier, Heard};
 use exact_session_host::HostWake;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
@@ -298,10 +298,13 @@ impl<C> Carried<C> {
     }
 
     pub fn receive(&mut self, within: Duration) -> Vec<Delivery<C>> {
-        let started = Instant::now();
-        while let Some(notice) = self.inbox.next(within.saturating_sub(started.elapsed())) {
+        let started = (!within.is_zero()).then(Instant::now);
+        while let Some(notice) = self
+            .inbox
+            .next(started.map_or(Duration::ZERO, |t| within.saturating_sub(t.elapsed())))
+        {
             let replies = self.heard(notice);
-            if !replies.is_empty() || started.elapsed() >= within {
+            if !replies.is_empty() || started.is_none_or(|t| t.elapsed() >= within) {
                 return replies;
             }
         }
@@ -320,8 +323,8 @@ struct Wake {
     tell: Option<HostWake>,
     generation: u64,
     serial: u64,
-    slots: BTreeMap<Ticket, Option<u64>>,
-    notices: BTreeMap<u64, Heard>,
+    slots: HashMap<Ticket, Option<u64>>,
+    notices: VecDeque<(u64, Heard)>,
     ended: bool,
     armed: bool,
     posted: bool,
@@ -330,12 +333,22 @@ struct Wake {
 }
 
 impl Wake {
+    fn compact(&mut self) {
+        if self.slots.is_empty() && self.slots.capacity() > 256 {
+            self.slots.shrink_to(64);
+        }
+        if self.notices.is_empty() && self.notices.capacity() > 64 {
+            self.notices.shrink_to(64);
+        }
+    }
+
     fn reset(&mut self, generation: u64) {
         self.generation = generation;
         self.serial = 0;
         self.ended = false;
         self.slots.clear();
         self.notices.clear();
+        self.compact();
     }
 
     fn post(&mut self, ready: bool) -> Option<HostWake> {
@@ -379,7 +392,7 @@ impl Inbox {
             }
             let serial = wake.serial;
             wake.serial += 1;
-            wake.notices.insert(serial, heard);
+            wake.notices.push_back((serial, heard));
             self.available.notify_one();
             wake.post(false)
         };
@@ -397,18 +410,22 @@ impl Inbox {
                 .expect("carrier wake")
                 .0;
         }
-        let (_, heard) = wake.notices.pop_first()?;
+        let (_, heard) = wake.notices.pop_front()?;
         if let Heard::Answered(answer) = &heard {
             wake.slots.remove(&answer.key);
         }
+        wake.compact();
         Some(heard)
     }
 
     fn cancel(&self, key: Ticket) {
         let mut wake = self.lock();
-        if let Some(Some(serial)) = wake.slots.remove(&key) {
-            wake.notices.remove(&serial);
+        if let Some(serial) = wake.slots.remove(&key).flatten() {
+            if let Ok(pos) = wake.notices.binary_search_by_key(&serial, |&(s, _)| s) {
+                wake.notices.remove(pos);
+            }
         }
+        wake.compact();
     }
 }
 
