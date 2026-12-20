@@ -145,22 +145,25 @@ const fetchMisses = new Map();
 const lookupKey = (env, name) => JSON.stringify([cacheDir(env), env.EXACT_TOOLS_ORIGIN || TOOLS_ORIGIN, name]);
 
 /** A fetched product from the cache or the tools origin, when this machine accepts one. */
-export function fetchedTool(name, env = process.env, download = true, { rehash = false } = {}) {
+export function fetchedTool(name, env = process.env, download = true, options = {}) {
   if (!fetchedAllowed(env)) return null;
-  const cached = fromSet(name, 'fetched', env, { rehash });
+  const cached = fromSet(name, 'fetched', env, options);
   if (cached || !download) return cached;
   const origin = env.EXACT_TOOLS_ORIGIN || TOOLS_ORIGIN;
   if (!origin) return null;
   const attempt = lookupKey(env, name);
-  if (Date.now() - (fetchMisses.get(attempt)?.time ?? 0) < 30_000) return null;
+  const previous = fetchMisses.get(attempt), kind = options.requireMetadata ? 'metadata' : 'product';
+  if (Date.now() - (previous?.[kind] ?? 0) < 30_000) return null;
   // Callers choose tools synchronously. Only a cold origin lookup needs a child.
-  const fetch = spawnSync(process.execPath, [fileURLToPath(import.meta.url), 'fetch', name], { env, cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
+  const args = [fileURLToPath(import.meta.url), 'fetch', name];
+  if (options.requireMetadata) args.push('--metadata');
+  const fetch = spawnSync(process.execPath, args, { env, cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
   if (fetch.status === 0) {
-    const installed = fromSet(name, 'fetched', env);
+    const installed = fromSet(name, 'fetched', env, options);
     if (installed) return installed;
   }
   const reason = fetch.error?.message || fetch.stderr?.trim().replace(/^tools: /, '') || `the tools origin has no matching ${name} for ${hostTriple()}`;
-  fetchMisses.set(attempt, { time: Date.now(), reason });
+  fetchMisses.set(attempt, { ...previous, [kind]: Date.now(), reason });
   if (!rustMissing(env)) console.warn(`tools: ${reason}`);
   return null;
 }
@@ -525,11 +528,11 @@ const TOOL_FILES = [...EXECUTABLES, ...LEAVES];
 // Cargo metadata tracks the entire lockfile. After an unrelated dependency changes, the compiler
 // can still match. Prefer a set that also supplies metadata and keep the compiler-only diagnostic.
 export function webToolSet(env = process.env, download = true) {
-  const name = 'exact-web-js', set = fromSets(name, env, download)?.set;
+  const name = 'exact-web-js', set = fromSets(name, env, false)?.set;
   const recorded = setMetadata(set);
-  if (!set || recorded) return { set, recorded };
-  const matching = source => fromSet(name, source, env, { requireMetadata: true });
-  return matching('built') ?? (fetchedAllowed(env) ? matching('fetched') : null) ?? { set, recorded };
+  if (recorded) return { set, recorded };
+  const options = { requireMetadata: true };
+  return (set && fromSet(name, 'built', env, options)) ?? fetchedTool(name, env, download, options) ?? { set, recorded };
 }
 
 /** A complete web toolchain for a machine without Rust. A setup check reads only its cache. */
@@ -670,7 +673,7 @@ async function installSet(origin, cache, id, bytes, manifest) {
 }
 
 /** Look up HEAD first. Recent sets can match a fork or edits outside the requested product. */
-export async function fetchToolSet(origin, name, keys, env = process.env) {
+export async function fetchToolSet(origin, name, keys, env = process.env, { requireMetadata = false } = {}) {
   const { streamPath } = await import('./origin.mjs');
   const triple = hostTriple(), base = streamPath({ channel: 'tools', compatibilityId: triple });
   if (!TOOL_FILES.includes(name)) throw new Error(`unknown tool ${name}`);
@@ -686,7 +689,7 @@ export async function fetchToolSet(origin, name, keys, env = process.env) {
     checkToolFiles(manifest);
     const product = manifest.products[name];
     if (!product) return false;
-    const at = differs(product);
+    const at = differs(product) ?? (requireMetadata && !setMetadata({ manifest }) && 'Cargo metadata');
     if (at) {
       firstMismatch ??= { at, commit: manifest.commit };
       return false;
@@ -714,12 +717,12 @@ export async function fetchToolSet(origin, name, keys, env = process.env) {
   return false;
 }
 
-async function fetchProduct(name) {
+async function fetchProduct(name, flag) {
   const spec = process.env.EXACT_TOOLS_ORIGIN || TOOLS_ORIGIN;
   if (!spec || !fetchedAllowed()) return false;
   if (!/^https?:\/\//.test(spec)) throw new Error('a tools origin needs an HTTP or HTTPS URL');
   const { HttpsOrigin } = await import('./origin.mjs');
-  return fetchToolSet(new HttpsOrigin(spec), name, PRODUCER_KEYS.map(pem => createPublicKey(pem)));
+  return fetchToolSet(new HttpsOrigin(spec), name, PRODUCER_KEYS.map(pem => createPublicKey(pem)), process.env, { requireMetadata: flag === '--metadata' });
 }
 
 async function recordCommit(origin, stream, base, commit, id, newer) {
@@ -1037,7 +1040,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         if (!await prune(await openToolsOrigin(values.origin))) console.log('tools: the origin was pruned less than a day ago');
         return;
       }
-      if (verb === 'fetch') { if (!await fetchProduct(args[0])) process.exitCode = 1; return; }
+      if (verb === 'fetch') { if (!await fetchProduct(...args)) process.exitCode = 1; return; }
       const { values } = parseArgs({ args, options: { target: { type: 'string' } } });
       return keep(values.target);
     };
