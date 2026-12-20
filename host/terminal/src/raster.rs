@@ -192,39 +192,39 @@ fn blit_cells_raw(
     frame_rows: usize,
     data: &[u8],
 ) {
-    if rect.w <= 0 || rect.h <= 0 || visible.w <= 0 || visible.h <= 0 {
+    let clip = visible.intersect(grid.bounds());
+    if rect.w <= 0 || rect.h <= 0 || clip.w <= 0 || clip.h <= 0 {
         return;
     }
     let draw_cols = frame_cols.min(rect.w as usize);
     let draw_rows = frame_rows.min(rect.h as usize);
+    let row_start = (clip.y - rect.y).max(0) as usize;
+    let row_end = ((clip.y + clip.h) - rect.y).max(0).min(draw_rows as i32) as usize;
+    let col_start = (clip.x - rect.x).max(0) as usize;
+    let col_end = ((clip.x + clip.w) - rect.x).max(0).min(draw_cols as i32) as usize;
+    if row_start >= row_end || col_start >= col_end {
+        return;
+    }
     let mut utf8 = [0u8; 4];
 
-    for row in 0..draw_rows {
-        let cy = rect.y + row as i32;
-        if cy < visible.y || cy >= visible.y + visible.h {
-            continue;
-        }
+    for row in row_start..row_end {
+        let cy = (rect.y + row as i32) as usize;
         let row_base = row * frame_cols * CELL_STRIDE;
-        let mut col = 0usize;
-        while col < draw_cols {
-            let cx = rect.x + col as i32;
+        let x0 = (rect.x + col_start as i32) as usize;
+        let x1 = (rect.x + col_end as i32) as usize;
+        let cells = grid.row_cells_mut(cy, x0, x1);
+        let mut col = col_start;
+        while col < col_end {
             let off = row_base + col * CELL_STRIDE;
             if off + CELL_STRIDE > data.len() {
                 break;
             }
             let cp = u32::from_le_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]]);
             let flags = data[off + 7];
+            let rgb = |o| Rgb(data[o], data[o + 1], data[o + 2]);
             let style = Style {
-                fg: (flags & cell_flag::HAS_FG != 0).then_some(Rgb(
-                    data[off + 4],
-                    data[off + 5],
-                    data[off + 6],
-                )),
-                bg: (flags & cell_flag::HAS_BG != 0).then_some(Rgb(
-                    data[off + 8],
-                    data[off + 9],
-                    data[off + 10],
-                )),
+                fg: (flags & cell_flag::HAS_FG != 0).then(|| rgb(off + 4)),
+                bg: (flags & cell_flag::HAS_BG != 0).then(|| rgb(off + 8)),
                 bold: flags & cell_flag::BOLD != 0,
                 faint: flags & cell_flag::FAINT != 0,
                 italic: flags & cell_flag::ITALIC != 0,
@@ -234,8 +234,16 @@ fn blit_cells_raw(
             };
             let (ch, width) = sanitize_scalar(cp).unwrap_or((' ', 1));
             let s = ch.encode_utf8(&mut utf8);
-            if cx >= visible.x && cx + (width as i32) <= visible.x + visible.w {
-                grid.put(cx, cy, s, width, style, visible);
+            if col + width <= col_end {
+                let gx = (rect.x + col as i32) as usize;
+                let bg = style.bg.or(cells[gx].style.bg);
+                let resolved = Style { bg, ..style };
+                cells[gx].text = s.into();
+                cells[gx].style = resolved;
+                for i in 1..width {
+                    cells[gx + i].text = smol_str::SmolStr::default();
+                    cells[gx + i].style = resolved;
+                }
             }
             col += width.max(1);
         }

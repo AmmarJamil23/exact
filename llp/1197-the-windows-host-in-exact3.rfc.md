@@ -31,6 +31,20 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   turn so a full queue cannot strand a reply. A late answer holds
   neither the window nor its input channel open. [Check the idle
   and closed cases](../host/windows/tests/window.rs).
+- **Folder access.** [Files](../apps/files/app.contract) uses an
+  embedded plan. Give a worker the directory handle selected at
+  launch and a read grant for one [document](../host/windows/files/main.rs).
+  Keep paths and handles in the worker. Return display names, sizes,
+  kinds and opaque navigation keys. Resolve only the root, current
+  directory, parent and folders on the current page. Retire the
+  previous keys on a successful read. Sort the full name list before
+  requesting metadata for up to 128 entries. [Check navigation,
+  virtualization, shortcuts and stale keys](../host/windows/tests/files/folder.rs).
+- **Display shortcuts.** Forward F5 and Alt+Up to the existing
+  [shortcut dispatcher](../host/linux/src/host/typing.rs) with the
+  modifiers and repeat bit recorded on receipt. A visible button
+  declares the chord in `aria-keyshortcuts`. Leave other unrecognized
+  system keys to the default window procedure.
 - **One application owner.** Use LLP 1172.017 E11 and LLP 1212.000 D1. The app owns shared facts and durable writes. Each session owns its router, viewport, focus, capture, scroll offsets, presentation and live edit. Navigation causes zero writes or wakes in another window. Both windows see an app-scoped write within one commit. Close A during a reply and verify that B continues without duplicate work. Keep the preview single-window until these checks pass.
 - **Input at acquisition.** Publish the displayed window, revision, target
   identities, clips and physical transform as one immutable result. Capture

@@ -5,7 +5,6 @@
 //! constructs itself; app text reaches it already stripped of controls.
 
 use crate::color::ColorDepth;
-use std::fmt::Write as _;
 
 /// An opaque colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -125,6 +124,28 @@ impl Grid {
                 cell.style.bg = cell.style.bg.and_then(|rgb| colors.reduce(rgb));
             }
         }
+    }
+
+    /// Copy all cells and metadata from `other`, reusing existing allocations.
+    pub fn store_into(slot: &mut Option<Grid>, other: &Grid) {
+        if let Some(dst) = slot.as_mut() {
+            dst.cols = other.cols;
+            dst.rows = other.rows;
+            dst.cells.clone_from(&other.cells);
+            dst.links.clone_from(&other.links);
+            dst.colors = other.colors;
+            dst.cursor = other.cursor;
+        } else {
+            *slot = Some(other.clone());
+        }
+    }
+
+    /// Clear any split wide grapheme overlapping `start..end` on `row`, then return
+    /// a mutable slice for `row`'s cells so bulk blitters can write clipped rows directly.
+    pub(crate) fn row_cells_mut(&mut self, row: usize, start: usize, end: usize) -> &mut [Cell] {
+        self.clear_split_wide(row, start, end);
+        let base = row * self.cols;
+        &mut self.cells[base..base + self.cols]
     }
 
     /// The whole grid as a rectangle.
@@ -255,7 +276,8 @@ impl Grid {
         let (a, b) = (self.cell(x, y), other.cell(x, y));
         a.text == b.text
             && Style { link: 0, ..a.style } == Style { link: 0, ..b.style }
-            && self.url(a.style.link) == other.url(b.style.link)
+            && ((a.style.link == 0 && b.style.link == 0)
+                || self.url(a.style.link) == other.url(b.style.link))
     }
 
     fn url(&self, link: u16) -> Option<&str> {
@@ -282,16 +304,11 @@ impl Grid {
         if from == to {
             return;
         }
-        match self
-            .links
-            .get((to as usize).wrapping_sub(1))
-            .filter(|u| !u.chars().any(char::is_control))
-        {
-            Some(url) => {
-                let _ = write!(out, "\x1b]8;;{url}\x1b\\");
-            }
-            None => out.push_str("\x1b]8;;\x1b\\"),
+        out.push_str("\x1b]8;;");
+        if let Some(url) = self.links.get((to as usize).wrapping_sub(1)) {
+            out.push_str(url);
         }
+        out.push_str("\x1b\\");
     }
 
     /// Fade everything painted so far: the backdrop under an open dialog.
@@ -317,61 +334,67 @@ impl Grid {
 
     /// The grid as plain text, each line's trailing blanks trimmed.
     pub fn text(&self) -> String {
-        let mut out = String::new();
+        let mut out = String::with_capacity(self.rows * (self.cols + 1));
         for y in 0..self.rows {
-            let mut line = String::new();
-            for x in 0..self.cols {
-                line.push_str(&self.cell(x, y).text);
+            let line_start = out.len();
+            let row = &self.cells[y * self.cols..(y + 1) * self.cols];
+            for cell in row {
+                out.push_str(&cell.text);
             }
-            out.push_str(line.trim_end());
+            let trimmed = out[line_start..].trim_end().len();
+            out.truncate(line_start + trimmed);
             out.push('\n');
         }
         out
     }
 
-    /// One row as SGR text for the normal screen, its trailing blank cells
-    /// dropped — so a selection in the terminal copies no trailing spaces.
-    pub fn row_sgr(&self, y: usize) -> String {
+    #[inline]
+    fn emit_cell(&self, out: &mut String, current: &mut Option<Style>, cell: &Cell) {
+        if *current != Some(cell.style) {
+            self.link_to(out, current.map_or(0, |c| c.link), cell.style.link);
+            sgr_colors(out, *current, cell.style, self.colors);
+            *current = Some(cell.style);
+        }
+        out.push_str(&cell.text);
+    }
+
+    /// Append one row as SGR text for the normal screen, dropping trailing blank cells.
+    pub(crate) fn write_row_sgr(&self, y: usize, out: &mut String) {
+        let row = &self.cells[y * self.cols..(y + 1) * self.cols];
         let mut end = self.cols;
         while end > 0 {
-            let c = self.cell(end - 1, y);
+            let c = &row[end - 1];
             if c.text == " " && c.style.bg.is_none() && !c.style.reverse && !c.style.underline {
                 end -= 1;
             } else {
                 break;
             }
         }
-        let mut out = String::new();
         let mut current = None;
-        for x in 0..end {
-            let cell = self.cell(x, y);
-            if current != Some(cell.style) {
-                self.link_to(&mut out, current.map_or(0, |c| c.link), cell.style.link);
-                sgr_colors(&mut out, current, cell.style, self.colors);
-                current = Some(cell.style);
-            }
-            out.push_str(&cell.text);
+        for cell in &row[..end] {
+            self.emit_cell(out, &mut current, cell);
         }
         if let Some(c) = current {
-            self.link_to(&mut out, c.link, 0);
+            self.link_to(out, c.link, 0);
             out.push_str("\x1b[0m");
         }
+    }
+
+    /// One row as SGR text for the normal screen, its trailing blank cells
+    /// dropped — so a selection in the terminal copies no trailing spaces.
+    pub fn row_sgr(&self, y: usize) -> String {
+        let mut out = String::with_capacity(self.cols + 16);
+        self.write_row_sgr(y, &mut out);
         out
     }
 
     /// The grid as text with SGR attributes, for `screenshot out.ans`.
     pub fn ansi(&self) -> String {
-        let mut out = String::new();
+        let mut out = String::with_capacity(self.rows * (self.cols + 16));
         for y in 0..self.rows {
             let mut current = None;
-            for x in 0..self.cols {
-                let cell = self.cell(x, y);
-                if current != Some(cell.style) {
-                    self.link_to(&mut out, current.map_or(0, |c| c.link), cell.style.link);
-                    sgr_colors(&mut out, current, cell.style, self.colors);
-                    current = Some(cell.style);
-                }
-                out.push_str(&cell.text);
+            for cell in &self.cells[y * self.cols..(y + 1) * self.cols] {
+                self.emit_cell(&mut out, &mut current, cell);
             }
             self.link_to(&mut out, current.map_or(0, |c| c.link), 0);
             out.push_str("\x1b[0m\n");
@@ -398,23 +421,20 @@ impl Grid {
                     start -= 1;
                 }
                 if y > at_row {
-                    let _ = write!(out, "\x1b[{}B", y - at_row);
+                    out.push_str("\x1b[");
+                    push_usize(out, y - at_row);
+                    out.push('B');
                     at_row = y;
                 }
-                let _ = write!(out, "\x1b[{}G", start + 1);
+                out.push_str("\x1b[");
+                push_usize(out, start + 1);
+                out.push('G');
                 let mut end = start;
                 while end < self.cols {
-                    let differs = !self.same(end, y, before);
-                    if end > x && !differs && !self.cell(end, y).text.is_empty() {
+                    if end > x && !self.cell(end, y).text.is_empty() && self.same(end, y, before) {
                         break;
                     }
-                    let cell = self.cell(end, y);
-                    if current != Some(cell.style) {
-                        self.link_to(out, current.map_or(0, |c| c.link), cell.style.link);
-                        sgr_colors(out, current, cell.style, self.colors);
-                        current = Some(cell.style);
-                    }
-                    out.push_str(&cell.text);
+                    self.emit_cell(out, &mut current, self.cell(end, y));
                     end += 1;
                 }
                 x = end;
@@ -430,51 +450,83 @@ impl Grid {
     /// different size repaints everything.
     pub fn diff(&self, before: Option<&Grid>) -> String {
         let before = before.filter(|b| b.cols == self.cols && b.rows == self.rows);
-        let mut out = String::from("\x1b[?2026h\x1b[?25l");
-        if before.is_none() {
-            out.push_str("\x1b[0m\x1b[2J");
-        }
+        let cap = if before.is_none() {
+            self.cols * self.rows * 2 + 64
+        } else {
+            256
+        };
+        let mut out = String::with_capacity(cap);
+        out.push_str("\x1b[?2026h\x1b[?25l");
         let mut current: Option<Style> = None;
-        for y in 0..self.rows {
-            let mut x = 0;
-            while x < self.cols {
-                let changed = before.is_none_or(|b| !self.same(x, y, b));
-                if !changed {
-                    x += 1;
+        if let Some(b) = before {
+            for y in 0..self.rows {
+                let mut x = 0;
+                while x < self.cols {
+                    if self.same(x, y, b) {
+                        x += 1;
+                        continue;
+                    }
+                    let mut start = x;
+                    while start > 0 && self.cell(start, y).text.is_empty() {
+                        start -= 1;
+                    }
+                    push_cup(&mut out, y + 1, start + 1);
+                    let mut at = start;
+                    while at < self.cols {
+                        if at > x && !self.cell(at, y).text.is_empty() && self.same(at, y, b) {
+                            break;
+                        }
+                        self.emit_cell(&mut out, &mut current, self.cell(at, y));
+                        at += 1;
+                    }
+                    x = at;
+                }
+            }
+        } else {
+            out.push_str("\x1b[0m\x1b[2J");
+            for y in 0..self.rows {
+                if self.cols == 0 {
                     continue;
                 }
-                // A continuation is drawn by its lead: start there.
-                let mut start = x;
-                while start > 0 && self.cell(start, y).text.is_empty() {
-                    start -= 1;
+                push_cup(&mut out, y + 1, 1);
+                for cell in &self.cells[y * self.cols..(y + 1) * self.cols] {
+                    self.emit_cell(&mut out, &mut current, cell);
                 }
-                let _ = write!(out, "\x1b[{};{}H", y + 1, start + 1);
-                let mut at = start;
-                while at < self.cols {
-                    let differs = before.is_none_or(|b| !self.same(at, y, b));
-                    if at > x && !differs && !self.cell(at, y).text.is_empty() {
-                        break;
-                    }
-                    let cell = self.cell(at, y);
-                    if current != Some(cell.style) {
-                        self.link_to(&mut out, current.map_or(0, |c| c.link), cell.style.link);
-                        sgr_colors(&mut out, current, cell.style, self.colors);
-                        current = Some(cell.style);
-                    }
-                    out.push_str(&cell.text);
-                    at += 1;
-                }
-                x = at;
             }
         }
         self.link_to(&mut out, current.map_or(0, |c| c.link), 0);
         out.push_str("\x1b[0m");
         if let Some((cx, cy)) = self.cursor {
-            let _ = write!(out, "\x1b[{};{}H\x1b[5 q\x1b[?25h", cy + 1, cx + 1);
+            push_cup(&mut out, cy + 1, cx + 1);
+            out.push_str("\x1b[5 q\x1b[?25h");
         }
         out.push_str("\x1b[?2026l");
         out
     }
+}
+
+#[inline]
+fn push_cup(out: &mut String, row: usize, col: usize) {
+    out.push_str("\x1b[");
+    push_usize(out, row);
+    out.push(';');
+    push_usize(out, col);
+    out.push('H');
+}
+
+#[inline]
+fn push_usize(out: &mut String, mut value: usize) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    out.push_str(std::str::from_utf8(&buf[i..]).unwrap());
 }
 
 // SGR 22 clears both bold and faint; restore either one that remains on.

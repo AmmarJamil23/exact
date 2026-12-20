@@ -7,6 +7,14 @@ mod manifest;
 
 fn main() {
     manifest::main();
+    #[cfg(feature = "files")]
+    {
+        let source = include_str!("../../apps/files/app.contract");
+        println!("cargo:rerun-if-changed=../../apps/files/app.contract");
+        let plan = contract::compile(source).expect("compile Files");
+        let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        std::fs::write(out.join("files.plan"), plan.encode()).expect("write Files plan");
+    }
     println!("cargo:rustc-check-cfg=cfg(exact_baked_quads)");
     println!("cargo:rerun-if-changed=src/win32/quads.hlsl");
     #[cfg(all(windows, feature = "quads"))]

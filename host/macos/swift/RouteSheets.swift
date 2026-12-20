@@ -12,9 +12,7 @@ final class AppRouteSheets {
   private var takeAgain = false
   private var retryAfterDrain = false
 
-  @MainActor func retry(_ host: SessionView) {
-    if retryAfterDrain { settle(host) }
-  }
+  @MainActor func retry(_ host: SessionView) { if retryAfterDrain { settle(host) } }
 
   func retryAttachment() { retryAfterDrain = true }
 
@@ -43,12 +41,11 @@ final class AppRouteSheets {
         pending = []
         return nil
       }
-      switch presentation {
-      case .sheet, .modaloncompact, .inspector:
+      if presentation == .sheet || presentation == .modaloncompact || presentation == .inspector {
         stacks.append(pages)
-      case .fullscreen:
+      } else if presentation == .fullscreen {
         if !stacks.isEmpty { stacks[stacks.count - 1].append(contentsOf: pages) }
-      default:
+      } else {
         pending = []
         return nil
       }
@@ -205,16 +202,17 @@ final class MacRouteSheet: NSWindow {
 
   func showPages(_ entries: [ExactSceneEntry], _ snapshot: Snapshot) {
     guard let host else { return }
-    let next = entries.compactMap { entry -> ExactContentOwnerId? in
-      guard let node = snapshot.node(entry.node) else { return nil }
-      return ExactContentOwnerId(node: entry.node, generation: node.generation)
+    let next = entries.compactMap { entry in
+      snapshot.node(entry.node).map {
+        ExactContentOwnerId(node: entry.node, generation: $0.generation)
+      }
     }
     if let top = pages.last, next.last?.node != top.node || next.last?.generation != top.generation
     {
       host.routeOwners.stopMeasuring(top)
     }
-    let retained = Dictionary(uniqueKeysWithValues: next.map { ($0.node, $0.generation) })
-    for id in pages where retained[id.node] != id.generation {
+    for id in pages
+    where !next.contains(where: { $0.node == id.node && $0.generation == id.generation }) {
       releasePage(host, id)
     }
     // A fullscreen root shares the pane but starts a new Back history.
@@ -246,9 +244,7 @@ final class MacRouteSheet: NSWindow {
   }
 
   private func releasePage(_ host: SessionView, _ id: ExactContentOwnerId) {
-    if host.detachRoute(id, from: pane) {
-      host.reportRoute(id, content: nil)
-    }
+    if host.detachRoute(id, from: pane) { host.reportRoute(id, content: nil) }
   }
 
   func end(live: Bool) {
@@ -261,6 +257,8 @@ final class MacRouteSheet: NSWindow {
     if let host, live {
       for id in pages { releasePage(host, id) }
     }
+    pages.removeAll()
+    toolbarStorage = nil
     host = nil
     presenter?.endSheet(self)
     if !live { orderOut(nil) }
@@ -331,21 +329,17 @@ final class MacRouteSheet: NSWindow {
     super.selectPreviousKeyView(sender)
   }
 
-  override func cancelOperation(_ sender: Any?) {
-    _ = inputHost?.performNavigationBack()
-  }
+  override func cancelOperation(_ sender: Any?) { _ = inputHost?.performNavigationBack() }
 
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
     if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-      let host = inputHost
+      let host = inputHost, let key = event.charactersIgnoringModifiers
     {
-      if event.charactersIgnoringModifiers == "." {
+      if key == "." {
         cancelOperation(nil)
         return true
       }
-      if event.charactersIgnoringModifiers == "[", appMenuAllowsBack(host) {
-        return host.performNavigationBack()
-      }
+      if key == "[", appMenuAllowsBack(host) { return host.performNavigationBack() }
     }
     return super.performKeyEquivalent(with: event)
   }

@@ -355,9 +355,11 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             };
             let name = match wparam as u16 {
                 VK_LEFT if held.alt => "BrowserBack",
+                VK_UP if held.alt => "ArrowUp",
                 _ if message == WM_SYSKEYDOWN => {
                     return DefWindowProcW(hwnd, message, wparam, lparam)
                 }
+                VK_F5 => "F5",
                 VK_LEFT => "ArrowLeft",
                 VK_RIGHT => "ArrowRight",
                 VK_UP => "ArrowUp",

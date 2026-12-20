@@ -458,6 +458,7 @@ pub(super) struct Samples {
     views: Vec<Request<ViewMeasurement>>,
     scrolls: Vec<Request<(SlotId, u32, ScrollValues)>>,
     view_targets: BTreeMap<SlotId, usize>,
+    scroll_targets: BTreeMap<SlotId, usize>,
     generation: u64,
 }
 
@@ -518,6 +519,7 @@ impl Samples {
                 views,
                 scrolls,
                 view_targets: BTreeMap::new(),
+                scroll_targets: BTreeMap::new(),
                 safe,
                 keyboard: geometry_keyboard(plan),
                 chain,
@@ -749,31 +751,29 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let Some(samples) = self.state.as_mut().and_then(|s| s.geometry.as_mut()) else {
             return false;
         };
-        let mut changed = false;
-        for request in &mut samples.scrolls {
-            if samples.entries[&request.first].target != Some(slot) {
-                continue;
+        let Some(&index) = samples.scroll_targets.get(&slot) else {
+            return false;
+        };
+        let request = &mut samples.scrolls[index];
+        let next = values.map(|mut rows| {
+            for (i, row) in rows.iter_mut().enumerate() {
+                if request.fields & (1 << i) == 0 {
+                    *row = [0.; 4];
+                }
             }
-            let next = values.map(|mut rows| {
-                for (i, row) in rows.iter_mut().enumerate() {
-                    if request.fields & (1 << i) == 0 {
-                        *row = [0.; 4];
-                    }
-                }
-                if request.fields & 8 == 0 {
-                    rows[1][0] = 0.;
-                }
-                if request.fields & 16 == 0 {
-                    rows[1][1] = 0.;
-                }
-                (slot, generation, rows)
-            });
-            if request.measured != next {
-                request.measured = next;
-                changed = true;
+            if request.fields & 8 == 0 {
+                rows[1][0] = 0.;
             }
+            if request.fields & 16 == 0 {
+                rows[1][1] = 0.;
+            }
+            (slot, generation, rows)
+        });
+        if request.measured == next {
+            return false;
         }
-        changed
+        request.measured = next;
+        true
     }
 
     fn read_box(&self, slot: SlotId, document: Option<OwnerBlock>) -> Option<Reading> {
@@ -980,24 +980,28 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             }
             let samples = self.state.as_mut().unwrap().geometry.as_mut().unwrap();
             for (index, prior) in updates {
-                if prior.target == samples.entries[&index].target {
+                let target = samples.entries[&index].target;
+                if prior.target == target {
                     continue;
                 }
-                if let Some(scroll) = prior.scroll {
-                    samples.scrolls[scroll].measured = None;
-                }
-                if let Some(view) = prior.view {
-                    if samples.views[view].first == index {
-                        samples.views[view].measured = None;
-                        if let Some(slot) = prior.target {
-                            if samples.view_targets.get(&slot) == Some(&view) {
-                                samples.view_targets.remove(&slot);
-                            }
-                        }
-                        if let Some(slot) = samples.entries[&index].target {
-                            samples.view_targets.insert(slot, view);
+                // A different reader can already own the old slot after a swap.
+                let rebind = |targets: &mut BTreeMap<SlotId, usize>, id| {
+                    if let Some(old) = prior.target {
+                        if targets.get(&old) == Some(&id) {
+                            targets.remove(&old);
                         }
                     }
+                    if let Some(slot) = target {
+                        targets.insert(slot, id);
+                    }
+                };
+                if let Some(id) = prior.scroll.filter(|&i| samples.scrolls[i].first == index) {
+                    samples.scrolls[id].measured = None;
+                    rebind(&mut samples.scroll_targets, id);
+                }
+                if let Some(id) = prior.view.filter(|&i| samples.views[i].first == index) {
+                    samples.views[id].measured = None;
+                    rebind(&mut samples.view_targets, id);
                 }
             }
             samples.generation = generation;

@@ -36,33 +36,34 @@ final class SceneVideoView: NSView, MacBorderSurface {
   private var playback = Playback()
   private var resolvedAssetURL: URL?
   private var boxPaint: ExactScenePaint?
+  private var boxDark: Bool?
+  private var lastLabel: String?
   var axHidden: Bool = false
+
+  private static let noActions: [String: any CAAction] = Dictionary(
+    uniqueKeysWithValues: [
+      "position", "bounds", "frame", "contents", "contentsGravity", "videoGravity",
+    ].map { ($0, NSNull()) })
 
   init(nodeId: UInt32, frame: NSRect = .zero) {
     self.nodeId = nodeId
     super.init(frame: frame)
     wantsLayer = true
     layer?.masksToBounds = true
-    let n = NSNull()
+    setAccessibilityRole(.group)
     snapshotStillLayer.contentsGravity = .resizeAspect
-    snapshotStillLayer.actions = [
-      "position": n, "bounds": n, "frame": n, "contents": n, "contentsGravity": n,
-    ]
+    snapshotStillLayer.actions = Self.noActions
     playerLayer.videoGravity = .resizeAspect
     playerLayer.frame = bounds
-    playerLayer.actions = ["position": n, "bounds": n, "frame": n, "videoGravity": n]
+    playerLayer.actions = Self.noActions
     layer?.addSublayer(snapshotStillLayer)
     layer?.addSublayer(playerLayer)
   }
 
-  required init?(coder: NSCoder) {
-    preconditionFailure("create SceneVideoView programmatically")
-  }
+  required init?(coder: NSCoder) { preconditionFailure("create SceneVideoView programmatically") }
 
   // AppKit releases the transport's view with this one.
-  deinit {
-    releasePlayer()
-  }
+  deinit { releasePlayer() }
 
   override var isFlipped: Bool { true }
   // The picture passes clicks through. AVKit's transport takes its own.
@@ -77,6 +78,8 @@ final class SceneVideoView: NSView, MacBorderSurface {
     source = ""
     resolvedAssetURL = nil
     boxPaint = nil
+    boxDark = nil
+    lastLabel = nil
     applyBoxChrome()
     playback = Playback()
     axHidden = false
@@ -108,10 +111,13 @@ final class SceneVideoView: NSView, MacBorderSurface {
   func configure(
     source: String, flags: UInt32, fit: UInt32, label: String, paint: ExactScenePaint? = nil
   ) {
+    let paintChanged = !macPaintMatches(boxPaint, paint)
     boxPaint = paint
-    applyBoxChrome()
-    setAccessibilityLabel(label.isEmpty ? nil : label)
-    setAccessibilityRole(.group)
+    if paintChanged || boxDark != macViewIsDark(self) { applyBoxChrome() }
+    if lastLabel != label {
+      lastLabel = label
+      setAccessibilityLabel(label.isEmpty ? nil : label)
+    }
     let previous = playback
     playback = Playback(flags: flags, fit: fit)
     let layoutChanged = previous.fit != fit || previous.showsControls != playback.showsControls
@@ -126,17 +132,19 @@ final class SceneVideoView: NSView, MacBorderSurface {
     guard let player else { return }
     if previous.muted != playback.muted { player.isMuted = playback.muted }
     if previous.paused != playback.paused {
-      if playback.paused { player.pause() } else { player.play() }
+      playback.paused ? player.pause() : player.play()
     }
   }
 
   private func applyBoxChrome() {
     guard let layer else { return }
+    let dark = macViewIsDark(self)
+    boxDark = dark
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     defer { CATransaction.commit() }
-    applySurfacePaint(boxPaint, dark: macViewIsDark(self), clampRadius: true)
-    layer.masksToBounds = true
+    applySurfacePaint(boxPaint, dark: dark, clampRadius: true)
+    if !layer.masksToBounds { layer.masksToBounds = true }
   }
 
   /// Populate `snapshotStillLayer` synchronously with the current (or first) decoded video frame
@@ -167,10 +175,8 @@ final class SceneVideoView: NSView, MacBorderSurface {
   private func resolveURL() -> URL? {
     guard !source.isEmpty else { return nil }
     if !playback.bundled {
-      guard let url = URL(string: source),
-        let scheme = url.scheme?.lowercased(),
-        scheme == "https" || scheme == "http",
-        let host = url.host, !host.isEmpty
+      guard let url = URL(string: source), let scheme = url.scheme?.lowercased(),
+        scheme == "https" || scheme == "http", url.host?.isEmpty == false
       else { return nil }
       return url
     }
@@ -263,20 +269,20 @@ final class SceneVideoView: NSView, MacBorderSurface {
     let fits = natural.width <= bounds.width && natural.height <= bounds.height
     let unscaled = playback.fit == 4 || (playback.fit == 5 && hasIntrinsic && fits)
     let size = unscaled && hasIntrinsic ? natural : bounds.size
-    playerLayer.frame = CGRect(
+    let frame = CGRect(
       x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
       width: size.width, height: size.height)
-    snapshotStillLayer.frame = bounds
-    switch playback.fit {
-    case 1:  // fill
-      playerLayer.videoGravity = .resize
-      snapshotStillLayer.contentsGravity = .resize
-    case 3:  // cover
-      playerLayer.videoGravity = .resizeAspectFill
-      snapshotStillLayer.contentsGravity = .resizeAspectFill
-    default:  // contain, none or scale-down
-      playerLayer.videoGravity = .resizeAspect
-      snapshotStillLayer.contentsGravity = unscaled ? .center : .resizeAspect
+    if playerLayer.frame != frame { playerLayer.frame = frame }
+    if snapshotStillLayer.frame != bounds { snapshotStillLayer.frame = bounds }
+    let (gravity, stillGravity): (AVLayerVideoGravity, CALayerContentsGravity) =
+      switch playback.fit {
+      case 1: (.resize, .resize)
+      case 3: (.resizeAspectFill, .resizeAspectFill)
+      default: (.resizeAspect, unscaled ? .center : .resizeAspect)
+      }
+    if playerLayer.videoGravity != gravity { playerLayer.videoGravity = gravity }
+    if snapshotStillLayer.contentsGravity != stillGravity {
+      snapshotStillLayer.contentsGravity = stillGravity
     }
     placePicture()
   }
