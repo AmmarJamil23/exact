@@ -1,15 +1,6 @@
-//! The data split's route views (LLP 1191 D2.3): the view code one route alone draws moves
-//! from the shared library into that route's module, so a document fetches it when it first
-//! shows the route, and never before.
-//!
-//! A view selects a route's arm by name, `entry.name == "note"`, and the emitter records each
-//! such conditional (`route_test`): no other comparison of a string with a route's name
-//! selects anything. Every arm a route selects, with every top-level declaration of the
-//! library that only those arms reach, moves into the route's module as `regionArm` when they
-//! hold at least `ARM_BYTES`. The moved code reads the library through `$a`, the explicit
-//! context of the bindings it reads (a getter, or the value of a hoisted function nothing
-//! reassigns) and writes (a setter). The library keeps a stub of each arm's name, which draws
-//! through the module once it is loaded.
+//! Move a view and its private declarations into the route module when together
+//! they reach `ARM_BYTES` (LLP 1191 D2.3). Each exported `regionArm` reads shared
+//! bindings through `$a`. Stubs in the library call it once the module loads.
 //!
 //! A missing view rolls its turn back until the module arrives. A session with blur
 //! handlers keeps separate retries for an arrived entry and a competing action.
@@ -42,13 +33,17 @@ const NAMES: [&str; 9] = [
     "regionModule",
 ];
 
-/// A root derive can hold the test, the entry or its name. Only the router's top
-/// or a stack item at its lexical depth can identify a route.
+/// The test, entry or name can have several aliases. Only follow root
+/// derives, whose dependencies the compiler has checked for cycles.
 pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
     let router = u64::from(plan.router?.0);
-    let derive = |id: u64| {
+    let derive = |mut id: u64| loop {
         let d = &plan.derives[id as usize];
-        d.owner.is_none().then(|| super::ops(plan, d.body))
+        let ops = d.owner.is_none().then(|| super::ops(plan, d.body))?;
+        match ops[..] {
+            [(O::LoadDerive, next), (O::Return, _)] => id = next,
+            _ => return Some(ops),
+        }
     };
     let mut test = super::ops(plan, plan.regions[region].subject);
     if let [(O::LoadDerive, id), (O::Return, _)] = test[..] {
@@ -56,9 +51,7 @@ pub(crate) fn route_test<'p>(plan: &'p Plan, region: usize) -> Option<&'p str> {
     }
     let (mut entry, name) = super::name_comparison(&test)?;
     let name = plan.strings.get(name)?;
-    if !plan.routes.iter().any(|route| plan.str(route.name) == name) {
-        return None;
-    }
+    plan.routes.iter().find(|r| plan.str(r.name) == name)?;
     #[cfg(test)]
     if plan.facts.publication_work.any_route_test {
         return Some(name);
