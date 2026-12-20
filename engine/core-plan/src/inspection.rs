@@ -975,12 +975,12 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             _ => (false, false),
         };
         for id in n.handlers.iter() {
-            let key = match p.handler(id).event {
+            if let Some(key) = match p.handler(id).event {
                 E::Drop if !node_bindings(p, &n).any(|b| b.is_prop(PropId::DropAccept)) => {
-                    "handlers.drop-target"
+                    Some("handlers.drop-target")
                 }
                 E::Selectionchange if uikit && !native_tables::is_textarea(p, &n) => {
-                    "handlers.selectionchange-target"
+                    Some("handlers.selectionchange-target")
                 }
                 E::Submit
                     if has_submit
@@ -992,27 +992,28 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                                         .is_none_or(|id| p.str(exact_plan::StrId(id)) == "textarea")
                             })) =>
                 {
-                    "handlers.submit-target"
+                    Some("handlers.submit-target")
                 }
                 #[cfg(feature = "desktop-audio")]
-                E::Ended if audio && !listening => "handlers.ended-target",
+                E::Ended if audio && !listening => Some("handlers.ended-target"),
                 #[cfg(feature = "desktop-audio")]
                 E::Error if audio && !listening && links.property_mask & IMAGE_ERRORS == 0 => {
-                    "handlers.error-target"
+                    Some("handlers.error-target")
                 }
                 E::Error if has_error && name != Some("Image") && !listening => {
-                    "handlers.error-target"
+                    Some("handlers.error-target")
                 }
                 E::Scrolldragstart if has_drag_start && !is_refresh_owner(n.node_type) => {
-                    "handlers.scrolldragstart-target"
+                    Some("handlers.scrolldragstart-target")
                 }
                 E::Refresh if has_refresh && !is_refresh_owner(n.node_type) => {
-                    "handlers.refresh-target"
+                    Some("handlers.refresh-target")
                 }
-                _ => continue,
-            };
-            site(AdmissionSite::Handler(node_id, id), key);
-            a.count_str(key, 1, true);
+                _ => None,
+            } {
+                site(AdmissionSite::Handler(node_id, id), key);
+                a.count_str(key, 1, true);
+            }
         }
         if has_refreshing && !is_refresh_owner(n.node_type) && node_binds_refreshing(p, &n) {
             a.count_str("prop.refreshing-target", 1, true);
