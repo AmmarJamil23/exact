@@ -1,0 +1,63 @@
+name: Compile the live row menu tests
+on:
+  push:
+    branches: [checks/row-menu-field-21e95]
+    paths: ['.github/workflows/row-menu-opening.yml']
+permissions: {}
+jobs:
+  build:
+    if: github.repository == 'expo/exact'
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - name: Build the seeded UIKit fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone -q --no-checkout --depth=4 --filter=blob:none -b checks/row-menu-field-21e95 https://github.com/expo/exact.git .
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          head=$(git rev-parse HEAD^)
+          test "$head" = a0b6a9a15ea75b00ad86d57f03c21f5e54a9608c
+          git show "$head:apple/tool/tests/native_bar_identifiers.rs" > probes.rs
+          python3 - <<'PY'
+          from pathlib import Path
+          code = Path("probes.rs").read_text().split("fn link_menu() -> Probe {")[1]
+          Path("Fixture.swift").write_text(code.split('r#"')[1].split('"#,')[0])
+          PY
+          mkdir products
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          for role in base head seeded; do
+            revision=$head
+            if test "$role" = base; then revision=$(git rev-parse "$head^"); fi
+            for file in BarMenu Control LinkPreview LinkMenu; do
+              git show "$revision:apple/swift/$file.swift" > "$file.swift"
+            done
+            if test "$role" = seeded; then
+          python3 - <<'PY'
+          import json, re
+          from pathlib import Path
+          src = Path('probes.rs').read_text().split('fn link_menu() -> Probe {')[1]
+          cases = re.findall(r'file: "(.*?)",\s*anchor: "(.*?)",\s*replacement: "(.*?)",\s*failure: "(.*?)",', src)
+          assert len(cases) == 22
+          for i, (name, anchor, replace, reason) in enumerate(cases):
+              assert name in ('LinkMenu.swift', 'BarMenu.swift')
+              path = Path(name)
+              text = path.read_text()
+              assert text.count(anchor) == 1
+              guard = f'(CommandLine.arguments.last == "{i}")'
+              replacement = json.loads('"' + replace + '"').replace('$active', guard)
+              path.write_text(text.replace(anchor, replacement))
+          PY
+            fi
+            xcrun swiftc -D FIELD -parse-as-library -whole-module-optimization -swift-version 5 -sdk "$sdk" -target arm64-apple-ios17.0-simulator -framework UIKit -framework Foundation -Xlinker -S *.swift -o "products/$role"
+            xcrun strip -x "products/$role"
+            codesign --force --sign - "products/$role"
+            echo "$role $revision"
+            shasum -a256 "products/$role"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: row-menu-binaries
+          path: products/
+          retention-days: 1
+          if-no-files-found: error
