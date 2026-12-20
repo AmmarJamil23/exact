@@ -985,8 +985,9 @@ test('Windows watches trace each shared directory once per launch and pick up so
     const watched = files.map(name => resolve(output, name));
     linkOutput(second);
     const shared = bakeSourceInputs({dir:first, manifest:{}}, watched, []);
-    using reads = spyOn(fs, 'readlinkSync');
+    using reads = spyOn(fs, 'readlinkSync'), stats = spyOn(fs, 'statSync');
     expect(pendingSourceInputs(shared, hashes)).toEqual([]);
+    expect(stats.mock.calls.some(([path]) => watched.includes(path))).toBe(false);
     expect(reads.mock.calls.filter(([path]) => path === output)).toHaveLength(1);
     rmSync(output); linkOutput(first);
     expect(pendingSourceInputs(shared, hashes)).toEqual(watched);
