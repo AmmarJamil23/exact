@@ -311,6 +311,10 @@ pub(crate) fn has_pattern_shell(plan: &Plan) -> bool {
     })
 }
 
+fn scalar_router(plan: &Plan) -> bool {
+    scalar_session(plan) || crate::static_pages::is_scalar_session(plan)
+}
+
 pub(crate) fn enabled(plan: &Plan) -> bool {
     plan.router.is_some()
         && (has_navigate_handler(plan)
@@ -322,8 +326,7 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
             || has_pattern_shell(plan)
             || !plan.query_params.is_empty()
             || crate::url_inputs::needed(plan)
-            || scalar_session(plan)
-            || crate::static_pages::is_scalar_session(plan))
+            || scalar_router(plan))
 }
 type DocumentResult =
     Result<(Vec<(String, String)>, Vec<u8>, BTreeSet<String>), Box<exact_diag::Diagnostic>>;
@@ -560,8 +563,7 @@ pub(crate) fn varies(plan: &Plan, sample: &str) -> bool {
 pub(crate) fn stateful(plan: &Plan) -> bool {
     !plan.resource_pages.is_empty()
         || (input(plan) && enabled(plan) || crate::resource::sources::platforms(plan))
-        || scalar_session(plan)
-        || crate::static_pages::is_scalar_session(plan)
+        || scalar_router(plan)
         || crate::admission::live(plan)
         || joined(plan)
         || crate::drawing::Drawings::any_surface(plan)
@@ -666,10 +668,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         #[cfg(test)]
         census.observe_routes(&mut selected);
         crate::control::admission::hand(plan, &selected);
-        if scalar_session(plan)
-            || crate::static_pages::is_scalar_session(plan)
-            || requests::has_refresh(plan)
-        {
+        if scalar_router(plan) || requests::has_refresh(plan) {
             selected.facts.transactional.get_or_init(|| true);
         }
         plan.facts

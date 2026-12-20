@@ -1207,9 +1207,7 @@ component App:
     nav = push(nav, url)
   view:
     column:
-      text searchParam(top(nav), "q")
-      link href="/bulk" press=visit("/bulk"):
-        text "Bulk"
+      button "Bulk" press=visit("/bulk")
       button "Open" press=toggle
       button "Research" press=visit("/research")
 "#,
