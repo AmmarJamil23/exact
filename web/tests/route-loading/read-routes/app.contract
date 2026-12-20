@@ -38,6 +38,10 @@ component Routes:
   action write(value: string):
     draft = value
   state clicks = ""
+  state marked = false
+  action mark(value: bool):
+    marked = value
+    clicks = clicks + (value ? "Y" : "N")
   action clear(e: MouseEvent):
     clicks = clicks + e.detail.toString()
     draft = ""
@@ -64,6 +68,7 @@ component Routes:
       button press=openTo(destination) testId="open":
         text "Open"
       input value=draft input=write testId="draft" aria-label="Draft"
+      input type="checkbox" checked=marked change=mark testId="mark" aria-label="Mark"
       text clicks testId="clicks"
       button press=clear testId="clear":
         text "Clear"

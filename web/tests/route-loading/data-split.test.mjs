@@ -249,20 +249,22 @@ async function clickCounts(browser, seed) {
   await withPublicationHost(sites.read.out, async origin => {
     const {page, errors} = await openPage(browser);
     await seed?.(page);
-    let release;
-    const held = new Promise(resolve => { release = resolve; });
-    await page.route('**/regions/**', async route => { await held; await route.fallback(); });
+    const held = Promise.withResolvers();
+    await page.route('**/regions/**', async route => { await held.promise; await route.fallback(); });
     await page.goto(origin, {waitUntil: 'domcontentloaded'});
     const button = page.getByTestId('clear');
+    const mark = page.getByTestId('mark');
+    await mark.click();
     await button.dblclick();
     await button.press('Space');
-    release();
-    await page.waitForFunction(() => document.querySelector('[data-testid=clicks]').textContent.length === 3);
+    held.resolve();
+    await page.waitForFunction(() => document.querySelector('[data-testid=clicks]').textContent.length >= 4);
     await button.click();
     await button.press('Space');
     assert.deepEqual(errors, []);
     const counts = await page.getByTestId('clicks').textContent();
-    assert.equal(counts, seed ? '00010' : '12010');
+    assert.equal(counts, seed ? 'Y00010' : 'Y12010');
+    assert.ok(await mark.isChecked());
     await page.close();
   });
 }
@@ -645,7 +647,7 @@ for (const engine of Object.keys(engines)) {
     });
   }, 120000);
 
-  test(`${engine} held and live presses preserve click counts`, async () => {
+  test(`${engine} held and live presses preserve click counts and toggle once`, async () => {
     await clickCounts(await suiteBrowser(engine, engines[engine]));
   }, 120000);
 
