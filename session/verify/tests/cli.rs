@@ -325,9 +325,10 @@ component App:
   action store:
     send saved = save("Tea")
   view:
-    column:
+    column testId="pending":
       if !pending(saved):
         button "Save" press=store testId="save"
+      input aria-label="Title" testId="title"
 "#,
     )
     .unwrap();
@@ -339,6 +340,7 @@ component App:
   tap "save"
   expect fetch "https://example.org/items" has header "Content-Type"
   expect request POST "https://example.org/items" {"value":"Tea"}
+  tap "pending" expect refusal
   expect fetch "https://example.org/items" has header "aUtHoRiZaTiOn"
   expect fetch "https://example.org/items" times == 1
 test "a response header cannot satisfy a request check":
@@ -364,6 +366,11 @@ test "Save disappears instead of becoming disabled":
   expect enabled "save"
   tap "save"
   expect disabled "save"
+test "a missed press cannot reuse an earlier header":
+  before data
+  tap "save"
+  tap "title"
+  expect fetch "https://example.org/items" has header "Authorization"
 "#,
     )
     .unwrap();
@@ -374,7 +381,12 @@ test "Save disappears instead of becoming disabled":
     }
     let rows = tested["result"]["tests"].as_array().unwrap_or_else(|| panic!("{tested}"));
     let props = verified["result"]["properties"].as_array().unwrap_or_else(|| panic!("{verified}"));
-    assert_eq!((rows.len(), props.len()), (6, 6));
+    assert_eq!((rows.len(), props.len()), (7, 7));
+    assert_eq!(rows[6]["unknown"], "press title did not run its input handler");
+    assert_eq!(props[6]["obligation"], rows[6]["unknown"]);
+    assert_eq!(rows[6]["inputs"], serde_json::json!(["open /", "press save", "press title"]));
+    assert!(rows[6]["checkpoint"].is_string());
+    assert!(rows[0].get("unknown").is_none());
     assert_eq!(rows[0]["failures"], serde_json::json!([]));
     assert_eq!(props[0]["verdict"], "held", "{props:?}");
     for (i, reason) in [
