@@ -36,12 +36,17 @@ def prepare(src, bundle, out):
         if name.endswith("ButtonMetrics.swift"):
             swift = once(swift, "[1, 6, 8].contains", "[2].contains")
             swift = once(swift, "func fit() -> CGSize {", "func fit() -> CGSize {\n      Capture.fit()")
+            swift = once(swift, "    var configuration =", "    let done = Capture.stage(button)\n    defer { done() }\n    var configuration =")
+            swift = once(swift, "    let paragraph =", "    Capture.record(button, font)\n    let paragraph =")
         if name.endswith("CalendarProbe.swift"):
             dest = src / "main.swift"
             swift = once(swift, "Task { await run() }", '''Task {
       if CommandLine.arguments.contains("--fits") { await measureDates() }
       await run()
     }''')
+            swift = once(swift, 'print("Calendar checks passed")', '''let passed = "Calendar checks passed"
+    try! Data(passed.utf8).write(to: URL.documentsDirectory.appending(path: "calendar-ok"), options: .withoutOverwriting)
+    print(passed)''')
         dest.write_text(swift)
         inputs[name] = dict(original=original, staged=sha(dest))
     for name in ("Corpus.swift", "Fit.swift"):
@@ -130,6 +135,11 @@ def models_run(record, path, lang):
     for name in record["runs"]:
         run = json.loads((path/name).read_bytes())
         assert len(run["rows"]) == 700
+        keys = {f"{place}-{model}" for model in ("known","month","january")
+                for place in ("current","parent","mounted")}
+        assert keys == set(run["alternatives"])
+        assert all(len(values)==700 for values in run["alternatives"].values())
+        assert set(run["captures"]) == keys | {"known","month","january"}
         checks[name] = dict(
             directionMatches=run["rtl"] == (lang in {"ar","fa","he"}),
             validDatesAsExpected=all(("title" not in r) == (r["kind"] == "invalid") for r in run["rows"]),
@@ -153,9 +163,20 @@ def visits(sim, bundle, runtime, out):
     os.environ["SIMCTL_CHILD_TZ"] = "UTC"
     def locale(value):
         return ["-AppleLanguages", f'("{value}")', "-AppleLocale", value.replace("-", "_")]
-    logged(out / "calendar.log", *launch, *locale("en-US"), timeout=180)
-    assert b"Calendar checks passed" in (out / "calendar.log").read_bytes().splitlines()
     failures = {}
+    marker = documents / "calendar-ok"
+    assert not marker.exists()
+    begin = time.time()
+    calendar = out / "calendar.log"
+    try:
+        logged(calendar, *launch, *locale("en-US"), timeout=180)
+        end_of_launch(calendar, executable)
+        assert marker.is_file() and devices in marker.resolve().parents, "No calendar receipt"
+        save_visit(marker, out/"calendar-ok")
+        assert (out/"calendar-ok").read_bytes() == b"Calendar checks passed"
+    except (OSError, sp.SubprocessError, AssertionError, ValueError) as error:
+        failures["calendar"] = repr(error)
+        write(out/"calendar-faults.json", fault_records(executable, begin))
     for value in LOCALES:
         assert not any((documents/name).exists() for name in files)
         dest = out / value

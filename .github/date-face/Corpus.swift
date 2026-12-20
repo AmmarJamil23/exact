@@ -45,7 +45,13 @@ struct Row: Codable {
   let prediction: [CGFloat]?, month: [CGFloat]?, january: [CGFloat]?
 }
 
+struct Detached: Codable {
+  let mounted: Bool, actualCategory: String, actualWeight: Int
+  let pointSize: CGFloat, font: String
+}
+
 struct CaptureLog: Codable {
+  let sampled: Detached?
   let words: Int, fits: Int, elapsedMs: Double, available: Bool
 }
 
@@ -53,6 +59,7 @@ struct Run: Codable {
   let category: String, rtl: Bool, scale: CGFloat, bold: Bool
   let captures: [String: CaptureLog], months: [Int]
   let rows: [Row]
+  let alternatives: [String: [[CGFloat]?]]
 }
 
 struct Visit: Codable {

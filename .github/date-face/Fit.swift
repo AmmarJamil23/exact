@@ -16,6 +16,35 @@ private func check(
 }
 
 @MainActor enum Capture {
+  enum Place: String, CaseIterable { case current, update, parent, mounted }
+  static var place = Place.current
+  static weak var screen: UIView?
+  static var sampled: Detached?
+
+  static func stage(_ view: UIButton) -> () -> Void {
+    let parent: UIView?
+    sampled = nil
+    switch place {
+    case .current: return {}
+    case .update: parent = nil
+    case .parent: parent = UIView()
+    case .mounted:
+      parent = screen!
+      view.isHidden = true
+      view.accessibilityElementsHidden = true
+    }
+    parent?.addSubview(view)
+    view.updateTraitsIfNeeded()
+    return { withExtendedLifetime(parent) { view.removeFromSuperview() } }
+  }
+
+  static func record(_ button: UIButton, _ font: UIFont) {
+    let actual = button.traitCollection
+    sampled = Detached(
+      mounted: button.window != nil, actualCategory: actual.preferredContentSizeCategory.rawValue,
+      actualWeight: actual.legibilityWeight.rawValue, pointSize: font.pointSize, font: font.fontName)
+  }
+
   static var fits = 0
   static func fit() {
     check(Thread.isMainThread)
@@ -125,11 +154,21 @@ extension Delegate {
         faces: [face: caption], traits: traits, symbols: ["calendar": icon])
       let ms = (CACurrentMediaTime() - start) * 1000
       let fits = Capture.fits
-      logs[name] = CaptureLog(words: caption.count, fits: fits, elapsedMs: ms, available: snapshot != nil)
+      logs[name] = CaptureLog(sampled: Capture.sampled, words: caption.count, fits: fits, elapsedMs: ms, available: snapshot != nil)
       let values = await predictions(snapshot, face, titles, keys, icon.size)
       check(Capture.fits == fits && values.count == corpus.count * offers.count)
       return values
     }
+    Capture.screen = owner.view
+    var alternate: [String: [[CGFloat]?]] = [:]
+    for place in Capture.Place.allCases where place != .update {
+      Capture.place = place
+      for (model, seeds) in [("known", titles), ("month", month), ("january", january)] {
+        let name = place.rawValue + "-" + model
+        alternate[name] = await test(name, seeds)
+      }
+    }
+    Capture.place = .update
     let proposed = await test("known", titles)
     let sameMonth = await test("month", month)
     let one = await test("january", january)
@@ -165,7 +204,7 @@ extension Delegate {
     }
     return Run(
       category: category.rawValue, rtl: traits.layoutDirection == .rightToLeft,
-      scale: traits.displayScale, bold: bold, captures: logs, months: samples.keys.sorted(), rows: rows)
+      scale: traits.displayScale, bold: bold, captures: logs, months: samples.keys.sorted(), rows: rows, alternatives: alternate)
   }
 
   func measureDates() async -> Never {
