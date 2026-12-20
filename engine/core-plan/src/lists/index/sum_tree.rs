@@ -173,8 +173,13 @@ impl SumTree {
 
     /// Prune whole zero-height subtrees, including gaps inside the endpoint band.
     /// Work depends on selected rows and tree depth, not on the gap's row count.
-    fn positive_ranges(&self, band: &Range<usize>) -> Vec<Range<usize>> {
-        let mut ranges = Vec::with_capacity(3);
+    fn positive_ranges(&self, band: &Range<usize>, extra: usize) -> Vec<Range<usize>> {
+        let base = if band.is_empty() {
+            0
+        } else {
+            1 + 2 * usize::from(self.zeros != 0)
+        };
+        let mut ranges = Vec::with_capacity(base + extra);
         if !band.is_empty() {
             if self.zeros == 0 {
                 // Keep the usual all-positive window lookup O(log N).

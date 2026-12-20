@@ -808,7 +808,9 @@ func snapshotFieldHints(_ snapshot: Snapshot, _ id: UInt32) -> MacFieldHints? {
     });
 
     if selected.field {
-        swift.push_str(
+        let optional = |enabled, source| if enabled { source } else { "" };
+        let recipient = |source| optional(selected.recipient_fields, source);
+        swift.extend([
             r#"@MainActor func makeMacFieldView(_ id: UInt32, multiline: Bool, hints: MacFieldHints?, host: SessionView) -> (NSView, Bool) {
   if multiline { return SceneTextAreaScroll.mount(id, in: host) }
   if hints?.secure == 1 {
@@ -817,13 +819,7 @@ func snapshotFieldHints(_ snapshot: Snapshot, _ id: UInt32) -> MacFieldHints? {
     return (field, false)
   }
 "#,
-        );
-        if selected.recipient_fields {
-            swift.push_str(
-                "  if hints?.multiple == 1 { return SceneRecipientField.mount(id, in: host) }\n",
-            );
-        }
-        swift.push_str(
+            recipient("  if hints?.multiple == 1 { return SceneRecipientField.mount(id, in: host) }\n"),
             r#"  let field = SceneTextField(nodeId: id, frame: .zero)
   field.host = host
   return (field, false)
@@ -831,11 +827,7 @@ func snapshotFieldHints(_ snapshot: Snapshot, _ id: UInt32) -> MacFieldHints? {
 func matchesMacFieldView(_ view: NSView, multiline: Bool, hints: MacFieldHints?) -> Bool {
   if multiline { return view is SceneTextAreaScroll }
 "#,
-        );
-        if selected.recipient_fields {
-            swift.push_str("  if hints?.multiple == 1 { return view is SceneRecipientField }\n");
-        }
-        swift.push_str(
+            recipient("  if hints?.multiple == 1 { return view is SceneRecipientField }\n"),
             r#"  return hints?.secure == 1 ? (view is SceneSecureTextField) : (view is SceneTextField)
 }
 @MainActor func macFieldNodeId(_ view: NSView) -> UInt32? {
@@ -875,41 +867,30 @@ func deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) {
     field.applyPlaceholder(hints?.placeholder ?? "", colour: phColor, dark: dark)
     (field as? SceneTextField)?.fieldHints = hints
 "#,
-        );
-        if selected.recipient_fields {
-            swift.push_str(
-                "    (field as? SceneRecipientField)?.configure(snapshot, hints: hints)\n",
-            );
-        }
-        swift.push_str(
+            recipient("    (field as? SceneRecipientField)?.configure(snapshot, hints: hints)\n"),
             r#"    if macFieldSettled(host, node) { draft.applyControlledValue(snapshot.text(id)) }
   } else if let areaScroll = scroll {
     let area = areaScroll.textArea
     area.isEditable = editable
     area.isSelectable = enabled
 "#,
-        );
-        swift.push_str(if selected.markdown_editor {
-            r#"    let row: ExactSceneFieldHints? = snapshot.row(id, .fieldhints)
-    MacMarkdownEditor.configure(area, font, color, enabled: (row?.markdown ?? 0) != 0)
+            if selected.markdown_editor {
+                r#"    let row: ExactSceneFieldHints? = snapshot.row(id, .fieldhints)
+    MacMarkdownEditor.configure(
+      area, font, color, enabled: (row?.markdown ?? 0) != 0, paragraphs: row?.markdown == 2)
 "#
-        } else {
-            r#"    if area.font != font { area.font = font }
+            } else {
+                r#"    if area.font != font { area.font = font }
     if area.textColor != color { area.textColor = color }
 "#
-        });
-        swift.push_str(
+            },
             r#"    applyMacFieldBox(areaScroll, node, snapshot, dark, growing: hints?.contentSizing == 1)
     if macFieldSettled(host, node) { area.applyControlledValue(snapshot.text(id)) }
     if area.alignment != alignment { area.alignment = alignment }
     areaScroll.writingSettings = MacWritingSettings(hints)
     area.applyPlaceholder(hints?.placeholder ?? "", colour: phColor)
 "#,
-        );
-        if selected.growing_textarea {
-            swift.push_str("    if hints?.contentSizing == 1 { area.applyGrowingEditor(ts) }\n");
-        }
-        swift.push_str(
+            optional(selected.growing_textarea, "    if hints?.contentSizing == 1 { area.applyGrowingEditor(ts) }\n"),
             r#"  }
   if disabled && view.alphaValue == 1 { view.alphaValue = 0.45 }
   (scroll?.textArea ?? view).setAccessibilityLabel(name.isEmpty ? nil : name)
@@ -917,7 +898,7 @@ func deliverAppFieldSubmit(_ host: SessionView, _ id: UInt32) {
   return true
 }
 "#,
-        );
+        ]);
     } else {
         swift.push_str(
             r#"@inline(__always) func makeMacFieldView(_ id: UInt32, multiline: Bool, hints: MacFieldHints?, host: SessionView) -> (NSView, Bool) { (SceneBoxView(nodeId: id, frame: .zero), false) }
@@ -1118,7 +1099,8 @@ func postMacImageSizes(
         ));
     } else {
         swift.push_str(
-            r#"@inline(__always) func flushMacButtonSizes(_ host: SessionView) {}
+            r#"@inline(__always) func trimMacImageCaches(_ host: SessionView) {}
+@inline(__always) func flushMacButtonSizes(_ host: SessionView) {}
 @inline(__always) func configureMacButtonSymbol(_ face: MacButtonFace, _ id: UInt32?, leading: Bool, _ snapshot: Snapshot, _ host: SessionView) {}
 @inline(__always) func isImageSceneKind(_ kind: UInt32) -> Bool { false }
 @inline(__always) func makeMacImageView(_ id: UInt32) -> NSView { SceneBoxView(nodeId: id, frame: .zero) }
@@ -1263,7 +1245,8 @@ func stopMacControlServer(_ host: SessionView) {
     });
     if !selected.custom_fonts {
         swift.push_str(
-            "@inline(__always) func resolveMacCustomFont(_ host: SessionView?, _ familyIndex: UInt32, _ size: CGFloat, _ weight: UInt32, _ slant: UInt32, _ numeric: UInt32) -> NSFont? { nil }\n",
+            "@inline(__always) func trimMacFontCaches(_ host: SessionView) {}\n\
+             @inline(__always) func resolveMacCustomFont(_ host: SessionView?, _ familyIndex: UInt32, _ size: CGFloat, _ weight: UInt32, _ slant: UInt32, _ numeric: UInt32) -> NSFont? { nil }\n",
         );
     }
 }

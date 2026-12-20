@@ -74,6 +74,7 @@ fn seeded_unicode_clipboard_round_trip() -> Result<()> {
 }
 
 unsafe fn check(hwnd: HWND) -> Result<()> {
+    use exact_windows::clipboard::write;
     use exact_windows_editor::{
         tsf::{Motion, Store},
         Document, Field,
@@ -90,6 +91,16 @@ unsafe fn check(hwnd: HWND) -> Result<()> {
     };
     assert_eq!(CountClipboardFormats(), 0);
     assert_eq!(clipboard::paste(hwnd, true)?, None);
+    assert!(!clipboard::has_text());
+    write(hwnd, ["first\r", "\n茶🦊", "\rlast"].into_iter())?;
+    assert!(clipboard::has_text());
+    assert_eq!(
+        clipboard::paste(hwnd, true)?.as_deref(),
+        Some("first\n茶🦊\nlast")
+    );
+    let previous = GetClipboardSequenceNumber();
+    assert!(write(hwnd, ["next", "cut\0off"].into_iter()).is_err());
+    assert_eq!(GetClipboardSequenceNumber(), previous);
     copy("A🦊\n一\r\n二\rC")?;
     OpenClipboard(Some(hwnd))?;
     let block = HGLOBAL(GetClipboardData(CF_UNICODETEXT.0.into())?.0);

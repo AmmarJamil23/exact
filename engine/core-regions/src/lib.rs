@@ -283,6 +283,10 @@ pub(crate) struct ComponentFrame<'a> {
     pub(crate) forward_siblings: bool,
 }
 
+fn caller_depth(depth: u16, pc: usize) -> Result<u16, Trap> {
+    depth.checked_sub(1).ok_or(Trap::BadScope { pc, depth })
+}
+
 impl Scope for ComponentFrame<'_> {
     fn component_prop(
         &mut self,
@@ -312,20 +316,8 @@ impl Scope for ComponentFrame<'_> {
                     return Err(Trap::CallDepth { pc });
                 }
                 let prior = self.outer.reads().map(core::mem::take);
-                let value = match &args[index] {
-                    template::ExecBody::Literal(code) => template::eval_literal(plan, *code),
-                    template::ExecBody::Direct(op) => op.run(
-                        plan,
-                        &mut Item::inputs(&self.context, self.outer, None),
-                        depth + 1,
-                    ),
-                    template::ExecBody::Steps(steps) => exact_core_eval::run_at_depth(
-                        steps,
-                        plan,
-                        &mut Item::inputs(&self.context, self.outer, None),
-                        depth + 1,
-                    ),
-                };
+                let mut caller = Item::inputs(&self.context, self.outer, None);
+                let value = args[index].run_at_depth(plan, &mut caller, depth + 1);
                 let reads = finish_reads(self.outer, prior);
                 let value = value?;
                 cache[index] = Some((value.clone(), reads));
@@ -343,25 +335,13 @@ impl Scope for ComponentFrame<'_> {
         }
     }
     fn bound(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        if depth == 0 {
-            Err(Trap::BadScope { pc, depth })
-        } else {
-            self.outer.bound(depth - 1, pc)
-        }
+        self.outer.bound(caller_depth(depth, pc)?, pc)
     }
     fn item(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        if depth == 0 {
-            Err(Trap::BadScope { pc, depth })
-        } else {
-            self.outer.item(depth - 1, pc)
-        }
+        self.outer.item(caller_depth(depth, pc)?, pc)
     }
     fn index(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        if depth == 0 {
-            Err(Trap::BadScope { pc, depth })
-        } else {
-            self.outer.index(depth - 1, pc)
-        }
+        self.outer.index(caller_depth(depth, pc)?, pc)
     }
 }
 

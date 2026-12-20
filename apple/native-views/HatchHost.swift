@@ -398,12 +398,12 @@ final class HatchHost {
     let raw = stringBytes {
       exact_snapshot_side_text(snap.raw, SceneTable.hatch.rawValue, UInt64(id), $0)
     }
-    guard let sep = raw.firstIndex(of: "\0"), sep > raw.startIndex,
-      let mod = exactAppHatch(String(raw[..<sep])),
-      let data = try? JSONDecoder().decode(
-        [String: String].self, from: Data(raw[raw.index(after: sep)...].utf8))
-    else { return .none }
+    guard let sep = raw.utf8.firstIndex(of: 0), sep > raw.startIndex else { return .none }
     let name = String(raw[..<sep])
+    guard let mod = exactAppHatch(name),
+      let data = try? JSONSerialization.jsonObject(
+        with: Data(raw[raw.utf8.index(after: sep)...].utf8)) as? [String: String]
+    else { return .none }
     guard mod is ExactHatchProvider.Type else {
       return .refuse(
         "hatch \"\(name)\" requires \(mod) to conform to ExactHatchProvider; add ExactHatchProvider conformance to \(mod)"

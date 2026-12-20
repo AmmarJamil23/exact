@@ -295,11 +295,36 @@ fn read_family(v: &Json) -> Option<String> {
     )
 }
 
-/// An incoming DTCG value of `ty` as the text a design writes for a token
-/// of that kind; the baseline's value and `exact` extensions say what the
-/// export left unsaid or lost (a type's size kept as its text style where
-/// it did not change). `None` when the value is no such type's.
-pub(crate) fn read(ty: &str, v: &Json, base: &Json, exact: &Json) -> Option<String> {
+fn as_list(value: &Json) -> &[Json] {
+    match value {
+        Json::Array(items) => items,
+        one => std::slice::from_ref(one),
+    }
+}
+
+/// Forma exports these dimensions as zero because the token cannot store them.
+fn check_placeholder(ty: &str, value: &Json, exact: &Json) -> Result<(), String> {
+    let (field, token) = match ty {
+        "typography" => ("letterSpacing", "type token"),
+        "shadow" if exact["kind"] == "text-shadow" => ("spread", "text shadow"),
+        _ => return Ok(()),
+    };
+    let unheld = |part: &Json| part["value"].as_f64() != Some(0.0);
+    if as_list(value)
+        .iter()
+        .filter_map(|v| v.get(field))
+        .any(unheld)
+    {
+        return Err(format!(
+            "A {token} cannot store `{field}`. Set it to 0px and import again."
+        ));
+    }
+    Ok(())
+}
+
+/// Read a DTCG value as Forma source. The baseline and its extensions
+/// restore details the export lost, such as an unchanged text style.
+fn read(ty: &str, v: &Json, base: &Json, exact: &Json) -> Option<String> {
     match ty {
         "dimension" => read_dimension(v),
         "number" => Some(num(v.as_f64()?)),
@@ -360,17 +385,10 @@ pub(crate) fn read(ty: &str, v: &Json, base: &Json, exact: &Json) -> Option<Stri
             Some(out.join(" "))
         }
         "shadow" => {
-            let list = match v {
-                Json::Array(a) => a.clone(),
-                one => vec![one.clone()],
-            };
             let text = exact["kind"] == "text-shadow";
-            let bases = match base {
-                Json::Array(a) => a.clone(),
-                one => vec![one.clone()],
-            };
+            let bases = as_list(base);
             let mut parts = Vec::new();
-            for (i, s) in list.iter().enumerate() {
+            for (i, s) in as_list(v).iter().enumerate() {
                 let px = |k: &str| s[k]["value"].as_f64().filter(|_| s[k]["unit"] == "px");
                 let mut words = Vec::new();
                 if s["inset"] == true {
@@ -443,6 +461,10 @@ pub(crate) fn reimport_ops(
         // baseline's.
         let (base, kept) = baseline(&sides[0]);
         let exact = if theirs.is_object() { theirs } else { kept };
+        // Check each side before combining them so the report names the edited context.
+        for (side, value) in sides.iter().zip([&light, &dark]) {
+            check_placeholder(&ty, value, &exact).map_err(|why| (side.clone(), why))?;
+        }
         let text = if alike(&light, &dark) {
             read(&ty, &light, &base, &exact)
         } else if ty == "shadow" {
@@ -590,17 +612,13 @@ fn canonical(want: &str, like: &Value, vocab: &Vocab) -> String {
 /// A shadow whose light and dark sides differ only in their colours, as
 /// one value with each colour a `light-dark()` pair; `None` otherwise.
 fn shadow_sides(light: &Json, dark: &Json, exact: &Json) -> Option<String> {
-    let list = |v: &Json| match v {
-        Json::Array(a) => a.clone(),
-        one => vec![one.clone()],
-    };
-    let (l, d) = (list(light), list(dark));
+    let (l, d) = (as_list(light), as_list(dark));
     if l.len() != d.len() || exact["currentcolor"] == true {
         return None;
     }
     let text = exact["kind"] == "text-shadow";
     let mut parts = Vec::new();
-    for (a, b) in l.iter().zip(&d) {
+    for (a, b) in l.iter().zip(d) {
         let mut words = Vec::new();
         if a["inset"] != b["inset"] {
             return None;

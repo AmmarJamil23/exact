@@ -239,3 +239,95 @@ fn list_controls_keep_their_own_menu_target() {
         assert!(menu(format!("plain-{i}")).is_none());
     }
 }
+
+#[cfg(feature = "desktop-audio")]
+#[test]
+fn seeded_a_hidden_audio_element_delivers_pause_and_replacement() {
+    let plan = contract::compile(
+        r#"component App:
+  state paused = true
+  state source = "first"
+  state result = "waiting"
+  action key(name: string):
+    if name == "t":
+      paused = !paused
+    if name == "n":
+      source = "next"
+  action finish:
+    result = "ended"
+    paused = true
+  action failed(reason: string):
+    result = reason
+    paused = true
+  view:
+    column keydown=key:
+      audio source paused=paused ended=finish error=failed testId="track"
+      text "Player"
+"#,
+    )
+    .unwrap();
+    let links = exact_core_plan::Links {
+        native: Some(&exact_core_plan::native_tables::NativeTables::DESKTOP_AUDIO),
+        ..exact_core_link::dynamic(exact_core_plan::StyleColumn::Neutral)
+    };
+    let mut engine: CoreEngine = CoreEngine::open_terminal(
+        plan,
+        1,
+        Box::new(Cell),
+        Viewport {
+            width: 320.,
+            height: 240.,
+            font: 16.,
+        },
+        links,
+    )
+    .unwrap();
+    engine.open("/").unwrap();
+    let mut previous = None;
+    let mut update = |engine: &mut CoreEngine| {
+        let (rev, next) = engine
+            .take_revision_with_display(previous.as_ref())
+            .unwrap()
+            .expect("a hidden audio change must reach the presenter");
+        assert_eq!(
+            engine.acknowledge(Acknowledgement {
+                session: rev.header.session,
+                generation: rev.header.generation,
+                revision: rev.header.revision,
+            }),
+            Verdict::Accepted
+        );
+        assert_eq!(next.audio.len(), 1);
+        let track = next.audio.values().next().unwrap().clone();
+        previous = Some(next);
+        track
+    };
+    let first = update(&mut engine);
+    assert!(first.paused);
+    assert_eq!(first.source, "first");
+    assert!(engine.dispatch_terminal_key(None, None, "t").unwrap());
+    let playing = update(&mut engine);
+    assert!(!playing.paused);
+    assert!(engine.dispatch_terminal_key(None, None, "n").unwrap());
+    let next = update(&mut engine);
+    assert_eq!(next.source, "next");
+    engine.audio_event(&playing, AudioEvent::Ended).unwrap();
+    let mut retired = next.clone();
+    retired.generation += 1;
+    engine.audio_event(&retired, AudioEvent::Error).unwrap();
+    assert_eq!(
+        engine.slot_by_name("result").and_then(|v| v.as_str()),
+        Some("waiting")
+    );
+    engine.audio_event(&next, AudioEvent::Ended).unwrap();
+    assert_eq!(
+        engine.slot_by_name("result").and_then(|v| v.as_str()),
+        Some("ended")
+    );
+    assert!(update(&mut engine).paused);
+    engine.audio_event(&next, AudioEvent::Error).unwrap();
+    assert_eq!(
+        engine.slot_by_name("result").and_then(|v| v.as_str()),
+        Some("error")
+    );
+}

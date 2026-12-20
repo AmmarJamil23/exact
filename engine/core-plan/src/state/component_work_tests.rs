@@ -312,6 +312,34 @@ component Choice(id: string, choose: action):
 }
 
 #[test]
+#[cfg(not(exact_core_no_std))]
+fn a_bound_chord_only_action_skips_the_keyboard_record() {
+    let source = r#"component App:
+  state last = ""
+  action hear(prefix: string, k: string):
+    last = prefix + k
+  view:
+    column:
+      Pad(id="one", listen=hear("first "))
+      Pad(id="two", listen=hear("second "))
+      text last
+component Pad(id: string, listen: action(string)):
+  view:
+    button "Key" keydown=listen testId=id
+"#;
+    let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
+    assert_eq!(plan.component_uses.len(), 2);
+    let mut live = boot_components(&plan);
+    let target = live.target("two").unwrap();
+    live.dispatch_terminal_key(target, "Control+c", || panic!("unused keyboard record"))
+        .unwrap();
+    assert_eq!(
+        live.slot_by_name("last"),
+        Some(&Value::str("second Control+c"))
+    );
+}
+
+#[test]
 fn an_unnamed_list_keeps_static_names_in_document_order() {
     let names = |s: &Session| {
         let mut names = Vec::new();

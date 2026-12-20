@@ -42,7 +42,7 @@ extension ExactMacAppDelegate {
     if ibex {
         swift.push_str(
             r#"  if let url = Bundle.main.url(forResource: "app", withExtension: "ibc"),
-    let bytes = try? Data(contentsOf: url) { app.pinBytecode(bytes) }
+    let bytes = try? Data(contentsOf: url, options: .mappedIfSafe) { app.pinBytecode(bytes) }
 "#,
         );
     }

@@ -354,11 +354,21 @@ release window and a virtualized list on the worker.
      Detach eligible leaves even when their parent also retires.
      Keep editors, controls, pinned headers and externally hosted dialogs
      out of the pool. Disable both reuse paths while VoiceOver or Switch
-     Control is active. Session teardown releases all three stacks.
+     Control is active. Session teardown cancels the idle timer and releases
+     all three stacks.
+   - **After a burst.** Retiring at least 32 nodes or keeping a detached leaf
+     arms one timer per window. Each subsequent commit moves the deadline
+     two seconds ahead. If a scroll is live or owes a report, defer another
+     two seconds. Otherwise release the stacks, inactive text images, cached
+     fonts and detached glass backdrops. Direct sessions ask the utility queue
+     to return unused allocator pages. Worker sessions use the pass in §8.
+     Rebuild a session table only when its capacity exceeds both four times
+     its count and 64 slots. At 64 or more retirements, also check the tables
+     during apply with a higher floor of 128 slots.
      The AppKit window test `retired_scene_leaves_reuse_only_clean_views`
      compares fresh and reused pixels, hit tests and accessibility, counts
      allocations across 32-row openings and 40-row scrolls, and tracks
-     1,000 retired boxes through teardown with weak references.
+     1,000 retired boxes through idle trim and teardown with weak references.
    - **Accessibility updates.** A new box reports an enabled group with
      no label, subrole or identifier. Store the role, subrole, label and
      enabled state on the box. Scene updates write these fields without
@@ -421,6 +431,13 @@ release window and a virtualized list on the worker.
      when recycling. The direct and worker keyboard windows inspect the
      AppKit tree before hiding the list, after scrolling it while hidden
      and after restoring it. Only the current rows return, in order.
+   - Paint the scroll viewport in `updateLayer` so the fill extends past
+     short content. Keep native background drawing off so a translucent
+     fill blends with the parent once. Reapplying the same pair of colors
+     schedules no repaint. Removing the paint or recycling the view
+     clears the fill. Both `scroll_actions` windows sample below the row
+     in light and dark appearances, then check that the parent shows
+     through a transparent fill and a half-transparent fill.
    - A rounded scroll area clips at its padding edge. Store the radius
      and four border widths with its mask. The scene can configure the
      mask while the frame is still empty. Fit the path to the placed
@@ -1330,6 +1347,8 @@ A zoom command can change the session bounds before the next scene supplies a ne
 
 At fixed window size, change the split’s left inset without moving the inspector. Its native chain must reflect the split’s new inset while the inspector keeps its own left clearance. Then add top clearance at the split and the session. Convert the session value once and keep the split and pane additions in page points. Check all four clip edges against the actual pane position. The split divider can leave a fraction of a point between the pane and the trailing edge.
 
+In `zoomed_inspector`, measure the scroll limit at 125% zoom with an 880-point window height. Reduce the height to 780 points and scroll one backing pixel past the measured limit. Raise the height to 880 points and return to 780. The clip must stop at the temporary limit and then return within half a backing pixel of the chosen position. On a 2× display one pixel is 0.4 page points.
+
 At 125% zoom, start 2,400 page points down the inspector list. Zoom out to 50%, then return through 75% to 125%. At each stop, show as much of the saved distance as the native clip allows. At 125% the list must return to 2,400. Repeat from 2,100 with additional window, split and pane insets. At 50%, check the last row against the pane’s bottom safe edge. Moving to 600 there must replace the saved distance on return. Moving one backing pixel away from the limit and back selects that limit, even though the final position is unchanged (LLP 1263.001 D1).
 
 Preserve the content frame when the toolbar changes and use it to size new windows. Snap each page and its descendants to the presenting window’s pixel grid. Recompute their edges on a change of grid even when the page origin stays fixed. The native hierarchy keeps window and session insets in window points and reads each embedded view’s own insets from AppKit (LLP 1263.000 D6).
@@ -1364,7 +1383,12 @@ snapping reaches up to one third of the visible length left after
 clip’s current bounds and content insets. Deduct the part of the safe
 area paid by document padding from the visible space on each side.
 The normalized leading edge already accounts for the content inset.
-Leave an axis without targets alone. The worker and main-thread scroll action tests
+Leave an axis without targets alone. Measure the correction at the
+clip view’s current scale. A difference of at most half a backing
+pixel on each axis needs no scroll. At 200% zoom on a 2× display,
+a quarter of a page point moves a full pixel and must settle.
+
+The worker and main-thread scroll action tests
 check separate strips, ties, removed and resized targets, intervals
 wider than the port, changes to spacing and proximity.
 
@@ -1389,6 +1413,8 @@ Keep the same inset policy while an edge reads zero. AppKit can otherwise adjust
 A change from fixed padding to the same length read from a safe edge can change the credit without publishing a scene. On a successful take with no revision, read the clearance of each mounted primary scroll view again. Use the existing navigation binding and skip unchanged contributions. Apply the same rule on the main thread and on a worker (LLP 1250.001 D3). When a direct session accepts changed window insets without a scene, refresh the binding immediately. For a sheet measurement or withdrawal accepted without a scene, refresh the binding for that route alone. Do so after recording the measurement and before an unrelated scroll report can take another turn. Skip duplicate, refused and queued samples. The worker delivers changed sources and amounts together.
 
 The clip view owns the legal bounds. Its resting origin includes negative leading insets. Report and snap in distances from that origin. Translate back on scripted scrolls and snap settlement. Preserve native elastic scrolling and use the clip view’s own constraint when the document shrinks. Read the used padding and its credit together (LLP 1245.000 S3). Preserve the reading position across a document or credit change. While the document pays for clearance, keep the same row through both AppKit layout and the settled credit update. Before resizing the document, save the clip view’s native origin and which edges it touches. AppKit can lay out a new inset before the final clearance arrives. In the middle of the document, shift the saved origin only by the change in leading padding. Resolve attached edges against the new clip range. Check both axes with full and partial credit in `appkit_navigation_scroll_keeps_native_range_and_indicator_clearance`. An indicator change alone must leave the clip position untouched. When the padding on an axis stays fixed and its safe-area credit changes, preserve a pinned end on that axis even if the document grows. Let AppKit control the position during live scrolling. Clamp within the final range.
+
+Measure ordinary edge attachment, axis selection and available wheel travel to within half a backing pixel at the clip view’s effective scale, including page zoom. A deferred list end allows a full physical pixel (LLP 1172.002.001 D3). Check at 50%, 75%, 100%, 125%, 150% and 200% zoom. With a 420 by 320 document in a 300 by 200 pane, add 84 points of right clearance and 34 below. One pixel inside either edge, preserve the position of a plain AppKit scroll view. At the trailing edges, follow the new limits from (120, 120) to (204, 154). When clearance alone gives a nested row one pixel of horizontal travel, keep the first wheel gesture in the row. At the limit, route the next outward gesture to its parent.
 
 For a primary scroll view, apply an authored content inset change with the navigation padding from the same scene. Configuration precedes placement. Withdrawing the old inset before the document grows can leave a temporary zero range. Let the clip keep its old inset until placement supplies the document and the navigation binding supplies the new padding. Resolve each axis once. A change in leading padding shifts the document origin. Without that shift a change in policy preserves distance from rest. Apply secondary ports and indicator-only changes immediately.
 
@@ -1492,6 +1518,8 @@ sources in the plan. The builder compiles the bundle to Ibex3 bytecode,
 puts `app.ibc` beside `plan.bin` and links the VM into the Core archive.
 The compiler stays in the build tool. The delegate pins the plan and
 bytecode together at launch so new windows use the same generation.
+Request a read-only mapping for bundled bytecode and image assets when
+Foundation can safely map the file.
 LLP 1258.002 covers signed updates.
 
 The build reads the pinned tools in `EXACT_TS_TOOLS_DIR` or the shared
@@ -2357,6 +2385,12 @@ used end of the list. Evict from the opposite end until the next bitmap
 fits (LLP 1240.003 D2). Each hit and each eviction takes constant work
 in the number of images. The image test fills a two-image cache, reuses
 one image and checks which survives a third insertion on both paths.
+After a burst, the idle timer trims the cache in the same order to 4 MiB.
+A memory warning trims it immediately to one quarter of its configured limit.
+Critical pressure empties it. Mounted views keep their displayed pixels.
+The AppKit image test touches the oldest of eight 1 MiB entries, then checks
+which four survive idle, which two survive a warning with an 8 MiB limit,
+and that the cache accepts new images after critical pressure.
 
 An `app:/` image names a file the app can replace. Under the user's
 Library, read `data` from `Application Support/<bundle id>/data/` and
@@ -2633,7 +2667,8 @@ Skip labels over 256 UTF-8 bytes and images over 640 KiB. Require a
 second use for images larger than 32 KiB, the average space per slot.
 This keeps a run of unique labels from displacing several smaller images
 per draw. Both caches give a reused image one extra pass before eviction
-and release idle images after 2.5 seconds.
+and release idle images after 2.5 seconds. The window cache can also
+be released by the post-burst timer in D3.
 
 Draw both text tiers in the window’s RGB color space when it supports
 standard-range output. This lets Core Text convert the ink before

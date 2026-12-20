@@ -1254,6 +1254,14 @@ fn reveal_seeks_only_the_addressed_outer_row_and_preserves_loaded_neighbors() {
     settle(&mut s, second, 0.);
     let before = s.window_position(first);
     let folder = Value::str("in/box:1");
+    let prior = s.window_position(second);
+    assert_eq!(
+        s.window_row("feed", &Value::Number(77.), Some(&folder)),
+        Some((second, 77. * 24., 24.))
+    );
+    assert_eq!(s.window_position(second), prior);
+    assert!(s.target("item-1-77").is_none());
+    assert!(s.window_row("feed", &Value::Number(100.), None).is_none());
     let row = s
         .reveal_row("feed", &Value::Number(77.), "end", Some(&folder))
         .unwrap()

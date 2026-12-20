@@ -40,57 +40,86 @@ pub(super) fn simple(s: &str) -> Option<Rgba8> {
     named::named(s).map(|[r, g, b]| Rgba8 { r, g, b, a: 1.0 })
 }
 
-#[inline]
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
+const HEX: [u8; 256] = {
+    let mut t = [0xFF; 256];
+    let mut i = 0;
+    while i < 10 {
+        t[(b'0' + i) as usize] = i;
+        i += 1;
     }
-}
+    let mut j = 0;
+    while j < 6 {
+        t[(b'a' + j) as usize] = 10 + j;
+        t[(b'A' + j) as usize] = 10 + j;
+        j += 1;
+    }
+    t
+};
 
-#[inline]
-fn hex_pair(hi: u8, lo: u8) -> Option<u8> {
-    Some((hex_nibble(hi)? << 4) | hex_nibble(lo)?)
-}
-
-fn hex_color(hex: &str) -> Option<Rgba8> {
-    let b = hex.as_bytes();
-    let (r, g, b, a) = match *b {
-        [r, g, b] => (
-            hex_nibble(r)? * 17,
-            hex_nibble(g)? * 17,
-            hex_nibble(b)? * 17,
-            255,
-        ),
-        [r, g, b, a] => (
-            hex_nibble(r)? * 17,
-            hex_nibble(g)? * 17,
-            hex_nibble(b)? * 17,
-            hex_nibble(a)? * 17,
-        ),
-        [r0, r1, g0, g1, b0, b1] => (hex_pair(r0, r1)?, hex_pair(g0, g1)?, hex_pair(b0, b1)?, 255),
-        [r0, r1, g0, g1, b0, b1, a0, a1] => (
-            hex_pair(r0, r1)?,
-            hex_pair(g0, g1)?,
-            hex_pair(b0, b1)?,
-            hex_pair(a0, a1)?,
-        ),
+pub(super) fn hex_color(hex: &str) -> Option<Rgba8> {
+    fn digits<const N: usize>(bytes: [u8; N]) -> Option<[u8; N]> {
+        let values = bytes.map(|byte| HEX[byte as usize]);
+        (values.iter().fold(0, |bits, n| bits | n) < 16).then_some(values)
+    }
+    let [r, g, b, a] = match *hex.as_bytes() {
+        [r, g, b] => digits([r, g, b, b'f'])?.map(|v| v * 17),
+        [r, g, b, a] => digits([r, g, b, a])?.map(|v| v * 17),
+        [r0, r1, g0, g1, b0, b1, ..] => {
+            let (a0, a1) = match hex.as_bytes()[6..] {
+                [] => (b'f', b'f'),
+                [a0, a1] => (a0, a1),
+                _ => return None,
+            };
+            let d = digits([r0, r1, g0, g1, b0, b1, a0, a1])?;
+            [0, 2, 4, 6].map(|i| (d[i] << 4) | d[i + 1])
+        }
         _ => return None,
     };
     Some(Rgba8 {
         r,
         g,
         b,
-        a: a as f64 / 255.0,
+        a: f64::from(a) / 255.0,
     })
+}
+
+const POW10: [f64; 16] = [
+    1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+];
+
+/// With at most 15 digits both operands of the division are exact in binary64.
+#[inline]
+pub(super) fn css_number(word: &str) -> Option<f64> {
+    let (negative, body) = match word.as_bytes() {
+        [b'-', rest @ ..] => (true, rest),
+        [b'+', rest @ ..] => (false, rest),
+        bytes => (false, bytes),
+    };
+    let mut mantissa = 0u64;
+    let mut digits = 0;
+    let mut point = None;
+    for &b in body {
+        match b {
+            b'0'..=b'9' if digits < 15 => {
+                mantissa = mantissa * 10 + u64::from(b - b'0');
+                digits += 1;
+            }
+            b'.' if point.is_none() => point = Some(digits),
+            _ => return number(word),
+        }
+    }
+    if digits == 0 || point == Some(digits) {
+        return None;
+    }
+    let value = mantissa as f64 / POW10[digits - point.unwrap_or(digits)];
+    Some(if negative { -value } else { value })
 }
 
 /// A component; an angle is in degrees. Only a hue takes an angle (Chrome
 /// drops `rgb(90deg 0 0)`).
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Arg {
+    None,
     Num(f64),
     Pct(f64),
     Angle(f64),
@@ -105,26 +134,25 @@ fn strip_suffix_ascii_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
 }
 
 pub(super) fn component(t: &str) -> Option<Arg> {
-    if t.eq_ignore_ascii_case("none") {
-        return Some(Arg::Num(0.0));
+    let last = *t.as_bytes().last()?;
+    if last == b'%' {
+        return css_number(&t[..t.len() - 1]).map(Arg::Pct);
     }
-    if let Some(p) = t.strip_suffix('%') {
-        return number(p).map(Arg::Pct);
-    }
-    if t.as_bytes().last().is_some_and(u8::is_ascii_alphabetic) {
-        for (unit, per_degree) in [
-            ("deg", 1.0),
-            ("grad", 0.9),
-            ("rad", 180.0 / core::f64::consts::PI),
-            ("turn", 360.0),
-        ] {
-            if let Some(v) = strip_suffix_ascii_ci(t, unit) {
-                return number(v).map(|v| Arg::Angle(v * per_degree));
-            }
+    if last.is_ascii_alphabetic() {
+        if t.len() == 4 && t.eq_ignore_ascii_case("none") {
+            return Some(Arg::None);
         }
-        return None;
+        let (unit, per_degree) = match last | 0x20 {
+            b'g' => ("deg", 1.0),
+            b'd' if t.len() >= 4 && (t.as_bytes()[t.len() - 4] | 0x20) == b'g' => ("grad", 0.9),
+            b'd' => ("rad", 180.0 / core::f64::consts::PI),
+            b'n' => ("turn", 360.0),
+            _ => return None,
+        };
+        let v = strip_suffix_ascii_ci(t, unit)?;
+        return css_number(v).map(|v| Arg::Angle(v * per_degree));
     }
-    number(t).map(Arg::Num)
+    css_number(t).map(Arg::Num)
 }
 
 /// CSS's white space: a space, a tab or a newline, of which `\r` and `\f`
@@ -213,14 +241,20 @@ pub(super) fn args(body: &str) -> Option<([&str; 3], Option<&str>)> {
     Some((channels, alpha))
 }
 
-pub(super) fn alpha_value(t: Option<&str>) -> Option<f64> {
-    let a = match t.map(component) {
-        None => 1.0,
-        Some(Some(Arg::Num(v))) => v,
-        Some(Some(Arg::Pct(p))) => p / 100.0,
+pub(super) fn alpha_arg(t: Option<&str>) -> Option<(f64, bool)> {
+    let (a, missing) = match t.map(component) {
+        None => (1.0, false),
+        Some(Some(Arg::None)) => (0.0, true),
+        Some(Some(Arg::Num(v))) => (v, false),
+        Some(Some(Arg::Pct(p))) => (p / 100.0, false),
         Some(Some(Arg::Angle(_)) | None) => return None,
     };
-    Some(a.clamp(0.0, 1.0))
+    Some((a.clamp(0.0, 1.0), missing))
+}
+
+#[allow(dead_code)]
+pub(super) fn alpha_value(t: Option<&str>) -> Option<f64> {
+    alpha_arg(t).map(|(a, _)| a)
 }
 
 pub(super) fn channel(v: f64) -> u8 {
@@ -235,36 +269,48 @@ pub(super) enum LegacySpace {
 }
 
 /// The 8-bit colour and the colour as written.
+#[allow(dead_code)]
 pub(super) fn function(
     name: &str,
     body: &str,
 ) -> Option<(Rgba8, [f64; 3], [bool; 4], LegacySpace)> {
-    let space = if name.eq_ignore_ascii_case("rgb") || name.eq_ignore_ascii_case("rgba") {
-        LegacySpace::Srgb
-    } else if name.eq_ignore_ascii_case("hsl") || name.eq_ignore_ascii_case("hsla") {
-        LegacySpace::Hsl
-    } else if name.eq_ignore_ascii_case("hwb") {
-        LegacySpace::Hwb
-    } else {
-        return None;
+    function_key(ascii_key(name, &mut [0; 4])?, body)
+}
+
+pub(super) fn function_key(
+    name: &[u8],
+    body: &str,
+) -> Option<(Rgba8, [f64; 3], [bool; 4], LegacySpace)> {
+    let space = match name {
+        b"rgb" | b"rgba" => LegacySpace::Srgb,
+        b"hsl" | b"hsla" => LegacySpace::Hsl,
+        b"hwb" => LegacySpace::Hwb,
+        _ => return None,
     };
     let (parts, alpha, legacy) = args_kind(body)?;
-    let [x, y, z] = parts.map(component);
-    let c = [x?, y?, z?];
-    let a = alpha_value(alpha)?;
-    let mut missing = [false; 4];
-    for (i, part) in parts.iter().enumerate() {
-        missing[i] = part.eq_ignore_ascii_case("none");
-    }
-    missing[3] = alpha.is_some_and(|t| t.eq_ignore_ascii_case("none"));
+    let c = [
+        component(parts[0])?,
+        component(parts[1])?,
+        component(parts[2])?,
+    ];
+    let (a, alpha_missing) = alpha_arg(alpha)?;
+    let missing = [
+        matches!(c[0], Arg::None),
+        matches!(c[1], Arg::None),
+        matches!(c[2], Arg::None),
+        alpha_missing,
+    ];
     match space {
         LegacySpace::Srgb => {
             // Legacy syntax: all numbers or all percentages.
-            let pct = c.iter().filter(|x| matches!(x, Arg::Pct(_))).count();
-            if legacy && pct != 0 && pct != 3 {
-                return None;
+            if legacy {
+                let pct = c.iter().filter(|x| matches!(x, Arg::Pct(_))).count();
+                if pct != 0 && pct != 3 {
+                    return None;
+                }
             }
             let v = |x: Arg| match x {
+                Arg::None => Some(0.0),
                 Arg::Num(n) => Some(n.clamp(0.0, 255.0)),
                 Arg::Pct(p) => Some((p * 255.0 / 100.0).clamp(0.0, 255.0)),
                 Arg::Angle(_) => None,
@@ -283,8 +329,10 @@ pub(super) fn function(
             ))
         }
         LegacySpace::Hsl | LegacySpace::Hwb => {
-            let (Arg::Num(h) | Arg::Angle(h)) = c[0] else {
-                return None;
+            let h = match c[0] {
+                Arg::None => 0.0,
+                Arg::Num(h) | Arg::Angle(h) => h,
+                Arg::Pct(_) => return None,
             };
             // hsl() clamps its saturation and lightness to 100%; hwb()'s
             // whiteness and blackness have no upper bound, `hwb()` scaling a
@@ -292,6 +340,7 @@ pub(super) fn function(
             let is_hwb = space == LegacySpace::Hwb;
             let top = if is_hwb { f64::INFINITY } else { 1.0 };
             let frac = |x: Arg| match x {
+                Arg::None => Some(0.0),
                 Arg::Pct(p) => Some((p / 100.0).clamp(0.0, top)),
                 Arg::Num(n) if !legacy => Some((n / 100.0).clamp(0.0, top)),
                 Arg::Num(_) | Arg::Angle(_) => None,
@@ -330,10 +379,10 @@ fn degrees(h: f64) -> f64 {
 }
 
 pub(crate) fn hsl(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
-    let h = degrees(h);
+    let h30 = degrees(h) / 30.0;
+    let a = s * l.min(1.0 - l);
     let f = |n: f64| {
-        let k = (n + h / 30.0) % 12.0;
-        let a = s * l.min(1.0 - l);
+        let k = (n + h30) % 12.0;
         l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)
     };
     (f(0.0), f(8.0), f(4.0))

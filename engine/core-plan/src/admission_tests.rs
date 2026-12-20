@@ -489,3 +489,78 @@ fn orientationlock_requires_its_own_consumer_and_a_wired_host() {
         }
     }
 }
+
+#[test]
+fn seeded_portable_copy_needs_both_the_command_link_and_the_writer() {
+    let plan = contract::compile(
+        r#"component App:
+  action copy:
+    copyText("tea")
+  view:
+    button "Copy" press=copy
+"#,
+    )
+    .unwrap();
+    for linked in [false, true] {
+        for command in [None, DYNAMIC.clipboard] {
+            let links = Links {
+                clipboard: command,
+                ..DYNAMIC.with_clipboard_writer(linked)
+            };
+            let checked = links
+                .admit_on(AdmissionHost::Portable, &plan, |_, _| {})
+                .unwrap();
+            assert_eq!(
+                checked.missing.contains_key("command.copyText"),
+                !(linked && command.is_some()),
+                "linked={linked}, command={}",
+                command.is_some()
+            );
+        }
+    }
+}
+
+#[cfg(feature = "desktop-audio")]
+#[test]
+fn seeded_desktop_audio_requires_its_own_presenter() {
+    let compile = |leaf: &str| {
+        contract::compile(&format!(
+            r#"component App:
+  state paused = true
+  action finish:
+    paused = true
+  action reject(reason: string):
+    paused = true
+  view:
+    column:
+      {leaf}
+"#
+        ))
+        .unwrap()
+    };
+    let audio = r#"audio "track" paused=paused ended=finish error=reject"#;
+    let links = Links {
+        native: Some(&native_tables::NativeTables::DESKTOP_AUDIO),
+        ..DYNAMIC
+    };
+    let admits = |links: Links, leaf| {
+        links
+            .admit_on(AdmissionHost::Portable, &compile(leaf), |_, _| {})
+            .unwrap()
+            .missing
+            .is_empty()
+    };
+    assert!(!admits(DYNAMIC, audio));
+    assert!(admits(links, audio));
+    assert!(admits(links, r#"audio "track""#));
+    for leaf in [
+        &format!("{audio} controls=true"),
+        &format!("{audio} volume=0.5"),
+        &format!("{audio} loop=true"),
+        r#"video "track""#,
+        &audio.replace("audio ", "video "),
+        r#"image "plant.png" error=reject"#,
+    ] {
+        assert!(!admits(links, leaf), "{leaf}");
+    }
+}

@@ -16,6 +16,8 @@ pub mod host;
     any(feature = "reads", feature = "signed-network")
 ))]
 mod http_agent;
+#[cfg(any(test, feature = "script-worker"))]
+mod idle;
 pub mod keymap;
 pub mod keys;
 #[cfg(all(target_os = "linux", feature = "queries"))]
@@ -33,8 +35,12 @@ pub mod remote;
 mod sends;
 #[cfg(target_os = "linux")]
 pub mod wayland;
+#[cfg(feature = "script-worker")]
+pub mod worker;
 
 pub use answer::{Answer, HttpAnswer, Typed};
+#[cfg(feature = "desktop-audio")]
+pub use exact_core_engine::{AudioEvent, AudioTrack};
 pub use frame::{Frame, Picture, Rect};
 pub use host::{After, Calls, Host, Http, Keyboard, Leave, Pictures, Search, TOUCH_SLOP};
 pub use keys::{Held, Key, Keys};

@@ -25,11 +25,15 @@ impl Belt {
         for bucket in self.0.values_mut() {
             bucket.quota = 0;
         }
-        for (size, used) in std::mem::take(&mut transfers.borrowed) {
+        let mut apply_borrowed = |size: usize, used: usize| {
             if used != 0 {
                 let bucket = self.0.get_mut(&size).expect("borrowed bucket");
                 bucket.free.truncate(bucket.free.len() - used);
             }
+        };
+        apply_borrowed(CHUNK, std::mem::take(&mut transfers.borrowed_chunk));
+        for (size, used) in std::mem::take(&mut transfers.borrowed_large) {
+            apply_borrowed(size, used);
         }
         for chunk in &transfers.chunks {
             self.0.entry(chunk.requested).or_default().quota += 3;
@@ -143,7 +147,8 @@ impl PresentSnapshotReadback {
 pub(super) struct Transfers {
     pub chunks: Vec<Chunk>,
     cursor: usize,
-    borrowed: BTreeMap<usize, usize>,
+    borrowed_chunk: usize,
+    borrowed_large: Vec<(usize, usize)>,
     pub indirect_scratch: Vec<Obj<dyn MTLBuffer>>,
     pub indirect_cursor: usize,
     pub reads: Vec<PendingReadback>,
@@ -209,7 +214,18 @@ impl Transfers {
             self.cursor = start + len;
             return Ok((b.buffer.clone(), start));
         }
-        let used = self.borrowed.entry(requested).or_default();
+        let used = if requested == CHUNK {
+            &mut self.borrowed_chunk
+        } else if let Some(slot) = self
+            .borrowed_large
+            .iter_mut()
+            .find(|(s, _)| *s == requested)
+        {
+            &mut slot.1
+        } else {
+            self.borrowed_large.push((requested, 0));
+            &mut self.borrowed_large.last_mut().unwrap().1
+        };
         let buf = device.belt.0.get(&requested).and_then(|bucket| {
             let at = bucket.free.len().checked_sub(*used + 1)?;
             *used += 1;

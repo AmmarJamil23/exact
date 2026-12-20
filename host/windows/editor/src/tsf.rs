@@ -92,6 +92,7 @@ enum Reveal {
 #[derive(PartialEq)]
 pub struct EditTarget {
     revision: u64,
+    service_epoch: u64,
     composition: Option<Range<usize>>,
     selection: Range<usize>,
     style: TS_SELECTIONSTYLE,
@@ -373,29 +374,25 @@ impl Store {
         self.document.borrow().selection()
     }
 
-    /// Text services can move the active end without changing the range
-    /// while a clipboard request or visual movement is outstanding.
+    /// A service can move the caret and put it back before a paste returns.
     pub fn edit_target(&self) -> Option<EditTarget> {
         self.unlocked_target().filter(|t| t.composition.is_none())
     }
 
     fn unlocked_target(&self) -> Option<EditTarget> {
+        self.input_target().filter(|_| self.lock.get() == 0)
+    }
+
+    fn input_target(&self) -> Option<EditTarget> {
         let doc = self.document.try_borrow().ok()?;
-        (self.lock.get() == 0).then(|| self.target_for(&doc))
-    }
-
-    fn input_target(&self) -> EditTarget {
-        self.target_for(&self.document.borrow())
-    }
-
-    fn target_for(&self, doc: &Document) -> EditTarget {
-        EditTarget {
+        Some(EditTarget {
             revision: doc.revision(),
+            service_epoch: self.service_epoch(),
             composition: doc.composition(),
             selection: doc.selection(),
             style: self.style.get(),
             trailing: self.trailing.get(),
-        }
+        })
     }
 
     pub fn submit_target(&self) -> Option<(crate::Field, u64)> {
@@ -500,8 +497,7 @@ impl Store {
         let before = state();
         let result = apply();
         if before != state() {
-            self.service_epoch
-                .set(self.service_epoch.get().wrapping_add(1));
+            self.service_epoch.set(self.service_epoch().wrapping_add(1));
             self.service_paint();
         }
         result
@@ -721,6 +717,31 @@ impl Store {
 
     pub fn insert_breaks(&self, count: u16) -> Result<()> {
         self.insert_repeated('\n', count, Kind::Atomic)
+    }
+
+    #[cfg(feature = "markdown")]
+    pub fn format(&self, format: crate::Format) -> Result<bool> {
+        self.begin_host_action()?;
+        if self.is_read_only() || self.is_composing() {
+            return Ok(false);
+        }
+        let before = self.selection();
+        let Some(edit) = self
+            .markdown()?
+            .and_then(|md| md.format(before.clone(), format))
+        else {
+            return Ok(false);
+        };
+        let mut change = None;
+        self.with_service_history(|| {
+            change = self.replace(edit.at, &edit.text, Kind::Atomic)?;
+            if change.is_some() {
+                self.set_selection(edit.selection, caret())?;
+            }
+            Ok(())
+        })?;
+        self.notify(change, before != self.selection())?;
+        Ok(change.is_some())
     }
 
     fn insert_repeated(&self, ch: char, count: u16, kind: Kind) -> Result<()> {

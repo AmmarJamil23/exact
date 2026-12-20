@@ -416,6 +416,22 @@ fn seeded_probe_settings_stay_in_the_selected_directory() {
 }
 
 #[test]
+#[ignore = "links and launches a routed AppKit release without native chrome"]
+fn routed_home_links_with_the_minimal_session() {
+    let ws = workspace_root();
+    let out = ws.join("target/macos-routed-home");
+    let product = build_app(
+        &ws.join("host/macos/tests/package/routed"),
+        &release_in(out.clone()),
+    )
+    .unwrap();
+    assert!(product.no_std);
+    let probe = run_with_probe(&product.executable, &out.join("home.json"));
+    assert_eq!(probe["window_count"], 1);
+    assert_eq!(probe_texts(&probe), ["Home"]);
+}
+
+#[test]
 #[ignore = "builds Shop and navigates to its AppKit entry control"]
 fn shop_loads_local_modules_in_the_search_tab() {
     shop_search(false);

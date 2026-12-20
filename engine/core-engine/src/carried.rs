@@ -322,12 +322,14 @@ pub(super) fn hatch_payload(
     Some(payload)
 }
 
-/// Parse the wire keyboard record (`chord[\ncode\nrepeat[\nisComposing]]`).
-#[cfg(exact_native)]
-pub(super) fn parse_keyboard_event(payload: &str) -> Option<(String, exact_plan::Value)> {
+/// The terminal supplies a decoded chord. Only the native wire format uses
+/// line feeds to separate the chord from the other fields.
+#[cfg(any(exact_native, not(exact_core_no_std)))]
+pub(super) fn keyboard_event<'a>(
+    chord: &'a str,
+    native: Option<(&str, bool, bool)>,
+) -> (&'a str, exact_plan::Value) {
     use exact_plan::Value;
-    let mut lines = payload.split('\n');
-    let chord = lines.next()?;
     let (mut shift, mut ctrl, mut alt, mut meta) = (false, false, false, false);
     let mut rest = chord;
     while let Some((name, key)) = rest.split_once('+').filter(|(_, key)| !key.is_empty()) {
@@ -340,16 +342,34 @@ pub(super) fn parse_keyboard_event(payload: &str) -> Option<(String, exact_plan:
         }
         rest = key;
     }
-    if rest.is_empty() {
-        return None;
+    if native.is_none() && rest == "Space" {
+        rest = " ";
     }
-    let key = rest.to_owned();
-    let (mut code, mut repeat, mut is_composing) = (String::new(), false, false);
+    let (code, repeat, is_composing) = native.unwrap_or_default();
+    let record = Value::record(vec![
+        Value::str(rest),
+        Value::Bool(shift),
+        Value::Bool(ctrl),
+        Value::Bool(alt),
+        Value::Bool(meta),
+        Value::str(code),
+        Value::Bool(repeat),
+        Value::Bool(is_composing),
+    ]);
+    (rest, record)
+}
+
+/// Parse the wire keyboard record (`chord[\ncode\nrepeat[\nisComposing]]`).
+#[cfg(exact_native)]
+pub(super) fn parse_keyboard_event(payload: &str) -> Option<(String, exact_plan::Value)> {
+    let mut lines = payload.split('\n');
+    let chord = lines.next().filter(|s| !s.is_empty())?;
+    let (mut code, mut repeat, mut is_composing) = ("", false, false);
     if let Some(c) = lines.next() {
         if !c.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return None;
         }
-        code = c.to_owned();
+        code = c;
         let flag = |line: Option<&str>| match line? {
             "true" => Some(true),
             "false" => Some(false),
@@ -363,17 +383,8 @@ pub(super) fn parse_keyboard_event(payload: &str) -> Option<(String, exact_plan:
             return None;
         }
     }
-    let record = Value::record(vec![
-        Value::str(&key),
-        Value::Bool(shift),
-        Value::Bool(ctrl),
-        Value::Bool(alt),
-        Value::Bool(meta),
-        Value::str(&code),
-        Value::Bool(repeat),
-        Value::Bool(is_composing),
-    ]);
-    Some((key, record))
+    let (key, record) = keyboard_event(chord, Some((code, repeat, is_composing)));
+    Some((key.to_owned(), record))
 }
 
 /// Carried material / Liquid Glass / native button-style state (`LLP 1053.000`, `LLP 1069.011`).
@@ -578,12 +589,12 @@ pub(super) fn sanitize_range_value(min: f64, max: f64, step: Option<f64>, value:
     let round = |x: f64| x.round();
     #[cfg(exact_core_no_std)]
     let round = |x: f64| libm::round(x);
+    let tidy = |x: f64| round(x * 1e9) / 1e9;
     let mut snapped = min + floor((clamped - min) / step + 0.5) * step;
-    if snapped > max {
+    if snapped > max && (tidy(snapped) != max || tidy(min) != min || tidy(step) != step) {
         snapped -= step;
     }
-    let tidy = round(snapped * 1e9) / 1e9;
-    tidy.clamp(min, max)
+    tidy(snapped).clamp(min, max)
 }
 
 /// Shared form-control row and authored state for native controls
@@ -950,108 +961,6 @@ pub(super) fn keyframe_anim_row(
     Ok(Some((exact_scene::KeyframeAnim::new(node, flags), wire)))
 }
 
-/// Remove a single `(table, key)` entry from a `Sides` container.
-pub(super) fn remove_table_key(sides: &mut exact_scene::Sides, table: u32, key: u64) {
-    struct RemoveKey<'a>(&'a mut exact_scene::Sides, u32, u64);
-    impl exact_scene::Visit for RemoveKey<'_> {
-        fn side<R: exact_scene::Side>(&mut self) {
-            if R::TABLE as u32 == self.1 {
-                R::of_mut(self.0).remove(&self.2);
-            }
-        }
-    }
-    exact_scene::each_side(&mut RemoveKey(sides, table, key));
-}
-
-/// Merge every row of `src` into `dst`.
-pub(super) fn merge_sides(dst: &mut exact_scene::Sides, src: exact_scene::Sides) {
-    struct Merge<'a>(&'a mut exact_scene::Sides, exact_scene::Sides);
-    impl exact_scene::Visit for Merge<'_> {
-        fn side<R: exact_scene::Side>(&mut self) {
-            let rows = R::of_mut(&mut self.1);
-            if rows.is_empty() {
-                return;
-            }
-            let held = R::of_mut(self.0);
-            if held.is_empty() {
-                *held = core::mem::take(rows);
-            } else {
-                held.extend(core::mem::take(rows));
-            }
-        }
-    }
-    exact_scene::each_side(&mut Merge(dst, src));
-}
-
-/// Diff a single rebuilt node's side rows (`now`) against `held`, recording upserts in `rows`
-/// and removals in `removals`. Drain the scratch rows used by an in-place edit. Structural
-/// changes keep their rebuilt rows to install after validation. Count the tables compared.
-pub(super) fn diff_node_sides(
-    key: u64,
-    keep_order: bool,
-    held: &exact_scene::Sides,
-    now: &mut exact_scene::Sides,
-    drain: bool,
-    rows: &mut exact_scene::Sides,
-    removals: &mut Vec<exact_scene::Removal>,
-) -> u64 {
-    struct Changed<'a> {
-        key: u64,
-        keep_order: bool,
-        held: &'a exact_scene::Sides,
-        now: &'a mut exact_scene::Sides,
-        drain: bool,
-        rows: &'a mut exact_scene::Sides,
-        removals: &'a mut Vec<exact_scene::Removal>,
-        compared: u64,
-    }
-    impl exact_scene::Visit for Changed<'_> {
-        fn side<R: exact_scene::Side>(&mut self) {
-            if !R::BY_NODE {
-                return;
-            }
-            let (held_map, now_map) = (R::of(self.held), R::of_mut(self.now));
-            if held_map.is_empty() && now_map.is_empty() {
-                return;
-            }
-            if self.keep_order && R::TABLE == exact_scene::Table::PaintOrder {
-                if self.drain {
-                    now_map.remove(&self.key);
-                }
-                return;
-            }
-            self.compared += 1;
-            let held = held_map.get(&self.key);
-            let now = if self.drain {
-                now_map.remove(&self.key).map(alloc::borrow::Cow::Owned)
-            } else {
-                now_map.get(&self.key).map(alloc::borrow::Cow::Borrowed)
-            };
-            match (held, now) {
-                (_, Some(row)) if held != Some(row.as_ref()) => {
-                    R::of_mut(self.rows).insert(self.key, row.into_owned());
-                }
-                (Some(_), None) => self
-                    .removals
-                    .push(exact_scene::Removal::new(self.key, R::TABLE as u32)),
-                _ => {}
-            }
-        }
-    }
-    let mut diff = Changed {
-        key,
-        keep_order,
-        held,
-        now,
-        drain,
-        rows,
-        removals,
-        compared: 0,
-    };
-    exact_scene::each_side(&mut diff);
-    diff.compared
-}
-
 #[cfg(all(exact_native, exact_host_appkit))]
 pub(super) fn uses_pointer(uses: &exact_core_plan::Counts) -> bool {
     [
@@ -1391,19 +1300,6 @@ pub(crate) fn progress_valued_state(
         .unwrap_or(1.);
     let fraction = value.unwrap_or(0.).clamp(0., max) / max;
     Ok(Some((f64::from(fraction * 1e6) + 0.5) as u32))
-}
-
-/// Remove every side row keyed by `node`, in each table the scene declares for this target.
-pub(super) fn remove_rows(sides: &mut exact_scene::Sides, node: u32) {
-    struct Remove<'s>(&'s mut exact_scene::Sides, u64);
-    impl exact_scene::Visit for Remove<'_> {
-        fn side<R: exact_scene::Side>(&mut self) {
-            if R::BY_NODE {
-                R::of_mut(self.0).remove(&self.1);
-            }
-        }
-    }
-    exact_scene::each_side(&mut Remove(sides, u64::from(node)));
 }
 
 #[cfg(all(test, exact_native))]

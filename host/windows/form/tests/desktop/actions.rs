@@ -3,6 +3,98 @@ use windows::Win32::UI::Accessibility::*;
 
 const CLIENT: &str = "EXACT_TEST_REVIEW_BUTTON";
 
+#[cfg(feature = "documents")]
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_find_wraps_in_both_directions_without_editing() -> Result<()> {
+    let source = include_str!("../../letter.contract")
+        .replace("textarea value", r#"textarea markup="markdown" value"#)
+        .replace("A walk by the river?", "☕ Tea 🍵 tea.");
+    reflow::run(&source, Trial::Markdown(check_find))
+}
+
+#[cfg(feature = "documents")]
+unsafe fn check_find(window: &Window) -> Result<()> {
+    use windows::Win32::UI::Controls::{chx2, edt1};
+    let note = &window.children().fields[1];
+    window.activate(1);
+    let store = note.store();
+    store.select_span(0..0)?;
+    reflow::press_key(window, note, VK_F, true, false, 1)?;
+    let dialog = GetLastActivePopup(window.hwnd);
+    assert_ne!(dialog, window.hwnd);
+    assert_eq!(GetWindow(dialog, GW_OWNER)?, window.hwnd);
+    SetDlgItemTextW(dialog, edt1 as i32, w!("tea"))?;
+    let button = GetDlgItem(Some(dialog), IDOK.0)?;
+    SendMessageW(button, BM_CLICK, None, None);
+    assert_eq!(store.selection(), 2..5);
+    SendMessageW(dialog, WM_CLOSE, None, None);
+    window.activate(1);
+    for (shift, at) in [(false, 9..12), (false, 2..5), (true, 9..12)] {
+        reflow::press_key(window, note, VK_F3, false, shift, 1)?;
+        assert_eq!(store.selection(), at);
+    }
+    store.select_span(3..3)?;
+    reflow::press_key(window, note, VK_F, true, false, 1)?;
+    let dialog = GetLastActivePopup(window.hwnd);
+    assert_eq!(GetWindow(dialog, GW_OWNER)?, window.hwnd);
+    SetDlgItemTextW(dialog, edt1 as i32, w!("Tea"))?;
+    let case = GetDlgItem(Some(dialog), chx2 as i32)?;
+    SendMessageW(case, BM_CLICK, None, None);
+    let button = GetDlgItem(Some(dialog), IDOK.0)?;
+    SendMessageW(button, BM_CLICK, None, None);
+    assert_eq!(
+        store.selection(),
+        2..5,
+        "wrapped through the starting caret"
+    );
+    SendMessageW(dialog, WM_CLOSE, None, None);
+    assert_eq!(store.value()?, "☕ Tea 🍵 tea.");
+    assert_eq!(store.history_steps(), (false, false));
+    Ok(())
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+#[ignore = "run alone in a signed-in Windows session with TSF"]
+fn seeded_formatting_preserves_selected_text_and_undo() -> Result<()> {
+    let source = include_str!("../../letter.contract")
+        .replace("textarea value", r#"textarea markup="markdown" value"#)
+        .replace("A walk by the river?", r"City 🌳\n\nTea 🍵 now");
+    reflow::run(&source, Trial::Markdown(check_formatting))
+}
+
+#[cfg(feature = "markdown")]
+unsafe fn check_formatting(window: &Window) -> Result<()> {
+    window.activate(1);
+    let note = &window.children().fields[1];
+    let store = note.store();
+    let press = |key| reflow::press_key(window, note, key, true, false, 1);
+    let original = "City 🌳\n\nTea 🍵 now";
+    store.select_span(9..15)?;
+    for (key, marker) in [(VK_B, "**"), (VK_I, "*")] {
+        let styled = format!("City 🌳\n\n{marker}Tea 🍵{marker} now");
+        press(key)?;
+        assert_eq!(store.value()?, styled);
+        assert_eq!(store.selected_text()?, "Tea 🍵");
+        press(VK_Z)?;
+        assert_eq!(store.value()?, original);
+        assert_eq!(store.selection(), 9..15);
+        press(VK_Y)?;
+        assert_eq!(store.value()?, styled);
+        assert_eq!(store.selected_text()?, "Tea 🍵");
+        press(key)?;
+        assert_eq!(store.value()?, original);
+        assert_eq!(store.selection(), 9..15);
+    }
+    store.select_span(19..19)?;
+    press(VK_B)?;
+    assert_eq!(store.selection(), 21..21);
+    store.insert("!")?;
+    assert_eq!(store.value()?, format!("{original}**!**"));
+    Ok(())
+}
+
 #[cfg(all(feature = "gpu-fields", feature = "markdown"))]
 #[test]
 #[ignore = "run alone in a signed-in Windows session with hardware Direct2D"]
@@ -363,6 +455,19 @@ fn seeded_drag_ends_where_the_button_lifts() -> Result<()> {
     reflow::run(&source, Trial::Drag)
 }
 
+// Use two completed UI Automation requests. Neither changes the text.
+unsafe fn reselect_caret(field: &Control) -> Result<()> {
+    let text = text_provider(field)?;
+    let caret = text.GetCaretRange(&mut Default::default())?;
+    let at = field.store().selection();
+    assert!(at.is_empty());
+    text.DocumentRange()?.Select()?;
+    assert!(!field.store().selection().is_empty());
+    caret.Select()?;
+    assert_eq!(field.store().selection(), at);
+    Ok(())
+}
+
 pub(super) unsafe fn check_release(window: &Window, events: &Receiver<Event>) -> Result<()> {
     for (index, field) in window.children().fields.iter().enumerate() {
         window.activate(index);
@@ -394,6 +499,18 @@ pub(super) unsafe fn check_release(window: &Window, events: &Receiver<Event>) ->
         assert_eq!(pointer(WM_LBUTTONUP, green)?, 6..6);
         assert_eq!(shifted(WM_LBUTTONDOWN, red)?, 1..6);
         assert_eq!(pointer(WM_LBUTTONUP, red)?, 1..6);
+
+        assert_eq!(pointer(WM_LBUTTONDOWN, green)?, 6..6);
+        reselect_caret(field)?;
+        assert_eq!(pointer(WM_LBUTTONUP, red)?, 6..6, "resumed an old drag");
+        assert_ne!(GetCapture(), hwnd);
+        field.transfer_with(window, WM_PASTE, |_| {
+            reselect_caret(field)?;
+            Ok(Some("stale".into()))
+        })?;
+        assert_eq!(store.value()?, "red green blue", "accepted an old paste");
+        assert_eq!(store.selection(), 6..6);
+
         assert_eq!(shifted(WM_LBUTTONDOWN, blue)?, 6..12);
         assert_eq!(pointer(WM_MOUSEMOVE, red)?, 1..6);
         assert_eq!(pointer(WM_LBUTTONUP, blue)?, 6..12);
@@ -520,5 +637,29 @@ pub(super) unsafe fn check_split(window: &Window, events: &Receiver<Event>) -> R
         assert_eq!(last.revision, next.revision + 1);
         assert!(next_edit().is_none());
     }
+
+    // Home needs the wrapped rows. A service takes over before the next paint.
+    let note = &window.children().fields[2];
+    let end = 16_384;
+    reflow::press_key(window, note, VK_A, true, false, 1)?;
+    note.transfer_with(window, WM_PASTE, |_| Ok(Some("W".repeat(end))))?;
+    assert_eq!(next_edit().unwrap().replaced, 0..2);
+    assert!(note.store().preparing());
+    reflow::press_key(window, note, VK_HOME, false, false, 1)?;
+    let type_letter = |ch: char| note.handle(window, WM_CHAR, WPARAM(ch as usize), LPARAM(1));
+    type_letter('X')?;
+    assert!(next_edit().is_none());
+    reselect_caret(note)?;
+    settle(note.hwnd)?;
+    assert!(
+        next_edit().is_none(),
+        "typed after the client moved the caret"
+    );
+    assert_eq!(note.store().selection(), end..end);
+    type_letter('Y')?;
+    let fresh = next_edit().unwrap();
+    assert_eq!(fresh.replaced, end..end);
+    assert_eq!(fresh.inserted, "Y");
+    assert!(next_edit().is_none());
     Ok(())
 }

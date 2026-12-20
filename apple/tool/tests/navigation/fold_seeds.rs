@@ -12,8 +12,12 @@ pub const STRIPS: &str = concat!(
 
 pub fn viewport_seeds(
     compile: &dyn Fn(&str, &str, &str) -> PathBuf,
-) -> [(PathBuf, &'static str, bool); 57] {
+) -> [(PathBuf, &'static str, bool); 68] {
     [
+        ("split_bar_origin", "frameY = y.frameY", "frameY = x.frameY", "moving below the bar lost the reader"),
+        ("wrong_bar_move", "abs(released - moved) < scroll.halfPixel", "true", "a partial bar move changed the reader"),
+        ("lost_bar_offset", "shift.y = released", "shift.y = 0", "moving below the bar lost the reader"),
+        ("stationary_list", "moved > 0, ", "", "a fractional inset moved a stationary list"),
         (
             "result_title",
             "shift.y = position.leading.y - after.top",
@@ -190,8 +194,8 @@ pub fn viewport_seeds(
         ),
         (
             "strip_pixel_edge",
-            "let tolerance = scroll.halfPixel",
-            "let tolerance: CGFloat = 0.5",
+            "!left && offset.x >= size.width + inset.right - scroll.bounds.width - tolerance",
+            "!left && offset.x >= size.width + inset.right - scroll.bounds.width - 0.5",
             "sidebar resize expected 21.0 at 22.0",
         ),
         (
@@ -321,14 +325,56 @@ pub fn viewport_seeds(
             "local clearance 34.0 expected 7.0",
         ),
         (
+            "pixel_bar",
+            "lost > scroll.halfPixel",
+            "lost > 0.5",
+            "the returning bar lost a pixel",
+        ),
+        (
+            "pixel_top",
+            "-inset.top + tolerance",
+            "-inset.top + 0.5",
+            "the returning bar lost a pixel",
+        ),
+        (
+            "pixel_bottom",
+            "inset.bottom - height - tolerance",
+            "inset.bottom - height - 0.5",
+            "inspector height 489.0 expected 32.",
+        ),
+        (
+            "pixel_interior",
+            "abs(distance - reader.expected) < tolerance",
+            "abs(distance - reader.expected) <= 0.5",
+            "lost a one-pixel move to 6.",
+        ),
+        (
+            "pixel_end",
+            "reader.expected + tolerance",
+            "reader.expected + 0.5",
+            "lost a one-pixel move to 20.0",
+        ),
+        (
+            "pixel_clamp",
+            "y > limit + tolerance",
+            "y > limit + 0.5",
+            "inspector height 489.0 expected 33.",
+        ),
+        (
+            "pixel_fitting",
+            "limit > tolerance || (saved?.followsEnd",
+            "limit > 0.5 || (saved?.followsEnd",
+            "local clearance 34.0 expected 34.",
+        ),
+        (
             "end_inspector",
-            "limit > 0.5 || (saved?.followsEnd ?? prior.bottom)",
-            "limit > 0.5",
+            "limit > tolerance || (saved?.followsEnd ?? prior.bottom)",
+            "limit > tolerance",
             "local clearance 180.0 expected 166.0",
         ),
         (
             "moved_inspector",
-            "prior.atBottom && distance <= reader.expected + 0.5",
+            "prior.atBottom && distance <= reader.expected + tolerance",
             "prior.atBottom",
             "the sheet overrode a move to the new end",
         ),
@@ -588,7 +634,8 @@ pub fn compile_applier_probe(
     )
     .unwrap();
 
-    let compile = |files: &[&Path], out: &Path| {
+    let compile = |applier: &Path, probe: &Path, out: &Path| {
+        let files = [applier, fold_path, &links_path, &no_test_ids, probe];
         let mut args = vec![
             "--sdk".to_owned(),
             "iphonesimulator".to_owned(),
@@ -633,16 +680,7 @@ pub fn compile_applier_probe(
     };
 
     let base_bin = tmp.join("fold_applier_probe");
-    compile(
-        &[
-            &applier_path,
-            fold_path,
-            &links_path,
-            &no_test_ids,
-            &probe_path,
-        ],
-        &base_bin,
-    );
+    compile(&applier_path, &probe_path, &base_bin);
 
     let mut seeds = Vec::new();
     for (name, old, new, expected) in [
@@ -691,16 +729,7 @@ pub fn compile_applier_probe(
         let seed_path = tmp.join(format!("{name}.swift"));
         fs::write(&seed_path, applier_src.replacen(old, new, 1)).unwrap();
         let out = tmp.join(name);
-        compile(
-            &[
-                &seed_path,
-                fold_path,
-                &links_path,
-                &no_test_ids,
-                &probe_path,
-            ],
-            &out,
-        );
+        compile(&seed_path, &probe_path, &out);
         seeds.push((out, expected, true));
     }
     // Also verify omitting the reversal apply or disabling its animation fails FoldApplierProbe.
@@ -733,16 +762,7 @@ pub fn compile_applier_probe(
         let seed_probe = tmp.join(format!("{name}.swift"));
         fs::write(&seed_probe, probe_src.replacen(old, new, 1)).unwrap();
         let out = tmp.join(name);
-        compile(
-            &[
-                &applier_path,
-                fold_path,
-                &links_path,
-                &no_test_ids,
-                &seed_probe,
-            ],
-            &out,
-        );
+        compile(&applier_path, &seed_probe, &out);
         seeds.push((out, expected, true));
     }
     (base_bin, seeds)

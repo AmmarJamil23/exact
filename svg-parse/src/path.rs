@@ -40,7 +40,7 @@ pub enum Seg {
 
 impl Seg {
     /// Whether every coordinate is a finite number inside ±`range`.
-    fn within(&self, range: f32) -> bool {
+    pub fn within(&self, range: f32) -> bool {
         let inside = |coordinates: &[f32]| coordinates.iter().all(|v| v.abs() <= range);
         match *self {
             Seg::Move(x, y) | Seg::Line(x, y) => inside(&[x, y]),

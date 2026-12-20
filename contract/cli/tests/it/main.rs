@@ -22,6 +22,7 @@ mod build_warnings;
 mod button_migration;
 mod calls;
 mod child_state_lifetime;
+mod class_choice;
 mod clock_timeline;
 mod collection_bounds;
 mod color_scheme;
@@ -38,6 +39,7 @@ mod diagnostics;
 mod disabled_look;
 mod docs;
 mod document;
+mod enum_prop_literals;
 #[path = "../support/core_runner.rs"]
 pub(crate) mod exact_runner;
 mod first;

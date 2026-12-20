@@ -92,9 +92,17 @@ fn archive_recipes(simulator: bool) -> Vec<Vec<String>> {
             flags.extend(["--cfg", "exact_vector_images"]);
         }
         let directory = format!("target/skelios/{catalogue}");
-        for package in packages {
+        for &package in packages {
             let mut args = rust_archive_in(target, &directory, &format!("exact-apple-{package}"));
-            push_rustflags(&mut args, &flags);
+            if catalogue == "rust" && package == "session" {
+                let mut fixed = Vec::new();
+                for cfg in ["exact_core_product", "exact_core_no_std", "exact_text_root"] {
+                    fixed.extend(["--cfg", cfg]);
+                }
+                push_rustflags(&mut args, &fixed);
+            } else {
+                push_rustflags(&mut args, &flags);
+            }
             push_rustflags(&mut args, &["--cfg", "exact_literal_timers"]);
             recipes.push(args);
         }

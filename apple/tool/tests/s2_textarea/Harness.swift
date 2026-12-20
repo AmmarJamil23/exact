@@ -22,6 +22,8 @@ extension ExactSceneNode {
   }
 }
 
+typealias MarkdownTextAreaBase = GrowingTextArea
+
 // The Rust bridge has a separate UTF-16 wire test. This double makes the
 // delegate boundary observable without linking an engine into the probe.
 func exact_mac_markdown(
@@ -36,6 +38,10 @@ func exact_mac_markdown(
     return strdup("{\"replacements\":[[2,2,\"**\"],[5,5,\"**\"]],\"selection\":[4,7]}")
   case ("bold", 1, 5):
     return strdup("{\"replacements\":[[1,1,\"**\"],[5,5,\"**\"]],\"selection\":[3,7]}")
+  case ("newline", 4, 6):
+    return strdup("{\"selection\":[3,3],\"replacements\":[[2,8,\"\\n\"]]}")
+  case ("paragraph", 7, 7):
+    return strdup("{\"selection\":[9,9],\"replacements\":[[7,7,\"\\n\\n\"]]}")
   default: return nil
   }
 }
@@ -163,6 +169,13 @@ final class TestWindow: UIWindow {
 // This probe runs without UIApplication to dispatch target actions.
 private final class ReplyField: UITextField {
   var forwardEdits = false
+  var onFocus: (() -> Void)?
+
+  override func becomeFirstResponder() -> Bool {
+    guard super.becomeFirstResponder() else { return false }
+    onFocus?()
+    return true
+  }
 
   // UIKit can deliver a pending key while the host clears the selection.
   var pendingKey: String?
@@ -701,7 +714,7 @@ struct TextAreaProbeMain {
       area.isEditable == false && area.isUserInteractionEnabled == false,
       "disabled textarea must disable editing and interaction")
 
-    checkMarkdownMenu(host, s, area.frame)
+    checkMarkdownEditor(host, s, area.frame)
 
     let changeArea = SceneTextArea(frame: CGRect(x: 16, y: 220, width: 300, height: 100))
     changeArea.tag = 3
@@ -811,6 +824,65 @@ struct TextAreaProbeMain {
       area.text == "a🌴az" && area.selectedRange == NSRange(location: 1, length: 3),
       "live replacement must preserve the selection over the new text")
     check(host.posts.count == beforeLive + 1, "refused replacements must not post")
+    s.header.revision = 0x1_0000_0004
+    for id: UInt32 in [1, 2] {
+      let field = host.views[id] as! any TextInputView
+      field.textInputText = "a🌊z"
+      func range(_ a: UInt32, _ b: UInt32) -> [(UInt32, UInt32)] {
+        let low = UInt32(truncatingIfNeeded: s.header.revision)
+        return [
+          (67, id), (68, s.nodes[id]!.generation), (69, low), (70, 1), (71, a), (72, b), (73, 0),
+        ]
+      }
+      func send(_ words: [(UInt32, UInt32)]) {
+        _ = apply(words, acknowledged: id == 2)
+      }
+      func current() -> NSRange {
+        let r = field.selectedTextRange!
+        return NSRange(
+          location: field.offset(from: field.beginningOfDocument, to: r.start),
+          length: field.offset(from: r.start, to: r.end))
+      }
+      if id == 1 {
+        single.onFocus = { s.header.revision += 1 }
+        send([(2, id)] + range(1, 3))
+        single.onFocus = nil
+        check(
+          s.header.revision == 0x1_0000_0005 && current().length == 0,
+          "selection followed focus into a newer scene")
+      }
+      let valid = range(1, 3)
+      send([(2, id)] + valid)
+      check(
+        field.isFirstResponder && current() == NSRange(location: 1, length: 2), "UTF16 selection")
+      send(range(3, .max))
+      check(current() == NSRange(location: 3, length: 1), "selection past end")
+      send(range(.max, 2))
+      let caret = NSRange(location: 1, length: 0)
+      check(current() == caret, "reversed selection inside a surrogate")
+      for part in [0, 1, 2, 3, 6] {
+        var wrong = valid
+        wrong[part].1 = part == 0 ? 3 - id : wrong[part].1 + 1
+        send(wrong)
+        check(field.isFirstResponder && current() == caret, "stale or directed selection")
+      }
+      send(Array(valid.dropLast()))
+      send([valid.last!])
+      send(Array(valid.prefix(4)) + [(61, id)] + Array(valid.suffix(3)))
+      check(current() == caret, "partial selection")
+      s.nodes[id]!.flags |= SceneFlag.disabled
+      send(valid)
+      s.nodes[id]!.flags &= ~SceneFlag.disabled
+      s.inertIds.insert(id)
+      send(valid)
+      s.inertIds.remove(id)
+      check(current() == caret && field.textInputText == "a🌊z", "protected selection")
+      field.setMarkedText("仮", selectedRange: NSRange(location: 1, length: 0))
+      let composing = current()
+      send(range(0, 0))
+      check(field.markedTextRange != nil && current() == composing, "selection changed marked text")
+      field.unmarkText()
+    }
     for case let input as TextInputView in host.views.values {
       input.textInputRetireDelegate()
     }
@@ -864,9 +936,9 @@ struct TextAreaProbeMain {
     s.hints[2]!.selection_change = 0
   }
 
-  private static func checkMarkdownMenu(_ host: SessionView, _ s: Snapshot, _ frame: CGRect) {
+  private static func checkMarkdownEditor(_ host: SessionView, _ s: Snapshot, _ frame: CGRect) {
     // Only the current, writable source editor adds formatting to the system menu.
-    let sourceEditor = SceneTextArea(frame: frame)
+    let sourceEditor = MarkdownTextArea(frame: frame)
     sourceEditor.tag = 4
     host.views[4] = sourceEditor
     host.addSubview(sourceEditor)
@@ -915,6 +987,9 @@ struct TextAreaProbeMain {
     check(command.state == .off, "unformatted text marked bold")
     let sender = UIControl()
     let beforeFormat = host.posts.count
+    func shiftReturn() -> UIKeyCommand? {
+      sourceEditor.keyCommands?.first { $0.input == "\r" && $0.modifierFlags == .shift }
+    }
     if #available(iOS 26.0, *) {
       let split = [NSRange(2..<3), NSRange(4..<5)]
       sourceEditor.selectedRanges = split
@@ -922,6 +997,9 @@ struct TextAreaProbeMain {
         sourceEditor.selectedRanges == split && sourceEditor.selectedRange == word,
         "selection did not split")
       check(menu() == nil, "multiple selections gained a format menu")
+      s.hints[4]!.markdown = 2
+      check(shiftReturn() == nil, "a split selection claimed Shift-Return")
+      s.hints[4]!.markdown = 1
       sender.sendAction(command)
       check(sourceEditor.text == originalSource, "stale command formatted an unselected gap")
       sourceEditor.selectedRange = word
@@ -969,9 +1047,58 @@ struct TextAreaProbeMain {
     sourceEditor.setMarkedText("apt", selectedRange: NSRange(0..<3))
     check(sourceEditor.markedTextRange != nil && menu() == nil, "composition gained a format menu")
     sourceEditor.unmarkText()
+    host.textViewDidChangeSelection(sourceEditor)
+    settleComposition(host, 4)
     sourceEditor.selectedRange = word
     sourceEditor.isEditable = false
     check(menu() == nil, "read-only source editor permitted a command")
+    sourceEditor.isEditable = true
+    check(sourceEditor.becomeFirstResponder(), "Markdown editor did not focus")
+
+    func pressReturn(_ expected: String, caret: Int, shift: Bool = false) {
+      let before = host.posts.count
+      if shift {
+        let key = shiftReturn()
+        guard let action = key?.action, key?.wantsPriorityOverSystemBehavior == true,
+          sourceEditor.target(forAction: action, withSender: key) as? UIView === sourceEditor
+        else {
+          check(false, "Shift-Return did not reach the editor")
+          return
+        }
+        // Without UIApplication, invoke the action UIKit chose.
+        _ = sourceEditor.perform(action)
+      } else {
+        sourceEditor.insertText("\n")
+      }
+      check(
+        sourceEditor.text == expected,
+        "Return expected \(expected.debugDescription), got \(sourceEditor.text.debugDescription)")
+      check(
+        sourceEditor.selectedRange == NSRange(location: caret, length: 0), "Return lost its caret")
+      check(
+        host.posts.count == before + 1 && host.posts.last?.0.node == 4
+          && host.posts.last?.1 == expected, "Return must deliver one complete edit")
+    }
+    for (mode, shift): (UInt32, Bool) in [(1, false), (2, false), (2, true), (0, false)] {
+      sourceEditor.text = "🎵 note"
+      sourceEditor.selectedRange = NSRange(location: 7, length: 0)
+      s.hints[4]!.markdown = mode
+      let expected = mode == 2 && !shift ? "🎵 note\n\n" : "🎵 note\n"
+      pressReturn(expected, caret: expected.utf16.count, shift: shift)
+      host.settleFields()
+    }
+
+    s.hints[4]!.markdown = 1
+    sourceEditor.text = "A **🌊** B"
+    sourceEditor.selectedRange = NSRange(4..<6)
+    sourceEditor.undoManager?.removeAllActions()
+    pressReturn("A \n B", caret: 3)
+    sourceEditor.undoManager?.undo()
+    check(sourceEditor.text == "A **🌊** B", "Undo must restore both delimiters")
+    sourceEditor.undoManager?.redo()
+    check(sourceEditor.text == "A \n B", "Redo must remove both delimiters")
+    host.settleFields()
+    check(sourceEditor.resignFirstResponder(), "Markdown editor did not blur")
     sourceEditor.removeFromSuperview()
   }
 

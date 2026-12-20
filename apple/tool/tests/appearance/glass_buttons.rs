@@ -129,6 +129,7 @@ fn clearing_styled_button_drops_update_handler_before_nil_configuration() -> Res
 enum SceneTable: UInt32 { case material = 1, effect = 2, textcolour = 3, slop = 4 }
 enum SceneFlag { static let pressable: UInt32 = 1; static let disabled: UInt32 = 2 }
 typealias SceneButtonBase = UIButton
+typealias SceneControl = UIControl
 struct ExactSceneNode { var node: UInt32; var flags: UInt32 = 0 }
 struct ExactSceneMaterial {
   var node: UInt32; var material: UInt32 = 0; var group: UInt32 = 0; var interactive: UInt32 = 0
@@ -138,6 +139,8 @@ struct ExactSceneMaterial {
 struct ExactSceneEffect { var node: UInt32; var disabled_styled: UInt32 = 0 }
 struct ExactSceneSlop { var top: Float = 0; var left: Float = 0; var bottom: Float = 0; var right: Float = 0 }
 func packedControlColour(_: UInt32, _: UInt32) -> UIColor { .label }
+func suppressLayerActions(_ layer: CALayer) {}
+final class SceneScroll: UIScrollView { weak var host: SessionView? }
 final class Snapshot {
   var nodes: [UInt32: ExactSceneNode] = [:]
   var materials: [UInt32: ExactSceneMaterial] = [:]
@@ -156,8 +159,15 @@ final class SessionView: UIView {
   var views: [UInt32: UIView] = [:]
   var layers: [UInt32: CALayer] = [:]
   func platformFont(_ id: UInt32) -> UIFont { .preferredFont(forTextStyle: .body) }
-  func mount(_ id: UInt32, ordering: Bool, framing: Bool) {}
+  func clip(_ id: UInt32, _ view: UIView) {}
+  func paintChildren(_ id: UInt32, in snapshot: Snapshot) -> [UInt32] { snapshot.children(id) }
+  func mount(
+    _ id: UInt32, ordering: Bool, tail: Bool, framing: Bool,
+    lastView: inout [ObjectIdentifier: UIView], lastLayer: inout [ObjectIdentifier: CALayer]
+  ) {}
 }
+
+func refreshGradient(_ view: UIView) {}
 @main @MainActor struct ClearStyleProbe {
   static func main() {
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 200, height: 80))

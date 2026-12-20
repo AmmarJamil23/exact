@@ -14,6 +14,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(exact_native)', 'cfg(exact
 bench = false
 
 [dependencies]
+exact-js-ibex = { path = "../../js/ibex", optional = true }
 exact-pkg-clipboard = { path = "../../modules/packages/clipboard", optional = true }
 url = { version = "2", optional = true }
 exact-auth-door = { path = "../../auth/door", optional = true }
@@ -101,6 +102,9 @@ serde_json = "1"
 
 # Only Linux desktop builds link GTK (LLP 1231.000).
 [features]
+list-seek = ["exact-core-engine/display-list-seek"]
+shortcut-menu = ["exact-core-engine/shortcut-menu"]
+desktop-audio = ["exact-core-engine/desktop-audio"]
 signed-updates = ["desktop", "exact-linux-api/signed-updates", "facts", "dep:exact-delivery", "dep:serde_json", "rustix/process", "dep:sha2"]
 signed-network = ["signed-updates", "dep:ureq"]
 signed-live = ["signed-updates", "exact-linux-api/signed-live"]
@@ -118,6 +122,7 @@ vulkan-canvas = [
 ]
 drawing-activities = ["commands", "canvas-trial", "activity-queries", "exact-linux-api/drawing-activities"]
 activity-trial = ["activity-queries", "dep:contract", "exact-linux-api/activity-compiler"]
+copy-output = []
 clipboard = ["providers", "dep:exact-pkg-clipboard"]
 camera = ["providers", "dep:gstreamer", "dep:gstreamer-app"]
 providers = ["desktop", "dep:qrcodegen", "exact-linux-api/providers", "dep:exact-module-door", "dep:exact-module-schema", "dep:serde_json", "exact-core-engine/app-modules"]
@@ -139,7 +144,8 @@ canvas-trial = ["query-clock", "exact-core-engine/canvas-draw"]
 world-provider = ["world-trial"]
 swarm-trial = ["world-trial"]
 plant-trial = ["world-trial"]
-script = ["commands", "exact-linux-api/script"]
+script-worker = ["dep:exact-js-ibex"]
+script = ["commands", "exact-linux-api/script", "script-worker"]
 documents = ["script", "dep:sha2"]
 account = ["exact-linux-api/account", "exact-secrets/linux-service", "dep:url", "origin", "reads", "dep:exact-auth-door", "dep:exact-auth-oauth", "dep:exact-secrets"]
 origin = ["desktop", "dep:exact-store-api", "dep:exact-engine-origin", "dep:exact-origin-start", "dep:exact-origin-state", "dep:exact-partition-writer", "dep:exact-store-file-host", "dep:exact-collection-door", "dep:getrandom"]

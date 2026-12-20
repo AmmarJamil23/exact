@@ -22,7 +22,8 @@ fn request_routes_preserve_the_full_session_from_entry() {
     assert_eq!(scalar.matches(item).count(), 1);
     let button_only = scalar.replace(item, "    item \"/items/:id\" render=request\n");
     let linked = include_str!("../tests/routes/cold-detail-router.contract");
-    for source in [&*button_only, linked] {
+    let depth = linked.replace("stack(nav).length", "depth(nav)");
+    for source in [&*button_only, linked, &depth] {
         let (_temp, mut request) = super::regressions_tests::fixture(source);
         request.development = false;
         let default = build(&request);
@@ -94,7 +95,7 @@ fn routed_publication_selects_path_binding_and_focus_landing() {
 #[test]
 #[ignore = "Chrome process startup is qualified hourly"]
 fn route_shell_builds_one_document_per_pattern() {
-    let source="routes nav\n  home \"/\" render=build\n    item \"/items/:id\"\n  notfound render=build\ncomponent App\n  view\n    column\n      text top(nav).url role=\"heading\" aria-level=3 testId=\"url\"\n      text searchParam(top(nav), \"q\") testId=\"query\"\n      text fragment(top(nav)) testId=\"fragment\"\n      if fragment(top(nav)) == \"heading\"\n        text \"Fragment heading\" role=\"heading\" aria-level=4 testId=\"conditional-heading\"\n      if top(nav).name == \"notfound\"\n        text \"Missing\" testId=\"missing\"\n";
+    let source="routes nav\n  home \"/\" render=build\n    item \"/items/:id\"\n  entry \"/entries/:id\"\n  notfound render=build\ncomponent App\n  view\n    column\n      text top(nav).url role=\"heading\" aria-level=3 testId=\"url\"\n      text searchParam(top(nav), \"q\") testId=\"query\"\n      text `${depth(nav)}` testId=\"depth\"\n      text fragment(top(nav)) testId=\"fragment\"\n      if fragment(top(nav)) == \"heading\"\n        text \"Fragment heading\" role=\"heading\" aria-level=4 testId=\"conditional-heading\"\n      if top(nav).name == \"notfound\"\n        text \"Missing\" testId=\"missing\"\n";
     let (_temp, mut request) = super::regressions_tests::fixture(source);
     request.development = false;
     let manifest = request.app.join("app.json");
@@ -117,12 +118,8 @@ fn route_shell_builds_one_document_per_pattern() {
     assert!(table.contains("/items/:id"));
     let compare = |site: &std::path::Path| {
         Command::new("bun")
-            .args([
-                "test",
-                "web/tests/routes/browser.test.mjs",
-                "--test-name-pattern",
-                "routes shell",
-            ])
+            .args(["test", "web/tests/routes/browser.test.mjs"])
+            .args(["--test-name-pattern", "routes shell"])
             .env("EXACT_ROUTES_SHELL", site)
             .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))
             .output()
@@ -150,6 +147,7 @@ fn route_shell_builds_one_document_per_pattern() {
             "patch(r,view());",
         ),
         ("heading-element", "tag:'h4'", "tag:'div'"),
+        ("depth", "String(visitCount)", "String(1)"),
     ] {
         let mutant = request.out.with_file_name(seed);
         let mut prepared = prepare(&request).unwrap();

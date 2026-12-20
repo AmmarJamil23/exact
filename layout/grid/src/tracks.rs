@@ -1,7 +1,7 @@
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
-use core::ops::Range;
+use core::ops::{Deref, DerefMut, Range};
 use exact_layout::*;
 
 pub(crate) const ONE_FR: i128 = 1 << 43;
@@ -133,6 +133,7 @@ pub(crate) fn counting_breadth(
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Track {
     pub min: Breadth,
     pub max: Breadth,
@@ -412,15 +413,65 @@ struct SpreadEntry {
     preferred: bool,
 }
 
+pub(crate) enum SmallBuf<T, const N: usize> {
+    Inline { data: [T; N], len: usize },
+    Heap(Vec<T>),
+}
+
+impl<T: Copy, const N: usize> SmallBuf<T, N> {
+    pub fn from_elem(elem: T, len: usize) -> Self {
+        if len <= N {
+            Self::Inline {
+                data: [elem; N],
+                len,
+            }
+        } else {
+            Self::Heap(vec![elem; len])
+        }
+    }
+
+    pub fn into_vec(self) -> Vec<T> {
+        match self {
+            Self::Inline { data, len } => data[..len].to_vec(),
+            Self::Heap(data) => data,
+        }
+    }
+}
+
+impl<T, const N: usize> Deref for SmallBuf<T, N> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        match self {
+            Self::Inline { data, len } => &data[..*len],
+            Self::Heap(data) => data,
+        }
+    }
+}
+
+impl<T, const N: usize> DerefMut for SmallBuf<T, N> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        match self {
+            Self::Inline { data, len } => &mut data[..*len],
+            Self::Heap(data) => data,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PlannedTracks {
     vals: Vec<i64>,
     stamp: Vec<u32>,
     dirty: Vec<usize>,
+    entries: Vec<SpreadEntry>,
     gen: u32,
 }
 
 impl PlannedTracks {
+    #[inline]
+    pub fn clear_entries(&mut self) {
+        self.entries.clear();
+    }
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.dirty.is_empty()
@@ -476,7 +527,6 @@ pub(crate) struct Spread {
     first: usize,
     end: usize,
     cursor: usize,
-    entries: Vec<SpreadEntry>,
     stage: IntrinsicStage,
     flexible: bool,
     group: usize,
@@ -513,7 +563,6 @@ impl Spread {
             first: range.start,
             end: range.end,
             cursor: 0,
-            entries: Vec::new(),
             stage,
             flexible,
             group,
@@ -549,7 +598,7 @@ impl Spread {
             SpreadPhase::Scan => {
                 let index = self.first + self.cursor;
                 let track = &tracks[index];
-                self.scan(track);
+                self.scan(track, &mut planned.entries);
                 if !self.stage.grows_base() {
                     // Every track the growth-limit scan visits is counted,
                     // affected or not.
@@ -557,19 +606,19 @@ impl Spread {
                     {
                         budget.layout_work.grid_limit_tracks += 1;
                     }
-                    if self.entries[self.cursor].affected && track.limit.is_none() {
+                    if planned.entries[self.cursor].affected && track.limit.is_none() {
                         planned.or_insert(index, i64::from(track.base.raw()));
                     }
                 }
             }
-            SpreadPhase::Prepare => self.prepare(),
+            SpreadPhase::Prepare => self.prepare(&mut planned.entries),
             SpreadPhase::Distribute => self.distribute(planned),
         }
         self.cursor += 1;
         false
     }
 
-    fn scan(&mut self, track: &Track) {
+    fn scan(&mut self, track: &Track, entries: &mut Vec<SpreadEntry>) {
         let size = self.stage.size(track);
         self.space -= i64::from(size.raw());
         let spanning = self.end - self.first > 1;
@@ -598,7 +647,7 @@ impl Spread {
             self.affected += 1;
             self.factor_sum += weight;
         }
-        self.entries.push(SpreadEntry {
+        entries.push(SpreadEntry {
             size,
             cap,
             beyond,
@@ -610,8 +659,8 @@ impl Spread {
         });
     }
 
-    fn prepare(&mut self) {
-        let entry = &mut self.entries[self.cursor];
+    fn prepare(&mut self, entries: &mut [SpreadEntry]) {
+        let entry = &mut entries[self.cursor];
         let cap = match self.targets {
             Targets::Affected if entry.affected => entry.cap,
             Targets::Other if !entry.affected && !self.flexible => entry.cap,
@@ -621,12 +670,11 @@ impl Spread {
         };
         entry.room = (i64::from(cap.raw()) - i64::from(entry.size.raw()) - entry.increase).max(0);
         if entry.room > 0 {
-            self.next_weight += self.weight_for(self.cursor);
+            self.next_weight += self.weight_for(entry.weight);
         }
     }
 
-    fn weight_for(&self, index: usize) -> i128 {
-        let weight = self.entries[index].weight;
+    fn weight_for(&self, weight: i128) -> i128 {
         if self.flexible && self.factor_sum < ONE_FR {
             weight * self.affected as i128 + ONE_FR - self.factor_sum
         } else {
@@ -635,8 +683,8 @@ impl Spread {
     }
 
     fn distribute(&mut self, planned: &mut PlannedTracks) {
-        let weight = self.weight_for(self.cursor);
-        let entry = &mut self.entries[self.cursor];
+        let entry = &mut planned.entries[self.cursor];
+        let weight = self.weight_for(entry.weight);
         if entry.room == 0 || weight == 0 {
             return;
         }

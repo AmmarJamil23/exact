@@ -98,10 +98,7 @@ pub(super) fn asset_bundle_filename(index: usize) -> String {
     format!("world-{index}.assets")
 }
 
-/// Resolves whether a world package opts into build-owned multi-family asset
-/// packaging (`[package.metadata.exact.world] assets = true`, LLP 1226.001 D3).
-/// Worlds without it add zero asset bytes.
-pub(super) fn world_requires_assets(crate_dir: &Path, package: &str) -> Result<bool> {
+fn read_world_manifest(crate_dir: &Path, package: &str) -> Result<toml::Value> {
     let manifest_path = crate_dir.join("Cargo.toml");
     let text = fs::read_to_string(&manifest_path).map_err(|e| {
         format!(
@@ -109,12 +106,20 @@ pub(super) fn world_requires_assets(crate_dir: &Path, package: &str) -> Result<b
             manifest_path.display()
         )
     })?;
-    let doc: toml::Value = toml::from_str(&text).map_err(|e| {
+    toml::from_str(&text).map_err(|e| {
         format!(
             "cannot parse world manifest {} for {package}: {e}",
             manifest_path.display()
         )
-    })?;
+        .into()
+    })
+}
+
+/// Resolves whether a world package opts into build-owned multi-family asset
+/// packaging (`[package.metadata.exact.world] assets = true`, LLP 1226.001 D3).
+/// Worlds without it add zero asset bytes.
+pub(super) fn world_requires_assets(crate_dir: &Path, package: &str) -> Result<bool> {
+    let doc = read_world_manifest(crate_dir, package)?;
     let flag = doc
         .get("package")
         .and_then(|p| p.get("metadata"))
@@ -150,7 +155,7 @@ pub(super) fn merged_encoded_rustflags(
     rustflags_env: Option<&str>,
     extra: &[&str],
 ) -> String {
-    const SEP: char = '\u{1f}';
+    const SEP: &str = "\u{1f}";
     let mut parts: Vec<&str> = Vec::new();
     if let Some(encoded) = encoded_env.filter(|s| !s.is_empty()) {
         parts.extend(encoded.split(SEP).filter(|s| !s.is_empty()));
@@ -158,7 +163,7 @@ pub(super) fn merged_encoded_rustflags(
         parts.extend(plain.split_ascii_whitespace());
     }
     parts.extend(extra.iter().copied().filter(|s| !s.is_empty()));
-    parts.join(&SEP.to_string())
+    parts.join(SEP)
 }
 
 /// Resolves whether a world package requires two-phase Metal shader baking (`Baked`)
@@ -168,19 +173,7 @@ pub(super) fn resolve_renderer_policy(
     crate_dir: &Path,
     package: &str,
 ) -> Result<WorldRendererPolicy> {
-    let manifest_path = crate_dir.join("Cargo.toml");
-    let text = fs::read_to_string(&manifest_path).map_err(|e| {
-        format!(
-            "cannot read world manifest {} for {package}: {e}",
-            manifest_path.display()
-        )
-    })?;
-    let doc: toml::Value = toml::from_str(&text).map_err(|e| {
-        format!(
-            "cannot parse world manifest {} for {package}: {e}",
-            manifest_path.display()
-        )
-    })?;
+    let doc = read_world_manifest(crate_dir, package)?;
 
     let has_bake_example = crate_dir.join("examples/bake_shaders.rs").is_file()
         || doc
@@ -360,6 +353,14 @@ pub(super) fn audit_archive_symbols(nm_output: &str) -> Result<usize> {
             continue;
         }
         parsed_count += 1;
+        if forbidden.len() >= 8 {
+            continue;
+        }
+        // Every entry in FORBIDDEN_SYMBOL_PATTERNS contains one of these three anchors.
+        if !(symbol.contains("naga") || symbol.contains("development") || symbol.contains("driver"))
+        {
+            continue;
+        }
         if is_v12_delivery_guard(symbol) {
             continue;
         }
@@ -377,7 +378,6 @@ pub(super) fn audit_archive_symbols(nm_output: &str) -> Result<usize> {
         );
     }
     if !forbidden.is_empty() {
-        forbidden.truncate(8);
         return Err(format!(
             "pre-link world archive contains forbidden symbols (LLP 1225.002 D2): {}",
             forbidden.join("; ")
@@ -389,21 +389,50 @@ pub(super) fn audit_archive_symbols(nm_output: &str) -> Result<usize> {
 
 fn extract_nm_symbol(line: &str) -> &str {
     // Handle `0000000000001234 t exact_game_core::development::event` (preserving spaces inside demangled Rust symbols).
-    let mut parts = line.splitn(2, char::is_whitespace);
-    let first = parts.next().unwrap_or("");
-    if let Some(rest1) = parts.next() {
-        let rest1 = rest1.trim_start();
-        if first.chars().all(|c| c.is_ascii_hexdigit()) {
-            let mut rest_parts = rest1.splitn(2, char::is_whitespace);
-            let ty = rest_parts.next().unwrap_or("");
-            if ty.len() == 1 && ty.as_bytes()[0].is_ascii_alphabetic() {
-                return rest_parts.next().unwrap_or("").trim_start();
-            }
-        } else if first.len() == 1 && first.as_bytes()[0].is_ascii_alphabetic() {
-            return rest1;
+    let bytes = line.as_bytes();
+    let Some(ws1) = bytes.iter().position(u8::is_ascii_whitespace) else {
+        return line;
+    };
+    let first = &line[..ws1];
+    let rest1 = line[ws1..].trim_ascii_start();
+    if first.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let rbytes = rest1.as_bytes();
+        if rbytes.len() >= 2 && rbytes[0].is_ascii_alphabetic() && rbytes[1].is_ascii_whitespace() {
+            return rest1[1..].trim_ascii_start();
         }
+    } else if first.len() == 1 && first.as_bytes()[0].is_ascii_alphabetic() {
+        return rest1;
     }
     line
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let n = needle.len();
+    if n == 0 {
+        return Some(0);
+    }
+    if n > haystack.len() {
+        return None;
+    }
+    if n == 1 {
+        return haystack.iter().position(|&b| b == needle[0]);
+    }
+    let last = n - 1;
+    let last_byte = needle[last];
+    let mut shift = [n; 256];
+    for (i, &b) in needle[..last].iter().enumerate() {
+        shift[b as usize] = last - i;
+    }
+    let mut i = 0;
+    let limit = haystack.len() - n;
+    while i <= limit {
+        let tail = haystack[i + last];
+        if tail == last_byte && haystack[i..i + last] == needle[..last] {
+            return Some(i);
+        }
+        i += shift[tail as usize];
+    }
+    None
 }
 
 /// Finds all exact byte ranges of verified embedded `.shaders` blobs inside an
@@ -417,10 +446,7 @@ pub(super) fn find_embedded_ranges(haystack: &[u8], blobs: &[Vec<u8>]) -> Vec<Ra
         }
         let mut start = 0;
         while start + blob.len() <= haystack.len() {
-            if let Some(rel) = haystack[start..]
-                .windows(blob.len())
-                .position(|w| w == blob.as_slice())
-            {
+            if let Some(rel) = find_bytes(&haystack[start..], blob) {
                 let abs = start + rel;
                 ranges.push(abs..abs + blob.len());
                 start = abs + blob.len();
@@ -432,12 +458,6 @@ pub(super) fn find_embedded_ranges(haystack: &[u8], blobs: &[Vec<u8>]) -> Vec<Ra
     ranges
 }
 
-fn overlaps_any(range: Range<usize>, excluded: &[Range<usize>]) -> bool {
-    excluded
-        .iter()
-        .any(|ex| range.start < ex.end && ex.start < range.end)
-}
-
 /// Scans compiled object/archive bytes (excluding verified embedded `.shaders`
 /// byte ranges) for raw WGSL markers and `LLP 1183.012` development command
 /// markers (LLP 1225.002 D2).
@@ -446,52 +466,64 @@ pub(super) fn audit_object_bytes(
     excluded_ranges: &[Range<usize>],
     dev_markers: &[&str],
 ) -> Result<()> {
-    for marker in FORBIDDEN_WGSL_MARKERS {
-        let mut offset = 0;
-        while offset + marker.len() <= bytes.len() {
-            if let Some(rel) = bytes[offset..]
-                .windows(marker.len())
-                .position(|w| w == marker)
-            {
-                let abs = offset + rel;
-                let hit = abs..abs + marker.len();
-                if !overlaps_any(hit, excluded_ranges) {
-                    return Err(format!(
-                        "release world object contains raw WGSL marker {:?} at byte offset {abs} (LLP 1225.002 D2)",
-                        String::from_utf8_lossy(marker)
-                    )
-                    .into());
-                }
-                offset = abs + 1;
-            } else {
-                break;
-            }
+    let wgsl_len = FORBIDDEN_WGSL_MARKERS.len();
+    let mut head = [u32::MAX; 256];
+    let mut next = vec![u32::MAX; wgsl_len + dev_markers.len()];
+    let mut needles: Vec<&[u8]> = Vec::with_capacity(next.len());
+    needles.extend_from_slice(&FORBIDDEN_WGSL_MARKERS);
+    needles.extend(dev_markers.iter().map(|m| m.as_bytes()));
+    for (p, needle) in needles.iter().enumerate().rev() {
+        if let Some(&first) = needle.first() {
+            next[p] = head[first as usize];
+            head[first as usize] = p as u32;
         }
     }
-    for marker in dev_markers {
-        let needle = marker.as_bytes();
-        if needle.is_empty() {
-            continue;
-        }
-        let mut offset = 0;
-        while offset + needle.len() <= bytes.len() {
-            if let Some(rel) = bytes[offset..]
-                .windows(needle.len())
-                .position(|w| w == needle)
-            {
-                let abs = offset + rel;
-                let hit = abs..abs + needle.len();
-                if !overlaps_any(hit, excluded_ranges) {
-                    return Err(format!(
-                        "release world object contains development command marker {marker:?} at byte offset {abs} (LLP 1225.002 D2)"
-                    )
-                    .into());
+    let mut sorted: Vec<Range<usize>> = excluded_ranges
+        .iter()
+        .filter(|r| r.start <= r.end && r.start < bytes.len())
+        .map(|r| r.start..r.end.min(bytes.len()))
+        .collect();
+    sorted.sort_unstable_by_key(|r| (r.start, r.end));
+    sorted.push(bytes.len()..bytes.len());
+    let mut best: Option<(usize, usize)> = None;
+    let mut gap_start = 0usize;
+    'gaps: for ex in sorted {
+        if gap_start < ex.start {
+            let gap = &bytes[gap_start..ex.start];
+            for (i, &b) in gap.iter().enumerate() {
+                let mut idx = head[b as usize];
+                let limit = best.map_or(usize::MAX, |(p, _)| p);
+                while idx != u32::MAX {
+                    let p = idx as usize;
+                    if p >= limit {
+                        break;
+                    }
+                    if gap[i..].starts_with(needles[p]) {
+                        best = Some((p, gap_start + i));
+                        if p == 0 {
+                            break 'gaps;
+                        }
+                        break;
+                    }
+                    idx = next[p];
                 }
-                offset = abs + 1;
-            } else {
-                break;
             }
         }
+        gap_start = gap_start.max(ex.end);
+    }
+    if let Some((prio, abs)) = best {
+        let msg = if prio < wgsl_len {
+            format!(
+                "release world object contains raw WGSL marker {:?} at byte offset {abs} (LLP 1225.002 D2)",
+                String::from_utf8_lossy(FORBIDDEN_WGSL_MARKERS[prio])
+            )
+        } else {
+            format!(
+                "release world object contains development command marker {:?} at byte offset {abs} (LLP 1225.002 D2)",
+                dev_markers[prio - wgsl_len]
+            )
+        };
+        return Err(msg.into());
     }
     Ok(())
 }

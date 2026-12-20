@@ -459,6 +459,41 @@ const SEEDS: &[(&str, &str, &str)] = &[
         "host_session::crash_marker_slot_outlives_its_session_and_follows_its_arming",
         "a retained slot writes after its session is gone",
     ),
+    (
+        "seeded_host_streams_published_metadata_strictly",
+        "host_session::streamed_updates_accept_a_root_rotation_the_store_already_holds",
+        "an interrupted update must resume past its accepted root",
+    ),
+    (
+        "seeded_host_bundles_published_metadata_strictly",
+        "host_session::bundled_updates_accept_a_root_rotation_the_store_already_holds",
+        "a release after the rotation must install",
+    ),
+    (
+        "seeded_skips_roots_only_after_a_rotation",
+        "store::tests::one_published_root_chain_serves_every_install_that_holds_one_of_its_roots",
+        "3 served [2 3]: expected ok",
+    ),
+    (
+        "seeded_finds_the_held_root_by_version",
+        "store::tests::one_published_root_chain_serves_every_install_that_holds_one_of_its_roots",
+        "3 served [3e 4]: expected VersionJump",
+    ),
+    (
+        "seeded_skips_earlier_roots_of_any_version",
+        "store::tests::one_published_root_chain_serves_every_install_that_holds_one_of_its_roots",
+        "3 served [1 3 4]: expected VersionJump",
+    ),
+    (
+        "seeded_skips_earlier_roots_of_any_owner",
+        "store::tests::one_published_root_chain_serves_every_install_that_holds_one_of_its_roots",
+        "3 served [2d 3 4]: expected DomainMismatch",
+    ),
+    (
+        "seeded_skips_unparsed_earlier_roots",
+        "store::tests::one_published_root_chain_serves_every_install_that_holds_one_of_its_roots",
+        "3 served [garbage 3 4]: expected Malformed",
+    ),
 ];
 
 fn apply(root: &Path, patch: &Path, flags: &[&str]) -> Result<(), String> {

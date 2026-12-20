@@ -1129,7 +1129,8 @@ public func exactUIKitGroupedInsets(
             }
             out.push_str(
                 "}\n\
-                 @MainActor @inline(__always) func observedKeyboardOverlap(_ host: UIView) -> CGRect? { KeyboardHost.overlapRect(in: host) }\n",
+                 @MainActor @inline(__always) func observedKeyboardOverlap(_ host: UIView) -> CGRect? { KeyboardHost.overlapRect(in: host) }\n\
+                 @MainActor @inline(__always) func animatingKeyboardResize(_ view: SessionView) -> Bool { KeyboardHost.animatingResize(view) }\n",
             );
         }
     }
@@ -1174,6 +1175,9 @@ pub(crate) fn attach_effect_hosts(
     }
     if reloadable || exact_core_link::plan_uses_border_patterns(plan) {
         sources.push(crate::root().join(BORDER_PATTERNS));
+    }
+    if !canvas && (reloadable || exact_core_link::plan_paints_accent(plan)) {
+        sources.push(crate::root().join("apple/accent/AccentPaint.swift"));
     }
     let box_shadow = !canvas && (reloadable || exact_core_link::plan_uses_box_shadow(plan));
     let transform = !canvas && (reloadable || uses_transform);

@@ -488,7 +488,10 @@ fn compute(
                 | "font-size" | "font-weight" | "line-height" | "float" | "clear"
                 | "text-align" | "background" | "background-color" | "color" | "outline"
                 | "outline-offset" | "unicode-bidi" | "z-index" => continue,
-                "contain" | "contain-intrinsic-width" | "contain-intrinsic-height" => {
+                "visibility"
+                | "contain"
+                | "contain-intrinsic-width"
+                | "contain-intrinsic-height" => {
                     reading_extras.push_str(&format!("{name}:{value};"));
                     continue;
                 }
@@ -980,7 +983,12 @@ pub fn convert_with_overrides(
     let mut independent_text = controls::prepare(doc, &styles, &mut computed, generated)?;
     flex_percentages::prepare(doc, &styles, &computed, &mut independent_text)?;
     independent_text.extend(containment::labels(doc, &styles, &computed, &before_boxes)?);
-    if formatted.lines.is_empty() {
+    if let Some(labels) = flow::scroll_labels(doc, &styles, &computed, generated) {
+        independent_text.extend(labels);
+    } else if doc.elements.iter().any(|node| node.name == "em") {
+        // The browser supplies the italic face. Its advances must be unobserved.
+        return Err("element em".into());
+    } else if formatted.lines.is_empty() {
         independent_text.extend(flow::labels(doc, &styles, &computed, generated)?);
     } else {
         independent_text.extend(formatted.labels);

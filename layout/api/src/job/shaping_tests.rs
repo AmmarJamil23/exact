@@ -86,3 +86,26 @@ fn a_transactional_burst_trims_idle_work_after_commit_or_rollback() {
         assert!(job.state.spare_work.as_ref().unwrap().stack.capacity() <= 16);
     }
 }
+
+#[test]
+fn moderate_burst_collapse_above_persistent_baseline_still_trims() {
+    let mut state = JobState::default();
+    let arena = state.arena.clone();
+    for i in 0..600u32 {
+        state.caches.cache_for(
+            &arena,
+            NodeKey {
+                index: i,
+                generation: 0,
+            },
+        );
+    }
+    state.caches_peak = 900;
+    state.shaping = Some(Box::new(ShapeTables::default()));
+    let mut work = Box::<Work>::default();
+    work.stack.reserve(128);
+    state.recycle_work(work);
+    assert!(state.shaping.is_none());
+    assert!(state.spare_work.as_ref().unwrap().stack.capacity() <= 16);
+    assert_eq!(state.caches_peak, 600);
+}

@@ -629,7 +629,8 @@ impl MetalDevice {
         .with_compute_limits(self.max_threads_per_threadgroup, self.max_total_threads)
     }
     fn preflight(&self, frame: &Frame) -> Result<FrameScan, Refusal> {
-        let mut presented = std::collections::BTreeSet::new();
+        let mut presented_first = None;
+        let mut presented_more = Vec::new();
         let mut textures = BTreeMap::new();
         let capabilities = self.capabilities();
         let mut scan = FrameScan::default();
@@ -760,7 +761,18 @@ impl MetalDevice {
                 }
                 Command::Present { target } => {
                     if let PresentTarget::Surface { surface, texture } = target {
-                        if !presented.insert(surface) {
+                        let duplicate = if presented_first == Some(*surface)
+                            || presented_more.contains(surface)
+                        {
+                            true
+                        } else if presented_first.is_none() {
+                            presented_first = Some(*surface);
+                            false
+                        } else {
+                            presented_more.push(*surface);
+                            false
+                        };
+                        if duplicate {
                             return Err(Refusal {
                                 command_index: i as u32,
                                 reason: "surface presented twice; fix: present once per frame"
@@ -1059,20 +1071,26 @@ impl MetalDevice {
             if f.serial > completed {
                 break;
             }
-            let reads = f
-                .transfers
-                .reads
-                .iter()
-                .map(|read| read.finish())
-                .collect::<Result<Vec<_>, _>>()?;
+            let base = self.replies.len();
+            let generation = self.table.generation;
+            for read in &f.transfers.reads {
+                match read.finish() {
+                    Ok(body) => self.replies.push(Reply {
+                        submission: id,
+                        generation,
+                        body,
+                    }),
+                    Err(err) => {
+                        self.replies.truncate(base);
+                        return Err(err);
+                    }
+                }
+            }
             #[cfg(exact_world_snapshot)]
             for snap in &f.transfers.present_snapshots {
                 snap.finish();
             }
             let flight = self.flight.pop_front().unwrap();
-            for read in reads {
-                self.reply(id, read);
-            }
             if let (Some(ts), Some(sub)) = (&mut self.timestamps, flight.transfers.timestamps) {
                 for body in ts.finish(&self.raw, sub) {
                     #[cfg(all(

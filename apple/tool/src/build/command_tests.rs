@@ -52,7 +52,7 @@ fn command_sources(plan: &Plan) -> Vec<PathBuf> {
 }
 
 #[test]
-fn seeded_capture_keys_select_both_editor_commands_in_order() {
+fn seeded_capture_keys_select_editor_commands_in_order() {
     let plan = contract::compile(
         r#"component App:
   state text = "Draft"
@@ -62,6 +62,7 @@ fn seeded_capture_keys_select_both_editor_commands_in_order() {
     if key=="f":
       selectText("query")
       setRangeText("query", "New")
+      setSelectionRange("query", 1, 2)
   view:
     column keycapture=find:
       input id="query" aria-label="Search" value=text input=edit
@@ -74,6 +75,7 @@ fn seeded_capture_keys_select_both_editor_commands_in_order() {
         "apple/selection/TextReplacement.swift",
         "apple/swift/ReplaceText.swift",
         "apple/swift/SelectEditorText.swift",
+        "apple/swift/FieldRangeUIKit.swift",
     ];
     assert_eq!(
         command_sources(&plan),
@@ -93,6 +95,10 @@ fn seeded_editor_commands_need_a_field_even_when_a_button_sends_them() {
     for (command, key) in [
         (r#"selectText("query")"#, "command.selectText"),
         (r#"setRangeText("query", "New")"#, "command.setRangeText"),
+        (
+            r#"setSelectionRange("query", 1, 2)"#,
+            "command.setSelectionRange",
+        ),
     ] {
         let plan = contract::compile(&format!(
             "component App:\n  action find:\n    {command}\n  view:\n    button \"Find\" press=find\n"
@@ -152,6 +158,60 @@ fn range_text_selects_the_apple_editor_and_ordered_drain_only_on_apple() {
             &["TextReplacement.swift", "ReplaceText.swift"],
         );
     }
+}
+
+fn selection_source(direction: &str) -> String {
+    format!(
+        r#"component App:
+  action move:
+    setSelectionRange("query", 1, 3{direction})
+  view:
+    column:
+      textarea id="query" value="Blue" aria-label="Colors"
+      button press=move:
+        text "Move"
+"#
+    )
+}
+
+#[test]
+fn resident_editors_refuse_direction_before_stamping() {
+    let app = tempfile::tempdir().unwrap();
+    std::fs::copy(
+        crate::root().join("apps/hello/app.json"),
+        app.path().join("app.json"),
+    )
+    .unwrap();
+    let preflight = |direction| {
+        std::fs::write(app.path().join("app.contract"), selection_source(direction)).unwrap();
+        super::super::resident::Resident::preflight("range", app.path())
+    };
+    preflight("").unwrap();
+    let error = preflight(r#", "backward""#).unwrap_err().to_string();
+    assert!(error.contains("setSelectionRange"), "{error}");
+}
+
+#[test]
+fn uikit_accepts_only_the_undirected_range() {
+    let simple = contract::compile(&selection_source("")).unwrap();
+    let backward = contract::compile(&selection_source(r#", "backward""#)).unwrap();
+    for host in [AdmissionHost::UIKit, AdmissionHost::AppKit] {
+        let report = exact_core_link::DYNAMIC
+            .admit_on(host, &backward, |_, _| {})
+            .unwrap();
+        assert_eq!(
+            report
+                .missing
+                .contains_key("command.setSelectionRange.direction"),
+            host == AdmissionHost::UIKit
+        );
+        assert!(!report.missing.contains_key("command.setSelectionRange"));
+    }
+    check_editor(
+        &simple,
+        "command.setSelectionRange",
+        &["FieldRangeUIKit.swift"],
+    );
 }
 
 #[test]

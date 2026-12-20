@@ -1,6 +1,4 @@
-//! A product on the incremental core (LLP 1190 C8): the links generated for its plan and
-//! the Apple session's archive built for them, in place of a catalogue archive. The
-//! current engine stays every product's default; this is a second, explicit build.
+//! Select a catalogue session or compile the links for a dedicated product (LLP 1190 C8).
 use super::*;
 
 const FIX: [&str; 7] = [
@@ -48,6 +46,7 @@ pub(super) struct Selected {
     pub(super) module_host: bool,
     pub(super) packages: super::native_views::local::Packages,
     development: bool,
+    text_root: bool,
     own: Option<Own>,
     observed: bool,
     stress_lab: bool,
@@ -155,7 +154,12 @@ pub fn build_app_core_from(options: Options, app: &str, source: &Path) -> Result
     product_for(options, app, source, Own::Core, false)
 }
 
-/// Link a standalone Simulator app under the identity declared in its manifest.
+/// Link an app selected by source path, preserving the identity declared in app.json.
+pub fn build_path(options: Options, app: &str, source: &Path, core: bool) -> Result<Product> {
+    options.link_standalone(app, source, BuildAction::LinkPath { core })
+}
+
+/// Require an explicit identity for a standalone Simulator app.
 pub fn build_simulator_app(app: &str, source: &Path) -> Result<Product> {
     Options::release(true).link_standalone(app, source, BuildAction::LinkSimulatorApp)
 }
@@ -204,7 +208,9 @@ impl Selected {
     pub(super) fn of(action: &BuildAction<'_>) -> Self {
         let (own, observed) = match action {
             BuildAction::ModuleHost(_) => (Some(Own::DynamicCore), false),
-            BuildAction::LinkSimulatorApp => (Some(Own::Core), false),
+            BuildAction::LinkPath { core: true } | BuildAction::LinkSimulatorApp => {
+                (Some(Own::Core), false)
+            }
             BuildAction::LinkOwn(own) => (Some(*own), false),
             BuildAction::LinkObserved(own) => (Some(*own), true),
             _ => (None, false),
@@ -446,6 +452,21 @@ impl Selected {
         self.module_host || self.is_dynamic_core()
     }
 
+    pub(super) fn base_session(&mut self, plan: &exact_plan::Plan) -> &'static str {
+        self.text_root = !self.development
+            && !self.packages.selected()
+            && !self.delivery_check
+            && exact_core_plan::plain_text_root(plan)
+            && plan.populated_tables_mask() & !exact_plan::input::TEXT_ROOT_TABLES == 0;
+        if self.text_root {
+            "session"
+        } else {
+            // Transport exports the general session. Without a request entry
+            // the linker strips the carrier.
+            "transport"
+        }
+    }
+
     pub(super) fn select_plan_updates(&mut self, updates: bool) {
         if let (true, Some(links)) = (updates, &mut self.links) {
             exact_core_link::enable_plan_updates(links);
@@ -489,7 +510,7 @@ impl Selected {
     ) -> Result<()> {
         self.switch_control = exact_core_plan::needs_switch(plan);
         self.grouped_rows = exact_core_plan::presentation::has_grouped_rows(plan);
-        if !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
+        if !self.text_root && !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
             return Ok(());
         }
         if matches!(self.own, Some(Own::Core | Own::Tier2)) {
@@ -566,6 +587,11 @@ impl Selected {
         };
         let image_shims = if images { CORE_IMAGE_SHIMS } else { "" };
         *registry = format!("import UIKit\n{OPENS}\n{entries}{image_shims}");
+        if self.text_root {
+            registry.push_str(
+                "@inline(__always) func fixedTextRoot(_: SessionView) -> Bool { true }\n",
+            );
+        }
         Ok(())
     }
 
@@ -751,7 +777,7 @@ pub fn link_wall_clock(header: &mut String, swift: &mut String, worker: bool, or
 }
 
 /// The directory, under a product's own, that its session archive is built in, and the
-/// cfg that selects the core in it. No catalogue recipe has either.
+/// cfg that selects the core in it. The catalogue shares the cfg for fixed text.
 const DIRECTORY: &str = "rust-core";
 const DIRECTORY_TIER2: &str = "rust-core-tier2";
 const DYNAMIC_DIRECTORY: &str = "rust-core-dynamic";

@@ -148,6 +148,15 @@ impl Selectors {
         self.reads_attributes
     }
 
+    pub fn class_list(&self) -> bool {
+        use scraper::selector::ToCss;
+        static CLASS: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(&format!(r"^\.{IDENT}$")).unwrap());
+        self.parts
+            .iter()
+            .all(|(_, selector, _)| CLASS.is_match(&selector.to_css_string()))
+    }
+
     // In quirks mode Chrome folds ASCII case in ID and class selectors.
     // The checker can append a log before reading the boxes.
     pub fn quirks_safe(&self) -> bool {

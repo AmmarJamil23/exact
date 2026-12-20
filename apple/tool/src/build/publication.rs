@@ -16,7 +16,7 @@ pub(super) fn check_extensions(manifest: &serde_json::Value) -> Result<()> {
     )))
 }
 
-/// Apply the opt-in before linking because the Simulator reads its Keychain
+/// Resolve the ID before linking because the Simulator reads its Keychain
 /// group from the executable even when the bundle has an ad hoc signature.
 pub(super) fn manifest_id(
     action: &BuildAction<'_>,
@@ -24,21 +24,26 @@ pub(super) fn manifest_id(
     options: Options,
 ) -> Result<Option<String>> {
     let bundle = exact_apple_stamp::plist::bundle_id_override(manifest);
-    if !matches!(action, BuildAction::LinkSimulatorApp) {
-        let device_app = !options.simulator
-            && !options.development
-            && matches!(
-                action,
-                BuildAction::Link | BuildAction::LinkOwn(core_product::Own::Core)
-            );
-        return Ok(bundle.filter(|_| device_app).map(str::to_owned));
-    }
-    let id = bundle
-        .or(manifest.json["app"]["id"].as_str())
-        .ok_or("--manifest-id requires an explicit app.id in app.json")?;
-    exact_apple_stamp::plist::validate_bundle_id(id).map_err(|error| error.to_string())?;
+    let declared = bundle.or(manifest.json["app"]["id"].as_str());
+    let id = match (action, declared) {
+        (BuildAction::LinkPath { .. } | BuildAction::LinkSimulatorApp, Some(id)) => id,
+        (BuildAction::LinkSimulatorApp, None) => {
+            return Err(Failure::check(
+                "--manifest-id requires an explicit app.id in app.json",
+            ));
+        }
+        (BuildAction::Link | BuildAction::LinkOwn(core_product::Own::Core), _) => {
+            let device_app = !options.simulator && !options.development;
+            return Ok(bundle.filter(|_| device_app).map(str::to_owned));
+        }
+        _ => return Ok(None),
+    };
+    exact_apple_stamp::plist::validate_bundle_id(id)
+        .map_err(|error| Failure::check(error.message))?;
     if id.contains('_') {
-        return Err("use only letters, digits, periods and hyphens in app.id for Simulator".into());
+        return Err(Failure::check(
+            "use only letters, digits, periods and hyphens in the iOS bundle identifier",
+        ));
     }
     Ok(Some(id.to_owned()))
 }
@@ -54,10 +59,12 @@ pub(super) fn identifier(
     }
     let mut id = format!("org.exact.skeleton.{app}{engine}.{flavor}");
     if let Some(session) = session {
-        id.push_str(&format!(".{session}"));
+        id.push('.');
+        id.push_str(session);
     }
     if let Some(probe) = probe {
-        id.push_str(&format!(".probe.{probe}"));
+        id.push_str(".probe.");
+        id.push_str(probe);
     }
     id
 }
@@ -474,12 +481,45 @@ pub(super) struct MarkerExpectations<'a> {
     pub sites_symbol: &'a str,
 }
 
+fn scan_executable_markers(binary: &[u8]) -> [bool; 5] {
+    const NEEDLES: [&[u8]; 5] = [
+        b"--open-own-url",
+        b"org.exact.launch",
+        b"accessibility automation entry unavailable",
+        b"org.exact.skeleton",
+        b"exact-launch-mark",
+    ];
+    let mut found = [false; 5];
+    let mut remaining = 5u8;
+    for (i, &b) in binary.iter().enumerate() {
+        let check: &[usize] = match b {
+            b'-' => &[0],
+            b'o' => &[1, 3],
+            b'a' => &[2],
+            b'e' => &[4],
+            _ => continue,
+        };
+        let tail = &binary[i..];
+        for &slot in check {
+            if !found[slot] && tail.starts_with(NEEDLES[slot]) {
+                found[slot] = true;
+                remaining -= 1;
+                if remaining == 0 {
+                    return found;
+                }
+            }
+        }
+    }
+    found
+}
+
 pub(super) fn verify_executable_markers(
     index: &crate::selection::SymbolIndex<'_>,
     binary: &[u8],
     expect: MarkerExpectations<'_>,
 ) -> Result<()> {
-    let holds = |text: &str| binary.windows(text.len()).any(|w| w == text.as_bytes());
+    let [has_open_url, has_launch, has_a11y, has_skeleton, has_launch_mark] =
+        scan_executable_markers(binary);
     let sites_linked = if expect.development {
         index.has_c_symbol(expect.sites_symbol)
     } else {
@@ -491,17 +531,9 @@ pub(super) fn verify_executable_markers(
             index.has_c_symbol("exact_host_create"),
             expect.resident,
         ),
-        (
-            "--open-own-url",
-            holds("--open-own-url"),
-            expect.development,
-        ),
+        ("--open-own-url", has_open_url, expect.development),
         ("ownURL", index.has_root("ownURL"), expect.development),
-        (
-            "org.exact.launch",
-            holds("org.exact.launch"),
-            expect.launch_marks,
-        ),
+        ("org.exact.launch", has_launch, expect.launch_marks),
         (
             expect.sites_symbol,
             sites_linked,
@@ -509,7 +541,7 @@ pub(super) fn verify_executable_markers(
         ),
         (
             "accessibility automation entry unavailable",
-            holds("accessibility automation entry unavailable"),
+            has_a11y,
             expect.notes_checks,
         ),
         (
@@ -522,16 +554,8 @@ pub(super) fn verify_executable_markers(
             index.has_root("sceneDidBecomeActive"),
             expect.development,
         ),
-        (
-            "org.exact.skeleton",
-            holds("org.exact.skeleton"),
-            expect.observed,
-        ),
-        (
-            "exact-launch-mark",
-            holds("exact-launch-mark"),
-            expect.own_observed,
-        ),
+        ("org.exact.skeleton", has_skeleton, expect.observed),
+        ("exact-launch-mark", has_launch_mark, expect.own_observed),
         (
             "exact_snapshot_admits_canvas",
             index.has_c_symbol("exact_snapshot_admits_canvas"),

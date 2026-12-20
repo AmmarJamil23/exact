@@ -277,7 +277,11 @@ impl Snapshot {
             self.header = *h;
             return Ok(());
         }
-        let no_node_removals = removal_mask & Header::table_bit(Table::Node as u32) == 0;
+        if cfg!(exact_text_root) && !r.removals.is_empty() {
+            return Err("a fixed text revision cannot remove rows".into());
+        }
+        let no_node_removals =
+            cfg!(exact_text_root) || removal_mask & Header::table_bit(Table::Node as u32) == 0;
         let can_reuse = !whole
             && no_node_removals
             && h.roots as usize == self.roots.len()
@@ -435,7 +439,7 @@ impl Snapshot {
         #[cfg(test)]
         let entry_changes =
             NavigationChanges { keep_empty_top: seed == ApplySeed::KeepEmptyTop, ..entry_changes };
-        let _removed_reads = self.sides.remove_gone(gone);
+        let _removed_reads = if cfg!(exact_text_root) { 0 } else { self.sides.remove_gone(gone) };
         #[cfg(any(test, exact_canvas_measure))]
         {
             touched += _removed_reads;
@@ -446,7 +450,9 @@ impl Snapshot {
             #[cfg(any(test, exact_canvas_measure))]
             &mut touched,
         )?;
-        self.update_navigation(entry_changes);
+        if !cfg!(exact_text_root) {
+            self.update_navigation(entry_changes);
+        }
         // A new generation may reuse the same parent link. Retire its old record in full.
         if !gone.is_empty() {
             self.authored_inert -= self.items.remove_many(gone);

@@ -6,16 +6,12 @@ use super::*;
 use crate::no_std_prelude::*;
 
 type RunSlice = (usize, Range<usize>);
-enum CachedRunSlices {
-    Single(RunSlice),
-    Multi(Vec<RunSlice>),
-}
 
-struct SimpleLtrSlice {
+struct SimpleLtrHeader {
+    runs: Range<usize>,
     ink_end: usize,
     base: u8,
     forced_break: Option<usize>,
-    runs: CachedRunSlices,
 }
 
 impl PreparedCore {
@@ -38,18 +34,10 @@ impl PreparedCore {
     }
 }
 
-impl SimpleLtrSlice {
-    fn as_slices(&self) -> &[RunSlice] {
-        match &self.runs {
-            CachedRunSlices::Single(run) => core::slice::from_ref(run),
-            CachedRunSlices::Multi(runs) => runs,
-        }
-    }
-}
-
 /// Shared predicate proving that `(start, b)` lies in the plain cached LTR or
 /// pure-RTL subset where glyph advances equal `PaintJob` width without shaping
-/// (`P11`, `LLP 1186.004` D2).
+/// (`P11`, `LLP 1186.004` D2), streaming each cached run slice to `visit`.
+#[allow(clippy::too_many_arguments)]
 fn check_simple_ltr(
     p: PreparedRef<'_>,
     start: usize,
@@ -58,7 +46,8 @@ fn check_simple_ltr(
     fit_end: usize,
     b: BreakPoint,
     caps: ShaperCapabilities,
-) -> Option<SimpleLtrSlice> {
+    mut visit: impl FnMut(RunSlice),
+) -> Option<SimpleLtrHeader> {
     let [style] = p.styles.as_slice() else {
         return None;
     };
@@ -113,67 +102,50 @@ fn check_simple_ltr(
     }
     let first_byte = p.flow.byte(first);
     let last_byte = p.flow.byte(ink_end);
-    let check_run = |cache: &CachedRun, seg: Range<usize>| -> Option<Range<usize>> {
-        if cache.run.level.0 != base {
-            return None;
-        }
-        let edges = p.shaping_edges(cache, &seg, false);
-        match cache.line_source(style, seg, p.settings.joining, edges, caps) {
-            LineSource::Cached(indices) => Some(indices),
-            LineSource::Shape(_) => None,
-        }
-    };
-
-    let mut r = p.runs.partition_point(|c| c.run.bytes.end <= first_byte);
+    let start_run = p.runs.partition_point(|c| c.run.bytes.end <= first_byte);
+    let mut r = start_run;
     let mut covered = first_byte;
-    let mut multi = Vec::new();
     while covered < last_byte {
         let cache = p.runs.get(r)?;
         let end = cache.run.bytes.end.min(last_byte);
-        if cache.run.bytes.start.max(first_byte) != covered || end <= covered {
+        if cache.run.level.0 != base
+            || cache.run.bytes.start.max(first_byte) != covered
+            || end <= covered
+        {
             return None;
         }
-        let run = (r, check_run(cache, covered..end)?);
-        if end == last_byte && multi.is_empty() {
-            return Some(SimpleLtrSlice {
-                ink_end,
-                base,
-                forced_break,
-                runs: CachedRunSlices::Single(run),
-            });
-        }
-        multi.push(run);
+        let seg = covered..end;
+        let edges = p.shaping_edges(cache, &seg, false);
+        let LineSource::Cached(indices) =
+            cache.line_source(style, seg, p.settings.joining, edges, caps)
+        else {
+            return None;
+        };
+        visit((r, indices));
         covered = end;
         r += 1;
     }
-    let runs = CachedRunSlices::Multi(multi);
-    Some(SimpleLtrSlice {
+    Some(SimpleLtrHeader {
+        runs: start_run..r,
         ink_end,
         base,
         forced_break,
-        runs,
     })
 }
 
-/// Sums cluster advances across `slices` in logical order matching `PaintJob::place_width`.
-#[inline]
-fn logical_used(p: PreparedRef<'_>, slices: &[RunSlice], origin: f64, rtl: bool) -> f64 {
-    let mut pen = origin;
-    for (r_idx, indices) in slices {
-        let run_glyphs = &p.runs[*r_idx].glyphs[indices.clone()];
-        let clusters = run_glyphs.chunk_by(|a, b| a.cluster == b.cluster);
-        // Sum in logical order while keeping the shaper's glyph order
-        // within each cluster, exactly as the painter does.
-        let add = |cluster: &[Glyph]| {
-            pen += cluster.iter().map(|g| f64::from(g.advance)).sum::<f64>();
-        };
-        if rtl {
-            clusters.rev().for_each(add);
-        } else {
-            clusters.for_each(add);
-        }
+fn add_run_used(p: PreparedRef<'_>, (r_idx, indices): &RunSlice, pen: &mut f64, rtl: bool) {
+    let run_glyphs = &p.runs[*r_idx].glyphs[indices.clone()];
+    let clusters = run_glyphs.chunk_by(|a, b| a.cluster == b.cluster);
+    // Sum in logical order while keeping the shaper's glyph order
+    // within each cluster, exactly as the painter does.
+    let add = |cluster: &[Glyph]| {
+        *pen += cluster.iter().map(|g| f64::from(g.advance)).sum::<f64>();
+    };
+    if rtl {
+        clusters.rev().for_each(add);
+    } else {
+        clusters.for_each(add);
     }
-    pen - origin
 }
 
 /// Zero-alloc exact glyphless line metrics for the proven plain cached LTR and
@@ -191,10 +163,13 @@ pub(in crate::lines) fn simple_ltr_line_range(
     let end = p.flow.index(b.byte());
     let first = p.trim_start_at(start).min(end);
     let fit_end = p.trim_end_at(end).max(first);
-    let slice = check_simple_ltr(p, start, end, first, fit_end, b, caps)?;
-    let slices = slice.as_slices();
-    let (height, baseline) = p.plain_metrics(slices.iter().map(|s| s.0));
-    let used = logical_used(p, slices, origin, slice.base == 1);
+    let mut pen = origin;
+    let rtl = p.base_at(start) == 1;
+    let line = check_simple_ltr(p, start, end, first, fit_end, b, caps, |slice| {
+        add_run_used(p, &slice, &mut pen, rtl);
+    })?;
+    let (height, baseline) = p.plain_metrics(line.runs);
+    let used = pen - origin;
     let range = LineRange::measured(
         &p.flow,
         start..end,
@@ -334,6 +309,9 @@ impl PaintJob {
         if self.lookup_every_cell || self.whole_walk.is_some() {
             return None;
         }
+        let mut inline: [RunSlice; 16] = core::array::from_fn(|_| (0, 0..0));
+        let mut inline_len = 0usize;
+        let mut spill = Vec::new();
         let slice = check_simple_ltr(
             p,
             self.start,
@@ -342,9 +320,17 @@ impl PaintJob {
             self.fit_end,
             self.b,
             shaper.capabilities(),
+            |run| {
+                if let Some(slot) = inline.get_mut(inline_len) {
+                    *slot = run;
+                    inline_len += 1;
+                } else {
+                    spill.push(run);
+                }
+            },
         )?;
-        let slices = slice.as_slices();
-        let total_glyphs: usize = slices.iter().map(|(_, range)| range.len()).sum();
+        let slices = inline[..inline_len].iter().chain(&spill);
+        let total_glyphs: usize = slices.clone().map(|(_, range)| range.len()).sum();
         // The shaper may map even one cell to more than a charge of glyphs.
         if !self.synchronous && total_glyphs > needed as usize * STEPS_PER_CHARGE {
             return None;
@@ -360,15 +346,20 @@ impl PaintJob {
         let style = &p.styles[0];
         let ink_end = slice.ink_end;
         let base = slice.base;
-        let (height, baseline) = p.plain_metrics(slices.iter().map(|(index, _)| *index));
-        let needs_align_offset = match style.text_align {
-            TextAlign::Center | TextAlign::Right => true,
-            TextAlign::End => base == 0,
-            TextAlign::Start | TextAlign::Justify => base == 1,
-            TextAlign::Left => false,
-        };
-        let (aligned, precomputed_used) = if needs_align_offset || base == 1 {
-            let used = logical_used(p, slices, self.origin, base == 1);
+        let (height, baseline) = p.plain_metrics(slice.runs);
+        let direct = base == 0
+            && matches!(
+                style.text_align,
+                TextAlign::Left | TextAlign::Start | TextAlign::Justify
+            );
+        let (aligned, precomputed_used) = if direct {
+            (self.origin, None)
+        } else {
+            let mut end = self.origin;
+            for run in slices.clone() {
+                add_run_used(p, run, &mut end, base == 1);
+            }
+            let used = end - self.origin;
             let spare = self.available - used;
             let spare = if spare < -FIT_ALLOWANCE { 0. } else { spare };
             let aligned = self.origin
@@ -381,8 +372,6 @@ impl PaintJob {
                     _ => 0.,
                 };
             (aligned, Some(used))
-        } else {
-            (self.origin, None)
         };
         let mut glyphs = Vec::with_capacity(total_glyphs);
         let mut pen = aligned;
@@ -391,15 +380,13 @@ impl PaintJob {
             let mut end = p.flow.index(cache.run.bytes.end).min(ink_end);
             let mut clusters = cache.glyphs[indices.clone()]
                 .chunk_by(|a, b| a.cluster == b.cluster)
+                .map(|cluster| (p.flow.index(cluster[0].cluster as usize), cluster))
                 .peekable();
-            while let Some(cluster) = clusters.next() {
-                let start = p.flow.index(cluster[0].cluster as usize);
+            while let Some((start, cluster)) = clusters.next() {
                 // The next source boundary is the next visual cluster in
                 // LTR and the previous one in RTL. Glyph order never changes.
                 let after = if base == 0 {
-                    clusters
-                        .peek()
-                        .map_or(end, |next| p.flow.index(next[0].cluster as usize))
+                    clusters.peek().map_or(end, |next| next.0)
                 } else {
                     core::mem::replace(&mut end, start)
                 };
@@ -421,9 +408,9 @@ impl PaintJob {
             }
         };
         if base == 0 {
-            slices.iter().for_each(draw);
+            slices.for_each(draw);
         } else {
-            slices.iter().rev().for_each(draw);
+            slices.rev().for_each(draw);
         }
         let used = precomputed_used.unwrap_or(pen - self.origin);
         let typed = line_width(used, self.available);

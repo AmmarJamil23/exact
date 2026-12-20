@@ -1,6 +1,6 @@
 use exact_scene::{Entry, Header, Node, Presentation, Removal, Revision, Snapshot, Table, SCHEMA};
 
-const NODES: u32 = 34;
+const NODES: u32 = 50;
 
 fn revision(number: u64) -> Revision {
     let mut r = Revision::default();
@@ -65,7 +65,7 @@ fn incremental_coverage_matches_a_fresh_scene_across_outlets_and_modals() {
         .collect();
     let mut scene = whole(&entries);
 
-    // Nine distinct visits exceed the inline buffer in one update.
+    // Twenty-five distinct visits exceed the inline buffer in one update.
     let mut push = revision(2);
     for id in 26..=NODES {
         push.entries.push(Entry::new(
@@ -102,4 +102,15 @@ fn incremental_coverage_matches_a_fresh_scene_across_outlets_and_modals() {
     }
     check(&mut scene, dismiss, &entries);
     assert!(!scene.inert(25));
+
+    // Cross both size thresholds, then restore the same visits.
+    let mut pop = revision(6);
+    let mut restore = revision(7);
+    restore.entries.extend(entries.drain(2..));
+    for entry in &restore.entries {
+        pop.removals.push(Removal::new(entry.visit, Table::Entry as u32));
+    }
+    check(&mut scene, pop, &entries);
+    entries.extend_from_slice(&restore.entries);
+    check(&mut scene, restore, &entries);
 }

@@ -8,13 +8,15 @@
 
 mod legacy;
 mod mix;
+mod srgb_lut;
 use exact_num::css_f64 as number;
 pub use legacy::Rgba8;
 use legacy::{
-    alpha_value, args, channel, component, hsl, hwb, trim, trim_start, words, Arg, SPACE,
+    alpha_arg, alpha_value, args, component, hsl, hwb, trim, trim_start, words, Arg, SPACE,
 };
 use libm::round;
 pub use mix::{hue_arc, mix, HueMethod, Interpolation, MixSpace};
+use srgb_lut::{SRGB8_ENCODE_STEPS, SRGB8_TO_LINEAR};
 
 /// A space a modern colour names (CSS Color 4 §8–§10; CSS Color HDR).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -146,7 +148,15 @@ pub enum Parsed {
 /// Parse a CSS colour, or `None` when it is not one.
 pub fn parse(input: &str) -> Option<Parsed> {
     let s = trim(input);
-    if let Some((name, body)) = s.strip_suffix(')').and_then(|s| s.split_once('(')) {
+    let b = s.as_bytes();
+    if b.is_empty() {
+        return None;
+    }
+    if b[0] == b'#' {
+        return legacy::hex_color(&s[1..]).map(bytes);
+    }
+    if b[b.len() - 1] == b')' {
+        let (name, body) = s[..b.len() - 1].split_once('(')?;
         // The function name must touch its opening parenthesis (CSS Syntax 3 §4.3.4).
         let space = match legacy::ascii_key(name, &mut [0; 5])? {
             b"lab" => Space::Lab,
@@ -159,8 +169,8 @@ pub fn parse(input: &str) -> Option<Parsed> {
                 let space = Space::from_color_ident(&body[..end])?;
                 return wide_space(space, &body[end..]).map(Parsed::Wide);
             }
-            _ => {
-                let (rgba, c, missing, space) = legacy::function(name, body)?;
+            key => {
+                let (rgba, c, missing, space) = legacy::function_key(key, body)?;
                 let space = match space {
                     legacy::LegacySpace::Srgb => Space::Srgb,
                     legacy::LegacySpace::Hsl => Space::Hsl,
@@ -179,7 +189,7 @@ pub fn parse(input: &str) -> Option<Parsed> {
         };
         return wide_space(space, body).map(Parsed::Wide);
     }
-    if s.eq_ignore_ascii_case("currentcolor") {
+    if b.len() == 12 && s.eq_ignore_ascii_case("currentcolor") {
         return Some(Parsed::Current);
     }
     legacy::simple(s).map(bytes)
@@ -202,10 +212,14 @@ pub fn refusal(input: &str) -> Option<&'static str> {
     const FUNCTIONS: [&str; 10] = [
         "rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color",
     ];
-    if parse(input).is_some() {
+    let trimmed = trim(input);
+    if !trimmed.ends_with(')') || !trimmed.as_bytes().contains(&b'(') {
         return None;
     }
-    let s = trim(input).to_ascii_lowercase();
+    if parse(trimmed).is_some() {
+        return None;
+    }
+    let s = trimmed.to_ascii_lowercase();
     let open = s.find('(')?;
     let name = &s[..open];
     let body = s[open + 1..].strip_suffix(')')?;
@@ -337,6 +351,7 @@ fn wide_space(space: Space, body: &str) -> Option<Wide> {
     for i in 0..3 {
         let hue = polar && i == 2;
         v[i] = match c[i] {
+            Arg::None => 0.0,
             Arg::Num(n) => n,
             Arg::Angle(d) if hue => d,
             Arg::Pct(p) if !hue => p / 100.0 * pct[i],
@@ -352,15 +367,17 @@ fn wide_space(space: Space, body: &str) -> Option<Wide> {
         v[1] = v[1].max(0.0);
         v[2] = v[2].rem_euclid(360.0);
     }
-    let mut missing = [false; 4];
-    for (i, part) in parts.iter().enumerate() {
-        missing[i] = part.eq_ignore_ascii_case("none");
-    }
-    missing[3] = a.is_some_and(|t| t.eq_ignore_ascii_case("none"));
+    let (alpha, alpha_missing) = alpha_arg(a)?;
+    let missing = [
+        matches!(c[0], Arg::None),
+        matches!(c[1], Arg::None),
+        matches!(c[2], Arg::None),
+        alpha_missing,
+    ];
     Some(Wide {
         space,
         c: v,
-        alpha: alpha_value(a)?,
+        alpha,
         missing,
     })
 }
@@ -417,56 +434,52 @@ impl Wide {
     /// Extended linear sRGB, unclipped; HDR reference white (203 cd/m²) is 1.
     pub fn linear_srgb(&self) -> [f64; 3] {
         let v = self.c;
-        let xyz = match self.space {
-            Space::Srgb => return v.map(srgb_to_linear),
-            Space::SrgbLinear => return v,
-            Space::DisplayP3 => mul(&P3_TO_XYZ, v.map(srgb_to_linear)),
-            Space::DisplayP3Linear => mul(&P3_TO_XYZ, v),
+        match self.space {
+            Space::Srgb => v.map(srgb_to_linear),
+            Space::SrgbLinear => v,
+            Space::DisplayP3 => mul(&P3_TO_SRGB, v.map(srgb_to_linear)),
+            Space::DisplayP3Linear => mul(&P3_TO_SRGB, v),
             Space::A98Rgb => mul(
-                &A98_TO_XYZ,
+                &A98_TO_SRGB,
                 v.map(|c| libm::pow(c.abs(), 563.0 / 256.0).copysign(c)),
             ),
             Space::ProphotoRgb => mul(
-                &D50_TO_D65,
-                mul(
-                    &PROPHOTO_TO_XYZ_D50,
-                    v.map(|c| {
-                        let a = c.abs();
-                        (if a <= 16.0 / 512.0 {
-                            a / 16.0
-                        } else {
-                            libm::pow(a, 1.8)
-                        })
-                        .copysign(c)
-                    }),
-                ),
+                &PROPHOTO_TO_SRGB,
+                v.map(|c| {
+                    let a = c.abs();
+                    (if a <= 16.0 / 512.0 {
+                        a / 16.0
+                    } else {
+                        libm::pow(a, 1.8)
+                    })
+                    .copysign(c)
+                }),
             ),
-            Space::Rec2020 => mul(&REC2020_TO_XYZ, v.map(rec2020_to_linear)),
-            Space::XyzD50 => mul(&D50_TO_D65, v),
-            Space::XyzD65 => v,
-            Space::Lab => mul(&D50_TO_D65, lab_to_xyz_d50(v[0], v[1], v[2])),
+            Space::Rec2020 => mul(&REC2020_TO_SRGB, v.map(rec2020_to_linear)),
+            Space::XyzD50 => mul(&XYZ_D50_TO_SRGB, v),
+            Space::XyzD65 => mul(&XYZ_TO_SRGB, v),
+            Space::Lab => mul(&XYZ_D50_TO_SRGB, lab_to_xyz_d50(v[0], v[1], v[2])),
             Space::Lch => {
                 let h = v[2].to_radians();
                 mul(
-                    &D50_TO_D65,
+                    &XYZ_D50_TO_SRGB,
                     lab_to_xyz_d50(v[0], v[1] * libm::cos(h), v[1] * libm::sin(h)),
                 )
             }
-            Space::Oklab => return oklab_to_linear(v[0], v[1], v[2]),
-            Space::Hsl => return MixSpace::Hsl.to_linear_srgb(v),
-            Space::Hwb => return MixSpace::Hwb.to_linear_srgb(v),
+            Space::Oklab => oklab_to_linear(v[0], v[1], v[2]),
+            Space::Hsl => MixSpace::Hsl.to_linear_srgb(v),
+            Space::Hwb => MixSpace::Hwb.to_linear_srgb(v),
             Space::Oklch => {
                 let h = v[2].to_radians();
-                return oklab_to_linear(v[0], v[1] * libm::cos(h), v[1] * libm::sin(h));
+                oklab_to_linear(v[0], v[1] * libm::cos(h), v[1] * libm::sin(h))
             }
-            Space::Rec2100Pq => mul(&REC2020_TO_XYZ, v.map(|e| pq_nits(e) / 203.0)),
+            Space::Rec2100Pq => mul(&REC2020_TO_SRGB, v.map(|e| pq_nits(e) / 203.0)),
             Space::Rec2100Hlg => mul(
-                &REC2020_TO_XYZ,
-                v.map(|e| (hlg_linear(e.abs()) / hlg_linear(0.75)).copysign(e)),
+                &REC2020_TO_SRGB,
+                v.map(|e| (hlg_linear(e.abs()) / HLG_WHITE).copysign(e)),
             ),
-            Space::Rec2100Linear => mul(&REC2020_TO_XYZ, v),
-        };
-        mul(&XYZ_TO_SRGB, xyz)
+            Space::Rec2100Linear => mul(&REC2020_TO_SRGB, v),
+        }
     }
 
     /// Within sRGB's gamut and SDR range, to a rounding.
@@ -491,10 +504,26 @@ fn quantized(alpha: f64) -> f64 {
     (alpha * 255.0).round() / 255.0
 }
 
+/// Bit-exact 8-bit sRGB encoding via monotone IEEE 754 transition thresholds.
+#[inline]
+fn encode8_channel(c: f64) -> u8 {
+    let mut lo = 0usize;
+    for stride in [128, 64, 32, 16, 8, 4, 2, 1] {
+        if c >= SRGB8_ENCODE_STEPS[lo + stride - 1] {
+            lo += stride;
+        }
+    }
+    lo as u8
+}
+
 /// Linear components, sRGB-encoded and clipped to 8 bits.
 fn encode8(linear: [f64; 3], a: f64) -> Rgba8 {
-    let [r, g, b] = linear.map(|c| channel(linear_to_srgb(c).clamp(0.0, 1.0) * 255.0));
-    Rgba8 { r, g, b, a }
+    Rgba8 {
+        r: encode8_channel(linear[0]),
+        g: encode8_channel(linear[1]),
+        b: encode8_channel(linear[2]),
+        a,
+    }
 }
 
 /// Written out so `canvas/recorder.js` carries the same digits.
@@ -520,7 +549,7 @@ fn p3_8(linear_srgb: [f64; 3], alpha: f64) -> Rgba8 {
 /// An 8-bit sRGB colour as 8-bit Display P3.
 pub fn srgb8_to_p3(c: Rgba8) -> Rgba8 {
     p3_8(
-        [c.r, c.g, c.b].map(|v| srgb_to_linear(f64::from(v) / 255.0)),
+        [c.r, c.g, c.b].map(|byte| SRGB8_TO_LINEAR[byte as usize]),
         c.a,
     )
 }
@@ -529,7 +558,7 @@ pub fn srgb8_to_p3(c: Rgba8) -> Rgba8 {
 pub fn p3_8_to_srgb(c: Rgba8) -> Rgba8 {
     let lin = mul(
         &LINEAR_P3_TO_SRGB,
-        [c.r, c.g, c.b].map(|v| srgb_to_linear(f64::from(v) / 255.0)),
+        [c.r, c.g, c.b].map(|byte| SRGB8_TO_LINEAR[byte as usize]),
     );
     encode8(lin, c.a)
 }
@@ -578,8 +607,13 @@ const REC2020_TO_XYZ: M3 = [
     [0.0, 0.028072693049087428, 1.060985057710791],
 ];
 
+#[inline]
 fn mul(m: &M3, v: [f64; 3]) -> [f64; 3] {
-    [0, 1, 2].map(|i| m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2])
+    [
+        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+    ]
 }
 
 /// sRGB's transfer, extended to negatives.
@@ -633,7 +667,7 @@ fn pq_nits(e: f64) -> f64 {
 /// [`Wide::linear_srgb`] there (HDR reference white, 203 cd/m², is 1); `None`
 /// for another space.
 pub fn rec2100_from_linear_srgb(space: Space, v: [f64; 3]) -> Option<[f64; 3]> {
-    let linear = from_xyz65(Space::Rec2020, to_xyz65_from_srgb(v));
+    let linear = mul(&SRGB_TO_REC2020, v);
     Some(match space {
         Space::Rec2100Linear => linear,
         Space::Rec2100Pq => linear.map(|l| {
@@ -649,7 +683,7 @@ pub fn rec2100_from_linear_srgb(space: Space, v: [f64; 3]) -> Option<[f64; 3]> {
         // Signed, as the decode is: an extended component keeps its sign.
         Space::Rec2100Hlg => linear.map(|l| {
             let (a, b, c) = (0.17883277, 0.28466892, 0.55991073);
-            let scene = (l * hlg_linear(0.75)).abs();
+            let scene = (l * HLG_WHITE).abs();
             let e = if scene <= 1.0 / 12.0 {
                 libm::sqrt(3.0 * scene)
             } else {
@@ -724,29 +758,60 @@ const D65_TO_D50: M3 = [
     ],
 ];
 
+const fn matmul(a: &M3, b: &M3) -> M3 {
+    let mut out = [[0.0; 3]; 3];
+    let mut r = 0;
+    while r < 3 {
+        let mut c = 0;
+        while c < 3 {
+            out[r][c] = a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c];
+            c += 1;
+        }
+        r += 1;
+    }
+    out
+}
+
 const SRGB_TO_XYZ: M3 = inv3(&XYZ_TO_SRGB);
 const XYZ_TO_P3: M3 = inv3(&P3_TO_XYZ);
 const XYZ_TO_A98: M3 = inv3(&A98_TO_XYZ);
 const XYZ_D50_TO_PROPHOTO: M3 = inv3(&PROPHOTO_TO_XYZ_D50);
 const XYZ_TO_REC2020: M3 = inv3(&REC2020_TO_XYZ);
 
+const P3_TO_SRGB: M3 = matmul(&XYZ_TO_SRGB, &P3_TO_XYZ);
+const A98_TO_SRGB: M3 = matmul(&XYZ_TO_SRGB, &A98_TO_XYZ);
+const XYZ_D50_TO_SRGB: M3 = matmul(&XYZ_TO_SRGB, &D50_TO_D65);
+const PROPHOTO_TO_SRGB: M3 = matmul(&XYZ_D50_TO_SRGB, &PROPHOTO_TO_XYZ_D50);
+const REC2020_TO_SRGB: M3 = matmul(&XYZ_TO_SRGB, &REC2020_TO_XYZ);
+
+const SRGB_TO_P3: M3 = matmul(&XYZ_TO_P3, &SRGB_TO_XYZ);
+const SRGB_TO_A98: M3 = matmul(&XYZ_TO_A98, &SRGB_TO_XYZ);
+const SRGB_TO_XYZ_D50: M3 = matmul(&D65_TO_D50, &SRGB_TO_XYZ);
+const SRGB_TO_PROPHOTO: M3 = matmul(&XYZ_D50_TO_PROPHOTO, &SRGB_TO_XYZ_D50);
+const SRGB_TO_REC2020: M3 = matmul(&XYZ_TO_REC2020, &SRGB_TO_XYZ);
+
 pub(crate) fn to_xyz65_from_srgb(v: [f64; 3]) -> [f64; 3] {
     mul(&SRGB_TO_XYZ, v)
 }
 
-pub(crate) fn xyz65_to_d50(v: [f64; 3]) -> [f64; 3] {
-    mul(&D65_TO_D50, v)
+pub(crate) fn mul_srgb_to_p3(v: [f64; 3]) -> [f64; 3] {
+    mul(&SRGB_TO_P3, v)
 }
 
-/// XYZ (D65) to an RGB space's linear components.
-pub(crate) fn from_xyz65(space: Space, xyz: [f64; 3]) -> [f64; 3] {
-    match space {
-        Space::DisplayP3 | Space::DisplayP3Linear => mul(&XYZ_TO_P3, xyz),
-        Space::A98Rgb => mul(&XYZ_TO_A98, xyz),
-        Space::ProphotoRgb => mul(&XYZ_D50_TO_PROPHOTO, xyz65_to_d50(xyz)),
-        Space::Rec2020 => mul(&XYZ_TO_REC2020, xyz),
-        _ => mul(&XYZ_TO_SRGB, xyz),
-    }
+pub(crate) fn mul_srgb_to_a98(v: [f64; 3]) -> [f64; 3] {
+    mul(&SRGB_TO_A98, v)
+}
+
+pub(crate) fn mul_srgb_to_prophoto(v: [f64; 3]) -> [f64; 3] {
+    mul(&SRGB_TO_PROPHOTO, v)
+}
+
+pub(crate) fn mul_srgb_to_rec2020(v: [f64; 3]) -> [f64; 3] {
+    mul(&SRGB_TO_REC2020, v)
+}
+
+pub(crate) fn mul_srgb_to_xyz_d50(v: [f64; 3]) -> [f64; 3] {
+    mul(&SRGB_TO_XYZ_D50, v)
 }
 
 /// BT.2020's OETF (CSS Color 4 sample code).
@@ -847,32 +912,45 @@ pub fn parse_profiled(input: &str) -> Option<(String, Vec<f64>, f64)> {
     if !s.get(..6)?.eq_ignore_ascii_case("color(") {
         return None;
     }
-    let body = s[6..].strip_suffix(')')?.trim_start_matches(SPACE);
-    if !body.starts_with("--") || body.contains(',') {
+    let body = trim_start(s[6..].strip_suffix(')')?);
+    if !body.starts_with("--") || body.as_bytes().contains(&b',') {
         return None;
     }
     let end = body.find(SPACE)?;
     let (raw_name, rest) = (&body[..end], &body[end..]);
-    let name = PROFILES
-        .iter()
-        .find(|p| p.0.eq_ignore_ascii_case(raw_name))
-        .map_or_else(|| raw_name.to_string(), |p| p.0.to_string());
     let (main, alpha) = match rest.split_once('/') {
         Some((m, a)) => (m, Some(trim(a))),
         None => (rest, None),
     };
-    let c: Vec<f64> = words(main)
-        .map(|t| match component(t)? {
-            Arg::Num(n) => Some(n),
-            Arg::Pct(p) => Some(p / 100.0),
-            Arg::Angle(_) => None,
-        })
-        .collect::<Option<_>>()?;
-    if c.is_empty() || c.len() > 4 || alpha == Some("") {
+    if alpha == Some("") {
         return None;
     }
-    Some((name, c, alpha_value(alpha)?))
+    let mut vals = [0.0; 4];
+    let mut len = 0usize;
+    for t in words(main) {
+        if len == 4 {
+            return None;
+        }
+        vals[len] = match component(t)? {
+            Arg::None => 0.0,
+            Arg::Num(n) => n,
+            Arg::Pct(p) => p / 100.0,
+            Arg::Angle(_) => return None,
+        };
+        len += 1;
+    }
+    if len == 0 {
+        return None;
+    }
+    let alpha = alpha_value(alpha)?;
+    let name = PROFILES
+        .iter()
+        .find(|p| p.0.eq_ignore_ascii_case(raw_name))
+        .map_or_else(|| raw_name.to_string(), |p| p.0.to_string());
+    Some((name, vals[..len].to_vec(), alpha))
 }
+
+const HLG_WHITE: f64 = f64::from_bits(0x3fd0f525863c9c32);
 
 #[cfg(test)]
 mod tests;

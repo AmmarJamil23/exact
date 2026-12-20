@@ -119,6 +119,108 @@ fn a_declaration_that_names_no_origin_or_disagrees_with_its_call_is_refused() {
     assert!(message.contains("body json"), "{message}");
 }
 
+/// A call's argument is typed by the declared parameter it fills: a member
+/// literal is that enum, and `none` or `[]` that option or list.
+#[test]
+fn a_call_argument_takes_its_declared_parameter_type() {
+    let enums = r#"type R = {
+  n: number,
+}
+
+source search(kind: enum<"a", "b">) -> R:
+  url "https://api.example.test/s?k={kind}"
+
+source save(kind: enum<"a", "b">) -> R:
+  url "https://api.example.test/save"
+  method "POST"
+  body json
+
+component App:
+  state q = "a"
+  resource r = search("a") as shape R
+  mutation m as shape R
+  action go:
+    send m = save("b")
+  view:
+    text `${r.n} ${q}`
+"#;
+    let typed = |param: &str, arg: &str| {
+        format!(
+            "type R = {{\n  n: number,\n}}\n\nsource search({param}) -> R:\n  url \"https://api.example.test/s\"\n  method \"POST\"\n  body json\n\ncomponent App:\n  resource r = search({arg}) as shape R\n  view:\n    text `${{r.n}}`\n"
+        )
+    };
+    let mut failed = Vec::new();
+    for src in [
+        enums.to_string(),
+        typed("tag: string?", "none"),
+        typed("ids: string[]", "[]"),
+        typed("ids: string[]?", "some([])"),
+    ] {
+        if let Err(e) = contract::compile(&src) {
+            failed.push(format!("{} {}", e.id, e.message));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+    // A literal that is no member, or a string that may be none, is refused.
+    for (from, to) in [
+        ("search(\"a\")", "search(\"z\")"),
+        ("search(\"a\")", "search(q)"),
+        ("save(\"b\")", "save(q)"),
+    ] {
+        let message = refused(&enums.replace(from, to));
+        assert!(message.contains("type-source-declared"), "{to}: {message}");
+    }
+}
+
+/// A state a later action fills can leave the argument's branches disagreeing.
+#[test]
+fn an_argument_whose_branches_disagree_after_a_write_is_refused() {
+    let src = r#"type R = {
+  n: number,
+}
+
+source search(kind: enum<"a", "b">) as shape R
+  url "https://api.example.test/s?k={kind}"
+
+component App
+  state pick = none
+  resource r = search(match pick { case some(v) => v, case none => "a" }) as shape R
+  action set(v)
+    pick = some(v)
+  view
+    column
+      button press=set(1)
+        text "Set"
+      text `${r.n}`
+"#;
+    let message = refused(src);
+    assert!(message.starts_with("type-branches"), "{message}");
+}
+
+/// A route's `pages=` call and a placeholder's call are typed the same way.
+#[test]
+fn pages_and_placeholder_calls_take_their_declared_parameter_types() {
+    let pages = |arg: &str| {
+        format!(
+            "source ids(kind: enum<\"a\", \"b\">) as shape string[]\n  url \"https://api.example.test/ids?k={{kind}}\"\n\nroutes nav\n  home \"/\"\n  item \"/item/:id\" render=build pages=ids({arg})\n\ncomponent App\n  view\n    text \"a\"\n"
+        )
+    };
+    let placeholder = |arg: &str| {
+        format!(
+            "type R = {{\n  n: number,\n}}\n\nsource search(kind: enum<\"a\", \"b\">) as shape R\n  url \"https://api.example.test/s?k={{kind}}\"\n\ncomponent App\n  resource r = search(\"a\") as shape R else search({arg})\n  view\n    text `${{r.n}}`\n"
+        )
+    };
+    for src in [pages("\"a\""), placeholder("\"b\"")] {
+        if let Err(e) = contract::compile(&src) {
+            panic!("{} {}\n{src}", e.id, e.message);
+        }
+    }
+    for src in [pages("\"z\""), pages("1"), placeholder("\"z\"")] {
+        let message = refused(&src);
+        assert!(message.contains("type-source-declared"), "{message}");
+    }
+}
+
 #[test]
 fn a_declaration_outside_the_root_file_is_refused() {
     let dir = std::env::temp_dir().join(format!("exact-declared-root-{}", std::process::id()));

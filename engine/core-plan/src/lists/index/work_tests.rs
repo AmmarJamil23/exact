@@ -286,3 +286,39 @@ fn compact_row_height_and_epoch_rebase_preserve_measurement_and_rollback() {
     assert!(index.range_measured(0..1));
     assert!(!index.set_measured_height_at(0, tok_after, 44.).unwrap());
 }
+
+#[test]
+fn journal_reuse_across_arm_disarm_rollback_and_window_pins() {
+    let mut index = super::SizeIndex::new(30.).unwrap();
+    index
+        .replace_keys((0..10).map(|i| format!("k{i}").into()).collect(), None)
+        .unwrap();
+    index.arm();
+    index.push_back("k10".into()).unwrap();
+    let buffer = index.journal.as_ref().unwrap().undo.as_ptr();
+    index.disarm();
+    assert_eq!(
+        index.journal.as_ref().map(|j| j.undo.as_ptr()),
+        Some(buffer)
+    );
+    index.push_back("k11".into()).unwrap();
+    assert!(index.journal.as_ref().unwrap().undo.is_empty());
+    let committed = index.fingerprint();
+    index.rollback();
+    assert_eq!(index.fingerprint(), committed);
+    index.arm();
+    index.push_front("front".into()).unwrap();
+    index.push_back("back".into()).unwrap();
+    let tok = index.measurement_token_at(1).unwrap();
+    assert!(index.set_measured_height_at(1, tok, 75.).unwrap());
+    index.rollback();
+    assert_eq!(index.fingerprint(), committed);
+    assert_eq!(index.len(), 12);
+    assert_eq!(index.journal.as_ref().unwrap().undo.as_ptr(), buffer);
+    let w0 = index.window_led(0., 90., [0., 0.], [None, None]).unwrap();
+    assert_eq!(w0.segments, vec![0..3]);
+    let w2 = index
+        .window_led(0., 90., [0., 0.], [Some("k10"), Some("k5")])
+        .unwrap();
+    assert_eq!(w2.segments, vec![0..3, 5..6, 10..11]);
+}

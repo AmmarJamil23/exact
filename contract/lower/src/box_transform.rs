@@ -73,7 +73,7 @@ pub(crate) fn lower(
 /// side that lacks it, as a class choice's rows are (`class::rows`); a
 /// string the compiler cannot read is the refusal's clause.
 fn split(value: &Expr) -> Result<[Expr; 3], String> {
-    match value {
+    match crate::values::style_input(value) {
         Expr::Str(text, span) => literal(text, *span),
         Expr::None(span) => Ok([Expr::None(*span), Expr::None(*span), Expr::None(*span)]),
         Expr::Ternary(cond, yes, no, span) => {

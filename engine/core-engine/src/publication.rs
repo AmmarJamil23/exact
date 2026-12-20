@@ -1,5 +1,4 @@
 use super::*;
-use crate::carried::remove_rows;
 use exact_core::scene_delta::{StringProperty, TextNode};
 use exact_core::scene_names::{HostRow, NodeNumbers};
 use exact_core::{style_ir::Display, SlotId};
@@ -597,7 +596,10 @@ impl<const SELECT: u32> Sites<SELECT> {
         for (at, row) in changes.map_err(fault)? {
             let node = numbers.number(&reader, row.id).map_err(fault)?;
             let children = core::mem::take(&mut next.tables.items[at].children);
-            crate::carried::remove_rows(&mut next.tables.sides, node);
+            next.tables.sides.remove(exact_scene::Removal::new(
+                node.into(),
+                exact_scene::Table::Node as u32,
+            ));
             let host = HostRow::update(node, row, children).map_err(fault)?;
             #[cfg(exact_native)]
             if let Some(nav) = &mut next.nav {
@@ -713,10 +715,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                 let node = record;
                 staged.items.push((at, Item { node, children }));
             }
-            let compared = crate::carried::diff_node_sides(
+            let compared = last.tables.sides.diff_node(
                 u64::from(node),
                 self.stacking,
-                &last.tables.sides,
                 &mut fresh,
                 true,
                 &mut staged.rows,
@@ -749,6 +750,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         } else {
             kind
         };
+        let finish = |node, children| Ok(Item { node, children });
         let (row, node) = (&host.row, host.node);
         #[cfg(all(exact_native, exact_scene_admission))]
         if kind == Kind::Head {
@@ -758,10 +760,8 @@ impl<const SELECT: u32> Sites<SELECT> {
             if let Some(title) = self.native.and_then(|rows| rows.title) {
                 title(&row.properties, node, sides)?;
             }
-            return Ok(Item {
-                node: Node::new(node, host.generation, kind as u32, 0, 0., 0., 0., 0.),
-                children: Vec::new(),
-            });
+            let head = Node::new(node, host.generation, kind as u32, 0, 0., 0., 0., 0.);
+            return finish(head, host.children);
         }
         if SELECT & exact_core_plan::PROPERTY_WORDS != 0 && row.properties.role().is_none() {
             if let Some(tokens) = row
@@ -774,30 +774,23 @@ impl<const SELECT: u32> Sites<SELECT> {
                 ));
             }
         }
-        let frame = core.host_frame(row);
-        let [x, y, width, height] = frame;
+        let [x, y, width, height] = core.host_frame(row);
         let generation = if const { SELECT & exact_core_plan::WINDOWS != 0 } {
             core.list_generation(row.id).unwrap_or(host.generation)
         } else {
             host.generation
         };
+        let record = |flags| Node::new(node, generation, kind as u32, flags, x, y, width, height);
         if const { SELECT & exact_core_plan::HIDDEN_TEXT != 0 }
             && kind == Kind::Box
             && site.node_type == NodeType::Text as u8
         {
-            return Ok(Item {
-                node: Node::new(
-                    node,
-                    generation,
-                    kind as u32,
-                    exact_scene::flag::AUTHOREDINERT,
-                    x,
-                    y,
-                    width,
-                    height,
-                ),
-                children: host.children,
-            });
+            return finish(record(exact_scene::flag::AUTHOREDINERT), host.children);
+        }
+        if cfg!(exact_text_root) {
+            let text = row.text.try_string().map_err(fault)?;
+            insert(sides, Text::new(node), text);
+            return finish(record(kind.flags()), host.children);
         }
         let extended = core.reader_extended(row.id);
         let paint = if SELECT & exact_core_plan::MOUNTED_STYLE != 0 {
@@ -1092,7 +1085,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         crate::native::press_feedback(sides, node, flags, paint.as_ref());
-        let item = Node::new(node, generation, kind as u32, flags, x, y, width, height);
+        let item = record(flags);
         if site.clips || flags & exact_scene::flag::SCROLLS != 0 {
             super::viewport::publish_overflow::<SELECT>(
                 core,
@@ -1377,10 +1370,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 side(sides, style);
             }
         }
-        Ok(Item {
-            node: item,
-            children: host.children,
-        })
+        finish(item, host.children)
     }
 }
 

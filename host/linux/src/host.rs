@@ -29,7 +29,10 @@ mod mount;
 #[cfg(all(target_os = "linux", feature = "signed-live"))]
 pub(crate) use mount::Request;
 mod pointer;
+#[cfg(feature = "shortcut-menu")]
+pub mod shortcut;
 mod stage;
+use stage::Aim;
 mod typing;
 
 pub use pointer::TOUCH_SLOP;
@@ -220,6 +223,8 @@ pub struct Host<
     #[cfg(all(target_os = "linux", feature = "activities"))]
     pub(crate) activities: Option<Box<crate::desktop::activity::Service>>,
     calls: C,
+    #[cfg(feature = "copy-output")]
+    copy: Option<Box<dyn Fn(&str)>>,
     http: H,
     /// What reaches the session from other threads, until a pass delivers it.
     mailbox: Arc<Mailbox>,
@@ -232,6 +237,8 @@ pub struct Host<
     companion: TerminalCompanion,
     sheet: Option<Box<height::Sheet>>,
     pub(crate) menus: exact_core_engine::terminal_menus::Menus,
+    #[cfg(feature = "shortcut-menu")]
+    shortcut: Option<Arc<shortcut::Shortcut>>,
     #[cfg(all(target_os = "linux", feature = "desktop"))]
     pub(crate) media: Option<Box<Media>>,
     /// The revision applied and not yet presented.
@@ -246,7 +253,7 @@ pub struct Host<
     /// Input was posted that no turn has run yet.
     posted: bool,
     /// What actions asked of a node by name, until the revision that may hold it is applied.
-    aimed: Vec<(Aimed, String)>,
+    aimed: Vec<Aim>,
     #[cfg(feature = "providers")]
     pub(crate) view_commands: Vec<crate::providers::ViewCommand>,
     native_aim: Option<Vec<(u32, Aimed)>>,
@@ -479,10 +486,16 @@ where
                     });
                 }
             }
-            #[cfg(feature = "clipboard")]
+            #[cfg(any(feature = "clipboard", feature = "copy-output"))]
             if press && turn == 0 {
-                self.engine
-                    .take_clipboard_writes(|text| self.calls.write_text(text));
+                self.engine.take_clipboard_writes(|text| {
+                    #[cfg(feature = "copy-output")]
+                    if let Some(write) = &self.copy {
+                        return write(text);
+                    }
+                    #[cfg(feature = "clipboard")]
+                    self.calls.write_text(text);
+                });
             }
             let commands = self.engine.drain_terminal_commands();
             for call in &calls {
@@ -613,28 +626,7 @@ where
                 .retain(|&node, _| self.snapshot.item(node).is_some());
             self.stale = true;
         }
-        for (name, target) in std::mem::take(&mut self.aimed) {
-            let node = match name {
-                #[cfg(feature = "commands")]
-                Aimed::Edit(_) => editor_node(&self.companion, &target),
-                _ => self.find(&target),
-            };
-            let Some(node) = node else { continue };
-            if let Some(requests) = &mut self.native_aim {
-                requests.push((node, name));
-                self.stale = true;
-                continue;
-            }
-            match name {
-                Aimed::Focus => {
-                    self.focus = Some(node);
-                    self.stale = true;
-                }
-                Aimed::Reveal => self.reveal(node),
-                #[cfg(feature = "commands")]
-                Aimed::Edit(_) => (),
-            }
-        }
+        self.apply_aims();
         Ok(())
     }
 
@@ -707,7 +699,7 @@ where
     fn command(&mut self, name: &str, arguments: &[Value]) {
         #[cfg(feature = "commands")]
         if let Some((id, edit)) = exact_core_engine::EditorCommand::read(name, arguments) {
-            self.aimed.push((Aimed::Edit(edit), id));
+            self.aimed.push(Aim::Element(Aimed::Edit(edit), id));
             return;
         }
         let word = |at: usize| arguments.get(at).and_then(Value::as_str);
@@ -727,9 +719,16 @@ where
                 self.blur = self.editor.as_ref().map(|e| e.field);
                 self.stale |= self.blur.is_some();
             }
-            ("focus", Some(target)) => self.aimed.push((Aimed::Focus, target.to_string())),
+            ("focus", Some(target)) => self
+                .aimed
+                .push(Aim::Element(Aimed::Focus, target.to_string())),
+            #[cfg(feature = "list-seek")]
+            ("scrollIntoView", Some(_)) if arguments.len() == 7 && self.native_aim.is_none() => {
+                self.aimed.push(Aim::Row(arguments.to_vec()));
+            }
             ("scrollIntoView", Some(target)) => {
-                self.aimed.push((Aimed::Reveal, target.to_string()));
+                self.aimed
+                    .push(Aim::Element(Aimed::Reveal, target.to_string()));
             }
             _ => {}
         }
@@ -990,7 +989,7 @@ where
 
     pub(crate) fn finish_link(&mut self, fragment: Option<String>) -> Result<(), String> {
         if let Some(target) = fragment {
-            self.aimed.push((Aimed::Reveal, target));
+            self.aimed.push(Aim::Element(Aimed::Reveal, target));
         }
         self.settle()
     }

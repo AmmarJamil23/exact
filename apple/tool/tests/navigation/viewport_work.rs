@@ -473,3 +473,158 @@ fn moving_edge_applies_bar_settings_and_moves_the_first_row_once() -> Result<()>
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "present and dismiss the full-screen Duo Lab route on an iOS simulator"]
+fn duo_fullscreen_clears_the_window_and_restores_the_presenter() -> Result<()> {
+    let route = "/safe-areas/fullscreen";
+    let open = "Open full screen";
+    let states = duo_presentations(
+        "fullscreen",
+        route,
+        &[json!({"press": open}), json!({"press": "Done"})],
+    )?;
+    assert_eq!(states.len(), 3);
+    let presenter = &states[0]["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|label| label["text"] == "Content edges")
+        .unwrap()["node"];
+    for (index, state) in states.iter().enumerate() {
+        let covered = index == 1;
+        let labels = state["labels"].as_array().unwrap();
+        assert!(labels.iter().any(|label| &label["node"] == presenter
+            && label["text"] == "Content edges"
+            && label["shown"] == !covered));
+        let verdicts = labels
+            .iter()
+            .filter(|label| label["shown"] == true && label["text"] == "holds")
+            .count();
+        assert_eq!(verdicts, if covered { 8 } else { 4 }, "step {index}");
+        let (scroll, guide) = if covered {
+            assert_eq!(state["url"], "/safe-areas/fullscreen/cover");
+            assert_eq!(state["hits"]["Done"], "Done");
+            assert_ne!(state["hits"][open], open);
+            (&state["sheetScrollFrame"], &state["sheetContentFrame"])
+        } else {
+            assert_eq!(state["url"], route);
+            assert_eq!(state["hits"][open], open);
+            (
+                &state["contentScroll"]["frame"],
+                &state["stack"]["contentFrame"],
+            )
+        };
+        check_guide(index, scroll, guide);
+    }
+    assert_eq!(
+        states[0]["contentScroll"]["frame"],
+        states[2]["contentScroll"]["frame"]
+    );
+    Ok(())
+}
+
+fn duo_presentations(name: &str, route: &str, steps: &[super::Value]) -> Result<Vec<super::Value>> {
+    let product = build::build_app(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "duo-lab",
+    )?;
+    let mut device = Simulator::named(&format!("duo-{name}-{}", std::process::id()))?;
+    let record = super::walk(&mut device, &product, route, steps, "");
+    device.delete()?;
+    Ok(serde_json::from_value(record?["walk"].take()).unwrap())
+}
+
+fn check_guide(index: usize, scroll: &super::Value, guide: &super::Value) {
+    let actual: [f64; 4] = serde_json::from_value(scroll.clone()).unwrap();
+    let expected: [f64; 4] = serde_json::from_value(guide.clone()).unwrap();
+    assert!(actual[2] > 0. && actual[3] > 0.);
+    assert!(
+        actual
+            .into_iter()
+            .zip(expected)
+            .all(|(a, b)| (a - b).abs() <= 0.5),
+        "step {index}: {scroll} vs {guide}"
+    );
+}
+
+#[test]
+#[ignore = "compare each Duo Lab sheet to its UIKit presenter and layout guide"]
+fn duo_nested_sheets_follow_the_immediate_presenter() -> Result<()> {
+    let route = "/safe-areas/sheet-nested";
+    let taps = [
+        "Open the outer sheet",
+        "Open the inner sheet",
+        "Close inner",
+        "Close outer",
+    ];
+    let press = |index: usize| json!({"press": taps[index]});
+    let steps = [
+        press(0),
+        press(1),
+        json!({"outer-insets": "17"}),
+        json!({"outer-insets": "0"}),
+        press(2),
+        press(3),
+    ];
+    let states = duo_presentations("nested", route, &steps)?;
+    assert_eq!(states.len(), steps.len() + 1);
+    for (index, state) in states.iter().enumerate() {
+        let depth = [0, 1, 2, 2, 2, 1, 0][index];
+        assert_eq!(state["modalDepth"], depth);
+        let suffix = ["", "/outer", "/outer/inner"][depth];
+        assert_eq!(state["url"], format!("{route}{suffix}"));
+        let labels = state["labels"].as_array().unwrap();
+        assert_eq!(
+            labels.iter().filter(|l| l["text"] == "holds").count(),
+            4 + depth * 6,
+            "step {index}"
+        );
+        let button = taps[depth];
+        assert_eq!(state["hits"][button], button, "step {index}");
+        if depth == 0 {
+            check_guide(
+                index,
+                &state["contentScroll"]["frame"],
+                &state["stack"]["contentFrame"],
+            );
+            continue;
+        }
+        assert_ne!(state["hits"][taps[depth - 1]], taps[depth - 1]);
+        check_guide(
+            index,
+            &state["sheetScrollFrame"],
+            &state["sheetContentFrame"],
+        );
+        let edges: [f64; 4] = serde_json::from_value(state["presenterInsets"].clone()).unwrap();
+        let expected = format!(
+            "{} presenter {} {} {} {}",
+            if depth == 1 { "Outer" } else { "Inner" },
+            edges[0].round(),
+            edges[1].round(),
+            edges[2].round(),
+            edges[3].round()
+        );
+        assert!(
+            labels.iter().any(|l| l["shown"] == true
+                && l["text"]
+                    .as_str()
+                    .is_some_and(|t| t.split_whitespace().eq(expected.split_whitespace()))),
+            "step {index} expected {expected}"
+        );
+        assert!(!labels
+            .iter()
+            .any(|l| l["text"] == "differs" || l["text"] == "Waiting for measurements"));
+    }
+    for (edge, growth) in [(0, 17.), (2, 34.)] {
+        let inset = |step: usize| states[step]["presenterInsets"][edge].as_f64().unwrap();
+        assert!((inset(3) - inset(2) - growth).abs() <= 0.5);
+        assert_eq!(inset(2), inset(4));
+    }
+    assert_eq!(states[1]["sheetScrollFrame"], states[5]["sheetScrollFrame"]);
+    Ok(())
+}

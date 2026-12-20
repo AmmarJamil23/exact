@@ -119,6 +119,30 @@ fn values(id: StyleId, printer: Printer) -> Vec<(String, String)> {
                 "repeating-linear-gradient(90deg, black 0px, transparent 18px)",
             ),
         ]),
+        TextShadow => {
+            return quoted(&[
+                "none",
+                "1px 2px 3px #555555",
+                "0px 0px 4px red",
+                "-1px 2px",
+                "1px 2px 3px light-dark(#555555, #aaaaaa)",
+            ])
+        }
+        FontVariationSettings => {
+            return pairs(&[
+                ("\"normal\"", "normal"),
+                (r#""'wght' 500""#, r#""wght" 500"#),
+                (r#""'a\"bc' 25""#, r#"'a"bc' 25"#),
+                (r#""'wdth' 80, 'wght' 300""#, r#""wdth" 80, "wght" 300"#),
+            ])
+        }
+        FontFeatureSettings => {
+            return pairs(&[
+                ("\"normal\"", "normal"),
+                (r#""'liga' 0""#, r#""liga" 0"#),
+                (r#""'tnum', 'smcp'""#, r#""tnum", "smcp""#),
+            ])
+        }
         BoxShadow => {
             return quoted(&[
                 "none",
@@ -493,6 +517,24 @@ pub(crate) const SEEDS: &[(&str, &str, &str, &str)] = &[
         "rotate=\"none\"",
         "rotate:unset;",
         "rotate:0deg;",
+    ),
+    (
+        "lost text shadow",
+        r#"text_shadow="1px 2px 3px #555555""#,
+        "1px 2px 3px #555555ff",
+        "none",
+    ),
+    (
+        "wrong variation axis",
+        r#"font_variation_settings="'wght' 500""#,
+        "wght",
+        "wdth",
+    ),
+    (
+        "enabled ligatures",
+        r#"font_feature_settings="'liga' 0""#,
+        r#""liga" 0"#,
+        r#""liga" 1"#,
     ),
     (
         "lost foreground blur",

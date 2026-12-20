@@ -732,6 +732,36 @@ func measureSingleLineCoreText(_ raw: UnsafeBufferPointer<UInt8>, _ font: UIFont
     );
 }
 
+#[test]
+fn variable_font_weights_match_in_the_label_and_worker() {
+    let root = repo_root();
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("weights");
+    fs::copy(
+        root.join("web/tests/fixtures/InterVariable.ttf"),
+        tmp.path().join("InterVariable.ttf"),
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("font-stacks.json"),
+        r#"{
+          "stacks":{"8":["Brand"],"9":["Brand","system-ui"],"10":["Pinned"],"11":["Georgia"]},
+          "faces":{
+            "Brand":[{"source":"InterVariable.ttf","weight":350,"weightMax":650}],
+            "Pinned":[{"source":"InterVariable.ttf","weight":525}]
+          }
+        }"#,
+    )
+    .unwrap();
+    let source = root.join("apple/fonts/FontsHost.swift");
+    let probe = root.join("apple/tool/tests/typography/VariableWeight.swift");
+    compile_swift(&[&source, &probe], &[], &bin);
+    let sim = acquire_simulator().expect("an iOS simulator for font resolution");
+    let result = run_on_sim(&sim, &bin);
+    assert!(result.status.success(), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stdout).contains("Variable weights passed"));
+}
+
 // ---------------------------------------------------------------------------
 // 4. Style.swift: rounded corner clipping on SceneScroll and SceneBox
 // ---------------------------------------------------------------------------
@@ -758,7 +788,7 @@ fn style_rounded_corner_clipping_on_scene_scroll_and_box_with_w1_seed() {
             "let rounded = false",
             1,
         )
-        .replacen("clipBoxCorners(id, layer)", "let _ = layer", 1);
+        .replacen("clipBoxCorners(id)", "", 1);
     assert_ne!(
         seeded_style, style_src,
         "W1 Style rounded clip anchor must exist"

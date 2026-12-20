@@ -331,6 +331,20 @@ impl ScrollContent {
         edges[3] = edges[3].saturating_add(raw(shift));
     }
 
+    /// Vertical block flow measures from the top and block-start. Map
+    /// its bounds once the physical width is known, before adding visual
+    /// overflow. Saturation preserves the empty accumulator's sentinels.
+    pub fn vertical_to_physical(mut self, width: U, from_right: bool) -> Self {
+        let [top, start, bottom, end] = self.bounds;
+        let [left, right] = if from_right {
+            [end, start].map(|edge| raw(width).saturating_sub(edge))
+        } else {
+            [start, end]
+        };
+        self.bounds = [left, top, right, bottom];
+        self
+    }
+
     pub fn finish(
         self,
         style: &BoxStyle,

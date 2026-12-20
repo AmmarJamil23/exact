@@ -73,24 +73,19 @@ fn build_value(
     if record.kind != TypeKind::Record {
         return None;
     }
-    let fields = record
-        .fields
-        .iter()
-        .map(|index| {
-            let field = plan.field(index);
-            let value = match plan.str(field.name) {
-                "timestamp" => Value::Number(timestamp),
-                "marker" => Value::Number(marker.unwrap_or(0.)),
-                "sequence" => Value::Number(seq as f64),
-                "dropped" => Value::Number(0.),
-                "interrupted" => Value::Bool(false),
-                "samples" => Value::list(Vec::new()),
-                _ => zero(plan, field.ty)?,
-            };
-            value.conforms(plan, field.ty).then_some(value)
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(Value::record(fields))
+    crate::viewport::collect_record::<16>(record.fields, |index| {
+        let field = plan.field(index);
+        let value = match plan.str(field.name) {
+            "timestamp" => Value::Number(timestamp),
+            "marker" => Value::Number(marker.unwrap_or(0.)),
+            "sequence" => Value::Number(seq as f64),
+            "dropped" => Value::Number(0.),
+            "interrupted" => Value::Bool(false),
+            "samples" => Value::list(Vec::new()),
+            _ => zero(plan, field.ty)?,
+        };
+        value.conforms(plan, field.ty).then_some(value)
+    })
 }
 
 #[cfg(not(exact_core_no_std))]

@@ -135,12 +135,21 @@ pub fn compile_path_mapped_inline(
     })
 }
 
+fn write_hex_bytes(out: &mut String, bytes: &[u8]) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.reserve(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+}
+
 /// SHA-256 of the final encoded plan, matching the development envelope.
 pub fn plan_digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    write_hex_bytes(&mut out, &digest);
+    out
 }
 
 /// Revision of the authored Contract files, in public path order.
@@ -158,13 +167,10 @@ pub fn contract_revision<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>
 
 /// Wire spelling for a Contract source graph revision on a mounted-site request.
 pub fn contract_revision_label(revision: &[u8; 32]) -> String {
-    format!(
-        "contract:{}",
-        revision
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    )
+    let mut out = String::with_capacity("contract:".len() + revision.len() * 2);
+    out.push_str("contract:");
+    write_hex_bytes(&mut out, revision);
+    out
 }
 
 impl SourceMap {

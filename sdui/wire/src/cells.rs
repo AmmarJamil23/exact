@@ -9,6 +9,7 @@
 
 use crate::codec::WireError;
 use crate::format::{canonical_eq, canonical_f64, format_number, format_number_buf, NumFmt};
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -100,6 +101,15 @@ impl ScalarValue {
             Self::Number(v) => format_number(*v, NumFmt::Plain),
             Self::Bool(b) => String::from(if *b { "true" } else { "false" }),
             Self::Str(s) => s.clone(),
+        }
+    }
+
+    /// Consume `self` into its display string without cloning `ScalarValue::Str`.
+    pub fn into_display(self) -> String {
+        match self {
+            Self::Number(v) => format_number(v, NumFmt::Plain),
+            Self::Bool(b) => String::from(if b { "true" } else { "false" }),
+            Self::Str(s) => s,
         }
     }
 }
@@ -353,7 +363,7 @@ impl WidgetCellGraph {
         validate_graph_defs(cells, tables, calcs, series)?;
         let values: Vec<ScalarValue> = cells.iter().map(|c| c.init.clone()).collect();
         let mut budget = MAX_EVAL_OPS_PER_TURN;
-        let _ = evaluate_graph(&values, tables, calcs, series, &mut budget)?;
+        let _ = evaluate_graph(&values, tables, calcs, series, &mut budget, false)?;
         Ok(())
     }
 
@@ -581,6 +591,7 @@ impl WidgetCellGraph {
             &self.calcs,
             &self.series,
             budget,
+            true,
         )?;
         self.calc_values = next_calcs;
         self.series_values = next_series;
@@ -639,42 +650,17 @@ fn validate_graph_defs(
         if max_pts_total > MAX_SERIES_POINTS_TOTAL {
             return Err(WireError::BudgetExceeded);
         }
-        validate_expr(
-            &s.from,
-            cells.len(),
-            calcs.len(),
-            tables,
-            true,
-            0,
-            &mut count_nodes,
-        )?;
-        validate_expr(
-            &s.to,
-            cells.len(),
-            calcs.len(),
-            tables,
-            true,
-            0,
-            &mut count_nodes,
-        )?;
-        validate_expr(
-            &s.x_expr,
-            cells.len(),
-            calcs.len(),
-            tables,
-            true,
-            0,
-            &mut count_nodes,
-        )?;
-        validate_expr(
-            &s.y_expr,
-            cells.len(),
-            calcs.len(),
-            tables,
-            true,
-            0,
-            &mut count_nodes,
-        )?;
+        for expr in [&s.from, &s.to, &s.x_expr, &s.y_expr] {
+            validate_expr(
+                expr,
+                cells.len(),
+                calcs.len(),
+                tables,
+                true,
+                0,
+                &mut count_nodes,
+            )?;
+        }
     }
     if count_nodes > MAX_COUNT_NODES {
         return Err(WireError::BudgetExceeded);
@@ -688,13 +674,18 @@ fn evaluate_graph(
     calcs: &[CalcDef],
     series: &[SeriesDef],
     budget: &mut usize,
+    keep_series: bool,
 ) -> Result<(Vec<ScalarValue>, Vec<Vec<SeriesPoint>>), WireError> {
     let mut next_calcs = Vec::with_capacity(calcs.len());
     for calc in calcs {
         let v = eval_expr(&calc.expr, values, &next_calcs, tables, None, budget)?;
         next_calcs.push(v);
     }
-    let mut next_series = Vec::with_capacity(series.len());
+    let mut next_series = if keep_series {
+        Vec::with_capacity(series.len())
+    } else {
+        Vec::new()
+    };
     let mut total_points = 0usize;
     for s in series {
         let start = eval_f64(&s.from, values, &next_calcs, tables, None, budget)?;
@@ -708,7 +699,7 @@ fn evaluate_graph(
             } else {
                 (span as usize).saturating_add(1).min(cap)
             };
-            if total_points.saturating_add(count) <= MAX_SERIES_POINTS_TOTAL {
+            if keep_series && total_points.saturating_add(count) <= MAX_SERIES_POINTS_TOTAL {
                 pts.reserve_exact(count);
             }
             for k in 0..count {
@@ -719,13 +710,17 @@ fn evaluate_graph(
                 let var = start + (k as f64);
                 let x = eval_f64(&s.x_expr, values, &next_calcs, tables, Some(var), budget)?;
                 let y = eval_f64(&s.y_expr, values, &next_calcs, tables, Some(var), budget)?;
-                pts.push(SeriesPoint {
-                    x: canonical_f64(x),
-                    y: canonical_f64(y),
-                });
+                if keep_series {
+                    pts.push(SeriesPoint {
+                        x: canonical_f64(x),
+                        y: canonical_f64(y),
+                    });
+                }
             }
         }
-        next_series.push(pts);
+        if keep_series {
+            next_series.push(pts);
+        }
     }
     Ok((next_calcs, next_series))
 }
@@ -742,6 +737,17 @@ pub fn validate_expr(
     if depth > MAX_EXPR_DEPTH {
         return Err(WireError::DepthExceeded);
     }
+    let child = |e: &FormulaExpr, count_nodes: &mut usize| {
+        validate_expr(
+            e,
+            cell_count,
+            max_calc_exclusive,
+            tables,
+            in_series,
+            depth + 1,
+            count_nodes,
+        )
+    };
     match expr {
         FormulaExpr::Lit(ScalarValue::Str(s)) if s.len() > MAX_STRING_BYTES => {
             Err(WireError::BudgetExceeded)
@@ -768,105 +774,33 @@ pub fn validate_expr(
                 Err(WireError::InvalidTag)
             }
         }
-        FormulaExpr::Unary(_, a) => validate_expr(
-            a,
-            cell_count,
-            max_calc_exclusive,
-            tables,
-            in_series,
-            depth + 1,
-            count_nodes,
-        ),
+        FormulaExpr::Unary(_, a) => child(a, count_nodes),
         FormulaExpr::Binary(_, a, b) => {
-            validate_expr(
-                a,
-                cell_count,
-                max_calc_exclusive,
-                tables,
-                in_series,
-                depth + 1,
-                count_nodes,
-            )?;
-            validate_expr(
-                b,
-                cell_count,
-                max_calc_exclusive,
-                tables,
-                in_series,
-                depth + 1,
-                count_nodes,
-            )
+            child(a, count_nodes)?;
+            child(b, count_nodes)
         }
         FormulaExpr::Ternary(c, t, f) => {
-            validate_expr(
-                c,
-                cell_count,
-                max_calc_exclusive,
-                tables,
-                in_series,
-                depth + 1,
-                count_nodes,
-            )?;
-            validate_expr(
-                t,
-                cell_count,
-                max_calc_exclusive,
-                tables,
-                in_series,
-                depth + 1,
-                count_nodes,
-            )?;
-            validate_expr(
-                f,
-                cell_count,
-                max_calc_exclusive,
-                tables,
-                in_series,
-                depth + 1,
-                count_nodes,
-            )
+            child(c, count_nodes)?;
+            child(t, count_nodes)?;
+            child(f, count_nodes)
         }
         FormulaExpr::Math(f, args) => {
             if args.len() != f.arity() {
                 return Err(WireError::InvalidTag);
             }
             for a in args {
-                validate_expr(
-                    a,
-                    cell_count,
-                    max_calc_exclusive,
-                    tables,
-                    in_series,
-                    depth + 1,
-                    count_nodes,
-                )?;
+                child(a, count_nodes)?;
             }
             Ok(())
         }
-        FormulaExpr::Format(e, _) => validate_expr(
-            e,
-            cell_count,
-            max_calc_exclusive,
-            tables,
-            in_series,
-            depth + 1,
-            count_nodes,
-        ),
+        FormulaExpr::Format(e, _) => child(e, count_nodes),
         FormulaExpr::Interp(parts) => {
             if parts.len() > 32 {
                 return Err(WireError::BudgetExceeded);
             }
             for p in parts {
                 if let InterpPart::Expr(e) = p {
-                    validate_expr(
-                        e,
-                        cell_count,
-                        max_calc_exclusive,
-                        tables,
-                        in_series,
-                        depth + 1,
-                        count_nodes,
-                    )?;
+                    child(e, count_nodes)?;
                 }
             }
             Ok(())
@@ -882,15 +816,7 @@ pub fn validate_expr(
             if usize::from(*col) >= tbl.cols.len() {
                 return Err(WireError::InvalidTag);
             }
-            validate_expr(
-                row_idx,
-                cell_count,
-                max_calc_exclusive,
-                tables,
-                in_series,
-                depth + 1,
-                count_nodes,
-            )
+            child(row_idx, count_nodes)
         }
         FormulaExpr::TableCount {
             table,
@@ -911,15 +837,7 @@ pub fn validate_expr(
             if usize::from(*col) >= tbl.cols.len() {
                 return Err(WireError::InvalidTag);
             }
-            validate_expr(
-                rhs,
-                cell_count,
-                max_calc_exclusive,
-                tables,
-                in_series,
-                depth + 1,
-                count_nodes,
-            )
+            child(rhs, count_nodes)
         }
     }
 }
@@ -1207,6 +1125,39 @@ fn eval_bool(
     }
 }
 
+fn eval_scalar_ref<'a>(
+    expr: &'a FormulaExpr,
+    cells: &'a [ScalarValue],
+    calcs: &'a [ScalarValue],
+    tables: &[StaticTable],
+    loop_var: Option<f64>,
+    budget: &mut usize,
+) -> Result<Cow<'a, ScalarValue>, WireError> {
+    match expr {
+        FormulaExpr::Lit(v) => {
+            spend(budget, 1)?;
+            Ok(Cow::Borrowed(v))
+        }
+        FormulaExpr::Cell(i) => {
+            spend(budget, 1)?;
+            cells
+                .get(usize::from(*i))
+                .map(Cow::Borrowed)
+                .ok_or(WireError::InvalidTag)
+        }
+        FormulaExpr::Calc(i) => {
+            spend(budget, 1)?;
+            calcs
+                .get(usize::from(*i))
+                .map(Cow::Borrowed)
+                .ok_or(WireError::InvalidTag)
+        }
+        _ => Ok(Cow::Owned(eval_expr(
+            expr, cells, calcs, tables, loop_var, budget,
+        )?)),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_table_count(
     table: u16,
@@ -1222,13 +1173,13 @@ fn eval_table_count(
     let tbl = tables
         .get(usize::from(table))
         .ok_or(WireError::InvalidTag)?;
-    let target = eval_expr(rhs, cells, calcs, tables, loop_var, budget)?;
+    let target = eval_scalar_ref(rhs, cells, calcs, tables, loop_var, budget)?;
     let mut count = 0u64;
     let col_idx = usize::from(col);
     for row in &tbl.rows {
         spend(budget, 1)?;
         let cell = row.get(col_idx).ok_or(WireError::InvalidTag)?;
-        if eval_binary_ref_bool(op, cell, &target) {
+        if eval_binary_ref_bool(op, cell, target.as_ref()) {
             count += 1;
         }
     }
@@ -1291,14 +1242,14 @@ fn eval_expr(
                 Ok(ScalarValue::Bool(eval_cmp_f64(*op, a, b)))
             }
             BinaryOp::Eq => {
-                let a = eval_expr(lhs, cells, calcs, tables, loop_var, budget)?;
-                let b = eval_expr(rhs, cells, calcs, tables, loop_var, budget)?;
-                Ok(ScalarValue::Bool(a == b))
+                let a = eval_scalar_ref(lhs, cells, calcs, tables, loop_var, budget)?;
+                let b = eval_scalar_ref(rhs, cells, calcs, tables, loop_var, budget)?;
+                Ok(ScalarValue::Bool(a.as_ref() == b.as_ref()))
             }
             BinaryOp::Ne => {
-                let a = eval_expr(lhs, cells, calcs, tables, loop_var, budget)?;
-                let b = eval_expr(rhs, cells, calcs, tables, loop_var, budget)?;
-                Ok(ScalarValue::Bool(a != b))
+                let a = eval_scalar_ref(lhs, cells, calcs, tables, loop_var, budget)?;
+                let b = eval_scalar_ref(rhs, cells, calcs, tables, loop_var, budget)?;
+                Ok(ScalarValue::Bool(a.as_ref() != b.as_ref()))
             }
         },
         FormulaExpr::Ternary(cond, t, f) => {
@@ -1316,7 +1267,14 @@ fn eval_expr(
             Ok(ScalarValue::Str(format_number(v, *fmt)))
         }
         FormulaExpr::Interp(parts) => {
-            let mut out = String::with_capacity(32);
+            let est: usize = parts
+                .iter()
+                .map(|p| match p {
+                    InterpPart::Literal(s) => s.len(),
+                    InterpPart::Expr(_) => 12,
+                })
+                .sum();
+            let mut out = String::with_capacity(est.min(MAX_INTERP_BYTES));
             let mut num_buf = [0u8; 64];
             for part in parts {
                 match part {
@@ -1336,8 +1294,8 @@ fn eval_expr(
                         out.push_str(s);
                     }
                     InterpPart::Expr(e) => {
-                        let val = eval_expr(e, cells, calcs, tables, loop_var, budget)?;
-                        let piece: &str = match &val {
+                        let val = eval_scalar_ref(e, cells, calcs, tables, loop_var, budget)?;
+                        let piece: &str = match val.as_ref() {
                             ScalarValue::Number(v) => {
                                 format_number_buf(*v, NumFmt::Plain, &mut num_buf)
                             }

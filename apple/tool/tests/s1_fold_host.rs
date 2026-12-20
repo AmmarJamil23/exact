@@ -276,45 +276,30 @@ ExactViewportSample probe_last_sample(void) { return g_last_sample; }
     let probe_h = dir.join("ProbeBridge.h");
     fs::write(&probe_h, include_str!("navigation/OwnerProbe.h")).unwrap();
 
-    let mut args = vec![
-        "--sdk".to_owned(),
-        "iphonesimulator".to_owned(),
-        "swiftc".to_owned(),
-        "-parse-as-library".to_owned(),
-        "-sdk".to_owned(),
-        sdk.to_owned(),
-        "-target".to_owned(),
-        triple,
-        "-swift-version".to_owned(),
-        "5".to_owned(),
-        "-Xcc".to_owned(),
-        "-DNATIVE_HINTS".to_owned(),
-        "-I".to_owned(),
-        dir.to_str().unwrap().to_owned(),
-        "-I".to_owned(),
-        root.join("apple/include").to_str().unwrap().to_owned(),
-        "-import-objc-header".to_owned(),
-        probe_h.to_str().unwrap().to_owned(),
-    ];
-    for def in [
+    let mut swift = Command::new("xcrun");
+    swift
+        .args(["--sdk", "iphonesimulator", "swiftc", "-parse-as-library"])
+        .args(["-sdk", sdk, "-target", &triple, "-swift-version", "5"])
+        .args(["-Xcc", "-DNATIVE_HINTS", "-I"])
+        .arg(dir)
+        .arg("-I")
+        .arg(root.join("apple/include"))
+        .arg("-import-objc-header")
+        .arg(&probe_h);
+    for flag in [
         "VIEWPORT",
         "REFERENCE",
         "NAVIGATION",
         "SCROLL",
         "NAV_CHROME",
     ] {
-        args.push("-D".to_owned());
-        args.push(def.to_owned());
+        swift.args(["-D", flag]);
     }
-    for file in files {
-        args.push(file.to_str().unwrap().to_owned());
-    }
-    args.push(stubs_o.to_str().unwrap().to_owned());
-    args.push("-o".to_owned());
-    args.push(out_bin.to_str().unwrap().to_owned());
-
-    let out = Command::new("xcrun")
-        .args(&args)
+    let out = swift
+        .args(files)
+        .arg(&stubs_o)
+        .arg("-o")
+        .arg(out_bin)
         .output()
         .expect("run swiftc");
     assert!(
@@ -450,6 +435,7 @@ final class SessionView: UIView {
   var viewport = CGSize.zero
   var font: Float = 16
   var rotatingFrom: CGSize?
+  var applyingFieldRevision = false
   var viewportInsets = UIEdgeInsets.zero
   var viewportUpdatePending = false
   var acknowledgement: UInt64?
@@ -688,27 +674,24 @@ struct FoldHostProbeMain {
     let hostWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 951, height: 669))
     hostWindow.addSubview(view)
     hostWindow.layoutIfNeeded()
-    let err = view.prepareOpeningViewport()
-    check(err == nil, "prepareOpeningViewport failed: \(String(describing: err))")
-    check(probe_sample_calls() == 1, "FoldHost must route through exact_session_resize_placed; got \(probe_sample_calls())")
+    func prepareViewport(_ calls: Int32, _ phase: String) {
+      let error = view.prepareOpeningViewport()
+      check(error == nil, "prepareOpeningViewport at \(phase): \(String(describing: error))")
+      check(probe_sample_calls() == calls, "viewport samples at \(phase): \(probe_sample_calls()), expected \(calls)")
+    }
+    prepareViewport(1, "initial layout")
     check(probe_insets_calls() == 0, "FoldHost must bypass legacy resize_with_insets; got \(probe_insets_calls())")
     let sent = probe_last_sample()
     check(sent.width == 951 && sent.height == 669, "sent dimensions mismatch: \(sent.width)x\(sent.height)")
     if #available(iOS 26.0, *) {
       check(sent.regions.present, "sent ExactViewportSample must carry regions.present = true on iOS 26+")
     }
-    // Second prepareOpeningViewport at identical geometry & regions MUST be a no-op (zero extra call).
-    let err2 = view.prepareOpeningViewport()
-    check(err2 == nil, "second prepareOpeningViewport failed: \(String(describing: err2))")
-    check(probe_sample_calls() == 1, "unchanged geometry/fold/regions must not re-send sample; got \(probe_sample_calls())")
+    prepareViewport(1, "unchanged geometry")
 
-    // A margin change at a fixed size still sends exactly one fresh sample.
     view.layoutMargins = UIEdgeInsets(top: 24, left: 20, bottom: 22, right: 20)
     view.layoutIfNeeded()
     if #available(iOS 26.0, *) {
-      let err3 = view.prepareOpeningViewport()
-      check(err3 == nil, "regions-changed prepareOpeningViewport failed: \(String(describing: err3))")
-      check(probe_sample_calls() == 2, "region change at fixed size must re-send sample; got \(probe_sample_calls())")
+      prepareViewport(2, "new margins")
     }
 
     // 8. Column rects C ABI query through FoldHost.columnFrames.
@@ -722,21 +705,34 @@ struct FoldHostProbeMain {
     check(frames[0] == CGRect(x: 0, y: 0, width: 456, height: 669), "col 0 frame mismatch: \(frames[0])")
     check(frames[1] == CGRect(x: 496, y: 0, width: 455, height: 669), "col 1 frame mismatch: \(frames[1])")
 
-    // 9. FoldHost.sampleKeyboardHeight shares openKeyboardMinY with ScreenController (P11):
-    //    closed guide resting at bottom 34pt safe area MUST report 0; open guide reports height.
+    // A keyboard fit publishes this height inside the animation. A new width waits for layout.
+    let original = view.frame
+    view.frame.size.height = 441
+    view.scheduleViewportUpdate()
+    view.applyingFieldRevision = true
+    view.publishPendingViewport(forKeyboard: true)
+    check(view.viewportUpdatePending, "resize lost during an edit")
+    view.applyingFieldRevision = false
+    view.publishPendingViewport(forKeyboard: true)
+    check(probe_last_sample().height == 441 && !view.viewportUpdatePending, "delayed keyboard viewport")
+    view.frame.size = CGSize(width: 950, height: 486)
+    view.scheduleViewportUpdate()
+    view.publishPendingViewport(forKeyboard: true)
+    check(probe_last_sample().width == 951 && view.viewportUpdatePending, "published a transient width")
+    view.frame = original
+    view.publishPendingViewport()
+    check(probe_last_sample().height == 669, "lost the queued viewport")
+
+    // 9. Sample the open keyboard and any gap left by the host.
     let kbHost = FakeFoldHostView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let kbChild = UIView(frame: kbHost.bounds)
     kbHost.addSubview(kbChild)
-    kbHost.fakeKeyboard.overrideFrame = CGRect(x: 0, y: 810, width: 390, height: 34)
-    check(
-      FoldHost.sampleKeyboardHeight(of: kbChild) == 0,
-      "closed keyboard resting on 34pt safe area must report 0; got \(FoldHost.sampleKeyboardHeight(of: kbChild))"
-    )
-    kbHost.fakeKeyboard.overrideFrame = CGRect(x: 0, y: 508, width: 390, height: 336)
-    check(
-      FoldHost.sampleKeyboardHeight(of: kbChild) == 336,
-      "open keyboard must report 336; got \(FoldHost.sampleKeyboardHeight(of: kbChild))"
-    )
+    func sampleKeyboard(_ height: CGFloat) -> Float {
+      kbHost.fakeKeyboard.overrideFrame = CGRect(x: 0, y: 844 - height, width: 390, height: height)
+      return FoldHost.sampleKeyboardHeight(of: kbChild)
+    }
+    check(sampleKeyboard(34) == 0, "a keyboard resting on the safe area must report 0")
+    check(sampleKeyboard(336) == 336, "open keyboard height mismatch")
     for paid in [0, 34, 336, 400] {
       kbChild.frame = CGRect(x: 0, y: 62, width: 390, height: 844 - 62 - CGFloat(paid))
       let height = FoldHost.sampleKeyboardHeight(of: kbChild)
@@ -744,11 +740,7 @@ struct FoldHostProbeMain {
         "only the keyboard overlap inside the placed session reaches readers")
     }
     kbHost.overrideSafeAreaInsets = .zero
-    kbHost.fakeKeyboard.overrideFrame = CGRect(x: 0, y: 844, width: 390, height: 0)
-    check(
-      FoldHost.sampleKeyboardHeight(of: kbChild) == 0,
-      "safeBottom==0 closed keyboard must report 0"
-    )
+    check(sampleKeyboard(0) == 0, "zero safe area and closed keyboard must report 0")
 
     // A real SceneContent callback reports the current controller after layout.
     probe_contain()

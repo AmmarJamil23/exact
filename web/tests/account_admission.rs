@@ -282,14 +282,18 @@ fn web_refuses_a_secret_header_in_a_cookie_session_app() {
     assert_ne!(source, COOKIE_SOURCE);
     for page in publish(&source, COOKIE_MANIFEST) {
         let findings = page.unwrap_err();
+        let [finding] = findings.as_slice() else {
+            panic!("{findings:?}")
+        };
+        assert_eq!(finding.id, "web.static-required");
         assert!(
-            findings
-                .iter()
-                .any(|d| d.message.contains("source secret header")
-                    && d.message.contains("auth.web")
-                    && d.message.contains("same-origin")),
-            "{findings:?}"
+            finding.message.contains("source secret header")
+                && finding.message.contains("auth.web")
+                && finding.message.contains("same-origin"),
+            "{finding:?}"
         );
+        let range = finding.range.as_ref().unwrap();
+        assert_eq!(&source[range.start..range.end], "header");
     }
 }
 

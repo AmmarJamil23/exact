@@ -448,7 +448,7 @@ pub(crate) fn select_with_modules(
         || s.focus_ring_override
         || markdown_reader
         || s.markdown_editor
-        || selection::native_hints(plan)
+        || selection::shared_native_hints(plan)
         || text_input_has(PropId::Type)
         || s.menus
         || s.tooltips

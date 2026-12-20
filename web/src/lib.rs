@@ -229,6 +229,7 @@ fn prepare_for(
             "The navigation bindings emitted no cold activation".into()
         };
         census.asset_cache = previous.asset_cache;
+        census.app_bundle = previous.app_bundle;
         census.agent_manifest = previous.agent_manifest;
         census.compile_session = previous.compile_session;
         #[cfg(test)]
