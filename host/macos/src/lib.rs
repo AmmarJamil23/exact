@@ -333,12 +333,10 @@ impl MacosAppConfig {
             workspace.validate()?;
         }
         for (name, bounds) in &self.named_windows {
-            let suffix = name.strip_prefix("window-").unwrap_or_default();
-            let numbered = !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit());
-            if name.trim().is_empty()
+            exact_apple_tool::build::validate_plist_xml_string("host.macos.window.named", name)?;
+            if !exact_core_plan::native_tables::appkit_window_name(name)
+                || name.trim().is_empty()
                 || name == "main"
-                || name.starts_with('_')
-                || numbered
                 || name.contains(char::is_control)
             {
                 return Err(format!("Invalid name in host.macos.window.named: {name:?}"));
