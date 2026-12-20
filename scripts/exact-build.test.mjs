@@ -1,5 +1,5 @@
 // share's experimental iPhone build on Exact Build (scripts/exact-build.mjs), against a stand-in for the service.
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
@@ -308,10 +308,13 @@ test('buildIpa rides out a server restart, and never sends a POST again unless i
       else socket.end('HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
     });
     rmSync(resolve(dir, 'out.ipa'), { force: true });
-    await run(readPort, readSaid);
+    // Expire the first status read after the accepted POST without waiting a minute.
+    const clock = spyOn(AbortSignal, 'timeout').mockReturnValueOnce(new AbortController().signal)
+      .mockReturnValueOnce(AbortSignal.abort(new DOMException('poll expired', 'TimeoutError')));
+    try { await run(readPort, readSaid); } finally { clock.mockRestore(); }
     expect(new Uint8Array(readFileSync(resolve(dir, 'out.ipa')))).toEqual(ipa);
     expect(reads.map((line) => line.split('?')[0])).toEqual(['POST /build', 'GET /b1/', 'GET /b1/', 'GET /b1.ipa', 'GET /b1.ipa']);
-    expect(readSaid.filter((line) => line.includes('unreachable'))).toHaveLength(2);
+    expect(readSaid.filter(line => line.includes('unreachable'))).toHaveLength(3);
     let cutPosts = 0;
     const cutPort = await raw((line, socket) => { cutPosts++; cut(socket, JSON.stringify({ id: 'b1', missing: [] })); });
     await expect(run(cutPort, [])).rejects.toThrow();

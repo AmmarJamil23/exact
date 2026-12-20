@@ -54,12 +54,9 @@ export function exactBuildReason(env = process.env, os = process.platform, run =
   return `this machine has no iOS build of its own (${os === 'darwin' ? 'no Xcode' : os === 'linux' ? 'no Xcode or Apple cross SDK' : 'iOS builds need macOS or Linux'})`;
 }
 
-/** A request to the service; a 429 or 503 is retried after its Retry-After, for up to ten minutes. While the server
- *  restarts (a deploy: about 10 s), the connection is refused, or its proxy answers 502, or 503 with no Retry-After.
- *  Those are retried every 2 s for up to two minutes: a refused connection for any request, and for a GET a 502, a 503
- *  with no Retry-After, a 504 or a connection that drops before the whole answer arrived. A POST is not sent again
- *  after any of those: the server may have taken it before it failed, and a second POST /build is a second build.
- *  Redirects are refused, so the token goes nowhere else. Throws the service's error, with the status as `status`. */
+// Retry 429 or 503 with Retry-After for up to ten minutes. During a restart, retry refused connections
+// for two minutes. Only GETs can also retry a dropped or timed-out connection or a gateway failure.
+// The server may already have accepted a POST, and a second POST /build spends another build.
 async function call(base, path, { token, body, type, say, encoding } = {}) {
   const giveUp = Date.now() + 600_000, read = body === undefined;
   let restartEnds;
@@ -71,10 +68,11 @@ async function call(base, path, { token, body, type, say, encoding } = {}) {
     return true;
   };
   for (;;) {
+    const signal = AbortSignal.timeout(60_000);
     let response;
     try {
       response = await fetch(base + path, {
-        method: read ? 'GET' : 'POST', body, redirect: 'error', signal: AbortSignal.timeout(60_000),
+        method: read ? 'GET' : 'POST', body, redirect: 'error', signal,
         headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(type ? { 'Content-Type': type } : {}), ...(encoding ? { 'Content-Encoding': encoding } : {}) },
       });
       // A GET's body is read here, so a connection that drops partway through it is retried as one that drops before the
@@ -84,7 +82,8 @@ async function call(base, path, { token, body, type, say, encoding } = {}) {
       // Bun puts the system error's code on the error, Node's fetch on its cause. Bun on macOS names a refused
       // connection ConnectionRefused.
       const raw = error.code ?? error.cause?.code, code = raw === 'ConnectionRefused' ? 'ECONNREFUSED' : raw;
-      if ((code === 'ECONNREFUSED' || (read && code === 'ECONNRESET')) && await restarting(code)) continue;
+      const interrupted = read && (signal.aborted || code === 'ECONNRESET');
+      if ((interrupted || code === 'ECONNREFUSED') && await restarting(signal.aborted ? 'timeout' : code)) continue;
       throw error;
     }
     const wait = Number(response.headers.get('retry-after'));
