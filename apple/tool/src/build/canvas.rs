@@ -14,7 +14,7 @@ pub(super) struct CanvasProduct {
 pub(super) struct Configuration {
     pub(super) images: bool,
     pub(super) clock: bool,
-    markdown: bool,
+    pub(super) markdown: bool,
     pub(super) field_events: bool,
     pub(super) secure_field: bool,
     pub(super) field_change: bool,
