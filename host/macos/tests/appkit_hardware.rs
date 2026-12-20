@@ -1329,10 +1329,6 @@ fn build_window_fixture(
             &exact_macos::select::swift_target_triple(&config.minimum_os),
             "-whole-module-optimization",
             "-Osize",
-            "-framework",
-            "Security",
-            "-framework",
-            "QuartzCore",
             "-Xlinker",
             "-dead_strip",
             "-import-objc-header",
@@ -1346,75 +1342,21 @@ fn build_window_fixture(
         .arg(&work)
         .arg("-I")
         .arg(ws.join("apple/include"));
-    for &source in exact_macos::build::HOST_SOURCES {
-        let path = match source {
-            "App.swift" => entry.clone(),
-            "Input.swift" if live => mail::window_input(&root, "MailWheelWindow"),
-            "Input.swift" if name == "ListWeights" => mail::window_input(&root, "LabelScaleWindow"),
-            _ => host.join(source),
-        };
-        compile.arg(path);
-    }
-    compile.args([work.join("Links.swift"), work.join("Scene.swift")]);
-    let menus = selected.dialogs || selected.menus || selected.shortcuts || selected.context_menus;
-    let chrome = selected.nav_chrome
-        || selected.material
-        || selected.multi_window
-        || selected.router
-        || selected.workspace;
-    for (enabled, file) in [
-        (
-            selected.workspace || selected.field || selected.field_keys || menus || chrome,
-            "WorkspaceRules",
-        ),
-        (config.store || app.join("app.ts").is_file(), "Calls"),
-        (selected.scroll, "Scroll"),
-        (selected.scroll, "ScrollReports"),
-        (selected.scroll, "RowRecycle"),
-        (menus, "Menus"),
-        (selected.field, "DragDrop"),
-        (selected.field, "Field"),
-        (selected.recipient_fields, "Recipients"),
-        (selected.workspace, "Workspace"),
-        (selected.workspace, "Documents"),
-        (selected.router, "Router"),
-        (selected.segmented_controls(), "TabStrip"),
-        (selected.dialogs, "Dialogs"),
-        (
-            selected.form_controls && selected.native_hints,
-            "FormControls",
-        ),
-        (chrome, "Chrome"),
-        (selected.archive_plan.images, "Images"),
-        (selected.tier2, "GlyphText"),
-        (selected.vectors, "Vectors"),
-        (selected.custom_fonts, "Fonts"),
-        (selected.clock, "Wake"),
-        (selected.transport, "TransportHost"),
-        (selected.video_controls, "VideoControls"),
-    ] {
-        if enabled {
-            compile.arg(host.join(format!("{file}.swift")));
-        }
-    }
-    if selected.box_shadow && selected.native_hints {
-        compile.args([host.join("BoxShadow.swift"), work.join("ShadowWire.swift")]);
-    }
-    if selected.tier2 {
-        compile.arg(ws.join("apple/selection/GlyphLayout.swift"));
-        compile.arg(work.join("ExglWire.swift"));
-    }
-    if selected.transport {
-        compile.arg(ws.join("apple/transport/Carrier.swift"));
-    }
+    compile.args(exact_macos::build::frameworks(&selected));
     if selected.worker_engine {
         compile.args(["-D", "TEST_WORKER_ENGINE"]);
-        compile.arg(ws.join("apple/worker/CoreTextMeasure.swift"));
     }
-    if selected.video {
-        compile
-            .arg(host.join("VideoView.swift"))
-            .args(["-framework", "AVFoundation"]);
+    let calls = config.store || shipped.join("Resources/app.ibc").is_file();
+    for path in exact_macos::build::host_sources(&selected, &work, calls) {
+        let file = path.strip_prefix(&host).ok().and_then(Path::to_str);
+        compile.arg(match file {
+            Some("App.swift") => entry.clone(),
+            Some("Input.swift") if live => mail::window_input(&root, "MailWheelWindow"),
+            Some("Input.swift") if name == "ListWeights" => {
+                mail::window_input(&root, "LabelScaleWindow")
+            }
+            _ => path,
+        });
     }
     if name == "ProcessIdentity" {
         compile
@@ -1427,13 +1369,6 @@ fn build_window_fixture(
     }
     if selected.archive_plan.clipboard_writer {
         mail::clipboard::link_named_board(&mut compile, &ws, &work, &root);
-    }
-    if selected.webview {
-        compile.arg(ws.join("modules/packages/webview/swift/ExactWebView.swift"));
-        compile.args(["-framework", "WebKit"]);
-    }
-    if selected.vectors {
-        compile.arg(ws.join("apple/vectors/swift/VectorRecord.swift"));
     }
     let core = if selected.tier2 {
         "rust-core-tier2"

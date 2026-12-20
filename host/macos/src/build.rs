@@ -37,7 +37,7 @@ use std::{
 };
 
 /// Swift files linked into every app, development host and signed window exercise.
-pub const HOST_SOURCES: &[&str] = &[
+const HOST_SOURCES: &[&str] = &[
     "App.swift",
     "Snapshot.swift",
     "../../../apple/scene/SceneReads.swift",
@@ -155,7 +155,8 @@ fn swift_imports(work: &Path) -> Vec<String> {
     ])
 }
 
-fn frameworks(s: &SelectedPlan) -> Vec<String> {
+/// Framework flags for the host, before packages add their own.
+pub fn frameworks(s: &SelectedPlan) -> Vec<String> {
     let mut names = vec!["AppKit", "CoreText", "QuartzCore", "Security"];
     names.extend(s.archive_plan.images.then_some("ImageIO"));
     names.extend(s.webview.then_some("WebKit"));
@@ -170,7 +171,8 @@ fn frameworks(s: &SelectedPlan) -> Vec<String> {
         .collect()
 }
 
-fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
+/// Swift files in compile order, before adding app packages.
+pub fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
     let ws = root();
     let dir = ws.join("host/macos/swift");
     let mut sources: Vec<_> = HOST_SOURCES.iter().map(|f| dir.join(f)).collect();
