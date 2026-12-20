@@ -7,24 +7,40 @@ const LIVE: u32 = 1 << 31;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodeError(pub &'static str);
 pub(crate) struct Reader<'a>(pub &'a [u8]);
-impl Reader<'_> {
-    fn vector_len(&mut self) -> Result<usize, DecodeError> {
+impl<'a> Reader<'a> {
+    #[inline]
+    pub(crate) fn vector_len(&mut self) -> Result<usize, DecodeError> {
         let n = usize::try_from(u64::get(self)?).map_err(|_| DecodeError("length overflow"))?;
         if n > self.0.len() {
             return Err(DecodeError("length exceeds input"));
         }
         Ok(n)
     }
-
-    pub(crate) fn take(&mut self, n: usize) -> Result<&[u8], DecodeError> {
+    #[inline]
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8], DecodeError> {
         let part = self.0.get(..n).ok_or(DecodeError("truncated field"))?;
         self.0 = &self.0[n..];
         Ok(part)
     }
 }
 pub(crate) trait Wire: Sized {
+    const MIN_WIRE_BYTES: usize = 1;
     fn put(&self, out: &mut Vec<u8>);
+    #[inline]
+    fn put_slice(slice: &[Self], out: &mut Vec<u8>) {
+        for value in slice {
+            value.put(out);
+        }
+    }
     fn get(input: &mut Reader<'_>) -> Result<Self, DecodeError>;
+    #[inline]
+    fn get_vec(r: &mut Reader<'_>, n: usize) -> Result<Vec<Self>, DecodeError> {
+        let mut out = Vec::with_capacity(n.min(r.0.len() / Self::MIN_WIRE_BYTES));
+        for _ in 0..n {
+            out.push(Self::get(r)?);
+        }
+        Ok(out)
+    }
     #[cfg(any(test, not(target_arch = "wasm32")))]
     fn examples_for(browser: bool) -> Vec<Self>;
     #[cfg(test)]
@@ -35,12 +51,16 @@ pub(crate) trait Wire: Sized {
     fn schema() -> String;
 }
 macro_rules! number {
-    ($($t:ty),*) => {$ (
+    ($($t:ty $({ $($extra:item)* })?),*) => {$(
         impl Wire for $t {
-            fn put(&self, out: &mut Vec<u8>) { out.extend(self.to_le_bytes()); }
-            fn get(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-                Ok(Self::from_le_bytes(r.take(size_of::<Self>())?.try_into().map_err(|_| DecodeError("number"))?))
+            const MIN_WIRE_BYTES: usize = size_of::<Self>();
+            #[inline] fn put(&self, out: &mut Vec<u8>) { out.extend_from_slice(&self.to_le_bytes()); }
+            #[inline] fn get(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+                let (head, rest) = r.0.split_first_chunk::<{ size_of::<Self>() }>().ok_or(DecodeError("truncated field"))?;
+                r.0 = rest;
+                Ok(Self::from_le_bytes(*head))
             }
+            $($($extra)*)?
             #[cfg(any(test, not(target_arch = "wasm32")))]
             fn examples_for(_browser: bool) -> Vec<Self> { vec![0, 1, Self::MAX] }
             #[cfg(any(test, not(target_arch = "wasm32")))]
@@ -48,7 +68,10 @@ macro_rules! number {
         }
     )*};
 }
-number!(u8, u32, i32, u64);
+number!(u8 {
+    #[inline] fn put_slice(slice: &[Self], out: &mut Vec<u8>) { out.extend_from_slice(slice); }
+    #[inline] fn get_vec(r: &mut Reader<'_>, n: usize) -> Result<Vec<Self>, DecodeError> { Ok(r.take(n)?.to_vec()) }
+}, u32, i32, u64);
 impl Wire for bool {
     #[cfg(any(test, not(target_arch = "wasm32")))]
     fn schema() -> String {
@@ -74,19 +97,15 @@ impl<T: Wire> Wire for Vec<T> {
     fn schema() -> String {
         format!("{{\"vec\":{}}}", T::schema())
     }
+    #[inline]
     fn put(&self, out: &mut Vec<u8>) {
         (self.len() as u64).put(out);
-        for value in self {
-            value.put(out);
-        }
+        T::put_slice(self, out);
     }
+    #[inline]
     fn get(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let n = r.vector_len()?;
-        let mut out = Vec::with_capacity(n.min(1024));
-        for _ in 0..n {
-            out.push(T::get(r)?);
-        }
-        Ok(out)
+        T::get_vec(r, n)
     }
     #[cfg(any(test, not(target_arch = "wasm32")))]
     fn examples_for(_browser: bool) -> Vec<Self> {
@@ -195,7 +214,6 @@ macro_rules! named_cases {
     };
 }
 macro_rules! variants {
-    (@ignore $field:ident) => { _ };
     (@web [] $entry:expr) => { Some($entry) };
     (@web [$target:literal] $entry:expr) => { None };
     (@include [] $browser:ident) => { true };
@@ -206,6 +224,7 @@ macro_rules! variants {
         #[derive(Clone, Debug, PartialEq, Eq)]
         pub enum $name { $($(#[cfg(not(target_arch = $target))])? $variant $(($($ty),*))? $({$($key:$kind),*})?),* }
         impl crate::wire::Wire for $name {
+            const MIN_WIRE_BYTES: usize = 4;
             #[cfg(any(test, not(target_arch = "wasm32")))]
             fn schema() -> String {
                 format!("{{\"variants\":[{}]}}", [$(crate::wire::variants!(@web [$($target)?] {
@@ -213,11 +232,11 @@ macro_rules! variants {
                     format!("[{}, {:?}, [{}]]", $tag, stringify!($variant), fields.join(","))
                 })),*].into_iter().flatten().collect::<Vec<_>>().join(","))
             }
+            #[inline]
             fn put(&self, out: &mut Vec<u8>) {
-                let tag: u32 = match self { $($(#[cfg(not(target_arch = $target))])? Self::$variant $(( $(crate::wire::variants!(@ignore $field)),* ))? $({$($key: _),*})? => $tag),* };
-                tag.put(out);
-                match self { $($(#[cfg(not(target_arch = $target))])? Self::$variant $(($($field),*))? $({$($key),*})? => { $($($field.put(out);)*)? $($($key.put(out);)*)? }),* }
+                match self { $($(#[cfg(not(target_arch = $target))])? Self::$variant $(($($field),*))? $({$($key),*})? => { ($tag as u32).put(out); $($($field.put(out);)*)? $($($key.put(out);)*)? }),* }
             }
+            #[inline]
             fn get(r: &mut crate::wire::Reader<'_>) -> Result<Self, DecodeError> {
                 match <u32 as crate::wire::Wire>::get(r)? { $($(#[cfg(not(target_arch = $target))])? $tag => Ok(Self::$variant $(( $(<$ty as crate::wire::Wire>::get(r)?),* ))? $({$($key:<$kind as crate::wire::Wire>::get(r)?),*})?)),*, _ => Err(DecodeError(stringify!($name))) }
             }
@@ -242,9 +261,23 @@ macro_rules! variants {
         }
     };
 }
+macro_rules! wire_newtype {
+    ($name:ident($inner:ty) $(, examples: $ex:expr)?) => {
+        impl crate::wire::Wire for $name {
+            const MIN_WIRE_BYTES: usize = <$inner as crate::wire::Wire>::MIN_WIRE_BYTES;
+            #[inline] fn put(&self, out: &mut Vec<u8>) { self.0.put(out); }
+            #[inline] fn get(r: &mut crate::wire::Reader<'_>) -> Result<Self, DecodeError> { Ok(Self(<$inner as crate::wire::Wire>::get(r)?)) }
+            #[cfg(any(test, not(target_arch = "wasm32")))] fn schema() -> String { <$inner as crate::wire::Wire>::schema() }
+            #[cfg(any(test, not(target_arch = "wasm32")))]
+            fn examples_for(_b: bool) -> Vec<Self> { wire_newtype!(@ex $inner, _b $(, $ex)?) }
+        }
+    };
+    (@ex $inner:ty, $b:ident) => { <$inner as crate::wire::Wire>::examples_for($b).into_iter().map(Self).collect() };
+    (@ex $inner:ty, $b:ident, $ex:expr) => { $ex };
+}
 #[cfg(any(test, not(target_arch = "wasm32")))]
 pub(crate) use {named_cases, variant_cases};
-pub(crate) use {record, variants};
+pub(crate) use {record, variants, wire_newtype};
 
 /// Encodes every bit, including floating point payloads; schema version is five.
 pub fn encode(frame: &Frame) -> Vec<u8> {
@@ -321,17 +354,20 @@ fn encode_into(
     #[cfg(not(debug_assertions))]
     return checked;
 }
-/// Refuses unknown versions, tags, overflow, truncation and trailing bytes.
-pub fn decode(bytes: &[u8]) -> Result<Frame, DecodeError> {
+pub(crate) fn split_checksum(bytes: &[u8]) -> Result<(&[u8], u64), DecodeError> {
     let end = bytes
         .len()
         .checked_sub(8)
         .ok_or(DecodeError("truncated checksum"))?;
-    let mut footer = Reader(&bytes[end..]);
-    if u64::get(&mut footer)? != checksum(&bytes[..end]) {
+    Ok((&bytes[..end], u64::get(&mut Reader(&bytes[end..]))?))
+}
+/// Refuses unknown versions, tags, overflow, truncation and trailing bytes.
+pub fn decode(bytes: &[u8]) -> Result<Frame, DecodeError> {
+    let (body, want) = split_checksum(bytes)?;
+    if want != checksum(body) {
         return Err(DecodeError("checksum mismatch"));
     }
-    let mut r = Reader(&bytes[..end]);
+    let mut r = Reader(body);
     if r.take(4)? != FRAME_MAGIC || u32::get(&mut r)? != FRAME_VERSION {
         return Err(DecodeError("magic or version"));
     }
@@ -380,36 +416,31 @@ impl Frame {
     /// Reads a local handoff, refusing malformed commands, lengths and headers.
     /// Payload corruption is outside this checksum; transported data uses `decode`.
     pub fn decode_live(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let end = bytes
-            .len()
-            .checked_sub(8)
-            .ok_or(DecodeError("truncated checksum"))?;
-        let mut r = Reader(&bytes[..end]);
+        let (body, want) = split_checksum(bytes)?;
+        let mut r = Reader(body);
         if r.take(4)? != FRAME_MAGIC || u32::get(&mut r)? != FRAME_VERSION | LIVE {
             return Err(DecodeError("magic or version"));
         }
         let commands = Vec::<Command>::get(&mut r)?;
         let n = usize::try_from(u64::get(&mut r)?).map_err(|_| DecodeError("length overflow"))?;
-        let headers = end - r.0.len();
-        let arena = r.take(n)?.to_vec();
+        let headers = body.len() - r.0.len();
+        let arena_slice = r.take(n)?;
         if !r.0.is_empty() {
             return Err(DecodeError("trailing bytes"));
         }
-        if u64::get(&mut Reader(&bytes[end..]))? != checksum(&bytes[..headers]) {
+        if want != checksum(&body[..headers]) {
             return Err(DecodeError("checksum mismatch"));
         }
-        let frame = Frame {
-            commands,
-            bytes: arena,
+        let check = |r: ByteRange| {
+            (r.offset as usize)
+                .checked_add(r.length as usize)
+                .is_some_and(|e| e <= n)
+                .then_some(())
+                .ok_or(DecodeError(
+                    "byte range outside arena; append bytes before naming them",
+                ))
         };
-        let check = |range| {
-            crate::validate::arena(&frame, range)
-                .map(|_| ())
-                .map_err(|_| {
-                    DecodeError("byte range outside arena; append bytes before naming them")
-                })
-        };
-        for command in &frame.commands {
+        for command in &commands {
             match command {
                 Command::WriteBuffer { bytes, .. }
                 | Command::WriteTexture(_, _, bytes, _, _)
@@ -417,17 +448,16 @@ impl Frame {
                 | Command::CreateShaderModule(_, bytes, _) => check(*bytes)?,
                 Command::CreateRenderPipeline(_, desc) => {
                     check(desc.vertex_entry)?;
-                    if let Some(range) = desc.fragment_entry {
-                        check(range)?;
-                    }
+                    desc.fragment_entry.map_or(Ok(()), check)?;
                 }
-                Command::CreateComputePipeline(_, desc) => {
-                    check(desc.entry)?;
-                }
+                Command::CreateComputePipeline(_, desc) => check(desc.entry)?,
                 _ => {}
             }
         }
-        Ok(frame)
+        Ok(Frame {
+            commands,
+            bytes: arena_slice.to_vec(),
+        })
     }
 }
 
