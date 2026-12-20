@@ -1080,36 +1080,29 @@ test('concurrent picker-glue appURL lookups share the newest result and prepared
   // for the newer read rather than returning an empty cached string.
   const pickerDir = mkdtempSync(resolve(tmpdir(), 'exact-picker-appurl-'));
   const prevExact = globalThis.exact, prevCreate = URL.createObjectURL, prevRevoke = URL.revokeObjectURL;
-  let createdCount = 0;
-  URL.createObjectURL = () => `blob:shared-${++createdCount}`;
+  const created = [];
+  URL.createObjectURL = blob => `blob:shared-${created.push(blob)}`;
   URL.revokeObjectURL = () => {};
   try {
-    const resolves = [];
     writeFileSync(resolve(pickerDir, 'storage-environment.js'), 'export const storageKey = () => "k";\n');
-    writeFileSync(resolve(pickerDir, 'storage-fs.js'), `
-      export const createFileStore = () => ({
-        stat: async () => ({}),
-        blob: () => new Promise(r => globalThis.__pickerResolves.push(r)),
-        close() {},
-      });
-    `);
+    writeFileSync(resolve(pickerDir, 'storage-fs.js'), 'export const createFileStore = () => globalThis.exact.store;\n');
     copyFileSync(resolve(root, 'host/web/picker-glue.js'), resolve(pickerDir, 'picker-glue.js'));
-    globalThis.__pickerResolves = resolves;
-    globalThis.exact = {};
+    let reads = 0;
+    globalThis.exact = { store: {
+      stat() {},
+      async blob() {
+        if (++reads === 1) return { blob: new Blob(['v1']), version: 1 };
+        await new Promise(setImmediate); // Let the first lookup finish its microtasks.
+        return { blob: new Blob(['v2']), version: 2 };
+      },
+    } };
     await import(pathToFileURL(resolve(pickerDir, 'picker-glue.js')).href);
-    const p1 = globalThis.exact.appURL('app:/data/shared.png', 'app');
-    const p2 = globalThis.exact.appURL('app:/data/shared.png', 'app');
-    await new Promise(r => setTimeout(r, 10));
-    expect(resolves.length).toBe(2);
-    // First lookup resolves BEFORE second lookup completes: must share second lookup's URL!
-    resolves[0]({ blob: new Blob(['v1']), version: 1 });
-    await new Promise(r => setTimeout(r, 10));
-    resolves[1]({ blob: new Blob(['v2']), version: 2 });
-    const [u1, u2] = await Promise.all([p1, p2]);
-    expect(u1).toBe('blob:shared-1');
-    expect(u2).toBe('blob:shared-1');
+    const read = () => globalThis.exact.appURL('app:/data/shared.png', 'app');
+    expect(await Promise.all([read(), read()])).toEqual(['blob:shared-1', 'blob:shared-1']);
+    expect(reads).toBe(2);
+    expect(created).toHaveLength(1);
+    expect(await created[0].text()).toBe('v2');
   } finally {
-    delete globalThis.__pickerResolves;
     URL.createObjectURL = prevCreate;
     URL.revokeObjectURL = prevRevoke;
     if (prevExact === undefined) delete globalThis.exact; else globalThis.exact = prevExact;
