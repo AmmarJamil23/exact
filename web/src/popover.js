@@ -18,8 +18,10 @@ function popoverCommand([method,id,source],key){
   const menu=popoverCommand(['showPopover',trigger.dataset.exactContext,trigger],trigger.dataset.k?.replace(/^n[0-9]+/,''));
   if(!menu)return;
   e.preventDefault();
-  if(!menu.contains(menu.getRootNode().activeElement))
-    menu.querySelector('button:enabled:not([aria-disabled=true]),a[href],[tabindex="0"]')?.focus();
+  if(menu.contains(menu.getRootNode().activeElement))return;
+  const items=menu.querySelectorAll('button,a[href],[tabindex="0"]');
+  [...items].find(n=>!n.matches(':disabled')&&!n.closest('[aria-disabled=true],[inert]')&&
+    n.checkVisibility({visibilityProperty:true}))?.focus();
 }
 r.addEventListener('contextmenu',contextPopover);
 /*}else{*//*}context*/

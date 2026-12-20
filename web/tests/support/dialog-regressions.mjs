@@ -63,6 +63,8 @@ export function registerDialogRegressions({modes, page, publish, publisher, pres
       button "Open" id="trigger" menuOrder="fixed" press=reveal contextPopover=menu contextmenu=aim
       button "Refuse" id="refuse" press=refuse
       column id="choices" popover="auto" toggle=toggled role="menu" position-area="bottom span-right" position-try-fallbacks="flip-block":
+        button "Unavailable" display="none"
+        button "Locked" href="https://example.test/locked" aria-disabled=true
         button "Choose" id="first" press=choose
       text events id="events"
       text show id="status"
