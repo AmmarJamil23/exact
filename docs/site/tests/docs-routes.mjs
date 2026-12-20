@@ -258,7 +258,7 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
       const icon = page.getByRole('img', { name, exact: true });
       const tooltip = page.locator(`#${await icon.getAttribute('aria-controls')}`);
       const boxes = [await icon.boundingBox(), await platforms.boundingBox()];
-      if (trigger === 'hover') await icon.hover();
+      if (trigger === 'hover') await icon.hover({ position: { x: 1, y: boxes[0].height / 2 } });
       else {
         await page.getByRole('img', { name: 'iOS', exact: true }).focus();
         await page.keyboard.press('Tab');
@@ -266,6 +266,9 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
       }
       await tooltip.waitFor({ state: 'visible' });
       expect(await tooltip.innerText()).toBe(name);
+      const tooltipBox = await tooltip.boundingBox();
+      expect(Math.abs(tooltipBox.x + tooltipBox.width / 2 - boxes[0].x - boxes[0].width / 2)).toBeLessThan(1);
+      expect(tooltipBox.y).toBeGreaterThan(boxes[0].y + boxes[0].height);
       expect([await icon.boundingBox(), await platforms.boundingBox()]).toEqual(boxes);
       await page.keyboard.press('Escape');
       await tooltip.waitFor({ state: 'hidden' });
@@ -282,11 +285,59 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     expect(await source.textContent()).toBe(prompt);
     expect(await source.isVisible()).toBe(false);
     await page.evaluate(() => {
-      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copiedPrompt = text; } } });
+      window.copiedPrompts = [];
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copiedPrompts.push(text); } } });
     });
-    await page.getByRole('button', { name: 'Try it', exact: true }).click();
-    await page.getByRole('button', { name: 'Copied', exact: true }).waitFor();
-    expect(await page.evaluate(() => window.copiedPrompt)).toBe(prompt);
+    const trial = page.getByRole('button', { name: 'Try it', exact: true });
+    const feedback = page.getByTestId('landing-copy-feedback');
+    const iconsVisible = () => Promise.all(['landing-copy-icon', 'landing-check-icon'].map(id => page.getByTestId(id).isVisible()));
+    expect(await iconsVisible()).toEqual([true, false]);
+    const message = page.getByText('prompt copied to clipboard', { exact: true });
+    const buttonState = () => trial.evaluate(async button => {
+      await Promise.all(button.getAnimations().map(animation => animation.finished));
+      const style = getComputedStyle(button), box = button.getBoundingClientRect();
+      return {
+        label: button.textContent.trim(), bounds: [box.x, box.y, box.width, box.height],
+        background: style.backgroundColor, border: style.borderColor, color: style.color,
+        outline: style.outlineStyle, shadow: style.boxShadow,
+      };
+    });
+    await trial.hover();
+    const beforeCopy = await buttonState();
+    expect(beforeCopy.outline).toBe('none');
+    await page.clock.install({ time: 0 });
+    await page.clock.pauseAt(1000);
+    await trial.click();
+    await message.waitFor();
+    expect(await feedback.getAttribute('role')).toBe('status');
+    expect(await feedback.evaluate(element => getComputedStyle(element).opacity)).toBe('1');
+    expect(await buttonState()).toEqual(beforeCopy);
+    expect(await iconsVisible()).toEqual([false, true]);
+    const buttonBox = await trial.boundingBox(), feedbackBox = await feedback.boundingBox();
+    expect(Math.abs(feedbackBox.x + feedbackBox.width / 2 - buttonBox.x - buttonBox.width / 2)).toBeLessThan(1);
+    expect(feedbackBox.y).toBeGreaterThan(buttonBox.y + buttonBox.height);
+    expect(await page.evaluate(() => window.copiedPrompts)).toEqual([prompt]);
+    await page.clock.runFor(1500);
+    await trial.click();
+    expect(await page.evaluate(() => window.copiedPrompts)).toEqual([prompt, prompt]);
+    expect(await message.count()).toBe(1);
+    await page.clock.runFor(600);
+    expect(await message.isVisible()).toBe(true);
+    await page.clock.runFor(1400);
+    await message.waitFor({ state: 'hidden' });
+    expect(await iconsVisible()).toEqual([true, false]);
+    await trial.click();
+    await message.waitFor();
+    await page.keyboard.press('Escape');
+    await message.waitFor({ state: 'hidden' });
+    expect(await iconsVisible()).toEqual([true, false]);
+    await trial.click();
+    await message.waitFor();
+    await page.locator('#landing-title').click();
+    await message.waitFor({ state: 'hidden' });
+    expect(await iconsVisible()).toEqual([true, false]);
+    expect(await trial.innerText()).toBe('Try it');
+    await page.clock.resume();
 
     expect(await page.getByRole('link', { name: 'Docs', exact: true }).locator('img, svg').count()).toBe(0);
     await page.getByRole('link', { name: 'Docs', exact: true }).click();
@@ -352,6 +403,8 @@ export function registerDocsRouteTests({ visit, withPage, visitWithTools, headin
     await page.getByRole('button', { name: 'Try it', exact: true }).click();
     await source.waitFor({ state: 'visible' });
     expect(await page.evaluate(() => getSelection().toString())).toBe(prompt);
+    expect(await page.getByTestId('landing-copy-feedback').textContent()).toBe('');
+    expect(await page.getByRole('button', { name: 'Try it', exact: true }).isVisible()).toBe(true);
   }));
 
   test('navigating between / and /docs matches direct-load head tags', () => withPage({}, async page => {

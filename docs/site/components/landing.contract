@@ -32,9 +32,12 @@ component Landing:
             text "Docs"
           for prompt in page.blocks key=prompt.id:
             view testId="agent-prompt":
-              button testId="agent-prompt-copy" title="Copy trial prompt" data-markdown-ignore="true":
-                text "Try it"
-                image "/assets/landing/copy.svg" aria-hidden=true width=16 height=16
+              view testId="landing-copy-control":
+                button testId="agent-prompt-copy" data-markdown-ignore="true":
+                  text "Try it"
+                  image "/assets/landing/copy.svg" testId="landing-copy-icon" aria-hidden=true width=16 height=16
+                  image "/assets/landing/check.svg" testId="landing-check-icon" aria-hidden=true width=16 height=16 loading="eager"
+                text "" testId="landing-copy-feedback" role="status" aria-live="polite" aria-atomic=true data-markdown-ignore="true"
               text prompt.text testId="agent-prompt-text" display="none"
           row id="landing-platforms" align-items="center" gap=12 role="group" aria-label="Build for":
             image "/assets/landing/apple.svg" alt="iOS" tabindex=0 aria-controls="platform-ios-hint" width=16 height=16

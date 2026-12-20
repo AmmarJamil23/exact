@@ -94,6 +94,30 @@ html:not([data-boot-ms]) #landing-theme { visibility: hidden; }
   color: var(--ink);
 }
 #landing [data-testid="agent-prompt-copy"]:hover { background: light-dark(#f6f7f8, #25272c); }
+#landing [data-testid="landing-check-icon"] { display: none; }
+#landing [data-testid="agent-prompt-copy"][data-copied="true"] [data-testid="landing-copy-icon"] { display: none; }
+#landing [data-testid="agent-prompt-copy"][data-copied="true"] [data-testid="landing-check-icon"] { display: block; }
+[data-testid="landing-copy-control"] { position: relative; display: inline-flex; }
+[data-testid="landing-copy-feedback"] {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: light-dark(#25272c, #eceef2);
+  color: light-dark(#fff, #17181a);
+  font: 400 12px/1.4 var(--font-sans);
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+}
+[data-testid="landing-copy-feedback"]:not(:empty) { opacity: 1; }
+
 html:not([data-boot-ms]) #landing [data-testid="agent-prompt-copy"] { visibility: hidden; }
 #landing-showcase {
   position: relative;
