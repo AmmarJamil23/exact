@@ -9,7 +9,7 @@
 //! else. A shape field, a named argument, a member after `.` and an
 //! attribute name can never head an expression, so they admit every word.
 //! A state's name may declare its type (`state x: T = …`); a derive's takes
-//! none: its type is its expression's (`type_annotation`).
+//! none: its type is its expression's.
 
 use super::*;
 
@@ -132,29 +132,14 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// A TypeScript-style `: T` before a state's or derive's `=`, or `as T` after its
-    /// initializer (`form` "as none" when that initializer is `none`):
-    /// its type is inferred. The refusal leads with the edit, `drop` and the type as
-    /// written (LLP 1116.014 D1).
-    pub(super) fn type_annotation(&self, w: &str, name: &str, form: &str) -> R<()> {
-        let state = w == "state";
-        // A state's `: T` is its declared type (LLP 1116.015 D2); a derive's is its expression's.
-        if form == ":" && self.at_punct(":") {
-            return self.err(
-                "syntax-expected",
-                format!(
-                    "drop `: {}`; a derive's type is its expression's",
-                    self.written_type()
-                ),
-            );
-        }
-        if form.starts_with("as") && self.at_ident("as") {
-            let from = match (state, form == "as none") {
-                (true, true) => format!(
+    pub(super) fn binding_suffix(&mut self, w: &str, name: &str, none: bool) -> R<Option<Persist>> {
+        if self.at_ident("as") {
+            let from = match (w, none) {
+                ("state", true) => format!(
                     "its initializer and the writes to it (a `none` takes its type from a write \
                      such as `{name} = some(…)`)"
                 ),
-                (true, false) => "its initializer and the writes to it".to_string(),
+                ("state", false) => "its initializer and the writes to it".to_string(),
                 _ => "its expression".to_string(),
             };
             return self.err(
@@ -165,12 +150,34 @@ impl Parser<'_> {
                 ),
             );
         }
-        Ok(())
+        if !self.at_ident("persist") {
+            return Ok(None);
+        }
+        if w != "state" {
+            return self.err(
+                "syntax-persist-derive",
+                format!(
+                    "a derive is recomputed from what it reads, so `derive {name}` has nothing \
+                     to keep: write `persist` on the `state` it reads"
+                ),
+            );
+        }
+        let span = self.bump();
+        if self.at_ident("window") {
+            return self.err(
+                "syntax-expected-newline",
+                "remove `persist window` to reset on reload. Plain `persist` shares the value across windows on Mac and web. Use a route to restore a selection.",
+            );
+        }
+        Ok(Some(Persist {
+            name: name.to_owned(),
+            span,
+        }))
     }
 
     /// The type written after the `:` or `as` the parser stands at, as the author
     /// wrote it: its tokens up to the `=`, a `persist` or the end of the line.
-    fn written_type(&self) -> String {
+    pub(super) fn written_type(&self) -> String {
         let mut text = String::new();
         for t in &self.tokens[(self.pos + 1).min(self.tokens.len())..] {
             match &t.kind {
@@ -184,24 +191,6 @@ impl Parser<'_> {
             }
         }
         text
-    }
-
-    /// `persist` after a state's initializer (LLP 1116 D5): where it is
-    /// written. A derive has nothing of its own to keep.
-    pub(super) fn persist_word(&mut self, w: &str, name: &str) -> R<Option<Span>> {
-        if !self.at_ident("persist") {
-            return Ok(None);
-        }
-        if w != "state" {
-            return self.err(
-                "syntax-persist-derive",
-                format!(
-                    "a derive is recomputed from what it reads, so `derive {name}` has nothing \
-                     to keep: write `persist` on the `state` it reads"
-                ),
-            );
-        }
-        Ok(Some(self.next().span))
     }
 
     /// A name a binder introduces, or one that refers to a binder's name: any

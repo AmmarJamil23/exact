@@ -624,6 +624,15 @@ fn list_projection_handles_a_final_attribute_without_a_newline() {
 }
 
 #[test]
+fn migration_warns_that_plain_persist_shares_a_setting_across_windows() {
+    let source = "component App\n  state room = \"\" persist window\n  view\n    text room\n";
+    let error = migrate(source).unwrap_err().remove(0);
+    assert_eq!(error.id, "syntax-expected-newline");
+    assert_eq!((error.span.line, error.span.col), (2, 27));
+    assert!(error.message.contains("across windows"), "{error}");
+}
+
+#[test]
 fn migration_refusals_locate_the_authored_expressions() {
     let source = "// original\r\nshape Meal\r\n  label: string\r\n\r\ncomponent First\r\n  view\r\n    text \"été\" color=(1 + )\r\n\r\ncomponent Second\r\n  view\r\n    text \"été\" color=(1 + )\r\n";
     let errors = migrate(source).unwrap_err();

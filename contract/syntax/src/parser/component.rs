@@ -411,7 +411,17 @@ impl Parser<'_> {
                 let span = self.bump();
                 let name = self.named_ident(span)?;
                 // @ref LLP 1116.015 D2 — `state x: T = …` declares the type.
-                let declared = if w == "state" && self.eat_punct(":") {
+                let declared = if self.at_punct(":") {
+                    if w == "derive" {
+                        return self.err(
+                            "syntax-expected",
+                            format!(
+                                "drop `: {}`; a derive's type is its expression's",
+                                self.written_type()
+                            ),
+                        );
+                    }
+                    self.bump();
                     let ty = self.type_expr()?;
                     self.parse_optional_refinement(crate::ast::vnext::RefinementTarget::State {
                         component: c.name.clone(),
@@ -419,26 +429,17 @@ impl Parser<'_> {
                     })?;
                     Some(ty)
                 } else {
-                    self.type_annotation(w, &name, ":")?;
                     None
                 };
                 self.expect_punct("=")?;
                 self.on_its_line(w)?;
-                let expr = self.expr()?;
-                let none = matches!(expr, Expr::None(_));
-                self.type_annotation(w, &name, if none { "as none" } else { "as" })?;
-                let persist = self.persist_word(w, &name)?;
+                let mut expr = self.expr()?;
+                let persist = self.binding_suffix(w, &name, matches!(expr, Expr::None(_)))?;
                 self.item_end()?;
-                if let Some(span) = persist {
-                    c.persist.push(Persist {
-                        name: name.clone(),
-                        span,
-                    });
+                c.persist.extend(persist);
+                if let Some(ty) = declared {
+                    expr = Expr::Typed(Box::new(expr), ty, span);
                 }
-                let expr = match declared {
-                    Some(ty) => Expr::Typed(Box::new(expr), ty, span),
-                    None => expr,
-                };
                 let b = Binding { name, expr, span };
                 if w == "state" {
                     c.states.push(b)
