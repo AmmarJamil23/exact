@@ -56,6 +56,23 @@ impl Motion {
             "photo",
             motion.photo_geometry,
         );
+        let mixed = motion.reorder
+            && plan.nodes.iter().any(|node| {
+                node.node_type == exact_kernel_style::NodeType::List as u8
+                    && !node
+                        .handlers
+                        .iter()
+                        .any(|h| plan.handler(h).event == EventKind::Reorderdrop)
+            });
+        let module = crate::routes::select_template(&module, "mixed", mixed);
+        let sections = motion.reorder && exact_core_plan::lists::uses_section_reorder(plan);
+        let mut module = crate::routes::select_template(&module, "sections", sections);
+        if sections {
+            module = module.replace(
+                "REORDER_DROP_MAX_PAYLOAD_BYTES",
+                &exact_motion::gesture::REORDER_DROP_MAX_PAYLOAD_BYTES.to_string(),
+            );
+        }
         let module = crate::routes::select_template(&module, "order", motion.reorder);
         assets.insert("exact-motion.mjs".into(), module.into_bytes());
         assets.insert("motion.wasm".into(), wasm);

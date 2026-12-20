@@ -1436,6 +1436,7 @@ grow = [
   [19, "Restore a fixed navigation outlet after a display resize publishes no new placement (LLP 1245.000 S3)."],
   [-328, "Share keyframe sampling, UIKit pane reports and carrier setup. Keep 150 of the 478 lines saved (LLP 1172.012 E1, LLP 1245.000 S3 and LLP 1208 S1)."],
   [233, "Make UIKit button faces (plain and configured), symbols, plain disabled appearance, and hatches idempotent across layout updates and re-layer hatches when a button face changes (LLP 1075.003.000)."],
+  [23, "Measure rows inside section cards and allow initial keyboard focus on the grouped list with grips (LLP 1215.004 D3)."],
 ]
 
 [[piece]]

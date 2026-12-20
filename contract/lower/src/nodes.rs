@@ -375,6 +375,7 @@ impl Lowerer<'_> {
         // @ref LLP 1084 D1, D3 — a grouped list's sheet, before its
         // author's rows, and its sections' shape.
         let grouped = grouped::sheet(tag, expanded)?;
+        let authored = children;
         let listed;
         let mut sections = None;
         let (expanded, children) = match grouped {
@@ -399,7 +400,7 @@ impl Lowerer<'_> {
         };
         tags::validate_list(tag, expanded, *span)?;
         let grouped_list = grouped.is_some();
-        self.check_collection(tag, expanded, children, *span, scope, grouped_list)?;
+        self.check_collection(tag, expanded, authored, *span, scope, grouped_list)?;
         if let Some(origin) = &mut self.origin {
             origin.list_pitch(expanded, children);
         }

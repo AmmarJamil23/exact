@@ -164,6 +164,11 @@ pub(crate) fn fallback_eager(p: &Plan, id: NodesId, links: &crate::Links) -> boo
         .any(|b| window_policy_gap(p, &b, end).is_some() || unsupported_window_inset(p, &b))
 }
 
+/// Eager drops are admitted only for a grouped list with one keyed section.
+pub fn uses_section_reorder(plan: &Plan) -> bool {
+    crate::native_tables::listeners(plan, EventKind::Reorderdrop).any(|(id, _)| !enabled(plan, id))
+}
+
 pub(crate) fn enabled(p: &Plan, id: NodesId) -> bool {
     p.node(id).node_type == NodeType::List as u8
         && bindings(p, id).any(|b| sets_virtualized(p, &b, true))
@@ -1056,6 +1061,13 @@ pub(super) fn inspect<const SELECT: u32>(
                 count(format!("value.prop.{name}"), site);
             }
         }
+        use crate::StyleColumn::{Ios, Web};
+        let portable =
+            host == AdmissionHost::Portable && matches!(links.style_column, Some(Web | Ios));
+        let drop = |h| p.handler(h).event == EventKind::Reorderdrop;
+        if host != AdmissionHost::UIKit && !portable && n.handlers.iter().any(drop) {
+            count("list.section-reorder".into(), AdmissionSite::Node(id));
+        }
         use EventKind::{Reachend, Reachstart};
         let edge = |h| matches!(p.handler(h).event, Reachstart | Reachend);
         if n.handlers.iter().any(edge) {
@@ -1137,6 +1149,7 @@ pub fn repair_for(key: &str) -> Option<&'static str> {
 
 fn repairs() -> impl Iterator<Item = (&'static str, &'static str)> {
     [
+        ("list.section-reorder", "Use a virtualized list on this host or remove reorderdrop and reorderFor"),
         ("list.window-unlinked", "Regenerate the product links with the virtual-window entry"),
         (
             "list.window-content",

@@ -51,13 +51,19 @@ final class SceneScroll: SceneScrollBase {
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     sceneHit(self, point, event)
   }
+  private var searchesForFocus: Bool {
+    if hasReorderGrips(self) { return true }
+    guard hasFocusableChildren else { return false }
+    if #available(iOS 15.0, *), window?.windowScene?.focusSystem?.focusedItem == nil {
+      return false
+    }
+    return true
+  }
   override var preferredFocusEnvironments: [any UIFocusEnvironment] {
-    if #available(iOS 15.0, *), window?.windowScene?.focusSystem?.focusedItem == nil { return [] }
-    return hasFocusableChildren ? super.preferredFocusEnvironments : []
+    searchesForFocus ? super.preferredFocusEnvironments : []
   }
   override func focusItems(in rect: CGRect) -> [any UIFocusItem] {
-    guard hasFocusableChildren else { return [] }
-    if #available(iOS 15.0, *), window?.windowScene?.focusSystem?.focusedItem == nil { return [] }
+    guard searchesForFocus else { return [] }
     return super.focusItems(in: rect)
   }
 }
@@ -753,6 +759,7 @@ private func clipNativeViewCornersHook(_: some UIView, _: UInt32, _: CALayer?) {
 private func isVideoViewHook(_: some UIView, _: UIView) -> Bool { false }
 private func isNativeViewHook(_: some UIView, _: UIView) -> Bool { false }
 private func isVectorViewHook(_: some UIView, _: UIView) -> Bool { false }
+private func hasReorderGrips(_: some UIView) -> Bool { false }
 private func hasGlassRoom(_: (some UIView)?) -> Bool { false }
 private func clipMaterialCornersHook(_: some UIView, _: UInt32, _: CALayer?) {}
 private func paintInspectorSheet(_: some UIView, _: UInt32) {}
