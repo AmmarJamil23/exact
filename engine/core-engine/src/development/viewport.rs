@@ -54,7 +54,7 @@ where
         // Allow even a chain that mounts one listener at each level. A cyclic
         // size binding must fail the test instead of hanging the test worker.
         for _ in 0..=exact_core::layout_seam::MAX_LAYOUT_DEPTH {
-            let verdict = self.settle_offline_images(writes, &mut image_rounds);
+            let verdict = self.settle_test_layout(writes, &mut image_rounds);
             if verdict != Verdict::Accepted {
                 return verdict;
             }

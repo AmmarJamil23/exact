@@ -162,6 +162,29 @@ component Chapters:
 - `scrollBy("id", x, y)` works on the web, iOS and macOS.
 - There is no `scrollTo`.
 
+### Measure a pager on iOS
+
+For a pager that needs its width before the first scroll or after rotation, use `exactGeometry` with a literal `id`. UIKit does not send a `resize` event to the column. The measurement includes the element’s padding and border, so put them on the parent and measure the scroll view inside it.
+
+```contract
+type Size = { width: number }
+type Box = { size: Size? }
+
+component App:
+  resource port = exactGeometry("pager") as shape Box
+  derive w = match port.size { case some(s) => s.width, case none => 0 }
+  view:
+    column width="100%" box-sizing="border-box" padding=8 border-style="solid" border-width=2 border-color="-exact-separator":
+      scroll id="pager" testId="pager" scrollLeft=w height=90 overflow-x="auto" overflow-y="hidden" scroll-snap-type="x mandatory":
+        row height="100%":
+          for i in range(3) key=i:
+            column testId=`day-${i}` width="100%" flex-shrink=0 scroll-snap-align="start":
+              text `Page ${i}`
+      text `Width ${w}` testId="width"
+```
+
+At 320 points across, the pager has 300 usable points. The example requests the second page by setting `scrollLeft` to one page width. For another page, multiply the width by its zero-based index. The size is absent when the pager is unmounted.
+
 ### Pull to refresh
 
 `refresh` on a `list` or a `scroll` calls an action when the person pulls down, and `refreshing` shows the spinner while it is true. Only iOS draws pull to refresh. The web, macOS and Linux refuse it, and Android accepts it but draws nothing yet.

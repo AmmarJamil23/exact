@@ -1,4 +1,4 @@
-//! Offline image results for authored tests (LLP 1172.025.000).
+//! Geometry and offline image results for authored tests (LLP 1172.025.000).
 use super::*;
 use exact_core::scene_delta::{Text, TextNode};
 use exact_core::SlotId;
@@ -64,20 +64,27 @@ where
         (!pending.is_empty()).then_some(pending)
     }
 
-    pub(super) fn settle_offline_images(
+    pub(super) fn settle_test_layout(
         &mut self,
         writes: &mut Vec<Write>,
         rounds: &mut usize,
     ) -> Verdict {
         // A resize can mount another image. Count fallback rounds across the whole turn.
-        while let Some(pending) = self.pending_images() {
+        let refusal = loop {
+            // No renderer takes a revision in authored tests. Read the same boxes
+            // at mount and after each batch of image error handlers.
+            let session = self.session.as_mut().expect("open test");
+            if let Err(message) =
+                session.prepare_geometry(&mut self.view.status, || self.window.geometry())
+            {
+                break message;
+            }
+            let Some(pending) = self.pending_images() else {
+                return Verdict::Accepted;
+            };
             if *rounds == 64 {
-                let message =
-                    "Image fallback did not settle. Break the chain of remote error handlers.";
-                self.log
-                    .refused
-                    .push((self.recorded(), refusal::Reason::Message(message.into())));
-                return Verdict::CommitRefused;
+                break "Image fallback did not settle. Break the chain of remote error handlers."
+                    .into();
             }
             *rounds += 1;
             for (id, expected) in pending {
@@ -100,7 +107,10 @@ where
                     return verdict;
                 }
             }
-        }
-        Verdict::Accepted
+        };
+        self.log
+            .refused
+            .push((self.recorded(), refusal::Reason::Message(refusal)));
+        Verdict::CommitRefused
     }
 }

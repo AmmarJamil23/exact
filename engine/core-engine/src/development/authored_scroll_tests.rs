@@ -480,7 +480,11 @@ fn orientation_resolves_after_resize_handlers_settle() {
 
 #[test]
 fn a_resize_reports_the_content_box_once_per_size_and_mount() {
-    let source = r#"component App:
+    let source = r#"type Size = { width: number }
+type Box = { size: Size? }
+component App:
+  resource port = exactGeometry("pager") as shape Box
+  derive measured = match port.size { case some(s) => s.width, case none => 0 }
   state shown = true
   state reports = 0
   state w = 0
@@ -497,7 +501,9 @@ fn a_resize_reports_the_content_box_once_per_size_and_mount() {
     column:
       button "Toggle" press=toggle testId="toggle"
       if shown:
-        column width="100%" height=90 box-sizing="border-box" padding=8 border-style="solid" border-width=2 border-color="black" resize=sized
+        column width="100%" height=90 box-sizing="border-box" padding=8 border-style="solid" border-width=2 border-color="black" resize=sized:
+          scroll id="pager" height=70
+      text `${measured}` testId="width"
 "#;
     let (_dir, mut engine) = open(source, true);
     assert_eq!(engine.state(&["reports".into()]).unwrap(), ["1"]);
@@ -508,8 +514,11 @@ fn a_resize_reports_the_content_box_once_per_size_and_mount() {
     };
     assert_eq!(engine.resize(viewport), Verdict::Accepted);
     assert_eq!(engine.resize(viewport), Verdict::Accepted);
+    assert_eq!(engine.screen().unwrap(), ["Toggle", "300"]);
     press(&mut engine, "toggle");
+    assert_eq!(engine.screen().unwrap(), ["Toggle", "0"]);
     press(&mut engine, "toggle");
+    assert_eq!(engine.screen().unwrap(), ["Toggle", "300"]);
     let paths = ["w", "h", "edge", "reports"].map(str::to_owned);
     assert_eq!(engine.state(&paths).unwrap(), ["300", "70", "308", "3"]);
 }
