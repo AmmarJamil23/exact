@@ -74,11 +74,109 @@
   } catch {}
 
   const landingEntrance = document.getElementById('landing');
-  landingEntrance?.addEventListener('focusin', () => {
-    for (const animation of landingEntrance.getAnimations({ subtree: true })) {
-      if (['landing-copy-reveal', 'landing-control-reveal'].includes(animation.animationName)) animation.finish();
+  if (landingEntrance) {
+    const copy = document.getElementById('landing-copy');
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    const listeners = new AbortController();
+    const lineStagger = 180;
+    const fallback = copy.getAnimations().find(animation => animation.animationName === 'landing-copy-reveal');
+    const controls = landingEntrance.getAnimations({ subtree: true }).filter(animation => animation.animationName === 'landing-control-reveal');
+    let settled = false, observer;
+    let replacements = [], words = [];
+    const unwrap = () => {
+      for (const [original, nodes] of replacements) {
+        nodes[0].replaceWith(original);
+        for (const node of nodes.slice(1)) node.remove();
+      }
+      replacements = [];
+      for (const animation of words) animation.cancel();
+      words = [];
+    };
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      for (const animation of [fallback, ...controls, ...words]) {
+        if (animation && animation.playState !== 'idle') animation.finish();
+      }
+      landingEntrance.classList.add('landing-entered');
+      unwrap();
+      observer?.disconnect();
+      listeners.abort();
+    };
+    landingEntrance.addEventListener('focusin', finish, { signal: listeners.signal });
+    addEventListener('pagehide', finish, { signal: listeners.signal });
+    reduced.addEventListener('change', () => { if (reduced.matches) finish(); }, { signal: listeners.signal });
+    if (reduced.matches || landingEntrance.matches(':focus-within')) finish();
+    else {
+      Promise.all(controls.map(animation => animation.finished)).then(finish, finish);
+      if (fallback) document.fonts.ready.then(() => {
+        const timing = fallback.effect.getTiming();
+        if (settled || fallback.playState === 'idle' || fallback.currentTime >= timing.delay) return;
+        const before = copy.getBoundingClientRect();
+        const walker = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
+        const originals = [];
+        while (walker.nextNode()) originals.push(walker.currentNode);
+        const spans = [];
+        for (const original of originals) {
+          const nodes = original.textContent.split(/(\s+)/).filter(Boolean).map(text => {
+            if (/^\s+$/.test(text)) return document.createTextNode(text);
+            const span = document.createElement('span');
+            span.className = 'landing-copy-word';
+            span.textContent = text;
+            spans.push(span);
+            return span;
+          });
+          if (!nodes.length) continue;
+          original.replaceWith(...nodes);
+          replacements.push([original, nodes]);
+        }
+        const after = copy.getBoundingClientRect();
+        if (Math.abs(before.height - after.height) > 0.5 || Math.abs(before.width - after.width) > 0.5) {
+          unwrap();
+          return;
+        }
+        const rows = [];
+        const boxes = spans.map(span => span.getBoundingClientRect());
+        const lines = boxes.map(box => {
+          let line = rows.findIndex(row => Math.abs(row.top - box.top) < 1);
+          if (line < 0) {
+            line = rows.length;
+            rows.push({ top: box.top, left: box.left, right: box.right });
+          } else {
+            rows[line].left = Math.min(rows[line].left, box.left);
+            rows[line].right = Math.max(rows[line].right, box.right);
+          }
+          return line;
+        });
+        const start = document.timeline.currentTime;
+        const keyframes = fallback.effect.getKeyframes();
+        fallback.cancel();
+        words = spans.map((span, index) => {
+          const row = rows[lines[index]];
+          const width = row.right - row.left, offset = boxes[index].left - row.left;
+          const frames = keyframes.map(frame => ({
+            ...frame,
+            maskSize: `${2.5 * width}px 100%`,
+            maskPosition: `${-offset - 1.5 * width * (1 - frame.computedOffset)}px 0px`,
+          }));
+          const animation = span.animate(frames, { duration: timing.duration, delay: lines[index] * lineStagger, fill: 'backwards' });
+          animation.id = 'landing-line-reveal';
+          animation.startTime = start;
+          return animation;
+        });
+        const controlStart = controls[0].effect.getTiming().delay;
+        for (const animation of controls) {
+          animation.effect.updateTiming({ delay: Number(timing.duration) + (rows.length - 1) * lineStagger + animation.effect.getTiming().delay - controlStart });
+          animation.startTime = start;
+        }
+        Promise.all(words.map(animation => animation.finished)).then(unwrap, finish);
+        observer = new ResizeObserver(() => {
+          if (Math.abs(copy.getBoundingClientRect().width - before.width) > 0.5) finish();
+        });
+        observer.observe(copy);
+      }).catch(finish);
     }
-  }, { once: true });
+  }
 
   const landingTheme = document.getElementById('landing-theme');
   if (landingTheme) {
