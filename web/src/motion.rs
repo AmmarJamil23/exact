@@ -15,6 +15,7 @@ pub(crate) struct Motion {
     wasm: bool,
     reorder: bool,
     photo_geometry: bool,
+    photo_release: bool,
 }
 
 impl Motion {
@@ -32,6 +33,7 @@ impl Motion {
             wasm,
             reorder: handles(EventKind::Reorderdrop),
             photo_geometry: handles(EventKind::Transformgeometry),
+            photo_release: handles(EventKind::Transformrelease),
         }
     }
 
@@ -57,6 +59,7 @@ impl Motion {
             motion.photo_geometry,
         );
         let module = crate::routes::select_template(&module, "order", motion.reorder);
+        let module = crate::routes::select_template(&module, "release", motion.photo_release);
         assets.insert("exact-motion.mjs".into(), module.into_bytes());
         assets.insert("motion.wasm".into(), wasm);
         Ok(())

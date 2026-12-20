@@ -7,6 +7,14 @@ component App:
   state ids = ["a", "b"]
   state count = 0
   state last = ""
+  state paging = false
+  state offset = 25
+  action mark(vx: number, vy: number):
+    paging = true
+  action settle(x: number, y: number, s: number, vx: number, vy: number, vs: number):
+    last = `${paging ? "drag" : "pinch"} ${x}`
+    offset = paging ? 25 : 80
+    paging = false
   action flip:
     shown = !shown
   action swap:
@@ -33,3 +41,4 @@ component App:
           text item
       column gesture="swipe(right)" swiperight=hit("swipe") width=360 testId="swipe":
         button "Increment" press=hit("click") width=160 height=60
+      view width=280 height=100 testId="photo" translate=`${offset}px 0px` gesture="pan(x); photo-transform(cx=100,cy=50); pinch(min-delta=0); simultaneous(0,1); simultaneous(1,2); exclusive(2,0)" panrelease=mark transformrelease=settle
