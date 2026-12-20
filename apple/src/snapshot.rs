@@ -43,16 +43,14 @@ pub unsafe extern "C" fn exact_snapshot_grid_update(
 ) -> *const u32 {
     let h = &mut *raw.cast::<Held>();
     let r = &*revision.cast::<Revision>();
-    let ids = if len == 0 {
-        &[]
-    } else {
-        core::slice::from_raw_parts(dirty, len)
-    };
+    let ids = (len != 0)
+        .then(|| slice::from_raw_parts(dirty, len))
+        .unwrap_or(&[]);
+    let node_t = Table::Node as u32;
     let removed = r
         .removals
         .iter()
-        .filter(|row| row.table == Table::Node as u32)
-        .map(|row| row.key as u32);
+        .filter_map(|x| (x.table == node_t).then_some(x.key as u32));
     let updated = h
         .grid
         .update(&h.scene, r.header.whole != 0, scale, ids, removed);
@@ -102,9 +100,10 @@ impl Held {
     fn sync_applied(&mut self, r: &Revision) {
         self.name = String::new();
         self.update_modals(r);
+        let has_entry = r.header.tables & Header::table_bit(Table::Entry as u32) != 0;
         if r.header.whole != 0
             || !r.entries.is_empty()
-            || r.removals.iter().any(|x| x.table == Table::Entry as u32)
+            || (has_entry && r.removals.iter().any(|x| x.table == Table::Entry as u32))
         {
             self.entries.clear();
             self.entries
@@ -124,7 +123,9 @@ impl Held {
                 self.modal_nodes.remove(&row.node);
             }
         }
-        if !self.modal_nodes.is_empty() {
+        let mask =
+            Header::table_bit(Table::Node as u32) | Header::table_bit(Table::Authored as u32);
+        if !self.modal_nodes.is_empty() && r.header.tables & mask != 0 {
             for rem in &r.removals {
                 if rem.table == Table::Node as u32 || rem.table == Table::Authored as u32 {
                     self.modal_nodes.remove(&(rem.key as u32));
@@ -209,10 +210,22 @@ pub unsafe extern "C" fn exact_snapshot_apply(raw: *mut c_void, revision: *const
             }
             h.order_ready.set(false);
             h.all_ready.set(false);
-            if r.header.whole != 0 {
+            let node_t = Table::Node as u32;
+            let removed = if r.header.whole != 0 {
+                usize::MAX
+            } else if r.header.tables & Header::table_bit(node_t) != 0 {
+                r.removals.iter().filter(|x| x.table == node_t).count()
+            } else {
+                0
+            };
+            if removed > 0 {
                 for buf in [h.order.get_mut(), h.all.get_mut(), h.stack.get_mut()] {
-                    buf.clear();
-                    trim_vec(buf, 128, 32);
+                    let keep = buf.len().saturating_sub(removed);
+                    buf.truncate(keep);
+                    if buf.capacity() > 128 && keep.saturating_mul(4) <= buf.capacity() {
+                        buf.clear();
+                        buf.shrink_to(keep.max(32));
+                    }
                 }
             }
             h.sync_applied(r);
@@ -263,10 +276,8 @@ pub unsafe extern "C" fn exact_snapshot_text(
     node: u32,
     len: *mut usize,
 ) -> *const u8 {
-    let text = (*raw.cast::<Held>())
-        .scene
-        .row::<Text>(node)
-        .map_or("", |(_, s)| s.as_str());
+    let s = &(*raw.cast::<Held>()).scene;
+    let text = s.row::<Text>(node).map_or("", |(_, t)| t.as_str());
     *len = text.len();
     text.as_ptr()
 }
@@ -309,9 +320,9 @@ pub unsafe extern "C" fn exact_snapshot_accepts_target(
     node: u32,
     generation: u32,
 ) -> bool {
-    let scene = &(*raw.cast::<Held>()).scene;
-    scene.accepts_target(&exact_scene::Target::new(
-        scene.header.revision,
+    let s = &(*raw.cast::<Held>()).scene;
+    s.accepts_target(&exact_scene::Target::new(
+        s.header.revision,
         node,
         generation,
     ))
@@ -340,10 +351,7 @@ pub unsafe extern "C" fn exact_snapshot_scroll_extent(
     height: *mut f32,
 ) {
     fn walk(scene: &Snapshot, ids: &[u32], ox: f32, oy: f32) -> (f32, f32, f32, f32) {
-        let mut min_x = 0.0f32;
-        let mut min_y = 0.0f32;
-        let mut max_x = 0.0f32;
-        let mut max_y = 0.0f32;
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
         for &id in ids {
             let Some(item) = scene.item(id) else { continue };
             // UIKit mounts a commanded dialog in its own controller or storage, outside this scroll view.
@@ -354,10 +362,8 @@ pub unsafe extern "C" fn exact_snapshot_scroll_extent(
             {
                 continue;
             }
-            let x = ox + item.node.x;
-            let y = oy + item.node.y;
-            let w = item.node.width;
-            let h = item.node.height;
+            let (x, y) = (ox + item.node.x, oy + item.node.y);
+            let (w, h) = (item.node.width, item.node.height);
             if x.is_finite() && w.is_finite() {
                 min_x = min_x.min(x);
                 max_x = max_x.max(x + w);
@@ -371,10 +377,8 @@ pub unsafe extern "C" fn exact_snapshot_scroll_extent(
                 && scene.row::<exact_scene::ClipRect>(id).is_none()
             {
                 let (ix0, iy0, ix1, iy1) = walk(scene, &item.children, x, y);
-                min_x = min_x.min(ix0);
-                min_y = min_y.min(iy0);
-                max_x = max_x.max(ix1);
-                max_y = max_y.max(iy1);
+                (min_x, max_x) = (min_x.min(ix0), max_x.max(ix1));
+                (min_y, max_y) = (min_y.min(iy0), max_y.max(iy1));
             }
         }
         (min_x, min_y, max_x, max_y)
@@ -449,14 +453,10 @@ pub unsafe extern "C" fn exact_revision_wrong_base(raw: *const c_void) -> *mut c
 /// The held consumer is live. Release the returned whole revision once.
 #[no_mangle]
 pub unsafe extern "C" fn exact_snapshot_whole(raw: *const c_void) -> *mut c_void {
-    let h = &*raw.cast::<Held>();
-    let mut p = exact_scene::Producer::new(h.scene.header.session, h.scene.header.generation)
-        .expect("held identity");
-    let mut whole = p
-        .next(h.scene.tables())
-        .expect("held tables")
-        .expect("whole");
-    whole.header.revision = h.scene.header.revision;
+    let s = &(*raw.cast::<Held>()).scene;
+    let mut p = exact_scene::Producer::new(s.header.session, s.header.generation).unwrap();
+    let mut whole = p.next(s.tables()).expect("held tables").expect("whole");
+    whole.header.revision = s.header.revision;
     Box::into_raw(Box::new(whole)).cast()
 }
 /// # Safety
@@ -498,7 +498,7 @@ pub unsafe extern "C" fn exact_snapshot_children(
     let children = (*raw.cast::<Held>())
         .scene
         .item(node)
-        .map_or(&[][..], |i| i.children.as_slice());
+        .map_or(&[][..], |i| &i.children);
     *count = children.len();
     children.as_ptr()
 }
@@ -640,10 +640,7 @@ pub unsafe extern "C" fn exact_snapshot_visit_reorders(
     ctx: *mut c_void,
     emit: Option<ExactReorderRowEmit>,
 ) {
-    if raw.is_null() {
-        return;
-    }
-    let Some(emit) = emit else {
+    let Some(emit) = emit.filter(|_| !raw.is_null()) else {
         return;
     };
     let scene = &(*raw.cast::<Held>()).scene;

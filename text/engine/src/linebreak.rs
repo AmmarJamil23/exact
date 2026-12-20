@@ -8,7 +8,7 @@ use exact_text_tables::{
 };
 use C::*;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Token {
+pub(super) struct Token {
     class: C,
     ch: char,
     zwj_end: bool,
@@ -33,20 +33,7 @@ impl Token {
     fn initial_quote(self) -> bool {
         !self.ch.is_ascii()
             && is_pi_or_pf(self.ch)
-            && matches!(
-                self.ch,
-                '«' | '‘'
-                    | '‛'
-                    | '“'
-                    | '‟'
-                    | '‹'
-                    | '\u{2e02}'
-                    | '\u{2e04}'
-                    | '\u{2e09}'
-                    | '\u{2e0c}'
-                    | '\u{2e1c}'
-                    | '\u{2e20}'
-            )
+            && "«‘‛“‟‹\u{2e02}\u{2e04}\u{2e09}\u{2e0c}\u{2e1c}\u{2e20}".contains(self.ch)
     }
     #[inline]
     fn final_quote(self) -> bool {
@@ -75,13 +62,24 @@ fn push_token(
     let raw = raw_class(ch);
     let class = match raw {
         AI | SG | XX => AL,
-        SA if is_mn_or_mc(ch) => CM,
-        SA => AL,
-        CJ if strict(offset) => NS,
-        CJ => ID,
+        SA => {
+            if is_mn_or_mc(ch) {
+                CM
+            } else {
+                AL
+            }
+        }
+        CJ => {
+            if strict(offset) {
+                NS
+            } else {
+                ID
+            }
+        }
         c => c,
     };
-    if matches!(class, CM | ZWJ) {
+    let cm_or_zwj = matches!(class, CM | ZWJ);
+    if cm_or_zwj {
         if let Some((_, prev)) = out_last {
             if !mandatory(prev.class) && !matches!(prev.class, SP | ZW) {
                 prev.zwj_end = raw == ZWJ;
@@ -90,53 +88,73 @@ fn push_token(
         }
         ch = 'A';
     }
+    let class = if cm_or_zwj { AL } else { class };
     Some((
         offset,
         Token {
-            class: if matches!(class, CM | ZWJ) { AL } else { class },
+            class,
             ch,
             zwj_end: raw == ZWJ,
         },
     ))
 }
-async fn tokens(
-    text: &str,
-    strict: impl Fn(usize) -> bool,
-    work: &mut crate::work::Work,
-) -> Vec<(usize, Token)> {
-    if crate::work::is_ascii(text, work).await {
-        let mut out = Vec::with_capacity(text.len());
-        let mut offset = 0usize;
-        for chunk in text.as_bytes().chunks(256) {
-            charge_chunk!(work, chunk.len());
-            for (k, &b) in chunk.iter().enumerate() {
-                let class = ASCII_LINE_BREAK[b as usize];
-                if class != CM {
-                    out.push((
-                        offset + k,
-                        Token {
-                            class,
-                            ch: b as char,
-                            zwj_end: false,
-                        },
-                    ));
-                } else if let Some(tok) = push_token(out.last_mut(), offset + k, b as char, &strict)
-                {
-                    out.push(tok);
-                }
+const EMPTY_TOK: (usize, Token) = (
+    0,
+    Token {
+        class: AL,
+        ch: 'A',
+        zwj_end: false,
+    },
+);
+pub(super) struct TokenStream<'a, F> {
+    chars: core::str::CharIndices<'a>,
+    strict: F,
+    buf: [(usize, Token); 4],
+    head: usize,
+    len: usize,
+    done: bool,
+}
+impl<'a, F: Fn(usize) -> bool> TokenStream<'a, F> {
+    pub(super) fn new(text: &'a str, strict: F) -> Self {
+        Self {
+            chars: text.char_indices(),
+            strict,
+            buf: [EMPTY_TOK; 4],
+            head: 0,
+            len: 0,
+            done: false,
+        }
+    }
+    #[inline]
+    pub(super) fn get(&self, off: usize) -> Option<(usize, Token)> {
+        (off < self.len).then(|| self.buf[(self.head + off) & 3])
+    }
+    #[inline]
+    pub(super) fn pop(&mut self) -> (usize, Token) {
+        let item = self.buf[self.head];
+        (self.head, self.len) = ((self.head + 1) & 3, self.len - 1);
+        item
+    }
+    #[inline]
+    fn step(&mut self) -> bool {
+        let Some((offset, ch)) = self.chars.next() else {
+            self.done = true;
+            return false;
+        };
+        let last = (self.len > 0).then(|| &mut self.buf[(self.head + self.len - 1) & 3]);
+        if let Some(tok) = push_token(last, offset, ch, &self.strict) {
+            self.buf[(self.head + self.len) & 3] = tok;
+            self.len += 1;
+        }
+        true
+    }
+    pub(super) async fn fill(&mut self, work: &mut crate::work::Work) {
+        while !self.done && self.len < 4 {
+            if self.step() {
+                charge!(work);
             }
-            offset += chunk.len();
-        }
-        return out;
-    }
-    let mut out = crate::work::Parts::<(usize, Token)>::default();
-    for (offset, ch) in text.char_indices() {
-        charge!(work);
-        if let Some(tok) = push_token(out.last_mut(), offset, ch, &strict) {
-            out.push(tok);
         }
     }
-    out.gather(work).await
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct BreakState {
@@ -161,7 +179,10 @@ fn ascii_token(b: u8) -> Token {
 async fn is_plain_ascii_tokens(bytes: &[u8], work: &mut crate::work::Work) -> bool {
     for chunk in bytes.chunks(256) {
         charge_chunk!(work, chunk.len());
-        if chunk.iter().any(|&b| ASCII_LINE_BREAK[b as usize] == CM) {
+        if chunk
+            .iter()
+            .any(|&b| (b < 0x20 && !(9..=13).contains(&b)) || b == 0x7f)
+        {
             return false;
         }
     }
@@ -169,11 +190,12 @@ async fn is_plain_ascii_tokens(bytes: &[u8], work: &mut crate::work::Work) -> bo
 }
 
 impl BreakState {
-    #[inline]
-    fn push(&mut self, t: Token) {
+    #[inline(always)]
+    fn push_kind<const ASCII: bool>(&mut self, t: Token) {
         let c = t.class;
         if c != SP {
-            self.initial_quote_after_prefix = t.initial_quote()
+            self.initial_quote_after_prefix = !ASCII
+                && t.initial_quote()
                 && self.last.is_none_or(|p| {
                     mandatory(p.class) || matches!(p.class, OP | QU | GL | SP | ZW)
                 });
@@ -181,16 +203,19 @@ impl BreakState {
         }
         self.numeric_close = matches!(c, CL | CP) && self.numeric;
         self.numeric = c == NU || (self.numeric && matches!(c, SY | IS));
-        self.ri_odd = c == RI && !self.ri_odd;
+        self.ri_odd = !ASCII && c == RI && !self.ri_odd;
         self.before = self.last;
         self.last = Some(t);
+    }
+    #[inline]
+    fn push(&mut self, t: Token) {
+        self.push_kind::<false>(t);
     }
     #[inline]
     fn allows(self, right: Token, next: Option<Token>, after_next: Option<Token>) -> bool {
         let Some(left) = self.last else { return false };
         let (a, b) = (left.class, right.class);
-        let prev = self.before.map(|t| t.class);
-        let n = next.map(|t| t.class);
+        let (prev, n) = (self.before.map(|t| t.class), next.map(|t| t.class));
         if a == CR && b == LF {
             return false;
         }
@@ -203,21 +228,19 @@ impl BreakState {
         if self.non_space == Some(ZW) {
             return true;
         }
-        if left.zwj_end || a == WJ || b == WJ || a == GL || (b == GL && !matches!(a, SP | HY | HH))
-        {
-            return false;
-        }
-        if matches!(b, CL | CP | EX | SY)
+        if left.zwj_end
+            || a == WJ
+            || b == WJ
+            || a == GL
+            || (b == GL && !matches!(a, SP | HY | HH))
+            || matches!(b, CL | CP | EX | SY)
             || self.non_space == Some(OP)
             || self.initial_quote_after_prefix
-        {
-            return false;
-        }
-        if b == QU
-            && right.final_quote()
-            && n.is_none_or(|c| {
-                mandatory(c) || matches!(c, SP | GL | WJ | CL | QU | CP | EX | IS | SY | ZW)
-            })
+            || (b == QU
+                && right.final_quote()
+                && n.is_none_or(|c| {
+                    mandatory(c) || matches!(c, SP | GL | WJ | CL | QU | CP | EX | IS | SY | ZW)
+                }))
         {
             return false;
         }
@@ -233,72 +256,48 @@ impl BreakState {
         if a == SP {
             return true;
         }
-        if b == QU && (!right.initial_quote() || !left.east() || !next.is_some_and(Token::east)) {
-            return false;
-        }
-        if a == QU
-            && (!left.final_quote() || !right.east() || !self.before.is_some_and(Token::east))
+        if b == QU && (!right.initial_quote() || !left.east() || !next.is_some_and(Token::east))
+            || a == QU
+                && (!left.final_quote() || !right.east() || !self.before.is_some_and(Token::east))
         {
             return false;
         }
         if matches!(a, CB) || matches!(b, CB) {
             return true;
         }
-        if matches!(a, HY | HH)
+        if (matches!(a, HY | HH)
             && matches!(b, AL | HL)
-            && prev.is_none_or(|p| mandatory(p) || matches!(p, SP | ZW | CB | GL))
-        {
-            return false;
-        }
-        if matches!(b, BA | HH | HY | NS | IN)
+            && prev.is_none_or(|p| mandatory(p) || matches!(p, SP | ZW | CB | GL)))
+            || matches!(b, BA | HH | HY | NS | IN)
             || a == BB
             || (prev == Some(HL) && matches!(a, HY | HH) && b != HL)
             || (a == SY && b == HL)
-        {
-            return false;
-        }
-        if matches!(
-            (a, b),
-            (AL | HL, NU)
-                | (NU, AL | HL)
-                | (PR, ID | EB | EM)
-                | (ID | EB | EM, PO)
-                | (PR | PO, AL | HL)
-                | (AL | HL, PR | PO)
-        ) {
-            return false;
-        }
-        if (self.numeric || self.numeric_close) && matches!(b, PO | PR)
-            || self.numeric && b == NU
-            || matches!(a, HY | IS | PO | PR) && b == NU
-        {
-            return false;
-        }
-        if matches!(a, PO | PR)
-            && b == OP
-            && (n == Some(NU) || n == Some(IS) && after_next.is_some_and(|t| t.class == NU))
-        {
-            return false;
-        }
-        if matches!(
-            (a, b),
-            (JL, JL | JV | H2 | H3)
-                | (JV | H2, JV | JT)
-                | (JT | H3, JT)
-                | (JL | JV | JT | H2 | H3, PO)
-                | (PR, JL | JV | JT | H2 | H3)
-                | (AL | HL, AL | HL)
-        ) {
-            return false;
-        }
-        if (a == AP && right.aksara())
+            || (matches!(a, AL | HL | NU)
+                && matches!(b, AL | HL | NU)
+                && !matches!((a, b), (NU, NU)))
+            || matches!(
+                (a, b),
+                (PR, ID | EB | EM)
+                    | (ID | EB | EM, PO)
+                    | (PR | PO, AL | HL)
+                    | (AL | HL, PR | PO)
+                    | (JL, JL | JV | H2 | H3)
+                    | (JV | H2, JV | JT)
+                    | (JT | H3, JT)
+                    | (JL | JV | JT | H2 | H3, PO)
+                    | (PR, JL | JV | JT | H2 | H3)
+                    | (IS, AL | HL)
+            )
+            || ((self.numeric || self.numeric_close) && matches!(b, PO | PR))
+            || (self.numeric && b == NU)
+            || (matches!(a, HY | IS | PO | PR) && b == NU)
+            || (matches!(a, PO | PR)
+                && b == OP
+                && (n == Some(NU) || n == Some(IS) && after_next.is_some_and(|t| t.class == NU)))
+            || (a == AP && right.aksara())
             || (left.aksara() && matches!(b, VF | VI))
             || (a == VI && self.before.is_some_and(Token::aksara) && (b == AK || right.ch == '◌'))
             || (left.aksara() && right.aksara() && n == Some(VF))
-        {
-            return false;
-        }
-        if matches!((a, b), (IS, AL | HL))
             || (matches!(a, AL | HL | NU) && b == OP && !right.east())
             || (a == CP && !left.east() && matches!(b, AL | HL | NU))
             || (self.ri_odd && b == RI)
@@ -317,31 +316,33 @@ pub struct Opportunity {
 }
 /// Resume before the token at the checkpoint. Offsets in the result are relative to the suffix.
 pub fn opportunities(text: &str, mut state: BreakState) -> Vec<Opportunity> {
-    let tokens = crate::work::finish(tokens(text, |_| true, &mut Default::default()));
-    let mut out = vec![];
-    for (i, &(byte, t)) in tokens.iter().enumerate() {
-        if state.allows(
-            t,
-            tokens.get(i + 1).map(|p| p.1),
-            tokens.get(i + 2).map(|p| p.1),
-        ) {
-            let mut after_lookahead = state;
-            after_lookahead.push(t);
-            out.push(Opportunity {
-                after_lookahead,
-                byte,
-                forced: state.last.is_some_and(|v| mandatory(v.class)),
-                state,
-            });
+    let mut stream = TokenStream::new(text, |_| true);
+    let mut out = Vec::with_capacity(text.len() / 6 + 2);
+    let push = |out: &mut Vec<Opportunity>, byte, state: BreakState, after_lookahead| {
+        let forced = state.last.is_some_and(|v| mandatory(v.class));
+        out.push(Opportunity {
+            after_lookahead,
+            byte,
+            forced,
+            state,
+        });
+    };
+    loop {
+        while !stream.done && stream.len < 4 {
+            stream.step();
+        }
+        let Some((byte, t)) = stream.get(0) else {
+            break;
+        };
+        if state.allows(t, stream.get(1).map(|p| p.1), stream.get(2).map(|p| p.1)) {
+            let mut after = state;
+            after.push(t);
+            push(&mut out, byte, state, after);
         }
         state.push(t);
+        stream.pop();
     }
-    out.push(Opportunity {
-        byte: text.len(),
-        after_lookahead: state,
-        forced: state.last.is_some_and(|v| mandatory(v.class)),
-        state,
-    });
+    push(&mut out, text.len(), state, state);
     out
 }
 pub fn boundaries(text: &str) -> Vec<usize> {

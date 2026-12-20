@@ -123,24 +123,24 @@ pub fn styled_measurement(
     (runs, paragraph, arena, width)
 }
 
-/// Borrow stack buffers for short labels with default font features and variations.
+/// Borrow stack buffers for short and medium labels with default font features and variations.
 #[doc(hidden)]
 pub fn with_styled_measurement<T>(
     r: &Measurement<'_>,
     single_line: bool,
     call: impl FnOnce(&[MeasureRun], &MeasureParagraph, &[u8], f32) -> T,
 ) -> T {
-    const MAX_RUNS: usize = 4;
-    const MAX_BYTES: usize = 512;
+    const MAX_RUNS: usize = 16;
+    const MAX_BYTES: usize = 2048;
     let inline = r.runs.len() <= MAX_RUNS
         && r.paragraph.strut.font_variations.is_empty()
         && r.paragraph.strut.font_features.is_empty()
         && r.runs
             .iter()
-            .all(|run| run.style.font_variations.is_empty() && run.style.font_features.is_empty());
+            .all(|x| x.style.font_variations.is_empty() && x.style.font_features.is_empty());
     if inline && default_arena_size(r) <= MAX_BYTES {
-        let (mut buf, mut len) = ([0u8; MAX_BYTES], 0usize);
-        let (mut runs, mut n) = ([MeasureRun::default(); MAX_RUNS], 0usize);
+        let (mut buf, mut len, mut runs, mut n) =
+            ([0u8; MAX_BYTES], 0, [MeasureRun::default(); MAX_RUNS], 0);
         let (paragraph, width) = fill_styled(
             r,
             single_line,
@@ -149,10 +149,9 @@ pub fn with_styled_measurement<T>(
                 n += 1;
             },
             |text| {
-                let off = len;
-                buf[off..off + text.len()].copy_from_slice(text.as_bytes());
-                len = off + text.len();
-                (off as u32, text.len() as u32)
+                buf[len..len + text.len()].copy_from_slice(text.as_bytes());
+                len += text.len();
+                ((len - text.len()) as u32, text.len() as u32)
             },
         );
         return call(&runs[..n], &paragraph, &buf[..len], width);

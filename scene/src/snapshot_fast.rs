@@ -72,6 +72,11 @@ pub(super) fn validate_whole_tree(roots: &[u32], items: &[Item]) -> Option<(Comp
     Some((node_idx, parent_idx))
 }
 
+pub(super) enum InPlace {
+    Inline([u32; IN_PLACE_LIMIT]),
+    Dynamic,
+}
+
 impl Snapshot {
     pub(super) fn install_parents(
         &mut self,
@@ -105,35 +110,87 @@ impl Snapshot {
         }
     }
 
-    /// Only unchanged edges at held generations can skip tree validation. Keep
-    /// the dense positions until side-table validation has also succeeded.
-    pub(super) fn in_place_indices(&self, r: &Revision) -> Option<[u32; IN_PLACE_LIMIT]> {
-        if r.nodes.len() > IN_PLACE_LIMIT {
+    #[inline(always)]
+    fn match_in_place(&self, r: &Revision, node: &Node) -> Option<u32> {
+        let idx = *self.items.index.get(&node.node)?;
+        let held = &self.items.dense[idx as usize];
+        if held.node.generation != node.generation {
             return None;
         }
-        let mut indices = [0; IN_PLACE_LIMIT];
-        for (i, node) in r.nodes.iter().enumerate() {
-            let idx = *self.items.index.get(&node.node)?;
-            let held = &self.items.dense[idx as usize];
-            if held.node.generation != node.generation || indices[..i].contains(&idx) {
-                return None;
-            }
-            let children =
-                crate::sides::range(&r.children, node.children_offset, node.children_count).ok()?;
-            if held.children != children {
-                return None;
-            }
-            indices[i] = idx;
-        }
-        Some(indices)
+        let children =
+            crate::sides::range(&r.children, node.children_offset, node.children_count).ok()?;
+        (held.children == children).then_some(idx)
     }
 
-    pub(super) fn update_nodes(&mut self, nodes: &[Node], indices: &[u32; IN_PLACE_LIMIT]) {
-        for (node, &idx) in nodes.iter().zip(indices) {
+    /// Only unchanged edges at held generations can skip tree validation. Keep
+    /// the dense positions until side-table validation has also succeeded.
+    pub(super) fn in_place_indices(&self, r: &Revision) -> Option<InPlace> {
+        if r.nodes.len() <= IN_PLACE_LIMIT {
+            let mut indices = [0; IN_PLACE_LIMIT];
+            for (i, node) in r.nodes.iter().enumerate() {
+                let idx = self.match_in_place(r, node)?;
+                if indices[..i].contains(&idx) {
+                    return None;
+                }
+                indices[i] = idx;
+            }
+            return Some(InPlace::Inline(indices));
+        }
+        let mut prev = None::<u32>;
+        let mut stack_bits = [0u64; 64];
+        let mut heap_bits = Vec::<u64>::new();
+        let mut using_bits = false;
+        let words = self.items.dense.len().div_ceil(64);
+        for (i, node) in r.nodes.iter().enumerate() {
+            let idx = self.match_in_place(r, node)?;
+            if !using_bits {
+                if prev.is_none_or(|p| idx > p) {
+                    prev = Some(idx);
+                    continue;
+                }
+                using_bits = true;
+                let bits: &mut [u64] = if words <= stack_bits.len() {
+                    &mut stack_bits[..words]
+                } else {
+                    heap_bits.resize(words, 0);
+                    &mut heap_bits
+                };
+                for prior in &r.nodes[..i] {
+                    let p = *self.items.index.get(&prior.node)? as usize;
+                    bits[p >> 6] |= 1u64 << (p & 63);
+                }
+            }
+            let bits: &mut [u64] =
+                if heap_bits.is_empty() { &mut stack_bits } else { &mut heap_bits };
+            let w = &mut bits[idx as usize >> 6];
+            let bit = 1u64 << (idx as usize & 63);
+            if *w & bit != 0 {
+                return None;
+            }
+            *w |= bit;
+        }
+        Some(InPlace::Dynamic)
+    }
+
+    pub(super) fn update_nodes(&mut self, nodes: &[Node], in_place: &InPlace) {
+        let mut apply_one = |node: &Node, idx: u32| {
             let held = &mut self.items.dense[idx as usize].node;
             self.authored_inert -= u32::from(held.flags & flag::AUTHOREDINERT != 0);
             self.authored_inert += u32::from(node.flags & flag::AUTHOREDINERT != 0);
             *held = Node { children_offset: 0, children_count: 0, ..*node };
+        };
+        match in_place {
+            InPlace::Inline(indices) => {
+                for (node, &idx) in nodes.iter().zip(indices) {
+                    apply_one(node, idx);
+                }
+            }
+            InPlace::Dynamic => {
+                for node in nodes {
+                    let idx = *self.items.index.get(&node.node).expect("validated in-place node");
+                    apply_one(node, idx);
+                }
+            }
         }
     }
 }
