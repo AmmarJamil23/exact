@@ -86,9 +86,7 @@ export const live = (el) => {
   return true;
 };
 export const listRow = (el) => [...el.children].find((c) => !leaving(c));
-export function viewChildren(el) {
-  return [...el?.children ?? []].flatMap((c) => hasAttr(c, "data-exact-list-item") ? [listRow(c)].filter(Boolean) : [c]);
-}
+export const viewChildren = el => [...childrenOf(el)].flatMap(c => hasAttr(c, "data-exact-list-item") ? [listRow(c)].filter(Boolean) : [c]);
 export const liveChildren = (el) => viewChildren(el).filter((child) => !leaving(child));
 // Semantic list items keep the row's own element and contribute no layout box.
 export function viewParent(el) {
