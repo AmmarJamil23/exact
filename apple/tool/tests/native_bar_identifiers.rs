@@ -743,26 +743,6 @@ final class SessionView: UIView {
     }
   }
 
-  // UIKit hides the source and draws the lift at depth zero in the target.
-  // Check a pixel there, with an opaque card painted above the scene root.
-  @MainActor static func visible(_ target: UIPreviewTarget, from host: UIView, at p: CGPoint) -> Bool {
-    let probe = CALayer()
-    probe.bounds.size = CGSize(width: 8, height: 8)
-    probe.position = target.center
-    probe.backgroundColor = UIColor.green.cgColor
-    target.container.layer.addSublayer(probe)
-    defer { probe.removeFromSuperlayer() }
-    var rgba = [UInt8](repeating: 0, count: 4)
-    rgba.withUnsafeMutableBytes { bytes in
-      let pixel = CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
-        bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
-        bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)!
-      pixel.translateBy(x: -p.x, y: -p.y)
-      host.layer.render(in: pixel)
-    }
-    return rgba == [0, 255, 0, 255]
-  }
-
   @MainActor static func checkRowPreview(_ window: UIWindow) {
     let host = SessionView(frame: window.bounds)
     let scene = Snapshot()
@@ -802,7 +782,12 @@ final class SessionView: UIView {
           "the row did not lift in its controller")
     for rank: CGFloat in [1, 2 * CGFloat(Int32.max - 2)] {
       card.layer.zPosition = rank
-      check(visible(target, from: host, at: point), "the page covered the lifting row")
+      host.bringSubviewToFront(card)
+      // UIKit draws the lift at depth zero in the target. Compare the branches
+      // at their common parent, where the last sibling wins a tie.
+      let branch = sequence(first: target.container.layer, next: \.superlayer)
+        .first { $0.superlayer === host.layer }
+      check((branch?.zPosition ?? 0) > card.layer.zPosition, "the page covered the lifting row")
     }
     check(host.hitTest(point, with: nil) === control, "the preview target swallowed a tap on the link")
     check(lift?.parameters.backgroundColor == UIColor(red: 0, green: 0, blue: 1, alpha: 1),
