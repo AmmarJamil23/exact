@@ -562,6 +562,7 @@ fn photo_paging_only_commits_a_one_finger_pan() {
         FirstUp,
         Replace(PointerPhase),
         Interrupt(PointerPhase),
+        OffAxis(PointerPhase),
     }
     use Touch::*;
     for feel in [
@@ -590,6 +591,8 @@ fn photo_paging_only_commits_a_one_finger_pan() {
                 FirstUp,
                 Interrupt(Cancel),
                 Interrupt(LostCapture),
+                OffAxis(Cancel),
+                OffAxis(LostCapture),
                 Replace(Up),
                 Replace(Cancel),
                 Replace(LostCapture),
@@ -610,7 +613,13 @@ fn photo_paging_only_commits_a_one_finger_pan() {
                 engine.frame();
                 let mut releases = Vec::new();
                 let mut step = |id, phase, x, t: f64| {
-                    let sample = PointerSample::new(id, phase, x, 50., t + index as f64 * 2.);
+                    // An initial vertical move fails the horizontal pan before the pinch begins.
+                    let y = if matches!(touch, OffAxis(_)) && t == 0. {
+                        14.
+                    } else {
+                        50.
+                    };
+                    let sample = PointerSample::new(id, phase, x, y, t + index as f64 * 2.);
                     let events = if phase == Down {
                         rt.step_down(sample, &[1], &mut engine)
                     } else {
@@ -646,11 +655,11 @@ fn photo_paging_only_commits_a_one_finger_pan() {
                         assert!(step(2, Move, 224., 0.3) > 2.);
                         step(2, Move, 128., 0.4);
                     }
-                    if let Replace(end) | Interrupt(end) = touch {
+                    if let Replace(end) | Interrupt(end) | OffAxis(end) = touch {
                         step(1, end, 48., 0.5);
                         step(3, Down, 224., 0.6);
                         step(3, Move, 120., 0.7);
-                        if matches!(touch, Interrupt(_)) {
+                        if matches!(touch, Interrupt(_) | OffAxis(_)) {
                             step(3, Up, 120., 0.8);
                             step(2, Up, start, 0.9);
                             assert!(releases.is_empty(), "{pan} {touch:?} {releases:?}");

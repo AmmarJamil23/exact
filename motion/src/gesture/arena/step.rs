@@ -809,9 +809,9 @@ impl GestureArena {
         let competitors: Vec<GestureId> = self
             .recognizers
             .values()
-            .filter(|other| other.id != id && !other.state.is_terminal())
+            .filter(|other| other.id != id)
             .filter(|other| {
-                other.bound.iter().any(|k| bound.contains(k))
+                (!other.state.is_terminal() && other.bound.iter().any(|k| bound.contains(k)))
                     || self.exclusive.contains(&(id, other.id))
             })
             .map(|other| other.id)
@@ -852,15 +852,13 @@ impl GestureArena {
             ) && !self.exclusive.contains(&(other, id))
             {
                 self.fail_recognizer(other, &mut newly_failed);
-            } else {
-                continue;
             }
             if guard && preempts {
                 let node = self.recognizers[&id].node;
                 let pan = self.recognizers.get_mut(&other).unwrap();
                 if pan.node == node && matches!(pan.spec, GestureSpec::Pan { .. }) {
-                    // A one-finger pan only bound the first contact. Keep both
-                    // so lifting either finger cannot rearm paging.
+                    // A pan may have failed its axis check before the second
+                    // contact arrived. Even then it must wait for both fingers.
                     pan.retire_replacements = true;
                     for &contact in bound.as_slice() {
                         pan.retired.insert(contact);
