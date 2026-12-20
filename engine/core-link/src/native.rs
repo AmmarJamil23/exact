@@ -242,10 +242,7 @@ pub(super) fn clipboard_admission_link(plan: &Plan) -> &'static str {
 }
 
 /// Whether the compiled app needs the built-in clipboard writer and grants its use.
-pub fn clipboard_writer(
-    plan: &exact_plan::Plan,
-    manifest: &serde_json::Value,
-) -> Result<bool, String> {
+pub fn clipboard_writer(plan: &Plan, manifest: &serde_json::Value) -> Result<bool, String> {
     if !exact_core_plan::clipboard_writer_required(plan) {
         return Ok(false);
     }
