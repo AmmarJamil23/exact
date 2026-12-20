@@ -28,24 +28,30 @@ component Files:
   state folderId = ""
   state page = 0
   state revision = 0
-  state cursor = -1
+  state query = ""
+  state picked = ""
   resource listing = folder(folderId, page, revision) as shape Directory else empty()
-  derive selected = entryAt(listing.entries, cursor)
+  derive needle = query.toLowerCase()
+  derive entries = needle == "" ? listing.entries : listing.entries.filter(item => item.name.toLowerCase().includes(needle))
+  derive cursor = entries.map(item => item.id).indexOf(picked)
+  derive selected = entryAt(entries, cursor)
+  action filterPage(value: string):
+    query = value
   action browse(id: string, number: number):
     folderId = id
     page = number
-    cursor = -1
+    picked = ""
     revision = revision + 1
   action choose(item: Entry):
     if item.folder:
       folderId = item.id
       page = 0
-      cursor = -1
+      picked = ""
     else:
       scrollIntoView("entries", item.id, block="nearest")
-      cursor = item.index
+      picked = item.id
   action select(item: Entry):
-    cursor = item.index
+    picked = item.id
     focus("selection")
     scrollIntoView("entries", item.id, block="nearest")
   action copyName:
@@ -54,18 +60,20 @@ component Files:
     if selected.folder:
       folderId = selected.id
       page = 0
-    cursor = -1
+    picked = ""
   action navigate(key: string):
-    if listing.entries.length > 0 && (key == "Home" || key == "End" || key == "ArrowUp" || key == "ArrowDown"):
+    if entries.length > 0 && (key == "Home" || key == "End" || key == "ArrowUp" || key == "ArrowDown"):
       preventDefault()
       focus("selection")
-      scrollIntoView("entries", entryAt(listing.entries, moveTo(key, cursor, listing.entries.length)).id, block="nearest")
-      cursor = moveTo(key, cursor, listing.entries.length)
+      let item = entryAt(entries, moveTo(key, cursor, entries.length))
+      scrollIntoView("entries", item.id, block="nearest")
+      picked = item.id
   view:
     column keydown=navigate width="100%" height="100%" background-color="light-dark(#f6f8fa, #182027)" padding=18 gap=10 box-sizing="border-box":
       row align-items="center" gap=10 height=36 flex-shrink=0:
         column width=6 height=24 border-radius=3 background-color="light-dark(#147563, #79d7c0)"
-        text "Files" font-size=23 font-weight=700 color="light-dark(#173643, #e7f0f4)" flex=1
+        text "Files" font-size=23 font-weight=700 color="light-dark(#173643, #e7f0f4)"
+        input value=query input=filterPage inputmode="search" placeholder="Filter this page" aria-label="Filter this page" maxlength=128 height=34 flex=1 min-width=0 testId="filter"
         button "Home" press=browse("", 0) width="4.25rem" height=32 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)" aria-keyshortcuts="Control+Home" testId="home"
         if folderId != "" && !pending(listing) && !failed(listing):
           button "Up" press=browse(listing.up, 0) width="3.25rem" height=32 appearance="none" display="flex" justify-content="center" align-items="center" border-radius=5 font-size=14 font-weight=600 color="light-dark(#1a594f, #97e4d9)" background-color="light-dark(#e0eeec, #194b45)" aria-keyshortcuts="Alt+ArrowUp" testId="up"
@@ -78,11 +86,11 @@ component Files:
           text "The folder may have moved or access may have changed. Use Home to return to the chosen folder." color="light-dark(#34515d, #c1d2dd)"
         else:
           text listing.location font-size=16 font-weight=600 color="light-dark(#147563, #79d7c0)" height=24 flex-shrink=0 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="location"
-          if listing.total == 0:
-            text "This folder is empty." font-size=16 color="light-dark(#526374, #c1d2dd)" flex=1
+          if entries.length == 0:
+            text (listing.total == 0 ? "This folder is empty." : "No matches on this page. Change the filter or try another page.") font-size=16 color="light-dark(#526374, #c1d2dd)" flex=1 testId="empty-filter"
           else:
             list id="entries" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=42 background-color="light-dark(#ffffff, #202b34)" testId="entries":
-              for item in listing.entries key=item.id:
+              for item in entries key=item.id:
                 button appearance="none" press=choose(item) contextmenu=select(item) contextPopover="file-actions" padding=0 height=42 width="100%" aria-label=item.name testId=`open-${item.index}`:
                   row width="100%" height=42 align-items="center" gap=12 box-sizing="border-box" padding-left=16 padding-right=18 background-color=(cursor == item.index ? "light-dark(#daeee9, #194b45)" : "light-dark(#ffffff, #202b34)"):
                     column width=20 height=20 justify-content="center" flex-shrink=0:
@@ -101,7 +109,7 @@ component Files:
               button (selected.folder ? "Open" : "Clear") press=enter contextPopover="file-actions" width=72 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)" testId="selection"
               button "Copy name" press=copyName aria-keyshortcuts="Control+C" width=100 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 background-color="light-dark(#146657, #8cdeca)" color="light-dark(#ffffff, #173643)" font-size=14 font-weight=600 testId="copy"
           row height=34 align-items="center" gap=8 flex-shrink=0:
-            text (listing.total == 1 ? "1 item" : `${listing.total} items`) color="light-dark(#425765, #c0cdd4)" font-size=14 flex=1 testId="count"
+            text (needle != "" ? entries.length == 1 ? "1 match on this page" : `${entries.length} matches on this page` : listing.total == 1 ? "1 item" : `${listing.total} items`) color="light-dark(#425765, #c0cdd4)" font-size=14 flex=1 testId="count"
             if page != 0:
               button "Previous" press=browse(folderId, page - 1) height=32 width="5.5rem" aria-keyshortcuts="Control+PageUp" testId="previous"
             if page != 0 || listing.more:

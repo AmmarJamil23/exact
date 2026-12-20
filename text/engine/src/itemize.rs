@@ -121,40 +121,40 @@ impl ScriptSet {
         }
     }
 
-    #[inline]
-    fn apply_one(
-        &mut self,
-        s: Script,
-        out: &mut Vec<Script>,
-        total: usize,
-        start: &mut usize,
-        i: usize,
-    ) {
-        match self {
-            Self::Empty => *self = Self::One(s),
-            Self::One(cur) if *cur == s => {}
-            Self::One(cur) => {
-                fill_scripts(out, total, *start, i, *cur);
-                *start = i;
-                *self = Self::One(s);
-            }
-            Self::Many(v) => {
-                if !v.contains(&s) {
-                    fill_scripts(out, total, *start, i, v[0]);
-                    *start = i;
-                }
-                *self = Self::One(s);
-            }
-        }
+    // Return the completed run's script only when this cell starts a new run.
+    fn apply_one(&mut self, s: Script) -> Option<Script> {
+        let previous = match self {
+            Self::One(cur) if *cur != s => Some(*cur),
+            Self::Many(v) if !v.contains(&s) => Some(v[0]),
+            _ => None,
+        };
+        *self = Self::One(s);
+        previous
     }
-}
 
-#[inline]
-fn fill_scripts(out: &mut Vec<Script>, total: usize, start: usize, end: usize, s: Script) {
-    if out.is_empty() {
-        out.resize(total, s);
-    } else {
-        out[start..end].fill(s);
+    fn apply_extensions(&mut self, exts: &[Script]) -> Option<Script> {
+        let mut scripts = exts.iter().copied().filter(|&s| specific(s));
+        let one = scripts.next()?;
+        if scripts.next().is_none() {
+            return self.apply_one(one);
+        }
+        let previous = self.first();
+        match self {
+            Self::One(cur) if exts.contains(cur) => return None,
+            Self::Many(cur) => {
+                cur.retain(|s| exts.contains(s));
+                if cur.len() == 1 {
+                    *self = Self::One(cur[0]);
+                    return None;
+                }
+                if !cur.is_empty() {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        *self = Self::Many(exts.iter().copied().filter(|&s| specific(s)).collect());
+        previous
     }
 }
 
@@ -190,16 +190,11 @@ async fn scripts(flow: &Flow, work: &mut crate::work::Work) -> (Scripts, usize) 
     let mut out: Vec<Script> = Vec::new();
     let mut open = Open::default();
     let mut choices = ScriptSet::Empty;
-    let mut start = 0;
     let mut committed = 0;
     for (i, c) in flow.cells.iter().enumerate() {
         charge!(work);
         let ch = c.ch();
-        if ch.is_ascii_alphabetic() {
-            choices.apply_one(Script::Latin, &mut out, total, &mut start, i);
-            committed = flow.byte(i + 1);
-            continue;
-        }
+        let mut paired_script = None;
         let bracket = if ch.is_ascii() {
             crate::bidi::ascii_bidi_bracket(ch as u8).map(|(p, k)| (p as char, k))
         } else {
@@ -215,61 +210,27 @@ async fn scripts(flow: &Flow, work: &mut crate::work::Work) -> (Scripts, usize) 
                             charge!(work);
                             open.pop();
                         }
-                        if k < start && specific(out[k]) {
-                            choices.apply_one(out[k], &mut out, total, &mut start, i);
-                            if !ch.is_ascii() && specific(script(ch)) {
-                                committed = flow.byte(i + 1);
-                            }
-                            continue;
-                        }
+                        paired_script = out.get(k).copied().filter(|&s| specific(s));
                     }
                 }
             }
         }
-        if ch.is_ascii() {
+        let completed = if let Some(s) = paired_script {
+            choices.apply_one(s)
+        } else if ch.is_ascii_alphabetic() {
+            choices.apply_one(Script::Latin)
+        } else if ch.is_ascii() {
             continue;
-        }
-        let exts = script_extensions(ch);
-        let mut first_spec = None;
-        let mut multi = false;
-        for &s in exts {
-            if specific(s) {
-                if first_spec.is_none() {
-                    first_spec = Some(s);
-                } else {
-                    multi = true;
-                    break;
-                }
-            }
-        }
-        let Some(one) = first_spec else {
-            continue;
+        } else {
+            choices.apply_extensions(script_extensions(ch))
         };
-        if !multi {
-            choices.apply_one(one, &mut out, total, &mut start, i);
-        } else if !matches!(choices, ScriptSet::One(cur) if exts.contains(&cur)) {
-            let allowed: Vec<_> = exts.iter().copied().filter(|&s| specific(s)).collect();
-            match &mut choices {
-                ScriptSet::Empty => choices = ScriptSet::Many(allowed),
-                ScriptSet::One(cur) => {
-                    fill_scripts(&mut out, total, start, i, *cur);
-                    start = i;
-                    choices = ScriptSet::Many(allowed);
-                }
-                ScriptSet::Many(cur) => {
-                    let first = cur[0];
-                    cur.retain(|s| allowed.contains(s));
-                    if cur.is_empty() {
-                        fill_scripts(&mut out, total, start, i, first);
-                        start = i;
-                        choices = ScriptSet::Many(allowed);
-                    } else if cur.len() == 1 {
-                        choices = ScriptSet::One(cur[0]);
-                    }
-                }
+        if let Some(previous) = completed {
+            if out.is_empty() {
+                out.reserve_exact(total);
             }
+            crate::work::grow(work, &mut out, previous, i).await;
         }
-        if specific(script(ch)) {
+        if ch.is_ascii_alphabetic() || !ch.is_ascii() && specific(script(ch)) {
             committed = flow.byte(i + 1);
         }
     }
@@ -278,7 +239,7 @@ async fn scripts(flow: &Flow, work: &mut crate::work::Work) -> (Scripts, usize) 
     if out.is_empty() {
         (Scripts::Uniform(tail), committed)
     } else {
-        out[start..].fill(tail);
+        crate::work::grow(work, &mut out, tail, total).await;
         (Scripts::PerCell(out), committed)
     }
 }
@@ -363,7 +324,7 @@ pub(crate) async fn itemize_steps(
 ) -> Result<Itemization, exact_layout::LayoutRefusal> {
     let (scripts, committed_through) = scripts(flow, work).await;
     let edges = edges(flow, work).await;
-    let mut splits = Vec::new();
+    let mut splits = Vec::with_capacity(edges.len());
     for edge in &edges {
         charge!(work);
         if edge.split {
@@ -491,6 +452,7 @@ pub(crate) async fn itemize_steps(
                 let next = &flow.cells[i];
                 let next_byte = next.byte();
                 while split_at < splits.len() && splits[split_at] < next_byte {
+                    charge!(work);
                     split_at += 1;
                 }
                 if special(next)

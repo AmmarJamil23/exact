@@ -129,6 +129,7 @@ impl SwiftHooks {
             navigation && (self.resident || dynamic_core || crate::selection::route_sheets(plan));
         self.route_splits = window_hooks::route_split_specs(plan);
         self.route_detents = window_hooks::route_detent_specs(plan);
+        self.route_sheet_sizes.clone_from(&plan.route_sheet_sizes);
         self.window_split_acceptance = navigation && development && self.route_split;
         self.menu_interactions |= dynamic_core;
     }
@@ -317,6 +318,7 @@ pub(super) struct SwiftHooks {
     pub route_split: bool,
     pub modal_sheets: bool,
     pub route_splits: Vec<(u32, u32, u32, u32)>,
+    pub route_sheet_sizes: Vec<exact_plan::RouteSheetSizesRow>,
     pub route_detents: Vec<(u32, Vec<String>)>,
     pub window_split_acceptance: bool,
     pub tier2_text: bool,
@@ -507,7 +509,7 @@ impl SwiftHooks {
             "  @inline(__always) func controlFace(_ id: UInt32) {{ {} {} }}",
             if self.field { "fieldFace(id);" } else { "" },
             match (self.button, self.images) {
-                (true, true) => "buttonFace(id, symbolSource: buttonSymbol)",
+                (true, true) => "buttonFace(id, symbolUpdate: buttonSymbolUpdate)",
                 (true, false) => "buttonFace(id)",
                 _ => "",
             }
@@ -1000,6 +1002,14 @@ impl SwiftHooks {
                 "@MainActor @inline(__always) func applyTextAreaGate(_ view: SessionView, _ child: UIView, enabled: Bool, node: ExactSceneNode) { if let area = child as? SceneTextArea { area.textInputApplyEnabled(enabled, editable: node.flags & SceneFlag.editable != 0, readonly: node.flags & SceneFlag.fieldReadonly != 0) } }\n",
             );
         }
+        if self.window_host && !self.route_sheet_sizes.is_empty() {
+            out.push_str("@MainActor func routeSheetStyle(_ view: SessionView, _ route: UInt32) -> UIModalPresentationStyle {\n  switch route {\n");
+            for size in &self.route_sheet_sizes {
+                let style = if size.form { "formSheet" } else { "pageSheet" };
+                let _ = writeln!(out, "  case {}: return .{style}", size.route.0 + 1);
+            }
+            out.push_str("  default: return .automatic\n  }\n}\n");
+        }
         window_hooks::emit_initial_detent_hook(out, self.window_host, &self.route_detents);
         self.emit_control_hooks(out);
         if self.switch_control {
@@ -1093,6 +1103,9 @@ impl SwiftHooks {
         }
         if self.images && !self.grouped_rows {
             out.push_str("@inline(__always) func listSymbolConfiguration(_ snapshot: Snapshot, _ id: UInt32) -> UIImage.SymbolConfiguration? { nil }\n");
+        }
+        if self.images && self.button {
+            out.push_str(include_str!("../../../image-pipeline/ButtonSymbol.swift"));
         }
         if self.images && self.symbol_paint {
             out.push_str(exact_scene_images::SYMBOL_INK_SWIFT);

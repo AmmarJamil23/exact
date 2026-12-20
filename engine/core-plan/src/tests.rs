@@ -612,7 +612,6 @@ component App:
             .filter(|f| exact_core_eval::calls::handler(*f).is_some())
             .map(|f| format!("stdlib.{}", f.name())),
     );
-    assert!(positive.remove("stdlib.t"));
     keys.insert("command.setLocale".into());
     let pan = ["handlers.event.pan", "handlers.event.pancancel"];
     keys.extend(pan.map(String::from));

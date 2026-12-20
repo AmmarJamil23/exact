@@ -77,11 +77,9 @@ final class MacWorldView: NSView, WorldGamepadHost {
         decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     else { return false }
     let still = CALayer()
-    (
-      still.frame, still.contentsScale, still.contentsGravity, still.isGeometryFlipped,
-      still.contents
-    ) =
-      (metalLayer.bounds, metalLayer.contentsScale, .resize, false, image)
+    still.frame = metalLayer.bounds
+    still.contentsScale = metalLayer.contentsScale
+    still.contents = image
     metalLayer.addSublayer(still)
     snapshotStillLayer = still
     return true
@@ -423,13 +421,10 @@ final class MacWorldView: NSView, WorldGamepadHost {
     audio.attachIfReady(worldHandle: handle, active: window != nil && !suspended && visible)
     if recordBuffer.isEmpty { recordBuffer = [UInt8](repeating: 0, count: 65_536) }
     if refusalBuffer.isEmpty { refusalBuffer = [UInt8](repeating: 0, count: 4_096) }
-    if let n = Optional(
-      recordBuffer.withUnsafeMutableBufferPointer {
-        exact_world_take_record(handle, $0.baseAddress, $0.count)
-      }), n > 0
-    {
-      onRecord?(String(decoding: recordBuffer[..<n], as: UTF8.self))
+    let n = recordBuffer.withUnsafeMutableBufferPointer {
+      exact_world_take_record(handle, $0.baseAddress, $0.count)
     }
+    if n > 0 { onRecord?(String(decoding: recordBuffer[..<n], as: UTF8.self)) }
     var reasons: [String] = []
     func collectRefusals() {
       while true {

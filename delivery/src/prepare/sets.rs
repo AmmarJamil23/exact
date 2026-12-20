@@ -1,6 +1,6 @@
 //! Single-writer, static release sets (LLP 1265.006 D4).
 use super::*;
-use crate::{decode_hex, digest_hex::with_hex, EmbeddedAssets};
+use crate::{decode_hex, digest_hex::with_hex, validated_blobs};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -147,7 +147,7 @@ impl Output {
         bytes: &[u8],
     ) -> Result<()> {
         let root_blobs = root.join("blobs");
-        for b in blob_index(manifest.assets.entries())?.into_values() {
+        for &b in validated_blobs(&manifest.assets)? {
             with_hex(b.sha256, |name| {
                 let (dest, file) = (self.blobs.join(name), open(src, name)?);
                 if let Some(existing) = record::open(&root_blobs.join(name))? {
@@ -311,6 +311,7 @@ pub fn release_set(
     let mut predecessors = Vec::with_capacity(plan.changes.len());
     let now = clock()?;
     let mut until = u64::MAX;
+    let mut scopes = None;
     for change in &plan.changes {
         let name = &change.route;
         let member = &members[name];
@@ -327,7 +328,6 @@ pub fn release_set(
                 inputs.push((boot_hash, initial_hash, head));
                 return Ok(());
             }
-            inputs.push((boot_hash.clone(), initial_hash.clone(), head.clone()));
             for (pin, hash) in [
                 (&member.bootstrap_sha256, &boot_hash),
                 (&member.recovery_sha256, &initial_hash),
@@ -352,7 +352,14 @@ pub fn release_set(
             }
             if !index.routes.contains_key(name) {
                 let scope = (app.domain.clone(), app.channel.clone(), app.target.clone());
-                if index.routes.values().any(|r| r.scope == scope) {
+                let enrolled = scopes.get_or_insert_with(|| {
+                    index
+                        .routes
+                        .values()
+                        .map(|r| r.scope.clone())
+                        .collect::<BTreeSet<_>>()
+                });
+                if !enrolled.insert(scope.clone()) {
                     return Err(invalid("signed stream already bound to another route"));
                 }
                 index.routes.insert(
@@ -435,7 +442,8 @@ pub fn release_set(
                 let parsed = exact_trust::parse_timestamp(ts.as_bytes()).map_err(Error::Trust)?;
                 until = until.min(parsed.1.expires_at);
             }
-            route.heads.push(head);
+            route.heads.push(head.clone());
+            inputs.push((boot_hash, initial_hash, head));
             Ok(())
         };
         process().map_err(|e| invalid(format!("route {name}: {e}")))?;

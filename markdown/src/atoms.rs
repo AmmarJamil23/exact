@@ -10,6 +10,7 @@
 use crate::block::B;
 use crate::inline::Out;
 use crate::{CODE, IMAGE, LINK};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 /// How an atom kind is written in the source (LLP 1045.000 D1's forms).
@@ -105,12 +106,75 @@ impl Atoms {
     /// "ariaLabel"}, …]`). Malformed input reads as none.
     pub fn parse(kinds: &str, faces: &str) -> Self {
         let mut out = Atoms::default();
-        if !parse_kinds_json(kinds, &mut out.kinds) {
-            out.kinds.clear();
+        let fields = ["name", "link", "prefix", "role"];
+        if Reader::rows(kinds, fields, |[name, link, prefix, role]| {
+            let Some(name) = name.filter(|n| !n.is_empty()) else {
+                return;
+            };
+            let form = match (link.as_deref(), prefix.as_deref()) {
+                (Some("relative"), None) => AtomForm::Relative,
+                (Some(scheme), None) if scheme.ends_with(':') && scheme.len() > 1 => {
+                    AtomForm::Scheme(scheme.to_ascii_lowercase())
+                }
+                (None, Some(chars)) if !chars.is_empty() => {
+                    AtomForm::Prefix(chars.chars().collect())
+                }
+                _ => return,
+            };
+            let role = match role.as_deref() {
+                Some("link") => AtomRole::Link,
+                _ => AtomRole::Button,
+            };
+            out.kinds.push(AtomKind {
+                name: name.into_owned(),
+                form,
+                role,
+            });
+        })
+        .is_none()
+        {
+            out.kinds = Vec::new();
         }
-        if !parse_faces_json(faces, &mut out.faces) {
+
+        let fields = [
+            "source",
+            "label",
+            "icon",
+            "title",
+            "color",
+            "backgroundColor",
+            "direction",
+            "ariaLabel",
+        ];
+        if Reader::rows(
+            faces,
+            fields,
+            |[source, label, icon, title, color, background_color, direction, aria_label]| {
+                let Some(source) = source.filter(|s| !s.is_empty()) else {
+                    return;
+                };
+                out.faces.insert(
+                    source.into_owned(),
+                    AtomFace {
+                        label: label.unwrap_or_default().into_owned(),
+                        icon: icon.unwrap_or_default().into_owned(),
+                        title: title.unwrap_or_default().into_owned(),
+                        color: color.unwrap_or_default().into_owned(),
+                        background_color: background_color.unwrap_or_default().into_owned(),
+                        direction: direction
+                            .filter(|d| matches!(d.as_ref(), "ltr" | "rtl"))
+                            .unwrap_or_default()
+                            .into_owned(),
+                        aria_label: aria_label.unwrap_or_default().into_owned(),
+                    },
+                );
+            },
+        )
+        .is_none()
+        {
             out.faces.clear();
         }
+
         out
     }
 
@@ -359,41 +423,28 @@ fn token<'a>(
     body: usize,
     line_end: usize,
     chars: &[char],
-) -> Option<(usize, std::borrow::Cow<'a, str>)> {
+) -> Option<(usize, Cow<'a, str>)> {
     let rest = &source[body..line_end];
     if let Some(quoted) = rest.strip_prefix('"') {
         let mut it = quoted.char_indices();
+        let mut label = String::new();
+        let mut start = 0;
         while let Some((i, c)) = it.next() {
             match c {
-                '"' => return Some((body + 1 + i + 1, std::borrow::Cow::Borrowed(&quoted[..i]))),
+                '"' => {
+                    let end = body + i + 2;
+                    if start == 0 {
+                        return Some((end, Cow::Borrowed(&quoted[..i])));
+                    }
+                    label.push_str(&quoted[start..i]);
+                    return Some((end, Cow::Owned(label)));
+                }
                 '\n' | '\r' => return None,
                 '\\' => {
-                    let mut label = String::with_capacity(quoted.len());
-                    label.push_str(&quoted[..i]);
-                    match it.next() {
-                        Some((_, e @ ('"' | '\\'))) => label.push(e),
-                        Some((_, e)) => {
-                            label.push('\\');
-                            label.push(e);
-                        }
-                        None => return None,
+                    if let (at, '"' | '\\') = it.next()? {
+                        label.push_str(&quoted[start..i]);
+                        start = at;
                     }
-                    while let Some((j, ch)) = it.next() {
-                        match ch {
-                            '"' => return Some((body + 1 + j + 1, std::borrow::Cow::Owned(label))),
-                            '\\' => match it.next() {
-                                Some((_, e @ ('"' | '\\'))) => label.push(e),
-                                Some((_, e)) => {
-                                    label.push('\\');
-                                    label.push(e);
-                                }
-                                None => return None,
-                            },
-                            '\n' | '\r' => return None,
-                            ch => label.push(ch),
-                        }
-                    }
-                    return None;
                 }
                 _ => {}
             }
@@ -404,209 +455,7 @@ fn token<'a>(
         .char_indices()
         .find(|&(_, c)| c.is_whitespace() || c == '"' || chars.contains(&c))
         .map_or(rest.len(), |(i, _)| i);
-    (len > 0).then(|| (body + len, std::borrow::Cow::Borrowed(&rest[..len])))
-}
-
-/// Streaming JSON reader for `atoms` and `atomFaces`: validates the same
-/// grammar and depth limit as an AST parse without allocating keys or nodes.
-fn parse_kinds_json(text: &str, out: &mut Vec<AtomKind>) -> bool {
-    let mut p = Reader {
-        b: text.as_bytes(),
-        at: 0,
-    };
-    if !p.eat(b'[') {
-        return false;
-    }
-    if !p.eat(b']') {
-        loop {
-            p.space();
-            if p.b.get(p.at) == Some(&b'{') {
-                if !parse_kind_object(&mut p, out) {
-                    return false;
-                }
-            } else if !p.skip_value(1) {
-                return false;
-            }
-            if p.eat(b']') {
-                break;
-            }
-            if !p.eat(b',') {
-                return false;
-            }
-        }
-    }
-    p.space();
-    p.at == p.b.len()
-}
-
-fn parse_kind_object(p: &mut Reader<'_>, out: &mut Vec<AtomKind>) -> bool {
-    p.at += 1;
-    if p.eat(b'}') {
-        return true;
-    }
-    let mut name: Option<std::borrow::Cow<'_, str>> = None;
-    let mut link: Option<std::borrow::Cow<'_, str>> = None;
-    let mut prefix: Option<std::borrow::Cow<'_, str>> = None;
-    let mut role: Option<std::borrow::Cow<'_, str>> = None;
-    let mut seen = 0u8;
-    loop {
-        p.space();
-        let Some(key) = p.string_cow() else {
-            return false;
-        };
-        if !p.eat(b':') {
-            return false;
-        }
-        p.space();
-        let bit = match key.as_ref() {
-            "name" => 1,
-            "link" => 2,
-            "prefix" => 4,
-            "role" => 8,
-            _ => 0,
-        };
-        if bit != 0 && (seen & bit) == 0 && p.b.get(p.at) == Some(&b'"') {
-            seen |= bit;
-            let Some(val) = p.string_cow() else {
-                return false;
-            };
-            match bit {
-                1 => name = Some(val),
-                2 => link = Some(val),
-                4 => prefix = Some(val),
-                _ => role = Some(val),
-            }
-        } else {
-            seen |= bit;
-            if !p.skip_value(2) {
-                return false;
-            }
-        }
-        if p.eat(b'}') {
-            break;
-        }
-        if !p.eat(b',') {
-            return false;
-        }
-    }
-    let Some(name) = name.filter(|n| !n.is_empty()) else {
-        return true;
-    };
-    let form = match (link.as_deref(), prefix.as_deref()) {
-        (Some("relative"), None) => AtomForm::Relative,
-        (Some(scheme), None) if scheme.ends_with(':') && scheme.len() > 1 => {
-            AtomForm::Scheme(scheme.to_ascii_lowercase())
-        }
-        (None, Some(chars)) if !chars.is_empty() => AtomForm::Prefix(chars.chars().collect()),
-        _ => return true,
-    };
-    let role = match role.as_deref() {
-        Some("link") => AtomRole::Link,
-        _ => AtomRole::Button,
-    };
-    out.push(AtomKind {
-        name: name.into_owned(),
-        form,
-        role,
-    });
-    true
-}
-
-fn parse_faces_json(text: &str, out: &mut BTreeMap<String, AtomFace>) -> bool {
-    let mut p = Reader {
-        b: text.as_bytes(),
-        at: 0,
-    };
-    if !p.eat(b'[') {
-        return false;
-    }
-    if !p.eat(b']') {
-        loop {
-            p.space();
-            if p.b.get(p.at) == Some(&b'{') {
-                if !parse_face_object(&mut p, out) {
-                    return false;
-                }
-            } else if !p.skip_value(1) {
-                return false;
-            }
-            if p.eat(b']') {
-                break;
-            }
-            if !p.eat(b',') {
-                return false;
-            }
-        }
-    }
-    p.space();
-    p.at == p.b.len()
-}
-
-fn parse_face_object(p: &mut Reader<'_>, out: &mut BTreeMap<String, AtomFace>) -> bool {
-    p.at += 1;
-    if p.eat(b'}') {
-        return true;
-    }
-    let mut source: Option<std::borrow::Cow<'_, str>> = None;
-    let mut face = AtomFace::default();
-    let mut seen = 0u16;
-    loop {
-        p.space();
-        let Some(key) = p.string_cow() else {
-            return false;
-        };
-        if !p.eat(b':') {
-            return false;
-        }
-        p.space();
-        let bit: u16 = match key.as_ref() {
-            "source" => 1,
-            "label" => 2,
-            "icon" => 4,
-            "title" => 8,
-            "color" => 16,
-            "backgroundColor" => 32,
-            "direction" => 64,
-            "ariaLabel" => 128,
-            _ => 0,
-        };
-        if bit != 0 && (seen & bit) == 0 && p.b.get(p.at) == Some(&b'"') {
-            seen |= bit;
-            let Some(val) = p.string_cow() else {
-                return false;
-            };
-            match bit {
-                1 => source = Some(val),
-                2 if !val.is_empty() => face.label = val.into_owned(),
-                4 if !val.is_empty() => face.icon = val.into_owned(),
-                8 if !val.is_empty() => face.title = val.into_owned(),
-                16 if !val.is_empty() => face.color = val.into_owned(),
-                32 if !val.is_empty() => face.background_color = val.into_owned(),
-                64 => {
-                    if matches!(val.as_ref(), "ltr" | "rtl") {
-                        face.direction = val.into_owned();
-                    }
-                }
-                128 if !val.is_empty() => face.aria_label = val.into_owned(),
-                _ => {}
-            }
-        } else {
-            seen |= bit;
-            if !p.skip_value(2) {
-                return false;
-            }
-        }
-        if p.eat(b'}') {
-            break;
-        }
-        if !p.eat(b',') {
-            return false;
-        }
-    }
-    if let Some(src) = source.filter(|s| !s.is_empty()) {
-        out.insert(src.into_owned(), face);
-    }
-    true
+    (len > 0).then(|| (body + len, Cow::Borrowed(&rest[..len])))
 }
 
 struct Reader<'a> {
@@ -615,6 +464,59 @@ struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
+    // Keep the first occurrence of each field, even when its value is not a
+    // string. Unknown values still have to pass the same depth and syntax checks.
+    fn rows<const N: usize>(
+        text: &'a str,
+        fields: [&str; N],
+        mut emit: impl FnMut([Option<Cow<'a, str>>; N]),
+    ) -> Option<()> {
+        let mut reader = Reader {
+            b: text.as_bytes(),
+            at: 0,
+        };
+        reader.eat(b'[').then_some(())?;
+        if !reader.eat(b']') {
+            loop {
+                if reader.eat(b'{') {
+                    let mut row = [const { None }; N];
+                    let mut seen = [false; N];
+                    if !reader.eat(b'}') {
+                        loop {
+                            reader.space();
+                            let key = reader.string_cow()?;
+                            reader.eat(b':').then_some(())?;
+                            reader.space();
+                            let first = fields
+                                .iter()
+                                .position(|&name| name == key)
+                                .filter(|&i| !std::mem::replace(&mut seen[i], true));
+                            match first {
+                                Some(i) if reader.b.get(reader.at) == Some(&b'"') => {
+                                    row[i] = Some(reader.string_cow()?);
+                                }
+                                _ => reader.skip_value(2).then_some(())?,
+                            }
+                            if reader.eat(b'}') {
+                                break;
+                            }
+                            reader.eat(b',').then_some(())?;
+                        }
+                    }
+                    emit(row);
+                } else {
+                    reader.skip_value(1).then_some(())?;
+                }
+                if reader.eat(b']') {
+                    break;
+                }
+                reader.eat(b',').then_some(())?;
+            }
+        }
+        reader.space();
+        (reader.at == reader.b.len()).then_some(())
+    }
+
     fn space(&mut self) {
         while self.b.get(self.at).is_some_and(u8::is_ascii_whitespace) {
             self.at += 1;
@@ -707,7 +609,7 @@ impl<'a> Reader<'a> {
         Some(val)
     }
 
-    fn string_cow(&mut self) -> Option<std::borrow::Cow<'a, str>> {
+    fn string_cow(&mut self) -> Option<Cow<'a, str>> {
         if self.b.get(self.at) != Some(&b'"') {
             return None;
         }
@@ -718,7 +620,7 @@ impl<'a> Reader<'a> {
                 b'"' => {
                     let s = std::str::from_utf8(&self.b[start..self.at]).ok()?;
                     self.at += 1;
-                    return Some(std::borrow::Cow::Borrowed(s));
+                    return Some(Cow::Borrowed(s));
                 }
                 b'\\' => break,
                 _ => self.at += 1,
@@ -732,7 +634,7 @@ impl<'a> Reader<'a> {
             let c = *self.b.get(self.at)?;
             self.at += 1;
             match c {
-                b'"' => return Some(std::borrow::Cow::Owned(out)),
+                b'"' => return Some(Cow::Owned(out)),
                 b'\\' => {
                     let e = *self.b.get(self.at)?;
                     self.at += 1;

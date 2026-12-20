@@ -142,17 +142,9 @@ impl Anonymous {
         }
         let words = &words[..wlen];
         let axis_of = |w: &str| {
-            if w.eq_ignore_ascii_case("block") {
-                Some(TimelineAxis::Block)
-            } else if w.eq_ignore_ascii_case("inline") {
-                Some(TimelineAxis::Inline)
-            } else if w.eq_ignore_ascii_case("x") {
-                Some(TimelineAxis::X)
-            } else if w.eq_ignore_ascii_case("y") {
-                Some(TimelineAxis::Y)
-            } else {
-                None
-            }
+            TimelineAxis::ALL
+                .into_iter()
+                .find(|axis| axis.name().eq_ignore_ascii_case(w))
         };
         if function.eq_ignore_ascii_case("scroll") {
             let (mut scroller, mut axis) = (None, None);

@@ -260,6 +260,7 @@ impl Trap {
                     None => detail,
                 }
             }
+            Self::IterationLimit { .. } => format!("{self:?}{}", self.bound()),
             Self::RangeCount { pc, .. } => {
                 format!("range requires a finite, nonnegative whole count at byte {pc}")
             }

@@ -666,15 +666,21 @@ pub(super) fn route_columns(
         geom,
         |visit| requests.as_ref()?.get(&visit).copied(),
     );
-    // Drop stale modal_bounds entries whose modal_group is no longer projected on the router,
-    // even if the outlet is temporarily unmounted.
+    // An outlet can unmount while its modal group is still on the stack.
     let modal_bounds = &mut state.split_saved_styles.modal_bounds;
-    modal_bounds.retain(|&group, _| {
-        projected.iter().any(|item| {
-            item.modal_group
-                .is_some_and(|g| u32::try_from(g.saturating_add(1)).unwrap_or(u32::MAX) == group)
-        })
-    });
+    let wire_group = |group: u64| u32::try_from(group.saturating_add(1)).unwrap_or(u32::MAX);
+    let groups = || {
+        projected
+            .iter()
+            .filter_map(|item| item.modal_group.map(wire_group))
+    };
+    if modal_bounds.len() > 1 {
+        let mut active: Vec<_> = groups().collect();
+        active.sort_unstable();
+        modal_bounds.retain(|group, _| active.binary_search(group).is_ok());
+    } else {
+        modal_bounds.retain(|&group, _| groups().any(|g| g == group));
+    }
 
     if sites.outlets.is_empty() || (sites.keyed.is_empty() && sites.placeholders.is_empty()) {
         return Ok(());
@@ -697,14 +703,15 @@ pub(super) fn route_columns(
     let mut visit_bounds: Vec<(u64, Option<PaneBounds>)> = Vec::new();
     for item in &projected {
         if let Some(group) = item.modal_group {
-            let wire_group = u32::try_from(group.saturating_add(1)).unwrap_or(u32::MAX);
             let fit_content = item.presentation == StackPresentation::Sheet
                 && route_uses_fit_content_detent(plan, item.route);
-            let modal_size = modal_bounds.get(&wire_group).map(|&(w, h)| PaneBounds {
-                left: 0,
-                width: w,
-                height: (!fit_content).then_some(h),
-            });
+            let modal_size = modal_bounds
+                .get(&wire_group(group))
+                .map(|&(w, h)| PaneBounds {
+                    left: 0,
+                    width: w,
+                    height: (!fit_content).then_some(h),
+                });
             visit_bounds.push((item.visit_id, modal_size));
         }
     }
@@ -780,12 +787,19 @@ pub(super) fn route_columns(
     }
 
     let saved = &mut state.split_saved_styles.saved;
+    visit_bounds.sort_unstable_by_key(|&(visit, _)| visit);
     for &(slot, visit, outlet) in &outlet_keyed {
-        let entry = visit_bounds.iter().rev().find(|(v, _)| *v == visit);
+        let entry = visit_bounds.binary_search_by_key(&visit, |&(v, _)| v).ok();
         let width = compact
             .filter(|(id, _)| *id == outlet && entry.is_none())
             .map(|(_, w)| w);
-        set_pane_bounds(turn, saved, slot, entry.and_then(|&(_, b)| b), width)?;
+        set_pane_bounds(
+            turn,
+            saved,
+            slot,
+            entry.and_then(|i| visit_bounds[i].1),
+            width,
+        )?;
     }
     for &(slot, _) in &outlet_placeholders {
         set_placeholder_bounds(turn, saved, slot, placeholder_bounds)?;

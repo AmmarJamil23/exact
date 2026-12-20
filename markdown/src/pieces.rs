@@ -289,11 +289,7 @@ fn push_text_run(
             italic: p_italic,
             mono: p_mono,
             strike: p_strike,
-            href: if p_href.is_empty() {
-                String::new()
-            } else {
-                p_href.to_string()
-            },
+            href: p_href.to_owned(),
             role: p_role,
             source: Some(source_range),
             indent,
@@ -346,19 +342,16 @@ fn block_ranges<'a, T>(pending: &mut &'a [T], block: &B, bounds: fn(&T) -> &B) -
 /// `[n]`, and an atom its accessible name (LLP 1045, "Accessibility";
 /// LLP 1045.000 D8).
 pub fn spoken(pieces: &[Piece]) -> String {
-    let total: usize = pieces
-        .iter()
-        .map(|p| match &p.atom {
-            Some(atom) if !atom.aria_label.is_empty() => atom.aria_label.len(),
-            _ => p.text.len(),
-        })
-        .sum();
-    let mut out = String::with_capacity(total);
-    for p in pieces {
-        match &p.atom {
-            Some(atom) if !atom.aria_label.is_empty() => out.push_str(&atom.aria_label),
-            _ => out.push_str(&p.text),
+    fn name(piece: &Piece) -> &str {
+        match &piece.atom {
+            Some(atom) if !atom.aria_label.is_empty() => &atom.aria_label,
+            _ => &piece.text,
         }
+    }
+    let names = pieces.iter().map(name);
+    let mut out = String::with_capacity(names.clone().map(str::len).sum());
+    for text in names {
+        out.push_str(text);
     }
     out
 }

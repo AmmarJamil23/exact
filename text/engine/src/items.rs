@@ -520,30 +520,23 @@ impl Flow {
     ) -> Self {
         let mut flow = Self::with_capacity(collapsed_bytes, collapsed_bytes);
         flow.sources.reserve(collapsed_bytes);
-        let bytes = s.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            let chunk_end = s.floor_char_boundary((i + 256).min(bytes.len()));
-            charge_chunk!(work, chunk_end - i);
-            while i < chunk_end {
-                let (start, out_byte) = (i, flow.text.len());
-                let ch = if bytes[i] == b' ' {
-                    while i < bytes.len() && bytes[i] == b' ' {
-                        i += 1;
-                    }
-                    ' '
-                } else if bytes[i] < 128 {
-                    i += 1;
-                    bytes[start] as char
+        u32::try_from(s.len()).expect("source exceeds u32 byte range");
+        let mut start = 0;
+        while start < s.len() {
+            let end = s.floor_char_boundary(start + 256);
+            charge_chunk!(work, end - start);
+            for (offset, ch) in s[start..end].char_indices() {
+                let at = start + offset;
+                let next = (at + ch.len_utf8()) as u32;
+                if ch == ' ' && at > 0 && s.as_bytes()[at - 1] == b' ' {
+                    flow.sources.last_mut().unwrap().1 = next;
                 } else {
-                    let ch = s[i..].chars().next().unwrap();
-                    i += ch.len_utf8();
-                    ch
-                };
-                flow.text.push(ch);
-                flow.cells.push(Cell::new(out_byte, ch, TAG_TEXT));
-                flow.sources.push((start as u32, i as u32));
+                    flow.cells.push(Cell::new(flow.text.len(), ch, TAG_TEXT));
+                    flow.text.push(ch);
+                    flow.sources.push((at as u32, next));
+                }
             }
+            start = end;
         }
         flow.finish_indices(work).await;
         flow

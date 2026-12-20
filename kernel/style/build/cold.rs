@@ -123,6 +123,15 @@ fn emit_style_props_colors(w: &mut String, schema: &Schema) {
         .iter()
         .filter(|r| is_coloured_codec(&r.codec))
         .collect();
+    let mut words = vec![0u64; schema.styles.len().div_ceil(64).max(1)];
+    for row in &coloured {
+        words[(row.bit / 64) as usize] |= 1 << (row.bit % 64);
+    }
+    writeln!(
+        w,
+        "pub(crate) const COLOURED_MASK: StyleMask = StyleMask {{ words: {words:?} }};"
+    )
+    .unwrap();
     writeln!(w, "impl crate::style::wide::Colors for StyleProps {{").unwrap();
     writeln!(
         w,

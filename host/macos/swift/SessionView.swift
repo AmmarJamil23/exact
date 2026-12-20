@@ -771,7 +771,7 @@ final class SessionView: SessionViewBase {
     var anyWorldFound = false
     var allWorldsCaptured = true
     func flushLayers(_ v: NSView) {
-      if let text = v as? SceneTextView, text.layer != nil {
+      if let text = v as? MacTextRaster, text.layer != nil {
         text.updateLayer(allowDefer: false)
       } else if v.wantsUpdateLayer && v.layer != nil
         && (v is SceneDrawingView || v is SceneBoxView)
@@ -864,7 +864,10 @@ final class SessionView: SessionViewBase {
           if op == "shortcut" { return parts.count >= 2 && dispatchAppShortcutSpec(self, parts[1]) }
           guard let id = targetId() else { return false }
           switch op {
-          case "press": timed { _ = performAccessiblePress(id) }
+          case "press":
+            let start = CFAbsoluteTimeGetCurrent()
+            guard performAccessiblePress(id) else { return false }
+            timingsMs.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
           case "submit": timed { deliverAppFieldSubmit(self, id) }
           case "type":
             guard let session, let snapshot, let node = snapshot.node(id) else { return false }
@@ -881,6 +884,12 @@ final class SessionView: SessionViewBase {
             return op == "select"
               ? scriptMacSelectControl(view, value) : scriptMacRangeControl(view, value)
           case "toggle": return views[id].map(scriptMacToggleControl) == true
+          case "scroll":
+            guard let value, let offset = Double(value), offset.isFinite else { return false }
+            let start = CFAbsoluteTimeGetCurrent()
+            guard scriptAppScroll(self, id, offset) else { return false }
+            timingsMs.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
+          case "scroll-settle": return scriptAppScrollSettle(self, id)
           case "contextmenu":
             guard let view = views[id] else { return false }
             let mid = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
@@ -953,13 +962,6 @@ final class SessionView: SessionViewBase {
           guard parts.count >= 2 else { continue }
           let name = parts[1].lowercased()
           applyWindowScheme(name == "dark" ? 2 : name == "light" ? 1 : 0)
-        case "scroll":
-          guard let y = value.flatMap(Double.init), let id = targetId() else { continue }
-          let start = CFAbsoluteTimeGetCurrent()
-          guard scriptAppScroll(self, id, y) else { continue }
-          timingsMs.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
-        case "scroll-settle":
-          guard let id = targetId(), scriptAppScrollSettle(self, id) else { continue }
         case "hover":
           guard let id = targetId(), let v = views[id], v.window === pointerRoot.window else {
             continue

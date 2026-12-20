@@ -401,13 +401,7 @@ fn index_code(cs: &[(usize, char)], closes: &mut [usize], next: &mut Vec<usize>)
 }
 
 /// Scans one block's content ranges reusing `scratch` buffers across blocks.
-#[allow(dead_code)]
-pub(crate) fn scan_with(source: &str, content: &[B], scratch: &mut Scratch, out: &mut Out) {
-    scan_with_opts(source, content, scratch, out, true, true);
-}
-
-/// Scans one block's content ranges with optional construct / href capture.
-pub(crate) fn scan_with_opts(
+pub(crate) fn scan_with(
     source: &str,
     content: &[B],
     scratch: &mut Scratch,

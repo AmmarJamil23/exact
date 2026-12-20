@@ -615,9 +615,7 @@ impl ActorDoor {
             s.committed_deltas += 1;
             delivered.push(delta);
         }
-        if s.queued.capacity() > 16 {
-            s.queued.shrink_to_fit();
-        }
+        clear_queued(s);
         s.owner_life = target_life;
         Ok(ResumeOutcome {
             delivered,

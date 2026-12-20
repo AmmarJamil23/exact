@@ -336,23 +336,18 @@ impl DeliveryBootstrap {
                 "origin must be an HTTPS URL (or literal loopback HTTP for local testing) without credentials, query, or fragment".into(),
             ));
         }
-        // Without a device clock the root is judged at its own issue time: that checks the
-        // self-signature threshold and that the root was issued before it expires.
-        let at = match now_secs {
-            Some(now) => (now > 0).then_some(now),
-            // Read `issued_at` directly when canonical; fall back to full parse.
-            // Avoiding a second full root parse cuts bootstrap allocations while
-            // keeping full verification semantics and exact fixture line offsets.
-            // Non-canonical inputs still fall through to `exact_trust::parse_root`.
-            //
-            None => Some(root_issued_at(&cfg.root_text)?),
-        };
-        let root = exact_trust::verify_root_self_signature(
-            cfg.root_text.as_bytes(),
-            at,
-            &exact_trust::RingEd25519Verifier,
-            exact_trust::VerifierPolicy::default(),
-        )
+        let text = cfg.root_text.as_bytes();
+        let verifier = &exact_trust::RingEd25519Verifier;
+        let policy = exact_trust::VerifierPolicy::default();
+        let root = match now_secs {
+            Some(now) => exact_trust::verify_root_self_signature(
+                text,
+                (now > 0).then_some(now),
+                verifier,
+                policy,
+            ),
+            None => exact_trust::verify_embedded_root(text, verifier, policy),
+        }
         .map_err(Error::Trust)?;
         if root.domain != cfg.domain
             || root.channel != cfg.channel
@@ -434,7 +429,7 @@ pub fn verify_head(
         )));
     }
     check_envelope(&manifest, envelope)?;
-    validate_assets(&manifest.assets)?;
+    validated_blobs(&manifest.assets)?;
     Ok((
         ReleaseId {
             sequence: targets.sequence,
@@ -557,31 +552,19 @@ pub(crate) fn transfer_blob(
     Ok(())
 }
 
-fn root_issued_at(text: &str) -> Result<u64> {
-    let mut l = text.split('\n');
-    let ok = l.next() == Some("exact-trust-v1:root")
-        && l.next().is_some_and(|s| s.starts_with("domain "))
-        && l.next().is_some_and(|s| s.starts_with("channel "))
-        && l.next().is_some_and(|s| s.starts_with("version "));
-    if let Some(s) = ok.then(|| l.next()?.strip_prefix("issued_at ")).flatten() {
-        if let Ok(ts) = s.parse() {
-            return Ok(ts);
-        }
-    }
-    let root = exact_trust::parse_root(text.as_bytes()).map_err(Error::Trust)?;
-    Ok(root.1.issued_at)
-}
-
-fn validate_assets(assets: &BTreeMap<String, Blob>) -> Result<()> {
+fn validated_blobs(assets: &BTreeMap<String, Blob>) -> Result<Vec<&Blob>> {
+    // An earlier length conflict takes precedence over a later invalid path.
     let mut seen = Vec::with_capacity(assets.len());
-    for (name, &b) in assets {
+    let paths: Result<()> = assets.iter().try_for_each(|(name, blob)| {
         check_asset_path(name)?;
-        seen.push((b.sha256, b.bytes));
-    }
-    seen.sort_unstable();
+        seen.push(blob);
+        Ok(())
+    });
+    seen.sort_unstable_by(|a, b| a.sha256.cmp(&b.sha256));
     seen.dedup();
-    if seen.windows(2).any(|w| w[0].0 == w[1].0) {
+    if seen.windows(2).any(|w| w[0].sha256 == w[1].sha256) {
         return Err(Error::ConflictingBlobLength);
     }
-    Ok(())
+    paths?;
+    Ok(seen)
 }

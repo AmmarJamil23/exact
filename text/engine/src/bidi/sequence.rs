@@ -82,7 +82,7 @@ pub(super) async fn resolve_in_place(
     // N0 visits matched pairs by opening position, including nested pairs.
     let mut stack = [(0usize, '\0'); 63];
     let mut stack_len = 0usize;
-    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut pairs = crate::work::Parts::default();
     for i in 0..t.len() {
         charge!(work);
         if t[i] != ON {
@@ -93,29 +93,32 @@ pub(super) async fn resolve_in_place(
             match kind {
                 BidiBracketType::Open => {
                     if stack_len == 63 {
-                        pairs.clear();
+                        pairs.discard(work).await;
+                        pairs = Default::default();
                         break;
                     }
-                    stack[stack_len] = (i, canonical(partner));
+                    // Record the opening order now. A zero end marks an unmatched opener.
+                    stack[stack_len] = (pairs.len(), canonical(partner));
+                    pairs.push((i, 0));
                     stack_len += 1;
                 }
                 BidiBracketType::Close => {
                     let target = canonical(ch);
                     if let Some(j) = stack[..stack_len].iter().rposition(|&(_, c)| c == target) {
-                        pairs.push((stack[j].0, i));
+                        pairs.get_mut(stack[j].0).1 = i;
                         stack_len = j;
                     }
                 }
             }
         }
     }
-    if pairs.len() > 1 {
-        pairs.sort_unstable_by_key(|&(open, _)| open);
-    }
     let mut cursor = 0;
     let mut preceding = as_strong(if initial == AL { R } else { initial });
-    for (open, close) in pairs {
+    for &(open, close) in pairs.iter() {
         charge!(work);
+        if close == 0 {
+            continue;
+        }
         for &c in &t[cursor..open] {
             charge!(work);
             if matches!(as_strong(c), R | L) {
@@ -152,6 +155,7 @@ pub(super) async fn resolve_in_place(
             }
         }
     }
+    pairs.discard(work).await;
     i = 0;
     while i < t.len() {
         charge!(work);

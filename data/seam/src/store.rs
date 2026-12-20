@@ -449,8 +449,8 @@ impl Store {
     #[doc(hidden)]
     pub fn forget_kept(&mut self, name: &str) {
         debug_assert!(Store::is_kept(name));
-        let old = self.values.remove(name);
-        if self.record_undo(name.to_string(), old) {
+        if let Some(old) = self.values.remove(name) {
+            self.record_undo(name.to_owned(), Some(old));
             self.push_write(name, None);
         }
     }
@@ -629,17 +629,10 @@ impl Store {
         }
         presence::settle_entries(&mut next, &self.presence);
         let mut change = StoreChange::default();
-        let removed: Vec<String> = self
-            .values
-            .keys()
-            .filter(|k| !next.contains_key(*k))
-            .cloned()
-            .collect();
-        for name in removed {
+        for (name, old) in self.values.extract_if(.., |key, _| !next.contains_key(key)) {
             change.any = true;
             change.read |= !Self::runner_owned(&name);
-            let old = self.values.remove(&name);
-            self.record_undo(name, old);
+            self.undo.push((name, Some(old)));
         }
         for (name, value) in next {
             if self.values.get(&name).is_some_and(|v| *v == value) {
@@ -838,14 +831,13 @@ impl Store {
 
     fn remember(&mut self, name: &str) {
         let old = self.values.get(name).cloned();
-        self.record_undo(name.to_string(), old);
+        self.copied += old.as_ref().map_or(0, Vec::len);
+        self.record_undo(name.to_owned(), old);
     }
 
-    fn record_undo(&mut self, name: String, old: Option<Vec<u8>>) -> bool {
-        let had = old.is_some();
-        self.copied += name.len() + old.as_ref().map_or(0, Vec::len);
+    fn record_undo(&mut self, name: String, old: Option<Vec<u8>>) {
+        self.copied += name.len();
         self.undo.push((name, old));
-        had
     }
 
     /// Bytes copied to make transactions refusable, since the store was made.

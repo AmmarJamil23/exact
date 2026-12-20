@@ -1,4 +1,4 @@
-use crate::{bake_metal, reflect_wgsl};
+use crate::{metal::bake_metal_parsed, reflect::Shader};
 use exact_gpu_device::*;
 use exact_gpu_manifest::*;
 use std::{
@@ -56,36 +56,66 @@ mod tests;
 pub fn rewrite_frames_source_only(
     frames: &[Frame],
 ) -> Result<(Vec<Frame>, Vec<SourceShaderEntry>), String> {
-    let mut sources = BTreeMap::new();
-    let mut rewritten = frames.to_vec();
-    for (source, frame) in frames.iter().zip(&mut rewritten) {
-        let mut changed = false;
-        for cmd in &mut frame.commands {
+    let (rewritten, sources, _) = rewrite_frames_inner(frames, false)?;
+    Ok((rewritten, sources))
+}
+
+fn rewrite_frames_inner(
+    frames: &[Frame],
+    keep_parsed: bool,
+) -> Result<(Vec<Frame>, Vec<SourceShaderEntry>, Vec<Shader>), String> {
+    let (mut sources, mut parsed) = (BTreeMap::new(), BTreeMap::new());
+    let mut rewritten = Vec::with_capacity(frames.len());
+    for source in frames {
+        if !source
+            .commands
+            .iter()
+            .any(|c| matches!(c, Command::CreateShaderModule(..)))
+        {
+            rewritten.push(source.clone());
+            continue;
+        }
+        let mut commands = source.commands.clone();
+        for cmd in &mut commands {
             if let Command::CreateShaderModule(handle, range, requires) = cmd {
                 let wgsl =
                     std::str::from_utf8(arena(source, *range)?).map_err(|e| e.to_string())?;
-                let (key, reflection) = reflect_wgsl(wgsl)?;
-                sources.entry(key).or_insert_with(|| SourceShaderEntry {
-                    key,
-                    wgsl: wgsl.into(),
-                    reflection,
-                });
+                let key = exact_gpu_manifest::shader_text_key(wgsl);
+                if let std::collections::btree_map::Entry::Vacant(slot) = sources.entry(key) {
+                    let shader = Shader::parse(wgsl)?;
+                    let reflection = if keep_parsed {
+                        let r = shader.reflection.clone();
+                        parsed.insert(key, shader);
+                        r
+                    } else {
+                        shader.reflection
+                    };
+                    slot.insert(SourceShaderEntry {
+                        key,
+                        wgsl: wgsl.into(),
+                        reflection,
+                    });
+                }
                 *cmd = Command::CreateBakedShaderModule(*handle, key, *requires);
-                changed = true;
             }
         }
-        if changed {
-            compact_arena(source, frame)?;
-        }
+        rewritten.push(Frame {
+            bytes: compact_arena(source, &mut commands)?,
+            commands,
+        });
     }
-    Ok((rewritten, sources.into_values().collect()))
+    Ok((
+        rewritten,
+        sources.into_values().collect(),
+        parsed.into_values().collect(),
+    ))
 }
 
 /// Copy the union of live arena ranges once. Uploads and entry names may alias
 /// each other or the original shader text.
-fn compact_arena(source: &Frame, frame: &mut Frame) -> Result<(), String> {
+fn compact_arena(source: &Frame, commands: &mut [Command]) -> Result<Vec<u8>, String> {
     let mut ranges = Vec::new();
-    for cmd in &mut frame.commands {
+    for cmd in commands {
         match cmd {
             Command::WriteBuffer { bytes, .. }
             | Command::WriteTexture(_, _, bytes, ..)
@@ -94,31 +124,33 @@ fn compact_arena(source: &Frame, frame: &mut Frame) -> Result<(), String> {
                 ranges.push(&mut desc.vertex_entry);
                 ranges.extend(desc.fragment_entry.iter_mut());
             }
-            Command::CreateComputePipeline(_, desc) => {
-                ranges.push(&mut desc.entry);
-            }
+            Command::CreateComputePipeline(_, desc) => ranges.push(&mut desc.entry),
             _ => {}
         }
     }
-    ranges.sort_by_key(|r| r.offset);
-    frame.bytes.clear();
+    ranges.sort_unstable_by_key(|r| r.offset);
+    let (mut total, mut scan_end) = (0usize, 0usize);
+    for r in &ranges {
+        let (start, end) = (
+            r.offset as usize,
+            r.offset as usize + arena(source, **r)?.len(),
+        );
+        total += end.saturating_sub(start.max(scan_end));
+        scan_end = scan_end.max(end);
+    }
+    let mut bytes = Vec::with_capacity(total);
     let mut copied_end = 0usize;
     for r in ranges {
-        arena(source, *r)?;
-        let start = r.offset as usize;
-        let end = start + r.length as usize;
-        let overlap = copied_end.saturating_sub(start);
-        r.offset = (frame.bytes.len() - overlap)
+        let (start, end) = (r.offset as usize, r.offset as usize + r.length as usize);
+        r.offset = (bytes.len() - copied_end.saturating_sub(start))
             .try_into()
             .map_err(|_| "rewritten arena offset overflow")?;
         if end > copied_end {
-            frame
-                .bytes
-                .extend_from_slice(&source.bytes[start.max(copied_end)..end]);
+            bytes.extend_from_slice(&source.bytes[start.max(copied_end)..end]);
             copied_end = end;
         }
     }
-    Ok(())
+    Ok(bytes)
 }
 
 fn check_entry(
@@ -130,13 +162,11 @@ fn check_entry(
     let entry = reflection
         .entries
         .iter()
-        .find(|e| e.stage == stage && e.name.as_bytes() == name);
-    let Some(entry) = entry else {
-        return Err(format!(
+        .find(|e| e.stage == stage && e.name.as_bytes() == name)
+        .ok_or_else(|| format!(
             "a recorded pipeline names {stage:?} entry `{}`, which the module lacks; fix: name an entry of the requested stage",
             String::from_utf8_lossy(name)
-        ));
-    };
+        ))?;
     if !serves(entry, vertices) {
         return Err(format!(
             "a recorded pipeline names Vertex entry `{}`, which its vertex layouts do not serve; fix: supply each input location once with its reflected numeric kind",
@@ -178,7 +208,7 @@ pub fn rewrite_frames(
     target: MetalTarget,
     math_mode: MetalMathMode,
 ) -> Result<RewrittenRecording, String> {
-    let (frames, sources) = rewrite_frames_source_only(frames)?;
+    let (frames, sources, parsed) = rewrite_frames_inner(frames, true)?;
     let mut handles = BTreeMap::new();
     let mut requests = vec![BTreeMap::new(); sources.len()];
     for frame in &frames {
@@ -217,13 +247,13 @@ pub fn rewrite_frames(
         }
     }
     let mut metal_variants = Vec::new();
-    for (source, mut layouts) in sources.iter().zip(requests) {
+    for (shader, mut layouts) in parsed.iter().zip(requests) {
         // Modules with no pipeline still register their key.
         if layouts.is_empty() {
             layouts.insert(vertex_layouts_digest(&[]), &[]);
         }
         for vertices in layouts.into_values() {
-            metal_variants.push(bake_metal(&source.wgsl, vertices, target, math_mode)?);
+            metal_variants.push(bake_metal_parsed(shader, vertices, target, math_mode)?);
         }
     }
     Ok(RewrittenRecording {

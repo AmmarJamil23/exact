@@ -14,7 +14,7 @@
 //! plays and never samples them per frame.
 
 use super::{Engine, EngineError};
-use crate::animation::{Animation, Animations};
+use crate::animation::{properties_in_mask, Animation, Animations, MAX_ANIMATIONS};
 use crate::property::{Property, Value};
 
 /// One animation playing on a node: the entry and when it started.
@@ -58,18 +58,9 @@ impl AnimationPlay {
 
     /// Whether it animates a property the engine samples.
     fn sampled(&self, lowered: &[bool; Property::SLOTS], forced: bool) -> bool {
-        if forced {
-            return true;
-        }
-        let mut mask = self.animation.keyframes.property_mask();
-        while mask != 0 {
-            let bit = mask.trailing_zeros();
-            mask &= mask - 1;
-            if !lowered[bit as usize] {
-                return true;
-            }
-        }
-        false
+        forced
+            || properties_in_mask(self.animation.keyframes.property_mask())
+                .any(|p| !lowered[p as usize])
     }
 }
 
@@ -111,12 +102,8 @@ impl Engine {
         // CSS Animations 2 §4.3: walk the new list from its end, pairing each
         // name with the last unmatched old animation of that name, so two
         // entries of one name are two animations and a reorder restarts none.
-        let mut used_mask = 0u64;
-        let mut used_vec = if old.len() > 64 {
-            vec![false; old.len()]
-        } else {
-            Vec::new()
-        };
+        // Exit plays can extend the old list, but each new entry matches at most once.
+        let mut used = [usize::MAX; MAX_ANIMATIONS];
         let mut plays = Vec::with_capacity(animations.0.len());
         // On a clock timeline a play that starts or resumes joins its phase
         // (LLP 1055.002 D4, D6), from now until the clock picks its start.
@@ -131,22 +118,11 @@ impl Engine {
                 .iter()
                 .enumerate()
                 .rev()
-                .find(|&(i, p)| {
-                    let taken = if i < 64 {
-                        (used_mask & (1u64 << i)) != 0
-                    } else {
-                        used_vec[i]
-                    };
-                    !taken && p.animation.name == a.name
-                })
+                .find(|(i, p)| p.animation.name == a.name && !used[..plays.len()].contains(i))
                 .map(|(i, _)| i);
             let play = match matched {
                 Some(i) => {
-                    if i < 64 {
-                        used_mask |= 1u64 << i;
-                    } else {
-                        used_vec[i] = true;
-                    }
+                    used[plays.len()] = i;
                     let prior = &old[i];
                     // A pending play keeps waiting; a pause takes the
                     // local time it waits at; a resume waits at its held one
@@ -225,10 +201,8 @@ impl Engine {
                 }
                 mask |= play.animation.keyframes.property_mask();
             }
-            while mask != 0 {
-                let bit = mask.trailing_zeros();
-                mask &= mask - 1;
-                self.dirty.insert((node, Property::from_slot(bit)));
+            for property in properties_in_mask(mask) {
+                self.dirty.insert((node, property));
             }
         }
         if plays.is_empty() {
@@ -286,11 +260,9 @@ impl Engine {
                         mask |= play.animation.keyframes.property_mask();
                     }
                 }
-                while mask != 0 {
-                    let bit = mask.trailing_zeros();
-                    mask &= mask - 1;
-                    if forced || !lowered[bit as usize] {
-                        self.dirty.insert((node, Property::from_slot(bit)));
+                for property in properties_in_mask(mask) {
+                    if forced || !lowered[property as usize] {
+                        self.dirty.insert((node, property));
                     }
                 }
             }
@@ -364,10 +336,8 @@ impl Engine {
                 }
                 mask |= play.animation.keyframes.property_mask();
             }
-            while mask != 0 {
-                let bit = mask.trailing_zeros();
-                mask &= mask - 1;
-                self.dirty.insert((node, Property::from_slot(bit)));
+            for property in properties_in_mask(mask) {
+                self.dirty.insert((node, property));
             }
         }
         self.schedule_animations(node);
@@ -416,10 +386,8 @@ impl Engine {
         for a in &exit.0 {
             mask |= a.keyframes.property_mask();
         }
-        while mask != 0 {
-            let bit = mask.trailing_zeros();
-            mask &= mask - 1;
-            self.dirty.insert((node, Property::from_slot(bit)));
+        for property in properties_in_mask(mask) {
+            self.dirty.insert((node, property));
         }
         let plays = self.animations.entry(node).or_default();
         plays.extend(exit.0.iter().map(|animation| AnimationPlay {
@@ -514,11 +482,9 @@ impl Engine {
                     keep = true;
                 }
             }
-            while mask != 0 {
-                let bit = mask.trailing_zeros();
-                mask &= mask - 1;
-                if forced || !lowered[bit as usize] {
-                    dirty.insert((*node, Property::from_slot(bit)));
+            for property in properties_in_mask(mask) {
+                if forced || !lowered[property as usize] {
+                    dirty.insert((*node, property));
                 }
             }
             keep

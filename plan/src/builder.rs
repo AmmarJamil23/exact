@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
 mod runs;
+mod sheets;
 use runs::Runs;
 
 /// One face of a declared family, as [`PlanBuilder::font_family`] takes it:
@@ -681,13 +682,6 @@ impl PlanBuilder {
             max_pane,
         });
         RouteSplitsId(self.plan.route_splits.len() as u32 - 1)
-    }
-
-    /// Allow a child sheet to join the selected detail on a supporting host.
-    pub fn route_inspector(&mut self, route: RoutesId) {
-        self.plan
-            .route_inspectors
-            .push(RouteInspectorsRow { route });
     }
 
     /// Declare a non-default inbound window targeting policy on a route (`LLP 1212.000` D3).

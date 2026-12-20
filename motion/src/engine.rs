@@ -15,6 +15,7 @@
 //! executor — but the same engine under a virtual clock is the oracle a web
 //! host's output is compared against.
 
+use crate::animation::properties_in_mask;
 use crate::property::{Property, Value};
 use crate::transition::{Curve, Running, Transition, TransitionError, Transitions};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -425,16 +426,11 @@ impl Engine {
                 .next()
                 .is_none_or(|key| key.0 != node)
         };
-        let mut held = self.slots.held(node);
-        let mut settled = true;
-        while held != 0 && settled {
-            let property = Property::from_slot(held.trailing_zeros());
-            held &= held - 1;
-            settled = self
-                .slots
+        let settled = properties_in_mask(self.slots.held(node)).all(|property| {
+            self.slots
                 .get(&(node, property))
-                .is_none_or(|slot| slot.live.is_none());
-        }
+                .is_none_or(|slot| slot.live.is_none())
+        });
         settled
             && self.transitions.get(&node).is_none_or(|t| t.0.is_empty())
             && !self.layout.contains_key(&node)
@@ -486,10 +482,7 @@ impl Engine {
             }
         }
         if !self.held.is_empty() {
-            let mut held_mask = self.slots.held(node);
-            while held_mask != 0 {
-                let prop = Property::from_slot(held_mask.trailing_zeros());
-                held_mask &= held_mask - 1;
+            for prop in properties_in_mask(self.slots.held(node)) {
                 if let Some(Owner::Held(serial)) =
                     self.slots.get(&(node, prop)).and_then(Slot::owner)
                 {
@@ -947,7 +940,7 @@ impl Engine {
                 });
             }
         }
-        if dirty.capacity() > 512 {
+        if dirty.capacity() > 512 && self.quiescent() {
             dirty.shrink_to(64);
         }
         self.dirty = dirty;
@@ -1054,17 +1047,7 @@ impl Engine {
                 .filter(|p| {
                     p.hold.is_none() && p.local(self.sample_time()) <= p.animation.end_time()
                 })
-                .any(|p| {
-                    let mut mask = p.animation.keyframes.property_mask();
-                    while mask != 0 {
-                        let bit = mask.trailing_zeros();
-                        mask &= mask - 1;
-                        if spatial(Property::from_slot(bit)) {
-                            return true;
-                        }
-                    }
-                    false
-                })
+                .any(|p| properties_in_mask(p.animation.keyframes.property_mask()).any(spatial))
     }
 
     /// The clock time at which the last running or played transition or

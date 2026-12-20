@@ -123,7 +123,7 @@ roster! {
     Top => top, Push => push, Go => go, Select => select, Stack => stack, Open => open,
     Back => back, SearchParam => search_param, Replace => replace, Reset => reset,
     ToFixed => to_fixed, FormatTime => format_time, PerformanceNow => performance_now,
-    T => translate,
+    T => t,
     ToString => to_string,
     Length => length,
     Range => range,
@@ -297,7 +297,7 @@ impl Args<'_> {
     fn formatted(&self, value: Option<Value>) -> Result<Value, Trap> {
         value.ok_or_else(|| self.mismatch())
     }
-    fn translate(&self) -> Result<Value, Trap> {
+    fn t(&self) -> Result<Value, Trap> {
         super::localized::text(
             self.plan,
             self.text(0)?,

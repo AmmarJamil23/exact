@@ -254,7 +254,7 @@ fn scan_content(
             let range = source
                 .substr_range(cell)
                 .expect("table cells borrow their source");
-            inline::scan_with_opts(
+            inline::scan_with(
                 source,
                 &[range.into()],
                 scratch,
@@ -264,7 +264,7 @@ fn scan_content(
             );
         }
     } else {
-        inline::scan_with_opts(
+        inline::scan_with(
             source,
             &block.content,
             scratch,

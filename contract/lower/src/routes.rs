@@ -198,6 +198,10 @@ impl Lowerer<'_> {
                 Some("modal-on-compact") => exact_plan::RoutePresentation::ModalOnCompact,
                 _ => exact_plan::RoutePresentation::Push,
             };
+            if let Some(size) = row.fields.iter().find(|f| f.name == "sizing") {
+                self.b
+                    .route_sheet_size(id, matches!(&size.value, Expr::Str(s, _) if s == "form"));
+            }
             let detents = row
                 .fields
                 .iter()
@@ -580,7 +584,7 @@ fn route_policy(
             // Checked by types (`pages=`, `width=`, `minWidth=`, `minPane=`, `maxPane=`,
             // `empty=`, `pending=`, `window=`, `detents=`) or `scroll=`.
             (
-                "pages" | "scroll" | "detents" | "width" | "minWidth" | "minPane" | "maxPane"
+                "pages" | "scroll" | "detents" | "sizing" | "width" | "minWidth" | "minPane" | "maxPane"
                 | "empty" | "pending" | "window",
                 _,
             ) => {
@@ -590,7 +594,7 @@ fn route_policy(
             ("activate", _) => "`activate` is a word: idle, never or interaction".to_owned(),
             ("paint", _) => "`paint` is a word: settled or boot".to_owned(),
             (other, _) => format!(
-                "a route has no field `{other}`: it takes `render=`, `activate=`, `paint=`, `pages=`, `scroll=`, `detents=`, `width=`, `minWidth=`, `minPane=`, `maxPane=`, `empty=`, `pending=`, or `window=`"
+                "a route has no field `{other}`: it takes `render=`, `activate=`, `paint=`, `pages=`, `scroll=`, `detents=`, `sizing=`, `width=`, `minWidth=`, `minPane=`, `maxPane=`, `empty=`, `pending=`, or `window=`"
             ),
         };
         return err(

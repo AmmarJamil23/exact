@@ -1,5 +1,4 @@
 //! Weak indexes: only returned values own entries; their last drop removes both keys.
-use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::{Arc, Mutex, Weak};
@@ -71,8 +70,7 @@ impl<K: Clone + Eq + Hash, V> Table<K, V> {
 
 impl<V: 'static> Table<Arc<[u8]>, V> {
     /// Intern by encoding the lookup key into the table's reusable scratch buffer.
-    #[doc(hidden)]
-    pub fn intern_encoded(
+    pub(super) fn intern_encoded(
         table: &'static Mutex<Self>,
         value: V,
         encode: impl FnOnce(&V, &mut crate::wire::codec::Writer),
@@ -80,25 +78,15 @@ impl<V: 'static> Table<Arc<[u8]>, V> {
         let mut t = table.lock().unwrap_or_else(|e| e.into_inner());
         t.scratch.clear();
         encode(&value, &mut t.scratch);
-        let lookup: &[u8] = t.scratch.as_slice();
-        if let Some(found) = t.keys.get(lookup).and_then(Weak::upgrade) {
-            if t.scratch.len() > SCRATCH_KEEP_CAP {
-                t.scratch = crate::wire::codec::Writer::new();
-            }
-            return found;
-        }
-        let key: Arc<[u8]> = Arc::from(lookup);
+        let found = t.keys.get(t.scratch.as_slice()).and_then(Weak::upgrade);
+        let entry = found.unwrap_or_else(|| {
+            let key = Arc::from(t.scratch.as_slice());
+            Self::insert_locked(&mut t, table, key, value)
+        });
         if t.scratch.len() > SCRATCH_KEEP_CAP {
             t.scratch = crate::wire::codec::Writer::new();
         }
-        Self::insert_locked(&mut t, table, key, value)
-    }
-
-    #[allow(dead_code)]
-    fn _assert_borrow()
-    where
-        Arc<[u8]>: Borrow<[u8]>,
-    {
+        entry
     }
 }
 
@@ -178,6 +166,8 @@ mod tests {
         let table = TABLE.lock().unwrap();
         assert!(table.keys.is_empty());
         assert!(table.ids.is_empty());
+        assert_eq!(table.keys.capacity(), 0);
+        assert_eq!(table.ids.capacity(), 0);
     }
 
     #[test]

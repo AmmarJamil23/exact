@@ -542,13 +542,14 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           }
         }
       default:
-        nav.modalPresentationStyle = .automatic
-        if let sheet = nav.sheetPresentationController, registered == nil {
-          let r = item.entries.first
-          configureSheetDetents(
-            sheet, overrideDetents: self.routeDetents[r?.route ?? 0],
-            declared: { self.declaredRouteDetents(r?.route ?? 0, visit: r?.visit ?? 0) },
-            declaredInitial: { routeInitialDetent(self, r?.route ?? 0) })
+        if registered == nil, let root = item.entries.first {
+          nav.modalPresentationStyle = routeSheetStyle(self, root.route)
+          if let sheet = nav.sheetPresentationController {
+            configureSheetDetents(
+              sheet, overrideDetents: self.routeDetents[root.route],
+              declared: { self.declaredRouteDetents(root.route, visit: root.visit) },
+              declaredInitial: { routeInitialDetent(self, root.route) })
+          }
         }
       }
       nav.presentationController?.delegate = self
@@ -1409,6 +1410,7 @@ private func searchDetailBase<T: UIViewController>(_ controller: T?) -> UInt64? 
   nil
 }
 @MainActor private func refreshSystemBars<T: UIView>(_: T) {}
+private func routeSheetStyle(_: some UIView, _: UInt32) -> UIModalPresentationStyle { .automatic }
 private func routeInitialDetent(_: some UIView, _: UInt32) -> UISheetPresentationController.Detent
   .Identifier?
 { nil }

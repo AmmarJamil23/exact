@@ -3,7 +3,7 @@ import CoreText
 import Foundation
 
 /// AppKit gestures, ink and accessibility for Tier-2 glyphs (LLP 1186.003 D4).
-final class MacGlyphTextView: SceneBitmapView, MacAccessibilityLeaf {
+final class MacGlyphTextView: SceneBitmapView, MacTextRaster, MacAccessibilityLeaf {
   weak var host: SessionView?
   private var wireString: String = "", ink: (UInt32, UInt32)?
   private var document = ExglWire.DecodedDocument.empty
@@ -12,7 +12,8 @@ final class MacGlyphTextView: SceneBitmapView, MacAccessibilityLeaf {
   private(set) var selectedRange: Range<Int>? {
     didSet { if oldValue != selectedRange { invalidateDisplay() } }
   }
-  private var selectionAnchor: Int?, cachedGlyphBounds: (UnsafeMutableRawPointer, CGFloat, CGFloat)?
+  private var selectionAnchor: Int?
+  private var cachedGlyphBounds: (session: UnsafeMutableRawPointer, end: CGFloat, right: CGFloat)?
   var axHidden: Bool = false
 
   /// Static text never enters the Tab key-view loop (`LLP 1252` D3.1).
@@ -114,18 +115,16 @@ final class MacGlyphTextView: SceneBitmapView, MacAccessibilityLeaf {
   private func glyphEdge(_ session: UnsafeMutableRawPointer) -> CGFloat {
     let full = bounds.width
     guard selectedRange == nil else { return full }
-    if let cached = cachedGlyphBounds, cached.0 == session {
-      return cached.1 >= full || !cached.2.isFinite ? full : cached.2
+    if let cached = cachedGlyphBounds, cached.session == session {
+      return cached.end >= full ? full : cached.right
     }
-    var (maxLineEnd, right, fullRequired): (CGFloat, CGFloat, Bool) = (0, 0, false)
+    var (maxLineEnd, right): (CGFloat, CGFloat) = (0, 0)
     for line in decodedLines {
       maxLineEnd = max(maxLineEnd, line.originX + line.used)
+      if maxLineEnd >= full { return full }
       for run in line.runs where !run.glyphs.isEmpty {
         guard run.decorations == 0, let ref = macTier2FontRef(session, run.faceIndex, run.sizeBits)
-        else {
-          fullRequired = true
-          break
-        }
+        else { return full }
         // A glyph can overhang its advance. Bound the ink at the rightmost origin in each run.
         let face = Unmanaged<CTFont>.fromOpaque(ref).takeUnretainedValue()
         let ink = CTFontGetBoundingRectsForGlyphs(
@@ -134,20 +133,18 @@ final class MacGlyphTextView: SceneBitmapView, MacAccessibilityLeaf {
         for pt in run.positions where pt.x > origin { origin = pt.x }
         right = max(right, origin + ink.maxX)
       }
-      if fullRequired { break }
     }
-    let inkRight = fullRequired ? CGFloat.infinity : right
-    cachedGlyphBounds = (session, maxLineEnd, inkRight)
-    return maxLineEnd >= full || !inkRight.isFinite ? full : inkRight
+    cachedGlyphBounds = (session, maxLineEnd, right)
+    return right
   }
 
-  override func updateLayer() {
-    guard !decodedLines.isEmpty, let session = host?.session,
-      !isHiddenOrHasHiddenAncestor, bounds.width > 0.5, bounds.height > 0.5
-    else { return clearDisplay() }
+  override func updateLayer() { updateLayer(allowDefer: true) }
+
+  func updateLayer(allowDefer: Bool) {
+    guard !decodedLines.isEmpty, let session = host?.session else { return clearDisplay() }
     let drawing = macViewAppearance(self)
     paintBitmap(drawing) { scale, space in
-      if deferMacScrollText(self) { return nil }
+      if allowDefer, deferMacScrollText(self) { return nil }
       return autoreleasepool {
         guard let ctx = textBitmap(glyphEdge(session), scale, space) else { return nil }
         ctx.translateBy(x: 0, y: CGFloat(ctx.height) / scale)

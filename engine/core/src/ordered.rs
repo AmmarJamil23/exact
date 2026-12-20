@@ -108,7 +108,7 @@ impl<K, V> Ordered<K, V> {
     }
 
     /// Visit every entry in key order without allocating an iterator stack.
-    pub(crate) fn for_each(&self, mut f: impl FnMut(&K, &V)) {
+    pub fn for_each(&self, mut f: impl FnMut(&K, &V)) {
         fn walk<K, V>(link: &Link<K, V>, f: &mut impl FnMut(&K, &V)) {
             if let Some(node) = link {
                 walk(&node.left, f);

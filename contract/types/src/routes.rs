@@ -404,6 +404,22 @@ pub(super) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
             }
         }
         for field in &row.fields {
+            if field.name == "sizing" {
+                if row.notfound
+                    || row.split
+                    || !matches!(
+                        row.presentation.as_deref(),
+                        Some("modal" | "modal-on-compact")
+                    )
+                    || !matches!(&field.value, Expr::Str(s, _) if matches!(s.as_str(), "form" | "page"))
+                {
+                    return err(
+                        "route-sizing",
+                        format!("use one `sizing=\"form\"` or `sizing=\"page\"` on a modal or modal-on-compact route (route `{}`)", row.name),
+                        field.span,
+                    );
+                }
+            }
             if field.name == "detents" {
                 let is_modal = matches!(
                     row.presentation.as_deref(),

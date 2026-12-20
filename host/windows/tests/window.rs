@@ -45,6 +45,49 @@ fn pointer_and_keyboard_reach_the_visible_controls() {
 }
 
 #[test]
+fn seeded_keyboard_record_keeps_the_key_modifiers_and_repeat() {
+    let source = r#"component App:
+  state result = ""
+  action readKey(key: string, e: KeyboardEvent):
+    result = `${key} ${e.key} ${e.shiftKey} ${e.ctrlKey} ${e.altKey} ${e.metaKey} ${e.repeat}`
+    preventDefault()
+  view:
+    column keydown=readKey:
+      text result testId="result"
+"#;
+    let mut app = Display::boot(contract::compile(source).unwrap(), (640, 480), 96).unwrap();
+    app.dispatch(Expose, |f, _| Ok(f)).unwrap();
+    for ([shift, control, alt, meta, repeat], flags) in [
+        (
+            [true, false, false, false, true],
+            "true false false false true",
+        ),
+        (
+            [false, true, true, false, false],
+            "false true true false false",
+        ),
+        (
+            [false, false, true, true, true],
+            "false false true true true",
+        ),
+        ([false; 5], "false false false false false"),
+    ] {
+        let held = Held {
+            shift,
+            control,
+            alt,
+            meta,
+        };
+        app.dispatch(Stroke("ArrowDown", held, repeat), |f, _| Ok(f))
+            .unwrap();
+        assert_eq!(
+            app.host.text("result"),
+            Some(format!("ArrowDown ArrowDown {flags}"))
+        );
+    }
+}
+
+#[test]
 fn seeded_context_request_uses_the_presented_control_without_pressing() {
     let source = r#"component App:
   state result = 0
@@ -723,4 +766,121 @@ fn seeded_delayed_copy_dies_on_focus_loss_and_never_replaces_an_earlier_write() 
         assert_eq!(copies.take(), Some(i.to_string()));
     }
     assert!(copies.take().is_none());
+}
+
+#[cfg(feature = "fields")]
+mod entry {
+    use super::*;
+
+    struct App;
+    impl exact_windows::Calls for App {
+        fn call(&mut self, _: &str, _: &[exact_plan::Value], _: exact_windows::Answer) {
+            panic!("no application calls")
+        }
+    }
+    impl exact_windows::Sources for App {
+        const NAMES: &'static [&'static str] = &[];
+        const SINGLE_INPUT: bool = true;
+    }
+    const SOURCE: &str = r#"component App:
+  state query = ""
+  action update(value: string):
+    query = value
+  view:
+    column height="100%":
+      input value=query input=update placeholder="Filter" aria-label="Filter" maxlength=80 inputmode="search" height=38
+      text query testId="result"
+      list virtualized=true estimated-item-height=32 flex=1:
+        for item in ["Tea", "海🦊", "海"].filter(x => x.includes(query)) key=item:
+          text item height=32 testId=item
+"#;
+    #[test]
+    fn seeded_persistent_input_rejects_other_writers_and_unstable_mounts() {
+        let input = SOURCE.lines().find(|s| s.contains("input value")).unwrap();
+        for invalid in [
+            SOURCE.replace("input value", "textarea value"),
+            SOURCE.replace("maxlength=80", "maxlength=4097"),
+            SOURCE.replace("maxlength=80", ""),
+            SOURCE.replace("input=update", "readonly=true"),
+            SOURCE.replace(input, &format!("{input}\n{input}")),
+            SOURCE.replace(input, &format!("      if query == \"\":\n  {input}")),
+            SOURCE
+                .replace("  view:", "  action reset:\n    query = \"\"\n  view:")
+                .replace(
+                    "      text query",
+                    "      button \"Reset\" press=reset\n      text query",
+                ),
+            SOURCE.replace(
+                "      text query",
+                "      button \"Reset\" press=update(\"\")\n      text query",
+            ),
+        ] {
+            let plan = contract::compile(&invalid).unwrap();
+            assert!(
+                Display::with_calls(plan, App, (360, 200), 96, || {}).is_err(),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn seeded_persistent_input_keeps_one_draft_while_results_change() {
+        let plan = contract::compile(SOURCE).unwrap();
+        assert!(Display::boot(plan.clone(), (360, 200), 96).is_err());
+        let mut display = Display::with_calls(plan, App, (360, 200), 96, || {}).unwrap();
+        display.dispatch(Expose, |f, _| Ok(f)).unwrap();
+        assert!(display.host.find("Tea").is_some());
+        let (face, shown) = display.input_face().unwrap();
+        assert_eq!(face.label, "Filter");
+        assert!(face.area.w > 20);
+        display
+            .dispatch(Stroke("Tab", Held::default(), false), |f, _| Ok(f))
+            .unwrap();
+        assert_eq!(display.host.focus(), Some(face.field.node));
+        display
+            .dispatch(Stroke("x", Held::default(), false), |f, _| Ok(f))
+            .unwrap();
+        assert_eq!(display.host.field_text(face.field.node), "");
+        let targets = display.targets();
+        let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+        let first = draft.replace(0..0, "海").unwrap().unwrap();
+        let second = draft.replace(1..1, "🦊").unwrap().unwrap();
+        let show = |f, _| Ok(f);
+        let mut foreign = first.clone();
+        foreign.field.generation += 1;
+        display.deliver(targets.edit(foreign), show).unwrap();
+        for displayed in [0, u64::MAX] {
+            let mut unseen = first.clone();
+            unseen.displayed = displayed;
+            display.deliver(targets.edit(unseen), show).unwrap();
+        }
+        display
+            .deliver(exact_windows::Targets::default().edit(first.clone()), show)
+            .unwrap();
+        assert!(display.host.find("Tea").is_some());
+        assert!(display.deliver(targets.edit(second.clone()), show).is_err());
+        display.deliver(targets.edit(first), show).unwrap();
+        assert!(display.host.find("Tea").is_none());
+        assert!(display.host.find("海").is_some());
+        display.deliver(targets.edit(second), show).unwrap();
+        assert!(display.host.find("海").is_none());
+        assert!(display.host.find("海🦊").is_some());
+        let (again, now) = display.input_face().unwrap();
+        assert!(now > shown);
+        assert_eq!(again.field, face.field);
+        assert_eq!(&*again.initial, "");
+        assert_eq!(display.host.text("result").as_deref(), Some("海🦊"));
+        let clear = draft.replace(0..3, "").unwrap().unwrap();
+        let mut too_long = clear.clone();
+        too_long.inserted = "🦊".repeat(41);
+        assert!(display.deliver(targets.edit(too_long), show).is_err());
+        for (span, text) in [(1..2, ""), (0..3, "a\nb"), (0..4, "")] {
+            let mut wrong = clear.clone();
+            wrong.replaced = span;
+            wrong.inserted = text.into();
+            assert!(display.deliver(targets.edit(wrong), show).is_err());
+        }
+        display.deliver(targets.edit(clear), show).unwrap();
+        assert!(display.host.find("Tea").is_some());
+    }
 }

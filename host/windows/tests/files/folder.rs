@@ -80,6 +80,73 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
     assert_eq!(display.host.text("count").as_deref(), Some("513 items"));
     assert_eq!(display.host.text("entry-0").as_deref(), Some("Ticket 000"));
     assert!(display.host.presented().unwrap().controls.len() < PAGE);
+    let (face, shown) = display.input_face().expect("filter this page");
+    assert_eq!(face.label, "Filter this page");
+    let field = face.field;
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let targets = display.targets();
+    let mut filter = |display: &mut Display<DirectoryCalls>, text: &str| {
+        let edit = draft.replace(0..draft.units(), text).unwrap().unwrap();
+        display.deliver(targets.edit(edit), show).unwrap();
+        assert_eq!(display.host.unanswered(), 0);
+    };
+    filter(&mut display, "tIcKeT 12");
+    display.dispatch(Input::FieldFocus(true), show).unwrap();
+    assert_eq!(display.host.focus(), Some(field.node));
+    display
+        .dispatch(Input::Resize((280, 96), 192), show)
+        .unwrap();
+    assert!(
+        display.input_face().is_some(),
+        "a narrow frame lost its field"
+    );
+    display
+        .dispatch(Input::Resize((1280, 960), 192), show)
+        .unwrap();
+    let (scaled, _) = display.input_face().unwrap();
+    assert_eq!(scaled.field, field);
+    assert_eq!(scaled.area, face.area);
+    assert_eq!(display.host.field_text(field.node), "tIcKeT 12");
+    display.dispatch(Input::FieldTab(false), show).unwrap();
+    assert_eq!(display.host.focus(), display.host.find("home"));
+    display
+        .dispatch(Input::Resize((640, 480), 96), show)
+        .unwrap();
+    assert_eq!(
+        display.host.text("entry-120").as_deref(),
+        Some("Ticket 120")
+    );
+    assert_eq!(
+        display.host.text("count").as_deref(),
+        Some("8 matches on this page")
+    );
+    assert!(display.host.find("open-0").is_none());
+    let key = |app: &mut Display<DirectoryCalls>, name| {
+        app.dispatch(Input::Stroke(name, Default::default(), false), show)
+            .unwrap()
+    };
+    key(&mut display, "End");
+    assert!(display
+        .host
+        .text("detail")
+        .unwrap()
+        .starts_with("Ticket 127"));
+    filter(&mut display, "Ticket 120");
+    assert!(display.host.text("detail").is_none());
+    key(&mut display, "Home");
+    assert!(display
+        .host
+        .text("detail")
+        .unwrap()
+        .starts_with("Ticket 120"));
+    filter(&mut display, "Tea");
+    assert!(display.host.find("empty-filter").is_some());
+    filter(&mut display, "");
+    assert!(display
+        .host
+        .text("detail")
+        .unwrap()
+        .starts_with("Ticket 120"));
     let mut click = |name: &str| {
         let node = display.host.find(name).unwrap();
         let button = display
@@ -142,7 +209,7 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
         key(&mut display, "F5", plain, false).as_deref(),
         Some("Breakfast")
     );
-    for _ in 0..4 {
+    for _ in 0..5 {
         key(&mut display, "Tab", plain, false);
     }
     assert_eq!(

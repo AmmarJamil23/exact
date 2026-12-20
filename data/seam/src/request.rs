@@ -20,15 +20,14 @@ pub const MAX_HOST_WORK_BYTES: usize = 16 << 20;
 /// the otherwise independent filesystem, network, database, or secret grants.
 pub fn io_grants(spec: &str) -> String {
     let mut out = String::with_capacity(spec.len());
-    for l in spec
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !crate::grants::own(l))
-    {
+    for line in spec.lines().map(str::trim) {
+        if line.is_empty() || crate::grants::own(line) {
+            continue;
+        }
         if !out.is_empty() {
             out.push('\n');
         }
-        out.push_str(l);
+        out.push_str(line);
     }
     out
 }
@@ -368,7 +367,12 @@ impl Request {
     /// no stream, socket, long poll or held request. One its answer lets go
     /// runs to its end (LLP 1146 D2): cancelling it would not undo it.
     pub fn has_effects(&self) -> bool {
-        let (u, safe) = (self.url.as_bytes(), |m| self.method.eq_ignore_ascii_case(m));
+        let scheme = |prefix: &str| {
+            self.url
+                .get(..prefix.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+        };
+        let safe = |m| self.method.eq_ignore_ascii_case(m);
         self.continuation.is_none()
             && self.storage.is_none()
             && self.surface.is_none()
@@ -376,8 +380,7 @@ impl Request {
             && !self.socket
             && self.long_poll.is_none()
             && !self.is_held()
-            && (u.len() >= 7 && u[..7].eq_ignore_ascii_case(b"http://")
-                || u.len() >= 8 && u[..8].eq_ignore_ascii_case(b"https://"))
+            && (scheme("http://") || scheme("https://"))
             && !(safe("GET") || safe("HEAD") || safe("OPTIONS") || safe("TRACE"))
     }
     /// Native ordered lane is mandatory for storage and continuations, even

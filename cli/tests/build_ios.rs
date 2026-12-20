@@ -145,6 +145,7 @@ fn build_ios_plan_classifies_in_process_without_download_or_checkout() {
     assert_eq!(env["verdict"], "pass");
     assert_eq!(env["result"]["flavor"], "development");
     assert_eq!(env["result"]["stampable"], true);
+    assert_eq!(env["result"]["module_link"], false);
     let mode = match Target::parse(TARGET).unwrap() {
         Target::LinuxX64 | Target::MacArm64 => serde_json::json!("local-stamp"),
         Target::LinuxArm64 | Target::WindowsX64 => serde_json::Value::Null,
@@ -276,15 +277,15 @@ fn build_ios_release_unsigned_is_always_refused() {
     );
 }
 
-#[test]
-fn release_plan_derives_metadata_without_opening_a_development_pack() {
+fn clipboard_app() -> TempDir {
     let app = TempDir::new().unwrap();
-    make_app(app.path());
-    let manifest = app.path().join("app.json");
-    let mut settings: serde_json::Value =
-        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-    settings["grants"] = serde_json::json!(["clipboard.write"]);
-    fs::write(manifest, serde_json::to_vec(&settings).unwrap()).unwrap();
+    let settings = serde_json::json!({
+        "app": {"name":"Diary", "id":"org.example.diary", "version":"2.3.4", "buildNumber":"17"},
+        "grants": ["clipboard.write"],
+        "protocol_handlers": [{"protocol":"diary","url":"/open?source=%s"}],
+        "host": {"ios": {"associatedDomains":["applinks:example.org"]}}
+    });
+    fs::write(app.path().join("app.json"), settings.to_string()).unwrap();
     fs::write(
         app.path().join("app.contract"),
         r#"component App:
@@ -295,6 +296,43 @@ fn release_plan_derives_metadata_without_opening_a_development_pack() {
 "#,
     )
     .unwrap();
+    app
+}
+
+#[test]
+fn seeded_clipboard_link_requires_the_grant_and_a_supported_plan() {
+    let app = clipboard_app();
+    let plan = |sdk| {
+        let args = format!("build ios --sdk {sdk} --plan");
+        mobile(app.path(), &args, false)["result"].take()
+    };
+    for sdk in ["simulator", "device"] {
+        let result = plan(sdk);
+        assert_eq!(result["stampable"], false);
+        assert_eq!(result["module_link"], true, "{result}");
+        assert_eq!(result["grants"], serde_json::json!(["clipboard.write"]));
+    }
+    let modules = app.path().join("modules");
+    fs::create_dir(&modules).unwrap();
+    assert_eq!(plan("simulator")["module_link"], false);
+    fs::remove_dir(modules).unwrap();
+    let manifest = app.path().join("app.json");
+    let mut settings: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    settings["grants"] = serde_json::json!([]);
+    fs::write(manifest, settings.to_string()).unwrap();
+    let refused = plan("simulator");
+    assert_eq!(refused["module_link"], false);
+    assert!(refused["native_reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|reason| reason["kind"] == "clipboard_writer_invalid"));
+}
+
+#[test]
+fn release_plan_derives_metadata_without_opening_a_development_pack() {
+    let app = clipboard_app();
     let plan = |extra: &[&str]| {
         let output = Command::new(exact_bin())
             .current_dir(app.path())

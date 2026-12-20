@@ -655,6 +655,23 @@ struct HatchProbeMain {
     hatchFace(s2, 2)
     expect(
       ["A:update:marker:1:1500", "A:update:marker:2:2"], "initial multi-session hatch updates")
+    // Identical hatchFace must stay silent; invalidateHatchFace and data changes re-run once.
+    hatchFace(s1, 1)
+    expect([], "identical hatchFace must not re-run updateHatch")
+    invalidateHatchFace(s1, 1)
+    expect(["A:update:marker:1:1500"], "invalidateHatchFace must re-run updateHatch")
+    withHatchApply(s1) {
+      invalidateHatchFace(s1, 1)
+      hatchFace(s1, 1)
+    }
+    expect(["A:update:marker:1:1500"], "batched invalidateHatchFace re-runs updateHatch once")
+    invalidateHatchFace(s1, 99)
+    expect([], "invalidateHatchFace ignores unhatched node")
+    s1.snapshot?.set(.hatch, 1, "marker\0{\"v\":\"changed\"}")
+    hatchFace(s1, 1)
+    expect(["A:update:marker:1:7"], "changed hatch data updates provider once")
+    hatchFace(s1, 1)
+    expect([], "repeat hatchFace after data change stays silent")
 
     let rot = CGAffineTransform(rotationAngle: 0.7)
     v1.transform = rot

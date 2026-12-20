@@ -63,9 +63,7 @@ impl RotateAxis {
     }
 
     fn grammar(css: &str) -> Option<Self> {
-        let axis = rotate_grammar(css)
-            .map(|(axis, _)| axis)
-            .or_else(|| axis_only(css))?;
+        let axis = axis_only(css).or_else(|| rotate_grammar(css).map(|(axis, _)| axis))?;
         Some(Self(if axis[0] == 0.0 && axis[1] == 0.0 {
             [0.0, 0.0, 1.0]
         } else {

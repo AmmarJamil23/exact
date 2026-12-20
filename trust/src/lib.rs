@@ -12,8 +12,8 @@ pub use parse::{
     serialize_targets, serialize_timestamp, Envelope, SignatureEntry,
 };
 pub use verify::{
-    verify_release, verify_root_chain, verify_root_self_signature, verify_update, UpdateError,
-    VerificationCounts, VerifiedOutcome, VerifiedRoot, VerifierPolicy,
+    verify_embedded_root, verify_release, verify_root_chain, verify_root_self_signature,
+    verify_update, UpdateError, VerificationCounts, VerifiedOutcome, VerifiedRoot, VerifierPolicy,
 };
 
 use sha2::{Digest, Sha256};

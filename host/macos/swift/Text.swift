@@ -540,17 +540,21 @@ struct MacLabel: Hashable {
   fileprivate let source: MacLabelText
   let runs: MacInlineRuns
   var text: String { source.value }
-  var font: NSFont
+  let font: NSFont
   let alignment: NSTextAlignment
-  var decoration: UInt32
-  var spacing: Float
+  let decoration: UInt32
+  let spacing: Float
   let lineHeight: CGFloat?
   let clamp: Int
   let clips, ellipsis: Bool
 }
 
+@MainActor protocol MacTextRaster: NSView {
+  func updateLayer(allowDefer: Bool)
+}
+
 // Drawing uses the retained label so scrolling never needs a snapshot read.
-final class SceneTextView: MacTextBase, MacBorderSurface, MacAccessibilityLeaf {
+final class SceneTextView: MacTextBase, MacTextRaster, MacBorderSurface, MacAccessibilityLeaf {
   var edgeLayers: MacBorderLayers?
   var backgroundTransition = MacBackground()
   private(set) var label: MacLabel?
@@ -559,16 +563,14 @@ final class SceneTextView: MacTextBase, MacBorderSurface, MacAccessibilityLeaf {
   private var hasAuthoredInk = false, paintedBox = false
   var axHidden = false
 
-  // Only a painted label retains a scene paint row.
+  // Only a painted label retains a scene paint row. A color or edge
+  // change can reuse the glyphs while the label stays a painted box.
   private final class LabelPaint {
     var row: ExactScenePaint
     init(_ paint: ExactScenePaint) { row = paint }
   }
 
   private var boxPaint: LabelPaint?
-  private var lastFontHeight: CGFloat = 17
-
-  var intrinsicLineHeight: CGFloat { lastFontHeight }
 
   func resetForRecycle(live: Bool = false) {
     let reader = MacParagraph.reader(self)
@@ -615,7 +617,6 @@ final class SceneTextView: MacTextBase, MacBorderSurface, MacAccessibilityLeaf {
     (label, self.lightInk, self.darkInk, self.hasAuthoredInk, boxPaint) = (
       next, lightInk, darkInk, hasInk, paint.map(LabelPaint.init)
     )
-    self.lastFontHeight = lineHeight ?? ceil(font.ascender - font.descender + font.leading)
     invalidateDisplay()
   }
 
@@ -624,12 +625,6 @@ final class SceneTextView: MacTextBase, MacBorderSurface, MacAccessibilityLeaf {
     super.invalidateDisplay()
   }
 
-  func refreshAppearance(font: NSFont, decoration: UInt32, spacing: Float) {
-    label?.font = font
-    label?.decoration = decoration
-    label?.spacing = spacing
-    invalidateDisplay()
-  }
   private var isDark: Bool { macViewIsDark(self) }
 
   func readerText(_ label: MacLabel, dark: Bool? = nil) -> NSAttributedString {
@@ -693,7 +688,7 @@ final class SceneTextView: MacTextBase, MacBorderSurface, MacAccessibilityLeaf {
     paintBitmap(drawing) { scale, space in
       if allowDefer, deferMacScrollText(self) { return nil }
       let ink =
-        hasAuthoredInk ? packedNSColor(dark ? darkInk : lightInk).cgColor : macLabelInk(drawing)
+        hasAuthoredInk ? packedCGColor(dark ? darkInk : lightInk) : macLabelInk(drawing)
       return appRowImage(
         self, label, ink, scale, space, { self.drawText(label, ink, scale, space) },
         centered: boxPaint != nil)

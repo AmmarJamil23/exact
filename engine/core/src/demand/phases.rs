@@ -335,8 +335,7 @@ impl CoreSession {
             }
         }
         self.evaluation
-            .reconcile(&mut self.demand, &mut self.scratch.journal)?;
-        Ok(())
+            .reconcile(&mut self.demand, &mut self.scratch.journal)
     }
 
     fn notify(&mut self, id: CellId, sample: Sample) -> Result<(), CoreFault> {
@@ -372,11 +371,12 @@ impl CoreSession {
             let mut buf = [0u8; 20];
             let text = self.text(match sample.value {
                 DemandValue::Int(n) => {
-                    let (mut m, mut i) = (n.unsigned_abs(), 20);
-                    while i == 20 || m != 0 {
+                    let mut magnitude = n.unsigned_abs();
+                    let mut i = buf.len();
+                    while i == buf.len() || magnitude != 0 {
                         i -= 1;
-                        buf[i] = b'0' + (m % 10) as u8;
-                        m /= 10;
+                        buf[i] = b'0' + (magnitude % 10) as u8;
+                        magnitude /= 10;
                     }
                     if n < 0 {
                         i -= 1;

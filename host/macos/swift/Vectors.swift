@@ -19,10 +19,7 @@ final class MacVectorStore {
   @MainActor private var head = 0
 
   @MainActor fileprivate func remember(_ image: CGImage, for key: VectorDrawing) {
-    if images[key] != nil {
-      images[key] = image
-      return
-    }
+    guard images.updateValue(image, forKey: key) == nil else { return }
     if order.count < 32 {
       order.append(key)
     } else {
@@ -30,7 +27,6 @@ final class MacVectorStore {
       order[head] = key
       head = (head + 1) & 31
     }
-    images[key] = image
   }
 
   convenience init() {
@@ -121,16 +117,10 @@ final class SceneVectorView: SceneDrawingView, MacAccessibilityLeaf {
       clearDisplay()
     }
     current = hasCurrent ? (currentLight, currentDark) : nil
-    if rec.rows.isEmpty {
-      if !rowColors.isEmpty { rowColors.removeAll(keepingCapacity: true) }
-    } else {
-      if rowColors.count != rec.rows.count {
-        rowColors = Array(repeating: nil, count: rec.rows.count)
-      }
-      for i in rec.rows.indices {
-        let r = rec.rows[i]
-        rowColors[i] = rowProvider(r.site, r.what, rec.boundShapes[i])
-      }
+    rowColors.removeAll(keepingCapacity: true)
+    rowColors.reserveCapacity(rec.rows.count)
+    for (index, row) in rec.rows.enumerated() {
+      rowColors.append(rowProvider(row.site, row.what, rec.boundShapes[index]))
     }
     self.label = label.isEmpty ? (rec.label ?? "") : label
     if !bounds.isEmpty && (window != nil || !rec.boundShapes.isEmpty) {
@@ -244,14 +234,13 @@ final class SceneVectorView: SceneDrawingView, MacAccessibilityLeaf {
     if root.contentsScale != scale { root.contentsScale = scale }
     root.sublayerTransform = CATransform3DMakeAffineTransform(rec.viewBoxTransform(key.size))
     func resolve(_ paint: VectorPaint, opacity: CGFloat) -> CGColor? {
-      let rgba: UInt32? =
-        switch paint {
-        case .none: nil
-        case .current: key.tint
-        case .color(let l, let d): dark ? d : l
-        case .row(let idx): key.rows[idx]
-        }
-      if case .none = paint { return nil }
+      let rgba: UInt32?
+      switch paint {
+      case .none: return nil
+      case .current: rgba = key.tint
+      case .color(let l, let d): rgba = dark ? d : l
+      case .row(let idx): rgba = key.rows[idx]
+      }
       guard let base = rgba.map(packedCGColor) ?? key.system else { return nil }
       return opacity < 1 ? base.copy(alpha: base.alpha * opacity) : base
     }

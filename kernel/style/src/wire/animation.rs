@@ -184,3 +184,44 @@ impl Writer {
         }
     }
 }
+
+#[test]
+fn borrowed_animation_easings_match_the_transition_wire_format() {
+    use exact_motion::easing::LinearStop;
+    for easing in [
+        Easing::Linear,
+        Easing::Ease,
+        Easing::EaseIn,
+        Easing::EaseOut,
+        Easing::EaseInOut,
+        Easing::CubicBezier {
+            x1: 0.1,
+            y1: 0.2,
+            x2: 0.6,
+            y2: 1.0,
+        },
+        Easing::PiecewiseLinear(vec![
+            LinearStop {
+                input: 0.,
+                output: 0.,
+            },
+            LinearStop {
+                input: 0.3,
+                output: 0.7,
+            },
+            LinearStop {
+                input: 1.,
+                output: 1.,
+            },
+        ]),
+    ]
+    .into_iter()
+    .chain(StepPosition::ALL.map(|position| Easing::Steps { count: 3, position }))
+    {
+        let mut animation = Writer::new();
+        animation.easing(&easing);
+        let mut transition = Writer::new();
+        transition.timing_function(&TimingFunction::Easing(easing));
+        assert_eq!(animation.as_slice(), transition.as_slice());
+    }
+}

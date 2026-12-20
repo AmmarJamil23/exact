@@ -197,3 +197,18 @@ fn android_placement_keeps_the_screen_and_clipboard_providers() {
         links(AdmissionHost::AndroidHybrid)
     );
 }
+
+#[test]
+fn runtime_translations_select_the_place_without_a_data_source() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (file, localized) in [
+        ("semantics/corpus/localized/texts.contract", true),
+        ("apps/hello/app.contract", false),
+    ] {
+        let plan = contract::compile_path(&root.join(file)).unwrap();
+        let links = emit_uikit(&plan, false, false, true, false).unwrap();
+        assert_eq!(links.contains("calls::t,"), localized);
+        assert!(links.contains("data: None,"));
+        assert_eq!(exact_origin_state::time::reads_wall_clock(&plan), localized);
+    }
+}

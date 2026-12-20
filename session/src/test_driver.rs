@@ -1,5 +1,5 @@
 //! Run an authored hostless test against an isolated session.
-use crate::api::{Answer, Op, Range, Recorded, Until};
+use crate::api::{Answer, Commit, Op, Range, Recorded, Until};
 use crate::client::Client;
 use crate::startup::AppPlan;
 use crate::test_faults::Faults;
@@ -142,7 +142,7 @@ impl<'a> TestApp<'a> {
     /// Keep the input record across reloads, including replies served by fixtures.
     pub fn authored(self, test: &TestDecl) -> Result<(TestResult, Vec<String>), String> {
         self.run(test, CompileMode::Authored, |client, mut result| {
-            result.turns.extend(recorded(client)?);
+            result.turns.extend(recorded(client, Range::Since(None))?);
             result.checkpoint = Some(client.checkpoint());
             Ok(result)
         })
@@ -332,8 +332,8 @@ pub(super) fn reloads(test: &TestDecl) -> bool {
     test.steps.iter().any(|s| matches!(s, Step::Reload { .. }))
 }
 
-fn recorded(client: &Client) -> Result<Vec<Recorded>, String> {
-    match call(client, Op::Record(Range::Since(None)))? {
+fn recorded(client: &Client, range: Range) -> Result<Vec<Recorded>, String> {
+    match call(client, Op::Record(range))? {
         Answer::Record(record) => Ok(record),
         _ => Err("the session did not return the test record".into()),
     }
@@ -539,7 +539,7 @@ fn run_lines(
                 if faults.lock().watch_failures {
                     watch.observe(client, faults)?;
                 }
-                result.turns.extend(recorded(client)?);
+                result.turns.extend(recorded(client, Range::Since(None))?);
                 *client = restart()?;
                 watch.reload(faults.lock().hits.len());
                 launch(client, viewport, edges, &environment)?;
@@ -1082,8 +1082,8 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
         Step::BeforeData { .. } => return Ok(()),
         _ => return Err(format!("the hostless test cannot run {}", step.kind())),
     };
-    let answer = call(client, Op::Input(event))?;
-    match (step, answer) {
+    let refused = || format!("the Contract test's {} was refused", step.kind());
+    match (step, call(client, Op::Input(event))?) {
         (Step::TapRefusal { .. } | Step::TypeRefusal { .. }, verdict) => {
             let kind = if matches!(step, Step::TapRefusal { .. }) { "Tap" } else { "Type" };
             match verdict {
@@ -1103,7 +1103,12 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<(), St
         )),
         (Step::Pick { target, paths, .. }, Answer::Verdict(Verdict::AppRefused)) if paths.len() > 1 =>
             Err(format!("picking several files on {target:?} requires multiple=true")),
-        _ => Err(format!("the Contract test's {} was refused", step.kind())),
+        // Only a refused commit ties a recorded cause to this input.
+        (_, Answer::Verdict(Verdict::CommitRefused)) => match recorded(client, Range::Last)?.as_slice() {
+            [Recorded { commit: Commit::Refused { cause }, .. }] => Err(format!("{} ({cause})", refused())),
+            _ => Err(refused()),
+        },
+        _ => Err(refused()),
     }
 }
 

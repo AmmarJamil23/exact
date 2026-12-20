@@ -290,6 +290,14 @@ pub enum Phase {
     After,
 }
 
+pub(crate) fn properties_in_mask(mut mask: u32) -> impl ExactSizeIterator<Item = Property> {
+    (0..mask.count_ones()).map(move |_| {
+        let property = Property::from_slot(mask.trailing_zeros());
+        mask &= mask - 1;
+        property
+    })
+}
+
 impl Keyframes {
     /// Bitmask of every property some keyframe declares (`1 << (p as u32)`).
     pub(crate) fn property_mask(&self) -> u32 {
@@ -304,14 +312,7 @@ impl Keyframes {
 
     /// Every property some keyframe declares, in wire order.
     pub fn properties(&self) -> Vec<Property> {
-        let mut mask = self.property_mask();
-        let mut out = Vec::with_capacity(mask.count_ones() as usize);
-        while mask != 0 {
-            let bit = mask.trailing_zeros();
-            mask &= mask - 1;
-            out.push(Property::from_slot(bit));
-        }
-        out
+        properties_in_mask(self.property_mask()).collect()
     }
 
     /// Check the rule's shape.
@@ -413,24 +414,48 @@ impl Keyframes {
         dark: bool,
         easing: &'a Easing,
     ) -> Vec<(f64, &'a Easing, Value)> {
-        let mut out: Vec<(f64, &Easing, Value)> = Vec::new();
+        let mut track = vec![(0.0, easing, underlying); self.0.len() + 2];
+        let len = self.fill_track(property, underlying, dark, easing, &mut track);
+        track.truncate(len);
+        track
+    }
+
+    // Leave room for both implicit endpoints in the caller's buffer.
+    fn fill_track<'a>(
+        &'a self,
+        property: Property,
+        underlying: Value,
+        dark: bool,
+        easing: &'a Easing,
+        track: &mut [(f64, &'a Easing, Value)],
+    ) -> usize {
+        let mut len = 0;
         for f in self.0.iter() {
             let Some(v) = f.get(property, dark) else {
                 continue;
             };
             let e = f.easing.as_ref().unwrap_or(easing);
-            match out.iter_mut().find(|k| k.0 == f.offset && k.1 == e) {
+            match track[..len]
+                .iter_mut()
+                .find(|k| k.0 == f.offset && k.1 == e)
+            {
                 Some(same) => same.2 = v,
-                None => out.push((f.offset, e, v)),
+                None => {
+                    track[len] = (f.offset, e, v);
+                    len += 1;
+                }
             }
         }
-        if out.first().is_none_or(|f| f.0 > 0.0) {
-            out.insert(0, (0.0, easing, underlying));
+        if len == 0 || track[0].0 > 0.0 {
+            track.copy_within(..len, 1);
+            track[0] = (0.0, easing, underlying);
+            len += 1;
         }
-        if out.last().is_none_or(|f| f.0 < 1.0) {
-            out.push((1.0, easing, underlying));
+        if track[len - 1].0 < 1.0 {
+            track[len] = (1.0, easing, underlying);
+            len += 1;
         }
-        out
+        len
     }
 }
 
@@ -611,28 +636,13 @@ impl Animation {
         underlying: Value,
         dark: bool,
     ) -> Value {
-        if self.keyframes.0.len() <= 8 {
-            let mut buf = [(0.0, &self.easing, underlying); 10];
-            let mut len = 1usize;
-            for f in self.keyframes.0.iter() {
-                let Some(v) = f.get(property, dark) else {
-                    continue;
-                };
-                let e = f.easing.as_ref().unwrap_or(&self.easing);
-                match buf[1..len].iter_mut().find(|k| k.0 == f.offset && k.1 == e) {
-                    Some(same) => same.2 = v,
-                    None => {
-                        buf[len] = (f.offset, e, v);
-                        len += 1;
-                    }
-                }
-            }
-            let start_idx = if len == 1 || buf[1].0 > 0.0 { 0 } else { 1 };
-            if len == 1 || buf[len - 1].0 < 1.0 {
-                buf[len] = (1.0, &self.easing, underlying);
-                len += 1;
-            }
-            return sample_track(&buf[start_idx..len], p, before);
+        const INLINE: usize = 8;
+        if self.keyframes.0.len() <= INLINE {
+            let mut track = [(0.0, &self.easing, underlying); INLINE + 2];
+            let len =
+                self.keyframes
+                    .fill_track(property, underlying, dark, &self.easing, &mut track);
+            return sample_track(&track[..len], p, before);
         }
         let track = self
             .keyframes
@@ -708,13 +718,7 @@ impl Animations {
         for a in &self.0 {
             mask |= a.keyframes.property_mask();
         }
-        let mut out = Vec::with_capacity(mask.count_ones() as usize);
-        while mask != 0 {
-            let bit = mask.trailing_zeros();
-            mask &= mask - 1;
-            out.push(Property::from_slot(bit));
-        }
-        out
+        properties_in_mask(mask).collect()
     }
 }
 

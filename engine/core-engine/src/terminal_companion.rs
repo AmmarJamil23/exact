@@ -703,6 +703,18 @@ where
         modal_node: Option<u32>,
         chord: &str,
     ) -> Result<bool, String> {
+        self.dispatch_display_key(node, modal_node, chord, None)
+    }
+
+    /// Desktop input has a key name, separate Shift, Control, Alt and Meta
+    /// states, and a repeat flag. A terminal supplies one encoded chord.
+    pub fn dispatch_display_key(
+        &mut self,
+        node: Option<u32>,
+        modal_node: Option<u32>,
+        key: &str,
+        stroke: Option<([bool; 4], bool)>,
+    ) -> Result<bool, String> {
         let Some(session) = self.session.as_mut() else {
             return Ok(false);
         };
@@ -747,8 +759,11 @@ where
         let modals_before = session.open_modals().map(<[String]>::to_vec);
         let work_before = session.queued_terminal_work_count();
         let changed = session
-            .dispatch_terminal_key(slot, chord, || {
-                crate::carried::keyboard_event(chord, None).1
+            .dispatch_terminal_key(slot, key, || match stroke {
+                Some((held, repeat)) => {
+                    crate::carried::keyboard_record(key, held, ("", repeat, false))
+                }
+                None => crate::carried::keyboard_event(key, None).1,
             })
             .map_err(|e| format!("key dispatch failed: {e:?}"))?;
         let routed = ROUTES && self.plan.router.is_some_and(|s| changed.contains(&s));

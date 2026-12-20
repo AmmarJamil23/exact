@@ -62,8 +62,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::thread::ThreadId;
 
-static LIVE_WIDE: AtomicUsize = AtomicUsize::new(0);
-
 /// Hash key sharing the slot's [`Arc<WideValue>`] so `by_text` keeps no second copy of `text`.
 struct TextKey(Arc<WideValue>);
 
@@ -110,6 +108,7 @@ struct Slot {
     minted: u64,
 }
 
+#[derive(Default)]
 pub(in crate::style) struct Table {
     slots: Vec<Slot>,
     free: Vec<u16>,
@@ -129,8 +128,6 @@ pub(in crate::style) struct Table {
     /// A mark changed, or interns passed, since the last sweep: it may now
     /// free something.
     stirred: bool,
-    /// Slots holding a colour.
-    live: usize,
     /// Colours refused because every slot was held.
     refusals: u64,
     /// The table has refused since it last admitted a new colour: the
@@ -138,27 +135,17 @@ pub(in crate::style) struct Table {
     told: bool,
 }
 
-static TABLE: LazyLock<Mutex<Table>> = LazyLock::new(|| {
-    Mutex::new(Table {
-        slots: Vec::new(),
-        free: Vec::new(),
-        by_text: HashMap::new(),
-        holders: HashMap::new(),
-        next_holder: 0,
-        interns: 0,
-        holder_threads: HashMap::new(),
-        batches: HashMap::new(),
-        opened: HashMap::new(),
-        next_batch: 0,
-        stirred: false,
-        live: 0,
-        refusals: 0,
-        told: false,
-    })
-});
+#[derive(Default)]
+struct Registry {
+    slots: Mutex<Table>,
+    // The writer publishes the live count under the slot lock after each change.
+    live: AtomicUsize,
+}
+
+static TABLE: LazyLock<Registry> = LazyLock::new(Registry::default);
 
 pub(in crate::style) fn table() -> Result<MutexGuard<'static, Table>, ()> {
-    TABLE.lock().map_err(|_| ())
+    TABLE.slots.lock().map_err(|_| ())
 }
 
 thread_local! {
@@ -245,10 +232,10 @@ impl Table {
     /// Intern by canonical text, allocating `WideValue` only on a miss.
     pub(in crate::style) fn intern_by(
         &mut self,
-        text: &str,
-        make: impl FnOnce() -> WideValue,
+        text: String,
+        make: impl FnOnce(Box<str>) -> WideValue,
     ) -> Option<u16> {
-        if let Some(&slot) = self.by_text.get(text) {
+        if let Some(&slot) = self.by_text.get(text.as_str()) {
             self.mint(slot);
             return Some(id(slot, self.slots[usize::from(slot)].generation));
         }
@@ -266,18 +253,17 @@ impl Table {
                 (self.slots.len() - 1) as u16
             }
             None => {
-                self.refuse(text);
+                self.refuse(&text);
                 return None;
             }
         };
-        let value = Arc::new(make());
+        let value = Arc::new(make(text.into_boxed_str()));
         self.told = false;
         let s = &mut self.slots[usize::from(slot)];
         s.value = Some(Arc::clone(&value));
         let generation = s.generation;
         self.by_text.insert(TextKey(value), slot);
-        self.live += 1;
-        LIVE_WIDE.store(self.live, Ordering::Release);
+        TABLE.live.store(self.by_text.len(), Ordering::Release);
         self.mint(slot);
         Some(id(slot, generation))
     }
@@ -309,14 +295,12 @@ impl Table {
                 continue;
             }
             self.by_text.remove(value.text.as_ref());
-            self.live -= 1;
             freed += 1;
             s.value = None;
             s.generation = (s.generation + 1) & 0x0f;
             self.free.push(i as u16);
         }
         if freed > 0 {
-            LIVE_WIDE.store(self.live, Ordering::Release);
             Self::compact_map(&mut self.by_text, freed >= 64);
         }
     }
@@ -345,7 +329,7 @@ impl Table {
 
 /// How many slots hold a colour now.
 pub fn used() -> usize {
-    LIVE_WIDE.load(Ordering::Acquire)
+    TABLE.live.load(Ordering::Acquire)
 }
 
 /// How many new colours the table has refused because every slot was held:
@@ -467,7 +451,7 @@ impl Holder {
     /// Whether the table holds any wide colour: none, and a holder's mark
     /// needs no visit (it can hold no id).
     pub fn needed() -> bool {
-        LIVE_WIDE.load(Ordering::Acquire) != 0
+        used() != 0
     }
 }
 

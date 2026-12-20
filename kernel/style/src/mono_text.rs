@@ -7,6 +7,7 @@ pub use exact_schema::text::{
     TextMetrics, TextRun, TextStyle,
 };
 pub use exact_schema::AxisOffer;
+use std::sync::LazyLock;
 
 /// Extract [`TextStyle`] and [`Paragraph`] values from [`StyleProps`] rows.
 pub trait FromStyleRows: Sized {
@@ -194,8 +195,6 @@ impl ParagraphRows {
     }
 }
 
-use std::sync::LazyLock;
-
 static TEXT_ROWS_MASK: LazyLock<StyleMask> = LazyLock::new(|| {
     let mut rows = StyleMask::EMPTY;
     for id in TextStyle::ROWS {
@@ -302,20 +301,13 @@ struct MonoLine {
     below: f32,
 }
 
-fn runs_need_collapse(runs: &[TextRun<'_>], keep_breaks: bool) -> bool {
+fn runs_need_collapse(runs: &[TextRun<'_>]) -> bool {
     let mut seen_non_ws = false;
     let mut prev_space = false;
     for run in runs {
         for ch in run.text.chars() {
             match ch {
-                '\t' | '\r' => return true,
-                '\n' => {
-                    if !keep_breaks || prev_space {
-                        return true;
-                    }
-                    // PreLine interacts with spaces/ZWSP; fall back when newlines appear.
-                    return true;
-                }
+                '\t' | '\r' | '\n' => return true,
                 ' ' => {
                     if !seen_non_ws || prev_space {
                         return true;
@@ -337,71 +329,38 @@ fn collapse_runs(runs: &[TextRun<'_>], white_space: WhiteSpace) -> Option<Vec<St
         return None;
     }
     let keep_breaks = matches!(white_space, WhiteSpace::PreLine);
-    if !runs_need_collapse(runs, keep_breaks) {
+    if !runs_need_collapse(runs) {
         return None;
     }
     let mut out: Vec<String> = runs
         .iter()
         .map(|r| String::with_capacity(r.text.len()))
         .collect();
-    if !keep_breaks {
-        let mut pending_first: Option<usize> = None;
-        let mut pending_breaks = false;
-        let mut previous: Option<char> = None;
-        for (index, run) in runs.iter().enumerate() {
-            for ch in run.text.chars() {
-                if matches!(ch, ' ' | '\t' | '\n' | '\r') {
-                    if pending_first.is_none() {
-                        pending_first = Some(index);
-                    }
-                    if ch == '\n' {
-                        pending_breaks = true;
-                    }
-                    continue;
-                }
-                if let Some(first_run) = pending_first.take() {
-                    let beside_zwsp =
-                        pending_breaks && (previous == Some('\u{200b}') || ch == '\u{200b}');
-                    if previous.is_some() && !beside_zwsp {
-                        out[first_run].push(' ');
-                    }
-                    pending_breaks = false;
-                }
-                out[index].push(ch);
-                previous = Some(ch);
-            }
-        }
-        return Some(out);
-    }
-    let mut pending: Vec<(usize, char)> = Vec::new();
-    let mut previous: Option<char> = None;
+    let mut pending = None;
+    let mut has_break = false;
+    let mut previous = None;
     for (index, run) in runs.iter().enumerate() {
         for ch in run.text.chars() {
-            if matches!(ch, ' ' | '\t' | '\n' | '\r') {
-                pending.push((index, ch));
+            if keep_breaks && ch == '\n' {
+                out[index].push(ch);
+                previous = None;
+                pending = None;
                 continue;
             }
-            if !pending.is_empty() {
-                let breaks = pending.iter().any(|&(_, c)| c == '\n');
-                let beside_zwsp = breaks && (previous == Some('\u{200b}') || ch == '\u{200b}');
-                if breaks {
-                    for &(r_idx, c) in &pending {
-                        if c == '\n' {
-                            out[r_idx].push('\n');
-                        }
-                    }
-                } else if previous.is_some() && !beside_zwsp {
-                    out[pending[0].0].push(' ');
+            if matches!(ch, ' ' | '\t' | '\n' | '\r') {
+                pending.get_or_insert(index);
+                has_break |= ch == '\n';
+                continue;
+            }
+            if let Some(first_run) = pending.take() {
+                let beside_zwsp = has_break && (previous == Some('\u{200b}') || ch == '\u{200b}');
+                if previous.is_some() && !beside_zwsp {
+                    out[first_run].push(' ');
                 }
-                pending.clear();
+                has_break = false;
             }
             out[index].push(ch);
             previous = Some(ch);
-        }
-    }
-    for &(r_idx, c) in &pending {
-        if c == '\n' {
-            out[r_idx].push('\n');
         }
     }
     Some(out)
@@ -674,41 +633,22 @@ impl Monospace {
             }
             any_text = true;
             let base_advance = self.advance(&run.style);
-            let start_edge = run.edges.start;
-            let end_edge = run.edges.end;
-            if start_edge == 0.0 && end_edge == 0.0 {
-                for ch in text.chars() {
-                    if ch == '\n' {
-                        accum.flush_word(&mut pending_word);
-                        accum.emit_break();
-                    } else if ch.is_whitespace() {
-                        accum.flush_word(&mut pending_word);
-                        accum.emit_space(base_advance);
-                    } else {
-                        pending_word.push(base_advance);
-                    }
+            for (i, ch) in text.char_indices() {
+                let mut advance = base_advance;
+                if i == 0 {
+                    advance += run.edges.start;
                 }
-            } else {
-                let mut chars = text.chars().peekable();
-                let mut first = true;
-                while let Some(ch) = chars.next() {
-                    let advance = base_advance
-                        + if first { start_edge } else { 0.0 }
-                        + if chars.peek().is_none() {
-                            end_edge
-                        } else {
-                            0.0
-                        };
-                    first = false;
-                    if ch == '\n' {
-                        accum.flush_word(&mut pending_word);
-                        accum.emit_break();
-                    } else if ch.is_whitespace() {
-                        accum.flush_word(&mut pending_word);
-                        accum.emit_space(advance);
-                    } else {
-                        pending_word.push(advance);
-                    }
+                if i + ch.len_utf8() == text.len() {
+                    advance += run.edges.end;
+                }
+                if ch == '\n' {
+                    accum.flush_word(&mut pending_word);
+                    accum.emit_break();
+                } else if ch.is_whitespace() {
+                    accum.flush_word(&mut pending_word);
+                    accum.emit_space(advance);
+                } else {
+                    pending_word.push(advance);
                 }
             }
         }

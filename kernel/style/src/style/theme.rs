@@ -243,7 +243,7 @@ fn measure_at(
         for entry in table.iter() {
             if *entry.name == *text {
                 defined = true;
-                if found.is_none() && entry.kind != Kind::Color && takes(entry.kind, entry.varies) {
+                if entry.kind != Kind::Color && takes(entry.kind, entry.varies) {
                     note(&entry.name);
                     found = Some((entry.kind, entry.value.clone()));
                     break;

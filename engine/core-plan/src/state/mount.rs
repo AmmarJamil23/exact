@@ -265,8 +265,20 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         },
         ..State::default()
     };
+    // A slot initializer can read the locale before its row exists. The launch
+    // sample is available here even when the plan has no host resources.
+    #[cfg(exact_localized)]
     if let (true, Some(facts), Some(data)) = (DATA, host_facts, state.data.as_mut()) {
         data.replace_host_facts(facts);
+    }
+    #[cfg(not(exact_localized))]
+    let mut changes = BTreeMap::new();
+    #[cfg(not(exact_localized))]
+    {
+        let (locale, _) = state.stage_host_facts::<DATA>(p, host_facts);
+        if let Some((slot, table)) = locale {
+            changes.insert(slot.0 as usize, Value::str(table));
+        }
     }
     if CARRY {
         if let Some(seed) = carry.as_deref_mut() {
@@ -294,8 +306,6 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         .locale
         .as_ref()
         .map_or_else(BTreeMap::new, |device| device.initial(p));
-    #[cfg(not(exact_localized))]
-    let changes = BTreeMap::new();
     let guard_res = match state.router {
         Some(link) => (link.operations.lower)(p, &mut state, lower)?,
         None => BTreeSet::new(),

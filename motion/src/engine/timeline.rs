@@ -24,6 +24,7 @@
 //!   left it, still out of effect after an inactive one, 0 if it is new.
 
 use super::Engine;
+use crate::animation::properties_in_mask;
 use crate::property::Property;
 
 /// What a consumer's timeline name resolved to (LLP 1057.003 D4).
@@ -278,10 +279,7 @@ impl Engine {
         for play in &self.animations[&node] {
             mask |= play.animation.keyframes.property_mask();
         }
-        while mask != 0 {
-            let bit = mask.trailing_zeros();
-            mask &= mask - 1;
-            let property = Property::from_slot(bit);
+        for property in properties_in_mask(mask) {
             if !self.lowered_for(node, property) {
                 self.dirty.insert((node, property));
             }

@@ -255,10 +255,10 @@ fn intern(text: &str, legacy: bool) -> Option<ColorValue> {
         }
     }
     let mut table = table().ok()?;
-    let interned = table.intern_by(&canonical, || WideValue {
+    let interned = table.intern_by(canonical, |text| WideValue {
         light,
         dark,
-        text: canonical.clone().into(),
+        text,
         modern,
     });
     drop(table);

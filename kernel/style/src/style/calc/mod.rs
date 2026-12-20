@@ -680,52 +680,18 @@ impl Comparison {
     /// Whether it reads the local inset at `edge`.
     #[doc(hidden)]
     pub fn reads_local_edge(&self, edge: Edge) -> bool {
-        const LOCAL_EDGES: [&str; 4] = [
-            "--exact-safe-area-inset-top",
-            "--exact-safe-area-inset-right",
-            "--exact-safe-area-inset-bottom",
-            "--exact-safe-area-inset-left",
-        ];
-        const REGION_EDGES: [[&str; 5]; 4] = [
-            [
-                "--exact-safe-area-corners-inset-top",
-                "--exact-layout-margins-inset-top",
-                "--exact-layout-margins-corners-inset-top",
-                "--exact-readable-content-inset-top",
-                "--exact-readable-content-corners-inset-top",
-            ],
-            [
-                "--exact-safe-area-corners-inset-right",
-                "--exact-layout-margins-inset-right",
-                "--exact-layout-margins-corners-inset-right",
-                "--exact-readable-content-inset-right",
-                "--exact-readable-content-corners-inset-right",
-            ],
-            [
-                "--exact-safe-area-corners-inset-bottom",
-                "--exact-layout-margins-inset-bottom",
-                "--exact-layout-margins-corners-inset-bottom",
-                "--exact-readable-content-inset-bottom",
-                "--exact-readable-content-corners-inset-bottom",
-            ],
-            [
-                "--exact-safe-area-corners-inset-left",
-                "--exact-layout-margins-inset-left",
-                "--exact-layout-margins-corners-inset-left",
-                "--exact-readable-content-inset-left",
-                "--exact-readable-content-corners-inset-left",
-            ],
-        ];
         self.with(|e| match e {
             Entry::Tree(t) => t.any(&|n| matches!(n, Node::Env(EnvTerm::Local(e)) if *e == edge)),
-            Entry::Text { text, .. } => {
-                if !text.contains("--exact-") {
-                    return false;
-                }
-                let idx = edge as usize;
-                text.contains(LOCAL_EDGES[idx])
-                    || REGION_EDGES[idx].iter().any(|needle| text.contains(needle))
-            }
+            Entry::Text { text, .. } => text.match_indices("--exact-").any(|(start, _)| {
+                let name = &text[start..];
+                name.strip_prefix(env::LOCAL_PREFIX)
+                    .or_else(|| {
+                        Region::ALL
+                            .iter()
+                            .find_map(|r| name[1..].strip_prefix(r.prefix()))
+                    })
+                    .is_some_and(|tail| tail.starts_with(edge.name()))
+            }),
         })
     }
 
@@ -770,6 +736,21 @@ impl std::fmt::Debug for Comparison {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_edges_follow_the_environment_names_in_fallback_text() {
+        for edge in Edge::ALL {
+            let local = format!("{}{}", env::LOCAL_PREFIX, edge.name());
+            let regions = Region::ALL.map(|region| format!("-{}{}", region.prefix(), edge.name()));
+            for name in std::iter::once(local).chain(regions) {
+                let text = format!("env(titlebar-area-height, var({name}))");
+                let value = Comparison::substitution(&text, StyleId::Height);
+                for other in Edge::ALL {
+                    assert_eq!(value.reads_local_edge(other), edge == other, "{name}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_font_template_marks_only_the_complete_interpolated_pixel_token() {

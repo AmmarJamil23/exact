@@ -130,8 +130,36 @@ func layoutTextMaterial(_ editor: UITextView) {
 /// Opt-in UIKit materials and button styles (LLP 1053.000, LLP 1069.011).
 @MainActor
 private final class GlassHost {
+  enum ButtonImageKey: Equatable {
+    case none
+    #if IMAGES
+      case scene(AnyHashable)
+      case direct(UIImage?, UIImage.SymbolConfiguration?)
+      static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case (.none, .none): return true
+        case (.scene(let a), .scene(let b)): return a == b
+        case (.direct(let ai, let ac), .direct(let bi, let bc)): return ai === bi && ac == bc
+        default: return false
+        }
+      }
+    #endif
+  }
+
+  struct ButtonFaceSignature: Equatable {
+    let view: ObjectIdentifier
+    let style, size: UInt32
+    let measured, disabledStyled: Bool
+    let tint, titleInk: UInt64?
+    let title: String?
+    let titleFont: UIFont?
+    let contentSizeCategory: UIContentSizeCategory
+    let legibilityWeight: UILegibilityWeight
+    let image: ButtonImageKey
+  }
+
   var entries: [UInt32: GlassEffectView] = [:]
-  var styledButtons: Set<UInt32> = []
+  var styledButtons: [UInt32: ButtonFaceSignature] = [:]
 
   func sync(_ id: UInt32, on session: SessionView) {
     guard let snapshot = session.snapshot, let node = snapshot.node(id),
@@ -144,8 +172,7 @@ private final class GlassHost {
     if let button = hostView as? UIButton, row.button_style != 0 {
       // Replace a live configuration directly so UIKit never sees a missing configuration.
       if entries[id] != nil { retire(id, restoringTo: hostView, on: session) }
-      styledButtons.insert(id)
-      applyButtonStyle(button, node: node, row: row, session: session, snapshot: snapshot)
+      syncButtonStyle(button, id: id, node: node, row: row, snapshot: snapshot, session: session)
       return
     }
     let isGroup = row.group != 0
@@ -153,6 +180,7 @@ private final class GlassHost {
       return retire(id, restoringTo: hostView, on: session)
     }
 
+    clearButtonStyle(id, view: hostView, on: session)
     if row.interactive == 0 {
       let enabled = node.flags & (SceneFlag.pressable | SceneFlag.disabled) == SceneFlag.pressable
       row.interactive = enabled ? 2 : 1
@@ -234,7 +262,7 @@ private final class GlassHost {
     let removed = entries.removeValue(forKey: id)
     removed?.press?.detach()
     removed?.press = nil
-    clearButtonStyle(id, view: keepingDisplay ? nil : parent)
+    clearButtonStyle(id, view: keepingDisplay ? nil : parent, on: removingNode ? nil : session)
     guard !keepingDisplay, let effect = removed else { return }
     if !removingNode, let parent = parent ?? effect.superview {
       for child in effect.contentView.subviews { parent.addSubview(child) }
@@ -243,10 +271,13 @@ private final class GlassHost {
     if !removingNode { session?.remountMaterialChildren(of: id) }
   }
 
-  func clearButtonStyle(_ id: UInt32, view: UIView?) {
-    guard styledButtons.remove(id) != nil, let button = view as? UIButton else { return }
+  func clearButtonStyle(_ id: UInt32, view: UIView?, on session: SessionView? = nil) {
+    guard styledButtons.removeValue(forKey: id) != nil, let button = view as? UIButton else {
+      return
+    }
     button.configurationUpdateHandler = nil
     button.configuration = nil
+    if let session { invalidateHatchFace(session, id) }
   }
 
   private func applyEffect(to ev: UIVisualEffectView, _ row: ExactSceneMaterial) {
@@ -311,16 +342,69 @@ private final class GlassHost {
     }
   }
 
+  private func syncButtonStyle(
+    _ button: UIButton, id: UInt32, node: ExactSceneNode, row: ExactSceneMaterial,
+    snapshot: Snapshot, session: SessionView
+  ) {
+    let measured = measuredButton(session, row.button_style, row.control_size)
+    let ids = snapshot.subtree([id])
+    let caption = snapshot.buttonCaption(ids)
+    let title = caption.first != nil ? caption.title : nil
+    let titleFont = !measured ? caption.first.map(session.platformFont) : nil
+    let titleInk = snapshot.buttonTitleInk(caption.first, button: id).map {
+      (light: $0.light, dark: $0.dark)
+    }
+    #if VISUAL_STYLE
+      let disabledStyled =
+        node.flags & SceneFlag.disabled != 0
+        && (snapshot.row(id, .effect) as ExactSceneEffect?)?.disabled_styled == 1
+    #else
+      let disabledStyled = false
+    #endif
+    let imageKey: ButtonImageKey
+    #if IMAGES
+      #if BUTTON
+        let sceneKey = (button as? SceneButton)?.symbolKey
+      #else
+        let sceneKey: AnyHashable? = nil
+      #endif
+      imageKey =
+        sceneKey.map(ButtonImageKey.scene)
+        ?? .direct(
+          button.image(for: .normal),
+          button.preferredSymbolConfigurationForImage(in: .normal))
+    #else
+      imageKey = .none
+    #endif
+    let tintKey = tintPair(row).map { (UInt64($0.light) << 32) | UInt64($0.dark) }
+    let traits = session.traitCollection
+    let signature = ButtonFaceSignature(
+      view: ObjectIdentifier(button), style: row.button_style, size: row.control_size,
+      measured: measured, disabledStyled: disabledStyled, tint: tintKey,
+      titleInk: titleInk.map { (UInt64($0.light) << 32) | UInt64($0.dark) },
+      title: title, titleFont: titleFont,
+      contentSizeCategory: traits.preferredContentSizeCategory,
+      legibilityWeight: traits.legibilityWeight, image: imageKey)
+    if button.configuration != nil, styledButtons[id] == signature { return }
+    styledButtons[id] = signature
+    applyButtonStyle(
+      button, row: row, measured: measured, title: title, titleFont: titleFont,
+      ink: titleInk, disabledStyled: disabledStyled, session: session)
+    invalidateHatchFace(session, id)
+  }
+
   private func applyButtonStyle(
-    _ button: UIButton, node: ExactSceneNode, row: ExactSceneMaterial, session: SessionView,
-    snapshot: Snapshot
+    _ button: UIButton, row: ExactSceneMaterial, measured: Bool,
+    title: String?, titleFont: UIFont?,
+    ink: (light: UInt32, dark: UInt32)?, disabledStyled: Bool, session: SessionView
   ) {
     var config = buttonConfiguration(
       style: row.button_style, size: row.control_size, traits: session.traitCollection)
+    #if BUTTON
+      (button as? SceneButton)?.clearPlainState()
+    #endif
     button.tintAdjustmentMode = .automatic
-    let measured = measuredButton(session, row.button_style, row.control_size)
-    let caption = snapshot.buttonCaption(snapshot.subtree([node.node]))
-    if caption.first != nil { config.title = caption.title }
+    if let title { config.title = title }
     #if IMAGES
       config.image = button.image(for: .normal)
       config.preferredSymbolConfigurationForImage =
@@ -331,8 +415,7 @@ private final class GlassHost {
     #endif
     // UIKit can replace the title label while updating a configuration.
     // Resolve an authored title from the same snapshot as its symbol.
-    if !measured, let titleNode = caption.first {
-      let font = session.platformFont(titleNode)
+    if let font = titleFont {
       config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
         incoming in
         var out = incoming
@@ -340,16 +423,13 @@ private final class GlassHost {
         return out
       }
     }
-    if let ink = snapshot.buttonTitleInk(caption.first, button: node.node) {
+    if let ink {
       config.baseForegroundColor = dynamicColor(light: ink.light, dark: ink.dark)
     }
     if let tint = glassTint(row) { config.baseBackgroundColor = tint }
     #if VISUAL_STYLE
       // Preserve an authored disabled appearance without enabling the control.
-      if node.flags & SceneFlag.disabled != 0,
-        let effect: ExactSceneEffect = snapshot.row(node.node, .effect),
-        effect.disabled_styled == 1
-      {
+      if disabledStyled {
         // UIKit replaces a filled button's background on disable. Keep the button's
         // own filled style and pin its fill and contrasting foreground when authored.
         let keepFill = row.button_style == 4 || row.button_style == 8
@@ -408,9 +488,13 @@ private final class GlassHost {
     }
   #endif
 
-  private func glassTint(_ row: ExactSceneMaterial) -> UIColor? {
+  private func tintPair(_ row: ExactSceneMaterial) -> (light: UInt32, dark: UInt32)? {
     guard row.tinted != 0, (row.tint_light | row.tint_dark) & 255 != 0 else { return nil }
-    return dynamicColor(light: row.tint_light, dark: row.tint_dark)
+    return (row.tint_light, row.tint_dark)
+  }
+
+  private func glassTint(_ row: ExactSceneMaterial) -> UIColor? {
+    tintPair(row).map { dynamicColor(light: $0.light, dark: $0.dark) }
   }
 
   private func dynamicColor(light: UInt32, dark: UInt32) -> UIColor {
@@ -470,7 +554,7 @@ extension SessionView {
 
   func prepareButtonMaterial(_ id: UInt32) {
     guard let button = views[id] as? UIButton, !usesButtonMaterialStyle(self, id) else { return }
-    glassHost?.clearButtonStyle(id, view: button)
+    glassHost?.clearButtonStyle(id, view: button, on: self)
   }
 
   // Switching the material moves views and standalone paint layers between
@@ -491,8 +575,8 @@ extension SessionView {
 
   func refreshMaterialAppearance() {
     guard let glassHost else { return }
-    for id in glassHost.entries.keys { glassHost.sync(id, on: self) }
-    for id in glassHost.styledButtons { glassHost.sync(id, on: self) }
+    for id in Array(glassHost.entries.keys) { glassHost.sync(id, on: self) }
+    for id in Array(glassHost.styledButtons.keys) { glassHost.sync(id, on: self) }
   }
 
   func detachMaterialHost() {
@@ -509,3 +593,5 @@ extension SessionView {
 func usesButtonMaterialStyle(_ session: SessionView, _ id: UInt32) -> Bool {
   (session.snapshot?.row(id, .material) as ExactSceneMaterial?)?.button_style ?? 0 != 0
 }
+
+@MainActor @inline(__always) private func invalidateHatchFace<T: UIView>(_: T, _: UInt32) {}

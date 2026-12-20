@@ -267,10 +267,13 @@ fn a_batch_of_sender_images_uses_one_layout_turn_and_retires_with_its_rows() {
     .unwrap();
     let mut host = grid_engine(&plan, 7, 640.);
     host.open("/").unwrap();
+    let initial = host.image_and_vector_rows().unwrap();
     let revision = present_revision(&mut host, 7);
-    let sizes: Vec<_> = host
-        .image_and_vector_rows()
-        .unwrap()
+    let before = observed_reads(&host);
+    let shown = host.image_and_vector_rows().unwrap();
+    assert_eq!(initial, shown);
+    assert_eq!(observed_reads(&host) - before, shown.0.len() as u64);
+    let sizes: Vec<_> = shown
         .0
         .into_iter()
         .map(|image| exact_image_api::ImageSize {

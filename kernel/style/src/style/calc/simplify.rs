@@ -121,26 +121,15 @@ fn min_max(mut children: Vec<Node>, max: bool) -> Node {
 /// A Clamp node: its result where its children are values of one
 /// comparable unit (`none` taking no part), else the node.
 fn clamp(c: Box<[Option<Node>; 3]>) -> Node {
-    let mut common_unit: Option<Unit> = None;
-    let mut one_unit = true;
-    for arg in c.iter().flatten() {
-        match comparable(arg) {
-            Some((_, unit)) => match common_unit {
-                None => common_unit = Some(unit),
-                Some(first) if first == unit => {}
-                Some(_) => {
-                    one_unit = false;
-                    break;
-                }
-            },
-            None => {
-                one_unit = false;
-                break;
-            }
+    let [lo, mid, hi] = &*c;
+    if let Some((mut x, unit)) = mid.as_ref().and_then(comparable) {
+        if [lo, hi]
+            .into_iter()
+            .flatten()
+            .any(|n| !matches!(n, Node::Value(_, u) if *u == unit))
+        {
+            return Node::Clamp(c);
         }
-    }
-    if let ([lo, Some(v), hi], true) = (&*c, one_unit) {
-        let (mut x, unit) = comparable(v).expect("comparable");
         if let Some((h, _)) = hi.as_ref().and_then(comparable) {
             x = pick(x, h, false);
         }
@@ -173,99 +162,64 @@ pub(super) fn negate(child: Node) -> Node {
 /// into one (a zero kept: it is never simply removed), one child left the
 /// child.
 fn sum(mut children: Vec<Node>) -> Node {
-    let has_nested = children.iter().any(|c| matches!(c, Node::Sum(_)));
-    if !has_nested {
-        let mut write = 0usize;
-        for read in 0..children.len() {
-            if let Node::Value(v, unit) = children[read] {
-                if let Some(Node::Value(w, _)) = children[..write]
-                    .iter_mut()
-                    .find(|o| matches!(o, Node::Value(_, u) if *u == unit))
-                {
-                    *w += v;
-                    continue;
-                }
+    if children.iter().any(|c| matches!(c, Node::Sum(_))) {
+        let mut flat = Vec::with_capacity(children.len());
+        for child in children {
+            match child {
+                Node::Sum(c) => flat.extend(c),
+                c => flat.push(c),
             }
-            if write != read {
-                children.swap(write, read);
-            }
-            write += 1;
         }
-        children.truncate(write);
-        if children.len() == 1 {
-            return children.pop().expect("one child");
-        }
-        return Node::Sum(sort(children));
+        children = flat;
     }
-    let mut out: Vec<Node> = Vec::with_capacity(children.len());
-    let mut push_term = |child: Node| {
-        if let Node::Value(v, unit) = child {
-            if let Some(Node::Value(w, _)) = out
+    let mut write = 0;
+    for read in 0..children.len() {
+        if let Node::Value(v, unit) = children[read] {
+            if let Some(Node::Value(w, _)) = children[..write]
                 .iter_mut()
                 .find(|o| matches!(o, Node::Value(_, u) if *u == unit))
             {
                 *w += v;
-                return;
+                continue;
             }
         }
-        out.push(child);
-    };
-    for child in children {
-        match child {
-            Node::Sum(c) => {
-                for inner in c {
-                    push_term(inner);
-                }
-            }
-            c => push_term(c),
+        if write != read {
+            children.swap(write, read);
         }
+        write += 1;
     }
-    if out.len() == 1 {
-        return out.pop().expect("one child");
+    children.truncate(write);
+    if children.len() == 1 {
+        return children.pop().expect("one child");
     }
-    Node::Sum(sort(out))
+    Node::Sum(sort(children))
 }
 
 /// A Product node: its products' children taken in and its numbers
 /// multiplied into one; a number times a sum of values spread over it;
 /// values alone multiplied out; one child left the child.
-fn product(mut children: Vec<Node>) -> Node {
-    let mut number: Option<f64> = None;
-    let has_nested = children.iter().any(|c| matches!(c, Node::Product(_)));
-    let mut rest = if !has_nested {
-        let mut write = 0usize;
-        for read in 0..children.len() {
-            if let Node::Value(v, Unit::Number) = children[read] {
-                number = Some(number.unwrap_or(1.0) * v);
-                continue;
-            }
-            if write != read {
-                children.swap(write, read);
-            }
-            write += 1;
-        }
-        children.truncate(write);
-        children
-    } else {
-        let mut rest = Vec::with_capacity(children.len());
+fn product(children: Vec<Node>) -> Node {
+    let mut rest = if children.iter().any(|c| matches!(c, Node::Product(_))) {
+        let mut flat = Vec::with_capacity(children.len());
         for child in children {
             match child {
-                Node::Product(c) => {
-                    for inner in c {
-                        match inner {
-                            Node::Value(v, Unit::Number) => {
-                                number = Some(number.unwrap_or(1.0) * v);
-                            }
-                            other => rest.push(other),
-                        }
-                    }
-                }
-                Node::Value(v, Unit::Number) => number = Some(number.unwrap_or(1.0) * v),
-                c => rest.push(c),
+                Node::Product(c) => flat.extend(c),
+                c => flat.push(c),
             }
         }
-        rest
+        flat
+    } else {
+        children
     };
+    let mut number: Option<f64> = None;
+    rest.retain(|child| {
+        if let Node::Value(v, Unit::Number) = child {
+            number = Some(number.unwrap_or(1.0) * v);
+            false
+        } else {
+            true
+        }
+    });
     match (number, &rest[..]) {
         (Some(k), []) => return Node::Value(k, Unit::Number),
         // A number times a sum whose children are all values

@@ -280,11 +280,10 @@ impl DemandTurn {
     /// Remove obsolete links before installing the final DAG. An old operand
     /// can become a reader of its old caller when a guard changes direction.
     pub(super) fn reconcile(
-        &self,
+        &mut self,
         graph: &mut DemandGraph,
         journal: &mut TxnJournal,
     ) -> Result<(), CoreFault> {
-        let mut detached = Vec::new();
         for c in self
             .candidates
             .iter()
@@ -302,7 +301,7 @@ impl DemandTurn {
             {
                 if edge.is_some_and(|e| Some(e.input) != read.map(|r| r.id)) {
                     let input = graph.unlink(Port::new(c.id, index), journal)?;
-                    push(&mut detached, input)?;
+                    push(&mut self.released, input)?;
                 }
             }
         }
@@ -327,9 +326,7 @@ impl DemandTurn {
                 }
             }
         }
-        detached.try_reserve(self.released.len())?;
-        detached.extend_from_slice(&self.released);
-        graph.retire(detached, journal)
+        graph.retire(core::mem::take(&mut self.released), journal)
     }
 }
 

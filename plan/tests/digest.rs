@@ -116,3 +116,58 @@ fn paginated_opcodes_negotiate_with_their_table() {
         exact_plan::FORMAT_DIGEST
     );
 }
+
+#[test]
+fn sheet_sizing_keeps_its_wire_id_without_a_timer_decoder() {
+    use exact_plan::{builder::PlanBuilder, table_id, Plan, PlanError, RoutePresentation};
+    let mut builder = PlanBuilder::new(12, 34);
+    let home = builder.route("home", "/", None, false, false);
+    let form = builder.route("form", "/form", Some(home), false, false);
+    let page = builder.route("page", "/page", Some(home), false, false);
+    builder.set_route_presentation(form, RoutePresentation::Sheet, "");
+    builder.set_route_presentation(page, RoutePresentation::ModalOnCompact, "medium,large");
+    builder.route_sheet_size(form, true);
+    builder.route_sheet_size(page, false);
+    let plan = builder.finish().unwrap();
+    let id = table_id::ROUTE_SHEET_SIZES;
+    assert_eq!(id, 62);
+    let schema = table();
+    assert_eq!(
+        table_id::table_digest(id),
+        format_digest::table_digest(&schema["tables"][id as usize], &schema["opcodes"])
+    );
+    let bytes = plan.encode();
+    assert_eq!(
+        Plan::decode_admitted::<{ table_id::BASE_MASK | table_id::COMPONENT_MASK }>(&bytes)
+            .unwrap(),
+        plan
+    );
+    assert!(matches!(
+        Plan::decode_admitted::<{ table_id::BASE_MASK }>(&bytes),
+        Err(PlanError::UnadmittedTable {
+            id: table_id::ROUTE_SHEET_SIZES,
+            ..
+        })
+    ));
+    let reject = |p: Plan| {
+        assert!(matches!(
+            Plan::decode(&p.encode()),
+            Err(PlanError::BadReference {
+                table: "route_sheet_sizes",
+                ..
+            })
+        ));
+    };
+    let mut duplicate = plan.clone();
+    duplicate.route_sheet_sizes[1].route = form;
+    reject(duplicate);
+    let mut unordered = plan.clone();
+    unordered.route_sheet_sizes.reverse();
+    reject(unordered);
+    let mut push = plan.clone();
+    push.route_sheet_sizes[0].route = home;
+    reject(push);
+    let mut inspector = PlanBuilder::from_plan(plan);
+    inspector.route_inspector(form);
+    assert!(inspector.finish().is_err());
+}

@@ -7,7 +7,7 @@
 //! inheritance (`computed`, `source_of`, `starts`, `says`, `color_scheme_dark`),
 //! inline-run queries, and `<select>` choices without linking `exact-kernel`.
 
-use crate::control::{control_kind, is_option_node, Choice, ControlKind};
+use crate::control::{control_kind, is_option_node, option_label, Choice, ControlKind};
 use crate::generated::{
     Appearance, BorderStyle, ColorScheme, MetricValue, NodeType, PropId, StyleId, StyleMask,
     StyleProps, TextAlign, WhiteSpace, METRICS, TEXT_STYLES,
@@ -20,54 +20,6 @@ mod index;
 
 use index::{NodeIndex, SmallStack, ABSENT, DENSE_LIMIT};
 use std::sync::{LazyLock, OnceLock};
-
-fn collapse_option_label(raw_text: &str) -> String {
-    let mut out = String::with_capacity(raw_text.len());
-    for (i, part) in raw_text.split_ascii_whitespace().enumerate() {
-        if i > 0 {
-            out.push(' ');
-        }
-        out.push_str(part);
-    }
-    out
-}
-#[inline]
-fn option_label_eq(raw_text: &str, target: &str) -> bool {
-    let mut parts = raw_text.split_ascii_whitespace();
-    let Some(first) = parts.next() else {
-        return target.is_empty();
-    };
-    let Some(mut rest) = target.strip_prefix(first) else {
-        return false;
-    };
-    for part in parts {
-        let Some(after_space) = rest.strip_prefix(' ') else {
-            return false;
-        };
-        let Some(after_part) = after_space.strip_prefix(part) else {
-            return false;
-        };
-        rest = after_part;
-    }
-    rest.is_empty()
-}
-
-fn option_choice_from(view: u32, cn: &StyleNode) -> Choice {
-    let raw_text = cn.props.str(PropId::Text).unwrap_or("");
-    let label = collapse_option_label(raw_text);
-    let value = cn
-        .props
-        .str(PropId::Value)
-        .map(str::to_owned)
-        .unwrap_or_else(|| label.clone());
-    let disabled = cn.props.bool(PropId::Disabled).unwrap_or(false);
-    Choice {
-        view,
-        value,
-        label,
-        disabled,
-    }
-}
 
 /// One operation building a [`StyleTree`].
 #[derive(Debug, Clone)]
@@ -452,13 +404,11 @@ impl StyleTree {
                         (true, false) => self.relative_nodes -= 1,
                         _ => {}
                     }
-                    if was_rel
-                        || is_rel
+                    // A font change can affect em lengths throughout the subtree.
+                    // Other unchanged relative rows already hold their pixels.
+                    needs_resolve |= !patch.relative.is_empty()
                         || patch.mask.has(StyleId::FontSize)
-                        || patch.written.has(StyleId::FontSize)
-                    {
-                        needs_resolve = true;
-                    }
+                        || patch.written.has(StyleId::FontSize);
                 }
                 StyleOp::SetChildren { id, children } => {
                     let idx = self
@@ -680,80 +630,68 @@ impl StyleTree {
         })
     }
 
-    fn option_choice(view: u32, cn: &StyleNode) -> Choice {
-        option_choice_from(view, cn)
+    fn select(&self, view: u32) -> Option<&StyleNode> {
+        let node = &self.nodes[self.by_id.get(view)?];
+        (node.node_type == NodeType::Control
+            && control_kind(node.node_type, &node.props) == Some(ControlKind::Select))
+        .then_some(node)
+    }
+
+    fn options<'a>(&'a self, select: &'a StyleNode) -> impl Iterator<Item = &'a StyleNode> {
+        select
+            .children
+            .iter()
+            .filter_map(|&id| self.by_id.get(id))
+            .map(|idx| &self.nodes[idx])
+            .filter(|n| is_option_node(n.node_type, &n.props))
+    }
+
+    fn option_choice(node: &StyleNode) -> Choice {
+        let label = option_label(node.props.str(PropId::Text).unwrap_or(""));
+        Choice {
+            view: node.id,
+            value: node
+                .props
+                .str(PropId::Value)
+                .map(str::to_owned)
+                .unwrap_or_else(|| label.clone()),
+            label,
+            disabled: node.props.bool(PropId::Disabled).unwrap_or(false),
+        }
     }
 
     /// All `<option>` choices of a `<select>` node in tree order.
     pub fn select_choices(&self, view: u32) -> Vec<Choice> {
-        let Some(idx) = self.by_id.get(view) else {
+        let Some(select) = self.select(view) else {
             return Vec::new();
         };
-        let n = &self.nodes[idx];
-        if n.node_type != NodeType::Control
-            || control_kind(n.node_type, &n.props) != Some(ControlKind::Select)
-        {
-            return Vec::new();
-        }
-        let mut choices = Vec::new();
-        for &child in &n.children {
-            let Some(cidx) = self.by_id.get(child) else {
-                continue;
-            };
-            let cn = &self.nodes[cidx];
-            if !is_option_node(cn.node_type, &cn.props) {
-                continue;
-            }
-            choices.push(Self::option_choice(child, cn));
-        }
-        choices
+        self.options(select).map(Self::option_choice).collect()
     }
 
     /// Choose the first enabled option by default. An unmatched explicit value stays blank.
     pub fn select_chosen(&self, view: u32) -> Option<Choice> {
-        let idx = self.by_id.get(view)?;
-        let n = &self.nodes[idx];
-        if n.node_type != NodeType::Control
-            || control_kind(n.node_type, &n.props) != Some(ControlKind::Select)
-        {
-            return None;
-        }
-        if let Some(target) = n.props.str(PropId::Value) {
-            for &child in &n.children {
-                let Some(cidx) = self.by_id.get(child) else {
-                    continue;
-                };
-                let cn = &self.nodes[cidx];
-                if !is_option_node(cn.node_type, &cn.props) {
-                    continue;
+        let select = self.select(view)?;
+        let mut options = self.options(select);
+        let chosen = if let Some(target) = select.props.str(PropId::Value) {
+            options.find(|n| {
+                if let Some(value) = n.props.str(PropId::Value) {
+                    return value == target;
                 }
-                let matches = match cn.props.str(PropId::Value) {
-                    Some(v) => v == target,
-                    None => option_label_eq(cn.props.str(PropId::Text).unwrap_or(""), target),
-                };
-                if matches {
-                    return Some(Self::option_choice(child, cn));
+                let text = n.props.str(PropId::Text).unwrap_or("");
+                if target.is_empty() {
+                    text.trim_ascii().is_empty()
+                } else {
+                    text.split_ascii_whitespace().eq(target.split(' '))
                 }
-            }
-            return None;
-        }
-        let mut first_option: Option<(u32, usize)> = None;
-        for &child in &n.children {
-            let Some(cidx) = self.by_id.get(child) else {
-                continue;
-            };
-            let cn = &self.nodes[cidx];
-            if !is_option_node(cn.node_type, &cn.props) {
-                continue;
-            }
-            if first_option.is_none() {
-                first_option = Some((child, cidx));
-            }
-            if !cn.props.bool(PropId::Disabled).unwrap_or(false) {
-                return Some(Self::option_choice(child, cn));
-            }
-        }
-        first_option.map(|(child, cidx)| Self::option_choice(child, &self.nodes[cidx]))
+            })?
+        } else {
+            let first = options.next()?;
+            std::iter::once(first)
+                .chain(options)
+                .find(|n| !n.props.bool(PropId::Disabled).unwrap_or(false))
+                .unwrap_or(first)
+        };
+        Some(Self::option_choice(chosen))
     }
 
     fn parent_font(&self, idx: usize) -> f32 {

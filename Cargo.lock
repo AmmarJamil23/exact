@@ -2103,6 +2103,7 @@ name = "exact-engine-api"
 version = "0.1.0"
 dependencies = [
  "contract",
+ "exact-core",
  "exact-core-engine",
  "exact-core-link",
  "exact-core-plan",

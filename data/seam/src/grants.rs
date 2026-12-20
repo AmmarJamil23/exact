@@ -90,7 +90,7 @@ pub fn parse_with(spec: &str, link: GrantsLink) -> Result<Grants<'_>, Vec<String
             continue;
         }
         let is_process = exact_grants::process::is_process_line(line);
-        let is_own = is_process || own(line);
+        let is_own = is_process || own_non_process(line);
         if let Some(why) = is_own
             .then(|| listen_refusal(line).or_else(|| launch_refusal(line)))
             .flatten()
@@ -240,8 +240,11 @@ pub fn refusal(errors: &[String]) -> String {
 /// checks (LLP 1133.005 D11), and `env.launch`, which the data executor
 /// reads ([`launch_names`]).
 pub fn own(line: &str) -> bool {
+    exact_grants::process::is_process_line(line) || own_non_process(line)
+}
+
+fn own_non_process(line: &str) -> bool {
     let trimmed = line.trim_start();
-    let first = trimmed.split_whitespace().next();
     line == "doc.keep"
         || line == "browser.automation"
         || line == "payment.google-pay"
@@ -250,10 +253,12 @@ pub fn own(line: &str) -> bool {
         || line.starts_with("surface.read ")
         || line.starts_with("surface.write ")
         || line.starts_with("auth.")
-        || exact_grants::process::is_process_line(line)
         || trimmed.starts_with("device.")
         || trimmed.starts_with("runtime.")
-        || matches!(first, Some("net.listen" | LAUNCH))
+        || matches!(
+            trimmed.split_whitespace().next(),
+            Some("net.listen" | LAUNCH)
+        )
 }
 
 /// A setting a launch may give (LLP 1153.002 D2): `env.launch <NAME>`, one
@@ -536,7 +541,8 @@ fn seal(text: &str) -> u64 {
 /// of runtime grant objects on either web target.
 pub fn normalized_json(spec: &str) -> String {
     let (lines, error) = normalized(spec);
-    let mut body = String::with_capacity(spec.len() * 2 + 64);
+    // Estimate the sealed envelope, a [1,"",null,null] row and both forms of each grant.
+    let mut body = String::with_capacity(65 + 17 * lines.len() + 2 * spec.len());
     body.push_str("{\"version\":1,\"entries\":[");
     for (index, line) in lines.iter().enumerate() {
         if index > 0 {

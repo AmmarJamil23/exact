@@ -258,7 +258,7 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
 }
 
 @MainActor final class MacBorderLayers {
-  private(set) var border: MacBoxBorder
+  private var border: MacBoxBorder
   private weak var owner: CALayer?
   private var bounds = CGRect.null
   private var scale: CGFloat = 0
@@ -273,20 +273,15 @@ func macPaintMatches(_ row: ExactScenePaint?, _ p: ExactScenePaint?) -> Bool {
     (owner, bounds, scale) = (nil, .null, 0)
   }
 
-  func update(_ next: MacBoxBorder, in view: NSView) {
-    if border.matches(next) {
-      layout(view)
-    } else {
+  func layout(_ view: NSView, applying next: MacBoxBorder? = nil) {
+    if let next, !border.matches(next) {
       border = next
-      layout(view, force: true)
+      bounds = .null
     }
-  }
-
-  func layout(_ view: NSView, force: Bool = false) {
     guard let layer = view.layer else { return }
     let nextScale =
       view.window.map { macRasterScale(view, $0.backingScaleFactor) } ?? layer.contentsScale
-    guard force || owner !== layer || bounds != view.bounds || scale != nextScale else { return }
+    guard owner !== layer || bounds != view.bounds || scale != nextScale else { return }
     if owner !== layer || view.bounds.isEmpty { clear() }
     (owner, bounds, scale) = (layer, view.bounds, nextScale)
     guard !bounds.isEmpty else { return }
@@ -326,12 +321,8 @@ extension MacBorderSurface {
         ? layer.borderColor : (edge & 255 != 0 ? packedCGColor(edge) : nil),
       curve: curve)
     if let border, !border.uniform {
-      if let existing = edgeLayers {
-        existing.update(border, in: self)
-      } else {
-        edgeLayers = MacBorderLayers(border)
-        edgeLayers?.layout(self)
-      }
+      if edgeLayers == nil { edgeLayers = MacBorderLayers(border) }
+      edgeLayers?.layout(self, applying: border)
     } else if let old = edgeLayers {
       old.clear()
       edgeLayers = nil

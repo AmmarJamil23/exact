@@ -172,10 +172,9 @@ pub(crate) fn node(id: u8) -> Option<Lower> {
 pub(crate) fn lookup(key: &str) -> Option<Lower> {
     if let Some(name) = key.strip_prefix("stdlib.") {
         return exact_plan::Stdlib::from_name(name)
-            // Only the AppKit selection presenter supplies measured ranges, and `t` requires localization.
+            // Only the AppKit selection presenter supplies measured ranges.
             .filter(|f| {
-                !matches!(*f, exact_plan::Stdlib::T | exact_plan::Stdlib::RangeFrame)
-                    && exact_core_eval::calls::supports(*f)
+                *f != exact_plan::Stdlib::RangeFrame && exact_core_eval::calls::supports(*f)
             })
             .map(|_| Literal);
     }
