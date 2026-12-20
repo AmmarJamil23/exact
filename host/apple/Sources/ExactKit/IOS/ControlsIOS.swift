@@ -304,19 +304,25 @@ package final class ControlHost: NSObject {
             let mount = owner.controlMount
             if control.superview !== mount { mount.addSubview(control) }
             if control.isHidden != owner.cssVisibilityHidden { control.isHidden = owner.cssVisibilityHidden }
-            if let b = control as? NativeButtonIOS { configureNative(b, owner, accent: owner.carriedAccent) }
-            else { family.configure(control, owner, checked: owner.props["checked"].map { $0 == "true" }) }
-            if !(control is NativeButtonIOS) {
-                assign(control, \.isEnabled, !owner.disabled)
-                assign(control, \.accessibilityLabel, owner.controlLabel)
-                // An authored label replaces UIKit's title on a pop-up button, so expose the chosen option as its value.
-                if owner.props["type"] == "select" { assign(control, \.accessibilityValue, selectValue(for: owner)) }
-                assign(control, \.accessibilityIdentifier, owner.props["testId"])
+            if let button = control as? NativeButtonIOS {
+                configureNative(button, owner, accent: owner.carriedAccent)
+                // The kernel measures and places the button by its alignment rect.
+                let frame = button.frame(forAlignmentRect: owner.bounds)
+                let old = button.frame
+                guard old != frame else { continue }
+                button.frame = frame
+                // During a launch rotation UIKit can resize the glass but leave its content at the old center.
+                if button.isGlass, old.width > 0, frame.width > 0, old.width != frame.width { button.setNeedsLayout() }
+                continue
             }
-            // A native button's box is its frame (below): its natural size is
-            // the kernel's, from the measurement, and asked here of none.
-            var natural = control is NativeButtonIOS ? .zero : family.naturalSize(control, owner)
-            let box = control is NativeButtonIOS ? owner.bounds : owner.contentBox()
+            family.configure(control, owner, checked: owner.props["checked"].map { $0 == "true" })
+            assign(control, \.isEnabled, !owner.disabled)
+            assign(control, \.accessibilityLabel, owner.controlLabel)
+            // An authored label replaces UIKit's title on a pop-up button, so expose the chosen option as its value.
+            if owner.props["type"] == "select" { assign(control, \.accessibilityValue, selectValue(for: owner)) }
+            assign(control, \.accessibilityIdentifier, owner.props["testId"])
+            var natural = family.naturalSize(control, owner)
+            let box = owner.contentBox()
             #if os(iOS)
             // A select its box holds narrower than its natural size wraps its
             // title and grows taller, as a pop-up button does under Auto Layout,
@@ -331,10 +337,6 @@ package final class ControlHost: NSObject {
             #endif
             if fillsSelect {
                 assign(control, \.frame, box)
-            } else if control is NativeButtonIOS {
-                // The box is the button's alignment rect, as its natural size is.
-                let frame = control.frame(forAlignmentRect: box)
-                if control.frame != frame { control.frame = frame }
             } else {
                 #if os(tvOS)
                 let width = natural.width
@@ -354,12 +356,10 @@ package final class ControlHost: NSObject {
                 assign(control, \.frame, CGRect(x: x, y: box.midY - natural.height / 2,
                                                 width: width, height: natural.height))
             }
-            if !(control is NativeButtonIOS) {
-                let report = ReportedControlSize(size: natural, fontSize: owner.style["font_size"]?.number)
-                if reported[owner.id] != report {
-                    reported[owner.id] = report
-                    sizes.append((owner.id, natural))
-                }
+            let report = ReportedControlSize(size: natural, fontSize: owner.style["font_size"]?.number)
+            if reported[owner.id] != report {
+                reported[owner.id] = report
+                sizes.append((owner.id, natural))
             }
         }
         if !sizes.isEmpty {
