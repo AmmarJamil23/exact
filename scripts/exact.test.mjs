@@ -1033,7 +1033,6 @@ test('docs prints the section on its words first, matching whole words', () => {
     return { where, text: text.slice(0, 40).join('\n') };
   };
   for (const [words, file, shows] of [
-    [['jpeg-decoder'], 'docs/reference.md', /path = "\.\.\/vendor\/jpeg-decoder", default-features = false/],
     [['web', 'tokens'], 'docs/recipes/web-sessions.md', /HttpOnly/],
     [['web', 'sessions'], 'docs/recipes/web-sessions.md', /HttpOnly/],
     [['HttpOnly'], 'docs/recipes/web-sessions.md', /cookie/],
@@ -1042,6 +1041,8 @@ test('docs prints the section on its words first, matching whole words', () => {
     [['call'], 'docs/recipes/native-module.md', /^# Recipe: answer a native call in Swift or Kotlin/],
     [['tool'], 'docs/recipes/tools.md', /^# Recipe: tools an agent or the system calls/],
     [['later'], 'docs/reference.md', /Answer::Later/],
+    [['jpeg-decoder'], 'docs/reference.md', /path = "\.\.\/vendor\/jpeg-decoder", default-features = false/],
+    [['offline', 'gpu', 'dependencies'], 'docs/reference.md', /^### Offline GPU dependencies[^]*Cargo\.gpu\.lock/],
     [['screenshot'], 'docs/recipes/ios-driving.md', /screenshot\s+\.exact\/x\.png compare/],
     [['scheme', 'fixed'], 'docs/recipes/theme.md', /scheme=fixed/],
     [['tabular', 'numbers'], 'docs/contract-for-agents.md', /^### Tabular numbers/],
