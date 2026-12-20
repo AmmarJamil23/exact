@@ -906,14 +906,20 @@ impl<'a> Lowerer<'a> {
                 if let Some(id) = self.ty_ids.get(name) {
                     return Ok(*id);
                 }
-                let fields = self.types.shapes.map.get(name).cloned().unwrap_or_default();
+                let shapes = &self.types.shapes;
                 let mut resolved = Vec::new();
-                for (fname, fty) in &fields {
-                    resolved.push((fname.clone(), self.ty_id(fty)?));
+                for (fname, fty) in shapes.map.get(name).into_iter().flatten() {
+                    let default = shapes
+                        .field_default(name, fname)
+                        .map(field_default_value)
+                        .transpose()?;
+                    resolved.push((fname, self.ty_id(fty)?, default));
                 }
-                let refs: Vec<(&str, TypesId)> =
-                    resolved.iter().map(|(n, t)| (n.as_str(), *t)).collect();
-                let id = self.b.record(name, &refs);
+                let refs: Vec<(&str, TypesId, Option<&Value>)> = resolved
+                    .iter()
+                    .map(|(n, t, d)| (n.as_str(), *t, d.as_ref()))
+                    .collect();
+                let id = self.b.record_with_defaults(name, &refs);
                 self.ty_ids.insert(name.clone(), id);
                 id
             }
@@ -1280,5 +1286,19 @@ impl<'a> Lowerer<'a> {
             locals,
             parent_tag,
         )
+    }
+}
+
+fn field_default_value(expr: &Expr) -> Result<Value, LowerError> {
+    match expr {
+        Expr::Number(n, _) => Ok(Value::Number(*n)),
+        Expr::Str(s, _) => Ok(Value::str(s)),
+        Expr::Bool(b, _) => Ok(Value::Bool(*b)),
+        Expr::Some(inner, _) => field_default_value(inner).map(Value::some),
+        _ => err(
+            "lower-field-default",
+            "expected a literal field default",
+            expr.span(),
+        ),
     }
 }

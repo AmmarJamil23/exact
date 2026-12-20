@@ -1,4 +1,7 @@
-use crate::{pool::Strings, FieldsRow, Plan, PlanError, SourceParamsRow, SourcesRow, TypesRow};
+use crate::{
+    pool::Strings, FieldsId, FieldsRow, Plan, PlanError, SourceParamsRow, SourcesRow, TypesRow,
+    Value,
+};
 use alloc::{vec, vec::Vec};
 
 /// A plan's strings, checked type graph and source signatures in wire order.
@@ -17,6 +20,41 @@ pub struct TypeSchema {
 }
 
 impl Plan {
+    /// Encoded literal for an omitted field. An explicit null is a supplied value.
+    pub fn default_for_field(&self, id: FieldsId) -> Option<&[u8]> {
+        let index = self
+            .field_defaults
+            .binary_search_by_key(&id.0, |r| r.field.0)
+            .ok()?;
+        Some(self.bytes(self.field_defaults[index].value))
+    }
+
+    pub(crate) fn validate_field_defaults(&self) -> Result<(), PlanError> {
+        let mut previous = None;
+        for (i, row) in self.field_defaults.iter().enumerate() {
+            if previous.is_some_and(|id| id >= row.field.0)
+                || !Value::from_bytes(self.bytes(row.value)).is_ok_and(|v| {
+                    let scalar = match &v {
+                        Value::Option(Some(inner)) => inner.as_ref(),
+                        other => other,
+                    };
+                    matches!(
+                        scalar,
+                        Value::Number(_) | Value::Bool(_) | Value::InlineStr(_) | Value::HeapStr(_)
+                    ) && v.conforms(self, self.field(row.field).ty)
+                })
+            {
+                return Err(PlanError::BadReference {
+                    table: "field_defaults",
+                    row: i as u32,
+                    field: "value",
+                });
+            }
+            previous = Some(row.field.0);
+        }
+        Ok(())
+    }
+
     /// No type reaches itself through an element or a field.
     pub(crate) fn validate_acyclic_types(&self) -> Result<(), PlanError> {
         // When every edge points backwards, wire order already proves acyclicity.

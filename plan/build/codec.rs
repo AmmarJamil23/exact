@@ -13,6 +13,7 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
     let mut base_mask: u128 = 0;
     let mut comp_mask: u128 = 0;
     let mut frames_mask: u128 = 0;
+    let mut default_mask: u128 = 0;
     let mut timer_mask: u128 = 0;
     let mut failure_mask: u128 = 0;
     let mut paginated_mask: u128 = 0;
@@ -56,6 +57,8 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
             frames_mask |= bit;
         } else if t.component_extension {
             comp_mask |= bit;
+        } else if t.default_extension {
+            default_mask |= bit;
         } else if t.timer_extension {
             timer_mask |= bit;
         } else if t.failure_extension {
@@ -71,7 +74,8 @@ pub(super) fn write_table_ids(w: &mut String, schema: &Schema, table_digests: &[
             core_mask |= bit;
         }
     }
-    let all_mask = base_mask | comp_mask | frames_mask | paginated_mask | failure_mask | timer_mask;
+    let all_mask = core_mask | opt_mask;
+    let _ = writeln!(w, "    /// Mask admitting literal record defaults.\n    pub const DEFAULT_MASK: u128 = {default_mask:#034x};");
     let _ = writeln!(w, "    /// Mask admitting delays evaluated at arm time.\n    pub const TIMER_MASK: u128 = {timer_mask:#034x};");
     let _ = writeln!(w, "    /// Mask admitting mutation failure handlers.\n    pub const FAILURE_MASK: u128 = {failure_mask:#034x};");
     let _ = writeln!(
@@ -623,7 +627,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     }
 
     const SCHEMA_TABLES: u128 = (1 << table_id::TYPES) | (1 << table_id::FIELDS)
-        | (1 << table_id::SOURCES) | (1 << table_id::SOURCE_PARAMS);
+        | (1 << table_id::SOURCES) | (1 << table_id::SOURCE_PARAMS) | table_id::DEFAULT_MASK;
 
     /// Read a GUI plan's strings, type graph and source signatures for a store codec.
     /// Checks the format and optional table digests, framing, references and type cycles.
@@ -633,6 +637,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         plan.validate_header_refs::<{ Self::SCHEMA_TABLES }>()?;
         plan.validate_rows_in::<{ Self::SCHEMA_TABLES }>(&mut plan.code.reader())?;
         plan.validate_acyclic_types()?;
+        plan.validate_field_defaults()?;
         Ok(crate::TypeSchema {
             strings: plan.strings,
             types: plan.types,
@@ -701,48 +706,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
         }
     }
     w.push_str(
-        r#"        let mut ext_opt_tables_declared = 0u128;
-        if (header_mask & HEADER_EXT_FEATURES) != 0 {
-            let lo = r.u64()? as u128;
-            let hi = r.u64()? as u128;
-            let req_tables = lo | (hi << 64);
-            let missing_tables = req_tables & !ADMITTED;
-            if missing_tables != 0 {
-                let id = missing_tables.trailing_zeros() as u8;
-                return Err(PlanError::UnadmittedTable { id, table: table_id::name(id) });
-            }
-            let opt_count = r.u8()? as usize;
-            if opt_count == 0 || opt_count > 128 {
-                return Err(PlanError::BadCount(opt_count as u32));
-            }
-            let mut prev_opt: Option<u8> = None;
-            for _ in 0..opt_count {
-                let tid = r.u8()?;
-                let dig = r.u64()?;
-                if prev_opt.is_some_and(|p| tid <= p) || tid >= 128 {
-                    return Err(PlanError::BadReference { table: "header", row: tid as u32, field: "ext_features" });
-                }
-                prev_opt = Some(tid);
-                if (tid as usize) >= table_id::COUNT {
-                    return Err(PlanError::UnadmittedTable { id: tid, table: "unknown" });
-                }
-                let bit = 1u128 << tid;
-                if (table_id::OPTIONAL_MASK & bit) == 0 || (req_tables & bit) == 0 {
-                    return Err(PlanError::BadReference { table: "header", row: tid as u32, field: "ext_features" });
-                }
-                if (ADMITTED & bit) == 0 {
-                    return Err(PlanError::UnadmittedTable { id: tid, table: table_id::name(tid) });
-                }
-                let expected = table_id::table_digest(tid);
-                if dig != expected {
-                    return Err(PlanError::TableDigestMismatch { table: table_id::name(tid), expected, actual: dig });
-                }
-                ext_opt_tables_declared |= bit;
-            }
-            if req_tables != ext_opt_tables_declared {
-                return Err(PlanError::BadReference { table: "header", row: 0, field: "ext_features" });
-            }
-        }
+        r#"        let ext_opt_tables_declared = crate::input::read_extensions::<ADMITTED>(&mut r, header_mask)?;
         let compiler_identity = if (header_mask & HEADER_COMPILER_IDENTITY) != 0 {
             let v = r.u64()?;
             if v == 0 {
@@ -776,7 +740,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
             let at = r.position();
             let bytes = r.bytes(n)?;
             Ok(match pools {
-                _ if SCHEMA_ONLY => alloc::borrow::Cow::Borrowed(&[]),
+                _ if SCHEMA_ONLY && (bit == 2 || ext_opt_tables_declared & table_id::DEFAULT_MASK == 0) => alloc::borrow::Cow::Borrowed(&[]),
                 Some(lent) => alloc::borrow::Cow::Borrowed(&lent[at..at + n]),
                 None if bit == 2 && compact_code && n >= crate::code_pool::PAGED_CODE_THRESHOLD => {
                     deferred_code = Some(bytes);
@@ -1042,6 +1006,7 @@ pub(super) fn write_decode_and_validate(w: &mut String, schema: &Schema) {
     );
     let _ = writeln!(w, "        self.validate_rows_in::<ADMITTED>(code)?;");
     let _ = writeln!(w, "        self.validate_base_semantics_in(code)?;");
+    let _ = writeln!(w, "        if (ADMITTED & table_id::DEFAULT_MASK) != 0 {{ self.validate_field_defaults()?; }}");
     let _ = writeln!(w, "        if (ADMITTED & table_id::FAILURE_MASK) != 0 {{ self.validate_mutation_failures()?; }}");
     let _ = writeln!(
         w,

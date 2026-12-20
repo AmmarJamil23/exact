@@ -1075,6 +1075,7 @@ fn core_and_origin_archives_run_the_wrapper_snapshot() {
     let selected = OriginArchive {
         collection: OriginCollection::Flat,
         paged_code: false,
+        field_defaults: false,
     };
     let target = catalogue::target(true);
     let selection = (false, selected, false);

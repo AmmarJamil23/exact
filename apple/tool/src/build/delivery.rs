@@ -212,7 +212,7 @@ pub fn target_archive(plan: &CoreArchivePlan) -> Result<PathBuf> {
 #[derive(Clone, Copy)]
 pub(super) struct AccountArchive<'a> {
     pub catalogue: &'a str,
-    pub paged: bool,
+    pub readers: crate::selection::OriginArchive,
     pub images: bool,
     pub sources: bool,
 }
@@ -256,7 +256,7 @@ pub(super) fn build_archive(
     args.push("--message-format=json".into());
     let mut cargo = catalogue::device_cargo(&root, &target_dir, &mut args)?;
     if let Some(account) = account {
-        origin_product::select_code(&mut cargo, account.paged);
+        origin_product::select_readers(&mut cargo, account.readers);
     }
     core_product::compile_archive(&library, (cargo, args))
         .map_err(|e| format!("{package} build failed for {target}: {e}").into())

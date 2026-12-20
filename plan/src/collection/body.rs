@@ -1,10 +1,10 @@
 //! Generated Format-7 sparse-directory body reader for `EXCL` collection envelopes (`LLP 1248` D4).
 
 use super::{
-    named, word, Declaration, Error, Refusal, ACTIONS, ACTIONS_BODY, COLLECTION_EACH, FIELDS,
-    FIELDS_TY, HEADER_SLOT_BITS, LIST_NODE, MUTATIONS, MUTATIONS_SLOT, NODES, NODES_NODE_TYPE,
-    OPT_HEADER_STRINGS, REGIONS, REGIONS_KIND, REGIONS_PARENT, ROW_WIDTHS, SLOTS, SLOTS_OWNER,
-    TYPES, TYPES_FIELDS, TYPES_KIND, WRITES, WRITES_SLOT,
+    named, word, Declaration, Error, Refusal, ACTIONS, ACTIONS_BODY, BODY_TABLES, COLLECTION_EACH,
+    FIELDS, FIELDS_TY, HEADER_SLOT_BITS, LIST_NODE, MUTATIONS, MUTATIONS_SLOT, NODES,
+    NODES_NODE_TYPE, OPT_HEADER_STRINGS, REGIONS, REGIONS_KIND, REGIONS_PARENT, ROW_WIDTHS, SLOTS,
+    SLOTS_OWNER, TYPES, TYPES_FIELDS, TYPES_KIND, WRITES, WRITES_SLOT,
 };
 use crate::bytes::Reader;
 use crate::{
@@ -15,7 +15,7 @@ use alloc::collections::BTreeMap;
 
 /// Inspect only the Format-7 sparse rows needed to resolve declaration references
 /// and locate `REGIONS` for guard rewriting (`LLP 1248` D4). The ordinary decoder
-/// still reads and validates the entire normalized body under `BASE_MASK`.
+/// still reads and validates the entire normalized body under the same mask.
 pub(super) struct Body<'a> {
     tables: [&'a [u8]; ROW_WIDTHS.len()],
     header_slots: [u32; HEADER_SLOT_BITS.len()],
@@ -65,48 +65,7 @@ impl<'a> Body<'a> {
                 header_slots[slot] = word(field, 0);
             }
         }
-        if (header_mask & HEADER_EXT_FEATURES) != 0 {
-            let lo = reader.u64()? as u128;
-            let hi = reader.u64()? as u128;
-            let req_tables = lo | (hi << 64);
-            let forbidden = req_tables & !table_id::BASE_MASK;
-            if forbidden != 0 {
-                let id = forbidden.trailing_zeros() as u8;
-                return Err(PlanError::UnadmittedTable {
-                    id,
-                    table: table_id::name(id),
-                });
-            }
-            let opt_count = reader.u8()? as usize;
-            if opt_count == 0 || opt_count > 128 {
-                return Err(PlanError::BadCount(opt_count as u32));
-            }
-            for _ in 0..opt_count {
-                let tid = reader.u8()?;
-                let dig = reader.u64()?;
-                if (tid as usize) >= table_id::COUNT {
-                    return Err(PlanError::UnadmittedTable {
-                        id: tid,
-                        table: "unknown",
-                    });
-                }
-                let bit = 1u128 << tid;
-                if (table_id::BASE_MASK & bit) == 0 {
-                    return Err(PlanError::UnadmittedTable {
-                        id: tid,
-                        table: table_id::name(tid),
-                    });
-                }
-                let expected = table_id::table_digest(tid);
-                if dig != expected {
-                    return Err(PlanError::TableDigestMismatch {
-                        table: table_id::name(tid),
-                        expected,
-                        actual: dig,
-                    });
-                }
-            }
-        }
+        crate::input::read_extensions::<BODY_TABLES>(&mut reader, header_mask)?;
         if (header_mask & HEADER_COMPILER_IDENTITY) != 0 {
             reader.bytes(8)?;
         }
@@ -164,7 +123,7 @@ impl<'a> Body<'a> {
                 }
             }
             prev_id = Some(id);
-            if (table_id::BASE_MASK & (1u128 << id)) == 0 {
+            if (BODY_TABLES & (1u128 << id)) == 0 {
                 return Err(PlanError::UnadmittedTable {
                     id,
                     table: table_id::name(id),

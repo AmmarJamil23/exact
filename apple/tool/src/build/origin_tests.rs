@@ -474,6 +474,33 @@ fn ordered(name: &str, order: &str) -> (App, contract::CompiledCollection) {
 }
 
 #[test]
+fn an_origin_archive_carries_the_field_defaults_its_collection_needs() -> Result<()> {
+    let defaulted = ORIGIN.replace("title: string,", "title: string = \"New note\",");
+    for (source, modes) in [
+        (ORIGIN, ["flat", "paged"]),
+        (defaulted.as_str(), ["flat+defaults", "paged+defaults"]),
+    ] {
+        let app = App::new("readers", source);
+        let compiled = contract::compile_path_collection_mapped(&app.source()).unwrap();
+        let selected = crate::selection::OriginArchive::for_envelope(&compiled.envelope)?;
+        for (updates, mode) in [false, true].into_iter().zip(modes) {
+            let (command, _) = origin_product::command(
+                &app.0,
+                catalogue::target(true),
+                ("rust", "shown"),
+                (false, selected.with_updates(updates), false),
+            )?;
+            let (_, actual) = command
+                .get_envs()
+                .find(|(k, _)| *k == "EXACT_ORIGIN_CODE")
+                .unwrap();
+            assert_eq!(actual, Some(std::ffi::OsStr::new(mode)));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn the_apple_origin_selection_is_the_one_the_native_hosts_emit() -> Result<()> {
     use crate::selection::OriginCollection;
     let orders = [

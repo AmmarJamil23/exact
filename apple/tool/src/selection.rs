@@ -262,6 +262,7 @@ pub(crate) enum OriginCollection {
 pub(crate) struct OriginArchive {
     pub collection: OriginCollection,
     pub paged_code: bool,
+    pub field_defaults: bool,
 }
 
 impl OriginArchive {
@@ -269,10 +270,10 @@ impl OriginArchive {
         let opened =
             CollectionPlan::decode_with_account(envelope, Admission::Open, CollectionPlan::decode)
                 .map_err(|e| e.to_string())?;
-        let paged_code = opened.plan().needs_code_paging();
         Ok(Self {
+            paged_code: opened.plan().needs_code_paging(),
+            field_defaults: !opened.plan().field_defaults.is_empty(),
             collection: OriginCollection::for_plan(&opened).check(opened)?,
-            paged_code,
         })
     }
 

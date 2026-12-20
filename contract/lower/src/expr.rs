@@ -1064,7 +1064,8 @@ fn emit_record_fields(
     scope: &Scope,
     locals: &mut u16,
 ) -> Result<Ty, LowerError> {
-    let fields: Vec<(String, Ty)> = l.types.shapes.map[shape].clone();
+    let shapes = &l.types.shapes;
+    let fields = &shapes.map[shape];
     // Resolve every supplied argument to its declared field slot once, then
     // emit values in declaration order (`LLP 1184`).
     let mut overrides: Vec<Option<&Expr>> = vec![None; fields.len()];
@@ -1081,23 +1082,20 @@ fn emit_record_fields(
     for (i, ((field, want_ty), named)) in fields.iter().zip(overrides).enumerate() {
         #[cfg(test)]
         RECORD_FIELD_LOOKUPS.with(|count| count.set(count.get() + 1));
-        match (named, base) {
-            (Some(value), _) => {
-                let have = compile(l, asm, value, scope, locals)?;
-                crate::tagged_enums::coerce_id(asm, &have, want_ty);
-            }
-            (None, Some((local, base_span))) => {
-                asm.load_local(local);
-                asm.field(field_operand(i, field, base_span)?);
-            }
-            (None, None) => {
-                return err(
-                    "lower-record-field",
-                    format!("`{shape}(…)` has no `{field}`"),
-                    args.first().map(Expr::span).unwrap_or_default(),
-                )
-            }
+        if let (None, Some((local, span))) = (named, base) {
+            asm.load_local(local);
+            asm.field(field_operand(i, field, span)?);
+            continue;
         }
+        let Some(value) = named.or_else(|| shapes.field_default(shape, field)) else {
+            return err(
+                "lower-record-field",
+                format!("`{shape}(…)` has no `{field}`"),
+                args.first().map(Expr::span).unwrap_or_default(),
+            );
+        };
+        let have = compile(l, asm, value, scope, locals)?;
+        crate::tagged_enums::coerce_id(asm, &have, want_ty);
     }
     let ty = Ty::Record(shape.to_owned());
     let id = l.ty_id(&ty)?;
