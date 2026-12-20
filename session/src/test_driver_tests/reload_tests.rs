@@ -1,10 +1,14 @@
 use super::*;
 
+fn run_inline(source: &str) -> exact_op::Outcome {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(dir.0.join("app.contract"), source).unwrap();
+    exact_test(&dir.0, "app.contract")
+}
+
 #[test]
 fn seeded_stored_settings_precede_initializers_and_reload_keeps_edits() {
-    let dir = Dir::fresh().unwrap();
-    std::fs::write(
-        dir.0.join("app.contract"),
+    let out = run_inline(
         r#"component App:
   state draft = "" persist
   state tags: string[1] = [] persist
@@ -41,21 +45,20 @@ test "fresh install":
   reload
   expect state draft == ""
 "#,
-    )
-    .unwrap();
-    let out = exact_test(&dir.0, "app.contract");
+    );
     assert_eq!(out.text, "3 tests, 0 failed", "{:?}", out.findings);
 }
 
 #[test]
 fn seeded_invalid_settings_fail_before_open_instead_of_taking_the_default() {
-    let dir = Dir::fresh().unwrap();
     let limit = exact_plan_observe::PERSIST_LIMIT;
-    let full = "ø".repeat((limit - 2) / 2);
+    let full = format!("{}\\n", "ø".repeat((limit - 4) / 2));
+    let numbers = vec!["1e100"; 170].join(",");
     let source = format!(
         r#"component App:
   state draft = "" persist
   state tags: string[1] = [] persist
+  state values: number[] = [] persist
   state edits = 0
   view:
     text draft
@@ -70,25 +73,22 @@ test "too many":
   stored tags ["a", "b"]
 test "one byte over":
   stored draft "{full}x"
+test "short exponents expand past the limit":
+  stored values [{numbers}]
 test "at the limit":
   stored draft "{full}"
   expect state draft == "{full}"
 "#
     );
-    std::fs::write(dir.0.join("app.contract"), source).unwrap();
-    let out = exact_test(&dir.0, "app.contract");
-    assert_eq!(out.text, "6 tests, 5 failed", "{:?}", out.findings);
+    let out = run_inline(&source);
+    assert_eq!(out.text, "7 tests, 6 failed", "{:?}", out.findings);
     let rows = failures(&out);
     let bound = format!("{limit} bytes");
-    for (i, reason) in ["persist", "persist", "string", "maximum 1", &bound]
-        .iter()
-        .enumerate()
-    {
-        let error = &rows[i].1[0];
-        assert!(
-            error.contains("stored") && error.contains(reason),
-            "{error}"
-        );
+    let reasons = ["persist", "persist", "string", "maximum 1", &bound, &bound];
+    for (i, reason) in reasons.iter().enumerate() {
+        let error = rows[i].1.first().expect("stored value must be refused");
+        assert!(error.contains("stored"), "{error}");
+        assert!(error.contains(reason), "{error}");
         assert!(out.result["tests"][i]["checkpoint"].is_null());
     }
 }
@@ -124,9 +124,7 @@ pub(super) fn single_test_reload(app: &Path, items: &str, build: crate::cli::App
 
 #[test]
 fn seeded_launch_time_survives_reload_and_resolves_each_tests_zone_at_its_instant() {
-    let dir = Dir::fresh().unwrap();
-    std::fs::write(
-        dir.0.join("app.contract"),
+    let out = run_inline(
         r#"type Clock = { epochAtZero: number, utcOffset: number, timeZone: string }
 component App:
   resource wall = exactTime() as shape Clock
@@ -152,9 +150,7 @@ test "default instant":
 test "unconfigured":
   expect text "clock" == "0 0 UTC"
 "#,
-    )
-    .unwrap();
-    let out = exact_test(&dir.0, "app.contract");
+    );
     assert_eq!(out.text, "5 tests, 0 failed", "{:?}", out.findings);
 }
 
