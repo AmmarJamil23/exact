@@ -163,16 +163,13 @@ for (const [kind, open, age] of [
     const dir = mkdtempSync(resolve(tmpdir(), 'exact-tools-prune-'));
     try {
       const origin = open(dir), now = Date.UTC(2026, 10, 22), old = now - 100 * DAY, fresh = now - DAY;
-      const t = '.exact/tools/aarch64-apple-darwin', id = (c) => c.repeat(64), blob = (c) => blobPath(c.repeat(64));
-      const manifestAt = (c) => `${t}/manifests/${id(c)}.json`, lookup = (c) => `${t}/commits/${c.repeat(40)}.json`;
+      const t = '.exact/tools/aarch64-apple-darwin', blob = c => blobPath(c.repeat(64)), lookup = c => `${t}/commits/${c.repeat(40)}.json`;
       const write = async (rel, value, time) => { await origin.put(rel, Buffer.from(JSON.stringify(value))); age(origin, rel, time); };
-      const manifest = (...blobs) => ({ products: Object.fromEntries(blobs.map((b, i) => [`p${i}`, { sha256: b.repeat(64) }])) });
-      // A: in recent.json. B: named by a fresh lookup. C: named only by an expired lookup. D: named by nothing. E: new.
-      await write(manifestAt('a'), manifest('1', '5'), old);
-      await write(manifestAt('b'), manifest('2'), old);
-      await write(manifestAt('c'), manifest('3'), old);
-      await write(manifestAt('d'), manifest('4', '5'), old);
-      await write(manifestAt('e'), manifest('6'), fresh);
+      // A: recent. B: fresh lookup. C: expired lookup. D: unnamed. E: new.
+      const sets = { a: '15', b: '2', c: '3', d: '45', e: '6' };
+      const manifest = c => ({ products: Object.fromEntries([...sets[c]].map(b => [b, { sha256: b.repeat(64) }])) });
+      const id = c => sha(JSON.stringify(manifest(c))), manifestAt = c => `${t}/manifests/${id(c)}.json`;
+      for (const c of 'abcde') await write(manifestAt(c), manifest(c), c === 'e' ? fresh : old);
       await write(`${t}/recent.json`, [id('a')], old);
       await write(lookup('1'), id('b'), fresh);
       await write(lookup('2'), id('c'), old);
@@ -182,6 +179,10 @@ for (const [kind, open, age] of [
       const gone = (...paths) => all.filter((p) => !paths.includes(p));
       const pass = (day) => pruneOrigin(origin, { now: now + day * DAY });
 
+      // A valid but misplaced manifest would leave blob 2 unnamed in the watcher's cache.
+      await write(manifestAt('b'), manifest('a'), old);
+      await expect(pass(0)).rejects.toThrow('digest');
+      await write(manifestAt('b'), manifest('b'), old);
       // The first pass only marks: the expired lookup, D and the blob nothing names.
       expect(await pass(0)).toEqual({ lookups: 0, manifests: 0, blobs: 0, condemned: 3 });
       expect(await present()).toEqual(all);
@@ -204,9 +205,12 @@ for (const [kind, open, age] of [
       expect(await pass(7)).toEqual({ lookups: 0, manifests: 0, blobs: 0, condemned: 0 });
       expect(await origin.get(manifestAt('a'))).not.toBe(null);
 
-      await write(`${t}/manifests/${id('f')}.json`, { products: {} }, old);
-      await expect(pass(8)).rejects.toThrow('does not name its blobs');
-      await origin.delete(`${t}/manifests/${id('f')}.json`);
+      for (const products of [{}, { compiler: { sha256: ['1'.repeat(64)] } }]) {
+        const path = `${t}/manifests/${sha(JSON.stringify({ products }))}.json`;
+        await write(path, { products }, old);
+        await expect(pass(8)).rejects.toThrow('does not name its blobs');
+        await origin.delete(path);
+      }
       // A deploy channel named tools is not a tool set.
       await origin.put('.exact/tools/web/releases/r.json', Buffer.from('{}'));
       await expect(pass(8)).rejects.toThrow('need an origin of their own');
