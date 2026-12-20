@@ -1,5 +1,5 @@
 use crate::{node_module_pkg, AdmitCounts, BuildError};
-use exact_js_admit::{Bundle, GrantedCapabilities, ModuleOrigin};
+use exact_js_admit::{Bundle, Finding, GrantedCapabilities, ModuleOrigin};
 use exact_js_prelude::check_forbidden_globals;
 
 use oxc_allocator::Allocator;
@@ -7,7 +7,7 @@ use oxc_ast::ast::{ExportNamedDeclaration, Expression, Statement};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 fn malformed_map() -> BuildError {
@@ -49,93 +49,91 @@ struct SourceMap {
     mappings: String,
 }
 
-fn decode_line_origins(
-    map: &str,
+#[derive(Clone)]
+struct SourceLine<'a> {
+    sources: &'a [String],
+    segments: &'a str,
+    offsets: [i64; 5],
+}
+
+impl SourceLine<'_> {
+    // Replay only a refused line. Source maps count UTF-16 code units.
+    fn location(&self, code: &str, f: &Finding) -> Option<(&str, u32, u32)> {
+        let prefix = code.get(..f.byte_start)?.rsplit('\n').next()?;
+        let start = prefix.encode_utf16().count() as i64;
+        let span = code.get(f.byte_start..f.byte_end)?.split('\n').next()?;
+        let end = start + span.encode_utf16().count() as i64;
+        let mut offsets = self.offsets;
+        let mut site = None;
+        // Prefer the first mark inside the finding. A bracket or dot can precede the marked key.
+        for segment in self.segments.split(',') {
+            let fields = decode_segment(segment, &mut offsets)?;
+            if offsets[0] >= end {
+                break;
+            }
+            site = (fields > 1).then_some(offsets);
+            if offsets[0] >= start {
+                break;
+            }
+        }
+        let [_, file, line, col, _] = site?;
+        let path = &self.sources[file as usize];
+        Some((path, line as u32 + 1, col as u32 + 1))
+    }
+}
+
+fn decode_line_origins<'a>(
+    map: &'a SourceMap,
     lines: &[&str],
     inputs: &[&str],
-) -> Result<(Vec<ModuleOrigin>, Vec<Option<crate::Location>>), BuildError> {
+) -> Result<(Vec<ModuleOrigin>, Vec<Option<SourceLine<'a>>>), BuildError> {
     use ModuleOrigin::{AppAuthored, NodeModules};
-    let map: SourceMap = serde_json::from_str(map).map_err(|_| malformed_map())?;
-    if map.version != 3 {
+    let inputs: BTreeSet<_> = inputs.iter().copied().collect();
+    if map.version != 3 || map.sources.iter().any(|s| !inputs.contains(s.as_str())) {
         return Err(malformed_map());
     }
-    let inputs: BTreeMap<_, _> = inputs
-        .iter()
-        .map(|&path| {
-            let origin = if node_module_pkg(path).is_some() {
-                NodeModules
-            } else {
-                AppAuthored
-            };
-            (path, origin)
-        })
-        .collect();
-    let origins = map
+    let deps: Vec<_> = map
         .sources
         .iter()
-        .map(|path| inputs.get(path.as_str()).copied().ok_or_else(malformed_map))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut hints = vec![None; lines.len()];
-    let mut locs: Vec<Option<crate::Location>> = vec![None; lines.len()];
+        .map(|s| node_module_pkg(s).is_some())
+        .collect();
+    let mut resolved = vec![AppAuthored; lines.len()];
+    let mut locs = vec![None; lines.len()];
     let mut offsets = [0; 5];
+    let mut gap = None;
     for (line, segments) in map.mappings.split(';').enumerate() {
         if segments.is_empty() {
             continue;
         }
-        let hint = hints.get_mut(line).ok_or_else(malformed_map)?;
+        let row = locs.get_mut(line).ok_or_else(malformed_map)?;
         offsets[0] = 0;
+        let start = offsets;
+        let mut dependency = true;
         for segment in segments.split(',') {
             let fields = decode_segment(segment, &mut offsets).ok_or_else(malformed_map)?;
-            let origin = if fields == 1 {
-                AppAuthored
-            } else {
-                *origins.get(offsets[1] as usize).ok_or_else(malformed_map)?
-            };
+            if fields == 1 {
+                dependency = false;
+                continue;
+            }
+            dependency &= *deps.get(offsets[1] as usize).ok_or_else(malformed_map)?;
             if fields == 5 && map.names.get(offsets[4] as usize).is_none() {
                 return Err(malformed_map());
             }
-            if *hint != Some(AppAuthored) {
-                *hint = Some(origin);
-            }
-            if fields >= 4 && locs[line].is_none() {
-                if let Some(file) = map.sources.get(offsets[1] as usize) {
-                    locs[line] = Some(crate::Location {
-                        file: std::path::PathBuf::from(file),
-                        line: (offsets[2] as u32) + 1,
-                        col: (offsets[3] as u32) + 1,
-                    });
-                }
-            }
+            row.get_or_insert(SourceLine {
+                sources: &map.sources,
+                segments,
+                offsets: start,
+            });
+        }
+        // Include only blank lines between two dependency lines.
+        if dependency {
+            let from = gap.filter(|&i| lines[i..line].iter().all(|s| s.trim().is_empty()));
+            resolved[from.unwrap_or(line)..=line].fill(NodeModules);
+            gap = Some(line + 1);
+        } else {
+            gap = None;
         }
     }
-    let mut next = AppAuthored;
-    let next: Vec<_> = hints
-        .iter()
-        .zip(lines)
-        .rev()
-        .map(|(&hint, line)| {
-            next = hint
-                .or_else(|| (!line.trim().is_empty()).then_some(AppAuthored))
-                .unwrap_or(next);
-            next
-        })
-        .collect();
-    let mut prev = AppAuthored;
-    let resolved = hints
-        .into_iter()
-        .zip(lines)
-        .zip(next.into_iter().rev())
-        .map(|((hint, line), next)| {
-            prev = hint.unwrap_or_else(|| {
-                if line.trim().is_empty() && prev == NodeModules {
-                    next
-                } else {
-                    AppAuthored
-                }
-            });
-            prev
-        })
-        .collect();
     Ok((resolved, locs))
 }
 
@@ -191,7 +189,8 @@ fn admit(
     mounts: &crate::snapshot::SourceMounts,
 ) -> Result<(String, Intl, AdmitCounts), BuildError> {
     let lines: Vec<&str> = bundle_mjs.split_inclusive('\n').collect();
-    let (origins, locs) = decode_line_origins(sourcemap_json, &lines, immediate_inputs)?;
+    let map = serde_json::from_str(sourcemap_json).map_err(|_| malformed_map())?;
+    let (origins, locs) = decode_line_origins(&map, &lines, immediate_inputs)?;
     let mut counts = AdmitCounts {
         sourcemap_lines: lines.len(),
         ..Default::default()
@@ -199,30 +198,25 @@ fn admit(
     let mut out = String::with_capacity(bundle_mjs.len());
     let bundle = Bundle::new(bundle_mjs);
     let (mut i, mut byte_off) = (0, 0);
-    let raw_fail = |origin, f: &exact_js_admit::Finding, base: usize| {
-        let l = base + f.line.max(1);
-        let mut loc = locs.get(l.saturating_sub(1)).cloned().flatten();
-        if let Some(src) = &mut loc {
-            if let Some((path, _)) = mounts.resolve(&src.file) {
-                src.file = path;
+    let raw_fail = |origin, f: &Finding, base: usize| {
+        let before = &bundle_mjs.as_bytes()[..base + f.byte_start];
+        let l = before.split(|&b| b == b'\n').count();
+        let loc = locs
+            .get(l - 1)
+            .and_then(Option::as_ref)
+            .and_then(|row| row.location(&bundle_mjs[base..], f));
+        let (where_str, loc) = match loc {
+            Some((path, line, col)) => {
+                let file = std::path::PathBuf::from(path);
+                let file = mounts.resolve(&file).map_or(file, |(path, _)| path);
+                let at = format!("{}:{line}:{col} (bundle line {l})", file.display());
+                (at, Some(crate::Location { file, line, col }))
             }
-        }
-        let where_str = match &loc {
-            Some(src) => format!(
-                "{}:{}:{} (bundle line {l})",
-                src.file.display(),
-                src.line,
-                src.col
-            ),
-            None => format!("bundle line {l}"),
+            None => (format!("bundle line {l}"), None),
         };
         let helper = if base == 0 && loc.is_none() {
-            let end = lines
-                .iter()
-                .zip(&locs)
-                .take_while(|(_, loc)| loc.is_none())
-                .map(|(line, _)| line.len())
-                .sum::<usize>();
+            let prefix = locs.iter().take_while(|row| row.is_none()).count();
+            let end = lines[..prefix].iter().map(|s| s.len()).sum::<usize>();
             generated_helper(&bundle_mjs[..end], f.byte_start)
         } else {
             None
@@ -245,7 +239,7 @@ fn admit(
         err
     };
     while i < lines.len() {
-        let (origin, start_line, start_byte) = (origins[i], i, byte_off);
+        let (origin, start_byte) = (origins[i], byte_off);
         while i < lines.len() && origins[i] == origin {
             byte_off += lines[i].len();
             i += 1;
@@ -254,7 +248,7 @@ fn admit(
         counts.admit_bytes += byte_off - start_byte;
         let (admitted, _) = bundle
             .admit_segment(start_byte..byte_off, origin, grants)
-            .map_err(|rep| raw_fail(origin, &rep.findings[0], start_line))?;
+            .map_err(|rep| raw_fail(origin, &rep.findings[0], start_byte))?;
         out.push_str(&admitted);
     }
     counts.prelude_bytes = out.len();

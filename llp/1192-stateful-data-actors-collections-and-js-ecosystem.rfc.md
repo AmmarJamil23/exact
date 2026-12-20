@@ -93,6 +93,7 @@ Fix the shared actor contract in **`data/actor-api/`** (W3) and add a separate g
    - A browser name is local only at a declaration or reference resolved to that binding in a fully parsed origin segment. Keep checking unresolved references, including uses of that name in another scope.
    - Resolve `crypto` in the complete emitted module because a dependency can declare the binding and the app can read it. Only declarations, resolved references and export names pass as local data. Apply the grant table to each free reference at its own origin.
    - Apply app rules to unmapped code. When a refusal falls inside a generated helper in the unmapped bundle prefix, report the helper name and bundle line.
+   - Locate a refusal at the first source map segment inside its span or the segment covering its start. Keep an unmapped position in the bundle.
    - For standalone TypeScript, skip parsed type annotations before checking runtime expressions. An array type such as `unknown[]` performs no lookup. A `number` annotation cannot prove a key is numeric at runtime.
    - Admit numeric member keys in both origins when the emitted JavaScript proves the key is a number (LLP 1192.000).
    - Refuse `import.meta` before web or native publication. App logic has no module URL. Pass the URL as an argument or use an explicit configured URL.

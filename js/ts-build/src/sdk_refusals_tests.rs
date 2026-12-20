@@ -153,7 +153,8 @@ fn node_errors(message: &str) -> String {
 
 fn census(name: &str, raw: &str, map: &str, inputs: &[&str]) -> String {
     let lines: Vec<_> = raw.split_inclusive('\n').collect();
-    let (origins, locs) = decode_line_origins(map, &lines, inputs).unwrap();
+    let map = serde_json::from_str(map).unwrap();
+    let (origins, locs) = decode_line_origins(&map, &lines, inputs).unwrap();
     let mut groups = BTreeMap::new();
     let mut base = 0;
     for group in origins.chunk_by(|a, b| a == b) {
@@ -162,8 +163,9 @@ fn census(name: &str, raw: &str, map: &str, inputs: &[&str]) -> String {
         for f in report.findings {
             let line = base + f.line;
             let col = seg[..f.byte_start].rsplit('\n').next().unwrap().len() + 1;
-            let (file, src) = match &locs[line - 1] {
-                Some(loc) => (loc.file.to_str().unwrap(), loc.line.to_string()),
+            let row = locs[line - 1].as_ref();
+            let (file, src) = match row.and_then(|row| row.location(&seg, &f)) {
+                Some((file, line, _)) => (file, line.to_string()),
                 None => ("generated", "-".into()),
             };
             let key = (f.symbol, file);
@@ -196,7 +198,6 @@ fn fallback(symbol: &str, path: &str) -> &'static str {
         ("Function", "zod/v4/core/util.js") => "yes, allowsEval catches the probe",
         ("Function", "zod/v4/core/doc.js") => "yes, allowsEval gates fast parsing",
         ("Function", "zod/v4/core/compile.js") => "default compile falls back, strict rethrows",
-        ("crypto", "@noble/hashes/esm/crypto.js") => "n/a, local binding shadows crypto",
         ("globalThis.crypto", _) => "no, presence check only",
         ("process", "@noble/hashes/esm/sha2.js" | "zod/v4/core/json-schema-generator.js")
         | ("with", "zod/v4/classic/schemas.js") => "n/a, method name",
