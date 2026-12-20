@@ -932,13 +932,13 @@ export async function publishWatchedTip(tree, stateFile, publishOne, retryAt, no
     renameSync(stateFile + '.tmp', stateFile);
   };
   if (tip !== state.tip) {
-    const range = state.tip ? gitAt(tree, 'rev-list', '--first-parent', '--exclude-first-parent-only', '--boundary', `${state.tip}..${tip}`).split('\n') : [tip];
+    const range = state.tip ? gitAt(tree, 'rev-list', '--first-parent', '--exclude-first-parent-only', `${state.tip}..${tip}`).split('\n') : [tip];
     let prior = state.pending;
-    if (state.tip && !range.includes('-' + state.tip)) {
+    if (prior.length) {
       const history = new Set(gitAt(tree, 'rev-list', '--first-parent', tip).split('\n'));
       prior = prior.filter(commit => history.has(commit));
     }
-    state = { tip, pending: [...new Set([tip, ...range.filter(c => c && !c.startsWith('-')), ...prior])] };
+    state = { tip, pending: [...new Set([tip, ...range.filter(Boolean), ...prior])] };
     save();
   }
   const readyAt = now();
