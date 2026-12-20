@@ -203,7 +203,8 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     });
   }
   const styles = new MutationObserver(resized);
-  styles.observe(authorCanvas, { attributeFilter: ['style', 'class', 'hidden'] });
+  for (let node = authorCanvas; node; node = node.parentElement)
+    styles.observe(node, { attributeFilter: ['style', 'class', 'hidden'] });
   const resize = new ResizeObserver(resized);
   resize.observe(authorCanvas);
   resize.observe(wrapper);
@@ -348,8 +349,7 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     }
     const old = active;
     // An empty marker is a preview awaiting its first snapshot. A custom host can omit the marker.
-    const page = documentPage || old?.genInfo.pageDigest;
-    const refresh = (old || documentPage !== undefined) && genInfo.pageDigest !== page;
+    const refresh = (old || documentPage !== undefined) && genInfo.pageDigest !== (documentPage || old?.genInfo.pageDigest);
     if (refresh && !fromServer) {
       return record({ ok: false, outcome: 'refused', error: 'different page files' });
     }

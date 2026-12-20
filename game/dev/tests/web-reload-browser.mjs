@@ -736,7 +736,8 @@ try {
     style.id = 'game-css';
     style.textContent = `
       canvas { margin-left:40px; max-width:640px; position:relative; z-index:1; transform-origin:0 0 }
-      @media(max-width:700px) { canvas { transform:scale(.5) } }`;
+      @media(max-width:700px) { canvas { transform:scale(.5) } }
+      .zoom canvas { transform:scale(.5) }`;
     document.head.append(style);
     const canvas = document.querySelector('canvas');
     canvas.style.cssText = 'width:100%;max-width:640px;height:360px;margin:auto';
@@ -759,6 +760,12 @@ try {
   const surfaces = await hud.evaluate(() => [...document.querySelectorAll('canvas')].map(c =>
     [c.getBoundingClientRect().width, getComputedStyle(c).zIndex]));
   assert.deepEqual(surfaces, [[320, '1'], [320, '1']]);
+  for (const zoom of [true, false]) {
+    await hud.evaluate(on => document.body.classList.toggle('zoom', on), zoom);
+    await hud.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const widths = await hud.evaluate(() => [...document.querySelectorAll('canvas')].map(c => c.getBoundingClientRect().width));
+    assert.deepEqual(widths, zoom ? [160, 160] : [320, 320]);
+  }
   for (const scale of [0, 1]) {
     await hud.evaluate(k => { document.querySelector('canvas').style.transform = 'scale(' + k + ')'; }, scale);
     await hud.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
