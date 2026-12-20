@@ -67,7 +67,7 @@ pub(super) fn name_guards<'a>(plan: &'a Plan<'_>) -> &'a NameGuards {
                 guards.indexed.insert(id);
                 guards.by_name.entry(name.into()).or_default().push(id);
                 guards.names.insert(id, name.into());
-            } else if let Some(short_circuit) = route_name_guard(plan, region.subject) {
+            } else if let Some(short_circuit) = route_name_guard(plan, region.subject, false) {
                 guards.other.push(id);
                 if short_circuit {
                     guards.short_circuit.insert(id);
@@ -132,7 +132,9 @@ pub(super) fn template_selection(
     arms
 }
 
-pub(crate) fn route_name_guard(plan: &Plan, code: Code) -> Option<bool> {
+// A split may leave state-dependent paths in the view. Only the false paths
+// whose tracked reads depend on the route name alone can exclude a route.
+pub(super) fn route_name_guard(plan: &Plan, code: Code, split: bool) -> Option<bool> {
     // A literal prop comparison is also fixed for the cold session, but
     // only a router read (possibly through a derive) ties a guard to a route.
     // Short-circuit and/or save an operand in a local.
@@ -145,9 +147,16 @@ pub(crate) fn route_name_guard(plan: &Plan, code: Code) -> Option<bool> {
             Opcode::BindLocal => short_circuit = true,
             Opcode::Field if i.args[0] == 1 => {}
             Opcode::Call if i.args[0] == Stdlib::Top as u64 => {}
+            Opcode::LoadDerive if !split || plan.derives[i.args[0] as usize].owner.is_none() => {}
+            Opcode::LoadSlot | Opcode::Number | Opcode::Neg if split => {}
+            Opcode::Call
+                if split
+                    && matches!(
+                        Stdlib::from_wire(i.args[0] as u8),
+                        Some(Stdlib::Slice | Stdlib::StartsWith | Stdlib::EndsWith)
+                    ) => {}
             Opcode::Str
             | Opcode::Bool
-            | Opcode::LoadDerive
             | Opcode::Eq
             | Opcode::Ne
             | Opcode::Not
@@ -159,7 +168,7 @@ pub(crate) fn route_name_guard(plan: &Plan, code: Code) -> Option<bool> {
             _ => return None,
         }
     }
-    reads_router.then_some(short_circuit)
+    (reads_router && (!split || only_route_names(plan, code, router))).then_some(short_circuit)
 }
 
 pub(crate) fn selection(plan: &Plan, runner: &DevStyleSnapshot) -> BTreeMap<u32, usize> {

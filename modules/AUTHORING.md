@@ -141,7 +141,7 @@ To use the example declaration, import
 `await describeMeter({ label: "A" })`. Use `Uint8Array` for bytes.
 Keep subscriptions, published values and view bindings in Contract.
 
-To share state across calls on iOS, see [Keep a client for one iOS session](../docs/site/pages/typescript.md#keep-a-client-for-one-ios-session).
+To share state across calls on iOS, see [Keep a client for one iOS session](https://exact.expo.dev/docs/learn/typescript#keep-a-client-for-one-ios-session).
 
 ## Implement the same member on each host
 
@@ -241,22 +241,50 @@ a result to whichever screen happens to be current.
 
 #### Sign a development build for your iPhone
 
-Run these commands on a Mac from the app directory. Device builds
-require `--unsigned`, including when you omit `--sdk`. An ad hoc signature
-cannot authorize the app on an iPhone. AppDrop signs its own preview archives.
+On a Mac with Xcode, use an Apple Development identity already in your
+Keychain and a current [development provisioning profile](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles).
+The profile must cover the certificate, phone, app ID and requested
+entitlements and allow debugging (`get-task-allow`).
+
+Find the identity with `security find-identity -v -p codesigning`. In the
+app directory, supply its 40-digit SHA-1 fingerprint or the certificate’s
+64-digit SHA-256 fingerprint and the path to the profile. An exact
+certificate name works only if it identifies one valid identity.
 
 ```sh
-exact build ios --sdk device --unsigned
-security find-identity -v -p codesigning
+exact build ios --sdk device --sign-identity <fingerprint> \
+  --provisioning-profile <path> --device <UDID>
 ```
 
-Select an Apple Development identity and a current
-[development provisioning profile](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles)
-that covers its certificate, the phone, the app ID and all requested
-entitlements. Check `ProvisionedDevices` and the profile’s `Entitlements`
-before signing. The profile must allow debugging (`get-task-allow`).
-Set `profile` to the file you downloaded and `identity` to the 40-digit
-hexadecimal hash from the identity list.
+Omit `--device` to skip the check for a specific phone. Exact reads the
+team and App ID prefix separately from the profile. It signs only for
+this build. It never registers devices or creates credentials.
+
+Use the original profile file, up to 2 MiB. Exact accepts the standard
+Apple XML plist declaration and binary plists. It refuses symbolic links,
+internal DTD subsets and entity declarations. These checks catch mismatches
+early. Exact decodes the profile without verifying its CMS signature.
+The iPhone verifies the profile at installation and can reject a build
+that passed the local checks.
+
+Exact signs the frameworks first and the app last. It verifies the code
+signatures and reads back the signing certificate, entitlements and
+embedded profile before publishing the app in
+`.exact/build/ios/device-signed/` or your chosen `--out` directory.
+A failed build leaves the previous output intact. Keep the signed copy
+private because it contains the profile.
+
+Use Xcode’s Devices and Simulators window to install the app. This path
+is **unverified on a physical iPhone** until a device test installs and
+launches the app, upgrades it in place and confirms the saved data survives.
+Its tests sign with a self-signed identity and a synthetic profile, so no
+Apple-issued development certificate or iOS profile has been through it.
+
+##### Sign externally
+
+For CI or a separate signer, run `exact build ios --sdk device --unsigned`.
+AppDrop also requires `--unsigned` and signs its own preview archives.
+Use separate output directories for signed and unsigned builds.
 
 `product.json` lists the complete entitlement template under
 `signing_inputs.entitlements`. The sibling `entitlements.plist` lists
@@ -272,7 +300,6 @@ out=.exact/build/ios/device
 record="$out/product.json"
 work=$(mktemp -d)
 security cms -D -i "$profile" -o "$work/profile.plist"
-plutil -p "$work/profile.plist"
 prefix=$(plutil -extract ApplicationIdentifierPrefix.0 raw "$work/profile.plist")
 team=$(plutil -extract TeamIdentifier.0 raw "$work/profile.plist")
 plutil -extract signing_inputs.entitlements xml1 -o "$work/template.plist" "$record"

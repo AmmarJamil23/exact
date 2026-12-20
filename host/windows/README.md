@@ -143,7 +143,15 @@ the conversation.
 
 Use Up and Down to move between matches. Home and End jump to the
 first and last match. F5 switches between all messages and assistant
-replies within the results. Ctrl+C copies the full selected message.
+replies within the results.
+
+Choose **Show in chat** or press Ctrl+Enter outside the search field
+to read the messages around a match. Use Up and Down to browse the
+conversation. **Back to results** or Ctrl+Enter takes you back to the
+same match. Editing the search starts a new search with the same
+reply filter.
+
+Ctrl+C copies the full selected message.
 Choose **Save note** or press Ctrl+Shift+S in the conversation to
 save the selected message as a new Markdown file. Open that file
 with Notes. The suggested name keeps the message number from the
@@ -183,6 +191,13 @@ Select B2 and enter `=20+20` in **New value or formula**. Press Tab
 and Enter or click **Apply to B2**. D2 becomes 140. Press End to see
 426.5 after fees. The input keeps the last replacement. Select its
 contents to type another. An empty input offers to clear the cell.
+
+To average the prices in the sample, select C8 and apply
+`=AVERAGE(C1:C7)`. The heading in C1 is skipped. Try `=MIN(C2:C7)`,
+`=MAX(C2:C7)`, `=COUNT(C2:C7)` or `=SUM(C2:C7)` in the same cell.
+Each function takes one rectangular range. Labels and blanks are
+ignored. Zeroes count and formula errors carry through. An empty
+range gives zero except for `AVERAGE`, which gives `#DIV/0!`.
 
 To change several cells, select one starting cell. Replace the input
 with tab-separated rows or type a column using Enter between rows.
@@ -269,12 +284,26 @@ Click a folder to enter it or a file to see its byte count.
 Right-click a row for **Open folder**, **Copy name** and **Refresh**.
 Only folders allow **Open folder**. Files cannot change your files.
 
-Select a file and choose **Preview** to read UTF-8 text up to 12 KiB.
+Select a file and choose **Preview** to read UTF-8 text up to 12 KiB
+or see a still PNG, JPEG or WebP. Choose an image up to 8 MiB,
+8,192 pixels per side and 4,194,304 pixels in total. The dimensions
+above the preview include rotation and describe the original image.
 From the keyboard, select the file with the arrows, press Tab to reach
 **Preview** and press Enter. Escape or **Hide** closes the preview.
 Changing the selection or filter closes it too. A preview shows the
 file as it was when you opened it. Close and reopen it to read changes.
 Only the preview command requests file contents.
+
+To support a single image preview in a packaged app, enable
+`picture-preview`. Give each window a [PicturePreview](src/picture.rs)
+through `Sources::preview`. Clone it for that window's serial worker.
+After checking the file grant and read limit, call `publish` on the
+worker. Return the source key and dimensions in a resource reply.
+Bind the key to one `image` with explicit dimensions and
+`object-fit="contain"`, as in [Files](../../apps/files/app.contract).
+Each publication replaces any unclaimed snapshot. The painter holds
+the displayed picture until it unmounts. Ask for a fresh snapshot
+when reopening the preview.
 
 Use Up and Down to select a row. Home and End jump to the first and
 last rows on the page. Enter opens the selected folder or clears a

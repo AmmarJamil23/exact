@@ -62,16 +62,14 @@ pub(super) fn emit(
             .declare(&params.join(","), &format!("return {expr}"));
         format!("{name}(k{args})")
     };
-    // A conditional that selects a route by name is recorded, so the data split moves the
-    // arm it calls, and only that, with the route.
+    // The documents together determine the routes that can select this arm.
     let selects = |census: &mut Census, yes: &str| {
-        if !census.data_regions {
-            return;
-        }
-        let route = crate::regions::route_test(plan, id);
-        if let (Some(route), Some((arm, _))) = (route, yes.split_once('(')) {
-            let test = (subject.to_owned(), arm.to_owned());
-            census.route_selectors.insert(test, route.to_owned());
+        if census.route_targets.contains(id) {
+            if let Some((arm, _)) = yes.split_once('(') {
+                census
+                    .route_selectors
+                    .insert((subject.into(), arm.into()), id);
+            }
         }
     };
     let got = match (kind, arms) {

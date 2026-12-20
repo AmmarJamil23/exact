@@ -129,13 +129,13 @@ Without one of the two, a reviewer refuses the change.
   and defer engine admission until an operation needs it. This covers
   interactive sessions only.
 
-- **Foreground-started iOS call audio** (LLP 1207 D8, LLP 1172.008.003 D2
-  and D6). The panel granted this waiver on 2026-12-19 pending owner
-  ratification. The modules and Apple builders may derive `audio` for one
-  local provider in the calling app. Keep the waiver and implementation
-  in one revertible squash. Incoming-call wake, system call controls and
-  background capture starts remain deferred. Screen lock on a physical
-  iPhone is unverified.
+- **Local iPhone development signing** (LLP 1242 D3, LLP 1246 §3).
+  The panel granted this beta waiver on 2026-12-19, pending owner
+  ratification. It authorizes the Apple toolchain to sign a separate
+  development build on macOS with an explicitly supplied identity and
+  profile. Shop’s native modules are the beta consumer. Physical iPhone
+  verification is pending. Account access, automatic provisioning, device
+  registration and installation remain outside this waiver.
 
 - **Foreground-started iOS location recording** (LLP 1207 D8, LLP 1172.008.003 D2,
   LLP 1266.003 D2). Granted on 2026-12-19 under the owner's delegation,
@@ -145,6 +145,14 @@ Without one of the two, a reviewer refuses the change.
   remain deferred. Recording on a locked physical iPhone is unverified.
   Withhold the support announcement until D7 passes and revert the waiver
   at beta exit if that evidence is missing.
+
+- **Foreground-started iOS call audio** (LLP 1207 D8, LLP 1172.008.003 D2
+  and D6). The panel granted this waiver on 2026-12-19 pending owner
+  ratification. The modules and Apple builders may derive `audio` for one
+  local provider in the calling app. Keep the waiver and implementation
+  in one revertible squash. Incoming-call wake, system call controls and
+  background capture starts remain deferred. Screen lock on a physical
+  iPhone is unverified.
 
 - **Routed cookie sessions and persisted drafts** (LLP 1172.009 E5, E15).
   Granted on 2026-12-18 under the owner's delegation for this backlog run,

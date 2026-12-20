@@ -228,7 +228,7 @@ fn decode(args: &[OsString]) -> Result<Vec<String>, Vec<Diagnostic>> {
             .expected("UTF-8 text")
             .actual(format!(
                 "`{}`, each byte that is not UTF-8 shown as U+FFFD",
-                lossy[i]
+                line.argv[i + 1]
             ))
             .fix(Fix::command(
                 "Give it in UTF-8, such as through a symbolic link with a UTF-8 name",

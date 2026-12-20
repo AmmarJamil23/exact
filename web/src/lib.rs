@@ -925,17 +925,10 @@ fn prepare_inner(
     let mut region_scripts = BTreeMap::new();
     let mut activations = BTreeMap::new();
     #[cfg(not(test))]
-    {
-        census.activation_cache = Some(std::rc::Rc::new(std::cell::RefCell::new(
-            Default::default(),
-        )));
-    }
+    let cache = true;
     #[cfg(test)]
-    if !census.publication_work.disable_activation_cache {
-        census.activation_cache = Some(std::rc::Rc::new(std::cell::RefCell::new(
-            Default::default(),
-        )));
-    }
+    let cache = !census.publication_work.disable_activation_cache;
+    census.activation_cache = cache.then(Default::default);
     let mut tab_cache: BTreeMap<BTreeMap<u32, usize>, tab_keys::Selection> = BTreeMap::new();
     let mut list_hint_cache = list_hint::Cache::default();
     let mut tx_route_cache = activation_cache::TxRouteCache::default();
@@ -989,6 +982,9 @@ fn prepare_inner(
                             census.record(format!("resource {id}"), "build");
                         }
                     }
+                }
+                if census.data_regions {
+                    census.route_targets.observe(&plan, &runner);
                 }
                 let route_draws = plan.facts.drawings.on_route(&plan, &runner)
                     || plan.facts.worlds.on_route(&plan, &runner);

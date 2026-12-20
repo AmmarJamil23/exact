@@ -2342,24 +2342,26 @@ hosts = ["web", "ios", "android", "macos", "windows", "linux"]
 without_host = "builds for the web"
 flags = [
   { name = "release", help = "Request release packaging." },
-  { name = "plan", help = "Show the host and blockers without a build or download." },
-  { name = "unsigned", help = "Emit unsigned .app (required on iOS device)." },
-  { name = "allow-unpinned-host-pack", help = "Allow an iOS --host-pack whose commit differs from core.commit (ABI and digest checks still apply)." },
+  { name = "plan", help = "List host and blockers offline." },
+  { name = "unsigned", help = "Emit an unsigned .app." },
+  { name = "allow-unpinned-host-pack", help = "Allow another iOS host commit. ABI and digest checks still apply." },
   { name = "export-host-pack", help = "Save this macOS Core archive and manifest in MacHostPack." },
-  { name = "dmg", help = "Package a macOS --release .app bundle into a UDZO .dmg image." },
+  { name = "dmg", help = "Package a macOS release as a UDZO image." },
 ]
 args = [
   { name = "store-input", type = "string", required = false, help = "Prepared Play module or App Store archive directory." },
   { name = "expect", type = "string", required = false, help = "Independently approved input.json SHA-256." },
-  { name = "profile", type = "string", required = false, help = "E7 distribution profile: app-store, play, enterprise, app-drop, or direct." },
-  { name = "sdk", type = "string", required = false, help = "iOS SDK family: device (default) or simulator." },
-  { name = "out", type = "string", required = false, help = "Output directory for built or stamped artifacts." },
-  { name = "host-pack", type = "string", required = false, help = "Trusted unpacked iOS host pack or matching macOS MacHostPack directory." },
-  { name = "bundle-id", type = "string", required = false, help = "Override CFBundleIdentifier without mutating app.json." },
-  { name = "version", type = "string", required = false, help = "Set the Debian version or override CFBundleShortVersionString." },
-  { name = "build-number", type = "string", required = false, help = "Set a Linux build number or override CFBundleVersion." },
-  { name = "notary-profile", type = "string", required = false, help = "Submit a direct macOS release to Apple with this Keychain profile, then staple and verify tickets." },
-  { name = "sign-identity", type = "string", required = false, help = "Codesign identity for macOS --release hardened-runtime signing." },
+  { name = "profile", type = "string", required = false, help = "app-store, play, enterprise, app-drop or direct." },
+  { name = "sdk", type = "string", required = false, help = "iOS device (default) or simulator." },
+  { name = "out", type = "string", required = false, help = "Output directory." },
+  { name = "host-pack", type = "string", required = false, help = "Trusted iOS pack or macOS MacHostPack directory." },
+  { name = "bundle-id", type = "string", required = false, help = "Override CFBundleIdentifier." },
+  { name = "version", type = "string", required = false, help = "Debian version or CFBundleShortVersionString." },
+  { name = "build-number", type = "string", required = false, help = "Linux build number or CFBundleVersion." },
+  { name = "notary-profile", type = "string", required = false, help = "Notarize a direct macOS release with this Keychain profile and verify the stapled ticket." },
+  { name = "sign-identity", type = "string", required = false, help = "macOS release identity or iOS development certificate fingerprint." },
+  { name = "provisioning-profile", type = "string", required = false, help = "iOS development profile path for --sign-identity." },
+  { name = "device", type = "string", required = false, help = "Check the iPhone UDID against the profile." },
 ]
 side_effects = ["writes-files", "network", "spawns"]
 progress = "events"

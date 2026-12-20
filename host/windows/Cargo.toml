@@ -95,6 +95,7 @@ sheet = ["fields", "script-file", "list-seek", "text-export"]
 list-seek = ["display/list-seek"]
 shortcut-menu = ["display/shortcut-menu"]
 chat = ["fields", "script-file", "list-seek", "text-export"]
+picture-preview = ["dep:exact-linux-api", "dep:getrandom", "dep:image"]
 script-file = [
     "system-theme",
     "copy-text",
@@ -106,6 +107,7 @@ script-file = [
     "windows/Win32_Storage_FileSystem",
 ]
 files = [
+    "picture-preview",
     "system-theme",
     "fields",
     "shortcut-menu",
@@ -115,7 +117,6 @@ files = [
     "dep:contract",
     "dep:exact-fs",
     "dep:exact-grants",
-    "dep:getrandom",
     "windows/Win32_UI_Shell",
     "windows/Win32_UI_Shell_Common",
     "windows/Win32_UI_WindowsAndMessaging",
@@ -131,6 +132,8 @@ warp = ["dep:windows"]
 quads = ["warp", "windows/Win32_Graphics_Direct3D_Fxc"]
 
 [dependencies]
+exact-linux-api = { path = "../linux/api", optional = true }
+image = { version = "0.25.10", default-features = false, optional = true }
 exact-windows-editor = { path = "editor", optional = true }
 serde_json = { version = "1", optional = true }
 exact-fs = { path = "../../fs", optional = true }
@@ -176,6 +179,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+png = "0.18"
 exact-js-ibex-compile = { path = "../../js/ibex-compile" }
 contract = { path = "../../contract/cli" }
 tempfile = "3"

@@ -1377,15 +1377,33 @@ fn keyboard_dismiss_mode_is_inert_on_static_and_live_web() {
 }
 
 #[test]
+fn route_scroll_keeps_declared_and_computed_scrollers() {
+    let source = r#"component App
+  state active = false
+  view
+    column
+      box overflow="hidden" testId="clipped"
+      box overflow="hidden auto" testId="auto"
+      box overflow-x="scroll" testId="x"
+      box overflow-x="hidden" testId="implicit"
+      box overflow="hidden" scrollTop=40 testId="bound"
+      box overflow-y=(active ? "auto" : "hidden") testId="live"
+      list height=80 testId="list"
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = plan::Plan::new(&compiled);
+    let ids: Vec<_> = route_scroll::scroll_kinds(&plan)
+        .into_iter()
+        .map(|i| projection::props::literal(&plan, i, exact_kernel_style::PropId::TestId).unwrap())
+        .collect();
+    assert_eq!(ids, ["auto", "x", "implicit", "bound", "live", "list"]);
+}
+
+#[test]
 fn native_scroll_adjustments_emit_no_web_attributes_or_effects() {
     let page = |attrs: &str| {
-        let (_dir, mut req) = fixture(&format!(
-            "component App\n  state mode = \"automatic\"\n  view\n    scroll height=120 {attrs}\n      text \"Body\"\n"
-        ));
-        req.development = false;
-        let result = build(&req);
-        assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
-        std::fs::read_to_string(req.out.join("index.html")).unwrap()
+        let source = format!("component App\n  state mode = \"automatic\"\n  view\n    scroll height=120 {attrs}\n      text \"Body\"\n");
+        crate::expr_tests::build(&source).unwrap()
     };
     let plain = page("");
     let declared = page(

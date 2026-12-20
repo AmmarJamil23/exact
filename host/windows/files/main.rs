@@ -3,7 +3,7 @@
 use exact_fs::{run_with_context, DocumentLease, FsContext, FsOp, FsResult};
 use exact_grants::GrantSet;
 use exact_plan::{Plan, Value};
-use exact_windows::{Answer, Calls, Sources};
+use exact_windows::{Answer, Calls, PicturePreview, Sources};
 use std::{
     collections::HashMap,
     fs::File,
@@ -103,15 +103,15 @@ impl Folder {
         })
     }
 
-    fn query(&self, op: FsOp, relative: &str) -> Result<FsResult, String> {
+    fn query(&self, op: FsOp, relative: &str, limit: Option<usize>) -> Result<FsResult, String> {
         let lease = DocumentLease::directory(self.root.clone(), relative.to_owned(), Arc::new(()))
             .map_err(|e| e.to_string())?;
         let provider = move |_: &str, _| Ok(lease.clone());
         let mut context = FsContext::new(&self.grants);
         context.documents = Some(&provider);
-        if op == FsOp::ReadFile {
+        if let Some(limit) = limit {
             // The filesystem charges for the encoded byte result and its envelope.
-            context.limits.bytes = TEXT_BYTES.div_ceil(3) * 4 + 13;
+            context.limits.bytes = limit.div_ceil(3) * 4 + 13;
         }
         run_with_context(&context, op, "doc:/1", None, None).map_err(|e| e.to_string())
     }
@@ -125,7 +125,7 @@ impl Folder {
                 .ok_or("Choose a folder from the current page.")?
                 .as_str()
         };
-        let FsResult::Names(mut names) = self.query(FsOp::ReadDir, relative)? else {
+        let FsResult::Names(mut names) = self.query(FsOp::ReadDir, relative, None)? else {
             return Err("Expected directory names.".into());
         };
         names.sort_by_cached_key(|s| s.to_lowercase());
@@ -157,7 +157,7 @@ impl Folder {
             } else {
                 format!("{relative}/{name}")
             };
-            let (folder, file, size) = match self.query(FsOp::Stat, &child) {
+            let (folder, file, size) = match self.query(FsOp::Stat, &child, None) {
                 Ok(FsResult::Stat(s)) => (s.is_directory, s.is_file, s.size),
                 _ => (false, false, 0),
             };
@@ -186,16 +186,23 @@ impl Folder {
         })
     }
 
-    fn text(&self, id: &str) -> Result<String, String> {
+    fn bytes(&self, id: &str, limit: usize) -> Result<Vec<u8>, String> {
         let child = self.files.get(id).ok_or("Select a file on this page.")?;
-        let FsResult::Bytes(bytes) = self.query(FsOp::ReadFile, child)? else {
+        let FsResult::Bytes(bytes) = self.query(FsOp::ReadFile, child, Some(limit))? else {
             return Err("Expected a file.".into());
         };
-        let text = String::from_utf8(bytes).map_err(|_| "Expected UTF-8 text.")?;
-        if text.len() > TEXT_BYTES
-            || text
-                .chars()
-                .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+        if bytes.len() > limit {
+            return Err("File exceeds the preview limit.".into());
+        }
+        Ok(bytes)
+    }
+
+    fn text(&self, id: &str) -> Result<String, String> {
+        let text =
+            String::from_utf8(self.bytes(id, TEXT_BYTES)?).map_err(|_| "Expected UTF-8 text.")?;
+        if text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
         {
             return Err("Expected a small text file.".into());
         }
@@ -205,8 +212,19 @@ impl Folder {
             .unwrap_or(text))
     }
 
+    fn picture(&self, id: &str, preview: &PicturePreview) -> Result<Value, String> {
+        let (key, width, height) = preview.publish(&self.bytes(id, 8 << 20)?)?;
+        Ok(Value::record(vec![
+            key.into(),
+            Value::Number(width as f64),
+            Value::Number(height as f64),
+        ]))
+    }
+
     fn worker(mut self) -> Result<DirectoryCalls, String> {
         let (send, recv) = mpsc::sync_channel::<(Request, Answer)>(2);
+        let calls = DirectoryCalls(send, PicturePreview::default());
+        let preview = calls.1.clone();
         std::thread::Builder::new()
             .name("Directory".into())
             .spawn(move || {
@@ -214,25 +232,31 @@ impl Folder {
                     answer.give(match request {
                         Request::Folder(key, page) => self.read(&key, page).map(Page::value),
                         Request::Text(key) => self.text(&key).map(Value::from),
+                        Request::Picture(key) => self.picture(&key, &preview),
                     });
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(DirectoryCalls(send))
+        Ok(calls)
     }
 }
 
 enum Request {
     Folder(String, usize),
     Text(String),
+    Picture(String),
 }
 
-struct DirectoryCalls(mpsc::SyncSender<(Request, Answer)>);
+struct DirectoryCalls(mpsc::SyncSender<(Request, Answer)>, PicturePreview);
 
 impl Sources for DirectoryCalls {
     const SINGLE_INPUT: bool = true;
-    const NAMES: &'static [&'static str] = &["folder", "fileText"];
+    const NAMES: &'static [&'static str] = &["folder", "fileText", "filePicture"];
     const MANIFEST: Option<&'static str> = Some(include_str!("../../../apps/files/app.json"));
+
+    fn preview(&self) -> Option<&PicturePreview> {
+        Some(&self.1)
+    }
 }
 
 impl Calls for DirectoryCalls {
@@ -245,6 +269,7 @@ impl Calls for DirectoryCalls {
                 Request::Folder(key.to_owned(), *page as usize)
             }
             ("fileText", Some(key), [_]) => Request::Text(key.to_owned()),
+            ("filePicture", Some(key), [_]) => Request::Picture(key.to_owned()),
             _ => return answer.give(Err("Invalid file or folder request.".into())),
         };
         use mpsc::TrySendError::{Disconnected, Full};

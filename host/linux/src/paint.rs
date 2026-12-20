@@ -280,6 +280,11 @@ impl Label<'_> {
 }
 
 pub trait Native {
+    /// Mark focus on an authored face after its contents have reached the frame.
+    fn focus(&self, frame: &mut Frame, rect: Rect, radii: Radii, clip: Clip, _palette: Palette) {
+        frame.invert(rect, radii, clip);
+    }
+
     /// A scaled surface supplies all its own text. Controls and scroll
     /// ports keep their layout coordinates for input.
     fn grid(&self) -> Grid {
@@ -749,8 +754,12 @@ fn node<'scene, const HARDWARE: bool>(
     }
     if view.focus == Some(id) {
         finish::<HARDWARE>(&mut out.frame, batch, native);
-        out.frame
-            .invert(grid.rect(rect), grid.radii(radii), grid.clip(from.clip));
+        let (rect, radii, clip) = (grid.rect(rect), grid.radii(radii), grid.clip(from.clip));
+        if kind.drawn_by_role() {
+            out.frame.invert(rect, radii, clip);
+        } else {
+            native.focus(&mut out.frame, rect, radii, clip, palette);
+        }
     }
 }
 

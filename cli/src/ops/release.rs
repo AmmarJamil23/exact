@@ -12,7 +12,7 @@ use exact_apple_stamp::classify::{classify, ClassifyRequest, DevelopmentHost};
 use exact_apple_stamp::host_manifest::{HostPackManifest, HostPartPin, HOST_MANIFEST_REL_PATH};
 use exact_apple_stamp::plist::BundleOverrides;
 use exact_apple_stamp::stamp::{
-    assemble, ArchiveBundle, LinkModules, SignBundle, StampRequest, Tools,
+    assemble, ArchiveBundle, LinkModules, PrepareSigner, StampRequest, Tools,
 };
 use exact_apple_stamp::{SdkTarget, StepEvent};
 use exact_apple_tool::build::module_pack;
@@ -255,22 +255,31 @@ fn resolve_host_pack_for_stamp(
 }
 
 fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> Outcome {
+    let planning = release || request.flag("plan");
+    let refuse = |message: String, fix: &str, argv: &[&str]| {
+        let lost = if planning {
+            "No iOS build plan or bundle was produced."
+        } else {
+            "No iOS development bundle was stamped."
+        };
+        Outcome::refused(vec![Diagnostic::new(ids::BUILD_STAMP_REFUSED, message)
+            .lost(lost)
+            .fix(Fix::command(fix, Applicability::None, argv.iter().copied()))])
+    };
+    let help = ["exact", "help", "build"];
+    let plan = ["exact", "build", "ios", "--plan", "--json"];
     let sdk = match SdkTarget::parse(request.string("sdk").unwrap_or("device")) {
         Ok(s) => s,
-        Err(e) => {
-            return Outcome::refused(vec![Diagnostic::new(ids::BUILD_STAMP_REFUSED, e.message)
-                .lost("No iOS build plan or bundle was produced.")
-                .fix(Fix::command(
-                    "Use --sdk device or --sdk simulator",
-                    Applicability::None,
-                    ["exact", "help", "build"],
-                ))]);
-        }
+        Err(e) => return refuse(e.message, "Use --sdk device or --sdk simulator", &help),
     };
     let unsigned = request.flag("unsigned");
-    if sdk == SdkTarget::Device && !release && !request.flag("plan") && !unsigned {
+    let device_signing = request.string("sign-identity").is_some();
+    if device_signing && !cfg!(target_os = "macos") {
+        return Outcome::refused(vec![signing_unavailable(current_target().tag())]);
+    }
+    if sdk == SdkTarget::Device && !planning && !unsigned && !device_signing {
         return Outcome::refused(vec![signing_refusal(
-            "An iOS device requires a provisioning profile. Pass `--unsigned` and sign the app externally.".into(),
+            "Use --sign-identity and --provisioning-profile for local development on macOS or pass --unsigned and sign externally.".into(),
         )]);
     }
     let allow_unpinned = request.flag("allow-unpinned-host-pack");
@@ -282,15 +291,7 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         .transpose()
     {
         Ok(v) => v,
-        Err(e) => {
-            return Outcome::refused(vec![Diagnostic::new(ids::BUILD_STAMP_REFUSED, e)
-                .lost("No iOS build plan or bundle was produced.")
-                .fix(Fix::command(
-                    "Inspect host pack manifest or omit --host-pack",
-                    Applicability::None,
-                    ["exact", "help", "build"],
-                ))]);
-        }
+        Err(e) => return refuse(e, "Inspect host pack manifest or omit --host-pack", &help),
     };
 
     let classification = match classify(&ClassifyRequest {
@@ -310,15 +311,7 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
     }) {
         Ok(c) => c,
         Err(e) if e.code == "stamp.compile-failed" => return source_finding("ios", e.message),
-        Err(e) => {
-            return Outcome::refused(vec![Diagnostic::new(ids::BUILD_STAMP_REFUSED, e.message)
-                .lost("No iOS build plan or bundle was produced.")
-                .fix(Fix::command(
-                    "Inspect app.contract and app.json",
-                    Applicability::None,
-                    ["exact", "build", "ios", "--plan", "--json"],
-                ))]);
-        }
+        Err(e) => return refuse(e.message, "Inspect app.contract and app.json", &plan),
     };
 
     let module_link = classification.module_link
@@ -327,7 +320,7 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
             DistributionProfile::AppDrop | DistributionProfile::Direct
         );
     let archive = sdk == SdkTarget::Device && profile == DistributionProfile::AppDrop;
-    if release || request.flag("plan") {
+    if planning {
         let flavor = classification.flavor;
         let mut summary = if module_link {
             format!(
@@ -392,16 +385,11 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
             .map(|r| format!("{}: {}", r.kind, r.detail))
             .collect::<Vec<_>>()
             .join("; ");
-        return Outcome::refused(vec![Diagnostic::new(
-            ids::BUILD_STAMP_REFUSED,
+        return refuse(
             format!("app is not stampable onto prebuilt iOS development host: {detail}"),
-        )
-        .lost("No iOS development bundle was stamped.")
-        .fix(Fix::command(
             "Inspect structured blockers with --plan --json",
-            Applicability::None,
-            ["exact", "build", "ios", "--plan", "--json"],
-        ))]);
+            &plan,
+        );
     }
 
     if (module_link || archive) && !cfg!(target_os = "macos") {
@@ -411,44 +399,41 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         )]);
     }
 
-    let signer = match sign::configured_for_simulator(unsigned) {
-        Ok(signer) => signer,
-        Err(reason) => return Outcome::refused(vec![signing_refusal(reason)]),
-    };
-
     let (host_pack_dir, expected_commit, resolved_pin) =
         match resolve_host_pack_for_stamp(request, sdk) {
             Ok(v) => v,
             Err(e) => {
-                return Outcome::refused(vec![Diagnostic::new(ids::BUILD_STAMP_REFUSED, e)
-                    .lost("No iOS development bundle was stamped.")
-                    .fix(Fix::command(
-                        "Supply --host-pack <dir> or run from a packed toolchain",
-                        Applicability::None,
-                        ["exact", "help", "build"],
-                    ))]);
+                return refuse(
+                    e,
+                    "Supply --host-pack <dir> or run from a packed toolchain",
+                    &help,
+                )
             }
         };
 
+    let destination = if device_signing {
+        "device-signed"
+    } else {
+        sdk.as_str()
+    };
     let out_dir = request
         .string("out")
         .map(|p| request.cwd.join(p))
-        .unwrap_or_else(|| {
-            request
-                .cwd
-                .join(format!(".exact/build/ios/{}", sdk.as_str()))
-        });
-
-    let sign = signer.map(|signer| {
-        move |bundle: &Path| {
-            let failure = |message| exact_apple_stamp::StampError::new("stamp.signing", message);
-            if module_link {
-                exact_apple_tool::build::native_views::sign_frameworks(bundle, "-", false)
-                    .map_err(failure)?;
-            }
-            signer.sign(bundle).map_err(failure)
-        }
-    });
+        .unwrap_or_else(|| request.cwd.join(".exact/build/ios").join(destination));
+    let prepare = |entitlements: &_| {
+        sign::prepare(
+            request,
+            sdk,
+            module_link,
+            &out_dir,
+            entitlements,
+            exact_toolchain::payload::unsigned_ios_file,
+            #[cfg(not(test))]
+            sign::development_driver,
+            #[cfg(test)]
+            tests::development_driver(&request.cwd),
+        )
+    };
     let stamped = match assemble(
         &StampRequest {
             app_dir: &request.cwd,
@@ -467,7 +452,7 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         |ev| emit_step_event(&ev),
         Tools {
             link: module_link.then_some(&module_pack::link as &LinkModules),
-            sign: sign.as_ref().map(|callback| callback as &SignBundle),
+            prepare_signer: (!unsigned).then_some(&prepare as &PrepareSigner),
             archive: archive.then_some(&module_pack::archive as &ArchiveBundle),
         },
     ) {
@@ -476,19 +461,15 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         }
         Ok(res) => res,
         Err(e) => {
-            return Outcome::refused(vec![Diagnostic::new(
-                ids::BUILD_STAMP_REFUSED,
+            return refuse(
                 e.to_string(),
-            )
-            .lost("No iOS development bundle was stamped.")
-            .fix(Fix::command(
                 "Inspect host pack and app plan with --plan --json",
-                Applicability::None,
-                ["exact", "build", "ios", "--plan", "--json"],
-            ))]);
+                &plan,
+            )
         }
     };
 
+    let signed = stamped.product.signed;
     Outcome::new(
         json!({
             "target": "ios",
@@ -509,7 +490,7 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
             "entitlements": stamped.classification.entitlements,
             "privacy_manifest": stamped.classification.privacy_manifest,
             "symbol_archive": stamped.classification.symbol_archive,
-            "signed": stamped.product.signed,
+            "signed": signed,
             "unpinned_host_pack": stamped.product.unpinned_host_pack,
             "bundle": stamped.bundle_path.display().to_string(),
             "entitlements_path": stamped.entitlements_path.display().to_string(),
@@ -521,11 +502,7 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         format!(
             "build ios ({}, {}): {} {}",
             sdk.as_str(),
-            if stamped.product.signed {
-                "signed"
-            } else {
-                "unsigned"
-            },
+            if signed { "signed" } else { "unsigned" },
             if module_link { "linked" } else { "stamped" },
             stamped
                 .product
@@ -556,6 +533,9 @@ pub fn build(request: &Request) -> Outcome {
 }
 
 fn build_target(request: &Request) -> Outcome {
+    if let Err(reason) = sign::check_inputs(request) {
+        return usage(reason);
+    }
     let host_str = request.host.as_deref().unwrap_or("web");
     let platform = match host_str {
         "web" => ReleasePlatform::Web,
@@ -582,15 +562,12 @@ fn build_target(request: &Request) -> Outcome {
         .string("sign-identity")
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    if (dmg
-        || request.string("sign-identity").is_some()
-        || request.string("notary-profile").is_some()
-        || request.flag("export-host-pack"))
+    if (dmg || request.string("notary-profile").is_some() || request.flag("export-host-pack"))
         && platform != ReleasePlatform::Macos
     {
         return Outcome::refused(vec![Diagnostic::new(
             ids::CLI_HOST_UNSUPPORTED,
-            "`--dmg`, `--notary-profile`, `--export-host-pack` and `--sign-identity` require host `macos`",
+            "`--dmg`, `--notary-profile` and `--export-host-pack` require host `macos`",
         )
         .lost("No build was started.")
         .expected("`exact build macos --release [--dmg] [--sign-identity <identity>]`")]);

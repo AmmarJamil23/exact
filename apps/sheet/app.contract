@@ -147,7 +147,7 @@ component SheetApp:
             text sheet.error testId="error" color="light-dark(#a33025, #ffafa9)"
           else:
             row height=36 align-items="center" gap=12 flex-shrink=0 background-color="light-dark(#ffffff, #283447)" border-radius=5 padding-left=12:
-              box width=42 height=28 border-radius=4 justify-content="center" align-items="center" tabindex=0 testId="selection" aria-label=`Cell ${active.address}, ${active.value}`:
+              box display="flex" width=52 height=28 border-radius=4 justify-content="center" align-items="center" tabindex=0 testId="selection" aria-label=`Cell ${active.address}, ${active.value}`:
                 text active.address color="light-dark(#244996, #b3d1ff)" font-size=16 font-weight=700 testId="address"
               text active.source color="light-dark(#203956, #deecff)" font-size=15 flex=1 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="expression"
               text active.value color="light-dark(#244996, #b3d1ff)" font-weight=600 max-width="35%" padding-right=12 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="result"

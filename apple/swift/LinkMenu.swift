@@ -57,7 +57,7 @@ final class LinkMenu: UIContextMenuInteraction {
         return
       }
       // A repeated aim may succeed without changing any row.
-      host.runPosted(shown: true) { [weak host] delivered in
+      host.runPosted(shown: true, immediately: host.canResolveMenuNow) { [weak host] delivered in
         guard delivered, let host, let applied = host.snapshot, valid(applied) else {
           complete([])
           return
@@ -67,6 +67,18 @@ final class LinkMenu: UIContextMenuInteraction {
     }
     let preview = PreviewID { [weak self] link, scene in link === self && valid(scene) }
     return (preview, provider)
+  }
+
+  // A deferred placeholder changes the size of the menu during the lift.
+  // Only use one while a previous input is still in flight.
+  static func menu(_ host: SessionView, _ provider: @escaping Provider) -> UIMenu? {
+    guard host.canResolveMenuNow else {
+      let deferred = UIDeferredMenuElement { complete in provider(complete) }
+      return UIMenu(children: [deferred])
+    }
+    var items: [UIMenuElement] = []
+    provider { items = $0 }
+    return items.isEmpty ? nil : UIMenu(children: items)
   }
 
   private func source(_ host: SessionView) -> ExactSceneNode? {
@@ -96,6 +108,14 @@ func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) 
 }
 
 extension SessionView: UIContextMenuInteractionDelegate {
+  fileprivate var canResolveMenuNow: Bool {
+    #if FIELD
+      postedRuns == 0
+    #else
+      true
+    #endif
+  }
+
   func contextMenuInteraction(
     _ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
     highlightPreviewForItemWithIdentifier identifier: NSCopying
@@ -115,9 +135,10 @@ extension SessionView: UIContextMenuInteractionDelegate {
     guard let link = interaction as? LinkMenu, let opening = link.opening(self) else {
       return nil
     }
-    return UIContextMenuConfiguration(identifier: opening.id, previewProvider: nil) { _ in
-      let deferred = UIDeferredMenuElement.uncached { complete in opening.provider(complete) }
-      return UIMenu(children: [deferred])
+    return UIContextMenuConfiguration(identifier: opening.id, previewProvider: nil) {
+      [weak self] _ in
+      guard let self else { return nil }
+      return LinkMenu.menu(self, opening.provider)
     }
   }
 }

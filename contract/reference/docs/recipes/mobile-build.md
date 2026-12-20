@@ -35,7 +35,9 @@ supply a local unpacked host pack.
 exact build ios --sdk device --unsigned --json
 ```
 
-The default SDK is `device`. Pass `--unsigned` and
+The default SDK is `device`. Use `--unsigned` for an external signer.
+On macOS, replace it with `--sign-identity <fingerprint>` and
+`--provisioning-profile <path>` to
 [sign a copy with your development profile](../../../../modules/AUTHORING.md#sign-a-development-build-for-your-iphone).
 The output includes the app, `entitlements.plist` and the full entitlement
 template and nested code list in `product.json`.
