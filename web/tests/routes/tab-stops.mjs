@@ -62,6 +62,8 @@ const recovery = {
   async 'tab removed then neighbour disabled'(p) {
     await focus(p,'one');
     await key(p,'ArrowRight','two');
+    // A background tab can change activeElement without dispatching focusin.
+    await p.evaluate("document.addEventListener('focusin',e=>e.stopPropagation(),{capture:true,once:true})");
     await key(p,'Enter','three');
     assert.equal(await p.evaluate(node('two')),null);
     await stop(p,'tablist','three');

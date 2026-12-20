@@ -35,8 +35,8 @@ function update(p){
         const index=n===stop?0:-1;
         if(n.tabIndex!==index)n.tabIndex=index;
     }
-    if(lost)focused=null;
     if(take)stop?.focus();
+    if(lost)focused=doc.activeElement;
 }
 root.addEventListener('focusin',e=>{
     focused=e.target;
