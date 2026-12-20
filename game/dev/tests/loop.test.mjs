@@ -376,7 +376,7 @@ window.game = open(document.querySelector('canvas')).then(game => {
       ['web/extra.js', 'text/javascript', 'window.loaded = 1;'],
     ];
     const names = files.map(([name]) => name);
-    writeFileSync(join(game.dir, 'page.mjs'), `export default { html: 'web/index.html', files: ${JSON.stringify(names)} };`);
+    writeFileSync(join(game.dir, 'page.mjs'), `export default { html: './web/index.html', files: ${JSON.stringify(names)} };`);
     for (const dir of [game.dir, dist]) {
       mkdirSync(join(dir, 'web'), { recursive: true });
       for (const [name, , body] of files) writeFileSync(join(dir, name), body);

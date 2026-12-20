@@ -138,6 +138,8 @@ try {
       await waiting.waitForFunction(() => window.__exactReload?.activeGen() === 1);
       assert.equal(await waiting.title(), 'Ready', 'the repaired entry must replace the fallback page');
       await waiting.setViewportSize({ width: 680, height: 500 });
+      // Read the composited layout after the browser delivers the resize.
+      await waiting.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
       const boxes = await waiting.locator('canvas').evaluateAll(canvases => canvases.map(c => {
         const { x, y, width, height } = c.getBoundingClientRect();
         return [x, y, width, height];
@@ -730,6 +732,10 @@ try {
   // A centered game can stop growing before the enclosing page does.
   await hud.evaluate(async () => {
     document.body.style.width = '960px';
+    const style = document.createElement('style');
+    style.id = 'game-css';
+    style.textContent = 'canvas { margin-left:40px; max-width:640px }';
+    document.head.append(style);
     const canvas = document.querySelector('canvas');
     canvas.style.cssText = 'width:100%;max-width:640px;height:360px;margin:auto';
     const { open } = await import('./host.mjs');
@@ -746,6 +752,7 @@ try {
   }
   await hud.evaluate(() => {
     window.__exactReload.close();
+    document.getElementById('game-css').remove();
     document.body.style.transform = '';
     document.querySelector('canvas').removeAttribute('style');
   });

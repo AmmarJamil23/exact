@@ -606,12 +606,11 @@ export function startWebReloadServer({
   const streams = new Set();
   let page, pageDigest;
   const gensRoot = join(cacheRoot, 'gen');
-  const devRoot = import.meta.dir;
   const webRoot = resolve(import.meta.dir, '../web');
   const engineRoot = resolve(import.meta.dir, '../..');
   const modules = new Map([
-    ['/dev/web-shell.mjs', join(devRoot, 'web-shell.mjs')],
-    ['/dev/web-worker.mjs', join(devRoot, 'web-worker.mjs')],
+    ['/dev/web-shell.mjs', join(import.meta.dir, 'web-shell.mjs')],
+    ['/dev/web-worker.mjs', join(import.meta.dir, 'web-worker.mjs')],
     ['/dev/wire.mjs', join(webRoot, 'wire.mjs')],
     ['/dev/ring/ring.mjs', join(engineRoot, 'gpu/ring/ring.mjs')],
     ['/dev/ring/command-reader.mjs', join(engineRoot, 'gpu/ring/command-reader.mjs')],
@@ -776,7 +775,7 @@ export async function loadPageShellOptions(gameDir) {
   const desc = (await import(`${pathToFileURL(pageFile).href}?t=${Date.now()}`)).default ?? {};
   const keyMap = desc.keys && typeof desc.keys === 'object' ? desc.keys : {};
   const defaultArgs = typeof desc.start === 'function' ? desc.start({}) : desc.defaultArgs;
-  return { descriptor, keyMap, defaultArgs, files: desc.files, htmlFile: desc.html };
+  return { descriptor, keyMap, defaultArgs, files: desc.files, htmlFile: desc.html?.replace(/^(?:\.\/)+/, '') };
 }
 
 // Coalesce edits while the compilers share one snapshot. Publish the Wasm and schema together.

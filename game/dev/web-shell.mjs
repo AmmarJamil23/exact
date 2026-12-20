@@ -190,10 +190,9 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     const view = active;
     if (!view) return;
     // Layout coordinates stay local even if the page scales the entire game.
-    const { offsetTop, offsetLeft, offsetWidth, offsetHeight } = authorCanvas;
-    view.canvas.style.inset = `${offsetTop}px auto auto ${offsetLeft}px`;
-    view.canvas.style.width = offsetWidth + 'px';
-    view.canvas.style.height = offsetHeight + 'px';
+    view.canvas.style.inset = `${authorCanvas.offsetTop}px auto auto ${authorCanvas.offsetLeft}px`;
+    view.canvas.style.width = authorCanvas.offsetWidth + 'px';
+    view.canvas.style.height = authorCanvas.offsetHeight + 'px';
     const { width, height } = authorCanvas.getBoundingClientRect();
     const size = { width, height, scale: scale() };
     if (hold || view.resizing || !width || !height || JSON.stringify(size) === JSON.stringify(view.size)) return;
@@ -301,6 +300,7 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     const { gen, wasmUrl, schemaUrl } = genInfo;
     const canvas = document.createElement('canvas');
     canvas.dataset.exactReloadGen = String(gen);
+    canvas.style.all = 'initial';
     canvas.style.position = 'absolute';
     canvas.style.pointerEvents = 'none';
     canvas.style.visibility = 'hidden';
