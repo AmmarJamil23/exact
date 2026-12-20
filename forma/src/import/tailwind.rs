@@ -340,8 +340,7 @@ fn import_with_unbounded(
     }
     for (seq, block) in blocks.into_iter().enumerate() {
         let label = block.context.join(" ");
-        let at_theme = block.context.iter().position(|p| p.starts_with("@theme"));
-        if let Some(i) = at_theme {
+        if let Some(i) = block.context.iter().position(|p| super::is_theme(p)) {
             first_theme.get_or_insert(seq);
             let options: Vec<&str> = block.context[i].split_whitespace().skip(1).collect();
             // `@theme` holds custom properties and keyframes; a rule inside
@@ -495,16 +494,9 @@ fn import_with_unbounded(
         }
     }
     let keys: Vec<(String, usize)> = slots.into_iter().flatten().collect();
-    for (k, why) in &gone {
-        let e = &theme[*k];
-        report(
-            &mut unmapped,
-            &e.block,
-            &e.name,
-            &e.value,
-            why.clone(),
-            None,
-        );
+    for (k, why) in gone {
+        let e = &theme[k];
+        report(&mut unmapped, &e.block, &e.name, &e.value, why, None);
     }
     let inline: HashSet<String> = keys
         .iter()

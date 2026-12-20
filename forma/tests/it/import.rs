@@ -663,8 +663,10 @@ fn tailwind_cascades_roots_defaults_inline_dependents_and_custom_variants() {
     use exact_forma::import::tailwind;
     let css = r#"
 @custom-variant dark (@media print);
+@theme-preview {}
 :root { --color-early: blue; }
 @theme { --color-early: red; --color-a: red; --ink: #343434; --color-b: var(--ink); }
+@themes { --color-early: green; }
 :root { --color-a: blue; }
 @theme { --color-c: red; }
 @theme default { --color-c: initial; --color-c: blue; }

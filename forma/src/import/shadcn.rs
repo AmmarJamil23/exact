@@ -178,11 +178,7 @@ fn import_unbounded(
         report(&mut unmapped, "(not read)", &d.prelude, "", why, None);
     }
     for block in blocks {
-        if let Some(i) = block
-            .context
-            .iter()
-            .position(|p| p.split_whitespace().next() == Some("@theme"))
-        {
+        if let Some(i) = block.context.iter().position(|p| super::is_theme(p)) {
             let label = block.context.join(" ");
             let options: Vec<&str> = block.context[i].split_whitespace().skip(1).collect();
             let nested = block.context.len() > i + 1;
