@@ -83,7 +83,7 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
     ] {
         metadata.push_str(&string_entry(key, value));
     }
-    let start_url = xml_escape(&config.start_url);
+    let start_url = string_entry("ExactStartURL", &config.start_url);
     let flag = |key: &str, enabled: bool, pad: &str| {
         if enabled {
             format!("{pad}<key>{key}</key>\n{pad}<true/>\n")
@@ -150,11 +150,8 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
         String::new()
     } else {
         let mut schemes = String::new();
-        for scheme in &config.url_schemes {
-            schemes.push_str(&format!(
-                "        <string>{}</string>\n",
-                xml_escape(scheme)
-            ));
+        for scheme in config.url_schemes.iter().map(|s| xml_escape(s)) {
+            schemes.push_str(&format!("        <string>{scheme}</string>\n"));
         }
         let id = xml_escape(&config.bundle_id);
         format!("  <key>CFBundleURLTypes</key>\n  <array>\n    <dict>\n      <key>CFBundleURLName</key>\n      <string>{id}</string>\n      <key>CFBundleURLSchemes</key>\n      <array>\n{schemes}      </array>\n    </dict>\n  </array>\n")
@@ -168,9 +165,7 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
   <true/>
   <key>NSPrincipalClass</key>
   <string>NSApplication</string>
-{accessory}{dock}{otp}{fonts}{workspace}{url_types}{menus}  <key>ExactStartURL</key>
-  <string>{start_url}</string>
-  <key>ExactWindow</key>
+{accessory}{dock}{otp}{fonts}{workspace}{url_types}{menus}{start_url}  <key>ExactWindow</key>
   <dict>
 {keep}{compact}{sizes}  </dict>
 </dict>
