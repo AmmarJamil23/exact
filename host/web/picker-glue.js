@@ -251,7 +251,7 @@ globalThis.exact.picker = function install(host) {
       console.warn('exact: picked files are not stored', String(error));
       store = null;
     });
-    if (store) await store.putBlobs(entries);
+    if (store) await store.putBlobs(entries, undefined, dir);
     else for (const { path, blob } of entries) picked.set(path, { blob, version: blob });
     return lines.join('\n');
   }

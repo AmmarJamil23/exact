@@ -143,6 +143,13 @@ function directory(records, path) {
   if (value.kind !== 'directory') throw failure(`not a directory: ${path}`, 'ENOTDIR');
   return value;
 }
+function ensureDirectory(records, changes, path) {
+  if (records.has(path)) directory(records, path);
+  else {
+    changes.put({ path, kind: 'directory', modifiedMs: now() });
+    changes.touch(parentOf(path));
+  }
+}
 function file(records, path) {
   const value = entry(records, path);
   if (value.kind !== 'file' && value.kind !== 'sqlite-opfs') throw failure('operation needs a regular file', 'EISDIR');
@@ -391,7 +398,7 @@ export function createFileStore(appId, timers = ownTimers) {
   // WebKit private/ephemeral browsing refuses storing Blob/File objects in
   // IndexedDB; fall back to ArrayBuffer bytes while preserving MIME type (#2960).
   let noBlobs = false;
-  async function putBlobs(entries, refusal = () => undefined) {
+  async function putBlobs(entries, refusal = () => undefined, pickDir) {
     entries = entries.map(({ path, blob }) => {
       path = normalizePath(path);
       requireBelowRoot(path);
@@ -399,12 +406,15 @@ export function createFileStore(appId, timers = ownTimers) {
     });
     if (!entries.length) return;
     const keys = entries.flatMap(({ path }) => [path, parentOf(path)]);
+    if (pickDir) keys.push(pickDir, parentOf(pickDir));
     const discard = entries.map(entry => entry.path);
     const writeItems = items => {
       let refusedByCaller = false;
       return run(true, (records, changes) => {
         const refused = refusal();
         if (refused) { refusedByCaller = true; throw refused; }
+        // Another page's first pick can clear the folder after the picker prepared it.
+        if (pickDir) ensureDirectory(records, changes, pickDir);
         const put = ({ path, contents, type, blob }) => {
           directory(records, parentOf(path));
           const previous = records.has(path) && file(records, path);
@@ -548,23 +558,14 @@ export function createFileStore(appId, timers = ownTimers) {
     },
     async mkdir(path) {
       path = normalizePath(path);
-      const ancestors = [path];
-      while (!rootPaths.includes(ancestors[ancestors.length - 1])) {
-        ancestors.push(parentOf(ancestors[ancestors.length - 1]));
+      const ancestors = [];
+      while (!rootPaths.includes(path)) {
+        ancestors.push(path);
+        path = parentOf(path);
       }
       return run(true, (records, changes) => {
-        const parts = path.slice(5).split('/');
-        let current = `app:/${parts.shift()}`;
-        for (const part of parts) {
-          const parent = current;
-          current += `/${part}`;
-          if (records.has(current)) directory(records, current);
-          else {
-            changes.put({ path: current, kind: 'directory', modifiedMs: now() });
-            changes.touch(parent);
-          }
-        }
-      }, ancestors);
+        for (const dir of ancestors.reverse()) ensureDirectory(records, changes, dir);
+      }, [path, ...ancestors]);
     },
     async rm(path) {
       path = normalizePath(path);

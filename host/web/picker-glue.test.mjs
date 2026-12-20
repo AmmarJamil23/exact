@@ -128,7 +128,16 @@ for (const storage of ['available', 'absent', 'refused', 'unopened', 'unprepared
           // Recreate without an intervening URL lookup, so deletion cannot clear the cache.
           await store.rm(dir); // Another tab can clear the folder before or during path assignment.
           host.pickedPath = async () => { await store.rm(dir); return path; };
+          // Another connection clears the folder after mkdir commits, before the files are stored.
+          const put = IDBObjectStore.prototype.put;
+          let cleanup;
+          IDBObjectStore.prototype.put = function (value) {
+            IDBObjectStore.prototype.put = put;
+            cleanup = store.rm(dir);
+            return put.call(this, value);
+          };
           await picker.answer(9, [{ name: 'notes.txt', bytes: btoa('recreate') }]);
+          await cleanup;
           const recreated = await picker.appURL(path);
           result.updatedRetired = await retirement(updated);
           result.recreated = await readURL(recreated);
