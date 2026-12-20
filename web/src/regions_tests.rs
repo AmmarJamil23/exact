@@ -2,6 +2,13 @@ use exact_plan::{asm::Asm, Code, EventKind, Opcode, Stdlib};
 use std::{fs, process::Command};
 
 #[test]
+fn route_rows_keep_the_fallback_flag_and_escape_inline_scripts() {
+    let pattern = crate::routes::codec::pattern_literals("/%3C%2Fscript%3E/:id");
+    let encoded = super::quote_rows(&[["missing".into(), serde_json::json!(pattern), true.into()]]);
+    assert_eq!(encoded, r#"[["missing",["","\u003c/script>",null],true]]"#);
+}
+
+#[test]
 fn cold_timers_use_the_full_route_table_for_parameter_positions() {
     let source = r#"routes nav
   home "/" render=build

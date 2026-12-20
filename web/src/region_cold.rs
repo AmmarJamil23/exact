@@ -112,8 +112,9 @@ impl ColdScript {
         let press = press.map_or_else(String::new, |path| {
             format!("const {PRESS}={};", resource::quote(path))
         });
+        // An inline timer can patch the body while a trailing map is still being parsed.
+        map.attach(import_map, file, activation.start);
         if self.module_url {
-            map.attach(import_map, file, activation.start);
             let verified = verified(shared_url.expect("A shared cold boot needs its URL module"));
             let load =
                 format!("{verified}.then(regionModules=>{{const {{{URL_BINDINGS}}}=regionModules;");
@@ -143,9 +144,7 @@ impl ColdScript {
             self.code
                 .replace_range(..OPEN.len(), &format!("{open}{press}"));
             self.code.push_str("})();</script>");
-            let start = activation.start + self.code.len();
-            map.attach(import_map, file, start);
-            html.splice(activation, self.code.bytes().chain(map.markup.bytes()));
+            html.splice(activation, map.markup.bytes().chain(self.code.bytes()));
         }
     }
 }
@@ -186,7 +185,7 @@ pub(super) fn attach_stack(
     }
 
     code.push_str("regionState.stack=[routeTop()];");
-    let parents = ancestors(plan, index);
+    let parents: Vec<_> = ancestors(plan, index).collect();
     let contexts = tab_contexts(plan);
     if contexts {
         code.push_str("if(d.ctx)regionState.stack.unshift([0,d.ctx.row.name,d.ctx.url,'',regionState.stack[0][4].map(()=>''),'']);else{");
@@ -220,21 +219,17 @@ pub(super) fn attach_stack(
     Ok(())
 }
 
-fn ancestors(plan: &Plan, index: usize) -> Vec<usize> {
-    let row = &plan.routes[index];
-    let mut next = if row.notfound {
-        plan.routes
-            .iter()
-            .position(|r| !r.notfound && r.parent.is_none())
-    } else {
-        row.parent.map(|id| id.0 as usize)
-    };
-    let mut chain = Vec::new();
-    while let Some(i) = next {
-        chain.push(i);
-        next = plan.routes[i].parent.map(|id| id.0 as usize);
-    }
-    chain
+pub(super) fn ancestors<'p>(plan: &'p Plan<'p>, index: usize) -> impl Iterator<Item = usize> + 'p {
+    let parent = crate::routes::stack_parent(plan);
+    std::iter::successors(Some(index), move |&at| {
+        let row = &plan.routes[at];
+        if row.notfound {
+            crate::routes::first_root(plan)
+        } else {
+            parent(row).map(|id| id as usize)
+        }
+    })
+    .skip(1)
 }
 
 fn captured(plan: &Plan, index: usize) -> bool {
@@ -258,10 +253,11 @@ pub(super) fn capture(plan: &Plan) -> Result<String, String> {
     let mut script = format!("const scopeKey={};", resource::quote(&key));
     let tabs = expanded(plan);
     if tabs {
+        let parent = crate::routes::stack_parent(plan);
         let roots: Vec<_> = plan
             .routes
             .iter()
-            .filter(|r| !r.notfound && r.parent.is_none())
+            .filter(|r| !r.notfound && parent(r).is_none())
             .map(|r| {
                 (
                     plan.str(r.name),
@@ -422,7 +418,7 @@ pub(super) fn dynamic(
         local
             && !module_url
             && !tab_contexts(plan)
-            && !ancestors(plan, i).iter().any(|&a| captured(plan, a))
+            && !ancestors(plan, i).any(|a| captured(plan, a))
     });
     #[cfg(test)]
     let local_url = local_url.filter(|_| !plan.facts.publication_work.inline_timer_tables);

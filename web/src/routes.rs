@@ -311,6 +311,10 @@ pub(crate) fn has_pattern_shell(plan: &Plan) -> bool {
     })
 }
 
+fn scalar_router(plan: &Plan) -> bool {
+    scalar_session(plan) || crate::static_pages::is_scalar_session(plan)
+}
+
 pub(crate) fn enabled(plan: &Plan) -> bool {
     plan.router.is_some()
         && (has_navigate_handler(plan)
@@ -322,8 +326,7 @@ pub(crate) fn enabled(plan: &Plan) -> bool {
             || has_pattern_shell(plan)
             || !plan.query_params.is_empty()
             || crate::url_inputs::needed(plan)
-            || scalar_session(plan)
-            || crate::static_pages::is_scalar_session(plan))
+            || scalar_router(plan))
 }
 type DocumentResult =
     Result<(Vec<(String, String)>, Vec<u8>, BTreeSet<String>), Box<exact_diag::Diagnostic>>;
@@ -560,8 +563,7 @@ pub(crate) fn varies(plan: &Plan, sample: &str) -> bool {
 pub(crate) fn stateful(plan: &Plan) -> bool {
     !plan.resource_pages.is_empty()
         || (input(plan) && enabled(plan) || crate::resource::sources::platforms(plan))
-        || scalar_session(plan)
-        || crate::static_pages::is_scalar_session(plan)
+        || scalar_router(plan)
         || crate::admission::live(plan)
         || joined(plan)
         || crate::drawing::Drawings::any_surface(plan)
@@ -621,39 +623,23 @@ pub(crate) fn admit(plan: &Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
     }
     Ok(())
 }
-/// The plan a routed release writes its rows from, and the handlers it lowered. Input is
-/// installed by the DOM node; the event wrapper supplies its scalar.
+/// The short event wrapper reads text. Keep the native reader for controls
+/// that supply a checked state, number, or selection (LLP 1172.011.000).
 pub(crate) fn lowered_inputs(plan: &Plan, development: bool) -> BTreeSet<usize> {
-    let mut route_inputs = BTreeSet::new();
-    if !development && expanded(plan) && plan.mutations.is_empty() {
-        let cold_handlers = plan.facts.cold_region.as_ref().map(|_| {
-            plan.nodes
-                .iter()
-                .filter(|node| crate::regions::included(plan, node.parent, node.arm))
-                .flat_map(|node| node.handlers.iter().map(|id| id.0 as usize))
-                .collect::<BTreeSet<_>>()
-        });
-        let ordinary = crate::control::admission::outside(plan);
-        let mut excluded = std::collections::HashSet::new();
-        for n in plan.nodes.iter() {
-            if n.handlers.len > 1
-                || !ordinary && n.node_type == exact_kernel_style::NodeType::Control as u8
-            {
-                for h in n.handlers.iter() {
-                    excluded.insert(h.0 as usize);
-                }
-            }
-        }
-        for (i, h) in plan.handlers.iter().enumerate() {
-            if h.event == exact_plan::EventKind::Input
-                && cold_handlers.as_ref().is_none_or(|ids| ids.contains(&i))
-                && !excluded.contains(&i)
-            {
-                route_inputs.insert(i);
-            }
-        }
+    if development || !expanded(plan) || !plan.mutations.is_empty() {
+        return BTreeSet::new();
     }
-    route_inputs
+    plan.nodes
+        .iter()
+        .filter(|node| {
+            node.handlers.len == 1
+                && node.node_type != exact_kernel_style::NodeType::Control as u8
+                && (plan.facts.cold_region.is_none()
+                    || crate::regions::included(plan, node.parent, node.arm))
+        })
+        .flat_map(|node| node.handlers.iter().map(|id| id.0 as usize))
+        .filter(|&i| plan.handlers[i].event == exact_plan::EventKind::Input)
+        .collect()
 }
 const ROUTE_ANCESTOR: &str = include_str!("route-ancestor.js");
 pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Result<(), String> {
@@ -666,10 +652,7 @@ pub(crate) fn script(plan: &Plan, page: &mut Page, census: &mut Census) -> Resul
         #[cfg(test)]
         census.observe_routes(&mut selected);
         crate::control::admission::hand(plan, &selected);
-        if scalar_session(plan)
-            || crate::static_pages::is_scalar_session(plan)
-            || requests::has_refresh(plan)
-        {
+        if scalar_router(plan) || requests::has_refresh(plan) {
             selected.facts.transactional.get_or_init(|| true);
         }
         plan.facts
@@ -870,7 +853,7 @@ pub(crate) fn expanded(plan: &Plan) -> bool {
         || multiple_roots(plan)
         || crate::route_scroll::back_or_select(plan)
 }
-fn first_root(plan: &Plan) -> Option<usize> {
+pub(crate) fn first_root(plan: &Plan) -> Option<usize> {
     let root = plan.routes.iter().position(|r| r.tab).unwrap_or(0);
     plan.routes.get(root).filter(|r| !r.notfound).map(|_| root)
 }
@@ -907,7 +890,7 @@ const PLAIN_HEADING: &[(&str, &str)] = &[
 ];
 
 // A top-level destination opens above the first tab, implicit when none is declared.
-fn stack_parent(plan: &Plan) -> impl Fn(&exact_plan::RoutesRow) -> Option<u32> {
+pub(crate) fn stack_parent(plan: &Plan) -> impl Fn(&exact_plan::RoutesRow) -> Option<u32> {
     let root = first_root(plan).map(|i| (plan.routes[i].name, i as u32));
     move |r| {
         let implicit = root.filter(|&(name, _)| !r.tab && !r.notfound && r.name != name);

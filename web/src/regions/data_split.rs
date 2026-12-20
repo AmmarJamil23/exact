@@ -1,17 +1,8 @@
-//! The data split (LLP 1191 D2.3): the documents of a routed app that sends data, or reads data
-//! its route addresses (`data_eligible`), share content-addressed modules in place of each
-//! carrying its whole activation inline.
-//!
-//! A document keeps an import map and a small inline boot where its activation was. The boot
-//! fetches the shared runtime module and the modules of its document's routes at once, holds
-//! the presses that arrive before activation, and leaves typing to the fields, whose text the
-//! activation adopts (LLP 1177.022 I2). The runtime names each route's module first (`const
-//! regionPaths=`, as a continuation does, so the host checks it the same way), runs the
-//! document's, and delivers the held presses in order, once, to the controls still present.
-//! A navigation fetches any missing views of its route, including shared views
-//! (`data_arms`). Every module is authenticated by the import map's integrity
-//! before it runs (I8). A failed fetch refuses the presses held for it, and the next press
-//! fetches again (I1).
+//! Routed documents share authenticated modules (LLP 1191 D2.3).
+//! The inline boot loads the runtime and opening views together. A navigation
+//! fetches missing views on first use. Each import is checked against the map.
+//! A failed fetch refuses held presses and the next press retries (LLP 1177.022).
+//! Like a continuation, the runtime starts with the manifest so the host can verify it.
 use super::{chunk, cold, data_arms::GROUP, Files};
 use crate::{census::Census, plan::Plan, resource};
 use std::collections::BTreeMap;
@@ -20,16 +11,11 @@ use std::ops::Range;
 /// The end of an inline activation; its opening is `crate::expr::SCRIPT_START`.
 const SCRIPT_END: &str = "})();</script>";
 
-/// The shared runtime's loader: everything after the route manifest and the shared library.
-/// `regionModule` fetches a route's module once, sharing a pending fetch and forgetting a
-/// failed one so a later need fetches again. The loader opens the document's routes, and the
-/// routes of the visit history restores, then runs the first, handing it the library. The
-/// import map, already applied, and the launch script, which the activation reads through its
-/// root, leave the document first, so the activation adopts the cold markup, and the text
-/// typed into it, as the root's only content. Edits and presses keep their order: the first held
-/// press gets back the values its fields held when it was pressed, a later one only the edits made
-/// since the press before it, and after the last a field edited since gets what it holds now, each
-/// change delivered as the input it was. Any other field keeps what the presses left in it.
+/// Share pending module loads and forget failures. Open the routes in the document
+/// and restored history. Remove the launch scripts before adopting the cold markup.
+/// Between held presses, restore only values edited since the previous press so
+/// later snapshots cannot undo a write. A checkbox toggles during the replayed
+/// click. Its checked state during capture is provisional and must not be replayed.
 fn runtime(
     library: Option<&str>,
     mouse: bool,
@@ -70,11 +56,11 @@ fn runtime(
             "if(Object.hasOwn(regionPaths,e?.[1])&&!routes.includes(e[1]))routes.push(e[1]);",
             "{restore}return regionOpening??=Promise.all(routes.map(regionModule)).then({wait}([m])=>{{",
             "const r=regionScript.parentElement,held=door.held,map=regionScript.previousElementSibling{before}",
-            "now=door.values(),put=(values,was)=>{{for(const[i,[n,value,checked]]of values.entries())",
-            "if(n.isConnected&&(n.value!==value||n.checked!==checked)&&!(was?.[i]?.[1]===value&&was[i][2]===checked)){{",
-            "n.value=value;n.checked=checked;",
+            "now=door.values(),put=(values,was)=>{{for(const[i,[n,value,edited]]of values.entries())",
+            "if(n.isConnected&&n.value!==value&&(edited||was?.[i]?.[1]!==value)){{",
+            "n.value=value;",
             "for(const type of['input','change'])n.dispatchEvent(new Event(type,{{bubbles:true}}));}}}};",
-            "r.removeEventListener('click',door,true);door.held=null;",
+            "for(const type of['click','input'])r.removeEventListener(type,door,true);door.held=null;",
             "{after}",
             "let last;for(const[n,values{event}]of held){{put(values,last);last=values;if(n.isConnected&&r.contains(n){enabled})n.{click};}}",
             "if(last)put(now,last);}},error=>{{regionOpening=null;throw error;}});}}"
@@ -127,10 +113,8 @@ pub(crate) fn tab_panel_active_expr(
     ))
 }
 
-/// The inline boot, around the runtime's address and the document's routes, each with its
-/// module, the document's own first. It fetches them all at once. A press on a link navigates
-/// natively; any other press is held for the activation with the values its fields held when
-/// it was pressed, and a failed fetch refuses the presses held until then.
+/// Native links navigate immediately. An input after a held press can restore
+/// the very text that press will clear, so comparing snapshots alone loses it.
 fn boot(runtime: &str, routes: &[(&str, &str)], mouse: bool) -> String {
     let imports: String = routes
         .iter()
@@ -142,11 +126,12 @@ fn boot(runtime: &str, routes: &[(&str, &str)], mouse: bool) -> String {
             "<script>{{const s=document.currentScript,r=s.parentElement,",
             "open=()=>Promise.all([import({runtime}){imports}]).then(([m])=>m.default(s,{names},d))",
             ".catch(e=>{{d.held?.splice(0);console.error(e)}}),",
-            "d=e=>{{if(e.target.closest('a[href]'))return;",
+            "edits=new WeakSet(),d=e=>{{if(e.type==='input')return edits.add(e.target);",
+            "if(e.target.closest('a[href]'))return;",
             "e.preventDefault();e.stopImmediatePropagation();d.held.push([e.target,d.values(){event}]);open();}};",
             "d.values=()=>Array.from(r.querySelectorAll('input:not([type=file]),select,textarea'),",
-            "n=>[n,n.value,n.checked]);",
-            "d.held=[];r.addEventListener('click',d,true);open();}}",
+            "n=>[n,n.value,edits.delete(n)]);",
+            "d.held=[];for(const type of['click','input'])r.addEventListener(type,d,true);open();}}",
             "</script>"
         ),
         event = if mouse { ",e" } else { "" },
@@ -154,22 +139,6 @@ fn boot(runtime: &str, routes: &[(&str, &str)], mouse: bool) -> String {
         names = serde_json::to_string(&names).unwrap(),
         imports = imports,
     )
-}
-
-/// The routes a cold entry of `route` stands on, itself first: its parents, and the root under
-/// a not-found route, as the router opens it.
-fn chain<'p>(plan: &'p Plan, route: usize) -> Vec<&'p str> {
-    let row = &plan.routes[route];
-    let mut chain = vec![plan.str(row.name)];
-    let mut parent = match row.notfound {
-        true => (route != 0).then_some(0),
-        false => row.parent.map(|p| p.0 as usize),
-    };
-    while let Some(at) = parent {
-        chain.push(plan.str(plan.routes[at].name));
-        parent = plan.routes[at].parent.map(|p| p.0 as usize);
-    }
-    chain
 }
 
 /// Whether a routed app's documents share modules: the data rule admits it, and they serve
@@ -379,7 +348,8 @@ pub(crate) fn split(
         };
         // Its own module, and the module of each route below it that holds a view of its own.
         let mut routes: Vec<(&str, &str)> = vec![];
-        for name in chain(plan, index) {
+        for at in std::iter::once(index).chain(cold::ancestors(plan, index)) {
+            let name = plan.str(plan.routes[at].name);
             let Some(path) = templates.get(name) else {
                 continue;
             };

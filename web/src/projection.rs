@@ -34,6 +34,7 @@ pub(crate) struct Page {
     pub html: String,
     pub root_mode: String,
     pub host_head: String,
+    pub managed_preview: bool,
     pub app_head: String,
     pub activation: String,
     pub activation_view: Option<std::ops::Range<usize>>,
@@ -372,9 +373,7 @@ pub(crate) fn project_plan<'p>(
         && plan.router.is_some()
         && crate::routes::joined(plan);
     let split = crate::routes::split::active(plan, census);
-    if split {
-        page.covered = true;
-    }
+    page.covered = split;
     let row_markup = census.row_markup.clone();
     fn collect_ids(node: SsrNode<'_>, names: &mut Vec<String>) {
         if let Some(id) = node.props.str(PropId::Id) {
@@ -525,6 +524,10 @@ pub(crate) fn project_plan<'p>(
     page.html.push_str(&page.activation);
     page.control_needs = crate::control::needs(plan, map, context.app);
     page.animation_style = crate::keyframes::stylesheet(plan);
+    // A routed template can mount its first preview after the document loads.
+    if live && !context.census.content_height_frames.is_empty() {
+        props::part_rule(plan, "data-exact-frame-sizing", "content-height").map_err(unsupported)?;
+    }
     page.part_style = plan.facts.part_rules.borrow().iter().cloned().collect();
     if crate::commands::popovers(plan, false) {
         page.part_style
@@ -774,6 +777,7 @@ fn emit_checked(
         node.node_type
     };
     let (tag, namespace) = if crate::preview::managed(plan, &plan.node(site)) {
+        page.managed_preview = true;
         ("exact-preview", nodes::HTML)
     } else if let Some(custom_tag) = native_view {
         (custom_tag, nodes::HTML)
@@ -869,12 +873,9 @@ fn emit_checked(
     let (excluded, hoist) = if census.development {
         (std::collections::BTreeSet::new(), Hoist::None)
     } else {
-        crate::css_sheet::class_split(plan, site.0 as usize, tag, &census.pointer)
+        crate::css_sheet::class_split(plan, site.0 as usize, tag, census)
     };
-    // A static route has no activation that could remount a row in a different document.
-    let share = (census.native && census.css_sheet.enabled)
-        || crate::css_sheet::can_share_class(plan, site, census);
-    let split_prefix = share && hoist == Hoist::Prefix;
+    let split_prefix = hoist == Hoist::Prefix;
     let label = live
         .then(|| crate::resource::range_rows::plain_label(plan, site, tag))
         .flatten();
@@ -1281,7 +1282,7 @@ fn emit_checked(
             .push_str(&styles::html_css(&dyn_css, styles::HtmlCss::Attribute));
         page.html.push('"');
     } else if !css.is_empty() {
-        if share && hoist == Hoist::Site {
+        if hoist == Hoist::Site {
             page.html.push_str(&census.css_sheet.html_attr(&css));
         } else {
             let css = styles::html_css(&css, styles::HtmlCss::Attribute);

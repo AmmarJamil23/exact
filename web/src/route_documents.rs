@@ -16,7 +16,7 @@ pub(crate) struct Shared<'a> {
     pub(crate) all_tabs: &'a tab_keys::Selection,
     pub(crate) control_mode_css: &'a BTreeMap<(String, usize), String>,
     pub(crate) viewport_meta: &'a Result<String, Diagnostic>,
-    pub(crate) preview_head: &'a str,
+    pub(crate) previews: &'a preview::Previews,
     pub(crate) app_head: &'a str,
     pub(crate) fonts: &'a str,
     pub(crate) title: &'a str,
@@ -340,7 +340,7 @@ pub(crate) fn project(
         } else {
             String::new()
         };
-        page.host_head.push_str(shared.preview_head);
+        shared.previews.publish(&mut page, shared.routed);
         shared.app_head.clone_into(&mut page.app_head);
         let viewport_meta = shared.viewport_meta.as_ref().map_err(Clone::clone)?;
         if let Some(scripts) = &mut census.edit_scripts {

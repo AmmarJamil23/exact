@@ -838,15 +838,16 @@ component App
   });
 }, 60000);
 
-test('a deferred entry binds the captured ancestor at the requested address', async () => {
+test.each([['explicit', '    '], ['implicit', '  ']])(
+  'a deferred entry binds the captured ancestor at the requested address with %s root', async (kind, indent) => {
   const item = '  item "/items/:id" render=request';
-  const nested = contract.replace(item, '    group "/groups/:id" render=request\n    ' + item);
+  const nested = contract.replace(item, indent + 'group "/groups/:id" render=request\n' + indent + item);
   const address = '/items/caf%C3%A9?campaign=test#top';
   const browser = await suiteBrowser('chromium');
   let opening;
   try {
     for (const deferred of [false, true]) {
-      const {out, regions} = publishSite('ancestor-' + deferred, nested, true, false, deferred);
+      const {out, regions} = publishSite('ancestor-' + kind + deferred, nested, true, false, deferred);
       assert.equal(!!regions, deferred);
       await withPublicationHost(out, async origin => {
         const page = await browser.newPage();
@@ -1139,9 +1140,7 @@ for (const engine of Object.keys(engines)) {
   }, 60000);
 }
 
-// A chunk's specifier resolves only through the import map that follows the boot. A press
-// made before the document is parsed (here, while the map is held) imports nothing: the door
-// leaves it to the browser, which loads the destination document. With no map, nothing loads.
+// Until the document is parsed the browser handles the press as a document load.
 function streamed(served, held) {
   const html = readFileSync(join(served.out, 'index.html'), 'utf8');
   const at = html.indexOf('<script type="importmap">');

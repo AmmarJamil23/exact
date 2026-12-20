@@ -32,12 +32,12 @@
 "member-replace-release" = [9831]
 "member-request-dev" = [18170]
 "member-request-distinct-dev" = [18280]
-"member-request-distinct-release" = [1331, 240]
+"member-request-distinct-release" = [240, 1331]
 "member-request-extra-dev" = [18390]
-"member-request-extra-release" = [1314, 231]
+"member-request-extra-release" = [231, 1314]
 "member-request-group-dev" = [18159]
-"member-request-group-release" = [1325, 238]
-"member-request-release" = [1328, 245]
+"member-request-group-release" = [238, 1325]
+"member-request-release" = [245, 1328]
 "member-retire-resource-dev" = [18445]
 "member-retire-resource-release" = [10830]
 "member-retire-window-dev" = [294, 20529]
@@ -181,10 +181,11 @@
 "member-owned-version-8-release" = [10753]
 "member-replace-release" = [9945]
 # Keyed stack views keep their baked panes and the start document carries the region loader.
-"member-request-distinct-release" = [1353, 243] # The import map keeps its raw size; the continuation and the indexed press loader have new addresses, which Brotli cannot compress. The request door guard and its template address change Brotli size. The import map follows the boot as a second script: it maps the bare regions/ prefix and names each chunk's integrity. The map names the press loader the documents share.
-"member-request-extra-release" = [1350, 249] # The import map keeps its raw size; the continuation and the indexed press loader have new addresses, which Brotli cannot compress. The request door guard and its template address change Brotli size. The import map follows the boot as a second script: it maps the bare regions/ prefix and names each chunk's integrity. The map names the press loader the documents share.
-"member-request-group-release" = [1349, 238] # The request door guard and its template address change Brotli size. The import map follows the boot as a second script: it maps the bare regions/ prefix and names each chunk's integrity. The map names the press loader the documents share.
-"member-request-release" = [1355, 245] # The request door guard and its template address change Brotli size. The import map follows the boot as a second script: it maps the bare regions/ prefix and names each chunk's integrity. The map names the press loader the documents share.
+# The same scripts and limits in document order. The import map now precedes the boot.
+"member-request-distinct-release" = [243, 1353]
+"member-request-extra-release" = [249, 1350]
+"member-request-group-release" = [238, 1349]
+"member-request-release" = [245, 1355]
 "member-retire-resource-release" = [12050] # The script checks arguments in bytecode order and settles cancelled edits.
 "member-retire-window-release" = [294, 13896] # The script checks arguments in bytecode order and settles cancelled edits.
 # The routed script keeps ordered argument checks and cancelled composition settlement where selected.
