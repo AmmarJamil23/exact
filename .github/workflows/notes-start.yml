@@ -1,0 +1,54 @@
+# Lab branch only. Run both existing lifecycle tests on a real simulator.
+name: Check the Notes startup header
+on:
+  push:
+    branches: [review/field-readers-check]
+    paths: ['.github/notes-start/**', .github/workflows/notes-start.yml]
+permissions: {}
+jobs:
+  startup:
+    if: github.repository == 'expo/exact'
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      PRODUCT: 6706d9aaa8afcc6d24ff104a6f342dd07bcbeece
+      TOOLS: cb39b0c7d810c278dce5138f0128601729ff4c14
+      RECEIPTS: f6a11d03933b9a5a8fd6ba29d1057a4c210ce11f
+      SIM: f7e517039fdcca3dd191d35fd12da85ccfa25192
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - name: Load the test and product
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          for pin in "$TOOLS" "$RECEIPTS" "$SIM" "$PRODUCT" "$GITHUB_SHA"; do
+            git fetch -q origin "$pin"
+            test "$(git rev-parse FETCH_HEAD)" = "$pin"
+          done
+          d="$RUNNER_TEMP/startup"
+          mkdir "$d"
+          git archive "$GITHUB_SHA:.github/notes-start" | tar -xf - -C "$d"
+          git show "$RECEIPTS:.github/date-face/capture.py" >"$d/receipts.py"
+          git show "$SIM:.github/cold-visit/visit.py" >"$d/cold.py"
+          git show "$TOOLS:.github/window-checks/ts-tools.sh" >"$d/ts-tools.sh"
+          git checkout -q --detach "$PRODUCT"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.5
+      - name: Prepare the repo
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update \
+            --target wasm32-unknown-unknown --target aarch64-apple-ios-sim --component rustfmt
+          bash "$RUNNER_TEMP/startup/ts-tools.sh"
+          bun install --frozen-lockfile
+          cargo fetch --locked
+      - name: Test the progress type and the session lifecycle
+        run: python3 "$RUNNER_TEMP/startup/header.py" "$RUNNER_TEMP/result"
+      - name: Keep the compiler and simulator results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: verified-progress-type
+          path: ${{ runner.temp }}/result
+          if-no-files-found: error
