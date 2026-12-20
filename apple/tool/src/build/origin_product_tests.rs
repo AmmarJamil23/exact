@@ -15,7 +15,7 @@ fn origin_archives_have_distinct_directories_under_a_shared_target() {
         (false, true, Projected, "rust-origin-projected-timer"),
     ] {
         let actual =
-            origin_product::archive_directory(out, Some(target), probe, (collection, timer));
+            origin_product::archive_directory(out, Some(target), probe, (collection, timer), None);
         assert_eq!(actual, target.join(name));
     }
 }
@@ -667,11 +667,14 @@ fn origin_product_links_once_and_ordinary_products_keep_their_bytes() -> Result<
     let archive = origin_product::archive(
         out,
         catalogue::target(RELEASE.simulator),
-        "rust",
-        "shown",
+        ("rust-native", "shown"),
         (false, selected, false),
     )?;
     assert!(archive.is_file());
+    assert!(contains(
+        &ledger::product_link_map(&origin)?,
+        archive.as_os_str().as_encoded_bytes()
+    ));
     let seed = SeedDirectory::new("wrong-archive")?;
     let control = build_seed("notes", false, &seed.0, &|_| Ok(()))?;
     let revision = artifact(&control.executable)?.revision;

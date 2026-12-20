@@ -4,6 +4,7 @@ use super::*;
 use crate::selection::{OriginArchive, OriginCollection};
 
 pub(super) const RESOURCE: &str = "origin.plan";
+const PACKAGE: &str = "exact-apple-origin";
 const ARCHIVE: &str = "exact_apple_origin";
 pub(super) const START: &str = "_exact_apple_origin_start";
 
@@ -82,6 +83,33 @@ pub fn build_target_origin_archive_with_options(
     plan: &CoreArchivePlan,
 ) -> Result<(PathBuf, String, String)> {
     let selected = OriginArchive::for_envelope(envelope)?;
+    let account = plan.piece == "account-origin";
+    let (package, library) = if account {
+        ("exact-apple-account-origin", "exact_apple_account_origin")
+    } else {
+        (PACKAGE, ARCHIVE)
+    };
+    let command = target_command(out, plan, package, (false, selected, timer))?;
+    let archive_path = core_product::compile_archive(library, command)?;
+    if account {
+        return Ok((archive_path, String::new(), String::new()));
+    }
+    let ((reg_h, reg_swift), _) = crate::selection::swift_origin_registry(envelope)?;
+    let reg_swift = reg_swift
+        .replace("import UIKit\n", "import AppKit\n")
+        .replace(
+            "extension SessionView { func presentEntries() throws {} }\n",
+            "",
+        );
+    Ok((archive_path, reg_h, reg_swift))
+}
+
+fn target_command(
+    out: &Path,
+    plan: &CoreArchivePlan,
+    package: &str,
+    (probe, selected, timer): (bool, OriginArchive, bool),
+) -> Result<(std::process::Command, Vec<String>)> {
     let mut flags = Vec::new();
     catalogue_flags(&mut flags, &plan.catalogue, plan.images);
     if plan.literal_colours {
@@ -96,44 +124,23 @@ pub fn build_target_origin_archive_with_options(
     if plan.geometry_observers {
         flags.extend(["--cfg", "exact_geometry_observers"]);
     }
-    let dir_suffix = if flags.is_empty() && !plan.debug_info {
-        String::new()
-    } else {
-        format!(
-            "-{}{}{}{}{}{}",
-            plan.catalogue,
-            if plan.images { "-img" } else { "" },
-            if plan.literal_colours { "-lit" } else { "" },
-            if plan.appkit_host { "-mac" } else { "" },
-            if plan.geometry_observers {
-                "-geometry"
-            } else {
-                ""
-            },
-            if plan.debug_info { "-dbg" } else { "" }
-        )
-    };
+    let distinct = !flags.is_empty() || plan.debug_info;
     let private = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET").map(PathBuf::from);
-    let mut directory =
-        archive_directory(out, private.as_deref(), false, (selected.collection, timer));
-    if !dir_suffix.is_empty() {
-        let name = directory
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("rust-origin");
-        directory.set_file_name(format!("{name}{dir_suffix}"));
-    }
+    let directory = archive_directory(
+        out,
+        private.as_deref(),
+        probe,
+        (selected.collection, timer),
+        distinct.then_some(plan),
+    );
     let dir_str = directory
         .to_str()
         .ok_or("the origin output path is not UTF-8")?;
-    let account = plan.piece == "account-origin";
-    let (package, library) = if account {
-        ("exact-apple-account-origin", "exact_apple_account_origin")
-    } else {
-        ("exact-apple-origin", ARCHIVE)
-    };
     let mut args = rust_archive_in(&plan.target, dir_str, package);
-    if !account {
+    if package == PACKAGE {
+        if probe {
+            args.extend(strings(&["--features", "startup-probe"]));
+        }
         args.extend(strings(selected.collection.features()));
         if timer {
             args.extend(strings(&["--features", "timer"]));
@@ -151,18 +158,7 @@ pub fn build_target_origin_archive_with_options(
     if let Some(deploy) = &plan.deployment_target {
         cargo.env("MACOSX_DEPLOYMENT_TARGET", deploy);
     }
-    let archive_path = core_product::compile_archive(library, (cargo, args))?;
-    if account {
-        return Ok((archive_path, String::new(), String::new()));
-    }
-    let ((reg_h, reg_swift), _) = crate::selection::swift_origin_registry(envelope)?;
-    let reg_swift = reg_swift
-        .replace("import UIKit\n", "import AppKit\n")
-        .replace(
-            "extension SessionView { func presentEntries() throws {} }\n",
-            "",
-        );
-    Ok((archive_path, reg_h, reg_swift))
+    Ok((cargo, args))
 }
 
 /// The archive an origin product links: an account product's own unit in place of the
@@ -184,50 +180,40 @@ pub(super) fn product_archive(
             Some((catalogue, selected.paged_code)),
             development,
         ),
-        None => archive(out, target, catalogue, piece, (probe, selected, timer)),
+        None => archive(out, target, (catalogue, piece), (probe, selected, timer)),
     }
 }
 
 pub(super) fn archive(
     out: &Path,
     target: &str,
-    catalogue: &str,
-    piece: &str,
+    pair: (&str, &str),
     selection: (bool, OriginArchive, bool),
 ) -> Result<PathBuf> {
-    let command = command(out, target, (catalogue, piece), selection)?;
-    core_product::compile_archive(ARCHIVE, command)
+    core_product::compile_archive(ARCHIVE, command(out, target, pair, selection)?)
 }
 
 pub(super) fn command(
     out: &Path,
     target: &str,
     (catalogue, piece): (&str, &str),
-    (probe, selected, timer): (bool, OriginArchive, bool),
+    selection: (bool, OriginArchive, bool),
 ) -> Result<(std::process::Command, Vec<String>)> {
-    if !matches!((catalogue, piece), ("rust", "shown" | "inputs")) {
+    if !matches!(
+        (catalogue, piece),
+        ("rust" | "rust-native", "shown" | "inputs")
+    ) {
         return Err(format!(
-            "origin qualification needs the shown or inputs Rust archive, but this plan selects {catalogue}/{piece}"
+            "The local store cannot link {catalogue}/{piece}. Use shown or inputs from the rust or rust-native catalogue."
         )
         .into());
     }
-    let private = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET").map(PathBuf::from);
-    let directory = archive_directory(out, private.as_deref(), probe, (selected.collection, timer));
-    let directory = directory
-        .to_str()
-        .ok_or("the origin output path is not UTF-8")?;
-    let mut args = rust_archive_in(target, directory, "exact-apple-origin");
-    if probe {
-        args.extend(strings(&["--features", "startup-probe"]));
-    }
-    args.extend(strings(selected.collection.features()));
-    if timer {
-        args.extend(strings(&["--features", "timer"]));
-    }
-    args.push("--message-format=json-render-diagnostics".into());
-    let mut cargo = catalogue::device_cargo(&root(), Path::new(directory), &mut args)?;
-    select_code(&mut cargo, selected.paged_code);
-    Ok((cargo, args))
+    let plan = CoreArchivePlan {
+        target: target.into(),
+        catalogue: catalogue.into(),
+        ..Default::default()
+    };
+    target_command(out, &plan, PACKAGE, selection)
 }
 
 pub(super) fn archive_directory(
@@ -235,20 +221,32 @@ pub(super) fn archive_directory(
     private: Option<&Path>,
     probe: bool,
     (collection, timer): (OriginCollection, bool),
+    tagged_plan: Option<&CoreArchivePlan>,
 ) -> PathBuf {
-    let name = match collection {
+    let mut name = match collection {
         OriginCollection::Flat => "rust-origin",
         OriginCollection::Projected => "rust-origin-projected",
         OriginCollection::Notebook => "rust-origin-notebook",
+    }
+    .to_owned();
+    let mut tag = |enabled, suffix: &str| {
+        if enabled {
+            name.push('-');
+            name.push_str(suffix);
+        }
     };
-    let name = if timer {
-        format!("{name}-timer")
-    } else {
-        name.to_owned()
-    };
+    tag(timer, "timer");
+    tag(probe && private.is_some(), "probes");
+    if let Some(plan) = tagged_plan {
+        tag(true, &plan.catalogue);
+        tag(plan.images, "img");
+        tag(plan.literal_colours, "lit");
+        tag(plan.appkit_host, "mac");
+        tag(plan.geometry_observers, "geometry");
+        tag(plan.debug_info, "dbg");
+    }
     match private {
-        Some(private) if probe => private.join(format!("{name}-probes")),
-        Some(private) => private.join(name),
+        Some(root) => root.join(name),
         None if probe => product_directory("simulator-notebook-origin-probes").join(name),
         None => out.join(name),
     }
