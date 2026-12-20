@@ -1,0 +1,144 @@
+name: Compile the accent, row and paging checks
+on:
+  push:
+    branches: [checks/ios-controls-6a6d]
+    paths: ['.github/workflows/control-layout.yml']
+permissions: {}
+jobs:
+  build:
+    if: github.repository == 'expo/exact'
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - name: Build the seeded UIKit fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone -q --no-checkout --depth=4 --filter=blob:none -b checks/ios-controls-6a6d https://github.com/expo/exact.git .
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          head=$(git rev-parse HEAD^)
+          test "$head" = d009b9c1cbf15a2ccbb0543aa39e94fb3f412855
+          git show "$head:apple/tool/tests/native_bar_identifiers.rs" > probes.rs
+          python3 - <<'PY'
+          from pathlib import Path
+          code = Path("probes.rs").read_text().split("fn link_menu() -> Probe {")[1]
+          Path("Fixture.swift").write_text(code.split('r#"')[1].split('"#,')[0])
+          PY
+          mkdir products
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
+          for role in base head seeded; do
+            revision=$head
+            if test "$role" = base; then revision=$(git rev-parse "$head^"); fi
+            for file in BarMenu Control LinkPreview LinkMenu; do
+              git show "$revision:apple/swift/$file.swift" > "$file.swift"
+            done
+            if test "$role" = seeded; then
+          python3 - <<'PY'
+          import json, re
+          from pathlib import Path
+          src = Path('probes.rs').read_text().split('fn link_menu() -> Probe {')[1]
+          cases = re.findall(r'file: "(.*?)",\s*anchor: "(.*?)",\s*replacement: "(.*?)",\s*failure: "(.*?)",', src)
+          assert len(cases) == 22
+          for i, (name, anchor, replace, reason) in enumerate(cases):
+              assert name in ('LinkMenu.swift', 'BarMenu.swift')
+              path = Path(name)
+              text = path.read_text()
+              assert text.count(anchor) == 1
+              guard = f'(CommandLine.arguments.last == "{i}")'
+              replacement = json.loads('"' + replace + '"').replace('$active', guard)
+              path.write_text(text.replace(anchor, replacement))
+          PY
+            fi
+            xcrun swiftc -D FIELD -parse-as-library -whole-module-optimization -swift-version 5 -sdk "$sdk" -target arm64-apple-ios17.0-simulator -framework UIKit -framework Foundation -Xlinker -S *.swift -o "products/$role"
+            xcrun strip -x "products/$role"
+            codesign --force --sign - "products/$role"
+            echo "$role $revision"
+            shasum -a256 "products/$role"
+          done
+          for role in old-page new-page; do
+            revision=$head
+            if test "$role" = old-page; then revision=$(git rev-parse "$head^2"); fi
+            cat > main.swift <<'SWIFT'
+          import Foundation
+          struct ExactSceneSnapPort {
+            var axes: UInt32 = 1, mandatory: UInt32 = 1
+            var padding_left: Float = 0, padding_right: Float = 0
+          }
+          struct ExactSceneSnapArea {
+            var x: Float, width: Float
+            var x_align: UInt32 = 1, stop_always: UInt32 = 1
+          }
+          struct SnapAreas { var groups: [UInt32: [UInt32: ExactSceneSnapArea]] }
+          SWIFT
+            git show "$revision:apple/swift/Snap.swift" | sed -n '/^extension SnapAreas {/,/^}/p' >> main.swift
+            cat >> main.swift <<'SWIFT'
+          var cases = 0
+          var eligible = 0
+          func compare(_ cells: [ExactSceneSnapArea], _ expected: Bool,
+                       width: CGFloat = 100, content: CGFloat? = nil, port: ExactSceneSnapPort = .init()) {
+            let grid = Dictionary(uniqueKeysWithValues: cells.enumerated().map { (UInt32($0.offset), $0.element) })
+            let candidate = SnapAreas(groups: [17: grid])
+            let actual = candidate.pagesByWidth(17, port, width: width, content: content ?? CGFloat(grid.count) * width)
+            guard actual == expected else { fatalError("case \(cases), got \(actual) for \(grid)") }
+            cases += 1
+            if actual { eligible += 1 }
+          }
+          for count in 0...6 {
+            let radix = count + 2
+            var extent = 1
+            for _ in 0..<count { extent *= radix }
+            let wanted = Array(0..<count)
+            for value in 0..<extent {
+              var v = value
+              var xs: [Int] = []
+              for _ in 0..<count {
+                xs.append(v % radix - 1)
+                v /= radix
+              }
+              let cells = xs.map { ExactSceneSnapArea(x: Float($0 * 100), width: 100) }
+              compare(cells, count > 1 && xs.sorted() == wanted)
+            }
+          }
+          for n in 2...10 {
+            let cells = (0..<n).map { ExactSceneSnapArea(x: Float($0 * 100), width: 100) }
+            for i in cells.indices {
+              for dx: Float in [-0.5, -0.499, 0, 0.499, 0.5, .nan, .infinity] {
+                var row = cells
+                row[i].x += dx
+                compare(row, abs(dx) < 0.5)
+                row = cells
+                row[i].width += dx
+                compare(row, abs(dx) < 0.5)
+              }
+              var row = cells
+              row[i].stop_always = 0
+              compare(row, false)
+              row = cells
+              for align: UInt32 in [0, 1, 2, 3] {
+                row[i].x_align = align
+                compare(row, align != 0)
+              }
+            }
+            for offset: CGFloat in [-0.5, -0.499, 0, 0.499, 0.5] {
+              compare(cells, abs(offset) < 0.5, content: CGFloat(n * 100) + offset)
+            }
+            for port in [ExactSceneSnapPort(axes: 2), .init(axes: 3), .init(mandatory: 0),
+                         .init(padding_left: 1), .init(padding_right: 1)] {
+              compare(cells, false, port: port)
+            }
+            for width: CGFloat in [-1, 0, 180, .nan, .infinity] { compare(cells, false, width: width) }
+          }
+          print("PASS", cases, "page layouts,", eligible, "eligible")
+          SWIFT
+            xcrun swiftc -O -swift-version 5 -sdk "$sdk" -target arm64-apple-ios17.0-simulator -framework Foundation -Xlinker -S main.swift -o "products/$role"
+            xcrun strip -x "products/$role"
+            codesign --force --sign - "products/$role"
+            echo "$role $revision"
+            shasum -a256 "products/$role"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: control-layout-binaries
+          path: products/
+          retention-days: 1
+          if-no-files-found: error
