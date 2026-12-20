@@ -45,6 +45,8 @@ impl SubstitutionValue for Expr {
     }
 }
 
+type Callbacks = BTreeMap<String, (String, Vec<Expr>, crate::Span)>;
+
 /// Replacements by name, applied under the binders in force.
 pub(super) struct Subst<'m, T> {
     map: &'m BTreeMap<String, T>,
@@ -68,7 +70,7 @@ pub(super) struct Subst<'m, T> {
     /// `let`s (LLP 1089 D2): nothing, when this substitution is of the
     /// caller's own names, which the callee never reads; the component's
     /// names, when lifting substitutes them into caller and callee alike.
-    callee: Option<&'m BTreeMap<String, T>>,
+    callee: Option<(&'m BTreeMap<String, T>, &'m Callbacks)>,
     /// Route-component resources lifted into visit-keyed root `each` resources:
     /// `pending(r)`, `failed(r)`, `failure(r)` and `refresh r` name the lifted
     /// resource identifier even though value reads of `r` expand to the
@@ -108,9 +110,9 @@ impl<'m, T: SubstitutionValue> Subst<'m, T> {
     /// The same substitution, and `map` into the bodies of the calls it
     /// meets: the component's own names, which a callee of the same
     /// component reads as its caller does.
-    pub(super) fn into_calls(self, map: &'m BTreeMap<String, T>) -> Self {
+    pub(super) fn into_calls(self, map: &'m BTreeMap<String, T>, callbacks: &'m Callbacks) -> Self {
         Subst {
-            callee: Some(map),
+            callee: Some((map, callbacks)),
             ..self
         }
     }
@@ -551,10 +553,9 @@ pub(super) fn subst_stmts(
     names: &BTreeMap<String, String>,
 ) -> Vec<Stmt> {
     let mut lets = 0;
-    let out = stmts
-        .iter()
-        .enumerate()
-        .map(|(i, st)| match st {
+    let mut out = Vec::with_capacity(stmts.len());
+    for (i, st) in stmts.iter().enumerate() {
+        out.push(match st {
             Stmt::Let { name, expr, span } => {
                 let expr = subst_expr(expr, s);
                 let rest = &stmts[i + 1..];
@@ -571,11 +572,28 @@ pub(super) fn subst_stmts(
                 expr: subst_expr(expr, s),
                 span: *span,
             },
-            Stmt::Command { name, args, span } => Stmt::Command {
-                name: name.clone(),
-                args: args.iter().map(|a| subst_expr(a, s)).collect(),
-                span: *span,
-            },
+            Stmt::Command { name, args, span } => {
+                // Curried arguments already belong to the caller. Only the
+                // arguments supplied by the child need substitution.
+                let target = s.callee.and_then(|(_, callbacks)| callbacks.get(name));
+                let values = args.iter().map(|a| subst_expr(a, s));
+                match target {
+                    Some((target, held, binding)) => Stmt::Call {
+                        action: format!("{}{target}", super::calls::MARK),
+                        args: held.iter().cloned().chain(values).collect(),
+                        body: Vec::new(),
+                        authored: args.len(),
+                        curried: 0,
+                        binding: Some(*binding),
+                        span: *span,
+                    },
+                    None => Stmt::Command {
+                        name: name.clone(),
+                        args: values.collect(),
+                        span: *span,
+                    },
+                }
+            }
             Stmt::Send {
                 target,
                 source,
@@ -692,10 +710,10 @@ pub(super) fn subst_stmts(
                     })
                     .collect();
                 match s.callee {
-                    Some(map) => {
+                    Some((map, callbacks)) => {
                         let mut deep = Subst::new(map, s.records)
                             .with_value_only(s.value_only)
-                            .into_calls(map);
+                            .into_calls(map, callbacks);
                         deep.resources = s.resources;
                         deep.calls = s.calls;
                         inner.extend(subst_stmts(&body[params..], &mut deep, names));
@@ -712,8 +730,8 @@ pub(super) fn subst_stmts(
                     span: *span,
                 }
             }
-        })
-        .collect();
+        });
+    }
     for _ in 0..lets {
         s.leave();
     }

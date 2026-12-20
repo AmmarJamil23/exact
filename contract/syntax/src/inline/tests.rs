@@ -1129,3 +1129,61 @@ fn nested_calls_explain_the_exhausted_action_budget() {
         "{bindings}"
     );
 }
+
+#[test]
+fn lifting_a_child_callback_on_a_small_stack() {
+    use crate::Stmt;
+    const DEPTH: usize = 500;
+    let mut called = crate::parse(
+        r#"component App
+  state n = 0
+  action save(by: number)
+    n = n + by
+  view
+    Child(done=save)
+component Child
+  props
+    done: action
+  action tap
+    done(1)
+  view
+    button "Go" press=tap
+"#,
+    )
+    .unwrap();
+    // Keep only the longest expanded action. Its prefixes add no depth.
+    let body = &mut called.components[1].actions[0].body;
+    for i in 0..DEPTH {
+        *body = vec![Stmt::Call {
+            action: format!("a{i}"),
+            body: std::mem::take(body),
+            args: vec![],
+            authored: 0,
+            curried: 0,
+            binding: None,
+            span: Span::default(),
+        }];
+    }
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn_scoped(scope, || {
+                let (expanded, errors) = super::expand_checked(&called, true);
+                assert!(errors.is_empty(), "{errors:?}");
+                let mut body = expanded.root.actions.last().unwrap().body.as_slice();
+                for _ in 0..=DEPTH {
+                    let [Stmt::Call { body: inner, .. }] = body else {
+                        panic!("missing call");
+                    };
+                    body = inner;
+                }
+                assert!(matches!(
+                    body,
+                    [Stmt::Let { .. }, Stmt::Assign { target, .. }] if target == "n"
+                ));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    });
+}
