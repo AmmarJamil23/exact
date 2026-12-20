@@ -764,8 +764,6 @@ fn bake_shader_keys_are_invariant_to_pure_runtime_capabilities() {
 /// capture_render_decls, BakeSpec, bake_spec, and verify_bundle, and refuses invalid decls.
 #[test]
 fn render_shader_decl_bakes_verifies_and_refuses_invalid_inputs() {
-    use exact_gpu_device::VertexLayout;
-
     const SIMPLE_RENDER_WGSL: &str = r#"
 struct VsOut {
     @builtin(position) pos: vec4f,
@@ -783,21 +781,29 @@ fn fs_main() -> @location(0) vec4f {
     return vec4f(1.0, 0.0, 0.0, 1.0);
 }
 "#;
-    let layout = vec![VertexLayout {
-        stride: 12,
-        step: VertexStep::Vertex,
-        attributes: vec![VertexAttribute {
-            location: 0,
-            offset: 0,
-            format: VertexFormat::Float32x3,
-        }],
-    }];
-    let valid_decl = RenderShaderDecl {
-        name: "test-render-decl".into(),
-        words: vec![7],
-        wgsl: SIMPLE_RENDER_WGSL.into(),
-        layouts: vec![layout.clone()],
-    };
+    fn declaration(name: &str, word: u32) -> RenderShaderDecl {
+        RenderShaderDecl {
+            name: name.into(),
+            words: vec![word],
+            wgsl: SIMPLE_RENDER_WGSL.into(),
+            layouts: vec![vec![VertexLayout {
+                stride: 12,
+                step: VertexStep::Vertex,
+                attributes: vec![VertexAttribute {
+                    location: 0,
+                    offset: 0,
+                    format: VertexFormat::Float32x3,
+                }],
+            }]],
+        }
+    }
+    let valid_decl = declaration("test-render-decl", 7);
+    let mut conflict = valid_decl.clone();
+    let mut wrong = conflict.layouts[0].clone();
+    wrong[0].attributes[0].format = VertexFormat::Uint32;
+    conflict.layouts.push(wrong);
+    let err = capture_render_decls("test", &[conflict]).expect_err("wrong input kind");
+    assert!(err.contains("disagrees with entry"), "{err}");
 
     // W1 refusal: empty vertex layouts list.
     let mut table = ShaderKeys::default();
@@ -823,7 +829,7 @@ fn fs_main() -> @location(0) vec4f {
         capture_render_decls("standalone-render", std::slice::from_ref(&valid_decl))
             .expect("capture_render_decls succeeds");
     assert_eq!(captured_standalone.modules.len(), 1);
-    assert_eq!(captured_standalone.modules[0].layouts, vec![layout.clone()]);
+    assert_eq!(captured_standalone.modules[0].layouts, valid_decl.layouts);
     assert!(captured_standalone.table.0.contains_key(&Selection {
         name: "test-render-decl".into(),
         words: vec![7],
@@ -831,22 +837,7 @@ fn fs_main() -> @location(0) vec4f {
 
     // Full BakeSpec::render_shaders -> expected_table -> bake_spec -> verify_bundle path.
     let mut with_render = drift_spec();
-    with_render.render_shaders = Some(|_| {
-        vec![RenderShaderDecl {
-            name: "drift-extra-render".into(),
-            words: vec![3],
-            wgsl: SIMPLE_RENDER_WGSL.into(),
-            layouts: vec![vec![VertexLayout {
-                stride: 12,
-                step: VertexStep::Vertex,
-                attributes: vec![VertexAttribute {
-                    location: 0,
-                    offset: 0,
-                    format: VertexFormat::Float32x3,
-                }],
-            }]],
-        }]
-    });
+    with_render.render_shaders = Some(|_| vec![declaration("drift-extra-render", 3)]);
     let expected = expected_table(&with_render, TargetKind::Vulkan).expect("expected table");
     assert!(expected.0.contains_key(&Selection {
         name: "drift-extra-render".into(),

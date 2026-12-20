@@ -532,8 +532,11 @@ impl ShaderCapture {
                     decl.name
                 )
             })?;
+            let (module, reflection) = &mut self.modules[idx];
             for layout in &decl.layouts {
-                self.modules[idx].0.record_layout(layout);
+                exact_gpu_manifest::check_vertex_layout(&reflection.entries, layout)
+                    .map_err(|e| format!("{world}: render shader `{}`: {e}", decl.name))?;
+                module.record_layout(layout);
             }
         }
         Ok(())
