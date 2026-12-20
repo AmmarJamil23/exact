@@ -577,8 +577,8 @@ try {
     return surface.width === w && surface.height === h;
   }, [width, height], { timeout: 5000 });
   await hud.setViewportSize({ width: 680, height: 430 });
-  assert.deepEqual(await bounds(), [[680, 430], [680, 430]]);
   await surfaceAt(680, 430);
+  assert.deepEqual(await bounds(), [[680, 430], [680, 430]]);
   const metrics = await context.newCDPSession(hud);
   await metrics.send('Emulation.setDeviceMetricsOverride', {
     width: 680, height: 430, deviceScaleFactor: 2, mobile: false,
@@ -725,7 +725,7 @@ try {
       document.body.style.height = '430px';
     });
     const next = axis === 'width' ? 660 : 430;
-    await surfaceAt(next, next / ratio);
+    await hud.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
     assert.deepEqual(await bounds(), [[next, next / ratio], [next, next / ratio]]);
     await hud.evaluate(() => window.__exactReload.close());
   }
