@@ -245,6 +245,7 @@ extension SessionView {
   ) -> Bool {
     flushPendingFocusOut()
     guard let session, let snapshot else { return false }
+    TrayTrace.note("press has session and snapshot")
     // The toolbar owns Back while it covers the header button.
     if !shortcut, queuedGeneration == nil, appToolbarBack(self)?.id == id {
       return stillEligible() && performNavigationBack()
@@ -260,8 +261,10 @@ extension SessionView {
       return link.accessibilityFrame().isEmpty ? nil : node
     }
     // Skip a stale shortcut without losing the keys queued behind it.
+    TrayTrace.note("checking press target")
     guard let node = pressTarget() else { return queuedGeneration != nil }
     if let queuedGeneration, queuedGeneration != node.generation { return true }
+    TrayTrace.note("live press target")
     // The edit can remove or disable the command before the press is posted.
     let ready = prepareAppFieldPress(self) {
       self.session == session && self.snapshot === snapshot
@@ -274,6 +277,7 @@ extension SessionView {
       let p = pointerRoot.convert(mouse.locationInWindow, from: nil)
       mouseValue = "\(p.x),\(p.y),\(macMouseModifiers(mouse)),\(mouse.clickCount)"
     }
+    TrayTrace.note("ready for dialog press")
     if macosHasDialogs && handleAppDialogPress(self, id, snapshot, mouseValue) { return true }
     if macosHasHrefs && followAppHref(self, id, snapshot) { return true }
     let target = ExactSceneTarget(

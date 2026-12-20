@@ -147,13 +147,19 @@ final class MacStatusItems: NSObject {
   }
 
   @objc private func press(_ sender: NSStatusBarButton) {
+    TrayTrace.note("received status action, tag=\(sender.tag)")
     guard let host, let id = UInt32(exactly: sender.tag) else { return }
     host.flushPendingFocusOut()
     guard !host.retired, let item = items[id], item.button === sender, item.menu == nil,
       sender.isEnabled, let generation = generations[id],
       host.snapshot?.acceptsTarget(id, generation: generation) == true
-    else { return }
-    _ = host.performAccessiblePress(id)
+    else {
+      TrayTrace.note("status action no longer belongs to a live enabled button")
+      return
+    }
+    TrayTrace.note("live status button")
+    let handled = host.performAccessiblePress(id)
+    TrayTrace.note("status action returned \(handled)")
   }
 
   @objc private func selectRow(_ sender: NSMenuItem) {

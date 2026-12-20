@@ -684,6 +684,7 @@ final class MacPopoverHost: NSObject, NSPopoverDelegate {
     pop.behavior = .transient
     pop.delegate = self
     pop.contentViewController = vc
+    TrayTrace.note("NSPopover.show, " + TrayTrace.rect(anchor.view))
     pop.show(relativeTo: anchor.rect, of: anchor.view, preferredEdge: .maxY)
     guard pop.isShown else { return false }
     active[id] = (pop, onClose)
@@ -704,7 +705,12 @@ final class MacPopoverHost: NSObject, NSPopoverDelegate {
 
   func close(_ id: UInt32) { active.removeValue(forKey: id)?.popover.performClose(nil) }
 
+  func popoverWillShow(_ notification: Notification) { TrayTrace.note("will show popover") }
+  func popoverDidShow(_ notification: Notification) { TrayTrace.note("did show popover") }
+  func popoverWillClose(_ notification: Notification) { TrayTrace.note("will close popover") }
+
   func popoverDidClose(_ notification: Notification) {
+    TrayTrace.note("did close popover")
     guard let pop = notification.object as? NSPopover,
       let id = active.first(where: { $0.value.popover === pop })?.key
     else { return }

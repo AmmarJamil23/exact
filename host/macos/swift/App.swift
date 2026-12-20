@@ -65,6 +65,22 @@ extension ExactWindow {
   }
 }
 
+@MainActor enum TrayTrace {
+  static var events: [(TimeInterval, String)] = []
+
+  static func note(_ step: String) {
+    if events.count < 2048 { events.append((ProcessInfo.processInfo.systemUptime, step)) }
+  }
+
+  static func rect(_ view: NSView) -> String {
+    guard let w = view.window else { return "no anchor window" }
+    let bounds = w.convertToScreen(view.convert(view.bounds, to: nil))
+    let screen = w.screen.map { "\($0.frame), usable=\($0.visibleFrame)" } ?? "none"
+    return
+      "button=\(bounds), screen=\(screen), hidden=\(view.isHiddenOrHasHiddenAncestor), window=\(w.windowNumber), frame=\(w.frame), shown=\(w.isVisible), unoccluded=\(w.occlusionState.contains(.visible))"
+  }
+}
+
 @main
 final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
   private var window: ExactWindow?
@@ -97,6 +113,8 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    TrayTrace.note("didFinishLaunching")
+    TrayTrace.note("about to start primary")
     startIfNeeded()
   }
 

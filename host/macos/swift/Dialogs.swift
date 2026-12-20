@@ -269,6 +269,7 @@ final class MacDialogHost {
 
   /// Handle pressing an invoker (`commandfor` / `command`) or a dialog action part (`part == 4`).
   func handleInvokerOrPart(_ buttonId: UInt32, _ snapshot: Snapshot, _ mouseValue: String) -> Bool {
+    TrayTrace.note("dialog press, id=\(buttonId)")
     let inv: ExactSceneInvocation? = snapshot.row(buttonId, .invocation)
     let part: ExactSceneDialogPart? = snapshot.row(buttonId, .dialogpart)
     let partOwner = part?.part == 4 ? part?.owner : nil
@@ -276,6 +277,7 @@ final class MacDialogHost {
       let host, let session = host.session, let target = snapshot.dialogTarget(buttonId)
     else { return false }
 
+    TrayTrace.note("has a part or invoker")
     let opening = partOwner.flatMap { id in stack.first { $0.node == id } }
     let targetGeneration = inv.flatMap { snapshot.node($0.target)?.generation }
     // Native event wire: activate = 0.
@@ -300,6 +302,7 @@ final class MacDialogHost {
   }
 
   private func runCommand(_ cmd: UInt32, _ id: UInt32, _ source: UInt32?, explicit: Bool) {
+    TrayTrace.note("dialog command \(cmd), id=\(id)")
     guard let host else { return }
     switch cmd {
     case 1, 4:  // show-modal / show-popover
@@ -347,6 +350,7 @@ final class MacDialogHost {
   }
 
   func showDialog(_ dialogId: UInt32, invoker: UInt32?, explicit: Bool = false) {
+    TrayTrace.note("showDialog \(dialogId)")
     guard let host, !host.retired, let snapshot = host.snapshot,
       let spec = snapshotDialogSpec(snapshot, dialogId),
       !isExternallyHostedDialog(dialogId), openAlerts[dialogId] == nil,
@@ -397,6 +401,7 @@ final class MacDialogHost {
       let popover = Popover(
         dialog: dialogId, generation: dTarget.generation, invoker: invoker,
         invokerGeneration: invoker.flatMap { snapshot.node($0)?.generation })
+      TrayTrace.note("found popover content")
       // A transient dismissal can pass the click on to the same invoker.
       // Decline that reopen before exposing the content or publishing the stack.
       if !explicit, invoker != nil, let lastDismissal, popover == lastDismissal.popover,
@@ -404,6 +409,7 @@ final class MacDialogHost {
       {
         return
       }
+      TrayTrace.note("passed dismissal check")
       var anchor: MacPopoverHost.Anchor = (surface, surface.bounds)
       if let id = invoker {
         let status = background && !explicit ? nil : macStatusButton(host, id)
@@ -442,6 +448,7 @@ final class MacDialogHost {
           [weak self] id in
           self?.popoverClosedByPlatform(id)
         }
+        TrayTrace.note("native popover shown=\(shown)")
         guard shown else { return dismissDialog(dialogId, notifyClose: false) }
       }
       host.resnapDescendants(dialogId, in: snapshot)
@@ -516,6 +523,7 @@ final class MacDialogHost {
   }
 
   func popoverClosedByPlatform(_ dialogId: UInt32) {
+    TrayTrace.note("platform closed \(dialogId)")
     guard let popover = openPopovers[dialogId] else { return }
     lastDismissal = (popover, ProcessInfo.processInfo.systemUptime)
     dismissDialog(dialogId, notifyClose: true)
