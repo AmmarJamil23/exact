@@ -734,7 +734,7 @@ try {
     document.body.style.width = '960px';
     const style = document.createElement('style');
     style.id = 'game-css';
-    style.textContent = 'canvas { margin-left:40px; max-width:640px }';
+    style.textContent = 'canvas { margin-left:40px; max-width:640px; transform:scale(.5); transform-origin:0 0 }';
     document.head.append(style);
     const canvas = document.querySelector('canvas');
     canvas.style.cssText = 'width:100%;max-width:640px;height:360px;margin:auto';
@@ -747,7 +747,7 @@ try {
     await hud.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
     const [input, picture] = await hud.evaluate(() =>
       [...document.querySelectorAll('canvas')].map(c => c.getBoundingClientRect().toJSON()));
-    assert.equal(input.width, Math.min(width, 640) * scale);
+    assert.equal(input.width, Math.min(width, 640) * scale * 0.5);
     assert.deepEqual(picture, input);
   }
   await hud.evaluate(() => {

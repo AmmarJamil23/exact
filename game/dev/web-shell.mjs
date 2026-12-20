@@ -118,12 +118,9 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
   wrapper.style.display = 'inline-grid';
   if (focused) authorCanvas.focus({ preventScroll: true });
 
-  const statusBar = document.createElement('div');
+  const statusBar = document.createElement('pre');
   statusBar.dataset.exactReloadStatus = 'true';
-  statusBar.style.font = '12px ui-monospace, SFMono-Regular, Menlo, monospace';
-  statusBar.style.padding = '6px 8px';
   statusBar.style.whiteSpace = 'pre-wrap';
-  statusBar.style.opacity = '0.85';
   wrapper.insertAdjacentElement('afterend', statusBar);
 
   let lastStatus = '';
@@ -193,6 +190,8 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     view.canvas.style.inset = `${authorCanvas.offsetTop}px auto auto ${authorCanvas.offsetLeft}px`;
     view.canvas.style.width = authorCanvas.offsetWidth + 'px';
     view.canvas.style.height = authorCanvas.offsetHeight + 'px';
+    const style = getComputedStyle(authorCanvas);
+    for (const key of ['transform', 'transformOrigin', 'scale', 'rotate', 'translate']) view.canvas.style[key] = style[key];
     const { width, height } = authorCanvas.getBoundingClientRect();
     const size = { width, height, scale: scale() };
     if (hold || view.resizing || !width || !height || JSON.stringify(size) === JSON.stringify(view.size)) return;
@@ -310,7 +309,7 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     const rect = authorCanvas.getBoundingClientRect();
     const config = {
       gen, wasmUrl, schemaUrl, canvas: offscreen, observe: !!options.onPublish,
-      defaultArgs: genInfo.defaultArgs ?? defaultArgs,
+      defaultArgs: Object.hasOwn(genInfo, 'defaultArgs') ? genInfo.defaultArgs : defaultArgs,
       width: rect.width || authorCanvas.width || 640,
       height: rect.height || authorCanvas.height || 360,
       scale: scale(),

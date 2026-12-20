@@ -870,6 +870,7 @@ export function createWebBuildLoop({
         gen: id,
         digest,
         pageDigest,
+        defaultArgs: webServer.pageInputs?.defaultArgs ?? null,
         wasmUrl: `/gen/${id}/fixture.wasm`,
         schemaUrl: `/gen/${id}/schema.mjs`,
         snapshotMs,

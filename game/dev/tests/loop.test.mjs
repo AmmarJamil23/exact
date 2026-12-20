@@ -783,6 +783,7 @@ for await (const chunk of Bun.stdin.stream()) {
       // A duplicate file notification after publication needs no compile or second swap.
       expect(await buildLoop.trigger()).toEqual(result);
       expect(compiled).toHaveLength(2);
+      expect(broadcasts[0].payload.defaultArgs).toEqual({ stride: 7 });
       expect(broadcasts.map(b => b.name)).toEqual(['generation', 'retry']);
 
       const wasmRes = await fetch(`${server.url}/gen/1/fixture.wasm`);
