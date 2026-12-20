@@ -277,22 +277,21 @@ impl Case {
                 .iter()
                 .find(|s| s.persist && s.owner.is_none() && plan.str(s.name) == name)
                 .ok_or_else(|| format!("{at} needs a root state declared with `persist`"))?;
-            let too_large = || format!("{at} exceeds {PERSIST_LIMIT} bytes");
-            // The bounded reader validates UTF-8 once, including for long lists of strings.
-            let decoded = if value.len() > PERSIST_LIMIT {
-                exact_plan_observe::decode_observed(plan, row.ty, value, |_| {})
-                    .ok_or_else(too_large)?
-            } else if let Some(decoded) = decode(plan, row.ty, value.as_bytes()) {
-                decoded
+            let decoded = if value.len() <= PERSIST_LIMIT {
+                decode(plan, row.ty, value.as_bytes())
             } else {
-                let ty = plan.str(plan.type_(row.ty).name);
-                return Err(format!("{at} needs a value of type {ty}"));
-            };
+                exact_plan_observe::decode_observed(plan, row.ty, value, |_| {})
+            }
+            .ok_or_else(|| match plan.list_maximum(row.ty) {
+                Some(n) => format!("{at} needs a list (maximum {n})"),
+                None => format!("{at} needs type {}", plan.str(plan.type_(row.ty).name)),
+            })?;
             if !decoded.conforms(plan, row.ty) {
                 let why = exact_plan::mismatch(plan, &decoded, row.ty);
                 return Err(format!("{at}: {why}"));
             }
-            let text = persisted_text(&decoded).ok_or_else(too_large)?;
+            let text = persisted_text(&decoded)
+                .ok_or_else(|| format!("{at} exceeds {PERSIST_LIMIT} bytes"))?;
             let store = self.settings.get_or_insert_default();
             store.0.lock().unwrap().insert(name.clone(), text);
         }

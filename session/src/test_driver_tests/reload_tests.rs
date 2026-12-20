@@ -54,7 +54,19 @@ fn seeded_invalid_settings_fail_before_open_instead_of_taking_the_default() {
     let limit = exact_plan_observe::PERSIST_LIMIT;
     let full = format!("{}\\n", "ø".repeat((limit - 4) / 2));
     let numbers = vec!["1e100"; 170].join(",");
-    let source = format!(
+    let lines = "\\n".repeat(3000);
+    let bound = format!("{limit} bytes");
+    let cases = [
+        (r#"typo "hello""#, "persist"),
+        ("edits 1", "persist"),
+        ("draft false", "string"),
+        (r#"tags ["a","b"]"#, "maximum 1"),
+        (&format!(r#"draft ["{lines}"]"#), "string"),
+        (&format!(r#"tags ["{lines}","b"]"#), "maximum 1"),
+        (&format!(r#"draft "{full}x""#), &bound),
+        (&format!("values [{numbers}]"), &bound),
+    ];
+    let mut source = format!(
         r#"component App:
   state draft = "" persist
   state tags: string[1] = [] persist
@@ -63,33 +75,22 @@ fn seeded_invalid_settings_fail_before_open_instead_of_taking_the_default() {
   view:
     text draft
 
-test "unknown":
-  stored typo "hello"
-test "transient":
-  stored edits 1
-test "wrong type":
-  stored draft false
-test "too many":
-  stored tags ["a", "b"]
-test "one byte over":
-  stored draft "{full}x"
-test "short exponents expand past the limit":
-  stored values [{numbers}]
 test "at the limit":
   stored draft "{full}"
   expect state draft == "{full}"
 "#
     );
+    for (i, (fixture, _)) in cases.iter().enumerate() {
+        source.push_str(&format!("test \"case {i}\":\n  stored {fixture}\n"));
+    }
     let out = run_inline(&source);
-    assert_eq!(out.text, "7 tests, 6 failed", "{:?}", out.findings);
-    let rows = failures(&out);
-    let bound = format!("{limit} bytes");
-    let reasons = ["persist", "persist", "string", "maximum 1", &bound, &bound];
-    for (i, reason) in reasons.iter().enumerate() {
-        let error = rows[i].1.first().expect("stored value must be refused");
+    assert_eq!(out.text, "9 tests, 8 failed", "{:?}", out.findings);
+    for (i, (_, reason)) in cases.iter().enumerate() {
+        let row = &out.result["tests"][i + 1];
+        let error = row["failures"][0].as_str().unwrap();
         assert!(error.contains("stored"), "{error}");
         assert!(error.contains(reason), "{error}");
-        assert!(out.result["tests"][i]["checkpoint"].is_null());
+        assert!(row["checkpoint"].is_null());
     }
 }
 
