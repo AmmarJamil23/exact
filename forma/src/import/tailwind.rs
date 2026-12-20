@@ -370,8 +370,7 @@ fn import_with_unbounded(
     }
     for (seq, block) in blocks.into_iter().enumerate() {
         let label = block.context.join(" ");
-        let at_theme = block.context.iter().position(|p| p.starts_with("@theme"));
-        if let Some(i) = at_theme {
+        if let Some(i) = block.context.iter().position(|p| super::is_theme(p)) {
             first_theme.get_or_insert(seq);
             let options: Vec<&str> = block.context[i].split_whitespace().skip(1).collect();
             // `@theme` holds custom properties and keyframes; a rule inside
@@ -482,20 +481,16 @@ fn import_with_unbounded(
     let mut by_name: std::collections::BTreeMap<String, usize> = Default::default();
     let mut gone: Vec<(usize, String)> = Vec::new();
     for (k, e) in theme.iter().enumerate() {
-        let held = |name: &str| {
-            by_name
-                .get(name)
+        // A default yields to an explicit value, except for namespace resets.
+        if e.default
+            && !e.name.ends_with("-*")
+            && by_name
+                .get(&e.name)
                 .and_then(|&s| slots[s].as_ref())
-                .map(|(_, at)| *at)
-        };
-        // A default yields to a value the key has, its own reset too; a
-        // namespace reset clears whatever its declaration.
-        if e.default && !e.name.ends_with("-*") {
-            if let Some(at) = held(&e.name).filter(|at| !theme[*at].default) {
-                let _ = at;
-                gone.push((k, "a default, and the key has a value already".into()));
-                continue;
-            }
+                .is_some_and(|&(_, at)| !theme[at].default)
+        {
+            gone.push((k, "a default, and the key has a value already".into()));
+            continue;
         }
         if e.value.trim().eq_ignore_ascii_case("initial") {
             // What it clears, in the order they are held.
@@ -526,16 +521,9 @@ fn import_with_unbounded(
         }
     }
     let keys: Vec<(String, usize)> = slots.into_iter().flatten().collect();
-    for (k, why) in &gone {
-        let e = &theme[*k];
-        report(
-            &mut unmapped,
-            &e.block,
-            &e.name,
-            &e.value,
-            why.clone(),
-            None,
-        );
+    for (k, why) in gone {
+        let e = &theme[k];
+        report(&mut unmapped, &e.block, &e.name, &e.value, why, None);
     }
     let inline: HashSet<&str> = keys
         .iter()

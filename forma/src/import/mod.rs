@@ -436,6 +436,10 @@ pub struct Block {
     pub decls: Vec<(String, String)>,
 }
 
+fn is_theme(rule: &str) -> bool {
+    rule.split_ascii_whitespace().next() == Some("@theme")
+}
+
 /// A stylesheet's custom properties by block, read with CSS's own rules:
 /// comments, strings (with escapes) and parentheses hide braces and
 /// semicolons; a block's own declarations count beside its nested rules.
@@ -759,7 +763,7 @@ fn body(
                 body(css, (i + 1, close), (k + 1, j), prelude_at, context, read);
                 // An `@theme` with no custom properties still marks where
                 // Tailwind writes the theme.
-                if prelude.starts_with("@theme") && read.out.len() == before {
+                if is_theme(prelude) && read.out.len() == before {
                     read.push(context, Vec::new(), prelude_at);
                 }
                 context.pop();

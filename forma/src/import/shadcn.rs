@@ -182,7 +182,7 @@ fn import_unbounded(
         report(&mut unmapped, "(not read)", &d.prelude, "", why, None);
     }
     for block in blocks {
-        if block.context.iter().any(|p| p.starts_with("@theme")) {
+        if block.context.iter().any(|p| super::is_theme(p)) {
             continue;
         }
         // The selectors, every nested rule resolved against its parents;

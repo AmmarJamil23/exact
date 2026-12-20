@@ -199,6 +199,7 @@ fn shadcn_reads_css_as_css_and_maps_or_reports_every_declaration() {
 }
 @media (prefers-color-scheme: dark) { :root { --background: oklch(0.2 0 0); } }
 @media print { :root { --background: #ffffff; } }
+@theme-preview { --preview: red; }
 .light, :root { --accent: #666666; }
 .theme-blue, .theme-red { --primary: #0000ff; }
 .theme-default { --card: #777777; }
@@ -218,7 +219,8 @@ html.dark .theme-blue { --primary: #000088; }
         import.counted.mapped + import.counted.reported,
         import.counted.source
     );
-    assert_eq!(import.counted.source, 20);
+    assert_eq!(import.counted.source, 21);
+    assert!(why("--preview")[0].contains("@theme-preview"));
     assert_eq!(
         why("--font"),
         ["not a colour, nor a length, shadow or family by its name and value"]
@@ -650,8 +652,10 @@ fn tailwind_cascades_roots_defaults_inline_dependents_and_custom_variants() {
     use exact_forma::import::tailwind;
     let css = r#"
 @custom-variant dark (@media print);
+@theme-preview {}
 :root { --color-early: blue; }
 @theme { --color-early: red; --color-a: red; --ink: #343434; --color-b: var(--ink); }
+@themes { --color-early: green; }
 :root { --color-a: blue; }
 @theme { --color-c: red; }
 @theme default { --color-c: initial; --color-c: blue; }
