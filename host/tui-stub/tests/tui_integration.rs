@@ -15,8 +15,8 @@ use std::time::Duration;
 fn granular_invalidation_coalescing_async_mutation_and_vt100() {
     let contract_src = r#"
 type StaticMeta = {
-  title: string,
-  calls: number,
+  title: string = "ExactTui",
+  calls: number = -1,
 }
 
 type Feed = {
@@ -70,7 +70,7 @@ let last = "init";
 
 export function getMeta() {
   metaCalls++;
-  return { title: "ExactTui", calls: metaCalls };
+  return { calls: metaCalls };
 }
 
 export function getFeed(filter) {
