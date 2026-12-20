@@ -14,6 +14,8 @@ pub const CHECK: &str = "exact push --check --bootstrap delivery.json --recovery
 pub(super) const STAGE: &str = "exact push --stage --bootstrap delivery.json --recovery prior/update.json --candidate next/update.json --out stage";
 const STATE: &[u8] = br#"{"collections":{},"byte_store":{"min_reader_version":1,"written_version":1},"game_save":null}"#;
 const PLAN: &[u8] = b"component Hello:\n  view:\n    text \"Hello world\"\n";
+const OTHER: (&[u8], &[u8]) = (b"other plan", PLAN);
+const PLANS: (&[u8], &[u8]) = (b"initial plan", PLAN);
 
 #[derive(Clone)]
 pub struct Pair {
@@ -51,17 +53,18 @@ impl Pair {
         target: &str,
         recovery_seq: u64,
         sequence: u64,
-        wrong_base: bool,
+        (initial, candidate): (&[u8], &[u8]),
         state: &[u8],
     ) -> Self {
         let mut f = Fixture::new();
+        f.envelope.plan_format = exact_plan::FORMAT_VERSION;
         f.root.issued_at = now - 15;
         f.root.expires_at = now + 3600;
         f.envelope.target = target.into();
         let bootstrap = serde_json::to_vec(&serde_json::json!({
             "domain": f.root.domain,
             "channel": f.root.channel,
-            "origin": "https://updates.example/app",
+            "origin": "https://updates.example/app.json",
             "root_version": f.root.version,
             "root_text": String::from_utf8(f.bootstrap().root_bytes).unwrap(),
             "target": target,
@@ -72,11 +75,6 @@ impl Pair {
             "linked_capabilities": f.envelope.linked_capabilities
         }))
         .unwrap();
-        let initial: &[u8] = if wrong_base {
-            b"other plan"
-        } else {
-            b"initial plan"
-        };
         Self::signed(
             &f,
             now,
@@ -86,7 +84,10 @@ impl Pair {
                     recovery_seq,
                     &[("evolution.json", STATE), ("hello.plan", initial)],
                 ),
-                (sequence, &[("evolution.json", state), ("hello.plan", PLAN)]),
+                (
+                    sequence,
+                    &[("evolution.json", state), ("hello.plan", candidate)],
+                ),
             ],
         )
     }
@@ -134,7 +135,7 @@ impl Pair {
     }
 
     pub fn valid() -> Self {
-        Self::at(now(), "android-arm64", 1, 2, false, STATE)
+        Self::at(now(), "android-arm64", 1, 2, PLANS, STATE)
     }
 
     pub fn inputs(&self) -> Vec<(&str, &[u8])> {
@@ -157,11 +158,65 @@ fn ios_check_accepts_a_forma_length_alias_to_the_base_scale() {
     assert_eq!(out.verdict, Verdict::Pass, "{:?}", out.findings);
 }
 
+const VIEW: &str = r#"component App:
+  state count = 1
+  view:
+    column padding-top=24:
+      text (count == 1 ? "Today" : "Away")
+"#;
+
+fn ios_plan(label: &str) -> Vec<u8> {
+    contract::compile(&VIEW.replace("Today", label))
+        .unwrap()
+        .encode()
+}
+
+#[test]
+fn ios_push_checks_the_signed_recovery_links() {
+    let embedded = ios_plan("Today");
+    for (candidate, compatible) in [
+        (VIEW.replace("Today", "Here"), true),
+        (VIEW.replace("count == 1", "count > 0 && count < 3"), false),
+        (VIEW.replace("24", r#""env(safe-area-inset-top)""#), false),
+    ] {
+        let next = contract::compile(&candidate).unwrap().encode();
+        let pair = Pair::at(now(), "ios-arm64", 1, 2, (&embedded, &next), STATE);
+        let mut files = pair.inputs();
+        files.push((
+            "fleet.json",
+            br#"[{"route":"app","bootstrap":"delivery.json","recovery":"prior/update.json"}]"#,
+        ));
+        files.push(("set.json", br#"{"fleet":"fleet.json","changes":[{"route":"app","candidate":"next/update.json"}],"exclude":[]}"#));
+        for command in [
+            CHECK,
+            #[cfg(unix)]
+            "exact push --check --set set.json --out origin",
+        ] {
+            let (out, dir) = super::run(command, &files);
+            assert_eq!(
+                out.verdict == Verdict::Pass,
+                compatible,
+                "{command}: {out:?}"
+            );
+            if !compatible {
+                assert_eq!(out.findings[0].id, "push.update-refused");
+                assert!(out.findings[0].message.contains("static links"));
+            }
+            assert!(!dir.0.join("origin").exists());
+        }
+    }
+}
+
 #[test]
 fn the_staged_generation_opens_in_the_delivery_client() {
     assert!(exact_plan::Plan::decode(PLAN).is_err());
-    for target in ["ios-arm64", "android-arm64"] {
-        let pair = Pair::at(now(), target, 1, 2, false, STATE);
+    let initial = ios_plan("Today");
+    let next = ios_plan("Here");
+    for (target, plans) in [
+        ("ios-arm64", (initial.as_slice(), next.as_slice())),
+        ("android-arm64", PLANS),
+    ] {
+        let pair = Pair::at(now(), target, 1, 2, plans, STATE);
         let (check, _) = super::run(CHECK, &pair.inputs());
         assert_eq!(check.verdict, Verdict::Pass, "{:?}", check.findings);
         let command = format!(
@@ -225,7 +280,7 @@ fn the_staged_generation_opens_in_the_delivery_client() {
         }
         host.activate(id, || Some(pair.now)).unwrap();
         drop(host);
-        assert_eq!(launch().open_asset("hello.plan").unwrap(), PLAN);
+        assert_eq!(launch().open_asset("hello.plan").unwrap(), plans.1);
         let argv = command
             .split_whitespace()
             .skip(1)
@@ -244,7 +299,10 @@ fn staging_refuses_changed_bytes_stale_recovery_and_incompatible_writes() {
         .unwrap()
         .replace("written_version\":1", "written_version\":2");
     let pair = Pair::valid();
-    let invalid = Pair::at(pair.now, "ios-arm64", 1, 2, false, incompatible.as_bytes());
+    let initial = ios_plan("Today");
+    let next = ios_plan("Here");
+    let plans = (initial.as_slice(), next.as_slice());
+    let invalid = Pair::at(pair.now, "ios-arm64", 1, 2, plans, incompatible.as_bytes());
     let (refused, _) = super::run(CHECK, &invalid.inputs());
     assert_ne!(refused.verdict, Verdict::Pass);
     assert!(refused.artifacts.is_empty());
@@ -266,14 +324,14 @@ fn staging_refuses_changed_bytes_stale_recovery_and_incompatible_writes() {
     };
 
     // Each signed refusal uses the digest of its own compatible preflight.
-    let reversed = Pair::at(pair.now, "ios-arm64", 2, 1, false, STATE);
+    let reversed = Pair::at(pair.now, "ios-arm64", 2, 1, plans, STATE);
     refuse_stage(&reversed, &checked(&reversed));
-    let expired = Pair::at(pair.now - 700, "android-arm64", 1, 2, false, STATE);
+    let expired = Pair::at(pair.now - 700, "android-arm64", 1, 2, PLANS, STATE);
     refuse_stage(&expired, &checked(&expired));
 
     // Change only one input after checking the exact same bytes.
     let command = checked(&pair);
-    let other = Pair::at(pair.now, "android-arm64", 1, 2, true, STATE);
+    let other = Pair::at(pair.now, "android-arm64", 1, 2, OTHER, STATE);
     refuse_stage(&other, &command);
     for name in [
         "next/update.json",
@@ -310,7 +368,7 @@ fn unsigned_preflight_names_the_exact_manifest_for_the_signer() {
         encode_hex(blob(&bytes).sha256)
     );
     assert_eq!(env.result["manifest_bytes"], bytes.len() as u64);
-    let other = Pair::at(data.now, "android-arm64", 1, 2, true, STATE);
+    let other = Pair::at(data.now, "android-arm64", 1, 2, OTHER, STATE);
     assert_ne!(
         super::run(cmd, &other.inputs()).0.result["comparison"],
         env.result["comparison"]
@@ -628,7 +686,7 @@ mod sets;
 #[test]
 fn ios_delivery_check_requires_signed_delivery_and_takes_no_origin() {
     let source = b"component App:\n  action check:\n    deliveryCheck()\n  view:\n    button \"Check\" press=check\n";
-    let pair = Pair::at(now(), "ios-arm64", 1, 2, false, STATE);
+    let pair = Pair::at(now(), "ios-arm64", 1, 2, PLANS, STATE);
     let signed = pair
         .inputs()
         .into_iter()
@@ -669,4 +727,35 @@ fn ios_delivery_check_requires_signed_delivery_and_takes_no_origin() {
             .exit_code,
         1
     );
+}
+
+#[test]
+fn signed_plans_that_agree_can_both_be_unlinked_in_the_installed_view() {
+    let installed = contract::compile(VIEW).unwrap();
+    let mut links = exact_core_link::emit_uikit(&installed, false, false, false, false).unwrap();
+    exact_core_link::enable_plan_updates(&mut links);
+    let pin = format!(
+        "exact.uikit.v1.0000.{}",
+        encode_hex(blob(links.as_bytes()).sha256)
+    );
+    for (condition, expected) in [
+        ("count == 1", Verdict::Pass),
+        ("count > 0 && count < 3", Verdict::Findings),
+    ] {
+        let source = VIEW.replace("count == 1", condition);
+        let compile = |text: &str| contract::compile(text).unwrap().encode();
+        let old = compile(&source);
+        let new = compile(&source.replace("Today", "Here"));
+        let mut pair = Pair::at(now(), "ios-arm64", 1, 2, (&old, &new), STATE);
+        let bootstrap = &mut pair.files[0].1;
+        let mut app: exact_delivery::DeliveryBootstrap = serde_json::from_slice(bootstrap).unwrap();
+        app.linked_capabilities.insert(pin.clone());
+        *bootstrap = serde_json::to_vec(&app).unwrap();
+        let out = super::run(CHECK, &pair.inputs()).0;
+        assert_eq!(out.verdict, expected, "{out:?}");
+        if expected == Verdict::Findings {
+            assert_eq!(out.findings[0].id, "push.update-refused");
+            assert!(out.findings[0].message.contains("installed"));
+        }
+    }
 }

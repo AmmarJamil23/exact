@@ -1,5 +1,58 @@
 use super::*;
+use exact_delivery::{prepare::UIKIT_LINKS, BlobDigest, DeliveryBootstrap};
 use sha2::{Digest, Sha256};
+
+fn capability(profile: [bool; 4], hash: BlobDigest) -> String {
+    let [images, tier, native, scene] = profile.map(u8::from);
+    let digest = exact_delivery::encode_hex(hash);
+    format!("{UIKIT_LINKS}{images}{tier}{native}{scene}.{digest}")
+}
+
+// The archive consumes these exact links after selecting its plan reader.
+pub(super) fn bind_view(bootstrap: &mut Vec<u8>, links: &str, profile: [bool; 4]) -> Result<()> {
+    let mut app: DeliveryBootstrap =
+        serde_json::from_slice(bootstrap).map_err(|e| e.to_string())?;
+    let id = capability(profile, Sha256::digest(links.as_bytes()).into());
+    app.linked_capabilities.insert(id);
+    *bootstrap = canonical(&app)?;
+    Ok(())
+}
+
+fn canonical(cfg: &DeliveryBootstrap) -> Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(cfg).map_err(|e| format!("serialize delivery.json: {e}"))?;
+    DeliveryBootstrap::parse_and_validate(&bytes)
+        .map_err(|e| format!("generated delivery.json: {e}"))?;
+    Ok(bytes)
+}
+
+/// Check signed update inputs against the installed release's static UIKit links.
+pub fn ios_links(app: &DeliveryBootstrap, bytes: &[u8]) -> std::result::Result<BlobDigest, String> {
+    let mut pins = app
+        .linked_capabilities
+        .iter()
+        .filter(|s| s.starts_with(UIKIT_LINKS));
+    let pin = pins.next();
+    let profile = match pin {
+        None => [true, false, true, true],
+        Some(name) => {
+            let [a, b, c, d, b'.', ..] = name[UIKIT_LINKS.len()..].as_bytes() else {
+                return Err(
+                    "Invalid installed UIKit profile. Supply the built delivery.json.".into(),
+                );
+            };
+            [a, b, c, d].map(|bit| *bit == b'1')
+        }
+    };
+    let [images, tier, native, scene] = profile;
+    let plan = exact_plan::Plan::decode(bytes).map_err(|e| format!("Invalid hello.plan: {e}"))?;
+    let mut links = exact_core_link::emit_uikit(&plan, images, tier, native, scene)?;
+    exact_core_link::enable_plan_updates(&mut links);
+    let digest = Sha256::digest(links.as_bytes()).into();
+    if pins.next().is_some() || pin.is_some_and(|p| *p != capability(profile, digest)) {
+        return Err("The iOS static links differ from the installed view. Check the build and toolchain or ship a new binary.".into());
+    }
+    Ok(digest)
+}
 
 /// The C declarations of the delivery link unit, kept beside its source.
 pub(super) const C_HEADER: &str = include_str!("../../../delivery/include/exact_delivery.h");
@@ -22,9 +75,7 @@ pub fn prepare(
         cfg.linked_capabilities
             .extend(release.delivery_capabilities());
     }
-    let bytes = serde_json::to_vec(&cfg).map_err(|e| format!("serialize delivery.json: {e}"))?;
-    exact_delivery::DeliveryBootstrap::parse_and_validate(&bytes)
-        .map_err(|e| format!("generated delivery.json: {e}"))?;
+    let bytes = canonical(&cfg)?;
     header.push_str(C_HEADER);
     sources.push(root().join("apple/delivery/swift/DeliveryHost.swift"));
     Ok(Some(bytes))
@@ -51,9 +102,9 @@ fn read(app_dir: &Path) -> Result<Option<exact_delivery::DeliveryBootstrap>> {
     if cfg
         .linked_capabilities
         .iter()
-        .any(|item| item.starts_with(Release::CAPABILITY_PREFIX))
+        .any(|item| item.starts_with(Release::CAPABILITY_PREFIX) || item.starts_with(UIKIT_LINKS))
     {
-        return Err("delivery.json cannot grant native module capabilities; these come from the linked providers".into());
+        return Err("delivery.json cannot grant native module capabilities or UIKit links. Remove generated entries before building.".into());
     }
     Ok(Some(cfg))
 }

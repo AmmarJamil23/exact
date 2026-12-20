@@ -1115,7 +1115,15 @@ fn build_at(
         hooks.attach_optional_bridges(app_dir, simulator, &mut header, &mut sources);
         own.set_ibex_carrier(ibex_carrier);
         header += &delivery_header;
-        own.select_plan_updates(own.delivery_check || resident.is_some());
+        let view = delivery_json
+            .as_mut()
+            .filter(|_| !development && origin.is_none() && resident.is_none());
+        own.select_plan_updates(
+            own.delivery_check || resident.is_some(),
+            view,
+            native_hints,
+            flags.scene_admission,
+        )?;
         auth = auth::prepare(&manifest, &mut header, &mut sources)?;
         sources.extend(swift_if(test_identifiers, "TestIdentifiers"));
         let ordinary_resident = resident.is_some_and(|(_, _, kind)| !kind.draws());

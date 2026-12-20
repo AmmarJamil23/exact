@@ -1145,6 +1145,10 @@ fn build_macos(
     )
 }
 
+fn push_help(title: &str) -> Fix {
+    Fix::command(title, Applicability::None, ["exact", "help", "push"])
+}
+
 /// Validate a profile and optional recovery pair. Only an explicit preflight
 /// may pass while this CLI lacks a signed OTA publisher (LLP 1209.002 D2).
 fn policy(request: &Request) -> Outcome {
@@ -1176,11 +1180,7 @@ fn policy(request: &Request) -> Outcome {
             (Ok(r), Ok(c)) => (r, c),
             (Err(e), _) | (_, Err(e)) => {
                 return Outcome::refused(vec![Diagnostic::new(ids::CLI_ARGUMENT_MALFORMED, e)
-                    .fix(Fix::command(
-                        "Show OTA manifest options",
-                        Applicability::None,
-                        ["exact", "help", "push"],
-                    ))]);
+                    .fix(push_help("Show OTA manifest options"))]);
             }
         };
         let check = match (rec, cand) {
@@ -1209,11 +1209,7 @@ fn policy(request: &Request) -> Outcome {
                         ids::PUSH_EVOLUTION_REFUSED,
                         format!("The candidate failed the compatibility check: {refusal}"),
                     )
-                    .fix(Fix::command(
-                        "Show OTA check options",
-                        Applicability::None,
-                        ["exact", "help", "push"],
-                    )),
+                    .fix(push_help("Show OTA check options")),
                 );
                 return out;
             }
@@ -1249,11 +1245,7 @@ pub fn push(request: &Request) -> Outcome {
     let refuse = |message: String| {
         Outcome::refused(vec![Diagnostic::new(ids::PUSH_UPDATE_REFUSED, message)
             .lost("No update was staged or published.")
-            .fix(Fix::command(
-                "Inspect the check and stage inputs",
-                Applicability::None,
-                ["exact", "help", "push"],
-            ))])
+            .fix(push_help("Inspect the check and stage inputs"))])
     };
     if request.path("set").is_some()
         || request.flag("publish")
@@ -1293,15 +1285,15 @@ pub fn push(request: &Request) -> Outcome {
         _ => return refuse("Use --check alone, or --stage with --expect and --out.".into()),
     };
     let mut plan_decoding = "pending";
-    match exact_delivery::prepare::compare_with_linux(
+    match exact_delivery::prepare::compare(
         &bootstrap,
         &recovery,
         &candidate,
         stage,
+        sets::ios_links,
         |app, old, new| {
-            exact_linux_api::delivery::package::compare(app, old, new)?;
-            plan_decoding = "passed";
-            Ok(())
+            exact_linux_api::delivery::package::compare(app, old, new)
+                .inspect(|_| plan_decoding = "passed")
         },
     ) {
         Ok(receipt) => {

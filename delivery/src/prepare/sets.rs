@@ -279,6 +279,7 @@ pub fn release_set(
     root: &Path,
     fleet_sha256: Option<&str>,
     publish: Option<&str>,
+    ios: IosLinks,
 ) -> Result<SetReceipt> {
     let raw = document(path)?;
     let plan: Plan = serde_json::from_slice(&raw)?;
@@ -380,13 +381,7 @@ pub fn release_set(
             }
             predecessors.push(digest(&serde_json::to_vec(&route.heads)?));
             let v = app.schema_version;
-            let schema = Schema {
-                min_read: v,
-                max_read: v,
-                writes: v,
-            };
-            let config =
-                app.into_host_config(PathBuf::new(), PathBuf::new(), schema, Default::default());
+            let config = publication_config(&app);
             let state = config.bootstrap.into_trust_state();
             let meta: SignedUpdateMetadata = serde_json::from_slice(&bytes)?;
             if !meta.root_chain.is_empty() {
@@ -409,16 +404,19 @@ pub fn release_set(
             }
             let src = blobs(&candidate)?;
             let new_state = evolution(&src, &new)?;
-            let check = |data: &[u8], dir: &Directory| -> Result<()> {
+            let check = |data: &[u8], dir: &Directory| -> Result<BundleManifest> {
                 let prior: SignedUpdateMetadata = serde_json::from_slice(data)?;
                 let verified = historical(&state, &prior, now)?;
                 let (old_id, old) =
                     verify_head(&verified, prior.manifest.as_bytes(), &config.envelope)?;
                 check_advance(old_id, &prior, &verified, id, &meta, now)?;
                 content(dir, &old, None)?;
-                check_data(v, &old, &new, &evolution(dir, &old)?, &new_state)
+                check_data(v, &old, &new, &evolution(dir, &old)?, &new_state)?;
+                Ok(old)
             };
-            check(&initial, &blobs(&recovery)?)?;
+            let source = blobs(&recovery)?;
+            let enrolled = check(&initial, &source)?;
+            check_ios(&app, (&source, &enrolled), (&src, &new), ios)?;
             if !route.heads.is_empty() {
                 let root_archive = root.join("archive");
                 let root_blobs = Directory::open(&root.join("blobs"))?;

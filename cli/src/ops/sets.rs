@@ -1,17 +1,15 @@
 //! Local Exact Updates publication (LLP 1265.006 D4).
 use super::*;
 
+pub(super) use exact_apple_tool::build::delivery::ios_links;
+
 fn refused(message: impl Into<String>) -> Outcome {
     Outcome::refused(vec![Diagnostic::new(
         ids::PUSH_UPDATE_REFUSED,
         message.into(),
     )
     .lost("The release set could not be confirmed. After an interrupted switch, retry the approved publication.")
-    .fix(Fix::command(
-        "Inspect the release set inputs",
-        Applicability::None,
-        ["exact", "help", "push"],
-    ))])
+    .fix(push_help("Inspect the release set inputs"))])
 }
 
 #[cfg(not(unix))]
@@ -47,6 +45,7 @@ pub(super) fn run(request: &Request) -> Outcome {
         &request.cwd.join(root),
         request.string("fleet-sha256"),
         expect,
+        ios_links,
     );
     let r = match result {
         Ok(r) => r,

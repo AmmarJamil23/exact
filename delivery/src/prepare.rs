@@ -2,9 +2,9 @@
 use crate::directory::Directory;
 use crate::host::{SignedUpdateMetadata, METADATA_JSON_LIMIT};
 use crate::{
-    blob_index, check_beta_ota_evolution, check_envelope, encode_hex, record, transfer_blob,
-    verify_blob, verify_head, Blob, BundleManifest, DeliveryBootstrap, Error, EvolutionManifest,
-    ReleaseId, Result, Schema,
+    check_beta_ota_evolution, check_envelope, encode_hex, record, transfer_blob, verify_blob,
+    verify_head, Blob, BundleManifest, DeliveryBootstrap, Error, EvolutionManifest, ReleaseId,
+    Result, Schema,
 };
 use exact_trust::{sha256_bytes, verify_update, RingEd25519Verifier, TrustError, TrustState};
 use std::fs::{self, File};
@@ -117,9 +117,7 @@ fn content(
     dest: Option<&Path>,
 ) -> Result<Vec<(PathBuf, Blob)>> {
     let mut files = Vec::new();
-    for blob in
-        blob_index(manifest.assets.iter().map(|(name, b)| (name.as_str(), *b)))?.into_values()
-    {
+    for &blob in crate::validated_blobs(&manifest.assets)? {
         let name = encode_hex(blob.sha256);
         let reader = open(dir, &name)?;
         if let Some(root) = dest {
@@ -186,13 +184,23 @@ fn clock() -> Result<u64> {
         .map_err(|_| Error::Trust(TrustError::ClockUnavailable))
 }
 
-fn linux_package(dir: &Directory, manifest: &BundleManifest) -> Result<Vec<u8>> {
+fn publication_config(app: &DeliveryBootstrap) -> crate::host::HostConfig {
+    let v = app.schema_version;
+    let schema = Schema {
+        min_read: v,
+        max_read: v,
+        writes: v,
+    };
+    app.into_host_config(PathBuf::new(), PathBuf::new(), schema, Default::default())
+}
+
+fn package(dir: &Directory, manifest: &BundleManifest, name: &str) -> Result<Vec<u8>> {
     let blob = manifest
         .assets
-        .get("app.exact")
-        .ok_or_else(|| Error::MissingAsset("app.exact".into()))?;
+        .get(name)
+        .ok_or_else(|| Error::MissingAsset(name.into()))?;
     if blob.bytes > crate::host::BUNDLE_JSON_LIMIT as u64 {
-        return Err(Error::Envelope("oversized Linux package".into()));
+        return Err(Error::Envelope(format!("oversized {name}")));
     }
     let mut bytes = Vec::new();
     let len = blob.bytes as usize;
@@ -202,6 +210,33 @@ fn linux_package(dir: &Directory, manifest: &BundleManifest) -> Result<Vec<u8>> 
     Ok(bytes)
 }
 
+pub const UIKIT_LINKS: &str = "exact.uikit.v1.";
+
+// The view and origin products use different assets. Never switch between
+// them by omitting the view plan from just one side of the comparison.
+fn check_ios(
+    app: &DeliveryBootstrap,
+    (source, old): (&Directory, &BundleManifest),
+    (src, new): (&Directory, &BundleManifest),
+    links: IosLinks,
+) -> Result<()> {
+    const VIEW: &str = "hello.plan";
+    let view = old.assets.contains_key(VIEW) || new.assets.contains_key(VIEW);
+    let caps = &app.linked_capabilities;
+    if app.target == "ios-arm64" && (view || caps.iter().any(|s| s.starts_with(UIKIT_LINKS))) {
+        let read = |dir, m| links(app, &package(dir, m, VIEW)?).map_err(Error::Envelope);
+        if read(source, old)? != read(src, new)? {
+            return Err(Error::Envelope(
+                "The iOS static links changed. Keep the recovery plan's expressions and styles or ship a new binary.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Hash the release links in the publisher so the app needs no compiler.
+pub type IosLinks = fn(&DeliveryBootstrap, &[u8]) -> std::result::Result<crate::BlobDigest, String>;
+
 /// With no destination, the candidate is an unsigned bundle manifest. Staging
 /// accepts a signed head and the digest of the earlier comparison.
 pub fn compare(
@@ -209,19 +244,8 @@ pub fn compare(
     recovery: &Path,
     candidate: &Path,
     stage: Option<(&str, PathBuf)>,
-) -> Result<Comparison> {
-    compare_with_linux(bootstrap, recovery, candidate, stage, |_, _, _| {
-        Err("Use a publisher with Linux support.".into())
-    })
-}
-
-/// Keep GTK decoding in the toolchain that supplies the Linux presenter.
-pub fn compare_with_linux(
-    bootstrap: &Path,
-    recovery: &Path,
-    candidate: &Path,
-    stage: Option<(&str, PathBuf)>,
-    validate: impl FnOnce(
+    ios: IosLinks,
+    validate_linux: impl FnOnce(
         &DeliveryBootstrap,
         (&BundleManifest, &[u8]),
         (&BundleManifest, &[u8]),
@@ -238,16 +262,7 @@ pub fn compare_with_linux(
         )));
     }
     let v = app.schema_version;
-    let config = app.into_host_config(
-        PathBuf::new(),
-        PathBuf::new(),
-        Schema {
-            min_read: v,
-            max_read: v,
-            writes: v,
-        },
-        Default::default(),
-    );
+    let config = publication_config(&app);
     let state = config.bootstrap.into_trust_state();
     let prior: SignedUpdateMetadata = serde_json::from_slice(&input(recovery)?)?;
     let verified = historical(&state, &prior, now)?;
@@ -283,10 +298,10 @@ pub fn compare_with_linux(
                 "Linux sequences must be positive and below 2^53",
             ));
         }
-        validate(
+        validate_linux(
             &app,
-            (&old, &linux_package(&source, &old)?),
-            (&new, &linux_package(&src, &new)?),
+            (&old, &package(&source, &old, "app.exact")?),
+            (&new, &package(&src, &new, "app.exact")?),
         )
         .map_err(Error::Envelope)?;
     } else {
@@ -297,6 +312,7 @@ pub fn compare_with_linux(
             &evolution(&source, &old)?,
             &evolution(&src, &new)?,
         )?;
+        check_ios(&app, (&source, &old), (&src, &new), ios)?;
     }
 
     let base = sha256_bytes(&raw);

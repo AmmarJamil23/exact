@@ -468,10 +468,21 @@ impl Selected {
         }
     }
 
-    pub(super) fn select_plan_updates(&mut self, updates: bool) {
+    pub(super) fn select_plan_updates(
+        &mut self,
+        updates: bool,
+        view: Option<&mut Vec<u8>>,
+        native: bool,
+        scene: bool,
+    ) -> Result<()> {
+        let tier = self.is_tier2();
         if let (true, Some(links)) = (updates, &mut self.links) {
             exact_core_link::enable_plan_updates(links);
+            if let Some(bootstrap) = view {
+                delivery::bind_view(bootstrap, links, [self.images, tier, native, scene])?;
+            }
         }
+        Ok(())
     }
 
     pub(super) fn select_haptic_commands(
