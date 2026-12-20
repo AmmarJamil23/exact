@@ -444,13 +444,12 @@ pub(super) fn subst_expr<T: SubstitutionValue>(e: &Expr, s: &mut Subst<'_, T>) -
             let arms = arms
                 .iter()
                 .map(|arm| {
-                    let (pattern, entered) = subst_pattern(&arm.pattern, s, &|n| {
+                    let depth = s.binders.len();
+                    let pattern = subst_pattern(&arm.pattern, s, &|n| {
                         occurs(&arm.body, n) || arm.pattern.bindings().iter().any(|q| q == n)
                     });
                     let body = subst_expr(&arm.body, s);
-                    for _ in 0..entered {
-                        s.leave();
-                    }
+                    s.binders.truncate(depth);
                     EnumMatchArm {
                         pattern,
                         body,
@@ -536,36 +535,27 @@ fn subst_pattern<T: SubstitutionValue>(
     pattern: &MatchPattern,
     s: &mut Subst<'_, T>,
     occurs_fn: &dyn Fn(&str) -> bool,
-) -> (MatchPattern, usize) {
+) -> MatchPattern {
     match pattern {
         MatchPattern::Variant {
             qualifier,
             variant,
             bindings,
-        } => {
-            let mut entered = 0;
-            let new_bindings = bindings
+        } => MatchPattern::Variant {
+            qualifier: qualifier.clone(),
+            variant: variant.clone(),
+            bindings: bindings
                 .iter()
-                .map(|b| {
-                    if b == "_" {
-                        b.clone()
+                .map(|name| {
+                    if name == "_" {
+                        name.clone()
                     } else {
-                        entered += 1;
-                        s.enter(b, occurs_fn)
+                        s.enter(name, occurs_fn)
                     }
                 })
-                .collect();
-            (
-                MatchPattern::Variant {
-                    qualifier: qualifier.clone(),
-                    variant: variant.clone(),
-                    bindings: new_bindings,
-                },
-                entered,
-            )
-        }
-        MatchPattern::StrLits(lits) => (MatchPattern::StrLits(lits.clone()), 0),
-        MatchPattern::Wildcard => (MatchPattern::Wildcard, 0),
+                .collect(),
+        },
+        other => other.clone(),
     }
 }
 
@@ -574,28 +564,26 @@ fn subst_pattern<T: SubstitutionValue>(
 /// and actions, derives as expressions). A `let` binds for the rest of its
 /// block (LLP 1035.005.000 D2) and is renamed apart, as a `match` binding
 /// is, when a replacement mentions its name.
-pub(super) fn subst_stmts(
+pub(super) fn subst_stmts<T: SubstitutionValue>(
     stmts: &[Stmt],
-    s: &mut Subst<'_, Expr>,
+    s: &mut Subst<'_, T>,
     names: &BTreeMap<String, String>,
 ) -> Vec<Stmt> {
-    let mut lets = 0;
+    let depth = s.binders.len();
     let mut out = Vec::with_capacity(stmts.len());
     for (i, st) in stmts.iter().enumerate() {
         out.push(match st {
             Stmt::Let { name, expr, span } => {
-                let expr = subst_expr(expr, s);
                 let rest = &stmts[i + 1..];
-                let name = s.enter(name, &|n| rest.iter().any(|st| stmt_occurs(st, n)));
-                lets += 1;
                 Stmt::Let {
-                    name,
-                    expr,
+                    // The new name is in scope only after the initializer.
+                    expr: subst_expr(expr, s),
+                    name: s.enter(name, &|n| rest.iter().any(|st| stmt_occurs(st, n))),
                     span: *span,
                 }
             }
             Stmt::Assign { target, expr, span } => Stmt::Assign {
-                target: names.get(target).cloned().unwrap_or_else(|| target.clone()),
+                target: names.get(target).unwrap_or(target).clone(),
                 expr: subst_expr(expr, s),
                 span: *span,
             },
@@ -607,7 +595,7 @@ pub(super) fn subst_stmts(
                 span,
             } => Stmt::Send {
                 // A component-owned mutation sends to its use's own row.
-                target: names.get(target).cloned().unwrap_or_else(|| target.clone()),
+                target: names.get(target).unwrap_or(target).clone(),
                 source: source.clone(),
                 args: args.iter().map(|a| subst_expr(a, s)).collect(),
                 span: *span,
@@ -631,54 +619,34 @@ pub(super) fn subst_stmts(
                 some,
                 none,
                 span,
-            } => {
-                let subject = subst_expr(subject, s);
-                let none = subst_stmts(none, s, names);
-                let var = s.enter(&some.0, &|name| {
-                    some.1.iter().any(|st| stmt_occurs(st, name))
-                });
-                let body = subst_stmts(&some.1, s, names);
-                s.leave();
-                Stmt::Match {
-                    subject,
-                    some: (var, body),
-                    none,
-                    span: *span,
-                }
-            }
+            } => subst_option_match(subject, some, none, *span, s, names),
             Stmt::MatchArms {
                 subject,
                 outcome,
                 arms,
                 span,
-            } => {
-                let subject = subst_expr(subject, s);
-                let outcome = outcome.as_ref().map(|o| subst_outcome_subject(o, s));
-                let arms = arms
+            } => Stmt::MatchArms {
+                subject: subst_expr(subject, s),
+                outcome: outcome.as_ref().map(|o| subst_outcome_subject(o, s)),
+                arms: arms
                     .iter()
                     .map(|arm| {
-                        let (pattern, entered) = subst_pattern(&arm.pattern, s, &|n| {
+                        let depth = s.binders.len();
+                        let pattern = subst_pattern(&arm.pattern, s, &|n| {
                             arm.body.iter().any(|st| stmt_occurs(st, n))
                                 || arm.pattern.bindings().iter().any(|q| q == n)
                         });
                         let body = subst_stmts(&arm.body, s, names);
-                        for _ in 0..entered {
-                            s.leave();
-                        }
+                        s.binders.truncate(depth);
                         StmtMatchArm {
                             pattern,
                             body,
                             span: arm.span,
                         }
                     })
-                    .collect();
-                Stmt::MatchArms {
-                    subject,
-                    outcome,
-                    arms,
-                    span: *span,
-                }
-            }
+                    .collect(),
+                span: *span,
+            },
             // The arguments, and the parameters' `let`s that bind them, are
             // the caller's expressions. The rest of the body is the callee's,
             // closed over the caller's names (LLP 1089 D2), so a
@@ -718,7 +686,7 @@ pub(super) fn subst_stmts(
                     None => inner.extend(body[params..].iter().cloned()),
                 }
                 Stmt::Call {
-                    action: names.get(action).cloned().unwrap_or_else(|| action.clone()),
+                    action: names.get(action).unwrap_or(action).clone(),
                     args: args.iter().map(|a| subst_expr(a, s)).collect(),
                     body: inner,
                     authored: *authored,
@@ -729,10 +697,31 @@ pub(super) fn subst_stmts(
             }
         });
     }
-    for _ in 0..lets {
-        s.leave();
-    }
+    s.binders.truncate(depth);
     out
+}
+
+fn subst_option_match<T: SubstitutionValue>(
+    subject: &Expr,
+    some: &(String, Vec<Stmt>),
+    none: &[Stmt],
+    span: crate::Span,
+    s: &mut Subst<'_, T>,
+    names: &BTreeMap<String, String>,
+) -> Stmt {
+    let subject = subst_expr(subject, s);
+    let none = subst_stmts(none, s, names);
+    let var = s.enter(&some.0, &|name| {
+        some.1.iter().any(|st| stmt_occurs(st, name))
+    });
+    let body = subst_stmts(&some.1, s, names);
+    s.leave();
+    Stmt::Match {
+        subject,
+        some: (var, body),
+        none,
+        span,
+    }
 }
 
 /// Add the names free in `e` (a call's head included: substitution
