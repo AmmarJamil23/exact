@@ -278,3 +278,24 @@ fn seeded_mcp_progressive_tools_includes_bounded_query() {
         json!(["exact://manifest", "exact://routes", "exact://context"])
     );
 }
+
+#[test]
+fn tool_inputs_allow_omitted_defaults_but_return_complete_records() {
+    let source = r#"type Note = { title: string, pinned: bool = false }
+component App:
+  state notes = [Note(title="draft")]
+  tool replace writes "Replace all notes." = replace
+    returns notes
+  action replace(items: Note[]):
+    notes = items
+  view:
+    text notes.length.toString()
+"#;
+    let manifest = agent_manifest(&contract::compile(source).unwrap()).unwrap();
+    let tool = &manifest.tools[0];
+    let input = &tool.input_schema["properties"]["items"]["items"];
+    assert_eq!(input["required"], json!(["title"]));
+    assert_eq!(input["properties"]["pinned"]["type"], "boolean");
+    let output = &tool.output_schema["properties"]["value"]["anyOf"][0]["items"];
+    assert_eq!(output["required"], json!(["title", "pinned"]));
+}

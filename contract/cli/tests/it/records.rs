@@ -123,6 +123,57 @@ fn a_record_is_built_and_copied_wherever_an_expression_goes() {
     assert_eq!(text(&r, "title"), "Inline");
 }
 
+#[test]
+fn record_defaults_reach_let_values_and_template_expressions() {
+    let source = r#"type Note = { title: string, count: number = 3 }
+fn count() -> number:
+  let item = Note(title="first")
+  item.count
+component App:
+  view:
+    text `${count()} ${Note(title="next").count} ${Note(title="last", count=0).count}` testId="counts"
+"#;
+    assert_eq!(text(&boot(source), "counts"), "3 3 0");
+}
+
+#[test]
+fn record_defaults_are_checked_even_without_a_constructor() {
+    for field in [
+        "bool = 1",
+        "number = 1 + 2",
+        "string? = none",
+        "number[] = []",
+    ] {
+        let src = format!("type R = {{ x: {field} }}\ncomponent App:\n  view:\n    text \"ok\"\n");
+        let e = contract::compile(&src).unwrap_err();
+        assert_eq!(e.id, "syntax-field-default", "{field}: {e}");
+        assert_eq!(
+            (e.span.line, e.span.col),
+            (1, src.rfind("= ").unwrap() as u32 + 3)
+        );
+    }
+}
+
+#[test]
+fn record_default_wraps_an_optional_literal_once() {
+    let src = r#"type Row = { id: string, count: number? = -3 }
+component App:
+  derive row = Row(id="a").count
+  derive empty = Row(id="b", count=none).count
+  view:
+    text "ok"
+"#;
+    let r = boot(src);
+    let count = Value::some(Value::Number(-3.0));
+    assert_eq!(r.derive("row"), Some(&count));
+    assert_eq!(r.derive("empty"), Some(&Value::NONE));
+    let plan = r.plan();
+    let id = plan.field_defaults[0].field;
+    assert_eq!(plan.str(plan.field(id).name), "count");
+    let bytes = plan.default_for_field(id).unwrap();
+    assert_eq!(Value::from_bytes(bytes).unwrap(), count);
+}
+
 const SHAPES: &str = "type F = {\n  a: string,\n  b: number,\n  c: bool,\n}\ncomponent App:\n  state f = F(a=\"q\", b=1, c=true)\n  state s = \"x\"\n";
 
 fn refused(derive: &str) -> contract::CompileError {
@@ -135,7 +186,7 @@ fn a_record_names_every_field_once_and_nothing_else() {
     let e = refused("F(a=\"x\")");
     assert_eq!(e.id, "type-record-missing", "{e}");
     assert!(e.message.contains("`b`, `c` are missing"), "{e}");
-    assert!(e.message.contains("never defaulted"), "{e}");
+    assert!(e.message.contains("no declared default"), "{e}");
     assert_eq!((e.span.line, e.span.col), (9, 14));
     let e = refused("F(a=\"x\", b=1, c=true, d=2)");
     assert_eq!(e.id, "type-record-unknown-field", "{e}");

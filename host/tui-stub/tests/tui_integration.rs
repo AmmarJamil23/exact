@@ -11,12 +11,24 @@ use ibex_compile::{CompileOptions, compile_source};
 use ibex_standalone::vfs::EmbeddedVfs;
 use std::time::Duration;
 
+fn compile_js(source: &str, filename: &str) -> Vec<u8> {
+    compile_source(
+        source,
+        &CompileOptions {
+            filename: filename.into(),
+            return_module_namespace: true,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("compile_source")
+}
+
 #[test]
 fn granular_invalidation_coalescing_async_mutation_and_vt100() {
     let contract_src = r#"
 type StaticMeta = {
-  title: string,
-  calls: number,
+  title: string = "ExactTui",
+  calls: number = -1,
 }
 
 type Feed = {
@@ -49,12 +61,7 @@ component App:
       text `filter=${filter} count=${feed.count} last=${feed.last}`
 "#;
 
-    let tmp_contract =
-        std::env::temp_dir().join(format!("exact-tui-it-{}.contract", std::process::id()));
-    std::fs::write(&tmp_contract, contract_src).expect("write temp contract");
-    let plan = contract::compile_path_terminal(&tmp_contract)
-        .unwrap_or_else(|e| panic!("compile contract failed: {e:?}"));
-    let _ = std::fs::remove_file(&tmp_contract);
+    let plan = contract::compile_terminal(contract_src).expect("compile terminal view");
 
     // Verify Plan-generated TypeScript declarations include `ResourceSource`
     let dts = contract::typescript(&plan).expect("contract::typescript");
@@ -70,7 +77,7 @@ let last = "init";
 
 export function getMeta() {
   metaCalls++;
-  return { title: "ExactTui", calls: metaCalls };
+  return { calls: metaCalls };
 }
 
 export function getFeed(filter) {
@@ -96,15 +103,20 @@ export function requestQuit() {
 }
 "#;
 
-    let ibc_bytes = compile_source(
-        js_src,
-        &CompileOptions {
-            filename: "app.js".into(),
-            return_module_namespace: true,
-            ..CompileOptions::default()
-        },
-    )
-    .expect("compile_source");
+    let ibc_bytes = compile_js(js_src, "app.js");
+
+    let dir = std::env::temp_dir().join(format!("exact-tui-print-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("terminal.plan"), plan.encode()).unwrap();
+    std::fs::write(dir.join("app.ibc"), &ibc_bytes).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_exact-tui-stub"))
+        .current_dir(&dir)
+        .args(["--headless-print", "80x12", "terminal.plan", "app.ibc"])
+        .output();
+    std::fs::remove_dir_all(dir).unwrap();
+    let output = output.unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let printed = String::from_utf8(output.stdout).unwrap();
 
     let bridge = TsWorkerBridge::spawn(WorkerConfig {
         plan: plan.clone(),
@@ -125,15 +137,13 @@ export function requestQuit() {
 
     let mut vt = Vt::new(&host);
     vt.render(&mut host);
-    let screen0 = vt.text_since(0);
-    assert!(
-        screen0.contains("ExactTui metaCalls=1"),
-        "expected initial metaCalls=1, screen:\n{screen0}"
-    );
-    assert!(
-        screen0.contains("filter=all count=0 last=all:init"),
-        "expected initial feed, screen:\n{screen0}"
-    );
+    for screen in [printed, vt.text_since(0)] {
+        assert!(screen.contains("ExactTui metaCalls=1"), "{screen}");
+        assert!(
+            screen.contains("filter=all count=0 last=all:init"),
+            "{screen}"
+        );
+    }
 
     // Trigger async 50-token burst + trailing final token via keypress 'b'
     let after = host.handle_key(Key::Char('b')).expect("key b");
@@ -208,12 +218,7 @@ component App:
           text "MODAL OVER VIDEO"
 "#;
 
-    let tmp_contract =
-        std::env::temp_dir().join(format!("exact-tui-surf-{}.contract", std::process::id()));
-    std::fs::write(&tmp_contract, contract_src).expect("write temp contract");
-    let plan = contract::compile_path_terminal(&tmp_contract)
-        .unwrap_or_else(|e| panic!("compile contract failed: {e:?}"));
-    let _ = std::fs::remove_file(&tmp_contract);
+    let plan = contract::compile_terminal(contract_src).expect("compile terminal view");
 
     let js_src = r#"
 let resizes = 0;
@@ -294,15 +299,7 @@ export function quitApp() {
 }
 "#;
 
-    let ibc_bytes = compile_source(
-        js_src,
-        &CompileOptions {
-            filename: "surface_app.js".into(),
-            return_module_namespace: true,
-            ..CompileOptions::default()
-        },
-    )
-    .expect("compile_source");
+    let ibc_bytes = compile_js(js_src, "surface_app.js");
 
     let bridge = TsWorkerBridge::spawn(WorkerConfig {
         plan: plan.clone(),
