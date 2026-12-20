@@ -242,3 +242,22 @@ theme
     assert_eq!(again.ops, []);
     assert_eq!(again.offers, []);
 }
+
+#[test]
+fn layer_matches_the_whole_keyword_in_any_ascii_case() {
+    let css = "
+        @LaYeR base { :root { --ink: white; } .dark { --ink: black; } }
+        @layered { .dark { --ink: red; } }
+    ";
+    let design = parse(EMPTY).unwrap();
+    let theme = format!("@theme {{ --color-ink: var(--ink); }} {css}");
+    for plan in [
+        shadcn::import(css, "ui", &design, &vocab()),
+        tailwind::import(&theme, "ui", &design),
+    ] {
+        let import = plan.unwrap();
+        let text = accepted(EMPTY, &import);
+        assert_eq!(token_value(&text, "ui.ink"), "light-dark(white, black)");
+        assert!(import.unmapped.iter().any(|u| u.block.contains("@layered")));
+    }
+}
