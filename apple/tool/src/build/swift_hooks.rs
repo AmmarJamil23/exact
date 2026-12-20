@@ -679,8 +679,7 @@ impl SwiftHooks {
                 "  @inline(__always) func reorderPaintLayer(_ id: UInt32) -> CALayer? {{ {paint} }}"
             );
             swift_sources! { out;
-                self.row_recycle => ["  @MainActor func reorderEnqueueScroll(_ scroll: UIScrollView, interactive: Bool) { enqueueReorderAutoScroll(scroll, interactive: interactive) }\n"]
-                    else "  @inline(__always) func reorderEnqueueScroll(_ scroll: UIScrollView, interactive: Bool) {}\n";
+                !self.row_recycle => ["  @inline(__always) func reorderEnqueueScroll(_ scroll: UIScrollView, autoScroll: Bool? = nil) {}\n"];
                 self.gesture_commits => [r#"  @MainActor var gestureCommit: ((UInt64, UInt32, String) -> Void)? {
     { [weak self] node, wire, payload in self?.dispatchGestureCommit(node, wire, payload) }
   }
