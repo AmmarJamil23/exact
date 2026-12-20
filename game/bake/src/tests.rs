@@ -765,21 +765,10 @@ fn bake_shader_keys_are_invariant_to_pure_runtime_capabilities() {
 #[test]
 fn render_shader_decl_bakes_verifies_and_refuses_invalid_inputs() {
     const SIMPLE_RENDER_WGSL: &str = r#"
-struct VsOut {
-    @builtin(position) pos: vec4f,
-};
-
-@vertex
-fn vs_main(@location(0) p: vec3f) -> VsOut {
-    var out: VsOut;
-    out.pos = vec4f(p, 1.0);
-    return out;
+@vertex fn vs_main(@location(0) p: vec3f) -> @builtin(position) vec4f {
+    return vec4f(p, 1.0);
 }
-
-@fragment
-fn fs_main() -> @location(0) vec4f {
-    return vec4f(1.0, 0.0, 0.0, 1.0);
-}
+@fragment fn fs_main() -> @location(0) vec4f { return vec4f(1.0, 0.0, 0.0, 1.0); }
 "#;
     fn declaration(name: &str, word: u32) -> RenderShaderDecl {
         RenderShaderDecl {
@@ -798,24 +787,27 @@ fn fs_main() -> @location(0) vec4f {
         }
     }
     let valid_decl = declaration("test-render-decl", 7);
-    let mut conflict = valid_decl.clone();
-    let mut wrong = conflict.layouts[0].clone();
-    wrong[0].attributes[0].format = VertexFormat::Uint32;
-    conflict.layouts.push(wrong);
-    let err = capture_render_decls("test", &[conflict]).expect_err("wrong input kind");
-    assert!(err.contains("disagrees with entry"), "{err}");
+    for (location, format, reason) in [
+        (0, VertexFormat::Uint32, "disagrees with entry"),
+        (1, VertexFormat::Float32x3, "no vertex entry"),
+    ] {
+        let mut conflict = valid_decl.clone();
+        let mut wrong = conflict.layouts[0].clone();
+        let input = &mut wrong[0].attributes[0];
+        input.location = location;
+        input.format = format;
+        conflict.layouts.push(wrong);
+        let err = capture_render_decls("test", &[conflict]).unwrap_err();
+        assert!(err.contains(reason), "{err}");
+    }
 
-    // W1 refusal: empty vertex layouts list.
     let mut table = ShaderKeys::default();
-    let empty_layouts = RenderShaderDecl {
-        layouts: Vec::new(),
-        ..valid_decl.clone()
-    };
+    let mut empty_layouts = valid_decl.clone();
+    empty_layouts.layouts.clear();
     let err = add_render_keys(&mut table, "test", &[empty_layouts])
         .expect_err("empty vertex layouts must be refused");
     assert!(err.contains("at least one vertex layout"), "{err}");
 
-    // W1 refusal: missing @vertex entry point.
     let no_vertex = RenderShaderDecl {
         wgsl: "@fragment fn fs_main() -> @location(0) vec4f { return vec4f(1.0); }".into(),
         ..valid_decl.clone()
@@ -824,7 +816,6 @@ fn fs_main() -> @location(0) vec4f {
         .expect_err("render shader without @vertex must be refused");
     assert!(err.contains("@vertex"), "{err}");
 
-    // Standalone capture_render_decls path.
     let captured_standalone =
         capture_render_decls("standalone-render", std::slice::from_ref(&valid_decl))
             .expect("capture_render_decls succeeds");

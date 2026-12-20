@@ -520,22 +520,29 @@ impl ShaderCapture {
         decls: &[RenderShaderDecl],
     ) -> Result<(), String> {
         for decl in decls {
+            let name = &decl.name;
             if decl.layouts.is_empty() {
                 return Err(format!(
-                    "{world}: declared render WGSL `{}` has zero vertex layouts",
-                    decl.name
+                    "{world}: declared render WGSL `{name}` has zero vertex layouts"
                 ));
             }
             let idx = self.module(&decl.wgsl, |e| {
-                format!(
-                    "{world}: declared render WGSL `{}` failed reflection: {e}",
-                    decl.name
-                )
+                format!("{world}: declared render WGSL `{name}` failed reflection: {e}")
             })?;
             let (module, reflection) = &mut self.modules[idx];
+            let entries = &reflection.entries;
             for layout in &decl.layouts {
-                exact_gpu_manifest::check_vertex_layout(&reflection.entries, layout)
-                    .map_err(|e| format!("{world}: render shader `{}`: {e}", decl.name))?;
+                if !layout.is_empty()
+                    && !entries.iter().any(|entry| {
+                        entry.stage == Stages::Vertex && exact_gpu_manifest::serves(entry, layout)
+                    })
+                {
+                    exact_gpu_manifest::check_vertex_layout(entries, layout)
+                        .map_err(|e| format!("{world}: render shader `{name}`: {e}"))?;
+                    return Err(format!(
+                        "{world}: render shader `{name}`: layout serves no vertex entry; supply every input location of one entry"
+                    ));
+                }
                 module.record_layout(layout);
             }
         }
