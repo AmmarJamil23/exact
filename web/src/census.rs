@@ -309,6 +309,7 @@ impl Census {
             motion,
             media,
             length_stops,
+            content_height_frames,
             control_paint,
             literal_regions,
             split_regions,

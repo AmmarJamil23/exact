@@ -339,11 +339,15 @@ component App:
         iframe src=url sandbox="" display="block" max-height=235 frame-sizing="content-height"
 `);
       publish();
+      let drivers = 0;
+      page.on('request', request => { if (request.url() === editor.url + 'exact-preview.mjs') drivers++; });
       await page.goto(editor.url.href);
+      expect(drivers).toBe(0);
       expect(await page.locator('iframe').count()).toBe(0);
       await page.getByRole('button',{name:'Read'}).click();
       await height('iframe', 480);
       await height('exact-preview', 235);
+      expect(drivers).toBe(1);
     } finally { await page.close(); }
   } finally {
     await browser?.close();

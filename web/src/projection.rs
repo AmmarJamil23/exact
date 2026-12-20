@@ -34,6 +34,7 @@ pub(crate) struct Page {
     pub html: String,
     pub root_mode: String,
     pub host_head: String,
+    pub managed_preview: bool,
     pub app_head: String,
     pub activation: String,
     pub activation_view: Option<std::ops::Range<usize>>,
@@ -779,6 +780,7 @@ fn emit_checked(
         node.node_type
     };
     let (tag, namespace) = if crate::preview::managed(plan, &plan.node(site)) {
+        page.managed_preview = true;
         ("exact-preview", nodes::HTML)
     } else if let Some(custom_tag) = native_view {
         (custom_tag, nodes::HTML)
