@@ -7,6 +7,19 @@ use crate::{CallFailure, FetchFailure};
 const TEST_HOSTS: [&str; 7] = ["web", "macos", "ios", "tvos", "linux", "windows", "android"];
 const EXPECT_READS: &str = "`expect` reads `tree`, `text`, `name`, `drag`, `layout`, `state`, `disabled`, `enabled`, `focused`, `refusal`, `sound`, `midi`, `wakelock`, `mediasession`, `perf`, `fetch`, `request`, `no requests`, or `no failures`";
 
+pub(super) fn unexpected_line(first: &TokenKind, next: &TokenKind, expected: &str) -> String {
+    match (first, next) {
+        (TokenKind::Ident(verb), TokenKind::Ident(noun))
+            if matches!(verb.as_str(), "hold" | "release") && noun == "fetch" =>
+        {
+            "`hold fetch` and `release fetch` require Exact 2. \
+             To reply out of order, run `exact open <url>` and repeat the actions. \
+             Find each ticket with `exact requests` and answer it with `exact answer <ticket> --body <file>`.".into()
+        }
+        _ => format!("{expected}, found {}", describe(first)),
+    }
+}
+
 impl Parser<'_> {
     /// `font "Name" = "path.ttf"`, or a block of `weight [weight] [italic] =
     /// path`: one weight, or a variable face's range of them.
@@ -589,19 +602,17 @@ impl Parser<'_> {
     }
 
     pub(super) fn step(&mut self) -> R<Step> {
-        let (word, span) = match self.peek_kind().clone() {
-            TokenKind::Ident(w) => (w, self.peek().span),
-            other => {
-                return self.err(
-                    "syntax-expected-step",
-                    format!(
-                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `answer fetch`, `fail fetch`, `fail call`, `pass fetch`, `prefer`, `request`, `expect`, or a launch line (`size`, `stored`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`, `fail fetch`), found {}",
-                    describe(&other)
-                ),
-                )
-            }
+        const EXPECTED: &str = "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `answer fetch`, `fail fetch`, `fail call`, `pass fetch`, `prefer`, `request`, `expect`, or a launch line (`size`, `stored`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`, `fail fetch`)";
+        let first = self.peek_kind().clone();
+        let invalid = |next: &TokenKind, span| SyntaxError {
+            id: "syntax-expected-step",
+            message: unexpected_line(&first, next, EXPECTED),
+            span,
         };
-        self.next();
+        let TokenKind::Ident(word) = &first else {
+            return Err(invalid(self.peek2(), self.peek().span));
+        };
+        let span = self.bump();
         let step = match word.as_str() {
             "tap" if self.at_ident("midi") => return self.tap_midi(span),
             "prefer" if self.at_ident("midi") => return self.prefer_midi(span),
@@ -1013,7 +1024,7 @@ impl Parser<'_> {
                 Step::BeforeData { span }
             }
             "answer" => self.answer_fetch(span)?,
-            "fail" | "pass" => self.fault_step(&word, span)?,
+            "fail" | "pass" => self.fault_step(word, span)?,
             // @ref LLP 1116.006 D8 — `request POST "/items" {"title": "Bread"} as grace`.
             "request" => self.request_step(span)?,
             "reload" => Step::Reload { span },
@@ -1254,15 +1265,7 @@ impl Parser<'_> {
                     }
                 }
             }
-            other => {
-                return Err(SyntaxError {
-                    id: "syntax-expected-step",
-                    message: format!(
-                    "expected `tap`, `type`, `pick`, `clock`, `fold`, `rotate`, `keyboard`, `await`, `resize`, `reload`, `close`, `back`, `screenshot`, `prefer`, `request`, `expect`, or a launch line (`size`, `stored`, `epoch`, `time-zone`, `locale`, `seed`, `fresh`, `before data`), found `{other}`"
-                ),
-                    span,
-                })
-            }
+            _ => return Err(invalid(self.peek_kind(), span)),
         };
         self.newline()?;
         Ok(step)
