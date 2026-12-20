@@ -246,6 +246,18 @@ test('a set is taken while its inputs are these bytes, and a miss names the firs
   } finally { miss.done(); }
 }, 60000);
 
+test('a restored cache skips another machine’s tools even after a match', () => {
+  const set = { source: 'fetched', inputs: ours };
+  const m = machine([set, set], { rust: false });
+  try {
+    assert.equal(fromSets('contract', m.env)?.path, m.bin('contract', 1));
+    const file = m.bin('manifest.json', 1);
+    const triple = hostTriple() === 'aarch64-apple-darwin' ? 'x86_64-unknown-linux-gnu' : 'aarch64-apple-darwin';
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file)), triple }));
+    assert.equal(fromSets('contract', m.env)?.path, m.bin('contract'));
+  } finally { m.done(); }
+});
+
 test('a set built here is taken over a fresh debug compiler, which answers once an input differs from the set\'s', () => {
   const changed = [ours[0], ['contract/syntax/src', 'f'.repeat(64)]];
   for (const [inputs, taken] of [[ours, 'set'], [changed, 'debug']]) {
@@ -789,7 +801,7 @@ for (const [arch, triple] of [['x64', 'x86_64-pc-windows-msvc'], ['arm64', 'aarc
       mkdirSync(dir, { recursive: true });
       const product = { file: 'contract.exe', crate: 'contract', inputs: ours, closure: lockClosure(ROOT, 'contract'), workspace: sha(JSON.stringify(workspaceManifest(ROOT))) };
       writeFileSync(resolve(dir, 'contract.exe'), '');
-      writeFileSync(resolve(dir, 'manifest.json'), JSON.stringify({ source: 'built', products: { contract: product } }));
+      writeFileSync(resolve(dir, 'manifest.json'), JSON.stringify({ triple, source: 'built', products: { contract: product } }));
       assert.equal(fromSet('contract', 'built', env)?.path, resolve(dir, 'contract.exe'));
       rmSync(toolchain, { recursive: true });
       assert.equal(rustMissing(env), true);

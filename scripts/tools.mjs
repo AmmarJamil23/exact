@@ -72,14 +72,20 @@ export function fetchedAllowed(env = process.env) {
   return origin !== 'none' && (!!origin || rustMissing(env));
 }
 
+function cachedSet(dir, triple) {
+  try {
+    const manifest = JSON.parse(readFileSync(resolve(dir, 'manifest.json'), 'utf8'));
+    if (manifest?.triple === triple) return { dir, manifest };
+  } catch {}
+}
+
 /** The sets in this machine's cache, newest first, each `{ dir, manifest }`. */
 function sets(env = process.env, triple = hostTriple()) {
   const dir = cacheDir(env, triple);
   let names;
   try { names = readdirSync(dir).filter(n => !n.includes('.')); } catch { return []; }
-  return names.flatMap(name => {
-    try { return [{ dir: resolve(dir, name), manifest: JSON.parse(readFileSync(resolve(dir, name, 'manifest.json'), 'utf8')) }]; } catch { return []; }
-  }).sort((a, b) => (b.manifest.built ?? 0) - (a.manifest.built ?? 0));
+  return names.map(name => cachedSet(resolve(dir, name), triple)).filter(Boolean)
+    .sort((a, b) => (b.manifest.built ?? 0) - (a.manifest.built ?? 0));
 }
 
 /** Where product `name` of a set differs from this checkout: the first input whose bytes are not its own, or the
@@ -114,9 +120,9 @@ export function fromSet(name, source, env = process.env, { requireVerifiedBuild 
   const stamp = stampOf(name, env);
   if (!requireVerifiedBuild && !rehash && !requireMetadata) try {
     const last = JSON.parse(readFileSync(stamp, 'utf8'));
-    const set = { dir: last.entry, manifest: JSON.parse(readFileSync(resolve(last.entry, 'manifest.json'), 'utf8')) };
-    const product = set.manifest.products[name];
-    if (within(cacheDir(env), set.dir) && set.manifest.source === source && glance(last.entry, product) === last.glance) {
+    const set = within(cacheDir(env), last.entry) && cachedSet(last.entry, hostTriple());
+    const product = set && set.manifest.products[name];
+    if (product && set.manifest.source === source && glance(last.entry, product) === last.glance) {
       const path = productFile(set, name, product);
       if (path) return { path, set, product };
     }
@@ -771,7 +777,7 @@ async function buildIn(tree, commit, triple) {
     const run = spawnSync(process.execPath, args, { cwd: tree, stdio: 'inherit', env });
     if (run.status !== 0) throw new Error(`bun ${args.join(' ')} failed for ${short(commit)}`);
   }
-  const set = sets(process.env, triple).find(({ manifest }) => manifest.source === 'built' && manifest.commit === commit && manifest.triple === triple && matchesRevision(manifest, tree));
+  const set = sets(process.env, triple).find(({ manifest }) => manifest.source === 'built' && manifest.commit === commit && matchesRevision(manifest, tree));
   if (!set) throw new Error(`keep produced no tool set for ${short(commit)}`);
   return set;
 }
