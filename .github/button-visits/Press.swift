@@ -63,6 +63,18 @@ extension Observe {
   func pressColumn(_ app: XCUIApplication, _ rest: String) throws -> Bool {
     var complete = false
     defer {
+      let system = ProcessInfo.processInfo
+      let v = system.operatingSystemVersion
+      let facts = [
+        "phone": system.environment["SIMULATOR_UDID"] ?? "",
+        "version": "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)",
+        "system": system.operatingSystemVersionString
+      ]
+      if let data = try? JSONEncoder().encode(facts) {
+        print("PRESS OS " + String(decoding: data, as: UTF8.self))
+      }
+    }
+    defer {
       if !complete, app.state == .runningForeground, app.sheets.count == 0, app.alerts.count == 0 {
         let a = XCTAttachment(screenshot: app.screenshot())
         a.name = "Press-stopped"

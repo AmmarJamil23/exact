@@ -92,8 +92,13 @@ def drive(unit,role,app,category,height,d):
             frames=rows("FRAME")
             ended=re.findall("PRESS PHOTO (stopped)$",lines,re.M)
             steps=re.findall(r"ACCOUNT STEP \d+\.\d+s (.*)$",lines,re.M)
+            write(d/"on-phone.json",rows("OS"))
             write(d/"seen.json",dict(frames=frames,stopped=rows("STOP"),steps=steps))
             if result.is_dir() and (frames or ended):photos(unit,result,[f["name"] for f in frames]+ended,d)
+    system,=rows("OS")
+    assert uuid.UUID(system["phone"])==uuid.UUID(unit) and system["version"]=="27.2.0"
+    build=json.loads((OUT/"runtime.json").read_bytes())["build"]
+    assert system["system"].endswith("(Build "+build+")"), system
     assert steps==script and not ended and read(*category_command)==category
     if role=="native":
         data=Path(read(*SIM,"get_app_container",unit,identifier,"data"))
@@ -113,27 +118,16 @@ def main():
                and r["isAvailable"] and "arm64" in r["supportedArchitectures"]]
     write(OUT/"installed.json",installed)
     assert installed
-
-    def booted(unit):
-        # Read the OS that booted. A runner can list the same runtime twice.
-        value=read(*SIM,"getenv",unit,"SIMULATOR_ROOT")
-        root=Path(value)
-        assert root.is_absolute() and len(root.parts)>2
-        info=plistlib.loads((root/"System/Library/CoreServices/SystemVersion.plist").read_bytes())
-        build=info["ProductBuildVersion"]
-        assert info["ProductVersion"]=="27.2" and build in {r["buildversion"] for r in installed}
-        return build
+    build,=set(r["buildversion"] for r in installed)
+    write(OUT/"runtime.json",dict(os=runtime,model=PHONE,build=build,xcode=read("xcodebuild","-version"),
+        revision=os.environ["GITHUB_SHA"],driver=sha(HERE/"Observe.swift"),commits={k:copies.PINS[k]["source"] for k in ("stock","fixed")}))
     used={uuid.UUID(d["udid"]) for group in devices().values() for d in group}
     errors={}
     with fresh_phone(OUT/"template",runtime,used) as template:
-        build=booted(template)
-        write(OUT/"runtime.json",dict(os=runtime,model=PHONE,build=build,xcode=read("xcodebuild","-version"),
-            revision=os.environ["GITHUB_SHA"],driver=sha(HERE/"Observe.swift"),commits={k:copies.PINS[k]["source"] for k in ("stock","fixed")}))
         logged(OUT/"shutdown.log",*SIM,"shutdown",template,timeout=300)
         for category in ("accessibility-extra-large","large"):
             dest=OUT/category
             with fresh_phone(dest,runtime,used,template) as unit:
-                assert booted(unit)==build
                 logged(dest/"size.log",*SIM,"ui",unit,"content_size",category,timeout=120)
                 height="native"
                 for role in ("native","stock","fixed","stock-copy","fixed-copy"):
