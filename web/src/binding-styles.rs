@@ -258,7 +258,8 @@ impl Site<'_> {
         let mut color_scope = scope.clone();
         color_scope.numeric_style = numeric(b);
         let length = crate::bindings::length(b);
-        color_scope.string_choices = length || style == StyleId::BackgroundColor;
+        color_scope.string_choices =
+            length || matches!(style, StyleId::BackgroundColor | StyleId::TextColor);
         color_scope.optional_style = true;
         color_scope.root_background = root_background && style == StyleId::BackgroundColor;
         let icon_tint =
