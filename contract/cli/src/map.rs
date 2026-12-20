@@ -2,7 +2,7 @@
 //! @ref LLP 1035.005 D3; LLP 1035.002 D6.
 
 use crate::{sources::Sources, BakeError, CompileError, RelatedLocation};
-use contract_lower::{CaptureSites, Declared, Origin, Sites};
+use contract_lower::{CaptureSites, Declared, LowerError, Origin, Sites};
 use contract_syntax::Span;
 use sha2::{Digest, Sha256};
 use std::io::Write;
@@ -180,23 +180,16 @@ pub fn contract_revision_label(revision: &[u8; 32]) -> String {
 
 impl SourceMap {
     pub(crate) fn check_host_features(&self, target: &str) -> Result<(), Vec<CompileError>> {
-        if let Some(span) = self.sites.section_reorder {
-            if !matches!(target, "ios" | "web") {
-                return Err(vec![self.sources.resolve(
-                    contract_lower::LowerError::section_reorder(target, span).into(),
-                )]);
-            }
-        }
-        if let Some(span) = self.sites.mouse_detail {
-            if !matches!(target, "web" | "macos") {
-                return Err(vec![self.sources.resolve(contract_lower::LowerError {
-                    id: "mouse-detail-target",
-                    message: format!("`{target}` cannot distinguish clicks from keyboard or assistive presses. Omit `MouseEvent.detail` or target web or macOS."),
-                    span,
-                }.into())]);
-            }
-        }
-        Ok(())
+        let error = match (self.sites.section_reorder, self.sites.mouse_detail) {
+            (Some(span), _) if !matches!(target, "ios" | "web") => LowerError::section_reorder(target, span),
+            (_, Some(span)) if !matches!(target, "web" | "macos") => LowerError {
+                id: "mouse-detail-target",
+                message: format!("`{target}` cannot distinguish clicks from keyboard or assistive presses. Omit `MouseEvent.detail` or target web or macOS."),
+                span,
+            },
+            _ => return Ok(()),
+        };
+        Err(vec![self.sources.resolve(error.into())])
     }
 
     pub(crate) fn parts(&self) -> (&Sites, &Sources) {
