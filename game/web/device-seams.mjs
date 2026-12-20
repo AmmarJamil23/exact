@@ -3,7 +3,7 @@ import { poll } from './gamepad.mjs';
 
 export const DEVICE_PAGE = game => `const keys = {}, target = options.keyTarget ?? canvas, device = (event, e) => request('device', { ${game.pointerLock ? 'event: {...event, world}' : 'event'}, at: Number.isFinite(e?.timeStamp) ? e.timeStamp : performance.now() }).catch(${game.gamepad ? 'error => !error.reported && report(error)' : 'failure'});
   // Each admitted key is owed its up. One pointer owns its contact and button chord until up, cancel or lost capture.
-${game.touch ? TOUCH_PAGE : ''}${game.pointerLock ? pointerPage(game.wheel, game.touch) : game.wheel ? localWheelPage() : ''}${game.gamepad ? 'let gamepads, padAt = -Infinity;\n  ' : ''}let owner = null, last = [0, 0], pressed = 0, touch = false;
+${game.touch ? TOUCH_PAGE : ''}${game.pointerLock ? pointerPage(game.wheel, game.touch) : game.wheel ? localWheelPage() : ''}${game.gamepad ? 'let gamepads, padAt = -Infinity;\n  ' : ''}let owner = null, last, pressed = 0, touch = false;
   const release = e => { ${game.pointerLock ? 'settle(suspended ? "suspend" : "loss"); absolute = false; ' : ''}${game.touch ? 'contacts.clear(); ' : ''}held.clear(); owner = null; pressed = 0; BRIDGE && buttons.clear(); device({ name: 'Focus', 0: false }, e); ${game.gamepad ? 'gamepads?.reset(); ' : ''}};
   const ours = event => !outside(event) && !event.ctrlKey && !event.metaKey && !event.altKey && !/^(Tab|F\\d+)$/.test(event.code);
   const releaseKey = (code, e) => held.delete(code) && device({ name: 'Key', 0: code, 1: false }, e);
@@ -20,16 +20,21 @@ ${game.touch ? TOUCH_PAGE : ''}${game.pointerLock ? pointerPage(game.wheel, game
   });
   listen(window, 'blur', release);
   // The page's button number of each of \`buttons\`' bits; a contact that ends lets go of every button it held.
-  const BUTTONS = [0, 2, 1, 3, 4], point = (at, phase, e) => { const box = canvas.getBoundingClientRect(); device({ name: 'Pointer', 0: [...at, box.left, box.top, phase] }, e); };
+  const BUTTONS = [0, 2, 1, 3, 4], point = (phase, e) => {
+    if (phase !== 3) {
+      const box = canvas.getBoundingClientRect();
+      last = [e.clientX, e.clientY, box.left, box.top];
+    }
+    device({ name: 'Pointer', 0: [...last, phase] }, e);
+  };
   for (const [name, phase] of [['pointerdown', 0], ['pointermove', 1], ['pointerup', 2], ['pointercancel', 3], ['lostpointercapture', 3]]) {
     const handle = event => {
       if (resting()) return;
       ${game.touch ? 'if (options.touch && virtualTouch(event, phase)) return;\n      ' : ''}if (owner === null && !phase) { owner = event.pointerId; touch = event.pointerType === 'touch'; canvas.focus(); ${game.pointerLock ? 'if (!owns()) ' : ''}canvas.setPointerCapture(event.pointerId); }
-      else if (owner !== event.pointerId) { if (${game.pointerLock ? '!owns() && ' : ''}owner === null && phase === 1 && event.pointerType !== 'touch') point([event.clientX, event.clientY], 1, event); return; }
-      if (phase < 3) last = [event.clientX, event.clientY];
+      else if (owner !== event.pointerId) { if (${game.pointerLock ? '!owns() && ' : ''}owner === null && phase === 1 && event.pointerType !== 'touch') point(1, event); return; }
       ${game.pointerLock ? `if (!phase) absolute = !owns() && (!playing() || event.pointerType !== 'mouse');
-      if (absolute) point(last, phase, event);
-      if (phase > 1) absolute = false;` : 'point(last, phase, event);'}
+      if (absolute) point(phase, event);
+      if (phase > 1) absolute = false;` : 'point(phase, event);'}
       const now = phase > 1 ? 0 : touch && phase && !(event.buttons & 31) ? pressed : event.buttons & 31;
       for (let bit = 0; bit < 5; bit++) if ((now ^ pressed) >> bit & 1) device({ name: 'Button', 0: BUTTONS[bit], 1: !!(now >> bit & 1), ...(touch ? {touch:true} : {}) }, event);
       pressed = now; if (phase > 1) owner = null;
@@ -95,7 +100,7 @@ ${wheelPage('!wanted || resting() || failed || event.defaultPrevented', 'world, 
 const pointerPage = (withWheel, virtual) => `  let world = 0, wanted = false, requesting, captured = false, absolute = false;
   const owns = () => document.pointerLockElement === canvas;
   const playing = () => wanted && !resting() && !abort.signal.aborted;
-${withWheel ? wheelPage('!captured || !owns()') : ''}  const cancelContact = () => { if (absolute) point(last, 3); absolute = false; };
+${withWheel ? wheelPage('!captured || !owns()') : ''}  const cancelContact = () => { if (absolute) point(3); absolute = false; };
   const endContact = () => {
     cancelContact();
     owner = null;

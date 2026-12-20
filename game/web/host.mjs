@@ -109,16 +109,16 @@ export async function open(canvas, options = {}) {
   listen(BRIDGE ? options.keyTarget ?? canvas : canvas, 'keyup', e => { if (held.has(e.code)) { e.preventDefault(); releaseKey(e.code, e); } });
   if (BRIDGE) listen(options.keyTarget ?? canvas, 'focusin', e => { if (editing(e.target)) for (const code of held) releaseKey(code, e); });
   if (BRIDGE) listen(options.keyTarget ?? canvas, 'focusout', event => { if (!(options.keyTarget ?? canvas).contains(event.relatedTarget)) release(event); }); else listen(canvas, 'blur', release); listen(window, 'blur', release);
-  listen(canvas, 'lostpointercapture', e => cancel(e.pointerId, e));
-  for (const [event, phase] of [['pointerdown', 'Down'], ['pointermove', 'Move'], ['pointerup', 'Up'], ['pointercancel', 'Cancel']]) listen(canvas, event, e => {
+  for (const event of ['pointercancel', 'lostpointercapture']) listen(canvas, event, e => cancel(e.pointerId, e));
+  for (const [event, phase] of [['pointerdown', 'Down'], ['pointermove', 'Move'], ['pointerup', 'Up']]) listen(canvas, event, e => {
     if (resting() || (contacts.size && !contacts.has(e.pointerId))) return;
     if (phase === 'Down') { canvas.focus(); canvas.setPointerCapture(e.pointerId); }
     else if (!contacts.size && (phase !== 'Move' || e.pointerType === 'touch')) return;
     const box = canvas.getBoundingClientRect();
     const pointer = { position: [Math.round((e.clientX - box.left) * 64), Math.round((e.clientY - box.top) * 64)],
       view_size: [Math.round(box.width * 64), Math.round(box.height * 64)], view: 0, phase: { name: phase }, ray: null };
-    if (phase === 'Down' || (phase === 'Move' && contacts.size)) contacts.set(e.pointerId, pointer);
-    if (['Up', 'Cancel'].includes(phase)) contacts.delete(e.pointerId);
+    if (phase === 'Up') contacts.delete(e.pointerId);
+    else if (phase === 'Down' || contacts.size) contacts.set(e.pointerId, pointer);
     postInput({ name: 'Pointer', 0: pointer }, e);
   });
   /* PAGE_KEYS_END */

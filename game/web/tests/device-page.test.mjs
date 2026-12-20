@@ -1,9 +1,5 @@
-// A page played by its game's own bindings (`devices: true`): its host, compiled with the device seams over doubles of the
-// page and the worker, and what each sequence of page events sends the worker. A pointer's buttons are read from `buttons` on
-// each of its events (a touch's move reporting none aside) and released when its contact ends; one pointer's contact is admitted at a time; the page's own controls
-// hold actions through the device rules beside its keys; the element keys are read from is never posted; and a key up on a
-// control outside the canvas keeps its default while still ending what an admitted key down began. Each case has a seeded
-// mutation of the seam that it refuses. `bun test game/web/tests/device-page.test.mjs`.
+// Compile the page over browser and worker doubles. Each event sequence checks
+// what reaches the worker and rejects a seeded mutation of the page.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -39,13 +35,15 @@ function checkMouseCapture(page) {
   assert.deepEqual(page.events(), [button(0, true), button(0, false), { name: 'PointerLock', 0: true }]);
 }
 
-/** Each case: a sequence of page events and what the worker must be sent for it, and a seed of the seam that it refuses. */
 const cases = {
-  // A cancel ends the contact and lets go of the button it held; so does a lost capture.
+  // Moving the canvas between samples cannot move a cancelled contact.
   async cancel(mutate) {
     const page = await devicePage({ mutate });
+    const box = page.canvas.getBoundingClientRect();
     for (const end of ['pointercancel', 'lostpointercapture']) {
+      page.canvas.getBoundingClientRect = () => box;
       page.canvas.dispatch('pointerdown', pointer(1, 1));
+      page.canvas.getBoundingClientRect = () => ({ ...box, left: 60 });
       page.canvas.dispatch(end, pointer(1, 0));
     }
     assert.deepEqual(page.events(), [contact(0), button(0, true), contact(3), button(0, false), contact(0), button(0, true), contact(3), button(0, false)]);
@@ -63,30 +61,25 @@ const cases = {
       assert.deepEqual(page.events(), expected.filter(e => !pointerLock || e.name !== 'Pointer'));
     }
   },
-  // A touch in contact holds its button until it lifts, though a move of it reports `buttons` 0 (as one browser's does); a
-  // mouse's move that reports 0 lets go.
+  // A move with no buttons ends a mouse press but leaves a touch held.
   async touch(mutate) {
     const page = await devicePage({ mutate });
     await suspendedTouch(page);
     for (const id of [1, 2]) page.canvas.dispatch('pointerdown', touch(id, 1));
-    page.canvas.dispatch('pointermove', touch(1, 0, [120, 60]));
-    page.canvas.dispatch('pointerup', touch(1, 0, [120, 60]));
-    page.canvas.dispatch('pointermove', touch(2, 1));
-    page.canvas.dispatch('pointerup', touch(2, 0));
+    for (const type of ['pointermove', 'pointerup']) page.canvas.dispatch(type, touch(1, 0, [120, 60]));
+    for (const [type, buttons] of [['pointermove', 1], ['pointerup', 0]]) page.canvas.dispatch(type, touch(2, buttons));
     page.canvas.dispatch('pointerdown', { ...pointer(2, 1), pointerType: 'mouse' });
     page.canvas.dispatch('pointermove', { ...pointer(2, 0, [120, 60]), pointerType: 'mouse' });
     assert.deepEqual(page.events(), [contact(0), {...button(0, true), touch:true}, contact(1, [120, 60]), contact(2, [120, 60]), {...button(0, false), touch:true},
       contact(0), button(0, true), contact(1, [120, 60]), button(0, false)]);
   },
-  // While a touch holds the contact, a mouse that moves, presses and lets go over the canvas is not sent.
   async another(mutate) {
     const page = await devicePage({ mutate });
     page.canvas.dispatch('pointerdown', pointer(1, 1));
-    page.canvas.dispatch('pointermove', pointer(2, 0, [300, 300]));
-    page.canvas.dispatch('pointerdown', pointer(2, 1, [300, 300]));
-    page.canvas.dispatch('pointerup', pointer(2, 0, [300, 300]));
-    page.canvas.dispatch('pointermove', pointer(1, 1, [120, 60]));
-    page.canvas.dispatch('pointerup', pointer(1, 0, [120, 60]));
+    for (const [type, buttons] of [['pointermove', 0], ['pointerdown', 1], ['pointerup', 0]])
+      page.canvas.dispatch(type, pointer(2, buttons, [300, 300]));
+    for (const [type, buttons] of [['pointermove', 1], ['pointerup', 0]])
+      page.canvas.dispatch(type, pointer(1, buttons, [120, 60]));
     page.canvas.dispatch('pointermove', pointer(2, 0, [300, 300]));
     assert.deepEqual(page.events(), [contact(0), button(0, true), contact(1, [120, 60]), contact(2, [120, 60]), button(0, false), contact(1, [300, 300])]);
   },
@@ -100,9 +93,7 @@ const cases = {
     page.clear();
     checkMouseCapture(page);
   },
-  async mouseCapture(mutate) {
-    checkMouseCapture(await devicePage({ mutate, pointerLock: true }));
-  },
+  mouseCapture: async mutate => checkMouseCapture(await devicePage({ mutate, pointerLock: true })),
   async emptyPointerType(mutate) {
     const page = await devicePage({ mutate, pointerLock: true });
     tap(page, '');
@@ -123,9 +114,12 @@ const cases = {
     send('pointerup', 1, 140);
     send('pointermove', 3, 310);
     send('pointerdown', 2, 300);
+    const box = page.canvas.getBoundingClientRect();
+    page.canvas.getBoundingClientRect = () => ({ ...box, left: 60 });
+    send('pointercancel', 2, 300);
     await turns();
     const sent = page.sent.filter(m => m.type === 'input').map(m => [m.kind[0].phase.name, m.kind[0].position.map(v => v / 64)]);
-    assert.deepEqual(sent, [['Down', [90, 30]], ['Move', [130, 30]], ['Up', [130, 30]], ['Down', [290, 30]]]);
+    assert.deepEqual(sent, [['Down', [90, 30]], ['Move', [130, 30]], ['Up', [130, 30]], ['Down', [290, 30]], ['Cancel', [290, 30]]]);
     assert.deepEqual(captured, [1, 2]);
   },
   // The page's own control holds its action through the device rules; a loss of focus lets go of it, so a press after it is sent.
@@ -333,11 +327,11 @@ async function unlockedModules(game) {
 const lockCode = /pointerLock|grabPointer|pointerWanted|wantsPointer|devices_(lock|motion|wheel|wants)/i;
 for (const [page, game, expected] of [
   ['Drift', await readPage('game/web/fixture'), {
-    host: '6de2a1e00730d80c918fbbf6acd77e5489b2873a0c63b5bbba8558861984a7e3',
+    host: '3921ac03d2e4e0cd13d54ab9c42f7582a88235eec250e7a5b388b9d58e186ce4',
     worker: 'c939ee6c5a968c8b45496b6be2f5def3aaeb50716a8f00958586442946e48880',
   }],
   ['device page', { devices: true, startText: '{}' }, {
-    host: '437fa98755b32e7bce095c0974cd42b4dac8d2d2b78b111dc6af103a48203c10',
+    host: 'f8fea948ef74ef88e968247500b0beaf8ecc1efb1bbb18170ab3f7090f0dd30d',
     worker: 'a4531fdc0bb9a39b79b6958ccc7e5d7a3ca3f0125e9464775e992b388f89e384',
   }],
 ]) {
