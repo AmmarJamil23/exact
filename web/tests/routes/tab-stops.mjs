@@ -657,6 +657,12 @@ export function tabStopTests({test,tab,afterAll}) {
         await run(p);
       }),300000);
     }
+    test(`tab lists explicit focus after a shadow tab closes/${mode}`,()=>serve('local-plain',mode,async p=>{
+      await mountFragment(p,readFileSync(join(output,'local-fragment-recovery',mode,'index.html'),'utf8'),true);
+      await p.evaluate("embeddedTabs.querySelector('[data-testid=close]').focus()");
+      await key(p,'Enter');
+      assert.equal(await p.evaluate('embeddedTabs.activeElement?.id'),'done');
+    }),300000);
     test(`tab lists live shadow-root mount/${mode}`,()=>serve('local-plain',mode,async p=>{
       await mountFragment(p,readFileSync(join(output,'local-fragment-live',mode,'index.html'),'utf8'),true);
       await p.evaluate(`embeddedTabs.querySelector('[data-testid=before]').click();

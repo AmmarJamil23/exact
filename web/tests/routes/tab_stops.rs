@@ -114,11 +114,16 @@ const REMOVABLE: &str = r#"component App:
   state visible = true
   action remove:
     visible = false
+  action finish:
+    visible = false
+    focus("done")
   view:
     row role="tablist":
       if visible:
+        button "Close" role="tab" press=finish testId="close"
         button "First" role="tab" press=remove testId="first"
       button "Last" role="tab" testId="last"
+      button "Done" id="done" role="tab"
 "#;
 
 const PLAIN: &str = r#"component App
