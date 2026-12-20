@@ -287,17 +287,9 @@ class WorldView: UIView, WorldGamepadHost {
       exact_world_close(handle)
       let terminalReason = lastRefusal ?? "the world ended"
       failure = terminalReason
-      if !terminalFailureReported {
-        terminalFailureReported = true
-        if reasons.isEmpty {
-          onRefusal?(terminalReason)
-        } else {
-          for reason in reasons {
-            onRefusal?(reason)
-          }
-        }
-      }
-      return
+      guard !terminalFailureReported else { return }
+      terminalFailureReported = true
+      if reasons.isEmpty { reasons.append(terminalReason) }
     }
     for reason in reasons {
       onRefusal?(reason)
@@ -395,60 +387,50 @@ class WorldView: UIView, WorldGamepadHost {
     updateActivity()
   }
 
+  private func listen(
+    _ name: Notification.Name, _ object: Any? = nil,
+    _ update: @escaping @MainActor @Sendable (WorldView) -> Void
+  ) -> NSObjectProtocol {
+    NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) {
+      [weak self] _ in
+      MainActor.assumeIsolated {
+        if let self { update(self) }
+      }
+    }
+  }
+
   private func installLifecycleObservers(for window: UIWindow) {
-    let center = NotificationCenter.default
     let scene = window.windowScene
     if let scene {
       setSuspended(scene.activationState == .background)
       setFocused(scene.activationState == .foregroundActive)
     }
-    let entries: [(Notification.Name, Notification.Name, (WorldView) -> Void)] = [
-      (
-        UIScene.willDeactivateNotification, UIApplication.willResignActiveNotification,
-        { $0.setFocused(false) }
-      ),
-      (
-        UIScene.didEnterBackgroundNotification, UIApplication.didEnterBackgroundNotification,
-        { $0.setSuspended(true) }
-      ),
-      (
-        UIScene.willEnterForegroundNotification, UIApplication.willEnterForegroundNotification,
-        { $0.setSuspended(false) }
-      ),
-      (
-        UIScene.didActivateNotification, UIApplication.didBecomeActiveNotification,
-        { $0.setFocused(true) }
-      ),
-    ]
-    var tokens = entries.map { sceneName, appName, apply in
-      center.addObserver(forName: scene == nil ? appName : sceneName, object: scene, queue: .main) {
-        [weak self] _ in
-        MainActor.assumeIsolated {
-          if let self { apply(self) }
-        }
-      }
+    func event(
+      _ name: Notification.Name, _ fallback: Notification.Name,
+      _ update: @escaping @MainActor @Sendable (WorldView) -> Void
+    ) -> NSObjectProtocol {
+      listen(scene == nil ? fallback : name, scene, update)
     }
-    tokens.append(
-      center.addObserver(
-        forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
-      ) { [weak self] _ in
-        MainActor.assumeIsolated {
-          self?.pushPressure(force: true)
-        }
-      }
-    )
-    tokens.append(
-      center.addObserver(
-        forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
-      ) { [weak self] _ in
-        MainActor.assumeIsolated {
-          guard let self else { return }
-          self.memoryPressure = 2
-          self.pushPressure(force: true)
-        }
-      }
-    )
-    lifecycleObservers = LifecycleObservers(tokens)
+    lifecycleObservers = LifecycleObservers([
+      event(UIScene.willDeactivateNotification, UIApplication.willResignActiveNotification) {
+        $0.setFocused(false)
+      },
+      event(UIScene.didActivateNotification, UIApplication.didBecomeActiveNotification) {
+        $0.setFocused(true)
+      },
+      event(UIScene.didEnterBackgroundNotification, UIApplication.didEnterBackgroundNotification) {
+        $0.setSuspended(true)
+      },
+      event(UIScene.willEnterForegroundNotification, UIApplication.willEnterForegroundNotification)
+      {
+        $0.setSuspended(false)
+      },
+      listen(ProcessInfo.thermalStateDidChangeNotification) { $0.pushPressure(force: true) },
+      listen(UIApplication.didReceiveMemoryWarningNotification) {
+        $0.memoryPressure = 2
+        $0.pushPressure(force: true)
+      },
+    ])
   }
 
   override func didMoveToWindow() {
@@ -567,10 +549,7 @@ class WorldView: UIView, WorldGamepadHost {
       let names = [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification]
       gamepadFocus = LifecycleObservers(
         names.map { name in
-          NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) {
-            [weak self] _ in
-            MainActor.assumeIsolated { self?.syncGamepads() }
-          }
+          listen(name, window) { $0.syncGamepads() }
         })
     }
     let active =
