@@ -49,6 +49,7 @@ mod request_sets;
 mod secret_storage_order;
 mod secrets;
 mod share_ack;
+mod share_handler;
 mod shim;
 mod snapshot;
 mod socket;

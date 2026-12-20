@@ -1,4 +1,6 @@
 # Queue
+- **The share handler's second stage: a refreshed secret saved from the extension** (2026-11-22, #1273; LLP 1133.024 D4, amended). `share_target.handle` reads `secret.keep` from the shared Keychain group and writes no store, so a source whose token expired answers `open` and the app refreshes it at the route. #1273's app refreshes once on a 401 inside the sheet. It needs a write from the extension to the Keychain item the app also writes, without a second store writer (LLP 1126 D8).
+- **The Mac share extension does not run `share_target.handle`** (2026-11-22, #1273). The iOS extension links the cohort's ExactCore for it (`host/apple/extensions.mjs` `packageShareExtension`'s `shared`); the Mac's is packaged in `assembleMac` without the shared framework, signed for the team's group, and prints that a Mac share opens `action`. It needs the Mac widget signing's Keychain group (`macWidgetSigning`) for an app with no widgets.
 
 What would make sense to do next, most important first. This is not a spec and decides
 nothing: `rules/RULES.md` §Scope says a spec without an implementer and a date isn't

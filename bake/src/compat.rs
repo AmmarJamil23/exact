@@ -303,6 +303,19 @@ pub(crate) fn compatibility_id_inner(
     // says so on hosts that filter endings (drop_accept_endings.rs).
     let mut owned = None;
     let entries = crate::icon_rules::entries(app_dir, entries, &mut owned)?;
+    // Only iOS ships the handler. A widget called share still belongs to its own hosts.
+    let mut filtered;
+    let entries = if platform != "ios"
+        && entries
+            .get(exact_plan::SHARE_ENTRY)
+            .is_some_and(|e| matches!(e.declaration, contract::snapshot::Declaration::Share(_)))
+    {
+        filtered = entries.clone();
+        filtered.remove(exact_plan::SHARE_ENTRY);
+        &filtered
+    } else {
+        entries
+    };
     let out = std::env::var_os("OUT_DIR").map(std::path::PathBuf::from);
     let other = crate::icon_rules::shipped(app_dir, plan, out.as_deref())?;
     let ships = other.as_ref().or(plan);

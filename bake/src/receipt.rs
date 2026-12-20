@@ -682,16 +682,22 @@ fn decode_graph_plan(
     manifest: &contract::Manifest,
     entry: Option<&str>,
 ) -> Result<exact_plan::Plan, String> {
+    let kinds = || -> Result<_, String> {
+        let share = manifest
+            .share_handle()?
+            .map(|_| exact_plan::SHARE_ENTRY.to_owned());
+        Ok(manifest
+            .widgets()?
+            .into_iter()
+            .map(|w| w.kind)
+            .chain(manifest.live_activities()?.into_iter().map(|a| a.kind))
+            .chain(share))
+    };
     if let Some(name) = entry {
-        if name.is_empty() {
+        if name.is_empty() || (name == "watch" && manifest.watch()?.is_some()) {
             return exact_plan::Plan::decode(plan_bytes).map_err(|e| format!("the plan: {e}"));
         }
-        if name == "watch" && manifest.watch()?.is_some() {
-            return exact_plan::Plan::decode(plan_bytes).map_err(|e| format!("the plan: {e}"));
-        }
-        let declared = manifest.widgets()?.iter().any(|w| w.kind == name)
-            || manifest.live_activities()?.iter().any(|a| a.kind == name);
-        if !declared {
+        if !kinds()?.any(|kind| kind == name) {
             return Err(format!("unknown entry `{name}` in app.json"));
         }
         return exact_plan::Plan::decode_snapshot(plan_bytes, name)
@@ -700,12 +706,7 @@ fn decode_graph_plan(
     match exact_plan::Plan::decode(plan_bytes) {
         Ok(plan) => Ok(plan),
         Err(exact_plan::PlanError::WrongEntry) => {
-            for kind in manifest
-                .widgets()?
-                .into_iter()
-                .map(|w| w.kind)
-                .chain(manifest.live_activities()?.into_iter().map(|a| a.kind))
-            {
+            for kind in kinds()? {
                 if let Ok(plan) = exact_plan::Plan::decode_snapshot(plan_bytes, &kind) {
                     return Ok(plan);
                 }

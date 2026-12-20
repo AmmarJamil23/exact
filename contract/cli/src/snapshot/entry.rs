@@ -35,13 +35,17 @@ pub enum Declaration {
     Activity(Activity),
     /// The app's watch entry: a live plan, not a snapshot (LLP 1126.002 D4).
     Watch(WatchEntry),
+    /// The share handler, the source `share_target.handle` names (LLP 1133.024 D4).
+    Share(String),
 }
 
 impl Declaration {
     /// The Contract file the entry compiles from, relative to the app's directory.
     pub fn source(&self) -> &str {
         match self {
-            Declaration::Widget(_) | Declaration::Activity(_) => "app.contract",
+            Declaration::Widget(_) | Declaration::Activity(_) | Declaration::Share(_) => {
+                "app.contract"
+            }
             Declaration::Watch(w) => &w.source,
         }
     }
@@ -88,8 +92,23 @@ pub(crate) fn compile_entries_loaded(
     let watch = manifest
         .watch()
         .map_err(|m| refusal("watch-manifest", m, Span::default()))?;
+    let mut entries = BTreeMap::new();
+    if let Some(handle) = manifest
+        .share_handle()
+        .map_err(|m| refusal("share-manifest", m, Span::default()))?
+    {
+        let plan = super::share::compile_share(&manifest.id, &handle)
+            .map_err(|m| refusal("share-manifest", m, Span::default()))?;
+        entries.insert(
+            exact_plan::SHARE_ENTRY.to_owned(),
+            Entry {
+                declaration: Declaration::Share(handle),
+                plan,
+            },
+        );
+    }
     if widgets.is_empty() && activities.is_empty() && watch.is_none() {
-        return Ok(BTreeMap::new());
+        return Ok(entries);
     }
     let app = app
         .canonicalize()
@@ -119,7 +138,6 @@ pub(crate) fn compile_entries_loaded(
         crate::reach::apply_manifest_header(manifest, plan)
             .map_err(|(_, m)| vec![refusal("snapshot-manifest", m, Span::default())])
     };
-    let mut entries = BTreeMap::new();
     let mut errors = Vec::new();
     for widget in widgets {
         match compile_widget(file.clone(), &widget, Some(app)) {
@@ -229,7 +247,7 @@ pub fn entry_files(entries: &BTreeMap<String, Entry>) -> Vec<(String, Vec<u8>)> 
             Declaration::Widget(w) => Some(
                 serde_json::json!({"kind":w.kind, "families":w.families, "watchFamilies":w.watch_families, "requiresSecrets":w.requires_secrets, "preview":w.preview, "configuration":w.configuration.as_ref().map(Configuration::json)}),
             ),
-            Declaration::Activity(_) | Declaration::Watch(_) => None,
+            Declaration::Activity(_) | Declaration::Watch(_) | Declaration::Share(_) => None,
         })
         .collect();
     if !registry.is_empty() {

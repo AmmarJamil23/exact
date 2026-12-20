@@ -428,6 +428,11 @@ public final class ShareInboxWriter {
     /// Publishes the share atomically and durably, then pings the app.
     /// Any attachment write/sync error or cancellation aborts publication.
     public func finish(title: String?, text: String?) throws {
+        try publish(prepare(title: title, text: text).data)
+    }
+
+    /// Keep the validated record private until the handler asks to open the app.
+    func prepare(title: String?, text: String?) throws -> (record: [String: Any], data: Data) {
         var snapshotFiles: [[String: String]] = []
         var snapshotDropped: [String: Int] = [:]
         var snapshotLinks: [URL?] = []
@@ -486,6 +491,10 @@ public final class ShareInboxWriter {
         guard data.count <= Self.recordCap else {
             throw Self.failure(8, "The share metadata is too large to save.")
         }
+        return (record, data)
+    }
+
+    func publish(_ data: Data) throws {
         // Two-phase publication, serialized with `discard()` under `self.lock`:
         // 1. Write and sync `share.json.tmp` and the staging directory while invisible to `shares/`.
         // 2. Move `staging/share-<uuid>` -> `shares/<uuid>` and sync container, `shares/`, and `staging/`.

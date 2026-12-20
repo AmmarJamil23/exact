@@ -13,6 +13,7 @@ mod controls;
 pub use controls::{Control, ControlAction};
 mod watch;
 pub use watch::{WatchEntry, WatchSync, WATCH_KIND};
+mod share;
 mod variant;
 // Both packages are publish=false and consumed by workspace path; vendoring
 // Exact requires the workspace tree. Share exact-update's literal JSON reader
@@ -437,6 +438,9 @@ impl Manifest {
         let Some(target) = self.json.get("share_target").filter(|t| !t.is_null()) else {
             return Ok(None);
         };
+        if target.pointer("/apple/handle").is_some() {
+            return Err("share_target.handle belongs beside action".into());
+        }
         let allowed = &["ios", "macos", "android", "web"];
         let Some(hosts) = target.get("hosts") else {
             return Ok(allowed.contains(&platform).then_some(target));

@@ -53,15 +53,20 @@ export function shareTargetProblems(manifest) {
   for (const name of new Set(names.filter((n, i) => names.indexOf(n) !== i))) problems.push(`share_target.params: the parameter ${name} is named twice`);
   if (names.includes(RESERVED_SHARE_ID_PARAM))
     problems.push(`share_target.params: ${RESERVED_SHARE_ID_PARAM} is reserved for exact2's launch-bound share identifier (LLP 1133.024 D1, D3)`);
+  if (target.handle && !shareTargetOn(target, 'ios'))
+    problems.push('share_target.hosts must include ios for share_target.handle');
   if (target.claim === 'acknowledged' && target.handle)
     problems.push('share_target.claim: "acknowledged" cannot be combined with share_target.handle; a headless handler runs without opening the app (LLP 1133.024 D1)');
-  if (applePresentation(target) === 'confirmation' && target.apple.postTitle !== undefined)
-    problems.push('share_target.apple.postTitle: "presentation": "confirmation" shows no compose sheet, so there is no post button to name');
+  if ((target.handle || applePresentation(target) === 'confirmation') && target.apple?.postTitle !== undefined)
+    problems.push('share_target.apple.postTitle: the confirmation shows no compose sheet, so there is no post button to name');
+  if (target.handle !== undefined && target.apple?.presentation === 'compose')
+    problems.push('share_target.handle answers in Apple\'s confirmation, which shows its line under the checkmark; remove "presentation": "compose" (the confirmation is the default with a handler)');
   return problems;
 }
 
 /** How Apple's share extension presents (D4, D6): `compose`, the sheet whose Post writes the share, or `confirmation`,
- * no editor: choosing the app writes the share and shows the app's name under a checkmark. */
+ * no editor: choosing the app writes the share and shows the app's name under a checkmark. The iOS extension of an
+ * app with a handler defaults to the confirmation instead (`packageShareExtension`). */
 export const applePresentation = target => target.apple?.presentation ?? 'compose';
 
 /** Whether Apple's share extension asks Safari for a shared page's details (D4): when the app maps `url`. Safari then
