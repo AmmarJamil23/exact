@@ -16,6 +16,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     mut site: impl FnMut(AdmissionSite, &str),
 ) -> Result<Admission, String> {
     use alloc::collections::{BTreeMap, BTreeSet};
+    use exact_core::layout_seam::LayoutKind;
     use exact_core::style_ir::StylePropId as P;
     use exact_core::vm::KeyTable;
     use exact_plan::{BindingsId, Code, EventKind as E, NodesId, ResourcesId, StrId};
@@ -954,22 +955,17 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 a.count_str("layout.overflow-axis", 1, true);
             }
         }
-        // The core sizes native buttons, progress indicators, and form control marks from
-        // schema metrics (`LLP 1069.001`).
-        let (button, button_box) = match name {
-            Some("Control") => {
-                let button = sites::button(p, &n);
-                if !button
-                    && sites::progress(p, &n).is_none()
-                    && sites::form_control(p, &n).is_none()
-                    && !controls()
-                {
-                    a.count_str("layout.control-metrics", 1, true);
-                }
-                (button, false)
+        let control = name == Some("Control");
+        let button = control && sites::button(p, &n);
+        let fitted_switch = if control && !button {
+            let form = sites::form_control(p, &n);
+            if !controls() && form.is_none() && sites::progress(p, &n).is_none() {
+                a.count_str("layout.control-metrics", 1, true);
             }
-            Some("Pressable") => (false, sites::button_box(p, &n)),
-            _ => (false, false),
+            // UIKit supplies the fitted switch size before layout (LLP 1258.004).
+            host == AdmissionHost::UIKit && form == Some(LayoutKind::Switch)
+        } else {
+            false
         };
         for h in n.handlers.iter().map(|id| p.handler(id)) {
             if let Some(key) = match h.event {
@@ -1017,8 +1013,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         let kind = BoxKind {
             text,
             button,
-            button_box,
-            control: name == Some("Control"),
+            button_box: name == Some("Pressable") && sites::button_box(p, &n),
+            control: control && !fitted_switch,
             field: name == Some("TextInput"),
             image: name == Some("Image"),
             metadata: name == Some("Head"),
