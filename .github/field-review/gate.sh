@@ -6,28 +6,16 @@ test "$GITHUB_ACTIONS" = true
 receipts="$RUNNER_TEMP/receipts"
 mkdir -p "$receipts"
 
-room() { df --block-size=1 --output=avail "$1" | tail -1; }
-volume=$RUNNER_TEMP
-if [[ -d /mnt && $(room /mnt) -gt $(room "$volume") ]]; then volume=/mnt; fi
-area=$(sudo mktemp -d -p "$volume" exact-build.XXXXXXXX)
-owner=$(id -u):$(id -g)
-sudo chown "$owner" "$area"
-mkdir "$area/test"
+area=$(mktemp -d "$RUNNER_TEMP/review.XXXXXXXX")
 cd "$area"
-bytes=$(room .)
-gib=$(( bytes / 1073741824 - 2 ))
 df -h . >"$receipts/space-before.txt"
-# Compress test executables on disk if the room is tight. Leave the tools on the VM in place.
-if (( gib < 65 )); then
-    (( gib > 0 ))
-    truncate -s "${gib}G" scratch.btrfs
-    mkfs.btrfs -q scratch.btrfs
-    sudo mount -t btrfs -o loop,compress-force=zstd:1,nodev,nosuid scratch.btrfs test
-    trap 'cd /; sudo umount "$area/test"' EXIT
-    sudo chown "$owner" test
+resource=$(swiftc -print-target-info | jq -er .paths.runtimeResourcePath)
+tools=$(realpath "$resource/../../bin")
+if [[ ! -x "$tools/swift-demangle" ]]; then
+    ls -1 "$tools" >"$receipts/swift-tools.txt"
+    exit 1
 fi
-findmnt -n -T test -o FSTYPE,OPTIONS >"$receipts/storage.txt"
-cd test
+export PATH="$tools:$PATH"
 export CARGO_HOME="$PWD/cargo" BUN_INSTALL_CACHE_DIR="$PWD/bun-cache"
 export EXACT3_GATE_CACHE="$PWD/gate-cache"
 # Linux has the Swift demangler. Refuse requests for any other Xcode tool.
@@ -39,6 +27,8 @@ cat >demangler/xcrun <<'SH'
 shift; exec swift-demangle "$@"
 SH
 chmod +x demangler/xcrun
+# shellcheck disable=SC2016 # A mangled Swift name begins with a literal dollar sign.
+printf '%s\n' '$sSiN' | demangler/xcrun swift-demangle --compact | grep -Fx 'type metadata for Swift.Int'
 
 export JAVA_HOME=$JAVA_HOME_21_X64
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006"
