@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 
 from appkit import RESULTS, archive, checkout, git, record, run, test
 from divider_fixture import once
+from status_launch import launch_test
 
 BASE = "1783047a77e8e0b640e0f83e852521c6c12ef3be"
 HEAD = "1e482d449abc68bf6cd00cbb9f7154c1d9316581"
@@ -64,7 +65,9 @@ fn replay_one_dock_policy() {
     );
 }
 """
-    return {RUST: rust, SWIFT: swift}
+    runner = MENU.parent / "appkit_hardware.rs"
+    swift, harness = launch_test(swift, runner.read_text())
+    return {RUST: rust, SWIFT: swift, runner: harness}
 
 
 def verify_rows(rows, *, worker, visible, dynamic):

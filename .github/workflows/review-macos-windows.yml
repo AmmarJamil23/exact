@@ -1,5 +1,5 @@
-# One-off verification for #2522. Leave this file out of the merge.
-name: Keep Fieldbook divider text intact
+# One-off verification for #4493. Leave this file out of the merge.
+name: Run the status app through launch and quit
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
 permissions: {}
 
 jobs:
-  fieldbook:
+  status:
     if: github.repository == 'expo/exact'
     runs-on: macos-26
     timeout-minutes: 90
@@ -49,13 +49,13 @@ jobs:
           no-cache: true
       - name: Prepare Exact’s TypeScript tools
         run: bash "$RUNNER_TEMP/checks/ts-tools.sh"
-      - name: Type, select, delete and undo
-        run: python3 "$RUNNER_TEMP/checks/literal_divider.py"
+      - name: Check the Dock policy through the app’s lifetime
+        run: python3 "$RUNNER_TEMP/checks/dock.py"
       - name: Keep completed measurements and release apps
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: fieldbook
+          name: dock
           path: ${{ runner.temp }}/results
           if-no-files-found: error
           retention-days: 3
