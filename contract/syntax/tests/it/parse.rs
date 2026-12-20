@@ -1126,6 +1126,11 @@ fn a_state_path_reads_every_index_after_a_dot() {
         })
         .collect();
     assert_eq!(paths, ["rows.1.0", "rows.0.1", "grid.2.10.ready"]);
+    let err = parse("test \"Compare\":\n  expect state rows.0 == state rows.1\n").unwrap_err();
+    assert_eq!(err.id, "syntax-expected-step");
+    assert_eq!((err.span.line, err.span.col), (2, 26));
+    assert!(err.message.contains("same literal") && err.message.contains("exact wait --state"));
+    assert!(err.message.contains("separate session"));
     // An exponent is no index: `rows.1e1` is refused, not read as `rows.10`.
     assert!(parse("test \"t\"\n  expect state rows.1e1 == 2\n").is_err());
     // Normal decimal numbers in expressions remain unaffected.

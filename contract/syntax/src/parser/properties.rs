@@ -78,7 +78,7 @@ impl Parser<'_> {
                 } else if self.at_ident("in") {
                     self.next();
                     let mut values = Vec::new();
-                    while !self.property_line_end() {
+                    while !self.at_line_end() {
                         values.push(self.property_value(true)?);
                     }
                     PropertyTest::In(values)
@@ -127,7 +127,7 @@ impl Parser<'_> {
                 "only" => {
                     self.expect_word("writes")?;
                     let mut names = Vec::new();
-                    while !self.property_line_end() {
+                    while !self.at_line_end() {
                         names.push(self.ident()?.0);
                     }
                     PropertyForm::OnlyWrites(names)
@@ -139,7 +139,7 @@ impl Parser<'_> {
                 "command" => {
                     let (name, _) = self.ident()?;
                     let mut args = Vec::new();
-                    while !self.property_line_end() {
+                    while !self.at_line_end() {
                         args.push(self.property_value(false)?);
                     }
                     PropertyForm::Command { name, args }
@@ -153,13 +153,6 @@ impl Parser<'_> {
         };
         self.newline()?;
         Ok(PropertyLine { span, form })
-    }
-
-    fn property_line_end(&self) -> bool {
-        matches!(
-            self.peek_kind(),
-            TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof
-        )
     }
 
     fn property_value(&mut self, membership: bool) -> R<PropertyValue> {

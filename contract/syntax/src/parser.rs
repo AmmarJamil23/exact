@@ -345,6 +345,13 @@ impl Parser<'_> {
         self.expect_word(w)
     }
 
+    fn at_line_end(&self) -> bool {
+        matches!(
+            self.peek_kind(),
+            TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof
+        )
+    }
+
     fn newline(&mut self) -> R<()> {
         match self.peek_kind() {
             TokenKind::Newline => {

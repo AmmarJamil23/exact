@@ -1210,21 +1210,17 @@ impl Parser<'_> {
                     }
                     "state" => {
                         let name = self.state_path()?;
-                        let comparison = if self.eat_punct("==") {
-                            StateComparison::Equal
-                        } else if self.eat_punct(">=") {
-                            StateComparison::AtLeast
-                        } else if self.eat_punct("<=") {
-                            StateComparison::AtMost
-                        } else if self.at_ident("in") {
-                            self.next();
-                            StateComparison::In
-                        } else {
-                            return self.err(
+                        let comparison = match self.peek_kind() {
+                            TokenKind::Punct("==") => StateComparison::Equal,
+                            TokenKind::Punct(">=") => StateComparison::AtLeast,
+                            TokenKind::Punct("<=") => StateComparison::AtMost,
+                            TokenKind::Ident(word) if word == "in" => StateComparison::In,
+                            _ => return self.err(
                                 "syntax-expected-step",
                                 "`expect state` takes `==`, `>=`, `<=`, or `in`",
-                            );
+                            ),
                         };
+                        self.bump();
                         let start = self.pos;
                         let mut value = match comparison {
                             StateComparison::AtLeast | StateComparison::AtMost => {
@@ -1232,20 +1228,18 @@ impl Parser<'_> {
                             }
                             StateComparison::In => {
                                 let mut values = vec![self.state_literal()?];
-                                while !matches!(
-                                    self.peek_kind(),
-                                    TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof
-                                ) {
+                                while !self.at_line_end() {
                                     values.push(self.state_literal()?);
                                 }
                                 Expr::List(values, span)
                             }
+                            StateComparison::Equal if self.at_ident("state") => return self.err(
+                                "syntax-expected-step",
+                                "use two `expect state` steps to check both paths against the same literal. To compare live values, use `exact wait --state` with a Contract expression in a separate session.",
+                            ),
                             StateComparison::Equal => self.state_literal()?,
                         };
-                        if !matches!(
-                            self.peek_kind(),
-                            TokenKind::Newline | TokenKind::Dedent | TokenKind::Eof
-                        ) {
+                        if !self.at_line_end() {
                             return self.err(
                                 "syntax-expected-step",
                                 "`expect state` compares literals, not expressions",
