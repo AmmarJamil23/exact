@@ -29,6 +29,24 @@ fn collect_contract_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
+fn refuse_nested_style_conditions_at_the_inner_rule() {
+    for (outer, inner) in [
+        (
+            "when env.reducedMotion",
+            "@media (prefers-reduced-motion: reduce)",
+        ),
+        ("&:hover", "when env.reducedMotion"),
+    ] {
+        let src = format!("style Pane:\n  {outer}:\n    {inner}:\n      opacity=0.2\n");
+        let err = contract_syntax::parse(&src).unwrap_err();
+        assert_eq!(
+            (err.id, err.span.line, err.span.col),
+            ("syntax-media-unsupported", 3, 5)
+        );
+    }
+}
+
+#[test]
 fn llp1248_hello_thin_slice_slate_ast_and_idempotence() {
     let legacy = std::fs::read_to_string(root().join("apps/hello/app.contract")).unwrap();
     let slate = format_slate(&legacy).expect("apps/hello must format to Slate v1");

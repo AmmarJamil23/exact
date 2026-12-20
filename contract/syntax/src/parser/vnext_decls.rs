@@ -427,21 +427,23 @@ impl Parser<'_> {
         Ok(())
     }
 
-    pub(super) fn parse_indented_style_rows_pub(
-        &mut self,
-        owner: &str,
-        allow_expr: bool,
-    ) -> R<(Vec<Attr>, Vec<Attr>)> {
-        self.parse_indented_style_rows(owner, allow_expr)
-    }
-
     fn parse_indented_style_rows(
         &mut self,
         owner: &str,
         allow_expr: bool,
     ) -> R<(Vec<Attr>, Vec<Attr>)> {
+        let mut media = Vec::new();
+        let rows = self.style_rows(owner, allow_expr, Some(&mut media))?;
+        Ok((rows, media))
+    }
+
+    pub(super) fn style_rows(
+        &mut self,
+        owner: &str,
+        allow_expr: bool,
+        mut media: Option<&mut Vec<Attr>>,
+    ) -> R<Vec<Attr>> {
         let mut attrs = Vec::new();
-        let mut reduced_motion = Vec::new();
         self.block(|p| {
             if p.at_slashdash() {
                 let sm = p.mark();
@@ -458,7 +460,7 @@ impl Parser<'_> {
                     } else if q.at_ident("when") {
                         q.parse_slate_style_when(owner, allow_expr, &mut dr)?;
                     } else if allow_expr {
-                        let _ = q.parse_one_style_row(owner, true)?;
+                        let _ = q.parse_one_style_row(owner)?;
                         q.newline()?;
                     } else {
                         let _ = q.literal_line(owner)?;
@@ -478,18 +480,21 @@ impl Parser<'_> {
                     p.next();
                 }
                 Ok(())
-            } else if p.at_ident("when") {
-                p.parse_slate_style_when(owner, allow_expr, &mut reduced_motion)?;
-                Ok(())
-            } else if p.at_punct("@") && matches!(p.peek2(), TokenKind::Ident(w) if w == "media") {
-                p.parse_media_style_block(owner, allow_expr, &mut reduced_motion)?;
+            } else if p.at_ident("when") || (p.at_punct("@") && matches!(p.peek2(), TokenKind::Ident(w) if w == "media")) {
+                let Some(out) = media.as_deref_mut() else {
+                    return p.err("syntax-media-unsupported", "Put the media condition directly inside the style. Nested conditions cannot be combined.");
+                };
+                if p.at_ident("when") {
+                    return p.parse_slate_style_when(owner, allow_expr, out);
+                }
+                p.parse_media_style_block(owner, allow_expr, out)?;
                 if matches!(p.peek_kind(), TokenKind::Newline) {
                     p.next();
                 }
                 Ok(())
             } else if allow_expr {
                 while !matches!(p.peek_kind(), TokenKind::Newline | TokenKind::Eof) {
-                    let row = p.parse_one_style_row(owner, true)?;
+                    let row = p.parse_one_style_row(owner)?;
                     attrs.push(row);
                     p.eat_punct(";");
                 }
@@ -500,10 +505,10 @@ impl Parser<'_> {
                 Ok(())
             }
         })?;
-        Ok((attrs, reduced_motion))
+        Ok(attrs)
     }
 
-    fn parse_one_style_row(&mut self, owner: &str, allow_expr: bool) -> R<Attr> {
+    fn parse_one_style_row(&mut self, owner: &str) -> R<Attr> {
         let (aname, aspan) = match (self.peek_kind().clone(), self.peek2().clone()) {
             (TokenKind::Ident(n), TokenKind::Punct("=")) => (n, self.next().span),
             (TokenKind::Ident(n), TokenKind::Punct(":")) => {
@@ -531,20 +536,6 @@ impl Parser<'_> {
         let value = self.attr_value()?;
         let value = self.apply_physical_unit(value)?;
         self.unquoted_unit(&aname, &value)?;
-        if !allow_expr {
-            let timeline = matches!(aname.as_str(), "animation-timeline" | "animationTimeline")
-                && matches!(value, Expr::Ident(..));
-            if !timeline && !matches!(value, Expr::Number(..) | Expr::Str(..) | Expr::Bool(..)) {
-                return Err(SyntaxError {
-                    id: "contract-style-literal",
-                    message: format!(
-                        "`{aname}` in `{owner}` must be a literal: a style is constant, or add parameters `style {}(...)` for dynamic rows",
-                        owner.trim_start_matches("style ")
-                    ),
-                    span: aspan,
-                });
-            }
-        }
         self.record_extent(aspan);
         Ok(Attr {
             name: aname,
@@ -588,7 +579,7 @@ impl Parser<'_> {
             );
         }
         self.eat_block_colon_newline()?;
-        let (rows, _) = self.parse_indented_style_rows(&format!("{owner} {state}"), allow_expr)?;
+        let rows = self.style_rows(&format!("{owner} {state}"), allow_expr, None)?;
         for a in rows {
             let name = crate::state::state_attr(&state, &a.name);
             attrs.push(Attr { name, ..a });
@@ -630,7 +621,7 @@ impl Parser<'_> {
             );
         }
         self.eat_block_colon_newline()?;
-        let (rows, _) = self.parse_indented_style_rows(&format!("{owner} @media"), allow_expr)?;
+        let rows = self.style_rows(&format!("{owner} @media"), allow_expr, None)?;
         self.finish(mm, crate::cst::SyntaxKind::MediaBlock);
         out.extend(rows);
         Ok(())
