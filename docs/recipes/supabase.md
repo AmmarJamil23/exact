@@ -13,9 +13,9 @@ const sources: Sources = {
     return { userId: s?.user.id ?? '', anonymous: !s || s.user.is_anonymous === true, expiresAt: s?.expires_at ?? 0 };
   },
   signInAnonymously: async ([now], store) => { await signInAnonymously(store, now); return { ok: true, error: '' }; },
-  notes: async ([user], store) => ok(await (await supabase(store, undefined, user)).db.from('notes').select('id,text').order('id')) ?? [],
-  save: async ([text, user, now], store) => {
-    const { db } = await supabase(store, now, user);
+  notes: async ([user], store) => ok(await (await supabase(store, user)).db.from('notes').select('id,text').order('id')) ?? [],
+  save: async ([text, user], store) => {
+    const { db } = await supabase(store, user);
     const { error } = await db.from('notes').insert({ text });
     return { ok: !error, error: error?.message ?? '' };
   },
@@ -40,7 +40,7 @@ const sources: Sources = {
   action tick
     now = performanceNow()
   action save(text: string)
-    send saved = save(text, session.userId, time.epochAtZero + performanceNow())
+    send saved = save(text, session.userId)
 ```
 
 Session checks hide `notes` until they succeed. Use row test IDs like `note-1`.
@@ -60,7 +60,7 @@ test "switching users hides old notes"
   expect tree missing "note-1"
 ```
 
-Sign in by mutation. Bind queued saves to the user ID. `with` reloads notes on token rotation. See `docs supabase accounts`.
+`with` reloads notes on token rotation. Notes and saves read the ambient clock, which rules out `render=build`. See `docs supabase accounts`.
 
 For `createClient`, Realtime and standalone Auth, see `docs supabase limits`.
 Tested against a loopback stand-in on the web and Hermes, not a live project.

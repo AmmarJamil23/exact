@@ -2737,7 +2737,7 @@ Copy the two code blocks into `supabase.ts`. Declare `SUPABASE_URL` and
 `SUPABASE_KEY` in app.json's `env` array and set the origin and publishable key
 in `.env.local`. Each session read or change takes the `secret.keep` lease
 (`store.exclusive`, LLP 1146 D5). Use Web Locks on the web and shared secrets on
-native. Await one `supabase(store, now, user)` per answer before parallel requests.
+native. Await one `supabase(store, user)` per answer before parallel requests.
 Overlapping leases in an answer fail with "nested secret leases are unsupported".
 The lease ends when the callback settles. A failure loses the secret only after a
 write changes it or a request with effects starts.
@@ -2794,7 +2794,7 @@ export const signInAnonymously = (store: Store, now: number) =>
   exclusive(store, async () => kept(store) ?? auth(store, now, 'signup', { data: {} }));
 
 // Refresh an invalid deadline or a token with a quarter of its life left, at most five minutes early.
-const due = (s: Session | null, now?: number): s is Session => s !== null && now !== undefined
+const due = (s: Session | null, now: number): s is Session => s !== null
   && (!Number.isSafeInteger(s.expires_at) || s.expires_at * 1000 - now <= Math.min(300_000, s.expires_in * 250));
 async function refresh(store: Store, s: Session, now: number): Promise<Session | null> {
   try {
@@ -2810,12 +2810,13 @@ async function refresh(store: Store, s: Session, now: number): Promise<Session |
 export const session = (store: Store, now?: number, user?: string) =>
   exclusive(store, async () => {
     const s = kept(store, user);
-    return due(s, now) ? refresh(store, s, now!) : s;
+    const at = now ?? Date.now();
+    return due(s, at) ? refresh(store, s, at) : s;
   });
 
-/** Supabase's own clients, sending the session's access token; given `user`, only that user's. */
-export async function supabase(store: Store, now?: number, user?: string) {
-  const s = await session(store, now, user);
+// Read the clock inside the lease. A queued write can outlive the token.
+export async function supabase(store: Store, user: string) {
+  const s = await session(store, undefined, user);
   if (!s) throw new AuthError(401, 'signed_out', 'Signed out');
   const headers = { apikey: KEY, Authorization: `Bearer ${s.access_token}` };
   return {
@@ -2903,7 +2904,7 @@ export async function sha256(text: string) {
 ### Supabase Storage and Functions
 
 From a test app's sources, after `const { db, storage, functions, user,
-headers } = await supabase(store, now, owner)` and `images =
+headers } = await supabase(store, owner)` and `images =
 storage.from('images')`, `owner` being the `session.userId` the file was chosen
 under, so a write queued across a sign-out is refused:
 

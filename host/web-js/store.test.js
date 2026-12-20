@@ -950,7 +950,14 @@ test('the Supabase recipe reads the current session and retries only a lost refr
     requests.push(body ? JSON.parse(body) : headers.Authorization);
     return reply();
   };
-  const { session, signOut, signInWithApple, supabase, PROJECT, sources } = runInNewContext(code + '\n({ session, signOut, signInWithApple, supabase, PROJECT, sources })', { fetch });
+  const { session, signOut, signInWithApple, PROJECT, sources } = runInNewContext(code + '\n({ session, signOut, signInWithApple, PROJECT, sources })', {
+    fetch, Date: { now: () => clock }, StorageClient: Object, FunctionsClient: Object,
+    PostgrestClient: class {
+      constructor(_, { headers }) { bearer = headers.Authorization; }
+      from() { return { insert: () => ({}), select: () => ({ order: () => ({ data: [] }) }) }; }
+    },
+  });
+  let clock = 0, bearer;
   const kept = (token, is_anonymous) => JSON.stringify({ project: PROJECT, user: { id: 'a', is_anonymous }, access_token: token, refresh_token: 'old', expires_at: 3600, expires_in: 3600 });
   let local = kept('old'), shared = null;
   const store = { get: () => local, set: (_, value) => { shared = value; }, forget: () => { shared = null; }, exclusive: (_, work) => { local = shared; return work(); } };
@@ -958,7 +965,8 @@ test('the Supabase recipe reads the current session and retries only a lost refr
   expect((await sources.currentSession([0], store)).anonymous).toBe(true);
   shared = kept('rotated');
   expect((await session(store)).access_token).toBe('rotated');
-  await expect(supabase(store, 3600000, 'b')).rejects.toMatchObject({ code: 'signed_out' });
+  clock = 3600000;
+  await expect(sources.notes(['b', 3600], store)).rejects.toMatchObject({ code: 'signed_out' });
   const apple = (now, switching = false) => signInWithApple(store, 'apple', 'nonce', now, 'a', switching);
   for (const flag of [false, 'false', null, undefined]) {
     shared = kept('rotated', flag);
@@ -1003,6 +1011,15 @@ test('the Supabase recipe reads the current session and retries only a lost refr
   shared = JSON.stringify({ ...JSON.parse(kept('expired')), expires_in: '3600', expires_at: 3600 + '3600' });
   expect((await sources.currentSession([7200000], store)).expiresAt).toBe(10800);
   expect(JSON.parse(shared).refresh_token).toBe('next');
+  for (const read of [false, true]) {
+    requests.length = 0;
+    shared = kept('expired');
+    clock = 0; bearer = undefined;
+    const queued = { ...store, exclusive: (...args) => { clock = 3600000; return store.exclusive(...args); } };
+    if (read) await sources.notes(['a', 3600], queued);
+    else await sources.save(['note', 'a', 0], queued);
+    expect([requests, bearer]).toEqual([[{ refresh_token: 'old' }], 'Bearer ' + fresh.access_token]);
+  }
   requests.length = 0;
   shared = kept('expired');
   store.set = () => { throw Error('save refused'); };
