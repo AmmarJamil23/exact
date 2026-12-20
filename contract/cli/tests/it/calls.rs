@@ -629,6 +629,8 @@ component Deep
     button press=go testId="go"
       text `${mine}`
 "#;
+    let lean = contract::lean::lean_components(src, "injected").unwrap();
+    assert!(lean.contains(r#"("onHit", (.call "Picked" ["#), "{lean}");
     assert_eq!(text_after_go(src, "hits"), "3");
 }
 
