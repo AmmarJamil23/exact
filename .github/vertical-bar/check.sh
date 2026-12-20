@@ -59,14 +59,12 @@ fi
 
 test "$step" = build
 app="$RUNNER_TEMP/notebook"
-if [[ $mode == disabled ]]; then
-  rustup toolchain install 1.100.1 --profile minimal --no-self-update \
-    --target wasm32-unknown-unknown --target aarch64-apple-ios-sim --component rustfmt --component clippy --component llvm-tools
-  bash "$driver/native-tools.sh"
-  test ! -e "$app"
-  bun "$EXACT/scripts/exact.mjs" new "$app"
-  cp "$app/app.json" "$RUNNER_TEMP/template.json"
-fi
+rustup toolchain install 1.100.1 --profile minimal --no-self-update \
+  --target wasm32-unknown-unknown --target aarch64-apple-ios-sim --component rustfmt --component clippy --component llvm-tools
+bash "$driver/native-tools.sh"
+test ! -e "$app"
+bun "$EXACT/scripts/exact.mjs" new "$app"
+cp "$app/app.json" "$RUNNER_TEMP/template.json"
 cd "$app"
 cp "$RUNNER_TEMP/template.json" app.json
 cp "$driver/app.ts" .
