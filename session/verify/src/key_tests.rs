@@ -18,12 +18,11 @@ fn image_roles_names_and_boxes_come_from_the_scene() {
         text.lines().any(|line| line.starts_with("image box ") && line.ends_with(" 24 16")),
         "{text}"
     );
-    let controls = surface.controls.iter().map(|c| (c.role.as_str(), c.name.as_str()));
-    assert_eq!(
-        controls.collect::<Vec<_>>(),
-        [("button", "Increment"), ("button", "Photo"), ("link", "Album")]
-    );
-    assert!(surface.presses.iter().copied().eq(surface.controls.iter().map(|c| c.node)));
+    let roles = surface.controls.iter().map(|c| c.role.as_str());
+    let names = surface.controls.iter().map(|c| c.name.as_str());
+    assert_eq!(roles.collect::<Vec<_>>(), ["button", "button", "link", "slider", "button"]);
+    assert_eq!(names.collect::<Vec<_>>(), ["Increment", "Photo", "Album", "Size", "Archive"]);
+    assert!(surface.presses.iter().copied().eq(surface.controls[..3].iter().map(|c| c.node)));
 }
 
 fn scene_read_law<const REVISIT: bool>() -> Result<(), String> {

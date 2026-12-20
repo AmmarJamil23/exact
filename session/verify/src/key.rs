@@ -5,7 +5,7 @@
 //! drawn from the state instead, and is independent of node ids, generations, visit ids,
 //! tickets and the order of writes: the URL; the router's entries by order and URL; each
 //! state path's last written value but the router's; the outstanding requests as a set; and
-//! the shown tree in reading order, each node by depth, kind, flags, role, label and text.
+//! the tree in reading order, each node by depth, kind, flags, role, label, text and visibility.
 //! It is not shown to determine the engine's state (a resource's kept answer is not in it),
 //! so merging by it is not sound (LLP 1172.024 V2).
 use exact_core_engine::CoreEngine;
@@ -101,11 +101,10 @@ struct Reads {
 
 impl Snapshot {
     pub fn visible(&self) -> Vec<u32> {
-        match self {
-            Self::Core(shown) | Self::Images(shown, _) => {
-                shown.reading_order().into_iter().filter(|&n| !shown.inert(n)).collect()
-            }
-        }
+        let shown = match self {
+            Self::Core(s) | Self::Images(s, _) => s,
+        };
+        shown.reading_order().into_iter().filter(|&n| !shown.inert(n)).collect()
     }
 
     fn project<const REVISIT: bool>(
@@ -121,7 +120,7 @@ impl Snapshot {
             Self::Core(shown) => (shown, None),
             Self::Images(shown, images) => (shown, Some(images)),
         };
-        use core::{flag, Authored, Label, Role, Text};
+        use core::{flag, state, Authored, Label, Role, Text};
         for (entry, shown_url) in shown.entries() {
             #[cfg(test)]
             {
@@ -136,37 +135,35 @@ impl Snapshot {
         append_state(text);
         surface.scrolls = scrollable.into_iter().filter(|&n| !shown.inert(n)).collect();
         let order = shown.all_reading_order();
+        let nodes = order.iter().copied();
         #[cfg(test)]
-        let repeat = order.first().copied().filter(|_| REVISIT);
-        let nodes = order.into_iter();
-        #[cfg(test)]
-        let nodes = nodes.chain(repeat);
+        let nodes = nodes.chain(order.first().copied().filter(|_| REVISIT));
+        let mut hidden = None;
         for node in nodes {
             #[cfg(test)]
             {
                 surface.reads.nodes += 1;
             }
             let n = shown.item(node).ok_or("a node in reading order has no record")?.node;
-            let mut depth = 0;
-            let mut at = node;
-            while let Some(p) = shown.parent(at) {
-                (depth, at) = (depth + 1, p);
+            let depth = std::iter::successors(shown.parent(node), |&p| shown.parent(p)).count();
+            let authored = shown.row::<Authored>(node);
+            // Preorder leaves a hidden subtree at its next sibling or an ancestor's sibling.
+            if hidden.is_none_or(|d| depth <= d) {
+                hidden = authored
+                    .filter(|(r, _)| r.state & (state::HIDDEN | state::DISPLAYNONE) != 0)
+                    .map(|_| depth);
             }
             let is_image = images.is_some_and(|set| set.contains(&node));
-            let authored_role = shown.row::<Authored>(node).and_then(|(r, _)| Role::of(r.role));
-            let role = if is_image && authored_role.is_none() {
-                "image".into()
-            } else {
-                shown
-                    .role(node)
-                    .map(|r| format!("{r:?}").to_lowercase())
-                    .unwrap_or_else(|| "absent".into())
-            };
+            let role =
+                if is_image && authored.is_none() { Some(Role::Image) } else { shown.role(node) };
+            let control = role.is_some_and(Role::control)
+                || n.flags & (flag::PRESSABLE | flag::EDITABLE) != 0;
+            let role = role.map_or("absent", Role::name);
             let label = shown.row::<Label>(node).map(|(_, l)| l.as_str());
             let shows = shown.row::<Text>(node).map(|(_, t)| t.as_str());
             let inert = shown.inert(node);
             *text += &format!(
-                "node {depth} {} {} {role} {label:?} {shows:?} {inert}\n",
+                "node {depth} {} {} {role} {label:?} {shows:?} {inert} {hidden:?}\n",
                 n.kind, n.flags
             );
             if is_image {
@@ -178,11 +175,10 @@ impl Snapshot {
                 let (x, y, w, h) = (n.x, n.y, n.width, n.height);
                 *text += &format!("image box {x} {y} {w} {h}\n");
             }
-            if n.flags & (flag::PRESSABLE | flag::EDITABLE) == 0 || inert {
-                continue;
+            if control && !inert && hidden.is_none() {
+                let name = shown.name(node).unwrap_or_default();
+                surface.controls.push(Control { node, role: role.into(), name });
             }
-            let name = shown.name(node).unwrap_or_default();
-            surface.controls.push(Control { node, role, name });
             if n.flags & flag::PRESSABLE != 0 && shown.takes_input(node) {
                 surface.presses.push(node);
             }

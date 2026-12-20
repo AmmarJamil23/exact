@@ -13,6 +13,10 @@ component App:
         text "Increment"
       input type="file" aria-label="Photo" testId="photo"
       input type="file" aria-label="Album" role="link" testId="album"
+      column aria-hidden=true:
+        button "Hidden" press=increment disabled=true
+      input type="range" value=count min=0 max=10 aria-label="Size"
+      box role="button" aria-label=(count == 0 ? "Archive" : "Undo")
       text `${count}`
       if count > 0:
         view width=40 height=20 background-color="-exact-fill"
