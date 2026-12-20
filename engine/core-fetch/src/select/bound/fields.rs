@@ -1,6 +1,6 @@
 //! Single-pass per-field JSON Pointer extraction for bound collection replies.
 use super::super::{array_index, json_kind, scalar_kind, Counts, Got, Reader, Selection};
-use super::{spelled_number, Checked, Numbers};
+use super::{Checked, Numbers};
 use exact_core::CoreFault::{self, MalformedRecord as Bad};
 use exact_js_value::Shape;
 use exact_plan::Value;
@@ -36,7 +36,7 @@ struct Mapped<'a> {
 }
 
 fn scalar(shape: &Shape) -> &Shape {
-    match shape {
+    match shape.without_default() {
         Shape::Option(inner) => inner,
         shape => shape,
     }
@@ -45,10 +45,7 @@ fn scalar(shape: &Shape) -> &Shape {
 impl Numbers for Mapped<'_> {
     type Errors = Checked;
 
-    #[inline(always)]
-    fn number(r: &mut Reader<'_, Self>, shape: &Shape) -> Result<Got, CoreFault> {
-        spelled_number(r, shape)
-    }
+    const AS_TEXT: bool = true;
 
     fn leaf(r: &mut Reader<'_, Self>, _: &Selection<'_>, depth: usize) -> Result<Got, CoreFault> {
         let Mapped {
@@ -89,9 +86,12 @@ impl Numbers for Mapped<'_> {
             values.try_reserve(fields.len())?;
             for (slot, (value, (_, shape))) in found.into_iter().zip(fields).enumerate() {
                 let (value, actual) = value.unwrap_or((None, "missing"));
-                match (value, shape, actual) {
+                match (value, shape.without_default(), actual) {
                     (Some(v), Shape::Option(_), _) => values.push(Value::some(v)),
                     (Some(v), _, _) => values.push(v),
+                    (None, _, "missing") if shape.has_default() => {
+                        values.push(r.numbers.literal(shape.default_value().unwrap())?);
+                    }
                     (None, Shape::Option(_), "missing" | "null") => values.push(Value::NONE),
                     _ => {
                         let expected = scalar_kind(shape);

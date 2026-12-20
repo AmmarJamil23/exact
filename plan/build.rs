@@ -45,6 +45,8 @@ struct Schema {
 struct Table {
     #[serde(skip)]
     wire_id: usize,
+    #[serde(default)]
+    default_extension: bool,
     name: String,
     #[serde(default)]
     omit_empty_tail: bool,
@@ -293,7 +295,8 @@ fn validate(schema: &Schema) {
             usize::from(t.component_extension)
                 + usize::from(t.paginated_extension)
                 + usize::from(t.failure_extension)
-                + usize::from(t.timer_extension),
+                + usize::from(t.timer_extension)
+                + usize::from(t.default_extension),
             usize::from(i > base_len),
             "list_maxima is the only extension in the base decoder"
         );

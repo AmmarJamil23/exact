@@ -40,38 +40,10 @@ pub fn typescript_exporting(
     // First-party storage declaration source; compiler needs no native runtime.
     out.push_str(include_str!("../../../data/storage.d.ts"));
     out.push('\n');
-    for (i, row) in plan.types.iter().enumerate() {
-        write!(out, "type T{i} = ").unwrap();
-        match row.kind {
-            TypeKind::Number => out.push_str("number"),
-            TypeKind::Bool => out.push_str("boolean"),
-            TypeKind::String => out.push_str(&string_type(plan, row)),
-            TypeKind::Unit => out.push_str("null"),
-            TypeKind::Option | TypeKind::List => {
-                let elem = row.elem.ok_or_else(|| format!("type {i} has no element"))?;
-                write!(
-                    out,
-                    "T{}{}",
-                    elem.0,
-                    if row.kind == TypeKind::Option {
-                        " | null"
-                    } else {
-                        "[]"
-                    }
-                )
-                .unwrap();
-            }
-            TypeKind::Record => {
-                out.push_str("{ ");
-                for field in &plan.fields
-                    [row.fields.start as usize..row.fields.start as usize + row.fields.len as usize]
-                {
-                    write!(out, "{}: T{}; ", quoted(plan.str(field.name)), field.ty.0).unwrap();
-                }
-                out.push('}');
-            }
-        }
-        out.push_str(";\n");
+    emit_type_rows(plan, false, &mut out)?;
+    let defaults = !plan.field_defaults.is_empty();
+    if defaults {
+        emit_type_rows(plan, true, &mut out)?;
     }
     emit_named_record_exports(plan, &mut out);
     let mutation_sources: BTreeSet<_> = plan
@@ -142,7 +114,12 @@ pub fn typescript_exporting(
             }
             write!(out, "T{}", param.ty.0).unwrap();
         }
-        writeln!(out, "]; result: T{} }};", row.ty.0).unwrap();
+        let id = row.ty.0;
+        if defaults {
+            writeln!(out, "]; result: __A{id}; settled: T{id} }};").unwrap();
+        } else {
+            writeln!(out, "]; result: T{id} }};").unwrap();
+        }
     }
     out.push_str(
         "}\n\n\
@@ -478,6 +455,56 @@ fn string_type(plan: &Plan, row: &TypesRow) -> String {
         .map(|f| plan.str(plan.field(f).name))
         .collect();
     string_union(&values)
+}
+
+fn emit_type_rows(plan: &Plan, answer: bool, out: &mut String) -> Result<(), String> {
+    // Only the compiler can name types starting with __. Apps can export A0 and Settled.
+    let prefix = if answer { "__A" } else { "T" };
+    let quoted = |s: &str| serde_json::to_string(s).expect("a string is JSON");
+    for (i, row) in plan.types.iter().enumerate() {
+        write!(out, "type {prefix}{i} = ").unwrap();
+        match row.kind {
+            TypeKind::Number => out.push_str("number"),
+            TypeKind::Bool => out.push_str("boolean"),
+            TypeKind::String => out.push_str(&string_type(plan, row)),
+            TypeKind::Unit => out.push_str("null"),
+            TypeKind::Option | TypeKind::List => {
+                let elem = row.elem.ok_or_else(|| format!("type {i} has no element"))?;
+                write!(
+                    out,
+                    "{prefix}{}{}",
+                    elem.0,
+                    if row.kind == TypeKind::Option {
+                        " | null"
+                    } else {
+                        "[]"
+                    }
+                )
+                .unwrap();
+            }
+            TypeKind::Record => {
+                out.push_str("{ ");
+                for id in row.fields.iter() {
+                    let field = plan.field(id);
+                    let opt = if answer && plan.default_for_field(id).is_some() {
+                        "?"
+                    } else {
+                        ""
+                    };
+                    write!(
+                        out,
+                        "{}{opt}: {prefix}{}; ",
+                        quoted(plan.str(field.name)),
+                        field.ty.0
+                    )
+                    .unwrap();
+                }
+                out.push('}');
+            }
+        }
+        out.push_str(";\n");
+    }
+    Ok(())
 }
 
 fn string_union(values: &[&str]) -> String {
