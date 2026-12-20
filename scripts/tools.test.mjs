@@ -165,8 +165,9 @@ test('the publisher follows exact2-release and resumes skipped commits after fai
   const repo = resolve(dir, 'repo'), tree = resolve(dir, 'worker'), state = resolve(dir, 'state.json');
   mkdirSync(repo);
   const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const record = (...args) => git(repo, '-c', 'user.name=Exact', '-c', 'user.email=exact@example.invalid', '-c', 'commit.gpgSign=false', ...args);
   const commit = message => {
-    git(repo, '-c', 'user.name=Exact', '-c', 'user.email=exact@example.invalid', '-c', 'commit.gpgSign=false', 'commit', '--allow-empty', '-qm', message);
+    record('commit', '--allow-empty', '-qm', message);
     return git(repo, 'rev-parse', 'HEAD');
   };
   let retry = new Map(), fail;
@@ -199,10 +200,13 @@ test('the publisher follows exact2-release and resumes skipped commits after fai
     assert.deepEqual(seen, [[a, []], [d, []], [e, []], [b, [e, d, c]], [c, [e, d]]]);
     assert.equal(await poll(), null);
 
-    commit('discarded');
-    commit('old tip');
-    await poll();
     git(repo, 'switch', '-qc', 'replacement', e);
+    const promoted = commit('side commit');
+    git(repo, 'switch', '-q', 'exact2-release');
+    commit('discarded');
+    record('merge', '-qm', 'old tip', 'replacement');
+    await poll();
+    git(repo, 'switch', '-q', 'replacement');
     const replacement = commit('replacement');
     git(repo, 'branch', '-f', 'exact2-release', replacement);
     writeFileSync(resolve(tree, 'unfinished'), 'keep');
@@ -213,6 +217,7 @@ test('the publisher follows exact2-release and resumes skipped commits after fai
     await assert.rejects(poll(), /detached worktree/);
     git(tree, 'switch', '--detach', 'HEAD');
     assert.deepEqual(await poll(), { commit: replacement });
+    assert.deepEqual(await poll(), { commit: promoted });
     assert.equal(await poll(), null);
     assert.equal(git(repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'replacement');
     git(repo, 'branch', '-D', 'exact2-release');
