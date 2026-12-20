@@ -1054,32 +1054,25 @@ fn c_abi_a_relaunch_continues_from_the_save_kept_on_disk() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Two distinct refused saves on disk are both preserved in separate set-aside
-/// files, and a fresh world replaces `world.save` only after preserving them.
 #[test]
-fn c_abi_two_distinct_refused_saves_are_both_preserved_aside() {
+fn c_abi_keeps_each_refused_save_even_after_a_failed_set_aside() {
     let dir = scratch("aside");
-    std::fs::create_dir_all(&dir).unwrap();
-    for payload in [b"junk-a", b"junk-b"] {
-        std::fs::write(dir.join("world.save"), payload).unwrap();
-        with_kept_world(&dir, wait_ready);
-        assert!(is_envelope(&std::fs::read(dir.join("world.save")).unwrap()));
-    }
-    assert_eq!(std::fs::read(dir.join("world.aside")).unwrap(), b"junk-a");
-    assert_eq!(std::fs::read(dir.join("world.aside.2")).unwrap(), b"junk-b");
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// If setting a refused save aside fails, the host inhibits replacing
-/// `world.save` so the refused bytes remain intact on disk.
-#[test]
-fn c_abi_failed_set_aside_does_not_overwrite_world_save() {
-    let dir = scratch("aside-fail");
-    std::fs::create_dir_all(dir.join("world.aside")).unwrap();
-    std::fs::write(dir.join("world.save"), b"keep-me").unwrap();
+    let save = dir.join("world.save");
+    let aside = dir.join("world.aside");
+    std::fs::create_dir_all(&aside).unwrap();
+    std::fs::write(&save, b"junk-a").unwrap();
     with_kept_world(&dir, wait_ready);
-    assert_eq!(std::fs::read(dir.join("world.save")).unwrap(), b"keep-me");
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(std::fs::read(&save).unwrap(), b"junk-a");
+
+    std::fs::remove_dir(&aside).unwrap();
+    with_kept_world(&dir, wait_ready);
+    assert!(is_envelope(&std::fs::read(&save).unwrap()));
+    std::fs::write(&save, b"junk-b").unwrap();
+    with_kept_world(&dir, wait_ready);
+    assert!(is_envelope(&std::fs::read(&save).unwrap()));
+    assert_eq!(std::fs::read(aside).unwrap(), b"junk-a");
+    assert_eq!(std::fs::read(dir.join("world.aside.2")).unwrap(), b"junk-b");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[cfg(unix)]
@@ -1099,6 +1092,13 @@ fn saves_stay_with_the_directory_locked_at_mount() {
     first.keep(b"one").unwrap();
     assert_eq!(other.load().unwrap().unwrap(), b"two");
     assert_eq!(fs::read(root.join("world.save")).unwrap(), b"one");
+    fs::rename(root.join("other"), root.join("archived")).unwrap();
+    let current = SaveStore::open(&root.join("other"), "world").unwrap();
+    current.keep(b"three").unwrap();
+    assert!(other.keep(b"stale").is_err());
+    assert!(!root.join("other/world.save.partial").exists());
+    assert!(other.set_aside(b"old").is_err());
+    assert_eq!(current.load().unwrap().unwrap(), b"three");
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -1359,49 +1359,38 @@ fn panicking_frame_retires_mount_and_keeps_host_alive() {
 #[test]
 fn completed_turn_survives_foreground_exit() {
     const DIR: &str = "EXACT_TEST_TURN_DIR";
+    let messages = |handle, n| {
+        let want = format!(r#"{{"presented":true,"taps":0,"messages":{n}}}"#);
+        assert_eq!(until(|| take_record(handle)).unwrap(), want);
+    };
     if let Some(path) = std::env::var_os(DIR) {
         let dir = Path::new(&path);
-        let counters = Counters::new();
-        let handle = mount_kept(b"world", Some(dir), [64, 64], 1.0, &counters);
-        assert!(!handle.is_null());
-        let initial = until(|| take_record(handle)).unwrap();
         let file = dir.join("world.save");
         let previous = std::fs::read(&file).unwrap();
-        assert!(initial.contains(r#""messages":1"#), "{initial}");
-        post(handle, "roll");
-        until(|| take_record(handle).filter(|r| r.contains(r#""messages":2"#))).unwrap();
-        until(|| std::fs::read(&file).ok().filter(|bytes| *bytes != previous));
-        std::process::exit(0);
+        return with_kept_world(dir, |handle| {
+            messages(handle, 1);
+            post(handle, "roll");
+            messages(handle, 2);
+            until(|| std::fs::read(&file).ok().filter(|bytes| *bytes != previous))
+                .expect("the active world wrote the turn");
+            std::process::exit(0);
+        });
     }
 
     let dir = scratch("turn");
-    let start = |n| {
-        let counters = Counters::new();
-        let handle = mount_kept(b"world", Some(&dir), [64, 64], 1.0, &counters);
-        assert!(!handle.is_null());
-        let record = until(|| take_record(handle)).unwrap();
-        eprintln!("restored {record}");
-        if n == 0 {
-            post(handle, "roll");
-            until(|| take_record(handle).filter(|r| r.contains(r#""messages":1"#))).unwrap();
-            unsafe { exact_world_set_suspended(handle, true) };
-        }
-        unsafe { exact_world_close(handle) };
-        assert!(counters.released());
-        assert!(record.contains(&format!(r#""messages":{n}"#)), "{record}");
-    };
-    start(0);
+    with_kept_world(&dir, |handle| {
+        messages(handle, 0);
+        post(handle, "roll");
+        messages(handle, 1);
+        unsafe { exact_world_set_suspended(handle, true) };
+    });
     assert!(std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "completed_turn_survives_foreground_exit",
-            "--nocapture"
-        ])
+        .args(["--exact", "completed_turn_survives_foreground_exit"])
         .env(DIR, &dir)
         .status()
         .unwrap()
         .success());
-    start(2);
+    with_kept_world(&dir, |handle| messages(handle, 2));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

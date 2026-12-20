@@ -86,8 +86,7 @@ impl SaveStore {
         }
     }
 
-    /// Replaces the save whole, unless a refused envelope could not be set
-    /// aside durably in this session.
+    /// Replace the whole save only if all refused envelopes are safe.
     pub fn keep(&self, bytes: &[u8]) -> Result<(), Refusal> {
         let inhibited = self.inhibit_save.lock().unwrap();
         if *inhibited {
@@ -100,10 +99,7 @@ impl SaveStore {
         self.write_whole(&self.save, bytes)
     }
 
-    /// Keeps each distinct refused envelope beside the save without
-    /// overwriting any earlier set-aside file. If preserving fails, further
-    /// replacements of `world.save` are inhibited so the refused save is not
-    /// lost.
+    /// Preserve each distinct refusal. If that fails, leave the original save untouched.
     pub fn set_aside(&self, bytes: &[u8]) -> Result<(), Refusal> {
         let mut inhibited = self.inhibit_save.lock().unwrap();
         self.preserve(bytes).inspect_err(|_| *inhibited = true)
@@ -132,12 +128,24 @@ impl SaveStore {
         )))
     }
 
-    /// The bytes reach the disk under a name of their own, are synced, and
-    /// then replace `to` by a rename, which is synced too: a crash leaves the
-    /// old file or the new one, never part of one.
+    #[cfg(unix)]
+    fn check_lock(&self) -> io::Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let held = self.lock.metadata()?;
+        let current = self.save.with_extension("lock").symlink_metadata()?;
+        if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
+            return Err(io::Error::other("save lock replaced; remount the world"));
+        }
+        Ok(())
+    }
+
+    /// A crash leaves the old file or the new one, never a partial save.
     fn write_whole(&self, to: &Path, bytes: &[u8]) -> Result<(), Refusal> {
-        let partial = to.with_added_extension("partial");
         let written = (|| {
+            // A draining writer can outlive its directory, even across a sync.
+            #[cfg(unix)]
+            self.check_lock()?;
+            let partial = to.with_added_extension("partial");
             let mut file = match File::create_new(&partial) {
                 Err(why) if why.kind() == ErrorKind::AlreadyExists => {
                     // Writes are serialized. Unlink a leftover without following links.
@@ -149,6 +157,8 @@ impl SaveStore {
             file.write_all(bytes)?;
             file.sync_all()?;
             drop(file);
+            #[cfg(unix)]
+            self.check_lock()?;
             fs::rename(&partial, to)?;
             File::open(&self.dir)?.sync_all()
         })();
