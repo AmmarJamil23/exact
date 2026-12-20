@@ -322,6 +322,7 @@ export function watchedDigest(paths, outputs, options) {
 // (including the scans on both sides of Cargo) resolves them again.
 function digestWatches(paths, roots, { inventory = false, since = Infinity, snapshots, hashes, parents, links } = {}) {
   const hash = createHash('sha256');
+  const source = /\.(rs|ts|[cm]?js|json|contract|ttf|otf)$/;
   const ancestors = new Set();
   let stable = true;
   const changed = info => { if (info.ctimeMs >= since) stable = false; };
@@ -351,18 +352,28 @@ function digestWatches(paths, roots, { inventory = false, since = Infinity, snap
       if (link) changed(link);
       if (info.isDirectory()) {
         if (ancestors.has(real)) { row(path, 'cycle'); return; }
-        const names = inventory ? readdirSync(path).sort() : directoryInputNames(path, output ??= watchOutput([], [path], roots));
+        const names = inventory
+          ? readdirSync(path, {withFileTypes:true}).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+          : directoryInputNames(path, output ??= watchOutput([], [path], roots));
         if (!inventory) row(path, 'directory', names);
         const via = snapshots ? watchLinkTrace(path) : undefined;
         const snapshot = {path, ...(via ? {via} : {}), ...(link ? {link:entry.link} : {}), entries:[]};
         snapshots?.set(path, snapshot);
         ancestors.add(real);
         try {
-          for (const name of names) {
+          for (const item of names) {
+            const name = inventory ? item.name : item;
             // Native producer sources (js/bake/src/lib.rs `sources`) and Cargo's Rust targets.
             if (inventory && (['.git', 'node_modules', 'target', 'dist'].includes(name)
               || name.startsWith('.exact-js-bake-') || name.endsWith('.test.contract')
               || (top && (name === 'dist-windows' || beside(name) || name === 'app.contract.d.ts')))) continue;
+            // The inventory needs only names. Links and unknown entry types still take the full walk.
+            if (inventory && item.isFile() && !snapshots && since === Infinity) {
+              if (!source.test(name)) continue;
+              const file = resolve(real, name);
+              if (!roots.some(root => within(root, file))) row(resolve(path, name), 'source');
+              continue;
+            }
             const child = {name};
             visit(resolve(path, name), false, top, output, child);
             if (snapshots) snapshot.entries.push(child);
@@ -370,7 +381,7 @@ function digestWatches(paths, roots, { inventory = false, since = Infinity, snap
         }
         finally { ancestors.delete(real); }
       } else if (inventory) {
-        if (/\.(rs|ts|[cm]?js|json|contract|ttf|otf)$/.test(path)) row(path, 'source');
+        if (source.test(path)) row(path, 'source');
       } else if (info.isFile()) {
         const digest = inputDigest(path, hashes, info);
         row(path, 'file', buildMode(Number(info.mode)), digest);
