@@ -1156,14 +1156,11 @@ function modulePackages(app) {
 export function implementationFor(app, iface, target) {
   const read=(path)=>{ try { return JSON.parse(readFileSync(path,'utf8')); } catch { return null; } };
   const located=(name)=>{
-    const parts=name.split('/'), take=name.startsWith('@') ? 2 : 1;
-    const packageName=parts.slice(0,take).join('/'), subpath=parts.slice(take).join('/');
-    for (let dir=app; ; dir=dirname(dir)) {
-      const root=join(dir,'node_modules',packageName), pkg=read(join(root,'package.json'));
-      const at = exactExport(pkg?.exports, subpath ? `./${subpath}` : '.');
-      if (at) { const json=read(resolve(root,at)); return json && {name,root,dir:dirname(resolve(root,at)),json}; }
-      if (dirname(dir)===dir) return null;
-    }
+    const pkg = packageName(name), manifest = pkg && installedAt(join(pkg, 'package.json'), app);
+    const entry = manifest && exactExport(read(manifest)?.exports, '.' + name.slice(pkg.length));
+    if (!entry) return null;
+    const root = dirname(manifest), file = resolve(root, entry), json = read(file);
+    return json && { name, root, dir: dirname(file), json };
   };
   const covers=(i)=>i?.json?.kind==='implementation' && String(i.json.implements ?? '').replace(/@[^@]*$/,'')===iface.name && (i.json.targets ?? []).includes(target);
   const checked=(i)=>{

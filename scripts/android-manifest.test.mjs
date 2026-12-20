@@ -99,6 +99,11 @@ test('an app can leave maps off Android without shipping its SDK or key', withPa
       check(named ? [] : ['Android providers']);
       if (!named) assert.throws(android, /maps-key-missing/);
     }
+    // A nearer package without an Android export hides the workspace provider.
+    mkdirSync(resolve(app, 'child', provider), { recursive: true });
+    write(`child/${provider}/package.json`, { exports: './web.js' });
+    write('child/app.json', { implementations: { [maps]: { android: 'custom' } } });
+    assert.throws(() => androidImplementations(resolve(app, 'child'), extensions), /bake-implementation-missing/);
     // USB carries no Android implementation. A dependency can supply the first one.
     write(`${provider}/android/exact.json`, { ...impl, implements: '@exact/usb@^1', class: 'Custom', sources: { kotlin: ['.'] } });
     assert.deepEqual(androidImplementations(app, { usb }), []);
