@@ -42,6 +42,20 @@ fn only_cooked_fetch_grant_lines_reach_the_app_check() {
 }
 
 #[test]
+fn function_prototype_refusal_points_to_an_own_property_check() {
+    let source = "const hasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);";
+    for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
+        let report = admit_source(source, origin, Default::default());
+        assert_eq!(report.findings.len(), 1);
+        let finding = &report.findings[0];
+        assert_eq!(&source[finding.byte_start..finding.byte_end], "Function");
+        assert!(finding.reason.contains("Object.hasOwn"), "{finding:?}");
+        let fixed = "const hasOwn = Object.hasOwn;";
+        assert!(admit_source(fixed, origin, Default::default()).passed());
+    }
+}
+
+#[test]
 fn seeded_sqlite_open_is_refused_only_as_a_grant() {
     let parse = |text: &str| entry_source("app.ts".as_ref(), text, Default::default());
     let control = r#"
@@ -73,9 +87,14 @@ fn guarded_probes_safe_math_and_granted_e14_globals_admitted_across_origins() {
     let src = r#"
         export const hasWindow = typeof window !== "undefined";
         export const hasCrypto = "crypto" in globalThis;
+        export const hasProvider = typeof ((crypto)) === "object";
+        export const hasBytes = typeof (crypto.getRandomValues) === "function";
         export const hasFetch = typeof globalThis.fetch === "function";
         export const safeMath = Math.floor(10 / 2) + Math.max(1, 2) + .5;
         export const objKey = { window: 1, document: 2, with: 3 };
+        export const schema = { with(...checks) { return checks; } };
+        export const reader = { get process() { return schema; } };
+        export class Parser { process(input) { return schema.with(input); } }
         export const member = ({ import: { meta: "import.meta" } }).import.meta;
         export const tern = (ok, item) => [ok ? [item] : [], ok ? "constructor" : ""];
         export const arrAndDestruct = (xs, i) => {
@@ -91,6 +110,7 @@ fn guarded_probes_safe_math_and_granted_e14_globals_admitted_across_origins() {
         export async function load(item) { return await [item]; }
         export function factory(item) { return async () => await [item]; }
         export function parenAsync(item) { return (async function () { return await [item]; }); }
+        export const wrap = (params, constructor) => (key, ...args) => constructor(key, ...args);
         export const Cls = (class { x = 1
             constructor(v) { this.v = v; }
             static constructor() { return 1; }
@@ -113,7 +133,7 @@ fn guarded_probes_safe_math_and_granted_e14_globals_admitted_across_origins() {
     for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
         let rep = admit_source(src, origin, grants);
         assert!(rep.passed(), "expected pass for {origin:?}: {rep:?}");
-        assert_eq!(rep.guarded_probes.len(), 3);
+        assert_eq!(rep.guarded_probes.len(), 5);
         assert_eq!(rep.bridged_e14.len(), 3);
     }
 }
@@ -187,10 +207,14 @@ fn seeded_ungranted_globals_and_lazy_trap_rewrite() {
     );
 
     // Assignment/update/destructuring LHS targets are refused rather than emitting invalid JS.
+    for op in "= += -= *= /= %= &= |= ^= **= <<= >>= &&= ||= ??= >>>=".split_whitespace() {
+        let src = format!("export function mutate() {{ window {op} 1; }}");
+        assert!(
+            admit_and_rewrite_traps(&src, ModuleOrigin::NodeModules, Default::default()).is_err()
+        );
+    }
     for lhs_fn in [
-        "export function mutate() { window = 1; }",
-        "export function mutate() { window ||= 1; }",
-        "export function mutate() { window ??= 1; }",
+        "export function mutate(x) { [{ a: [window] }] = x; }",
         "export function mutate() { ++window; }",
         "export function mutate() { Math.random = 1; }",
         "export function mutate(x) { ({ window } = x); }",
@@ -211,6 +235,14 @@ fn seeded_residual_dynamic_regex_terminator_escape_probe_and_constructor_bypasse
     let ls_eval = "// comment\u{2028}eval(\"1\");";
     let ps_eval = "// comment\u{2029}eval(\"1\");";
     let cases: &[(&str, &str)] = &[
+        ("computed method", "class Parser { [process]() {} }"),
+        ("shorthand read", "const opts = { process };"),
+        ("method body", "const obj = { with() { return process; } };"),
+        ("method default", "class C { process(p = process) {} }"),
+        ("dynamic scope", "with (value) {}"),
+        ("free call after a parameter", "const f = constructor => constructor(); constructor();"),
+        ("parameter and member", "function f(constructor) { return constructor.constructor; }"),
+        ("parameter and assignment", "function f(constructor) { ({constructor} = f); }"),
         ("regex quote before eval", "let x = /\"/; eval(\"code\");"),
         (
             "regex char class quote before eval",
@@ -312,7 +344,14 @@ fn seeded_residual_dynamic_regex_terminator_escape_probe_and_constructor_bypasse
             "nested template import",
             "export const x = `${`a${import('node:fs')}`}`;",
         ),
+        ("restricted typeof operand", "const tag = typeof globalThis.require;"),
+        ("restricted typeof key operand", "const tag = map[typeof x.require];"),
         ("typeof call", "export const x = typeof Math.random();"),
+        ("grouped call", "typeof (crypto.randomUUID)();"),
+        ("grouped receiver", "typeof (crypto).randomUUID();"),
+        ("method named typeof", "sink.typeof(crypto);"),
+        ("comma in probe", "typeof (crypto, 0);"),
+        ("restricted probe", "typeof (globalThis.constructor);"),
         (
             "bare Function",
             "export function f(s) { return Function('return ' + s)(); }",
@@ -534,7 +573,9 @@ fn seeded_residual_dynamic_regex_terminator_escape_probe_and_constructor_bypasse
         "(".repeat(20_000),
         ")".repeat(20_000)
     );
-    assert!(!admit_source(&deep, ModuleOrigin::NodeModules, Default::default()).passed());
+    for input in [&deep, &format!("const type = 1 < 2; {deep}")] {
+        assert!(!admit_source(input, ModuleOrigin::NodeModules, Default::default()).passed());
+    }
 }
 
 #[test]
@@ -700,54 +741,194 @@ fn seeded_array_annotations_leave_runtime_keys_checked() {
     let src = r#"
         export function collect(key: number, first: string[], ...args: unknown[]): unknown[] {
             const result: unknown[] = [first, ...args];
+            for (let i = 0 as number; i < first.length; i++) result[i!] = first![i as number];
             return result;
         }
     "#;
-    let check = |source| admit_source(source, ModuleOrigin::AppAuthored, Default::default());
-    let report = check(src);
-    assert!(report.passed(), "{report:?}");
-
+    let check = |source: &str| admit_source(source, ModuleOrigin::AppAuthored, Default::default());
+    assert!(check("type Grid = number[][]; type Row = Grid[number];").passed());
+    assert!(
+        check("function head<T extends string[]>(a: T) { return (a as string[])[0]; }").passed()
+    );
+    assert!(check(src).passed());
+    assert!(check("class Parser { process(x: string) {} }").passed());
+    assert!(check("const schema = { with(n: number) {} };").passed());
+    assert!(check("interface Chain { with(...checks: string[]): this }").passed());
+    assert!(!check("interface Env { process(): void } process()").passed());
+    assert!(!check("class Parser { process(x: string = process) {} }").passed());
     let indexed = src.replace("return result", "return [result[key]]");
-    let report = check(&indexed);
-    let [key] = report.findings.as_slice() else {
-        panic!("{report:?}");
-    };
-    assert_eq!(key.symbol, "[<dynamic>]");
-    assert_eq!(&indexed[key.byte_start..key.byte_end], "[key]");
+    for input in [indexed.as_str(), "a![key]"] {
+        let [key]: [Finding; 1] = check(input).findings.try_into().unwrap();
+        assert_eq!(key.symbol, "[<dynamic>]");
+        assert_eq!(&input[key.byte_start..key.byte_end], "[key]");
+    }
+    assert!(!check("a[key as number]").passed());
     assert!(!check("function f(args) { return args[]; }").passed());
+    assert!(!check("declare const i = 0; function f(a: Uint8Array) { return a[i]; }").passed());
 }
 
 #[test]
 fn seeded_numeric_indices() {
-    let numeric = [
+    let proven = [
+        "function f(a, i) { if (a[i++]) return a[i]; }",
+        "function f(a, i) { for (; !a[i++];) return a[i]; }",
+        "function f(a, i) { while (a[++i]) return a[i]; }",
+        "function f(a, i) { return a[i++] ? 0 : a[i]; }",
+        "function f(a, i) { return a[i++] && a[i]; }",
+        "function f(a, x) { const i = x.pos; return a[typeof i === 'number' ? i : 0]; }",
+        "function f(a, i, x) { i = x; const j = typeof i === 'number' ? i : 0; return a[j]; }",
+        "function f(a, i) { i >>>= 0; return a[i]; }",
+        "function f(a, i) { a[i++]; return a[i]; }",
+        "function f(a, x) { let i = x; if (a[i++]) return a[i]; a[i] = 1; }",
+        "function f(a, x) { let i = x; for (; a[i++];) a[i] = 0; return a[i]; }",
+        "function f(a, x) { let i = x; while (a[i++]) a[i] = 0; return a[i]; }",
+        "function f(a, x) { let i = x; return a[i++] ? a[i] : a[i + 1]; }",
+        "function f(a, x) { let i = x; return a[i++] && a[i]; }",
+        "function f(a, x) { let i = x; for (i &= 3; i < 8; i++) a[i] = 0; return a[i]; }",
+        "function f(a, x) { let {i} = x; if (i) for (a[i++] = 1; i < 16; i++) a[i] = 0; }",
+        "function f(a, x) { let {i} = x; if (i) { a[i++] = 1; for (; i < 16; i++) a[i] = 0; } }",
+        "function f(a, i) { return a['number' === typeof i ? i : 0]; }",
+        "function f(a, i) { a[typeof i != 'bigint' ? 0n : i] = 1; }",
+        "function f(a, i) { return a[typeof i === 'number' ? i : 0]; }",
+        "function f(a, i) { return a[typeof i == 'number' ? i : 0]; }",
+        "function f(a, i) { return a[typeof i != 'number' ? 0 : i]; }",
+        "function f(a, i) { const j = typeof i !== 'number' ? 0 : i; a[j] = 1; }",
+        "function f(a, x) { let i = x; return a[(i &= 3) + 1] + a[i]; }",
+        "function f(a, x) { let i = x; return parseInt(a[i++], 36) + a[i]; }",
+        "function f(a, x) { let i = x; return read(...[a[i++]], a[i]); }",
+        "function f(a, x) { let i = x; return [a[i++], a[i]].join(''); }",
+        "function f(a, x) { let i = x; const head = a[i++]; return head + a[i]; }",
+        "function f(a, x) { let i = x, head; head = a[i++]; return head + a[i]; }",
+        "function f(a, x) { let i = x; return a[i++] + a[i]; }",
+        "function f(a, x) { let i; return i = x & 7, a[i]; }",
+        "function f(a, x) { let i; i = x & 7; return a[i]; }",
+        "function f(a, x) { let i = x; i >>>= 1; a[i] = 2; }",
+        "function f(a, x) { let {i} = x; a[i++] = 1, x.reset && (i = 0); for (let j = i; j < 8; j++) a[j] = 0; }",
+        "function f(a, x) { let i = x; --i; return a[i]; }",
+        "function f(a) { let i = 0, j = 0, n = 1; i = j = n; return a[i] + a[j]; }",
+        "function pad(s: string, right: boolean) { return s[right ? 'padEnd' : 'padStart'](8, '0'); }",
+        "function pad(s: string, r: boolean) { return s[(r ? 'padEnd' as const : 'padStart') satisfies string](8); }",
+        "function tag(map, value: unknown) { return map[typeof value as string]; }",
+        "function tag(map, value: unknown) { return map[typeof value]; }",
+        "function f(a, i) { return a[typeof i]; }",
+        "function origin(map, def) { return map[typeof def.value]; }",
+        "function pad(s, dir) { return s[dir === 'right' ? 'padEnd' : 'padStart'](8, '0'); }",
+        "function f(a, i) { const j = (i + 2) % 10; a[j] = a[(i + 4) % 10]; }",
+        "function f(a, i) { a[i / 2] = a[(i >>> 2) + 1] + a[2 * i]; }",
+        "function f(a, i, width) { const j = i % width; a[j] = a[i * width]; }",
+        "function f(a, i, mask) { return a[(i & mask) + 1] + a[-i.x] + a[~i.y]; }",
+        "function scan(a) { let i = 0; while (i < a.length) { let j = i; a[j]; j++; i = j; } }",
+        "function f(a) { let i = 1; i = i + 2; return a[i]; }",
+        "function f(a) { for (let i = 0; i < 2; i++) { const j = i, k = j + 1; a[j] = a[k]; } }",
+        "function f(a) { const i = 1; let j = 0; j += i; return a[j]; }",
         "for (let i = 0; i < 2; i++) a[i] = i;",
         "function f(a) { const start = 1, offset = 2; return a[start + offset]; }",
         "function f(a) { const i = -1; return a[i]; }",
+        "function f(a) { for (let i = 0n; i < 3n; i++) a[i] = a[i + 1n]; }",
         "function f(a) { for (var b = a, i = 0; i < 3; i++) a[i] = b[i]; }",
         "function f(a) { for (let i = 2; i >= 0; --i) a[i]++; }",
+        "function f(a) { for (let i = 1; i < a.length; i <<= 1) a[i] = a[i] + 1; }",
+        "function f(a, i, mask) { let j = 8; j /= mask; return a[i &= mask] + a[j]; }",
         "function f(a) { for (var i = -1, n = a.length; ++i < n;) a[i] = i; }",
         "function f(a) { let i = 0; i += 1; return a?.[i]; }",
+        "function f(a) { let i = 0; a[i += 2] = a[i -= 1]; return a[i]; }",
         "function f(a) { const i = 1; return () => a[i]; }",
         "function f(a) { var i = 1; i = 3; i -= 2; return a[i + 1]; }",
         "function f(a) { let i = 0; a[i++] = a[++i]; }",
+        "function f(a, i) { return a[i++] + a[~i]; }",
+        "function f(a, i, n) { return a[i * 2] + a[i % n] + a[i / 2] + a[i ** 2]; }",
+        "function f(a, b) { return a[b.length - 1] + a[-b.at(0)]; }",
+        "function f(a, b, i) { for (var c = b.next++; c < 3; c++) a[c] = b[i ^ c]; }",
+        "function f(a, cursor) { a[cursor.pos++] = a[--cursor.end]; }",
         "function f(a) { for (let i = a.length - 1; i >= 0; i--) a[i]; }",
+        "function f(a, i) { a[i = 0] = a[(i = 1, 2)]; }",
+        "function f(a, cursor) { const j = cursor.at = a.length - 1; return a[j]; }",
+        "function f(a, x) { const i = +x; a[i || 1] = a[(i && 2) ?? 0]; }",
+        "function f(a, x) { let i = x; i &= 3; i += 1; return a[i]; }",
+        "function f(a, x) { let i; i = +x; return a[i ||= 1]; }",
+        "function f(a, x) { let i = x | 0; a[i ||= 1] = a[i &&= 2]; return a[i ??= 0]; }",
         "function f(a, flag) { return a[flag ? a.length - 1 : 0]; }",
+        "function f(a, flag) { if (flag) { var i = 1; a[i] = 2; } }",
+        "function f(a, flag) { if (flag) { for (var i = 0; i < 2; i++) {} return a[i]; } }",
         "function f(a, flag) { if (flag) for (var i = 1; i > 0; i--) a[i]; }",
         "function f(a) { let i = 0; { let i = 'word'; i = 'other'; } return a[i]; }",
         "function f(a, i) { a[i++] = a[--i]; }",
-        "function f(a, i, n) { return a[i * 2] + a[i % n] + a[i / 2] + a[i ** 2]; }",
         "function f(a, i, n) { return a[i << n] + a[i >> n] + a[i >>> n]; }",
         "function f(a, b, i) { return a[b[0] & 255] + a[i | b[0]] + a[~b[0]]; }",
         "function f(a, b, i) { return a[i - b.length] + a[-b.at(0)] + a[+b[0]]; }",
         "function f(a, b) { return a[++b.next + 1] + a[b.next--]; }",
-        "function f(a, b, i) { for (var c = b.next++; c < 3; c++) a[c] = b[i ^ c]; }",
     ];
     let unknown = [
+        "function f(a, i, x) { if (x && a[i++]) return 0; return a[i]; }",
+        "function f(a, i, x) { if (!(x && a[i++])) return a[i]; }",
+        "function f(a, i, x) { x ? a[i++] : 0; return a[i]; }",
+        "function f(a, i, x) { while (x) a[i++]; return a[i]; }",
+        "function f(a, x) { let i = x; a[typeof i === 'number' ? i : 0]; return a[i]; }",
+        "function f(a, i, x) { i = x; return a[i]; }",
+        "function f(a, i, x = i++) { return a[i]; }",
+        "function f(a, i) { i++; function set(x) { i = x; } return a[i]; }",
+        "function f(a, x) { let i = x; if (x && a[i++]) return; return a[i]; }",
+        "function f(a, x) { let i = x; while (x ? a[i++] : false) break; return a[i]; }",
+        "function f(a, x) { let i = x; if (x) for (i &= 3; false;) {} return a[i]; }",
+        "function f(a, x) { let i = x; for (; false; i++) {} return a[i]; }",
+        "function f(a, x) { let i = x; for (; i < 16; i++) a[i] = 0; }",
+        "function f(a, x) { let i = x; if (i) { i++; } return a[i]; }",
+        "function f(a, x) { let i = x; if (i) { i++; g(); a[i]; } function g() { i = x; } }",
+        "function f(a, x) { let i = x; i += 1; return a[i]; }",
+        "function f(a, x) { let i = x; if (x) i &= 3; i += 1; return a[i]; }",
+        "function f(a, i) { return a['string' == typeof i ? i : 0]; }",
+        "function f(a, i, j) { return a[typeof i === 'number' ? j : 0]; }",
+        "function f(a, i) { return a[typeof i !== 'number' ? i : 0]; }",
+        "function f(a, i) { return a[typeof i === 'number' ? i : i]; }",
+        "function f(a, i) { return a[typeof i === 'number' ? (i = 'word') : 0]; }",
+        "function f(a, x) { return a[typeof x.i === 'number' ? x.i : 0]; }",
+        "function f(a) { return a[typeof i === 'number' ? i : 0]; }",
+        "function f(a, x) { let i = x; read?.((i &= 3) + 1); return a[i]; }",
+        "function f(a, x) { let i = x; read?.(a[i++]); return a[i]; }",
+        "function f(a, x) { let i = x; read?.(...[a[i++]]); return a[i]; }",
+        "function f(a, x) { let i = x; return [a[i], a[i++]]; }",
+        "function f(a, x) { let i = x; const head = a?.[i++]; return head + a[i]; }",
+        "function f(a, x) { let i = x; return x = i, a[i], i = 0; }",
+        "function f(a, x) { let i = x, j = 1; i = j; j = x; return a[i]; }",
+        "async function f(a, x) { let i = x; const p = (async () => { i += (await 0, 1); })(); i++; await p; return a[i]; }",
+        "function f(a, x) { let i = x; function* g() { i += (yield 0, 1); } const it = g(); it.next(); i++; it.next(); return a[i]; }",
+        "function f(a, x) { let i = x; if (x) a[i++] = 1; return a[i]; }",
+        "function f(a, x) { let i = x; x.done ||= a[i++]; return a[i]; }",
+        "function f(a, x) { let i = x; a[i++] = 1; i = x; return a[i]; }",
+        "function f(a, x) { let i = x; a[i]; a[i++] = 1; }",
+        "function f(a, x) { let i = x; a[i++] = 1; ({i} = x); return a[i]; }",
+        "function f(a, x) { let i = x; g(); a[i++] = 1; function g() { i = x; } return a[i]; }",
+        "function f(a, x) { let i = x; g(); a[i++] = 1; function g() { return a[i]; } }",
+        "function f(a, key) { return a[key || 1]; }",
+        "function f(a, key) { return a[1 && key]; }",
+        "function f(a, key) { let i = 0, j = 0, n = 1; n = key; i = j = n; return a[j]; }",
+        "function f(a, x, y) { let j = x % y; j += x; return a[j]; }",
+        "function f(a, x, y) { return a[a[x] * y]; }",
+        "function f(a, i: string) { return a[(i ? 'ok' : i) as 'ok']; }",
+        "function f(a, i: string) { return a[i ? 'padEnd' : 'constr\\u0075ctor']; }",
+        "function f(a, i) { return a[typeof a[i]]; }",
+        "function f(a, i) { return a[typeof i + i]; }",
+        "function f(a, i) { return a[i ? 'x' : 'constr\\u0075ctor']; }",
+        "function f(a, i) { return a[i ? 'toLocaleString' : 'x'](); }",
+        "function f(a, i) { return a[i ? 'x' : i]; }",
+        "function f(a, i) { return a[a[i] ? 'x' : 'y']; }",
+        "function f(a, i) { return a[(i % 10) + 'word']; }",
+        "function f(a, i) { return a[i ? i * 2 : 'constructor']; }",
+        "function f(a, key) { let i = 0, j = i, k = j; j = key; i = j; return a[k]; }",
+        "function f(a) { let i = 0, j = i; function set() { i = 'word'; } i = j; return a[j]; }",
+        "function f(a, i) { const j = i; return a[j]; }",
+        "function f(a) { let i = 0; const j = i; i = 'word'; return a[j]; }",
+        "function f(a) { const i = j, j = i; return a[j]; }",
         "function f(a, i) { return a[i]; }",
         "function f(a) { let i = 0; return i => a[i]; }",
         "function f(a) { let i = 0; a[i]; i = 'word'; }",
         "function f(a) { let i = 0; function set(x) { i = x; } return a[i]; }",
         "function f(a) { let i = 0; i += 's'; return a[i]; }",
+        "function f(a, s) { let i = 0; return a[i += s]; }",
+        "function f(a, i) { return a[i += 1]; }",
+        "function f(a, i, k) { return a[i &= a[k]]; }",
+        "function f(a, key) { let i = 0; i ||= key; return a[i]; }",
+        "function f(a, key) { let i = 0; return a[i ||= key]; }",
         "function f(a) { let i = 0; [i] = a; return a[i]; }",
         "function f(a) { let i = 0; for (i of a) a[i]; }",
         "function f(a) { const [i] = [0]; return a[i]; }",
@@ -756,27 +937,48 @@ fn seeded_numeric_indices() {
         "function f(a) { var i = 'word'; for (var i = 0; i < 3; i++) a[i]; }",
         "function f(a) { a[i]; for (var i = 0; i < 3; i++) {} }",
         "function f(a) { var i = 0; return () => a[i]; }",
+        "function f(a, flag) { if (flag) { var i = 0; } return a[i]; }",
+        "function f(a, flag) { for (var j = 0; flag;) var i = 0; return a[i]; }",
         "function f(a, flag) { if (flag) var i = 0; return a[i]; }",
         "function f(a, flag) { if (flag) for (var i = 0; i < 3; i++) {} return a[i]; }",
         "function f(a, i) { var i = 0; return a[i]; }",
-        "function f(a, i) { return a[i + 1]; }",
-        "function f(a) { let i = 0; ({ i } = a); return a[i]; }",
-        "function f(a) { let i = 0; for (i in a) a[i]; }",
-        "function f(a) { const i = 0; return a[i + '0']; }",
-        "function f(a, i) { return a[i ? 0 : 'word']; }",
-        "function f(a, i) { return a[1 + i]; }",
         "function f(a, i) { return a[!i]; }",
-        "function f(a, i) { return a[typeof i]; }",
         "function f(a, i) { return a[i && 1]; }",
         "function f(a, i) { return a[i == 1]; }",
         "function f(a, i) { return a[(i, 'word')]; }",
         "function f(a, i) { return a[i in a]; }",
+        "function f(a, i) { return a[i + 1]; }",
+        "function f(a, i) { const n = 1n; return a[n + i]; }",
+        "function f(a, i) { return a[i++ + 'word']; }",
+        "function f(a, i) { return a[a[i]++]; }",
+        "function f(a) { let i = 0; ({ i } = a); return a[i]; }",
+        "function f(a) { let i = 0; for (i in a) a[i]; }",
+        "function f(a) { const i = 0; return a[i + '0']; }",
+        "function f(a, i) { return a[i ||= 1]; }",
+        "function f(a, i) { return a[i = (0, i)]; }",
+        "function f(a, i) { return a[(a[i], 0)]; }",
+        "function f(a, i) { return a[i ? 0 : 'word']; }",
         "function f(a, i) { return a[a[i] - 1]; }",
         "let i = 0; function f(a) { return a[i]; }",
         "function f(a) { let i = 0; return a[i];",
+        "function f(a, i) { return a[1 + i]; }",
     ];
 
     for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
+        for (prefix, valid) in [
+            ("const i = 1;\n", true),
+            ("const i = key;\n", false),
+            ("var i = '~memo';\n", true),
+            ("var i = 'constr\\u0075ctor';\n", false),
+            ("const i = 'toLocaleString';\n", false),
+            ("var i = '~memo'; function set(k) { i = k; }\n", false),
+            ("var i = '~memo'; var i = key;\n", false),
+        ] {
+            let src = format!("{prefix}function copy(a, b) {{ a[i] = b[i]; }}");
+            let bundle = Bundle::new(&src);
+            let result = bundle.admit_segment(prefix.len()..src.len(), origin, Default::default());
+            assert_eq!(result.is_ok(), valid, "{origin:?} {src} {result:?}");
+        }
         for src in unknown {
             let report = admit_source(src, origin, Default::default());
             assert!(
@@ -784,7 +986,7 @@ fn seeded_numeric_indices() {
                 "{origin:?} {src} {report:?}"
             );
         }
-        for src in numeric {
+        for src in proven {
             let (out, report) = admit_and_rewrite_traps(src, origin, Default::default())
                 .unwrap_or_else(|e| panic!("{origin:?} {src} {e:?}"));
             assert!(report.passed());
@@ -795,7 +997,9 @@ fn seeded_numeric_indices() {
 
 #[test]
 fn standalone_refuses_unreplaced_settings_with_the_manifest_fix() {
-    let source = "export function base() { return import.meta.env.API_BASE; }";
+    let source = "export function base(a, i) {
+        return [a[typeof i === 'number' ? i : 0], import.meta.env.API_BASE];
+    }";
     let finding = check_standalone(source, GrantedCapabilities::default()).unwrap_err();
     assert_eq!(finding.symbol, "import.meta");
     assert!(finding.reason.contains("app.json env"), "{finding:?}");
