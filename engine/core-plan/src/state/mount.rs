@@ -261,8 +261,12 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         },
         ..State::default()
     };
-    if let (true, Some(facts), Some(data)) = (DATA, host_facts, state.data.as_mut()) {
-        data.replace_host_facts(facts);
+    // A slot initializer can read the locale before its row exists. The launch
+    // sample is available here even when the plan has no host resources.
+    let mut changes = BTreeMap::new();
+    let (locale, _) = state.stage_host_facts::<DATA>(p, host_facts);
+    if let Some((slot, table)) = locale {
+        changes.insert(slot.0 as usize, Value::str(table));
     }
     if CARRY {
         if let Some(seed) = carry.as_deref_mut() {
@@ -284,7 +288,6 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             let _ = data.enable_accounts();
         }
     }
-    let changes = BTreeMap::new();
     let guard_res = match state.router {
         Some(link) => (link.operations.lower)(p, &mut state, lower)?,
         None => BTreeSet::new(),
@@ -312,6 +315,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             router.clone().ok_or("missing route table")?
         } else if let Some(value) = restored_setting(p, &state, i) {
             value
+        } else if let Some(value) = changes.get(&i) {
+            value.clone()
         } else {
             evaluator(&lower(&p.code_at(row.init))?, p, &mut scope)
                 .map_err(|e| format!("slot {i}: {e:?}"))?

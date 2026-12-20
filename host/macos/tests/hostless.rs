@@ -876,7 +876,7 @@ fn macos_wave4_dogfood_regressions_hold() {
     // 1. Launch-dark appearance + SceneTextView live dark-arm ink resolution.
     assert!(app.contains("view.appearance = explicitAppearance"));
     assert!(text.contains("override func viewDidMoveToWindow()"));
-    assert!(text.contains("hasAuthoredInk ? packedNSColor(dark ? darkInk : lightInk).cgColor"));
+    assert!(text.contains("hasAuthoredInk ? packedCGColor(dark ? darkInk : lightInk)"));
 
     // 2. Default font size parity (`NSFont.systemFontSize`, never hardcoded 15pt).
     assert!(!applier.contains("snapshot.font(id) ?? 15"));

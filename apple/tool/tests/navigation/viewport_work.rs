@@ -673,6 +673,7 @@ fn duo_page_sheet_keeps_the_document_allocation() -> Result<()> {
             assert_ne!(state["hits"][open], open);
             assert_ne!(state["hits"][remember], remember);
             assert_eq!(state["hits"]["Done"], "Done");
+            assert_eq!(state["pageSheet"], true);
             let sheet = &state["sheetBounds"];
             check_size("Sheet ", sheet);
             check_size("Window ", document);
@@ -696,6 +697,69 @@ fn duo_page_sheet_keeps_the_document_allocation() -> Result<()> {
     assert_eq!(
         states[0]["contentScroll"]["frame"],
         states[3]["contentScroll"]["frame"]
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "compare the Duo Lab form sheet to its UIKit window and layout guide"]
+fn duo_form_sheet_follows_the_window_edge() -> Result<()> {
+    let route = "/safe-areas/sheet-form";
+    let open = "Open the form sheet";
+    let steps = [json!({"press": open}), json!({"press": "Done"})];
+    let states = duo_presentations("form", route, &steps)?;
+    assert_eq!(states.len(), 3);
+    for (index, state) in states.iter().enumerate() {
+        let labels = state["labels"].as_array().unwrap();
+        assert!(
+            !labels.iter().any(|l| l["text"] == "differs"),
+            "step {index}: {state}"
+        );
+        let count = labels.iter().filter(|l| l["text"] == "holds").count();
+        if index == 1 {
+            assert_eq!(state["url"], "/safe-areas/sheet-form/sheet");
+            assert_eq!(state["modalDepth"], 1);
+            assert_eq!(state["formSheet"], true);
+            assert_ne!(state["hits"][open], open);
+            assert_eq!(state["hits"]["Done"], "Done");
+            let edge = |field: &str| {
+                let frame = &state[field];
+                frame[1].as_f64().unwrap() + frame[3].as_f64().unwrap()
+            };
+            let window = state["windowBottom"].as_f64().unwrap();
+            let gap = edge("windowBounds") - edge("sheetFrame");
+            let clear = gap > 0.5 && edge("sheetFrame") <= edge("windowBounds") - window + 0.5;
+            let placement = if clear {
+                "Clear of the bottom band"
+            } else {
+                "At the bottom edge"
+            };
+            assert!(labels
+                .iter()
+                .any(|l| l["text"] == placement && l["shown"] == true));
+            let bottom = if clear { 0. } else { window };
+            assert!((state["sheetBottom"].as_f64().unwrap() - bottom).abs() <= 0.5);
+            assert_eq!(count, 9);
+            check_guide(
+                index,
+                &state["sheetScrollFrame"],
+                &state["sheetContentFrame"],
+            );
+        } else {
+            assert_eq!(state["url"], route);
+            assert_eq!(state["modalDepth"], 0);
+            assert_eq!(state["hits"][open], open);
+            assert_eq!(count, 4);
+            check_guide(
+                index,
+                &state["contentScroll"]["frame"],
+                &state["stack"]["contentFrame"],
+            );
+        }
+    }
+    assert_eq!(
+        states[0]["contentScroll"]["frame"],
+        states[2]["contentScroll"]["frame"]
     );
     Ok(())
 }

@@ -16,11 +16,17 @@ final class MacVectorStore {
   fileprivate var records: [UInt32: (site: UInt32, record: VectorRecord)] = [:]
   @MainActor fileprivate private(set) var images: [VectorDrawing: CGImage] = [:]
   @MainActor private var order: [VectorDrawing] = []
+  @MainActor private var head = 0
 
   @MainActor fileprivate func remember(_ image: CGImage, for key: VectorDrawing) {
-    if order.count == 32 { images.removeValue(forKey: order.removeFirst()) }
-    order.append(key)
-    images[key] = image
+    guard images.updateValue(image, forKey: key) == nil else { return }
+    if order.count < 32 {
+      order.append(key)
+    } else {
+      images.removeValue(forKey: order[head])
+      order[head] = key
+      head = (head + 1) & 31
+    }
   }
 
   convenience init() {
@@ -60,9 +66,8 @@ final class MacVectorStore {
 final class SceneVectorView: SceneDrawingView, MacAccessibilityLeaf {
   // The view can receive new geometry while its layers are absent.
   private struct BoundShape {
-    var wire: String?
-    var radius, strokeWidth, strokeOpacity: CGFloat?
-    var path: CGPath?
+    var wire: String?, radius: CGFloat?, strokeWidth: CGFloat?, strokeOpacity: CGFloat?,
+      path: CGPath?
   }
   private static let noActions: NSDictionary = [
     "transform": NSNull(), "sublayerTransform": NSNull(),
@@ -76,8 +81,7 @@ final class SceneVectorView: SceneDrawingView, MacAccessibilityLeaf {
   private var rowColors: [(UInt32, UInt32)?] = []
   private var bindings: [Int: BoundShape] = [:]
   private var current: (UInt32, UInt32)?
-  private var site: UInt32 = 0
-  private var label = ""
+  private var site: UInt32 = 0, label = ""
   var axHidden: Bool = false
 
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -85,8 +89,7 @@ final class SceneVectorView: SceneDrawingView, MacAccessibilityLeaf {
   private func display(_ image: CGImage?) {
     layer?.contents = image
     rootLayer?.removeFromSuperlayer()
-    rootLayer = nil
-    shapeLayers.removeAll()
+    (rootLayer, shapeLayers) = (nil, [])
   }
 
   override func clearDisplay() {
@@ -95,9 +98,7 @@ final class SceneVectorView: SceneDrawingView, MacAccessibilityLeaf {
   }
 
   func resetForRecycle() {
-    store = nil
-    axHidden = false
-    label = ""
+    (store, axHidden, label) = (nil, false, "")
     if !axIdentifier.isEmpty { setAccessibilityIdentifier("") }
     if appearance != nil { appearance = nil }
     rowColors.removeAll(keepingCapacity: true)
@@ -111,14 +112,15 @@ final class SceneVectorView: SceneDrawingView, MacAccessibilityLeaf {
   ) {
     guard let (id, rec) = store.records[site] else { return }
     if self.store !== store || self.site != id {
-      self.store = store
-      self.site = id
+      (self.store, self.site) = (store, id)
       bindings.removeAll()
       clearDisplay()
     }
     current = hasCurrent ? (currentLight, currentDark) : nil
-    rowColors = rec.rows.enumerated().map { index, row in
-      rowProvider(row.site, row.what, rec.boundShapes[index])
+    rowColors.removeAll(keepingCapacity: true)
+    rowColors.reserveCapacity(rec.rows.count)
+    for (index, row) in rec.rows.enumerated() {
+      rowColors.append(rowProvider(row.site, row.what, rec.boundShapes[index]))
     }
     self.label = label.isEmpty ? (rec.label ?? "") : label
     if !bounds.isEmpty && (window != nil || !rec.boundShapes.isEmpty) {
@@ -179,20 +181,17 @@ final class SceneVectorView: SceneDrawingView, MacAccessibilityLeaf {
         node.shape.map { s in
           let bound = bindings[index]
           let shape = CAShapeLayer()
-          shape.path = bound?.path ?? s.path
-          shape.fillRule = s.evenOdd ? .evenOdd : .nonZero
+          (shape.path, shape.fillRule) = (bound?.path ?? s.path, s.evenOdd ? .evenOdd : .nonZero)
           shape.lineWidth = bound?.strokeWidth ?? s.width
           shape.lineCap = s.cap == .round ? .round : (s.cap == .square ? .square : .butt)
           shape.lineJoin = s.join == .round ? .round : (s.join == .bevel ? .bevel : .miter)
-          shape.miterLimit = s.miter
+          (shape.miterLimit, shape.lineDashPhase) = (s.miter, s.dashOffset)
           shape.lineDashPattern =
             s.dashes.isEmpty ? nil : s.dashes.map { NSNumber(value: Double($0)) }
-          shape.lineDashPhase = s.dashOffset
           shape.setValue(Self.noActions, forKey: #keyPath(CALayer.actions))
           return shape
         } ?? CALayer()
-      l.anchorPoint = .zero
-      l.opacity = node.opacity
+      (l.anchorPoint, l.opacity) = (.zero, node.opacity)
       if let t = node.transform { l.setAffineTransform(t) }
       (node.parent.map { shapeLayers[$0] } ?? root).addSublayer(l)
       shapeLayers.append(l)
@@ -207,11 +206,10 @@ final class SceneVectorView: SceneDrawingView, MacAccessibilityLeaf {
   override func updateLayer() { repaint() }
 
   override func repaint() {
-    guard let store, !isHiddenOrHasHiddenAncestor, let layer else { return }
-    guard !bounds.isEmpty else { return clearDisplay() }
+    guard let store, let layer else { return }
+    guard !isHiddenOrHasHiddenAncestor, !bounds.isEmpty else { return clearDisplay() }
     let appearance = macViewAppearance(self)
-    let dark = macAppearanceIsDark(appearance)
-    let scale = rasterScale
+    let (dark, scale) = (macAppearanceIsDark(appearance), rasterScale)
     let tint = current.map { dark ? $0.1 : $0.0 }
     let rows = rowColors.isEmpty ? [] : rowColors.map { pair in pair.map { dark ? $0.1 : $0.0 } }
     let key = VectorDrawing(
@@ -222,11 +220,9 @@ final class SceneVectorView: SceneDrawingView, MacAccessibilityLeaf {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     defer { CATransaction.commit() }
-    layer.contentsScale = scale
+    if layer.contentsScale != scale { layer.contentsScale = scale }
     guard let rec = store.records[key.site]?.record else { return }
-    if rec.boundShapes.isEmpty, let image = store.images[key] {
-      return display(image)
-    }
+    if rec.boundShapes.isEmpty, let image = store.images[key] { return display(image) }
     layer.contents = nil
     let root = rootLayer ?? makeLayers(for: rec)
     if root.superlayer !== layer {
@@ -235,7 +231,7 @@ final class SceneVectorView: SceneDrawingView, MacAccessibilityLeaf {
       layer.masksToBounds = true
     }
     root.bounds = CGRect(origin: .zero, size: key.size)
-    root.contentsScale = scale
+    if root.contentsScale != scale { root.contentsScale = scale }
     root.sublayerTransform = CATransform3DMakeAffineTransform(rec.viewBoxTransform(key.size))
     func resolve(_ paint: VectorPaint, opacity: CGFloat) -> CGColor? {
       let rgba: UInt32?
@@ -249,23 +245,25 @@ final class SceneVectorView: SceneDrawingView, MacAccessibilityLeaf {
       return opacity < 1 ? base.copy(alpha: base.alpha * opacity) : base
     }
     for (index, layer) in shapeLayers.enumerated() {
-      layer.contentsScale = scale
+      if layer.contentsScale != scale { layer.contentsScale = scale }
       guard let s = rec.nodes[index].shape, let shape = layer as? CAShapeLayer else { continue }
       shape.fillColor = resolve(s.fill, opacity: s.fillOpacity)
       shape.strokeColor = resolve(
         s.stroke, opacity: bindings[index]?.strokeOpacity ?? s.strokeOpacity)
     }
-
     // Keep bound shapes, system ink and fractional geometry live. At most 32 RGBA icons of 64² pixels.
     guard rec.boundShapes.isEmpty, key.system == nil, key.rows.count <= 8,
       let w = Int(exactly: key.size.width * scale), let h = Int(exactly: key.size.height * scale),
-      (1...64).contains(w), (1...64).contains(h),
-      let ctx = macBitmapContext(w, h)
+      (1...64).contains(w), (1...64).contains(h)
     else { return }
-    ctx.translateBy(x: 0, y: CGFloat(h))
-    ctx.scaleBy(x: scale, y: -scale)
-    root.render(in: ctx)
-    guard let image = ctx.makeImage() else { return }
+    let image: CGImage? = autoreleasepool {
+      guard let ctx = macBitmapContext(w, h) else { return nil }
+      ctx.translateBy(x: 0, y: CGFloat(h))
+      ctx.scaleBy(x: scale, y: -scale)
+      root.render(in: ctx)
+      return ctx.makeImage()
+    }
+    guard let image else { return }
     store.remember(image, for: key)
     display(image)
   }
@@ -279,7 +277,7 @@ final class SceneVectorView: SceneDrawingView, MacAccessibilityLeaf {
     }
   }
 
+  override func isAccessibilityElement() -> Bool { !axHidden && !label.isEmpty }
   override func accessibilityLabel() -> String? { label.isEmpty ? nil : label }
   override func accessibilityRole() -> NSAccessibility.Role? { .image }
-  override func isAccessibilityElement() -> Bool { !axHidden && !label.isEmpty }
 }

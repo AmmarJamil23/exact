@@ -792,3 +792,44 @@ fn document_region_padding_selects_scroll_clearance_without_owner_regions() {
     assert!(!links.contains("func usesOwnerRegions("));
     assert!(!links.contains("exact_session_next_view_geometry("));
 }
+
+#[test]
+fn routed_sheet_sizing_selects_only_the_declared_presentations() {
+    let source = r#"
+routes nav:
+  home "/":
+    edit "/edit" modal sizing="form" detents="large"
+    detail "/detail" modal sizing="page"
+    other "/other" modal
+component App:
+  view:
+    main:
+      text "Home"
+"#;
+    let render = |source: &str, navigation| {
+        let plan = contract::compile(source).unwrap();
+        let decoded = exact_plan::Plan::decode(&plan.encode()).unwrap();
+        let mut hooks = super::super::SwiftHooks::default();
+        hooks.configure_window_hosts(&decoded, navigation, false, false, false, false);
+        let mut emitted = String::new();
+        hooks.emit(&mut emitted);
+        emitted
+    };
+    let emitted = render(source, true);
+    assert!(emitted.contains("case 2: return .formSheet"));
+    assert!(emitted.contains("case 3: return .pageSheet"));
+    assert!(emitted.contains("case 2: return [.large()]"));
+    assert!(!render(source, false).contains("func routeSheetStyle("));
+    let automatic = source
+        .replace(r#" sizing="form""#, "")
+        .replace(r#" sizing="page""#, "");
+    assert!(!render(&automatic, true).contains("func routeSheetStyle("));
+    for invalid in [
+        source.replace("form", "large"),
+        source.replace("modal sizing", "fullscreen sizing"),
+        source.replace("modal sizing", "sizing"),
+        source.replace(r#""form""#, "true"),
+    ] {
+        assert_eq!(contract::compile(&invalid).unwrap_err().id, "route-sizing");
+    }
+}

@@ -12,7 +12,7 @@ mod allocations;
 use allocations::measure;
 
 #[test]
-fn measuring_more_cached_runs_does_not_allocate_per_run() {
+fn measuring_cached_runs_does_not_allocate() {
     let cost = |text: &str, runs| {
         let settings = Settings {
             width: LayoutUnit::from_raw(2000 * 64),
@@ -34,10 +34,8 @@ fn measuring_more_cached_runs_does_not_allocate_per_run() {
         assert_eq!(line.into_inner().bytes, (0, text.len()));
         (allocations, bytes)
     };
-    // Both queries build the same empty vertical alignment table.
-    let single = cost(&"a".repeat(20), 1);
-    assert_eq!(cost(&"a語".repeat(10), 20), single);
-    assert!(single.0 <= 1);
+    assert_eq!(cost(&"a".repeat(20), 1), (0, 0));
+    assert_eq!(cost(&"a語".repeat(10), 20), (0, 0));
 }
 
 #[test]
@@ -162,11 +160,11 @@ fn bench_text_engine_prepare_allocs() {
         s_bytes as f64 / raw_lines.len() as f64,
     );
     assert!(
-        allocs <= 26 * lines.len(),
+        allocs <= 20 * lines.len(),
         "{allocs} allocations for synchronous text"
     );
     assert!(
-        s_allocs <= 26 * lines.len(),
+        s_allocs <= 21 * lines.len(),
         "{s_allocs} allocations for scheduled text"
     );
 }

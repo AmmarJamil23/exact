@@ -160,6 +160,9 @@ pub type AudioFiles = Arc<HashMap<String, AudioFile>>;
 /// The packaged application supplies both the provider and its allowed sources.
 pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
     const NAMES: &'static [&'static str];
+    /// The embedding presents one permanent, single-line native input.
+    #[cfg(feature = "fields")]
+    const SINGLE_INPUT: bool = false;
     #[cfg(feature = "player")]
     fn audio(&self) -> Option<&AudioFiles> {
         None
@@ -239,6 +242,10 @@ impl Program {
         } else {
             links.admit_selected::<true>(&plan)?
         };
+        #[cfg(feature = "fields")]
+        if C::SINGLE_INPUT {
+            field::admit::single(&plan)?;
+        }
         for node in plan.nodes.iter() {
             use NodeType::*;
             match NodeType::from_wire(node.node_type) {
@@ -247,6 +254,8 @@ impl Program {
                 Some(Video) if audio && exact_core_plan::native_tables::is_audio(&plan, &node) => {
                     audio = false;
                 }
+                #[cfg(feature = "fields")]
+                Some(TextInput) if C::SINGLE_INPUT => (),
                 Some(TextInput) => return Err("Windows text services are unavailable".into()),
                 Some(kind) => return Err(format!("Windows preview cannot display {kind:?}")),
                 None => return Err("unknown node type".into()),
@@ -328,6 +337,8 @@ pub struct Targets {
 
 pub struct Message {
     input: Input,
+    #[cfg(feature = "fields")]
+    edit: Option<exact_windows_editor::Edit>,
     #[cfg(all(windows, feature = "copy-text"))]
     press: Option<u64>,
     #[cfg(all(windows, feature = "shortcut-menu"))]
@@ -340,6 +351,8 @@ impl Targets {
     pub fn capture(&self, input: Input) -> Message {
         Message {
             input,
+            #[cfg(feature = "fields")]
+            edit: None,
             #[cfg(all(windows, feature = "copy-text"))]
             press: None,
             #[cfg(all(windows, feature = "shortcut-menu"))]
@@ -351,6 +364,8 @@ impl Targets {
 }
 
 struct Viewport {
+    #[cfg(feature = "fields")]
+    entry: Option<field::Entry>,
     targets: Targets,
     text: TextLayer,
     wheel_since: u64,
@@ -512,8 +527,11 @@ impl<C: Sources> Display<C> {
             host
         };
         Ok(Self {
-            host,
             view: Viewport {
+                #[cfg(feature = "fields")]
+                entry: C::SINGLE_INPUT
+                    .then(|| field::Entry::mount(&host))
+                    .transpose()?,
                 targets,
                 text: TextLayer::default(),
                 wheel_since: 1,
@@ -525,6 +543,7 @@ impl<C: Sources> Display<C> {
                 #[cfg(all(windows, feature = "directwrite"))]
                 labels,
             },
+            host,
             spare: Vec::new(),
             batch: Vec::new(),
         })
@@ -534,12 +553,22 @@ impl<C: Sources> Display<C> {
         self.view.targets.clone()
     }
 
+    fn receive(&mut self, message: Message) -> Result<Option<Input>, String> {
+        let input = self.view.accept(&message);
+        #[cfg(feature = "fields")]
+        if let (Some(_), Some(edit), Some(entry)) = (input, message.edit, self.view.entry.as_mut())
+        {
+            entry.edit(&mut self.host, edit, message.version)?;
+        }
+        Ok(input)
+    }
+
     pub fn deliver(
         &mut self,
         message: Message,
         show: impl FnMut(Frame, (u32, u32)) -> Result<Frame, String>,
     ) -> Result<bool, String> {
-        let Some(input) = self.view.accept(&message) else {
+        let Some(input) = self.receive(message)? else {
             return Ok(true);
         };
         self.dispatch(input, show)
@@ -568,7 +597,7 @@ impl<C: Sources> Display<C> {
         animation: Option<(&mut Animation<C>, Duration)>,
         show: impl FnMut(Frame, Vec<Quad>, (u32, u32), TextLayer) -> Result<(Frame, Vec<Quad>), String>,
     ) -> Result<bool, String> {
-        let Some(input) = self.view.accept(&message) else {
+        let Some(input) = self.receive(message)? else {
             return Ok(true);
         };
         dispatch_frame::<true, true, _>(
@@ -589,7 +618,7 @@ impl<C: Sources> Display<C> {
         animation: Option<(&mut Animation<C>, Duration)>,
         mut show: impl FnMut(Frame, Vec<Quad>, (u32, u32)) -> Result<(Frame, Vec<Quad>), String>,
     ) -> Result<bool, String> {
-        let Some(input) = self.view.accept(&message) else {
+        let Some(input) = self.receive(message)? else {
             return Ok(true);
         };
         dispatch_frame::<true, false, _>(
@@ -734,6 +763,19 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
             let (x, y) = position(host, view.as_deref(), px, py);
             host.wheel(x, y, dy)?;
         }
+        // A focused field receives text from its native store, including
+        // space and backspace. Let Tab move through the shared focus order.
+        #[cfg(feature = "fields")]
+        Input::Stroke(key, _, _)
+            if key != "Tab"
+                && C::SINGLE_INPUT
+                && view
+                    .as_ref()
+                    .and_then(|v| v.entry.as_ref())
+                    .is_some_and(|entry| entry.focused(host)) =>
+        {
+            ()
+        }
         Input::Stroke(key, held, repeat) => {
             if host.stroke(key, held, repeat)? != display::After::Stay {
                 return Ok(false);
@@ -847,6 +889,14 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
         };
         if !painted.has_only_readonly_rows()
             && painted.controls.iter().any(|control| {
+                #[cfg(feature = "fields")]
+                if view
+                    .as_ref()
+                    .and_then(|v| v.entry.as_ref())
+                    .is_some_and(|entry| entry.matches(host, control.node))
+                {
+                    return false;
+                }
                 host.snapshot()
                     .item(control.node)
                     .is_some_and(|item| item.node.flags & exact_scene::flag::EDITABLE != 0)

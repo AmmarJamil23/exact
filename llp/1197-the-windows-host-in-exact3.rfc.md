@@ -246,6 +246,22 @@ The mount supplies its initial text and line renderer once. A frame
 can resize a retained field without replacing that draft. Linking the
 control alone cannot admit a text input in a supplied display plan.
 
+A packaged display with its own field presenter can select
+`Sources::SINGLE_INPUT`. Admit one permanent, labeled text input
+outside scroll areas and conditional or repeated rows. Give it a
+constant initial string and a maximum of 1 to 4,096 UTF-16 units.
+Use the [form rules](../host/windows/src/field/admit.rs) for properties
+and the assignment. Only its input action may write the slot.
+
+Take the field and frame number from `Display::input_face` after
+presentation. Capture splices with that window's `Targets::edit`.
+An edit can cross a frame that changes the list. Require the same
+window, field generation and next draft revision. Reject a split
+surrogate, line break or overflow before changing the value. While the
+field has focus, send only Tab traversal through desktop key handling.
+[Filter a virtual list](../host/windows/tests/window.rs) with two edits
+from the same displayed frame and check the results after each.
+
 The store uses a line-indexed rope. Locate UTF-16 positions by tree descent.
 Copy only the requested units on reads. A replacement publishes at most one
 splice containing exactly the replaced range and inserted text. An identical

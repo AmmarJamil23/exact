@@ -9,7 +9,7 @@ corpus/edge	31	0	12	12	0
 corpus/fns	5	0	0	0	0
 corpus/format	13	0	0	0	0
 corpus/lists	15	0	0	1	0
-corpus/localized	0	0	0	0	1
+corpus/localized	1	0	0	0	0
 corpus/localized-formats	0	0	0	0	1
 corpus/localized-formats-at	0	0	0	0	1
 corpus/logic	11	0	0	0	0
@@ -228,7 +228,7 @@ case	corpus/lists	"corpus/lists/range.contract: a count that is not whole refuse
 case	corpus/lists	"corpus/lists/range.contract: past the bound"	unverified	refusal-reason: core `Trap(IterationLimit { pc: 5 })`, reference `unsupported: `range` past the list bound`
 case	corpus/lists	"corpus/lists/sort-by.contract: stable by one key, both directions"	equal
 case	corpus/lists	"corpus/lists/sort-by.contract: a direction chosen by state, and a sorted write"	equal
-case	corpus/localized	"corpus/localized/texts.contract: texts"	refused	header.locale
+case	corpus/localized	"corpus/localized/texts.contract: texts"	equal
 case	corpus/localized-formats	"corpus/localized-formats/formats.contract: formats"	refused	header.format
 case	corpus/localized-formats-at	"corpus/localized-formats-at/formats.contract: Austrian money"	refused	header.format
 case	corpus/logic	"corpus/logic/bool-equality.contract: bool equality"	equal

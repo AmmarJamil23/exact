@@ -2640,7 +2640,14 @@ A mounted list can extend well beyond the clip. Defer drawing a new
 label bitmap outside the clip and its preparation margin. Keep the
 label’s layout and accessibility state current. When the clip moves
 or a row moves into view, request display for the returning labels.
-A window snapshot draws all deferred labels.
+This applies to both plain labels and shaped glyph lines. A window
+snapshot draws both even outside the preparation margin. The row
+drawing check compares a deferred glyph image with its visible pixels.
+
+On a painted label, reuse square edges and single-color rounded rings
+across size and color changes. Update the mask when the radii change
+and remove it when the backing layer can draw the corners. Check layer
+identity, color and geometry before clearing the paint.
 
 During a live scroll,
 cache prepared labels on the same terms as visible ones so a reversal

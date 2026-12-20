@@ -12,8 +12,8 @@ use crate::frame::{Frame, Picture, Rect};
 use crate::keys::{chord_matches, Held, Key, Keys};
 use crate::paint::{field_value, paint_with, scroll_limit, Effect, Painted, View};
 use crate::remote::{nearest, Direction};
-pub use exact_core_engine::ExactApp;
 use exact_core_engine::{Capability, CoreEngine, DataPath, HostInputs, TerminalCompanion};
+pub use exact_core_engine::{ExactApp, TerminalNodeMeta};
 use exact_core_plan::{Links, StyleColumn};
 use exact_engine_api::{
     Acknowledgement, CallFailureKind, Deadlines, Engine, Event, FailureKind, Reply, ScrollMotion,

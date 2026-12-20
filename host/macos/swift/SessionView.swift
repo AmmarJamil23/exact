@@ -778,7 +778,7 @@ final class SessionView: SessionViewBase {
     var anyWorldFound = false
     var allWorldsCaptured = true
     func flushLayers(_ v: NSView) {
-      if let text = v as? SceneTextView, text.layer != nil {
+      if let text = v as? MacTextRaster, text.layer != nil {
         text.updateLayer(allowDefer: false)
       } else if v.wantsUpdateLayer && v.layer != nil
         && (v is SceneDrawingView || v is SceneBoxView)

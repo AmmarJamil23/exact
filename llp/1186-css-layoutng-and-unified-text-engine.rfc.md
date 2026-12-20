@@ -880,6 +880,14 @@ breaking can still depend on earlier text.
 
 ### 5.3 Bidi and itemization (E7)
 
+Without explicit formatting, isolates, boundary neutrals or paragraph
+separators, the paragraph is one level run. Resolve it in place using
+the same weak, neutral and bracket rules as an isolating run sequence.
+Record brackets in opening order and fill in their closing positions
+as they match. This keeps a long sort out of a single layout poll.
+The flat resolver and the full resolver must agree on levels, classes
+and restart checkpoints, including after an edit.
+
 - **UAX #9 runs per paragraph** (between hard breaks) at the level CSS gives it: `direction` sets the paragraph level, and `unicode-bidi` (`normal`, `embed`, `isolate`, `bidi-override`, `isolate-override`, `plaintext`) maps to the corresponding controls as CSS Writing Modes 3 §2.4 specifies. Levels are kept; each line reorders its own runs. The untailored resolver passes `BidiTest.txt` and `BidiCharacterTest.txt` with no deviation.
 - **Resolution resumes from a checkpoint.** The resolver keeps checkpoints through the paragraph, each at a position whose levels no later text can change (after a strong character outside any open isolate, embedding or bracket pair), with its embedding and isolate stacks, open bracket stack and last strong type (`AL` kept distinct from `R`, as UAX #9 W2 needs). A paragraph under `unicode-bidi: plaintext`, whose base level an edit can change, keeps none, and an edit resolves it whole. An edit after the checkpoint resolves from there; an edit before it resolves the paragraph. There is no shortcut that guesses a level: appending European or Arabic digits after an `R` or into an `L` paragraph is resolved by the rules, from the checkpoint.
 - **Script runs use Script_Extensions** by UAX #24's script-run resolution: a character whose extensions include the current run's script continues the run; Common and Inherited characters resolve to their neighbours, paired brackets to their opening bracket's run. The open brackets of a paragraph have no fixed number (the bidi resolver's own stack stops at 63, as UAX #9 BD16 specifies), so they are indexed by the bracket that closes them: a closing bracket reads the innermost bracket it closes and searches for none, the brackets left open inside its pair are taken off one a charge, and the stack is written in parts of 256.

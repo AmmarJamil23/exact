@@ -30,16 +30,13 @@ final class MacWorldView: NSView, WorldGamepadHost {
   private var gamepads = WorldGamepadMount()
   private var lifecycleObservers: [NSObjectProtocol] = []
   private var workspaceObservers: [NSObjectProtocol] = []
-  private var suspended = false
-  private var visible = false
+  private var suspended = false, visible = false, terminalFailureReported = false
   private var snapshotStillLayer: CALayer?
-  private var snapshotBuffer: [UInt8] = []
   private var lastRefusal: String?
-  private var terminalFailureReported = false
-  private var recordBuffer = [UInt8](repeating: 0, count: 65_536)
-  private var refusalBuffer = [UInt8](repeating: 0, count: 4_096)
+  private var recordBuffer: [UInt8] = [], refusalBuffer: [UInt8] = []
   private var lastDrawableSize: CGSize = .zero
   private var lastScale: CGFloat = 0
+  private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
   var frameCount: UInt64 {
     guard let handle else { return 0 }
@@ -63,27 +60,25 @@ final class MacWorldView: NSView, WorldGamepadHost {
     _ = readMacWorldSnapshot(handle, &w, &h, &gen, nil, 0)
     guard gen > 0, w > 0, h > 0 else { return false }
     let byteCount = Int(w) * Int(h) * 4
-    if snapshotBuffer.count < byteCount { snapshotBuffer = [UInt8](repeating: 0, count: byteCount) }
-    let copied = snapshotBuffer.withUnsafeMutableBufferPointer {
-      readMacWorldSnapshot(handle, &w, &h, &gen, $0.baseAddress, byteCount)
+    var pixels = Data(count: byteCount)
+    let copied = pixels.withUnsafeMutableBytes { raw in
+      readMacWorldSnapshot(
+        handle, &w, &h, &gen, raw.bindMemory(to: UInt8.self).baseAddress, byteCount)
     }
     guard copied == byteCount else { return false }
     let info = CGBitmapInfo(
       rawValue: CGBitmapInfo.byteOrder32Little.rawValue
         | CGImageAlphaInfo.premultipliedFirst.rawValue)
     guard
-      let provider = CGDataProvider(data: Data(bytes: snapshotBuffer, count: byteCount) as CFData),
-      let space = CGColorSpace(name: CGColorSpace.sRGB),
+      let provider = CGDataProvider(data: pixels as CFData),
       let image = CGImage(
         width: Int(w), height: Int(h), bitsPerComponent: 8, bitsPerPixel: 32,
-        bytesPerRow: Int(w) * 4, space: space, bitmapInfo: info, provider: provider,
+        bytesPerRow: Int(w) * 4, space: Self.srgbSpace, bitmapInfo: info, provider: provider,
         decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     else { return false }
     let still = CALayer()
     still.frame = metalLayer.bounds
     still.contentsScale = metalLayer.contentsScale
-    still.contentsGravity = .resize
-    still.isGeometryFlipped = false
     still.contents = image
     metalLayer.addSublayer(still)
     snapshotStillLayer = still
@@ -97,19 +92,16 @@ final class MacWorldView: NSView, WorldGamepadHost {
 
   override init(frame: NSRect) {
     super.init(frame: frame)
-    // Set `wantsLayer = true` and rely on `makeBackingLayer()` returning `CAMetalLayer()` so
-    // AppKit owns one stable `CAMetalLayer` without double-assigning `layer`.
+    // Rely on `makeBackingLayer()` returning `CAMetalLayer()` without double-assigning `layer`.
     wantsLayer = true
   }
 
-  required init?(coder: NSCoder) {
-    preconditionFailure("create MacWorldView programmatically")
-  }
+  required init?(coder: NSCoder) { preconditionFailure("create MacWorldView programmatically") }
 
   func closeHandle() {
     removeSnapshotStillLayer()
     removeLifecycleObservers()
-    gamepads = WorldGamepadMount()
+    (gamepads, recordBuffer, refusalBuffer) = (WorldGamepadMount(), [], [])
     audio.stopSync()
     if let h = handle {
       handle = nil
@@ -364,7 +356,6 @@ final class MacWorldView: NSView, WorldGamepadHost {
     super.viewDidChangeBackingProperties()
     syncDrawableSize()
   }
-
   override func layout() {
     super.layout()
     if handle == nil {
@@ -373,14 +364,18 @@ final class MacWorldView: NSView, WorldGamepadHost {
     }
     syncDrawableSize()
   }
-
   override func mouseDown(with event: NSEvent) {
     window?.makeFirstResponder(self)
     postPointer(phase: 0, event: event)
   }
-
   override func mouseDragged(with event: NSEvent) { postPointer(phase: 1, event: event) }
   override func mouseUp(with event: NSEvent) { postPointer(phase: 2, event: event) }
+  override func keyDown(with event: NSEvent) {
+    if !sendKeyEvent(event, down: true) { super.keyDown(with: event) }
+  }
+  override func keyUp(with event: NSEvent) {
+    if !sendKeyEvent(event, down: false) { super.keyUp(with: event) }
+  }
 
   private func postPointer(phase: UInt8, event: NSEvent) {
     guard let handle else { return }
@@ -398,35 +393,22 @@ final class MacWorldView: NSView, WorldGamepadHost {
     return true
   }
 
+  private static let specialW3CCodes: [String: String] = [
+    " ": "Space", "\r": "Enter", "\n": "Enter", "\t": "Tab", "\u{1B}": "Escape",
+    "\u{7F}": "Backspace", "\u{F700}": "ArrowUp", "\u{F701}": "ArrowDown", "\u{F702}": "ArrowLeft",
+    "\u{F703}": "ArrowRight",
+  ]
+
   private static func w3cCodeForKeyEvent(_ event: NSEvent) -> String {
     let (_, mapped) = macKeyCodeToW3C(event.keyCode)
     if !mapped.isEmpty { return mapped }
     guard let chars = event.charactersIgnoringModifiers, !chars.isEmpty else { return "" }
-    switch chars {
-    case " ": return "Space"
-    case "\r", "\n": return "Enter"
-    case "\t": return "Tab"
-    case "\u{1B}": return "Escape"
-    case "\u{7F}": return "Backspace"
-    case "\u{F700}": return "ArrowUp"
-    case "\u{F701}": return "ArrowDown"
-    case "\u{F702}": return "ArrowLeft"
-    case "\u{F703}": return "ArrowRight"
-    default:
-      if chars.count == 1, let ch = chars.first {
-        if ch.isASCII && ch.isLetter { return "Key\(ch.uppercased())" }
-        if ch.isASCII && ch.isNumber { return "Digit\(ch)" }
-      }
-      return chars
+    if let special = specialW3CCodes[chars] { return special }
+    if chars.count == 1, let ch = chars.first, ch.isASCII {
+      if ch.isLetter { return "Key\(ch.uppercased())" }
+      if ch.isNumber { return "Digit\(ch)" }
     }
-  }
-
-  override func keyDown(with event: NSEvent) {
-    if !sendKeyEvent(event, down: true) { super.keyDown(with: event) }
-  }
-
-  override func keyUp(with event: NSEvent) {
-    if !sendKeyEvent(event, down: false) { super.keyUp(with: event) }
+    return chars
   }
 
   func drainOutputs() {
@@ -437,13 +419,12 @@ final class MacWorldView: NSView, WorldGamepadHost {
       syncGamepads()
     }
     audio.attachIfReady(worldHandle: handle, active: window != nil && !suspended && visible)
+    if recordBuffer.isEmpty { recordBuffer = [UInt8](repeating: 0, count: 65_536) }
+    if refusalBuffer.isEmpty { refusalBuffer = [UInt8](repeating: 0, count: 4_096) }
     let n = recordBuffer.withUnsafeMutableBufferPointer {
       exact_world_take_record(handle, $0.baseAddress, $0.count)
     }
-    if n > 0 {
-      let json = String(decoding: recordBuffer[..<n], as: UTF8.self)
-      onRecord?(json)
-    }
+    if n > 0 { onRecord?(String(decoding: recordBuffer[..<n], as: UTF8.self)) }
     var reasons: [String] = []
     func collectRefusals() {
       while true {
@@ -460,10 +441,9 @@ final class MacWorldView: NSView, WorldGamepadHost {
     collectRefusals()
     if endedBefore || exact_world_ended(handle) {
       collectRefusals()
-      gamepads = WorldGamepadMount()
+      (gamepads, self.handle, recordBuffer, refusalBuffer) = (WorldGamepadMount(), nil, [], [])
       audio.stop()
       removeLifecycleObservers()
-      self.handle = nil
       exact_world_close(handle)
       let terminalReason = lastRefusal ?? "the world ended"
       failure = terminalReason

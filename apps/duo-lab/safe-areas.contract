@@ -1,6 +1,6 @@
 type Frame = { x: number, y: number, width: number, height: number }
 type Insets = { top: number, right: number, bottom: number, left: number }
-type Band = { relation: string?, insets: Insets? }
+type Band = { relation: string?, insets: Insets?, frame: Frame? }
 type Hierarchy = { entries: Band[]? }
 type Size = { width: number, height: number }
 type Reading = { frame: Frame?, ownerSize: Size? }
@@ -239,3 +239,46 @@ component PageSheet:
             text `Window ${dimensions(width, height)}`
           RootChecks(name="sheet-page-sheet", box=box, chain=chain)
           PresenterChecks(name="sheet-page-sheet", title="Page", chain=chain, probe=probe)
+
+component FormScreen:
+  props:
+    routeKey: string
+    open: action
+  resource chain = exactNativeChain("sheet-form-root") as shape Hierarchy
+  resource box = exactGeometry("sheet-form-root") as shape Reading
+  view:
+    column navigationKey=routeKey navigationScroll="sheet-form-root" class=Surface:
+      header:
+        text "Form sheet" role="heading" aria-level=1
+      scroll id="sheet-form-root" testId="sheet-form-scroll" flex=1 min-height=0:
+        column padding=16 gap=16:
+          text "Open the form sheet and change the window size. Watch the bottom inset as the sheet moves to or from the edge."
+          button "Open the form sheet" press=open buttonStyle="filled" testId="sheet-form-open"
+          RootChecks(name="sheet-form", box=box, chain=chain)
+
+fn bottomEdge(row: Band?) -> number? = match row { case some(b) => match b.frame { case some(f) => some(f.y + f.height), case none => none }, case none => none }
+
+component FormSheet:
+  props:
+    routeKey: string
+    close: action
+  resource chain = exactNativeChain("sheet-form-sheet") as shape Hierarchy
+  resource box = exactGeometry("sheet-form-sheet") as shape Reading
+  derive owner = entries(chain).at(0)
+  derive window = entries(chain).filter(b => related(b, "window")).at(0)
+  derive gap = match bottomEdge(window) { case some(w) => match bottomEdge(owner) { case some(b) => some(w - b), case none => none }, case none => none }
+  derive bottom = values(insets(window)).bottom
+  derive clear = match gap { case some(g) => g + 0.5 >= bottom && g > 0.5, case none => false }
+  derive expected = clear ? 0 : bottom
+  view:
+    column navigationKey=routeKey navigationPresentation="modal" navigationScroll="sheet-form-sheet" class=Surface:
+      header testId="sheet-form-sheet-header":
+        text "Form sheet" role="heading" aria-level=2
+      scroll id="sheet-form-sheet" testId="sheet-form-sheet-scroll" flex=1 min-height=0:
+        column padding=16 gap=14:
+          button "Done" press=close buttonStyle="filled" testId="sheet-form-done"
+          if available(insets(owner)) && available(insets(window)) && (match gap { case some(g) => true, case none => false }):
+            text (clear ? "Clear of the bottom band" : "At the bottom edge") font-weight=600 testId="sheet-form-placement"
+            text `Window bottom ${bottom} · Expected ${expected}`
+            text compare(values(insets(owner)).bottom, expected) testId="sheet-form-bottom-band-verdict"
+          RootChecks(name="sheet-form-sheet", box=box, chain=chain)

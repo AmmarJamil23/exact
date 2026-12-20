@@ -1436,7 +1436,7 @@ grow = [
   [19, "Restore a fixed navigation outlet after a display resize publishes no new placement (LLP 1245.000 S3)."],
   [-328, "Share keyframe sampling, UIKit pane reports and carrier setup. Keep 150 of the 478 lines saved (LLP 1172.012 E1, LLP 1245.000 S3 and LLP 1208 S1)."],
   [233, "Make UIKit button faces (plain and configured), symbols, plain disabled appearance, and hatches idempotent across layout updates and re-layer hatches when a button face changes (LLP 1075.003.000)."],
-  [16, "Measure rows inside section cards and allow initial keyboard focus on the grouped list with grips (LLP 1215.004 D3)."],
+  [25, "Measure rows inside section cards and allow initial keyboard focus on the grouped list with grips (LLP 1215.004 D3)."],
 ]
 
 [[piece]]
@@ -3707,6 +3707,7 @@ grow = [
   [161, "Find text in a Windows document with the native dialog and repeat a search in either direction (LLP 1197 D2)."],
   [-110, "Move bounded Unicode transfer to the shared Windows host and keep selection edits in the form (LLP 1197 D2)."],
   [-1878, "Move the native field control to the shared Windows library and keep the form's focus and event policy here (LLP 1197 D2)."],
+  [-215, "Share input validation and the projection of field properties with packaged displays (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3831,6 +3832,7 @@ grow = [
   [165, "Present an optional Windows shortcut menu on the window thread and queue a choice for the same displayed frame (LLP 1197 D1)."],
   [1, "Route Ctrl+A to desktop shortcuts so Sheet can select every cell (LLP 1197 D1)."],
   [1937, "Share the form's field control, text services and accessibility provider through the optional fields feature (LLP 1197 D2)."],
+  [461, "Validate and deliver ordered edits to one permanent input beside changing list rows using the form's field rules (LLP 1197 D2)."],
 ]
 
 [[piece]]

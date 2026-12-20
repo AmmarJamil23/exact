@@ -1,25 +1,5 @@
 import UIKit
 
-#if FIELD
-  private final class FieldWriteProbe {
-    private static let key = unsafeBitCast(FieldWriteProbe.self, to: UnsafeRawPointer.self)
-    private var observation: NSKeyValueObservation?
-    var writes = 0
-    lazy var change = UIAction { [weak self] _ in self?.writes += 1 }
-
-    init(_ field: UITextField) {
-      observation = field.observe(\.text) { [weak self] _, _ in self?.writes += 1 }
-      // Live replacements send editingChanged without calling the text setter.
-      field.addAction(change, for: .editingChanged)
-      objc_setAssociatedObject(field, Self.key, self, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-    }
-
-    static func attached(to field: UITextField) -> FieldWriteProbe? {
-      objc_getAssociatedObject(field, key) as? FieldWriteProbe
-    }
-  }
-#endif
-
 #if APPEARANCE && DEVELOPMENT
   extension SessionView {
     func observePaintCommit() {
@@ -274,6 +254,12 @@ extension FrameObserver {
           let page = stack.topViewController?.viewIfLoaded
         {
           reading["sheetBounds"] = rect(page.bounds)
+          reading["sheetFrame"] = rect(page.convert(page.bounds, to: window))
+          reading["windowBounds"] = rect(window.bounds)
+          reading["windowBottom"] = window.safeAreaInsets.bottom
+          reading["sheetBottom"] = page.safeAreaInsets.bottom
+          reading["formSheet"] = stack.modalPresentationStyle == .formSheet
+          reading["pageSheet"] = stack.modalPresentationStyle == .pageSheet
           reading["sheetContentFrame"] = rect(
             page.convert(page.safeAreaLayoutGuide.layoutFrame, to: window))
           if let port = stack.topViewController?.contentScrollView(for: .top) {

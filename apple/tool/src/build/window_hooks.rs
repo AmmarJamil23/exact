@@ -18,11 +18,8 @@ pub(super) fn route_detent_specs(plan: &exact_plan::Plan) -> Vec<(u32, Vec<Strin
         .iter()
         .enumerate()
         .filter_map(|(idx, route)| {
-            let raw = plan.str(route.detents).trim();
-            if raw.is_empty() {
-                return None;
-            }
-            let words: Vec<String> = raw
+            let words: Vec<String> = plan
+                .str(route.detents)
                 .split(|c: char| c == ',' || c.is_ascii_whitespace())
                 .filter(|w| !w.is_empty())
                 .map(str::to_owned)
@@ -171,9 +168,7 @@ pub(super) fn emit_initial_detent_hook(
     let cases: Vec<String> = route_detents
         .iter()
         .filter_map(|(route, words)| {
-            let (_, Some(initial)) = ordered_route_detents(*route, words)? else {
-                return None;
-            };
+            let initial = ordered_route_detents(*route, words)?.1?;
             Some(format!("  case {route}: return {initial}"))
         })
         .collect();

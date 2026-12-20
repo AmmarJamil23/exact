@@ -1,14 +1,39 @@
 //! The session's turns on its core: its layout turns, the host's publication, and the
 //! core's records of its transactions.
-use super::{Demand, Session};
-use alloc::{boxed::Box, string::String, vec::Vec};
+use super::{ActionIntents, Demand, Session, State};
+use crate::host_facts::HostFacts;
+use alloc::{borrow::ToOwned, boxed::Box, string::String, vec::Vec};
 use exact_core::layout_seam::Constraints;
 use exact_core::{CoreSession, SlotId};
 use exact_core_data::viewport::Sample;
 use exact_core_eval::routes::ViewportGeometry;
+use exact_plan::{Plan, SlotsId, Value};
 
-fn refresh_rows(rows: &[usize]) -> super::ActionIntents {
-    super::ActionIntents {
+impl State {
+    /// Resolve the table once for both `t` and `exactTime().resolvedLocale`.
+    /// Only a host resource needs the full sample and its rollback value.
+    pub(super) fn stage_host_facts<'p, const DATA: bool>(
+        &mut self,
+        plan: &'p Plan,
+        mut facts: Option<HostFacts>,
+    ) -> (Option<(SlotsId, &'p str)>, Option<HostFacts>) {
+        let locale = plan.locale.and_then(|slot| {
+            let requested = facts.as_ref().map_or("", |f| f.locale.as_str());
+            Some((slot, plan.resolve_locale(requested)?))
+        });
+        let previous = self.data.as_mut().filter(|_| DATA).and_then(|data| {
+            if let Some((_, table)) = locale {
+                data.host_facts()?;
+                table.clone_into(&mut facts.get_or_insert_with(HostFacts::default).resolved_locale);
+            }
+            data.replace_host_facts(facts?)
+        });
+        (locale, previous)
+    }
+}
+
+fn refresh_rows(rows: &[usize]) -> ActionIntents {
+    ActionIntents {
         demands: rows.iter().map(|&i| (i, Demand::Refresh)).collect(),
         ..Default::default()
     }
@@ -387,6 +412,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         result.map(|_| true)
     }
 
+    pub(super) fn settle_intents(
+        &mut self,
+        intents: ActionIntents,
+    ) -> Result<Vec<SlotsId>, super::ActionError> {
+        self.settle(&Default::default(), |_, _| Ok(intents), |_, _| Ok(()))
+    }
+
     /// Force-refresh all mounted resources backed by `sources` (or all non-runner-owned
     /// resources when `sources` is empty) without requiring a dummy `terminal.seq` argument
     /// (`ibex3` LLP 0016.001 §3.3).
@@ -397,46 +429,27 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         if !DATA {
             return Ok(false);
         }
-        let refresh: alloc::collections::BTreeMap<usize, Demand> = self
-            .plan
-            .resources
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| {
-                let name = self.plan.str(row.source);
-                if exact_plan::runner_owned_source(name) {
-                    return false;
-                }
-                sources.is_empty() || sources.contains(&name)
-            })
-            .map(|(i, _)| (i, Demand::Refresh))
-            .collect();
-        if refresh.is_empty() {
+        let mut intents = ActionIntents::default();
+        for (i, row) in self.plan.resources.iter().enumerate() {
+            let name = self.plan.str(row.source);
+            if !exact_plan::runner_owned_source(name)
+                && (sources.is_empty() || sources.contains(&name))
+            {
+                intents.demands.insert(i, Demand::Refresh);
+            }
+        }
+        if intents.demands.is_empty() {
             return Ok(false);
         }
-        self.settle(
-            &Default::default(),
-            |_, _| {
-                Ok(super::ActionIntents {
-                    demands: refresh.clone(),
-                    ..Default::default()
-                })
-            },
-            |_, _| Ok(()),
-        )?;
-        Ok(true)
+        self.settle_intents(intents).map(|_| true)
     }
 
     /// Current host-owned facts held by the session's data book, when linked.
-    pub fn host_facts(&self) -> Option<&exact_core_data::host_facts::HostFacts> {
-        if DATA {
-            self.state
-                .as_ref()
-                .and_then(|s| s.data.as_ref())
-                .and_then(|d| d.host_facts())
-        } else {
-            None
+    pub fn host_facts(&self) -> Option<&HostFacts> {
+        if !DATA {
+            return None;
         }
+        self.state.as_ref()?.data.as_ref()?.host_facts()
     }
 
     /// Change only the subscribed page rows. Large surface answers stay in place.
@@ -454,32 +467,18 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         if current == page {
             return Ok(false);
         }
-        let demands: alloc::collections::BTreeMap<usize, Demand> = data
-            .host_fact_rows()
-            .iter()
-            .filter_map(|&i| {
-                exact_core_data::host_facts::reads_window(
-                    &self.plan,
-                    &self.plan.resources[i],
-                    Some((current, page)),
-                )
-                .then_some((i, Demand::Refresh))
-            })
-            .collect();
-        if demands.is_empty() {
+        let mut intents = ActionIntents::default();
+        for &i in data.host_fact_rows() {
+            let row = &self.plan.resources[i];
+            if crate::host_facts::reads_window(&self.plan, row, Some((current, page))) {
+                intents.demands.insert(i, Demand::Refresh);
+            }
+        }
+        if intents.demands.is_empty() {
             return Ok(false);
         }
         let previous = data.replace_window_page(Some(page));
-        let result = self.settle(
-            &Default::default(),
-            |_, _| {
-                Ok(super::ActionIntents {
-                    demands,
-                    ..Default::default()
-                })
-            },
-            |_, _| Ok(()),
-        );
+        let result = self.settle_intents(intents);
         if result.is_err() {
             if let Some(data) = self.state.as_mut().and_then(|s| s.data.as_mut()) {
                 data.replace_window_page(previous);
@@ -488,44 +487,41 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         result.map(|_| true)
     }
 
-    /// Transactionally replace host-owned facts (`exactTime`, `exactDelivery`,
-    /// `exactActivities`, `exactSurface`) and re-settle their dependent resources
-    /// and any mounted `<time datetime=...>` elements.
-    pub fn update_host_facts(
-        &mut self,
-        next: exact_core_data::host_facts::HostFacts,
-    ) -> Result<bool, super::ActionError> {
-        let next_ctx = crate::live_time::TimeContext::from_host_facts(&next);
-        let previous = if DATA {
-            self.state
-                .as_mut()
-                .and_then(|s| s.data.as_mut())
-                .and_then(|d| d.replace_host_facts(next))
-        } else {
-            None
+    /// Settle the locale, host resources and live time elements in one turn.
+    pub fn update_host_facts(&mut self, next: HostFacts) -> Result<bool, super::ActionError> {
+        let Some(state) = self.state.as_mut() else {
+            return Ok(false);
         };
-        let Some(previous) = previous else {
-            return self.set_time_context(next_ctx);
+        let next_ctx = state
+            .live_times
+            .as_ref()
+            .map(|_| crate::live_time::TimeContext::from_host_facts(&next));
+        let (locale, previous) = state.stage_host_facts::<DATA>(&self.plan, Some(next));
+        let mut intents = match &state.data {
+            Some(data) if previous.is_some() => refresh_rows(data.host_fact_rows()),
+            _ => ActionIntents::default(),
         };
+        if let Some((slot, table)) = locale {
+            if self.slot(slot).and_then(Value::as_str) != Some(table) {
+                intents.writes.push((slot, Value::str(table)));
+            }
+        }
+        if previous.is_none() && intents.writes.is_empty() {
+            return next_ctx.map_or(Ok(false), |ctx| self.set_time_context(ctx));
+        }
         let prev_ctx = self
             .state
             .as_mut()
             .and_then(|s| s.live_times.as_mut())
-            .map(|lt| {
-                lt.context_changed = *lt.context != next_ctx;
-                core::mem::replace(&mut lt.context, next_ctx.into())
+            .zip(next_ctx)
+            .map(|(lt, ctx)| {
+                lt.context_changed = *lt.context != ctx;
+                core::mem::replace(&mut lt.context, ctx.into())
             });
-        let result = self.settle(
-            &Default::default(),
-            |_, state| {
-                let data = state.data.as_ref().expect("host facts source");
-                Ok(refresh_rows(data.host_fact_rows()))
-            },
-            |_, _| Ok(()),
-        );
+        let result = self.settle_intents(intents);
         if result.is_err() {
             if let Some(state) = self.state.as_mut() {
-                if let Some(data) = state.data.as_mut() {
+                if let (Some(data), Some(previous)) = (state.data.as_mut(), previous) {
                     data.replace_host_facts(previous);
                 }
                 if let (Some(lt), Some(prev_ctx)) = (state.live_times.as_mut(), prev_ctx) {

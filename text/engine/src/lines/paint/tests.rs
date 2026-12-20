@@ -250,6 +250,7 @@ fn inline_piece_work_counts_each_cell_ancestry_visit_and_piece() {
                     job.poll(p.as_ref(), &mut shaper, &mut Budget::new(1))
                 {
                     assert_eq!(line.pieces.len(), depth as usize);
+                    assert_eq!(job.direct_ltr, !duplicate_observation);
                     // One alignment lookup a piece; the seed looks up at
                     // every cell of every box and is refused.
                     let lookups = if duplicate_observation {
@@ -267,13 +268,16 @@ fn inline_piece_work_counts_each_cell_ancestry_visit_and_piece() {
                         job.piece_steps,
                         started.elapsed()
                     );
-                    return (job.piece_steps, job.piece_steps <= limit);
+                    return (line, job.piece_steps);
                 }
                 assert_eq!(job.steps - before, STEPS_PER_CHARGE);
             }
         };
-        assert_eq!(paint(false), (limit, true));
-        assert_eq!(paint(true), (limit + cells * depth as usize, false));
+        let (direct, steps) = paint(false);
+        let (reference, repeated) = paint(true);
+        assert_eq!(direct, reference);
+        assert_eq!(steps, limit);
+        assert_eq!(repeated, limit + cells * depth as usize);
     }
 }
 

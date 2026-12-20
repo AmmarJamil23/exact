@@ -72,6 +72,10 @@ pub fn run_program(program: Program) -> Result<(), String> {
 
 /// Launch the plan built into a product with the provider for this window.
 pub fn run_with_calls<C: crate::Sources>(plan: Plan, calls: C) -> Result<(), String> {
+    #[cfg(feature = "fields")]
+    if C::SINGLE_INPUT {
+        return Err("a native input requires a field presenter".into());
+    }
     let program = Program::checked(plan, "/", &calls)?;
     #[cfg(feature = "directwrite")]
     let program = program.with_directwrite();
