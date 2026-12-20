@@ -6,7 +6,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { homedir, tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { createApp } from '../game/new.mjs';
-import { ensureShells, rustDataOf } from './app-shells.mjs';
+import { ensureShells, rustDataOf, settleLock } from './app-shells.mjs';
 import { authoredWorkspace } from './cargo-check.mjs';
 import { buildModule } from '../host/web-js/module.mjs';
 import { hostTriple } from './tools.mjs';
@@ -565,9 +565,11 @@ test('a GPU crate builds in .exact/gpu, apart from the host\'s graph, and captur
 
 test('lock explains when a vendored dependency joins the GPU workspace (#1386)', () => {
   const scratch = realpathSync(mkdtempSync(resolve(tmpdir(), 'exact-offline-'))), dir = resolve(scratch, 'field-log');
+  const offline = process.env.CARGO_NET_OFFLINE;
   const vendor = resolve(dir, 'gpu/vendor'), lock = () => spawnSync(process.execPath, ['scripts/app-cli.mjs', '--lock', dir],
-    { cwd: resolve(import.meta.dir, '..'), env: { ...process.env, CARGO_NET_OFFLINE: 'true' }, encoding: 'utf8' });
+    { cwd: resolve(import.meta.dir, '..'), encoding: 'utf8' });
   try {
+    process.env.CARGO_NET_OFFLINE = 'true';
     createApp(dir);
     mkdirSync(resolve(vendor, 'decoder/src'), { recursive: true });
     writeFileSync(resolve(vendor, 'decoder/src/lib.rs'), '');
@@ -578,10 +580,17 @@ test('lock explains when a vendored dependency joins the GPU workspace (#1386)',
     const joined = lock();
     assert.notEqual(joined.status, 0);
     assert.match(joined.stderr, /rayon/);
-    assert.match(joined.stderr, /decoder.*GPU workspace.*\[workspace\].*gpu\/vendor\/Cargo.toml.*bun exact.mjs lock/);
+    const advice = /decoder.*GPU workspace.*\[workspace\].*gpu\/vendor\/Cargo.toml.*bun exact.mjs lock/;
+    assert.match(joined.stderr, advice);
+    const build = () => settleLock(dir, resolve(dir, '.exact/gpu'), resolve(dir, 'Cargo.gpu.lock'));
+    assert.throws(build, advice);
     writeFileSync(resolve(vendor, 'Cargo.toml'), '[workspace]\n');
     const separate = lock();
     assert.equal(separate.status, 0, separate.stderr);
+    build();
     assert.doesNotMatch(separate.stderr, /gpu\/vendor\/Cargo.toml/);
-  } finally { rmSync(scratch, { recursive: true, force: true }); }
+  } finally {
+    if (offline === undefined) delete process.env.CARGO_NET_OFFLINE; else process.env.CARGO_NET_OFFLINE = offline;
+    rmSync(scratch, { recursive: true, force: true });
+  }
 }, 60_000);

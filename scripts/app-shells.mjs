@@ -10,7 +10,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
+import { basename, dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cargoCheckout, cargoEnvironment, checkoutPathRefusal, lockedMetadata, pathFrom, patchLines, readManifest as readAppManifest } from './app.mjs';
 import { checkoutHead, dependencyTables, pathWithin, useShellCheckout } from './paths.mjs';
@@ -1189,6 +1189,18 @@ export function joinMetadata(host, gpu) {
   return { ...host, packages: [...packages.values()], workspace_members: [...host.workspace_members, ...gpu.workspace_members], resolve: { ...host.resolve, nodes: [...nodes.values()] } };
 }
 
+// Cargo can list the workspace members even when it cannot resolve their dependencies offline.
+function gpuVendorAdvice(workspace, captured) {
+  if (basename(captured) !== GPU_LOCK) return '';
+  const vendor = resolve(workspace, '../../gpu/vendor');
+  if (!existsSync(vendor) || existsSync(resolve(vendor, 'Cargo.toml'))) return '';
+  const { status, stdout } = lockedMetadata(workspace, true);
+  if (status !== 0) return '';
+  const members = JSON.parse(stdout).packages.filter(p => p.manifest_path.startsWith(vendor + sep)
+    && p.dependencies.some(d => d.optional || d.kind === 'dev'));
+  return members.length ? `Cargo includes ${members.map(p => p.name).join(', ')} in the GPU workspace and can require unused dependencies offline. For standalone crates, put [workspace] in a new gpu/vendor/Cargo.toml and run bun exact.mjs lock again.` : '';
+}
+
 /** The generated workspace's lock settled for a build (LLP 1153.003 D1.4), and its locked metadata. The app's captured
  * lock (`captured`, beside app.json) must match its crates: a build never changes it. Without one, the lock derived
  * from exact2's stands while it is current and holds nothing exact2's lacks; otherwise it is derived again, fetching
@@ -1206,13 +1218,14 @@ export function settleLock(dir, workspace, captured = resolve(dir, 'Cargo.lock')
   const parsed = result => metadata ? JSON.parse(result.stdout) : null;
   const canFetch = options.env.CARGO_NET_OFFLINE !== 'true';
   const cacheMiss = result => result.status !== 0 && !staleLock(result.stderr) && OFFLINE_MISSING.test(result.stderr ?? '');
+  const refused = (result, flags) => new Error([`${cargo}${flags} in ${workspace}:\n${result.stderr || result.error?.message}`,
+    cacheMiss(result) && gpuVendorAdvice(workspace, captured)].filter(Boolean).join('\n'));
   if (existsSync(captured)) {
     writeChanged(shell, readFileSync(captured, 'utf8'));
     const result = checkLock();
     if (result.status === 0) return parsed(result);
-    throw new Error(staleLock(result.stderr)
-      ? `${captured} does not match the app's crates (a dependency or member changed since it was captured), and a build never changes it: ${relock} resolves it again.\n${result.stderr.trim()}`
-      : `${cargo} --locked --offline in ${workspace}:\n${result.stderr || result.error?.message}`);
+    if (!staleLock(result.stderr)) throw refused(result, ' --locked --offline');
+    throw new Error(`${captured} does not match the app's crates (a dependency or member changed since it was captured), and a build never changes it: ${relock} resolves it again.\n${result.stderr.trim()}`);
   }
   const derived = readDerivedLock(shell);
   if (derived !== null && !outsideExact2(derived, sdk).length) {
@@ -1222,9 +1235,7 @@ export function settleLock(dir, workspace, captured = resolve(dir, 'Cargo.lock')
         console.error(`${workspace}: fetching what Cargo needs to check its existing lock (${cargo} --locked)`);
         result = resolveLock('--locked');
       }
-      if (result.status !== 0 && !staleLock(result.stderr)) {
-        throw new Error(`${cargo} --locked in ${workspace}:\n${result.stderr || result.error?.message}`);
-      }
+      if (result.status !== 0 && !staleLock(result.stderr)) throw refused(result, ' --locked');
     }
     if (result.status === 0) return parsed(result);
   }
@@ -1237,10 +1248,10 @@ export function settleLock(dir, workspace, captured = resolve(dir, 'Cargo.lock')
   }
   const outside = resolved.status === 0 ? outsideExact2(readFileSync(shell, 'utf8'), sdk) : [];
   if (resolved.status !== 0 || outside.length) writeFileSync(shell, sdk);
-  if (resolved.status !== 0) throw new Error(`${cargo}${fetch ? '' : ' --offline'} in ${workspace}:\n${resolved.stderr || resolved.error?.message}`);
+  if (resolved.status !== 0) throw refused(resolved, fetch ? '' : ' --offline');
   if (outside.length) throw new Error(`${dir}: the app's crates need versions exact2's lock does not hold (${listed(outside)}). An app whose crates add dependencies commits a lock of its own: ${relock} captures it.`);
   const result = checkLock();
-  if (result.status !== 0) throw new Error(`${cargo} --locked --offline in ${workspace}:\n${result.stderr || result.error?.message}`);
+  if (result.status !== 0) throw refused(result, ' --locked --offline');
   return parsed(result);
 }
 
@@ -1254,6 +1265,8 @@ export function lockShells(dir, workspace, captured = resolve(dir, 'Cargo.lock')
   const current = before?.replaceAll('\r\n', '\n'), start = before === null ? sdk : seedLock(before, sdk);
   writeFileSync(shell, start);
   const options = { cwd: workspace, env: cargoEnvironment(), stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' };
+  const advice = gpuVendorAdvice(workspace, captured);
+  if (advice) console.warn(advice);
   let result = spawnSync('cargo', ['metadata', '--offline', '--format-version', '1'], options);
   if (result.status !== 0) {
     console.error(`${workspace}: fetching what Cargo's cache lacks to resolve the app's lock`);
