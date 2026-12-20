@@ -89,7 +89,7 @@ impl Lexer {
     }
 
     /// Tokenize `src`, returning both the parser tokens and the underlying lossless raw tokens.
-    pub(crate) fn tokenize_with_raw(
+    pub fn tokenize_with_raw(
         src: &str,
         origin: Span,
     ) -> (Vec<Token>, Vec<RawToken>, Vec<LexError>) {

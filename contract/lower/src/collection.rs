@@ -239,7 +239,11 @@ fn reach_margin(a: &Attr, virtualized: bool) -> Result<(), LowerError> {
 
 // Match the authored root, before component expansion or the grouped sheet
 // can erase a wrapper or turn an action into a scroll view (LLP 1215.004 D3).
-fn reorder_section(file: &contract_syntax::File, span: Span) -> Option<&Expr> {
+fn reorder_section<'a>(
+    file: &'a contract_syntax::File,
+    span: Span,
+    source: &contract_syntax::SectionView,
+) -> Option<&'a Expr> {
     fn part<'a>(node: &'a Node, name: &str, allowed: &[&str]) -> Option<(&'a [Attr], &'a [Node])> {
         let Node::Element {
             tag,
@@ -263,6 +267,17 @@ fn reorder_section(file: &contract_syntax::File, span: Span) -> Option<&Expr> {
     let text = |n| matches!(part(n, "text", &["testId"]), Some((_, [])));
     let fixed = |n, tag| matches!(part(n, tag, &[]), Some((_, [title])) if text(title));
     let app = file.components.first()?;
+    let elements = Node::walk(&app.view).map(|node| {
+        let tag = match node {
+            Node::Element { tag, .. } => tag.as_str(),
+            Node::Each { .. } => "for",
+            _ => "",
+        };
+        (tag, node.span())
+    });
+    if !elements.eq(source.elements.iter().copied()) {
+        return None;
+    }
     let rewritten = &file.names.view_rewrites;
     if rewritten.contains(&app.span) {
         return None;
@@ -280,10 +295,17 @@ fn reorder_section(file: &contract_syntax::File, span: Span) -> Option<&Expr> {
     let (attrs, sections) = part(list, "list", &["id", "height", "listStyle", "reorderdrop"])?;
     let id = literal(attrs, "id").and_then(string)?;
     let style = literal(attrs, "listStyle").and_then(string)?;
-    let length = |attrs: &[Attr], name| numeric_literal(&literal(attrs, name)?.value);
+    let length = |attrs: &[Attr], name| match literal(attrs, name)?.value {
+        Expr::Number(n, _) => Some(n),
+        _ => None,
+    };
+    let height = length(attrs, "height")?;
     if list.span() != span
+        || source.id != id
+        || source.style != style
+        || source.height != height
         || id.trim().is_empty()
-        || length(attrs, "height")? < 44.
+        || height < 44.
         || !matches!(style, "inset-grouped" | "grouped")
     {
         return None;
@@ -333,7 +355,8 @@ fn reorder_section(file: &contract_syntax::File, span: Span) -> Option<&Expr> {
         return None;
     }
     (text(title)
-        && length(size, "height")? >= 44.
+        && length(size, "height")? == source.row_height
+        && source.row_height >= 44.
         && square(attrs, 44.)?
         && literal(attrs, "touch-action").and_then(string) == Some("none")
         && literal(attrs, "reorderFor").and_then(string) == Some(id))
@@ -364,7 +387,47 @@ pub(super) fn name_section_grip(rows: &mut [Node]) {
     }
 }
 
+/// Check the source for a grouped drop before the target reads the plan.
+pub fn check_section_view(
+    views: &[(Span, contract_syntax::SectionView)],
+    list: Span,
+    drop: Span,
+) -> Result<&contract_syntax::SectionView, LowerError> {
+    views
+        .iter()
+        .find(|(site, _)| *site == list)
+        .map(|(_, view)| view)
+        .ok_or_else(|| LowerError::section_shape(drop))
+}
+
 impl LowerError {
+    pub(super) fn at_section_drop(self, tag: &str, attrs: &[Attr], children: &[Node]) -> Self {
+        if tag == "list"
+            && children
+                .iter()
+                .any(|node| matches!(node, Node::Element { tag, .. } if tag == "section"))
+        {
+            if let Some(drop) = literal(attrs, "reorderdrop") {
+                return Self::section_shape(drop.span);
+            }
+        }
+        self
+    }
+
+    fn section_shape(span: Span) -> Self {
+        Self {
+            id: "lower-reorder-collection",
+            message:
+                "Use one grouped list with a literal `id`, alone or beside text in a plain column. \
+                 In one section use `for item in strings key=item`. Give its row a 44 by 44 box \
+                 with `touch-action=\"none\"` and `reorderFor` naming the list, then text. \
+                 Set row and list heights to at least 44. Keep other sections fixed. \
+                 To disable reordering, remove `reorderdrop` and `reorderFor`."
+                    .into(),
+            span,
+        }
+    }
+
     /// A grouped drop requires a host that can identify the originating card.
     pub fn section_reorder(target: &str, span: Span) -> Self {
         Self {
@@ -382,19 +445,12 @@ impl Lowerer<'_> {
         drop: Span,
         scope: &Scope,
     ) -> Result<(), LowerError> {
-        let strings = reorder_section(self.authored, span)
+        let source = check_section_view(&self.authored.names.section_views, span, drop)?;
+        let strings = reorder_section(self.authored, span, source)
             .and_then(|rows| contract_types::infer(rows, scope, &self.types.shapes).ok());
         if !matches!(strings, Some(Ty::List(item) | Ty::BoundedList(item, _)) if *item == Ty::String)
         {
-            return err(
-                "lower-reorder-collection",
-                "Use one grouped list with a literal `id`, alone or beside text in a plain column. \
-                 In one section use `for item in strings key=item`. Give its row a 44 by 44 box \
-                 with `touch-action=\"none\"` and `reorderFor` naming the list, then text. \
-                 Set row and list heights to at least 44. Keep other sections fixed. \
-                 To disable reordering, remove `reorderdrop` and `reorderFor`.",
-                drop,
-            );
+            return Err(LowerError::section_shape(drop));
         }
         if self.profile == super::Profile::Terminal {
             return Err(LowerError::section_reorder("terminal", span));

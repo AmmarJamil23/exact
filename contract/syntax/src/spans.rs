@@ -5,6 +5,7 @@ use crate::members::{Deferred, Members, MembersLine};
 use crate::params::{ComponentParam, ParamAttr, ParamValue, Params};
 use crate::parser::SyntaxError;
 use crate::tool::{Consequence, Tool};
+use crate::SectionView;
 use crate::{ast::*, sequence::Sequence, ModuleDecl, ModuleKind, PlatformWords, Span};
 
 /// Visit every source range, without changing the AST's non-location fields.
@@ -204,8 +205,9 @@ macro_rules! structs {
     )* };
 }
 structs! {
+    SectionView { id, style, height, row_height, elements }
     FetchAssertion { prefix, method, check }
-    NameSpans { extents, names, sources, margin_values, view_rewrites, expressions, collections, vnext }
+    NameSpans { extents, names, sources, margin_values, view_rewrites, section_views, expressions, collections, vnext }
     CollectionSyntax { declarations, writes, reads }
     CollectionDecl { name, shape, shape_span, key, key_kw_span, second_key, order, descending, order_served, order_span, span, origin_span, served, partition, key_span, field_paths }
     CollectionPartition { span }

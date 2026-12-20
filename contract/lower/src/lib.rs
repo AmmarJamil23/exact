@@ -41,7 +41,7 @@ mod components_census;
 pub use components_census::{ComponentCensus, FramingCensus, FramingStage};
 mod components_frames;
 mod components_svg_tint;
-pub use collection::check_collection_port;
+pub use collection::{check_collection_port, check_section_view};
 mod color_profile;
 mod contain;
 mod containment;

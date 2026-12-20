@@ -447,6 +447,35 @@ fn refused_section(source: &str) {
 }
 
 #[test]
+fn grouped_reorder_requires_both_readings_to_agree() {
+    let mut file = contract_syntax::parse_source(GROUPED, 17).unwrap();
+    let (list, view) = file.names.section_views.first().unwrap().clone();
+    assert_eq!(list.source_id, 17);
+    for field in 0..5 {
+        let mut other = view.clone();
+        match field {
+            0 => other.id.push('s'),
+            1 => other.height += 1.,
+            2 => other.row_height += 1.,
+            3 => other.style = "grouped".into(),
+            _ => other.elements.swap(0, 1),
+        }
+        file.names.section_views[0].1 = other;
+        let checked = contract_types::check(&file, contract_lower::tags::style).unwrap();
+        let analysis = contract_analyze::check(&checked).unwrap();
+        let errors =
+            contract_lower::lower_all(&checked, &analysis, None, false, Profile::Web, None)
+                .err()
+                .unwrap();
+        let e = &errors[0];
+        assert_eq!(e.id, "lower-reorder-collection");
+        assert_eq!(e.span.source_id, 17);
+        let line = GROUPED.lines().nth(e.span.line as usize - 1).unwrap();
+        assert!(line[e.span.col as usize - 1..].starts_with("reorderdrop"));
+    }
+}
+
+#[test]
 fn grouped_reorder_requires_literal_elements() {
     let plain = GROUPED.replace(r#" aria-disabled=(item == "A")"#, "");
     for start in ["list id=", "section:", "row height=", "box reorderFor"] {

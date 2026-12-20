@@ -139,14 +139,21 @@ pub(crate) fn parsed_with_edits_mode(
     source_id: u32,
     normalize: bool,
 ) -> (Result<File, Partial>, Vec<crate::migrate::Edit>) {
-    let (tokens, lexed) = Lexer::tokenize_recovering(
+    let (tokens, raw, lexed) = Lexer::tokenize_with_raw(
         src,
         Span {
             source_id,
             ..Span::point(1, 1)
         },
     );
+    let views = if src.contains("reorderdrop") {
+        crate::section_views(&tokens, &raw)
+    } else {
+        Vec::new()
+    };
+    drop(raw);
     let mut p = Parser::for_file(tokens, src);
+    p.names.section_views = views;
     let mut parsed = if normalize {
         p.file_all()
     } else {

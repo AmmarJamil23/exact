@@ -14,6 +14,8 @@ mod macos;
 mod mobile;
 #[path = "table/reference.rs"]
 mod reference;
+#[path = "table/section.rs"]
+mod section;
 mod support;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "table/updates.rs"]

@@ -43,6 +43,8 @@ pub mod params;
 pub mod parser;
 mod part;
 pub mod scope;
+mod section_view;
+pub use section_view::{section_views, SectionView};
 pub mod sequence;
 mod share;
 mod spans;

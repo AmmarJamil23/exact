@@ -374,7 +374,8 @@ impl Lowerer<'_> {
         let expanded = numeric.as_deref().unwrap_or(expanded);
         // @ref LLP 1084 D1, D3 — a grouped list's sheet, before its
         // author's rows, and its sections' shape.
-        let grouped = grouped::sheet(tag, expanded)?;
+        let grouped = grouped::sheet(tag, expanded)
+            .map_err(|e| e.at_section_drop(tag, expanded, children))?;
         let listed;
         let mut sections = None;
         let (expanded, children) = match grouped {
