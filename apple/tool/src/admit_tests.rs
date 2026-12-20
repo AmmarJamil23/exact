@@ -1008,14 +1008,14 @@ component App:
     saved = aimed
   view:
     main:
-      for e in stack(nav) key=e.id:
+      for e, i in stack(nav) key=e.id:
         column navigationKey=`${e.id}`:
-          for item in ["Lake", "City"] key=item:
-            link href="/" contextmenu=aim(item) contextPopover=`card-${e.id}` testId=item:
+          for item, j in ["Lake", "City"] key=item:
+            link href="/" contextmenu=aim(item) contextPopover=`card-${i}` testId=item:
               text item
           column:
-            column id=`card-${e.id}` popover="auto" role="menu" testId="root":
-              button press=save popovertarget=`card-${e.id}` popovertargetaction="hide":
+            column id=`card-${i}` popover="auto" role="menu" testId="root":
+              button press=save popovertarget=`card-${i}` popovertargetaction="hide":
                 image "symbol:heart"
                 text "Save"
               button popovertarget=`inner-${e.id}` testId="opener":
@@ -1025,34 +1025,54 @@ component App:
                   button role="menuitemcheckbox" aria-checked=(saved == aimed) press=save popovertarget=`inner-${e.id}` popovertargetaction="hide" testId=trip:
                     text trip
 "#;
-    let (dir, plan) = compile_ios_plan(source);
-    admit_ios_plan(&plan, dir.path(), false).unwrap();
+    let admits = |input: &str| {
+        let (dir, plan) = compile_ios_plan(input);
+        admit_ios_plan(&plan, dir.path(), false).is_ok()
+    };
+    assert!(admits(source));
+    let names = |parent, child| {
+        admits(
+            &source
+                .replace("`card-${i}`", parent)
+                .replace("`inner-${e.id}`", child),
+        )
+    };
+    let fixed = r#""card""#;
+    let variable = r#"(saved == "" ? "card" : "more")"#;
+    assert!(!names(fixed, variable));
+    assert!(!names(variable, fixed));
+    assert!(names(variable, r#"(saved == "" ? "more" : "card")"#));
+    // Removing the wrapper puts a menu in each row of the same visit.
+    let repeated = source.replace("          column:\n", "");
+    let pair = r#"["Lake", "City"]"#;
+    for (items, valid) in [
+        (r#"["Lake"]"#, true),
+        (r#"[saved == aimed ? "Lake" : "City"]"#, true),
+        (r#"(saved == aimed ? ["Lake"] : ["City"])"#, true),
+        (r#"(saved == aimed ? ["Lake", "City"] : ["City"])"#, false),
+        (pair, false),
+    ] {
+        assert_eq!(admits(&repeated.replacen(pair, items, 1)), valid, "{items}");
+    }
+    let opener = "button popovertarget=`inner-${e.id}`";
+    let hide = "press=save popovertarget=`inner-${e.id}`";
     for (from, to) in [
+        ("contextPopover=`card-${i}`", "contextPopover=`card-${j}`"),
+        ("id=`card-", "navigationKey=\"other\" id=`card-"),
+        ("`inner-${e.id}`", "\"\""),
+        ("`card-${i}`", "(saved == \"\" ? \"\" : \"menu\")"),
         ("link href=\"/\"", "column"),
-        ("contextPopover=`card-${e.id}`", "contextPopover=\"other\""),
-        (
-            "contextPopover=`card-${e.id}`",
-            "contextPopover=`other-${e.id}`",
-        ),
-        (
-            "button popovertarget=`inner-${e.id}`",
-            "button popovertarget=`card-${e.id}`",
-        ),
-        (
-            "press=save popovertarget=`inner-${e.id}`",
-            "press=save popovertarget=`other-${e.id}`",
-        ),
+        ("contextPopover=`card-${i}`", "contextPopover=\"other\""),
+        ("contextPopover=`card-${i}`", "contextPopover=`other-${i}`"),
+        (opener, "button popovertarget=`card-${i}`"),
+        (hide, "press=save popovertarget=`other-${i}`"),
         ("contextmenu=aim(item) ", ""),
         ("action=\"hide\"", "action=\"show\""),
         ("press=save ", ""),
         ("button popovertarget=", "button press=save popovertarget="),
         ("text trip", "text trip\n                    text \"Other\""),
     ] {
-        let (dir, plan) = compile_ios_plan(&source.replace(from, to));
-        assert!(
-            admit_ios_plan(&plan, dir.path(), false).is_err(),
-            "{from} -> {to}"
-        );
+        assert!(!admits(&source.replace(from, to)), "{from} -> {to}");
     }
 }
 
