@@ -699,180 +699,116 @@ impl Parser<'_> {
         Ok(())
     }
 
-    /// Parse top-level `api name` shared transport group (`LLP 1217.000` D4, `1223.000` D2)
-    /// supporting both indented and `{ ... }` Option B blocks and empty-body inherited endpoints.
+    /// Endpoints can inherit a shared API base and omit the request body (LLP 1218.000 D4).
     pub(super) fn parse_api_decl(&mut self, file: &mut File) -> R<()> {
         let am = self.mark();
         let span = self.expect_word("api")?;
         let api_name = self.named_ident(span)?;
-        let mut base_url = String::new();
-        let mut setting = None;
-        let mut shared_lines: Vec<SourceLine> = Vec::new();
-        let mut endpoints: Vec<(String, Vec<Param>, TypeExpr, Vec<SourceLine>, Span)> = Vec::new();
-        self.block_or_brace(|p| {
-            if p.at_ident("source") {
-                let sspan = p.next().span;
-                let ep_name = p.named_ident(sspan)?;
-                p.expect_punct("(")?;
-                let mut params = Vec::new();
-                while !p.at_punct(")") && !matches!(p.peek_kind(), TokenKind::Eof) {
-                    let (pname, pspan) = p.ident()?;
-                    p.expect_punct(":")?;
-                    let ty = p.type_expr()?;
-                    params.push(Param {
-                        name: pname,
-                        ty: Some(ty),
-                        span: pspan,
-                    });
-                    if !p.eat_punct(",") {
-                        break;
-                    }
+        enum Item {
+            Header(SourceLine),
+            Endpoint(String, Vec<Param>, TypeExpr, Vec<SourceLine>, Span),
+        }
+        let items = self.block_or_brace(|p| {
+            if !p.at_ident("source") {
+                return p.source_line().map(Item::Header);
+            }
+            let sspan = p.next().span;
+            let ep_name = p.named_ident(sspan)?;
+            p.expect_punct("(")?;
+            let mut params = Vec::new();
+            while !p.at_punct(")") && !matches!(p.peek_kind(), TokenKind::Eof) {
+                let (pname, pspan) = p.ident()?;
+                p.expect_punct(":")?;
+                let ty = p.type_expr()?;
+                params.push(Param {
+                    name: pname,
+                    ty: Some(ty),
+                    span: pspan,
+                });
+                if !p.eat_punct(",") {
+                    break;
                 }
-                p.expect_punct(")")?;
-                let shape = if p.eat_punct("->") {
-                    p.type_expr()?
-                } else {
-                    p.expect_word("as")?;
-                    p.expect_word("shape")?;
-                    p.type_expr()?
-                };
-                let parse_ep_line = |q: &mut Self| -> R<SourceLine> {
-                    let (key, kspan) = q.ident()?;
-                    if matches!(key.as_str(), "get" | "post" | "patch" | "put" | "delete") {
-                        let TokenKind::Str(path) = q.peek_kind().clone() else {
-                            return q.err(
-                                "syntax-source-line",
-                                format!("expected a quoted path after `{key}`"),
-                            );
-                        };
-                        q.next();
-                        if !matches!(q.peek_kind(), TokenKind::Dedent) {
-                            q.item_end()?;
-                        }
-                        Ok(SourceLine {
-                            key: format!("__verb:{key}"),
-                            words: vec![SourceWord::Quoted(path)],
-                            span: kspan,
-                        })
-                    } else {
-                        let mut words = Vec::new();
-                        loop {
-                            match q.peek_kind().clone() {
-                                TokenKind::Str(s) => words.push(SourceWord::Quoted(s)),
-                                TokenKind::Ident(w) => words.push(SourceWord::Bare(w)),
-                                TokenKind::Number(_) => {
-                                    let spelling = q.number_spelling(q.peek().span).to_owned();
-                                    words.push(SourceWord::Number(spelling));
-                                }
-                                TokenKind::Newline
-                                | TokenKind::Eof
-                                | TokenKind::Dedent
-                                | TokenKind::Punct("}" | ";") => break,
-                                other => {
-                                    return q.err(
-                                        "syntax-source-line",
-                                        format!("unexpected {} in `api` source", describe(&other)),
-                                    );
-                                }
-                            }
-                            q.next();
-                        }
-                        if !matches!(q.peek_kind(), TokenKind::Dedent) {
-                            q.item_end()?;
-                        }
-                        Ok(SourceLine {
-                            key,
-                            words,
-                            span: kspan,
-                        })
+            }
+            p.expect_punct(")")?;
+            let shape = if p.eat_punct("->") {
+                p.type_expr()?
+            } else {
+                p.expect_word("as")?;
+                p.expect_word("shape")?;
+                p.type_expr()?
+            };
+            let lines = p.block_or_brace(Self::source_line)?;
+            Ok(Item::Endpoint(ep_name, params, shape, lines, sspan))
+        })?;
+        self.finish(am, crate::cst::SyntaxKind::ApiDecl);
+
+        // The block parser discards disabled items before they can select a base or register a source.
+        let mut base = None;
+        let mut shared_lines = Vec::new();
+        let mut endpoints = Vec::new();
+        for item in items {
+            match item {
+                Item::Header(line) if line.key == "url" => {
+                    if let Some((_, first)) = base {
+                        return duplicate("API base", "url", line.span, first);
                     }
-                };
-                // Endpoints inside an `api` supplying `url` may omit a body or write `{}` (`LLP 1223.000` D2).
-                let ep_lines = if p.at_punct("{") {
-                    p.block_or_brace(parse_ep_line)?
-                } else {
-                    p.eat_block_colon();
-                    p.item_end()?;
-                    if matches!(p.peek_kind(), TokenKind::Indent) {
-                        p.block(parse_ep_line)?
-                    } else if !base_url.is_empty() {
-                        Vec::new()
-                    } else {
+                    let [SourceWord::Quoted(url)] = line.words.as_slice() else {
+                        return Err(SyntaxError {
+                            id: "syntax-source-line",
+                            message: "write one quoted API base after `url`".into(),
+                            span: line.span,
+                        });
+                    };
+                    base = Some((url.clone(), line.span));
+                }
+                Item::Header(line) => shared_lines.push(line),
+                Item::Endpoint(name, params, shape, lines, span) => {
+                    if lines.is_empty()
+                        && base
+                            .as_ref()
+                            .is_none_or(|(url, _)| url.trim_end_matches('/').is_empty())
+                    {
                         return Err(SyntaxError {
                             id: "syntax-empty-block",
                             message:
                                 "`source` needs a body (or inherit `url` from enclosing `api`)"
                                     .into(),
-                            span: sspan,
+                            span,
                         });
                     }
-                };
-                endpoints.push((ep_name, params, shape, ep_lines, sspan));
-            } else {
-                let (key, kspan) = p.ident()?;
-                let mut words = Vec::new();
-                loop {
-                    match p.peek_kind().clone() {
-                        TokenKind::Str(s) => words.push(SourceWord::Quoted(s)),
-                        TokenKind::Ident(w) => words.push(SourceWord::Bare(w)),
-                        TokenKind::Number(_) => {
-                            let spelling = p.number_spelling(p.peek().span).to_owned();
-                            words.push(SourceWord::Number(spelling));
-                        }
-                        TokenKind::Newline
-                        | TokenKind::Eof
-                        | TokenKind::Dedent
-                        | TokenKind::Punct("}" | ";") => break,
-                        other => {
-                            return p.err(
-                                "syntax-source-line",
-                                format!("unexpected {} in `api` header", describe(&other)),
-                            );
-                        }
-                    }
-                    p.next();
-                }
-                if !matches!(p.peek_kind(), TokenKind::Dedent) {
-                    p.item_end()?;
-                }
-                if key == "url" {
-                    if let Some(SourceWord::Quoted(u)) = words.first() {
-                        setting = if u.contains("{env:") {
-                            let name = u.strip_prefix("{env:")
-                                .and_then(|s| s.strip_suffix('}'))
-                                .filter(|s| !s.contains(['{', '}']) && words.len() == 1)
-                                .ok_or_else(|| SyntaxError {
-                                    id: "syntax-source-line",
-                                    message: format!("use `{{env:NAME}}` as the entire API base URL in place of `{u}`"),
-                                    span: kspan,
-                                })?;
-                            p.names.vnext_mut().api_settings.push((name.to_owned(), kspan));
-                            Some(name.to_owned())
-                        } else {
-                            None
-                        };
-                        base_url = u.trim_end_matches('/').to_string();
-                    }
-                } else {
-                    shared_lines.push(SourceLine {
-                        key,
-                        words,
-                        span: kspan,
-                    });
+                    endpoints.push((name, params, shape, lines, span));
                 }
             }
-            Ok(())
-        })?;
-        self.finish(am, crate::cst::SyntaxKind::ApiDecl);
-
+        }
+        let (base_url, at) = base.unwrap_or_default();
+        let setting = if base_url.contains("{env:") {
+            let name = base_url
+                .strip_prefix("{env:")
+                .and_then(|s| s.strip_suffix('}'))
+                .filter(|s| !s.contains(['{', '}']))
+                .ok_or_else(|| SyntaxError {
+                    id: "syntax-source-line",
+                    message: format!(
+                        "use `{{env:NAME}}` as the entire API base URL in place of `{base_url}`"
+                    ),
+                    span: at,
+                })?;
+            self.names
+                .vnext_mut()
+                .api_settings
+                .push((name.to_owned(), at));
+            Some(name)
+        } else {
+            None
+        };
         let url_words = |path: Option<&str>| {
             if let Some(path) =
                 path.filter(|p| p.starts_with("http://") || p.starts_with("https://"))
             {
                 return vec![SourceWord::Quoted(path.to_owned())];
             }
-            if let Some(name) = &setting {
-                let mut words = vec![SourceWord::ApiBase(name.clone())];
+            if let Some(name) = setting {
+                let mut words = vec![SourceWord::ApiBase(name.to_owned())];
                 words.extend(path.map(|p| SourceWord::Quoted(p.to_owned())));
                 return words;
             }
@@ -884,10 +820,14 @@ impl Parser<'_> {
             let mut has_url = false;
             let mut has_method = false;
             for line in ep_lines {
-                if let Some(verb) = line.key.strip_prefix("__verb:") {
-                    let path = match line.words.first() {
-                        Some(SourceWord::Quoted(p)) => p.as_str(),
-                        _ => "",
+                let verb = line.key.as_str();
+                if matches!(verb, "get" | "post" | "patch" | "put" | "delete") {
+                    let [SourceWord::Quoted(path)] = line.words.as_slice() else {
+                        return Err(SyntaxError {
+                            id: "syntax-source-line",
+                            message: format!("expected a quoted path after `{verb}`"),
+                            span: line.span,
+                        });
                     };
                     merged_lines.push(SourceLine {
                         key: "url".into(),

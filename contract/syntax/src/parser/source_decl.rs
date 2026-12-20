@@ -73,7 +73,7 @@ impl Parser<'_> {
     }
 
     /// One line: a key, then its words, retaining their authored kinds.
-    fn source_line(&mut self) -> R<SourceLine> {
+    pub(super) fn source_line(&mut self) -> R<SourceLine> {
         let (key, span) = self.ident()?;
         let mut words = Vec::new();
         loop {
