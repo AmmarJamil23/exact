@@ -376,13 +376,9 @@ engineTest.webkit('DOM mutations avoid WebKit :has() invalidation stalls while p
       const aboveBar = getComputedStyle(document.getElementById('above-bar')).getPropertyValue('--exact-safe-area-inset-bottom').trim();
       const plainRoute = getComputedStyle(document.getElementById('plain-route')).getPropertyValue('--exact-safe-area-inset-bottom').trim();
 
-      // Populate realistic subtrees: 100-block (~2,100-node) article, 120-row list, 60-row modal body.
+      const blocks = (count, width) => `<div>${'<span>x</span>'.repeat(width)}</div>`.repeat(count);
       const main = document.getElementById('plain-main');
-      for (let i = 0; i < 100; i++) {
-        const block = document.createElement('div');
-        for (let j = 0; j < 20; j++) { const s = document.createElement('span'); s.textContent = 'x'; block.append(s); }
-        main.append(block);
-      }
+      main.innerHTML = blocks(100, 20);
       const list = document.getElementById('listrows');
       for (let i = 0; i < 120; i++) {
         const item = document.createElement('div');
@@ -394,14 +390,10 @@ engineTest.webkit('DOM mutations avoid WebKit :has() invalidation stalls while p
         list.append(item);
       }
       const mbody = document.getElementById('modal-body');
-      for (let i = 0; i < 60; i++) {
-        const r = document.createElement('div');
-        for (let j = 0; j < 15; j++) { const s = document.createElement('span'); s.textContent = 'x'; r.append(s); }
-        mbody.append(r);
-      }
-      void document.body.offsetHeight;
+      mbody.innerHTML = blocks(60, 15);
 
       const median = fn => Array.from({ length: 3 }, () => {
+        void document.body.offsetHeight;
         const start = performance.now();
         fn();
         return performance.now() - start;
@@ -417,13 +409,16 @@ engineTest.webkit('DOM mutations avoid WebKit :has() invalidation stalls while p
       const listMs = reattach(list, 60);
       const modalMs = reattach(mbody);
       document.getElementById('above-bar').append(main);
-      void main.offsetHeight;
-      return { aboveBar, plainRoute, articleMs, tabMs: reattach(main), routeMs, listMs, modalMs };
+      const tabMs = reattach(main);
+      // The 600 four-element rows in #3648 have many more siblings than the article.
+      main.innerHTML = blocks(600, 3);
+      return { aboveBar, plainRoute, articleMs, tabMs, rowsMs: reattach(main), routeMs, listMs, modalMs };
     });
 
     expect(narrow.aboveBar).toBe('0px');
     expect(narrow.plainRoute).toBe('20px');
     // WebKit :has() invalidation regressions blow these mutations past hundreds or thousands of milliseconds.
+    expect(narrow.rowsMs).toBeLessThan(150);
     expect(narrow.tabMs).toBeLessThan(150);
     expect(narrow.articleMs).toBeLessThan(150);
     expect(narrow.routeMs).toBeLessThan(150);
