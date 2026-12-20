@@ -70,8 +70,8 @@ impl<D: DataSource> Runner<D> {
                 }
             }
         }
-        // Each node's names, written after its files once the pass is done, and the markup ops left out
-        let mut names_after = Vec::new();
+        // Merge admitted names, markup and custom data after the last input each depends on.
+        let mut additions = Vec::new();
         let mut removed = Vec::new();
         for (at, op) in ops.iter_mut().enumerate() {
             let (id, prop, value) = match &*op {
@@ -90,24 +90,24 @@ impl<D: DataSource> Runner<D> {
                 Op::ClearProp { id, prop } if is_drag(*prop) => (*id, *prop, None),
                 _ => continue,
             };
-            let (replaced, names) = match prop {
+            *op = match prop {
                 PropId::DataTransferUrl => {
                     let (kept, refused) = value.map(|v| self.admitted_url(v)).unwrap_or_default();
                     self.journal_drag(id, DragPart::Url, refused);
-                    (set_or_clear(id, prop, kept), None)
+                    set_or_clear(id, prop, kept)
                 }
                 PropId::DataTransferFiles => {
                     let (kept, refused) = value.map(|v| self.admitted_files(v)).unwrap_or_default();
                     self.journal_drag(id, DragPart::Files, refused);
                     self.html_files(id, at, value.is_some_and(|v| !v.is_empty()), &kept.files);
-                    (set_or_clear(id, prop, kept.files), None)
+                    set_or_clear(id, prop, kept.files)
                 }
                 PropId::DataTransferPictures => {
                     let (kept, refused) =
                         value.map(|v| self.admitted_entries(v)).unwrap_or_default();
                     self.journal_drag(id, DragPart::Pictures, refused);
                     self.html_pictures(id, at, &kept.files);
-                    (set_or_clear(id, prop, kept.files), None)
+                    set_or_clear(id, prop, kept.files)
                 }
                 PropId::DataTransferMarkup => {
                     // The markup reaches no host: the formatted text admitted from it follows the batch's drag props
@@ -137,45 +137,36 @@ impl<D: DataSource> Runner<D> {
                         .and_then(exact_plan::decode_drag_entries)
                         .is_some_and(|(files, _)| files.iter().any(|f| !f.is_empty()));
                     self.html_files(id, at, bound, &kept.files);
-                    let names = set_or_clear(id, PropId::DataTransferNames, kept.names);
-                    (
-                        set_or_clear(id, PropId::DataTransferFiles, kept.files),
-                        Some(names),
-                    )
+                    additions.push((at, set_or_clear(id, PropId::DataTransferNames, kept.names)));
+                    set_or_clear(id, PropId::DataTransferFiles, kept.files)
                 }
             };
-            *op = replaced;
-            if let Some(names) = names {
-                names_after.push((at, names));
-            }
         }
-        // Each node's formatted text and custom (type, data) pair, after its last drag prop of the batch
-        names_after.extend(self.admit_drag_html());
-        names_after.extend(self.admit_drag_custom());
-        if names_after.is_empty() && removed.is_empty() {
+        self.admit_drag_html(&mut additions);
+        self.admit_drag_custom(&mut additions);
+        if additions.is_empty() && removed.is_empty() {
             return;
         }
-        names_after.sort_by_key(|(after, _)| *after);
+        additions.sort_by_key(|(after, _)| *after);
         let before = std::mem::take(ops);
-        ops.reserve(before.len() + names_after.len());
-        let mut after = names_after.into_iter().peekable();
+        ops.reserve(before.len() - removed.len() + additions.len());
+        // The first pass recorded each removed position once, in batch order.
+        let mut removed = removed.into_iter().peekable();
+        let mut after = additions.into_iter().peekable();
         for (at, op) in before.into_iter().enumerate() {
-            if !removed.contains(&at) {
+            if removed.next_if_eq(&at).is_none() {
                 ops.push(op);
             }
             while let Some((_, op)) = after.next_if(|(after, _)| *after == at) {
                 ops.push(op);
             }
         }
-        for (_, op) in after {
-            ops.push(op);
-        }
+        ops.extend(after.map(|(_, op)| op));
     }
 
     /// Atomically recomputes admitted `(dataTransferType, dataTransferData)`
     /// for every node whose raw pair changed in this batch (LLP 1094.002 D1).
-    fn admit_drag_custom(&mut self) -> Vec<(usize, Op)> {
-        let mut out = Vec::new();
+    fn admit_drag_custom(&mut self, out: &mut Vec<(usize, Op)>) {
         let changed: Vec<ViewId> = self
             .drag_custom
             .iter()
@@ -185,52 +176,31 @@ impl<D: DataSource> Runner<D> {
         for id in changed {
             let state = self.drag_custom.get_mut(&id).expect("listed above");
             let after = state.after.take().expect("listed above");
-            let raw_type = state.raw_type.clone();
-            let raw_data = state.raw_data.clone();
-            match (raw_type.as_deref(), raw_data.as_deref()) {
-                (None, None) => {
-                    self.journal_drag(id, DragPart::Custom, Vec::new());
-                    out.push((
-                        after,
-                        Op::ClearProp {
-                            id,
-                            prop: PropId::DataTransferType,
-                        },
-                    ));
-                    out.push((
-                        after,
-                        Op::ClearProp {
-                            id,
-                            prop: PropId::DataTransferData,
-                        },
-                    ));
-                }
+            let mut refused = Vec::new();
+            match (state.raw_type.as_deref(), state.raw_data.as_deref()) {
+                (None, None) => {}
                 (Some(ty), Some(data))
                     if exact_plan::drag_accept::is_valid_custom_type(ty)
                         && exact_plan::drag_accept::is_valid_custom_data(data) =>
                 {
-                    self.journal_drag(id, DragPart::Custom, Vec::new());
-                    out.push((
-                        after,
-                        Op::SetProp {
-                            id,
-                            prop: PropId::DataTransferType,
-                            value: PropValue::Str(ty.into()),
-                        },
-                    ));
-                    // Keep `dataTransferData` explicitly set even when `data == ""` so
-                    // empty string remains distinct from absence on every host.
-                    out.push((
-                        after,
-                        Op::SetProp {
-                            id,
-                            prop: PropId::DataTransferData,
-                            value: PropValue::Str(data.into()),
-                        },
-                    ));
+                    // Empty data still sets a value. Only a missing or refused pair clears it.
+                    for (prop, value) in [
+                        (PropId::DataTransferType, ty),
+                        (PropId::DataTransferData, data),
+                    ] {
+                        out.push((
+                            after,
+                            Op::SetProp {
+                                id,
+                                prop,
+                                value: PropValue::Str(value.into()),
+                            },
+                        ));
+                    }
+                    self.journal_drag(id, DragPart::Custom, refused);
+                    continue;
                 }
                 (raw_t, raw_d) => {
-                    let mut refused = Vec::new();
                     match raw_t {
                         Some(ty) if !exact_plan::drag_accept::is_valid_custom_type(ty) => {
                             refused.push(Refusal {
@@ -262,25 +232,13 @@ impl<D: DataSource> Runner<D> {
                         }),
                         _ => {}
                     }
-                    self.journal_drag(id, DragPart::Custom, refused);
-                    out.push((
-                        after,
-                        Op::ClearProp {
-                            id,
-                            prop: PropId::DataTransferType,
-                        },
-                    ));
-                    out.push((
-                        after,
-                        Op::ClearProp {
-                            id,
-                            prop: PropId::DataTransferData,
-                        },
-                    ));
                 }
             }
+            self.journal_drag(id, DragPart::Custom, refused);
+            for prop in [PropId::DataTransferType, PropId::DataTransferData] {
+                out.push((after, Op::ClearProp { id, prop }));
+            }
         }
-        out
     }
 
     /// Journals the refusals of `id`'s url (`url`) or files that did not

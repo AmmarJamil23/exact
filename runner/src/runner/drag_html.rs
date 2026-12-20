@@ -47,8 +47,7 @@ impl<D: DataSource> Runner<D> {
 
     /// The formatted text of each node the batch changed, and the op it
     /// follows, its refusals journaled once while they stand.
-    pub(super) fn admit_drag_html(&mut self) -> Vec<(usize, Op)> {
-        let mut out = Vec::new();
+    pub(super) fn admit_drag_html(&mut self, out: &mut Vec<(usize, Op)>) {
         let changed: Vec<ViewId> = (self.drag_html.iter())
             .filter(|(_, s)| s.after.is_some())
             .map(|(id, _)| *id)
@@ -64,7 +63,6 @@ impl<D: DataSource> Runner<D> {
             self.journal_drag(id, DragPart::Html, refused);
             out.push((after, set_or_clear(id, PropId::DataTransferHtml, html)));
         }
-        out
     }
 }
 

@@ -846,3 +846,30 @@ fn springload_role_uses_first_recognized_concrete_aria_role() {
         "lower-springload-tab-drop"
     );
 }
+
+#[test]
+fn a_first_batch_matches_each_link_to_its_drag_data() {
+    let src = r#"component App
+  view
+    column
+      for i in range(275) key=i
+        link href="https://example.org" testId=`link-${i}` draggable=true dataTransfer=DataTransfer(type="x-exact/item", text=`Item ${i}`, html=`<strong>${i}</strong>`, data=`${i}`)
+          text `Item ${i}`
+"#;
+    let r = boot_source(src, Platform::Ios, "");
+    for i in [0, 137, 274] {
+        let id = format!("link-{i}");
+        let prop = |p| held(&r, &id, p);
+        assert_eq!(prop(PropId::DataTransferText), Some(format!("Item {i}")));
+        assert_eq!(
+            prop(PropId::DataTransferHtml),
+            Some(format!("<div><b>{i}</b></div>"))
+        );
+        assert_eq!(prop(PropId::DataTransferMarkup), None);
+        assert_eq!(
+            prop(PropId::DataTransferType).as_deref(),
+            Some("x-exact/item")
+        );
+        assert_eq!(prop(PropId::DataTransferData), Some(i.to_string()));
+    }
+}
