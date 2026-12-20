@@ -98,39 +98,32 @@ pub(super) fn direct_name_guard<'a>(
     use crate::route_scroll::{entry_tabs, router_projection};
     use std::option::Option::{None, Some};
     use Opcode::*;
+    let router = u64::from(plan.router?.0);
     let read = |code| {
-        exact_plan::bytecode::instructions(plan.code(code))
+        let mut ops = exact_plan::bytecode::instructions(plan.code(code))
             .map(|op| op.ok().map(|i| (i.op, i.args[0])))
-            .collect::<Option<Vec<_>>>()
+            .collect::<Option<Vec<_>>>()?;
+        (ops.pop()? == (Return, 0)).then_some(ops)
     };
-    let current = [
-        (LoadSlot, u64::from(plan.router?.0)),
-        (Call, Stdlib::Top as u64),
-        (Field, 1),
-    ];
-    let projects_name = |operand: &[(Opcode, u64)]| {
-        let mut entry = operand;
-        let mut expected = &current[..];
-        let mut body;
-        for _ in 0..=plan.derives.len() {
-            if entry == expected {
-                return Some(());
-            }
-            let (true, [(LoadDerive, id), suffix @ ..]) = (split, entry) else {
-                return None;
+    // Follow only whole root aliases or a projection of one. Never fold
+    // a live expression from the value it happens to have at launch.
+    let resolve = |mut ops: Vec<(Opcode, u64)>| {
+        for _ in 0..plan.derives.len() {
+            let [(LoadDerive, id), suffix @ ..] = &ops[..] else {
+                break;
             };
             let d = &plan.derives[*id as usize];
-            if d.owner.is_some() {
-                return None;
+            if !split || d.owner.is_some() || !matches!(suffix, [] | [(Field, 1)]) {
+                break;
             }
-            expected = expected.strip_suffix(suffix)?;
-            body = read(d.body)?;
-            entry = body.strip_suffix(&[(Return, 0)])?;
+            let mut value = read(d.body)?;
+            value.extend_from_slice(suffix);
+            ops = value;
         }
-        None
+        Some(ops)
     };
-    let ops = read(region.subject)?;
-    let body = ops.strip_suffix(&[(Return, 0)])?;
+    let body = resolve(read(region.subject)?)?;
+    let current = [(LoadSlot, router), (Call, Stdlib::Top as u64), (Field, 1)];
     let stack_entry = |depth| {
         #[cfg(test)]
         if plan.facts.publication_work.item_frame_zero && depth != 0 {
@@ -179,7 +172,11 @@ pub(super) fn direct_name_guard<'a>(
             }
             if let (true, [(LoadItem, depth), (Field, 1)]) = (split, entry) {
                 required.0 = stack_entry(*depth).map(|()| name);
-            } else if projects_name(entry).is_some() {
+            } else if entry == current
+                || (split
+                    && matches!(entry, [(LoadDerive, _), ..])
+                    && resolve(entry.to_vec())? == current)
+            {
                 required.1 = Some(name);
             }
         }

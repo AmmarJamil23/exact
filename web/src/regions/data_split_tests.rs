@@ -1208,6 +1208,8 @@ component App:
   derive page = top(nav).name
   derive entry = top(nav)
   derive screen = entry.name
+  derive editor = open && session.active && screen == "extensions" && session.mode == "full"
+  derive available = (screen == "extensions" && session.active) || open
   derive tool = page.endsWith("Results") ? page.slice(0, -7) : page
   derive display = open ? "other" : "home"
   derive valuation = page == "research" || page == "appraisal"
@@ -1230,6 +1232,7 @@ component App:
     let optional = r#"(page == "home" && session.active) || open"#;
     let deferred = [
         (mode, "Mode", 20),
+        ("editor", "Derived editor", 20),
         (mixed, "Mixed", 20),
         (r#"open && "generator" == page"#, "Reversed late", 20),
         ("valuation", "Valuation", 320),
@@ -1244,6 +1247,7 @@ component App:
         (r#"open || top(nav).name == "extra""#, "Either", 20),
         (r#"page == "home" || open"#, "Unrestricted", 20),
         (optional, "Optional", 20),
+        ("available", "Derived optional", 20),
         (r#"page != "bulkResults""#, "Common", 320),
         (r#"page == "other" || page == "extra""#, "Small group", 20),
     ];
