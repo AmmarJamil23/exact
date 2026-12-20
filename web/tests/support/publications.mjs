@@ -28,6 +28,24 @@ async function clearDuringReload(page, url, html) {
 }
 
 export function registerPublications(build, visit, read, cli) {
+  test('a moved button releases outside its embedded shadow root', async () => {
+    const source = readFileSync(new URL('../fixtures/pointer-rows.contract', import.meta.url), 'utf8');
+    const {result, out} = build('embedded-hold', source, false, {}, '--embed');
+    expect(result.exitCode).toBe(0);
+    const html = '<main style="width:200px"></main><script type="module">import {mount} from "/app.js";mount(document.querySelector("main"))</script>';
+    await visit(html, async (page, url) => {
+      await page.goto(url.href);
+      const remove = await page.getByText('Remove').elementHandle();
+      await remove.evaluate(n => n.click());
+      const hold = page.getByRole('button', {name:'Hold'});
+      await hold.evaluate((n, button) => n.addEventListener('mousedown', () => button.click(), {once:true}), remove);
+      await hold.hover();
+      await page.mouse.down();
+      await page.mouse.move(400, 300);
+      await page.mouse.up();
+      expect(await page.getByTestId('counts').textContent()).toBe('1/1/0');
+    }, path => path === '/app.js' ? new Response(Bun.file(join(out, 'index.js'))) : undefined);
+  });
   test('a client shell needs a router before startup can adopt form controls', () => {
     const source = `component App:
   state name = ""

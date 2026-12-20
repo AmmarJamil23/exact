@@ -9,12 +9,6 @@ function retirePointer(node){
   }
   if(node._retired&&endedPointer?.node===node)endedPointer.node=null;
 }
-// A row moved before its first sample can lose capture without a lostpointercapture event.
-function displacedPointer(e){
-  const {node,id}=activePointer;
-  if(e.pointerId===id&&!e.composedPath().includes(node))
-    node.dispatchEvent(new PointerEvent('pointercancel',e));
-}
 function samplePointer(e){
   const {currentTarget:node,pointerId:id,type}=e,drag=activePointer;
   const cancel=type==='pointercancel'||type==='lostpointercapture';
@@ -27,8 +21,15 @@ function samplePointer(e){
     if(drag||e.button!==0)return;
     const watch=new AbortController();
     activePointer={node,id,x:e.clientX,y:e.clientY,watch};
-    for(const event of ['pointerup','pointercancel'])
-      node.getRootNode().addEventListener(event,displacedPointer,{capture:true,signal:watch.signal});
+    // A move can silently drop capture. Watch each root for an end outside its target.
+    for(let target=node;target;target=target.getRootNode().host){
+      const scope=target.getRootNode();
+      for(const event of ['pointerup','pointercancel'])
+        scope.addEventListener(event,e=>{
+          if(e.pointerId===id&&!e.composedPath().includes(target))
+            node.dispatchEvent(new PointerEvent('pointercancel',e));
+        },{capture:true,signal:watch.signal});
+    }
   }else if(drag){
     if(cancel||Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>4)drag.cancelled=true;
     if(end)retirePointer(node);

@@ -165,6 +165,7 @@ fn sanitize_embed_body(raw_js: &str, shape_data: &str, history: HistoryMode) -> 
     );
     js = js.replace("document.addEventListener('", "__on(document,'");
     js = js.replace("r.addEventListener('", "__on(r,'");
+    js = js.replace("scope.addEventListener(event,", "__on(scope,event,");
     js = js.replace(
         "routeSplitMedia.addEventListener('",
         "__on(routeSplitMedia,'",
