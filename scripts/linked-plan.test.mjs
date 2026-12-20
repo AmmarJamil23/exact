@@ -968,6 +968,22 @@ test('replacing a watched file with an old directory invalidates freshness', asy
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });
 
+test('Windows inventories read ordinary file names from the directory and still detect a new source', async () => {
+  const {bakeSourceInputs, pendingSourceInputs} = await import('./cargo-dep-info.mjs');
+  const dir = realpathSync(mkdtempSync(resolve(tmpdir(), 'source-list-')));
+  try {
+    const [source, image, output] = ['a.ts', 'b.png', 'c.rs'].map(name => resolve(dir, name));
+    for (const path of [source, image, output]) writeFileSync(path, '');
+    const record = bakeSourceInputs({dir, manifest:{}}, [], [output]);
+    expect(record.inventory.sha256).toBe(createHash('sha256').update(JSON.stringify([source, 'source']) + '\n').digest('hex'));
+    using stats = spyOn(fs, 'lstatSync');
+    expect(pendingSourceInputs(record, new Map())).toEqual([]);
+    expect(stats.mock.calls.filter(([path]) => path === source || path === image)).toEqual([]);
+    renameSync(image, resolve(dir, 'b.contract'));
+    expect(pendingSourceInputs(record, new Map())).toEqual(['app source inventory']);
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
 test('Windows watches trace each shared directory once per launch and pick up source and output retargets', async () => {
   const {bakeSourceInputs, pendingSourceInputs} = await import('./cargo-dep-info.mjs');
   const dir = realpathSync(mkdtempSync(resolve(tmpdir(), 'source-output-alias-')));
