@@ -103,6 +103,11 @@ test("failed secret writes cannot overwrite a later realm's rotation", async () 
     Store.writes.push(['token', 'queued-before-lease']);
     expect(await Store.exclusive('token', async () => Store.get('token'))).toBe('rotated-B');
     expect(disk.get('exact.secret.token')).toBe('rotated-B');
+    await expect(Store.exclusive('token', async () => {
+      Store.set('token', 'rotated-C');
+      localStorage.getItem = () => { throw new Error('read blocked'); };
+    })).rejects.toThrow('persisted');
+    expect([Store.get('token'), disk.get('exact.secret.token')]).toEqual([undefined, undefined]);
   } finally {
     Store.writes = []; Store.pending.clear();
     for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }

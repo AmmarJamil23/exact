@@ -9,16 +9,15 @@ Object.assign(Store, {
   },
   persist() {
     const p = secretPrefix(), jobs = [];
-    for (const [k, v] of this.writes.splice(0)) this.pending.set(k, { v, warned: false });
+    for (const [k, v] of this.writes.splice(0)) this.pending.set(k, { v });
     for (const [k, entry] of this.pending) {
-      const live = () => this.pending.get(k) === entry,
+      const leased = this.leased?.has(k), live = () => this.pending.get(k) === entry,
         failed = e => {
-          if (!live()) return;
-          if (!Object.hasOwn(entry, 'before')) this.pending.delete(k);
-          if (!entry.warned) {
-            entry.warned = true;
-            say(`store ${k} failed: ${e}`);
-          }
+          if (!live() || entry.warned) return;
+          // A lease checks pending to tell a failed save from a completed one.
+          if (!leased && !Object.hasOwn(entry, 'before')) this.pending.delete(k);
+          entry.warned = true;
+          say(`store ${k} failed: ${e}`);
         },
         write = () => {
           try {
@@ -34,7 +33,7 @@ Object.assign(Store, {
             failed(e);
           }
         };
-      if (Object.hasOwn(entry, 'before') && !this.leased?.has(k)) {
+      if (!leased && Object.hasOwn(entry, 'before')) {
         entry.retry ??= import('./storage-environment.js')
           .then(m => m.retrySecretWrite(p + k, live, write))
           .catch(failed)
