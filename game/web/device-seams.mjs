@@ -266,7 +266,7 @@ const reportInput = error => {
   if (game.pointerLock || game.wheel || game.gamepad) own.push(
     ['./host.mjs', 'if (fatal) failed = true;', 'if (fatal) { failed = true; abort.abort(); }'],
     ['./host.mjs', "if (closing && type !== 'stop')", "if (failed) return type === 'stop' ? resolve() : reject(Object.assign(Error('worker stopped; fix: reopen the game'), {reported:true}));\n    if (closing && type !== 'stop')"],
-    ['./host.mjs', "[request('stop')", "[request('stop').catch(e => { if (!e.reported) throw e; })"],
+    ['./host.mjs', "request('stop')];", "request('stop').catch(e => { if (!e.reported) throw e; })];"],
   );
   if (game.pointerLock || game.wheel) own.push(
     ['./host.mjs', "if (data.type === 'failure')", "if (data.type === 'pointerWanted') return want(data.value, data.world);\n    if (data.type === 'failure')"],

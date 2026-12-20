@@ -332,18 +332,18 @@ async function unlockedModules(game) {
     './ring/reply-schema.mjs': await read('gpu/ring/reply-schema.mjs'),
     './ring/shared/replies.mjs': await read('gpu/web/shared/replies.mjs'),
   };
-  gateSeams(modules, game, false, false);
-  return modules;
+  const { sound } = gateSeams(modules, game, false, false);
+  return { modules, sound };
 }
 
 const lockCode = /pointerLock|grabPointer|pointerWanted|wantsPointer|devices_(lock|motion|wheel|wants)/i;
 for (const [page, game, expected] of [
   ['Drift', await readPage('game/web/fixture'), {
-    host: 'cd8e4256b1a422583f5a8bdb9965c914959eb319cdfeba86e0a47d41ea4a67b5',
+    host: '722dcf8286d0383956319250f28006d57533dc70500104f06498134053c63b44',
     worker: 'c939ee6c5a968c8b45496b6be2f5def3aaeb50716a8f00958586442946e48880',
   }],
   ['device page', { devices: true, startText: '{}' }, {
-    host: '45110af9c3ec3b9dc6a78c93ddfadd21c7983f1f42c3cb3dae280556308fc11b',
+    host: '28907c7a6f2cec0011b75b5ff987eeef889967198d3994ed8ef4a397fd778e43',
     worker: 'a4531fdc0bb9a39b79b6958ccc7e5d7a3ca3f0125e9464775e992b388f89e384',
   }],
 ]) {
@@ -351,7 +351,7 @@ for (const [page, game, expected] of [
     ['host', 'canvas.focus();', 'canvas.requestPointerLock();'],
     ['worker', "case 'input':", "invoke('devices_lock', 1);"],
   ]) test(`pages without a lock keep the ${page} ${side} bundle byte for byte and reject a seeded leak`, async () => {
-    const modules = await unlockedModules(game);
+    const { modules, sound } = await unlockedModules(game);
     const entry = `./${side}.mjs`;
     const bundle = async source => {
       const { chunks } = await bundleJs(entry, { ...modules, [entry]: source });
@@ -361,6 +361,7 @@ for (const [page, game, expected] of [
     const noLock = code => assert.doesNotMatch(code, lockCode, `${side} ships pointer lock`);
     const code = await bundle(modules[entry]);
     noLock(code);
+    assert.equal(await bundle(sound[entry][1]), code, 'a silent page ships no sound code');
     assert.equal(createHash('sha256').update(code).digest('hex'), expected[side], `${side} bundle changed`);
 
     const seeded = await bundle(modules[entry].replace(anchor, `${anchor} ${leak}`));

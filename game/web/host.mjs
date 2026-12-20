@@ -107,7 +107,8 @@ export async function open(canvas, options = {}) {
     const action = keys[event.code]; if (!action) return; event.preventDefault();
     if (!event.repeat && !held.has(event.code)) { const already = [...held].some(code => keys[code] === action); held.add(event.code); if (BRIDGE) { if (buttons.has(action)) return; } if (!already) postInput({ name: 'Pressed', 0: action }, event); }
   });
-  const releaseKey = (code, e, action = keys[code]) => held.delete(code) && ![...held].some(c => keys[c] === action) && (!BRIDGE || !buttons.has(action)) && postInput({ name: 'Released', 0: action }, e);
+  const releaseKey = (code, e, action = keys[code]) =>
+    held.delete(code) && ![...held].some(c => keys[c] === action) && (!BRIDGE || !buttons.has(action)) && postInput({ name: 'Released', 0: action }, e);
   listen(BRIDGE ? options.keyTarget ?? canvas : canvas, 'keyup', e => { if (held.has(e.code)) { e.preventDefault(); releaseKey(e.code, e); } });
   if (BRIDGE) listen(options.keyTarget ?? canvas, 'focusin', e => { if (editing(e.target)) for (const code of held) releaseKey(code, e); });
   if (BRIDGE) listen(options.keyTarget ?? canvas, 'focusout', event => { if (!(options.keyTarget ?? canvas).contains(event.relatedTarget)) release(event); }); else listen(canvas, 'blur', release); listen(window, 'blur', release);
@@ -225,12 +226,11 @@ export async function open(canvas, options = {}) {
       if (closing) return closing;
       SOUND && (gate.closed = true); abort.abort(); observer.disconnect(); media.removeEventListener('change', ratioChanged);
       return closing = Promise.resolve().then(async () => {
-        try {
-          const failed = (await Promise.allSettled([request('stop'), SOUND && gate.heard?.close()])).find(r => r.status === 'rejected');
-          if (failed) throw failed.reason;
-        }
-        finally { worker.terminate(); for (const p of pending.values()) p.reject(Error('session closed; fix: open a new game')); pending.clear(); /* PAGE_STORE_CLOSE */ }
-      });
+        const ending = [request('stop')];
+        SOUND && ending.push(gate.heard?.close());
+        const failed = (await Promise.allSettled(ending)).find(r => r.status === 'rejected');
+        if (failed) throw failed.reason;
+      }).finally(() => { worker.terminate(); for (const p of pending.values()) p.reject(Error('session closed; fix: open a new game')); pending.clear(); /* PAGE_STORE_CLOSE */ });
     },
   };
   const sound = SOUND && started.sound ? import('./sound.mjs').then(m => gate.closed ? null : gate.heard = m.page(request, listen, !!options.held, gate, game.settings?.()), error => void (gate.closed || report(`the game's sound did not load (${error.message})\x3b fix: serve sound.mjs beside host.mjs, then reload the game`))) : null;
