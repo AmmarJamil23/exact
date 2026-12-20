@@ -66,7 +66,7 @@ for (const backing of ['Blob', 'File', 'ArrayBuffer']) {
   }
 }
 
-test('after an interrupted open or upgrade, file bodies keep their types and size limits', async () => {
+test('after an interrupted open, upgrade or unexpected close, file bodies keep their types and size limits', async () => {
   const result = await inPage(async () => {
     const { createFileStore } = await import('/storage-fs.js');
     const store = createFileStore('body-bound');
@@ -84,8 +84,17 @@ test('after an interrupted open or upgrade, file bodies keep their types and siz
         request.onerror = () => resolve(request.error.name);
         request.onblocked = request.onsuccess = () => reject(new Error('expected an aborted upgrade'));
       });
+      let db;
+      indexedDB.open = (...args) => {
+        delete indexedDB.open;
+        const request = indexedDB.open(...args);
+        request.addEventListener('success', () => { db = request.result; });
+        return request;
+      };
       // Only the app-written file counts against the request body limit (eight bytes here).
       const types = await Promise.all([written, reply, picked].map(async path => (await store.blob(path, 'application/pdf')).blob.type));
+      db.close();
+      db.dispatchEvent(new Event('close')); // Only the browser's forced close delivers this event.
       const limit = await store.blob(written, '', 8, 'exactBodyFrom', true).catch(e => e.code);
       const size = (await store.blob(picked, '', 8, 'exactBodyFrom', true)).blob.size;
       const image = await store.blob(picked, '', 8).catch(e => e.code);
