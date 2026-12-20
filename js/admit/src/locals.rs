@@ -96,6 +96,7 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
     let nodes = built.semantic.nodes();
     let scoping = built.semantic.scoping();
     let mut numbers = None;
+    let bounds = |span: oxc_span::Span| (span.start as usize, span.end as usize);
     let checked_name = |name: &str| name == "crypto" || super::is_foreign_global(name);
     for node in nodes.iter() {
         let parent = || nodes.parent_kind(node.id());
@@ -111,9 +112,7 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
             AstKind::UnaryExpression(op) if op.operator.is_typeof() => {
                 let span = op.argument.without_parentheses().span();
                 if span != op.argument.span() {
-                    locals
-                        .grouped_probes
-                        .insert((span.start as usize, span.end as usize));
+                    locals.grouped_probes.insert(bounds(span));
                 }
                 continue;
             }
@@ -162,24 +161,21 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
             }
             _ => continue,
         };
-        locals
-            .names
-            .insert((span.start as usize, span.end as usize));
+        locals.names.insert(bounds(span));
     }
     locals.erased.sort_unstable();
     locals
 }
 
 fn known_name(expr: &Expression<'_>) -> bool {
-    let expr = expr.without_parentheses();
-    let Expression::ConditionalExpression(choice) = expr else {
-        return matches!(expr, Expression::UnaryExpression(op) if op.operator.is_typeof());
-    };
-    let allowed = |arm: &Expression<'_>| {
-        matches!(arm.without_parentheses(), Expression::StringLiteral(s)
-            if s.value.as_str().is_some_and(|n| !super::restricted_member(n) && !locale_method(n)))
-    };
-    allowed(&choice.consequent) && allowed(&choice.alternate)
+    match expr.get_inner_expression() {
+        Expression::UnaryExpression(op) => op.operator.is_typeof(),
+        Expression::ConditionalExpression(c) => [&c.consequent, &c.alternate].iter().all(|arm| {
+            matches!(arm.get_inner_expression(), Expression::StringLiteral(s)
+                if s.value.as_str().is_some_and(|n| !super::restricted_member(n) && !locale_method(n)))
+        }),
+        _ => false,
+    }
 }
 
 fn locale_call(name: &str) -> bool {
