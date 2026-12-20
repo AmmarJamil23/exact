@@ -135,8 +135,7 @@ impl SumTree {
             self.head + self.len
         };
         self.set_raw(raw, row.height, false)?;
-        let packed = self.pack_epoch(row.measured_epoch);
-        self.set_epoch_raw(raw, packed);
+        self.set_epoch_raw(raw, self.pack_epoch(row.measured_epoch));
         self.zeros += usize::from(row.height == 0.0);
         if front {
             self.head = raw;
@@ -148,16 +147,21 @@ impl SumTree {
     fn pop(&mut self, front: bool) {
         self.len -= 1;
         let raw = if front {
-            let first = self.head;
             self.head += 1;
-            first
+            self.head - 1
         } else {
             self.head + self.len
         };
         let was_zero = self.sums[self.base + raw] == 0.0;
-        self.set_raw(raw, 0.0, false).expect("zero fits");
+        if !was_zero {
+            self.set_raw(raw, 0.0, false).expect("zero fits");
+        }
         self.set_epoch_raw(raw, u32::MAX);
         self.zeros -= usize::from(was_zero);
+    }
+
+    fn shrinkable(&self) -> bool {
+        (self.base > 64 && self.len * 4 < self.base) || (self.len == 0 && self.base > 16)
     }
 
     fn rebuild(&mut self) {
@@ -185,11 +189,10 @@ impl SumTree {
                 // Keep the usual all-positive window lookup O(log N).
                 ranges.push(band.clone());
             } else {
-                let raw_band = (band.start + self.head)..(band.end + self.head);
-                self.collect_positive(1, 0..self.base, &raw_band, &mut ranges);
+                let raw = (band.start + self.head)..(band.end + self.head);
+                self.collect_positive(1, 0..self.base, &raw, &mut ranges);
                 for r in &mut ranges {
-                    r.start -= self.head;
-                    r.end -= self.head;
+                    (r.start, r.end) = (r.start - self.head, r.end - self.head);
                 }
             }
         }
@@ -226,17 +229,19 @@ impl SumTree {
     }
 
     fn set_raw(&mut self, raw: usize, height: f64, track_zeros: bool) -> Result<(), IndexError> {
-        // Check the new root before publishing any writes; overflow is atomic.
         let mut node = self.base + raw;
-        let mut sum = height;
-        while node > 1 {
-            sum += self.sums[node ^ 1];
-            node /= 2;
+        if !(self.sums[1] + height < f64::MAX * 0.5) {
+            // Check the new root before publishing any writes; overflow is atomic.
+            let mut probe = node;
+            let mut sum = height;
+            while probe > 1 {
+                sum += self.sums[probe ^ 1];
+                probe /= 2;
+            }
+            if !sum.is_finite() {
+                return Err(IndexError::ExtentOverflow);
+            }
         }
-        if !sum.is_finite() {
-            return Err(IndexError::ExtentOverflow);
-        }
-        let mut node = self.base + raw;
         if track_zeros {
             self.zeros =
                 self.zeros - usize::from(self.sums[node] == 0.0) + usize::from(height == 0.0);
@@ -250,14 +255,14 @@ impl SumTree {
     }
 
     fn prefix(&self, end: usize) -> f64 {
+        if end == 0 {
+            return 0.0;
+        }
         if end == self.len {
             return self.total();
         }
-        let mut node = 1;
-        let mut span = self.base;
-        let mut remaining = self.head + end;
-        let mut before = 0.0;
-        let mut after = self.total();
+        let (mut node, mut span, mut remaining, mut before, mut after) =
+            (1, self.base, self.head + end, 0.0, self.total());
         while node < self.base {
             span /= 2;
             let middle = self.split(node, before, after);
@@ -298,19 +303,11 @@ impl SumTree {
         if self.len == 0 || self.total() == 0.0 {
             return None;
         }
-        let contains = |bottom: f64| {
-            if inclusive {
-                bottom >= offset
-            } else {
-                bottom > offset
-            }
-        };
+        let contains = |b: f64| if inclusive { b >= offset } else { b > offset };
         if !contains(self.total()) {
             return None;
         }
-        let mut node = 1;
-        let mut before = 0.0;
-        let mut after = self.total();
+        let (mut node, mut before, mut after) = (1, 0.0, self.total());
         while node < self.base {
             let bottom = self.split(node, before, after);
             node *= 2;
