@@ -136,6 +136,11 @@ Without one of the two, a reviewer refuses the change.
   and defer engine admission until an operation needs it. This covers
   interactive sessions only.
 
+- **Authored web tests** (LLP 1172.025.000 §1.1). The beta waiver granted
+  under the owner's delegation on 2026-12-20 awaits ratification. It covers
+  `exact test web` on an isolated development publication with a launch URL,
+  plain taps by test ID, whole-value typing, Back and exact text assertions.
+
 - **Declared HTTP refusal codes** (LLP 1172.000 E16). The panel granted
   this beta waiver and renewed it on 2026-12-20, pending owner ratification.
   A source can name one fallback field after `reason`. An `api` can set the

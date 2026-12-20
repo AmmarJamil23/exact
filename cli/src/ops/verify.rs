@@ -1,10 +1,27 @@
-//! Hostless replay commands use the same positional host names as the CLI parser.
+//! Authored tests and hostless counterexample replays.
 use exact_diag::Applicability;
 use exact_op::{Outcome, Request};
 use serde_json::Value;
 
 pub fn test(request: &Request) -> Outcome {
-    exact_session::cli::test_with_builder(request, crate::APP_BUILDER)
+    if request.host != Some("web") {
+        return exact_session::cli::test_with_builder(request, crate::APP_BUILDER);
+    }
+    // A refused case must not need a browser or fetch its tools.
+    let parts = std::sync::OnceLock::new();
+    let launch = std::sync::Arc::new(move |app: &std::path::Path, dir: &std::path::Path| {
+        if let Some(root) = std::env::var_os("EXACT_TOOLCHAIN_ROOT") {
+            let install =
+                || crate::install_parts(root.as_ref(), exact_toolchain::Use::Browser, app);
+            parts
+                .get_or_init(install)
+                .as_ref()
+                .map_err(ToString::to_string)?;
+        }
+        Ok(Box::new(exact_session_web::Web::launch_at(app, dir)?) as _)
+    });
+    let hosts = exact_session::Hosts::default().carrier("web", launch);
+    exact_session::cli::web_test(request, hosts)
 }
 
 pub fn verify(request: &Request) -> Outcome {

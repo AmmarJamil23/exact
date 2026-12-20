@@ -1907,11 +1907,12 @@ refused = '{"type":"object","required":["checkpoint"],"additionalProperties":fal
 
 [[operation]]
 verb = "test"
-summary = "Run authored Contract tests in fresh hostless sessions."
-description = "Uses app.test.contract by default. Reports failures, injected replies, checkpoints and why a test could not run."
+summary = "Run Contract tests in fresh sessions."
+description = "Defaults to app.test.contract. Reports failures, replies, checkpoints and refusals."
 handler = "crate::ops::verify::test"
 target = { name = "file", required = false, help = "Test file or standalone component file." }
-hosts = []
+hosts = ["web"]
+without_host = "runs hostless"
 side_effects = ["writes-files", "spawns"]
 progress = "none"
 cancellation = "instant"

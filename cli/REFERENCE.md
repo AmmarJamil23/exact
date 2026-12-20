@@ -49,7 +49,7 @@ Verbs:
   checkpoint       Read the session checkpoint.
   leases           List machine leases across sessions and worktrees.
   handles          List this session's long work and its verdicts.
-  test             Run authored Contract tests in fresh hostless sessions.
+  test             Run Contract tests in fresh sessions.
   verify           Check hostless app facts and print a receipt.
   update           Move the app's toolchain pin to the qualified release.
   dev              Preview the app with live reload and platform shortcuts.
@@ -4450,13 +4450,13 @@ Its result, when it passes:
 ### `test`
 
 ```text
-exact test: Run authored Contract tests in fresh hostless sessions.
+exact test: Run Contract tests in fresh sessions.
 
-Usage: exact test [file]
+Usage: exact test [host] [file]
 
-Uses app.test.contract by default. Reports failures, injected replies, checkpoints and why a test could not run.
+Defaults to app.test.contract. Reports failures, replies, checkpoints and refusals.
 
-Hosts: none; it takes no host.
+Hosts: web; optional (with none, runs hostless).
 Target: <file>, optional. Test file or standalone component file.
 Global flags: --json, --strict, --help.
 Side effects: writes-files, spawns.

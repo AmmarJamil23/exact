@@ -30,9 +30,43 @@ use std::time::Instant;
 
 use exact_diag::{ids, Applicability, Diagnostic, Fix};
 use exact_op::{Envelope, Outcome, Receipt};
+use exact_toolchain::Use;
 use serde_json::Value;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub fn install_parts(root: &Path, usage: Use, app: &Path) -> exact_toolchain::Result<()> {
+    let core = exact_toolchain::manifest(root).map_err(|error| {
+        let path = root.join("manifest.json");
+        let fix = "For a source build, unset EXACT_TOOLCHAIN_ROOT.";
+        let message = format!("Cannot use {} ({}). {fix}", path.display(), error.reason);
+        exact_toolchain::Refusal::new("toolchain.invalid-root", message)
+    })?;
+    #[cfg(unix)]
+    if usage == Use::Browser {
+        let unset = "set CHROME to an installed Chrome or Chromium executable";
+        let missing = |why: &str| exact_toolchain::Refusal::new("toolchain.browser-missing", why);
+        let chrome = std::env::var_os("CHROME").ok_or_else(|| missing(unset))?;
+        use std::os::unix::fs::PermissionsExt;
+        let chrome = Path::new(&chrome);
+        let executable = |path: &Path| {
+            path.metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        };
+        let found = if chrome.components().count() > 1 {
+            executable(chrome)
+        } else {
+            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                .any(|dir| executable(&dir.join(chrome)))
+        };
+        if !found {
+            let none = "CHROME names no executable; set it to an installed Chrome or Chromium";
+            return Err(missing(none));
+        }
+    }
+    exact_toolchain::install_core_parts(root, &core, usage, app)?;
+    Ok(())
+}
 
 #[cfg(unix)]
 pub const APP_BUILDER: exact_session::cli::AppBuilder = exact_session::cli::AppBuilder {

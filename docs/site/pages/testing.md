@@ -253,6 +253,30 @@ error[verify.false] finding: A fact the app does not hold
 
 Add `--json` for each test's inputs, failures, injected replies and checkpoint. The [command reference](../../@main/cli/REFERENCE.md#test) has the full result schema.
 
+### Run a file in a browser
+
+Run `exact test web screen.test.contract` to test the web development build in Chrome or Chromium. Make sure Bun is on your path and set `CHROME` to the browser executable. Omit the file to run `app.test.contract`. Plain `exact test FILE` stays hostless. To name a directory called `web`, write `exact test ./web`.
+
+Each test gets a fresh publication and browser context. It leaves any interactive session alone. An unqualified test and a test that lists `web` both run in the browser.
+
+```contract-test
+test "Add one in the browser" on web
+  tap "increment"
+  expect text "count" == "2"
+```
+
+The browser opens `/` by default and supports the following steps.
+
+| Step | What the browser does |
+| --- | --- |
+| `at "/notes/1"` | Opens this URL at launch. Put it first. |
+| `tap "id"` | Presses the center of a control by test ID. |
+| `type "id" "text"` | Replaces the field’s whole value. |
+| `back` | Traverses browser history. The step fails if there is no previous page from this app. |
+| `expect text "id" == "…"` | Joins the mounted target’s text in order and compares it exactly. A missing target fails even for `""`. |
+
+Every other step makes the case `unknown`, including point or modified taps, drags, keys, appends, clock and data steps, fixture replies, reloads and other assertions. A test limited to other hosts is also `unknown`. Exact checks the whole case before opening a browser for it. The first unsupported step appears with its file, line and column in `verify.incomplete`. Failed and unknown cases both give exit status 1.
+
 ## Walk the app with exact verify
 
 `exact verify` opens the app at every route its walk reaches, presses each control, scrolls each list and goes Back. In separate runs it fails each request, and delivers replies late, twice and out of order. It prints one claim for each fact:

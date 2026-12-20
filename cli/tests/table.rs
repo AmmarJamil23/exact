@@ -20,6 +20,9 @@ mod support;
 mod updates;
 #[path = "table/vectors.rs"]
 mod vectors;
+#[cfg(unix)]
+#[path = "table/web_tests.rs"]
+mod web_tests;
 
 use exact_cli::table::{BUDGET, OPERATIONS};
 use exact_op::{Envelope, Verdict};

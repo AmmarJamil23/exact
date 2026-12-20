@@ -1175,6 +1175,10 @@ impl Running {
                 .get(name)?
                 .styled(app.as_deref(), record, None, None, None);
         }
+        host_said(self.drive(name, record)?)
+    }
+
+    pub(crate) fn drive(&mut self, name: &str, record: Record) -> Result<Answer, Refused> {
         let held = self.get(name)?;
         let mut read = None;
         let answer = match record {
@@ -1205,7 +1209,7 @@ impl Running {
             Ok(answer)
         });
         self.sent += 1;
-        host_said(answer.map_err(malformed)?)
+        answer.map_err(|message| Refused::new(Code::Malformed, message))
     }
 
     /// Relaunch the named host and replay its journal to checkpoint `id`; refused when the

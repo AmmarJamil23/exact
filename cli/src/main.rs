@@ -52,13 +52,6 @@ fn parts() -> exact_toolchain::Result<()> {
                 && (r.verb != "build" || !r.flag("plan"))
                 && r.cwd.join("app.contract").is_file()
         });
-    let root = std::path::Path::new(&root);
-    let core = exact_toolchain::manifest(root).map_err(|error| {
-        let path = root.join("manifest.json");
-        let fix = "For a source build, unset EXACT_TOOLCHAIN_ROOT.";
-        let message = format!("Cannot use {} ({}). {fix}", path.display(), error.reason);
-        exact_toolchain::Refusal::new("toolchain.invalid-root", message)
-    })?;
     // A bootstrap that names no app launched this command in its app: the command's own
     // directory is the one a part is separated from and whose record admits a complete one
     // (a command that opens nothing asks for no part, and its app is not read).
@@ -75,29 +68,7 @@ fn parts() -> exact_toolchain::Result<()> {
     } else {
         Use::Hostless
     };
-    #[cfg(unix)]
-    if usage == Use::Browser {
-        let unset = "set CHROME to an installed Chrome or Chromium executable";
-        let missing = |why: &str| exact_toolchain::Refusal::new("toolchain.browser-missing", why);
-        let chrome = std::env::var_os("CHROME").ok_or_else(|| missing(unset))?;
-        use std::os::unix::fs::PermissionsExt;
-        let candidates = if std::path::Path::new(&chrome).components().count() > 1 {
-            vec![std::path::PathBuf::from(&chrome)]
-        } else {
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                .map(|p| p.join(&chrome))
-                .collect()
-        };
-        if !candidates.iter().any(|p| {
-            p.metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        }) {
-            let none = "CHROME names no executable; set it to an installed Chrome or Chromium";
-            return Err(missing(none));
-        }
-    }
-    exact_toolchain::install_core_parts(root, &core, usage, &own.unwrap_or_default())?;
-    Ok(())
+    exact_cli::install_parts(root.as_ref(), usage, &own.unwrap_or_default())
 }
 
 fn refused(error: exact_toolchain::Refusal) -> i32 {
