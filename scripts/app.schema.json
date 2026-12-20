@@ -69,12 +69,12 @@
           "additionalProperties": {"type": "array", "items": {"$ref": "#/$defs/hatchPlatform"}}}
       ] },
     "implementations": {
-      "description": "The implementation each module interface binds on a target (LLP 1133.001 D4), where the build cannot choose alone: {\"@exact/geolocation\": {\"web\": \"@fast/geolocation-web\"}}. Unnamed, a target binds the app's one direct dependency that implements the interface there, else the one the interface carries; two such dependencies are bake-implementation-ambiguous.",
+      "description": "Set a target to a provider package name or null to leave the module unbound there (LLP 1133.001 D4). Omit the target to use the app's single direct provider or the one the interface carries.",
       "type": "object",
       "additionalProperties": {
         "type": "object",
         "propertyNames": { "enum": ["ios", "tvos", "macos", "web", "linux", "windows", "android"] },
-        "additionalProperties": { "type": "string" }
+        "additionalProperties": { "type": ["string", "null"], "minLength": 1 }
       }
     },
     "development": {

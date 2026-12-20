@@ -230,7 +230,11 @@ fn implementation_for(
         Some((file.parent()?.to_path_buf(), read(&file)?))
     };
     let manifest = read_app_manifest(app_root)?;
-    if let Some(named) = manifest["implementations"][name][target].as_str() {
+    let choice = manifest["implementations"][name].get(target);
+    if choice == Some(&Value::Null) {
+        return Ok(None);
+    }
+    if let Some(named) = choice.and_then(Value::as_str) {
         return match at(named) {
             Some((dir, json)) if covers(&json) => Ok(Some((named.to_owned(), dir, json))),
             found => Err(format!(
@@ -564,20 +568,21 @@ mod tests {
             r#"{"name":"@fixture/swatch-android","exports":"./exact.json"}"#,
         )
         .unwrap();
-        std::fs::write(
-            direct.join("exact.json"),
-            serde_json::json!({
+        let write_provider = |fragment: Value| {
+            let provider = serde_json::json!({
                 "kind": "implementation",
                 "implements": "@fixture/swatch",
                 "platform": "android",
                 "targets": ["android"],
                 "sources": { "kotlin": ["."] },
                 "class": "fixture.SwatchModule",
-                "manifest": { "permissions": ["android.permission.ACCESS_NETWORK_STATE"] }
-            })
-            .to_string(),
-        )
-        .unwrap();
+                "manifest": fragment
+            });
+            std::fs::write(direct.join("exact.json"), provider.to_string()).unwrap();
+        };
+        write_provider(
+            serde_json::json!({"permissions": ["android.permission.ACCESS_NETWORK_STATE"]}),
+        );
         std::fs::write(
             tree.join("package.json"),
             r#"{"dependencies":{"@fixture/swatch":"1.0.0","@fixture/swatch-android":"1.0.0"}}"#,
@@ -592,39 +597,23 @@ mod tests {
         );
         assert_eq!(found.files.len(), 1);
 
-        // Non-object manifest fragment fails loudly.
+        let manifest = tree.join("app.json");
         std::fs::write(
-            direct.join("exact.json"),
-            serde_json::json!({
-                "kind": "implementation",
-                "implements": "@fixture/swatch",
-                "platform": "android",
-                "targets": ["android"],
-                "sources": { "kotlin": ["."] },
-                "class": "fixture.SwatchModule",
-                "manifest": "bad"
-            })
-            .to_string(),
+            &manifest,
+            r#"{"implementations":{"@fixture/swatch":{"android":null}}}"#,
         )
         .unwrap();
-        assert!(android_manifest_permissions(&tree, &plan).is_err());
+        let omitted = android_manifest_permissions(&tree, &plan).unwrap();
+        assert!(omitted.permissions.is_empty() && omitted.files.is_empty());
+        std::fs::remove_file(manifest).unwrap();
 
-        // Empty permission name fails loudly.
-        std::fs::write(
-            direct.join("exact.json"),
-            serde_json::json!({
-                "kind": "implementation",
-                "implements": "@fixture/swatch",
-                "platform": "android",
-                "targets": ["android"],
-                "sources": { "kotlin": ["."] },
-                "class": "fixture.SwatchModule",
-                "manifest": { "permissions": [""] }
-            })
-            .to_string(),
-        )
-        .unwrap();
-        assert!(android_manifest_permissions(&tree, &plan).is_err());
+        for invalid in [
+            serde_json::json!("bad"),
+            serde_json::json!({"permissions": [""]}),
+        ] {
+            write_provider(invalid);
+            assert!(android_manifest_permissions(&tree, &plan).is_err());
+        }
 
         std::fs::remove_dir_all(&tree).unwrap();
     }

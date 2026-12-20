@@ -41,6 +41,17 @@ in `app.contract`, or `import` in `app.ts`. When a module needs the person's
 permission, the command also prints the grant to add to `app.ts`. The
 [permissions recipe](recipes/permissions.md) shows that flow.
 
+To choose a provider for one host, set `implementations` in `app.json`.
+Use the provider's package name, or `null` to leave it out. For example,
+`"implementations": {"@exact/maps": {"android": null}}` leaves the Maps
+SDK and its key out of the Android build. Other hosts keep their providers.
+Omitting a host selects the app's single direct provider there, or the one
+the interface carries. Name one if two direct dependencies provide it.
+
+Keep calls and views off the excluded host. A runtime condition such as
+`if page.platform != "android"` can guard `exact-map`, but cannot remove a
+dependency from a build. Rebuild the app after changing providers.
+
 Android's `CAMERA` and `RECORD_AUDIO` need more than their grant lines
 (`device.camera`, `device.microphone`): the build declares each only when the
 app also calls a name that opens the device in the app, `getUserMedia` for
