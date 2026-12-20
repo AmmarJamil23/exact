@@ -351,6 +351,10 @@ fn initialized_at(semantic: &Semantic<'_>, id: NodeId) -> Option<(ScopeId, u32)>
             CallExpression(call) if !call.optional => {}
             ComputedMemberExpression(m) if !m.optional => {}
             StaticMemberExpression(m) if !m.optional => {}
+            IfStatement(s) if end <= s.test.span().end => {}
+            WhileStatement(s) if end <= s.test.span().end => {}
+            ConditionalExpression(c) if end <= c.test.span().end => {}
+            LogicalExpression(e) if end <= e.left.span().end => {}
             AssignmentExpression(a) if !a.operator.is_logical() || end <= a.left.span().end => {}
             ForStatement(stmt) if end <= stmt.init.as_ref()?.span().end => {
                 let scope = match nodes.parent_kind(parent.id()) {
@@ -455,17 +459,17 @@ fn key_references(semantic: &Semantic<'_>) -> (HashSet<ReferenceId>, HashSet<Ref
             continue;
         }
         let mut starts = HashMap::new();
-        if initialized && kind.is_var() {
-            if let Some((block, start)) = initialized_at(semantic, decl.id()) {
-                starts.insert(block, start);
+        let mut record_start = |id| {
+            if let Some((block, start)) = initialized_at(semantic, id) {
+                let first = starts.entry(block).or_insert(start);
+                *first = (*first).min(start);
             }
+        };
+        if initialized && kind.is_var() {
+            record_start(decl.id());
         } else if kind == Let && scopes.scope_flags(scope).is_function() {
             for r in writes() {
-                if let Some((block, start)) = initialized_at(semantic, nodes.parent_id(r.node_id()))
-                {
-                    let first = starts.entry(block).or_insert(start);
-                    *first = (*first).min(start);
-                }
+                record_start(nodes.parent_id(r.node_id()));
             }
         }
         if starts.is_empty() {
