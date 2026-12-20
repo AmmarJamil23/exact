@@ -12,9 +12,15 @@ jobs:
     timeout-minutes: 175
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: 2
       matrix:
-        app: [local, account]
+        include:
+          - {app: account, arm: both}
+          - {app: local, arm: defaults}
+          - {app: account, arm: stock}
+          - {app: local, arm: stock}
+          - {app: account, arm: recovery}
+          - {app: account, arm: defaults}
     defaults:
       run:
         shell: bash
@@ -56,47 +62,17 @@ jobs:
             xcodebuild -version
             xcodebuild -showsdks
           } >"$RUNNER_TEMP/results/machine.txt"
-      - name: Build against selected
-        id: selected
+      - name: Build against ${{ matrix.arm }}
+        id: build
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: python3 "$RUNNER_TEMP/recipe/build.py" "${{ matrix.app }}" selected
-      - name: Keep selected apps and receipts
-        if: ${{ !cancelled() && steps.selected.outcome != 'skipped' }}
+        run: python3 "$RUNNER_TEMP/recipe/build.py" "${{ matrix.app }}" ${{ matrix.arm }}
+      - name: Keep ${{ matrix.arm }} apps and receipts
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ matrix.app }}-notes-selected
+          name: ${{ matrix.app }}-notes-${{ matrix.arm }}
           path: |
-            ${{ runner.temp }}/results/selected
-            ${{ runner.temp }}/results/machine.txt
-            ${{ runner.temp }}/results/recipe.txt
-          retention-days: 5
-          if-no-files-found: error
-      - name: Build against builder
-        id: builder
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: python3 "$RUNNER_TEMP/recipe/build.py" "${{ matrix.app }}" builder
-      - name: Keep builder apps and receipts
-        if: ${{ !cancelled() && steps.builder.outcome != 'skipped' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ${{ matrix.app }}-notes-builder
-          path: |
-            ${{ runner.temp }}/results/builder
-            ${{ runner.temp }}/results/machine.txt
-            ${{ runner.temp }}/results/recipe.txt
-          retention-days: 5
-          if-no-files-found: error
-      - name: Build against main
-        id: main
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: python3 "$RUNNER_TEMP/recipe/build.py" "${{ matrix.app }}" main
-      - name: Keep main apps and receipts
-        if: ${{ !cancelled() && steps.main.outcome != 'skipped' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ${{ matrix.app }}-notes-main
-          path: |
-            ${{ runner.temp }}/results/main
+            ${{ runner.temp }}/results/${{ matrix.arm }}
             ${{ runner.temp }}/results/machine.txt
             ${{ runner.temp }}/results/recipe.txt
           retention-days: 5

@@ -58,8 +58,11 @@ def build_driver(d):
         helper.unlink()
     clean()
     events = map(json.loads, messages.read_bytes().splitlines())
-    executable, = {Path(r["executable"]) for r in events if r["reason"] == "compiler-artifact"
-                   and r["target"]["name"] == EXAMPLE and r["executable"]}
+    units = [r for r in events if r["reason"] == "compiler-artifact"]
+    write(d/"compiled.json", [[r["package_id"],r["target"]["name"],r["fresh"]] for r in units])
+    assert units and all(not r["fresh"] for r in units)
+    executable, = {Path(r["executable"]) for r in units
+                   if r["target"]["name"] == EXAMPLE and r["executable"]}
     write(d / "helper.json", dict(source=sha(HERE / "measure.rs"), binary=sha(executable)))
     return executable
 
@@ -84,7 +87,7 @@ def example(original, case):
         return once(original, fields, declaration)
     suffix = {"new-field": " = 3", "changed-default": " = 7", "required-field": ""}[case]
     source = once(original, fields, fields + f"\n  priority: number{suffix},")
-    source = once(source, "text n.title\n", "text `${n.title} · ${n.priority}`\n")
+    source = once(source, "text n.title", "text `${n.title} · ${n.priority}`")
     if case == "required-field":
         for verb in ("add", "put"):
             make = f"notes.{verb}(Note("
@@ -133,18 +136,17 @@ def measure(product, out):
 
 
 def pairs(suite, arm):
-    if arm == "selected":
-        for key in ("key", "title"):
-            yield suite, key, "plan-only"
-        yield suite, "defaults", "release"
     yield suite, "plain", "release"
+    yield suite, "required-field", "release"
     if suite == "local":
         yield "hello", "plain", "release"
-        if arm == "selected":
-            for case in ("new-field", "required-field", "changed-default"):
-                yield suite, case, "release"
-    elif arm == "selected":
-        yield suite, "defaults", "development"
+    if arm in {"defaults", "both"}:
+        for key in ("key", "title"):
+            yield suite, key, "plan-only"
+        for case in ("defaults", "new-field", "changed-default"):
+            yield suite, case, "release"
+        if suite == "account":
+            yield suite, "defaults", "development"
 
 
 def main(suite, arm):
@@ -159,6 +161,9 @@ def main(suite, arm):
     write(d / "revision.json", dict(revision=revision, tree=tree))
     sp.run(["bun", "install", "--frozen-lockfile"], check=True)
     sp.run(["cargo", "fetch", "--locked"], check=True)
+    target = ROOT / "target"
+    assert not target.exists()
+    os.environ["CARGO_TARGET_DIR"] = str(target)
     driver = build_driver(d)
     failures = {}
     for app, case, mode in pairs(suite, arm):
@@ -191,13 +196,8 @@ def main(suite, arm):
                     if mode == "plan-only":
                         continue
                     reply = invoke(log, mode, receipt)
-            if app == "local" and arm == "main":
-                refusal = ("origin qualification needs the shown or inputs Rust archive, "
-                           "but this plan selects rust-native/shown")
-                assert reply == {"refusal": refusal}, reply
-            else:
-                assert "product" in reply, reply
-                measure(reply["product"], out)
+            assert "product" in reply, reply
+            measure(reply["product"], out)
         except Exception as error:
             failures[out.name] = repr(error)
         finally:

@@ -1,14 +1,18 @@
 {
-  "main": [
-    "ddebe9cf638356db510d617293aa036adf70ffd3",
-    "74593be7a5b9d2973cb0b1c89a092319d0d85f7b"
+  "stock": [
+    "fbe1bb06fa92f03f7ac157ddaf05d36631901ad5",
+    "07e8940cdc0986f2a4857f124841a4d5737a7a3e"
   ],
-  "builder": [
-    "6706d9aaa8afcc6d24ff104a6f342dd07bcbeece",
-    "82bae161b6d9a6db7be37a9cc44da50bbb3603b8"
+  "defaults": [
+    "42bdb920ba5d7181d503732eb973544e0909c098",
+    "489773c613c52ec8ce34852fed4791406a323a97"
   ],
-  "selected": [
-    "7dfa20c2bcf87484f8e04f86d71ef2610ecbae1c",
-    "c6396a5e7ee368eb1b63bc7e133b3125800cd173"
+  "recovery": [
+    "4d2353d1688479bbdfc42c203c8eaf60f8274a58",
+    "92181bf34fae65cfe8766a525cb5f21841c5d108"
+  ],
+  "both": [
+    "931ecdf7872740a83562532a695bd966d4d57fe8",
+    "116c1b89939ac3c16709f4fa027065a15e9a7d9d"
   ]
 }
