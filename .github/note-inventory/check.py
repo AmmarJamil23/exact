@@ -3,8 +3,12 @@ from pathlib import Path
 from contextlib import contextmanager
 import hashlib, json, os, re, shutil, subprocess as sp, sys, time
 
-PINS = {"stock": "ddebe9cf638356db510d617293aa036adf70ffd3 74593be7a5b9d2973cb0b1c89a092319d0d85f7b",
-        "defaults": "7dfa20c2bcf87484f8e04f86d71ef2610ecbae1c c6396a5e7ee368eb1b63bc7e133b3125800cd173"}
+PINS = {
+    "stock": "52ab1e1d5b44551a8d161a95d0cb67b918c8a303 f3f80e3f824c8597c4d9fe746f615c82c4cc853b",
+    "defaults": "62498ecb7e0c457bc88d87397554c2fc065db691 a13ec2b6186d97ed0b65388b7054372d068b2ae6"
+}
+ORIGINAL = "2397b55c33eb2cefc5267d9db2174c81aa0b9c63"
+BY_TOTAL = "b6e2f1332adee35d6da63629ad055e55545e27dd"
 MODES = {
     "plain": "",
     "native": "--cfg exact_native",
@@ -101,7 +105,37 @@ class Trial:
             with edit(ledger,poison):
                 assert not self.test("wrong-count","census differs at line 1;")
         clean(self.pin)
+        if series=="plain":
+            self.seed_player()
+            clean(self.pin)
         return dict(unchanged=matches,apps=int(count),sha256=sha(fresh))
+
+    def seed_player(self):
+        tests=Path("engine/core-plan/tests")
+        def source(rev):
+            return sp.check_output(["git","show",f"{rev}:{tests}/census/audit.rs"])
+        test=Path(__file__).with_name("player.rs")
+        code={
+            tests/"player_probe.rs":test.read_bytes(),
+            tests/"census/original.rs":source(ORIGINAL),
+            tests/"census/by_total.rs":source(BY_TOTAL),
+        }
+        staged={}
+        try:
+            for path,data in code.items():
+                with path.open("xb") as f:
+                    f.write(data)
+                    staged[path]=data
+            rc,log=self.run("player","cargo","test","--locked","--offline","-p","exact-core-plan",
+                            "--test","player_probe","--","--nocapture")
+            assert rc==0 and "test result: ok. 1 passed; 0 failed; 0 ignored;" in log
+            lines=[s for s in log.splitlines() if s.startswith(("Player has","Caught "))]
+            assert len(lines)==9
+            write(self.out/"player.json",dict(test=sha(test),checks=lines))
+        finally:
+            for path,data in staged.items():
+                assert path.read_bytes()==data
+                path.unlink()
 
     def web(self):
         self.compile(*WEB)
