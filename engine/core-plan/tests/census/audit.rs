@@ -1,6 +1,7 @@
-//! Two independent counts: the encoded table directory and the runner's VM decoder.
+//! Check admission counts against the encoded table directory, decoded rows and VM instructions.
 use exact_core_plan::Counts;
 use exact_plan::{bytes::Reader, BindingKind, Plan, Stdlib};
+use exact_schema::{NodeType, PropId, StyleId};
 use serde_json::Value;
 
 fn width(codec: &str) -> usize {
@@ -58,22 +59,15 @@ pub fn check(p: &Plan, bytes: &[u8], usage: &Counts, schema: &Value) {
     }
     let tables = schema["tables"].as_array().unwrap();
     let table_count = r.u8().unwrap() as usize;
-    let mut counts = vec![0usize; tables.len()];
+    let mut decoded = Counts::new();
     let mut dir = Vec::with_capacity(table_count);
     for _ in 0..table_count {
         let entry = r.u32().unwrap();
         let id = (entry >> 24) as usize;
-        let count = (entry & exact_plan::MAX_TABLE_ROWS) as usize;
-        counts[id] = count;
-        dir.push((id, count));
-    }
-    for (id, t) in tables.iter().enumerate() {
-        let name = t["name"].as_str().unwrap();
-        assert_eq!(
-            usage.get(&format!("table.{name}")).copied().unwrap_or(0),
-            counts[id],
-            "{name}"
-        );
+        let n = (entry & exact_plan::MAX_TABLE_ROWS) as usize;
+        let name = tables[id]["name"].as_str().unwrap();
+        assert!(decoded.insert(format!("table.{name}"), n).is_none());
+        dir.push((id, n));
     }
     for (id, n) in dir {
         let row: usize = tables[id]["fields"]
@@ -85,45 +79,44 @@ pub fn check(p: &Plan, bytes: &[u8], usage: &Counts, schema: &Value) {
         r.bytes(n * row).unwrap();
     }
     assert!(r.is_empty());
-    let mut vm = Counts::new();
+
+    let mut count = |key| *decoded.entry(key).or_default() += 1;
+    for row in p.nodes.iter() {
+        let kind = NodeType::from_wire(row.node_type).unwrap();
+        count(format!("node.{}", kind.name()));
+    }
+    for b in p.bindings.iter() {
+        count(match b.kind {
+            BindingKind::Prop => format!("prop.{}", PropId::from_wire(b.id).unwrap().name()),
+            BindingKind::Style => {
+                format!("style.{}", StyleId::from_bit(b.id.into()).unwrap().name())
+            }
+        });
+    }
     p.each_code(&mut |c| {
         for instruction in exact_plan::bytecode::instructions(p.code(c)) {
             let i = instruction.unwrap();
-            *vm.entry(format!("opcode.{:?}", i.op)).or_default() += 1;
+            count(format!("opcode.{:?}", i.op));
             if i.op == exact_plan::Opcode::Call {
                 let f = Stdlib::from_wire(i.args[0] as u8).unwrap();
-                *vm.entry(format!("stdlib.{}", f.name())).or_default() += 1;
+                count(format!("stdlib.{}", f.name()));
             }
         }
     });
-    let reported: Counts = usage
-        .iter()
-        .filter(|(k, _)| k.starts_with("opcode.") || k.starts_with("stdlib."))
-        .map(|(k, v)| (k.clone(), *v))
-        .collect();
-    assert_eq!(vm, reported);
-    let total = |prefix: &str| {
-        usage
-            .iter()
-            .filter(|(k, _)| k.starts_with(prefix))
-            .map(|(_, v)| v)
-            .sum::<usize>()
-    };
-    assert_eq!(total("node."), p.nodes.len());
-    let styles = p
-        .bindings
-        .iter()
-        .filter(|b| b.kind == BindingKind::Style)
-        .count();
-    assert_eq!(total("style."), styles);
-    // Ownership restrictions are separate from the prop's wire identity.
-    assert_eq!(
-        total("prop.")
-            - usage.get("prop.text.non-text-node").copied().unwrap_or(0)
-            - usage
-                .get("prop.imageSource.non-image-node")
-                .copied()
-                .unwrap_or(0),
-        p.bindings.len() - styles
-    );
+
+    let mut reported = usage.clone();
+    reported.retain(|key, _| {
+        matches!(
+            key.split('.').next(),
+            Some("table" | "node" | "prop" | "style" | "opcode" | "stdlib")
+        )
+    });
+
+    // Playback and ownership flags classify rows already counted above.
+    let rows = |key: &str| decoded.get(key).copied().unwrap_or(0);
+    let mut flags = |key| reported.remove(key).unwrap_or(0);
+    assert!(flags("node.Audio") + flags("node.UnsupportedVideo") <= rows("node.Video"));
+    assert!(flags("prop.text.non-text-node") <= rows("prop.text"));
+    assert!(flags("prop.imageSource.non-image-node") <= rows("prop.imageSource"));
+    assert_eq!(reported, decoded);
 }
