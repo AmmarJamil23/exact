@@ -889,7 +889,7 @@ test('the render fetch boundary defers effective credentials before the cache or
   } finally { page?.dispose(); globalThis.fetch = saved; }
 });
 
-test('the Supabase recipe sees sign-out, rotation and Apple linking before the storage event', async () => {
+test('the Supabase recipe reads the current session and retries only a lost refresh reply', async () => {
   const { runInNewContext } = await import('node:vm');
   const { transformSync } = await import('rolldown/utils');
   const guide = await Bun.file(new URL('../../docs/contract-for-agents.md', import.meta.url)).text();
@@ -897,7 +897,12 @@ test('the Supabase recipe sees sign-out, rotation and Apple linking before the s
     .map(block => block.split('\n```')[0]).join('\n').replace(/^import .*$/gm, '').replace(/^export /gm, '');
   const code = transformSync('supabase.ts', source, { define: { 'import.meta.env': '{}' } }).code;
   const requests = [];
-  const fetch = async (_, init) => { requests.push(init.body ? JSON.parse(init.body) : init.headers.Authorization); throw Error('sent'); };
+  let reply;
+  const fetch = async (_, init) => {
+    requests.push(init.body ? JSON.parse(init.body) : init.headers.Authorization);
+    if (reply) return reply();
+    throw Error('sent');
+  };
   const { session, signOut, signInWithApple, supabase, PROJECT } = runInNewContext(code + '\n({ session, signOut, signInWithApple, supabase, PROJECT })', { fetch });
   const kept = token => JSON.stringify({ project: PROJECT, user: { id: 'a', is_anonymous: false }, access_token: token, expires_at: 3600, expires_in: 3600 });
   let local = kept('old'), shared = null;
@@ -915,6 +920,17 @@ test('the Supabase recipe sees sign-out, rotation and Apple linking before the s
   expect([shared, requests.slice(1)]).toEqual([kept('rotated'), []]);
   await signOut(store, 0, 'a');
   expect([shared, requests.slice(1)]).toEqual([null, ['Bearer rotated']]);
+  shared = kept('expired');
+  for (const [status, body] of [[429, 'Slow down'], [502, ''], [200, 'null'], [503, '{"error_code":"session_expired"}']]) {
+    requests.length = 0;
+    reply = () => new Response(body, { status });
+    await expect(session(store, 3600000)).rejects.toMatchObject({ status });
+    expect([requests.length, shared]).toEqual([1, kept('expired')]);
+  }
+  requests.length = 0;
+  reply = () => requests.length === 1 ? Promise.reject(Error('lost')) : Response.json({ error_code: 'session_expired' }, { status: 400 });
+  expect(await session(store, 3600000)).toBeNull();
+  expect([requests.length, shared]).toEqual([2, null]);
 });
 
 test('the web-session recipe selects cookies or native storage at run time', async () => {
