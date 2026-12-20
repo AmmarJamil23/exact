@@ -7,7 +7,7 @@
 use super::sends::{exclusive, forget_where, scoped_facts, Guard};
 use super::{AnalyzeError, Related};
 use contract_syntax::inline::{calls::shown, Expanded};
-use contract_syntax::{BinOp, Component, Expr, File, Span, Stmt};
+use contract_syntax::{BinOp, Component, Expr, File, Span, Stmt, StmtMatchArm};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -145,38 +145,43 @@ impl<'a> Walk<'a> {
                             self.reads(g, guard, written, bound, None, &[], None);
                         }
                     }
-                    let base_written = written.clone();
-                    let mut common_guard = guard.clone();
-                    for (idx, arm) in arms.iter().enumerate() {
-                        let mut arm_guard = guard.clone();
-                        let mut arm_written = if idx == 0 {
-                            std::mem::take(written)
-                        } else {
-                            base_written.clone()
-                        };
-                        let bd = bound.len();
-                        let bnd = self.binders.len();
-                        for b in arm.pattern.bindings().iter().filter(|b| b.as_str() != "_") {
-                            self.binders.push((b.as_str(), arm.span));
-                            bound.push(b.as_str());
-                        }
-                        self.block(&arm.body, &mut arm_guard, &mut arm_written, bound);
-                        bound.truncate(bd);
-                        self.binders.truncate(bnd);
-                        if idx == 0 {
-                            *written = arm_written;
-                            common_guard = arm_guard;
-                        } else {
-                            merge(written, arm_written);
-                            common_guard.retain(|f| arm_guard.contains(f));
-                        }
-                    }
-                    *guard = common_guard;
+                    self.match_arms(arms, guard, written, bound);
                 }
             }
         }
         bound.truncate(depth);
         self.binders.truncate(bind_depth);
+    }
+
+    fn match_arms(
+        &mut self,
+        arms: &'a [StmtMatchArm],
+        guard: &mut Guard,
+        written: &mut Written<'a>,
+        bound: &mut Vec<&'a str>,
+    ) {
+        let Some((first, rest)) = arms.split_first() else {
+            return;
+        };
+        let mut visit = |arm: &'a StmtMatchArm, g: &mut Guard, w: &mut Written<'a>| {
+            let depth = bound.len();
+            let bind_depth = self.binders.len();
+            for b in arm.pattern.bindings().iter().filter(|b| b.as_str() != "_") {
+                self.binders.push((b, arm.span));
+                bound.push(b);
+            }
+            self.block(&arm.body, g, w, bound);
+            bound.truncate(depth);
+            self.binders.truncate(bind_depth);
+        };
+        let initial = (guard.clone(), written.clone());
+        visit(first, guard, written);
+        for arm in rest {
+            let (mut held, mut writes) = initial.clone();
+            visit(arm, &mut held, &mut writes);
+            merge(written, writes);
+            guard.retain(|f| held.contains(f));
+        }
     }
 
     fn assign(
@@ -666,7 +671,13 @@ mod tests {
                 span: Span::point(line as u32 + 10, 1),
             }];
         }
-        let errors = check(&file, &expanded);
+        // Leave room for the compiler driver on a 2 MiB worker.
+        let errors = std::thread::Builder::new()
+            .stack_size(1536 * 1024)
+            .spawn(move || check(&file, &expanded))
+            .unwrap()
+            .join()
+            .unwrap();
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].id, "analyze-read-after-assign");
         assert_eq!(errors[0].related.len(), LIMIT - 1);
