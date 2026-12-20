@@ -105,11 +105,8 @@ impl RouteTargets {
             return;
         };
         if self.seen.is_empty() {
-            let names: BTreeSet<String> = plan
-                .routes
-                .iter()
-                .map(|r| plan.str(r.name).into())
-                .collect();
+            let routes = plan.routes.iter().map(|r| plan.str(r.name).to_owned());
+            let names = BTreeSet::from_iter(routes);
             for (id, row) in plan.regions.iter().enumerate() {
                 if row.kind != RegionKind::When {
                     continue;
@@ -141,8 +138,7 @@ impl RouteTargets {
         }
         let routes = self.possible.get(&id)?;
         match routes.len() {
-            0 => None,
-            1 => routes.first().cloned(),
+            0 | 1 => routes.first().cloned(),
             n if n * 2 <= total => Some(format!(
                 "{GROUP}{}",
                 routes.iter().cloned().collect::<Vec<_>>().join("+")
@@ -152,18 +148,18 @@ impl RouteTargets {
     }
 }
 
-/// The statements reachable from `from`, entering no statement `stop` refuses after the first.
+/// Traverse from the supplied roots without entering other route arms.
 fn reach(
     edges: &[BTreeSet<usize>],
-    from: &[usize],
-    stop: impl Fn(usize) -> bool,
+    from: impl Iterator<Item = usize>,
+    arms: &BTreeSet<usize>,
 ) -> BTreeSet<usize> {
-    let (mut seen, mut pending): (BTreeSet<usize>, Vec<usize>) = (BTreeSet::new(), from.to_vec());
+    let mut seen = BTreeSet::new();
+    let mut pending: Vec<_> = from.collect();
     while let Some(at) = pending.pop() {
-        if !seen.insert(at) {
-            continue;
+        if seen.insert(at) {
+            pending.extend(edges[at].difference(arms));
         }
-        pending.extend(edges[at].iter().filter(|&&to| !stop(to)));
     }
     seen
 }
@@ -249,13 +245,11 @@ pub(super) fn split(
         }
     }
     let arms: BTreeSet<usize> = roots.values().flatten().copied().collect();
-    let entries: Vec<usize> = (0..a.statements.len())
-        .filter(|&i| a.statements[i].names.is_empty())
-        .collect();
-    let base = reach(&edges, &entries, |i| arms.contains(&i));
+    let entries = (0..a.statements.len()).filter(|&i| a.statements[i].names.is_empty());
+    let base = reach(&edges, entries, &arms);
     let reached: BTreeMap<&str, BTreeSet<usize>> = roots
         .iter()
-        .map(|(route, at)| (*route, reach(&edges, at, |i| arms.contains(&i))))
+        .map(|(route, at)| (*route, reach(&edges, at.iter().copied(), &arms)))
         .collect();
     let (mut moved, mut stubs, mut context) = (BTreeSet::new(), BTreeMap::new(), BTreeMap::new());
     'routes: for (route, at) in &roots {
@@ -298,11 +292,9 @@ pub(super) fn split(
                 text.push(';');
             }
         }
-        let names: Vec<&str> = at
-            .iter()
-            .map(|&i| a.statements[i].names[0].as_str())
-            .collect();
-        text.push_str(&format!("return{{{}}}}}", names.join(",")));
+        let names = at.iter().map(|&i| a.statements[i].names[0].as_str());
+        let exports = names.collect::<Vec<_>>().join(",");
+        text.push_str(&format!("return{{{exports}}}}}"));
         parses(&text)?;
         views.insert((*route).into(), text);
         for (name, written) in reads {
