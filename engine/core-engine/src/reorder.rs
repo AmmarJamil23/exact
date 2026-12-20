@@ -173,11 +173,9 @@ fn section_rows<'a>(
     id: &str,
 ) -> Option<Vec<SectionRow<'a>>> {
     let grip = |row| {
-        children(reader, row).find(|&child| {
-            reader.get(child).is_some_and(|r| {
-                owned_text(&r.properties, PropId::ReorderFor).as_deref() == Some(id)
-            })
-        })
+        let child = children(reader, row).next()?;
+        let props = reader.get(child)?.properties;
+        (owned_text(&props, PropId::ReorderFor).as_deref() == Some(id)).then_some(child)
     };
     let cards = children(reader, list)
         .flat_map(|section| children(reader, section))
@@ -204,44 +202,40 @@ pub(super) fn publish_reorder(
     sides: &mut exact_scene::Sides,
 ) {
     use exact_scene::Reorder;
-    collect_reorder(
-        core,
-        reader,
-        numbers,
-        |id| site_of(id).map(|(_, site)| site),
-        |part| {
-            let (record, text) = match part {
-                List {
-                    node,
-                    count,
-                    first_y,
-                    mut id,
-                    group,
-                } => {
-                    let len = u32::try_from(id.len()).unwrap_or(u32::MAX);
-                    id.push_str(&group);
-                    (Reorder::new(node, 0, 0, 0, 0, count, len, first_y), id)
-                }
-                Row {
-                    node,
-                    list,
-                    index,
-                    key,
-                } => (Reorder::new(node, 1, list, node, 0, index, 0, 0.), key),
-                Handle {
-                    node,
-                    list,
-                    row,
-                    disabled,
-                    id,
-                } => (
-                    Reorder::new(node, 2, list, row, u32::from(disabled), 0, 0, 0.),
-                    id,
-                ),
-            };
-            crate::publication::insert(sides, record, text);
-        },
-    );
+    let site = |id| site_of(id).map(|(_, site)| site);
+    let publish = |part, flags| {
+        let (record, text) = match part {
+            List {
+                node,
+                count,
+                first_y,
+                mut id,
+                group,
+            } => {
+                let len = u32::try_from(id.len()).unwrap_or(u32::MAX);
+                id.push_str(&group);
+                (Reorder::new(node, 0, 0, 0, flags, count, len, first_y), id)
+            }
+            Row {
+                node,
+                list,
+                index,
+                key,
+            } => (Reorder::new(node, 1, list, node, flags, index, 0, 0.), key),
+            Handle {
+                node,
+                list,
+                row,
+                disabled,
+                id,
+            } => (
+                Reorder::new(node, 2, list, row, u32::from(disabled), 0, 0, 0.),
+                id,
+            ),
+        };
+        crate::publication::insert(sides, record, text);
+    };
+    collect_reorder(core, reader, numbers, site, publish);
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -273,7 +267,7 @@ pub(super) fn collect_reorder(
     reader: &ReaderProjection,
     numbers: &exact_core::scene_names::NodeNumbers,
     site_of: impl Fn(SlotId) -> Option<exact_core_plan::Site>,
-    mut emit: impl FnMut(ReorderPart),
+    mut publish: impl FnMut(ReorderPart, u32),
 ) {
     let list_site = |slot| site_of(slot).filter(|site| site.node_type == NodeType::List as u8);
     let mut handles = alloc::collections::BTreeMap::<_, Vec<_>>::new();
@@ -312,11 +306,10 @@ pub(super) fn collect_reorder(
 
     let lists = mounted(reader).filter_map(|row| {
         let site = list_site(row.id)?;
-        let id = row
-            .properties
-            .owned(StringProperty::Id)
-            .ok()?
-            .filter(|s| !s.is_empty())?;
+        let id = row.properties.owned(StringProperty::Id).ok()??;
+        if id.is_empty() {
+            return None;
+        }
         let group = owned_text(&row.properties, PropId::ReorderGroup).unwrap_or_default();
         Some((row.id, numbers.held(row.id)?, site, id, group))
     });
@@ -334,6 +327,8 @@ pub(super) fn collect_reorder(
         // An empty destination has no mounted wrapper to supply the release target.
         let empty = (count == 0).then(|| core.scroll_port(slot)).flatten();
         let first_y = empty.map_or(0., |port| port.top + port.padding[0]);
+        let grouped = u32::from(section.is_some());
+        let mut emit = |part| publish(part, grouped);
         emit(List {
             node: list,
             count,

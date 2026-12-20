@@ -46,16 +46,6 @@ fn has_positional_slot(tag: &str) -> bool {
     )
 }
 
-/// Normalize HTML core tag aliases (`a` -> `link`, `img` -> `image`, `div` -> `view`).
-pub(super) fn canonical_html_tag(word: String) -> String {
-    match word.as_str() {
-        "a" => "link".into(),
-        "img" => "image".into(),
-        "div" => "view".into(),
-        _ => word,
-    }
-}
-
 impl Parser<'_> {
     /// Whether the next token is the slashdash `/-` prefix (`LLP 1223.000` D1/D3).
     pub(super) fn at_slashdash(&self) -> bool {
@@ -894,15 +884,19 @@ impl Parser<'_> {
         children: &mut Vec<Node>,
         out: &mut Vec<Node>,
     ) -> R<()> {
-        let word = if word == "a"
-            && !paren_touching
-            && positional.is_empty()
-            && attrs.is_empty()
-            && children.is_empty()
-        {
-            word
+        let bare =
+            !paren_touching && positional.is_empty() && attrs.is_empty() && children.is_empty();
+        let alias = match word.as_str() {
+            "a" if !bare => Some("link"),
+            "img" => Some("image"),
+            "div" => Some("view"),
+            _ => None,
+        };
+        let word = if let Some(tag) = alias {
+            self.names.view_rewrites.push(span);
+            tag.into()
         } else {
-            canonical_html_tag(word)
+            word
         };
         if matches!(word.as_str(), "button" | "link") && positional.len() == 1 {
             if self.view_depth >= 256 {

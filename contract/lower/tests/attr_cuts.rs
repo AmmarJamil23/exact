@@ -424,15 +424,47 @@ fn refused_section(source: &str) {
 }
 
 #[test]
+fn grouped_reorder_requires_literal_elements() {
+    let plain = GROUPED.replace(r#" aria-disabled=(item == "A")"#, "");
+    for start in ["list id=", "section:", "row height=", "box reorderFor"] {
+        let (head, rest) = plain.split_once(start).unwrap();
+        let pad = head.rsplit_once('\n').unwrap().1;
+        let end = rest
+            .match_indices('\n')
+            .find(|(i, _)| !rest[i + 1..].starts_with(&format!("{pad}  ")));
+        let (body, tail) = rest.split_at(end.unwrap().0);
+        let body = format!("{start}{body}").replace(&format!("\n{pad}"), "\n    ");
+        let decl = format!("  fragment handle():\n    {body}\n  view:");
+        refused_section(
+            &format!("{head}handle aria-disabled=true{tail}").replace("  view:", &decl),
+        );
+    }
+    for source in [
+        GROUPED.replace("box reorderFor", "box style=[] reorderFor"),
+        GROUPED.replace("text item", "text item\n              empty"),
+    ] {
+        refused_section(&source);
+    }
+}
+
+#[test]
+fn grouped_reorder_label_requires_a_string() {
+    let source = GROUPED.replace("box reorderFor", "box aria-label=i reorderFor");
+    let e = compile(&source, false).unwrap_err().remove(0);
+    assert_eq!(e.id, "lower-attr-type");
+    assert!(e.message.contains("string"));
+}
+
+#[test]
 fn grouped_reorder_uses_one_plain_loop_with_one_reachable_grip() {
-    let source = GROUPED.replace("  view:", "  action remove(id: string):\n    rows = rows.filter(k => k != id)\n  action hold():\n    rows = [\"a\"]\n  view:");
+    let source = GROUPED.replace("  view:", "  state hidden = false\n  action hide():\n    hidden = true\n  action remove(id: string):\n    rows = rows.filter(k => k != id)\n  action hold():\n    rows = [\"a\"]\n  view:");
     compile(&source, false).unwrap();
     let section = "section:\n          header:";
     let grip = "box reorderFor";
     for (old, new) in [
         ("height=60:", "height=60 delete=remove(item):"),
         ("section:", "section reorderFor=\"items\":"),
-        (grip, "box display=(moved == \"ready\" ? \"flex\" : \"none\") reorderFor"),
+        (grip, "box display=(hidden ? \"none\" : \"flex\") reorderFor"),
         (grip, "box aria-labelledby=`move-${item}` reorderFor"),
         ("height=60:", "height=60 display=(item == \"a\" ? \"none\" : \"flex\"):"),
         (section, "section id=\"items\":\n          header:"),
@@ -442,7 +474,7 @@ fn grouped_reorder_uses_one_plain_loop_with_one_reachable_grip() {
         ("column:", "link href=\"/\":"),
         ("column:", "column role=\"button\":"),
         ("text \"Bottom\"", "text \"Bottom\"\n      box reorderFor=\"items\" width=44 height=44"),
-        ("text \"Bottom\"", "text \"Bottom\"\n      list id=\"other\" listStyle=\"inset-grouped\":\n        section:\n          for v in rows key=v:\n            row:\n              box reorderFor=\"other\" width=44 height=44\n              text v"),
+        ("text \"Bottom\"", "text \"Bottom\"\n      list id=\"other\" height=120 listStyle=\"inset-grouped\":\n        section:\n          for v in rows key=v:\n            row:\n              box reorderFor=\"other\" width=44 height=44\n              text v"),
         ("aria-disabled=(item == \"A\")\n              text item", "aria-disabled=(item == \"A\"):\n                text `Move ${item}`\n              text \"\""),
         ("row:\n            text \"Bottom\"", "section:\n            row:\n              text \"Bottom\""),
         ("height=60:", "height=60 role=\"button\":"),
@@ -450,6 +482,7 @@ fn grouped_reorder_uses_one_plain_loop_with_one_reachable_grip() {
         ("height=60:", "height=60 class=Hidden:"),
         (grip, "link href=\"/\" reorderFor"),
         (grip, "box press=hold reorderFor"),
+        (r#"aria-disabled=(item == "A")"#, ":\n                img \"symbol:reorder\" width=18 height=18"),
         ("key=item", "key=i"),
         ("height=60:", "height=0:"),
         ("width=44", "width=0"),
@@ -462,6 +495,12 @@ fn grouped_reorder_uses_one_plain_loop_with_one_reachable_grip() {
     ] {
         let mut invalid = source.replacen(old, new, 1);
         assert_ne!(source, invalid);
+        if new.starts_with("box display") {
+            invalid = invalid.replace("column:", "column:\n      button \"Hide\" press=hide");
+        }
+        if new.contains("labelledby") {
+            invalid = invalid.replace("text item", "text \"Name\"\n              text `Move ${item}` id=`move-${item}`");
+        }
         if new.contains("class=") {
             invalid = format!("style Hidden:\n  display=\"none\"\n{invalid}");
         }

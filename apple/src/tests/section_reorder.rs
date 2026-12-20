@@ -8,7 +8,7 @@ const MOVES: &str = include_str!("../../../contract/tests/fixtures/section-reord
 // With the 25-byte tuple overhead, Y is one byte over the limit and Z fits.
 fn expand(value: &str) -> String {
     value
-        .replace('X', &"X".repeat(1024))
+        .replace('X', &"A".repeat(1024))
         .replace('Y', &"é".repeat(500))
         .replace('Z', &("é".repeat(499) + "z"))
 }
@@ -28,20 +28,21 @@ extern "C" fn commit(ctx: *mut c_void, _: u64, _: u32, bytes: *const u8, len: us
 #[test]
 fn grouped_reorder_matches_web() {
     for case in MOVES.lines() {
-        let [initial, action, order, payload]: [&str; 4] = case
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .try_into()
-            .unwrap();
-        let order = expand(order);
-        let payload = expand(payload);
+        let mut fields = case.splitn(6, ' ');
+        let [initial, action, order, payload] = std::array::from_fn(|_| fields.next().unwrap());
+        let label = fields.next().unwrap_or("Reorder");
+        let edits: Vec<[String; 2]> = serde_json::from_str(fields.next().unwrap_or("[]")).unwrap();
+        let (order, payload) = (expand(order), expand(payload));
         let names: Vec<_> = initial.chars().map(|c| expand(&c.to_string())).collect();
-        let source = if initial == "ab" {
-            SOURCE.replace("inset-grouped", "grouped")
-        } else {
-            SOURCE.to_owned()
-        };
-        let src = source.replace(r#"["a", "b", "c", "d"]"#, &format!("{names:?}"));
+        let mut src = SOURCE.to_owned();
+        for [from, to] in edits {
+            assert!(src.contains(&from), "{case}");
+            src = src.replacen(&from, &to, 1);
+        }
+        if initial == "ab" {
+            src = src.replace("inset-grouped", "grouped");
+        }
+        let src = src.replace(r#"["a", "b", "c", "d"]"#, &format!("{names:?}"));
         let bytes = contract::compile(&src).unwrap().encode();
         let mut session =
             Session::boot::<true>(&bytes, 1, 390., 700., 17., Box::new(Measured)).unwrap();
@@ -49,11 +50,40 @@ fn grouped_reorder_matches_web() {
         held.scene.apply(&presented(&mut session)).unwrap();
         let scene = &held.scene;
         let records = scene.rows::<Reorder>();
+        if label == "none" {
+            assert!(records.is_empty(), "{case}");
+            if action == "form" {
+                let labels = scene.rows::<exact_scene::Label>();
+                assert!(labels.values().any(|(_, s)| s == "First field"));
+            } else {
+                let texts = &scene.tables().sides.texts;
+                assert!(names
+                    .iter()
+                    .all(|name| texts.values().any(|(_, s)| s == name)));
+            }
+            continue;
+        }
+        let flat = label == "flat";
+        for (r, _) in records.values().filter(|(r, _)| r.role != 2) {
+            assert_eq!(r.flags, u32::from(!flat), "{case}");
+        }
+        if !flat {
+            for (grip, _) in records.values().filter(|(r, _)| r.role == 2) {
+                let key = &scene.row::<Reorder>(grip.row_node).unwrap().1;
+                let prefix = if label == "key" {
+                    String::new()
+                } else {
+                    format!("{label} ")
+                };
+                let name = &scene.row::<exact_scene::Label>(grip.node).unwrap().1;
+                assert_eq!(name, &format!("{prefix}{key}"), "{case}");
+                assert_eq!(scene.role(grip.node), Some(exact_scene::Role::Button));
+            }
+        }
         let (list, _) = records.values().find(|(r, _)| r.role == 0).unwrap();
-        let mut rows: Vec<_> = records.values().filter(|(r, _)| r.role == 1).collect();
-        rows.sort_by_key(|(r, _)| r.index);
-        let first = rows.first().unwrap().0.node;
-        let last = rows.last().unwrap().0.node;
+        let rows = || records.values().filter(|(r, _)| r.role == 1);
+        let first = rows().min_by_key(|(r, _)| r.index).unwrap().0.node;
+        let last = rows().max_by_key(|(r, _)| r.index).unwrap().0.node;
         let upward = matches!(action, "first" | "top" | "up");
         let source = if upward { last } else { first };
         let owns = |r: &Reorder| r.role == 2 && r.row_node == source;

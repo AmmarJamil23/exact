@@ -640,10 +640,7 @@ pub unsafe extern "C" fn exact_snapshot_visit_reorders(
     ctx: *mut c_void,
     emit: Option<ExactReorderRowEmit>,
 ) {
-    if raw.is_null() {
-        return;
-    }
-    let Some(emit) = emit else {
+    let Some(emit) = emit.filter(|_| !raw.is_null()) else {
         return;
     };
     let scene = &(*raw.cast::<Held>()).scene;
@@ -654,9 +651,11 @@ pub unsafe extern "C" fn exact_snapshot_visit_reorders(
                 continue;
             };
             let (mut y, mut node) = (item.node.y, row.row_node);
-            while let Some(parent) = scene.parent(node).filter(|p| *p != row.parent_list) {
-                y += scene.item(parent).expect("mounted ancestor").node.y;
-                node = parent;
+            if row.flags != 0 {
+                while let Some(parent) = scene.parent(node).filter(|p| *p != row.parent_list) {
+                    y += scene.item(parent).expect("mounted ancestor").node.y;
+                    node = parent;
+                }
             }
             (y, item.node.height)
         } else {

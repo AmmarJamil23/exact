@@ -15,6 +15,7 @@
 //! `grouped-swipe-max-width`). So the separator the sheet's hosts draw under such a row
 //! starts at the scroll's edge (the card's), where UIKit draws its own at the inset.
 
+use crate::implied;
 use crate::metrics::grouped as metric;
 use crate::LowerError;
 use contract_syntax::{Attr, Expr, Node, Span, StyleDecl, TemplatePart, VisitSpans};
@@ -54,15 +55,6 @@ fn untyped(expr: &Expr, keep_enums: bool) -> Expr {
     let mut expr = expr.clone();
     erase(&mut expr, keep_enums);
     expr
-}
-
-fn implied(name: &str, value: Expr, span: Span) -> Attr {
-    Attr {
-        name: name.into(),
-        value,
-        span,
-        written: crate::IMPLIED,
-    }
 }
 
 fn s(name: &str, value: &str, span: Span) -> Attr {

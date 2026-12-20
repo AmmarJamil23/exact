@@ -563,6 +563,33 @@ fn compile_call(
     span: contract_syntax::Span,
     ValueScope(scope, locals, motion): ValueScope<'_>,
 ) -> Result<Ty, LowerError> {
+    if name == crate::collection::GRIP_NAME {
+        // The admitted loop's current item is its string key. Evaluate the label once.
+        let prefix = l.b.str("Reorder ");
+        let fallback = |asm: &mut Asm| {
+            asm.str(prefix).load_item(0).simple(Opcode::Concat);
+        };
+        if let [label] = args {
+            if !compile(l, asm, label, scope, locals)?.is_string() {
+                return err(
+                    "lower-attr-type",
+                    "Give the grip a string `aria-label` or omit it to name the row by its key.",
+                    span,
+                );
+            }
+            let blank = asm.label();
+            let end = asm.label();
+            asm.bind_local().load_local(*locals).call(Stdlib::Trim);
+            asm.str(l.b.str("")).simple(Opcode::Ne).jump_if_false(blank);
+            asm.load_local(*locals).jump(end);
+            asm.place(blank);
+            fallback(asm);
+            asm.place(end).drop_local();
+        } else {
+            fallback(asm);
+        }
+        return Ok(Ty::String);
+    }
     if let (contract_syntax::COMPOSITE_KEY, [first, second]) = (name, args) {
         let colon = l.b.str(":");
         let fields = [first, second];

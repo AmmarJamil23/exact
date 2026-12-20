@@ -927,7 +927,7 @@ where
                     .site(session.core(), slot)
                     .map(|(_, site)| site)
             },
-            |part| out.push(part),
+            |part, _| out.push(part),
         );
         out
     }

@@ -239,7 +239,7 @@ fn reach_margin(a: &Attr, virtualized: bool) -> Result<(), LowerError> {
 
 // Match the authored root, before component expansion or the grouped sheet
 // can erase a wrapper or turn an action into a scroll view (LLP 1215.004 D3).
-fn reorder_section(view: &[Node], span: Span) -> Option<&Expr> {
+fn reorder_section(file: &contract_syntax::File, span: Span) -> Option<&Expr> {
     fn part<'a>(node: &'a Node, name: &str, allowed: &[&str]) -> Option<(&'a [Attr], &'a [Node])> {
         let Node::Element {
             tag,
@@ -251,15 +251,25 @@ fn reorder_section(view: &[Node], span: Span) -> Option<&Expr> {
         else {
             return None;
         };
-        let arity = usize::from(matches!(name, "image" | "text"));
-        (tag == name
-            && positional.len() == arity
-            && attrs.iter().all(|a| allowed.contains(&a.name.as_str())))
-        .then_some((attrs, children))
+        let content = match (name, positional.as_slice()) {
+            ("text", [_]) => true,
+            ("image", [Expr::Str(s, _)]) => s == "symbol:reorder",
+            ("image" | "text", _) => false,
+            (_, args) => args.is_empty(),
+        };
+        (tag == name && content && attrs.iter().all(|a| allowed.contains(&a.name.as_str())))
+            .then_some((attrs, children))
     }
     let text = |n| matches!(part(n, "text", &["testId"]), Some((_, [])));
     let fixed = |n, tag| matches!(part(n, tag, &[]), Some((_, [title])) if text(title));
-    let [root] = view else { return None };
+    let app = file.components.first()?;
+    let rewritten = &file.names.view_rewrites;
+    if rewritten.contains(&app.span) {
+        return None;
+    }
+    let [root] = app.view.as_slice() else {
+        return None;
+    };
     let list = match part(root, "column", &[]) {
         Some((_, [list])) => list,
         Some((_, [status, list])) if text(status) => list,
@@ -269,14 +279,12 @@ fn reorder_section(view: &[Node], span: Span) -> Option<&Expr> {
     };
     let (attrs, sections) = part(list, "list", &["id", "height", "listStyle", "reorderdrop"])?;
     let id = literal(attrs, "id").and_then(string)?;
+    let style = literal(attrs, "listStyle").and_then(string)?;
     let length = |attrs: &[Attr], name| numeric_literal(&literal(attrs, name)?.value);
     if list.span() != span
         || id.trim().is_empty()
         || length(attrs, "height")? < 44.
-        || !matches!(
-            literal(attrs, "listStyle").and_then(string),
-            Some("inset-grouped" | "grouped")
-        )
+        || !matches!(style, "inset-grouped" | "grouped")
     {
         return None;
     }
@@ -288,67 +296,54 @@ fn reorder_section(view: &[Node], span: Span) -> Option<&Expr> {
             _ => rows,
         };
         match rows {
-            [each @ Node::Each { .. }] if keyed.is_none() => keyed = Some(each),
+            [Node::Each {
+                var,
+                key: Expr::Ident(key, _),
+                list,
+                body,
+                ..
+            }] if keyed.is_none() && var == key => keyed = Some((list, body)),
             [_, ..] if rows.iter().all(|r| fixed(r, "row")) => (),
             _ => return None,
         }
     }
-    let Node::Each {
-        var,
-        list,
-        key: Expr::Ident(key, _),
-        body,
-        ..
-    } = keyed?
-    else {
-        return None;
-    };
+    let (list, body) = keyed?;
     let [row] = body.as_slice() else { return None };
     let (size, [grip, title]) = part(row, "row", &["height"])? else {
         return None;
     };
-    let (attrs, icon) = part(
-        grip,
-        "box",
-        &[
-            "reorderFor",
-            "width",
-            "height",
-            "touch-action",
-            "aria-label",
-            "aria-disabled",
-            "testId",
-        ],
-    )?;
+    let allowed = [
+        "reorderFor",
+        "width",
+        "height",
+        "touch-action",
+        "aria-label",
+        "aria-disabled",
+        "testId",
+    ];
+    let (attrs, icon) = part(grip, "box", &allowed)?;
+    let square =
+        |attrs, side| Some(length(attrs, "width")? == side && length(attrs, "height")? == side);
     if let [image] = icon {
-        let (dims, []) = part(image, "image", &["width", "height"])? else {
-            return None;
-        };
-        let Node::Element { positional, .. } = image else {
-            return None;
-        };
-        if !matches!(positional.as_slice(), [Expr::Str(s, _)] if s == "symbol:reorder")
-            || length(dims, "height")? != 18.
-            || length(dims, "width")? != 18.
-        {
+        let (dims, children) = part(image, "image", &["width", "height"])?;
+        if rewritten.contains(&image.span()) || !children.is_empty() || !square(dims, 18.)? {
             return None;
         }
     } else if !icon.is_empty() {
         return None;
     }
-    (key == var
-        && text(title)
+    (text(title)
         && length(size, "height")? >= 44.
-        && length(attrs, "width")? == 44.
-        && length(attrs, "height")? == 44.
+        && square(attrs, 44.)?
         && literal(attrs, "touch-action").and_then(string) == Some("none")
         && literal(attrs, "reorderFor").and_then(string) == Some(id))
     .then_some(list)
 }
 
+pub(super) const GRIP_NAME: &str = "@section-grip-name";
+
 pub(super) fn name_section_grip(rows: &mut [Node]) {
-    use contract_syntax::{BinOp, TemplatePart};
-    let [Node::Each { key, body, .. }] = rows else {
+    let [Node::Each { body, .. }] = rows else {
         return;
     };
     let [Node::Element { children, .. }] = body.as_mut_slice() else {
@@ -358,37 +353,14 @@ pub(super) fn name_section_grip(rows: &mut [Node]) {
         return;
     };
     let span = *span;
-    let implied = |name: &str, value| Attr {
-        name: name.into(),
-        value,
-        span,
-        written: crate::IMPLIED,
-    };
-    attrs.push(implied("flex-shrink", Expr::Number(0., span)));
-    attrs.push(implied("role", Expr::Str("button".into(), span)));
-    let fallback = Expr::Template(
-        vec![
-            TemplatePart::Text("Reorder ".into()),
-            TemplatePart::Expr(key.clone()),
-        ],
-        span,
-    );
-    if let Some(label) = attrs.iter_mut().find(|a| a.name == "aria-label") {
-        let trimmed = Expr::Call("trim".into(), vec![label.value.clone()], span);
-        let blank = Expr::Binary(
-            BinOp::Eq,
-            Box::new(trimmed),
-            Box::new(Expr::Str(String::new(), span)),
-            span,
-        );
-        label.value = Expr::Ternary(
-            Box::new(blank),
-            Box::new(fallback),
-            Box::new(label.value.clone()),
-            span,
-        );
+    use crate::implied;
+    attrs.push(implied("flex-shrink", Expr::Number(0., span), span));
+    attrs.push(implied("role", Expr::Str("button".into(), span), span));
+    if let Some(a) = attrs.iter_mut().find(|a| a.name == "aria-label") {
+        a.value = Expr::Call(GRIP_NAME.into(), vec![a.value.clone()], a.span);
     } else {
-        attrs.push(implied("aria-label", fallback));
+        let value = Expr::Call(GRIP_NAME.into(), vec![], span);
+        attrs.push(implied("aria-label", value, span));
     }
 }
 
@@ -410,7 +382,7 @@ impl Lowerer<'_> {
         drop: Span,
         scope: &Scope,
     ) -> Result<(), LowerError> {
-        let strings = reorder_section(self.authored_view, span)
+        let strings = reorder_section(self.authored, span)
             .and_then(|rows| contract_types::infer(rows, scope, &self.types.shapes).ok());
         if !matches!(strings, Some(Ty::List(item) | Ty::BoundedList(item, _)) if *item == Ty::String)
         {

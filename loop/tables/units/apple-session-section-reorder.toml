@@ -1,0 +1,5 @@
+check = "env RUSTFLAGS='--cfg exact_native' cargo test -p exact-apple-session --features gestures --lib grouped_reorder_matches_web"
+gate = false
+package = "exact-apple-session"
+paths = ["apple", "contract", "engine", "motion", "scene", "web/src/motion-runtime.js"]
+reason = "Run the native gesture bridge against the same section moves as Chromium."

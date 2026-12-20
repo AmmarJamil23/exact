@@ -420,12 +420,7 @@ impl Lowerer<'_> {
             && !expanded.iter().any(|a| a.name == "min-width"))
         .then(|| {
             let mut attrs = expanded.to_vec();
-            attrs.push(contract_syntax::Attr {
-                name: "min-width".into(),
-                value: Expr::Number(0.0, *span),
-                span: *span,
-                written: IMPLIED,
-            });
+            attrs.push(crate::implied("min-width", Expr::Number(0., *span), *span));
             attrs
         });
         let expanded = row_list.as_deref().unwrap_or(expanded);

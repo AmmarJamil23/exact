@@ -382,6 +382,8 @@ fn grouped_reorder_focus_requires_a_drop_handler() {
         SwiftHooks {
             appearance: true,
             gestures: true,
+            development: true,
+            resident: true,
             owner: crate::build::swift_hooks::owner_policy(&plan),
             ..Default::default()
         }

@@ -1006,11 +1006,11 @@ public func exactUIKitGroupedInsets(
 }
 "#);
         }
-        if self.gestures && (self.owner.section_reorder || self.development || self.resident) {
+        if self.gestures && self.owner.section_reorder {
             out.push_str(
                 r#"@MainActor func hasReorderGrips(_ scroll: SceneScroll) -> Bool {
-  guard let host = scroll.host else { return false }
-  return GestureSessionHost.existing(host)?.initialScrollReported.contains(UInt32(scroll.tag)) == true
+  let list: ExactSceneReorder? = scroll.host?.snapshot?.row(UInt32(scroll.tag), .reorder)
+  return list?.flags == 1
 }
 "#,
             );

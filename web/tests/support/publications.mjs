@@ -370,21 +370,42 @@ component App:
     test(`grouped reorder matches UIKit (dev=${dev})`, async () => {
       const fixture = extension => readFileSync(join(import.meta.dir,
         '../../../contract/tests/fixtures/section-reorder.' + extension), 'utf8');
-      const moves = fixture('txt').trim().split('\n').map(line => line.split(' '));
-      // The tuple takes 25 bytes before the key. Y exceeds the limit by one and Z fits.
-      const expand = key => key.replace('X','X'.repeat(1024))
+      const moves = fixture('txt').trim().split('\n').map(line => line.split(/ (?=\[\[)/));
+      const expand = key => key.replace('X','A'.repeat(1024))
         .replace('Y','é'.repeat(500)).replace('Z','é'.repeat(499)+'z');
-      for (const initial of new Set(moves.map(([start]) => start))) {
-        const template = fixture('contract').replace('inset-grouped',initial==='ab' ? 'grouped' : 'inset-grouped');
-        const source = template.replace('["a", "b", "c", "d"]', JSON.stringify([...initial].map(expand)));
-        const {result,out} = build(`section-order-${initial}-${dev}`,source,dev);
+      const programs = new Map();
+      for (const [move,edits] of moves) {
+        const [initial,action,order,payload,label='Reorder'] = move.split(' ');
+        let source = fixture('contract').replace('inset-grouped',initial==='ab' ? 'grouped' : 'inset-grouped');
+        for (const [from,to] of JSON.parse(edits ?? '[]')) {
+          expect(source).toContain(from);
+          source = source.replace(from,()=>to);
+        }
+        source = source.replace('["a", "b", "c", "d"]', JSON.stringify([...initial].map(expand)));
+        if (!programs.has(source)) programs.set(source,[]);
+        programs.get(source).push({initial,action,order,payload,label});
+      }
+      let index = 0;
+      for (const [source,cases] of programs) {
+        const {initial,label,action} = cases[0];
+        const {result,out} = build(`section-order-${index++}-${dev}`,source,dev);
         expect(result.exitCode,result.stdout.toString()).toBe(0);
         await visit(readFileSync(join(out,'index.html'),'utf8'), async (page,url) => {
+          const handles = page.locator('[data-reorderfor]');
+          if (label === 'none') {
+            await page.goto(url.href);
+            expect(await page.getByRole('button').count()).toBe(0);
+            expect(await page.locator('[data-reorderfor][tabindex]').count()).toBe(0);
+            if (action === 'form') await page.getByLabel('First field').fill('Text');
+            else expect(await handles.count()).toBe(initial.length);
+            return;
+          }
           const startPage = async () => {
             await page.goto(url.href);
             await page.locator('[data-reorderfor][tabindex="0"]').first().waitFor();
           };
-          const grip = key => page.getByRole('button',{name:'Reorder '+key,exact:true});
+          const name = key => label === 'key' ? key : label+' '+key;
+          const grip = key => label === 'flat' ? handles.nth(initial.indexOf(key)) : page.getByRole('button',{name:name(key),exact:true});
           const press = async (...keys) => {
             for (const key of keys) await page.keyboard.press(key);
           };
@@ -399,13 +420,14 @@ component App:
           const check = async (order,payload) => {
             await page.getByTestId('payload').filter({hasText:payload}).waitFor({state:'attached',timeout:4000});
             expect(await page.getByTestId('payload').textContent()).toBe(payload);
-            expect(await page.locator('section').allTextContents()).toEqual(['Top','Agents'+order,'Bottom']);
+            expect((await handles.evaluateAll(nodes=>nodes.map(g=>g.nextElementSibling.textContent))).join('')).toBe(order);
+            if (cases.length > 1) expect(await page.locator('section').allTextContents()).toEqual(['Top','Agents'+order,'Bottom']);
             expect(await page.locator('[aria-pressed=true]').count()).toBe(0);
           };
           const first = grip(expand(initial[0])), last = grip(initial.at(-1));
-          for (const [start,action,order,payload] of moves) {
-            if (start !== initial) continue;
+          for (const {action,order,payload} of cases) {
             await startPage();
+            if (label !== 'flat') expect(await handles.evaluateAll(nodes=>nodes.map(n=>n.ariaLabel))).toEqual([...initial].map(c=>name(expand(c))));
             expect((await first.boundingBox()).width).toBe(44);
             switch (action) {
               case 'first': await drag(last,first,2); break;
@@ -421,7 +443,7 @@ component App:
             }
             await check(expand(order),expand(payload));
           }
-          if (initial !== 'abc') return;
+          if (initial !== 'abc' || cases.length === 1) return;
           for (const change of ['disabled','stale','section']) {
             await startPage();
             await first.focus();

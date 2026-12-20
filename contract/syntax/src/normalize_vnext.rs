@@ -91,6 +91,8 @@ pub fn normalize_merged(file: &mut File) -> Result<(), SyntaxError> {
     //    (including inherited `reduced_motion` rows and nested host-state refusal).
     resolve_style_inheritance(file)?;
 
+    // An expansion can erase the call itself, along with any unused arguments.
+    let mut rewrites = Vec::new();
     // Only invoked fragments can contribute styles or an outlet.
     if let Some(vnext) = file.names.vnext().filter(|v| !v.fragments.is_empty()) {
         for c in &mut file.components {
@@ -101,7 +103,11 @@ pub fn normalize_merged(file: &mut File) -> Result<(), SyntaxError> {
                 .map(|((_, name), decl)| (name.as_str(), decl))
                 .collect();
             if !local_frags.is_empty() {
-                c.view = expand_fragments(&c.view, &local_frags, &mut Vec::new())?;
+                let expanded = expand_fragments(&c.view, &local_frags, &mut Vec::new())?;
+                if expanded != c.view {
+                    rewrites.push(c.span);
+                }
+                c.view = expanded;
             }
         }
     }
@@ -135,14 +141,17 @@ pub fn normalize_merged(file: &mut File) -> Result<(), SyntaxError> {
     //    pre-inlining `chrome` title/bar binding on single-root route components,
     //    gated resource `when` hoisting, and lexically hygienic `Outcome` lowering.
     for comp in &mut file.components {
-        normalize_component(
+        if normalize_component(
             comp,
             vnext,
             &styles_map,
             &file.shapes,
             route_comps.contains(&comp.name),
-        )?;
+        )? {
+            rewrites.push(comp.span);
+        }
     }
+    file.names.view_rewrites.extend(rewrites);
 
     crate::inline::routes::normalize_stack_splits(file);
     Ok(())
@@ -755,7 +764,7 @@ fn normalize_component(
     styles: &BTreeMap<String, StyleDecl>,
     shapes: &[crate::ast::ShapeDecl],
     is_route: bool,
-) -> Result<(), SyntaxError> {
+) -> Result<bool, SyntaxError> {
     // 1. Resolve `TypeExpr::Infer` on resources from `source_shapes` or built-in host shapes (`LLP 1259.004`).
     for r in &mut c.resources {
         if let TypeExpr::Infer(span) = r.shape {
@@ -779,7 +788,9 @@ fn normalize_component(
     }
 
     // 2. Normalize view nodes (`style=[...]`, `list` `@section`s, `with style` validation, `Empty`).
-    c.view = normalize_view_nodes(&c.view, styles)?;
+    let normalized = normalize_view_nodes(&c.view, styles)?;
+    let changed = normalized != c.view;
+    c.view = normalized;
 
     // 2a. Desugar `bind=<state_slot>` on `input`, `textarea`, and `select` (`LLP 1259.003`).
     desugar_control_binds(c)?;
@@ -837,7 +848,7 @@ fn normalize_component(
     //    then run lexically hygienic `Outcome` rewriting (`.ok`/`.err`/`is`/match subjects).
     rewrite_component_outcomes(c, shapes);
 
-    Ok(())
+    Ok(changed)
 }
 
 /// Expand component-local pure `fragment` invocations with cycle detection (`syntax-fragment-cycle`).
