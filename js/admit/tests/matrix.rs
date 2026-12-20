@@ -773,6 +773,10 @@ fn seeded_numeric_indices() {
         "function f(a, x) { let i = x; for (i &= 3; i < 8; i++) a[i] = 0; return a[i]; }",
         "function f(a, x) { let {i} = x; if (i) for (a[i++] = 1; i < 16; i++) a[i] = 0; }",
         "function f(a, x) { let {i} = x; if (i) { a[i++] = 1; for (; i < 16; i++) a[i] = 0; } }",
+        "function f(a, i) { return a[typeof i === 'number' ? i : 0]; }",
+        "function f(a, i) { return a[typeof i == 'number' ? i : 0]; }",
+        "function f(a, i) { return a[typeof i != 'number' ? 0 : i]; }",
+        "function f(a, i) { const j = typeof i !== 'number' ? 0 : i; a[j] = 1; }",
         "function f(a, x) { let i = x; return a[(i &= 3) + 1] + a[i]; }",
         "function f(a, x) { let i = x; return parseInt(a[i++], 36) + a[i]; }",
         "function f(a, x) { let i = x; return [a[i++], a[i]].join(''); }",
@@ -845,6 +849,12 @@ fn seeded_numeric_indices() {
         "function f(a, x) { let i = x; if (i) { i++; g(); a[i]; } function g() { i = x; } }",
         "function f(a, x) { let i = x; i += 1; return a[i]; }",
         "function f(a, x) { let i = x; if (x) i &= 3; i += 1; return a[i]; }",
+        "function f(a, i, j) { return a[typeof i === 'number' ? j : 0]; }",
+        "function f(a, i) { return a[typeof i !== 'number' ? i : 0]; }",
+        "function f(a, i) { return a[typeof i === 'number' ? i : i]; }",
+        "function f(a, i) { return a[typeof i === 'number' ? (i = 'word') : 0]; }",
+        "function f(a, x) { return a[typeof x.i === 'number' ? x.i : 0]; }",
+        "function f(a) { return a[typeof i === 'number' ? i : 0]; }",
         "function f(a, x) { let i = x; read?.((i &= 3) + 1); return a[i]; }",
         "function f(a, x) { let i = x; read?.(a[i++]); return a[i]; }",
         "function f(a, x) { let i = x; return [a[i], a[i++]]; }",
@@ -927,7 +937,15 @@ fn seeded_numeric_indices() {
     ];
 
     for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
-        for (prefix, valid) in [("const i = 1;\n", true), ("const i = key;\n", false)] {
+        for (prefix, valid) in [
+            ("const i = 1;\n", true),
+            ("const i = key;\n", false),
+            ("var i = '~memo';\n", true),
+            ("var i = 'constr\\u0075ctor';\n", false),
+            ("const i = 'toLocaleString';\n", false),
+            ("var i = '~memo'; function set(k) { i = k; }\n", false),
+            ("var i = '~memo'; var i = key;\n", false),
+        ] {
             let src = format!("{prefix}function copy(a, b) {{ a[i] = b[i]; }}");
             let bundle = Bundle::new(&src);
             let result = bundle.admit_segment(prefix.len()..src.len(), origin, Default::default());
