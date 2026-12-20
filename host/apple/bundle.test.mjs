@@ -1,6 +1,7 @@
 import { test, expect, spyOn } from 'bun:test';
 import { closeSync, copyFileSync, cpSync, fstatSync, mkdtempSync, mkdirSync, existsSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { EventEmitter } from 'node:events';
 import { join } from 'node:path';
 import { placeMacDylibs, placeMacLibraries } from './bundle.mjs';
 import { spawnSync } from 'node:child_process';
@@ -95,8 +96,8 @@ async function staticArchiveFixture(check) {
   const dir = mkdtempSync(join(tmpdir(), 'swift-force-load-'));
   let swift;
   try {
-    const bin = join(dir, 'swift\\products'), artifacts = join(dir, 'vendor'), destination = join(dir, 'modules');
-    mkdirSync(bin, { recursive: true }); mkdirSync(destination);
+    const bin = join(dir, 'swift\\products'), artifacts = join(dir, 'vendor');
+    mkdirSync(bin);
     const machO = type => { const head = Buffer.alloc(16); head.writeUInt32LE(0xfeedfacf); head.writeUInt32LE(type, 12); return head; };
     const archive = Buffer.from('!<arch>\n'.padEnd(16));
     for (const [name, contents] of [['Static', archive], ['Dynamic', machO(6)]]) {
@@ -104,7 +105,8 @@ async function staticArchiveFixture(check) {
       writeFileSync(join(artifacts, `${name}.framework`, name), contents);
     }
     writeFileSync(join(artifacts, 'libPlain.a'), archive);
-    writeFileSync(join(bin, 'libExactSwiftDependencies.dylib'), '');
+    const product = join(bin, 'libExactSwiftDependencies.dylib');
+    writeFileSync(product, '');
     // SwiftPM copies each binary target's product into `bin` and links that copy; `Other` is no input of this product.
     const copies = ['Static.framework', 'Dynamic.framework', 'libPlain.a'];
     const node = (root, name) => ({ kind: 'directory', name: join(root, name) });
@@ -125,13 +127,15 @@ async function staticArchiveFixture(check) {
       if (command === 'swift') manifest = readFileSync(join(opts.cwd, 'Package.swift'), 'utf8');
       return { status: 0, stdout: args.includes('--show-bin-path') ? `${bin}\n` : '', stderr: '' };
     });
-    await packageCompiler({ app: { dir, target: dir, manifest: { host: { ios: { swiftPackages } } } }, packages: [], extensions: {},
+    const place = (destination, packages = []) => packageCompiler({
+      app: { dir, target: dir, manifest: { host: { ios: { swiftPackages } } } }, packages, extensions: {},
       packageDir: destination, packageTargets: new Map([[destination, ['iphonesimulator', ['-target', 'arm64-apple-ios17.0-simulator']]]]),
-      packageCopies: [], packagesRoot: dir, swiftc: 'fixture', ios: true }).place(destination);
+      packageCopies: packages.map(() => []), seam: join(dir, 'Package.resolved'), packagesRoot: dir, swiftc: 'fixture', ios: true }).place(destination);
+    await place(join(dir, 'modules'));
     const [, encodedFlags] = manifest.match(/linkerSettings: \[\.unsafeFlags\((.*)\)\]\)\]\)$/m);
     const flags = JSON.parse(encodedFlags);
     const loaded = flags.flatMap((flag, index) => flag === '-force_load' ? [flags.slice(index - 1, index + 3)] : []);
-    check({ dir, bin, artifacts, loaded });
+    await check({ dir, bin, artifacts, loaded, place, swiftPackages, product });
   } finally { swift?.mockRestore(); rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -139,6 +143,30 @@ test('SwiftPM force-loads its copies of static binary targets', async () => stat
   expect(loaded).toEqual(['Static.framework/Static', 'libPlain.a'].map(path =>
     ['-Xclang-linker', '-force_load', '-Xclang-linker', join(bin, path)]));
 }));
+
+test('a changed SwiftPM product rebuilds only implementations that link it (#1612)', () =>
+  staticArchiveFixture(async ({ dir, product, place, swiftPackages }) => {
+    const packages = [{ module: 'Plain' }, { module: 'Consumer', swiftPackages }];
+    const jobs = [];
+    const compiler = spyOn(appleToolchain, 'spawn').mockImplementation((_, args) => {
+      for (const flag of ['-o', '-emit-tbd-path', '-emit-module-path']) {
+        if (args.includes(flag)) writeFileSync(args[args.indexOf(flag) + 1], '');
+      }
+      if (args.includes('-o')) jobs.push(args[args.indexOf('-o') + 1]);
+      const child = new EventEmitter();
+      queueMicrotask(() => child.emit('close', 0));
+      return child;
+    });
+    try {
+      await place(join(dir, 'cold'), packages);
+      expect(jobs).toHaveLength(5);
+      jobs.length = 0;
+      writeFileSync(product, 'new SDK');
+      const warm = join(dir, 'warm');
+      await place(warm, packages);
+      expect(jobs).toEqual(['Consumer.o', 'Consumer.dylib'].map(name => join(warm, name)));
+    } finally { compiler.mockRestore(); }
+  }));
 
 const runnable = paths => paths.find(path => path && spawnSync(path, ['--version'], { stdio: 'ignore', timeout: 5_000 }).status === 0);
 const homebrew = (tool, formula) => process.platform === 'darwin'

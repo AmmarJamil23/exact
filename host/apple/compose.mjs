@@ -485,13 +485,10 @@ export function packageCompiler({ packages, packageDir, packageTargets, packageC
     const { key: seamKey } = await kept('ExactPackage', [...seamObject, ...stub], [seam], [], dir, compileSeam);
     copyFileSync(resolve(dir, 'ExactPackage.tbd'), resolve(dir, 'libexact_modules.tbd'));
     const packageKeys = new Map();
-    const productImportRoots = [];
-    if (product?.imports) {
-      for (let k = 0; k < product.imports.length; k++) {
-        if (['-I', '-F', '-Fsystem'].includes(product.imports[k]) && product.imports[k + 1]) {
-          try { productImportRoots.push(realpathSync(product.imports[k + 1])); } catch {}
-        }
-      }
+    const productImportRoots = [], paths = product?.imports ?? [];
+    for (let k = 0; k + 1 < paths.length; k++) {
+      if (!['-I', '-F', '-Fsystem'].includes(paths[k])) continue;
+      try { productImportRoots.push(realpathSync(paths[k + 1])); } catch {}
     }
     const compilePackage = async (p, i, cp) => {
       const adapter = resolve(dir, `adapter-${p.module}.swift`);
@@ -541,18 +538,18 @@ export function packageCompiler({ packages, packageDir, packageTargets, packageC
           objcInputs.push(objResult.key);
         }
       }
-      const sdkImports = p.swiftPackages?.length ? ['-D', 'SWIFT_PACKAGE', ...product.imports] : [];
-      const swiftDepArgs = objcSnap ? ['-emit-dependencies'] : [];
+      const sdk = p.swiftPackages?.length ? product : null;
       const swiftObjPath = resolve(dir, `${p.module}.o`);
       const swiftObjDepPath = resolve(dir, `${p.module}.d`);
-      const object = [...objectArgs(p.module, sources, dir, cp), ...objcImports, ...sdkImports, ...swiftDepArgs, ...buildCondition];
+      const object = [...objectArgs(p.module, sources, dir, cp), ...objcImports,
+        ...(sdk ? ['-D', 'SWIFT_PACKAGE', ...sdk.imports] : []), ...(objcSnap ? ['-emit-dependencies'] : []), ...buildCondition];
       const pkgOs = osOf(dir);
       const floor = minimum && typeof minimum === 'object' ? minimum[pkgOs] : minimum;
       const link = [...flags(dir, cp), '-emit-library', swiftObjPath, ...objcObjects,
         '-L', dir, '-lexact_modules', ...systemFrameworks([p], pkgOs, floor),
-        ...moduleLibraryLinkArgs({ wrapped, module: p.module }), ...(p.swiftPackages?.length ? product.link : []), '-o', resolve(dir, `${p.module}.dylib`)];
+        ...moduleLibraryLinkArgs({ wrapped, module: p.module }), ...(sdk?.link ?? []), '-o', resolve(dir, `${p.module}.dylib`)];
       const sourceReals = new Set(sources.map(s => realpathSync(s)));
-      const pkgResult = await kept(p.module, [...object, ...link], sources, [seamKey, product?.digest, ...objcInputs], dir, async () => {
+      const pkgResult = await kept(p.module, [...object, ...link], sources, [seamKey, sdk?.digest, ...objcInputs], dir, async () => {
         rmSync(swiftObjDepPath, { force: true });
         await runner.run(object);
         await runner.run(link);
@@ -565,7 +562,7 @@ export function packageCompiler({ packages, packageDir, packageTargets, packageC
             .map(f => { try { return realpathSync(resolve(dir, f)); } catch { return null; } })
             .filter(Boolean);
           const allowedReals = new Set([...sourceReals, objcModuleMapReal, ...seamReals]);
-          const roots = [sdkRootOf(objcSdkInfo.sdkName, objcSdkInfo.explicitSdk), toolchainRootOf(objcSdkInfo.sdkName), existsSync(cp) ? realpathSync(cp) : null, ...(p.swiftPackages?.length ? productImportRoots : [])].filter(Boolean);
+          const roots = [sdkRootOf(objcSdkInfo.sdkName, objcSdkInfo.explicitSdk), toolchainRootOf(objcSdkInfo.sdkName), existsSync(cp) ? realpathSync(cp) : null, ...(sdk ? productImportRoots : [])].filter(Boolean);
           return objcCacheable && verifyDepfile(swiftObjDepPath, swiftObjPath, objcSnap, sourceReals, roots, allowedReals);
         },
       } : undefined);
