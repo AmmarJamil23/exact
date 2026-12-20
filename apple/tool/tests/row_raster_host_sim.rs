@@ -689,10 +689,14 @@ struct RowRasterHostSimTests {
     let raster = RowRasterHost.ensure(on: view)
     check(!raster.shelf.isScrolling, "recycling needs no end callback")
     retired.simulatedDrag = false
-    raster.recordScroll(retired, at: 1)
+    let now = CACurrentMediaTime()
+    raster.recordScroll(retired, at: now - 0.02)
     retired.contentOffset.y = 30
-    raster.recordScroll(retired, at: 1.02)
+    raster.recordScroll(retired, at: now)
     check(raster.shelf.isScrolling, "a programmatic move protects the shelf")
+    RowRasterHost.setScrollerActive(view, scrollId: 9, active: true)
+    RowRasterHost.setScrollerActive(view, scrollId: 9, active: false)
+    check(raster.shelf.isScrolling, "ending a drag must not trim another moving list")
     view.resetRecycledScroll(2, retired)
     check(!raster.shelf.isScrolling, "a programmatic move can retire without an end callback")
     scroll.simulatedDrag = false
