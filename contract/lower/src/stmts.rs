@@ -70,22 +70,6 @@ impl Lowerer<'_> {
             stmts = rest;
             let parameter = arguments > 0;
             arguments = arguments.saturating_sub(1);
-            if let Stmt::Let { name, expr, .. } = stmt {
-                // Expanded calls start with a let for each capture and argument.
-                // Collection write sites address those locals outside the plan.
-                if parameter && self.origin.is_none() {
-                    if let Some((source, ty)) = expr::immutable_binding(self, expr, &scope, *locals)
-                    {
-                        scope.push(vec![(name.clone(), source, ty.clone())]);
-                        continue;
-                    }
-                }
-                let ty = expr::compile(self, asm, expr, &scope, locals)?;
-                asm.bind_local();
-                let at = crate::next_local(locals, expr.span())?;
-                scope.push(vec![(name.clone(), Ref::Local(u32::from(at)), ty)]);
-                continue;
-            }
             if let Stmt::Command { args, span, .. } = stmt {
                 let shapes = &self.types.shapes;
                 if shapes.named_origin_add(*span) && uses_write_id(stmts, *span, shapes) {
@@ -103,8 +87,23 @@ impl Lowerer<'_> {
                 } else {
                     self.block(action, asm, body, &scope, locals, args.len())?;
                 }
+            } else if let Stmt::If {
+                cond,
+                then,
+                otherwise,
+                ..
+            } = stmt
+            {
+                expr::compile(self, asm, cond, &scope, locals)?;
+                let (els, end) = (asm.label(), asm.label());
+                asm.jump_if_false(els);
+                self.block(action, asm, then, &scope, locals, 0)?;
+                asm.jump(end);
+                asm.place(els);
+                self.block(action, asm, otherwise, &scope, locals, 0)?;
+                asm.place(end);
             } else {
-                self.stmt(action, asm, stmt, &scope, locals)?;
+                self.stmt(action, asm, stmt, &mut scope, locals, parameter)?;
             }
         }
         while *locals > start {
@@ -191,7 +190,7 @@ impl Lowerer<'_> {
     ) -> Result<(), LowerError> {
         let root = self.root;
         match stmt {
-            Stmt::Let { .. } | Stmt::Call { .. } => unreachable!("handled by the block"),
+            Stmt::Call { .. } | Stmt::If { .. } => unreachable!("handled by the block"),
             Stmt::Assign { target, expr, span } => {
                 let have = expr::compile(self, asm, expr, scope, locals)?;
                 if let Some(Ok(si)) = self.slot_names.get(target.as_str()).copied() {
@@ -365,7 +364,7 @@ impl Lowerer<'_> {
                 }
                 self.emit_command(asm, action, name, args.len() + usize::from(iframe), *span)?;
             }
-            Stmt::If { .. } | Stmt::Match { .. } | Stmt::MatchArms { .. } => {
+            Stmt::Let { .. } | Stmt::Match { .. } | Stmt::MatchArms { .. } => {
                 unreachable!("handled by stmt")
             }
         }
@@ -377,25 +376,25 @@ impl Lowerer<'_> {
         action: ActionsId,
         asm: &mut Asm,
         stmt: &Stmt,
-        scope: &Scope,
+        scope: &mut Scope,
         locals: &mut u16,
+        parameter: bool,
     ) -> Result<(), LowerError> {
         match stmt {
-            Stmt::If {
-                cond,
-                then,
-                otherwise,
-                ..
-            } => {
-                expr::compile(self, asm, cond, scope, locals)?;
-                let els = asm.label();
-                let end = asm.label();
-                asm.jump_if_false(els);
-                self.block(action, asm, then, scope, locals, 0)?;
-                asm.jump(end);
-                asm.place(els);
-                self.block(action, asm, otherwise, scope, locals, 0)?;
-                asm.place(end);
+            Stmt::Let { name, expr, .. } => {
+                // Expanded calls start with a let for each capture and argument.
+                // Collection write sites address those locals outside the plan.
+                if parameter && self.origin.is_none() {
+                    if let Some((source, ty)) = expr::immutable_binding(self, expr, scope, *locals)
+                    {
+                        scope.push(vec![(name.clone(), source, ty.clone())]);
+                        return Ok(());
+                    }
+                }
+                let ty = expr::compile(self, asm, expr, scope, locals)?;
+                asm.bind_local();
+                let at = crate::next_local(locals, expr.span())?;
+                scope.push_let(name, u32::from(at), ty);
             }
             Stmt::Match {
                 subject,

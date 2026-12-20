@@ -131,6 +131,7 @@ fn expanded_action_calls_fit_a_small_stack() {
         source.push_str(&format!("  view\n    button \"Go\" press=a{last}\n"));
         (source, None)
     };
+    check_stack_pass(chain(510, "if n < 1\n      ").0, "lower".into(), 2048);
     assert_small_stack(vec![
         chain(159, ""),
         chain(127, "if n < 1\n      "),
@@ -350,6 +351,10 @@ fn probe_view_pass_on_a_small_stack() {
         Ok("slot") => deep_slot_fill_source(),
         _ => nested_view_source(sites),
     };
+    check_stack_pass(source, pass, stack_kib);
+}
+
+fn check_stack_pass(source: String, pass: String, stack_kib: usize) {
     std::thread::Builder::new()
         .stack_size(8 << 20)
         .spawn(move || {
@@ -400,29 +405,12 @@ fn probe_view_pass_on_a_small_stack() {
             let analysis = contract_analyze::check_all(&checked).unwrap();
             if pass == "lower" {
                 small(&mut || {
-                    contract_lower::lower_all(
-                        &checked,
-                        &analysis,
-                        None,
-                        false,
-                        contract_lower::Profile::Web,
-                        None,
-                    )
-                    .unwrap();
+                    contract_lower::lower(&checked, &analysis, None).unwrap();
                 });
                 return;
             }
             if pass == "plan" {
-                let plan = contract_lower::lower_all(
-                    &checked,
-                    &analysis,
-                    None,
-                    false,
-                    contract_lower::Profile::Web,
-                    None,
-                )
-                .unwrap()
-                .0;
+                let plan = contract_lower::lower(&checked, &analysis, None).unwrap();
                 small(&mut || {
                     exact_plan::builder::PlanBuilder::from_plan(plan.clone())
                         .finish()
