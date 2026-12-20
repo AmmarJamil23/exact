@@ -1,9 +1,7 @@
 import UIKit
 
 @MainActor
-func linkPreviewTarget(
-  _ view: UIView, containerInOwner: @MainActor (UIView) -> UIView = { $0 }
-) -> UIDragPreviewTarget? {
+func linkPreviewTarget(_ view: UIView) -> UIDragPreviewTarget? {
   guard !view.bounds.isEmpty, !view.isHidden, let window = view.window,
     var container = view.superview
   else { return nil }
@@ -13,7 +11,6 @@ func linkPreviewTarget(
     if next === window { break }
     container = next
   }
-  container = containerInOwner(container)
   let middle = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
   let center = view.convert(middle, to: container)
   let x = view.convert(CGPoint(x: middle.x + 1, y: middle.y), to: container)

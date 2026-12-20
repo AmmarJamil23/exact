@@ -1,13 +1,20 @@
 import UIKit
 
 private final class LinkMenuContainer: UIView {
-  static func abovePage(_ owner: UIView) -> UIView {
+  static func abovePage(_ target: UIPreviewTarget) -> UIPreviewTarget {
+    let owner = target.container
     #if NAVIGATION || ALERTS
-      if !(owner is SessionView || owner is SceneContent) { return owner }
+      if !(owner is SessionView || owner is SceneContent) { return target }
     #else
-      if !(owner is SessionView) { return owner }
+      if !(owner is SessionView) { return target }
     #endif
-    if let existing = owner.subviews.last(where: { $0 is LinkMenuContainer }) { return existing }
+    let front = owner.subviews.last(where: { $0 is LinkMenuContainer }) ?? add(to: owner)
+    return UIPreviewTarget(
+      container: front, center: owner.convert(target.center, to: front), transform: target.transform
+    )
+  }
+
+  private static func add(to owner: UIView) -> UIView {
     let container = LinkMenuContainer(frame: owner.bounds)
     container.isOpaque = false
     container.isUserInteractionEnabled = false
@@ -170,9 +177,9 @@ extension SessionView: UIContextMenuInteractionDelegate {
         }
       }
     }
-    guard let target = linkPreviewTarget(view, containerInOwner: LinkMenuContainer.abovePage)
-    else { return nil }
-    return UITargetedPreview(view: view, parameters: parameters, target: target)
+    guard let target = linkPreviewTarget(view) else { return nil }
+    return UITargetedPreview(
+      view: view, parameters: parameters, target: LinkMenuContainer.abovePage(target))
   }
 
   func contextMenuInteraction(
