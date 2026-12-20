@@ -59,12 +59,10 @@ for name in ("stock", "lookup"):
     (dest / "catalog.exit").write_text(str(listing.returncode))
 PY
 cd "$app"
-xcrun simctl boot "$sim"
-xcrun simctl bootstatus "$sim"
+xcrun simctl bootstatus "$sim" -b 2>&1 | tee "$out/boot.log"
 xcrun simctl list -j devices | python3 -c 'import json,sys;print(json.dumps({r:d for r,ds in json.load(sys.stdin)["devices"].items() for d in ds if d["udid"]==sys.argv[1]}))' "$sim" >"$out/sim.json"
 test -z "$(git -C "$EXACT" status --porcelain)"
-# Give XCTest up to three minutes to start on a cold host. Keep this change
-# in a copy beside the stock driver so its relative imports stay the same.
+# Keep the longer timeout and failure log in a copy of the phone driver.
 export TRAIN_TOUCH_DRIVER="$EXACT/host/apple/compare-startup.mjs"
 python3 - "$TRAIN_TOUCH_DRIVER" >"$out/startup.diff" <<'PY'
 from pathlib import Path
@@ -76,6 +74,12 @@ for needle in ("exited]), 30000, () => 'timeout');", "no hello in 30 s"):
     if original.count(needle) != 1:
         raise ValueError("Wrong startup code")
     longer = longer.replace(needle, needle.replace("30", "180"))
+needle = "if (!first?.x) throw new Error(runnerStartFailure"
+if longer.count(needle) != 1:
+    raise ValueError("Wrong failure path")
+script = 'process.env.RUNNER_TEMP + "/driver/no-hello.py", udid, String(child.pid)'
+probe = f'spawnSync("python3", [{script}], {{ timeout: 60000, stdio: "inherit" }});'
+longer = longer.replace(needle, f"if (first === 'timeout') {probe}\n      {needle}")
 with dest.open("x") as f:
     f.write(longer)
 sys.stdout.writelines(difflib.unified_diff(original.splitlines(True), longer.splitlines(True), source.name, dest.name))
