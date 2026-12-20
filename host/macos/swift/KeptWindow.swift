@@ -5,22 +5,6 @@ struct MacKeptWindow {
   @MainActor var active: Bool { window?.sessionView?.retired == false }
 }
 
-// A minimized document still has a session. Status popovers and panels do not.
-@MainActor func macDockPolicy(_ app: ExactMacAppDelegate) -> NSApplication.ActivationPolicy {
-  appLiveWindowCount(app) > (app.keptWindow.active ? 1 : 0) ? .regular : .accessory
-}
-
-@MainActor func refreshMacDock() {
-  guard macAccessory, !ExactWindow.headless,
-    Bundle.main.object(forInfoDictionaryKey: "ExactDockWhenOpen") as? Bool == true,
-    let app = NSApp.delegate as? ExactMacAppDelegate
-  else { return }
-  let policy = macDockPolicy(app)
-  if NSApp.activationPolicy() != policy && !NSApp.setActivationPolicy(policy) {
-    NSLog("AppKit refused the Dock policy change")
-  }
-}
-
 @MainActor func clearMacReopen(_ window: ExactWindow) {
   defer { refreshMacDock() }
   guard let app = NSApp.delegate as? ExactMacAppDelegate, app.keptWindow.window === window
@@ -73,6 +57,7 @@ extension ExactMacAppDelegate: NSWindowDelegate {
     else { return }
     host.retireWindow()
     releasePrimaryWindow(window)
+    refreshMacDock()
   }
 
   @MainActor func applicationShouldHandleReopen(

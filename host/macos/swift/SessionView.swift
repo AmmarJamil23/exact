@@ -717,7 +717,7 @@ final class SessionView: SessionViewBase {
       "key_loop_rebuilds": keyLoopRebuildCount, "last_apply_placements": lastApplyPlacementCount,
       "last_apply_reorder_parents": lastApplyReorderParentCount,
       "window_width": bounds.width, "window_height": bounds.height,
-      "window_count": appLiveWindowCount(NSApp.delegate as? ExactMacAppDelegate),
+      "window_count": registeredMacWindowCount(NSApp.delegate as? ExactMacAppDelegate) ?? 1,
       "is_dark": isDarkAppearance,
       "focused_test_id": activeFocusedMacNodeId().flatMap { testIds[$0] } ?? "",
       "last_context_menu": lastContextMenuItems.map(\.title),
