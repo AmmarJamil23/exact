@@ -175,6 +175,7 @@ pub(crate) struct Scope {
     pub(crate) page: bool,
     pub(crate) timer_clock: bool,
     pub(crate) root_background: bool,
+    pub(crate) label_ink: bool,
     pub(crate) swatch: Option<exact_kernel_style::StyleId>,
     pub(crate) svg_length: Option<exact_kernel_style::StyleId>,
     pub(crate) numeric_style: Option<exact_kernel_style::StyleId>,
@@ -804,7 +805,7 @@ fn lower_checked(
                     }
                     Some(Entry {
                         option,
-                        slot: (option || scope.swatch.is_some()).then_some(id),
+                        slot: (option || scope.label_ink || scope.swatch.is_some()).then_some(id),
                         ..entry(value, false)
                     })
                 }

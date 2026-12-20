@@ -6,8 +6,8 @@ use crate::{
     plan::Plan,
     resource::{quote, shadow_binding},
 };
-use exact_kernel_style::{StyleId, StyleMask};
-use exact_plan::{BindingsId, BindingsRow};
+use exact_kernel_style::{NodeType, StyleId, StyleMask};
+use exact_plan::{BindingsId, BindingsRow, NodesId};
 use std::collections::BTreeMap;
 
 pub(crate) fn live_choice(plan: &Plan, b: &BindingsRow) -> bool {
@@ -262,10 +262,13 @@ impl Site<'_> {
             length || matches!(style, StyleId::BackgroundColor | StyleId::TextColor);
         color_scope.optional_style = true;
         color_scope.root_background = root_background && style == StyleId::BackgroundColor;
-        let icon_tint =
-            matches!(tag, "svg" | "img") && style == StyleId::TextColor && !demand.resets;
-        color_scope.swatch =
-            (!document_root && (style == StyleId::BackgroundColor || icon_tint)).then_some(style);
+        let tint = style == StyleId::TextColor && !document_root && !demand.resets;
+        color_scope.label_ink = tint
+            && !is_link_color
+            && plan.node(NodesId(node_site as u32)).node_type == NodeType::Text as u8;
+        color_scope.swatch = (style == StyleId::BackgroundColor && !document_root
+            || tint && matches!(tag, "svg" | "img"))
+        .then_some(style);
         let stops = if length {
             plan.facts
                 .length_stops

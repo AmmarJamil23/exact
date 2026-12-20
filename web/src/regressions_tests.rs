@@ -249,6 +249,9 @@ fn conditional_badge_tints_publish_the_payload_of_each_present_arm() {
     let source = include_str!("../tests/fixtures/viewport/tints.contract");
     let html = release_html(source);
     assert!(html.contains(">Token<") && html.contains(">Hex<"));
+    let open = source.replace(r#"ink = active ? "sky" : "ocean""#, r#"ink = ink + "x""#);
+    let (_dir, request) = fixture(&open);
+    refused(&request, "finite constant alternatives");
 }
 
 #[test]
