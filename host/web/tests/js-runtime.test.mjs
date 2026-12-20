@@ -209,8 +209,7 @@ test('a mutation answered at once forces the async read it refreshes', async () 
   expect([doc(), doc.p()]).toEqual([1, false]);
 });
 
-// `sin` and `cos` are `Math`'s; `sum` is `reduce((a, x) => a + x, 0)`, `range(n)` 0 to n - 1 and `flat()` depth 1, each a
-// list step an item (`flat` an outer item too) on the caller's budget, as the runner's `list_call` counts it.
+// As in list_call.rs, flat counts both the outer lists and their elements.
 test('sin, cos, sum, range and flat compute as the runner does, and the lists step on the budget', async () => {
   const { x_sin, x_cos } = await import(resolve(dir, 'roster.js'));
   const budget = await import(resolve(dir, 'budget.js'));
@@ -220,11 +219,11 @@ test('sin, cos, sum, range and flat compute as the runner does, and the lists st
   expect(Object.is(budget.x_sum([-0], 0, 7), 0)).toBe(true);
   expect(budget.x_sum([], 0, 7)).toBe(0);
   expect(() => budget.x_sum([1, 2], 65535, 7)).toThrow('IterationLimit');
-  expect([budget.x_range(3, 0, 7), budget.ST]).toEqual([[0, 1, 2], 3]);
-  expect([budget.x_range(0, 0, 7), budget.x_range(-0, 0, 7)]).toEqual([[], []]);
-  for (const n of [2.5, -1, NaN, Infinity]) expect(() => budget.x_range(n, 0, 7)).toThrow('Trap(TypeMismatch { pc: 7 })');
-  expect(() => budget.x_range(2, 65535, 7)).toThrow('IterationLimit');
-  expect(() => budget.x_range(1e300, 0, 7)).toThrow('IterationLimit');
+  expect([budget.x_range(0, 0, 7), budget.x_range(-0, 0, 7), budget.x_range(3, 0, 7), budget.ST]).toEqual([[], [], [0, 1, 2], 3]);
+  expect(() => budget.x_range('3', 0, 7)).toThrow('Trap(TypeMismatch { pc: 7 })');
+  for (const [n, nonFinite] of [[2.5, false], [-1, false], [NaN, true], [Infinity, true], [-Infinity, true]])
+    expect(() => budget.x_range(n, 0, 7)).toThrow(`Trap(RangeCount { pc: 7, non_finite: ${nonFinite} })`);
+  for (const [n, steps] of [[2, 65535], [1e300, 0]]) expect(() => budget.x_range(n, steps, 7)).toThrow('IterationLimit');
   expect([budget.x_flat([[1, 2], [], [3]], 0, 7), budget.ST]).toEqual([[1, 2, 3], 6]);
   expect(budget.x_flat([[[1]], [[2]]], 0, 7)).toEqual([[1], [2]]);
   expect(() => budget.x_flat([[1], [2]], 65533, 7)).toThrow('IterationLimit');
