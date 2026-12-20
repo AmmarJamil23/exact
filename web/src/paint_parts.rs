@@ -73,11 +73,11 @@ pub(crate) fn part_rule(plan: &Plan, name: &str, value: &str) -> Result<(), Stri
         }
         let selector = format!(r#"[{name}="{value}"]"#);
         rules.insert(format!("iframe{selector}{{{property}:{value}}}"));
-        // Beat the wrapper default but let authored classes set height or hide the preview.
+        // The guest owns one internal row. Authored classes can size or hide the preview.
         rules.insert(format!(
             "@supports ({property}:{value}){{\
-             exact-preview:where({selector}){{display:inline-grid;--exact-preview-display:grid;height:max-content}}\
-             exact-preview{selector}::part(frame){{{property}:{value};height:auto;min-height:0;flex:auto;align-self:stretch}}}}"
+             exact-preview:where({selector}){{display:inline-grid;--exact-preview-display:grid;height:max-content;grid:1fr/1fr!important;flex-flow:row!important}}\
+             exact-preview{selector}::part(frame){{{property}:{value};height:auto;min-height:0;align-self:stretch}}}}"
         ));
     } else if property == "transition" {
         for pseudo in ["::-webkit-slider-thumb", "::-moz-range-thumb"] {

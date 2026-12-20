@@ -256,9 +256,8 @@ test('sandboxed previews size and deliver readiness only from their current docu
         iframe src="${origin}/message" sandbox="" height="40%"
       iframe src=url title="Column" sandbox="" display="flex" flex-direction="column" height=190 frame-sizing="content-height"
       column height=200:
-        iframe src=url title="Bounded" sandbox="" height="40%" frame-sizing="content-height"
-      column height=200:
-        iframe src=url title="Capped" sandbox="" max-height="40%" frame-sizing="content-height"
+        iframe src=url title="Bounded" sandbox="" display="grid" grid-template-rows="300px" height="40%" frame-sizing="content-height"
+        iframe src=url title="Capped" sandbox="" display="flex" flex-wrap="wrap" max-height="40%" frame-sizing="content-height"
 ${Array(8).fill('      iframe src=url title="Hidden" sandbox="" frame-sizing="content-height" width="100%" max-height=240 display="none"').join('\n')}
 `);
       publish();
