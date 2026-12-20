@@ -7,7 +7,7 @@ import { stageRuntime } from './tests/stand-ins.mjs';
 
 for (const storage of ['available', 'absent', 'refused', 'unprepared', 'full']) {
   test(storage === 'available' ? 'picked files follow equal-size writes and deletion with a fixed storage clock'
-    : storage === 'full' ? 'a file input cancels when the picked file does not fit in storage'
+    : storage === 'full' ? 'a file input cancels the entire selection when its last file does not fit'
     : storage === 'unprepared' ? 'picked files remain viewable when their storage directory cannot be created'
     : `picked files remain viewable when app storage is ${storage}`, async () => {
     const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
@@ -15,14 +15,15 @@ for (const storage of ['available', 'absent', 'refused', 'unprepared', 'full']) 
       const probe = path === '/picker-glue.js' ? '\nexport { picked };' : '';
       if (path.endsWith('.js')) return new Response(readFileSync(resolve(import.meta.dirname, path.slice(1)), 'utf8') + probe,
         { headers: { 'content-type': 'text/javascript' } });
-      return new Response('<!doctype html><input type="file">', { headers: { 'content-type': 'text/html' } });
+      return new Response('<!doctype html><input type="file" multiple>', { headers: { 'content-type': 'text/html' } });
     } });
     let browser;
     try {
       browser = await suiteBrowser();
       const page = await browser.newPage();
       await page.goto(`${server.url.href}?agent=1${storage !== 'absent' ? '&storage=picked' : ''}`);
-      await page.setInputFiles('input', { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('original') });
+      const file = { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('original') };
+      await page.setInputFiles('input', storage === 'full' ? [{ ...file, name: 'first.txt' }, file] : file);
       const result = await page.evaluate(async storage => {
         Date.now = () => 1000;
         let refused = false;
@@ -53,7 +54,10 @@ for (const storage of ['available', 'absent', 'refused', 'unprepared', 'full']) 
           dispatch: (...args) => sent.push(args), log: line => log.push(line) });
         const input = document.querySelector('input');
         await picker.change(input, 7);
-        if (storage === 'full') return { refused, sent, log, value: input.value, fallback: picked.has(path) };
+        if (storage === 'full') return {
+          refused, sent, log, value: input.value, fallback: picked.has(path),
+          first: await picker.appURL('app:/tmp/picked/first.txt'),
+        };
         async function readers() {
           const frame = document.createElement('iframe');
           let error = false;
@@ -139,7 +143,7 @@ for (const storage of ['available', 'absent', 'refused', 'unprepared', 'full']) 
         } finally { store.close(); }
       }, storage);
       if (storage === 'full') {
-        expect(result).toEqual({ refused: true, sent: [[7, 27, '']], log: ['picker: refused: Storage quota exceeded'], value: '', fallback: false });
+        expect(result).toEqual({ refused: true, sent: [[7, 27, '']], log: ['picker: refused: Storage quota exceeded'], value: '', fallback: false, first: '' });
         return;
       }
       const retired = { held: true, revoked: true };

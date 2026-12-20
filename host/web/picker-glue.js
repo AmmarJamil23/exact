@@ -247,14 +247,15 @@ globalThis.exact.picker = function install(host) {
   }
   const clean = (s) => String(s).replace(/[\t\r\n]/g, ' ');
   async function pickedPayload(files) {
-    const s = await pickStore(), lines = [];
+    const s = await pickStore(), lines = [], entries = [];
     for (const file of files) {
       const path = await host.pickedPath(file.name);
-      if (s) await s.putBlob(path, file);
-      else picked.set(path, { blob: file, version: file });
+      entries.push({ path, blob: file });
       const { width, height, duration } = await describe(file);
       lines.push([path, clean(file.name), clean(file.type || typeFor(file.name)), file.size, width, height, duration].join('\t'));
     }
+    if (s) await s.putBlobs(entries);
+    else for (const { path, blob } of entries) picked.set(path, { blob, version: blob });
     return lines.join('\n');
   }
   // `saveFile` (LLP 1069.010 D3): the `app:/` file's bytes, from the store,
