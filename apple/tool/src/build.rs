@@ -866,6 +866,8 @@ fn build_at(
                 &mut header,
                 &mut registry,
             );
+        } else if hosts.material {
+            registry += "@MainActor func refreshButtonMetrics(_ view: SessionView, _ previous: UITraitCollection?) { view.refreshButtonFonts(previous) }\n";
         }
         own.emit_wall_clock(session_archive, worker_engine, &mut header, &mut registry);
         own.emit_image_sizes(
