@@ -45,8 +45,8 @@ function under(path, name = '') {
 }
 /** A file's or a directory's bytes, a directory's as the names and bytes of every file under it; null when absent. */
 export const digest = (path) => { const all = under(path); return all && sha(all.map(([name, , file]) => `${name}\0${sha(readFileSync(file))}`).join('\n')); };
-/** What a glance sees of a file or directory: each file's name, modification time and size. */
-export const seen = (path) => under(path)?.map(([name, s]) => `${name}:${s.mtimeMs}:${s.size}`).join('\n') ?? null;
+// A replacement can preserve size and mtime. Check file identity and change time too.
+export const seen = (path) => under(path)?.map(([name, s]) => `${name}:${s.dev}:${s.ino}:${s.ctimeMs}:${s.mtimeMs}:${s.size}`).join('\n') ?? null;
 
 /** A dep-info entry `file` (absolute) of a kept product: its path relative
  * to the checkout `root`; `undefined` under a `skip` directory, which is no
