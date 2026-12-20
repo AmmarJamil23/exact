@@ -111,16 +111,14 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
     let word =
         |n, prop| last_prop(plan, &plan.node(n), prop).and_then(|b| single_constant_word(plan, &b));
     let has = |n, prop| last_prop(plan, &plan.node(n), prop).is_some();
-    let parent = |n: &NodesRow| {
-        n.parent.or_else(|| {
+    let mut by_parent = vec![Vec::new(); plan.nodes.len()];
+    for (at, n) in plan.nodes.iter().enumerate() {
+        let parent = n.parent.or_else(|| {
             exact_core_plan::ancestor_nodes(plan, None, n.arm)
                 .first()
                 .copied()
-        })
-    };
-    let mut by_parent = vec![Vec::new(); plan.nodes.len()];
-    for (at, n) in plan.nodes.iter().enumerate() {
-        if let Some(parent) = parent(&n) {
+        });
+        if let Some(parent) = parent {
             by_parent[parent.0 as usize].push(NodesId(at as u32));
         }
     }
@@ -368,8 +366,17 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
         if !menu(root) || inactive_site(plan, root) {
             continue;
         }
-        // A page button opens a menu of actions beside it as its own menu.
-        if let (Some(parent), Some(binding)) = (parent(&node), last_prop(plan, &node, Id)) {
+        // A conditional can mount one menu. A loop needs a parent per
+        // iteration so sibling buttons cannot resolve to several menus.
+        let parent = node.parent.or_else(|| {
+            node_scope(plan, root)?
+                .1
+                .into_iter()
+                .map(|a| plan.region(plan.arm(a).region))
+                .take_while(|r| r.kind == exact_plan::RegionKind::When)
+                .find_map(|r| r.parent)
+        });
+        if let (Some(parent), Some(binding)) = (parent, last_prop(plan, &node, Id)) {
             let unique = |name: &str| {
                 !name.is_empty()
                     && children(parent).all(|id| {
@@ -378,13 +385,15 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
                                 .is_none_or(|b| all_closed_words(plan, &b, |other| other != name))
                     })
             };
-            let openers = children(parent).filter(|&id| {
-                button(id)
-                    && names(id, root)
-                    && !has(id, Popovertargetaction)
-                    && plan.node(id).handlers.iter().next().is_none()
-            });
-            if openers.clone().next().is_some()
+            let mut openers = children(parent)
+                .filter(|&id| {
+                    button(id)
+                        && names(id, root)
+                        && !has(id, Popovertargetaction)
+                        && plan.node(id).handlers.iter().next().is_none()
+                })
+                .peekable();
+            if openers.peek().is_some()
                 && all_closed_words(plan, &binding, unique)
                 && children(root).next().is_some()
                 && children(root).all(|id| choice(id, root))
