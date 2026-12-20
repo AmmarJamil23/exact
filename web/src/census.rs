@@ -6,105 +6,9 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(all(test, debug_assertions))]
-#[derive(Default)]
-pub(crate) struct RouterWork {
-    pub(crate) metadata: std::sync::atomic::AtomicUsize,
-    pub(crate) table_checks: std::sync::atomic::AtomicUsize,
-    pub(crate) launch_visits: std::sync::atomic::AtomicUsize,
-    pub(crate) indexes: std::sync::atomic::AtomicUsize,
-    pub(crate) guard_scans: std::sync::atomic::AtomicUsize,
-}
-
-#[cfg(all(test, debug_assertions))]
-impl RouterWork {
-    pub(crate) fn counts(&self) -> (usize, usize, usize) {
-        use std::sync::atomic::Ordering::Relaxed;
-        (
-            self.metadata.load(Relaxed),
-            self.table_checks.load(Relaxed),
-            self.launch_visits.load(Relaxed),
-        )
-    }
-}
-
+pub(crate) use crate::census_tests::RouterWork;
 #[cfg(test)]
-#[derive(Default)]
-pub(crate) struct PublicationWork {
-    pub(crate) location_checks: std::cell::Cell<usize>,
-    pub(crate) rebuild_location_table: bool,
-    pub(crate) location_validation_visits: std::cell::Cell<usize>,
-    pub(crate) location_lookup_visits: std::cell::Cell<usize>,
-    pub(crate) scan_name_guards: bool,
-    pub(crate) scan_route_siblings: bool,
-    pub(crate) share_by_shells: bool,
-    pub(crate) restrict_kept_documents: bool,
-    pub(crate) count_publication_handlers: bool,
-    pub(crate) route_candidates: std::cell::Cell<usize>,
-    pub(crate) native_route_invariants: std::cell::Cell<usize>,
-    pub(crate) native_route_actions: std::cell::Cell<usize>,
-    pub(crate) native_route_timer_checks: std::cell::Cell<usize>,
-    pub(crate) inline_timer_tables: bool,
-    pub(crate) name_guard_evaluations: std::cell::Cell<usize>,
-    pub(crate) name_guard_selections: std::cell::Cell<usize>,
-    pub(crate) rebuild_router: bool,
-    pub(crate) rebuild_evaluation_router: bool,
-    #[cfg(debug_assertions)]
-    pub(crate) routing: Option<std::sync::Arc<RouterWork>>,
-    pub(crate) copied_route_rows: std::cell::Cell<usize>,
-    pub(crate) rebuild_view_index: bool,
-    pub(crate) row_label_scans: std::cell::Cell<usize>,
-    pub(crate) timer_guard_reads: std::cell::RefCell<std::collections::BTreeMap<String, usize>>,
-    pub(crate) activation_bytes: std::cell::Cell<usize>,
-    pub(crate) url_bytes: std::cell::Cell<usize>,
-    pub(crate) url_writes: std::cell::Cell<usize>,
-    pub(crate) max_single_write_bytes: std::cell::Cell<usize>,
-    /// Seed: the data split excludes apps with resources or mutations again.
-    pub(crate) exclude_data_regions: bool,
-    /// Seed: a data split import map omits a module's integrity.
-    pub(crate) omit_data_integrity: bool,
-    /// Seed: a data split route module evaluates text.
-    pub(crate) evaluate_in_data_module: bool,
-    /// Seed: each data split route module carries the shared library again.
-    pub(crate) duplicate_data_runtime: bool,
-    /// Seed: the data split leaves every route's view in the shared library.
-    pub(crate) keep_data_views: bool,
-    /// Seed: the data split counts documents, not authored routes, as what it shares.
-    pub(crate) count_data_documents: bool,
-    /// Seed: disable ActivationCache to verify byte-identical cached vs uncached parity.
-    pub(crate) disable_activation_cache: bool,
-    pub(crate) available_threads: Option<usize>,
-    pub(crate) projection_threads:
-        std::cell::RefCell<std::collections::HashSet<std::thread::ThreadId>>,
-    /// Seed: the data split admits a read whose request reads only local state.
-    pub(crate) admit_local_reads: bool,
-    /// Seed: a view's comparison of any value with a route's name selects that route.
-    pub(crate) any_route_test: bool,
-    /// Seed: the data split moves only the first arm a route selects.
-    pub(crate) one_data_arm: bool,
-    /// Seed: the `notfound` route the compiler wrote counts as an authored route.
-    pub(crate) count_written_notfound: bool,
-    /// Seed: a stack view's route test reads its entry only from the `each` it stands in.
-    pub(crate) item_frame_zero: bool,
-}
-
-#[cfg(test)]
-impl PublicationWork {
-    pub(crate) fn record_timer_guard(&self, entry: &str) {
-        *self
-            .timer_guard_reads
-            .borrow_mut()
-            .entry(entry.into())
-            .or_default() += 1;
-    }
-
-    pub(crate) fn record_url_write(&self, source: &str) {
-        let bytes = source.len();
-        self.url_bytes.set(self.url_bytes.get() + bytes);
-        self.url_writes.set(self.url_writes.get() + 1);
-        self.max_single_write_bytes
-            .set(self.max_single_write_bytes.get().max(bytes));
-    }
-}
+pub(crate) use crate::census_tests::{record_visit, PublicationWork};
 
 type CommandSite = (exact_plan::ActionsId, usize);
 
@@ -142,6 +46,7 @@ pub(crate) struct Census {
     pub regions: Option<serde_json::Value>,
     pub split_regions: bool,
     pub(crate) tx_split: bool,
+    pub(crate) sdui_document: bool,
     /// Every document's activation runs as a route module its inline boot opens
     /// (LLP 1191 D2.3, the data split).
     pub(crate) data_regions: bool,
@@ -313,6 +218,7 @@ impl Census {
             literal_regions,
             split_regions,
             tx_split,
+            sdui_document,
             data_regions,
             shared_region_url,
             deferred_route_hrefs,

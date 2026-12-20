@@ -740,8 +740,9 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         S::RotateAxis => MergedInto(S::Rotate),
         S::TranslatePercent => MergedInto(S::Translate),
         S::Translate | S::TranslateZ => NotYet("only planar translations have a static printer"),
-        S::AnimationTimeline | S::AnimationRange | S::TimelineScope | S::ScrollTimelineName => Print(Text),
-        S::AnimationTrigger | S::ViewTimelineName | S::ViewTimelineInset => NotYet("timeline values need an animated target and scroll-driven browser cases"),
+        S::AnimationTimeline | S::AnimationRange | S::TimelineScope | S::ScrollTimelineName
+        | S::ViewTimelineName | S::ViewTimelineInset => Print(Text),
+        S::AnimationTrigger => NotYet("starting an animation when a virtualized row first appears requires tracking its visibility"),
         S::ShapeOutside => NotYet("a structured value needing a dedicated CSS printer and browser cases"),
     }
 }
@@ -1009,6 +1010,7 @@ pub(crate) fn value(
         (Printer::Text, RowValue::AnimationRange(v)) => v.css(),
         (Printer::Text, RowValue::TimelineScope(v)) => v.css(),
         (Printer::Text, RowValue::TimelineName(v)) => v.css(),
+        (Printer::Text, RowValue::ViewTimelineInset(v)) => v.css(),
         (Printer::Text, RowValue::CornerShape(shape)) => {
             let css = shape.css();
             if css.contains("-exact-") {
@@ -1082,7 +1084,7 @@ pub(crate) fn font_faces(plan: &crate::plan::Plan) -> Result<String, String> {
                 )
             };
             let style = if face.italic { "italic" } else { "normal" };
-            write!(css, "@font-face{{font-family:{name};src:url({source});font-weight:{weight};font-stretch:{stretch};font-style:{style};font-display:swap}}").unwrap();
+            write!(css, "@font-face{{font-family:{name};src:url({source}) format(\"woff2\");font-weight:{weight};font-stretch:{stretch};font-style:{style};font-display:swap}}").unwrap();
         }
     }
     Ok(css)

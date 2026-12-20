@@ -1,8 +1,6 @@
 //! Cohesive owned state groups for [`CoreEngine`].
-//!
-//! Each group owns one concern and exposes focused methods borrowing only its own fields,
-//! preserving zero-indirection layout and compile-time `DATA`/`EDITS`/`ROUTES`/`SELECT`
-//! elimination in `#![no_std]` products.
+//! Methods borrow only their group's fields. Product selection removes unused
+//! state at compile time without adding indirection.
 
 use super::*;
 
@@ -130,6 +128,8 @@ pub(super) struct WindowState {
     pub(super) app: Option<alloc::sync::Arc<app::ExactApp>>,
     #[cfg(not(exact_core_no_std))]
     pub(super) seen_auth_epoch: u64,
+    #[cfg(all(not(exact_core_no_std), any(exact_data_actor, not(exact_core_product))))]
+    pub(super) navigation_epoch: u64,
     #[cfg(not(exact_core_no_std))]
     pub(super) is_primary: bool,
     /// Single-window app-level color-scheme preference (`0=system, 1=light, 2=dark`) when not

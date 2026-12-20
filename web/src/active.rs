@@ -168,7 +168,7 @@ pub(crate) fn departing_field(plan: &Plan) -> bool {
 pub(crate) fn focused_field(plan: &Plan, replace_arrival: bool) -> String {
     let mut listeners = Vec::new();
     if handles_blur(plan) {
-        listeners.push(if events::multiple(plan) {
+        listeners.push(if plan.multiple_handlers() {
             let row = events::admit_for(EventKind::Blur, true).expect("blur is admitted");
             format!(
                 "document.activeElement._events?.['{}:{:?}']",
@@ -603,7 +603,11 @@ impl Active {
         } else if self.handlers.iter().any(|((node, _), handler)| {
             !written_control(node, handler.event) && events::extended(handler.event)
         }) {
-            js.push_str(&events::runtime(plan, false));
+            js.push_str(&events::runtime_for_plan(
+                plan,
+                plan.multiple_handlers(),
+                false,
+            ));
         }
         let mut attribute_writer = "";
         let mut text_writer = "";

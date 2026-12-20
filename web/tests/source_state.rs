@@ -833,7 +833,7 @@ fn seeded_an_account_wrapped_gate_puts_the_stand_in_back_on_remount() {
         assert!(kept_the_old_answer(&found), "{development}: {found:?}");
     }
 }
-/// The login generation goes only to the page's own origin (LLP 1172.009 E5). The page
+/// The login generation goes only to the account origin (LLP 1172.009 E5). The page
 /// double's `fetch` refuses a request to another origin that carries it, so a seeded runtime
 /// that sends it everywhere never asks the other origin.
 #[test]
@@ -845,7 +845,7 @@ fn seeded_a_login_generation_sent_to_another_origin_is_refused() {
         let input = json!({"html":html,"steps":[session],"ids":MOUNTED_IDS});
         hostless(&input).unwrap()["requests"].clone()
     };
-    let guard = "if(url.origin!==location.origin)return send();";
+    let guard = "if(url.origin!==accountOrigin){options.credentials='omit';return send();}";
     for development in [false, true] {
         let html = mounted_html(&source, manifest, development);
         assert_eq!(html.matches(guard).count(), 1, "{development}");

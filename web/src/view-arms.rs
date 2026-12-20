@@ -7,6 +7,47 @@ use crate::{
 };
 use exact_plan::{ArmsId, RegionKind, RegionsId};
 
+pub(super) fn initializers(
+    plan: &Plan,
+    owner: ArmsId,
+    census: &mut Census,
+    scope: &Scope,
+) -> Vec<String> {
+    use super::sources;
+    let mut initializers = Vec::new();
+    #[cfg(test)]
+    crate::census::record_visit(&plan.facts.publication_work.arm_emissions);
+    let locals = plan.local_slots(owner);
+    if locals.is_empty() {
+        return initializers;
+    }
+    if scope.instances
+        || locals
+            .iter()
+            .any(|&(_, id)| sources::delayed(plan, &plan.slots[id as usize]))
+        || plan
+            .component_def_frames
+            .iter()
+            .any(|df| df.slots.len > 0 && plan.component_def(df.def).arm == owner)
+    {
+        for &(i, id) in locals {
+            let slot = &plan.slots[id as usize];
+            initializers.push(if sources::delayed(plan, slot) {
+                let value = crate::list_maximum::admit(
+                    plan,
+                    slot.ty,
+                    census.expression(plan, slot.init, scope, &format!("slot:{id}")),
+                    plan.str(slot.name),
+                );
+                format!("routeLocal({i},k,()=>{value})")
+            } else {
+                format!("routeLocal({i},k)")
+            });
+        }
+    }
+    initializers
+}
+
 // A sibling push replaces the tab's stack. A visit that reads no tab item
 // can keep its descriptor and membership inputs on the same lexical values.
 fn unused_tab(plan: &Plan, scope: &Scope, visit: RegionsId) -> bool {

@@ -881,20 +881,36 @@ impl<V: crate::ViewStorage> Session<V> {
     /// the world holds is released, its contact cancelled where the data has it
     /// and its axes zeroed. Refuses contradictory data before changing anything.
     pub fn resume(&mut self, held: Vec<Held>) -> Result<(), Refusal> {
-        self.resume_controls(held, false)
+        self.resume_controls(held, false, &mut None)
+    }
+
+    /// Like [`Self::resume`], with the zero-based index of the first invalid
+    /// control. A refusal unrelated to a specific control has no index.
+    pub fn resume_indexed(&mut self, held: Vec<Held>) -> Result<(), (Option<usize>, Refusal)> {
+        let mut invalid = None;
+        self.resume_controls(held, false, &mut invalid)
+            .map_err(|reason| (invalid, reason))
     }
 
     /// Apply a fresh host sample across world replacement. Press only actions
     /// absent from the saved world, even if several controls hold one action.
     pub fn resume_physical(&mut self, held: Vec<Held>) -> Result<(), Refusal> {
-        self.resume_controls(held, true)
+        self.resume_controls(held, true, &mut None)
     }
 
-    fn resume_controls(&mut self, held: Vec<Held>, physical: bool) -> Result<(), Refusal> {
+    fn resume_controls(
+        &mut self,
+        held: Vec<Held>,
+        physical: bool,
+        invalid: &mut Option<usize>,
+    ) -> Result<(), Refusal> {
         call!(self, |s| {
             s.ready()?;
             if !s.seeded(Seed::ResumeDataUnchecked) {
-                data::check(&held)?;
+                if let Err((index, reason)) = data::check(&held) {
+                    *invalid = Some(index);
+                    return Err(reason);
+                }
             }
             let (at, rules) = (s.stamp(), s.rules()?);
             rules.withdraw();

@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+exact-op = { path = "../../cli/op" }
 contract = { path = "../../contract/cli" }
 exact-core-link = { path = "../../engine/core-link" }
 exact-core-plan = { path = "../../engine/core-plan" }

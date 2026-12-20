@@ -348,7 +348,7 @@ pub(crate) fn publish_recorded(
     for (name, bytes) in &files {
         let revision = assets.get(name).map_or_else(
             || format!("{:x}", Sha256::digest(bytes)),
-            |asset| asset.digest.clone(),
+            |asset| asset.published_digest().to_owned(),
         );
         if measure == Measure::ExactBrotli {
             distinct_blobs.entry(revision.clone()).or_insert(bytes);
@@ -403,7 +403,7 @@ pub(crate) fn publish_recorded(
                 (_, Some(size)) => Some(size),
                 (_, None) => Some(brotli_bytes(&std::fs::read(&path).map_err(write_refusal)?)?),
             };
-            (raw, brotli, asset.digest.clone())
+            (raw, brotli, asset.published_digest().to_owned())
         };
         if let Some(asset) = asset {
             asset
@@ -449,6 +449,26 @@ pub(crate) fn publish_recorded(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn web_open_reports_publication_progress_without_measuring_compression() {
+        use exact_session_host::stage;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("web");
+        let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/hello");
+        let mut design = crate::Design::read_session(
+            app.canonicalize().unwrap(),
+            std::fs::read_to_string(app.join("app.contract")).unwrap(),
+            None,
+            String::new(),
+            Default::default(),
+        );
+        stage::write(&dir, "compile").unwrap();
+        let result = design.publish(&dir.join("publication"));
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        assert_eq!(result.result["compression_work"]["bytes"], 0);
+        assert_eq!(stage::read(&dir).unwrap().name, "publish");
+    }
+
     #[test]
     fn identical_artifacts_share_brotli_measurement() {
         use super::{brotli_bytes, publish};

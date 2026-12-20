@@ -846,11 +846,11 @@ With `--grouped`, the inspector advances one simulation and reuses the GPU resou
   --shot late:90 --shot early:30 --shot again:90
 ```
 
-To replay the same input at every shot, append the script path to each name and tick, as in `--shot late:90:turn.script --shot early:30:turn.script`. The last event must be at or before the earliest shot. Events on that tick run before capture. With `--ticks 10,20,30 --input turn.script`, the first shot still runs without input.
+To replay the same input at every shot, append the script path to each name and tick, as in `--shot late:90:turn.script --shot early:30:turn.script`. Each shot shows the events through its tick, and events on that tick run before capture. A key can stay down across a shot. The last event must be at or before the latest shot. Without `--grouped` each shot is a separate run, and it refuses a script that continues past its tick. With `--ticks 10,20,30 --input turn.script`, the first shot still runs without input.
 
 Each script path gets its own host. Shots without a script share another. Each `--playtest` save always opens separately. If the host keeps a persistent save, omit `--grouped`.
 
-For a pixel comparison, use the same set of capture ticks on both runs. Earlier draws can affect later pixels even when the world hashes match. Reusing GPU resources can also change command digests. Omit `--grouped` to isolate each shot from earlier draws.
+For a pixel comparison, use the same set of capture ticks on both runs. Earlier draws can affect later pixels even when the world hashes match. Reusing GPU resources can also change command digests. Omit `--grouped` to isolate each shot from earlier draws. Each shot then needs a script that ends by its tick.
 
 ## Find the closest pass in an animation
 

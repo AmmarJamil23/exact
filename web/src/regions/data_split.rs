@@ -283,10 +283,7 @@ pub(crate) fn split(
             .ok_or_else(|| format!("{file} serves no route"))?;
         let route = plan.str(plan.routes[index].name);
         let html = files.get(file).ok_or("Missing data split document")?;
-        let mut module = route_module(activation_body(html, range.clone(), file)?, census);
-        if crate::sdui::publish::plan_uses_sdui(plan) {
-            module = crate::sdui::publish::rewrite_dynamic_styles_to_cssom(&module);
-        }
+        let module = route_module(activation_body(html, range.clone(), file)?, census);
         let (shared, agrees) = routes.entry(route).or_insert((None, true));
         *agrees &= shared.as_ref().is_none_or(|first| *first == module);
         shared.get_or_insert(module);

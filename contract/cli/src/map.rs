@@ -357,6 +357,14 @@ impl SourceMap {
         self.event_streams.as_deref().map_err(String::as_str)
     }
 
+    /// A hostless runner cannot retain a TypeScript realm between calls.
+    pub fn admit_hostless_calls(&self) -> Result<(), String> {
+        if let Some((manifest, _)) = self.admitted_manifest() {
+            manifest.admit_data_actor(false, true)?;
+        }
+        Ok(())
+    }
+
     /// The manifest selected for this compilation and its input bytes.
     pub fn admitted_manifest(&self) -> Option<(&crate::Manifest, &[u8])> {
         self.sources

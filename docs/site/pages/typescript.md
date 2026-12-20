@@ -1,10 +1,10 @@
 # Write app logic in TypeScript
 
-An app's `app.ts` holds functions that Contract calls by name, for work that is easier to write in TypeScript than in Contract, such as parsing, formatting, checking input and calculating. The web runs `app.ts` as JavaScript modules in the browser. Native hosts compile it to bytecode and run it in ibex, Exact's JavaScript engine, and `exact test` runs it the same way.
+An app's `app.ts` holds functions that Contract calls by name, for work that is easier to write in TypeScript than in Contract, such as parsing, formatting, checking input and calculating. The web runs `app.ts` as JavaScript modules in the browser. Native hosts compile it to bytecode and run it in ibex, Exact's JavaScript engine, and `exact test` uses ibex for ordinary sources.
 
 By default, a function in `app.ts` computes its answer from its arguments or awaits an operation from an [app-owned module](../../@main/modules/AUTHORING.md). For a network request, declare a `source` in Contract (see [Data on the web](../../@main/web/DATA.md)).
 
-This guide covers that default. For browser APIs, shared module state or dynamic imports on the web, see [Trusted browser sources](../../@main/web/DATA.md#trusted-browser-sources). With `"modules": ["app-sources"]` in `app.json` and no `modules/web` directory, the web build uses the TypeScript tools to bundle `app.ts` with the page's full privileges.
+This guide covers that default and [session state on Apple platforms](#share-typescript-state-across-calls). For browser APIs, shared module state or dynamic imports on the web, see [Trusted browser sources](../../@main/web/DATA.md#trusted-browser-sources). With `"modules": ["app-sources"]` in `app.json` and no `modules/web` directory, the web build uses the TypeScript tools to bundle `app.ts` with the page's full privileges.
 
 ## Export a function
 
@@ -153,9 +153,41 @@ An `async` function works on every host. On the web, iOS, macOS and Android, an 
 
 No host gives `app.ts` a timer or a `fetch` request to wait for. In ibex, any promise other than an app-owned module call must settle before the call returns, from work the call itself does. A promise still waiting at the end of the call fails with the code `"error"`.
 
+## Share TypeScript state across calls
+
+**Only development builds support this declaration until verification on a physical iPhone and approval of the beta waiver.** With the CLI built from source on a Mac with Xcode, use `exact build ios` for the simulator or `exact build macos` for the Mac. For a device, `exact build ios --sdk device --unsigned` produces a bundle that you must sign separately. Installed host packs cannot include the actor.
+
+Add this field to `app.json` to keep one TypeScript client in memory between calls. Name exactly one Contract app source exported from `app.ts`.
+
+```json
+{
+  "dataActor": { "scope": "session-reset", "sources": ["countCalls"] }
+}
+```
+
+```ts
+let count = 0
+
+export function countCalls(step: number): number {
+  return ++count
+}
+```
+
+For example, bind `resource calls = countCalls(step) as shape number else empty()` and increment `step` on each press. The first result is 1 and the next two are 2 and 3. Only this export keeps its module state. Every other source starts fresh on each call.
+
+Use the same pattern to share a pending write or a token refresh. Await an operation from an app-owned module and keep credentials in that module. The actor cannot use fetch, sockets or timers. It returns one answer per call. Save anything you need after a restart separately.
+
+**Reset navigation on sign-out and every account switch.** Run `nav = reset(nav, path("home"))` with your own route name. Changing only the user ID in state or letting a guard redirect to the login page leaves the previous user’s client in memory. Neither `exact check` nor `exact build` can detect an account change without a reset. For that reason, release builds stay closed until the owner decides whether this contract protects users.
+
+Every reset discards the client, even when returning home for another reason. Calls sent in the same action as the reset run on the new client. Push and back keep the client. Each window has its own client. An unguarded reset affects only that window. In an app with route guards, a reset discards the client in every window.
+
+A reset fails outstanding actor calls. Ordinary calls still deliver their replies. Clear any private values already displayed by your app. Closing the session or replacing code on reload, update or rollback also discards the client. A thrown error fails one call. A timeout or memory limit ends the actor and fails all its pending calls.
+
+Run `exact check ios` or `exact check macos` first. For the unsigned device build, run `exact check ios --sdk device --unsigned`. Add `--release` to check release eligibility. Exercise the client in the built app. The hostless runner, including `exact test`, refuses this declaration. Shared development hosts, account and collection apps, Canvas products, web, Android and `render=build` also refuse it.
+
 ## Keep a client for one iOS session
 
-Each call to a named source starts with fresh module state in ibex. To share a store, pending writes or a token refresh across calls, keep the client in an instance property of an [app-owned Swift module](../../@main/modules/AUTHORING.md). Exact creates one instance per session on first use. A second session starts fresh, even in the same process.
+For a release app or a client that publishes a stream to Contract, keep the client in an instance property of an [app-owned Swift module](../../@main/modules/AUTHORING.md). Exact creates one instance per session on first use. A second session starts fresh, even in the same process.
 
 A standalone [iOS account app](sign-in.md#keep-records-per-account) can run TypeScript and display images. It starts a fresh runtime at each login. Keep private records in the account collection. The Swift counter below uses an app-owned module in an ordinary standalone app.
 
@@ -285,7 +317,7 @@ The web and ibex give `app.ts` different sets of globals. This table lists what 
 | `fetch` and `setTimeout` | No | No |
 | `window`, `document`, `navigator`, `self` | No | No |
 
-The web refuses each "No" when it builds the app, with `web.static-required`. The native build refuses `Math.random()`, `setTimeout`, and `Date` and `crypto` without their grants, with `contract-ts-admission`, and `window`, `document`, `navigator` and `self` as forbidden globals. ibex has no `fetch` or `Intl`: the build accepts them, and a call that uses one fails.
+The web refuses each "No" when it builds the app, with `web.static-required`. The native build refuses `Math.random()`, `setTimeout`, and `Date` and `crypto` without their grants, with `contract-ts-admission`, and `window`, `document`, `navigator` and `self` as forbidden globals. ibex has no `fetch` or `Intl`. In an ordinary app a call that uses either fails. An app declaring `dataActor` also rejects `fetch` at build time.
 
 The native build admits one use of a forbidden global: a single property read directly behind a `typeof` test that the same name exists, joined by `&&` or `?`. Examples are `typeof navigator !== "undefined" ? navigator.userAgent : ""` and `typeof window === "object" && window.name`. The read can itself be under `typeof`, as in `typeof navigator !== "undefined" && typeof navigator.userAgent === "string"`. ibex defines none of these globals, so the read never runs and the expression gives its other value. Every other use is checked as before, including a call, a longer chain such as `navigator.userAgent.length`, a write, the reversed test `typeof navigator === "undefined" ? "" : navigator.userAgent`, and a read inside an `if` block. So is `typeof navigator.userAgent` with no test before it: unlike `typeof navigator`, it reads `navigator`, and the native build refuses it in app code.
 
@@ -308,7 +340,7 @@ ibex gives a call two seconds to run, with a [fresh deadline after a local opera
 
 ## Check your code
 
-`exact check web`, `exact check macos` and `exact check linux` compile `app.ts`. For named sources, `exact check ios`, `exact check android` and `exact check --strict` check the form of the `grants` export and flag `sqlite.open` without compiling TypeScript. Run the target build to check the full module.
+`exact check web`, `exact check macos` and `exact check linux` compile `app.ts`. With `dataActor`, `exact check ios` also compiles `app.ts`. For ordinary named sources, `exact check ios`, `exact check android` and `exact check --strict` check the form of the `grants` export and flag `sqlite.open` without compiling TypeScript. Run the target build to check the full module.
 
 [Install the TypeScript tools](start.md#typescript-tools) in the cache. Exact looks for `exact/ts-tools/esbuild-0.28.2-tsc-7.0.2` under `$XDG_CACHE_HOME` and then `$HOME/.cache`. If you set `EXACT_TS_TOOLS_DIR`, Exact looks only there for esbuild and TypeScript. Android then needs `bin/exact-ts-build` in the same directory.
 

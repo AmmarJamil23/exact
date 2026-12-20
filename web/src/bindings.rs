@@ -685,7 +685,8 @@ pub(crate) fn row_plan(
 
 fn visit_visibility(plan: &Plan, site: NodesId, scope: &Scope) -> Option<String> {
     let router = plan.router?;
-    if !scope.instances
+    if !scope.flat
+        || !scope.instances
         || !crate::routes::split::pane(plan, site.0 as usize)
         || crate::routes::split::selected(plan)
         || (!plan.routes.iter().any(|route| route.parent.is_some())

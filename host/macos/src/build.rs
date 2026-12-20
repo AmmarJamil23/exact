@@ -587,6 +587,8 @@ fn build_compiled(
     let use_pack = release.host_pack.is_some() || release.export_host_pack;
     config.validate_workspace(plan)?;
     let launch_sources = crate::launch::sources(app_dir, &config.launch)?;
+    let manifest = contract::Manifest::read(app_dir)?;
+    manifest.admit_data_actor(!use_pack && origin.is_none(), !options.release)?;
     let ibc = crate::calls::compile_mapped(
         plan,
         app_dir,
@@ -596,6 +598,7 @@ fn build_compiled(
         options.release,
     )?;
     let mut selected = compiled.select(&mut config, options.release);
+    selected.archive_plan.data_actor = manifest.data_actor().map(str::to_owned);
     if config.store {
         selected.archive_plan.mac_store = Some(app_dir.join("store.rs"));
         selected.archive_plan.mac_store_package =
@@ -670,7 +673,7 @@ fn build_compiled(
     links_h.push_str(&delivery_header);
 
     // Origin, stores, worlds and signed updates can supply app-specific host inputs.
-    let local_dev = !options.release && ordinary_core;
+    let local_dev = !options.release && ordinary_core && manifest.data_actor().is_none();
     let reuse_host =
         local_dev && !config.store && launch_sources.is_empty() && packages.can_reuse_host();
     let share = local_dev

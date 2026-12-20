@@ -192,6 +192,7 @@ pub(crate) fn runtime(
     };
     let rows = indices("exactAccount");
     let script = account_script(!plan.resource_pages.is_empty())?;
+    let script = crate::routes::select_template(&script, "development", plan.facts.development);
     let mut script = crate::routes::select_template(&script, "routed", plan.router.is_some());
     for (from, to) in [
         ("/*account.app*/''", crate::resource::quote(&plan.app_id)),

@@ -742,6 +742,19 @@ fn seeded_app_sources_reject_unchecked_inputs_before_publication() {
     // An explicit web entry wins even when app.ts cannot be compiled.
     let dir = app.join("modules/web");
     fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("index.js"), "export function pickFiles() {}").unwrap();
+    fs::copy(fixture().join("app.ts"), app.join("app.ts")).unwrap();
+    let result = publish(&app, &out, false);
+    refused(&result, "web.static-required", "modules/web", &out);
+    let fix = &result.findings[0].fixes[0].title;
+    for step in [
+        "implementation()",
+        "modules/web/index.mjs",
+        "move",
+        "app.ts",
+    ] {
+        assert!(fix.contains(step), "{fix}");
+    }
     let entry = "export function implementation() { return { countLetters() { return 1 } } }";
     fs::write(dir.join("index.mjs"), entry).unwrap();
     fs::write(app.join("app.ts"), "invalid TypeScript").unwrap();

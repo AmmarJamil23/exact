@@ -99,7 +99,8 @@ pub(crate) fn project(
     let mut list_hint_cache = list_hint::Cache::default();
     let mut tx_route_cache = activation_cache::TxRouteCache::default();
     let timed = || shared.edit_measure.then(edit_timing::start).flatten();
-    for (url, file) in docs {
+    for (index, (url, file)) in docs.iter().enumerate() {
+        OpenStage::Project(index + 1, docs.len()).report(options, census)?;
         census.css_sheet.next_doc();
         census.mode_css.clone_from(shared.control_mode_css);
         let pattern_shell = shared.shells.contains(file) || file == "404.html";

@@ -130,7 +130,17 @@ pub(crate) fn simple_patch(
     template: &str,
     census: &crate::census::Census,
 ) -> Result<String, String> {
-    crate::active::events::replace_once(template, "/*head.patch-end*/", patch_end(plan, census))
+    use crate::active::events::replace_once;
+    let patch = replace_once(template, "/*head.patch-end*/", patch_end(plan, census))?;
+    if !census.sdui_document {
+        return Ok(patch);
+    }
+    let guard = "if(node.getAttribute(name)!==String(value))";
+    replace_once(
+        &patch,
+        guard,
+        &format!("{}{guard}", crate::sdui::publish::STYLE_WRITE),
+    )
 }
 fn query_independent(plan: &Plan) -> bool {
     if !plan.resources.is_empty() || !plan.mutations.is_empty() {

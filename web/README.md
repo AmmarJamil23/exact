@@ -405,7 +405,11 @@ account origin holds the tokens and sets an `HttpOnly` session cookie. The
 page asks `session` for the public account record and posts to `signIn` and
 `signOut` with an `X-Exact-Account` header. A successful sign-in may return a
 `location` on the account origin or the issuer's origin. The page follows it
-only over HTTPS or loopback HTTP.
+only over HTTPS or loopback HTTP. A successful sign-out may return a
+`location` on the account origin alone. After confirming sign-out and
+notifying the other tabs, only the initiating tab opens it. See
+[Continue sign-out at the provider](../docs/site/pages/sign-in.md#continue-sign-out-at-the-provider)
+for the server requirements.
 
 Requests to the account origin use `credentials: 'same-origin'` when the page
 shares that origin and `credentials: 'include'` otherwise. Declared requests

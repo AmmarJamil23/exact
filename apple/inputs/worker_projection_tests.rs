@@ -9,12 +9,6 @@ unsafe fn settle_ack(s: *mut c_void) {
     session.worker.as_ref().unwrap().turns(0).unwrap();
 }
 
-unsafe fn visible(s: *mut c_void) -> Arc<mac::Frame> {
-    let session = &*s.cast::<WorkerSession>();
-    let meta = session.meta.0.lock().unwrap();
-    meta.appkit.visible.clone().unwrap()
-}
-
 #[cfg(all(exact_host_appkit, exact_native, not(exact_mac_replacements)))]
 #[test]
 fn seeded_dialog_worker_drains_updates_without_inspecting_replacements() {

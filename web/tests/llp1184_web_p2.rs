@@ -901,6 +901,7 @@ function makeAuth({ turnResult = "Accepted", seed = [] } = {}) {
     "r", "resources", "mutations", "forced", "turn", "land", "fetch",
     "BroadcastChannel", "addEventListener", "crypto", "setTimeout", "clearTimeout",
     `let held=0,retired=0;
+     const location=new URL("https://app.test/");
      const read=()=>[],restore=()=>{},release=()=>{retired++;};
      const navigator={locks:{request:async(name,options,run)=>{held++;await run();held--;}}};
      ${src}
