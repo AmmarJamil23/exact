@@ -1,22 +1,22 @@
 {
   "before": {
     "pin": [
-      "13e56efab5f6c810204f8f29f3fd1a2e6028efc4",
-      "4ce9e0144ec7a30685df8b40601abfcf58991b3d"
+      "87174da81abf965630ee2bfceac9bcc7ed0bd365",
+      "933cbf4b864a5c8bdc8da2cceaacbf2b8981b633"
     ],
-    "fixture": "2ad2dff0e086e28e6b633d738145fdeb14fd3819",
+    "fixture": "c744804cd345d30940ffae529167968ebe58a697",
     "files": [
       "host/macos/tests/menus/mod.rs",
       "host/macos/tests/menus/shelf/FileWindow.swift",
       "host/macos/tests/menus/shelf/app.contract",
       "host/macos/tests/menus/shelf/app.json"
     ],
-    "test_tree": "418988fced766019b0880f51fc8a2b8b19a5056c"
+    "test_tree": "c8ee9ba11857032d09a143b6ab516c174a352f6d"
   },
   "after": {
     "pin": [
-      "2ad2dff0e086e28e6b633d738145fdeb14fd3819",
-      "9b5a49c4c1bd14c9260de870bcbbeca79a432e0b"
+      "c744804cd345d30940ffae529167968ebe58a697",
+      "4c3b8ab1ef5ee7956d7c495eac553dc3b4d72b0d"
     ]
   },
   "settings": {

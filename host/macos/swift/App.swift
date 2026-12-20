@@ -29,7 +29,7 @@ extension ExactWindow {
   static let headless = ProcessInfo.processInfo.arguments.contains("--exact-background")
   private static let options =
     Bundle.main.object(forInfoDictionaryKey: "ExactWindow") as? [String: Any] ?? [:]
-  static var keepsRunning: Bool { options["keepRunning"] as? Bool == true }
+  static let keepsRunning = options["keepRunning"] as? Bool == true
   static let openingRect = openingBounds(options)
 
   private static let named = options["named"] as? [String: [String: Any]]
