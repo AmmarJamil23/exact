@@ -1,0 +1,4 @@
+component App:
+  view:
+    column padding=40 padding-top=120:
+      text "**bold** and `code`\n- item one\n- item two" markup="markdown"

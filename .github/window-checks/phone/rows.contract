@@ -1,0 +1,68 @@
+routes nav:
+  home "/"
+  detail "/detail"
+component App:
+  state aimed = 0
+  state marks = 0
+  state note = ""
+  action setNote(v: string):
+    note = v
+  action aim:
+    aimed = aimed + 1
+  action mark:
+    marks = marks + 1
+  action navigate(url: string):
+    nav = push(nav, url)
+  view:
+    main width="100%" height="100%" navigationKey=`${top(nav).id}` navigate=navigate viewport-fit="cover":
+      for e in stack(nav) key=e.id:
+        if e.name == "home":
+          column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar="auto" navigationScroll="rows":
+            header:
+              h1 "Rows"
+            list id="rows" listStyle="inset-grouped" width="100%" height="100%":
+              section:
+                for i in [1, 2, 3] key=i:
+                  row background-color="#ffffff" min-height=60 box-sizing="border-box" padding-top=0 padding-bottom=0 gap=0 align-items="center":
+                    button press=mark width=44 min-height=44 align-self="stretch" margin-left=-4 display="flex" align-items="center" justify-content="center" flex-shrink=0:
+                      text "●" color="#d33"
+                    if i == 1:
+                      link href="/detail" flex=1 min-width=0 align-self="stretch" display="flex" align-items="center" gap=8 margin="0 -20px 0 0" padding="4px 20px 4px 6px" contextmenu=aim contextPopover="row-menu":
+                        :active:
+                          background-color="rgba(120, 120, 128, 0.24)"
+                        column flex=1 min-width=0 gap=1:
+                          text "One: active background" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
+                          text "100 kcal · 30 g" color="-exact-secondary-label"
+                    if i == 2:
+                      link href="/detail" -exact-press-opacity=0.4 flex=1 min-width=0 align-self="stretch" display="flex" align-items="center" gap=8 margin="0 -20px 0 0" padding="4px 20px 4px 6px" contextmenu=aim contextPopover="row-menu":
+                        column flex=1 min-width=0 gap=1:
+                          text "Two: press opacity" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
+                          text "100 kcal · 30 g" color="-exact-secondary-label"
+                    if i == 3:
+                      link href="/detail" flex=1 min-width=0 align-self="stretch" display="flex" align-items="center" gap=8 margin="0 -20px 0 0" padding="4px 20px 4px 6px" contextmenu=aim contextPopover="row-menu":
+                        column flex=1 min-width=0 gap=1:
+                          text "Three: nothing" white-space="nowrap" overflow="hidden" text-overflow="ellipsis" min-width=0
+                          text "100 kcal · 30 g" color="-exact-secondary-label"
+              section:
+                row:
+                  text `Marks ${marks} Aimed ${aimed}`
+                row:
+                  input value=note input=setNote placeholder="unused" aria-label="Note"
+            column id="row-menu" popover="auto" role="menu" aria-label="Row":
+              button press=mark popovertarget="row-menu" popovertargetaction="hide":
+                image "symbol:trash"
+                text "Delete Entry"
+              button press=mark popovertarget="row-menu" popovertargetaction="hide":
+                image "symbol:info.circle"
+                text "Open Entry"
+              button popovertarget="row-actions":
+                text "More"
+              column id="row-actions" role="menu" popover="auto" aria-label="More":
+                button press=mark popovertarget="row-actions" popovertargetaction="hide":
+                  text "Count a mark"
+        if e.name == "detail":
+          column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar="auto":
+            header:
+              h1 "Detail"
+            column width="100%" padding-top=140 align-items="center":
+              text "Detail page"

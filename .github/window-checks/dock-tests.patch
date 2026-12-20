@@ -1,0 +1,292 @@
+diff --git a/host/macos/tests/menus/AccessoryWindow.swift b/host/macos/tests/menus/AccessoryWindow.swift
+index 3f752cef6582587669f58952793988b92eeca5aa..992e1f4dbc673c4474681b1ee53278f2d0a7b079 100644
+--- a/host/macos/tests/menus/AccessoryWindow.swift
++++ b/host/macos/tests/menus/AccessoryWindow.swift
+@@ -1,6 +1,7 @@
+ extension ExactMacAppDelegate {
+   @MainActor func exerciseWindow() {
+-    applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
++    precondition(NSApp.activationPolicy() == .accessory)
++    if !ExactWindow.headless { NSApp.finishLaunching() }
+     guard let window, let host = sessionView, macCoreOffMain == expectsWorker else {
+       fatalError("missing accessory window or wrong engine")
+     }
+@@ -8,14 +9,18 @@ extension ExactMacAppDelegate {
+     func until(_ label: String, _ ready: () -> Bool) {
+       let deadline = Date().addingTimeInterval(5)
+       while !ready() {
+-        guard Date() < deadline else { fatalError("waiting for \(label)") }
++        guard Date() < deadline else {
++          fatalError("waiting for \(label), activation policy \(NSApp.activationPolicy().rawValue)")
++        }
+         RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+       }
+     }
+     func page(_ state: String) {
+-      until(state) { find("page").flatMap { host.snapshot?.text($0) } == state }
+-      let hidden = state.hasPrefix("hidden")
+-      precondition(macDockPolicy(self) == (hidden ? .accessory : .regular))
++      let regular = expectsDock && state.hasPrefix("visible")
++      until(state) {
++        find("page").flatMap { host.snapshot?.text($0) } == state
++          && NSApp.activationPolicy() == (regular ? .regular : .accessory)
++      }
+     }
+     func press(_ name: String) {
+       guard let id = find(name), host.performAccessiblePress(id) else { fatalError(name) }
+@@ -33,7 +38,7 @@ extension ExactMacAppDelegate {
+       else { fatalError(row.title) }
+     }
+     until("accessory launch") { host.firstFrameTime != nil }
+-    guard NSApp.mainMenu == nil, NSApp.activationPolicy() == .accessory,
++    guard NSApp.mainMenu == nil,
+       Bundle.main.object(forInfoDictionaryKey: "LSUIElement") as? Bool == true
+     else { fatalError("regular Mac launch") }
+     if expectsWorker {
+@@ -57,6 +62,13 @@ extension ExactMacAppDelegate {
+     }
+     select(menu().items[0])
+     page("visible live 1")
++    if expectsDock {
++      window.miniaturize(nil)
++      until("minimize with Dock") { window.isMiniaturized && NSApp.activationPolicy() == .regular }
++      window.deminiaturize(nil)
++      until("restore with Dock") { !window.isMiniaturized && window.isVisible }
++      precondition(NSApp.activationPolicy() == .regular)
++    }
+     window.performClose(nil)
+     page("hidden kept 1")
+     press("lock")
+@@ -76,5 +88,6 @@ extension ExactMacAppDelegate {
+     window.performClose(nil)
+     guard host.retired, applicationShouldTerminateAfterLastWindowClosed(NSApp)
+     else { fatalError("kept an accessory with no way back") }
++    precondition(FileManager.default.createFile(atPath: "last-close", contents: nil))
+   }
+ }
+diff --git a/host/macos/tests/menus/mod.rs b/host/macos/tests/menus/mod.rs
+index ce8a8254e33af4b953fe12449f8c92d08b34770a..91c4e669d60424a0270e8f2ee37c31d0a20aa310 100644
+--- a/host/macos/tests/menus/mod.rs
++++ b/host/macos/tests/menus/mod.rs
+@@ -1,5 +1,12 @@
+ use super::{exercise_window, workspace_root};
+
++fn menu_app(source: &str, manifest: impl AsRef<[u8]>) -> tempfile::TempDir {
++    let app = tempfile::tempdir().unwrap();
++    std::fs::write(app.path().join("app.contract"), source).unwrap();
++    std::fs::write(app.path().join("app.json"), manifest).unwrap();
++    app
++}
++
+ #[test]
+ #[ignore = "builds a macOS app and checks the live AppKit menu bar offscreen"]
+ fn menu_commands_follow_the_key_window() {
+@@ -16,17 +23,10 @@ fn menu_commands_follow_the_key_window() {
+ #[test]
+ #[ignore = "exercises native menu bar extras and the primary window while it is hidden"]
+ fn status_items_follow_the_primary_window() {
+-    let app = tempfile::tempdir().unwrap();
+-    std::fs::write(
+-        app.path().join("app.contract"),
++    let app = menu_app(
+         include_str!("status.contract"),
+-    )
+-    .unwrap();
+-    std::fs::write(
+-        app.path().join("app.json"),
+         r#"{"app":{"name":"Extras","id":"org.example.extras"}}"#,
+-    )
+-    .unwrap();
++    );
+     exercise_window(
+         app.path(),
+         &workspace_root().join("target/macos-extras-window"),
+@@ -39,17 +39,24 @@ fn status_items_follow_the_primary_window() {
+ #[test]
+ #[ignore = "launches an accessory with its first window kept by an off-main status menu"]
+ fn accessory_status_window_on_worker() {
+-    accessory_window(true);
++    accessory_window(true, "accessory", false);
+ }
+
+ #[test]
+ #[ignore = "launches an accessory with no item and later removes the last way back"]
+ fn accessory_status_window_on_main() {
+-    accessory_window(false);
++    accessory_window(false, "accessory", false);
+ }
+
+-fn accessory_window(worker: bool) {
+-    let app = tempfile::tempdir().unwrap();
++#[test]
++#[ignore = "shows a status window and reads its Dock policy on a logged-in Mac"]
++fn accessory_dock_follows_the_open_window() {
++    for worker in [true, false] {
++        accessory_window(worker, "regularWhenOpen", true);
++    }
++}
++
++fn accessory_window(worker: bool, policy: &str, visible: bool) {
+     let name = if worker { "Agenda" } else { "Notes" };
+     let mut source = include_str!("accessory.contract").to_owned();
+     if !worker {
+@@ -60,37 +67,37 @@ fn accessory_window(worker: bool) {
+                 "column -exact-menu-remove=\"minimize status-quit\" width=",
+             );
+     }
+-    std::fs::write(app.path().join("app.contract"), source).unwrap();
+-    std::fs::write(
+-        app.path().join("app.json"),
++    let app = menu_app(
++        &source,
+         serde_json::json!({
+             "app":{"name":name,"id":"org.example.accessory"},
+-            "host":{"macos":{"activationPolicy":"accessory", "workerEngine":worker,
++            "host":{"macos":{"activationPolicy":policy, "workerEngine":worker,
+                 "window":{"keepRunning":true}}}
+         })
+         .to_string(),
+-    )
+-    .unwrap();
+-    exercise_window(
++    );
++    let switch = visible && policy == "regularWhenOpen";
++    let home = exercise_window(
+         app.path(),
+-        &workspace_root().join(format!("target/macos-accessory-{worker}")),
++        &workspace_root().join(format!("target/macos-{policy}-{worker}-{visible}")),
+         name,
+-        &include_str!("AccessoryWindow.swift").replace("expectsWorker", &worker.to_string()),
+-        false,
++        &format!(
++            "let expectsWorker = {worker}\nlet expectsDock = {switch}\n{}",
++            include_str!("AccessoryWindow.swift")
++        ),
++        visible,
++    );
++    assert!(
++        home.path().join("last-close").exists(),
++        "app quit before the last close"
+     );
+ }
+
+ #[test]
+ #[ignore = "loads a bundled image and a vector into native status items without a dialog"]
+ fn status_icons_follow_the_source_image() {
+-    let app = tempfile::tempdir().unwrap();
+-    std::fs::create_dir(app.path().join("assets")).unwrap();
+-    std::fs::copy(
+-        workspace_root().join("apps/apple-images/assets/sample.png"),
+-        app.path().join("assets/sample.png"),
+-    )
+-    .unwrap();
+-    std::fs::write(app.path().join("app.contract"), r#"component App:
++    let app = menu_app(
++        r#"component App:
+   state visible = true
+   action toggle:
+     visible = !visible
+@@ -101,10 +108,13 @@ fn status_icons_follow_the_source_image() {
+           path d="M2 2H14V14H2Z"
+       button -exact-menu="status" press=toggle aria-label="Photo" testId="photo" display=(visible ? "flex" : "none"):
+         image "assets/sample.png" width=16 height=16
+-"#).unwrap();
+-    std::fs::write(
+-        app.path().join("app.json"),
++"#,
+         r#"{"app":{"name":"Icons","id":"org.example.icons"}}"#,
++    );
++    std::fs::create_dir(app.path().join("assets")).unwrap();
++    std::fs::copy(
++        workspace_root().join("apps/apple-images/assets/sample.png"),
++        app.path().join("assets/sample.png"),
+     )
+     .unwrap();
+     exercise_window(
+@@ -144,8 +154,8 @@ fn menu_names_and_sections_keep_the_existing_placement_rules() {
+ #[test]
+ fn dock_callback_follows_the_placement_token() {
+     use exact_macos::{
+-        build::{emit_links, select_for_plan},
+         MacosAppConfig,
++        build::{emit_links, select_for_plan},
+     };
+     for (placement, dock) in [
+         ("dock", true),
+@@ -184,7 +194,7 @@ fn dock_callback_follows_the_placement_token() {
+
+ #[test]
+ fn standard_menu_settings_work_without_an_authored_command() {
+-    use exact_macos::{build::select_for_plan, MacosAppConfig};
++    use exact_macos::{MacosAppConfig, build::select_for_plan};
+     for attr in [
+         r#"-exact-menu-remove="minimize""#,
+         r#"-exact-menu-keys="close-window=none""#,
+@@ -255,8 +265,8 @@ fn cached_window_menus_follow_the_current_plan() {
+ #[test]
+ fn a_title_selects_tooltips_independently_of_menus() {
+     use exact_macos::{
+-        build::{emit_links, select_for_plan},
+         MacosAppConfig,
++        build::{emit_links, select_for_plan},
+     };
+
+     for (attr, help) in [(r#" title="Save this note""#, true), ("", false)] {
+@@ -275,7 +285,7 @@ fn a_title_selects_tooltips_independently_of_menus() {
+
+ #[test]
+ fn links_select_window_support_only_when_the_target_can_open_a_window() {
+-    use exact_macos::{build::select_for_plan, MacosAppConfig};
++    use exact_macos::{MacosAppConfig, build::select_for_plan};
+     let app = include_str!("links/app.contract");
+     let config = MacosAppConfig::defaults_for("Links");
+     let plain = app
+@@ -363,22 +373,15 @@ fn status_popover_on_worker() {
+ }
+
+ fn status_popover_window(worker: bool) {
+-    let app = tempfile::tempdir().unwrap();
+-    std::fs::write(
+-        app.path().join("app.contract"),
++    let app = menu_app(
+         include_str!("popover.contract"),
+-    )
+-    .unwrap();
+-    std::fs::write(
+-        app.path().join("app.json"),
+         serde_json::json!({
+             "app":{"name":"Panel","id":"org.example.panel"},
+             "grants":["clipboard.write"],
+             "host":{"macos":{"activationPolicy":"accessory","workerEngine":worker}}
+         })
+         .to_string(),
+-    )
+-    .unwrap();
++    );
+     exercise_window(
+         app.path(),
+         &workspace_root().join(format!("target/macos-status-popover-{worker}")),
+@@ -401,21 +404,14 @@ fn popover_commands_on_worker() {
+ }
+
+ fn popover_window(worker: bool) {
+-    let app = tempfile::tempdir().unwrap();
+-    std::fs::write(
+-        app.path().join("app.contract"),
++    let app = menu_app(
+         include_str!("popover_commands.contract"),
+-    )
+-    .unwrap();
+-    std::fs::write(
+-        app.path().join("app.json"),
+         serde_json::json!({
+             "app":{"name":"Popover","id":"org.example.popover"},
+             "host":{"macos":{"workerEngine":worker}}
+         })
+         .to_string(),
+-    )
+-    .unwrap();
++    );
+     exercise_window(
+         app.path(),
+         &workspace_root().join(format!("target/macos-popover-{worker}")),
