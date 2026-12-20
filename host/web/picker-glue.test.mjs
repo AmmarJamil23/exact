@@ -5,8 +5,9 @@ import { resolve } from 'node:path';
 import { suiteBrowser } from '../../scripts/agent-launch.mjs';
 import { stageRuntime } from './tests/stand-ins.mjs';
 
-for (const storage of ['available', 'absent', 'refused', 'unprepared']) {
+for (const storage of ['available', 'absent', 'refused', 'unprepared', 'full']) {
   test(storage === 'available' ? 'picked files follow equal-size writes and deletion with a fixed storage clock'
+    : storage === 'full' ? 'a file input cancels when the picked file does not fit in storage'
     : storage === 'unprepared' ? 'picked files remain viewable when their storage directory cannot be created'
     : `picked files remain viewable when app storage is ${storage}`, async () => {
     const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
@@ -24,12 +25,12 @@ for (const storage of ['available', 'absent', 'refused', 'unprepared']) {
       await page.setInputFiles('input', { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('original') });
       const result = await page.evaluate(async storage => {
         Date.now = () => 1000;
-        let directoryRefused = false;
-        if (storage === 'unprepared') {
+        let refused = false;
+        if (storage === 'unprepared' || storage === 'full') {
           const put = IDBObjectStore.prototype.put;
           IDBObjectStore.prototype.put = function (value, ...args) {
-            if (value.path === 'app:/tmp/picked' && value.kind === 'directory') {
-              directoryRefused = true;
+            if (value.path === (storage === 'full' ? 'app:/tmp/picked/notes.txt' : 'app:/tmp/picked')) {
+              refused = true;
               throw new DOMException('Storage quota exceeded', 'QuotaExceededError');
             }
             return put.call(this, value, ...args);
@@ -47,10 +48,12 @@ for (const storage of ['available', 'absent', 'refused', 'unprepared']) {
         globalThis.exact = {compat:{inputs:{app:appId}}};
         const { picked } = await import('/picker-glue.js');
         const {assetDelivery} = await import('/gpu-assets.js');
-        const sent = [];
+        const sent = [], log = [];
         const picker = exact.picker({ appId, pickedPath: name => `app:/tmp/picked/${name}`,
-          dispatch: (...args) => sent.push(args), log() {} });
-        await picker.change(document.querySelector('input'), 7);
+          dispatch: (...args) => sent.push(args), log: line => log.push(line) });
+        const input = document.querySelector('input');
+        await picker.change(input, 7);
+        if (storage === 'full') return { refused, sent, log, value: input.value, fallback: picked.has(path) };
         async function readers() {
           const frame = document.createElement('iframe');
           let error = false;
@@ -106,7 +109,7 @@ for (const storage of ['available', 'absent', 'refused', 'unprepared']) {
             const other = 'app:/data/kept.txt';
             await store.writeFile(other, new TextEncoder().encode('stored'));
             const url = await picker.appURL(other);
-            result.directoryRefused = directoryRefused;
+            result.directoryRefused = refused;
             result.otherFile = await (await fetch(url)).text();
             return result;
           }
@@ -135,6 +138,10 @@ for (const storage of ['available', 'absent', 'refused', 'unprepared']) {
           return result;
         } finally { store.close(); }
       }, storage);
+      if (storage === 'full') {
+        expect(result).toEqual({ refused: true, sent: [[7, 27, '']], log: ['picker: refused: Storage quota exceeded'], value: '', fallback: false });
+        return;
+      }
       const retired = { held: true, revoked: true };
       expect(result).toEqual({
         sent: [[7, 26, 'app:/tmp/picked/notes.txt\tnotes.txt\ttext/plain\t8\t\t\t']],

@@ -246,7 +246,7 @@ globalThis.exact.picker = function install(host) {
     return size;
   }
   const clean = (s) => String(s).replace(/[\t\r\n]/g, ' ');
-  async function deliver(id, files, dispatch) {
+  async function pickedPayload(files) {
     const s = await pickStore(), lines = [];
     for (const file of files) {
       const path = await host.pickedPath(file.name);
@@ -255,7 +255,7 @@ globalThis.exact.picker = function install(host) {
       const { width, height, duration } = await describe(file);
       lines.push([path, clean(file.name), clean(file.type || typeFor(file.name)), file.size, width, height, duration].join('\t'));
     }
-    dispatch(id, 26, lines.join('\n'));
+    return lines.join('\n');
   }
   // `saveFile` (LLP 1069.010 D3): the `app:/` file's bytes, from the store,
   // or the `text=` itself, as UTF-8.
@@ -361,7 +361,14 @@ globalThis.exact.picker = function install(host) {
       return 'showFile: opened';
     },
     /** The element's own `change`: what the person chose. */
-    change: (el, id) => el.files?.length ? deliver(id, [...el.files], since()).finally(() => { el.value = ''; }) : Promise.resolve(),
+    async change(el, id) {
+      if (!el.files?.length) return;
+      const dispatch = since();
+      return pickedPayload([...el.files]).then(
+        payload => dispatch(id, 26, payload),
+        error => unsaved(dispatch, id, `picker: refused: ${error.message ?? error}`),
+      ).finally(() => { el.value = ''; });
+    },
     cancel: (id) => since()(id, 27, ''),
     appURL: (path) => appURL(path, host.appId),
     appURLCached: path => urls.get(path)?.[0] ?? null,
@@ -376,7 +383,7 @@ globalThis.exact.picker = function install(host) {
         for (let i = 0; i < raw.length; i++) data[i] = raw.charCodeAt(i);
         return new File([data], name, { type: typeFor(name) });
       });
-      return deliver(id, made, dispatch);
+      return pickedPayload(made).then(payload => dispatch(id, 26, payload));
     },
   };
   return { ...api, at: g => pinnedTo(api, g, v => { pinned = v; }) };
