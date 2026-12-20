@@ -19,6 +19,39 @@ pub(super) fn read_units<'a, 'b>(
     loader
 }
 
+/// Scope the checklist like the compiler, without letting a misnamed
+/// members block hide valid declarations in another file.
+pub(crate) fn migration_file(
+    cx: &mut CompileCx<'_>,
+    entry: &Path,
+    root: &Path,
+    single_file: bool,
+) -> Option<(File, Sources)> {
+    let super::EntrySource { key, text } = super::read_entry_source(cx, root, entry).ok()?;
+    let mut loader = Loader::new(cx, root, entry, entry.to_owned(), &text, &key);
+    loader.migrate_importers = single_file;
+    loader.load_source(&key, &text, 0).ok()?;
+    let mut linked = vec![false; loader.units.len()];
+    for host in 0..loader.units.len() {
+        let mut parts = std::mem::take(&mut loader.units[host].parts);
+        parts.retain(|p| {
+            let owner = &loader.units[host].file.components[p.component];
+            let block = &loader.units[p.unit].file.members;
+            block.as_ref().is_some_and(|b| b.name == owner.name)
+                && !std::mem::replace(&mut linked[p.unit], true)
+        });
+        loader.units[host].parts = parts;
+    }
+    for (unit, listed) in loader.units.iter_mut().zip(linked) {
+        if !listed {
+            unit.file.members = None;
+        }
+    }
+    let file = loader.finish(entry, Ok(()));
+    loader.observe_paths();
+    Some((file.ok()?, loader.sources))
+}
+
 /// Continue past syntax refusals to check what parsed. The returned
 /// program is for checking only. `refused` records the missing parts.
 pub(crate) fn load_partial_in(

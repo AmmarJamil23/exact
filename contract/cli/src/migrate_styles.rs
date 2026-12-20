@@ -1,7 +1,6 @@
 //! Rewrite retired syntax, scoped CSS values and type-checked record copies.
 mod css;
 
-use crate::sources::{load_partial_in, read_entry_source};
 use contract_syntax::lex_raw::{scan_raw, RawKind};
 use contract_syntax::{Attr, Expr, File, Node, Span, SyntaxError, TemplatePart};
 use css::Scope;
@@ -56,9 +55,8 @@ impl crate::CompileSession {
                 }
                 cx.contract_overlays.insert(path, after.into());
             }
-            let source = read_entry_source(cx, &root, entry).ok()?;
             let (mut file, sources) =
-                load_partial_in(cx, entry, &source.text, &root, &mut Default::default()).ok()?;
+                crate::sources::migration_file(cx, entry, &root, selected.is_some())?;
             // Only check task placement. A refused request would stop expansion
             // before the inliner reaches timers in the component's children.
             for child in file.components.iter_mut().skip(1) {
@@ -225,24 +223,19 @@ fn original_location(before: &str, after: &str, mut error: SyntaxError) -> Synta
         let matches = |t: &contract_syntax::lex_raw::RawToken, text: &str| {
             t.kind == token.kind && t.text(text) == spelling
         };
-        let mut candidates = old.iter().filter(|t| matches(t, before));
-        let indices: Vec<_> = new.iter().filter(|t| matches(t, after)).collect();
-        let original = if indices.len() == 1 && candidates.clone().count() == 1 {
-            candidates.next()
-        } else if token.kind == RawKind::Ident
-            && (spelling.starts_with("--") || spelling == "task")
-            && candidates.clone().count() == indices.len()
-        {
-            indices
-                .iter()
-                .position(|t| t.start == token.start)
-                .and_then(|i| candidates.nth(i))
-        } else {
-            None
-        };
-        if let Some(t) = original {
-            error.span = Span::at(t.line, t.col, t.col + (at.end_col - at.col), 0);
-            return error;
+        let candidates = old.iter().filter(|t| matches(t, before));
+        let converted = new.iter().filter(|t| matches(t, after));
+        let count = converted.clone().count();
+        let declaration =
+            token.kind == RawKind::Ident && (spelling.starts_with("--") || spelling == "task");
+        if (count == 1 || declaration) && candidates.clone().count() == count {
+            if let Some((_, t)) = converted
+                .zip(candidates)
+                .find(|(from, _)| from.start == token.start)
+            {
+                error.span = Span::at(t.line, t.col, t.col + (at.end_col - at.col), 0);
+                return error;
+            }
         }
     }
     error.message = format!(

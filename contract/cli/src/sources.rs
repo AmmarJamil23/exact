@@ -35,7 +35,7 @@ use crate::CompileError;
 use contract_syntax::scope::{rescope, Elsewhere, Kind, Scope, STATUS_CALLS};
 use contract_syntax::{File, NameSpans, Span, UseDecl};
 use load::digest;
-pub(crate) use load::{load_partial_in, load_partial_with_sources};
+pub(crate) use load::{load_partial_in, load_partial_with_sources, migration_file};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -690,6 +690,7 @@ struct Loader<'a, 'b> {
     /// Whether a file's `use` or `members` line that refuses is passed over,
     /// to read every file the others name ([`read_all`]).
     keep_going: bool,
+    migrate_importers: bool,
     edge_errors: Vec<CompileError>,
     declaration_diagnostics: Vec<crate::PreflightDiagnostic>,
     declaration_files: crate::declaration::DeclarationFiles,
@@ -758,6 +759,7 @@ impl<'a, 'b> Loader<'a, 'b> {
             vars: None,
             refused: Refused::default(),
             keep_going: false,
+            migrate_importers: false,
             edge_errors: Vec::new(),
             declaration_diagnostics: Vec::new(),
             declaration_files: Default::default(),
@@ -805,12 +807,28 @@ impl Loader<'_, '_> {
         // Every syntax refusal in this file, not only its first; what parsed
         // is still loaded and checked, unless the file's declarations
         // cannot be told apart.
-        let cached_parse = self
+        let parse = |text: &str| {
+            contract_syntax::parse_source_partial_raw(text, source_id).map(|file| (file, None))
+        };
+        let mut parsed = match self
             .cx
-            .try_parse_cached(&mut self.file_load, path, src, source_id);
-        let (mut file, cached_summary) = match cached_parse {
-            Some(Ok((file, summary))) => (file, Some(summary)),
-            Some(Err(partial)) => {
+            .try_parse_cached(&mut self.file_load, path, src, source_id)
+        {
+            Some(parsed) => parsed.map(|(file, summary)| (file, Some(summary))),
+            None => parse(src),
+        };
+        // The file being migrated can be reached through an older parent.
+        if self.migrate_importers
+            && parsed.is_err()
+            && self.sources.origins[source_id as usize] == Origin::App
+        {
+            if let Ok(after) = contract_syntax::migrate::migrate(src) {
+                parsed = parse(&after);
+            }
+        }
+        let (mut file, cached_summary) = match parsed {
+            Ok(unit) => unit,
+            Err(partial) => {
                 let sources = &self.sources;
                 let errors = partial.errors.into_iter();
                 (self.refused.errors).extend(errors.map(|e| sources.resolve(e.into())));
@@ -824,23 +842,6 @@ impl Loader<'_, '_> {
                     }
                 }
             }
-            None => match contract_syntax::parse_source_partial_raw(src, source_id) {
-                Ok(file) => (file, None),
-                Err(partial) => {
-                    let sources = &self.sources;
-                    let errors = partial.errors.into_iter();
-                    (self.refused.errors).extend(errors.map(|e| sources.resolve(e.into())));
-                    let hidden = partial.hidden.into_iter();
-                    self.refused.hidden.extend(hidden.map(|h| (source_id, h)));
-                    match partial.file {
-                        Some(file) => (*file, None),
-                        None => {
-                            self.refused.whole = true;
-                            return Err(Vec::new());
-                        }
-                    }
-                }
-            },
         };
         // Each component's identity, its file relative to its root and its
         // name (LLP 1121 D15): what its params are named by.

@@ -18,8 +18,7 @@ component Dashboard
         Panel()
       Badge()
 component Panel
-  task fade mount
-    after(100, finish)
+  members "./fade.contract"
   mutation save as shape string
   action finish
     let done = true
@@ -44,21 +43,27 @@ component Clock
     after(5000, tick)
   action tick
     running = false
+  members "./old.contract"
   view
-    text "Clock"
+    text "Clock" --edge="var(--exact-safe-area-inset-left)"
 "#;
     std::fs::write(root.join("app.contract"), app).unwrap();
     std::fs::write(root.join("clock.contract"), clock).unwrap();
     std::fs::write(root.join("unrelated.contract"), app).unwrap();
+    let path = root.join("fade.contract");
+    let fade = "members Panel\n  task fade mount\n    after(100, finish)\n";
+    std::fs::write(&path, fade).unwrap();
+    std::fs::write(root.join("old.contract"), "members Other\n  state n = 0\n").unwrap();
     let mut steps = Vec::new();
     migration::migration_checklist(root, &mut steps).unwrap();
+    assert!(steps.iter().any(|s| s.contains("padding-left")));
     let warnings: Vec<_> = steps
         .iter()
         .filter(|s| s.contains("syntax-child-request-place"))
         .collect();
     assert_eq!(warnings.len(), 3, "{steps:?}");
     for (site, child, task) in [
-        ("app.contract:15:3", "Panel", "fade"),
+        ("fade.contract:2:3", "Panel", "fade"),
         ("clock.contract:5:3", "Clock", "pulse"),
         ("clock.contract:7:3", "Clock", "stop"),
     ] {
@@ -71,6 +76,9 @@ component Clock
             "{steps:?}"
         );
     }
+    let selected = contract::CompileSession::new().migration_task_warnings(&path, []);
+    assert_eq!(selected.len(), 1, "{selected:?}");
+    assert!(selected[0].starts_with("fade.contract:2:3"));
     assert_eq!(
         std::fs::read_to_string(root.join("clock.contract")).unwrap(),
         clock
