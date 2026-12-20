@@ -22,6 +22,14 @@ function defaultInertAncestor(el) {
   return false;
 }
 
+function photoCenter(target, style) {
+  const rect = target.getBoundingClientRect();
+  const scale = parseFloat(style.scale) || 1;
+  const shift = (style.translate || '').split(/\s+/);
+  const offset = (value, length) => (parseFloat(value) || 0) * (value?.endsWith('%') ? length / scale / 100 : 1);
+  return [rect.left + rect.width / 2 - offset(shift[0], rect.width), rect.top + rect.height / 2 - offset(shift[1], rect.height)];
+}
+
 function translationAxis(px, percent) {
   if (!percent) return `${px}px`;
   if (!px) return `${percent}%`;
@@ -173,7 +181,6 @@ export async function engine({
     const speed = typeof velocity === 'string' ? velocity.split(/[ \t\r\n\f]+/).filter(Boolean)
       .map(v => /^[+-]?(?:\d*\.)?\d+(?:e[+-]?\d+)?$/i.test(v) ? Math.fround(Number(v)) : NaN) : [];
     const supplied = speed.length === 2 && speed.every(Number.isFinite);
-    n.velocity = velocity;
     // A spring returning from a percentage still needs its untransformed box.
     const relative = px !== 0 || py !== 0;
     if ((relative || n.relative) && /-exact-spring\(/i.test(transition)) {
@@ -249,6 +256,7 @@ export async function engine({
     if (held) held[prop].painted = el.style[prop];
   };
 
+  const batch = status => ({status, events: status & 2 ? readGpEvents() : []});
   const gestureProgram = {
     registerDsl(node, dsl) {
       return w.m_gp_register_dsl?.(node, put(dsl ?? '')) ?? 0;
@@ -268,45 +276,42 @@ export async function engine({
     /*photo{*/registerPhotoDrag(node) { return w.m_gp_register_photo_drag(node); },
     cancelPointer(id) { w.m_gp_cancel_pointer(id); },/*}else{*//*}photo*/
     remove(programId) {
-      const status = w.m_gp_remove?.(programId) ?? 0;
-      return { status, events: status & 2 ? readGpEvents() : [] };
+      return batch(w.m_gp_remove?.(programId) ?? 0);
     },
     touchAction(node) {
       return touchActionCss(w.m_gp_touch_action?.(node) ?? 0x3f);
     },
     pointer(pointerId, phase, x, y, timeS, hitChain = [], edgeLeading = Infinity, edgeTrailing = Infinity) {
-      if (!w.m_gp_pointer) return { status: 0, events: [] };
-      const hitLen = phase === 0 ? putF64(hitChain) : 0;
-      const status = w.m_gp_pointer(pointerId, phase, x, y, timeS, edgeLeading, edgeTrailing, hitLen);
-      return { status, events: status & 2 ? readGpEvents() : [] };
+      return batch(w.m_gp_pointer?.(pointerId, phase, x, y, timeS, edgeLeading, edgeTrailing, phase === 0 ? putF64(hitChain) : 0) ?? 0);
     },
     advance(timeS) {
-      const status = w.m_gp_advance?.(timeS) ?? 0;
-      return { status, events: status & 2 ? readGpEvents() : [] };
+      return batch(w.m_gp_advance?.(timeS) ?? 0);
     },
     nextDeadline() {
       const d = w.m_gp_next_deadline?.() ?? -1;
       return d < 0 ? null : d;
     },
     cancelNode(node) {
-      const status = w.m_gp_cancel_node?.(node) ?? 0;
-      return { status, events: status & 2 ? readGpEvents() : [] };
+      return batch(w.m_gp_cancel_node?.(node) ?? 0);
     },
-    attachProgram(el, programId, { onEvent, onPresent, onHaptic, onCommit, ancestorScrollAxes, cancelNodeOnDetach, handleBinding } = {}) {
+    attachProgram(el, programId, { onEvent, onPresent, onHaptic, onCommit, ancestorScrollAxes, cancelNodeOnDetach, handleBinding, autoCenter } = {}) {
       const id = handleBinding?.node ?? viewId(el);
       if (id == null) return () => {};
       const prevTouchAction = el.style?.touchAction ?? '';
       const touchAction = !handleBinding && el.style && gestureProgram.touchAction(id);
       if (touchAction) el.style.touchAction = touchAction;
       const PHASE = { pointerdown: 0, pointermove: 1, pointerup: 2, pointercancel: 3, lostpointercapture: 4 };
-      const edgeDistances = (e) => {
-        const rtl = (typeof getComputedStyle === 'function' ? getComputedStyle(el)?.direction : el.dir) === 'rtl';
+      const beginPointer = (e) => {
+        try { el.setPointerCapture?.(e.pointerId); } catch {}
+        const style = globalThis.getComputedStyle?.(el) ?? el.style;
+        if (autoCenter && !photo && el.getBoundingClientRect) center = photoCenter(el, style);
+        const rtl = (style?.direction || el.dir) === 'rtl';
         const vw = typeof globalThis.innerWidth === 'number' && globalThis.innerWidth > 0 ? globalThis.innerWidth : 0;
         const left = Number.isFinite(e.clientX) ? Math.max(0, e.clientX) : Infinity;
         const right = vw > 0 && Number.isFinite(e.clientX) ? Math.max(0, vw - e.clientX) : Infinity;
         return rtl ? [right, left] : [left, right];
       };
-      let deadlineTimer = null, photo;
+      let deadlineTimer = null, photo, center = handleBinding?.center ?? [0, 0];
       const dispatchBatch = ({ status, events }) => {
         for (const ev of events) {
           const targetEl = views.get(ev.node) ?? (ev.node === id ? el : null);
@@ -369,17 +374,15 @@ export async function engine({
         if (e.type === 'lostpointercapture' && e.target && e.target !== el) return;
         const phase = PHASE[e.type];
         if (phase == null) return;
-        const point = handleBinding ? handleBinding.sample(e, phase) : e;
-        if (!point) return;
-        if (phase === 0) { try { el.setPointerCapture?.(e.pointerId); } catch {} }
+        if (handleBinding && !handleBinding.sample(e, phase)) return;
         const timeS = (typeof e.timeStamp === 'number' && Number.isFinite(e.timeStamp) && e.timeStamp >= 0 ? e.timeStamp : now()) / 1000;
-        const [lead, trail] = phase === 0 ? edgeDistances(e) : [Infinity, Infinity];
+        const [lead, trail] = phase === 0 ? beginPointer(e) : [Infinity, Infinity];
         const chain = [];
         for (let cur = phase === 0 ? el : null; cur; cur = cur.parentElement) {
           const cid = cur === el ? id : viewId(cur);
           if (cid != null) chain.push(cid);
         }
-        dispatchBatch(gestureProgram.pointer(e.pointerId ?? 1, phase, point.clientX ?? 0, point.clientY ?? 0, timeS, chain, lead, trail));
+        dispatchBatch(gestureProgram.pointer(e.pointerId ?? 1, phase, (e.clientX ?? 0) - center[0], (e.clientY ?? 0) - center[1], timeS, chain, lead, trail));
         handleBinding?.afterSample(e, phase);
         scheduleDeadline(timeS);
       };
@@ -440,7 +443,8 @@ export async function engine({
         gpHeightNodes.add(id);
         if (heights.has(id)) observeHeight(id, heights.get(id));
       }
-      const rawDetach = gestureProgram.attachProgram(el, pid, { ...opts, cancelNodeOnDetach: true });
+      const autoCenter = /\bphoto-transform\b/.test(dsl) && !/\bc[xy]\s*=/.test(dsl);
+      const rawDetach = gestureProgram.attachProgram(el, pid, { ...opts, cancelNodeOnDetach: true, autoCenter });
       const detach = () => {
         if (el.$gestureDetach === detach) { el.$gestureDetach = null; el.$gestureDsl = null; }
         if (bindsHeight) gpHeightNodes.delete(id);
@@ -514,7 +518,7 @@ function observePhotoGeometry(handle, target, clip, changed) {
 function bindPhotoHandle(motion, node, handle, target, clip, owners, isCurrent) {
   const gestures = motion.gestureProgram;
   const pointers = new Set(), saved = new Map(), painted = new Map();
-  let detach, center;
+  let detach;
   function restore() {
     for (const [prop, value] of painted) {
       if (target.style.getPropertyValue(prop) !== value) continue;
@@ -549,25 +553,21 @@ function bindPhotoHandle(motion, node, handle, target, clip, owners, isCurrent) 
     if (phase === 0) {
       if (pointers.size >= 2 || !takes(event)) return;
       pointers.add(event.pointerId);
-    } else if (!pointers.has(event.pointerId)) return;
-    return {clientX: event.clientX - center[0], clientY: event.clientY - center[1]};
+    }
+    return pointers.has(event.pointerId);
   }
   function start(event) {
     if (detach || owners.has(target) || !event.isPrimary || !current() || !takes(event)) return;
     const program = gestures.registerPhotoDrag(node);
     if (!program) throw Error('photo gesture registration refused');
-    const style = getComputedStyle(target), rect = target.getBoundingClientRect();
-    const scale = parseFloat(style.scale) || 1;
-    const shift = style.translate.split(/\s+/);
-    const offset = (value, length) => (parseFloat(value) || 0) * (value?.endsWith('%') ? length / scale / 100 : 1);
-    center = [rect.left + rect.width / 2 - offset(shift[0], rect.width), rect.top + rect.height / 2 - offset(shift[1], rect.height)];
+    const style = getComputedStyle(target);
     for (const prop of ['translate', 'scale']) saved.set(prop, [target.style.getPropertyValue(prop), target.style.getPropertyPriority(prop)]);
     motion.observe(node, [style.translate, style.scale, 0, 1, null, null]);
     motion.flush();
     owners.set(target, handle);
     detach = gestures.attachProgram(handle, program, {
       handleBinding: {
-        node, sample,
+        node, sample, center: photoCenter(target, style),
         receiver() { restore(); return current() ? handle : null; },
         afterSample(e, phase) {
           if (phase >= 2) pointers.delete(e.pointerId);

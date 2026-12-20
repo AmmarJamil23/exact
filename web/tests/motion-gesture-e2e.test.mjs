@@ -227,10 +227,11 @@ test('the spring function is case insensitive when measuring a percentage', asyn
   expect(upper.duration).toBe(lower.duration);
 });
 
-test('a photo keeps its gesture and the new position when a release replaces its style', async () => {
+test.each(['photo-transform()', 'photo-transform(cx=320, cy=240)'])('%s keeps the pinch centred after a release replaces the style', async dsl => {
   const el = makeFakeElement(1);
-  el.getAttribute = key => key === 'data-exact-gesture' ? 'photo-transform()' : null;
+  el.getAttribute = key => key === 'data-exact-gesture' ? dsl : null;
   const releases = [];
+  el.getBoundingClientRect = () => ({left: 80, top: 40, width: 480, height: 400});
   el.$trelease = x => {
     releases.push(x);
     el.style.touchAction = '';
@@ -252,6 +253,14 @@ test('a photo keeps its gesture and the new position when a release replaces its
       expect(el.style.touchAction).toBe('none');
     }
     expect(releases).toEqual([-96, -24]);
+    for (const [type, radius] of [['pointerdown', 40], ['pointermove', 52], ['pointermove', 88]]) {
+      clock.now += 200;
+      for (const sign of [-1, 1]) {
+        el.dispatch({type, pointerId: sign + 2, clientX: 320 + sign * radius, clientY: 240, timeStamp: clock.now});
+      }
+    }
+    expect(Number(el.style.scale)).toBeCloseTo(2.2);
+    for (const value of el.style.translate.split(' ')) expect(parseFloat(value)).toBeCloseTo(0);
   } finally {
     host?.close();
     URL.revokeObjectURL(wasmUrl);
