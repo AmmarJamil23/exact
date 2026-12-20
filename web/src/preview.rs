@@ -201,11 +201,10 @@ impl Previews {
         let mut head =
             format!(r#"<meta http-equiv="Content-Security-Policy" content="frame-src {origins}">"#);
         if self.live {
-            assets.insert(
-                "exact-preview.mjs".into(),
-                include_bytes!("preview.js").to_vec(),
-            );
-            head.push_str(&format!(r#"<style>:where(exact-preview[data-exact-preview]){{display:inline-block}}</style><script type="module" src="/exact-preview.mjs" data-preview-origins="{origins}"></script>"#));
+            // Firefox refuses a later route import map once any module starts loading.
+            let script = include_bytes!("preview.js");
+            assets.insert("exact-preview.mjs".into(), script.to_vec());
+            head.push_str(&format!(r#"<style>:where(exact-preview[data-exact-preview]){{display:inline-block}}</style><script defer src="/exact-preview.mjs" data-preview-origins="{origins}"></script>"#));
         }
         head
     }

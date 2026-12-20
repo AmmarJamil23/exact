@@ -2,6 +2,12 @@ use exact_plan::{asm::Asm, Code, EventKind, Opcode, Stdlib};
 use std::{fs, process::Command};
 
 #[test]
+fn route_rows_keep_the_fallback_flag_and_escape_inline_scripts() {
+    let encoded = super::quote_rows(&[("missing", "/</script>", true)]);
+    assert_eq!(encoded, r#"[["missing","/\u003c/script>",true]]"#);
+}
+
+#[test]
 fn cold_timers_use_the_full_route_table_for_parameter_positions() {
     let source = r#"routes nav
   home "/" render=build

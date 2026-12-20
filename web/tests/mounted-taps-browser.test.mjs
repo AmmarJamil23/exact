@@ -256,7 +256,7 @@ test('sandboxed previews size and deliver readiness only from their current docu
       button "Switch project" press=next
       column display="grid" height=350:
         iframe src=url sandbox="" frame-sizing="content-height" max-height=240
-      iframe src=url title="Block" sandbox="" display="block" max-height=180 frame-sizing="content-height"
+      iframe src=url title="Block" sandbox="" display=(url == "${origin}/initial" ? "block" : "none") max-height=180 frame-sizing="content-height"
       iframe src="${origin}/message" sandbox="" frame-sizing="content-height"
       iframe src="${origin}/message" sandbox="" frame-sizing="auto"
       iframe src="${origin}/bare" sandbox="" frame-sizing="content-height"
@@ -298,6 +298,7 @@ ${Array(8).fill('      iframe src=url title="Hidden" sandbox="" frame-sizing="co
         page.getByRole('button',{name:'Switch project'}).click(),
       ]);
       await height('exact-preview', 150);
+      await height('exact-preview[title="Block"]', 0);
       await height('exact-preview[title="Column"]', 190);
 
       site = resolve(app, 'reader');

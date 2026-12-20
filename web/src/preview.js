@@ -1,3 +1,5 @@
+(() => {
+'use strict';
 const origins = new Set(document.querySelector('script[data-preview-origins]').dataset.previewOrigins.split(' '));
 const frames = new Map();
 const selector = 'exact-preview[data-exact-preview]';
@@ -86,10 +88,10 @@ function mount() {
     attributeFilter:['src','sandbox','title']});
   for (const host of document.querySelectorAll(selector)) update(host);
 }
-function retire() {
+addEventListener('pagehide', () => {
   observer.disconnect();
   for (const host of frames.keys()) unmount(host);
-}
-addEventListener('pagehide', retire);
+});
 addEventListener('pageshow', event => { if (event.persisted) mount(); });
 mount();
+})();

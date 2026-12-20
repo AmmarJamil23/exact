@@ -17,7 +17,8 @@ pub(crate) fn live_choice(plan: &Plan, b: &BindingsRow) -> bool {
                 crate::expr::constant(plan, b.expr, &Scope::default()).is_none()
             }
             Some(
-                StyleId::Filter
+                StyleId::Display
+                | StyleId::Filter
                 | StyleId::BackgroundColor
                 | StyleId::AnimationTimeline
                 | StyleId::AnimationRange
