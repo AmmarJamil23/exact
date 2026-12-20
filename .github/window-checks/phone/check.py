@@ -76,9 +76,9 @@ CTL = ["xcrun", "simctl"]
 
 
 @contextmanager
-def iphone(name, version):
+def iphone(name, version, device_type="iPhone-17"):
     pin = {"runtime": "com.apple.CoreSimulator.SimRuntime.iOS-" + version.replace(".", "-"),
-           "device_type": "com.apple.CoreSimulator.SimDeviceType.iPhone-17"}
+           "device_type": "com.apple.CoreSimulator.SimDeviceType." + device_type}
     device = sp.check_output([*CTL, "create", f"Preview {os.getpid()}",
                               pin["device_type"], pin["runtime"]], text=True).strip()
     uuid.UUID(device)
@@ -121,12 +121,12 @@ def prepare_gestures():
     return True
 
 
-def gestures(device):
+def gestures(device, flags=()):
     result = HERE / "Preview.xcresult"
     log = RESULTS / "gestures.txt"
     video = RESULTS / "press.mp4"
     try:
-        with sp.Popen([*CTL, "io", device, "recordVideo", video]) as recording, log.open("w") as f:
+        with sp.Popen([*CTL, "io", device, "recordVideo", *flags, video]) as recording, log.open("w") as f:
             try:
                 run(*XCODE, "-destination", f"id={device}", "-resultBundlePath", result,
                     "test-without-building", stdout=f, stderr=sp.STDOUT)

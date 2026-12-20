@@ -1,5 +1,5 @@
-# One-off verification for #5991 and #6819. Leave this file out of the merge.
-name: Show Markdown and list rows on iPhone
+# One-off test for #6819. Keep the workflow out of the merge.
+name: Long press and dismiss on iOS 27.1
 
 on:
   push:
@@ -9,26 +9,40 @@ on:
 permissions: {}
 
 jobs:
-  iphone:
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        product: [fix, base]
+  visit:
     if: github.repository == 'expo/exact'
+    permissions:
+      actions: read
     runs-on: xcode-27
-    timeout-minutes: 90
+    timeout-minutes: 35
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        include:
+          - product: fix
+            artifact: 17343262992
+            digest: febdd5a04d7db941f04a0d5fa9f14ba28e7d65c2f74ed786999ed8c972b78b75
+          - product: base
+            artifact: 17344556605
+            digest: 11cfbbd7df67058b2fe81cb96d32f4d6e5f7a4d4cf5c91cfa3a3d68011c72c00
     defaults:
       run:
         shell: bash
     env:
-      PRODUCT: ${{ matrix.product }}
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_PROFILE_TEST_DEBUG: '0'
+      PRODUCT: ${{ matrix.product }}
+      DIGEST: ${{ matrix.digest }}
     steps:
-      - name: Read the review script at this commit
+      - name: Read the release apps from run 50569237906
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          cd "$RUNNER_TEMP"
+          gh api "repos/expo/exact/actions/artifacts/$ARTIFACT/zip" >products.zip
+          echo "$DIGEST  products.zip" | shasum -a256 -c
+      - name: Read the script and the hinge driver
         run: |
           git clone --quiet --no-checkout --single-branch --filter=blob:none --no-tags \
             https://github.com/expo/exact.git .
@@ -36,35 +50,20 @@ jobs:
           git checkout --quiet --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           cp -R .github/window-checks "$RUNNER_TEMP/checks"
-          git log -1 --format='%H %T %s'
-      - name: Record the host and prepare the pinned tools
-        run: |
-          sw_vers
-          uname -m
-          df -h .
-          xcodebuild -version
-          xcodebuild -showsdks
-          xcrun simctl list runtimes
-          xcrun simctl list devicetypes iPhone
-          xcrun swiftc --version
-          rustup toolchain install 1.100.1 --profile minimal --no-self-update \
-            --target wasm32-unknown-unknown --target aarch64-apple-ios-sim --component rustfmt --component clippy
-          printf 'pub fn main() {}\n' | rustc +1.100.1 - --target wasm32-unknown-unknown \
-            -o "$RUNNER_TEMP/check.wasm"
-          rustc +1.100.1 -Vv
+          git fetch --quiet origin tag exact2-final
+          test "$(git rev-parse 'exact2-final^{commit}')" = 6c5aa5ea7ce7436deecdc363df92dac5e390a3f2
+          git worktree add -q --detach "$RUNNER_TEMP/exact2" exact2-final
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
-          bun-version: 1.4.5
+          bun-version: 1.4.2
           no-cache: true
-      - name: Prepare Exact’s TypeScript tools
-        run: bash "$RUNNER_TEMP/checks/ts-tools.sh"
-      - name: Build and open the reported apps
-        run: python3 "$RUNNER_TEMP/checks/phone/check.py" "$PRODUCT"
-      - name: Keep completed measurements and release apps
+      - name: Film lift, cancel, action and link for each row
+        run: python3 "$RUNNER_TEMP/checks/phone/watch.py" "$PRODUCT" "$DIGEST"
+      - name: Keep the full video and each step’s frame
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: iphone-${{ matrix.product }}
+          name: lifted-${{ matrix.product }}
           path: ${{ runner.temp }}/results
           if-no-files-found: error
           retention-days: 3

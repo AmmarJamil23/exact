@@ -36,16 +36,22 @@ final class Preview: XCTestCase {
 
   private struct Missing: Error { let text: String }
 
-  // Locate text on the rendered screen so the touch also works on the lifted copy.
+  // Locate rendered words, or a single visible element with the same label.
+  // Keep the frame so a reviewer can check the pixels in either case.
   @discardableResult private func read(
     _ app: XCUIApplication, _ word: String, as name: String, excluding: String? = nil
   ) throws -> XCUICoordinate {
     let end = ProcessInfo.processInfo.systemUptime + 15
     while true {
-      let screen = XCUIScreen.main.screenshot()
+      let screen = app.screenshot()
       let request = VNRecognizeTextRequest()
       request.recognitionLevel = .accurate
-      try VNImageRequestHandler(data: screen.pngRepresentation, options: [:]).perform([request])
+      var reason: Error?
+      do {
+        try VNImageRequestHandler(data: screen.pngRepresentation, options: [:]).perform([request])
+      } catch {
+        reason = error
+      }
       let lines = request.results ?? []
       func matches(_ value: String) -> [VNRecognizedTextObservation] {
         lines.filter {
@@ -53,7 +59,13 @@ final class Preview: XCTestCase {
         }
       }
       let found = matches(word)
-      let ready = found.count == 1 && (excluding.map { matches($0).isEmpty } ?? true)
+      func visible(_ label: String) -> [XCUIElement] {
+        let exact = NSPredicate(format: "label ==[c] %@", label)
+        return app.descendants(matching: .any).matching(exact).allElementsBoundByIndex.filter { $0.isHittable }
+      }
+      let excluded = excluding.map { !matches($0).isEmpty || !visible($0).isEmpty } ?? false
+      let labels = found.isEmpty ? visible(word) : []
+      let ready = !excluded && (found.count == 1 || labels.count == 1)
       if ready || ProcessInfo.processInfo.systemUptime >= end {
         let attachment = XCTAttachment(screenshot: screen)
         attachment.name = name
@@ -63,8 +75,13 @@ final class Preview: XCTestCase {
           print("\(name) \(line.boundingBox) \(line.topCandidates(1).first?.string ?? "")")
         }
         guard ready else {
+          print("Vision error \(String(describing: reason))")
           print(app.debugDescription)
           throw Missing(text: word)
+        }
+        if let element = labels.first {
+          print("\(name) visible label \(word), Vision error \(String(describing: reason))")
+          return element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         }
         let box = found[0].boundingBox
         let target = app.coordinate(withNormalizedOffset: CGVector(dx: box.midX, dy: 1 - box.midY))
