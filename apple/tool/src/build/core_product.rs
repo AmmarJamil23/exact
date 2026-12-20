@@ -967,9 +967,7 @@ fn dynamic_archive(
         ]));
     }
     let cargo = catalogue::device_cargo(&root(), &dir, &mut args)?;
-    let messages = catalogue::run_recipe_command(&root(), cargo, "cargo", &args)?;
-    artifact_archive(&messages, library)
-        .ok_or_else(|| Failure::Internal(format!("Cargo reported no {library} archive")))
+    compile_archive(library, (cargo, args))
 }
 
 fn core_directory(out: &Path, tier2: bool) -> PathBuf {
@@ -1161,9 +1159,7 @@ pub fn build_target_dynamic_core_archive(
     if let Some(deploy) = deployment_target {
         cargo.env("MACOSX_DEPLOYMENT_TARGET", deploy);
     }
-    let messages = catalogue::run_recipe_command(&root(), cargo, "cargo", &args)?;
-    artifact_archive(&messages, library)
-        .ok_or_else(|| Failure::Internal(format!("Cargo reported no {library} archive")))
+    compile_archive(library, (cargo, args))
 }
 
 /// Compile one Apple Core-product staticlib archive for `plan` (e.g. `aarch64-apple-darwin`
@@ -1204,7 +1200,13 @@ fn archive_command(
 fn archive(out: &Path, plan: &CoreArchivePlan, links_source: Option<&str>) -> Result<PathBuf> {
     let (_, library) = admit(plan.development, &plan.catalogue, &plan.piece)?;
     fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    let (cargo, args) = archive_command(out, plan, links_source)?;
+    compile_archive(library, archive_command(out, plan, links_source)?)
+}
+
+pub(super) fn compile_archive(
+    library: &str,
+    (cargo, args): (std::process::Command, Vec<String>),
+) -> Result<PathBuf> {
     let messages = catalogue::run_recipe_command(&root(), cargo, "cargo", &args)?;
     artifact_archive(&messages, library)
         .ok_or_else(|| Failure::Internal(format!("Cargo reported no {library} archive")))
