@@ -389,7 +389,12 @@ mod tests {
   action addTaken(p: Picked):
     taken = taken.concat([p with { name: "cover.jpg" }])
   view:
-    button `Add (${taken.length})` press=Picked("app:/photo.jpg")
+    column
+      button `Add (${taken.length})` press=Picked("app:/photo.jpg")
+      Preview(Picked=addTaken, path="app:/other.jpg")
+component Preview(Picked: action(Picked), path: string)
+  view:
+    button "Save" press=Picked(Picked(path=path, name="b.jpg", type="image/jpeg", size=4, width=none, height=none, duration=none))
 "#;
         let file = contract_syntax::parse(src).unwrap();
         crate::check(&file, |_| false).unwrap();

@@ -20,7 +20,7 @@
 `LLP 1248` converged Exact 3 onto Contract Slate v1 (`type Ticket = { id: string, status: string }`) and Plan Format-7 (`apps/hello.plan` `442 B -> 257 B`), leaving record updates on the pre-Slate function-call copy form `Ticket(t, status=nextStatus(t.status))`.
 
 This RFC replaces `Shape(base, field=expr, ...)` with postfix **`base with { field: expr, ... }`** (`t with { status: nextStatus(t.status) }`), giving Contract Slate v1 one clear, zero-redundancy syntax for each operation (`P17`):
-- **Record construction:** `Ticket(id="T-1", status="open", ...)` (nominal bottom-up inference; works identically in unannotated `state`, `derive`, arrow bodies, list literals, and `write col.add(...)`).
+- **Record construction** uses named fields, as in `Ticket(id="T-1", status="open", ...)`. Bottom-up inference works in unannotated `state`, `derive`, arrow bodies, list literals and `write col.add(...)`. When expanding a child, substitute the field values and keep the constructor name, even when an action shares it.
 - **Record update:** `t with { status: nextStatus(t.status) }` (base expression carries its nominal `Ty::Record(shape)` bottom-up, eliminating repeated type names on updates and nested updates like `box with { size: box.size with { y: box.size.y * 2 } }`).
 
 Bare `{ a: 1 }` literals are **not** admitted here: `contract/types::infer` is bottom-up and `Opcode::Record` carries a nominal `TypesId`, so bare literals would either fail in unannotated `state`/`derive`/arrows or require a second bidirectional checker. Keeping `{` out of `primary()` also preserves the JSX mistake diagnostic (`button press={add}`) intact without heuristics.
