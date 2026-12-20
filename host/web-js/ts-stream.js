@@ -312,7 +312,6 @@ export function open({ input, init, redirect, protocols, origin }, conv, grantSe
     if (r && typeof r.then === 'function') { const done = () => { if (behind === at) behind = null; }, at = behind = r.then(done, done); }
     return r;
   };
-  const settled = (r, then) => r && typeof r.then === 'function' ? r.then(then) : then(r);
   // A long poll's reply that is no event (`exact:reply`, LLP 1016.000 D8) reaches no mapper, nor an upload's start
   // (`exact:sending`), which, as any bytes sent, says it reached the network (rt.js); its bytes sent are a `progress`
   // event, as XMLHttpRequest's.
@@ -320,20 +319,15 @@ export function open({ input, init, redirect, protocols, origin }, conv, grantSe
     : m.event === 'bufferedamountlow' ? { type: 'bufferedamountlow', data: '', lastEventId: '', coalesced: 0, protocol: m.protocol, bufferedAmount: m.bufferedAmount ?? (Number(m.data) || 0) }
     : req.upload && m.event === 'exact:progress' ? { type: 'progress', ...JSON.parse(m.data), lengthComputable: true, data: '', lastEventId: '', coalesced: m.coalesced }
     : { type: m.event || 'message', data: m.data, lastEventId: m.id, coalesced: m.coalesced, protocol: m.protocol };
-  // Messages that arrive together (`more`, http-body.js) are mapped one by one, each after the last one's promise,
-  // and their last value commits once (LLP 1016.000 D4); a failure ends them there. A mapper that answers now is
-  // called in a loop, so a read of any number of events takes no stack.
+  // One commit per read (LLP 1016.000 D4). Loop for synchronous replies so a large read takes constant stack.
+  // Check for cancellation before each call and again before committing, including after an await.
   let batch = [];
-  const each = (ms, i = 0) => {
-    for (;; i++) {
-      if (controller.dropped) return;
-      const r = value(event(ms[i]), true), at = i, last = r => r.error !== undefined || at === ms.length - 1;
-      const done = r => {
-        if (controller.dropped) return;
-        return last(r) ? deliver({ ...r, coalesced: ms[at].coalesced, messages: at + 1 }) : each(ms, at + 1);
-      };
-      if (r && typeof r.then === 'function') return r.then(done);
-      if (last(r)) return done(r);
+  const each = (ms, i = 0, reply) => {
+    while (!controller.signal.aborted) {
+      if (i && (reply.error !== undefined || i === ms.length))
+        return deliver({ ...reply, coalesced: ms[i - 1].coalesced, messages: i });
+      reply = value(event(ms[i++]), true);
+      if (typeof reply.then === 'function') return reply.then(r => each(ms, i, r));
     }
   };
   // What waits behind a mapper that awaits, as natively (mapper_turns.rs): at most 4096 messages, or 64 MiB of
@@ -342,7 +336,7 @@ export function open({ input, init, redirect, protocols, origin }, conv, grantSe
   const bytesOf = m => m.head ? [...m.headers].reduce((n, [k, v]) => n + utf8.encode(k).length + utf8.encode(v).length, 0) : typeof m.data === 'string' ? utf8.encode(m.data).length : m.data.byteLength;
   const message = m => {
     controller.sent ||= !!req.upload;
-    if (controller.dropped || fellBehind || req.longPoll && m.event === 'exact:reply' || req.upload && m.event === 'exact:sending') return;
+    if (controller.signal.aborted || fellBehind || req.longPoll && m.event === 'exact:reply' || req.upload && m.event === 'exact:sending') return;
     batch.push(m);
     if (m.more) return;
     const ms = batch; batch = [];

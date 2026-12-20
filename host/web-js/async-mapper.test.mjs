@@ -38,8 +38,8 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 // A message `<ms> <label>`: the mapper notes its start, waits that long, and answers with what it has noted; the
 // label `reject` rejects instead. The end waits a little too. What each message answered, and the end.
-async function run(events, together = false) {
-  const seen = [], delivered = [];
+async function run(events, together = false, signal) {
+  const seen = [], delivered = [], counts = [];
   const wait = ms => new Promise(r => setTimeout(r, ms));
   const map = async e => {
     if (e.type !== 'message') { await wait(5); seen.push(e.type); return seen.join(' '); }
@@ -51,8 +51,7 @@ async function run(events, together = false) {
     return seen.join(' ');
   };
   const url = 'https://example.test/?' + events.map(e => 'e=' + encodeURIComponent(e)).join('&') + (together ? '&together' : '');
-  const counts = [];
-  const end = await open({ input: url, init: { exactStream: map } }, v => v, null, o => { counts.push(o.messages); delivered.push(o.error ? 'error ' + o.error : o.v); }, new AbortController());
+  const end = await open({ input: url, init: { exactStream: map, signal } }, v => v, null, o => { counts.push(o.messages); delivered.push(o.error ? 'error ' + o.error : o.v); }, new AbortController());
   return { delivered, counts, end: end.error ? 'error ' + end.error : end.v };
 }
 
@@ -89,6 +88,13 @@ test('messages that arrive together are each mapped in order and deliver once, a
   expect((await run(['10 reject', '0 b'], true)).delivered).toEqual(['error rejected']);
 });
 
+test('aborting during a mapper discards its pending answer and the rest of the read', async () => {
+  const caller = new AbortController();
+  const pending = run(['0 Hel', '0 lo'], true, caller.signal);
+  caller.abort();
+  expect(await pending).toEqual({ delivered: [], counts: [], end: 'start Hel end Hel error' });
+});
+
 // A read of any number of events maps them all with no stack to spare; behind a mapper that awaits at most 4096
 // messages wait, as natively, and one more ends the stream.
 test('a read of 100,000 events maps every one, and 4097 behind a mapper that awaits end the stream', async () => {
@@ -99,8 +105,7 @@ test('a read of 100,000 events maps every one, and 4097 behind a mapper that awa
   expect(delivered).toEqual([[100000, 100000]]);
   expect((await ended).v).toBe('end');
   const behind = [];
-  let release;
-  const waits = new Promise(r => { release = r; });
+  const { promise: waits, resolve: release } = Promise.withResolvers();
   const awaiting = e => e.type === 'message' && e.data === 'first' ? waits.then(() => 'first') : e.data;
   const done = open({ input: 'https://example.test/?e=first&n=4097', init: { exactStream: awaiting } }, v => v, null, o => behind.push(o.error ?? o.v), new AbortController());
   expect(behind).toEqual(["the stream's mapper fell behind: 4096 messages (4096 bytes) waited for its turns, and 1 more arrived"]);
