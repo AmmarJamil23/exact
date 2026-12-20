@@ -75,15 +75,26 @@ impl Readers for Subscribed {
     }
 
     fn reading(&self, edges: u8) -> Result<Vec<SlotId>, CoreFault> {
-        let mut readers = BTreeSet::new();
+        let (mut count, mut total) = (0u8, 0usize);
         for (edge, held) in self.0.iter().enumerate() {
-            if edges & (1 << edge) != 0 {
-                readers.extend(held.iter().copied());
+            if edges & (1 << edge) != 0 && !held.is_empty() {
+                (count, total) = (count + 1, total + held.len());
             }
         }
         let mut out = Vec::new();
-        out.try_reserve(readers.len())?;
-        out.extend(readers);
+        if total == 0 {
+            return Ok(out);
+        }
+        out.try_reserve_exact(total)?;
+        for (edge, held) in self.0.iter().enumerate() {
+            if edges & (1 << edge) != 0 {
+                out.extend(held.iter().copied());
+            }
+        }
+        if count > 1 {
+            out.sort_unstable();
+            out.dedup();
+        }
         Ok(out)
     }
 }
@@ -135,6 +146,27 @@ impl Insets {
 }
 
 impl LayoutSeam {
+    fn diff_edges(a: [i32; 4], b: [i32; 4]) -> u8 {
+        (0..4).fold(0, |m, i| m | (u8::from(a[i] != b[i]) << i))
+    }
+
+    fn apply_env(
+        &mut self,
+        readers: Vec<SlotId>,
+        j: &mut TxnJournal,
+        driver: &mut Option<Box<dyn LayoutDriver>>,
+    ) -> Result<(), CoreFault> {
+        if let Some(driver) = driver.as_deref_mut() {
+            driver.set_env(&self.insets.as_deref().unwrap().env)?;
+        }
+        self.clear_mount_memo();
+        self.needs_flush = true;
+        for id in readers {
+            self.restyle(id, j, driver)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn set_insets(
         &mut self,
         values: [i32; 4],
@@ -145,23 +177,14 @@ impl LayoutSeam {
         if values == held.values {
             return Ok(());
         }
-        let changed = (0..4)
-            .filter(|&edge| values[edge] != held.values[edge])
-            .fold(0, |edges, edge| edges | 1 << edge);
-        let readers = held.readers.reading(changed)?;
+        let readers = held
+            .readers
+            .reading(Self::diff_edges(values, held.values))?;
         j.before_insets(held.values)?;
         j.before_layout_env(held.env)?;
         held.values = values;
         held.env.safe_area = values.map(|v| v as f32 / 64.0);
-        if let Some(driver) = driver.as_deref_mut() {
-            driver.set_env(&held.env)?;
-        }
-        self.clear_mount_memo();
-        self.needs_flush = true;
-        for id in readers {
-            self.restyle(id, j, driver)?;
-        }
-        Ok(())
+        self.apply_env(readers, j, driver)
     }
 
     pub(super) fn set_layout_env(
@@ -179,10 +202,8 @@ impl LayoutSeam {
         if held.env == env && held.values == values && !font_changed {
             return Ok(());
         }
-        let changed = (0..4)
-            .filter(|&edge| values[edge] != held.values[edge])
-            .fold(0, |edges, edge| edges | 1 << edge);
-        let changed = changed | if font_changed { FONT_VIEWPORT } else { 0 };
+        let changed =
+            Self::diff_edges(values, held.values) | (u8::from(font_changed) * FONT_VIEWPORT);
         let readers = if changed != 0 {
             held.readers.reading(changed)?
         } else {
@@ -194,15 +215,7 @@ impl LayoutSeam {
         }
         j.before_layout_env(held.env)?;
         held.env = env;
-        if let Some(driver) = driver.as_deref_mut() {
-            driver.set_env(&held.env)?;
-        }
-        self.clear_mount_memo();
-        self.needs_flush = true;
-        for id in readers {
-            self.restyle(id, j, driver)?;
-        }
-        Ok(())
+        self.apply_env(readers, j, driver)
     }
 
     pub(crate) fn restore_font_viewport(&mut self, previous: [f32; 2]) {
