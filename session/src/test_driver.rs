@@ -106,11 +106,7 @@ impl<'a> TestApp<'a> {
     pub fn new(path: &'a Path, carrying: &'a Carrying) -> Self {
         Self {
             path,
-            fixtures: if path.is_file() {
-                path.parent().unwrap_or(path)
-            } else {
-                path
-            },
+            fixtures: path.parent().filter(|_| path.is_file()).unwrap_or(path),
             carrying,
             suite: None,
         }
@@ -418,8 +414,7 @@ fn run_case<T>(
     let result = read(&mut client, result);
     let closed = close(handle);
     let value = result?;
-    closed?;
-    Ok((value, warnings))
+    closed.map(|()| (value, warnings))
 }
 
 fn authored_test_ids(app: &Path) -> BTreeSet<String> {

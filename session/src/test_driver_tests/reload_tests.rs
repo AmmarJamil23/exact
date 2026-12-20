@@ -145,12 +145,6 @@ test "unconfigured":
     assert_eq!(out.text, "5 tests, 0 failed", "{:?}", out.findings);
 }
 
-fn run_files(dir: &Dir, app: &str, tests: &str) -> exact_op::Outcome {
-    std::fs::write(dir.0.join("app.contract"), app).unwrap();
-    std::fs::write(dir.0.join("app.test.contract"), tests).unwrap();
-    exact_test(&dir.0, "app.test.contract")
-}
-
 #[test]
 fn seeded_collection_launch_checks_the_clock_and_refuses_stored_settings() {
     let dir = Dir::fresh().unwrap();
