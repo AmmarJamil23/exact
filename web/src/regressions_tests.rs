@@ -1123,6 +1123,33 @@ fn seeded_lowering_with_fresh_facts_is_refused() {
     }));
 }
 
+fn release_html(source: &str) -> String {
+    let (_dir, mut req) = fixture(source);
+    req.development = false;
+    let out = build(&req);
+    assert_eq!(out.verdict, Verdict::Pass, "{source}\n{:?}", out.findings);
+    std::fs::read_to_string(req.out.join("index.html")).unwrap()
+}
+
+#[test]
+fn platform_ink_selects_the_scheme_of_its_web_colour() {
+    for (colour, paired) in [
+        ("#8a5800", false),
+        ("web #8a5800, light-dark(#000, #fff)", false),
+        ("light-dark(#8a5800, #ffd551)", true),
+        ("web light-dark(#8a5800, #ffd551), #000", true),
+    ] {
+        let html = release_html(&format!(
+            "component App:\n  view:\n    text \"Requested\" color=\"-exact-platform-color(ios named:Ink, {colour})\"\n"
+        ));
+        assert_eq!(
+            html.contains("html{color-scheme:light dark}"),
+            paired,
+            "{colour}"
+        );
+    }
+}
+
 #[test]
 fn keyboard_dismiss_mode_is_inert_on_static_and_live_web() {
     use exact_kernel_style::{PropId, PropValue};
@@ -1166,11 +1193,7 @@ fn keyboard_dismiss_mode_is_inert_on_static_and_live_web() {
         let findings = check_source(&base_req.app.join("app.contract"), &source);
         assert!(findings.is_empty(), "{mode}: {findings:?}");
 
-        let (_dir, mut req) = fixture(&source);
-        req.development = false;
-        let res = build(&req);
-        assert_eq!(res.verdict, Verdict::Pass, "{mode}: {:?}", res.findings);
-        let html = std::fs::read_to_string(req.out.join("index.html")).unwrap();
+        let html = release_html(&source);
         assert_eq!(html, base_html, "{mode} must emit no web bytes");
         assert!(!html.contains("keyboardDismissMode"), "{mode}: {html}");
         assert!(!html.contains("keyboard-dismiss-mode"), "{mode}: {html}");
@@ -1201,19 +1224,9 @@ fn keyboard_dismiss_mode_is_inert_on_static_and_live_web() {
         "scroll height=60:",
         r#"scroll height=60 keyboardDismissMode=(compact ? "on-drag" : "interactive"):"#,
     );
-    let (_ab_dir, mut ab_req) = fixture(active_base_src);
-    ab_req.development = false;
-    let ab_res = build(&ab_req);
-    assert_eq!(ab_res.verdict, Verdict::Pass, "{:?}", ab_res.findings);
-    let ab_html = std::fs::read_to_string(ab_req.out.join("index.html")).unwrap();
-
-    let (_am_dir, mut am_req) = fixture(&active_mode_src);
-    am_req.development = false;
-    let am_res = build(&am_req);
-    assert_eq!(am_res.verdict, Verdict::Pass, "{:?}", am_res.findings);
-    let am_html = std::fs::read_to_string(am_req.out.join("index.html")).unwrap();
     assert_eq!(
-        am_html, ab_html,
+        release_html(&active_mode_src),
+        release_html(active_base_src),
         "dynamic keyboardDismissMode on active app must emit no web bytes"
     );
 
@@ -1243,18 +1256,10 @@ fn keyboard_dismiss_mode_is_inert_on_static_and_live_web() {
             r#"list listStyle="none" height=120:"#,
             r#"list listStyle="none" height=120 keyboardDismissMode="interactive":"#,
         );
-    let (_lb_dir, mut lb_req) = fixture(live_base_src);
-    lb_req.development = false;
-    let lb_res = build(&lb_req);
-    assert_eq!(lb_res.verdict, Verdict::Pass, "{:?}", lb_res.findings);
-    let lb_html = std::fs::read_to_string(lb_req.out.join("index.html")).unwrap();
+    let lb_html = release_html(live_base_src);
     assert!(lb_html.contains("<script>"), "{lb_html}");
 
-    let (_lm_dir, mut lm_req) = fixture(&live_mode_src);
-    lm_req.development = false;
-    let lm_res = build(&lm_req);
-    assert_eq!(lm_res.verdict, Verdict::Pass, "{:?}", lm_res.findings);
-    let lm_html = std::fs::read_to_string(lm_req.out.join("index.html")).unwrap();
+    let lm_html = release_html(&live_mode_src);
     assert_eq!(
         lm_html, lb_html,
         "live VDOM with keyboardDismissMode must emit identical bytes"
@@ -1266,13 +1271,9 @@ fn keyboard_dismiss_mode_is_inert_on_static_and_live_web() {
 #[test]
 fn native_scroll_adjustments_emit_no_web_attributes_or_effects() {
     let page = |attrs: &str| {
-        let (_dir, mut req) = fixture(&format!(
+        release_html(&format!(
             "component App\n  state mode = \"automatic\"\n  view\n    scroll height=120 {attrs}\n      text \"Body\"\n"
-        ));
-        req.development = false;
-        let result = build(&req);
-        assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
-        std::fs::read_to_string(req.out.join("index.html")).unwrap()
+        ))
     };
     let plain = page("");
     let declared = page(
@@ -1296,11 +1297,7 @@ component App:
       text (match port.scroll { case some(x) => "Measured", case none => "No measurement" })
       text (match owner.entries { case some(x) => "Mounted", case none => "No controller" })
 "#;
-    let (_dir, mut req) = fixture(source);
-    req.development = false;
-    let result = build(&req);
-    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
-    let published = std::fs::read_to_string(req.out.join("index.html")).unwrap();
+    let published = release_html(source);
     assert!(published.contains("No measurement") && published.contains("No controller"));
     let (_dir, bad) = fixture(&source.replace("top: number", "top: string"));
     assert_ne!(build(&bad).verdict, Verdict::Pass);
@@ -1308,17 +1305,13 @@ component App:
 
 #[test]
 fn translate_transition_prints_as_css() {
-    let (_dir, mut req) = fixture(
+    let html = release_html(
         r#"component App:
   view:
     column translate="10px 0px" transition="translate 200ms ease":
       text "Hi"
 "#,
     );
-    req.development = false;
-    let result = build(&req);
-    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
-    let html = std::fs::read_to_string(req.out.join("index.html")).unwrap();
     assert!(html.contains("translate:10px 0px;"), "{html}");
     assert!(
         html.contains("transition:translate 0.2s ease 0s;"),

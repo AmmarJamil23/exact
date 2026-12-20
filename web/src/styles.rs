@@ -598,7 +598,12 @@ pub(crate) fn paired_value(value: RowValue<'_>) -> bool {
         ColorValue::Role(id) => roles::role_of(id).is_some_and(|r| {
             !roles::is_css_system(r) && !roles::web_accent(r) && color.fallback().is_scheme_aware()
         }),
-        ColorValue::Platform(_) => false,
+        ColorValue::Platform(id) => roles::platform(id).is_some_and(|p| match &p.web {
+            Some(css) => Parser::new(&mut ParserInput::new(css))
+                .expect_function_matching("light-dark")
+                .is_ok(),
+            None => p.fallback.is_scheme_aware(),
+        }),
         _ => color.is_scheme_aware(),
     };
     match value {
