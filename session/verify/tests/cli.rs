@@ -277,9 +277,7 @@ test "a later edit cannot hide a save":
 #[test]
 fn seeded_fetch_headers_follow_the_last_matching_release() {
     let app = Copy::of("tests/apps/unnamed", "fetch-headers");
-    std::fs::write(
-        app.0.join("app.contract"),
-        r#"type Receipt = { saved: bool }
+    let source = r#"type Receipt = { saved: bool }
 source save(value: string) -> Receipt:
   url "https://example.org/items"
   method "POST"
@@ -293,14 +291,16 @@ component App:
   mutation saved as shape Receipt
   action store:
     send saved = save("Tea")
+  action ask:
+    showModal("confirm")
   view:
-    button "Save" press=store testId="save"
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        app.0.join("app.test.contract"),
-        r#"test "Save":
+    main:
+      button "Save" press=store testId="save"
+      button "Ask" press=ask testId="ask"
+      dialog id="confirm" aria-label="Save?" close=store:
+        button "Done" commandfor="confirm" command="request-close" testId="done"
+"#;
+    let tests = r#"test "Save":
   expect request GET "https://example.org/other"
   answer fetch "https://example.org/items" with 200 {"saved": true}
   tap "save"
@@ -311,7 +311,9 @@ component App:
 test "a response header cannot satisfy a request check":
   expect request GET "https://example.org/other"
   answer fetch "https://example.org/items" with 200 header "X-Missing" "yes" {"saved": true}
-  tap "save"
+  tap "ask"
+  tap "done"
+  expect fetch "https://example.org/items" has header "content-type"
   expect fetch "https://example.org/items" has header "X-Missing"
 test "only the POST carries the header":
   before data
@@ -327,9 +329,9 @@ test "reload releases a new GET":
 test "no POST in this test":
   before data
   expect fetch "https://example.org/" method POST has header "Authorization"
-"#,
-    )
-    .unwrap();
+"#;
+    std::fs::write(app.0.join("app.contract"), source).unwrap();
+    std::fs::write(app.0.join("app.test.contract"), tests).unwrap();
     let tested = run_any(&app.0, &["test"]);
     let verified = run(&app.0, &["verify", "--depth", "0"]);
     for output in [&tested, &verified] {

@@ -25,7 +25,7 @@ mod viewport;
 pub struct Detail {
     /// The test id of the node the input was aimed at.
     pub target: Option<String>,
-    /// The action that handled the input, including navigation on an ancestor.
+    /// The direct action, or the first handler on the navigation root or dialog.
     pub handler: Option<String>,
     /// Each write's value before the turn, in the turn's order; none at launch.
     pub old: Vec<Option<String>>,
@@ -735,7 +735,7 @@ where
             return;
         };
         detail.target = target;
-        detail.handler = detail.handler.take().or(handler);
+        detail.handler = handler.or(detail.handler.take());
         let mask = cfg!(exact_native) && secure;
         for (old, write) in detail.old.iter_mut().zip(&turn.writes) {
             if let Some((_, value)) = old_slots.iter().find(|(slot, _)| *slot == write.slot) {
