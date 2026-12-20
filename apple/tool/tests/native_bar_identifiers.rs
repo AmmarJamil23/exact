@@ -650,6 +650,7 @@ final class SessionView: UIView {
   }
   var posted: [(Bool) -> Void] = []
   var postedRuns = 1
+  var menus = SceneMenus()
   func runPosted(shown: Bool, immediately: Bool = false, completion: @escaping (Bool) -> Void) {
     if immediately { completion(true) } else { posted.append(completion) }
   }
@@ -1106,7 +1107,7 @@ final class SessionView: UIView {
             },
             skip_link_check("preview.matches(link, scene)", "a recycled link supplied the new destination for an old highlight"),
             skip_link_check("control.isEnabled", "a disabled link still supplied a preview"),
-            skip_link_check("opening != nil", "an earlier opening posted context input"),
+            skip_link_check("host.menus.linkOpening == opening", "an earlier opening posted context input"),
             skip_link_check("valid(applied)", "a superseded opening must complete once with an empty menu"),
             skip_link_check("before.session == live.header.session", "a previous session posted context input"),
             skip_link_check("live.hrefValue(self.id) == destination", "a replaced destination posted context input"),

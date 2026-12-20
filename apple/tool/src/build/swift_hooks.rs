@@ -245,6 +245,7 @@ impl SwiftHooks {
         contexts: bool,
         images: bool,
     ) {
+        self.bar_menus = menus;
         self.menu_interactions |= menus && contexts;
         window_hooks::select_menus(out, sources, chrome, menus, contexts, images);
     }
@@ -326,6 +327,7 @@ pub(super) struct SwiftHooks {
     pub hatches: bool,
     pub app_modules: bool,
     pub background_calls: bool,
+    pub bar_menus: bool,
     pub menu_interactions: bool,
     pub select_control: bool,
     pub slider: bool,
@@ -865,6 +867,9 @@ impl SwiftHooks {
 
     fn emit_host_hooks(&self, out: &mut String) {
         gesture_hooks::emit_shadow(out, self);
+        if !self.bar_menus {
+            out.push_str("typealias SceneMenus = Void\n");
+        }
         if self.uses_menu_interactions() {
             out.push_str("@MainActor func hasMenuInteraction(_ view: UIView) -> Bool { view.interactions.contains { $0 is UIContextMenuInteraction || $0 is UIEditMenuInteraction } }\n");
         } else {

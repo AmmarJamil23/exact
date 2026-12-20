@@ -100,6 +100,7 @@ final class SessionView: UIView {
   var snapshot: Snapshot? = Snapshot()
   var views: [UInt32: UIView] = [:]
   let radioGroups = RadioGroups()
+  var menus: SceneMenus = SceneMenus()
   #if TEST_IDENTIFIERS
     var testIdentifiers = TestIdentifiers()
   #endif

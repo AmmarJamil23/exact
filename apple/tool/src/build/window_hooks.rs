@@ -1177,6 +1177,9 @@ pub(crate) fn select_menus(
 ) {
     if menus {
         sources.push(crate::root().join("apple/swift/BarMenu.swift"));
+        if !contexts {
+            out.push_str("typealias LinkMenuOpening = Void\n");
+        }
         out.push_str("@MainActor @inline(__always) func settleBarSelection(_ host: SessionView, _ accepted: Bool) { BarPop.settle(host, accepted) }\n");
         out.push_str("@MainActor func menuSymbol(_ host: SessionView, _ scene: Snapshot, _ id: UInt32) -> UIImage? {\n");
         if contexts && images {

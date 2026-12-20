@@ -532,6 +532,7 @@ void exact_carrier_free_bytes(uint8_t *b, size_t n) { (void)n; free(b); }
 import ExactTransport
 
 func argument(_ name: String) -> String? { nil }
+typealias SceneMenus = Void
 struct RadioGroups {
     func dispose() {}
 }

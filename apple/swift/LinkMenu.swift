@@ -1,5 +1,7 @@
 import UIKit
 
+typealias LinkMenuOpening = UInt64
+
 private final class LinkMenuContainer: UIView {
   static func abovePage(_ owner: UIView) -> UIView {
     #if NAVIGATION || ALERTS
@@ -22,16 +24,6 @@ private final class LinkMenuContainer: UIView {
 
 @MainActor
 final class LinkMenu: UIContextMenuInteraction {
-  // Two different links can produce identical visible actions. The menu
-  // opened last owns those actions even when neither aim changed a row.
-  private static let token = NSObject()
-  private static func begin(_ host: SessionView) -> NSObject {
-    let opening = NSObject()
-    objc_setAssociatedObject(
-      host, Unmanaged.passUnretained(token).toOpaque(), opening, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-    return opening
-  }
-
   let id: UInt32
   let generation: UInt32
 
@@ -58,12 +50,16 @@ final class LinkMenu: UIContextMenuInteraction {
   }
 
   func opening(_ host: SessionView) -> (id: PreviewID, provider: Provider)? {
-    guard let scene = host.snapshot, let menu = source(host) else { return nil }
+    guard let scene = host.snapshot, let menu = source(host, scene) else { return nil }
     let before = scene.header
     let destination = scene.hrefValue(id)
-    let opening = LinkMenu.begin(host)
-    let valid: @MainActor (Snapshot) -> Bool = { [weak host, weak self, weak opening] live in
-      guard opening != nil, let host, let self, let root = self.source(host) else { return false }
+    // Two links can offer identical choices. Only the latest opening may act.
+    host.menus.linkOpening += 1
+    let opening = host.menus.linkOpening
+    let valid: @MainActor (Snapshot) -> Bool = { [weak host, weak self] live in
+      guard let host, host.menus.linkOpening == opening, let self,
+        let root = self.source(host, live)
+      else { return false }
       return before.session == live.header.session && before.generation == live.header.generation
         && live.hrefValue(self.id) == destination && root.node == menu.node
         && root.generation == menu.generation
@@ -101,9 +97,9 @@ final class LinkMenu: UIContextMenuInteraction {
     return items.isEmpty ? nil : UIMenu(children: items)
   }
 
-  private func source(_ host: SessionView) -> ExactSceneNode? {
+  private func source(_ host: SessionView, _ snapshot: Snapshot) -> ExactSceneNode? {
     guard let control = view as? UIControl, control.window != nil, control.isEnabled,
-      host.views[id] === control, let snapshot = host.snapshot,
+      host.views[id] === control,
       snapshot.acceptsTarget(id, generation: generation),
       let binding: ExactSceneContextMenu = snapshot.row(id, .contextmenu)
     else { return nil }
