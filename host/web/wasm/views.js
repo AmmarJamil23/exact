@@ -352,15 +352,11 @@ export function writeValue(el, value, filtered = host.inputField === el) {
 // the controls they disable too, as the iteration reaches them, and then writes every held value.
 let blurring = false;
 export function blurDisabledFocus() {
-  if (blurring) {
-    return;
-  }
+  if (blurring) return;
   blurring = true;
   try {
     for (const el of host.disabledFocus.keys()) {
-      if (el === document.activeElement && (el.matches(":disabled") || el.hasAttribute("disabled"))) {
-        el.blur();
-      }
+      if (el === document.activeElement && el.matches(":disabled")) el.blur();
     }
   } finally {
     blurring = false;

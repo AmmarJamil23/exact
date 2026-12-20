@@ -162,7 +162,7 @@ const WASM_PAGE = `<!doctype html><meta charset="utf-8"><div id="exact-root"></d
   window.fields = {
     in: bind('in'), inPlain: bind('inPlain', { compose: false }), ta: bind('ta', { tag: 'textarea' }),
     low: bind('low', { rewrite: lower }), lowPlain: bind('lowPlain', { rewrite: lower, compose: false }),
-    removed: bind('removed'),
+    removed: bind('removed'), box: bind('box', { tag: 'div', compose: false }),
   };
   window.set = (t, props) => applyBatch([() => {
     const { e } = window.fields[t], set = {}, clear = [];
@@ -434,6 +434,9 @@ check('web wasm: CDP commit, cancel, held rewrite, focus moves, abandoned sessio
 
 check('web wasm: a batch that disables the focused field and writes its value: its change carries the text typed', () => inChrome(async (ev, call, open) => {
   await open('wasm');
+  // A box with tabindex stays focusable when the batch sets disabled.
+  await ev("{ const box = window.fields.box.e; box.tabIndex = 0; box.focus(); window.set('box', { disabled: true }); }");
+  expect(await ev("document.activeElement === window.fields.box.e && document.activeElement.hasAttribute('disabled')")).toBe(true);
   // The value written is the one the field had when it took the focus, after which the browser fires no `change`.
   for (const val of ['reset', '']) {
     await focus(ev, 'in', { val: '', disabled: false }, { blur: true }); await insert(call, 'draft');
