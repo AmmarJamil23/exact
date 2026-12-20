@@ -424,7 +424,7 @@ fn record_child_obs(
 fn finish_lanes_fragment(
     p: &LanesParams<'_>,
     list: ChildList,
-    running_pos: &[i64],
+    running_pos: SmallBuf<i64, 8>,
     has_item: u64,
     cursor: usize,
     items: LaneItemList,
@@ -513,7 +513,7 @@ fn finish_lanes_fragment(
             checkpoints,
             overflow_contained,
             tail_cursor: cursor as u32,
-            tail_running_pos: running_pos.to_vec(),
+            tail_running_pos: running_pos.into_vec(),
             tail_has_item: has_item,
             items,
         };
@@ -712,7 +712,7 @@ fn try_append_grid_lanes(
     Some(finish_lanes_fragment(
         p,
         list,
-        &running_pos,
+        running_pos,
         has_item,
         cursor,
         new_items,
@@ -795,7 +795,7 @@ fn try_patch_grid_lanes(
         return Some(finish_lanes_fragment(
             p,
             list,
-            &rec.tail_running_pos,
+            SmallBuf::Heap(rec.tail_running_pos.clone()),
             rec.tail_has_item,
             rec.tail_cursor as usize,
             rec.items.clone(),
@@ -1030,7 +1030,7 @@ fn try_patch_grid_lanes(
     Some(finish_lanes_fragment(
         p,
         list,
-        &running_pos,
+        running_pos,
         has_item,
         cursor,
         new_items,
@@ -1152,7 +1152,7 @@ fn solve_cold_grid_lanes(
     Some(finish_lanes_fragment(
         p,
         list,
-        &running_pos,
+        running_pos,
         has_item,
         cursor,
         record_items,

@@ -229,7 +229,7 @@ impl LiveSessionState {
         debit: BudgetDebit,
         app_limit: Option<&CarrierBudgetSpec>,
         package_limit: Option<&CarrierBudgetSpec>,
-    ) -> Result<Option<Arc<str>>, DenialReason> {
+    ) -> Result<(), DenialReason> {
         let index = family as usize;
         let app = &mut self.app_accounts[index];
         if app_limit.is_some_and(|limit| !app.can_admit(limit, debit)) {
@@ -237,53 +237,8 @@ impl LiveSessionState {
         }
         if principal == APP_PRINCIPAL {
             app.apply(debit);
-            return Ok(None);
-        }
-        let package = self.pkg_accounts.get_key_value(principal);
-        if let Some(limit) = package_limit {
-            let usage = package.map_or_else(BudgetUsage::default, |(_, accounts)| accounts[index]);
-            if !usage.can_admit(limit, debit) {
-                return Err(DenialReason::BudgetExhausted);
-            }
-        }
-        let key = match package {
-            Some((key, _)) => {
-                let key = key.clone();
-                app.apply(debit);
-                if let Some(accounts) = self.pkg_accounts.get_mut(principal) {
-                    accounts[index].apply(debit);
-                }
-                key
-            }
-            None => {
-                let key: Arc<str> = Arc::from(principal);
-                app.apply(debit);
-                let mut accounts = [BudgetUsage::default(); CapFamily::COUNT];
-                accounts[index].apply(debit);
-                self.pkg_accounts.insert(key.clone(), accounts);
-                key
-            }
-        };
-        Ok(Some(key))
-    }
-
-    fn debit_existing(
-        &mut self,
-        pkg_principal: Option<&str>,
-        family: CapFamily,
-        debit: BudgetDebit,
-        app_limit: Option<&CarrierBudgetSpec>,
-        package_limit: Option<&CarrierBudgetSpec>,
-    ) -> Result<(), DenialReason> {
-        let index = family as usize;
-        let app = &mut self.app_accounts[index];
-        if app_limit.is_some_and(|limit| !app.can_admit(limit, debit)) {
-            return Err(DenialReason::BudgetExhausted);
-        }
-        let Some(principal) = pkg_principal else {
-            app.apply(debit);
             return Ok(());
-        };
+        }
         if let Some(accounts) = self.pkg_accounts.get_mut(principal) {
             if package_limit.is_some_and(|limit| !accounts[index].can_admit(limit, debit)) {
                 return Err(DenialReason::BudgetExhausted);
@@ -531,10 +486,13 @@ impl CapSecSession {
             } else {
                 state
                     .debit(principal, fam, debit, app_budget, pkg_budget)
-                    .map(|pkg_principal| BudgetLease {
+                    .map(|()| BudgetLease {
                         live: self.live.clone(),
                         session_epoch: state.session_epoch,
-                        pkg_principal,
+                        pkg_principal: (principal != APP_PRINCIPAL).then(|| {
+                            let (key, _) = state.pkg_accounts.get_key_value(principal).unwrap();
+                            Arc::clone(key)
+                        }),
                         family: fam,
                         holding_concurrency: debit.hold_concurrency,
                     })
@@ -559,45 +517,23 @@ impl CapSecSession {
         let fam = lease.family;
         let family = fam.as_str();
         let principal = lease.principal();
-        if bytes == 0 {
-            let res = {
-                let state = self.live.lock().unwrap_or_else(|e| e.into_inner());
-                if state.revoked || state.session_epoch != lease.session_epoch {
-                    Err(DenialRecord {
-                        turn_id: state.turn_id,
-                        principal: principal.to_owned(),
-                        cap: family.to_owned(),
-                        operation_summary: family.to_owned(),
-                        reason: DenialReason::Revoked,
-                        untrusted: true,
-                        suggested_minimal_grant: None,
-                    })
-                } else {
-                    Ok(())
-                }
-            };
-            if let Err(ref record) = res {
-                self.emit_denial(record);
-            }
-            return res;
-        }
-        let debit = BudgetDebit {
-            response_bytes: bytes,
-            ..BudgetDebit::default()
-        };
-        let app_budget = self.policy.app_budget(family);
-        let pkg_budget = self.policy.package_budget(principal, family);
         let res = {
             let mut state = self.live.lock().unwrap_or_else(|e| e.into_inner());
             let result = if state.revoked || state.session_epoch != lease.session_epoch {
                 Err(DenialReason::Revoked)
+            } else if bytes == 0 {
+                Ok(())
             } else {
-                state.debit_existing(
-                    lease.pkg_principal.as_deref(),
+                let debit = BudgetDebit {
+                    response_bytes: bytes,
+                    ..BudgetDebit::default()
+                };
+                state.debit(
+                    principal,
                     fam,
                     debit,
-                    app_budget,
-                    pkg_budget,
+                    self.policy.app_budget(family),
+                    self.policy.package_budget(principal, family),
                 )
             };
             result.map_err(|reason| DenialRecord {

@@ -43,10 +43,7 @@ mod rows {
 
         #[inline]
         fn at(&self, i: usize) -> usize {
-            match self {
-                Self::U8(ids) => ids[i] as usize,
-                Self::U16(ids) => ids[i] as usize,
-            }
+            self.get(i).expect("binding index in range")
         }
     }
 
@@ -89,11 +86,12 @@ mod rows {
 
     impl Bindings {
         #[inline]
-        fn hash_row(row: BindingsRow, shift: u32) -> usize {
+        fn probes(row: BindingsRow, len: usize) -> impl Iterator<Item = usize> {
             let key = row.expr.offset
                 ^ row.expr.len.rotate_left(16)
                 ^ u32::from(row.id).rotate_left(8);
-            (key.wrapping_mul(0x9e37_79b9) >> shift) as usize
+            let hash = (key.wrapping_mul(0x9e37_79b9) >> (32 - len.ilog2())) as usize;
+            (0..32).map(move |probe| (hash + probe) & (len - 1))
         }
 
         pub(super) fn new(count: usize) -> Self {
@@ -110,35 +108,25 @@ mod rows {
             // At most half a row plus one or two bytes per id. Reserve u16::MAX
             // for an empty slot in the temporary lookup table.
             let limit = (count / 2).min(u16::MAX as usize);
-            let max_slots = (4 * limit.next_power_of_two()).max(128);
-            let init_slots = 128.min(max_slots);
             Self {
                 count,
                 limit,
-                max_slots,
+                max_slots: 4 * limit.next_power_of_two(),
                 values: Vec::with_capacity(limit.min(64)),
                 ids: IdsBuf::U8(Vec::with_capacity(count)),
-                slots: vec![u16::MAX; init_slots],
+                slots: vec![u16::MAX; 128],
             }
         }
 
-        fn grow_slots(&mut self) {
-            let new_len = (self.slots.len() * 2).min(self.max_slots);
-            let mut slots = vec![u16::MAX; new_len];
-            let shift = 32 - new_len.ilog2();
-            let mask = new_len - 1;
-            for (idx, &row) in self.values.iter().enumerate() {
-                let mut pos = Self::hash_row(row, shift);
-                loop {
-                    let slot = &mut slots[pos & mask];
-                    if *slot == u16::MAX {
-                        *slot = idx as u16;
-                        break;
-                    }
-                    pos += 1;
-                }
+        fn grow_slots(&mut self) -> Option<()> {
+            let len = self.slots.len() * 2;
+            let mut slots = vec![u16::MAX; len];
+            for (id, &row) in self.values.iter().enumerate() {
+                let pos = Self::probes(row, len).find(|&pos| slots[pos] == u16::MAX)?;
+                slots[pos] = id as u16;
             }
             self.slots = slots;
+            Some(())
         }
 
         pub(super) fn push(&mut self, row: BindingsRow) {
@@ -179,12 +167,9 @@ mod rows {
         }
 
         fn intern(&mut self, row: BindingsRow) -> Option<u16> {
-            let shift = 32 - self.slots.len().ilog2();
-            let hash = Self::hash_row(row, shift);
-            let mask = self.slots.len() - 1;
             // Bound work on colliding input. Only full row equality permits reuse.
-            for probe in 0..32 {
-                let slot = &mut self.slots[(hash + probe) & mask];
+            for pos in Self::probes(row, self.slots.len()) {
+                let slot = &mut self.slots[pos];
                 if *slot == u16::MAX {
                     if self.values.len() == self.limit {
                         return None;
@@ -195,7 +180,7 @@ mod rows {
                     if self.values.len() * 2 >= self.slots.len()
                         && self.slots.len() < self.max_slots
                     {
-                        self.grow_slots();
+                        self.grow_slots()?;
                     }
                     return Some(id);
                 }
@@ -204,7 +189,7 @@ mod rows {
                 }
             }
             if self.slots.len() < self.max_slots {
-                self.grow_slots();
+                self.grow_slots()?;
                 return self.intern(row);
             }
             None

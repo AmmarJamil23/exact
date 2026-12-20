@@ -160,19 +160,15 @@ impl Bookmarks {
 }
 
 fn only_fixed_padding(old: &BoxStyle, next: &BoxStyle) -> bool {
-    let mut prior = old.clone();
     for edge in 0..4 {
         if (edge == 1 || edge == 3) && old.padding[edge] == next.padding[edge] {
             continue;
         }
-        for length in [old.padding[edge], next.padding[edge]] {
-            if !matches!(length, LengthValue::Px(px) if px.is_finite() && px >= 0.) {
-                return false;
-            }
+        if !old.padding[edge].is_nonneg_finite_px() || !next.padding[edge].is_nonneg_finite_px() {
+            return false;
         }
-        prior.padding[edge] = next.padding[edge];
     }
-    prior == *next
+    old.eq_ignoring(next, false, true)
 }
 
 impl Bookmark {
@@ -415,6 +411,9 @@ impl SavedChildren<'_> {
     /// Reads a part of the retained overlays. Whether none is left; none where one is no
     /// child the layout placed there.
     fn read_part(&self, saved: &mut Saved) -> Option<bool> {
+        if self.mark.overlays.is_empty() {
+            return Some(true);
+        }
         let state = self.state;
         let old_children = state.arena.with(self.mark.fragment, |f| f.children.clone());
         let children = self.tree.children(self.node);

@@ -46,9 +46,21 @@ where
                     .any(|c| c.node == id && !c.rect.intersect(c.clip).is_empty())
             }),
         };
+        #[cfg(feature = "shortcut-menu")]
+        let opener = {
+            self.shortcut = None;
+            self.prevented = false;
+            target.and_then(|n| self.shortcut_owner(n))
+        };
         if let Some(node) = target.filter(|&n| self.enabled(n) && !self.inert(n)) {
             self.engine.terminal_context_menu(node)?;
             self.settle()?;
+            #[cfg(feature = "shortcut-menu")]
+            if !self.prevented {
+                self.shortcut = opener
+                    .and_then(|owner| self.read_shortcut(owner))
+                    .map(std::sync::Arc::new);
+            }
         }
         Ok(())
     }

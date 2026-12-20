@@ -150,35 +150,23 @@ pub fn served_graphql_pointer(path: &str) -> bool {
 #[inline]
 pub fn parse_field_pointer(p: &str) -> Option<Vec<String>> {
     let rest = p.strip_prefix('/')?;
-    let segs = rest.as_bytes().iter().filter(|&&b| b == b'/').count() + 1;
-    if segs > FIELD_POINTER_DEPTH {
+    let segments = rest.split('/');
+    let count = segments.clone().take(FIELD_POINTER_DEPTH + 1).count();
+    if count > FIELD_POINTER_DEPTH {
         return None;
     }
-    let mut out = Vec::with_capacity(segs);
-    for token in rest.split('/') {
-        let bytes = token.as_bytes();
-        let Some(first_tilde) = bytes.iter().position(|&b| b == b'~') else {
-            out.push(token.to_owned());
-            continue;
-        };
+    let mut out = Vec::with_capacity(count);
+    for token in segments {
+        let mut parts = token.split('~');
         let mut unescaped = String::with_capacity(token.len());
-        unescaped.push_str(&token[..first_tilde]);
-        let mut i = first_tilde;
-        while i < bytes.len() {
-            if bytes[i] == b'~' {
-                match bytes.get(i + 1) {
-                    Some(b'0') => unescaped.push('~'),
-                    Some(b'1') => unescaped.push('/'),
-                    _ => return None,
-                }
-                i += 2;
-            } else {
-                let start = i;
-                while i < bytes.len() && bytes[i] != b'~' {
-                    i += 1;
-                }
-                unescaped.push_str(&token[start..i]);
-            }
+        unescaped.push_str(parts.next().unwrap());
+        for part in parts {
+            unescaped.push(match part.as_bytes().first()? {
+                b'0' => '~',
+                b'1' => '/',
+                _ => return None,
+            });
+            unescaped.push_str(&part[1..]);
         }
         out.push(unescaped);
     }

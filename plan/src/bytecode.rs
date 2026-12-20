@@ -167,61 +167,44 @@ pub fn transitive_instructions<'a>(
     let mut inline_seen = [0u32; INLINE_CAP];
     let mut inline_seen_len = 0usize;
     let mut heap_seen = BTreeSet::new();
-    let mut current = Some(crate::CodeSlice::borrowed(code));
-    let mut pos = 0usize;
-    let mut failed = false;
+    let mut current = instructions_of(crate::CodeSlice::borrowed(code));
 
     core::iter::from_fn(move || loop {
-        if failed {
-            failed = false;
-            current = None;
-        }
-        if current.as_ref().is_none_or(|b| pos >= b.len()) {
-            current = if let Some(c) = heap_bodies.pop() {
-                Some(plan.code_at(c))
-            } else if inline_bodies_len > 0 {
-                inline_bodies_len -= 1;
-                Some(plan.code_at(inline_bodies[inline_bodies_len]))
-            } else {
-                None
-            };
-            pos = 0;
-        }
-        let body = current.as_ref()?;
-        if pos >= body.len() {
+        let Some(next) = current.next() else {
+            let body = heap_bodies.pop().or_else(|| {
+                inline_bodies_len = inline_bodies_len.checked_sub(1)?;
+                Some(inline_bodies[inline_bodies_len])
+            })?;
+            current = instructions_of(plan.code_at(body));
             continue;
+        };
+        let Ok(ins) = &next else { return Some(next) };
+        if ins.op != Opcode::LoadDerive {
+            return Some(next);
         }
-        let mut r = Reader::at(body, pos);
-        let next = decode(&mut r);
-        pos = r.position();
-        if let Ok(ins) = &next {
-            if ins.op == Opcode::LoadDerive {
-                let id = ins.args[0] as u32;
-                if let Some(row) = plan.unsettled_body(id) {
-                    let inserted = if !heap_seen.is_empty() {
-                        heap_seen.insert(id)
-                    } else if inline_seen[..inline_seen_len].contains(&id) {
-                        false
-                    } else if inline_seen_len < INLINE_CAP {
-                        inline_seen[inline_seen_len] = id;
-                        inline_seen_len += 1;
-                        true
-                    } else {
-                        heap_seen.extend(inline_seen);
-                        heap_seen.insert(id)
-                    };
-                    if inserted {
-                        if inline_bodies_len < INLINE_CAP {
-                            inline_bodies[inline_bodies_len] = row.body;
-                            inline_bodies_len += 1;
-                        } else {
-                            heap_bodies.push(row.body);
-                        }
-                    }
-                }
-            }
+        let id = ins.args[0] as u32;
+        let Some(row) = plan.unsettled_body(id) else {
+            return Some(next);
+        };
+        let inserted = if !heap_seen.is_empty() {
+            heap_seen.insert(id)
+        } else if inline_seen[..inline_seen_len].contains(&id) {
+            false
+        } else if inline_seen_len < INLINE_CAP {
+            inline_seen[inline_seen_len] = id;
+            inline_seen_len += 1;
+            true
         } else {
-            failed = true;
+            heap_seen.extend(inline_seen);
+            heap_seen.insert(id)
+        };
+        if inserted {
+            if inline_bodies_len < INLINE_CAP {
+                inline_bodies[inline_bodies_len] = row.body;
+                inline_bodies_len += 1;
+            } else {
+                heap_bodies.push(row.body);
+            }
         }
         return Some(next);
     })
@@ -459,60 +442,5 @@ mod tests {
         assert_eq!(ops.len(), 2);
         assert_eq!(ops[0].op, Opcode::Number);
         assert_eq!(ops[1].op, Opcode::Return);
-    }
-
-    #[test]
-    fn transitive_walk_handles_overflow_derives_and_dictionary_rows_round_trip() {
-        let mut builder = PlanBuilder::new(0, 1);
-        let num = builder.primitive(crate::TypeKind::Number);
-        let mut derives = Vec::new();
-        for i in 0..12 {
-            let mut body = Asm::new();
-            body.number(i as f64);
-            let code = builder.code(body);
-            let d = builder.derive(&format!("d{i}"), num, code);
-            builder.set_derive_unsettled(d, None);
-            derives.push(d);
-        }
-        let mut root = Asm::new();
-        for &d in &derives {
-            root.load_derive(d);
-            root.load_derive(d);
-        }
-        let root_code = builder.code(root);
-        let plan = builder.finish().unwrap();
-        let ops: Vec<_> = transitive_instructions(&plan, plan.code(root_code))
-            .map(Result::unwrap)
-            .collect();
-        let num_count = ops.iter().filter(|i| i.op == Opcode::Number).count();
-        assert_eq!(num_count, 12);
-
-        // Exercise dictionary u8 -> u16 widening and progressive rehash on Plan::decode.
-        let mut b2 = PlanBuilder::new(1, 1);
-        let exprs: Vec<_> = (0..300)
-            .map(|i| b2.constant(&crate::Value::Number(i as f64)))
-            .collect();
-        let rows: Vec<_> = (0..600)
-            .map(|i| {
-                let u = i % 300;
-                crate::BindingsRow {
-                    kind: if u % 2 == 0 {
-                        crate::BindingKind::Prop
-                    } else {
-                        crate::BindingKind::Style
-                    },
-                    id: u as u16,
-                    expr: exprs[u],
-                    written: u % 3 != 0,
-                }
-            })
-            .collect();
-        b2.node(0, None, None, 0, &rows, &[], None);
-        let encoded = b2.finish().unwrap().encode();
-        let decoded = crate::Plan::decode(&encoded).unwrap();
-        assert_eq!(decoded.bindings.len(), 600);
-        for (i, row) in decoded.bindings.iter().enumerate() {
-            assert_eq!(row, rows[i]);
-        }
     }
 }

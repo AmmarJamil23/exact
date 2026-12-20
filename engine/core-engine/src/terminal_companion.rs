@@ -161,6 +161,10 @@ pub struct TerminalNodeMeta {
     pub preferences: Option<Box<FieldPreferences>>,
     pub destructive: bool,
     pub popover: Option<Box<terminal_menus::Popover>>,
+    #[cfg(feature = "shortcut-menu")]
+    pub context_popover: Option<String>,
+    #[cfg(feature = "shortcut-menu")]
+    pub auto_menu: bool,
     pub dialog_command: Option<(String, String)>,
     pub toggle: bool,
     pub value: Option<String>,
@@ -348,6 +352,12 @@ fn carried_metadata(row: &TextNode, meta: &mut TerminalNodeMeta) -> bool {
         return false;
     }
     meta.controls = carried_str(row, PropId::AccessibilityControls);
+    #[cfg(feature = "shortcut-menu")]
+    {
+        meta.context_popover = carried_str(row, PropId::ContextPopover);
+        meta.auto_menu = row.properties.has_role_token("menu")
+            && carried_str(row, PropId::Popover).as_deref() == Some("auto");
+    }
     meta.live = carried_str(row, PropId::AccessibilityLive);
     meta.dataset = carried_str(row, PropId::Dataset);
     meta.height_drag = carried_str(row, PropId::HeightDragFor).is_some();

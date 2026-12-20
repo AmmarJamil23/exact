@@ -29,6 +29,8 @@ mod mount;
 #[cfg(all(target_os = "linux", feature = "signed-live"))]
 pub(crate) use mount::Request;
 mod pointer;
+#[cfg(feature = "shortcut-menu")]
+pub mod shortcut;
 mod stage;
 use stage::Aim;
 mod typing;
@@ -235,6 +237,8 @@ pub struct Host<
     companion: TerminalCompanion,
     sheet: Option<Box<height::Sheet>>,
     pub(crate) menus: exact_core_engine::terminal_menus::Menus,
+    #[cfg(feature = "shortcut-menu")]
+    shortcut: Option<Arc<shortcut::Shortcut>>,
     #[cfg(all(target_os = "linux", feature = "desktop"))]
     pub(crate) media: Option<Box<Media>>,
     /// The revision applied and not yet presented.

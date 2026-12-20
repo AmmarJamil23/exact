@@ -136,7 +136,7 @@ fn compile_path_lowered(
             PathMode::Check(checked) => (ComponentTier::Frames, true, Some(&mut checked.holes)),
         };
         sources.allow_web_options = checking;
-        let target = (capture, surfaces, profile, checking, tier);
+        let target = (capture, surfaces, profile, checking, tier, None);
         compile_loaded_lowered_with_holes(
             cx,
             path,
@@ -250,7 +250,14 @@ pub(crate) fn compile_publication_in(
         // `origin.is_some()`), while ordinary apps on the ported path use the same `Frames` tier
         // as `compile_path_mapped`.
         let tier = ComponentTier::Frames;
-        let options = (capture, true, contract_lower::Profile::Web, port, tier);
+        let options = (
+            capture,
+            true,
+            contract_lower::Profile::Web,
+            port,
+            tier,
+            target,
+        );
         compile_loaded_lowered(
             cx,
             path,
@@ -281,7 +288,14 @@ pub(crate) fn compile_loaded(
 ) -> Result<(Plan, Option<SourceMap>), Vec<CompileError>> {
     let mut cx = CompileCx::empty();
     let mut refused = sources::Refused::default();
-    let target = (capture, surfaces, profile, false, ComponentTier::Frames);
+    let target = (
+        capture,
+        surfaces,
+        profile,
+        false,
+        ComponentTier::Frames,
+        None,
+    );
     let compiled = compile_loaded_lowered(
         &mut cx,
         path,
@@ -296,14 +310,14 @@ pub(crate) fn compile_loaded(
     refused.join(compiled)
 }
 
-/// What a compile is for: its sites' capture, whether surface arguments are checked, its
-/// profile, whether its target carries the collection port, and its component lowering tier.
-type Target = (
+/// Site capture, surface checks, profile, collection port, component tier and publication host.
+type Target<'a> = (
     CaptureSites,
     bool,
     contract_lower::Profile,
     bool,
     ComponentTier,
+    Option<&'a str>,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -313,7 +327,7 @@ pub(crate) fn compile_loaded_lowered(
     app_root: &Path,
     file: File,
     sources: sources::Sources,
-    target: Target,
+    target: Target<'_>,
     warned: Option<&mut Vec<CompileError>>,
     refused: &mut sources::Refused,
 ) -> Result<(LoweredPlan, Option<SourceMap>), Vec<CompileError>> {
@@ -329,7 +343,7 @@ fn compile_loaded_lowered_with_holes(
     app_root: &Path,
     file: File,
     mut sources: sources::Sources,
-    (capture, surfaces, profile, port, tier): Target,
+    (capture, surfaces, profile, port, tier, host): Target<'_>,
     mut warned: Option<&mut Vec<CompileError>>,
     holes_out: Option<&mut TypedHoles>,
     refused: &mut sources::Refused,
@@ -578,9 +592,16 @@ fn compile_loaded_lowered_with_holes(
     if !surface.is_empty() {
         return Err(cap_diagnostics(surface));
     }
+    // Only an account partition can select the door that fills sealed headers.
+    let finish_without_account = |plan: &mut Plan| {
+        if let Some(host) = host {
+            manifest::auth::check_unsealed_headers(host, &file, &sources)?;
+        }
+        finish(plan)
+    };
     let lowered = match lowered {
         LoweredPlan::Ordinary(mut plan) => {
-            finish(&mut plan)?;
+            finish_without_account(&mut plan)?;
             if let (Some(warnings), Some(grants)) = (warned, &sources.fetch_grants) {
                 warnings.extend(grants.warning(&file, &plan, &app_root));
             }
@@ -590,7 +611,7 @@ fn compile_loaded_lowered_with_holes(
             if collection.account_partition().is_none() =>
         {
             let mut plan = collection.plan().clone();
-            finish(&mut plan)?;
+            finish_without_account(&mut plan)?;
             match plan == *collection.plan() {
                 true => LoweredPlan::Collection(collection, envelope),
                 false => enveloped(path, plan, &collection, envelope)?,

@@ -229,8 +229,29 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
     );
     key(&mut display, "c", ctrl, false);
     assert_eq!(receive.try_recv().unwrap(), "Morning");
+    let menu = display.host.shortcut().unwrap();
     assert_eq!(
-        key(&mut display, "Enter", plain, false).as_deref(),
-        Some("Tea")
+        menu.actions,
+        [
+            ("Open folder".into(), true),
+            ("Copy name".into(), true),
+            ("Refresh".into(), true),
+        ]
     );
+    display.host.invoke_shortcut(&menu, 1).unwrap();
+    assert_eq!(receive.try_recv().unwrap(), "Morning");
+    key(&mut display, "F5", plain, false);
+    display.host.invoke_shortcut(&menu, 0).unwrap();
+    assert_eq!(display.host.text("entry-0").as_deref(), Some("Breakfast"));
+    key(&mut display, "Home", plain, false);
+    display.dispatch(Input::Context(None), show).unwrap();
+    let file = display.host.shortcut().unwrap();
+    assert!(!file.actions[0].1);
+    key(&mut display, "ArrowDown", plain, false);
+    display.dispatch(Input::Context(None), show).unwrap();
+    let folder = display.host.shortcut().unwrap();
+    display.host.invoke_shortcut(&folder, 0).unwrap();
+    display.dispatch(Input::Tick, show).unwrap();
+    settle(&mut display);
+    assert_eq!(display.host.text("entry-0").as_deref(), Some("Tea"));
 }

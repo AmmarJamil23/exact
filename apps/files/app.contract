@@ -83,7 +83,7 @@ component Files:
           else:
             list id="entries" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=42 background-color="light-dark(#ffffff, #202b34)" testId="entries":
               for item in listing.entries key=item.id:
-                button appearance="none" press=choose(item) contextmenu=select(item) padding=0 height=42 width="100%" aria-label=item.name testId=`open-${item.index}`:
+                button appearance="none" press=choose(item) contextmenu=select(item) contextPopover="file-actions" padding=0 height=42 width="100%" aria-label=item.name testId=`open-${item.index}`:
                   row width="100%" height=42 align-items="center" gap=12 box-sizing="border-box" padding-left=16 padding-right=18 background-color=(cursor == item.index ? "light-dark(#daeee9, #194b45)" : "light-dark(#ffffff, #202b34)"):
                     column width=20 height=20 justify-content="center" flex-shrink=0:
                       if item.folder:
@@ -98,7 +98,7 @@ component Files:
           if cursor >= 0:
             row height=32 flex-shrink=0 align-items="center" gap=8:
               text (selected.folder ? `${selected.name}    /    Enter to open` : selected.file ? `${selected.name}    /    ${selected.size} ${selected.size == 1 ? "byte" : "bytes"}` : "This item is unavailable.") color="light-dark(#1a594f, #97e4d9)" flex=1 min-width=0 font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="detail"
-              button (selected.folder ? "Open" : "Clear") press=enter width=72 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)" testId="selection"
+              button (selected.folder ? "Open" : "Clear") press=enter contextPopover="file-actions" width=72 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)" testId="selection"
               button "Copy name" press=copyName aria-keyshortcuts="Control+C" width=100 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 background-color="light-dark(#146657, #8cdeca)" color="light-dark(#ffffff, #173643)" font-size=14 font-weight=600 testId="copy"
           row height=34 align-items="center" gap=8 flex-shrink=0:
             text (listing.total == 1 ? "1 item" : `${listing.total} items`) color="light-dark(#425765, #c0cdd4)" font-size=14 flex=1 testId="count"
@@ -108,3 +108,7 @@ component Files:
               text `Page ${page + 1}` font-size=14 color="light-dark(#425765, #c0cdd4)"
             if listing.more:
               button "Next" press=browse(folderId, page + 1) height=32 width="4rem" aria-keyshortcuts="Control+PageDown" testId="next"
+      column id="file-actions" popover="auto" role="menu":
+        button "Open folder" press=enter disabled=(cursor < 0 || !selected.folder) popovertarget="file-actions" popovertargetaction="hide"
+        button "Copy name" press=copyName disabled=(cursor < 0) popovertarget="file-actions" popovertargetaction="hide"
+        button "Refresh" press=browse(folderId, page) popovertarget="file-actions" popovertargetaction="hide"

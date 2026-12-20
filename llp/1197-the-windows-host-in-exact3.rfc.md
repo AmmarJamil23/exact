@@ -61,6 +61,21 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   row and shows its actions without opening the folder. The display
   does not yet present a native shortcut menu for `contextPopover`.
   [Check the two targets at 200%](../host/windows/tests/window.rs).
+- **Shortcut actions.** With `shortcut-menu` link the displayed
+  control's `contextPopover` to one automatic popover with role
+  `menu` in its visit and surface. Resolve that pair before dispatch
+  and again after `contextmenu` updates selection. Honor
+  `preventDefault()`. Read one to 32 named buttons, each with a
+  press action that hides the same popover. A missing target,
+  unsupported child, control character in a label or label longer
+  than 256 UTF-8 bytes rules out the whole menu.
+
+  Keep at most one [shortcut menu](../host/linux/src/host/shortcut.rs)
+  per display. Accept a choice once, from the same presentation.
+  Recheck the scene revision, owner, labels, actions and disabled
+  states before pressing the chosen button. A new request invalidates
+  the old one even when the commands are identical. Files declares
+  its actions in Contract. Only a folder enables Open folder.
 - **Display shortcuts.** Forward F5 and Alt+Up to the existing
   [shortcut dispatcher](../host/linux/src/host/typing.rs) with the
   modifiers and repeat bit recorded on receipt. A visible button

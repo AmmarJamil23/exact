@@ -62,6 +62,7 @@ copy-text = ["clipboard-write", "display/copy-output", "dep:serde_json"]
 script = ["display/script-worker"]
 sheet = ["script-file"]
 list-seek = ["display/list-seek"]
+shortcut-menu = ["display/shortcut-menu"]
 chat = ["script-file", "list-seek", "windows/Win32_UI_Shell", "windows/Win32_UI_Shell_Common"]
 script-file = [
     "copy-text",
@@ -73,6 +74,7 @@ script-file = [
     "windows/Win32_Storage_FileSystem",
 ]
 files = [
+    "shortcut-menu",
     "list-seek",
     "copy-text",
     "directwrite",

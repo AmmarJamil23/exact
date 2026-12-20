@@ -402,7 +402,6 @@ impl Targets {
     }
 }
 
-#[derive(Clone, Copy, Default)]
 struct SpreadEntry {
     size: LayoutUnit,
     cap: LayoutUnit,
@@ -414,49 +413,47 @@ struct SpreadEntry {
     preferred: bool,
 }
 
-pub(crate) struct SmallBuf<T, const N: usize> {
-    inline: [T; N],
-    len: u8,
-    overflow: Vec<T>,
+pub(crate) enum SmallBuf<T, const N: usize> {
+    Inline { data: [T; N], len: usize },
+    Heap(Vec<T>),
 }
 
 impl<T: Copy, const N: usize> SmallBuf<T, N> {
-    #[inline]
-    pub fn from_elem(elem: T, count: usize) -> Self {
-        let (len, overflow) = if count <= N {
-            (count as u8, Vec::new())
+    pub fn from_elem(elem: T, len: usize) -> Self {
+        if len <= N {
+            Self::Inline {
+                data: [elem; N],
+                len,
+            }
         } else {
-            let mut v = Vec::new();
-            v.resize(count, elem);
-            (0, v)
-        };
-        Self {
-            inline: [elem; N],
-            len,
-            overflow,
+            Self::Heap(vec![elem; len])
+        }
+    }
+
+    pub fn into_vec(self) -> Vec<T> {
+        match self {
+            Self::Inline { data, len } => data[..len].to_vec(),
+            Self::Heap(data) => data,
         }
     }
 }
 
 impl<T, const N: usize> Deref for SmallBuf<T, N> {
     type Target = [T];
-    #[inline]
+
     fn deref(&self) -> &[T] {
-        if self.overflow.is_empty() {
-            &self.inline[..usize::from(self.len)]
-        } else {
-            &self.overflow
+        match self {
+            Self::Inline { data, len } => &data[..*len],
+            Self::Heap(data) => data,
         }
     }
 }
 
 impl<T, const N: usize> DerefMut for SmallBuf<T, N> {
-    #[inline]
     fn deref_mut(&mut self) -> &mut [T] {
-        if self.overflow.is_empty() {
-            &mut self.inline[..usize::from(self.len)]
-        } else {
-            &mut self.overflow
+        match self {
+            Self::Inline { data, len } => &mut data[..*len],
+            Self::Heap(data) => data,
         }
     }
 }

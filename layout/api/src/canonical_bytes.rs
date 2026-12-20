@@ -10,7 +10,7 @@ trait Encode {
 macro_rules! integers {
     ($($ty:ty),*) => {$(
         impl Encode for $ty {
-            fn encode(&self,out:&mut Vec<u8>){out.extend(self.to_le_bytes())}
+            fn encode(&self,out:&mut Vec<u8>){out.extend_from_slice(&self.to_le_bytes())}
         }
     )*};
 }
@@ -202,6 +202,7 @@ impl Encode for Available {
 }
 impl Encode for ChildList {
     fn encode(&self, out: &mut Vec<u8>) {
+        out.reserve(8 + self.len() * 12);
         (self.len() as u64).encode(out);
         for v in self.iter() {
             v.encode(out)
@@ -276,7 +277,14 @@ impl Encode for alloc::rc::Rc<Vec<LineRecord>> {
 }
 impl CanonicalTree {
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::new();
+        let kids: usize = self.fragments.iter().map(|f| f.children.len()).sum();
+        let cap = 64
+            + self.fragments.len() * 121
+            + kids * 12
+            + self.spaces.len() * 56
+            + self.exclusions.len() * 24
+            + self.lines.len() * 64;
+        let mut out = Vec::with_capacity(cap);
         self.encode(&mut out);
         out
     }
@@ -348,7 +356,7 @@ record!(LayoutReceipt {
 impl LayoutReceipt {
     /// Encode both roots and every operation in delivery order.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::with_capacity(20 + self.ops.len() * 116);
         self.encode(&mut bytes);
         bytes
     }

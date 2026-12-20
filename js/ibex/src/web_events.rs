@@ -494,8 +494,7 @@ impl SmallStr {
     fn as_str(&self) -> &str {
         match self {
             Self::Inline(buf, len) => {
-                // SAFETY: only ASCII bytes are copied into Inline.
-                std::str::from_utf8(&buf[..*len as usize]).unwrap_or("")
+                std::str::from_utf8(&buf[..*len as usize]).expect("inline strings are ASCII")
             }
             Self::Heap(s) => s.as_str(),
         }
@@ -693,27 +692,18 @@ fn btoa(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
             let ptr = vm.root_at(r_arg).as_ptr().unwrap();
             vm.pop_roots(r_arg);
             let len = base64::encoded_len(n, true).ok_or_else(|| oom(vm))?;
-            if len <= 256 {
-                let mut stack_buf = [0u8; 256];
-                let written = {
-                    let (raw, _, _, _) = unsafe { ibex_vm::string::string_parts(&vm.heap, ptr) };
-                    STANDARD
-                        .encode_slice(raw, &mut stack_buf)
-                        .map_err(|_| oom(vm))?
-                };
-                return vm
-                    .alloc_ascii(&stack_buf[..written])
-                    .map(Value::from_string)
-                    .map_err(|_| oom(vm));
-            }
-            let mut encoded = Vec::new();
-            encoded.try_reserve_exact(len).map_err(|_| oom(vm))?;
-            encoded.resize(len, 0);
+            let mut stack = [0u8; 256];
+            let mut heap = Vec::new();
+            let encoded = if len <= stack.len() {
+                &mut stack[..len]
+            } else {
+                heap.try_reserve_exact(len).map_err(|_| oom(vm))?;
+                heap.resize(len, 0);
+                &mut heap[..]
+            };
             let written = {
                 let (raw, _, _, _) = unsafe { ibex_vm::string::string_parts(&vm.heap, ptr) };
-                STANDARD
-                    .encode_slice(raw, &mut encoded)
-                    .map_err(|_| oom(vm))?
+                STANDARD.encode_slice(raw, encoded).map_err(|_| oom(vm))?
             };
             return vm
                 .alloc_ascii(&encoded[..written])
@@ -773,12 +763,13 @@ fn dispatch_rooted(
     match op_id {
         OP_DOM_EXCEPTION_CTOR => {
             let a0 = vm.root_at(r_a0);
-            let a1 = vm.root_at(r_a1);
             let msg = if a0.is_undefined() {
                 None
             } else {
                 Some(to_small_string(vm, a0)?)
             };
+            // Coercing the message can move the name during collection.
+            let a1 = vm.root_at(r_a1);
             let name = if a1.is_undefined() {
                 None
             } else {
@@ -964,7 +955,7 @@ mod tests {
                 const b2 = btoa("\u00e9\u00ff");
                 let threw = false;
                 try { btoa("\u0100"); } catch (e) { threw = e.name === "InvalidCharacterError"; }
-                return seen === 1 && b1.length === 400 && b2 === "6f8=" && threw ? 1 : 0;
+                return seen === 1 && b1 === "YWJjMTIzNDU2N2FiYzEyMzQ1NjdhYmMxMjM0NTY3".repeat(10) && b2 === "6f8=" && threw ? 1 : 0;
             }
             "#,
             &ibex_compile::CompileOptions::default(),

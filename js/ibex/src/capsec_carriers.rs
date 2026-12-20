@@ -237,8 +237,8 @@ impl ExactHttpCarrier {
         method: HttpMethod,
         ip: IpAddr,
     ) -> bool {
-        // Globally routable unicast IPs are strictly disjoint from all cloud metadata
-        // ranges (169.254/16, 100.64/10, ULA fc00::/7, IPv4-mapped/compatible, NAT64).
+        // The global check excludes metadata addresses, including embedded IPv4.
+        // Only the remaining addresses need formatting for the grant checks.
         if is_globally_routable_ip(ip) {
             return true;
         }

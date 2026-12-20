@@ -29,7 +29,7 @@ type LocalAllowedMap = BTreeMap<String, (Option<Shape>, Shape)>;
 /// Session-owned precompiled `.ibc` carrier answering typed [`Plan`] app calls.
 pub struct IbexAppCarrier {
     plan: Plan,
-    bytecode: CompiledModule,
+    bytecode: Rc<CompiledModule>,
     sources: BTreeMap<String, SourceSpec>,
     engine: IbexEngine,
     /// What local calls keep of the module between them: its realm template, or the decision
@@ -95,7 +95,7 @@ impl IbexAppCarrier {
         };
         Ok(Self {
             plan,
-            bytecode,
+            bytecode: Rc::new(bytecode),
             sources,
             engine,
             local_cache: Cell::new(None),
@@ -191,14 +191,13 @@ impl IbexAppCarrier {
             self.retire_replacements += 1;
         }
         // A shape failure reaches the session door as an invalid plan value so it spends the ticket.
-        let outcome = self.engine.exec_rooted_bound(
-            &self.bytecode,
+        let outcome = self.engine.exec_rooted(
+            crate::ModuleRef::Carrier(&self.bytecode),
             source_name,
             crate::ArgsInput::ValidatedBytes(args_bytes),
             Some(&source.signature),
             |_| Ok(Vec::new()),
             None,
-            true,
         )?;
         Ok((outcome.value_bytes, replaced))
     }
@@ -312,9 +311,13 @@ mod tests {
         let num = pb.primitive(TypeKind::Number);
         pb.source("ping", &[], num);
         let plan = pb.finish().unwrap();
-        let mut carrier = IbexAppCarrier::from_plan(plan, mod_a, EngineConfig::default()).unwrap();
+        let mut carrier =
+            IbexAppCarrier::from_plan(plan.clone(), mod_a, EngineConfig::default()).unwrap();
         let empty = Value::list(Vec::new()).to_bytes();
         let (r1, _) = carrier.invoke_bytes("ping", &empty).unwrap();
+        assert!(carrier.release_idle_vm());
+        assert_eq!(carrier.invoke_bytes("ping", &empty).unwrap().0, r1);
+        assert_eq!(carrier.engine().template_captures(), 1);
         let sig = CallSignature {
             args: vec![],
             result: Some(Shape::Number),
@@ -330,6 +333,20 @@ mod tests {
             .unwrap();
         let (r2, _) = carrier.invoke_bytes("ping", &empty).unwrap();
         assert_eq!(r1, r2);
-        assert_ne!(r1, foreign.value_bytes);
+        assert_eq!(r1, Value::Number(11.0).to_bytes());
+        assert_eq!(foreign.value_bytes, Value::Number(22.0).to_bytes());
+
+        let mut other =
+            IbexAppCarrier::from_plan(plan, foreign_mod.bytes, EngineConfig::default()).unwrap();
+        assert_eq!(
+            other.invoke_bytes("ping", &empty).unwrap().0,
+            foreign.value_bytes
+        );
+        std::mem::swap(carrier.engine_mut(), other.engine_mut());
+        assert_eq!(carrier.invoke_bytes("ping", &empty).unwrap().0, r1);
+        assert_eq!(
+            other.invoke_bytes("ping", &empty).unwrap().0,
+            foreign.value_bytes
+        );
     }
 }

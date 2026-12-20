@@ -22,7 +22,7 @@ pub struct MacosAdmissionRefusal {
 /// The AppKit product starts a collection with an installation-scoped directory.
 pub fn admit_collection(compiled: &contract::CompiledCollection) -> Result<(), String> {
     exact_origin_start::check_installation_directory(&compiled.plan, &compiled.directory)
-        .map_err(|failure| failure.message())
+        .map_err(|failure| format!("On macOS, {}", failure.message()))
 }
 
 fn admitted_keyframes(plan: &Plan, binding: &BindingsRow) -> bool {

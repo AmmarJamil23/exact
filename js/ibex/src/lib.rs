@@ -93,26 +93,39 @@ enum CachedModule {
     FreshEval,
 }
 
-enum CachedBytes {
-    Owned(Vec<u8>),
-    Carrier,
+// An engine can move between carriers through engine_mut. Its template
+// belongs to the exact immutable artifact, including the grants trailer.
+#[derive(Clone, Copy)]
+enum ModuleRef<'a> {
+    Borrowed(&'a CompiledModule),
+    Carrier(&'a Rc<CompiledModule>),
 }
 
-impl CachedBytes {
-    #[inline]
-    fn matches(&self, module: &CompiledModule, carrier_bound: bool) -> bool {
+enum CachedBytes {
+    Owned(Vec<u8>),
+    Carrier(Rc<CompiledModule>),
+}
+
+impl<'a> ModuleRef<'a> {
+    fn module(self) -> &'a CompiledModule {
         match self {
-            Self::Carrier => carrier_bound,
-            Self::Owned(bytes) => !carrier_bound && *bytes == module.bytes,
+            Self::Borrowed(module) => module,
+            Self::Carrier(module) => module,
         }
     }
 
-    #[inline]
-    fn from_module(module: &CompiledModule, carrier_bound: bool) -> Self {
-        if carrier_bound {
-            Self::Carrier
-        } else {
-            Self::Owned(module.bytes.clone())
+    fn matches(self, cached: &CachedBytes) -> bool {
+        match (self, cached) {
+            (Self::Carrier(module), CachedBytes::Carrier(owner)) => Rc::ptr_eq(module, owner),
+            (Self::Borrowed(module), CachedBytes::Owned(bytes)) => module.bytes == *bytes,
+            _ => false,
+        }
+    }
+
+    fn cache_key(self) -> CachedBytes {
+        match self {
+            Self::Borrowed(module) => CachedBytes::Owned(module.bytes.clone()),
+            Self::Carrier(module) => CachedBytes::Carrier(Rc::clone(module)),
         }
     }
 }
@@ -529,14 +542,13 @@ impl IbexEngine {
     /// `RealmTemplate` whenever top-level module evaluation does not invoke a prelude cap.
     fn ensure_module_cache(
         &mut self,
-        module: &CompiledModule,
+        module: ModuleRef<'_>,
         verified: &VerifiedModule<'_>,
-        carrier_bound: bool,
     ) -> Result<(), RuntimeFault> {
         if self
             .cached
             .as_ref()
-            .is_some_and(|entry| entry.bytes.matches(module, carrier_bound))
+            .is_some_and(|entry| module.matches(&entry.bytes))
         {
             return Ok(());
         }
@@ -602,7 +614,7 @@ impl IbexEngine {
                 }
                 if read_host() || micro_res.is_err() {
                     self.cached = Some(CachedEntry {
-                        bytes: CachedBytes::from_module(module, carrier_bound),
+                        bytes: module.cache_key(),
                         grants,
                         module: CachedModule::FreshEval,
                     });
@@ -639,7 +651,7 @@ impl IbexEngine {
                     Err(_) => CachedModule::FreshEval,
                 };
                 self.cached = Some(CachedEntry {
-                    bytes: CachedBytes::from_module(module, carrier_bound),
+                    bytes: module.cache_key(),
                     grants,
                     module: cached_mod,
                 });
@@ -651,7 +663,7 @@ impl IbexEngine {
             }
             Err(VmError::Thrown(_)) if read_host() => {
                 self.cached = Some(CachedEntry {
-                    bytes: CachedBytes::from_module(module, carrier_bound),
+                    bytes: module.cache_key(),
                     grants,
                     module: CachedModule::FreshEval,
                 });
@@ -667,18 +679,18 @@ impl IbexEngine {
     /// Bind the turn's grants before running any module code or reusing its template.
     fn prepare_turn_vm(
         &mut self,
-        module: &CompiledModule,
+        module: ModuleRef<'_>,
         host_state: Rc<RefCell<CallHostState>>,
         custom_rng: bool,
-        carrier_bound: bool,
     ) -> Result<JsValue, RuntimeFault> {
-        self.check_engine_and_format(module)?;
+        let artifact = module.module();
+        self.check_engine_and_format(artifact)?;
         let cached_template_grants = if self.install_policy.is_none() {
             self.cached
                 .as_ref()
                 .filter(|entry| {
                     matches!(entry.module, CachedModule::Template { .. })
-                        && entry.bytes.matches(module, carrier_bound)
+                        && module.matches(&entry.bytes)
                 })
                 .map(|entry| self.apply_grant_limit(entry.grants))
         } else {
@@ -687,10 +699,10 @@ impl IbexEngine {
         let (grants, verified_ibc) = if let Some(grants) = cached_template_grants {
             (grants, None)
         } else {
-            let mut verified = verified_module(&module.bytes)?;
+            let mut verified = verified_module(&artifact.bytes)?;
             verified.grants = self.apply_grant_limit(verified.grants);
             if self.install_policy.is_none() {
-                self.ensure_module_cache(module, &verified, carrier_bound)?;
+                self.ensure_module_cache(module, &verified)?;
             }
             (verified.grants, Some(verified.ibc))
         };
@@ -838,7 +850,8 @@ impl IbexEngine {
         self.counters.reset();
         self.host_state.borrow_mut().reset_for_turn();
         let host_state = self.host_state.clone();
-        let exports_initial = self.prepare_turn_vm(module, host_state, false, false)?;
+        let exports_initial =
+            self.prepare_turn_vm(ModuleRef::Borrowed(module), host_state, false)?;
         let result = {
             let vm = self.pooled_vm.as_mut().unwrap();
             let r_exp = vm.push_root(exports_initial);
@@ -879,7 +892,7 @@ impl IbexEngine {
         refuse_shape: impl FnOnce(String) -> Result<Vec<u8>, RuntimeFault>,
     ) -> Result<CallOutcome, RuntimeFault> {
         self.exec_rooted(
-            module,
+            ModuleRef::Borrowed(module),
             export,
             ArgsInput::Values(args),
             signature,
@@ -899,7 +912,7 @@ impl IbexEngine {
         refuse_shape: impl FnOnce(String) -> Result<Vec<u8>, RuntimeFault>,
     ) -> Result<CallOutcome, RuntimeFault> {
         self.exec_rooted(
-            module,
+            ModuleRef::Borrowed(module),
             export,
             ArgsInput::Bytes(args_bytes),
             signature,
@@ -927,7 +940,7 @@ impl IbexEngine {
         // Held until this function returns, by any path: an idle engine holds no host.
         let _bound = binding.bind(turn.host.clone());
         self.exec_rooted(
-            module,
+            ModuleRef::Borrowed(module),
             export,
             ArgsInput::Values(args),
             signature,
@@ -936,36 +949,14 @@ impl IbexEngine {
         )
     }
 
-    pub(crate) fn exec_rooted(
+    fn exec_rooted(
         &mut self,
-        module: &CompiledModule,
+        module: ModuleRef<'_>,
         export: &str,
         args_source: ArgsInput<'_>,
         signature: Option<&CallSignature>,
         refuse_shape: impl FnOnce(String) -> Result<Vec<u8>, RuntimeFault>,
         turn: Option<&TurnCall>,
-    ) -> Result<CallOutcome, RuntimeFault> {
-        self.exec_rooted_bound(
-            module,
-            export,
-            args_source,
-            signature,
-            refuse_shape,
-            turn,
-            false,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn exec_rooted_bound(
-        &mut self,
-        module: &CompiledModule,
-        export: &str,
-        args_source: ArgsInput<'_>,
-        signature: Option<&CallSignature>,
-        refuse_shape: impl FnOnce(String) -> Result<Vec<u8>, RuntimeFault>,
-        turn: Option<&TurnCall>,
-        carrier_bound: bool,
     ) -> Result<CallOutcome, RuntimeFault> {
         if let ArgsInput::Bytes(bytes) = args_source {
             wire::validate_plan_list_bytes(bytes)?;
@@ -983,12 +974,7 @@ impl IbexEngine {
                 self.host_state.clone()
             }
         };
-        let exports = self.prepare_turn_vm(
-            module,
-            host_state.clone(),
-            custom_seed.is_some(),
-            carrier_bound,
-        )?;
+        let exports = self.prepare_turn_vm(module, host_state.clone(), custom_seed.is_some())?;
         let reply = self.invoke(exports, export, args_source, signature, refuse_shape, turn);
         self.finish_turn();
         let value_bytes = reply?;
@@ -1166,7 +1152,7 @@ impl IbexEngine {
         self.counters.reset();
         self.host_state.borrow_mut().reset_for_turn();
         let host_state = self.host_state.clone();
-        let exports = self.prepare_turn_vm(module, host_state, false, false)?;
+        let exports = self.prepare_turn_vm(ModuleRef::Borrowed(module), host_state, false)?;
         let reply = self.invoke_detached(exports, export, post_export, payload);
         self.finish_turn();
         reply

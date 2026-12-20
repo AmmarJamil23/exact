@@ -656,8 +656,8 @@ impl LanesFrame {
             self.grid_gap = gap;
             self.grid_inner = inner;
             self.grid_min_inner = inner;
-            self.track_starts = starts.to_vec();
-            self.track_sizes = sizes.to_vec();
+            self.track_starts = starts.into_vec();
+            self.track_sizes = sizes.into_vec();
             self.begin_layout(ctx);
             return;
         }

@@ -390,7 +390,7 @@ fn make_console_cb(state: Rc<RefCell<CallHostState>>, level: &'static str) -> Ca
             vm.push_root(a);
         }
         let prefix_len = level.len() + 3;
-        let mut line = String::with_capacity(prefix_len + args.len().saturating_mul(8));
+        let mut line = String::with_capacity(prefix_len + left.min(args.len().saturating_mul(8)));
         line.push('[');
         line.push_str(level);
         line.push_str("] ");
