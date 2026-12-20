@@ -16,6 +16,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     mut site: impl FnMut(AdmissionSite, &str),
 ) -> Result<Admission, String> {
     use alloc::collections::{BTreeMap, BTreeSet};
+    use exact_core::layout_seam::LayoutKind;
     use exact_core::style_ir::StylePropId as P;
     use exact_core::vm::KeyTable;
     use exact_plan::{BindingsId, Code, EventKind as E, NodesId, ResourcesId, StrId};
@@ -741,6 +742,10 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         let page = &pages[s / PAGE];
         &page.rows[page.indices[s % PAGE] as usize]
     };
+    let style_value = |b: &CheckedBinding| match b.literal {
+        Some(translate::Binding::Style(_, v) | translate::Binding::Linked(_, v)) => Some(v),
+        _ => None,
+    };
     a.count_str("style-binding.implied", implied_count, true);
     for (key, _, n, _) in rules.values() {
         a.count_str(key, *n, true);
@@ -960,22 +965,17 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 a.count_str("layout.overflow-axis", 1, true);
             }
         }
-        // The core sizes native buttons, progress indicators, and form control marks from
-        // schema metrics (`LLP 1069.001`).
-        let (button, button_box) = match name {
-            Some("Control") => {
-                let button = sites::button(p, &n);
-                if !button
-                    && sites::progress(p, &n).is_none()
-                    && sites::form_control(p, &n).is_none()
-                    && !controls()
-                {
-                    a.count_str("layout.control-metrics", 1, true);
-                }
-                (button, false)
+        let control = name == Some("Control");
+        let button = control && sites::button(p, &n);
+        let fitted_switch = if control && !button {
+            let form = sites::form_control(p, &n);
+            if !controls() && form.is_none() && sites::progress(p, &n).is_none() {
+                a.count_str("layout.control-metrics", 1, true);
             }
-            Some("Pressable") => (false, sites::button_box(p, &n)),
-            _ => (false, false),
+            // UIKit supplies the fitted switch size before layout (LLP 1258.004).
+            host == AdmissionHost::UIKit && form == Some(LayoutKind::Switch)
+        } else {
+            false
         };
         for h in n.handlers.iter().map(|id| p.handler(id)) {
             if let Some(key) = match h.event {
@@ -1027,8 +1027,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         let kind = BoxKind {
             text,
             button,
-            button_box,
-            control: name == Some("Control"),
+            button_box: name == Some("Pressable") && sites::button_box(p, &n),
+            control: control && !fitted_switch,
             field: name == Some("TextInput"),
             image: name == Some("Image"),
             metadata: name == Some("Head"),
@@ -1053,6 +1053,15 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 sig.push((page * PAGE + usize::from(row)) as u32);
             }
             let style = rules.by_index(checked.rule_idx).1.and_then(Lower::style);
+            if kind.control
+                && !button
+                && style == Some(P::APPEARANCE)
+                && style_value(checked) == Some(StyleValue::Keyword(1))
+            {
+                let key = "layout.native-control-size";
+                site(AdmissionSite::NodeBinding(node_id, id), key);
+                a.count_str(key, 1, true);
+            }
             display_count = display_count.saturating_add(u8::from(style == Some(P::DISPLAY)));
             grid_count = grid_count.saturating_add(u8::from(style == Some(P::GRID_COLUMNS)));
         }
@@ -1072,11 +1081,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 let declarations = n.bindings.iter().map(|id| {
                     let checked = binding(id);
                     let (name, rule, _, _) = rules.by_index(checked.rule_idx);
-                    let value = match checked.literal {
-                        Some(translate::Binding::Style(_, v))
-                        | Some(translate::Binding::Linked(_, v)) => Some(v),
-                        _ => None,
-                    };
+                    let value = style_value(checked);
                     BindingUse {
                         name,
                         computed: matches!(

@@ -22,6 +22,18 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
       max(0, contentSize.width + inset.left + inset.right - bounds.width)
     }
 
+    override func adjustedContentInsetDidChange() {
+      super.adjustedContentInsetDidChange()
+      if let host = insetOwner, let id = UInt32(exactly: tag), host.views[id] === self {
+        let height = contentSize.height
+        refitScrollSize(host, self, id, stripOnly: true)
+        // Refitting the same cards must not invalidate their horizontal position.
+        if height != contentSize.height, stripReader?.size.height == height {
+          stripReader?.size.height = contentSize.height
+        }
+      }
+    }
+
     // During a fold UITextField can still request its old width. UIKit
     // will animate past the document edge even after the new frame fits.
     override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
@@ -785,7 +797,7 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
           }
         }
         guard old != next else {
-          if returning != nil { refitScrollWidth(self, scroll, id) }
+          if returning != nil { refitScrollSize(self, scroll, id, stripOnly: false) }
           return
         }
         var position =
@@ -794,8 +806,8 @@ func rotatesViewport(from old: CGSize, to size: CGSize, transform: CGAffineTrans
         scrollInsets.applied[id] = next == .init() ? nil : next
         next.replace(old, on: scroll)
         after = scroll.adjustedContentInset
-        if after.left != before.left || after.right != before.right || marginChanged {
-          refitScrollWidth(self, scroll, id)
+        if after != before || marginChanged {
+          refitScrollSize(self, scroll, id, stripOnly: false)
         }
         // The docked keyboard can settle before this port receives its new inset.
         defer {
@@ -1107,7 +1119,7 @@ private func scrollPaddingHook(_: some UIView, _: UInt64, _: UInt32) -> ExactScr
 private func searchScrollRoute<T: UIView>(_ view: T) -> UInt32? { nil }
 
 private func sampleViewGeometry(_: some UIView) -> Bool { false }
-private func refitScrollWidth(_: some UIView, _: UIScrollView, _: UInt32) {}
+private func refitScrollSize(_: some UIView, _: UIScrollView, _: UInt32, stripOnly: Bool) {}
 
 @MainActor
 func isFixedCoverViewport(_ session: SessionView) -> Bool {

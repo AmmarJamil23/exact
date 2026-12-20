@@ -65,7 +65,7 @@ paths = [
     "apple/vectors/swift/VectorRecord.swift",
     "apple/swift/ScrollPositionAxes.swift",
     "apple/swift/ShareRequest.swift",
-    "apple/swift/SnapAreas.swift",
+    "apple/scene/SnapAreas.swift",
     "apple/swift/Clock.c",
     "apple/tool/src/build/core_product.rs",
     "apple/tool/src/build/scene_headers.rs",

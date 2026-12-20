@@ -1088,9 +1088,12 @@ impl<const SELECT: u32> Sites<SELECT> {
         };
         #[cfg(exact_native)]
         if SELECT & exact_core_plan::CARRIED != 0 {
-            if let Some(fc) =
+            if let Some(mut fc) =
                 crate::carried::form_control_row(node, kind, &row.properties, &mut state)
             {
+                if kind == Kind::Switch && !site.press {
+                    fc.flags |= 1 << 6;
+                }
                 side(sides, fc);
             }
         }

@@ -1168,7 +1168,8 @@ fn macos_wave5_dogfood_regressions_hold() {
     sel_all.video = true;
     let links_all = emit_links(&sel_all).1;
     assert!(links_all.contains("win.setContentSize(prevSize)"));
-    assert!(links_all.contains("func snapMacScrollTarget("));
+    assert!(links_all.contains("snapshot.snapAreas.target("));
+    assert!(!links_all.contains("pagesByWidth("));
     assert!(!links_all.contains(".all."), "snap scanned unrelated nodes");
     assert!(links_all.contains("(view as? SceneVideoView)?.prepareForSnapshot()"));
 

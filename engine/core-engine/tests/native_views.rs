@@ -32,6 +32,18 @@ fn compile_app(manifest_json: &str, contract_src: &str) -> Result<Plan, String> 
     Ok(Plan::decode(&plan.encode()).unwrap())
 }
 
+fn find_node(engine: &mut CoreEngine, name: &str) -> u32 {
+    match engine
+        .sync(Question::Find {
+            test_id: name.into(),
+        })
+        .unwrap()
+    {
+        Answered::Node(Some(id)) => id,
+        _ => panic!("missing {name}"),
+    }
+}
+
 fn apply_next(engine: &mut CoreEngine, snapshot: &mut Snapshot) {
     let Some(rev) = engine.take_revision().unwrap() else {
         return;
@@ -392,15 +404,7 @@ fn check_field_insets(plan: Plan) {
     let mut snapshot = Snapshot::default();
     engine.open("/").unwrap();
     apply_next(&mut engine, &mut snapshot);
-    let mut find = |name: &str| match engine
-        .sync(Question::Find {
-            test_id: name.into(),
-        })
-        .unwrap()
-    {
-        Answered::Node(Some(id)) => id,
-        _ => panic!("missing {name}"),
-    };
+    let mut find = |name| find_node(&mut engine, name);
     let field = find("name");
     let advance = find("advance");
     for (i, expected) in [Some([14.; 4]), Some([3., 7., 5., 19.]), None]
@@ -535,15 +539,7 @@ fn scale_origin_tracks_the_mounted_border_box() {
     let mut snapshot = Snapshot::default();
     engine.open("/").unwrap();
     apply_next(&mut engine, &mut snapshot);
-    let mut find = |name: &str| match engine
-        .sync(Question::Find {
-            test_id: name.into(),
-        })
-        .unwrap()
-    {
-        Answered::Node(Some(id)) => id,
-        _ => panic!("missing {name}"),
-    };
+    let mut find = |name| find_node(&mut engine, name);
     let resize = find("resize");
     let panel = find("panel");
     let badge = find("badge");
@@ -606,15 +602,7 @@ component App:
     let mut engine = motion_engine(plan);
     let mut scene = Snapshot::default();
     apply_next(&mut engine, &mut scene);
-    let mut find = |name: &str| match engine
-        .sync(Question::Find {
-            test_id: name.into(),
-        })
-        .unwrap()
-    {
-        Answered::Node(Some(id)) => id,
-        _ => panic!("missing {name}"),
-    };
+    let mut find = |name| find_node(&mut engine, name);
     let trigger = find("trigger");
     let panel = find("panel");
     let badge = find("badge");
@@ -661,15 +649,7 @@ fn layout_transition_publishes_the_duration_its_state_selects() {
     let mut engine = motion_engine(plan);
     let mut scene = Snapshot::default();
     apply_next(&mut engine, &mut scene);
-    let mut find = |name: &str| match engine
-        .sync(Question::Find {
-            test_id: name.into(),
-        })
-        .unwrap()
-    {
-        Answered::Node(Some(id)) => id,
-        _ => panic!("missing {name}"),
-    };
+    let mut find = |name| find_node(&mut engine, name);
     let (step, panel) = (find("step"), find("panel"));
     for duration in [0., 0.1, 0.2, 0.4, 0.4, 0.] {
         let row = scene.row::<exact_scene::Transform>(panel).unwrap().0;
@@ -829,15 +809,7 @@ fn linear_background_keeps_the_alpha_ramp_and_removes_it_on_none() {
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     apply_next(&mut engine, &mut scene);
-    let mut find = |name: &str| match engine
-        .sync(Question::Find {
-            test_id: name.into(),
-        })
-        .unwrap()
-    {
-        Answered::Node(Some(id)) => id,
-        _ => panic!("missing {name}"),
-    };
+    let mut find = |name| find_node(&mut engine, name);
     let trigger = find("trigger");
     let panel = find("panel");
     for enabled in [true, false, true] {
@@ -889,15 +861,7 @@ fn selectable_paragraph_survives_a_text_update_without_affecting_other_labels() 
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     apply_next(&mut engine, &mut scene);
-    let mut find = |name: &str| match engine
-        .sync(Question::Find {
-            test_id: name.into(),
-        })
-        .unwrap()
-    {
-        Answered::Node(Some(id)) => id,
-        _ => panic!("missing {name}"),
-    };
+    let mut find = |name| find_node(&mut engine, name);
     let trigger = find("trigger");
 
     let reader = find("reader");
@@ -1035,6 +999,91 @@ fn native_view_uses_reported_size_only_on_the_current_mount_and_auto_axes() {
     }
 }
 
+fn mount_form<const N: usize>(
+    plan: Plan,
+    names: [&str; N],
+) -> (
+    CoreEngine,
+    Snapshot,
+    exact_engine_api::ShownIdentity,
+    [u32; N],
+) {
+    use exact_engine_api::ShownInputs;
+    let mut engine = CoreEngine::new(
+        plan,
+        1,
+        HostInputs {
+            viewport: exact_engine_api::DEFAULT_VIEWPORT,
+            platform: Box::new(FixedMeasure),
+            column: StyleColumn::Ios,
+        },
+    )
+    .unwrap();
+    let identity = engine.shown_identity();
+    let mut scene = Snapshot::default();
+    engine.open("/").unwrap();
+    apply_next(&mut engine, &mut scene);
+    let ids = names.map(|name| find_node(&mut engine, name));
+    (engine, scene, identity, ids)
+}
+
+fn change_control(
+    engine: &mut CoreEngine,
+    scene: &mut Snapshot,
+    identity: exact_engine_api::ShownIdentity,
+    target: Target,
+    value: &str,
+) {
+    use exact_engine_api::ShownInputs;
+    for kind in [NativeEvent::ControlInput, NativeEvent::ControlChange] {
+        let event = Event::Native {
+            target,
+            kind,
+            value: value.into(),
+            request: 0,
+        };
+        assert_eq!(
+            engine.post_shown(identity, target.revision, target.generation, event),
+            Verdict::Queued
+        );
+    }
+    for _ in 0..2 {
+        assert_eq!(engine.run(), Verdict::Accepted);
+        apply_next(engine, scene);
+    }
+}
+
+#[test]
+fn only_a_switch_with_an_authored_press_needs_touch_up_inside() {
+    let plan = contract::compile(
+        r#"component App:
+  state on = false
+  action toggle(value: bool):
+    on = value
+  action clicked:
+    on = false
+  view:
+    column:
+      input type="checkbox" switch bind=on aria-label="Bound" testId="Bound"
+      input type="checkbox" switch checked=on change=toggle aria-label="Change" testId="Change"
+      input type="checkbox" switch checked=on change=toggle press=clicked aria-label="Both" testId="Both"
+"#,
+    )
+    .unwrap();
+    let (mut engine, mut scene, identity, switches) = mount_form(plan, ["Bound", "Change", "Both"]);
+    for (id, skip_press) in switches.into_iter().zip([true, true, false]) {
+        for (value, checked) in [("true", 1), ("false", 0)] {
+            let node = scene.item(id).unwrap().node;
+            let target = Target::new(scene.header.revision, id, node.generation);
+            assert!(scene.accepts_target(&target));
+            change_control(&mut engine, &mut scene, identity, target, value);
+            let flags = scene.row::<exact_scene::FormControl>(id).unwrap().0.flags;
+            assert_eq!(flags & 1, checked);
+            assert_eq!(flags & 64 != 0, skip_press, "{:?}", scene.name(id));
+        }
+    }
+}
+
 #[test]
 fn date_picker_publishes_iso_dates_and_delivers_both_events() {
     check_picker(
@@ -1070,7 +1119,6 @@ fn check_picker(
     limits: (f32, f32),
     changed: &str,
 ) {
-    use exact_engine_api::{ShownInput, ShownInputs};
     let plan = contract::compile(&format!(r#"component App:
   state day = "{initial}"
   state log = ""
@@ -1085,30 +1133,7 @@ fn check_picker(
       input type="{control}" value=day min="{min}" max="{max}" input=edit change=commit(" change ") aria-label="Sample date" testId="day"
       text log testId="log"
 "#)).unwrap();
-    let mut engine = CoreEngine::new(
-        plan,
-        1,
-        HostInputs {
-            viewport: exact_engine_api::DEFAULT_VIEWPORT,
-            platform: Box::new(FixedMeasure),
-            column: StyleColumn::Ios,
-        },
-    )
-    .unwrap();
-    let identity = engine.shown_identity();
-    let mut scene = Snapshot::default();
-    engine.open("/").unwrap();
-    apply_next(&mut engine, &mut scene);
-    let mut find = |name: &str| {
-        let Ok(Answered::Node(Some(id))) = engine.sync(Question::Find {
-            test_id: name.into(),
-        }) else {
-            panic!("missing {name}")
-        };
-        id
-    };
-    let day = find("day");
-    let log = find("log");
+    let (mut engine, mut scene, identity, [day, log]) = mount_form(plan, ["day", "log"]);
     let node = scene.item(day).unwrap().node;
     assert_eq!(node.kind, kind as u32);
     assert_eq!(
@@ -1123,27 +1148,7 @@ fn check_picker(
     let target = Target::new(scene.header.revision, day, node.generation);
     assert!(scene.accepts_target(&target));
     assert_eq!(scene.name(day).as_deref(), Some("Sample date"));
-    for kind in [NativeEvent::ControlInput, NativeEvent::ControlChange] {
-        let event = Event::Native {
-            target,
-            kind,
-            value: changed.into(),
-            request: 0,
-        };
-        assert_eq!(
-            engine.post_shown(
-                identity,
-                target.revision,
-                target.generation,
-                ShownInput::from(event)
-            ),
-            Verdict::Queued
-        );
-    }
-    for _ in 0..2 {
-        assert_eq!(engine.run(), Verdict::Accepted);
-        apply_next(&mut engine, &mut scene);
-    }
+    change_control(&mut engine, &mut scene, identity, target, changed);
     assert_eq!(scene.row::<exact_scene::Text>(day).unwrap().1, changed);
     assert_eq!(
         scene.row::<exact_scene::Text>(log).unwrap().1,
@@ -1153,7 +1158,6 @@ fn check_picker(
 
 #[test]
 fn file_picker_publishes_filters_and_preserves_order_across_both_events() {
-    use exact_engine_api::{ShownInput, ShownInputs};
     let plan=contract::compile(r#"component App:
   state log = ""
   action preview(files: Picked[]):
@@ -1165,30 +1169,7 @@ fn file_picker_publishes_filters_and_preserves_order_across_both_events() {
       input type="file" accept="image/*" multiple input=preview change=picked aria-label="Choose Photos" testId="files"
       text log testId="log"
 "#).unwrap();
-    let mut engine = CoreEngine::new(
-        plan,
-        1,
-        HostInputs {
-            viewport: exact_engine_api::DEFAULT_VIEWPORT,
-            platform: Box::new(FixedMeasure),
-            column: StyleColumn::Ios,
-        },
-    )
-    .unwrap();
-    let identity = engine.shown_identity();
-    let mut scene = Snapshot::default();
-    engine.open("/").unwrap();
-    apply_next(&mut engine, &mut scene);
-    let mut find = |name: &str| {
-        let Ok(Answered::Node(Some(id))) = engine.sync(Question::Find {
-            test_id: name.into(),
-        }) else {
-            panic!("missing {name}")
-        };
-        id
-    };
-    let file = find("files");
-    let log = find("log");
+    let (mut engine, mut scene, identity, [file, log]) = mount_form(plan, ["files", "log"]);
     let node = scene.item(file).unwrap().node;
 
     assert_eq!(node.kind, Kind::File as u32);
@@ -1209,27 +1190,7 @@ fn file_picker_publishes_filters_and_preserves_order_across_both_events() {
         "24",
     ]
     .join("\0");
-    for kind in [NativeEvent::ControlInput, NativeEvent::ControlChange] {
-        let event = Event::Native {
-            target,
-            kind,
-            value: wire.clone(),
-            request: 0,
-        };
-        assert_eq!(
-            engine.post_shown(
-                identity,
-                target.revision,
-                target.generation,
-                ShownInput::from(event)
-            ),
-            Verdict::Queued
-        );
-    }
-    for _ in 0..2 {
-        assert_eq!(engine.run(), Verdict::Accepted);
-        apply_next(&mut engine, &mut scene);
-    }
+    change_control(&mut engine, &mut scene, identity, target, &wire);
     assert_eq!(
         scene.row::<exact_scene::Text>(log).unwrap().1,
         "one.png,two.jpg app:/tmp/picked/a/0 image/png 15,app:/tmp/picked/a/1 image/jpeg 24"

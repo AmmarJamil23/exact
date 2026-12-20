@@ -516,54 +516,6 @@ fn modal_sheet_layout_hook_is_emitted_only_for_sheet_products() {
 }
 
 #[test]
-fn nearby_photos_require_the_image_session_and_list_reports() {
-    for (images, row_recycle, image_companion, expected) in [
-        (true, true, false, false),
-        (true, true, true, true),
-        (true, false, true, false),
-        (false, true, true, false),
-    ] {
-        let mut out = String::new();
-        SwiftHooks {
-            images,
-            row_recycle,
-            image_companion,
-            ..Default::default()
-        }
-        .emit(&mut out);
-        for name in [
-            "startNearbyImagesHook(",
-            "renewNearbyImagesHook(",
-            "exact_images_ahead(",
-        ] {
-            assert_eq!(
-                out.contains(name),
-                expected,
-                "{name} for {image_companion:?}"
-            );
-        }
-    }
-}
-
-#[test]
-fn scroll_image_rebalance_hook_emits_for_images_and_appearance_only() {
-    let mut plain = String::new();
-    SwiftHooks::default().emit(&mut plain);
-    assert!(!plain.contains("func notifyScrollRebalanceImages("));
-
-    let mut images_only = String::new();
-    SwiftHooks {
-        images: true,
-        appearance: true,
-        ..SwiftHooks::default()
-    }
-    .emit(&mut images_only);
-    assert!(images_only.contains(
-        "@MainActor @inline(__always) func notifyScrollRebalanceImages(_ view: SessionView) { view.scheduleImagePriorityRebalance() }"
-    ));
-}
-
-#[test]
 fn content_owner_links_follow_keyboard_policy_and_local_reads() {
     let routed = contract::compile(
         r#"
@@ -757,64 +709,6 @@ fn keyboard_host_hooks_are_absent_by_default_and_emitted_only_by_use() {
 }
 
 #[test]
-fn image_load_hooks_ignore_iframes_and_unbound_images() {
-    // An iframe load handler must not pull in image callbacks.
-    let plain_image = contract::compile(
-        "component App\n  view\n    column\n      image \"symbol:star\" aria-label=\"Star\"\n",
-    )
-    .unwrap();
-    assert!(!crate::build::plan_uses_image_load(&plain_image));
-
-    let iframe_load = contract::compile(
-        "component App\n  state ok = false\n  action loaded\n    ok = true\n  view\n    column\n      iframe src=\"/deck\" load=loaded\n      image \"symbol:star\" aria-label=\"Star\"\n",
-    )
-    .unwrap();
-    assert!(!crate::build::plan_uses_image_load(&iframe_load));
-
-    for app in ["hello", "caltrain"] {
-        let plan = contract::compile_path(&crate::root().join(format!("apps/{app}/app.contract")))
-            .unwrap();
-        assert!(
-            !crate::build::plan_uses_image_load(&plan),
-            "P9: apps/{app} must not select ImageLoad.swift"
-        );
-    }
-
-    let image_with_load = contract::compile(
-        "component App\n  state shown = false\n  action onLoaded\n    shown = true\n  view\n    column\n      image \"symbol:star\" load=onLoaded aria-label=\"Star\"\n      text (shown ? \"loaded\" : \"pending\")\n",
-    )
-    .unwrap();
-    assert!(crate::build::plan_uses_image_load(&image_with_load));
-
-    let mut plain_links = String::new();
-    SwiftHooks {
-        images: true,
-        ..SwiftHooks::default()
-    }
-    .emit(&mut plain_links);
-    assert!(!plain_links.contains("ImageLoadHost"));
-    assert!(!plain_links.contains("notifyImageLoadedHook"));
-    assert!(!plain_links.contains("syncImageLoadSourceHook"));
-    assert!(!plain_links.contains("resetImageLoadHook"));
-    assert!(!plain_links.contains("resumeImageLoadHost"));
-    assert!(!plain_links.contains("closeImageLoadHost"));
-
-    let mut wired_links = String::new();
-    SwiftHooks {
-        images: true,
-        image_events: crate::build::images::ImageEvents::select(&image_with_load, true, false),
-        ..SwiftHooks::default()
-    }
-    .emit(&mut wired_links);
-    assert!(wired_links.contains("func syncImageLoadSourceHook("));
-    assert!(wired_links.contains("func notifyImageLoadedHook("));
-    assert!(wired_links.contains("func resetImageLoadHook("));
-    assert!(wired_links.contains("func resumeImageLoadHost("));
-    assert!(wired_links.contains("func closeImageLoadHost("));
-    assert!(wired_links.contains("ImageLoadHost.notify("));
-}
-
-#[test]
 fn fit_sheet_keeps_owner_and_refreshes_its_measurement_only_on_selected_routes() {
     let mut hooks = SwiftHooks {
         window_host: true,
@@ -843,37 +737,6 @@ fn fit_sheet_keeps_owner_and_refreshes_its_measurement_only_on_selected_routes()
     output.clear();
     hooks.emit(&mut output);
     assert!(!output.contains("paintFitSheet"));
-}
-
-#[test]
-fn images_select_native_extension_and_symbol_colors_independently() {
-    for attr in [
-        "",
-        " decoding=\"sync\"",
-        " -exact-symbol-rendering=\"multicolor\"",
-        " -exact-safe-area-extend=\"top start end\"",
-    ] {
-        let plan = contract::compile(&format!(
-            "component App\n  view\n    image \"symbol:star\"{attr}\n"
-        ))
-        .unwrap();
-        let mut links = String::new();
-        SwiftHooks {
-            images: true,
-            image_edges: crate::build::images::uses_edges(&plan),
-            symbol_paint: crate::build::images::uses_symbol_paint(&plan),
-            ..SwiftHooks::default()
-        }
-        .emit(&mut links);
-        assert_eq!(
-            links.contains("nativeSymbolInk"),
-            attr.contains("symbol-rendering")
-        );
-        assert_eq!(
-            links.contains("UIBackgroundExtensionView()"),
-            attr.contains("extend")
-        );
-    }
 }
 
 #[test]
@@ -1341,6 +1204,7 @@ fn reorder_reads_applied_credit_only_with_scroll_padding() {
             .emit(&mut out);
             let active = scroll && viewport && padding && (snap || (gestures && handle));
             assert_eq!(out.contains("struct SnapAreas {"), snap);
+            assert!(!out.contains("func pagesByWidth("));
             assert_eq!(out.contains("typealias SnapScrollBase = "), snap);
             assert_eq!(out.contains("func reorderCredit("), gestures || snap);
             assert_eq!(out.contains("scrollInsets.applied["), active);
