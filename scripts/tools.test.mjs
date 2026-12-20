@@ -237,13 +237,12 @@ test('a set is taken while its inputs are these bytes, and a miss names the firs
   const changed = [ours[0], ['contract/syntax/src', 'f'.repeat(64)]];
   const m = machine([{ source: 'built', inputs: changed, commit: 'a'.repeat(40) }, { source: 'built', inputs: ours, commit: 'b'.repeat(40) }], { rust: false });
   try {
-    assert.equal(fromSet('contract', 'built', m.env)?.path, resolve(m.env.HOME, '.cache/exact/tools', hostTriple(), 'set1', 'contract'));
+    assert.equal(fromSet('contract', 'built', m.env)?.path, m.bin('contract', 1));
+    // Restore a different set under the same path after the first lookup saved its match.
+    copyFileSync(m.bin('manifest.json'), m.bin('manifest.json', 1));
+    assert.equal(fromSet('contract', 'built', m.env), null);
+    assert.match(new RustMissing('contract', m.env).message, /^error \[rust-missing\]: contract builds with Rust, .* contract\/syntax\/src differs from the newest tool set's, built at aaaaaaaaaaaa.*https:\/\/rustup\.rs/);
   } finally { m.done(); }
-  const miss = machine([{ source: 'built', inputs: changed, commit: 'c'.repeat(40) }], { rust: false });
-  try {
-    assert.equal(fromSet('contract', 'built', miss.env), null);
-    assert.match(new RustMissing('contract', miss.env).message, /^error \[rust-missing\]: contract builds with Rust, .* contract\/syntax\/src differs from the newest tool set's, built at cccccccccccc.*https:\/\/rustup\.rs/);
-  } finally { miss.done(); }
 }, 60000);
 
 test('a restored cache skips another machine’s tools even after a match', () => {

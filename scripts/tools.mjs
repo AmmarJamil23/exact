@@ -100,7 +100,7 @@ function differs(product, root = ROOT) {
 }
 
 /** What a checkout saw of a matched product's inputs; while it is unchanged the product is not hashed again (D3). */
-const glance = (entry, product) => sha(JSON.stringify([entry, product.inputs.map(([file]) => seen(resolve(ROOT, file))), seen(resolve(ROOT, 'Cargo.lock')), seen(resolve(ROOT, 'Cargo.toml'))]));
+const glance = (entry, product) => sha(JSON.stringify([entry, product, product.inputs.map(([file]) => seen(resolve(ROOT, file))), seen(resolve(ROOT, 'Cargo.lock')), seen(resolve(ROOT, 'Cargo.toml'))]));
 const stampOf = (name, env) => resolve(ROOT, env.CARGO_TARGET_DIR || 'target', 'tools', `${name}.json`);
 
 function productFile(set, name, product) {
