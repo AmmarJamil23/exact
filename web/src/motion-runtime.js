@@ -141,7 +141,7 @@ export async function engine({
     else for (const [k, v] of observedEls) if (v === id) { observedEls.delete(k); visObserver.unobserve(k); }
   };
 
-  const lower = () => {
+  const flush = () => {
     const n = w.m_lower(now() / 1000), f = new Float64Array(w.memory.buffer, w.m_out(), n), out = [];
     for (let i = 0; i < n;) {
       const [kind, id, p] = [f[i], f[i + 1], PROPS[f[i + 2]]];
@@ -153,14 +153,7 @@ export async function engine({
       out.push({ op: 'animate', id, property: p, at: f[i + 3] * 1000, delay: f[i + 4] * 1000, duration: f[i + 5] * 1000, values });
       i += 7 + 4 * k;
     }
-    return out;
-  };
-
-  const applyBatch = (list) => {
-    for (const op of list ?? []) {
-      if (op.op === 'animate') api.animate?.(op);
-      else if (op.op === 'retire-motion') api.retire?.(op.id, op.property, op.token, op.runtime);
-    }
+    for (const op of out) api.animate?.(op);
   };
 
   const num = (v, d) => {
@@ -356,7 +349,7 @@ export async function engine({
             }
           }
         }
-        if (status & 4) applyBatch(lower());
+        if (status & 4) flush();
       };
       const scheduleDeadline = (curS) => {
         if (deadlineTimer != null) { clearTimeout(deadlineTimer); deadlineTimer = null; }
@@ -417,7 +410,7 @@ export async function engine({
     /*order{*/order(root) { return bindReorder(w, root); },/*}else{*//*}order*/
     setVisible(id, visible) { w.m_set_visible?.(id, visible ? 1 : 0); },
     setStill(still) { w.m_set_still?.(still ? 1 : 0); },
-    flush() { applyBatch(lower()); },
+    flush,
     height(id, v) { heights.set(id, v); observeHeight(id, v); },
     gone(id) {
       unwatchVis(id);
