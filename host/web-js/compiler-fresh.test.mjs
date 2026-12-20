@@ -13,18 +13,21 @@ test('compiler reuse is invalidated by dependency manifests and the workspace lo
   try {
     mkdirSync(resolve(crate, 'src'), { recursive: true });
     writeFileSync(source, 'pub fn run() {}'); writeFileSync(resolve(crate, 'Cargo.toml'), `[package]\nname="fixture"\nversion="0.1.0"\nworkspace=${JSON.stringify(resolve(import.meta.dir, '../..'))}\n`);
-    writeFileSync(product, 'compiler fixture'); writeFileSync(`${product}.d`, `${product}: ${source}\n`);
+    expect(crateDir(source)).toBe(crate);
     const built = Date.now() / 1000 + 10;
-    utimesSync(product, built, built);
-    process.env.EXACT_WEB_COMPILER = product;
-    expect(freshCompiler(product)).toBe(true); expect(webCompiler().cmd).toBe(product);
-    utimesSync(resolve(crate, 'Cargo.toml'), built + 1, built + 1);
-    expect(fresh(product, `${product}.d`)).toBe(false);
-    expect(freshCompiler(product)).toBe(false); expect(webCompiler().cmd).not.toBe(product);
-    utimesSync(resolve(crate, 'Cargo.toml'), built - 1, built - 1);
-    utimesSync(lock, built + 1, built + 1);
-    expect(fresh(product, `${product}.d`)).toBe(false);
-    expect(freshCompiler(product)).toBe(false); expect(webCompiler().cmd).not.toBe(product);
+    for (const path of [`${product}.exe`, product]) {
+      writeFileSync(path, 'compiler fixture', { mode: 0o755 });
+      writeFileSync(`${product}.d`, `${path}: ${source}\n`);
+      utimesSync(path, built, built);
+      process.env.EXACT_WEB_COMPILER = path;
+      expect(freshCompiler(path)).toBe(true); expect(webCompiler().cmd).toBe(path);
+    }
+    for (const input of [resolve(crate, 'Cargo.toml'), lock]) {
+      utimesSync(input, built + 1, built + 1);
+      expect(fresh(product, `${product}.d`)).toBe(false);
+      expect(freshCompiler(product)).toBe(false); expect(webCompiler().cmd).not.toBe(product);
+      utimesSync(input, built - 1, built - 1);
+    }
   } finally {
     utimesSync(lock, previous.atime, previous.mtime);
     if (fast === undefined) delete process.env.EXACT_WEB_COMPILER; else process.env.EXACT_WEB_COMPILER = fast;
@@ -32,7 +35,7 @@ test('compiler reuse is invalidated by dependency manifests and the workspace lo
   }
 });
 
-test('a Windows compiler is found by its .exe beside the dep-info Cargo names without it', () => {
+test('compiler dependency paths follow Cargo on Unix and Windows', () => {
   expect(depInfoOf('C:\\t\\debug\\exact-web-js.exe')).toBe('C:\\t\\debug\\exact-web-js.d');
   expect(depInfoOf('/t/debug/exact-web-js')).toBe('/t/debug/exact-web-js.d');
   expect(crateDir('C:\\w\\Cargo.lock')).toBe(null);
@@ -41,17 +44,6 @@ test('a Windows compiler is found by its .exe beside the dep-info Cargo names wi
   expect(crateDir('C:\\a\\exact\\src\\target\\release\\build\\data\\0123456789abcdef\\out\\shapes.rs')).toBe(null);
   expect(buildScriptDir('/t/debug/build/kernel/0123456789abcdef/out/tables.rs')).toBe('/t/debug/build/kernel/0123456789abcdef');
   expect(buildScriptDir('C:\\t\\debug\\build\\kernel\\0123456789abcdef\\out\\tables.rs')).toBe('C:\\t\\debug\\build\\kernel\\0123456789abcdef');
-  const dir = mkdtempSync(resolve(tmpdir(), 'exact-compiler-exe-'));
-  try {
-    const product = resolve(dir, 'compiler.exe'), source = resolve(dir, 'dep/src/lib.rs');
-    mkdirSync(dirname(source), { recursive: true });
-    writeFileSync(source, ''); writeFileSync(resolve(dir, 'dep/Cargo.toml'), '[package]\nname="fixture"\n');
-    expect(crateDir(source)).toBe(resolve(dir, 'dep'));
-    writeFileSync(product, 'compiler fixture'); writeFileSync(resolve(dir, 'compiler.d'), `${product}: ${source}\n`);
-    const built = Date.now() / 1000 + 10;
-    utimesSync(product, built, built);
-    expect(freshCompiler(product)).toBe(true);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('compiler freshness includes a dependency workspace manifest and lockfile', () => {
