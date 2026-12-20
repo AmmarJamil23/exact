@@ -288,8 +288,12 @@ fn gesture_refusal(tag: &str, a: &Attr) -> Option<LowerError> {
     None
 }
 
-/// Reserved dataset keys carry literal part paint without adding layout nodes.
+/// CSS sizing of a sandboxed web preview (LLP 1241).
+pub const FRAME_SIZING: &str = "frame-sizing";
+
+/// Reserved dataset keys carry literal browser declarations without adding layout nodes.
 pub const PAINT_PARTS: &[(&str, &str, &str)] = &[
+    (FRAME_SIZING, "exact-frame-sizing", FRAME_SIZING),
     (
         "::slider-track height",
         "exact-slider-track-height",
@@ -360,6 +364,7 @@ pub(crate) fn part_key(name: &str) -> Option<&'static str> {
 /// Check the literal before using it in both a CSS attribute selector and a declaration.
 pub fn part_value(property: &str, value: &str) -> bool {
     match property {
+        FRAME_SIZING => matches!(value, "auto" | "content-height"),
         "transition" => {
             use exact_motion::{Property, TimingFunction, TransitionProperty, Transitions};
             !value.contains(['"', '\\', '<', '>'])
@@ -396,7 +401,7 @@ pub fn part_value(property: &str, value: &str) -> bool {
 
 pub(crate) fn paint_part(name: &str) -> bool {
     name.starts_with("::selection ")
-        || name == "scrollbar-color"
+        || matches!(name, "scrollbar-color" | FRAME_SIZING)
         || name.starts_with("::backdrop ")
         || name.starts_with("::color-swatch ")
         || name.starts_with("::slider-")
@@ -456,7 +461,9 @@ impl Lowerer<'_> {
             }
             let swatch = a.name.starts_with("::color-swatch ");
             let slider = a.name.contains("::slider-");
-            let owner = if swatch || slider {
+            let owner = if a.name == FRAME_SIZING {
+                tag == "iframe"
+            } else if swatch || slider {
                 let input_type = if slider { "range" } else { "color" };
                 tag == "input"
                     && attrs.iter().any(|a| {
@@ -479,7 +486,9 @@ impl Lowerer<'_> {
             } else {
                 self.errors.push(LowerError {
                     id: "lower-attr-tag",
-                    message: if a.name.starts_with("::selection ") {
+                    message: if a.name == FRAME_SIZING {
+                        r#"Use a literal frame-sizing="auto" or frame-sizing="content-height" on an iframe."#.into()
+                    } else if a.name.starts_with("::selection ") {
                         "Use color or background-color in ::selection.".into()
                     } else if slider {
                         "Use a range input with a literal track height, thumb width, thumb box-shadow, thumb transition on box-shadow or part background-color.".into()

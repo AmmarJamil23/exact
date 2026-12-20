@@ -672,21 +672,34 @@ fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
       button "Next" press=visit("/page1")
       if top(nav).name == "home":
         text "Welcome"
+      if top(nav).name == "page1":
+        text formatNumber(count, "decimal")
+        text formatNumber(count, "currency", "USD")
 "#,
     );
     for i in 1..8 {
         source.push_str(&format!("      if top(nav).name == \"page{i}\":\n"));
         for row in 0..20 {
-            source.push_str(&format!("        text \"Screen {i} row {row}\"\n"));
+            source.push_str(&format!(
+                "        text \"Screen {i} row {row}\" color=\"#fa110{i}\" opacity=(count == 0 ? 1 : 0.5)\n"
+            ));
         }
     }
     let (_temp, build) = crate::regressions_tests::fixture(&source);
     let (cold, modules) = cold_home(build.app.to_str().unwrap(), Default::default());
     assert!(!cold.contains("Screen "), "home fetches another screen");
+    assert!(
+        !cold.contains("#fa110"),
+        "home fetches another screen's color"
+    );
     assert!(cold.contains("routeRows"));
+    assert!(!cold.contains("Intl.NumberFormat"));
+    assert!(!cold.contains("$formats"));
+    assert_eq!(modules["page1"].matches("Intl.NumberFormat").count(), 2);
     for i in 1..8 {
         let module = &modules[&format!("page{i}")];
         assert!(module.contains(&format!("Screen {i} row 0")));
+        assert!(module.contains(&format!("#fa110{i}")));
         assert_eq!(module.matches("Screen ").count(), 20);
         assert!(!module.contains("routeRows"), "page {i} repeats the router");
     }
@@ -1192,11 +1205,11 @@ type Session = { active: bool, mode: string }
 component App:
   state session = Session(active=true, mode="full")
   state open = false
-  derive current = top(nav)
-  derive screen = current.name
-  derive choice = open ? "home" : "extensions"
   derive page = top(nav).name
+  derive entry = top(nav)
+  derive screen = entry.name
   derive tool = page.endsWith("Results") ? page.slice(0, -7) : page
+  derive display = open ? "other" : "home"
   derive valuation = page == "research" || page == "appraisal"
   action toggle:
     open = !open
@@ -1205,9 +1218,7 @@ component App:
     nav = push(nav, url)
   view:
     column:
-      text searchParam(top(nav), "q")
-      link href="/bulk" press=visit("/bulk"):
-        text "Bulk"
+      button "Bulk" press=visit("/bulk")
       button "Open" press=toggle
       button "Research" press=visit("/research")
 "#,
@@ -1215,12 +1226,19 @@ component App:
     let details = r#"(page == "appraisal" || page == "research") && open"#;
     let editor = r#"open && screen == "extensions" && session.mode == "full""#;
     for (guard, marker, rows) in [
+        (editor, "Mode", 20),
+        (r#"open && "generator" == page"#, "Reversed late", 20),
         ("valuation", "Valuation", 320),
         (details, "Details", 20),
-        (editor, "Editor", 20),
-        (r#"open && "generator" == page"#, "Late", 20),
-        (r#"open && choice == "home""#, "Choice", 20),
         (r#"tool == "bulk""#, "Batch", 20),
+        (r#"open && page == "generator""#, "Late", 20),
+        (r#"display == "other" && "extra" == page"#, "Reversed", 20),
+        (
+            r#"display == "other" && screen == "extensions""#,
+            "Editor",
+            20,
+        ),
+        (r#"open && display == "other""#, "Mutable", 20),
         (r#"open || top(nav).name == "extra""#, "Either", 20),
         (r#"page == "home" || open"#, "Unrestricted", 20),
         (r#"page != "bulkResults""#, "Common", 320),
@@ -1238,7 +1256,7 @@ component App:
     let out = site(&temp);
     let reading = data_split_failures(&result, &out).unwrap();
     let group = "$group:appraisal+research";
-    let views = ["bulkResults", "extensions", "generator", group].map(String::from);
+    let views = ["bulkResults", "extensions", "extra", "generator", group].map(String::from);
     assert_eq!(reading.views, BTreeSet::from(views));
     let regions = &result.result["regions"];
     let read = |url: &str| std::fs::read_to_string(out.join(url.trim_start_matches('/'))).unwrap();
@@ -1247,22 +1265,26 @@ component App:
     assert_eq!(shared.matches("Valuation workspace").count(), 320);
     assert_eq!(shared.matches("Details workspace").count(), 20);
     let runtime = read(regions["continuation"].as_str().unwrap());
-    for marker in ["Unrestricted", "Small group", "Either", "Choice"] {
+    for marker in ["Unrestricted", "Small group", "Either", "Mutable"] {
         assert!(runtime.contains(&format!("{marker} workspace")), "{marker}");
     }
-    for marker in ["Valuation", "Details", "Editor", "Late"] {
+    for marker in [
+        "Valuation",
+        "Details",
+        "Mode",
+        "Late",
+        "Reversed late",
+        "Editor",
+    ] {
         assert!(
             !runtime.contains(&format!("{marker} workspace")),
             "{marker}"
         );
     }
+    let import = format!("import({:?})", path.trim_start_matches('/'));
     for (file, entry) in regions["entries"].as_object().unwrap() {
-        let import = format!("import({:?})", path.trim_start_matches('/'));
         let member = matches!(entry["route"].as_str(), Some("research" | "appraisal"));
-        assert_eq!(
-            read(file).matches(&import).count(),
-            usize::from(member),
-            "{file}"
-        );
+        let requests = read(file).matches(&import).count();
+        assert_eq!(requests, usize::from(member), "{file}");
     }
 }
