@@ -17,7 +17,7 @@ PINS = {
         "cb92e2061b922b9ff11ab2c5d8fa794b5a4143fd"
     ],
     "trial": [
-        "d7ad892f78e9428c3ef115a37e0536527361173b",
+        "8a3c280088b6fb84e475a3d3aeb4b941ee6e4379",
         "3ea1ecf56039d1979bfb4a032c28228db0263d1f"
     ]
 }
