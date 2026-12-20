@@ -525,7 +525,7 @@ fn a_bake_does_not_distribute_the_build_hosts_account() {
                     vec![Value::str(SUBJECT)]
                 }
                 "signedInNotes" => vec![Value::str(SUBJECT)],
-                "pickedNotes" => {
+                "pickedNotes" | "retryNotes" => {
                     assert_eq!(args, [Value::str("")]);
                     vec![Value::str(SUBJECT)]
                 }
@@ -552,20 +552,21 @@ fn a_bake_does_not_distribute_the_build_hosts_account() {
         (2, vec![Value::str(SUBJECT)], vec![]),
         (3, vec![Value::str(SUBJECT)], vec![Value::str(SUBJECT)]),
         (4, vec![Value::str(SUBJECT)], vec![Value::str("")]),
+        (5, vec![Value::str(SUBJECT)], vec![Value::str("")]),
     ] {
         previous.set_resource_initial(ResourcesId(i), &Value::record(fields));
         previous.set_resource_initial_args(ResourcesId(i), &args);
     }
     let previous = previous.finish().unwrap();
-    assert_eq!(subject_count(&previous), 7);
+    assert_eq!(subject_count(&previous), 8);
     for (rebake, input) in [(false, plan), (true, previous)] {
         let asked = std::cell::RefCell::new(Vec::new());
         let baked = contract::bake(input, SignedIn(&asked)).unwrap();
         assert_eq!(subject_count(&baked), 0);
-        for row in &baked.resources[..5] {
+        for row in &baked.resources[..6] {
             assert_eq!((row.initial.len, row.initial_args.len), (0, 0));
         }
-        assert_ne!(baked.resources[5].initial.len, 0);
+        assert_ne!(baked.resources[6].initial.len, 0);
         if !rebake {
             let mut asked = asked.into_inner();
             asked.sort_unstable();
@@ -576,6 +577,7 @@ fn a_bake_does_not_distribute_the_build_hosts_account() {
                     "notesFor",
                     "pickedNotes",
                     "publicNotes",
+                    "retryNotes",
                     "sharedNotes",
                     "signedInNotes"
                 ]
