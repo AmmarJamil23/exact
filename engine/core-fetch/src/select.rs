@@ -859,12 +859,15 @@ fn deep_identical(a: &Value, b: &Value) -> bool {
 
 pub(super) use exact_js_value::declared::array_index;
 
-fn scalar_kind(shape: &Shape) -> &'static str {
-    let scalar = match shape.without_default() {
+fn scalar(shape: &Shape) -> &Shape {
+    match shape.without_default() {
         Shape::Option(inner) => inner,
         shape => shape,
-    };
-    match scalar {
+    }
+}
+
+fn scalar_kind(shape: &Shape) -> &'static str {
+    match scalar(shape) {
         Shape::Bool => "boolean",
         Shape::Number => "number",
         Shape::String => "string",
