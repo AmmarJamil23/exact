@@ -11,7 +11,8 @@ function members(p){
     return [...p.querySelectorAll('button,a[href]')].filter(n=>
         (direct?n.parentNode:group(n))===p&&n.matches(selector));
 }
-const eligible=n=>!n.closest(':disabled,[inert],[aria-disabled=true],dialog:not([open])')&&
+const eligible=n=>!n.closest(':disabled,[aria-disabled=true],dialog:not([open])')&&
+    !n.closest('[inert],dialog:modal')?.hasAttribute('inert')&&
     n.checkVisibility({visibilityProperty:1})&&[...n.getClientRects()].some(r=>r.width*r.height);
 const state=new WeakMap();
 let focused=doc.activeElement;

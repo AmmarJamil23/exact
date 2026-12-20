@@ -45,8 +45,7 @@ async function stop(p, role, expected) {
 
 const recovery = {
   async 'toolbar loses its last button'(p) {
-    await focus(p,'before');
-    await key(p,'Tab','Bold');
+    await keyFrom(p,'before','Tab','Bold');
     await key(p,'End','Code');
     await key(p,'Enter','Underline');
     await stop(p,'toolbar','Underline');
@@ -54,14 +53,12 @@ const recovery = {
     await key(p,'Tab','Underline',8);
   },
   async 'toolbar loses its middle button'(p) {
-    await focus(p,'Bold');
-    await key(p,'ArrowRight','Italic');
+    await keyFrom(p,'Bold','ArrowRight','Italic');
     await key(p,'Enter','Underline');
     await stop(p,'toolbar','Underline');
   },
   async 'tab removed then neighbour disabled'(p) {
-    await focus(p,'one');
-    await key(p,'ArrowRight','two');
+    await keyFrom(p,'one','ArrowRight','two');
     await key(p,'Enter','three');
     assert.equal(await p.evaluate(node('two')),null);
     await stop(p,'tablist','three');
@@ -72,8 +69,7 @@ const recovery = {
     await key(p,'Tab','one',8);
   },
   async 'disable the last tab'(p) {
-    await focus(p,'one');
-    await key(p,'ArrowLeft','three');
+    await keyFrom(p,'one','ArrowLeft','three');
     await key(p,'Enter','two');
     assert.equal(await p.evaluate(`${node('three')}.disabled`),true);
     await stop(p,'tablist','two');
@@ -81,16 +77,8 @@ const recovery = {
     await stop(p,'tablist','one');
   },
   async 'late list uses its previous order and leaves other groups alone'(p) {
-    await p.evaluate(`(()=>{
-      const late=document.createElement('div');
-      late.role='tablist';
-      for(const id of ['a','b','c','d']){
-        const button=document.createElement('button');
-        button.role='tab';button.dataset.testid=id;button.textContent=id;
-        late.append(button);
-      }
-      document.body.append(late);
-    })()`);
+    const tabs=['a','b','c','d'].map(id=>`<button role="tab" data-testid="${id}">${id}</button>`).join('');
+    await p.evaluate(`document.body.insertAdjacentHTML('beforeend','<div role="tablist">${tabs}</div>')`);
     await focus(p,'b');
     await p.evaluate(`${node('a')}.remove();${node('b')}.remove();${node('c')}.ariaDisabled='true'`);
     assert.equal(await active(p),'d');
@@ -99,6 +87,19 @@ const recovery = {
     await p.evaluate(`${node('c')}.ariaDisabled='false';${node('d')}.remove()`);
     assert.equal(await active(p),'after');
     assert.equal(await p.evaluate(`${node('c')}.tabIndex`),0);
+  },
+  async 'modal escapes an inert parent but skips its inert tab'(p) {
+    await p.evaluate(`{
+      const dialog=document.body.appendChild(document.createElement('dialog'));
+      dialog.append(${node('one')}.closest('[role=tablist]'));
+      document.body.inert=true;
+      ${node('two')}.inert=true;
+      dialog.showModal();
+    }`);
+    await keyFrom(p,'one','ArrowRight','three');
+    await p.evaluate(`${node('three')}.remove()`);
+    assert.equal(await active(p),'one');
+    await stop(p,'tablist','one');
   },
   async 'explicit focus wins and an empty group can refill'(p) {
     await focus(p,'two');
@@ -189,8 +190,7 @@ const first = {
     await p.navigate(origin+'/');
     await p.call('Emulation.setScriptExecutionDisabled', {value:false});
     await walk(p, 'before','one','two','after');
-    await focus(p, 'two');
-    await key(p,'Enter');
+    await keyFrom(p,'two','Enter');
     await p.evaluate(`new Promise((done,fail)=>{
       const deadline=performance.now()+2000;
       function check(){if(location.pathname==='/two')done(true);
@@ -204,8 +204,7 @@ const first = {
     await p.evaluate(`${node('tabs')}.addEventListener('keydown',e=>{
       if(e.key==='ArrowRight'){self.authoredKey=e.key;e.stopPropagation()}
     },true)`);
-    await focus(p, 'one');
-    await key(p, 'ArrowRight', 'one');
+    await keyFrom(p,'one','ArrowRight','one');
     assert.equal(await p.evaluate('authoredKey'), 'ArrowRight');
     await walk(p, 'before','one','two','inner-0');
   },
@@ -256,8 +255,7 @@ const first = {
         e.preventDefault();
       }
     },{once:true})`);
-    await focus(p,'two');
-    await key(p,'Tab','two');
+    await keyFrom(p,'two','Tab','two');
     assert.deepEqual(await p.evaluate('entryIndices'),[null,null]);
     await walk(p, 'before','one','two','inner-0');
   },
