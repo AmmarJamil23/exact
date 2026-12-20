@@ -1133,7 +1133,7 @@ fn nested_calls_explain_the_exhausted_action_budget() {
 #[test]
 fn lifting_a_child_callback_on_a_small_stack() {
     use crate::Stmt;
-    const DEPTH: usize = 500;
+    const DEPTH: usize = 600;
     let mut called = crate::parse(
         r#"component App
   state n = 0

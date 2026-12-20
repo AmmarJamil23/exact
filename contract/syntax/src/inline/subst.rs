@@ -100,6 +100,40 @@ impl<'m, T: SubstitutionValue> Subst<'m, T> {
         self
     }
 
+    fn command(&mut self, name: &str, args: &[Expr], span: crate::Span) -> Stmt {
+        // Curried arguments already belong to the caller. Only the
+        // arguments supplied by the child need substitution.
+        let target = self.callee.and_then(|(_, callbacks)| callbacks.get(name));
+        let values = args.iter().map(|a| subst_expr(a, self));
+        match target {
+            Some((target, held, binding)) => Stmt::Call {
+                action: format!("{}{target}", super::calls::MARK),
+                args: held.iter().cloned().chain(values).collect(),
+                body: Vec::new(),
+                authored: args.len(),
+                curried: 0,
+                binding: Some(*binding),
+                span,
+            },
+            None => Stmt::Command {
+                name: name.to_owned(),
+                args: values.collect(),
+                span,
+            },
+        }
+    }
+
+    fn resource_target(&self, target: &str) -> String {
+        match self.resource_name(target) {
+            Some(lifted) => lifted.to_owned(),
+            None => match self.get(target) {
+                Some(Replacement::Name(name)) => name.to_owned(),
+                Some(Replacement::Expr(Expr::Ident(name, _))) => name.clone(),
+                _ => target.to_owned(),
+            },
+        }
+    }
+
     fn resource_name(&self, name: &str) -> Option<&str> {
         if self.binders.iter().any(|(b, _)| b == name) {
             return None;
@@ -489,14 +523,7 @@ pub(super) fn subst_outcome_subject<T: SubstitutionValue>(
     // A lifted route resource by its lifted name; otherwise the name the
     // subject itself is renamed to, so a child's own mutation or resource
     // matched by outcome names the root row its use owns (`saved#2`).
-    let name = match s.resource_name(&o.name) {
-        Some(lifted) => lifted.to_owned(),
-        None => match s.get(&o.name) {
-            Some(Replacement::Name(name)) => name.to_owned(),
-            Some(Replacement::Expr(Expr::Ident(name, _))) => name.clone(),
-            _ => o.name.clone(),
-        },
-    };
+    let name = s.resource_target(&o.name);
     let gate = o.gate.as_deref().map(|g| Box::new(subst_expr(g, s)));
     Box::new(OutcomeSubject {
         name,
@@ -572,28 +599,7 @@ pub(super) fn subst_stmts(
                 expr: subst_expr(expr, s),
                 span: *span,
             },
-            Stmt::Command { name, args, span } => {
-                // Curried arguments already belong to the caller. Only the
-                // arguments supplied by the child need substitution.
-                let target = s.callee.and_then(|(_, callbacks)| callbacks.get(name));
-                let values = args.iter().map(|a| subst_expr(a, s));
-                match target {
-                    Some((target, held, binding)) => Stmt::Call {
-                        action: format!("{}{target}", super::calls::MARK),
-                        args: held.iter().cloned().chain(values).collect(),
-                        body: Vec::new(),
-                        authored: args.len(),
-                        curried: 0,
-                        binding: Some(*binding),
-                        span: *span,
-                    },
-                    None => Stmt::Command {
-                        name: name.clone(),
-                        args: values.collect(),
-                        span: *span,
-                    },
-                }
-            }
+            Stmt::Command { name, args, span } => s.command(name, args, *span),
             Stmt::Send {
                 target,
                 source,
@@ -607,17 +613,7 @@ pub(super) fn subst_stmts(
                 span: *span,
             },
             Stmt::Refresh { .. } | Stmt::More { .. } | Stmt::Retry { .. } => {
-                st.rename_resource(|target| {
-                    if let Some(lifted) = s.resource_name(target) {
-                        lifted.to_owned()
-                    } else {
-                        match s.get(target) {
-                            Some(Replacement::Name(name)) => name.to_owned(),
-                            Some(Replacement::Expr(Expr::Ident(name, _))) => name.clone(),
-                            _ => target.to_owned(),
-                        }
-                    }
-                })
+                st.rename_resource(|target| s.resource_target(target))
             }
             Stmt::If {
                 cond,
@@ -710,12 +706,13 @@ pub(super) fn subst_stmts(
                     })
                     .collect();
                 match s.callee {
-                    Some((map, callbacks)) => {
-                        let mut deep = Subst::new(map, s.records)
-                            .with_value_only(s.value_only)
-                            .into_calls(map, callbacks);
-                        deep.resources = s.resources;
-                        deep.calls = s.calls;
+                    Some((map, _)) => {
+                        let mut deep = Subst {
+                            map,
+                            free: OnceCell::new(),
+                            binders: Vec::new(),
+                            ..*s
+                        };
                         inner.extend(subst_stmts(&body[params..], &mut deep, names));
                     }
                     None => inner.extend(body[params..].iter().cloned()),
