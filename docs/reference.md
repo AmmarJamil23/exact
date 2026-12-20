@@ -6804,14 +6804,13 @@ In private Chromium, editing the original can change a copy’s bytes or make it
 If storage or folder creation fails, the console warns `picked files are not stored`. The page can
 display the pick until reload, but the data module cannot read it.
 
-For resumable uploads, keep the pick and checkpoint in `app:/data`. Use
-`storage.fs.copyFile` since `rename` can fail across file systems on Linux.
-`exactBodyFrom` sends the **whole file**. For 5 MiB parts, save the copy’s
-`stat` and use `storage.fs.readRange(path, offset, length, { expect: stat })`,
-shortening the last read to fit. Check the byte count, then `writeFile` each
-part to a distinct temporary path outside `picked/`. Pass that path to
-`exactBodyFrom` and remove it after the request settles. One part at a time
-passes through JavaScript without hitting the native 4 MiB request limit.
+For resumable uploads, `storage.fs.copyFile` the pick into `app:/data` (`rename` can fail across
+file systems on Linux). Save its `stat` and a SHA-256 per part in the checkpoint there. For each
+5 MiB part (the last can be shorter), call `storage.fs.readRange(path, offset, length, { expect: stat })`.
+Check the length and compare `await crypto.subtle.digest("SHA-256", bytes)` with the saved hash. On the web,
+pass the verified bytes as `body`. To stay under the native 4 MiB request limit, `writeFile` those
+bytes to a temporary path outside `picked/` unique across tabs and attempts. `exactBodyFrom` sends
+the **whole file**. Remove it after the request settles. Use fresh headers for each PUT.
 
 A specific `accept` list is limited to media types and types in the app's
 `file_handlers`. The live Linux picker is unavailable;
