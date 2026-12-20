@@ -230,7 +230,9 @@ test('the publisher follows exact2-release and resumes skipped commits after fai
     record('merge', '-qm', 'old tip', 'replacement');
     await poll();
     git(repo, 'switch', '-q', 'replacement');
-    const replacement = commit('replacement');
+    const next = commit('next');
+    record('merge', '-qm', 'replacement', 'exact2-release');
+    const replacement = git(repo, 'rev-parse', 'HEAD');
     git(repo, 'branch', '-f', 'exact2-release', replacement);
     writeFileSync(resolve(tree, 'unfinished'), 'keep');
     await assert.rejects(poll(), /clean producer checkout/);
@@ -240,6 +242,7 @@ test('the publisher follows exact2-release and resumes skipped commits after fai
     await assert.rejects(poll(), /detached worktree/);
     git(tree, 'switch', '--detach', 'HEAD');
     assert.deepEqual(await poll(), { commit: replacement });
+    assert.deepEqual(await poll(), { commit: next });
     assert.deepEqual(await poll(), { commit: promoted });
     assert.equal(await poll(), null);
     assert.equal(git(repo, 'rev-parse', '--abbrev-ref', 'HEAD'), 'replacement');
