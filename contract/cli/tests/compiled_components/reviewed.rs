@@ -492,7 +492,7 @@ component Meter(label: string, active: bool):
     saved = vp.width
   view:
     button appearance="none" press=save:
-      text `${saved}` testId=label
+      text `${saved}` testId=label role="status"
 "#;
         let (compiled, _) = accepted(source);
         assert_eq!(compiled.component_def_frames.len(), 1);

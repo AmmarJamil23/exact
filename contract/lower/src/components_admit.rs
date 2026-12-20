@@ -59,11 +59,12 @@ const PLACED_ATTRS: &[&str] = &[
 /// [`crate::sharing::MAX_SHARED_DEPTH`] deep.
 const DERIVE_DEPTH: usize = 64 - crate::sharing::MAX_SHARED_DEPTH - 1;
 
-/// Whether an attribute's lowering reads its place, or binds an event.
+pub(super) fn placement_sensitive(a: &Attr) -> bool {
+    PLACED_ATTRS.contains(&a.name.as_str()) || a.name.starts_with("navigation")
+}
+
 fn placed(a: &Attr) -> bool {
-    PLACED_ATTRS.contains(&a.name.as_str())
-        || a.name.starts_with("navigation")
-        || contract_analyze::is_handler(&a.name, &a.value)
+    placement_sensitive(a) || contract_analyze::is_handler(&a.name, &a.value)
 }
 
 /// Whether a declaration's own view can be lowered once, away from its uses. `classes`:
@@ -123,6 +124,7 @@ struct SharedInputs<'a> {
     styles: StyleRows<'a>,
     tint_props: BTreeSet<&'a str>,
     hidden_prop: bool,
+    may_contain_button: bool,
 }
 
 fn shared_inputs<'a>(
@@ -155,8 +157,10 @@ fn shared_inputs<'a>(
             ..
         } = node
         else {
+            inputs.may_contain_button |= matches!(node, Node::Use { .. });
             continue;
         };
+        inputs.may_contain_button |= tag == "button";
         let reads_input = |value: &Expr| value.walk().any(|e| matches!(e, Expr::Ident(..)));
         if positional.first().is_some_and(|value| {
             tags::tag(tag)
@@ -446,25 +450,19 @@ fn derive_depth(c: &Component) -> usize {
     depth.into_iter().max().unwrap_or(0).max(1)
 }
 
-/// Whether an element's `class=` or own attributes set `name` to literal `value`.
-fn attr_is_literal(
-    attrs: &[Attr],
-    styles: &BTreeMap<&str, &[Attr]>,
-    name: &str,
-    expected: &str,
-) -> bool {
-    if let Some(a) = attrs.iter().rev().find(|a| a.name == name) {
-        return matches!(&a.value, Expr::Str(s, _) if s == expected);
-    }
-    let Some(Expr::Ident(class_name, _)) =
-        attrs.iter().find(|a| a.name == "class").map(|a| &a.value)
-    else {
-        return false;
+/// An explicit style beats a class, even when its value is computed.
+fn explicitly_none(attrs: &[Attr], styles: &BTreeMap<&str, &[Attr]>, name: &str) -> bool {
+    let own = attrs.iter().rev().find(|a| a.name == name);
+    let inherited = || {
+        let class = attrs.iter().find(|a| a.name == "class")?;
+        let Expr::Ident(id, _) = &class.value else {
+            return None;
+        };
+        let attrs = styles.get(id.as_str())?;
+        attrs.iter().rev().find(|a| a.name == name)
     };
-    styles
-        .get(class_name.as_str())
-        .and_then(|rows| rows.iter().rev().find(|a| a.name == name))
-        .is_some_and(|a| matches!(&a.value, Expr::Str(s, _) if s == expected))
+    own.or_else(inherited)
+        .is_some_and(|a| matches!(&a.value, Expr::Str(s, _) if s == "none"))
 }
 
 /// Each retained use site's context in an expanded view: `Some(ContextKey)` when its
@@ -473,53 +471,45 @@ fn attr_is_literal(
 fn use_contexts<'a>(
     view: &'a [Node],
     styles: &BTreeMap<&str, &[Attr]>,
+    buttons: &BTreeSet<&str>,
     allow_with_style: bool,
     svg_tint_props: &BTreeMap<String, BTreeSet<String>>,
 ) -> BTreeMap<&'a str, Vec<(Span, Option<ContextKey>, Option<&'static str>)>> {
     let scoped = |v: &Expr| matches!(v, Expr::Str(r, _) if r == "alertdialog");
-    let mut out = BTreeMap::<&'a str, Vec<(Span, Option<ContextKey>, Option<&'static str>)>>::new();
-    // (node, nearest element plain, nearest element popover, under a11y-merge, bad ancestor)
+    let mut out = BTreeMap::<_, Vec<_>>::new();
+    // A frame can contain a button whose native appearance depends on a bare
+    // button ancestor or a menu row. A leaf without a button can still share its body.
     let mut stack: Vec<_> = (view.iter().rev())
-        .map(|n| (n, false, false, false, false))
+        .map(|n| (n, (false, false, false, false, false)))
         .collect();
-    while let Some((n, plain, pop, merged, bad)) = stack.pop() {
-        let (plain, pop, merged, bad) = match n {
+    while let Some((n, context)) = stack.pop() {
+        let (plain, pop, merged, bad, nested) = context;
+        let child = match n {
             Node::Use {
-                name,
-                args,
-                children,
-                span,
+                name, args, span, ..
             } => {
-                let tint_ok =
-                    crate::components_svg_tint::use_tint_proved(name, args, svg_tint_props);
-                let (context, bad_kind) = if !tint_ok {
-                    (None, Some("unproved_tint"))
-                } else if plain && !bad {
-                    (
-                        Some(ContextKey {
-                            popover_child: pop,
-                            a11y_merged: merged,
-                        }),
-                        None,
-                    )
+                let tint = crate::components_svg_tint::use_tint_proved(name, args, svg_tint_props);
+                let reason = if !tint {
+                    Some("unproved_tint")
+                } else if !plain || bad || (nested && buttons.contains(name.as_str())) {
+                    Some("tainted")
                 } else {
-                    (None, Some("tainted"))
+                    None
                 };
+                let site = reason.is_none().then_some(ContextKey {
+                    popover_child: pop,
+                    a11y_merged: merged,
+                });
                 out.entry(name.as_str())
                     .or_default()
-                    .push((*span, context, bad_kind));
-                // Also inspect uses inside slot fill children.
-                if !children.is_empty() {
-                    stack.extend(children.iter().rev().map(|c| (c, plain, pop, merged, bad)));
-                }
-                continue;
+                    .push((*span, site, reason));
+                context
             }
-            Node::WithStyle { .. } => (plain, pop, merged, bad || !allow_with_style),
+            Node::WithStyle { .. } => (plain, pop, merged, bad || !allow_with_style, nested),
             Node::Element { tag, attrs, .. } => {
-                let bad_button =
-                    tag == "button" && !attr_is_literal(attrs, styles, "appearance", "none");
-                let bad_list =
-                    tag == "list" && !attr_is_literal(attrs, styles, "listStyle", "none");
+                let popover = contract_syntax::inline::is_popover(attrs);
+                let bad_button = tag == "button" && !explicitly_none(attrs, styles, "appearance");
+                let bad_list = tag == "list" && !explicitly_none(attrs, styles, "listStyle");
                 let a11y_merge = attrs
                     .iter()
                     .any(|a| a.name == "a11y-merge" && matches!(a.value, Expr::Bool(true, _)));
@@ -528,19 +518,20 @@ fn use_contexts<'a>(
                     .any(|a| a.name == "a11y-merge" && !matches!(a.value, Expr::Bool(..)));
                 (
                     PLAIN.contains(&tag.as_str()) && !bad_button,
-                    contract_syntax::inline::is_popover(attrs),
+                    popover,
                     merged || a11y_merge,
                     bad || BAD_TAGS.contains(&tag.as_str())
                         || bad_button
                         || bad_list
                         || bad_a11y_merge
                         || attrs.iter().any(|a| a.name == "role" && scoped(&a.value)),
+                    nested || popover || tag == "button",
                 )
             }
-            _ => (plain, pop, merged, bad),
+            _ => context,
         };
         for kids in n.child_lists().into_iter().rev() {
-            stack.extend(kids.iter().rev().map(|c| (c, plain, pop, merged, bad)));
+            stack.extend(kids.iter().rev().map(|c| (c, child)));
         }
     }
     out
@@ -641,6 +632,7 @@ pub(crate) fn prepare_with_expanded_tier(
     };
     let mut keep = BTreeSet::new();
     let mut no_label_template = BTreeSet::new();
+    let mut buttons = BTreeSet::new();
     let mut candidates = BTreeMap::new();
     let mut svg_tint_props: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (ci, c) in file.components.iter().enumerate().skip(1) {
@@ -667,13 +659,7 @@ pub(crate) fn prepare_with_expanded_tier(
             .resources
             .iter()
             .all(contract_syntax::inline::reads_device)
-            && c.mutations.is_empty()
-            && c.tasks.is_empty()
-            && c.sequences.is_empty()
-            && c.tools.is_empty()
-            && c.provides.is_empty()
-            && c.params.list.is_empty()
-            && c.anatomy.is_empty();
+            && crate::components_frames::local_declarations(c);
         let stateless = c.states.is_empty() && c.actions.is_empty();
         let typed = (ct.props.iter())
             .all(|t| !matches!(t, contract_types::Ty::Action(_)) && t.is_complete())
@@ -703,6 +689,9 @@ pub(crate) fn prepare_with_expanded_tier(
                 keep.insert(c.name.clone());
                 if framed || inputs.hidden_prop {
                     no_label_template.insert(c.name.as_str());
+                }
+                if framed && inputs.may_contain_button {
+                    buttons.insert(c.name.as_str());
                 }
                 if !inputs.tint_props.is_empty() {
                     svg_tint_props.insert(
@@ -786,22 +775,19 @@ pub(crate) fn prepare_with_expanded_tier(
             capture_callers,
         );
         // Collect use contexts from the expanded root AND from kept component bodies (for nested DAG uses).
-        let mut contexts = use_contexts(&ex.root.view, &style_map, allow_frames, &svg_tint_props);
+        let collect =
+            |view| use_contexts(view, &style_map, &buttons, allow_frames, &svg_tint_props);
+        let mut contexts = collect(&ex.root.view);
         let mut body_called: BTreeSet<&str> = BTreeSet::new();
         let mut body_sites = Vec::new();
-        if allow_frames {
-            for c in called.iter().skip(1) {
-                if keep.contains(&c.name) {
-                    let body_ctxs = use_contexts(&c.view, &style_map, true, &svg_tint_props);
-                    for (name, list) in body_ctxs {
-                        body_called.insert(name);
-                        for &(sp, ctx, _) in &list {
-                            body_sites.push((name, sp, ctx, c.name.as_str()));
-                        }
-                        let own = contexts.entry(name).or_default();
-                        own.extend(list);
-                    }
+        let retained = |c: &&Component| allow_frames && keep.contains(&c.name);
+        for c in called.iter().skip(1).filter(retained) {
+            for (name, list) in collect(&c.view) {
+                body_called.insert(name);
+                for &(sp, ctx, _) in &list {
+                    body_sites.push((name, sp, ctx, c.name.as_str()));
                 }
+                contexts.entry(name).or_default().extend(list);
             }
         }
         let mut next_keep = BTreeSet::new();
