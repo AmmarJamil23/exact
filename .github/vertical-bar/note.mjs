@@ -44,31 +44,51 @@ async function visit(udid, appId, out) {
   const flag = '--display=' + cover.display;
   const shot = name => sim([...io('screenshot'), flag, out + '/' + name + '.png']);
 
-  const touches = await openTouches({ udid, appId });
-  let stop, tree;
-  try {
-    sim(['terminate', udid, appId], false);
-    const movie = out + '/launch.mp4';
+  async function launch(name, exercise) {
+    const movie = out + '/' + name + '.mp4';
     const p = spawn('xcrun', ['simctl', ...io('recordVideo'), flag, movie], { stdio: 'inherit', timeout: 180000 });
     const end = once(p, 'close');
-    stop = async () => {
+    try {
+      await once(p, 'spawn');
+      await sleep(1000);
+      assert.equal(p.exitCode, null);
+      sim(['launch', udid, appId]);
+      shot(name + '-first');
+      await sleep(2000);
+      shot(name + '-before-tree');
+      await exercise();
+      closed();
+    } catch (e) {
+      log({ name, error: String(e) });
+      shot(name + '-failure');
+      throw e;
+    } finally {
       p.kill('SIGINT');
-      log({ finished: await end });
+      log({ name, finished: await end });
+      sim(['terminate', udid, appId], false);
       assert(statSync(movie).size > 0);
-    };
-    await once(p, 'spawn');
-    await sleep(1000);
-    assert.equal(p.exitCode, null);
-    sim(['launch', udid, appId]);
-    shot('first');
+    }
+  }
+
+  // Film the first mount before starting XCTest or querying the app.
+  await launch('untouched', async () => {
     await sleep(2000);
-    shot('before-tree');
-    const screens = await touches.ask({ op: 'screen' });
-    log({ screens });
-    assert.equal(screens.orientation, "portrait");
-    const candidates = screens.displays.filter(([w, h]) => w * cover.height === h * cover.width && Number.isInteger(cover.width / w));
-    assert.equal(candidates.length, 1);
-    const [display] = candidates;
+    shot('untouched');
+  });
+
+  const touches = await openTouches({ udid, appId });
+  try {
+    sim(['terminate', udid, appId], false);
+    let tree;
+    let display;
+    async function activeScreen() {
+      const screens = await touches.ask({ op: 'screen' });
+      log({ screens });
+      assert.equal(screens.orientation, "portrait");
+      const candidates = screens.displays.filter(([w, h]) => w * cover.height === h * cover.width && Number.isInteger(cover.width / w));
+      assert.equal(candidates.length, 1);
+      [display] = candidates;
+    }
     async function see(name, label) {
       for (const until = Date.now() + 12000; ; await sleep(200)) {
         try {
@@ -87,19 +107,26 @@ async function visit(udid, appId, out) {
       log({ point, result });
       assert(result.injected && !result.error);
     }
-    await see('before-menu', 'Add note');
-    assert.deepEqual(tree.frame, [0, 0, ...display]);
-    await see('initial', '2 unread notes');
-    await tap(await see('more', 'More'));
-    await tap(await see('menu', 'Mark all read'));
-    await see('marked', '0 unread notes');
-    await sleep(1000);
-    await tap(await see('after-menu', 'Add note'));
-    await see('added', '1 unread note');
-    closed();
-  } catch (e) { log({ error: String(e), last: tree }); shot('failure'); throw e; }
-  finally {
-    try { await stop?.(); } finally { sim(['terminate', udid, appId], false); await touches.close(); }
+    await launch('menu', async () => {
+      await activeScreen();
+      await see('before-menu', 'Add note');
+      assert.deepEqual(tree.frame, [0, 0, ...display]);
+      await see('initial', '2 unread notes');
+      await tap(await see('more', 'More'));
+      await tap(await see('menu', 'Mark all read'));
+      await see('marked', '0 unread notes');
+      await sleep(1000);
+      await tap(await see('after-menu', 'Add note'));
+      await see('added', '1 unread note');
+    });
+    await launch('add', async () => {
+      await activeScreen();
+      await see('before-add', '2 unread notes');
+      await tap(await see('direct', 'Add note'));
+      await see('three', '3 unread notes');
+    });
+  } finally {
+    await touches.close();
   }
 }
 

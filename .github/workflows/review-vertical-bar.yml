@@ -1,5 +1,5 @@
 # One-off test for #4520. Keep the workflow and sample app out of the merge.
-name: Build both first-note apps with the automatic bar
+name: Tap Add note on four cold installs
 
 on:
   push:
@@ -13,24 +13,16 @@ defaults:
     shell: bash
 env:
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-  CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_DEV_DEBUG: '0'
-  CARGO_BUILD_JOBS: '2'
-  RAYON_NUM_THREADS: '2'
 
 jobs:
-  build:
+  visit:
+    permissions:
+      actions: read
     if: github.repository == 'expo/exact'
     runs-on: xcode-27
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        product: [base, fix]
+    timeout-minutes: 60
     steps:
-      - &driver
-        name: Read the sample app and driver
+      - name: Read the sample app and driver
         run: |
           mkdir "$RUNNER_TEMP/results"
           git clone --quiet --no-checkout --single-branch --filter=blob:none --no-tags \
@@ -39,26 +31,50 @@ jobs:
           git checkout --quiet --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           cp -R .github/vertical-bar "$RUNNER_TEMP/driver"
-          cp .github/first-row/{bundle.py,native-tools.sh} "$RUNNER_TEMP/driver/"
+          cp .github/first-row/bundle.py "$RUNNER_TEMP/driver/"
           cp .github/first-row/inputs/app.ts "$RUNNER_TEMP/driver/"
           git log -1 --format='%H %T %s' >"$RUNNER_TEMP/results/driver.txt"
-      - &bun
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: 1.4.2
           no-cache: true
-      - name: Build the automatic case
-        id: auto
+      - name: Get the exact signed apps
         env:
-          PRODUCT: ${{ matrix.product }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           cd "$RUNNER_TEMP"
-          python3 driver/watch.py "results/$PRODUCT-automatic/resources.jsonl" bash "$RUNNER_TEMP/driver/check.sh" build "$PRODUCT" automatic
-      - name: Save compiled-${{ matrix.product }}-automatic
-        if: ${{ !cancelled() && steps.auto.outcome != 'skipped' }}
+          cp driver/artifacts.tsv results/
+          while read -r tag id sha; do
+            gh api "repos/expo/exact/actions/artifacts/$id/zip" >"$tag.zip"
+            echo "$sha  $tag.zip" | shasum -a256 -c
+          done <driver/artifacts.tsv
+      - name: Try both bar preferences on a closed, upright Duo
+        run: |
+          driver="$RUNNER_TEMP/driver"
+          read -r _ pin tree < <(grep '^base ' "$driver/pins")
+          git fetch -q origin 4c1e4a8a7f3e2f9cd467ee4fb16bb75d01233652 "$pin"
+          git checkout --quiet --detach "$pin"
+          test "$(git rev-parse HEAD)" = "$pin"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$tree"
+          test -z "$(git status --porcelain)"
+          test "$(bun --version)" = 1.4.2
+          bun install --frozen-lockfile
+          { git log -1 --format='%H %T'; sw_vers; xcodebuild -version; } >"$RUNNER_TEMP/results/host.txt"
+          export EXACT="$PWD" EXACT_FEEDBACK=0
+          errors=0
+          for tag in base-disabled fix-disabled fix-automatic base-automatic; do
+            rc=0
+            bash "$driver/check.sh" "${tag%-*}" "${tag#*-}" || rc=$?
+            echo "$tag $rc" >>"$RUNNER_TEMP/results/outcomes.txt"
+            errors=$((errors + (rc != 0)))
+          done
+          test -z "$(git status --porcelain)"
+          test "$errors" -eq 0
+      - name: Keep the films, trees and installed file lists
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: compiled-${{ matrix.product }}-automatic
-          path: ${{ runner.temp }}/results/${{ matrix.product }}-automatic
-          if-no-files-found: error
+          name: add-note
+          path: ${{ runner.temp }}/results
           retention-days: 3
+          if-no-files-found: error
