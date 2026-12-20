@@ -12,7 +12,7 @@ use crate::{err, Shapes, Ty, TypeError};
 use contract_syntax::ast::vnext::{
     DataDecl, RefinementKind, RefinementTarget, ScalarRefinement, StaticDataFormat,
 };
-use contract_syntax::{File, IdCarrier, Span};
+use contract_syntax::{Expr, File, IdCarrier, Span};
 use exact_plan::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,20 +34,19 @@ enum JsonVal {
 
 /// Parse, validate, and register all `data` declarations on `shapes`.
 pub(crate) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError> {
-    let decls = file.data_decls();
-    if decls.is_empty() {
+    let Some(vn) = file.vnext().filter(|vn| !vn.data_decls.is_empty()) else {
         return Ok(());
-    }
-    let refinements = file
-        .names
-        .vnext()
-        .map(|v| v.refinements.as_slice())
-        .unwrap_or(&[]);
+    };
+    let defaults = vn
+        .field_defaults
+        .iter()
+        .map(|((shape, field), value)| ((shape.as_str(), field.as_str()), value))
+        .collect();
 
     // Index shape-field refinements and top-level data refinements.
     let mut field_refinements: BTreeMap<(&str, &str), &ScalarRefinement> = BTreeMap::new();
     let mut data_refinements: BTreeMap<&str, &ScalarRefinement> = BTreeMap::new();
-    for r in refinements {
+    for r in &vn.refinements {
         match &r.target {
             RefinementTarget::ShapeField { shape, field } => {
                 field_refinements.insert((shape.as_str(), field.as_str()), r);
@@ -59,8 +58,14 @@ pub(crate) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
         }
     }
 
-    for decl in decls {
-        validate_one(decl, shapes, &field_refinements, &data_refinements)?;
+    for decl in &vn.data_decls {
+        validate_one(
+            decl,
+            shapes,
+            &defaults,
+            &field_refinements,
+            data_refinements.get(decl.name.as_str()).copied(),
+        )?;
     }
     Ok(())
 }
@@ -68,8 +73,9 @@ pub(crate) fn declare(file: &File, shapes: &mut Shapes) -> Result<(), TypeError>
 fn validate_one(
     decl: &DataDecl,
     shapes: &mut Shapes,
+    defaults: &BTreeMap<(&str, &str), &Expr>,
     field_refinements: &BTreeMap<(&str, &str), &ScalarRefinement>,
-    data_refinements: &BTreeMap<&str, &ScalarRefinement>,
+    refinement: Option<&ScalarRefinement>,
 ) -> Result<(), TypeError> {
     if shapes.declared.contains(&decl.name)
         || shapes.map.contains_key(&decl.name)
@@ -100,37 +106,37 @@ fn validate_one(
         );
     }
 
-    if let Some(expr) = &decl.inline_expr {
-        let display = format!("data {}", decl.name);
-        let mut eval = InlineEval {
-            shapes,
-            field_refinements,
-            display: &display,
-            nodes: 0,
-        };
-        let value = eval.eval(expr, &ty, "")?;
-        if let Some(r) = data_refinements.get(decl.name.as_str()) {
-            check_refinement_value(&value, &r.kind, "", &display, decl.span)?;
-        }
-        let bytes: std::sync::Arc<[u8]> = value.to_bytes().into();
-        shapes.static_data.insert(decl.name.clone(), (ty, bytes));
-        return Ok(());
-    }
-
-    let Some(loaded) = &decl.loaded else {
-        return err(
+    let label;
+    let display = if let Some(loaded) = &decl.loaded {
+        loaded.display_path.as_str()
+    } else {
+        label = format!("data {}", decl.name);
+        &label
+    };
+    let mut validator = Validator {
+        shapes,
+        defaults,
+        field_refinements,
+        display,
+        span: decl.span,
+        nodes: 0,
+    };
+    let input = decl.loaded.as_ref().map(|f| (f.format, f.text.as_ref()));
+    let value = match (&decl.inline_expr, input) {
+        (Some(expr), _) => validator.eval(expr, &ty, "")?,
+        (None, None) => return err(
             "data-unresolved-path",
             format!(
                 "`data {} from \"{}\"` has no loaded file contents: compile by file path (`compile_path`)",
                 decl.name, decl.path
             ),
             decl.path_span,
-        );
-    };
-
-    let display = &loaded.display_path;
-    let value = match loaded.format {
-        StaticDataFormat::Text => {
+        ),
+        (_, Some((StaticDataFormat::Json, text))) => {
+            let parsed = JsonParser::new(text, display, decl.path_span).parse_root()?;
+            validator.validate(&parsed, &ty, "")?
+        }
+        (_, Some((StaticDataFormat::Text, text))) => {
             if !matches!(ty, Ty::String) {
                 return err(
                     "data-text-type",
@@ -141,7 +147,7 @@ fn validate_one(
                     decl.ty.span(),
                 );
             }
-            if loaded.text.len() > MAX_STRING_BYTES {
+            if text.len() > MAX_STRING_BYTES {
                 return err(
                     "data-file-too-large",
                     format!(
@@ -151,30 +157,12 @@ fn validate_one(
                     decl.path_span,
                 );
             }
-            let val = Value::str(&loaded.text);
-            if let Some(r) = data_refinements.get(decl.name.as_str()) {
-                check_refinement_value(&val, &r.kind, "", display, decl.span)?;
-            }
-            val
-        }
-        StaticDataFormat::Json => {
-            let mut parser = JsonParser::new(&loaded.text, display, decl.path_span);
-            let parsed = parser.parse_root()?;
-            let mut validator = Validator {
-                shapes,
-                field_refinements,
-                display,
-                span: decl.span,
-                nodes: 0,
-            };
-            let val = validator.validate(&parsed, &ty, "")?;
-            if let Some(r) = data_refinements.get(decl.name.as_str()) {
-                check_refinement_value(&val, &r.kind, "", display, decl.span)?;
-            }
-            val
+            Value::str(text)
         }
     };
-
+    if let Some(r) = refinement {
+        check_refinement_value(&value, &r.kind, "", display, decl.span)?;
+    }
     let bytes: std::sync::Arc<[u8]> = value.to_bytes().into();
     shapes.static_data.insert(decl.name.clone(), (ty, bytes));
     Ok(())
@@ -188,16 +176,22 @@ fn has_nested_option(ty: &Ty) -> bool {
     }
 }
 
+enum Input<'a> {
+    Json(&'a JsonVal),
+    Inline(&'a Expr),
+}
+
 struct Validator<'a> {
     shapes: &'a Shapes,
+    defaults: &'a BTreeMap<(&'a str, &'a str), &'a Expr>,
     field_refinements: &'a BTreeMap<(&'a str, &'a str), &'a ScalarRefinement>,
     display: &'a str,
     span: Span,
     nodes: usize,
 }
 
-impl<'a> Validator<'a> {
-    fn bump(&mut self, ptr: &str) -> Result<(), TypeError> {
+impl Validator<'_> {
+    fn bump(&mut self, span: Span, ptr: &str) -> Result<(), TypeError> {
         self.nodes += 1;
         if self.nodes > MAX_VALUE_NODES {
             return err(
@@ -207,14 +201,14 @@ impl<'a> Validator<'a> {
                     self.display,
                     shown_ptr(ptr)
                 ),
-                self.span,
+                span,
             );
         }
         Ok(())
     }
 
     fn validate(&mut self, json: &JsonVal, ty: &Ty, ptr: &str) -> Result<Value, TypeError> {
-        self.bump(ptr)?;
+        self.bump(self.span, ptr)?;
         match ty {
             Ty::Number => match json {
                 JsonVal::Num(n) if n.is_finite() => Ok(Value::Number(*n)),
@@ -348,6 +342,20 @@ impl<'a> Validator<'a> {
         let JsonVal::Obj(entries) = json else {
             return self.mismatch(ptr, &format!("object (`shape {shape_name}`)"), json);
         };
+        let span = self.span;
+        let inputs = entries
+            .iter()
+            .map(|(k, v)| Ok((k.as_str(), Input::Json(v), span)));
+        self.record(shape_name, ptr, span, inputs)
+    }
+
+    fn record<'a>(
+        &mut self,
+        shape_name: &str,
+        ptr: &str,
+        span: Span,
+        inputs: impl Iterator<Item = Result<(&'a str, Input<'a>, Span), TypeError>>,
+    ) -> Result<Value, TypeError> {
         let Some(fields) = self.shapes.map.get(shape_name) else {
             return err(
                 "data-unsupported-type",
@@ -356,47 +364,57 @@ impl<'a> Validator<'a> {
                     self.display,
                     shown_ptr(ptr)
                 ),
-                self.span,
+                span,
             );
         };
-        let mut by_key: BTreeMap<&str, &JsonVal> = BTreeMap::new();
-        for (k, v) in entries {
+        let mut by_key = BTreeMap::new();
+        for input in inputs {
+            let (k, value, at) = input?;
             if !fields.iter().any(|(fname, _)| fname == k) {
                 let child_ptr = append_ptr(ptr, k);
                 return err(
                     "data-unknown-field",
                     format!(
-                        "`{}` at `{}`: unknown field `{k}` on `shape {shape_name}`",
-                        self.display,
-                        shown_ptr(&child_ptr)
+                        "`{}` at `{child_ptr}`: unknown field `{k}` on `shape {shape_name}`",
+                        self.display
                     ),
-                    self.span,
+                    at,
                 );
             }
-            by_key.insert(k.as_str(), v);
+            if by_key.insert(k, value).is_some() {
+                let child_ptr = append_ptr(ptr, k);
+                return err(
+                    "data-duplicate-key",
+                    format!(
+                        "`{}` at `{child_ptr}`: duplicate field `{k}` on `shape {shape_name}`",
+                        self.display
+                    ),
+                    at,
+                );
+            }
         }
         let mut out = Vec::with_capacity(fields.len());
         for (fname, fty) in fields {
+            let key = (shape_name, fname.as_str());
             let child_ptr = append_ptr(ptr, fname);
-            let val = match by_key.get(fname.as_str()) {
-                Some(jval) => self.validate(jval, fty, &child_ptr)?,
-                None => match fty {
-                    Ty::Option(_) => Value::Option(None),
-                    _ => {
-                        return err(
-                            "data-missing-field",
-                            format!(
-                                "`{}` at `{}`: missing required field `{fname}` (`{fty}`) on `shape {shape_name}`",
-                                self.display,
-                                shown_ptr(&child_ptr)
-                            ),
-                            self.span,
-                        );
-                    }
-                },
+            let input = by_key
+                .remove(fname.as_str())
+                .or_else(|| self.defaults.get(&key).map(|expr| Input::Inline(expr)));
+            let (val, at) = match input {
+                Some(Input::Json(v)) => (self.validate(v, fty, &child_ptr)?, span),
+                Some(Input::Inline(v)) => (self.eval(v, fty, &child_ptr)?, v.span()),
+                None if matches!(fty, Ty::Option(_)) => (Value::NONE, span),
+                None => return err(
+                    "data-missing-field",
+                    format!(
+                        "`{}` at `{child_ptr}`: missing required field `{fname}` (`{fty}`) on `shape {shape_name}`",
+                        self.display
+                    ),
+                    span,
+                ),
             };
-            if let Some(r) = self.field_refinements.get(&(shape_name, fname.as_str())) {
-                check_refinement_value(&val, &r.kind, &child_ptr, self.display, self.span)?;
+            if let Some(r) = self.field_refinements.get(&key) {
+                check_refinement_value(&val, &r.kind, &child_ptr, self.display, at)?;
             }
             out.push(val);
         }
@@ -1084,37 +1102,9 @@ impl<'a> JsonParser<'a> {
 }
 
 /// Compile-time pure constant evaluator for inline `data NAME: T = expr` (`LLP 1254.001` D1).
-struct InlineEval<'a> {
-    shapes: &'a Shapes,
-    field_refinements: &'a BTreeMap<(&'a str, &'a str), &'a ScalarRefinement>,
-    display: &'a str,
-    nodes: usize,
-}
-
-impl<'a> InlineEval<'a> {
-    fn bump(&mut self, span: Span, ptr: &str) -> Result<(), TypeError> {
-        self.nodes += 1;
-        if self.nodes > MAX_VALUE_NODES {
-            return err(
-                "data-too-large",
-                format!(
-                    "`{}` at `{}`: static data exceeds the maximum node count ({MAX_VALUE_NODES})",
-                    self.display,
-                    shown_ptr(ptr)
-                ),
-                span,
-            );
-        }
-        Ok(())
-    }
-
-    fn eval(
-        &mut self,
-        expr: &contract_syntax::Expr,
-        ty: &Ty,
-        ptr: &str,
-    ) -> Result<Value, TypeError> {
-        use contract_syntax::{Expr, UnOp};
+impl Validator<'_> {
+    fn eval(&mut self, expr: &Expr, ty: &Ty, ptr: &str) -> Result<Value, TypeError> {
+        use contract_syntax::UnOp;
         self.bump(expr.span(), ptr)?;
 
         if let Expr::Ident(name, span) = expr {
@@ -1300,12 +1290,12 @@ impl<'a> InlineEval<'a> {
 
     fn eval_list(
         &mut self,
-        expr: &contract_syntax::Expr,
+        expr: &Expr,
         elem: &Ty,
         max: Option<u32>,
         ptr: &str,
     ) -> Result<Value, TypeError> {
-        let contract_syntax::Expr::List(items, span) = expr else {
+        let Expr::List(items, span) = expr else {
             return err(
                 "data-const-expr",
                 format!(
@@ -1340,11 +1330,11 @@ impl<'a> InlineEval<'a> {
 
     fn eval_record(
         &mut self,
-        expr: &contract_syntax::Expr,
+        expr: &Expr,
         shape_name: &str,
         ptr: &str,
     ) -> Result<Value, TypeError> {
-        let contract_syntax::Expr::Call(shape, args, span) = expr else {
+        let Expr::Call(shape, args, span) = expr else {
             return err(
                 "data-const-expr",
                 format!(
@@ -1366,81 +1356,18 @@ impl<'a> InlineEval<'a> {
                 *span,
             );
         }
-        let Some(fields) = self.shapes.map.get(shape_name) else {
-            return err(
-                "data-unsupported-type",
+        let display = self.display;
+        self.record(shape_name, ptr, *span, args.iter().map(|arg| match arg {
+            Expr::NamedArg(k, v, at) => Ok((k.as_str(), Input::Inline(v), *at)),
+            _ => err(
+                "data-const-expr",
                 format!(
-                    "`{}` at `{}`: unknown shape `{shape_name}`",
-                    self.display,
+                    "`{display}` at `{}`: record literal `{shape_name}(...)` in `data` requires named field arguments",
                     shown_ptr(ptr)
                 ),
-                *span,
-            );
-        };
-        let mut by_key: BTreeMap<&str, &contract_syntax::Expr> = BTreeMap::new();
-        for arg in args {
-            let contract_syntax::Expr::NamedArg(k, v, arg_span) = arg else {
-                return err(
-                    "data-const-expr",
-                    format!(
-                        "`{}` at `{}`: record literal `{shape_name}(...)` in `data` requires named field arguments",
-                        self.display,
-                        shown_ptr(ptr)
-                    ),
-                    arg.span(),
-                );
-            };
-            if !fields.iter().any(|(fname, _)| fname == k) {
-                let child_ptr = append_ptr(ptr, k);
-                return err(
-                    "data-unknown-field",
-                    format!(
-                        "`{}` at `{}`: unknown field `{k}` on `shape {shape_name}`",
-                        self.display,
-                        shown_ptr(&child_ptr)
-                    ),
-                    *arg_span,
-                );
-            }
-            if by_key.insert(k.as_str(), v.as_ref()).is_some() {
-                let child_ptr = append_ptr(ptr, k);
-                return err(
-                    "data-duplicate-key",
-                    format!(
-                        "`{}` at `{}`: duplicate field `{k}` on `shape {shape_name}`",
-                        self.display,
-                        shown_ptr(&child_ptr)
-                    ),
-                    *arg_span,
-                );
-            }
-        }
-        let mut out = Vec::with_capacity(fields.len());
-        for (fname, fty) in fields {
-            let child_ptr = append_ptr(ptr, fname);
-            let val = match by_key.get(fname.as_str()) {
-                Some(fexpr) => self.eval(fexpr, fty, &child_ptr)?,
-                None => match fty {
-                    Ty::Option(_) => Value::Option(None),
-                    _ => {
-                        return err(
-                            "data-missing-field",
-                            format!(
-                                "`{}` at `{}`: missing required field `{fname}` (`{fty}`) on `shape {shape_name}`",
-                                self.display,
-                                shown_ptr(&child_ptr)
-                            ),
-                            *span,
-                        );
-                    }
-                },
-            };
-            if let Some(r) = self.field_refinements.get(&(shape_name, fname.as_str())) {
-                check_refinement_value(&val, &r.kind, &child_ptr, self.display, *span)?;
-            }
-            out.push(val);
-        }
-        Ok(Value::record(out))
+                arg.span(),
+            ),
+        }))
     }
 }
 
@@ -1451,5 +1378,46 @@ fn types_compatible(actual: &Ty, expected: &Ty) -> bool {
         (Ty::List(a), Ty::List(b)) => types_compatible(a, b),
         (Ty::Option(a), Ty::Option(b)) => types_compatible(a, b),
         _ => actual == expected,
+    }
+}
+
+#[test]
+fn static_json_uses_record_defaults_only_for_omitted_fields() {
+    use contract_syntax::{LoadedDataFile, StaticDataFormat};
+    let mut file = contract_syntax::parse(
+        r#"type Note = { pinned: bool = true, rank: number? = -1 }
+data inline: Note[] = [Note(), Note(pinned=false, rank=none)]
+data loaded: Note[] from "./notes.json"
+"#,
+    )
+    .unwrap();
+    file.names.vnext_mut().data_decls[1].loaded = Some(LoadedDataFile {
+        format: StaticDataFormat::Json,
+        display_path: "notes.json".into(),
+        text: r#"[{}, {"pinned":false, "rank":null}]"#.into(),
+    });
+    let data = crate::check_declarations(&file, None).unwrap().static_data;
+    assert_eq!(data["loaded"], data["inline"]);
+}
+
+#[test]
+fn static_data_points_at_the_invalid_default() {
+    use contract_syntax::{LoadedDataFile, StaticDataFormat};
+    for source in [r#"from "./notes.json""#, "= [Note()]"] {
+        let mut file = contract_syntax::parse(&format!(
+            "type Note = {{ n: number where 0..10 = 11 }}\ndata rows: Note[] {source}\n"
+        ))
+        .unwrap();
+        let decl = &mut file.names.vnext_mut().data_decls[0];
+        if decl.inline_expr.is_none() {
+            decl.loaded = Some(LoadedDataFile {
+                format: StaticDataFormat::Json,
+                display_path: "notes.json".into(),
+                text: "[{}]".into(),
+            });
+        }
+        let err = crate::check_declarations(&file, None).err().unwrap();
+        assert_eq!(err.id, "data-refinement-violated");
+        assert_eq!((err.span.line, err.span.col), (1, 39));
     }
 }

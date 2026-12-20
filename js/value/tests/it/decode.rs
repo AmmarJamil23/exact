@@ -350,6 +350,7 @@ fn shared_plan_type_dag_builds_each_type_row_once_and_shares_subshapes() {
                     collect_unique(inner, records, wrappers);
                 }
             }
+            Shape::Default(inner, _) => collect_unique(inner, records, wrappers),
             Shape::Number | Shape::Bool | Shape::String | Shape::Unit => {}
         }
     }
@@ -419,5 +420,82 @@ fn shared_plan_type_dag_builds_each_type_row_once_and_shares_subshapes() {
     assert!(
         err.contains("deeper than 64"),
         "expected depth limit refusal, got {err}"
+    );
+}
+
+#[test]
+fn shape_is_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Shape>();
+}
+
+#[test]
+fn omitted_defaulted_fields_fill_their_defaults_and_required_fields_still_refuse() {
+    use exact_js_value::DefaultValue;
+    let shape = Shape::record(vec![
+        ("title".into(), Shape::String),
+        (
+            "done".into(),
+            Shape::default(Shape::Bool, DefaultValue::from_value(&Value::Bool(false))),
+        ),
+        (
+            "count".into(),
+            Shape::default(
+                Shape::Number,
+                DefaultValue::from_value(&Value::Number(-1.0)),
+            ),
+        ),
+        (
+            "tags".into(),
+            Shape::default(
+                Shape::list(Shape::String),
+                DefaultValue::from_value(&Value::list(vec![])),
+            ),
+        ),
+        (
+            "note".into(),
+            Shape::default(
+                Shape::option(Shape::String),
+                DefaultValue::from_value(&Value::Option(None)),
+            ),
+        ),
+    ]);
+    let expected = Value::record(vec![
+        Value::str("x"),
+        Value::Bool(false),
+        Value::Number(-1.0),
+        Value::list(vec![]),
+        Value::Option(None),
+    ]);
+    let text = r#"{"title":"x"}"#;
+    assert_eq!(from_json_text(text, &shape).unwrap(), expected);
+    assert_eq!(
+        exact_js_value::from_json(&serde_json::json!({"title": "x"}), &shape).unwrap(),
+        expected
+    );
+    let partial = r#"{"title":"x","done":true,"tags":["a"]}"#;
+    assert_eq!(
+        from_json_text(partial, &shape).unwrap(),
+        Value::record(vec![
+            Value::str("x"),
+            Value::Bool(true),
+            Value::Number(-1.0),
+            Value::list(vec![Value::str("a")]),
+            Value::Option(None),
+        ])
+    );
+    let missing = from_json_text(r#"{"done":true}"#, &shape).unwrap_err();
+    assert!(missing.contains("field `title` is missing"), "{missing}");
+    let extra = from_json_text(r#"{"title":"x","bogus":1}"#, &shape).unwrap_err();
+    assert!(
+        extra.contains("field `bogus` is not in the shape"),
+        "{extra}"
+    );
+    let extra_tree =
+        exact_js_value::from_json(&serde_json::json!({"title": "x", "bogus": 1}), &shape)
+            .unwrap_err();
+    assert!(
+        extra_tree.contains("field `bogus` is not in the shape"),
+        "{extra_tree}"
     );
 }
