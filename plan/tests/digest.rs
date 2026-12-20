@@ -41,6 +41,10 @@ fn prose_edits_at_every_depth_preserve_the_generated_digest() {
         exact_plan::FORMAT_DIGEST
     );
     for (i, t) in value["tables"].as_array().unwrap().iter().enumerate() {
+        if cfg!(exact_literal_timers) && t["timer_extension"] == true {
+            assert_eq!(exact_plan::table_id::table_digest(i as u8), 0);
+            continue;
+        }
         assert_eq!(
             format_digest::table_digest(t, &value["opcodes"]),
             exact_plan::table_id::table_digest(i as u8),
@@ -62,7 +66,8 @@ fn format7_table_masks_partition_tables_and_optional_edits_preserve_core_digest(
             | table_id::FRAMES_MASK
             | table_id::PAGINATED_MASK
             | table_id::FAILURE_MASK
-            | table_id::TIMER_MASK,
+            | table_id::TIMER_MASK
+            | table_id::DEFAULT_MASK,
         table_id::ALL_MASK
     );
     assert_eq!(table_id::CORE_MASK & table_id::OPTIONAL_MASK, 0);
@@ -170,6 +175,60 @@ fn sheet_sizing_keeps_its_wire_id_without_a_timer_decoder() {
     let mut inspector = PlanBuilder::from_plan(plan);
     inspector.route_inspector(form);
     assert!(inspector.finish().is_err());
+}
+
+#[test]
+fn omitted_fields_use_a_separate_admitted_table() {
+    use exact_plan::{builder::PlanBuilder, table_id, FieldsId, Plan, PlanError, TypeKind, Value};
+    let mut builder = PlanBuilder::new(1, 1);
+    let number = builder.primitive(TypeKind::Number);
+    let text = builder.primitive(TypeKind::String);
+    builder.record_with_defaults(
+        "Item",
+        &[
+            ("title", text, None),
+            ("count", number, Some(&Value::Number(-2.5))),
+        ],
+    );
+    let mut plan = builder.finish().unwrap();
+    let bytes = plan.encode();
+    assert_eq!(table_id::FIELD_DEFAULTS, 64);
+    assert_eq!(
+        plan.populated_tables_mask() & table_id::OPTIONAL_MASK,
+        table_id::DEFAULT_MASK
+    );
+    assert!(matches!(
+        Plan::decode_admitted::<{ table_id::BASE_MASK }>(&bytes),
+        Err(PlanError::UnadmittedTable {
+            id: table_id::FIELD_DEFAULTS,
+            ..
+        })
+    ));
+    let read =
+        Plan::decode_admitted::<{ table_id::BASE_MASK | table_id::DEFAULT_MASK }>(&bytes).unwrap();
+    assert_eq!(read.encode(), bytes);
+    assert!(read.default_for_field(FieldsId(0)).is_none());
+    assert_eq!(
+        Value::from_bytes(read.default_for_field(FieldsId(1)).unwrap()).unwrap(),
+        Value::Number(-2.5)
+    );
+    assert_eq!(Plan::decode_schema(&bytes).unwrap().fields, read.fields);
+
+    let mut both = PlanBuilder::from_plan(read);
+    let home = both.route("home", "/", None, false, false);
+    let form = both.route("form", "/form", Some(home), false, false);
+    both.set_route_presentation(form, exact_plan::RoutePresentation::Sheet, "300 large");
+    both.route_sheet_options(form, "300", true, Some(false), Some(true));
+    both.route_sheet_size(form, true);
+    let both = both.finish().unwrap();
+    assert_eq!(Plan::decode(&both.encode()).unwrap(), both);
+
+    plan.field_defaults.push(plan.field_defaults[0].clone());
+    assert!(Plan::decode(&plan.encode()).is_err());
+    plan.field_defaults.pop();
+    plan.field_defaults[0].field = FieldsId(0);
+    assert!(Plan::decode(&plan.encode()).is_err());
+    assert!(Plan::decode_schema(&plan.encode()).is_err());
 }
 
 #[test]

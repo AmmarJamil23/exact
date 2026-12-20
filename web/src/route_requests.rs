@@ -490,6 +490,7 @@ pub(crate) struct Transport {
     pub mutations: bool,
     pub direct: bool,
     pub app_mutations: bool,
+    pub defaults: bool,
     pub modules: bool,
 }
 
@@ -704,18 +705,13 @@ pub(crate) fn wire_transport(
     normalized: bool,
     keep_headers: bool,
 ) -> Result<String, String> {
-    let factory = if transport.app_mutations {
-        "typeof source==='string'?{appSource:source,args}:sources[source](args)"
-    } else {
-        "sources[source](args)"
-    };
-    let module_factory;
-    let factory = if transport.modules {
-        module_factory = format!("Array.isArray(source)?{{module:source,args}}:{factory}");
-        &module_factory
-    } else {
-        factory
-    };
+    let mut factory = String::from("sources[source](args)");
+    if transport.app_mutations {
+        factory.insert_str(0, "typeof source==='string'?{appSource:source,args}:");
+    }
+    if transport.modules {
+        factory.insert_str(0, "Array.isArray(source)?{module:source,args}:");
+    }
     let prepare = if launch {
         format!("const requestFor=(source,args)=>{{const request={factory};if(launch)request[requestArgs]=args;return request;}};")
     } else if transport.direct {
@@ -779,20 +775,19 @@ pub(crate) fn wire_transport(
     } else {
         "const row=entry.mutation===undefined?resources[entry.resource]:mutations[entry.mutation],source=entry.mutation===undefined?row.source:sourceNames[entry.source],origin=entry.mutation===undefined?row.origin:origins[entry.source];"
     };
-    let (send, decode) = if transport.app_mutations {
+    let (mut send, decode) = if transport.app_mutations {
         (format!("if(entry.request.appSource!==undefined){{appMutationStart(entry);continue;}}{send}"),
          format!("if(entry.request.appSource!==undefined)return appMutationReply(entry,reply);{decode}"))
     } else {
         (send, decode.to_owned())
     };
-    let send = if transport.modules {
-        format!("if(entry.request.module){{moduleStart(entry);continue;}}{send}")
-    } else {
-        send
-    };
+    if transport.modules {
+        send.insert_str(0, "if(entry.request.module){moduleStart(entry);continue;}");
+    }
     let mut carrier = carrier + "\n";
     if transport.app_mutations {
-        carrier.push_str(include_str!("app-mutation.js"));
+        let app = include_str!("app-mutation.js");
+        carrier.push_str(&super::select_template(app, "defaults", transport.defaults));
     }
     let (direct, deferred, retirement) = if transport.startup {
         ("", carrier.as_str(), "entry.controller?.abort();")
