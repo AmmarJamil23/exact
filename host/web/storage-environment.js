@@ -161,11 +161,11 @@ export function keyStore(name, indexedDB, say) {
   };
 }
 
-// WebKit can grant the next lock before delivering a write. Wait for either storage query on both sides.
+// A WebKit lock can pass before a write arrives. Wait on each side, checking for the table cache only if both storage queries fail.
 async function sync() {
-  for (const query of ['persisted', 'estimate']) {
-    try { await navigator.storage?.[query](); return; } catch {}
-  }
+  try { return await navigator.storage.persisted(); } catch {}
+  try { return await navigator.storage.estimate(); } catch {}
+  try { await caches.has('exact.tables'); } catch {}
 }
 // Give Firefox a task boundary to publish the write before releasing the lock.
 function publish() {

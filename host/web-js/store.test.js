@@ -63,7 +63,7 @@ test("keeping what is already kept is no write", () => {
 
 test("a lease tells readers when it discovers a peer change or loses a secret", async () => {
   const { exclusiveSecret } = await import('../web/storage-environment.js');
-  const saved = ['navigator', 'localStorage'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
+  const saved = ['navigator', 'localStorage', 'caches'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
   const disk = new Map([['test.token', 'new']]);
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: k => disk.get(k) ?? null, setItem: (k, v) => disk.set(k, v), removeItem: k => disk.delete(k) } });
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: { request: async (_name, work) => work() } } });
@@ -74,33 +74,31 @@ test("a lease tells readers when it discovers a peer change or loses a secret", 
   try {
     expect(await read()).toBe('new');
     store.pending.set('token', {});
-    expect(await read()).toBe('new');
-    expect(store.pending.size).toBe(0);
+    expect([await read(), store.pending.size]).toEqual(['new', 0]);
     await expect(exclusiveSecret(store, 'test.', 'token', async () => { store.pending.set('token', {}); })).rejects.toThrow('persisted');
-    expect(store.pending.size).toBe(0);
-    expect(disk.has('test.token')).toBe(false);
-    expect(seen).toEqual([['token', 'new'], ['token', undefined]]);
-    // WebKit may deliver the recovery flag late even when the persistence query fails.
+    expect([store.pending.size, disk.size, seen.splice(0)]).toEqual([0, 0, [['token', 'new'], ['token', undefined]]]);
+    // A WebKit tab can see a recovery marker late, even with the lock held.
     const denied = async () => { throw Error('query denied'); };
-    const recover = async () => { await Promise.resolve(); disk.set('exact.exclusive.test.token', '1'); };
-    navigator.storage = { persisted: denied, estimate: recover };
-    store.map.set('token', 'spent');
-    disk.set('test.token', 'spent');
-    expect(await read()).toBeUndefined();
-    expect(disk.size).toBe(0);
-    disk.set('test.token', 'current');
-    let published;
-    navigator.storage.estimate = async () => { await Promise.resolve(); published = disk.size; };
-    await expect(exclusiveSecret(store, 'test.', 'token', async arm => { arm(); throw new Error('interrupted'); })).rejects.toThrow('interrupted');
-    expect([published, disk.size]).toEqual([0, 0]);
-    navigator.storage.estimate = denied;
-    expect(await read()).toBeUndefined();
-    expect(seen.slice(2)).toEqual([['token', undefined], ['token', 'current'], ['token', undefined]]);
+    Object.defineProperty(globalThis, 'caches', { configurable: true, value: { has: denied } });
+    navigator.storage = { persisted: denied, estimate: denied };
+    for (const [target, fallback] of [[navigator.storage, 'estimate'], [caches, 'has']]) {
+      target[fallback] = async () => { await Promise.resolve(); disk.set('exact.exclusive.test.token', '1'); };
+      store.map.set('token', 'spent');
+      disk.set('test.token', 'spent');
+      expect([await read(), disk.size]).toEqual([undefined, 0]);
+      disk.set('test.token', 'current');
+      let published;
+      target[fallback] = async () => { await Promise.resolve(); published = disk.size; };
+      await expect(exclusiveSecret(store, 'test.', 'token', async arm => { arm(); throw Error('interrupted'); })).rejects.toThrow('interrupted');
+      expect([published, disk.size]).toEqual([0, 0]);
+      expect(seen.splice(0)).toEqual([['token', undefined], ['token', 'current'], ['token', undefined]]);
+      target[fallback] = denied;
+      expect(await read()).toBeUndefined();
+    }
   } finally {
     for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }
   }
 });
-
 
 test("failed secret writes cannot overwrite a later realm's rotation", async () => {
   const saved = ['navigator', 'localStorage'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
