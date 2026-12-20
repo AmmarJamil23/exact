@@ -746,6 +746,26 @@ final class SessionView: UIView {
     }
   }
 
+  // UIKit hides the source and draws the lift at depth zero in the target.
+  // Check a pixel there, with an opaque card painted above the scene root.
+  @MainActor static func visible(_ target: UIPreviewTarget, from host: UIView, at p: CGPoint) -> Bool {
+    let probe = CALayer()
+    probe.bounds.size = CGSize(width: 8, height: 8)
+    probe.position = target.center
+    probe.backgroundColor = UIColor.green.cgColor
+    target.container.layer.addSublayer(probe)
+    defer { probe.removeFromSuperlayer() }
+    var rgba = [UInt8](repeating: 0, count: 4)
+    rgba.withUnsafeMutableBytes { bytes in
+      let pixel = CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+        bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)!
+      pixel.translateBy(x: -p.x, y: -p.y)
+      host.layer.render(in: pixel)
+    }
+    return rgba == [0, 255, 0, 255]
+  }
+
   @MainActor static func checkRowPreview(_ window: UIWindow) {
     let host = SessionView(frame: window.bounds)
     let scene = Snapshot()
@@ -756,6 +776,7 @@ final class SessionView: UIView {
     let row = UIView(frame: CGRect(x: 0, y: 60, width: 300, height: 60))
     let control = UIButton(frame: CGRect(x: 44, y: 0, width: 256, height: 60))
     host.addSubview(card)
+    card.backgroundColor = .red
     card.addSubview(row)
     row.addSubview(UIButton(frame: CGRect(x: 0, y: 0, width: 44, height: 60)))
     row.addSubview(control)
@@ -778,23 +799,30 @@ final class SessionView: UIView {
     row.updateTraitsIfNeeded()
     let lift = highlight()
     check(lift?.view === row, "the link lifted without its neighbouring button")
-    check(lift?.target.container === host && lift?.target.center == CGPoint(x: 170, y: 170),
+    let target = lift!.target
+    let point = CGPoint(x: 170, y: 170)
+    check(target.container.isDescendant(of: host) && target.container.convert(target.center, to: host) == point,
           "the row did not lift in its controller")
+    for rank: CGFloat in [1, 2 * CGFloat(Int32.max - 2)] {
+      card.layer.zPosition = rank
+      check(visible(target, from: host, at: point), "the page covered the lifting row")
+    }
+    check(host.hitTest(point, with: nil) === control, "the preview target swallowed a tap on the link")
     check(lift?.parameters.backgroundColor == UIColor(red: 0, green: 0, blue: 1, alpha: 1),
           "the lift lost the row's dark fill")
     row.overrideUserInterfaceStyle = .light
     row.updateTraitsIfNeeded()
     card.frame.origin.y += 20
     let drop = dismiss()
-    check(drop?.view === row && drop?.target.container === host &&
-          drop?.target.center == CGPoint(x: 170, y: 190), "dismissal missed the moved row")
+    check(drop?.view === row && drop?.target.container === target.container &&
+          target.container.convert(drop!.target.center, to: host) == CGPoint(x: 170, y: 190), "dismissal missed the moved row")
     check(drop?.parameters.backgroundColor == UIColor(red: 1, green: 0, blue: 0, alpha: 1),
           "dismissal lost the row's light fill")
     // Like a single card, the whole row must keep its controller-relative axes.
     card.transform = CGAffineTransform(scaleX: 0.75, y: 0.75)
     let scaled = dismiss()
     check(scaled?.target.transform == card.transform &&
-          scaled?.target.center == card.convert(row.center, to: host), "the row lost its scale")
+          scaled?.target.center == card.convert(row.center, to: target.container), "the row lost its scale")
     card.transform = .identity
     // Moving the preview outside the card removes its clip. Use the same
     // mask at each row position, including when the card has only one row.
@@ -942,9 +970,10 @@ final class SessionView: UIView {
     strip.contentOffset.x = 100
     strip.transform = CGAffineTransform(scaleX: 0.75, y: 0.75)
     let lift = highlight()
-    check(lift?.view === card && lift?.target.container === host,
+    check(lift?.view === card && lift?.target.container.isDescendant(of: host) == true &&
+          lift?.target.container.isDescendant(of: strip) == false,
           "the menu lift was clipped to the scrolling row")
-    check(lift?.target.center == strip.convert(card.center, to: host)
+    check(lift?.target.center == strip.convert(card.center, to: lift!.target.container)
           && lift?.target.transform == strip.transform, "the menu lift lost the live card position")
     check(lift?.parameters.backgroundColor == .clear && card.superview === strip && strip.clipsToBounds,
           "the menu lift changed the card background or row")
@@ -1018,6 +1047,18 @@ final class SessionView: UIView {
         &[
             Mutation {
                 file: "LinkMenu.swift",
+                anchor: "CGFloat(Float(UInt32.max).nextUp)",
+                replacement: "($active ? 0 : CGFloat(Float(UInt32.max).nextUp))",
+                failure: "the page covered the lifting row",
+            },
+            Mutation {
+                file: "LinkMenu.swift",
+                anchor: "container.isUserInteractionEnabled = false",
+                replacement: "container.isUserInteractionEnabled = $active",
+                failure: "the preview target swallowed a tap on the link",
+            },
+            Mutation {
+                file: "LinkMenu.swift",
                 anchor: "var local = row.transform.inverted()",
                 replacement: "var local = $active ? CGAffineTransform.identity : row.transform.inverted()",
                 failure: "the card mask clipped a scaled row",
@@ -1036,8 +1077,8 @@ final class SessionView: UIView {
             },
             Mutation {
                 file: "LinkMenu.swift",
-                anchor: "linkPreviewTarget(view)",
-                replacement: "linkPreviewTarget($active ? link.view! : view)",
+                anchor: "linkPreviewTarget(view,",
+                replacement: "linkPreviewTarget($active ? link.view! : view,",
                 failure: "the row did not lift in its controller",
             },
             Mutation {
