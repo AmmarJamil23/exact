@@ -1,6 +1,9 @@
 test "a link pushes 40 trains and the first row responds"
+  tap "home-buy"
+  expect text "home-tickets" == "Station tickets: 1"
   tap "week-icons-40"
   clock data
+  expect text "tickets" == "Tickets: 0"
   expect tree missing "waiting"
   tap "buy"
   expect text "tickets" == "Tickets: 1"

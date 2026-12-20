@@ -2,7 +2,7 @@ routes nav
   home "/"
   departures "/departures/:days/:kind/:count"
 
-fn size(s: string): number = match parseNumber(s) { case some(n) => [1, 20, 40].includes(n) ? n : 0, case none => 0 }
+fn size(s: string): number = match parseNumber(s) { case some(n) => [1, 5, 20, 40, 80].includes(n) ? n : 0, case none => 0 }
 
 fn trains(n: number): string = `${n} ${n == 1 ? "train" : "trains"}`
 
@@ -15,8 +15,12 @@ component RowVisit
   state requested: number[] = []
   state boarded = 0
   state tickets = 0
+  state stationTickets = 0
   derive count = match stack(nav).filter(e => e.name == "departures").at(-1) { case some(e) => size(e.params.count), case none => 0 }
   resource departures = timetable(count) as shape Departure[] else empty()
+
+  action buyAtStation()
+    stationTickets = stationTickets + 1
 
   action buy()
     tickets = tickets + 1
@@ -41,21 +45,23 @@ component RowVisit
             header
               h1 "Departure boards"
             box display="flex" justify-content="center" padding=6 min-height=56
-              button press=buy testId="home-buy" aria-label=`Station tickets: ${tickets}`
+              button press=buyAtStation testId="home-buy" aria-label=`Station tickets: ${stationTickets}`
                 box display="flex" gap=8 align-items="center"
-                  box width=20 height=20 aria-hidden=true background-color=(tickets % 2 == 0 ? "light-dark(#A63D00, #FF9E80)" : "light-dark(#FFC400, #FFEA00)")
-                  text `Station tickets: ${tickets}` testId="home-tickets"
+                  box width=20 height=20 aria-hidden=true background-color=(stationTickets % 2 == 0 ? "light-dark(#00695C, #80CBC4)" : "light-dark(#AD1457, #F8BBD0)")
+                  text `Station tickets: ${stationTickets}` testId="home-tickets"
             list appearance="auto" id="sizes" flex=1 min-height=0
               section
+                row
+                  text "Choose how many trains to show" font="-exact-subheadline"
                 for days in ["week", "fortnight"] key=days
                   for kind in ["icons", "boxes"] key=kind
                     row flex-direction="column"
                       text `${days == "week" ? "Next week" : "Next two weeks"} · ${kind}` font="-exact-footnote" color="-exact-secondary-label"
                       box display="flex"
-                        for n in [1, 20, 40] key=n
+                        for n in [1, 5, 20, 40, 80] key=n
                           link href=path("departures", days, kind, n.toString()) testId=`${days}-${kind}-${n}`
                             aria-label=`${trains(n)}, ${days}, ${kind}` flex=1 min-height=44
-                            text trains(n)
+                            text `${n}`
         if e.name == "departures"
           column navigationKey=`${e.id}` navigationScroll="trains" position="absolute" inset=0 display="flex" flex-direction="column"
             header

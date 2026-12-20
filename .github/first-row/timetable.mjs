@@ -18,7 +18,7 @@ export async function supply({ delay = 400, series = randomBytes(2).toString('he
   const log = [];
   const server = createServer((req, res) => {
     const start = stamp();
-    const count = Number(/^\/departures\/(1|20|40)$/.exec(req.url)?.[1]);
+    const count = Number(/^\/departures\/(1|5|20|40|80)$/.exec(req.url)?.[1]);
     if (!count || req.method !== 'GET' || req.headers.host !== host + ':' + port) {
       mark({ refused: ++serial, start });
       return res.writeHead(404).end();
@@ -31,6 +31,10 @@ export async function supply({ delay = 400, series = randomBytes(2).toString('he
     mark({ asked: entry });
     const timer = setTimeout(() => {
       entry.write = stamp();
+      if (/^http:\/\/127\.0\.0\.1:\d+$/.test(req.headers.origin)) {
+        res.setHeader('access-control-allow-origin', req.headers.origin);
+        res.setHeader('vary', 'origin');
+      }
       res.writeHead(200, { 'cache-control': 'no-store', 'content-type': 'application/json', 'content-length': body.length });
       res.end(body, () => {
         entry.end = stamp();
