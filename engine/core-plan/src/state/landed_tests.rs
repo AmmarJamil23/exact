@@ -1422,12 +1422,11 @@ component App:
 #[test]
 fn the_guide_keeps_only_the_selected_accounts_preview_until_the_reply() {
     let guide = include_str!("../../../../docs/site/pages/contract.md");
-    let (_, example) = guide
-        .split_once("### Keep a preview when selecting a row")
-        .unwrap();
+    let heading = "### Keep a preview when selecting a row";
+    let (_, example) = guide.split_once(heading).unwrap();
     let (_, example) = example.split_once("```contract\n").unwrap();
     let plan = compiled(example.split_once("\n```").unwrap().0);
-    for switch in [false, true] {
+    for switches in [0, 2] {
         let mut s = boot_plan(&plan, LINKED, DELIVERING);
         let answer = |s: &mut Session, title| {
             let cap = s
@@ -1442,23 +1441,22 @@ fn the_guide_keeps_only_the_selected_accounts_preview_until_the_reply() {
             shown(s);
         };
         answer(&mut s, "Preview");
-        s.action(ActionsId(0), &[Value::str("17")]).unwrap();
-        shown(&mut s);
-        assert_eq!(
-            s.reader().get(s.target("preview").unwrap()).unwrap().text,
-            "Preview"
-        );
-        if switch {
+        for _ in 0..2 {
+            s.action(ActionsId(0), &[Value::str("17")]).unwrap();
+            shown(&mut s);
+            let preview = s.target("preview").expect("preview until the reply");
+            assert_eq!(s.reader().get(preview).unwrap().text, "Preview");
+        }
+        for _ in 0..switches {
+            s.take_http();
             s.action(ActionsId(1), &[]).unwrap();
             shown(&mut s);
             assert!(s.target("day").is_none());
-        } else {
-            answer(&mut s, "Saved");
-            assert_eq!(
-                s.reader().get(s.target("day").unwrap()).unwrap().text,
-                "Saved"
-            );
+            assert!(s.target("preview").is_none());
         }
+        answer(&mut s, "Saved");
+        let day = s.target("day").unwrap();
+        assert_eq!(s.reader().get(day).unwrap().text, "Saved");
         assert!(s.target("preview").is_none());
     }
 }

@@ -746,7 +746,7 @@ To switch servers without editing Contract, add `"env": ["API_BASE_URL"]` to `ap
 
 A child inside a `for` row can't own a request. Keep the child in the loop and declare a resource over the same ordered list in the root. Each unique key identifies a request. The index picks its answer at the row's current position. Removing a key cancels its request and drops its answer.
 
-For example, a calendar loads nearby days. Selecting a day removes it from the list. Save its preview **before** changing the date so the title stays visible while the selected read is pending. On native hosts each TypeScript call starts with fresh module state, so a module variable can't carry the preview.
+A calendar removes the selected day from its nearby days. Capture the preview **before** changing the date. If a pager reports that date again, skip the lookup because the day has already left the list. Keep the preview in Contract state. Native TypeScript calls start with fresh module state.
 
 ```contract
 type Day = { account: string, date: string, title: string }
@@ -762,11 +762,12 @@ component App:
   resource near = load(account, d) for d in dates key=`${account}:${d}` as shape Day
   resource selected = load(account, date)
   action pick(next: string):
-    preview = near.find(d => d.account == account && d.date == next)
-    date = next
+    if next != date:
+      preview = near.find(d => d.account == account && d.date == next)
+      date = next
   action switchAccount:
     preview = none
-    account = "B"
+    account = account == "A" ? "B" : "A"
   view:
     column:
       for d, i in dates key=`${account}:${d}`:
