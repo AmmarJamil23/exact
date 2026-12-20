@@ -1,6 +1,6 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -311,7 +311,8 @@
+@@ -315,7 +315,8 @@
                          && (&root.domain, &root.channel) == (&trust.domain, &trust.channel)
                  })
              };

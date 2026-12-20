@@ -133,8 +133,6 @@ impl CrashMarkerSlot {
     }
 }
 
-pub(crate) type PlanCheck = dyn Fn(&Path, &BundleManifest) -> Result<bool> + Send + Sync;
-
 /// Session-owned OTA delivery and boot-health lifecycle controller (zero process-global state).
 pub struct HostSession {
     store: Delivery,
@@ -146,14 +144,20 @@ pub struct HostSession {
     first_pixel_ms: Option<u64>,
     healthy: bool,
     live_attempt: Option<BootId>,
-    plan_check: Option<Box<PlanCheck>>,
 }
 
 fn require_clock(now_secs: Option<u64>) -> Result<u64> {
-    match now_secs {
-        Some(secs) if secs > 0 => Ok(secs),
-        _ => Err(Error::Trust(TrustError::ClockUnavailable)),
+    now_secs
+        .filter(|&s| s > 0)
+        .ok_or(Error::Trust(TrustError::ClockUnavailable))
+}
+
+fn parse_update<T: serde::de::DeserializeOwned>(data: &[u8], limit: usize) -> Result<T> {
+    let bytes = data.len();
+    if bytes > limit {
+        return Err(Error::OversizedMetadata { bytes, limit });
     }
+    Ok(serde_json::from_slice(data)?)
 }
 
 impl HostSession {
@@ -228,7 +232,6 @@ impl HostSession {
             first_pixel_ms: None,
             healthy: false,
             live_attempt: None,
-            plan_check: None,
         })
     }
 
@@ -433,36 +436,22 @@ impl HostSession {
 
     /// Resumes a suspended launch and reacquires its verified generation pin.
     pub fn resume(&mut self) -> Result<()> {
-        let suspended = self.suspended.take().ok_or(Error::StaleRelease)?;
-        match self.store.resume(&suspended, self.schema_version) {
-            Ok(generation) => {
-                let marker = match self.launch.boot_id {
-                    Some(id) if !self.healthy => match self.store.open_crash_marker_if_open(id) {
-                        Ok(marker) => marker,
-                        Err(err) => {
-                            // Restore suspended state if arming the marker fails before committing.
-                            match self.store.suspend(&self.launch, generation) {
-                                Ok(resuspended) => self.suspended = Some(resuspended),
-                                Err(suspend_err) => {
-                                    self.store
-                                        .abandon_launch(&self.launch, suspend_err.generation);
-                                    self.suspended = Some(suspended);
-                                }
-                            }
-                            return Err(err);
-                        }
-                    },
-                    _ => None,
-                };
-                self.generation = Some(generation);
-                self.marker.set(marker);
-                Ok(())
-            }
-            Err(err) => {
-                self.suspended = Some(suspended);
-                Err(err)
+        let suspended = self.suspended.as_ref().ok_or(Error::StaleRelease)?;
+        self.generation = Some(self.store.resume(suspended, self.schema_version)?);
+        if let Some(id) = self.launch.boot_id.filter(|_| !self.healthy) {
+            match self.store.open_crash_marker_if_open(id) {
+                Ok(marker) => self.marker.set(marker),
+                Err(error) => {
+                    // Keep the original suspension until we can re-arm or suspend again.
+                    if self.suspend().is_err() {
+                        self.abandon();
+                    }
+                    return Err(error);
+                }
             }
         }
+        self.suspended = None;
+        Ok(())
     }
 
     /// Releases locks immediately without marking clean exit, leaving the durable attempt
@@ -483,13 +472,7 @@ impl HostSession {
         now_secs: u64,
     ) -> Result<(ReleaseId, Vec<Blob>)> {
         let now = require_clock(Some(now_secs))?;
-        if metadata_json.len() > METADATA_JSON_LIMIT {
-            return Err(Error::OversizedMetadata {
-                bytes: metadata_json.len(),
-                limit: METADATA_JSON_LIMIT,
-            });
-        }
-        let meta: SignedUpdateMetadata = serde_json::from_slice(metadata_json)?;
+        let meta: SignedUpdateMetadata = parse_update(metadata_json, METADATA_JSON_LIMIT)?;
         let root_chain: Vec<&[u8]> = meta.root_chain.iter().map(String::as_bytes).collect();
         let update = SignedUpdate {
             now: Some(now),
@@ -603,17 +586,7 @@ impl HostSession {
         name: &'static str,
         accepts: impl Fn(&[u8]) -> bool + Send + Sync + 'static,
     ) {
-        self.plan_check = Some(Box::new(move |root, manifest| {
-            let blob = *manifest
-                .assets
-                .get(name)
-                .ok_or_else(|| Error::MissingAsset(name.into()))?;
-            let dir = crate::directory::Directory::open(root)?
-                .child("blobs")?
-                .ok_or(Error::MissingBlobs)?;
-            let bytes = crate::assets::read_receipt(&dir, &encode_hex(blob.sha256), blob)?;
-            Ok(accepts(&bytes))
-        }));
+        self.store.plan_check = Some((name, Box::new(accepts)));
     }
 
     /// Phase 3 of streaming staging: promotes the fully staged release for the next launch.
@@ -624,13 +597,9 @@ impl HostSession {
         id: ReleaseId,
         now_secs: impl FnOnce() -> Option<u64>,
     ) -> Result<()> {
-        self.store.activate_checked(
-            id,
-            self.schema_version,
-            None,
-            self.plan_check.as_deref(),
-            || now_secs().filter(|&secs| secs > 0),
-        )
+        self.store.activate_at(id, self.schema_version, || {
+            now_secs().filter(|&secs| secs > 0)
+        })
     }
 
     /// Verifies, stages missing blobs, and activates a signed update for the next launch.
@@ -668,13 +637,7 @@ impl HostSession {
         activate_now_secs: impl FnOnce() -> Option<u64>,
     ) -> Result<ReleaseId> {
         let stage_now = require_clock(Some(stage_now_secs))?;
-        if bundle_json.len() > BUNDLE_JSON_LIMIT {
-            return Err(Error::OversizedMetadata {
-                bytes: bundle_json.len(),
-                limit: BUNDLE_JSON_LIMIT,
-            });
-        }
-        let bundle: SignedUpdateBundle = serde_json::from_slice(bundle_json)?;
+        let bundle: SignedUpdateBundle = parse_update(bundle_json, BUNDLE_JSON_LIMIT)?;
         let root_chain: Vec<&[u8]> = bundle.root_chain.iter().map(String::as_bytes).collect();
         let mut blobs = BTreeMap::new();
         for (digest_hex, bytes) in bundle.blobs {

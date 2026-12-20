@@ -1,6 +1,6 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -148,6 +148,7 @@
+@@ -152,6 +152,7 @@
                          };
                          boot.root_floor = boot.root_floor.max(root);
                      }
