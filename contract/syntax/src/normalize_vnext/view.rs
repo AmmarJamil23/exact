@@ -217,7 +217,7 @@ fn class_rows(class: Option<&Attr>, styles: &Styles<'_>) -> Result<Vec<Attr>, Sy
     let Some(a) = class.filter(|a| crate::class::validate(&a.value).is_ok()) else {
         return Ok(Vec::new());
     };
-    resolve_style_item(&a.value, &[], styles)
+    resolve_style_item(&a.value, None, styles)
 }
 
 /// Expand `style=[base, cond ? active : none, chip(active)]` into merged node attributes,
@@ -254,7 +254,7 @@ fn expand_style_list_attrs(attrs: &[Attr], styles: &Styles<'_>) -> Result<Vec<At
     let base = class_rows(static_class.as_ref().or(class), styles)?;
     let mut prior = base.clone();
     for item in rest {
-        prior = merge_attrs(&prior, &resolve_style_item(item, &prior, styles)?);
+        prior = merge_attrs(&prior, &resolve_style_item(item, Some(&prior), styles)?);
     }
     prior.retain(|r| !base.iter().any(|b| r.name == b.name && r.value == b.value));
     let mut out = Vec::from_iter(static_class);
@@ -262,34 +262,22 @@ fn expand_style_list_attrs(attrs: &[Attr], styles: &Styles<'_>) -> Result<Vec<At
     Ok(out)
 }
 
-/// The host looks `extra` leaves over `base`, without spans: two looks match by what they
-/// write, wherever each is written.
-fn effective_host_looks(base: &[Attr], extra: &[Attr]) -> BTreeMap<String, Expr> {
-    let merged = merge_attrs(base, extra);
-    let mut out = BTreeMap::new();
-    for mut a in merged {
-        if is_host_look(&a.name) {
-            a.value.visit_spans(&mut |span| *span = Span::default());
-            out.insert(a.name, a.value);
-        }
-    }
-    out
-}
-
+// A class supplies fallback values. Lowering checks its host looks after
+// substituting props. Only list choices must agree before inlining.
 fn resolve_style_item(
     expr: &Expr,
-    prior: &[Attr],
+    prior: Option<&[Attr]>,
     styles: &Styles<'_>,
 ) -> Result<Vec<Attr>, SyntaxError> {
     let mut media = Vec::new();
     let mut rows = style_branches(expr, prior, styles, &mut media)?;
-    fold_media_rows(&mut rows, media, prior)?;
+    fold_media_rows(&mut rows, media, prior.unwrap_or_default())?;
     Ok(rows)
 }
 
 fn style_branches(
     expr: &Expr,
-    prior: &[Attr],
+    prior: Option<&[Attr]>,
     styles: &Styles<'_>,
     media: &mut Vec<Attr>,
 ) -> Result<Vec<Attr>, SyntaxError> {
@@ -392,44 +380,42 @@ fn style_branches(
                 }
             }
 
-            // Compare effective merged host-look rows (`:hover`, `:focus-visible`) including
-            // any leading static prefix styles (`LLP 1223.001` D2).
-            let yes_looks = effective_host_looks(prior, &yes_rows);
-            let no_looks = effective_host_looks(prior, &no_rows);
-            if yes_looks != no_looks {
-                let diff_key = yes_looks
-                    .keys()
-                    .chain(no_looks.keys())
-                    .find(|k| yes_looks.get(*k) != no_looks.get(*k))
-                    .cloned()
-                    .unwrap_or_else(|| ":hover".into());
-                return Err(SyntaxError {
-                    id: "lower-style-conditional-look",
-                    message: format!(
-                        "conditional `style=[...]` branches differ on host-literal look `{diff_key}`: `:hover` and `:focus-visible` rows must match across both branches"
-                    ),
-                    span: *span,
-                });
-            }
-
-            let mut names = BTreeSet::new();
-            for r in yes_rows.iter().chain(&no_rows) {
-                names.insert(r.name.clone());
-            }
+            let names: BTreeSet<_> = yes_rows.iter().chain(&no_rows).map(|r| &r.name).collect();
             let mut merged = Vec::new();
             for name in names {
-                let a = yes_rows.iter().rfind(|r| r.name == name);
-                let b = no_rows.iter().rfind(|r| r.name == name);
+                let [a, b] = [&yes_rows, &no_rows]
+                    .map(|rows| rows.iter().rfind(|r| &r.name == name));
                 let mut row = a.or(b).unwrap().clone();
-                if !is_host_look(&name) {
-                    let prev = prior.iter().rfind(|r| r.name == name);
-                    let missing = Expr::None(*span);
-                    let [left, right] = [a, b].map(|r| r.or(prev).map_or(&missing, |r| &r.value));
-                    if left != right {
-                        row.value = Expr::Ternary(cond.clone(), Box::new(left.clone()), Box::new(right.clone()), *span);
-                        if a.is_some() && b.is_some() {
-                            row.span = *span;
-                        }
+                let prev = prior.and_then(|rows| rows.iter().rfind(|r| &r.name == name));
+                let values = [a, b].map(|r| r.or(prev).map(|r| &r.value));
+                if is_host_look(name) {
+                    let [left, right] = values.map(|v| {
+                        let mut look = v.cloned();
+                        look.visit_spans(&mut |span| *span = Span::default());
+                        look
+                    });
+                    if left == right {
+                        merged.push(row);
+                        continue;
+                    }
+                    if prior.is_some() {
+                        return Err(SyntaxError {
+                            id: "lower-style-conditional-look",
+                            message: format!(
+                                "conditional `style=[...]` branches differ on host-literal look `{name}`: `:hover` and `:focus-visible` rows must match across both branches"
+                            ),
+                            span: *span,
+                        });
+                    }
+                }
+                let missing = Expr::None(*span);
+                let [left, right] = values.map(|v| v.unwrap_or(&missing));
+                if left != right {
+                    row.value = Expr::Ternary(
+                        cond.clone(), Box::new(left.clone()), Box::new(right.clone()), *span,
+                    );
+                    if a.is_some() && b.is_some() {
+                        row.span = *span;
                     }
                 }
                 merged.push(row);

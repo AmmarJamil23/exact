@@ -368,14 +368,26 @@ fn a_literal_class_choice_keeps_the_selected_button_appearance_literal() {
     background-color="blue"
 style B:
   appearance="auto"
+style Wide:
+  @media (min-width: 900px):
+    opacity=0.8
 component App:
   view:
-    button "Pick" class=("pick" != "list" ? A : B)
-"#;
-    let compiled = contract::compile_warned(source).0.unwrap().encode();
-    let selected = source.replace("(\"pick\" != \"list\" ? A : B)", "A");
-    assert_eq!(
-        compiled,
-        contract::compile_warned(&selected).0.unwrap().encode()
-    );
+    button "Pick" class="#;
+    let compile = |name: &str, suffix: &str| {
+        contract::compile_warned(&format!("{source}{name}{suffix}\n"))
+            .0
+            .unwrap()
+            .encode()
+    };
+    for suffix in [
+        "",
+        " style=[Wide]",
+        ":\n      @media (min-width: 900px):\n        opacity=0.8",
+    ] {
+        assert_eq!(
+            compile(r#"("pick" != "list" ? A : B)"#, suffix),
+            compile("A", suffix)
+        );
+    }
 }
