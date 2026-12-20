@@ -106,6 +106,8 @@ test('an app can leave maps off Android without shipping its SDK or key', withPa
     write('package.json', { dependencies });
     assert.equal(androidImplementations(app, { usb })[0].className, 'Custom');
     check(['Android providers']);
+    write(`${provider}/package.json`, { exports: { contract: null, default: entry } });
+    assert.deepEqual(androidImplementations(app, { usb }), []);
 }));
 
 test("push's Android configuration is the path of google-services.json, never required by packageConfig (LLP 1133.004.000 D6)", withPackages(['push'], (app, extensions) => {

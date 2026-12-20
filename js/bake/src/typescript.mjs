@@ -1123,7 +1123,7 @@ export function moduleInterfaces(app) {
 function exactExport(exports, key = '.') {
   const subpaths = exports && typeof exports === 'object' && Object.keys(exports).some(k => k.startsWith('.'));
   const entry = subpaths ? exports[key] : key === '.' ? exports : null;
-  const file = typeof entry === 'string' ? entry : entry?.contract ?? entry?.default;
+  const file = typeof entry === 'string' ? entry : entry?.contract === undefined ? entry?.default : entry.contract;
   return typeof file === 'string' && /(^|\/)exact\.json$/.test(file) ? file : null;
 }
 
