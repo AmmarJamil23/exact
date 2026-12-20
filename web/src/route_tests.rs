@@ -259,6 +259,7 @@ component App
               head title=it.title description=it.body
               h1 it.title
               text it.body
+              iframe src="https://preview.example/" sandbox="" load=editQ("") frame-sizing="content-height" display="block" max-height=220
               row role="tablist" gap=8
                 button role="tab" press=pick("a") padding=8
                   text "A"
@@ -290,10 +291,7 @@ component App
     };
     let par = build(4);
     let seq = build(1);
-    assert_eq!(
-        par.files, seq.files,
-        "parallel and sequential files must be byte-identical"
-    );
+    assert!(par.files == seq.files);
     assert_eq!(par.statuses, seq.statuses);
     assert_eq!(par.closure, seq.closure);
     assert_eq!(par.static_route_reasons, seq.static_route_reasons);
