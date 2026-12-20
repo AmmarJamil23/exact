@@ -286,11 +286,8 @@ impl Table {
                         return true;
                     }
                 };
-                let rule = armed(
-                    format!("answer call {source:?}"),
-                    Ok(Reply::Called(Ok(value.to_bytes()))),
-                    None,
-                );
+                let reply = Reply::Called(Ok(value.to_bytes()));
+                let rule = armed(format!("answer call {source:?}"), Ok(reply), None);
                 self.calls.insert(source.clone(), rule)
             }
             Step::AnswerFetch {
@@ -370,32 +367,24 @@ impl Table {
         }
         let Some((armed, name)) = self.lookup(release) else {
             if let Release::Call(source) = release {
-                if let Some(permission) = self.permission.as_ref().filter(|p| p.source == source) {
-                    if let Some(granted) = self.granted {
-                        let answer = if granted {
-                            Ok(exact_plan::Value::Unit.to_bytes())
-                        } else {
-                            Err(CallFailure::new(
-                                CallFailureKind::Unavailable,
-                                permission.denial,
-                            ))
-                        };
-                        if let Err(why) = door(Reply::Called(answer)) {
-                            self.errors.push(why);
-                        }
-                        return true;
+                let unavailable = |why: &str| CallFailure::new(CallFailureKind::Unavailable, why);
+                let permission = self.permission.as_ref().filter(|p| p.source == source);
+                let answer = match (permission, self.granted) {
+                    (Some(_), Some(true)) => Ok(exact_plan::Value::Unit.to_bytes()),
+                    (Some(p), Some(false)) => Err(unavailable(p.denial)),
+                    _ if self.modules.iter().any(|n| n == source) => {
+                        let why = format!(
+                            "No double for {source:?}. Add an answer call or fail call step."
+                        );
+                        self.errors.push(why.clone());
+                        Err(unavailable(&why))
                     }
+                    _ => return false,
+                };
+                if let Err(why) = door(Reply::Called(answer)) {
+                    self.errors.push(why);
                 }
-                if self.modules.iter().any(|n| n == source) {
-                    let why =
-                        format!("No double for {source:?}. Add an answer call or fail call step.");
-                    self.errors.push(why.clone());
-                    let _ = door(Reply::Called(Err(CallFailure::new(
-                        CallFailureKind::Unavailable,
-                        why,
-                    ))));
-                    return true;
-                }
+                return true;
             }
             if let (Release::Fetch(work), true) = (release, self.active_answers > 0) {
                 let (method, url) = (&work.method, &work.url);
