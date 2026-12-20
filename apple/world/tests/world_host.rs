@@ -1093,6 +1093,13 @@ fn saves_stay_with_the_directory_locked_at_mount() {
     assert_eq!(other.load().unwrap().unwrap(), b"two");
     assert_eq!(fs::read(root.join("world.save")).unwrap(), b"one");
     fs::rename(root.join("other"), root.join("archived")).unwrap();
+    // A directory restored with hard links can still name the original lock.
+    fs::create_dir(root.join("other")).unwrap();
+    let lock = root.join("other/world.lock");
+    fs::hard_link(root.join("archived/world.lock"), &lock).unwrap();
+    assert!(other.keep(b"stale").is_err());
+    assert!(other.load().is_err());
+    fs::remove_file(lock).unwrap();
     let current = SaveStore::open(&root.join("other"), "world").unwrap();
     current.keep(b"three").unwrap();
     assert!(other.keep(b"stale").is_err());

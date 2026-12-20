@@ -23,7 +23,7 @@ exact-game-session = { path = "../../game/session" }
 exact-gpu-device = { path = "../../gpu/device" }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 exact-gpu-metal = { path = "../../gpu/metal" }

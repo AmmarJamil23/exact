@@ -3,7 +3,9 @@
 #![forbid(unsafe_code)]
 
 use exact_game_host::Refusal;
-use std::fs::{self, File, OpenOptions, TryLockError};
+#[cfg(unix)]
+use rustix::fs::{openat, renameat, unlinkat, AtFlags, Mode, OFlags};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -11,6 +13,8 @@ use std::sync::Mutex;
 /// The frame thread locks the world's files before reading and releases them on drop.
 pub struct SaveStore {
     dir: PathBuf,
+    #[cfg(unix)]
+    handle: File,
     save: PathBuf,
     inhibit_save: Mutex<bool>,
     lock: File,
@@ -39,6 +43,14 @@ fn stem(surface: &str) -> String {
     out
 }
 
+// Keep all file operations relative to the directory the mount actually locked.
+// Even the last pathname check can race a directory move before rename.
+#[cfg(unix)]
+fn file_at(directory: &File, name: &Path, flags: OFlags) -> io::Result<File> {
+    let flags = flags | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    Ok(openat(directory, name, flags, Mode::from_raw_mode(0o666))?.into())
+}
+
 impl SaveStore {
     /// Prepare the directory and take the world's lock without blocking.
     pub fn open(dir: &Path, surface: &str) -> Result<Self, Refusal> {
@@ -48,14 +60,18 @@ impl SaveStore {
             .and_then(|_| dir.canonicalize())
             .map_err(|why| refuse("be prepared", why))?;
         let stem = stem(surface);
-        let mut options = OpenOptions::new();
-        options.create(true).write(true).truncate(false);
-        // A lock that follows the save would stay on the old file after a rename.
+        let name = PathBuf::from(format!("{stem}.lock"));
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
-        let lock = options
-            .open(dir.join(format!("{stem}.lock")))
-            .map_err(|why| refuse("open its lock", why))?;
+        let directory = File::open(&dir).map_err(|why| refuse("open", why))?;
+        #[cfg(unix)]
+        let lock = file_at(&directory, &name, OFlags::CREATE | OFlags::WRONLY);
+        #[cfg(not(unix))]
+        let lock = File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(dir.join(name));
+        let lock = lock.map_err(|why| refuse("open its lock", why))?;
         lock.try_lock().map_err(|why| match why {
             TryLockError::WouldBlock => Refusal(format!(
                 "the world's save directory {} is already locked by another session for {surface}; fix: close the existing session before mounting {surface} again",
@@ -64,7 +80,9 @@ impl SaveStore {
             TryLockError::Error(why) => refuse("take its lock", why),
         })?;
         Ok(Self {
-            save: dir.join(format!("{stem}.save")),
+            save: format!("{stem}.save").into(),
+            #[cfg(unix)]
+            handle: directory,
             inhibit_save: Mutex::new(false),
             lock,
             owner: std::process::id(),
@@ -78,7 +96,14 @@ impl SaveStore {
     }
 
     fn read(&self, path: &Path, what: &str) -> Result<Option<Vec<u8>>, Refusal> {
-        let result = fs::read(path);
+        #[cfg(unix)]
+        let result = file_at(&self.handle, path, OFlags::RDONLY).and_then(|mut file| {
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut file, &mut bytes)?;
+            Ok(bytes)
+        });
+        #[cfg(not(unix))]
+        let result = fs::read(self.dir.join(path));
         #[cfg(unix)]
         self.check_lock().map_err(|e| failure(&self.dir, what, e))?;
         match result {
@@ -94,7 +119,7 @@ impl SaveStore {
         if *inhibited {
             return Err(Refusal(format!(
                 "refused to replace {} after a failed set-aside; fix: preserve the save and make its directory writable",
-                self.save.display()
+                self.dir.join(&self.save).display()
             )));
         }
         self.write_whole(&self.save, bytes)
@@ -111,7 +136,7 @@ impl SaveStore {
         let later = (2..=u32::MAX).map(|n| self.save.with_extension(format!("aside.{n}")));
         // A link to the live save would follow its next replacement.
         let paths = std::iter::once(first).chain(later);
-        for path in paths.filter(|p| !p.is_symlink()) {
+        for path in paths.filter(|p| !self.dir.join(p).is_symlink()) {
             match self.read(&path, "read its set-aside save")? {
                 Some(existing) if existing == bytes => return Ok(()),
                 Some(_) => continue,
@@ -128,37 +153,64 @@ impl SaveStore {
     #[cfg(unix)]
     fn check_lock(&self) -> io::Result<()> {
         use std::os::unix::fs::MetadataExt;
-        let held = self.lock.metadata()?;
-        let current = self.save.with_extension("lock").symlink_metadata()?;
-        if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
-            return Err(io::Error::other("save lock replaced; remount the world"));
+        let lock = self.dir.join(self.save.with_extension("lock"));
+        for (file, path) in [(&self.handle, &self.dir), (&self.lock, &lock)] {
+            let held = file.metadata()?;
+            let current = path.symlink_metadata()?;
+            if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
+                return Err(io::Error::other("save lock replaced; remount the world"));
+            }
         }
         Ok(())
     }
 
     /// A crash leaves the old file or the new one, never a partial save.
     fn write_whole(&self, to: &Path, bytes: &[u8]) -> Result<(), Refusal> {
-        let written = (|| {
-            #[cfg(unix)]
-            self.check_lock()?;
-            let partial = to.with_added_extension("partial");
-            let mut file = match File::create_new(&partial) {
-                Err(why) if why.kind() == ErrorKind::AlreadyExists => {
-                    // Writes are serialized. Unlink a leftover without following links.
-                    fs::remove_file(&partial)?;
-                    File::create_new(&partial)?
-                }
-                result => result?,
-            };
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            drop(file);
-            #[cfg(unix)]
-            self.check_lock()?;
-            fs::rename(&partial, to)?;
-            File::open(&self.dir)?.sync_all()
-        })();
-        written.map_err(|why| failure(&self.dir, "write a save whole", why))
+        self.replace(to, bytes)
+            .map_err(|why| failure(&self.dir, "write a save whole", why))
+    }
+
+    fn replace(&self, to: &Path, bytes: &[u8]) -> io::Result<()> {
+        #[cfg(unix)]
+        self.check_lock()?;
+        let partial = to.with_added_extension("partial");
+        #[cfg(unix)]
+        let create = || {
+            let flags = OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY;
+            file_at(&self.handle, &partial, flags)
+        };
+        #[cfg(not(unix))]
+        let create = || File::create_new(self.dir.join(&partial));
+        let mut file = match create() {
+            Err(why) if why.kind() == ErrorKind::AlreadyExists => {
+                // Writes are serialized. Unlink a leftover without following links.
+                #[cfg(unix)]
+                unlinkat(&self.handle, &partial, AtFlags::empty())?;
+                #[cfg(not(unix))]
+                fs::remove_file(self.dir.join(&partial))?;
+                create()?
+            }
+            result => result?,
+        };
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        #[cfg(unix)]
+        self.check_lock()?;
+        self.publish(&partial, to)
+    }
+
+    #[cfg(unix)]
+    fn publish(&self, partial: &Path, to: &Path) -> io::Result<()> {
+        renameat(&self.handle, partial, &self.handle, to)?;
+        self.handle.sync_all()?;
+        self.check_lock()
+    }
+
+    #[cfg(not(unix))]
+    fn publish(&self, partial: &Path, to: &Path) -> io::Result<()> {
+        fs::rename(self.dir.join(partial), self.dir.join(to))?;
+        File::open(&self.dir)?.sync_all()
     }
 }
 
@@ -178,6 +230,24 @@ mod tests {
             std::env::temp_dir().join(format!("exact-world-store-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_between_lock_check_and_rename_cannot_publish_another_partial() {
+        let root = scratch("move");
+        let dir = root.join("live");
+        let old = SaveStore::open(&dir, "world").unwrap();
+        let partial = old.save.with_added_extension("partial");
+        fs::write(dir.join(&partial), b"one").unwrap();
+        old.check_lock().unwrap();
+        fs::rename(&dir, root.join("archive")).unwrap();
+        let current = SaveStore::open(&dir, "world").unwrap();
+        current.keep(b"two").unwrap();
+        fs::write(dir.join(&partial), b"incomplete").unwrap();
+        assert!(old.publish(&partial, &old.save).is_err());
+        assert_eq!(current.load().unwrap().unwrap(), b"two");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
