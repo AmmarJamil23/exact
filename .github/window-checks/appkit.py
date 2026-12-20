@@ -21,6 +21,7 @@ def checkout(revision):
     if git("rev-parse", "HEAD") != revision:
         raise ValueError("Wrong checkout")
     run("git", "log", "-1", "--format=%H %T %s")
+    run("bun", "install", "--frozen-lockfile")
     run("cargo", "+1.100.1", "fetch", "--locked")
 
 
