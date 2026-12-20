@@ -165,7 +165,9 @@ def compile_driver():
     logged(OUT/"compile.log",*TEST,"-destination","generic/platform=iOS Simulator","build-for-testing",timeout=600)
 
 def main():
-    runtime="com.apple.CoreSimulator.SimRuntime.iOS-27-2"
+    os_version=os.environ["IOS_VERSION"]
+    assert os_version in ("26.5","27.2")
+    runtime="com.apple.CoreSimulator.SimRuntime.iOS-"+os_version.replace(".","-")
     options=json.loads(read(*SIM,"list","runtimes","-j"))["runtimes"]
     matching=[x for x in options if x["identifier"]==runtime and x["isAvailable"]
               and "arm64" in x["supportedArchitectures"]]

@@ -1,20 +1,27 @@
 name: Read the first due date
 on:
   push:
-    branches: [checks/see-the-return-date-056e3a]
+    branches: [checks/date-first-both-sdks-056e3a]
     paths: ['.github/see-day/**', .github/workflows/see-day.yml]
 permissions:
   actions: read
 jobs:
   read:
     if: github.repository == 'expo/exact'
-    runs-on: xcode-27
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-26, ios: '26.5'}
+          - {runner: xcode-27, ios: '27.2'}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 130
     defaults:
       run:
         shell: bash
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      IOS_VERSION: ${{ matrix.ios }}
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.ios }}.app/Contents/Developer
       RECEIPTS: f6a11d03933b9a5a8fd6ba29d1057a4c210ce11f
       COLD: f7e517039fdcca3dd191d35fd12da85ccfa25192
       DRIVER: 2397b55c33eb2cefc5267d9db2174c81aa0b9c63
@@ -41,6 +48,10 @@ jobs:
           codesign -fs - "$d/observe.dylib"
           codesign --verify --strict "$d/observe.dylib"
           python3 -B "$d/prepare_loan.py"
+          p="$RUNNER_TEMP/results/meter"
+          mkdir "$p"
+          cp "$d/observe.dylib" "$p"
+          xcrun dwarfdump --uuid "$d/observe.dylib" >"$p/uuid.txt"
           cd "$d"
           python3 -c 'import loan;loan.compile_driver()'
       - name: Read the sealed app
@@ -57,7 +68,7 @@ jobs:
         if: ${{ !cancelled() && (steps.test.outcome == 'success' || steps.test.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: due-date-screens
+          name: due-date-screens-${{ matrix.ios }}
           path: ${{ runner.temp }}/results
           retention-days: 7
           if-no-files-found: error

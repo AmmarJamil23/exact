@@ -175,9 +175,18 @@ static NSDictionary *reference(UIView *bench, NSDictionary *face, CGFloat width,
     copyBox ? [r[3] doubleValue] : fit.height);
   [b layoutIfNeeded];
 
+  // Pin all four edges so installing a baseline constraint can't silently
+  // put the button back at its unconstrained intrinsic size.
+  CGRect requested = b.frame;
+  NSDictionary *before = parts(b);
+  b.translatesAutoresizingMaskIntoConstraints = NO;
   UILayoutGuide *mark = [UILayoutGuide new];
   [bench addLayoutGuide:mark];
   [NSLayoutConstraint activateConstraints:@[
+    [b.leftAnchor constraintEqualToAnchor:bench.leftAnchor constant:requested.origin.x],
+    [b.topAnchor constraintEqualToAnchor:bench.topAnchor constant:requested.origin.y],
+    [b.widthAnchor constraintEqualToConstant:requested.size.width],
+    [b.heightAnchor constraintEqualToConstant:requested.size.height],
     [mark.topAnchor constraintEqualToAnchor:b.firstBaselineAnchor],
     [mark.leadingAnchor constraintEqualToAnchor:bench.leadingAnchor],
     [mark.widthAnchor constraintEqualToConstant:0],
@@ -186,6 +195,8 @@ static NSDictionary *reference(UIView *bench, NSDictionary *face, CGFloat width,
   [bench setNeedsLayout];
   [bench layoutIfNeeded];
   NSDictionary *result = @{@"fit":@[@(fit.width), @(fit.height)], @"frame":box(b.frame),
+    @"before":before, @"requested":box(requested), @"proposal":@(width),
+    @"ambiguous":@(b.hasAmbiguousLayout || mark.hasAmbiguousLayout),
     @"baseline":@(CGRectGetMinY(mark.layoutFrame)-CGRectGetMinY(b.frame)),
     @"scale":@(s), @"category":environment(b.traitCollection), @"parts":parts(b)};
   [bench removeLayoutGuide:mark];
