@@ -227,7 +227,7 @@ typealias RecycledViews = [(new: UInt32, view: UIView?, layer: CALayer?)]
   _ movedChildren: inout [UInt32], _ removed: [UInt32]
 ) {}
 @MainActor func vectorAccessibilitySeed(_ view: UIView) {}
-func appliedScrollMarginWidth(_: SessionView, _: UInt32) -> CGFloat { 0 }
+func appliedScrollMargin(_: SessionView, _: UInt32) -> UIEdgeInsets { .zero }
 func hasRefreshControl(_: SessionView, _: UIScrollView) -> Bool { false }
 @MainActor func applyScrollIndicators(_ view: UIView, _ node: ExactSceneNode) {}
 @MainActor func applyTextAreaGate(

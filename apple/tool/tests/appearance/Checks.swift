@@ -217,6 +217,50 @@ final class AppearanceChecks {
             page.x == expected && pages.snapDragOrigin == nil,
             "page at \(page.x) expected \(expected)")
         }
+        if stage == 0 {
+          let list = SnapScroll(frame: pages.bounds)
+          list.delegate = host
+          list.contentInsetAdjustmentBehavior = .never
+          list.contentSize = CGSize(width: 100, height: 500)
+          pages.addSubview(list)
+          for sign: CGFloat in [-1, 1] {
+            let shallow = CGPoint(x: sign * 91, y: -33)
+            check(list.yieldsToPager(shallow), "shallow drag reaches the pager")
+            check(!list.yieldsToPager(CGPoint(x: sign * 68, y: -68)), "tie stays in list")
+            check(!list.yieldsToPager(CGPoint(x: sign * 33, y: -91)), "steep drag stays in list")
+          }
+          list.contentSize.width = 140
+          check(!list.yieldsToPager(CGPoint(x: 91, y: -33)), "inner horizontal travel")
+          list.removeFromSuperview()
+          let bounds = pages.bounds
+          pages.bounds.size.width = 180
+          for reverse in [false, true] {
+            func x(_ value: CGFloat) -> CGFloat { reverse ? 300 - value : value }
+            func flick(_ start: CGFloat, _ release: CGFloat) -> CGFloat {
+              pages.bounds.origin.x = x(start)
+              host.scrollViewWillBeginDragging(pages)
+              pages.bounds.origin.x = x(release)
+              var page = CGPoint(x: x(300), y: 0)
+              host.scrollViewWillEndDragging(
+                pages, withVelocity: CGPoint(x: reverse ? -1 : 1, y: 0), targetContentOffset: &page)
+              return page.x
+            }
+            check(flick(0, 40) == x(100), "first narrow stop")
+            check(flick(75, 130) == x(200), "interrupted narrow stop")
+            pages.setContentOffset(CGPoint(x: x(150), y: 0), animated: false)
+            check(flick(150, 180) == x(200), "jump cancels pending stop")
+            check(flick(200, 260) == x(300), "drag at a completed stop")
+            _ = flick(0, 40)
+            pages.bounds.size.width = 175
+            check(flick(75, 130) == x(100), "resize cancels pending stop")
+            pages.bounds.size.width = 180
+            _ = flick(0, 40)
+            pages.bounds.origin.x = x(100)
+            host.scrollViewDidEndDecelerating(pages)
+            check(flick(75, 130) == x(100), "finished deceleration clears pending stop")
+          }
+          pages.bounds = bounds
+        }
       } else {
         check(false, "pager missing")
       }
