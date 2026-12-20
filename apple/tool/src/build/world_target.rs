@@ -33,15 +33,7 @@ pub fn build_target_world_archive_with_options(
     }
     let text = fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?;
     let val: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    let Some(obj) = val.get("worlds").and_then(|w| w.as_object()) else {
-        return Ok(None);
-    };
-    let mut worlds = BTreeMap::new();
-    for (k, v) in obj {
-        if let Some(crate_name) = v.as_str() {
-            worlds.insert(k.clone(), crate_name.to_owned());
-        }
-    }
+    let worlds = super::worlds(&val)?;
     if worlds.is_empty() {
         return Ok(None);
     }
