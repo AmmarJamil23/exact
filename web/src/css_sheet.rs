@@ -302,7 +302,7 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct Sheet {
     pub(crate) enabled: bool,
-    mark: char,
+    mark: String,
     slot: String,
     finalized: bool,
     current_doc: usize,
@@ -314,7 +314,8 @@ pub(crate) struct Sheet {
 }
 
 impl Sheet {
-    // Non-whitespace ASCII controls keep every placeholder boundary one byte wide.
+    // HTML escapes the ampersand and JSON escapes the control, including
+    // in values such as snapshot replies that never enter the plan.
     const MARKS: &str = "\x1d\x1e\x1f\x1c\x01\x02\x03\x04";
 
     pub(crate) fn init_for_build(
@@ -341,8 +342,8 @@ impl Sheet {
             .find(|&c| !plan.strings.iter().any(|s| s.contains(c)))
         {
             self.enabled = true;
-            self.mark = mark;
-            self.slot = format!("{mark}S{mark}");
+            self.mark = format!("&{mark}");
+            self.slot = format!("{}S{}", self.mark, self.mark);
         }
     }
 
@@ -371,7 +372,7 @@ impl Sheet {
     pub(crate) fn for_thread(&self, index: usize) -> Self {
         Self {
             enabled: self.enabled,
-            mark: self.mark,
+            mark: self.mark.clone(),
             slot: self.slot.clone(),
             base: (index + 1) << (usize::BITS - 4),
             ..Self::default()
@@ -412,7 +413,7 @@ impl Sheet {
         if !self.enabled
             || css.is_empty()
             || css.contains("revert-layer")
-            || css.contains(self.mark)
+            || css.contains(&self.mark)
         {
             return None;
         }
@@ -636,7 +637,7 @@ impl Sheet {
         &'a self,
         text: &'a str,
     ) -> impl Iterator<Item = (std::ops::Range<usize>, u8, usize)> + 'a {
-        let mut marks = text.match_indices(self.mark);
+        let mut marks = text.match_indices(&self.mark);
         std::iter::from_fn(move || {
             let (start, mark) = marks.next()?;
             let (end, _) = marks.next()?;
@@ -727,7 +728,7 @@ impl Sheet {
         used: &mut BTreeSet<usize>,
         record_offsets: bool,
     ) -> (String, Vec<(usize, usize)>) {
-        if !text.contains(self.mark) {
+        if !text.contains(&self.mark) {
             return (text.to_owned(), Vec::new());
         }
         let mut out = String::with_capacity(text.len());
@@ -838,12 +839,12 @@ impl Sheet {
     ) {
         self.finalize();
         // A later document can disable sharing after earlier documents emitted tokens.
-        let Some(first) = self.slot.as_bytes().first() else {
+        let Some(control) = self.mark.as_bytes().last() else {
             return;
         };
         for file in documents {
             let bytes = files.get_mut(file).expect("a published document exists");
-            if !bytes.contains(first) {
+            if !bytes.contains(control) {
                 continue;
             }
             let html = std::str::from_utf8(bytes).expect("generated document");
@@ -864,7 +865,7 @@ impl Sheet {
                     after + (old - before)
                 };
                 doc.remap_ranges(offset, |text| {
-                    if text.contains(self.mark) {
+                    if text.contains(&self.mark) {
                         *text = self.resolve(text, &allowed, &mut used);
                     }
                 });

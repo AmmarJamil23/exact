@@ -507,3 +507,28 @@ component App:
     assert!(html.contains(&format!(r#""{request}""#)));
     assert_eq!(html.matches("keptHydrate(index,row,req);").count(), 1);
 }
+
+#[test]
+fn seeded_css_slots_in_manifest_text_preserve_shared_styles() {
+    let source = format!(
+        "component App:\n  view:\n    column:\n{}",
+        "      text \"Card\" padding=12 font-size=16 color=\"#1c1917\"\n".repeat(8)
+    );
+    let (_dir, mut build) = crate::regressions_tests::fixture(&source);
+    build.development = false;
+    let publish = |title: &str| {
+        let manifest = serde_json::json!({
+            "name": title, "app": {"id": "test.cards", "name": "Cards"}
+        });
+        std::fs::write(build.app.join("app.json"), manifest.to_string()).unwrap();
+        let mut site = crate::prepare(&build).unwrap();
+        String::from_utf8(site.files.remove("index.html").unwrap()).unwrap()
+    };
+    let plain = publish("Title");
+    assert_eq!(plain.matches("class=\"e0\"").count(), 8);
+    let title = "\x1dS\x1d\x1dH0\x1d &\x1dS&\x1d";
+    assert_eq!(
+        publish(title),
+        plain.replace("Title", &crate::sanitize::escape(title))
+    );
+}
