@@ -84,12 +84,14 @@ fn accessory_launch_is_explicit_and_excludes_document_windows() {
         (json!({}), false),
         (json!({"activationPolicy":"regular"}), false),
         (json!({"activationPolicy":"accessory"}), true),
+        (json!({"activationPolicy":"regularWhenOpen"}), true),
     ] {
+        let dynamic = policy["activationPolicy"] == "regularWhenOpen";
         let config = parse(policy, json!(["navigate-existing", "navigate-new"])).unwrap();
+        let plist = render_info_plist(&config).unwrap();
+        assert_eq!(plist.contains("<key>ExactDockWhenOpen</key>"), dynamic);
         assert_eq!(
-            render_info_plist(&config)
-                .unwrap()
-                .contains("<key>LSUIElement</key>\n  <true/>"),
+            plist.contains("<key>LSUIElement</key>\n  <true/>"),
             expected
         );
     }
@@ -99,9 +101,11 @@ fn accessory_launch_is_explicit_and_excludes_document_windows() {
             .contains("activationPolicy"));
     }
     for new in [json!("navigate-new"), json!(["unknown", "navigate-new"])] {
-        assert!(parse(json!({"activationPolicy":"accessory"}), new.clone())
-            .unwrap_err()
-            .contains("manifest-accessory-documents"));
+        for policy in ["accessory", "regularWhenOpen"] {
+            assert!(parse(json!({"activationPolicy":policy}), new.clone())
+                .unwrap_err()
+                .contains("manifest-accessory-documents"));
+        }
         assert!(parse(json!({}), new).is_ok());
     }
 }
@@ -314,6 +318,13 @@ fn seeded_named_window_bounds_reach_the_bundle_independently() {
         invalid["host"]["macos"]["window"]["named"]["settings"][key] = bad;
         assert!(parse(&invalid).unwrap_err().contains("named"));
     }
+    manifest["host"]["macos"]["activationPolicy"] = json!("regularWhenOpen");
+    let dynamic = render_info_plist(&parse(&manifest).unwrap()).unwrap();
+    assert!(dynamic.contains("<key>ExactDockWhenOpen</key>"));
+    assert_eq!(
+        dynamic.split_once("<key>settings</key>").unwrap().1,
+        settings
+    );
     let named = &mut manifest["host"]["macos"]["window"]["named"];
     let size = named["settings"].take();
     *named = json!({"compose&send": size});
