@@ -27,7 +27,6 @@ final class NativeButtonsIOSTests: XCTestCase {
         let p = try presenter(native(2, y: 120, w: 660) + native(3, y: 180, w: 660) + [["op": "roots", "ids": ids]], faces: [
             2: face("Continue with account", symbol: "star.fill", style: "glass", ios: "glass"),
             3: face("Compare", style: "plain", ios: "plain")], scene: liveScene())
-        defer { window.isHidden = true }
         resize(p, ids.map { ["op": "frame", "id": $0, "x": 0.0, "y": Double($0) * 60, "w": 318.0, "h": 34.0] })
         for id in ids {
             let b = try button(p, UInt32(id))
@@ -106,14 +105,12 @@ final class NativeButtonsIOSTests: XCTestCase {
                 XCTAssertEqual(rgba(button.titleLabel?.textColor.resolvedColor(with: button.traitCollection)), [0, 1, 0, 1])
             }
         }
-        window.isHidden = true
     }
 
     func testDirectConfigurationTransformersSurviveActiveColorOverrides() throws {
         var base = face("Go", symbol: "paperplane", style: "filled", ios: "filled")
         base.iosBefore26 = "filled"
         let p = presenter(box(1) + native(2) + root(1, children: [2]), faces: [2: base])
-        defer { window.isHidden = true }
         p.apply(wireBatch([["op": "style", "id": 2, "style": ["press_color": [0, 0, 255, 255], "press_background_color": [255, 0, 0, 255]]]]))
         let button = try button(p, 2), font = UIFont.monospacedSystemFont(ofSize: 19, weight: .bold)
         button.isHighlighted = true
@@ -195,7 +192,6 @@ final class NativeButtonsIOSTests: XCTestCase {
         XCTAssertEqual(button.titleLabel?.textColor, reference.titleLabel?.textColor)
         XCTAssertNil(owner.layer.animation(forKey: "nativeActiveOpacity"))
         button.isHighlighted = false
-        window.isHidden = true
     }
 
     func testActiveInkKeepsTheTitlesAuthoredColorAndNativeControlIdentity() throws {
@@ -220,7 +216,6 @@ final class NativeButtonsIOSTests: XCTestCase {
         XCTAssertEqual(rgba(button.titleLabel?.textColor.resolvedColor(with: button.traitCollection)), [0, 0, 1, 1])
         XCTAssertTrue(button.isAccessibilityElement)
         button.isHighlighted = false
-        window.isHidden = true
     }
 
     private func presenter(_ ops: [[String: Any]], faces: [UInt32: ButtonFace] = [:],
@@ -243,6 +238,9 @@ final class NativeButtonsIOSTests: XCTestCase {
         p.viewport.frame = window.bounds
         window.addSubview(p.viewport)
         window.makeKeyAndVisible()
+        addTeardownBlock { [weak window] in
+            if let window { await MainActor.run { window.isHidden = true } }
+        }
     }
 
     private func resize(_ p: Presenter, _ frames: [[String: Any]]) {
@@ -537,12 +535,11 @@ final class NativeButtonsIOSTests: XCTestCase {
         }
         // Below the status bar and inside a landscape window's height, in the app's own scene, where the touch runner
         // reaches
-        let p = presenter(box(1, handlers: ["press"], w: 100) + native(2, handlers: [], x: 80)
+        let p = try presenter(box(1, handlers: ["press"], w: 100) + native(2, handlers: [], x: 80)
                           + native(3, x: 0) + [["op": "frame", "id": 3, "x": 0.0, "y": 260.0, "w": 120.0, "h": 34.0]]
                           + [["op": "frame", "id": 1, "x": 0.0, "y": 200.0, "w": 100.0, "h": 40.0],
                              ["op": "children", "id": 1, "ids": [2]], ["op": "roots", "ids": [1, 3]]],
-                          faces: [2: face("Half"), 3: face("Own")])
-        mount(p, in: try liveScene())
+                          faces: [2: face("Half"), 3: face("Own")], scene: liveScene())
         var pressed: [UInt32] = []
         p.onPress = { pressed.append($0) }
         let node = try XCTUnwrap(p.views[2]), touch = try TouchRunner(self)
@@ -1059,7 +1056,6 @@ final class NativeButtonsIOSTests: XCTestCase {
 
     func testSelectAlignmentMovesItsNativeTitleWithoutRebuildingTheMenu() throws {
         let menu = selectMenu(), (p, node, select) = try selectFixture(menu, scene: liveScene())
-        defer { window.isHidden = true }
         p.apply(wireBatch([["op": "style", "id": 3, "style": ["field_sizing": "fixed", "written": ["field_sizing"]]]]))
         let natural = p.controls.naturalSize(select, node)
         var widestMenu = menu
