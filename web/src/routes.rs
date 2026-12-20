@@ -853,7 +853,7 @@ pub(crate) fn expanded(plan: &Plan) -> bool {
         || multiple_roots(plan)
         || crate::route_scroll::back_or_select(plan)
 }
-fn first_root(plan: &Plan) -> Option<usize> {
+pub(crate) fn first_root(plan: &Plan) -> Option<usize> {
     let root = plan.routes.iter().position(|r| r.tab).unwrap_or(0);
     plan.routes.get(root).filter(|r| !r.notfound).map(|_| root)
 }
@@ -890,7 +890,7 @@ const PLAIN_HEADING: &[(&str, &str)] = &[
 ];
 
 // A top-level destination opens above the first tab, implicit when none is declared.
-fn stack_parent(plan: &Plan) -> impl Fn(&exact_plan::RoutesRow) -> Option<u32> {
+pub(crate) fn stack_parent(plan: &Plan) -> impl Fn(&exact_plan::RoutesRow) -> Option<u32> {
     let root = first_root(plan).map(|i| (plan.routes[i].name, i as u32));
     move |r| {
         let implicit = root.filter(|&(name, _)| !r.tab && !r.notfound && r.name != name);

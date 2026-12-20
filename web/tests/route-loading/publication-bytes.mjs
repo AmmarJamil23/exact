@@ -156,8 +156,7 @@ export function compareLiteralPublication(report, name, before, after, regions) 
         report.failures.push([name, file, 'unselected document differs']);
         continue;
       }
-      // The boot is the executable script that names the continuation; the import map that
-      // follows it names every chunk too, and is checked on its own.
+      // Both the boot and the import map name the continuation. Check each separately.
       const doors = candidate.filter(script => executable(script) && namesChunk(script, regions.continuation));
       const maps = candidate.filter(script => scriptType(script) === 'importmap');
       const mapFailure = importMapFailure(maps, after, added);
