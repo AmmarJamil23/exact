@@ -103,11 +103,8 @@ pub(super) fn direct_name_guard<'a>(
             .map(|op| op.ok().map(|i| (i.op, i.args[0])))
             .collect::<Option<Vec<_>>>()
     };
-    let current = [
-        (LoadSlot, u64::from(plan.router?.0)),
-        (Call, Stdlib::Top as u64),
-        (Field, 1),
-    ];
+    let slot = (LoadSlot, u64::from(plan.router?.0));
+    let current = [slot, (Call, Stdlib::Top as u64), (Field, 1)];
     let projects_name = |operand: &[(Opcode, u64)]| {
         let mut entry = operand;
         let mut expected = &current[..];
@@ -129,8 +126,22 @@ pub(super) fn direct_name_guard<'a>(
         }
         None
     };
+    let stack_name = |depth, name| {
+        #[cfg(test)]
+        if plan.facts.publication_work.item_frame_zero && depth != 0 {
+            return None;
+        }
+        let arm = crate::projection::enclosing_region_arm(plan, region)?;
+        let each = crate::expr::Scope::at_arm(plan, arm).frame_region(depth)?;
+        let row = plan.region(each);
+        (row.kind == RegionKind::Each
+            && (router_projection(plan, row.subject, Call, Stdlib::Stack as u64)
+                || entry_tabs(plan, each).is_some()))
+        .then_some(name)
+    };
     let ops = read(region.subject)?;
     let body = ops.strip_suffix(&[(Return, 0)])?;
+    let jumps = |op| matches!(op, Jump | JumpIfFalse | JumpIfNone | Map | Filter);
     let mut page = None;
     let mut item = None;
     // Each && jumps over its right operand on false. Reject any branch
@@ -144,10 +155,7 @@ pub(super) fn direct_name_guard<'a>(
         while let [rest @ .., (Jump, _), (LoadLocal, 0), (DropLocal, _)] = term {
             term = rest;
         }
-        if term
-            .iter()
-            .any(|i| matches!(i.0, Jump | JumpIfFalse | JumpIfNone | Map | Filter))
-        {
+        if term.iter().any(|i| jumps(i.0)) {
             return None;
         }
         if let [entry @ .., (Str, n), (Eq, _)] | [(Str, n), entry @ .., (Eq, _)] = term {
@@ -157,26 +165,13 @@ pub(super) fn direct_name_guard<'a>(
                 return Some(name);
             }
             if let (true, [(LoadItem, depth), (Field, 1)]) = (split, entry) {
-                item = Some((depth, name));
+                item = stack_name(*depth, name).or(item);
             } else if projects_name(entry).is_some() {
                 page = Some(name);
             }
         }
     }
-    let Some((depth, name)) = item else {
-        return page;
-    };
-    #[cfg(test)]
-    if plan.facts.publication_work.item_frame_zero && *depth != 0 {
-        return None;
-    }
-    let arm = crate::projection::enclosing_region_arm(plan, region)?;
-    let each = crate::expr::Scope::at_arm(plan, arm).frame_region(*depth)?;
-    let row = plan.region(each);
-    (row.kind == RegionKind::Each
-        && (router_projection(plan, row.subject, Call, Stdlib::Stack as u64)
-            || entry_tabs(plan, each).is_some()))
-    .then_some(name)
+    item.or(page)
 }
 
 pub(crate) fn unmatched_name_guard(plan: &Plan, id: u32) -> bool {
