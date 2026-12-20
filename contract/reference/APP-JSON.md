@@ -338,6 +338,10 @@ Per-platform host settings, how people install the app and where its updates com
 
 Do not edit the four `toolchain` keys by hand.
 
+### macOS Dock visibility
+
+The default `host.macos.activationPolicy` is `regular`. Use `accessory` to stay out of the Dock. With `regularWhenOpen`, a menu bar app appears in the Dock when you open a window, including Settings or a text file. A minimized window still counts. Panels, status popovers and a main window hidden by Close do not. On the last close the app returns to accessory mode. Neither accessory mode accepts `navigate-new`.
+
 ### macOS window size
 
 All four dimensions in `host.macos.window` measure the content area in points. A standard title bar takes additional space above it.

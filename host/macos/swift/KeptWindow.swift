@@ -1,3 +1,5 @@
+@MainActor private let macKeepsRunning = ExactWindow.options["keepRunning"] as? Bool == true
+
 // The primary window is eligible for Dock reopen until a command or the Dock restores it.
 struct MacKeptWindow {
   weak var window: ExactWindow?
@@ -6,6 +8,7 @@ struct MacKeptWindow {
 }
 
 @MainActor func clearMacReopen(_ window: ExactWindow) {
+  defer { refreshMacDock() }
   guard let app = NSApp.delegate as? ExactMacAppDelegate, app.keptWindow.window === window
   else { return }
   app.keptWindow.window = nil
@@ -16,20 +19,20 @@ struct MacKeptWindow {
 @MainActor func hideMacWindowIfKept(_ window: ExactWindow) -> Bool {
   guard let host = window.sessionView, host.isPrimaryWindow, !host.retired,
     let delegate = NSApp.delegate as? ExactMacAppDelegate,
-    let options = Bundle.main.object(forInfoDictionaryKey: "ExactWindow") as? [String: Any],
-    (!macAccessory && options["keepRunning"] as? Bool == true) || hasMacStatusItems(host)
+    (!macAccessory && macKeepsRunning)
+      || hasMacStatusItems(host)
   else { return false }
   if delegate.keptWindow.window === window { return true }
   delegate.keptWindow.window = window
   let wasKey = host.isWindowKey
   window.orderOut(nil)
+  refreshMacDock()
   // An inactive window can hide without a resignKey callback.
   if wasKey == host.isWindowKey { publishWindowPage(host) }
   return true
 }
 
-// An accessory has no Dock tile. Decide after status placement and before
-// launch commands, so an explicit focus can still show the first window.
+// Settle status placement before launch commands so explicit focus can show the first window.
 @MainActor func settleMacAccessory(_ host: SessionView) {
   guard macAccessory, host.isPrimaryWindow, !host.retired,
     let window = host.window as? ExactWindow,
@@ -56,17 +59,14 @@ extension ExactMacAppDelegate: NSWindowDelegate {
     else { return }
     host.retireWindow()
     releasePrimaryWindow(window)
+    refreshMacDock()
   }
 
   @MainActor func applicationShouldHandleReopen(
     _ sender: NSApplication, hasVisibleWindows flag: Bool
   ) -> Bool {
     guard keptWindow.active, let window = keptWindow.window else { return true }
-    clearMacReopen(window)
-    if !ProcessInfo.processInfo.arguments.contains("--exact-background") {
-      if window.isMiniaturized { window.deminiaturize(nil) }
-      window.makeKeyAndOrderFront(nil)
-    }
+    showMacWindow(window, activate: false)
     return false
   }
 }

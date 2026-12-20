@@ -233,10 +233,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
           }
           if opened { host.take() }
         }
-        if !ExactWindow.headless {
-          existing.makeKeyAndOrderFront(nil)
-          NSApp.activate(ignoringOtherApps: true)
-        }
+        showMacWindow(existing)
         return existing
       }
     }
@@ -282,6 +279,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     installMacWorkspace(win, view)
     view.bootIfNeeded()
     if windows[sessionId] != nil && !ExactWindow.headless {
+      refreshMacDock()
       win.makeKeyAndOrderFront(nil)
     }
     return win
@@ -309,6 +307,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     if let pair = windows.first(where: { $0.value === win }) {
       windows.removeValue(forKey: pair.key)
       requests.removeValue(forKey: pair.key)
+      refreshMacDock()
     }
   }
 

@@ -170,6 +170,7 @@ selection_flags! {
         window_name: true,
         keep_running: true,
         accessory: true,
+        dock_when_open: true,
         image_data: true,
         image_edges: true,
         symbol_paint: true,
@@ -603,6 +604,7 @@ pub(crate) fn select_with_modules(
     s.named_sizes = !config.named_windows.is_empty();
     s.keep_running = config.window.keep_running;
     s.accessory = config.accessory;
+    s.dock_when_open = config.dock_when_open;
     s.window_name = selection::reads_resource(plan, exact_plan::page::SOURCE, &["name"]);
     s.window_page = plan
         .resources

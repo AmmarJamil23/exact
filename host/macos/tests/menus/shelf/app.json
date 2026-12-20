@@ -1,0 +1,18 @@
+{
+  "app": { "name": "Shelf", "id": "org.example.shelf" },
+  "host": {
+    "macos": {
+      "activationPolicy": "regularWhenOpen",
+      "workerEngine": true,
+      "workspace": {
+        "panes": ["source", "items", "detail"],
+        "dividers": ["source-width", "items-width"],
+        "documentField": "body", "documentTitle": "title", "rows": "rows"
+      },
+      "window": {
+        "width": 900, "height": 480, "minWidth": 720, "minHeight": 320,
+        "named": { "settings": { "width": 420, "height": 240, "minWidth": 320, "minHeight": 180 } }
+      }
+    }
+  }
+}
