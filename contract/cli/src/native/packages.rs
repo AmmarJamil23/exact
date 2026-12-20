@@ -41,15 +41,40 @@ pub struct Bound {
 /// builder reads. An extension with no Rust implementation for the target
 /// is left out: it answers as absent there.
 pub fn bound(app_root: &Path, extensions: &[&str], target: &str) -> Result<Vec<Bound>, String> {
+    let entries = |path| std::fs::read_dir(path).into_iter().flatten().flatten();
+    let mut names = Vec::new();
+    for dir in app_root.ancestors() {
+        let start = names.len();
+        for entry in entries(dir.join("node_modules")) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('@') {
+                for inner in entries(entry.path()) {
+                    names.push(format!("{name}/{}", inner.file_name().to_string_lossy()));
+                }
+            } else {
+                names.push(name);
+            }
+        }
+        names[start..].sort_unstable();
+    }
+    let selected = names.iter().filter_map(|name| {
+        let ext = name.rsplit('/').next()?;
+        extensions.contains(&ext).then_some((ext, name.as_str()))
+    });
+    bind(app_root, target, selected)
+}
+
+fn bind<'a>(
+    app_root: &Path,
+    target: &str,
+    interfaces: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<Vec<Bound>, String> {
     let mut out = Vec::new();
-    for (name, root) in interfaces(app_root) {
-        let extension = name.rsplit('/').next().unwrap_or(&name).to_owned();
-        if !extensions.contains(&extension.as_str())
-            || out.iter().any(|b: &Bound| b.extension == extension)
-        {
+    for (extension, name) in interfaces {
+        if out.iter().any(|b: &Bound| b.extension == extension) {
             continue;
         }
-        let Some((_, dir, json)) = implementation_for(app_root, &name, &root, target)? else {
+        let Some((_, dir, json)) = provider(app_root, name, target)? else {
             continue;
         };
         if !matches!(json["platform"].as_str(), Some("linux" | "windows")) {
@@ -72,7 +97,7 @@ pub fn bound(app_root: &Path, extensions: &[&str], target: &str) -> Result<Vec<B
             )
         })?;
         out.push(Bound {
-            extension,
+            extension: extension.to_owned(),
             root,
             manifest: dir.join("exact.json"),
             class: class.to_owned(),
@@ -89,12 +114,16 @@ pub fn rust_packages(app_root: &Path, extensions: &[&str], target: &str) -> Resu
         "linux" | "windows" => bound(app_root, extensions, target)?,
         _ => Vec::new(),
     };
+    Ok(render(app_root, &bound))
+}
+
+fn render(app_root: &Path, bound: &[Bound]) -> String {
     rerun_if_changed(app_root);
     let mut text = String::from(
         "// The packages' Rust implementations (LLP 1133.022 D10 item 5), written by the build; never edited.\n",
     );
     let mut entries = String::new();
-    for b in &bound {
+    for b in bound {
         let module = format!(
             "exact_package_{}",
             b.extension
@@ -113,7 +142,7 @@ pub fn rust_packages(app_root: &Path, extensions: &[&str], target: &str) -> Resu
     text += "/// The packages this build composes, for `exact_painted::Composed`.\n#[allow(dead_code)]\nfn exact_packages() -> Vec<exact_painted::package::Entry> {\n    vec![\n";
     text += &entries;
     text += "    ]\n}\n";
-    Ok(text)
+    text
 }
 
 /// [`rust_packages`] for the interfaces `plan`'s modules name, on the host
@@ -124,19 +153,17 @@ pub fn plan_packages(
     plan: &exact_plan::Plan,
     triple: &str,
 ) -> Result<String, String> {
-    let mut extensions: Vec<&str> = (plan.modules.iter())
-        .map(|m| plan.str(m.extension))
-        .collect();
-    extensions.sort_unstable();
-    extensions.dedup();
-    let target = if triple.contains("android") {
-        "android"
-    } else if triple.contains("windows") {
-        "windows"
+    let bound = if triple.contains("android") {
+        Vec::new()
     } else {
-        "linux"
+        let target = if triple.contains("windows") {
+            "windows"
+        } else {
+            "linux"
+        };
+        bind(app_root, target, plan.package_extensions())?
     };
-    rust_packages(app_root, &extensions, target)
+    Ok(render(app_root, &bound))
 }
 
 /// The app's manifests the choice reads: a new dependency or a new
@@ -148,45 +175,6 @@ fn rerun_if_changed(app_root: &Path) {
             println!("cargo:rerun-if-changed={}", path.display());
         }
     }
-}
-
-/// Every module interface installed above `app_root`, the nearest first:
-/// its package's name and directory.
-fn interfaces(app_root: &Path) -> Vec<(String, PathBuf)> {
-    let mut out: Vec<(String, PathBuf)> = Vec::new();
-    for dir in app_root.ancestors() {
-        let modules = dir.join("node_modules");
-        let Ok(entries) = std::fs::read_dir(&modules) else {
-            continue;
-        };
-        let mut names = Vec::new();
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('@') {
-                for inner in std::fs::read_dir(entry.path())
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                {
-                    names.push(format!("{name}/{}", inner.file_name().to_string_lossy()));
-                }
-            } else {
-                names.push(name);
-            }
-        }
-        names.sort();
-        for name in names {
-            if out.iter().any(|(n, ..)| *n == name) {
-                continue;
-            }
-            if let Some((root, json)) = located(app_root, &name) {
-                if json["kind"] == "interface" {
-                    out.push((name, root));
-                }
-            }
-        }
-    }
-    out
 }
 
 type Provider = (String, PathBuf, Value);
@@ -299,12 +287,16 @@ fn read_app_manifest(app_root: &Path) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The same Kotlin provider supplies manifest permissions and native entry points.
-pub(super) fn android_provider(root: &Path, name: &str) -> Result<Option<Provider>, String> {
+fn provider(root: &Path, name: &str, target: &str) -> Result<Option<Provider>, String> {
     let Some((dir, _)) = located(root, name).filter(|(_, json)| json["kind"] == "interface") else {
         return Ok(None);
     };
-    let provider = implementation_for(root, name, &dir, "android")?;
+    implementation_for(root, name, &dir, target)
+}
+
+/// The same Kotlin provider supplies manifest permissions and native entry points.
+pub(super) fn android_provider(root: &Path, name: &str) -> Result<Option<Provider>, String> {
+    let provider = provider(root, name, "android")?;
     Ok(provider.filter(|(_, _, json)| {
         json["platform"] == "android"
             && json["sources"]["kotlin"]

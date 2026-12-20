@@ -115,6 +115,40 @@ fn a_desktop_build_binds_the_packages_implementation() {
 }
 
 #[test]
+fn desktop_opt_out_cannot_bind_another_scopes_package() {
+    let app = App::new("scoped");
+    let modules = app.0.join("node_modules");
+    let other = modules.join("@acme/window-management");
+    copy_tree(&modules.join("@exact/window-management"), &other);
+    for file in [
+        "package.json",
+        "exact.json",
+        "linux/exact.json",
+        "windows/exact.json",
+    ] {
+        let path = other.join(file);
+        let json = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("@exact/", "@acme/");
+        std::fs::write(path, json).unwrap();
+    }
+    std::fs::write(
+        app.0.join("app.json"),
+        r#"{"app":{"id":"test.scope","name":"Scope"},"implementations":{"@exact/window-management":{"windows":null}}}"#,
+    )
+    .unwrap();
+    let (plan, _) = contract::compile_path_all(&app.0.join("app.contract"), false).unwrap();
+    let build = |target| contract::native::plan_packages(&app.0, &plan, target).unwrap();
+    let linux = build("x86_64-unknown-linux-gnu");
+    let windows = build("x86_64-pc-windows-msvc");
+    assert!(
+        linux.contains("@exact") && !linux.contains("@acme"),
+        "{linux}"
+    );
+    assert!(!windows.contains("Entry::of"), "{windows}");
+}
+
+#[test]
 fn a_windows_build_watches_the_manifest_that_selects_its_shared_rust_source() {
     const CHILD: &str = "EXACT_WINDOW_MANAGEMENT_WATCH_TEST";
     if let Some(root) = std::env::var_os(CHILD) {
