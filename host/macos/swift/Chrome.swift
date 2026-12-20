@@ -221,7 +221,8 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     planData: Data, url: String, title: String, size: NSSize, targetId: String? = nil,
     reuse: Bool, epoch: UInt64
   ) -> ExactWindow {
-    let name = self.name(of: targetId), settings = name == "settings"
+    let name = self.name(of: targetId)
+    let settings = name == "settings"
     if reuse, let targetId, !targetId.isEmpty {
       let existingSid = findAppWindowByTarget(appHandle, targetId)
       if let existing = findWindow(sessionId: existingSid, targetId: targetId) {
