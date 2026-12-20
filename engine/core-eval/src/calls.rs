@@ -520,11 +520,7 @@ impl Args<'_> {
         Ok(Value::Number(n))
     }
     fn floor(&mut self) -> Result<Value, Trap> {
-        #[cfg(not(exact_core_no_std))]
-        let v = self.number(0)?.floor();
-        #[cfg(exact_core_no_std)]
-        let v = libm::floor(self.number(0)?);
-        Ok(Value::Number(v))
+        Ok(Value::Number(crate::float::floor(self.number(0)?)))
     }
     fn is_empty(&mut self) -> Result<Value, Trap> {
         Ok(Value::Bool(match &self.values[0] {
@@ -547,11 +543,7 @@ impl Args<'_> {
         Ok(Value::Number(n))
     }
     fn ceil(&mut self) -> Result<Value, Trap> {
-        #[cfg(not(exact_core_no_std))]
-        let v = self.number(0)?.ceil();
-        #[cfg(exact_core_no_std)]
-        let v = libm::ceil(self.number(0)?);
-        Ok(Value::Number(v))
+        Ok(Value::Number(crate::float::ceil(self.number(0)?)))
     }
     fn starts_with(&mut self) -> Result<Value, Trap> {
         Ok(Value::Bool(self.text(0)?.starts_with(self.text(1)?)))

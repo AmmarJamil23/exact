@@ -232,11 +232,8 @@ pub(super) fn check_source(
                 };
                 if let Err(message) = admission {
                     let mut finding = Diagnostic::new(ids::CHECK_FINDING, message);
-                    if let Some(range) =
-                        exact_apple_tool::build::collection_declaration_range(&coll.map)
-                    {
-                        finding = finding.range(range);
-                    }
+                    finding.range =
+                        exact_apple_tool::build::collection_declaration_range(&coll.map);
                     target_findings.push(finding);
                     return None;
                 }

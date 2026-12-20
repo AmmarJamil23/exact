@@ -24,6 +24,7 @@ macro_rules! selection_flags {
         #[derive(Clone, Debug, Default)]
         pub struct SelectedPlan {
             pub archive_plan: CoreArchivePlan,
+            pub(crate) account: Option<exact_apple_tool::build::account_origin::Account>,
             pub worker_font_weights: Vec<u32>,
             pub image_events: exact_apple_tool::build::ImageEvents,
             pub route_heights: Vec<(u32, String)>,
@@ -41,6 +42,7 @@ macro_rules! selection_flags {
         pub(crate) fn dynamic_dev_selection(minimum_os: &str) -> SelectedPlan {
             SelectedPlan {
                 $($flag: $enabled,)*
+                account: None,
                 no_std: false,
                 archive_plan: CoreArchivePlan {
                     $($core: $linked,)*
@@ -138,6 +140,7 @@ selection_flags! {
         switch_control: false,
         grouped_rows: false,
         wall_clock: true,
+        bundle_version: false,
         button_metrics: false,
         root_settings: false,
         timer_delays: true,
@@ -148,6 +151,7 @@ selection_flags! {
         custom_fonts: true,
         font_families: true,
         native_hints: true,
+        native_events: true,
         scene_admission: true => "macosHasSceneAdmission",
         caret_color: true,
         appearance: true,
@@ -438,6 +442,7 @@ pub(crate) fn select_with_modules(
         || s.context_menus
         || native_input
         || s.hrefs;
+    s.native_events = shown;
     s.native_hints = shown
         || has_prop(PropId::NavigationHistory)
         || !plan.route_inspectors.is_empty()
@@ -526,6 +531,7 @@ pub(crate) fn select_with_modules(
         bound_path,
         date_picker: selection::date_picker(plan, false, false),
         wall_clock: selection::reads_wall_clock(plan),
+        bundle_version: exact_core_plan::host_facts::reads_bundle_version(plan),
         root_settings: plan.root_settings_required(),
         timer_delays: plan.has_timer_delays(),
         mac_store: config.store.then(|| "store.rs".into()),

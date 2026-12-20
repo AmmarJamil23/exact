@@ -107,7 +107,7 @@ A part block styles a piece of an element that has no element of its own. Write 
 | `::backdrop` | `dialog` | `background-color`, `backdrop-filter` |
 | `::color-swatch` | `input type="color"` | `border-width`, `border-radius` |
 
-In the slider parts and `::backdrop`, `background-color` is a literal `#RRGGBB` or `#RRGGBBAA`. Widths, heights and radii are whole pixels, and `backdrop-filter` is a `blur()` from 0px to 64px. `::before` and `::after` are refused (`syntax-part`).
+Slider parts take a literal `#RRGGBB` or `#RRGGBBAA` for `background-color`. Widths, heights and radii are whole pixels. `::before` and `::after` are refused (`syntax-part`).
 
 ```contract
 component App:
@@ -129,10 +129,33 @@ This app passes `exact check` on the web, iOS, Android and macOS. Linux refuses 
 | Part | Web | iOS | macOS | Android | Linux |
 | --- | --- | --- | --- | --- | --- |
 | `::placeholder` | Yes | Yes | Yes | Yes | Yes |
-| `::selection`, `::slider-*`, `::backdrop` | Yes | Not yet | Not yet | Not yet | Refused |
+| `::selection`, `::slider-*` | Yes | Not yet | Not yet | Not yet | Refused |
+| `::backdrop` | Yes | Refused | Refused | Refused | Refused |
 | `::color-swatch` | Yes | Not yet | Refused | Not yet | Refused |
 
 "Not yet" means that `exact check` accepts the part, but the host does not draw it. macOS refuses `input type="color"` itself.
+
+### Dim the page behind a web dialog
+
+Set `background-color` in a `::backdrop` block on the dialog or in a reusable style. The same colours work as on the panel, including hex values, `light-dark()` pairs and [Forma colour tokens](forma.md). A row on the dialog overrides the same row in its style. For blur, set `backdrop-filter` to a single `blur()` from 0px to 64px.
+
+```contract
+style Editor:
+  ::backdrop:
+    background-color="light-dark(#00000066, #00000099)"
+    backdrop-filter="blur(6px)"
+
+component App:
+  action show:
+    showModal("editor")
+  view:
+    column:
+      button "Open" press=show
+      dialog id="editor" class=Editor:
+        input aria-label="Draft"
+```
+
+The backdrop follows the dialog’s colour scheme. Switching to dark changes the tint from 40% to 60% black while the field keeps focus and its draft. Set `color-scheme="dark"` on the dialog to keep the darker tint in both schemes.
 
 ## Bundled fonts
 

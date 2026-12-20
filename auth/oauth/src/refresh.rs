@@ -50,6 +50,7 @@ const STORE: &str = "auth.store";
 #[derive(Clone, PartialEq, Eq)]
 pub struct Refresh {
     pub(super) endpoint: Url,
+    resource: Option<(&'static str, String)>,
     pub(super) client_id: String,
     pub(super) login: Login,
 }
@@ -212,6 +213,7 @@ impl Refresh {
                 ("refresh_token", token.as_str()),
                 ("client_id", self.client_id.as_str()),
             ])
+            .extend_pairs(&self.resource)
             .finish();
         let refresh = self.clone();
         Ok(Prepared::Send(RefreshRequest {
@@ -460,6 +462,7 @@ impl<B: LeasedBackend, T: TokenTransport> AuthSessionController<'_, B, T> {
         let login = self.refreshable_login()?;
         Some(Refresh {
             endpoint: self.endpoints.token.clone(),
+            resource: self.endpoints.resource(),
             client_id: self.config.client_id.clone(),
             login: login.clone(),
         })

@@ -34,6 +34,8 @@ const CAPTION: u32 = WM_APP + 4;
 const WRITE: u32 = WM_APP + 2;
 #[cfg(feature = "copy-text")]
 pub(crate) mod copies;
+#[cfg(feature = "folder-drop")]
+mod incoming;
 #[cfg(feature = "player")]
 pub(super) mod playback;
 #[cfg(feature = "text-export")]
@@ -184,6 +186,8 @@ unsafe fn client_size(hwnd: HWND) -> Result<(u32, u32), String> {
 }
 
 struct Port {
+    #[cfg(feature = "folder-drop")]
+    folders: Option<incoming::Folders>,
     #[cfg(feature = "player")]
     media_keys: bool,
     #[cfg(feature = "fields")]
@@ -249,6 +253,8 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
     };
     let (tx, rx) = channel(256);
     let port = Box::new(Port {
+        #[cfg(feature = "folder-drop")]
+        folders: C::OPEN_FOLDER.map(incoming::Folders::new),
         #[cfg(feature = "player")]
         media_keys: C::MEDIA_KEYS && app.calls.audio().is_some(),
         #[cfg(feature = "fields")]
@@ -261,6 +267,10 @@ unsafe fn pump<C: crate::Sources>(hwnd: HWND, app: App<C>) -> Result<(), String>
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, &*port as *const Port as isize);
     if GetLastError() != 0 {
         return Err(error("SetWindowLongPtrW"));
+    }
+    #[cfg(feature = "folder-drop")]
+    if port.folders.is_some() {
+        windows::Win32::UI::Shell::DragAcceptFiles(windows::Win32::Foundation::HWND(hwnd), true);
     }
     // A late answer must not keep the input channel connected after close.
     let notify = cfg!(feature = "system-theme") || !C::NAMES.is_empty();
@@ -332,6 +342,11 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
     let sender = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Port;
     if sender.is_null() {
         return DefWindowProcW(hwnd, message, wparam, lparam);
+    }
+    #[cfg(feature = "folder-drop")]
+    if message == WM_DROPFILES {
+        incoming::receive(hwnd, wparam, (*sender).folders.as_ref());
+        return 0;
     }
     if message == CAPTION {
         if let Some(slot) = &(*sender).targets.caption {

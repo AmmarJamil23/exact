@@ -360,6 +360,25 @@ extension FoldHostProbeMain {
           "view margins and readable region collapsed")
       }
     }
+    if #available(iOS 26.0, *) {
+      let all = probe_view_regions().edges
+      let zero: (Float, Float, Float, Float) = (0, 0, 0, 0)
+      probe_view_fields(0b101)
+      check(sampleViewGeometry(host), "missing margin-only sample")
+      let margin = probe_view_regions().edges
+      check(
+        margin.1 == all.1 && margin.2 == zero && margin.3 == zero && margin.4 == zero
+          && probe_guide().left == 0,
+        "margin-only reader sampled unrelated regions")
+      probe_view_fields(0b01_0011)
+      check(sampleViewGeometry(host), "missing readable-only sample")
+      let readable = probe_view_regions().edges
+      check(
+        readable.1 == zero && readable.2 == zero && readable.3 == all.3 && readable.4 == zero
+          && probe_guide().left == 30,
+        "readable region and guide lost their independent requests")
+      probe_view_fields(3)
+    }
     card.frame.size.height = 6
     card.layoutIfNeeded()
     check(sampleViewGeometry(host) && probe_guide().bottom == 0, "empty readable guide lost")
@@ -624,11 +643,26 @@ extension FoldHostProbeMain {
     let initial = probe_scroll()
     check(initial.frame.height == 120 && initial.content.height == 504.5, "lost manual scroll size")
     check(initial.adjusted.top == 0, "sampled unrequested adjustment")
+    let original = scroll.contentSize
+    for size in [CGSize(width: 240, height: 505), CGSize(width: 280, height: 505), .zero, original]
+    {
+      let calls = probe_scroll_calls()
+      scroll.contentSize = size
+      drainOwnerReports()
+      let content = probe_scroll().content
+      check(
+        content.width == Float(size.width) && content.height == Float(size.height)
+          && probe_scroll_calls() == calls + 1, "missed a manual content size change")
+    }
     let before = probe_scroll_calls()
+    scroll.contentSize.height += 30
+    scroll.contentSize = original
+    drainOwnerReports()
+    check(probe_scroll_calls() == before, "reported an intermediate content size")
     scroll.contentOffset.y = 40
     settle()
     check(probe_scroll_calls() == before, "size-only reader followed offset")
-    probe_scroll_fields(31)
+    probe_scroll_fields(127)
     sampleScrollGeometry(host)
     let reported = probe_scroll_calls()
     scroll.contentOffset.y = 80
@@ -691,7 +725,7 @@ extension FoldHostProbeMain {
     settle()
     check(probe_scroll_calls() == active, "retired reader followed scrolling")
     host.snapshot?.header.revision += 1
-    probe_scroll_fields(31)
+    probe_scroll_fields(127)
     sampleScrollGeometry(host)
     check(
       probe_scroll().frame.y == 110 && probe_scroll().adjusted.top == 19,
@@ -700,7 +734,7 @@ extension FoldHostProbeMain {
     probe_scroll_fields(0)
     host.snapshot?.header.revision += 1
     sampleScrollGeometry(host)
-    probe_scroll_fields(31)
+    probe_scroll_fields(127)
     host.snapshot?.header.revision += 1
     sampleScrollGeometry(host)
     check(probe_scroll_calls() == restored + 1, "lost a fresh reader at an unchanged offset")
@@ -714,5 +748,25 @@ extension FoldHostProbeMain {
     parent.addSubview(scroll)
     settle()
     check(probe_scroll().frame.height == 120, "reattachment lost scroll measurement")
+
+    final class MovingDocument: GeometryScroll {
+      let guide = FakeFoldSafeAreaGuide()
+      override var contentLayoutGuide: UILayoutGuide { guide }
+    }
+    let port = MovingDocument(frame: scroll.frame)
+    port.tag = 94
+    host.views[94] = port
+    parent.addSubview(port)
+    defer { port.removeFromSuperview() }
+    port.guide.overrideFrame = CGRect(x: -3.5, y: 7, width: 200, height: 440)
+    for axes: UInt8 in [0, 32, 64, 96] {
+      probe_scroll_fields(4 | axes)
+      host.snapshot?.header.revision += 1
+      sampleScrollGeometry(host)
+      let value = probe_scroll().content
+      check(
+        value.x == (axes & 32 == 0 ? 0 : -3.5) && value.y == (axes & 64 == 0 ? 0 : 7)
+          && value.height == 440, "wrong content guide axes")
+    }
   }
 }

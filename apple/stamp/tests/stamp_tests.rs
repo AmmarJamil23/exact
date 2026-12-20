@@ -866,14 +866,16 @@ fn restamping_publishes_bundle_and_receipts_after_signing_succeeds() {
         &req,
         |_| {},
         Tools {
-            sign: Some(&|bundle| {
-                let entitlements = bundle.parent().unwrap().join("entitlements.plist");
-                assert!(entitlements.is_file());
-                fs::remove_file(bundle.join("hello.plan")).unwrap();
-                Err(exact_apple_stamp::StampError::new(
-                    "stamp.signing",
-                    "signer refused",
-                ))
+            prepare_signer: Some(&|_| {
+                Ok(Box::new(|bundle, _| {
+                    let entitlements = bundle.parent().unwrap().join("entitlements.plist");
+                    assert!(entitlements.is_file());
+                    fs::remove_file(bundle.join("hello.plan")).unwrap();
+                    Err(exact_apple_stamp::StampError::new(
+                        "stamp.signing",
+                        "signer refused",
+                    ))
+                }))
             }),
             ..Tools::default()
         },
@@ -894,13 +896,15 @@ fn restamping_publishes_bundle_and_receipts_after_signing_succeeds() {
         &req,
         |_| {},
         Tools {
-            sign: Some(&|bundle| {
-                let plist = fs::read_to_string(bundle.join("Info.plist")).unwrap();
-                assert!(plist.contains(
-                    "<key>CFBundleIdentifier</key><string>org.example.2048-ios</string>"
-                ));
-                fs::write(bundle.join("signature"), b"ad hoc").unwrap();
-                Ok(())
+            prepare_signer: Some(&|_| {
+                Ok(Box::new(|bundle, _| {
+                    let plist = fs::read_to_string(bundle.join("Info.plist")).unwrap();
+                    assert!(plist.contains(
+                        "<key>CFBundleIdentifier</key><string>org.example.2048-ios</string>"
+                    ));
+                    fs::write(bundle.join("signature"), b"ad hoc").unwrap();
+                    Ok(())
+                }))
             }),
             ..Tools::default()
         },

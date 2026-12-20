@@ -225,40 +225,15 @@ pub(crate) fn fold_function(plan: &Plan, f: Stdlib, args: &[Value]) -> Option<Va
     if f.arity() == 0 || f == Stdlib::PerformanceNow {
         return None;
     }
-    let handler = exact_core_eval::calls::handler(f)?;
-    struct FoldScope<'a> {
-        args: &'a [Value],
-    }
-    impl exact_core_eval::Scope for FoldScope<'_> {
-        fn slot(
-            &mut self,
-            _: exact_plan::SlotsId,
-            pc: usize,
-        ) -> Result<Value, exact_core_eval::Trap> {
-            Err(exact_core_eval::Trap::Malformed { pc })
-        }
-        fn executable(&self, _: u32) -> Option<std::rc::Rc<[exact_core_eval::Step]>> {
-            None
-        }
-        fn cut(&self, _: Option<u32>) -> Option<u16> {
-            Some(0)
-        }
-        fn param(&self, index: u16, pc: usize) -> Result<Value, exact_core_eval::Trap> {
-            self.args
-                .get(index as usize)
-                .cloned()
-                .ok_or(exact_core_eval::Trap::BadParam { pc, index })
-        }
-    }
+    exact_core_eval::calls::handler(f)?;
     let mut asm = exact_plan::asm::Asm::new();
     for i in 0..f.arity() {
         asm.load_param(i as u16);
     }
     asm.call(f);
-    let _ = handler;
     let bytes = asm.finish();
     let steps = exact_core_eval::lower(&bytes).ok()?;
-    let mut scope = FoldScope { args };
+    let mut scope = super::calls::CallScope { params: args };
     exact_core_eval::run(&steps, plan, &mut scope).ok()
 }
 
@@ -342,7 +317,7 @@ pub(super) fn ordered_instruction(plan: &Plan, instruction: &Instruction) -> boo
     matches!(instruction.op, Opcode::Div | Opcode::Rem) || can_refuse(plan, instruction)
 }
 
-pub(super) fn can_refuse(plan: &Plan, instruction: &Instruction) -> bool {
+pub(crate) fn can_refuse(plan: &Plan, instruction: &Instruction) -> bool {
     let id = instruction.args[0] as usize;
     match instruction.op {
         Opcode::Concat | Opcode::Unwrap => true,

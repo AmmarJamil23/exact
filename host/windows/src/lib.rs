@@ -163,6 +163,9 @@ pub type AudioFiles = Arc<HashMap<String, AudioFile>>;
 
 /// The packaged application supplies both the provider and its allowed sources.
 pub trait Sources: Calls + Send + std::panic::UnwindSafe + 'static {
+    /// Open a confirmed folder in a new window. Runs on a worker thread.
+    #[cfg(feature = "folder-drop")]
+    const OPEN_FOLDER: Option<fn(&std::path::Path) -> Result<(), String>> = None;
     const NAMES: &'static [&'static str];
     /// One explicitly requested snapshot at a time, shared with this window's worker.
     #[cfg(feature = "picture-preview")]

@@ -1251,12 +1251,7 @@ where
         if !self.view.status.ready(session.core()) && !dialog_ready && !placing {
             #[cfg(test)]
             if self.tests.seed == Seed::BlockedWalk {
-                let mut numbers = self.view.numbers.clone();
-                let _ = self.view.sites.project::<EDITS>(
-                    &session.style_reader(),
-                    &self.view.entries,
-                    &mut numbers,
-                );
+                let _ = self.view.project::<EDITS>(&session.style_reader());
             }
             #[cfg(any(exact_orientationlock, feature = "development"))]
             self.refresh_orientation();

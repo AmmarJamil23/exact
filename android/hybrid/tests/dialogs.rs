@@ -37,6 +37,65 @@ mod dialog_tests {
         deltas
     }
 
+    #[test]
+    fn default_sheet_and_its_content_follow_the_window_width() {
+        let bytes = compile_plan(
+            r#"
+component App:
+  view:
+    column(padding=20, gap=12):
+      button("Open a sheet", commandfor="sheet", command="show-modal", testId="open")
+      dialog(id="sheet"):
+        column(padding=20, gap=12, testId="body"):
+          text("A dialog")
+          button("Close", commandfor="sheet", command="close", testId="close")
+      dialog(id="fixed", width=240, testId="fixed"):
+        text("Fixed")
+      dialog(id="limited", max-width=420, testId="limited"):
+        text("Limited")
+"#,
+        );
+        let mut session = Session::boot(
+            &bytes,
+            1,
+            viewport(),
+            SafeAreaInsets::default(),
+            FixedMeasure,
+        )
+        .unwrap();
+        let mut mirror = Mirror::default();
+        pump_all(&mut session, &mut mirror);
+        let open = mirror.by_test_id("open").unwrap();
+        assert!(session.press(mirror.revision, open, mirror.nodes[&open].generation, 1));
+        pump_all(&mut session, &mut mirror);
+        let tail = mirror.dialogs.as_ref().unwrap();
+        let row = tail.dialogs.iter().find(|row| row.open).unwrap();
+        assert_eq!((row.kind, row.closedby, row.grabber), (1, 1, 0));
+        assert!(row.detents.is_empty());
+        let sheet = row.node;
+        let check = |scene: &Mirror, available: f32| {
+            let frame = |id: &str| scene.nodes[&scene.any_by_test_id(id)[0]].frame;
+            let [_, _, w, h] = scene.nodes[&sheet].frame;
+            assert_eq!(w, available);
+            assert!(h > 0. && h < viewport().height);
+            assert_eq!(frame("body"), [0., 0., w, h]);
+            assert_eq!(frame("close")[2], w - 40.);
+            assert_eq!(frame("fixed")[2], 240.);
+            assert_eq!(frame("limited")[2], available.min(420.));
+        };
+        check(&mirror, viewport().width);
+        let wider = Viewport {
+            width: 540.,
+            ..viewport()
+        };
+        assert!(session.resize(wider, SafeAreaInsets::default(), 2));
+        pump_all(&mut session, &mut mirror);
+        check(&mirror, wider.width);
+        assert!(session.dismiss_dialog(sheet, mirror.nodes[&sheet].generation, true, 3));
+        pump_all(&mut session, &mut mirror);
+        assert!(mirror.dialogs.as_ref().unwrap().open_stack.is_empty());
+    }
+
     /// Two always-mounted `<dialog id="..." closedby="any">` elements alongside invoker buttons
     /// must remain hidden while closed (never painted inline at `(0, 0)` over page content),
     /// open modally on `command="show-modal"`, keep ordinary buttons inside custom sheets working

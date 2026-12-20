@@ -1453,6 +1453,8 @@ class ExactCanvasView(
 
     override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider = ax
 
+    internal fun focusSheetStart() = ax.focusSheetStart()
+
     internal fun focusedAccessibilityTarget(): Long = ax.focusedTarget()
 
     internal fun restoreAccessibilityTarget(packed: Long): Boolean = ax.restoreFocusTarget(packed)

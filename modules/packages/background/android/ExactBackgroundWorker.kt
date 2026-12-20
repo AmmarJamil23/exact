@@ -107,7 +107,10 @@ internal data class ExactBackgroundPriorSpec(
     val successorNetwork: String?,
     val successorCharging: Boolean,
     val successorPredWorkId: String?,
-)
+) {
+    val periodicCancelTarget: String
+        get() = if (pendingConfirm) "*" else periodicWorkId ?: "*"
+}
 
 internal object ExactBackgroundPriorCodec {
     private fun esc(value: String): String =
@@ -184,6 +187,17 @@ internal object ExactBackgroundPriorCodec {
             successorCharging = map["sc"] == "1",
             successorPredWorkId = map["sp"],
         )
+    }
+}
+
+// SharedPreferences.Editor.commit() consumes a pending interrupt and reports failure
+// while waiting for disk. Defer the interrupt restored by awaitResult until it returns.
+internal fun SharedPreferences.Editor.commitPreservingInterrupt(): Boolean {
+    val interrupted = Thread.interrupted()
+    try {
+        return commit()
+    } finally {
+        if (interrupted) Thread.currentThread().interrupt()
     }
 }
 
@@ -403,7 +417,7 @@ internal object ExactBackgroundPrefs {
     ) {
         val restore = owners.edit()
         putPrior(restore, taskId, prior)
-        if (!restore.commit()) {
+        if (!restore.commitPreservingInterrupt()) {
             pendingRestores[taskId] = prior
         }
     }
@@ -446,7 +460,7 @@ internal object ExactBackgroundPrefs {
                 .putString(oneShotWorkIdKey(taskId), work.id.toString())
                 .putBoolean(pendingOneShotKey(taskId), true)
             if (transferPred) rebindEdit.putString(successorPredWorkIdKey(taskId), work.id.toString())
-            if (!rebindEdit.commit()) {
+            if (!rebindEdit.commitPreservingInterrupt()) {
                 rollbackPrior(owners, pendingRestores, taskId, prior)
                 return false
             }
@@ -502,7 +516,7 @@ internal object ExactBackgroundPrefs {
             .putString(periodicWorkIdKey(taskId), installTag)
             .putBoolean(pendingConfirmKey(taskId), true)
             .putString(pendingPolicyKey(taskId), if (policy == ExistingPeriodicWorkPolicy.UPDATE) "update" else "replace")
-            .commit()
+            .commitPreservingInterrupt()
         if (!updated) {
             rollbackPrior(owners, pendingRestores, taskId, prior)
             return false
@@ -544,7 +558,7 @@ internal object ExactBackgroundPrefs {
         ) {
             val editor = owners.edit()
             removeOneShotKeys(editor, taskId)
-            editor.commit()
+            editor.commitPreservingInterrupt()
             return
         }
         val dueMs = owners.getLong(oneShotDueKey(taskId), clockMs())
@@ -580,7 +594,7 @@ internal object ExactBackgroundPrefs {
             .putString(oneShotWorkIdKey(taskId), work.id.toString())
         if (transferPred) edit.putString(successorPredWorkIdKey(taskId), work.id.toString())
         // Persist token BEFORE enqueue so an immediately running worker is never rejected.
-        if (!edit.commit()) {
+        if (!edit.commitPreservingInterrupt()) {
             rollbackPrior(owners, pendingRestores, taskId, prior)
             throw IllegalStateException("background schedule state was not persisted")
         }
@@ -625,11 +639,11 @@ internal object ExactBackgroundPrefs {
         val priorCancelPeriodic = owners.getString(pendingCancelPeriodicKey(taskId), null)
         val editor = owners.edit()
         edit(editor)
-        if (!editor.commit()) {
+        if (!editor.commitPreservingInterrupt()) {
             val restore = owners.edit()
             putPrior(restore, taskId, pendingSnapshot)
             restore.putStr(pendingCancelPeriodicKey(taskId), priorCancelPeriodic)
-            if (!restore.commit()) {
+            if (!restore.commitPreservingInterrupt()) {
                 pendingRestores[taskId] = pendingSnapshot
             }
             return false
@@ -653,7 +667,7 @@ internal object ExactBackgroundPrefs {
         if (owners.getString(successorPredWorkIdKey(taskId), null) == workId) {
             editor.remove(successorPredWorkIdKey(taskId))
         }
-        return if (editor.commit()) -1 else 0
+        return if (editor.commitPreservingInterrupt()) -1 else 0
     }
 
     fun consumeCoveredSuccessor(
@@ -685,7 +699,7 @@ internal object ExactBackgroundPrefs {
         val prior = snapshotPrior(owners, taskId)
         val clear = owners.edit()
         removeSuccessorKeys(clear, taskId)
-        if (!clear.commit()) {
+        if (!clear.commitPreservingInterrupt()) {
             rollbackPrior(owners, pendingRestores, taskId, prior)
             return false
         }

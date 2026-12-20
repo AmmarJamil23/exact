@@ -717,10 +717,10 @@ fn build_macos_dmg_and_sign_identity_refusal_matrix_and_plan_contract() {
     assert_eq!(web_dmg.verdict, Verdict::Usage);
     assert_eq!(web_dmg.findings[0].id, "cli.host-unsupported");
 
-    // `--sign-identity` on non-macos host is refused loudly.
+    // Distribution signing has its own admission rules.
     let (ios_sign, _) = run("exact build ios --release --sign-identity DevID", app);
     assert_eq!(ios_sign.verdict, Verdict::Usage);
-    assert_eq!(ios_sign.findings[0].id, "cli.host-unsupported");
+    assert_eq!(ios_sign.findings[0].id, "cli.unexpected-argument");
 
     // `--dmg` without `--release` on macOS is refused loudly.
     let (dev_dmg, _) = run("exact build macos --dmg", app);

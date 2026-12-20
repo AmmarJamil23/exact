@@ -1476,7 +1476,7 @@ pub fn check_plan_target(
         }
     }
     if let Some(map) = map {
-        map.check_mouse_detail(target)?;
+        map.check_host_support(target)?;
     }
     module_targets::check_plan_target(plan, target, map, input)
 }

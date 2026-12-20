@@ -119,7 +119,9 @@ final class FoldHost {
     return fold
   }
 
-  static func sampleRegions(of view: UIView, in target: UIView? = nil) -> ExactLayoutRegions {
+  static func sampleRegions(of view: UIView, in target: UIView? = nil, families: UInt8 = 0)
+    -> ExactLayoutRegions
+  {
     var out = ExactLayoutRegions()
     guard #available(iOS 26.0, *) else { return out }
     var d = UIEdgeInsets.zero
@@ -143,11 +145,14 @@ final class FoldHost {
       read(s ?? view, s == nil ? d : .zero, r(.vertical), r(.horizontal))
     }
     out.present = true
-    out.edges = (
-      adapt(UIView.LayoutRegion.safeArea, on: target ?? view),
-      read(view, d, .margins()), adapt(UIView.LayoutRegion.margins),
-      read(view, d, .readableContent()), adapt(UIView.LayoutRegion.readableContent)
-    )
+    // A controller or an explicit geometry reader needs the entire report.
+    if families == 0 { out.edges.0 = adapt(UIView.LayoutRegion.safeArea, on: target ?? view) }
+    if families == 0 || families & 1 != 0 { out.edges.1 = read(view, d, .margins()) }
+    if families == 0 || families & 2 != 0 { out.edges.2 = adapt(UIView.LayoutRegion.margins) }
+    if families == 0 || families & 4 != 0 { out.edges.3 = read(view, d, .readableContent()) }
+    if families == 0 || families & 8 != 0 {
+      out.edges.4 = adapt(UIView.LayoutRegion.readableContent)
+    }
     return out
   }
 

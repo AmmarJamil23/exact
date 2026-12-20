@@ -68,13 +68,15 @@ internal fun testDialogSheetDetentsAndGrabber() {
         "unmeasured explicit fit-content fallback",
     )
 
-    // 3. All 3 grabber modes (auto=0, visible=1, hidden=2).
-    requireHybridEquals(false, isGrabberVisible(GRABBER_AUTO, 1), "auto hidden for 1 detent")
-    requireHybridEquals(true, isGrabberVisible(GRABBER_AUTO, 2), "auto visible for 2 detents")
-    requireHybridEquals(true, isGrabberVisible(GRABBER_VISIBLE, 1), "visible forced for 1 detent")
-    requireHybridEquals(true, isGrabberVisible(GRABBER_VISIBLE, 2), "visible forced for 2 detents")
-    requireHybridEquals(false, isGrabberVisible(GRABBER_HIDDEN, 1), "hidden forced for 1 detent")
-    requireHybridEquals(false, isGrabberVisible(GRABBER_HIDDEN, 2), "hidden forced for 2 detents")
+    // 3. An explicit single stop hides the automatic handle. A default sheet can dismiss.
+    val sheet = SheetDetentState()
+    sheet.sync("medium", GRABBER_AUTO)
+    requireHybridEquals(false, sheet.grabberVisible, "auto hidden for one declared stop")
+    sheet.sync("medium large", GRABBER_VISIBLE)
+    requireHybridEquals(true, sheet.grabberVisible, "visible forced for two stops")
+    sheet.sync("", GRABBER_HIDDEN)
+    requireHybridEquals(false, sheet.grabberVisible, "hidden overrides the default handle")
+    requireHybridEquals(212, sheet.currentHeightPx(106f, 800, 2f), "hidden handle reserves no space")
     requireHybridEquals(0x660F172A, grabberPillArgb(0xFF0F172A.toInt()), "grabber pill alpha tint")
 
     // 4. Dynamic binding updates while open preserve user selection when possible and update grabber.
@@ -147,7 +149,7 @@ internal fun testDialogSheetDetentsAndGrabber() {
     requireHybridEquals(0, capped.selectedIndex, "wrap to the next distinct height")
 
     // 6. EXDG dialog tail decode round-trip and fail-closed validation.
-    fun encodeExdg(grabber: Int, title: String, detents: String): ByteBuffer {
+    fun encodeExdg(grabber: Int, title: String, detents: String, closedby: Int = 2): ByteBuffer {
         val buf = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
         fun putStr(s: String) {
             val raw = s.toByteArray(Charsets.UTF_8)
@@ -160,7 +162,7 @@ internal fun testDialogSheetDetentsAndGrabber() {
         buf.putInt(7) // generation
         buf.put(1.toByte()) // kind = sheet
         buf.put(1.toByte()) // commanded
-        buf.put(2.toByte()) // closedby = any
+        buf.put(closedby.toByte())
         buf.put(1.toByte()) // open
         buf.put(grabber.toByte())
         putStr(title)
@@ -180,6 +182,27 @@ internal fun testDialogSheetDetentsAndGrabber() {
     requireHybridEquals(listOf(42), decoded.second, "decoded open stack")
     requireThrows("invalid EXDG grabber") { ExactDialogHost.decodeTail(encodeExdg(3, "", "large")) }
     requireThrows("invalid EXDG detents") { ExactDialogHost.decodeTail(encodeExdg(0, "", "large medium")) }
+
+    fun defaultSheet(closedby: Int) = ExactDialogHost.decodeTail(
+        encodeExdg(GRABBER_AUTO, "", "", closedby),
+    )!!.first.single()
+    defaultSheet(1).syncSheet(sheet)
+    requireHybridEquals(true, sheet.grabberVisible, "the default sheet has a drag handle")
+    requireHybridEquals(true, sheet.canDrag, "one height allows a downward pull")
+    requireHybridEquals(false, sheet.canCycle(106f, 800, 2f), "no second height to select")
+    val fit = sheet.resolveStopsPx(106f, 800, 2f)
+    requireHybridEquals(268, fit.single(), "handle above the full content")
+    requireHybridEquals(fit.single(), sheet.currentHeightPx(106f, 800, 2f), "drag starts at the displayed height")
+    requireHybridEquals(8, sheet.handleInsetPx(106f, 220, 2f), "a small window limits the extra space")
+    requireHybridEquals(220, sheet.currentHeightPx(106f, 220, 2f), "fit stays inside the window")
+    requireHybridEquals(0, sheet.settleDrag(240, fit, 0f, 2f, sheet.canDismiss), "short pull returns")
+    requireHybridEquals(-1, sheet.settleDrag(100, fit, 0f, 2f, sheet.canDismiss), "pull requests close")
+    requireHybridEquals(true, defaultSheet(0).syncSheet(sheet), "locking an open sheet updates its handle")
+    requireHybridEquals(false, sheet.grabberVisible, "locked sheet has no automatic handle")
+    requireHybridEquals(false, sheet.canDrag, "locked sheet cannot move")
+    requireHybridEquals(false, sheet.canDismiss, "closedby none prevents dismissal")
+    defaultSheet(2).syncSheet(sheet)
+    requireHybridEquals(true, sheet.canDrag && sheet.canDismiss, "closedby any allows a pull")
 
     // 7. First-show available height subtracts system-bar insets before backdrop layout and resyncs on layout change.
     // Android 16 repro: 1080x2424 display, 142px status bar + 63px nav bar -> 2219px available.

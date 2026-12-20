@@ -1,5 +1,5 @@
 type Cell = {
-  address: string, source: string, value: string, issue: boolean,
+  address: string, source: string, value: string, issue: boolean, numeric: boolean,
   sourceBytes: number, valueBytes: number,
 }
 type Row = { index: number, cells: Cell[] }
@@ -8,8 +8,14 @@ type Sheet = { columns: string[], rows: Row[], formulas: number, error: string, 
 const letters = "ABCDEF"
 const decimal = /^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)$/
 
-// Only arithmetic, cell addresses and rectangular totals are expressions.
-function formula(source: string, read: (row: number, col: number) => number): number {
+const aggregates = ["SUM", "AVERAGE", "MIN", "MAX", "COUNT"]
+
+function formula(
+  source: string,
+  rows: number,
+  columns: number,
+  read: (row: number, col: number) => number | string,
+): number {
   const text = source.toUpperCase()
   let pos = 1
   function take(token: string): boolean {
@@ -27,7 +33,9 @@ function formula(source: string, read: (row: number, col: number) => number): nu
     const digit = pos
     while (pos < text.length && text.charAt(pos) >= "0" && text.charAt(pos) <= "9") pos++
     if (digit === pos || text.charAt(digit) === "0") throw "#REF!"
-    return [Number(text.slice(digit, pos)) - 1, col]
+    const row = Number(text.slice(digit, pos)) - 1
+    if (row >= rows || col >= columns) throw "#REF!"
+    return [row, col]
   }
   function atom(depth: number): number {
     if (depth > 24) throw "#DEPTH!"
@@ -38,20 +46,37 @@ function formula(source: string, read: (row: number, col: number) => number): nu
       if (!take(")")) throw "#ERROR!"
       return result
     }
-    if (take("SUM(")) {
+    const aggregate = aggregates.find(name => take(name + "("))
+    if (aggregate) {
       const a = address()
       if (!take(":")) throw "#ERROR!"
       const b = address()
       if (!take(")") || b[0] < a[0] || b[1] < a[1]) throw "#REF!"
-      let sum = 0
+      let count = 0
+      let result = 0
       for (let r = a[0]; r <= b[0]; r++) {
-        for (let c = a[1]; c <= b[1]; c++) sum += read(r, c)
+        for (let c = a[1]; c <= b[1]; c++) {
+          const value = read(r, c)
+          if (typeof value !== "number") continue
+          if (aggregate === "MIN") result = count ? Math.min(result, value) : value
+          else if (aggregate === "MAX") result = count ? Math.max(result, value) : value
+          else if (aggregate !== "COUNT") result += value
+          count++
+        }
       }
-      return sum
+      if (aggregate === "COUNT") return count
+      if (aggregate === "AVERAGE") {
+        if (count === 0) throw "#DIV/0!"
+        return result / count
+      }
+      return result
     }
     if (pos < text.length && text.charAt(pos) >= "A" && text.charAt(pos) <= "Z") {
       const ref = address()
-      return read(ref[0], ref[1])
+      const value = read(ref[0], ref[1])
+      if (typeof value === "number") return value
+      if (value === "") return 0
+      throw "#VALUE!"
     }
     const first = pos
     while (pos < text.length && "0123456789.".includes(text.charAt(pos))) pos++
@@ -136,23 +161,21 @@ export function calculate(input: string, edits: readonly Edit[]): Sheet {
   const results = new Map<number, number | string>()
   let formulas = 0
   let reads = 0
-  function read(row: number, col: number, depth: number): number {
-    if (row < 0 || row >= data.length || col < 0 || col >= width) throw "#REF!"
+  function read(row: number, col: number, depth: number): number | string {
     if (depth > 32 || ++reads > 65536) throw "#LIMIT!"
     const index = row * width + col
     const cached = results.get(index)
     if (typeof cached === "string") throw cached
     if (typeof cached === "number") return cached
-    results.set(index, "#CYCLE!")
     const source = (data.at(row)?.at(col) || "").trim()
+    // A label or empty cell is skipped in a range. A direct reference
+    // distinguishes the two. Only numbers and failures enter the cache.
+    if (!source.startsWith("=") && !decimal.test(source)) return source
+    results.set(index, "#CYCLE!")
     try {
-      let n = 0
-      if (source.startsWith("=")) {
-        n = formula(source, (r, c) => read(r, c, depth + 1))
-      } else if (source !== "") {
-        if (!decimal.test(source)) throw "#VALUE!"
-        n = Number(source)
-      }
+      const n = source.startsWith("=")
+        ? formula(source, data.length, width, (r, c) => read(r, c, depth + 1))
+        : Number(source)
       if (!Number.isFinite(n)) throw "#NUM!"
       results.set(index, n)
       return n
@@ -170,10 +193,13 @@ export function calculate(input: string, edits: readonly Edit[]): Sheet {
       const source = data.at(r)?.at(c) || ""
       let value = source
       let issue = false
-      if (source.trim().startsWith("=")) {
+      const text = source.trim()
+      const computed = text.startsWith("=")
+      if (computed) {
         formulas++
         try {
-          value = String(Number(read(r, c, 0).toPrecision(12)))
+          const n = read(r, c, 0)
+          value = typeof n === "number" ? String(Number(n.toPrecision(12))) : n
         } catch (e) {
           issue = true
           value = typeof e === "string" ? e : "#ERROR!"
@@ -187,6 +213,7 @@ export function calculate(input: string, edits: readonly Edit[]): Sheet {
       const above = rows.at(r - 1)?.cells.at(c)
       cells.push({
         address, source, value, issue,
+        numeric: computed ? !issue : decimal.test(text) && Number.isFinite(Number(text)),
         sourceBytes: sources + (above?.sourceBytes || 0),
         valueBytes: values + (above?.valueBytes || 0),
       })

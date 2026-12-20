@@ -2,7 +2,7 @@
 //! core's records of its transactions.
 use super::{ActionIntents, Demand, Session, State};
 use crate::host_facts::HostFacts;
-use alloc::{borrow::ToOwned, boxed::Box, string::String, vec::Vec};
+use alloc::{borrow::ToOwned, string::String, vec::Vec};
 use exact_core::layout_seam::Constraints;
 use exact_core::{CoreSession, SlotId};
 use exact_core_data::viewport::Sample;
@@ -32,7 +32,7 @@ impl State {
     }
 }
 
-fn refresh_rows(rows: &[usize]) -> ActionIntents {
+pub(super) fn refresh_rows(rows: &[usize]) -> ActionIntents {
     ActionIntents {
         demands: rows.iter().map(|&i| (i, Demand::Refresh)).collect(),
         ..Default::default()
@@ -381,31 +381,16 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         &mut self,
         next: exact_core_data::terminal_surface::Sample,
     ) -> Result<bool, super::ActionError> {
-        let previous = if DATA {
-            self.state
-                .as_mut()
-                .and_then(|s| s.data.as_mut())
-                .and_then(|d| d.replace_terminal_surface(next))
-        } else {
-            None
-        };
-        let Some(previous) = previous else {
+        let Some(data) = self.data_mut() else {
             return Ok(false);
         };
-        let result = self.settle(
-            &Default::default(),
-            |_, state| {
-                let data = state.data.as_ref().expect("terminal surface source");
-                Ok(refresh_rows(data.surface_rows()))
-            },
-            |_, _| Ok(()),
-        );
+        let Some(previous) = data.replace_terminal_surface(next) else {
+            return Ok(false);
+        };
+        let intents = refresh_rows(data.surface_rows());
+        let result = self.settle_intents(intents);
         if result.is_err() {
-            self.state
-                .as_mut()
-                .expect("terminal surface")
-                .data
-                .as_mut()
+            self.data_mut()
                 .expect("terminal surface source")
                 .replace_terminal_surface(previous);
         }
@@ -446,10 +431,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
 
     /// Current host-owned facts held by the session's data book, when linked.
     pub fn host_facts(&self) -> Option<&HostFacts> {
-        if !DATA {
-            return None;
-        }
-        self.state.as_ref()?.data.as_ref()?.host_facts()
+        self.data()?.host_facts()
     }
 
     /// Change only the subscribed page rows. Large surface answers stay in place.
@@ -538,45 +520,35 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         &mut self,
         next_ctx: crate::live_time::TimeContext,
     ) -> Result<bool, super::ActionError> {
-        let Some(state) = self.state.as_mut() else {
+        self.stage_live_times(Some(&next_ctx))
+    }
+
+    /// Presentation-only tick for due `<time datetime=...>` nodes.
+    pub(super) fn tick_live_times(&mut self) -> Result<Vec<SlotsId>, super::ActionError> {
+        self.stage_live_times(None)?;
+        Ok(Vec::new())
+    }
+
+    fn stage_live_times(
+        &mut self,
+        next: Option<&crate::live_time::TimeContext>,
+    ) -> Result<bool, super::ActionError> {
+        let Some(times) = self.state.as_mut().and_then(|s| s.live_times.as_mut()) else {
             return Ok(false);
         };
-        let Some(lt) = state.live_times.as_deref() else {
-            return Ok(false);
-        };
-        if *lt.context == next_ctx {
+        if next == Some(&times.context) {
             return Ok(false);
         }
+        let context = next.unwrap_or(&times.context);
         let mut names = self.mounted.names.clone();
         let now_ms = self.now_ms;
         let (next_lt, mutated) = self
             .core
-            .turn(|turn| lt.stage(turn, &mut names, now_ms, &next_ctx))
+            .turn(|turn| times.stage(turn, &mut names, now_ms, context))
             .map_err(super::ActionError::Core)?;
         self.mounted.names = names;
-        state.live_times = Some(Box::new(next_lt));
+        **times = next_lt;
         Ok(mutated)
-    }
-
-    /// Presentation-only tick for due `<time datetime=...>` nodes.
-    pub(super) fn tick_live_times(
-        &mut self,
-    ) -> Result<Vec<exact_plan::SlotsId>, super::ActionError> {
-        let Some(state) = self.state.as_mut() else {
-            return Ok(Vec::new());
-        };
-        let Some(lt) = state.live_times.as_deref() else {
-            return Ok(Vec::new());
-        };
-        let mut names = self.mounted.names.clone();
-        let now_ms = self.now_ms;
-        let (next_lt, _) = self
-            .core
-            .turn(|turn| lt.stage(turn, &mut names, now_ms, &lt.context))
-            .map_err(super::ActionError::Core)?;
-        self.mounted.names = names;
-        state.live_times = Some(Box::new(next_lt));
-        Ok(Vec::new())
     }
     /// Freeze the reader for a host revision just taken.
     pub fn taken(

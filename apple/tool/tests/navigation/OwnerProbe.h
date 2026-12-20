@@ -11,6 +11,7 @@ float probe_min_left(void);
 float probe_min_right(void);
 ExactOwnerSample probe_owner(void);
 ExactLayoutRegions probe_regions(void);
+void probe_view_fields(uint8_t);
 ExactLayoutRegions probe_view_regions(void);
 ExactSafeAreaInsets probe_guide(void);
 ExactNativeBand probe_band(size_t);

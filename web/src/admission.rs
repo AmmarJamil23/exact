@@ -346,8 +346,8 @@ pub(crate) fn admit(
     if let Some(name) = delivery {
         let mut diagnostic = refusal(
             STATIC,
-            format!("The web target does not support `exactDelivery()` for resource `{name}`"),
-            format!("Remove `{name}` and its reads from the web app, or build for a native host"),
+            format!("The web target cannot publish this `exactDelivery()` shape or lifetime for resource `{name}`"),
+            format!("Remove `{name}` or use a fixed record with version, buildNumber or production"),
         );
         match provenance::declared(map, name, app) {
             Ok(range) => diagnostic.range = range,

@@ -310,11 +310,7 @@ fn href(row: &TextNode) -> Option<String> {
 }
 
 fn carried_str(row: &TextNode, prop: PropId) -> Option<String> {
-    let set = row.properties.carried()?;
-    match set.get(prop as u16)? {
-        exact_core::scene_delta::columns::Value::Str(s) => s.try_string().ok(),
-        _ => None,
-    }
+    carried::owned_text(&row.properties, prop)
 }
 
 fn negative_tab_index(row: &TextNode) -> bool {
@@ -507,18 +503,16 @@ where
         })
     }
 
+    pub(super) fn shown_row(&self, node: u32, generation: u32) -> Option<TextNode> {
+        let (session, slot) = self.shown_node(node, generation)?;
+        session.reader().get(slot)
+    }
+
     /// The presenter must also reject callbacks from a superseded load of the same source.
     #[cfg(feature = "desktop-audio")]
     pub fn audio_event(&mut self, track: &AudioTrack, event: AudioEvent) -> Result<(), String> {
         use exact_plan::{EventKind, Value};
-        let Some(session) = &self.session else {
-            return Ok(());
-        };
-        let Some(slot) = session.shown_target(&self.view.numbers, track.node, track.generation)
-        else {
-            return Ok(());
-        };
-        let Some(row) = session.reader().get(slot) else {
+        let Some(row) = self.shown_row(track.node, track.generation) else {
             return Ok(());
         };
         if string(&row, StringProperty::SemanticTag).as_deref() != Some("audio")
@@ -766,24 +760,13 @@ where
                 None => crate::carried::keyboard_event(key, None).1,
             })
             .map_err(|e| format!("key dispatch failed: {e:?}"))?;
-        let routed = ROUTES && self.plan.router.is_some_and(|s| changed.contains(&s));
-        if routed {
-            routing::reproject::<DATA, ROUTES, SELECT>(
-                &self.plan,
-                session,
-                self.window.split_geometry(),
-                &mut self.url,
-                &mut self.view.entries,
-                &self.view.covered,
-            );
-        }
         let acted = !changed.is_empty()
             || session.root_font_preference() != font_before
             || session.commands().len() > cmds_before
             || session.open_modals().map(<[String]>::to_vec) != modals_before
             || session.queued_terminal_work_count() > work_before;
-        if acted || routed {
-            self.view.status.changed(routed);
+        if acted {
+            self.after_companion_event(&changed);
         }
         Ok(acted)
     }
@@ -816,11 +799,7 @@ where
         action: &exact_engine_api::FieldAction,
     ) -> bool {
         use exact_engine_api::FieldAction::{Blur, Focus};
-        let Some(session) = self.session.as_ref() else {
-            return false;
-        };
-        let reader = session.reader();
-        let Some(id) = self.view.numbers.resolve(&reader, node) else {
+        let Some((session, id)) = self.mounted_node(node) else {
             return false;
         };
         if session
@@ -833,7 +812,8 @@ where
             return false;
         }
         let (_, bubble) = submit::focus_events(matches!(action, Focus));
-        reader
+        session
+            .reader()
             .ancestor(id, |slot| session.handler(slot, bubble).is_some())
             .is_some()
     }
@@ -907,8 +887,7 @@ where
         node: u32,
         sites: &[exact_core_plan::remote::Site],
     ) -> Option<(usize, exact_core_plan::remote::Content<'_>)> {
-        let session = self.session.as_ref()?;
-        let slot = self.view.numbers.resolve(&session.reader(), node)?;
+        let (session, slot) = self.mounted_node(node)?;
         exact_core_plan::remote::mounted(session, slot, sites)
     }
 
@@ -969,10 +948,7 @@ where
     // Text delivery already falls back to change when there is no input
     // handler. Only a field with both handlers needs a separate commit.
     pub fn terminal_needs_commit(&self, node: u32) -> bool {
-        let Some(session) = self.session.as_ref() else {
-            return false;
-        };
-        let Some(slot) = self.view.numbers.resolve(&session.reader(), node) else {
+        let Some((session, slot)) = self.mounted_node(node) else {
             return false;
         };
         [exact_plan::EventKind::Input, exact_plan::EventKind::Change]
@@ -989,10 +965,7 @@ where
     }
 
     pub fn terminal_focus(&mut self, node: u32, entered: bool) -> Result<(), String> {
-        let Some(session) = self.session.as_ref() else {
-            return Ok(());
-        };
-        let Some(id) = self.view.numbers.resolve(&session.reader(), node) else {
+        let Some((_, id)) = self.mounted_node(node) else {
             return Ok(());
         };
         let route = self
@@ -1034,10 +1007,7 @@ where
         payload: Option<exact_plan::Value>,
         args: &[exact_plan::Value],
     ) -> Result<(), String> {
-        let Some(session) = self.session.as_ref() else {
-            return Ok(());
-        };
-        let Some(slot) = self.view.numbers.resolve(&session.reader(), node) else {
+        let Some((session, slot)) = self.mounted_node(node) else {
             return Ok(());
         };
         if session.handler(slot, event).is_none() {
@@ -1066,19 +1036,12 @@ where
     }
 
     pub(super) fn after_companion_event(&mut self, changed: &[exact_plan::SlotsId]) {
-        let Some(session) = self.session.as_mut() else {
+        if self.session.is_none() {
             return;
-        };
-        let routed = ROUTES && self.plan.router.is_some_and(|s| changed.contains(&s));
+        }
+        let routed = self.router_changed(changed);
         if routed {
-            routing::reproject::<DATA, ROUTES, SELECT>(
-                &self.plan,
-                session,
-                self.window.split_geometry(),
-                &mut self.url,
-                &mut self.view.entries,
-                &self.view.covered,
-            );
+            self.reproject(self.window.split_geometry());
         }
         self.view.status.changed(routed);
     }

@@ -68,7 +68,7 @@ pub(crate) struct ActivationOutput {
     startup_boundary: bool,
     css_uses_delta: Vec<(usize, usize)>,
     // Census deltas
-    route_selectors: BTreeMap<(String, String), String>,
+    route_selectors: BTreeMap<(String, String), usize>,
     mode_css: BTreeMap<(String, usize), String>,
     emitted: BTreeMap<String, BTreeSet<&'static str>>,
     document_handlers: BTreeMap<String, BTreeSet<&'static str>>,
@@ -293,7 +293,7 @@ fn apply_output(plan: &Plan, page: &mut Page, census: &mut Census, out: &Activat
 
     for (k, v) in &out.route_selectors {
         if census.route_selectors.get(k) != Some(v) {
-            census.route_selectors.insert(k.clone(), v.clone());
+            census.route_selectors.insert(k.clone(), *v);
         }
     }
     for (k, v) in &out.mode_css {

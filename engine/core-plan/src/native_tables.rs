@@ -1,4 +1,5 @@
 //! Optional native scene readers selected from property and style declarations.
+use crate::sites::{node_bindings, BindingKey};
 use exact_plan::{BindingKind, BindingsRow, EventKind, NodesId, NodesRow, Opcode, Plan, StrId};
 use exact_schema::{NodeType, PropId};
 
@@ -39,7 +40,7 @@ pub fn bundled_tab_icon(src: &str) -> bool {
 /// Native fields accept a password or a keyboard from the scene table.
 /// Live type changes use the field hint reader's fallback (LLP 1246.000).
 pub fn unsupported_field_type<'a>(p: &'a Plan, b: &BindingsRow) -> Option<&'a str> {
-    if b.kind != BindingKind::Prop || b.id != crate::vocab::PropId::Type as u16 {
+    if !b.is_prop(crate::vocab::PropId::Type) {
         return None;
     }
     let word = p.str(StrId(crate::direct(&p.code_at(b.expr), Opcode::Str)?));
@@ -84,7 +85,7 @@ pub fn plan_uses_window_links(plan: &Plan) -> bool {
         let mut internal = false;
         let mut target = None;
         let mut settings = false;
-        for binding in node.bindings.iter().map(|id| plan.binding(id)) {
+        for binding in node_bindings(plan, &node) {
             if binding.kind != BindingKind::Prop {
                 continue;
             }
@@ -107,7 +108,7 @@ pub fn plan_uses_window_links(plan: &Plan) -> bool {
 
 pub fn plan_uses_menu_placement(plan: &Plan, token: &str) -> bool {
     plan.bindings.iter().any(|binding| {
-        if binding.kind != BindingKind::Prop || binding.id != PropId::MenuPlacement as u16 {
+        if !binding.is_prop(PropId::MenuPlacement) {
             return false;
         }
         let Some(value) = literal_string(plan, binding.expr) else {
@@ -174,8 +175,7 @@ pub fn bound_vector_metrics(plan: &Plan) -> bool {
 pub fn node_has(plan: &Plan, kind: NodeType, prop: PropId) -> bool {
     plan.nodes.iter().any(|n| {
         n.node_type == kind as u8
-            && n.bindings.iter().any(|id| {
-                let b = plan.binding(id);
+            && node_bindings(plan, &n).any(|b| {
                 b.kind == BindingKind::Prop
                     && PropId::from_wire(b.id) == Some(prop)
                     && (prop != PropId::Markup || literal_string(plan, b.expr) != Some("none"))
@@ -239,10 +239,8 @@ pub fn opening_viewport_cover(plan: &Plan) -> bool {
     }) else {
         return false;
     };
-    root.bindings.iter().any(|id| {
-        let b = plan.binding(id);
-        b.kind == BindingKind::Prop
-            && b.id == crate::vocab::PropId::ViewportFit as u16
+    node_bindings(plan, &root).any(|b| {
+        b.is_prop(crate::vocab::PropId::ViewportFit)
             && crate::literal_value(plan, &b).is_some_and(|v| v.as_str() == Some("cover"))
     })
 }
@@ -500,8 +498,7 @@ pub fn grabber(value: &str) -> Option<u32> {
 pub(crate) fn sheet_dialog(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     use crate::vocab::PropId;
     crate::sites::dialog_block(plan, node)
-        && !node.bindings.iter().any(|id| {
-            let b = plan.binding(id);
+        && !node_bindings(plan, node).any(|b| {
             if b.kind != BindingKind::Prop {
                 return false;
             }
@@ -531,7 +528,7 @@ pub(crate) fn check_sheet_bindings(
         return;
     }
     for node in plan.nodes.iter() {
-        for binding in node.bindings.iter().map(|id| plan.binding(id)) {
+        for binding in node_bindings(plan, &node) {
             if binding.kind == BindingKind::Prop {
                 check_sheet(plan, &node, &binding, sheet_host, admission);
             }
@@ -557,10 +554,7 @@ fn check_sheet(
     let dialog = sheet_host && sheet_dialog(plan, node);
     let routed = binding.id == PropId::NavigationGrabber as u16
         && !crate::sites::dialog_block(plan, node)
-        && node.bindings.iter().any(|id| {
-            let b = plan.binding(id);
-            b.kind == BindingKind::Prop && b.id == PropId::NavigationKey as u16
-        })
+        && node_bindings(plan, node).any(|b| b.is_prop(PropId::NavigationKey))
         && plan
             .routes
             .iter()
@@ -604,6 +598,7 @@ impl CommandTargets {
 
 #[cfg(exact_native)]
 mod rows {
+    use crate::sites::{node_bindings, BindingKey};
     use exact_core::scene_delta::{columns::Value, Properties};
     use exact_core_eval::native_props::string_property;
     use exact_scene::{
@@ -619,11 +614,7 @@ mod rows {
     ) {
         let mut targets = None;
         for node in plan.nodes.iter() {
-            for binding in node
-                .bindings
-                .iter()
-                .map(|id| plan.binding(id))
-                .filter(|b| b.kind == super::BindingKind::Prop)
+            for binding in node_bindings(plan, &node).filter(|b| b.kind == super::BindingKind::Prop)
             {
                 let validate: fn(&str) -> bool = match PropId::from_wire(binding.id) {
                     Some(PropId::Command) if MASK & super::DIALOG_PART != 0 => {
@@ -711,11 +702,8 @@ mod rows {
         fn new(plan: &super::Plan) -> Self {
             let mut targets = Self::default();
             for (index, node) in plan.nodes.iter().enumerate() {
-                let binding = node
-                    .bindings
-                    .iter()
-                    .map(|id| plan.binding(id))
-                    .filter(|b| b.kind == super::BindingKind::Prop && b.id == PropId::Id as u16)
+                let binding = node_bindings(plan, &node)
+                    .filter(|b| b.is_prop(PropId::Id))
                     .last();
                 let Some(binding) = binding else { continue };
                 if let Some(id) = crate::direct(&plan.code_at(binding.expr), super::Opcode::Str) {
@@ -1160,8 +1148,7 @@ pub fn node_binds_refreshing(p: &Plan, node: &exact_plan::NodesRow) -> bool {
 
 pub fn binding_is_refreshing(p: &Plan, id: exact_plan::BindingsId) -> bool {
     let b = p.binding(id);
-    b.kind == BindingKind::Prop
-        && b.id == crate::vocab::PropId::Refreshing as u16
+    b.is_prop(crate::vocab::PropId::Refreshing)
         && p.code_at(b.expr)
             != [
                 exact_plan::Opcode::None as u8,
@@ -1184,8 +1171,7 @@ pub fn uses_audio(plan: &Plan) -> bool {
 pub(crate) fn desktop_audio(plan: &Plan, n: &exact_plan::NodesRow) -> bool {
     use crate::vocab::PropId::*;
     is_audio(plan, n)
-        && n.bindings.iter().all(|id| {
-            let b = plan.binding(id);
+        && node_bindings(plan, &n).all(|b| {
             b.kind != BindingKind::Prop
                 || matches!(
                     crate::vocab::PropId::from_wire(b.id),
@@ -1201,8 +1187,7 @@ pub(crate) fn desktop_audio(plan: &Plan, n: &exact_plan::NodesRow) -> bool {
 }
 
 pub fn requests_playback_controls(plan: &Plan, binding: &BindingsRow) -> bool {
-    binding.kind == BindingKind::Prop
-        && binding.id == crate::vocab::PropId::Controls as u16
+    binding.is_prop(crate::vocab::PropId::Controls)
         && crate::literal_value(plan, binding) != Some(exact_plan::Value::Bool(false))
 }
 
@@ -1211,8 +1196,7 @@ pub fn foreground_audio(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     use crate::vocab::PropId::*;
     cfg!(any(exact_audio, not(target_os = "ios")))
         && node.handlers.is_empty()
-        && node.bindings.iter().all(|id| {
-            let b = plan.binding(id);
+        && node_bindings(plan, node).all(|b| {
             b.kind != BindingKind::Prop
                 || match crate::vocab::PropId::from_wire(b.id) {
                     Some(

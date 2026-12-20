@@ -144,8 +144,8 @@ typedef struct {
     ExactSegmentRect frame, content;
 } ExactScrollMeasurement;
 // Start cursor at zero. Bits 0, 1 and 2 request adjustment, frame and content.
-// Bits 3 and 4 select the moving frame origin (x, y). Return 0 at the end,
-// 1 for an unmeasured target or 2 with its accepted sample in prior.
+// Bits 3 and 4 select frame x and y. Bits 5 and 6 select content x and y.
+// Return 0 at the end, 1 before measurement or 2 with the last accepted sample in prior.
 int32_t exact_session_next_scroll_sample(void *, size_t *cursor, ExactContentOwnerId *, uint8_t *fields, ExactScrollMeasurement *prior);
 // Pass a null report on detachment.
 int32_t exact_session_update_scroll_geometry(void *, uint64_t, ExactContentOwnerId, const ExactScrollMeasurement *);

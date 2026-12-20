@@ -435,9 +435,9 @@ impl Collecting {
 
     /// Keep the collection window in sync with an authored viewport change.
     #[cfg(feature = "development")]
-    pub fn resize_with_insets(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict {
-        self.resize_using(viewport, |engine, size| {
-            engine.resize_with_insets(size, insets)
+    pub fn resize_with_sample(&mut self, sample: ViewportSample) -> Verdict {
+        self.resize_using(sample.viewport(), |engine, _| {
+            engine.resize_with_sample(sample)
         })
     }
 

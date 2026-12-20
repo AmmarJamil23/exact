@@ -13,6 +13,7 @@ pub struct AuthManifest {
     pub issuer: String,
     pub authorization_endpoint: String,
     pub token_endpoint: String,
+    pub user_info_endpoint: Option<String>,
     pub client_id: String,
     pub scopes: Vec<String>,
     pub callback: String,
@@ -100,6 +101,9 @@ impl Manifest {
             web_auth(&self.json)?;
         }
         let scopes = auth.remove("scopes");
+        let parameters = auth.remove("authorizationParameters");
+        let has_resource = auth.contains_key("resource");
+        let has_user_info = auth.contains_key("userInfoEndpoint");
         let mut string = |key: &str| match auth.remove(key) {
             Some(serde_json::Value::String(text)) if !text.is_empty() => Ok(text),
             _ => Err(format!("app.json auth.{key} needs a nonempty string")),
@@ -131,7 +135,12 @@ impl Manifest {
             Ok(url)
         };
         let issuer = endpoint("issuer")?;
-        let authorization_endpoint = endpoint("authorizationEndpoint")?;
+        let mut authorization_endpoint = endpoint("authorizationEndpoint")?;
+        let resource = has_resource.then(|| endpoint("resource")).transpose()?;
+        let user_info_endpoint = has_user_info
+            .then(|| endpoint("userInfoEndpoint"))
+            .transpose()?;
+        authorization_query(&mut authorization_endpoint, resource, parameters)?;
         let token_endpoint = endpoint("tokenEndpoint")?;
         if let Some(key) = auth.keys().next() {
             return Err(format!("app.json auth has unknown key `{key}`; remove it"));
@@ -148,12 +157,95 @@ impl Manifest {
             issuer,
             authorization_endpoint,
             token_endpoint,
+            user_info_endpoint,
             client_id,
             scopes,
             callback,
             secret,
         }))
     }
+}
+
+/// Authorize with public provider parameters. Only the resource indicator also
+/// belongs on the code and refresh grants (RFC 8707).
+fn authorization_query(
+    endpoint: &mut String,
+    resource: Option<String>,
+    parameters: Option<serde_json::Value>,
+) -> Result<(), String> {
+    use exact_data_seam::fetch_template::encode;
+    let mut names = BTreeSet::new();
+    let reserved = |name: &str| {
+        matches!(
+            name,
+            "response_type"
+                | "response_mode"
+                | "client_id"
+                | "client_secret"
+                | "client_assertion"
+                | "redirect_uri"
+                | "scope"
+                | "state"
+                | "code_challenge"
+                | "code_challenge_method"
+                | "nonce"
+                | "request"
+                | "request_uri"
+                | "code"
+                | "code_verifier"
+                | "access_token"
+                | "refresh_token"
+                | "id_token"
+                | "grant_type"
+                | "iss"
+        )
+    };
+    let query = endpoint.split_once('?').map_or("", |(_, q)| q);
+    for pair in query.split('&').filter(|s| !s.is_empty()) {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let name = form_decoded(name);
+        if reserved(&name) || !names.insert(name.clone()) {
+            return Err(format!("remove the reserved or repeated parameter {name:?} from auth.authorizationEndpoint"));
+        }
+        if name == "resource" && !endpoint_ok(&form_decoded(value)) {
+            return Err("use an absolute HTTPS URL for the resource indicator".into());
+        }
+    }
+    let mut append = |name: &str, value: &str| {
+        if !names.insert(name.to_string()) {
+            return Err(format!("set auth parameter {name:?} only once"));
+        }
+        endpoint.push(if endpoint.contains('?') { '&' } else { '?' });
+        endpoint.push_str(name);
+        endpoint.push('=');
+        endpoint.push_str(&encode(value));
+        Ok(())
+    };
+    if let Some(resource) = resource {
+        append("resource", &resource)?;
+    }
+    if let Some(params) = parameters {
+        let params = params
+            .as_object()
+            .ok_or("auth.authorizationParameters needs an object of strings")?;
+        for (name, value) in params {
+            if reserved(name)
+                || name == "resource"
+                || name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
+            {
+                return Err(format!(
+                    "remove reserved or invalid auth.authorizationParameters key {name:?}"
+                ));
+            }
+            let value = value.as_str().filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+                .ok_or_else(|| format!("auth.authorizationParameters.{name} needs a nonempty string without control characters"))?;
+            append(name, value)?;
+        }
+    }
+    Ok(())
 }
 
 /// The web target's account sign-in, from `auth.web`: a same-origin cookie

@@ -296,6 +296,13 @@ fn ranges_for_key(
     key: &str,
 ) -> Vec<Range> {
     let to_range = |(file, span)| span_to_range(ctx.cwd, sources, file, span);
+    if key == "host.macos.collection" {
+        let Some(mut range) = exact_apple_tool::build::collection_declaration_range(ctx.map) else {
+            return Vec::new();
+        };
+        range.file = rel_display(ctx.cwd, &range.file);
+        return vec![range];
+    }
     if key == "table.tools" {
         return ctx.map.tool_names().filter_map(to_range).collect();
     }

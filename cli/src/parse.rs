@@ -32,7 +32,24 @@ impl CommandLine {
     pub fn new(args: &[String]) -> CommandLine {
         let mut argv = Vec::with_capacity(args.len() + 1);
         argv.push("exact".to_string());
-        argv.extend(args.iter().cloned());
+        let mut redact_next = false;
+        for arg in args {
+            let option = arg.strip_prefix("--").unwrap_or("");
+            let inline = option.split_once(|c: char| c == '=' || c.is_whitespace());
+            let declared_option = || {
+                let verb = args.iter().find(|s| !s.starts_with('-'));
+                let op = verb.and_then(|s| crate::operation(s));
+                declared(&crate::grammar(), op, arg)
+            };
+            argv.push(match inline {
+                Some((key, value)) if exact_op::private_argument(key) => {
+                    format!("{}[redacted]", &arg[..arg.len() - value.len()])
+                }
+                _ if redact_next && !declared_option() => "[redacted]".into(),
+                _ => arg.clone(),
+            });
+            redact_next = exact_op::private_argument(option);
+        }
         let cap: usize = argv.iter().map(|a| a.len() + 1).sum();
         let (mut text, mut starts) = (String::with_capacity(cap), Vec::with_capacity(argv.len()));
         for (i, arg) in argv.iter().enumerate() {
@@ -189,7 +206,7 @@ type Args = BTreeMap<&'static str, Option<Arg>>;
 /// The words of a command line. Only boolean flags may come before the verb, so the first
 /// word is the verb; after it, a name the verb's row declares takes the next word as its
 /// value, or the text after `=`.
-fn tokens<'a>(grammar: &Grammar, line: &'a CommandLine) -> Vec<Token<'a>> {
+fn tokens<'a>(grammar: &Grammar, line: &'a CommandLine, raw: &'a [String]) -> Vec<Token<'a>> {
     let dashed = |a: &str| a.starts_with('-') && a.len() > 1;
     let verb_at = (1..line.argv.len()).find(|&i| !dashed(&line.argv[i]));
     let op = verb_at.and_then(|v| operation(grammar, line, v));
@@ -206,12 +223,14 @@ fn tokens<'a>(grammar: &Grammar, line: &'a CommandLine) -> Vec<Token<'a>> {
             _ => None,
         };
         out.push(match named {
-            Some((spec, Some(inline))) => Token::Value(i, i, spec, Some(inline)),
+            Some((spec, Some(_))) => {
+                Token::Value(i, i, spec, raw[i - 1].split_once('=').map(|(_, v)| v))
+            }
             Some((spec, None))
                 if i + 1 < line.argv.len() && !declared(grammar, op, &line.argv[i + 1]) =>
             {
                 i += 1;
-                Token::Value(i - 1, i, spec, Some(line.argv[i].as_str()))
+                Token::Value(i - 1, i, spec, Some(&raw[i - 1]))
             }
             Some((spec, None)) => Token::Value(i, i, spec, None),
             None if a == "-h" => Token::Flag(i, "help"),
@@ -317,7 +336,9 @@ pub fn parse(
     cwd: &Path,
 ) -> Result<(&'static OpSpec, Request), Vec<Diagnostic>> {
     let line = CommandLine::new(args);
-    let mut tokens = tokens(grammar, &line);
+    // Diagnostics and suggested commands use the public line. Only argument
+    // parsing sees the original values, including the inline --name=value form.
+    let mut tokens = tokens(grammar, &line, args);
     let (mut words, mut flags) = (Vec::new(), Vec::new());
     for t in &tokens {
         match *t {

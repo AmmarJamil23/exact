@@ -681,7 +681,8 @@ fn runtime_for(
         out.push_str("if(row.event[1]==='Intersection'){windowObserveIntersection(n,run);return;}");
     }
     if hover {
-        out.push_str(&format!("if(row.event[1]==='Hover'){{const deliver=e=>{call}?.call(n,e),sample=e=>{{if(e.pointerType!=='touch'||e.type==='pointerleave'&&hover.hot?.node===n)queueHover(n,deliver,e);}};n.addEventListener(row.event[0],sample);n.addEventListener('pointerleave',sample);return;}}"));
+        removal.push_str(include_str!("hover.js"));
+        out.push_str(&format!("if(row.event[1]==='Hover'){{const deliver=e=>{call}?.call(n,e),sample=e=>queueHover(n,deliver,e);n.addEventListener(row.event[0],sample);n.addEventListener('pointerleave',sample);return;}}"));
     }
     if hooks.layout_pan || kinds.contains(&EventKind::Heightrelease) {
         removal.push_str(include_str!("drag-velocity.js"));
@@ -722,9 +723,6 @@ fn runtime_for(
     } else {
         "n.addEventListener(row.event[0],e=>{run(e)},row.event[1]==='Capture');}"
     });
-    if hover {
-        removal.push_str(include_str!("hover.js"));
-    }
     removal + &out
 }
 pub(crate) fn focus_loss(kinds: &[EventKind]) -> bool {

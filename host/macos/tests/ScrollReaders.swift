@@ -29,7 +29,11 @@ final class SceneScrollView {
     return NSEdgeInsets(top: top, left: 0, bottom: 0, right: 0)
   }
   var bounds: CGRect { fatalError("unrequested frame") }
-  var documentView: NSView? { fatalError("unrequested content") }
+  var document: NSView?
+  var documentView: NSView? {
+    guard let document else { fatalError("unrequested content") }
+    return document
+  }
 }
 
 let macCoreOffMain = true
@@ -44,6 +48,8 @@ let macCoreOffMain = true
   var views: [UInt32: AnyObject] = [:]
   var targets = Array(UInt32(1)...128)
   var visits = 0
+  var fields: UInt8 = 1
+  var content: ExactSegmentRect?
   var full = false
   var reports: [UInt32: Float] = [:]
 
@@ -66,7 +72,7 @@ let macCoreOffMain = true
 ) -> Int32 {
   guard cursor < h.targets.count else { return 0 }
   id = h.node(h.targets[cursor])!
-  fields = 1
+  fields = h.fields
   prior = ExactScrollMeasurement()
   cursor += 1
   h.visits += 1
@@ -79,6 +85,7 @@ let macCoreOffMain = true
 ) -> Int32 {
   precondition(revision == h.revision && id.generation == h.generation)
   if h.full { return -2 }
+  h.content = value?.pointee.content
   h.reports[id.node] = value?.pointee.adjusted.top ?? -1
   return 1
 }
@@ -138,6 +145,29 @@ let macCoreOffMain = true
   h.geometry.schedule(h, node: 127)
   h.drain()
   precondition(h.reports == [127: -1])
+
+  let document = NSView(frame: NSMakeRect(0, 0, 320, 480))
+  h.port(127).window = true
+  h.port(127).document = document
+  for axis: UInt8 in [0, 32, 64, 96] {
+    h.revision += 1
+    h.fields = 4 | axis
+    h.geometry.schedule(h)
+    h.drain()
+    let origin = document.frame.origin
+    h.content = nil
+    document.setFrameOrigin(NSPoint(x: origin.x + 0.5, y: origin.y - 2))
+    h.geometry.schedule(h, node: 127, fields: 4)
+    h.drain()
+    precondition((h.content == nil) == (axis == 0), "size reader followed the document origin")
+    document.setFrameSize(NSSize(width: 320, height: document.frame.height + 0.5))
+    h.geometry.schedule(h, node: 127, fields: 4)
+    h.drain()
+    let frame = document.frame
+    precondition(h.content?.height == Float(frame.height))
+    precondition(h.content?.x == (axis & 32 == 0 ? 0 : Float(frame.minX)))
+    precondition(h.content?.y == (axis & 64 == 0 ? 0 : Float(frame.minY)))
+  }
 }
 
 MainActor.assumeIsolated { checkScrollReaders() }

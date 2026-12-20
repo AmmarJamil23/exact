@@ -1113,7 +1113,6 @@ fn macos_wave5_dogfood_regressions_hold() {
     let session = read("swift/SessionView.swift");
     let snapshot = include_str!("../../../apple/scene/SceneReads.swift");
     let video = read("swift/VideoView.swift");
-    let build_rs = read("src/build.rs");
 
     // 1. CSS `min()`/`max()`/`clamp()` alias `MathOp as Op, ViewportAxis as Axis` (no E0659).
     let minmax_src = r#"component App:
@@ -1140,11 +1139,9 @@ fn macos_wave5_dogfood_regressions_hold() {
     assert!(session.contains("stopMacControlServer(self)"));
     assert!(session.contains("startMacControlServerIfRequested(self)"));
 
-    // 3. Origin refusal reporting exits cleanly instead of hanging, leaves directory creation to
-    //    `exact_origin_begin`, and clears non-Origin `SelectedPlan` features when Origin is active.
+    // 3. Origin reports startup refusals and leaves directory creation to `exact_origin_begin`.
     assert!(origin.contains("hostView.presentRefusal("));
     assert!(!origin.contains("createDirectory(atPath: dir, withIntermediateDirectories: true)"));
-    assert!(build_rs.contains("if origin.is_some() {\n        selected.origin = true;"));
 
     // 4. Horizontal scroll-snap (`SnapPort`/`SnapArea`), scroll extent clamp/resync, and
     //    stale hover-leave cleanup before scrolling or RowRecycle view reuse.

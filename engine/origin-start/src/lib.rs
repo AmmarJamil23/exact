@@ -343,34 +343,59 @@ where
     E: Collection,
     S::Checked: 'static,
 {
-    let refused = |name: &str, why| StartRefused {
-        name: name.into(),
+    start_partition::<false, _, _, _, _>(plan, links, path, directory, catalog, silent, wake, open)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_partition<const ACCOUNT: bool, D, F, E, S: SelectCollection>(
+    plan: CollectionPlan,
+    links: ProductLinks<S>,
+    path: PathBuf,
+    directory: F,
+    catalog: Catalog,
+    silent: Duration,
+    wake: impl Fn() + Send + Sync + 'static,
+    open: impl FnOnce(Launched, S::Checked) -> Result<E, String> + 'static,
+) -> Result<Starting<E>, StartRefused>
+where
+    D: StoreDirectory,
+    F: FnOnce() -> D + Send + 'static,
+    E: Collection,
+    S::Checked: 'static,
+{
+    let name = plan.declaration().name.clone();
+    let refused = |why| StartRefused {
+        name: name.clone(),
         path: path.clone(),
         why,
     };
-    let name = plan.declaration().name.clone();
     let app_id = plan.plan().app_id.clone();
     if app_id.is_empty() {
-        return Err(refused(&name, Why::NoAppId));
+        return Err(refused(Why::NoAppId));
     }
-    if !path.is_absolute() {
-        return Err(refused(&name, Why::Relative));
+    if ACCOUNT {
+        if plan.account_partition().is_none() {
+            return Err(refused(Why::Envelope(account::INSTALLATION.into())));
+        }
+    } else if !path.is_absolute() {
+        return Err(refused(Why::Relative));
     }
     let projected = plan.projected_order().is_some();
-    let pages = plan.paging().is_some();
+    let pages = !ACCOUNT && plan.paging().is_some();
     let ProductLinks {
         collection,
         writer: origin_links,
     } = links;
     if projected != origin_links.is_some() {
-        return Err(refused(&name, Why::product_links(&name)));
+        return Err(refused(Why::product_links(&name)));
     }
     let selection = collection
         .select(plan)
-        .map_err(|_| refused(&name, Why::product_links(&name)))?;
-    check_installation_directory(selection.borrow(), &path)?;
-    let schema =
-        catalog(selection.borrow(), &app_id).map_err(|e| refused(&name, Why::Catalog(e)))?;
+        .map_err(|_| refused(Why::product_links(&name)))?;
+    if !ACCOUNT {
+        check_installation_directory(selection.borrow(), &path)?;
+    }
+    let schema = catalog(selection.borrow(), &app_id).map_err(|e| refused(Why::Catalog(e)))?;
     let (send, reports) = mpsc::channel();
     let answers = send.clone();
     let launch = Start {
@@ -386,10 +411,10 @@ where
     let reply = move |report| send.send(report).map_err(|error| error.0);
     let worker = match pages {
         true => E::paged_worker(launch, reply, wake)
-            .ok_or_else(|| refused(&name, Why::product_links(&name)))?,
+            .ok_or_else(|| refused(Why::product_links(&name)))?,
         false => Worker::start_reporting(launch, reply, wake),
     };
-    let worker = worker.map_err(|why| refused(&name, Why::Store(why)))?;
+    let worker = worker.map_err(|why| refused(Why::Store(why)))?;
     Ok(Starting {
         phase: Some(Phase::Launching(Box::new(move |launched| {
             open(launched, selection)
@@ -865,7 +890,6 @@ impl<E: Collection, D: Door<E::Capability>> Started<E, D> {
     }
 }
 
-// Declared last, so that nothing above moves: a product with no account partition links
-// the same start, byte for byte, as before the account entry existed.
+// Account-only checks are selected at compile time so installation starts link none of them.
 mod account;
 pub use account::{start_account, AccountDirectory};

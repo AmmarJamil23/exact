@@ -1,20 +1,4 @@
-fn build_app(
-    manifest: &str,
-    source: &str,
-    development: bool,
-) -> (tempfile::TempDir, exact_op::Envelope) {
-    let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("out");
-    std::fs::write(dir.path().join("app.json"), manifest).unwrap();
-    std::fs::write(dir.path().join("app.contract"), source).unwrap();
-    let res = crate::build_unmeasured(&crate::Build {
-        app: dir.path().into(),
-        out,
-        development,
-        fragment: None,
-    });
-    (dir, res)
-}
+use crate::tests::build_app;
 
 fn doc_script(dir: &std::path::Path, rel_html: &str) -> (String, String) {
     let html = std::fs::read_to_string(dir.join("out").join(rel_html)).unwrap();

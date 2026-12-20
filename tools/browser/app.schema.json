@@ -2162,6 +2162,19 @@
             "tokenEndpoint": {
               "$ref": "#/$defs/pkceEndpoint"
             },
+            "userInfoEndpoint": {
+              "$ref": "#/$defs/pkceEndpoint"
+            },
+            "resource": {
+              "$ref": "#/$defs/pkceEndpoint"
+            },
+            "authorizationParameters": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
             "clientId": {
               "type": "string",
               "minLength": 1

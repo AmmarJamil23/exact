@@ -500,8 +500,7 @@ impl<const SELECT: u32> Session<true, SELECT> {
     }
 
     pub fn work_events(&mut self) -> Events {
-        self.data_mut()
-            .map_or_else(Events::default, |d| d.take_events())
+        self.take_work_events()
     }
 
     /// The result type from the issuing record of a live app call.
@@ -563,9 +562,7 @@ impl<const SELECT: u32> Session<true, SELECT> {
         if SELECT & crate::SCHEDULED != 0 && self.state.as_ref().is_some_and(|s| s.schedule) {
             return scheduled::deliver(self, cap, value, now);
         }
-        self.sampled(now, ActionError::MissingRouter, |s| {
-            s.settle_reply(cap, value, |_, _| Ok(()))
-        })
+        self.deliver_answer_unlanded(cap, value, now)
     }
 
     /// Settle a reply without automatically draining `Due::Then` / `Due::Queue` continuations
@@ -690,10 +687,10 @@ impl<const SELECT: u32> Session<true, SELECT> {
 }
 
 impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
-    fn data(&self) -> Option<&dyn exact_core_data::Book> {
+    pub(super) fn data(&self) -> Option<&dyn exact_core_data::Book> {
         DATA.then(|| self.state.as_ref()?.data.as_deref()).flatten()
     }
-    fn data_mut(&mut self) -> Option<&mut dyn exact_core_data::Book> {
+    pub(super) fn data_mut(&mut self) -> Option<&mut dyn exact_core_data::Book> {
         DATA.then(|| self.state.as_mut()?.data.as_deref_mut())
             .flatten()
     }
@@ -934,16 +931,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     state.change_key = Some(at);
                     (old_key, resource)
                 };
-                let res = self.settle(
-                    &Context::default(),
-                    |_, _| {
-                        Ok(ActionIntents {
-                            demands: BTreeMap::from([(resource, Demand::Refresh)]),
-                            ..Default::default()
-                        })
-                    },
-                    |_, _| Ok(()),
-                );
+                let res = self.settle_intents(super::turns::refresh_rows(&[resource]));
                 if let Some(state) = self.state.as_mut() {
                     state.change_key = old_key;
                 }

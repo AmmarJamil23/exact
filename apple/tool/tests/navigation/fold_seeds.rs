@@ -418,6 +418,13 @@ pub fn compile_seeds(
     let mut seeds = Vec::new();
     for (name, old, new, expected, ios_27_1_only) in [
         (
+            "s1_fold_host_all_readable",
+            "families == 0 || families & 4 != 0",
+            "true",
+            "margin-only reader sampled unrelated regions",
+            false,
+        ),
+        (
             "s1_fold_host_seed_regions",
             "out.present = true",
             "out.present = false",

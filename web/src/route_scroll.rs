@@ -15,7 +15,7 @@ fn item_key(plan: &Plan, code: Code) -> bool {
         .is_some_and(|load| load.op == Opcode::LoadItem && load.args[0] == 0)
 }
 
-fn router_projection(plan: &Plan, code: Code, op: Opcode, arg: u64) -> bool {
+pub(super) fn router_projection(plan: &Plan, code: Code, op: Opcode, arg: u64) -> bool {
     let router = plan.router.map(|id| u64::from(id.0));
     projection(plan, code, op, arg)
         .is_some_and(|load| load.op == Opcode::LoadSlot && Some(load.args[0]) == router)
