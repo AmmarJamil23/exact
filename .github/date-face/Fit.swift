@@ -16,26 +16,39 @@ private func check(
 }
 
 @MainActor enum Capture {
-  enum Place: String, CaseIterable { case current, update, parent, mounted }
-  static var place = Place.current
+  enum Place: String, CaseIterable { case baseline, update, each, children, implicit, mounted }
+  static var place = Place.baseline
   static weak var screen: UIView?
   static var sampled: Detached?
 
   static func stage(_ view: UIButton) -> () -> Void {
-    let parent: UIView?
     sampled = nil
-    switch place {
-    case .current: return {}
-    case .update: parent = nil
-    case .parent: parent = UIView()
-    case .mounted:
-      parent = screen!
+    if place == .mounted {
       view.isHidden = true
       view.accessibilityElementsHidden = true
+      screen!.addSubview(view)
     }
-    parent?.addSubview(view)
     view.updateTraitsIfNeeded()
-    return { withExtendedLifetime(parent) { view.removeFromSuperview() } }
+    return { view.removeFromSuperview() }
+  }
+
+  static func configured(_ button: UIButton) {
+    switch place {
+    case .each: button.updateTraitsIfNeeded()
+    case .children:
+      button.updateTraitsIfNeeded()
+      button.imageView?.updateTraitsIfNeeded()
+      button.titleLabel?.updateTraitsIfNeeded()
+    default: break
+    }
+  }
+
+  static func leading(_ value: CGFloat) -> CGFloat {
+    place == .baseline ? value : max(0, value)
+  }
+
+  static func imageStyle(_ requested: UIImage.SymbolConfiguration) -> UIImage.SymbolConfiguration? {
+    place == .implicit ? nil : requested
   }
 
   static func record(_ button: UIButton, _ font: UIFont) {
