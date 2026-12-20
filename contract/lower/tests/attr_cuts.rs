@@ -435,38 +435,114 @@ fn a_lists_projection_is_its_list_style() {
     }
 }
 
-#[test]
-fn grouped_reorder_advice_offers_two_forms_that_compile() {
-    let source = r#"component App
+const GROUPED: &str = r#"component App:
   state rows = ["a", "b"]
   state moved = ""
-  action drop(item: string, before: option<string>)
+  action drop(item: string, before: string?):
     moved = item
-  view
-    list id="items" height=200 listStyle="inset-grouped" reorderdrop=drop
-      section
-        for item in rows key=item
-          row reorderFor="items"
+  view:
+    list id="items" height=200 listStyle="inset-grouped" reorderdrop=drop:
+      section:
+        row:
+          text "Fixed"
+      section:
+        for item, i in rows key=item:
+          row:
+            box reorderFor="items" width=44 height=44
             text item
 "#;
-    let errors = compile(source, false).unwrap_err();
+
+#[test]
+fn grouped_reorder_requires_one_keyed_section_and_a_matching_grip() {
+    let source = GROUPED;
+    compile(source, false).unwrap();
+    let (_, keyed) = source.split_at(source.rfind("      section:").unwrap());
+    for invalid in [
+        format!("{source}      section:\n        section:\n          row:\n            text \"Nested\"\n"),
+        format!("{source}{keyed}"),
+        source.replace("key=item", "key=i"),
+        source.replace(r#"id="items" "#, ""),
+        source.replace(r#"reorderFor="items""#, r#"reorderFor="other""#),
+        source.replace(r#"reorderFor="items""#, ""),
+        source.replace("height=200", r#"reorderGroup="board" height=200"#),
+        source.replace("row:", r#"row reorderFor="items":"#),
+        format!("{source}        row:\n          text \"Extra\"\n"),
+    ] {
+        let errors = compile(&invalid, false).unwrap_err();
+        assert!(errors[0].id.starts_with("lower-reorder-"), "{errors:?}");
+    }
+}
+
+#[test]
+fn grouped_reorder_refuses_a_list_inside_a_repeated_component() {
+    let component = GROUPED.replacen("component App:", "component Choices:", 1);
+    let source = format!(
+        "component App:\n  view:\n    column:\n      for i in [1, 2] key=i:\n        Choices()\n{component}"
+    );
+    let Err(errors) = compile(&source, false) else {
+        panic!("repeated list admitted");
+    };
     let error = &errors[0];
     assert_eq!(error.id, "lower-reorder-collection");
-    for hint in [
-        "remove `reorderdrop` and `reorderFor`",
-        "flat `list virtualized=true` without `listStyle` or `section`",
-        "one direct `for` keyed by a string",
+    assert!(error.message.contains("outside"), "{error:?}");
+    assert!(source
+        .lines()
+        .nth(error.span.line as usize - 1)
+        .unwrap()
+        .contains("reorderdrop"));
+    compile(&source.replace(" reorderdrop=drop", ""), false).unwrap();
+}
+
+#[test]
+fn grouped_reorder_refuses_unreachable_or_ambiguous_grips_at_the_declaration() {
+    let source = GROUPED.replace(
+        "  view:",
+        "  action remove(id: string):\n    rows = rows.filter(k => k != id)\n  view:",
+    );
+    let mut admitted = Vec::new();
+    for (original, changed, marker) in [
+        (
+            "row:\n            box",
+            "row delete=remove(item):\n            box",
+            "delete",
+        ),
+        (
+            "row:\n            box",
+            r#"row role="button":
+            box"#,
+            "role",
+        ),
+        ("section:", r#"section reorderFor="items":"#, "reorderFor"),
+        (
+            "box reorderFor",
+            r#"box aria-labelledby=`move-${item}` reorderFor"#,
+            "aria-labelledby",
+        ),
+        (
+            "box reorderFor",
+            r#"link href="/" aria-label="Link" reorderFor"#,
+            "link",
+        ),
     ] {
-        assert!(error.message.contains(hint), "{error}");
+        let invalid = source.replacen(original, changed, 1);
+        assert_ne!(source, invalid);
+        let Err(errors) = compile(&invalid, false) else {
+            admitted.push(marker);
+            continue;
+        };
+        let error = &errors[0];
+        assert_eq!(error.id, "lower-reorder-collection", "{error:?}");
+        assert!(
+            invalid
+                .lines()
+                .nth(error.span.line as usize - 1)
+                .unwrap()
+                .contains(marker),
+            "{error:?}"
+        );
+        assert!(error.message.contains(marker), "{error:?}");
     }
-    let grouped = source
-        .replace(" reorderdrop=drop", "")
-        .replace(r#" reorderFor="items""#, "");
-    compile(&grouped, false).unwrap();
-    let flat = source
-        .replace(r#"listStyle="inset-grouped""#, "virtualized=true")
-        .replace("      section\n", "");
-    compile(&flat, false).unwrap();
+    assert!(admitted.is_empty(), "unexpectedly admitted {admitted:?}");
 }
 
 /// The press fixtures moved from `-exact-press-scale` to `:active` `scale`,
