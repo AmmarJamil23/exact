@@ -64,7 +64,7 @@ function ensureSymlink(linkPath, target) {
 }
 
 // Preserve mtimes for Cargo. Turn workspace members into standalone games for the same locked build.
-export function captureSnapshot(game, snapshotDir, { engineCommit, env = process.env, delivery = false, expected, previous, pageFiles, htmlFile, descriptor } = {}) {
+export function captureSnapshot(game, snapshotDir, { engineCommit, env = process.env, delivery = false, expected, previous, pageFiles, htmlFile, descriptor, keyMap, defaultArgs } = {}) {
   const t0 = performance.now();
   const srcDir = resolve(game.dir);
   const dstDir = resolve(snapshotDir);
@@ -139,7 +139,7 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
   const page = pageFiles && new Map();
   let pageDigest;
   if (page) {
-    const assets = createHash('sha256').update(JSON.stringify(descriptor ?? null));
+    const assets = createHash('sha256').update(JSON.stringify([descriptor, htmlFile, keyMap, defaultArgs]));
     const names = new Set(pageFiles);
     const index = join(dstDir, 'web/index.html');
     if (htmlFile) names.add(htmlFile);

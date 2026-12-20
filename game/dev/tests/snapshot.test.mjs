@@ -56,6 +56,19 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
     else expect(page.has('web/index.html')).toBe(false);
   });
 
+  test('page identity includes resolved controls and arguments from imported settings', async () => {
+    const game = fakeGame(makeTemp('preview-'));
+    const snap = makeTemp('preview-copy-');
+    writeFileSync(join(game.dir, 'page.mjs'), "export { default } from './settings.mjs';");
+    writeFileSync(join(game.dir, 'settings.mjs'), 'export default { keys: { KeyE: "turn" } };');
+    const shell = await loadPageShellOptions(game.dir);
+    const identity = changes => captureSnapshot(game, snap, { ...shell, ...changes, pageFiles: new Set() }).pageDigest;
+    const initial = identity({});
+    expect(identity({ keyMap: { KeyQ: 'turn' } })).not.toBe(initial);
+    expect(identity({ defaultArgs: ['start'] })).not.toBe(initial);
+    expect(identity({})).toBe(initial);
+  });
+
   test('a reconnecting tab needs a new host after only the key map changes', async () => {
     const game = fakeGame(makeTemp('preview-'));
     const snap = makeTemp('preview-copy-');

@@ -188,10 +188,14 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
   // Sample again on completion so a slow surface skips intermediate sizes.
   function resized() {
     const view = active;
-    if (!view || hold || view.resizing) return;
-    const { width, height } = authorCanvas.getBoundingClientRect();
+    if (!view) return;
+    const { width, height, x, y } = authorCanvas.getBoundingClientRect();
+    const frame = wrapper.getBoundingClientRect();
+    view.canvas.style.inset = `${y - frame.y}px auto auto ${x - frame.x}px`;
+    view.canvas.style.width = width + 'px';
+    view.canvas.style.height = height + 'px';
     const size = { width, height, scale: scale() };
-    if (!width || !height || JSON.stringify(size) === JSON.stringify(view.size)) return;
+    if (hold || view.resizing || !width || !height || JSON.stringify(size) === JSON.stringify(view.size)) return;
     view.size = size;
     view.resizing = true;
     view.client.call('resize', size).catch(view.report).finally(() => {
@@ -201,6 +205,7 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
   }
   const resize = new ResizeObserver(resized);
   resize.observe(authorCanvas);
+  resize.observe(wrapper);
   function resumeInput(swapped) {
     const queued = hold;
     hold = null;
@@ -228,8 +233,6 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
 
   function watchInput(bridge) {
     const controller = new AbortController();
-    const listen = (target, type, handler) =>
-      target.addEventListener(type, handler, { signal: controller.signal });
     function ratioChanged() {
       const query = matchMedia(`(resolution: ${devicePixelRatio}dppx)`);
       query.addEventListener('change', ratioChanged, { once: true, signal: controller.signal });
@@ -238,7 +241,8 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     ratioChanged();
     bind({
       canvas: authorCanvas, options, keys: keyMap, BRIDGE: bridge,
-      held: heldCodes, contacts, buttons, listen, request, failure,
+      held: heldCodes, contacts, buttons, request, failure,
+      listen: (target, type, handler) => target.addEventListener(type, handler, { signal: controller.signal }),
     });
     return controller;
   }
@@ -297,9 +301,6 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     const canvas = document.createElement('canvas');
     canvas.dataset.exactReloadGen = String(gen);
     canvas.style.position = 'absolute';
-    canvas.style.inset = '0';
-    canvas.style.width = '100%';
-    canvas.style.height = '100%';
     canvas.style.pointerEvents = 'none';
     canvas.style.visibility = 'hidden';
     wrapper.appendChild(canvas);

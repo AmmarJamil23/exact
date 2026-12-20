@@ -749,7 +749,7 @@ window.addEventListener('load', async () => {
   return {
     url: `http://127.0.0.1:${server.port}`,
     port: server.port,
-    pageInputs: { descriptor: shell.descriptor, htmlFile: shell.htmlFile, pageFiles: resources },
+    pageInputs: { ...shell, pageFiles: resources },
     setPage(next, digest) {
       page = next;
       pageDigest = digest;

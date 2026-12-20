@@ -723,9 +723,30 @@ try {
       document.body.style.height = '430px';
     });
     const next = axis === 'width' ? 660 : 430;
+    await surfaceAt(next, next / ratio);
     assert.deepEqual(await bounds(), [[next, next / ratio], [next, next / ratio]]);
     await hud.evaluate(() => window.__exactReload.close());
   }
+  // A centered game can stop growing before the enclosing page does.
+  await hud.evaluate(async () => {
+    document.body.style.width = '960px';
+    const canvas = document.querySelector('canvas');
+    canvas.style.cssText = 'width:100%;max-width:640px;height:360px;margin:auto';
+    const { open } = await import('./host.mjs');
+    await open(canvas);
+  });
+  for (const width of [960, 480, 820]) {
+    await hud.evaluate(w => { document.body.style.width = w + 'px'; }, width);
+    await hud.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const [input, picture] = await hud.evaluate(() =>
+      [...document.querySelectorAll('canvas')].map(c => c.getBoundingClientRect().toJSON()));
+    assert.equal(input.width, Math.min(width, 640));
+    assert.deepEqual(picture, input);
+  }
+  await hud.evaluate(() => {
+    window.__exactReload.close();
+    document.querySelector('canvas').removeAttribute('style');
+  });
   // A bare canvas can also fill its parent initially. Its intrinsic size must stay fixed.
   await hud.evaluate(async () => {
     document.body.style.width = '300px';
