@@ -3,7 +3,7 @@
 // in a browser, under the agent, and as served pages.
 import { afterAll, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { open } from '../../scripts/agent.mjs';
@@ -571,9 +571,8 @@ for (const held of ['style-', 'symbols-', 'symbol-roles-']) for (const engine of
   } finally { late.release(); await browser.close(); server.stop(true); }
 }, 90000);
 
-// GitHub #3281's app, as a development build: its plan binds a tinted picture's source and reads `exactTime()`, and
-// Rolldown gives image-pass.js a chunk of its own, which the browser runs before the entry has filled the runtime link.
-const OWN_CHUNK = `shape Now
+// GitHub #3281 binds a tinted picture to the clock. Check the built page here and force the early import below.
+const TIMED_PICTURE = `shape Now
   epochAtZero: number
 
 component App
@@ -581,12 +580,10 @@ component App
   view
     image (now.epochAtZero > 0 ? "assets/a.svg" : "assets/b.svg") -exact-tint-color="currentcolor" width=16 height=16 testId="pic"
 `;
-let ownChunk;
-for (const engine of ['chromium', 'webkit']) engineTest[engine](`${engine}: a page boots where image-pass.js is a chunk that runs before the entry`, async () => {
-  const dist = (ownChunk ??= build('own-chunk', OWN_CHUNK, 'js')), server = serve(dist), browser = await suiteBrowser(engine);
+let timedPicture;
+for (const engine of ['chromium', 'webkit']) engineTest[engine](`${engine}: a page boots with a tinted picture bound to the clock`, async () => {
+  const dist = (timedPicture ??= build('own-chunk', TIMED_PICTURE, 'js')), server = serve(dist), browser = await suiteBrowser(engine);
   try {
-    // Without that chunk the page boots whatever the module reads as it loads.
-    expect(readdirSync(dist).filter(name => /^image-pass-.*\.js$/.test(name)).length).toBe(1);
     const page = await browser.newPage(), errors = [];
     page.on('pageerror', error => errors.push(String(error)));
     await page.goto(server.url.href);
@@ -771,8 +768,8 @@ test('a picture removed before its adoption frame is dropped from Late when its 
   globalThis.__lateTestTint = els => seen.push(...els);
   writeFileSync(resolve(dir, 'web/symbol-geometry.js'), 'export const symbolPlaceholder = () => ""; export const tintPass = els => globalThis.__lateTestTint(els);\n');
   const ends = [];
-  globalThis.__lateTestRt = { After: [], Hooks: {}, clock: { agent: false }, adopting: () => true, isInputClick: () => false, onEnd: f => ends.push(f) };
-  writeFileSync(resolve(dir, 'web-js/rt-link.js'), 'export const rt = globalThis.__lateTestRt;\n');
+  const link = resolve(dir, 'web-js/rt-link.js');
+  copyFileSync(resolve(import.meta.dir, 'rt-link.js'), link);
   copyFileSync(resolve(import.meta.dir, 'image-pass.js'), resolve(dir, 'web-js/image-pass.js'));
   const frames = [];
   const prev = { window: globalThis.window, document: globalThis.document, raf: globalThis.requestAnimationFrame, ui: globalThis.UIEvent, focus: globalThis.FocusEvent, mo: globalThis.MutationObserver };
@@ -786,6 +783,9 @@ test('a picture removed before its adoption frame is dropped from Late when its 
     globalThis.addEventListener = () => {};
     globalThis.matchMedia = () => ({ addEventListener() {} });
     const { rasters } = await import(resolve(dir, 'web-js/image-pass.js'));
+    // A shared chunk may run before the entry fills the runtime link (#3281).
+    const { rt } = await import(link);
+    Object.assign(rt, { After: [], Hooks: {}, clock: { agent: false }, adopting: () => true, isInputClick: () => false, onEnd: f => ends.push(f) });
     const template = rasters('', '');
     const style = { getPropertyValue: k => (k === '--exact-tint' ? '#f00' : ''), setProperty() {}, removeProperty() {} };
     const el = { localName: 'img', isConnected: true, style, classList: [], hasAttribute: () => false, setAttribute() {}, removeAttribute() {}, getAttribute: () => 'assets/a.svg' };
@@ -797,7 +797,6 @@ test('a picture removed before its adoption frame is dropped from Late when its 
     expect(seen).toEqual([]);
   } finally {
     delete globalThis.__lateTestTint;
-    delete globalThis.__lateTestRt;
     globalThis.window = prev.window;
     globalThis.document = prev.document;
     globalThis.requestAnimationFrame = prev.raf;
