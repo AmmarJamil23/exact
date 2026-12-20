@@ -61,9 +61,6 @@ impl Policy {
         ] {
             source = source.replace(marker, &value.to_string());
         }
-        page.html.push_str("<script>");
-        page.html.push_str(&source);
-        page.html.push_str("</script>");
-        page.has_inline_script = true;
+        page.inline_script(&source);
     }
 }
