@@ -10,7 +10,7 @@ final class Snapshot {
   var options: [UInt32] = [2, 3]
   func children(_ id: UInt32) -> [UInt32] { options }
   func text(_ id: UInt32) -> String { id == 1 ? value : id == 2 ? "Landscape" : "Portrait" }
-  func name(_ id: UInt32) -> String { id == 2 ? "l" : "p" }
+  func name(_ id: UInt32) -> String { id == 2 ? "\u{e9}" : "p" }
   func font(_ id: UInt32) -> Float? { size }
   func node(_ id: UInt32) -> ExactSceneNode? {
     if id == 1 { return select }
@@ -46,7 +46,11 @@ struct Probe {
     host.views[1] = button
     host.addSubview(button)
     button.frame = CGRect(x: 0, y: 0, width: 200, height: 50)
+    var observedDirection: UIUserInterfaceLayoutDirection?
+    var observedInsets: NSDirectionalEdgeInsets?
     func sync() {
+      observedDirection = nil
+      observedInsets = nil
       host.syncSelectFace(1)
       button.layoutIfNeeded()
     }
@@ -66,24 +70,18 @@ struct Probe {
     precondition(button.titleLabel!.frame.minX > button.bounds.midX)
     precondition(button.titleLabel!.textAlignment == .right)
     let initialX = button.titleLabel!.frame.maxX
-    var handlerCalls = 0
-    var observedDirection: UIUserInterfaceLayoutDirection?
-    var observedInsets: NSDirectionalEdgeInsets?
     button.configurationUpdateHandler = { current in
       let face = current.configuration
       precondition(face != nil)
       observedDirection = current.effectiveUserInterfaceLayoutDirection
       observedInsets = face?.contentInsets
-      handlerCalls += 1
     }
     button.setNeedsUpdateConfiguration()
     button.layoutIfNeeded()
-    handlerCalls = 0
     scene.insets = ExactSceneFieldInsets(node: 1, top: 3, right: 7, bottom: 5, left: 19)
     sync()
     precondition(
-      handlerCalls > 0
-        && observedInsets == NSDirectionalEdgeInsets(top: 3, leading: 19, bottom: 5, trailing: 7),
+      observedInsets == NSDirectionalEdgeInsets(top: 3, leading: 19, bottom: 5, trailing: 7),
       "inset reset must preserve and rerun configurationUpdateHandler")
     precondition(abs(initialX - button.titleLabel!.frame.maxX - 7) <= 1)
     precondition(
@@ -93,10 +91,9 @@ struct Probe {
     button.semanticContentAttribute = .forceRightToLeft
     scene.select.flags = SceneFlag.layoutRtl
     scene.style.alignment = SceneKernelTextAlign.left.rawValue + 1
-    handlerCalls = 0
     sync()
     precondition(
-      handlerCalls > 0 && observedDirection == .rightToLeft
+      observedDirection == .rightToLeft
         && observedInsets == NSDirectionalEdgeInsets(top: 3, leading: 7, bottom: 5, trailing: 19),
       "direction reset must preserve and rerun configurationUpdateHandler")
     precondition(button.effectiveUserInterfaceLayoutDirection == .rightToLeft)
@@ -113,12 +110,9 @@ struct Probe {
     precondition(button.configuration?.contentInsets == symmetric)
     precondition(button.titleLabel!.frame.minX > button.bounds.midX)
     scene.select.flags = 0
-    handlerCalls = 0
-    observedDirection = nil
-    observedInsets = nil
     sync()
     precondition(
-      handlerCalls > 0 && observedDirection == .leftToRight && observedInsets == symmetric,
+      observedDirection == .leftToRight && observedInsets == symmetric,
       "direction-only reset must preserve and rerun configurationUpdateHandler")
     precondition(button.effectiveUserInterfaceLayoutDirection == .leftToRight)
     precondition(button.titleLabel!.frame.maxX < button.bounds.midX)
@@ -134,17 +128,20 @@ struct Probe {
     precondition(button.titleLabel!.textAlignment == .center)
     precondition(button.configuration?.baseForegroundColor == .purple)
     precondition(button.titleLabel!.font.pointSize == 23)
-    scene.value = "other"
+    // Swift treats the two spellings as equal. The bound value has no matching option.
+    scene.value = "e\u{301}"
     sync()
-    precondition(button.currentTitle == "other")
+    precondition(
+      button.currentTitle?.utf8.elementsEqual(scene.value.utf8) == true
+        && !button.changesSelectionAsPrimaryAction)
     scene.options = [2]
-    scene.value = "l"
+    scene.value = scene.name(2)
     sync()
     precondition(button.currentTitle == "Landscape")
     precondition((button.menu?.children.first as? UIAction)?.attributes.contains(.disabled) == true)
     scene.options = []
     sync()
-    precondition(button.currentTitle == "l", "the bound value outlives its options")
+    precondition(button.currentTitle == scene.value, "the bound value outlives its options")
     scene.value = ""
     sync()
     precondition(button.menu == nil && !button.showsMenuAsPrimaryAction)
