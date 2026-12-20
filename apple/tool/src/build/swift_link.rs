@@ -335,6 +335,7 @@ pub(super) struct SwiftLinkInputs<'a> {
     pub executable: &'a Path,
     pub names: &'a publication::ProductNames,
     pub identifier: &'a str,
+    pub versions: Option<(String, String)>,
     pub sdk_name: &'a str,
     pub sdk: &'a str,
     pub triple: &'a str,
@@ -1147,6 +1148,10 @@ fn link_and_finalize(
         ctx.manifest,
     )?;
     names.apply(&mut opts);
+    if let Some((version, build)) = &ctx.versions {
+        opts.short_version.clone_from(version);
+        opts.build_version.clone_from(build);
+    }
     opts.minimum_os = ctx.minimum_os.to_owned();
     ctx.own.packages.apply_plist(&mut opts);
     // The store archive compiles its own --icon before copying the linked files.

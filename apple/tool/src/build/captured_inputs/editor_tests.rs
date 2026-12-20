@@ -11,6 +11,7 @@ fn uikit_focus_commands_bind_only_the_core_turn_and_revision_drains() {
     for (action, attribute, expected) in [
         ("focus(\"search\")", "", true),
         ("selectText(\"search\")", "", true),
+        ("setSelectionRange(\"search\", 1, 3)", "", true),
         ("blur()", "", true),
         ("setScheme(\"dark\")", "", false),
         ("saved = \"done\"", "", false),
@@ -47,6 +48,33 @@ fn uikit_focus_commands_bind_only_the_core_turn_and_revision_drains() {
             sources.iter().any(|p| p.ends_with("FieldCommands.swift")),
             expected
         );
+    }
+}
+
+#[test]
+fn secure_edits_and_submit_share_the_post_prefix() {
+    for (canvas, companion, prefix) in [
+        (false, false, "exact_clock_shown_"),
+        (false, true, "exact_images_clock_shown_"),
+        (true, false, "exact_canvas_post_"),
+    ] {
+        let (_, header, swift) = links(FieldEntries {
+            canvas,
+            companion,
+            selected: Some(CapturedInputs {
+                clock: true,
+                shown: true,
+            }),
+            shown: true,
+            submit: true,
+            secure: true,
+            ..Default::default()
+        });
+        for symbol in ["text_with_capture", "submit"] {
+            let name = format!("{prefix}{symbol}");
+            assert!(header.contains(&format!("bool {name}(")), "{name}");
+            assert!(swift.contains(&name), "{name}");
+        }
     }
 }
 

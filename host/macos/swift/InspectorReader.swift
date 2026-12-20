@@ -68,7 +68,8 @@ struct MacInspectorReader {
     held?.distance += shift
     guard let held else { return nil }
     let y = clip.scrollPosition.y
-    if held.distance <= clip.scrollRange.height + 0.5 && abs(y - held.distance) < 0.5 {
+    let shortfall = max(held.distance - clip.scrollRange.height, abs(y - held.distance))
+    if matches(clip, shortfall, pixels: 0.5) {
       self.held = nil
       return nil
     }

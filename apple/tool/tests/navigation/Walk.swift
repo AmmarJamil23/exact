@@ -33,7 +33,7 @@ import UIKit
 
 // Simulator acceptance calls the handlers below URL delivery and touch dispatch.
 extension FrameObserver {
-  func navigationWalk(_ controller: ScreenController) -> Bool {
+  @MainActor func navigationWalk(_ controller: ScreenController) -> Bool {
     guard let file = argument("--navigation-walk"), let name = argument("--tree"),
       let h = controller.sessions.first
     else { return false }
@@ -42,7 +42,9 @@ extension FrameObserver {
       guard let steps = try JSONSerialization.jsonObject(with: bytes) as? [[String: String]] else {
         throw NSError(domain: "navigation walk needs steps with string values", code: 1)
       }
-      guard let window = h.window else { return true }
+      // A full-screen presentation can detach its presenter from the window.
+      guard let window = h.window ?? h.modals.presentedWindow
+      else { return true }
       #if REPORTS
         if walk.isEmpty, steps.contains(where: { $0["rotate"] != nil }),
           h.viewport.width > h.viewport.height
@@ -261,13 +263,22 @@ extension FrameObserver {
       ]
       reading["labels"] = labels
       reading["refusal"] = h.failure?.text ?? ""
-      if let sheet = controller.presentedViewController {
+      let sheets = Array(
+        sequence(first: controller as UIViewController) { $0.presentedViewController }.dropFirst())
+      if let sheet = sheets.last {
+        if let p = sheet.presentingViewController?.viewIfLoaded?.safeAreaInsets {
+          reading["presenterInsets"] = [p.top, p.right, p.bottom, p.left]
+        }
         reading["sheetBarsHidden"] = sheet.prefersStatusBarHidden
         if let stack = sheet as? UINavigationController,
           let page = stack.topViewController?.viewIfLoaded
         {
+          reading["sheetBounds"] = rect(page.bounds)
           reading["sheetContentFrame"] = rect(
             page.convert(page.safeAreaLayoutGuide.layoutFrame, to: window))
+          if let port = stack.topViewController?.contentScrollView(for: .top) {
+            reading["sheetScrollFrame"] = rect(port.convert(port.bounds, to: window))
+          }
         }
       }
       reading["url"] = h.session.map { session in stringBytes { exact_session_url(session, $0) } }
@@ -281,13 +292,7 @@ extension FrameObserver {
       #if ALERTS
         reading["modal"] = controller.presentedViewController != nil
         reading["alert"] = controller.presentedViewController is UIAlertController
-        var modalDepth = 0
-        var modal = controller.presentedViewController
-        while let presented = modal {
-          modalDepth += 1
-          modal = presented.presentedViewController
-        }
-        reading["modalDepth"] = modalDepth
+        reading["modalDepth"] = sheets.count
         if walk.count > 0, steps[walk.count - 1]["dismiss-sheet"] != nil {
           reading["dismissalPending"] = h.dialogues.pending != nil
         }
@@ -337,8 +342,7 @@ extension FrameObserver {
           "entryBackings": nav.viewControllers.map { $0.view.backgroundColor?.cgColor.alpha ?? -1 },
           "opaque": nav.view.isOpaque,
           "insidePresentedController": presented.map { nav.view.isDescendant(of: $0) } ?? false,
-          "ownedByPresentedController": nav.parent != nil
-            && nav.parent === controller.presentedViewController,
+          "ownedByPresentedController": nav.parent != nil && nav.parent === sheets.first,
         ]
       }
       if let scroll = h.views.values.compactMap({ $0 as? UIScrollView }).first {
@@ -773,6 +777,11 @@ extension FrameObserver {
   private func drive(
     _ step: [String: String], _ controller: ScreenController, _ h: SessionView, _ window: UIWindow
   ) throws {
+    if let extra = step["outer-insets"].flatMap(Double.init),
+      let outer = controller.presentedViewController
+    {
+      outer.additionalSafeAreaInsets = .init(top: extra, left: 0, bottom: 2 * extra, right: 0)
+    }
     #if NAV_POP_ACCEPTANCE
       if step["remember-navigation"] != nil {
         guard h.navigation.count == 1, let nav = h.navigation.values.first,

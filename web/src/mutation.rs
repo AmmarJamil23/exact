@@ -48,6 +48,7 @@ pub(crate) fn script(
     };
     let hover = kinds.contains(&exact_plan::EventKind::Hover);
     let retire = (if cold { hover } else { plan_hover })
+        || kinds.contains(&exact_plan::EventKind::Beforeunload)
         || kinds.contains(&exact_plan::EventKind::Resize)
         || kinds.contains(&exact_plan::EventKind::Pointerdown);
     let platform = crate::resource::sources::platforms(plan);
@@ -320,7 +321,8 @@ pub(crate) fn script(
             census.settings.as_ref(),
         )?);
     }
-    let live_state = crate::active::adoption(plan).live_state;
+    let inputs = crate::active::adoption(plan);
+    let live_state = inputs.live_state && !inputs.baked;
     for (i, id) in reached.iter().enumerate() {
         census.record(format!("slot {id}"), "script");
         let init = crate::web_persist::wrap_init(
@@ -328,6 +330,11 @@ pub(crate) fn script(
             i,
             crate::resource::sources::initial(plan, *id, census),
         );
+        let init = if inputs.seed_roots {
+            page.baked_slots[*id as usize].first().unwrap_or(&init)
+        } else {
+            &init
+        };
         let declaration = format!("let s{i}={init};");
         if census.split_regions {
             page.region_edits.push(Edit::at(
@@ -568,7 +575,7 @@ pub(crate) fn script(
     let adopt_rows = if crate::head::enabled(plan) {
         format!("if(parent.children.length!==rows.length)rows=rows.filter(row=>!row.attrs?.['data-head']);{adopt_rows}")
     } else {
-        adopt_rows
+        adopt_rows.into()
     };
     let runtime = crate::control_emission::parts(
         &runtime,
@@ -793,6 +800,9 @@ pub(crate) fn script(
     } else {
         runtime
     };
+    if inputs.projected {
+        js.push_str(&crate::viewport_list::published_view(plan, page));
+    }
     js.push_str(&runtime);
     let omit_dead_each = !development
         && !plan
@@ -1313,13 +1323,18 @@ pub(crate) fn script(
         js.push_str(crate::region_tx::TX_BOOT_MARK);
     }
     let adopt = js.len();
-    let adoption = if live_state {
+    let adoption = crate::routes::requests::adopt(plan);
+    let projected;
+    let adoption = if inputs.projected {
+        projected = adoption.replace("view()", "published()");
+        &projected
+    } else if live_state {
         pick(
             development,
             "if(globalThis.exactSessionCold)adopt(r,view());",
         )
     } else {
-        crate::routes::requests::adopt(plan)
+        adoption
     };
     if startup {
         crate::routes::requests::startup_activation(

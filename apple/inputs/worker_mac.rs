@@ -1382,19 +1382,11 @@ pub unsafe extern "C" fn exact_worker_next_scroll_geometry(
     prior: *mut ScrollMeasurement,
 ) -> i32 {
     let session = &*raw.cast::<WorkerSession>();
-    let Some((id, mask, sample)) = session.frame_value(|f| f.scroll_targets.get(*cursor).copied())
-    else {
+    let Some(target) = session.frame_value(|f| f.scroll_targets.get(*cursor).copied()) else {
         return 0;
     };
     *cursor += 1;
-    out.write(id);
-    fields.write(mask);
-    if let Some(value) = sample {
-        prior.write(value);
-        2
-    } else {
-        1
-    }
+    exact_apple_session::write_scroll_target(target, out, fields, prior)
 }
 
 /// # Safety

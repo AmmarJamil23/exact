@@ -127,29 +127,33 @@ impl Sole for Sites<'_> {
         // A scroll can replace the mounted rows and their charge between
         // whole renders. Consult the current registry, including ports in
         // keyed arms. If any charge would fail, replay in declaration order.
-        let ports = || {
-            self.windows
-                .registry
-                .paths
-                .range_from(path)
-                .take_while(|(key, _)| key.starts_with(path))
-                .filter(|(key, _)| {
-                    matches!(key.as_bytes().get(path.len()), None | Some(b'/' | b':'))
-                })
-        };
         let mut budget = self.landing.budget;
         budget.outer += outer;
         if budget.outer > budget.remaining_for_outer() {
             return false;
         }
-        for (_, &id) in ports() {
+        // The usual single port needs no allocation before all charges succeed.
+        let mut last = None;
+        let mut matched = Vec::new();
+        for (key, &id) in self.windows.registry.paths.range_from(path) {
+            if !key.starts_with(path) {
+                break;
+            }
+            if !matches!(key.as_bytes().get(path.len()), None | Some(b'/' | b':')) {
+                continue;
+            }
             let list = &self.windows.get(id).expect("mounted window").list;
             if self.wanted.contains(&id) || budget.charge(list.bytes, list.site.region).is_err() {
                 return false;
             }
+            if let Some(previous) = last.replace(id) {
+                matched.push(previous);
+            }
         }
         self.landing.budget = budget;
-        self.landing.retained.extend(ports().map(|(_, &id)| id));
+        self.landing
+            .retained
+            .extend(matched.into_iter().chain(last));
         true
     }
 

@@ -206,9 +206,7 @@ fn page_platform(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<String>
         }
     }
     let (initial, pending) = match plan.facts.viewport_bake.get(&row.name.0) {
-        Some((baked, settled)) if crate::active::adoption(plan).structural => {
-            (value(baked)?, !settled)
-        }
+        Some((baked, settled)) if crate::active::adoption(plan).baked => (value(baked)?, !settled),
         _ => (format!("[{}]", defaults.join(",")), false),
     };
     Ok(format!("{{platform:{{read:()=>[{}],key:JSON.stringify,valid:v=>{valid}}},value:{initial},enabled:true,pending:{pending},failed:false,failure:null,active:null,gate:()=>true}}",read.join(",")))
@@ -383,21 +381,11 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
     let projected = projected_viewport(plan, read_fields, gated);
     let transactional_sample = projected && gated;
     let replace = crate::active::events::replace_once;
-    runtime = replace(
-        &runtime,
-        "resources:resources.map(r=>({...r}))",
-        "resources:resources.map(r=>({...r,...(r.platform?{platform:{...r.platform}}:{})}))",
-    )?;
-    runtime = replace(
-        &runtime,
-        "if(hidden)return 'OwnerGone';if(entry.status!==",
-        "if(entry.platform)return platformDeliver(entry,reply);if(hidden)return 'OwnerGone';if(entry.status!==",
-    )?;
-    runtime = replace(
-        &runtime,
-        "function gates(){",
-        "function gates(){platformReplay();",
-    )?;
+    runtime = crate::bindings::hooks(&runtime,&[
+        ("resources:resources.map(r=>({...r}))", "resources:resources.map(r=>({...r,...(r.platform?{platform:{...r.platform}}:{})}))"),
+        ("if(hidden)return 'OwnerGone';if(entry.status!==", "if(entry.platform)return platformDeliver(entry,reply);if(hidden)return 'OwnerGone';if(entry.status!=="),
+        ("function gates(){","function gates(){platformReplay();"),
+    ])?;
     if keyed(plan) {
         runtime = replace(
             &runtime,
@@ -406,21 +394,11 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
         )?;
     }
     if transactional_sample {
-        runtime = replace(
-            &runtime,
-            "const saved=snapshot();",
-            "const saved=snapshot();const savedProjection=platformNeedsProjection;",
-        )?;
-        runtime = replace(
-            &runtime,
-            "commitView();",
-            "commitView();platformTurnFacts=undefined;",
-        )?;
-        runtime = replace(
-                &runtime,
-                "putBack(saved);forced.clear();",
-                "platformTurnFacts=undefined;platformNeedsProjection=savedProjection;putBack(saved);forced.clear();",
-            )?;
+        runtime = crate::bindings::hooks(&runtime,&[
+            ("const saved=snapshot();", "const saved=snapshot();const savedProjection=platformNeedsProjection;"),
+            ("commitView();", "commitView();platformTurnFacts=undefined;"),
+            ("putBack(saved);forced.clear();", "platformTurnFacts=undefined;platformNeedsProjection=savedProjection;putBack(saved);forced.clear();"),
+        ])?;
         runtime.push_str(
             "let platformNeedsProjection=false,platformSampling=false,platformTurnFacts;\n",
         );
@@ -435,10 +413,26 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
         gated,
         scalar_resize,
     )?);
-    runtime.push_str(pick(
-        !crate::active::adoption(plan).live_state,
-        "function platformFirst(){platformSample(true);}\n",
-    ));
+    if !crate::active::adoption(plan).live_state {
+        let initializers = plan.slots.iter().map(|slot| slot.init).collect::<Vec<_>>();
+        if sampled_fields(&Reads::of_codes(plan, &initializers, &[]))
+            .next()
+            .is_some()
+        {
+            // Adoption names the baked DOM. Initialize live state during the
+            // first platform turn, against that turn's accepted observation.
+            let snapshot = if plan.facts.development {
+                "globalThis.exactSessionCold?null:snapshot()"
+            } else {
+                "snapshot()"
+            };
+            let clear = crate::viewport_list::clear_projection(plan);
+            use std::fmt::Write;
+            writeln!(runtime, "let platformBeforeAdoption={snapshot};function platformFirst(){{putBack(platformBeforeAdoption);platformBeforeAdoption=null;{clear}platformSample(true);}}").unwrap();
+        } else {
+            runtime.push_str("function platformFirst(){platformSample(true);}\n");
+        }
+    }
     let wall = crate::wall_time::reads(plan);
     let page = plan.resources.iter().any(|row| {
         plan.str(row.source) == exact_plan_analysis::page::SOURCE
@@ -563,10 +557,14 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
     } else {
         "commitView();"
     };
+    let retry = pick(
+        crate::active::adoption(plan).projected,
+        "!platformEntry.sequence?published():",
+    );
     replace(
         &runtime,
         "putBack(saved);forced.clear();",
-        &format!("putBack(saved);prepared=view();{repaint}forced.clear();"),
+        &format!("putBack(saved);prepared={retry}view();{repaint}forced.clear();"),
     )
 }
 const PLATFORM_SAMPLE_COUNT: &str = "$work.viewportSamples=($work.viewportSamples||0)+1;";
@@ -636,21 +634,20 @@ fn platform_helpers(
     };
     let count = pick(development && !projected, PLATFORM_SAMPLE_COUNT);
     let capability = pick(development, "capabilities.push(platformCapability);");
-    let mut source = source.to_owned();
-    for (anchor, hook) in [
-        ("/*platform.sample*/", count),
-        ("/*platform.turn-facts*/", facts),
-        ("/*platform.gate-read*/", read),
-        ("/*platform.gate-dirty*/", dirty),
-        ("/*platform.capability*/", capability),
-        ("/*platform.indices*/", indices),
-        ("/*platform.index-invalid*/", invalid),
-        ("/*platform.replay*/", replay),
-        ("/*platform.gate*/", gate),
-    ] {
-        source = crate::active::events::replace_once(&source, anchor, hook)?;
-    }
-    Ok(source)
+    crate::bindings::hooks(
+        source,
+        &[
+            ("/*platform.sample*/", count),
+            ("/*platform.turn-facts*/", facts),
+            ("/*platform.gate-read*/", read),
+            ("/*platform.gate-dirty*/", dirty),
+            ("/*platform.capability*/", capability),
+            ("/*platform.indices*/", indices),
+            ("/*platform.index-invalid*/", invalid),
+            ("/*platform.replay*/", replay),
+            ("/*platform.gate*/", gate),
+        ],
+    )
 }
 // The latest validated platform observation survives a refused publication.
 // Ordinary turns settle it; repeated resize pixels retry only a changed class.

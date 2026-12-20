@@ -21,6 +21,7 @@
 pub mod anatomy;
 pub mod ast;
 pub mod ast_routes;
+pub mod class;
 mod clock;
 mod colours;
 pub mod cst;
@@ -45,6 +46,7 @@ pub mod scope;
 pub mod sequence;
 mod share;
 mod spans;
+mod stack;
 pub mod state;
 mod tap;
 mod test_steps;

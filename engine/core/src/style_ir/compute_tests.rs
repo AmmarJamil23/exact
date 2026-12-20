@@ -208,3 +208,97 @@ fn rem_length_resolves_against_root_body_font_and_roundtrips_wire() {
     let expected_units = (f64::from(expected_pts) * 64.0).round() as i32;
     assert_eq!(s.computed_style(node_fs).unwrap().font_size, expected_units);
 }
+
+#[test]
+fn custom_tokens_share_across_children_cow_on_extension_and_memoize_mounts() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<ComputedStyle>();
+    let root_ir = StyleIr::compile(&[
+        rule(StylePropId::custom(1).unwrap(), StyleValue::Length(24 * 64)),
+        rule(StylePropId::custom(2).unwrap(), StyleValue::Length(48 * 64)),
+    ])
+    .unwrap();
+    let plain_child = StyleSite::new(
+        StyleIr::compile(&[StyleRule {
+            selector: Selector::default(),
+            specificity: 1,
+            order: 0,
+            property: StylePropId::WIDTH,
+            operand: StyleOperand::Var {
+                token: 1,
+                fallback: None,
+            },
+        }])
+        .unwrap(),
+    );
+    let ext_child = StyleSite::new(
+        StyleIr::compile(&[
+            StyleRule {
+                selector: Selector::default(),
+                specificity: 1,
+                order: 0,
+                property: StylePropId::HEIGHT,
+                operand: StyleOperand::Var {
+                    token: 2,
+                    fallback: None,
+                },
+            },
+            rule(StylePropId::SAFE_AREA, StyleValue::Keyword(7)),
+        ])
+        .unwrap(),
+    );
+    let space = Constraints::new(800 * 64, 600 * 64);
+    let mut s = CoreSession::new(64);
+    s.set_layout_driver(Some(alloc::boxed::Box::new(
+        crate::layout_seam::tests::MockDriver::default(),
+    )));
+    let (root, children, ext) = s
+        .turn(|t| {
+            let root = t.layout_node(
+                "",
+                None,
+                crate::layout_seam::LayoutKind::Container,
+                space,
+                StyleSite::new(root_ir),
+            )?;
+            let mut kids = alloc::vec::Vec::new();
+            for _ in 0..12 {
+                kids.push(t.layout_node(
+                    "row",
+                    Some(root),
+                    crate::layout_seam::LayoutKind::Text,
+                    space,
+                    plain_child.clone(),
+                )?);
+            }
+            let ext = t.layout_node(
+                "ext",
+                Some(root),
+                crate::layout_seam::LayoutKind::Container,
+                space,
+                ext_child,
+            )?;
+            Ok((root, kids, ext))
+        })
+        .unwrap();
+    let root_style = s.computed_style(root).unwrap();
+    assert_eq!(root_style.extension(StylePropId::SAFE_AREA), None);
+    for &kid in &children {
+        let ks = s.computed_style(kid).unwrap();
+        assert!(core::ptr::eq(
+            root_style.custom_tokens(),
+            ks.custom_tokens()
+        ));
+        assert_eq!(ks.width, StyleValue::Length(24 * 64));
+        assert_eq!(ks.token(1), Some(StyleValue::Length(24 * 64)));
+        assert_eq!(ks.extension(StylePropId::SAFE_AREA), None);
+    }
+    let ext_style = s.computed_style(ext).unwrap();
+    assert_eq!(ext_style.height, StyleValue::Length(48 * 64));
+    assert_eq!(ext_style.token(2), Some(StyleValue::Length(48 * 64)));
+    assert_eq!(
+        ext_style.extension(StylePropId::SAFE_AREA),
+        Some(StyleValue::Keyword(7))
+    );
+    assert_eq!(s.layout.mount_cascades, 3);
+}

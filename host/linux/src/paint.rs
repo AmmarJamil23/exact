@@ -630,6 +630,16 @@ fn node<'scene, const HARDWARE: bool>(
     if !HARDWARE && (kind.drawn_by_role() || kind == Kind::Text) {
         finish::<HARDWARE>(&mut out.frame, batch, native);
     }
+    let content_clip = |radii| {
+        let (clip, _) = snapshot.row::<ClipRect>(id)?;
+        let port = Rect::snap(x + clip.x, y + clip.y, clip.width, clip.height);
+        let mut clip = from.clip.within(port);
+        let padding = inner(rect, radii, widths);
+        if padding.1 != SQUARE {
+            clip.round = Some(padding);
+        }
+        Some(clip)
+    };
     if kind.drawn_by_role() && !delegated {
         let idle = kind == Kind::Field && view.focus != Some(id) && view.caret != Some(id);
         let field = (idle && from.surface.is_some()).then(|| (palette, label_ink()));
@@ -643,7 +653,7 @@ fn node<'scene, const HARDWARE: bool>(
                 id,
                 text,
                 rect: view.companion.insets.get(&id).map_or(rect, content),
-                clip: from.clip,
+                clip: content_clip(radii).unwrap_or(from.clip),
                 ink: faded(label_ink(), alpha),
                 button: false,
                 white_space: white_space(meta),
@@ -670,15 +680,7 @@ fn node<'scene, const HARDWARE: bool>(
             alpha,
             ..from
         };
-        if let Some((clip, _)) = snapshot.row::<ClipRect>(id) {
-            let port = Rect::snap(x + clip.x, y + clip.y, clip.width, clip.height);
-            below.clip = from.clip.within(port);
-            // Rounded corners clip at the padding edge they round.
-            let padding = inner(rect, radii, widths);
-            if padding.1 != SQUARE {
-                below.clip.round = Some(padding);
-            }
-        }
+        below.clip = content_clip(radii).unwrap_or(from.clip);
         if flags & flag::SCROLLS != 0 {
             let most = scroll_limit(snapshot, &record);
             let offset = view

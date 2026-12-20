@@ -1,0 +1,151 @@
+type Cell = { address: string, source: string, value: string, issue: boolean }
+type Row = { index: number, cells: Cell[] }
+type Sheet = { columns: string[], rows: Row[], formulas: number, error: string }
+
+const letters = "ABCDEF"
+const decimal = /^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)$/
+
+// Only arithmetic, cell addresses and rectangular totals are expressions.
+function formula(source: string, read: (row: number, col: number) => number): number {
+  const text = source.toUpperCase()
+  let pos = 1
+  function take(token: string): boolean {
+    while (text.charAt(pos) === " ") pos++
+    if (text.slice(pos, pos + token.length) !== token) return false
+    pos += token.length
+    return true
+  }
+  function address(): number[] {
+    while (text.charAt(pos) === " ") pos++
+    const start = pos
+    while (pos < text.length && text.charAt(pos) >= "A" && text.charAt(pos) <= "Z") pos++
+    const col = letters.indexOf(text.slice(start, pos))
+    if (pos === start || pos - start !== 1 || col < 0) throw "#REF!"
+    const digit = pos
+    while (pos < text.length && text.charAt(pos) >= "0" && text.charAt(pos) <= "9") pos++
+    if (digit === pos || text.charAt(digit) === "0") throw "#REF!"
+    return [Number(text.slice(digit, pos)) - 1, col]
+  }
+  function atom(depth: number): number {
+    if (depth > 24) throw "#DEPTH!"
+    if (take("-")) return -atom(depth + 1)
+    if (take("+")) return atom(depth + 1)
+    if (take("(")) {
+      const result = expression(depth + 1)
+      if (!take(")")) throw "#ERROR!"
+      return result
+    }
+    if (take("SUM(")) {
+      const a = address()
+      if (!take(":")) throw "#ERROR!"
+      const b = address()
+      if (!take(")") || b[0] < a[0] || b[1] < a[1]) throw "#REF!"
+      let sum = 0
+      for (let r = a[0]; r <= b[0]; r++) {
+        for (let c = a[1]; c <= b[1]; c++) sum += read(r, c)
+      }
+      return sum
+    }
+    if (pos < text.length && text.charAt(pos) >= "A" && text.charAt(pos) <= "Z") {
+      const ref = address()
+      return read(ref[0], ref[1])
+    }
+    const first = pos
+    while (pos < text.length && "0123456789.".includes(text.charAt(pos))) pos++
+    const token = text.slice(first, pos)
+    if (!decimal.test(token)) throw "#ERROR!"
+    return Number(token)
+  }
+  function product(depth: number): number {
+    let n = atom(depth)
+    while (true) {
+      if (take("*")) n *= atom(depth)
+      else if (take("/")) {
+        const d = atom(depth)
+        if (d === 0) throw "#DIV/0!"
+        n /= d
+      } else return n
+    }
+  }
+  function expression(depth: number): number {
+    let n = product(depth)
+    while (true) {
+      if (take("+")) n += product(depth)
+      else if (take("-")) n -= product(depth)
+      else return n
+    }
+  }
+  const n = expression(0)
+  if (pos !== text.length) throw "#ERROR!"
+  if (!Number.isFinite(n)) throw "#NUM!"
+  return n
+}
+
+export function calculate(input: string): Sheet {
+  const empty = (error: string): Sheet => ({ columns: [], rows: [], formulas: 0, error })
+  if (input.length > 65536) return empty("Open a smaller table (64 KiB maximum).")
+  const lines = input.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n")
+  if (lines.at(-1) === "") lines.pop()
+  if (lines.length === 0) return empty("This table is empty.")
+  if (lines.length > 512) return empty("Open a table with at most 512 rows.")
+  const data = lines.map(line => line.split("\t"))
+  let width = 1
+  for (const row of data) {
+    if (row.length > letters.length) return empty("Open a table with up to six columns.")
+    width = Math.max(width, row.length)
+    for (const cell of row) {
+      if (cell.length > 256) return empty("Keep each cell within 256 characters.")
+    }
+  }
+  const columns = letters.slice(0, width).split("")
+  const rows: Row[] = []
+  const results = new Map<number, number | string>()
+  let formulas = 0
+  let reads = 0
+  function read(row: number, col: number, depth: number): number {
+    if (row < 0 || row >= data.length || col < 0 || col >= width) throw "#REF!"
+    if (depth > 32 || ++reads > 65536) throw "#LIMIT!"
+    const index = row * width + col
+    const cached = results.get(index)
+    if (typeof cached === "string") throw cached
+    if (typeof cached === "number") return cached
+    results.set(index, "#CYCLE!")
+    const source = (data.at(row)?.at(col) || "").trim()
+    try {
+      let n = 0
+      if (source.startsWith("=")) {
+        n = formula(source, (r, c) => read(r, c, depth + 1))
+      } else if (source !== "") {
+        if (!decimal.test(source)) throw "#VALUE!"
+        n = Number(source)
+      }
+      if (!Number.isFinite(n)) throw "#NUM!"
+      results.set(index, n)
+      return n
+    } catch (e) {
+      results.set(index, typeof e === "string" ? e : "#ERROR!")
+      throw e
+    }
+  }
+  for (let r = 0; r < data.length; r++) {
+    const cells: Cell[] = []
+    for (let c = 0; c < width; c++) {
+      const address = letters.charAt(c) + String(r + 1)
+      const source = data.at(r)?.at(c) || ""
+      let value = source
+      let issue = false
+      if (source.trim().startsWith("=")) {
+        formulas++
+        try {
+          value = String(Number(read(r, c, 0).toPrecision(12)))
+        } catch (e) {
+          issue = true
+          value = typeof e === "string" ? e : "#ERROR!"
+        }
+      }
+      cells.push({ address, source, value, issue })
+    }
+    rows.push({ index: r, cells })
+  }
+  return { columns, rows, formulas, error: "" }
+}

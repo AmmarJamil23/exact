@@ -85,6 +85,8 @@ where
             activities: None,
             calls,
             http,
+            #[cfg(feature = "copy-output")]
+            copy: None,
             mailbox: Arc::default(),
             asked: HashMap::new(),
             calls_asked: 0,
@@ -94,6 +96,8 @@ where
             companion: TerminalCompanion::default(),
             sheet: None,
             menus: Default::default(),
+            #[cfg(feature = "shortcut-menu")]
+            shortcut: None,
             #[cfg(all(target_os = "linux", feature = "desktop"))]
             media,
             unshown: None,

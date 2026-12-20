@@ -1,5 +1,4 @@
 use super::*;
-use crate::carried::remove_rows;
 use exact_core::scene_delta::{StringProperty, TextNode};
 use exact_core::scene_names::{HostRow, NodeNumbers};
 use exact_core::{style_ir::Display, SlotId};
@@ -597,7 +596,10 @@ impl<const SELECT: u32> Sites<SELECT> {
         for (at, row) in changes.map_err(fault)? {
             let node = numbers.number(&reader, row.id).map_err(fault)?;
             let children = core::mem::take(&mut next.tables.items[at].children);
-            crate::carried::remove_rows(&mut next.tables.sides, node);
+            next.tables.sides.remove(exact_scene::Removal::new(
+                node.into(),
+                exact_scene::Table::Node as u32,
+            ));
             let host = HostRow::update(node, row, children).map_err(fault)?;
             #[cfg(exact_native)]
             if let Some(nav) = &mut next.nav {
@@ -713,10 +715,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                 let node = record;
                 staged.items.push((at, Item { node, children }));
             }
-            let compared = crate::carried::diff_node_sides(
+            let compared = last.tables.sides.diff_node(
                 u64::from(node),
                 self.stacking,
-                &last.tables.sides,
                 &mut fresh,
                 true,
                 &mut staged.rows,

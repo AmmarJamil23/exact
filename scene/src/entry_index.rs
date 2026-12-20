@@ -49,13 +49,13 @@ const MODAL_ENTRY: u64 = 8 << 56;
 const TAG: u64 = 0xff << 56;
 /// Small inline-first `u64` set for navigation update scratch buffers.
 enum SmallU64Set {
-    Inline { buf: [u64; 8], len: usize },
+    Inline { buf: [u64; 16], len: usize },
     Heap(Vec<u64>),
 }
 
 impl SmallU64Set {
     fn new() -> Self {
-        Self::Inline { buf: [0; 8], len: 0 }
+        Self::Inline { buf: [0; 16], len: 0 }
     }
 
     fn insert(&mut self, value: u64) {
@@ -68,7 +68,7 @@ impl SmallU64Set {
                     buf[*len] = value;
                     *len += 1;
                 } else {
-                    let mut v = Vec::with_capacity(16);
+                    let mut v = Vec::with_capacity(32);
                     v.extend_from_slice(&buf[..]);
                     v.push(value);
                     *self = Self::Heap(v);
@@ -102,8 +102,143 @@ impl SmallU64Set {
     }
 }
 
+const SMALL_KEYS_MAX: usize = 128;
+const SMALL_KEYS_DEMOTE: usize = 32;
+
+/// Flat sorted vector for typical navigation stacks, spilling to `BTreeSet` only on large bursts
+/// and demoting back after dismissal so B-tree node allocations are reclaimed.
+#[derive(Clone, Debug)]
+enum CompactKeys {
+    Vec(Vec<Key>),
+    Tree(BTreeSet<Key>),
+}
+
+impl Default for CompactKeys {
+    fn default() -> Self {
+        Self::Vec(Vec::new())
+    }
+}
+
+impl PartialEq for CompactKeys {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Vec(a), Self::Vec(b)) => a == b,
+            (Self::Tree(a), Self::Tree(b)) => a == b,
+            (Self::Vec(v), Self::Tree(t)) | (Self::Tree(t), Self::Vec(v)) => {
+                v.len() == t.len() && v.iter().eq(t.iter())
+            }
+        }
+    }
+}
+
+enum KeyRange<'a> {
+    Slice(core::slice::Iter<'a, Key>),
+    Tree(std::collections::btree_set::Range<'a, Key>),
+}
+
+impl<'a> Iterator for KeyRange<'a> {
+    type Item = &'a Key;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Slice(it) => it.next(),
+            Self::Tree(it) => it.next(),
+        }
+    }
+}
+
+impl CompactKeys {
+    fn insert(&mut self, key: Key) {
+        match self {
+            Self::Vec(v) => match v.binary_search(&key) {
+                Ok(_) => {}
+                Err(pos) if v.len() < SMALL_KEYS_MAX => v.insert(pos, key),
+                Err(_) => {
+                    let mut tree: BTreeSet<Key> = v.iter().copied().collect();
+                    tree.insert(key);
+                    *self = Self::Tree(tree);
+                }
+            },
+            Self::Tree(t) => {
+                t.insert(key);
+            }
+        }
+    }
+
+    fn remove(&mut self, key: &Key) {
+        match self {
+            Self::Vec(v) => {
+                if let Ok(pos) = v.binary_search(key) {
+                    v.remove(pos);
+                }
+            }
+            Self::Tree(t) => {
+                t.remove(key);
+            }
+        }
+    }
+
+    fn range(&self, keys: Range<Key>) -> KeyRange<'_> {
+        match self {
+            Self::Vec(v) => {
+                let lo = v.partition_point(|k| *k < keys.start);
+                let hi = lo + v[lo..].partition_point(|k| *k < keys.end);
+                KeyRange::Slice(v[lo..hi].iter())
+            }
+            Self::Tree(t) => KeyRange::Tree(t.range(keys)),
+        }
+    }
+
+    fn first(&self, keys: Range<Key>) -> Option<Key> {
+        match self {
+            Self::Vec(v) => {
+                let lo = v.partition_point(|k| *k < keys.start);
+                v.get(lo).copied().filter(|k| *k < keys.end)
+            }
+            Self::Tree(t) => t.range(keys).next().copied(),
+        }
+    }
+
+    fn last(&self, keys: Range<Key>) -> Option<Key> {
+        match self {
+            Self::Vec(v) => {
+                let hi = v.partition_point(|k| *k < keys.end);
+                hi.checked_sub(1).and_then(|i| v.get(i).copied()).filter(|k| *k >= keys.start)
+            }
+            Self::Tree(t) => t.range(keys).next_back().copied(),
+        }
+    }
+
+    fn maybe_shrink(&mut self) {
+        if let Self::Tree(t) = self {
+            if t.len() <= SMALL_KEYS_DEMOTE {
+                let v: Vec<Key> = t.iter().copied().collect();
+                *self = Self::Vec(v);
+            }
+        }
+        if let Self::Vec(v) = self {
+            if v.is_empty() {
+                *v = Vec::new();
+            } else if v.capacity() > 32 && v.len().saturating_mul(4) < v.capacity() {
+                v.shrink_to((v.len() * 2).max(16));
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct EntryIndex(BTreeSet<Key>);
+pub(crate) struct EntryIndex(CompactKeys);
+
+/// Whether two versions of the same visit produce identical index keys and coverage effects.
+#[inline]
+fn same_index_fields(a: Entry, b: Entry) -> bool {
+    order(a) == order(b)
+        && a.node == b.node
+        && outlet(a) == outlet(b)
+        && a.modal_group == b.modal_group
+        && is_modal(a) == is_modal(b)
+}
 
 /// An entry's order in its outlet: stack order, then visit.
 fn order(entry: Entry) -> (u64, u64) {
@@ -161,11 +296,11 @@ impl EntryIndex {
     }
 
     fn first(&self, keys: Range<Key>) -> Option<Key> {
-        self.0.range(keys).next().copied()
+        self.0.first(keys)
     }
 
     fn last(&self, keys: Range<Key>) -> Option<Key> {
-        self.0.range(keys).next_back().copied()
+        self.0.last(keys)
     }
 
     /// The visits whose entry names `node` as its content or outlet.
@@ -263,6 +398,11 @@ impl EntryIndex {
         let mut affected = SmallU64Set::new();
         let mut visits = SmallU64Set::new();
         for (old, new) in changes {
+            if let (Some(a), Some(b)) = (old, new) {
+                if same_index_fields(a, b) {
+                    continue;
+                }
+            }
             for (entry, present) in [(old, false), (new, true)] {
                 if let Some(entry) = entry {
                     if previous_mode.is_none() {
@@ -375,6 +515,7 @@ impl EntryIndex {
                 ids.insert(node_u32);
             }
         }
+        self.0.maybe_shrink();
     }
 
     /// Each node's referring visits.

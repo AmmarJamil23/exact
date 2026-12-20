@@ -1019,58 +1019,84 @@ pub(crate) fn handler_codes<'a>(
 
 #[derive(Default)]
 pub(crate) struct Adoption {
-    pub(crate) structural: bool,
+    pub(crate) baked: bool,
     pub(crate) live_state: bool,
     pub(crate) persisted: bool,
+    pub(crate) reorder: bool,
+    pub(crate) projected: bool,
+    pub(crate) seed_roots: bool,
 }
 
 pub(crate) fn adoption<'a>(plan: &'a Plan) -> &'a Adoption {
     plan.facts.adoption.get_or_init(|| {
         use crate::resource::sources::{delayed, platform, platforms};
         let mut inputs = Adoption::default();
-        if !platforms(plan) && !crate::web_persist::has_persisted_slots(plan) {
+        // Route visits and virtual windows have their own adoption and lifetime rules.
+        if !platforms(plan) && !crate::web_persist::has_persisted_slots(plan)
+            || plan.router.is_some()
+            || plan.facts.cold_region.is_some()
+            || crate::list_window::enabled(plan)
+        {
             return inputs;
         }
         // A loop item, match binding or prop can carry the sample into a local.
         inputs.live_state = platforms(plan) && plan.slots.iter().any(|s| delayed(plan, s));
-        let regions = plan
+        for r in plan
             .regions
             .iter()
             .filter(|r| crate::regions::included(plan, r.parent, r.arm))
-            .filter(|r| {
-                // A literal list with a constant key changes only its items.
-                // Follow the subject when another structural expression reads an item.
-                r.kind != exact_plan::RegionKind::Each
-                    || crate::list_hint::literal_list_count(plan, r.subject).is_none()
-                    || crate::bindings::constant_value(plan, r.key).is_none()
-            })
-            .flat_map(|r| [r.subject, r.key])
-            .collect();
-        visit(plan, regions, |ops, pending| {
-            for op in ops {
-                let id = op.args[0] as u32;
-                match op.op {
-                    Opcode::LoadSlot => {
-                        let slot = &plan.slots[id as usize];
-                        pending.push(slot.init);
-                        inputs.persisted |= slot.persist;
-                    }
-                    Opcode::LoadItem => pending.extend(plan.regions.iter().map(|r| r.subject)),
-                    Opcode::LoadDerive if plan.component_prop(id).is_some() => {
-                        pending.extend(component_args(plan))
-                    }
-                    opcode if crate::bindings::uses_resource(opcode) => {
-                        let row = &plan.resources[id as usize];
-                        inputs.structural |= plan.str(row.source)
-                            == exact_plan_analysis::page::SOURCE
-                            || (inputs.live_state || opcode == Opcode::CurrentResource)
-                                && platform(plan, row);
-                    }
-                    _ => {}
-                }
+        {
+            let each = r.kind == exact_plan::RegionKind::Each;
+            let mut codes = vec![r.subject, r.key];
+            if each
+                && crate::list_hint::literal_list_count(plan, r.subject).is_some()
+                && crate::bindings::constant_value(plan, r.key).is_some()
+            {
+                continue;
             }
-        });
-        inputs.structural |= inputs.persisted;
+            // Follow item reads only into lexically enclosing rows.
+            let mut arm = crate::projection::enclosing_region_arm(plan, r);
+            while let Some(a) = arm {
+                let outer = plan.region(plan.arm(a).region);
+                codes.push(outer.subject);
+                arm = crate::projection::enclosing_region_arm(plan, outer);
+            }
+            visit(plan, codes, |ops, pending| {
+                for op in ops {
+                    let id = op.args[0] as u32;
+                    match op.op {
+                        Opcode::LoadSlot => {
+                            let slot = &plan.slots[id as usize];
+                            pending.push(slot.init);
+                            inputs.persisted |= slot.persist;
+                            inputs.reorder |= each && slot.persist;
+                        }
+                        Opcode::LoadDerive if plan.component_prop(id).is_some() => {
+                            pending.extend(component_args(plan))
+                        }
+                        opcode if crate::bindings::uses_resource(opcode) => {
+                            let row = &plan.resources[id as usize];
+                            let client = plan.str(row.source) == exact_plan_analysis::page::SOURCE
+                                || (inputs.live_state || opcode == Opcode::CurrentResource)
+                                    && platform(plan, row);
+                            inputs.baked |= client;
+                            inputs.reorder |= each && client;
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
+        inputs.baked |=
+            inputs.persisted || inputs.live_state && crate::resource::guarded(plan, None);
+        let preview = inputs.live_state && inputs.baked;
+        inputs.seed_roots = preview
+            && !inputs.persisted
+            && !plan
+                .slots
+                .iter()
+                .any(|s| s.owner.is_some() && delayed(plan, s));
+        inputs.projected = inputs.persisted || preview && !inputs.seed_roots;
         inputs
     })
 }

@@ -22,6 +22,7 @@ mod build_warnings;
 mod button_migration;
 mod calls;
 mod child_state_lifetime;
+mod class_choice;
 mod clock_timeline;
 mod collection_bounds;
 mod color_scheme;

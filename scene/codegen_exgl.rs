@@ -307,25 +307,31 @@ pub fn encode_base64(input: &[u8]) -> String {{
     let mut chunks = input.chunks_exact(3);
     for chunk in &mut chunks {{
         let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
-        out.push(TABLE[((n >> 18) & 63) as usize]);
-        out.push(TABLE[((n >> 12) & 63) as usize]);
-        out.push(TABLE[((n >> 6) & 63) as usize]);
-        out.push(TABLE[(n & 63) as usize]);
+        out.extend_from_slice(&[
+            TABLE[((n >> 18) & 63) as usize],
+            TABLE[((n >> 12) & 63) as usize],
+            TABLE[((n >> 6) & 63) as usize],
+            TABLE[(n & 63) as usize],
+        ]);
     }}
     match chunks.remainder() {{
         [a] => {{
             let n = u32::from(*a) << 16;
-            out.push(TABLE[((n >> 18) & 63) as usize]);
-            out.push(TABLE[((n >> 12) & 63) as usize]);
-            out.push(b'=');
-            out.push(b'=');
+            out.extend_from_slice(&[
+                TABLE[((n >> 18) & 63) as usize],
+                TABLE[((n >> 12) & 63) as usize],
+                b'=',
+                b'=',
+            ]);
         }}
         [a, b] => {{
             let n = (u32::from(*a) << 16) | (u32::from(*b) << 8);
-            out.push(TABLE[((n >> 18) & 63) as usize]);
-            out.push(TABLE[((n >> 12) & 63) as usize]);
-            out.push(TABLE[((n >> 6) & 63) as usize]);
-            out.push(b'=');
+            out.extend_from_slice(&[
+                TABLE[((n >> 18) & 63) as usize],
+                TABLE[((n >> 12) & 63) as usize],
+                TABLE[((n >> 6) & 63) as usize],
+                b'=',
+            ]);
         }}
         _ => {{}}
     }}
@@ -419,20 +425,7 @@ fn base64_bytes(input: &str) -> Result<&[u8], &'static str> {{
     Ok(input.as_bytes())
 }}
 
-fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, &'static str> {{
-    let bytes = base64_bytes(input)?;
-    let (body, last) = bytes.split_at(bytes.len() - 4);
-    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
-    for chunk in body.chunks_exact(4) {{
-        out.extend_from_slice(&decode_triplet(chunk)?);
-    }}
-    let mut tail = [0u8; 3];
-    let n = decode_last_quartet(last, &mut tail)?;
-    out.extend_from_slice(&tail[..n]);
-    Ok(out)
-}}
-
-// Both readers validate the same records. Only the raw reader builds a document.
+// Both readers validate the same records. Only collecting readers build a document.
 trait Wire {{
     const COLLECT: bool;
     fn remaining(&self) -> usize;
@@ -458,7 +451,7 @@ impl Wire for &[u8] {{
     }}
 }}
 
-struct Base64Cursor<'a> {{
+struct Base64Cursor<'a, const COLLECT: bool> {{
     encoded: &'a [u8],
     replay: bool,
     remaining: usize,
@@ -467,7 +460,7 @@ struct Base64Cursor<'a> {{
     end: usize,
 }}
 
-impl<'a> Base64Cursor<'a> {{
+impl<'a, const COLLECT: bool> Base64Cursor<'a, COLLECT> {{
     fn new(input: &'a str) -> Result<Self, &'static str> {{
         let encoded = base64_bytes(input)?;
         let pad = match encoded {{
@@ -513,8 +506,8 @@ impl<'a> Base64Cursor<'a> {{
     }}
 }}
 
-impl Wire for Base64Cursor<'_> {{
-    const COLLECT: bool = false;
+impl<const COLLECT: bool> Wire for Base64Cursor<'_, COLLECT> {{
+    const COLLECT: bool = COLLECT;
     fn skip_validated(&mut self, n: usize) -> Result<bool, &'static str> {{
         if !self.replay {{
             return Ok(false);
@@ -549,6 +542,18 @@ impl Wire for Base64Cursor<'_> {{
         }}
         if self.skip_validated(len)? {{
             return Ok(String::new());
+        }}
+        if COLLECT {{
+            if len == 0 {{
+                return Ok(String::new());
+            }}
+            let mut bytes = Vec::with_capacity(len);
+            while len > 0 {{
+                let n = len.min(512);
+                bytes.extend_from_slice(self.take(n)?);
+                len -= n;
+            }}
+            return String::from_utf8(bytes).map_err(|_| "invalid utf-8 source_text");
         }}
         while len > 0 {{
             let n = len.min(512);
@@ -695,7 +700,7 @@ pub fn visit_run_fonts_base64(
 ) -> Result<(), &'static str> {{
     let mut fonts = [(0, 0); 32];
     let mut count = 0;
-    read_document(Base64Cursor::new(wire)?, &mut |face, size| {{
+    read_document(Base64Cursor::<false>::new(wire)?, &mut |face, size| {{
         if let Some(slot) = fonts.get_mut(count) {{
             *slot = (face, size);
         }}
@@ -703,7 +708,7 @@ pub fn visit_run_fonts_base64(
     }})?;
     if count > fonts.len() {{
         // Replay unusually long documents from the same immutable input.
-        let mut replay = Base64Cursor::new(wire)?;
+        let mut replay = Base64Cursor::<false>::new(wire)?;
         replay.replay = true;
         read_document(replay, &mut visit)?;
     }} else {{
@@ -719,10 +724,9 @@ pub fn decode_raw(raw: &[u8]) -> Result<ExglDocument, &'static str> {{
     read_document(raw, &mut |_, _| {{}})
 }}
 
-/// Strictly fail-closed Base64 + EXGL v1-v3 decoder.
+/// Strictly fail-closed Base64 + EXGL v1-v3 decoder (streams through the stack cursor).
 pub fn decode_base64(wire: &str) -> Result<ExglDocument, &'static str> {{
-    let raw = decode_base64_bytes(wire)?;
-    decode_raw(&raw)
+    read_document(Base64Cursor::<true>::new(wire)?, &mut |_, _| {{}})
 }}
 "#,
         tail_magic = spec.tail_magic_le,
@@ -854,10 +858,10 @@ enum ExglWire {{
       let n = Int(textLenU32)
       guard n >= 0, endLimit - at >= n else {{ return nil }}
       if n > 0 {{
-        let data = Data(
-          bytesNoCopy: UnsafeMutableRawPointer(mutating: buf.baseAddress!.advanced(by: at)),
-          count: n, deallocator: .none)
-        guard let decoded = String(data: data, encoding: .utf8) else {{ return nil }}
+        let slice = UnsafeBufferPointer(
+          start: buf.baseAddress!.advanced(by: at).assumingMemoryBound(to: UInt8.self),
+          count: n)
+        guard let decoded = String(bytes: slice, encoding: .utf8) else {{ return nil }}
         sourceText = decoded
       }}
       textByteLen = n
@@ -912,39 +916,107 @@ enum ExglWire {{
         let (neededGlyphBytes, glyphMulOverflow) = count.multipliedReportingOverflow(by: glyphBytes)
         guard !glyphMulOverflow, endLimit - at >= neededGlyphBytes else {{ return nil }}
 
-        var glyphs: [CGGlyph] = []
-        var positions: [CGPoint] = []
+        let glyphs: [CGGlyph]
+        let positions: [CGPoint]
         var advances: [CGFloat] = []
         var sourceStarts: [Int] = []
         var sourceEnds: [Int] = []
-        glyphs.reserveCapacity(count)
-        positions.reserveCapacity(count)
-        if hasRichGlyphs {{
-          advances.reserveCapacity(count)
-          sourceStarts.reserveCapacity(count)
-          sourceEnds.reserveCapacity(count)
-        }}
-        for _ in 0..<count {{
-          guard let gid = readU16(), let x = readFiniteF32(), let y = readFiniteF32() else {{
-            return nil
-          }}
-          glyphs.append(CGGlyph(gid))
-          positions.append(CGPoint(x: x, y: y))
+        if count == 0 {{
+          glyphs = []
+          positions = []
+        }} else {{
+          let runBase = buf.baseAddress!.advanced(by: at)
+          var ok = true
+          var off = 0
+          var gArr: [CGGlyph] = []
+          var pArr: [CGPoint] = []
           if hasRichGlyphs {{
-            guard
-              let adv = readFiniteF32(),
-              let s0U32 = readU32(),
-              let s1U32 = readU32()
-            else {{
-              return nil
+            gArr = [CGGlyph](unsafeUninitializedCapacity: count) {{ gb, gc in
+              pArr = [CGPoint](unsafeUninitializedCapacity: count) {{ pb, pc in
+                advances = [CGFloat](unsafeUninitializedCapacity: count) {{ ab, ac in
+                  sourceStarts = [Int](unsafeUninitializedCapacity: count) {{ sb, sc in
+                    sourceEnds = [Int](unsafeUninitializedCapacity: count) {{ eb, ec in
+                      var written = 0
+                      while written < count {{
+                        let gid = UInt16(
+                          littleEndian: runBase.loadUnaligned(fromByteOffset: off, as: UInt16.self))
+                        let xf = Float(
+                          bitPattern: UInt32(
+                            littleEndian: runBase.loadUnaligned(
+                              fromByteOffset: off + 2, as: UInt32.self)))
+                        let yf = Float(
+                          bitPattern: UInt32(
+                            littleEndian: runBase.loadUnaligned(
+                              fromByteOffset: off + 6, as: UInt32.self)))
+                        let af = Float(
+                          bitPattern: UInt32(
+                            littleEndian: runBase.loadUnaligned(
+                              fromByteOffset: off + 10, as: UInt32.self)))
+                        let s0 = Int(
+                          UInt32(
+                            littleEndian: runBase.loadUnaligned(
+                              fromByteOffset: off + 14, as: UInt32.self)))
+                        let s1 = Int(
+                          UInt32(
+                            littleEndian: runBase.loadUnaligned(
+                              fromByteOffset: off + 18, as: UInt32.self)))
+                        if !xf.isFinite || !yf.isFinite || !af.isFinite
+                          || s0 < 0 || s0 > s1 || s1 > textByteLen
+                        {{
+                          ok = false
+                          break
+                        }}
+                        gb[written] = CGGlyph(gid)
+                        pb[written] = CGPoint(x: CGFloat(xf), y: CGFloat(yf))
+                        ab[written] = CGFloat(af)
+                        sb[written] = s0
+                        eb[written] = s1
+                        off += {glyph_v2}
+                        written += 1
+                      }}
+                      gc = written
+                      pc = written
+                      ac = written
+                      sc = written
+                      ec = written
+                    }}
+                  }}
+                }}
+              }}
             }}
-            let s0 = Int(s0U32)
-            let s1 = Int(s1U32)
-            guard s0 >= 0, s0 <= s1, s1 <= textByteLen else {{ return nil }}
-            advances.append(adv)
-            sourceStarts.append(s0)
-            sourceEnds.append(s1)
+          }} else {{
+            gArr = [CGGlyph](unsafeUninitializedCapacity: count) {{ gb, gc in
+              pArr = [CGPoint](unsafeUninitializedCapacity: count) {{ pb, pc in
+                var written = 0
+                while written < count {{
+                  let gid = UInt16(
+                    littleEndian: runBase.loadUnaligned(fromByteOffset: off, as: UInt16.self))
+                  let xf = Float(
+                    bitPattern: UInt32(
+                      littleEndian: runBase.loadUnaligned(
+                        fromByteOffset: off + 2, as: UInt32.self)))
+                  let yf = Float(
+                    bitPattern: UInt32(
+                      littleEndian: runBase.loadUnaligned(
+                        fromByteOffset: off + 6, as: UInt32.self)))
+                  if !xf.isFinite || !yf.isFinite {{
+                    ok = false
+                    break
+                  }}
+                  gb[written] = CGGlyph(gid)
+                  pb[written] = CGPoint(x: CGFloat(xf), y: CGFloat(yf))
+                  off += {glyph_v1}
+                  written += 1
+                }}
+                gc = written
+                pc = written
+              }}
+            }}
           }}
+          guard ok else {{ return nil }}
+          at += neededGlyphBytes
+          glyphs = gArr
+          positions = pArr
         }}
         runs.append(
           GlyphRun(
@@ -973,9 +1045,96 @@ enum ExglWire {{
     return DecodedDocument(version: version, lines: lines, sourceText: sourceText, isRTL: isRTL)
   }}
 
+  private static let b64Table: [UInt8] = {{
+    var t = [UInt8](repeating: 0xFF, count: 256)
+    for i in 0..<26 {{
+      t[65 + i] = UInt8(i)
+      t[97 + i] = UInt8(i + 26)
+    }}
+    for d in 0..<10 {{
+      t[48 + d] = UInt8(d + 52)
+    }}
+    t[43] = 62
+    t[47] = 63
+    return t
+  }}()
+
   static func decodeWire(_ wire: String) -> DecodedDocument? {{
-    guard !wire.isEmpty, let data = Data(base64Encoded: wire) else {{ return nil }}
-    return data.withUnsafeBytes {{ decodeRaw($0, start: 0, length: $0.count) }}
+    let decodeUTF8: (UnsafeBufferPointer<UInt8>) -> DecodedDocument? = {{ src in
+      let n = src.count
+      guard n >= 4, (n & 3) == 0 else {{ return nil }}
+      let pad: Int
+      if src[n - 1] == 61 {{
+        pad = src[n - 2] == 61 ? 2 : 1
+      }} else {{
+        pad = 0
+      }}
+      let outLen = (n >> 2) * 3 - pad
+      var ok = true
+      let raw = [UInt8](unsafeUninitializedCapacity: outLen) {{ dst, initCount in
+        let lut = b64Table
+        let bodyEnd = n - 4
+        var si = 0
+        var di = 0
+        while si < bodyEnd {{
+          let a = lut[Int(src[si])]
+          let b = lut[Int(src[si + 1])]
+          let c = lut[Int(src[si + 2])]
+          let d = lut[Int(src[si + 3])]
+          if (a | b | c | d) >= 64 {{
+            ok = false
+            break
+          }}
+          dst[di] = (a << 2) | (b >> 4)
+          dst[di + 1] = (b << 4) | (c >> 2)
+          dst[di + 2] = (c << 6) | d
+          si += 4
+          di += 3
+        }}
+        if ok {{
+          let a = lut[Int(src[bodyEnd])]
+          let b = lut[Int(src[bodyEnd + 1])]
+          if (a | b) >= 64 {{
+            ok = false
+          }} else if pad == 2 {{
+            if (b & 0x0F) != 0 {{
+              ok = false
+            }} else {{
+              dst[di] = (a << 2) | (b >> 4)
+              di += 1
+            }}
+          }} else {{
+            let c = lut[Int(src[bodyEnd + 2])]
+            if c >= 64 {{
+              ok = false
+            }} else if pad == 1 {{
+              if (c & 0x03) != 0 {{
+                ok = false
+              }} else {{
+                dst[di] = (a << 2) | (b >> 4)
+                dst[di + 1] = (b << 4) | (c >> 2)
+                di += 2
+              }}
+            }} else {{
+              let d = lut[Int(src[bodyEnd + 3])]
+              if d >= 64 {{
+                ok = false
+              }} else {{
+                dst[di] = (a << 2) | (b >> 4)
+                dst[di + 1] = (b << 4) | (c >> 2)
+                dst[di + 2] = (c << 6) | d
+                di += 3
+              }}
+            }}
+          }}
+        }}
+        initCount = di
+      }}
+      guard ok else {{ return nil }}
+      return raw.withUnsafeBytes {{ decodeRaw($0, start: 0, length: $0.count) }}
+    }}
+    var copy = wire
+    return copy.withUTF8(decodeUTF8)
   }}
 }}"#,
         magic_ascii = spec.magic_ascii,

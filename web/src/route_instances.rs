@@ -136,6 +136,11 @@ pub(crate) fn instances(
         } else {
             runtime
         };
+        let initial = if crate::active::adoption(plan).projected {
+            "{value:projected&&init?projected[slot].pop():init?init():read()[slot]}"
+        } else {
+            "{value:init?init():read()[slot]}"
+        };
         checked_route_hooks(
             runtime,
             &[
@@ -143,7 +148,7 @@ pub(crate) fn instances(
                     "function routeLocal(slot,key){",
                     "function routeLocal(slot,key,init){",
                 ),
-                ("{value:read()[slot]}", "{value:init?init():read()[slot]}"),
+                ("{value:read()[slot]}", initial),
             ],
         )?
     } else {

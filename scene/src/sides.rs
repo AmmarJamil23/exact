@@ -519,6 +519,100 @@ fn refusal(table: Table, key: u64, removal: bool) -> String {
 }
 
 impl Sides {
+    /// A node removal retires all its side rows. A side removal touches just its table.
+    pub fn remove(&mut self, removal: Removal) {
+        struct Remove<'a>(&'a mut Sides, Removal);
+        impl Visit for Remove<'_> {
+            fn side<R: Side>(&mut self) {
+                if self.1.table == R::TABLE as u32
+                    || (self.1.table == Table::Node as u32 && R::BY_NODE)
+                {
+                    R::of_mut(self.0).remove(&self.1.key);
+                }
+            }
+        }
+        each_side(&mut Remove(self, removal));
+    }
+
+    /// Install staged rows, taking over buffers for previously empty tables.
+    pub fn merge(&mut self, src: Sides) {
+        struct Merge<'a>(&'a mut Sides, Sides);
+        impl Visit for Merge<'_> {
+            fn side<R: Side>(&mut self) {
+                let rows = R::of_mut(&mut self.1);
+                if rows.is_empty() {
+                    return;
+                }
+                let held = R::of_mut(self.0);
+                if held.is_empty() {
+                    *held = core::mem::take(rows);
+                } else {
+                    held.extend(core::mem::take(rows));
+                }
+            }
+        }
+        each_side(&mut Merge(self, src));
+    }
+
+    /// Diff a single rebuilt node's side rows (`now`) against the held tables, recording upserts in `rows`
+    /// and removals in `removals`. Drain the scratch rows used by an in-place edit. Structural
+    /// changes keep their rebuilt rows to install after validation. Count the tables compared.
+    pub fn diff_node(
+        &self,
+        key: u64,
+        keep_order: bool,
+        now: &mut Sides,
+        drain: bool,
+        rows: &mut Sides,
+        removals: &mut Vec<Removal>,
+    ) -> u64 {
+        struct Changed<'a> {
+            key: u64,
+            keep_order: bool,
+            held: &'a Sides,
+            now: &'a mut Sides,
+            drain: bool,
+            rows: &'a mut Sides,
+            removals: &'a mut Vec<Removal>,
+            compared: u64,
+        }
+        impl Visit for Changed<'_> {
+            fn side<R: Side>(&mut self) {
+                if !R::BY_NODE {
+                    return;
+                }
+                let (held_map, now_map) = (R::of(self.held), R::of_mut(self.now));
+                if held_map.is_empty() && now_map.is_empty() {
+                    return;
+                }
+                if self.keep_order && R::TABLE == Table::PaintOrder {
+                    if self.drain {
+                        now_map.remove(&self.key);
+                    }
+                    return;
+                }
+                self.compared += 1;
+                let held = held_map.get(&self.key);
+                let now = if self.drain {
+                    now_map.remove(&self.key).map(alloc::borrow::Cow::Owned)
+                } else {
+                    now_map.get(&self.key).map(alloc::borrow::Cow::Borrowed)
+                };
+                match (held, now) {
+                    (_, Some(row)) if held != Some(row.as_ref()) => {
+                        R::of_mut(self.rows).insert(self.key, row.into_owned());
+                    }
+                    (Some(_), None) => self.removals.push(Removal::new(self.key, R::TABLE as u32)),
+                    _ => {}
+                }
+            }
+        }
+        let mut diff =
+            Changed { key, keep_order, held: self, now, drain, rows, removals, compared: 0 };
+        each_side(&mut diff);
+        diff.compared
+    }
+
     /// Remove the rows of departing nodes before installing their replacements.
     /// Returns the number of candidate keys examined across node tables.
     pub fn remove_nodes(&mut self, gone: &Ids) -> usize {

@@ -1027,7 +1027,8 @@ pub(crate) fn root_initializers(plan: &Plan, census: &mut crate::census::Census)
         })
         .collect::<String>();
     (!body.is_empty()).then(|| {
-        format!("let initialized=false;function initialize(){{if(!initialized){{{body}initialized=true;}}}}")
+        let ready = crate::control::pick(crate::active::adoption(plan).seed_roots, "&&platformEntry.sequence");
+        format!("let initialized=false;function initialize(){{if(!initialized{ready}){{{body}initialized=true;}}}}")
     })
 }
 

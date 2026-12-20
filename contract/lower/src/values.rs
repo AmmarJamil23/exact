@@ -404,6 +404,15 @@ pub(crate) fn check_style_value(
     if a.name == "-exact-safe-area-ignore" {
         return safe_area_ignore(&a.value).map(|_| ());
     }
+    // Bytecode inference can join a missing arm with an unknown inner
+    // choice as option<?>. In a style, a missing arm clears the row.
+    let inferred = match ty {
+        Ty::Option(inner) if **inner == Ty::Unknown && matches!(a.value, Expr::Ternary(..)) => {
+            contract_types::style_value(&a.value, scope, shapes).ok()
+        }
+        _ => None,
+    };
+    let ty = inferred.as_ref().unwrap_or(ty);
     // A pin names the design's axes, which the runner resolves (LLP 1121 D5).
     let syntax = row_syntax(rows);
     if syntax == StyleSyntax::ModePins {

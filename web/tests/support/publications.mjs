@@ -318,6 +318,55 @@ component App:
         expect(page.url()).toBe(url.href);
       }, path => path.startsWith('/assets/session.') ? new Response(Bun.file(join(out,path))) : undefined);
     });
+    test(`a submit handler keeps the input's flex width (dev=${dev})`, async () => {
+      const source = `component App:
+  state draft = ""
+  state saved = ""
+  state count = 0
+  state shown = true
+  action edit(value: string):
+    draft = value
+  action save:
+    saved = draft
+    count = count + 1
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      row width=500 gap=10:
+        if shown:
+          input value=draft input=edit submit=save flex=1 min-width=0 aria-label="Draft"
+        button "Toggle" press=toggle width=50
+      text saved testId="saved"
+      text count.toString() testId="count"
+`;
+      const { result, out } = build(`submit-width-${dev}`, source, dev);
+      expect(result.exitCode, result.stdout.toString()).toBe(0);
+      const html = readFileSync(join(out, 'index.html'), 'utf8');
+      await visit(html, async (page, url) => {
+        const field = page.getByRole('textbox', { name: 'Draft' });
+        // Activation can repair a missing style before the first measurement.
+        await page.goto(new URL('/cold', url).href);
+        expect((await field.boundingBox()).width).toBe(440);
+        await page.goto(url.href);
+        const toggle = page.getByRole('button', { name: 'Toggle' });
+        for (const [index, value] of ['first', 'second'].entries()) {
+          if (index) {
+            await toggle.click();
+            await field.waitFor({ state: 'detached' });
+            await toggle.click();
+          }
+          await field.waitFor();
+          expect((await field.boundingBox()).width).toBe(440);
+          await field.fill(value);
+          await field.press('Enter');
+          await page.getByTestId('saved').filter({ hasText: value }).waitFor();
+          expect(await page.getByTestId('count').textContent()).toBe(String(index + 1));
+        }
+      }, path => path === '/cold' ? new Response(html, {
+        headers: { 'content-type': 'text/html', 'content-security-policy': "script-src 'none'" },
+      }) : undefined);
+    });
     test(`a keyed list can reorder without a virtual rail (dev=${dev})`, async () => {
       const source = `component App:
   state result = ""

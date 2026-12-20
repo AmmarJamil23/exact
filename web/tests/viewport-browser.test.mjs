@@ -447,7 +447,7 @@ test('returning before adoption fails the same node and row count acceptance',as
 test('initial ranges move zero rows and keep focus and unkeyed host children',async()=>{await rowAdoptionAcceptance(s=>s,true);},60000);
 test('moving adopted rows or collecting unkeyed children fails the same focus acceptance',async()=>{
  for(const seed of [
-  s=>once(s,"parent.insertBefore(end,after);","parent.insertBefore(end,cursor);"),
+  s=>once(s,"parent.insertBefore(end,last?last.nextSibling:cursor);","parent.insertBefore(end,first||cursor);"),
   s=>once(s,"if(!node.dataset.k)continue;",""),
  ])await refuses(s=>rowAdoptionAcceptance(s,true),seed);
 },60000);

@@ -9,7 +9,7 @@ import {once, rejectionMessage} from './support/differential.mjs';
 const root = resolve(import.meta.dir, '../..');
 const fixture = name => readFileSync(resolve(import.meta.dir, 'fixtures/viewport', name + '.contract'), 'utf8');
 
-async function publications(source, manifest, run) {
+async function publications(source, manifest, run, baseline) {
   const app = mkdtempSync(resolve(tmpdir(), 'exact-viewport-'));
   let site, browser, server;
   try {
@@ -22,11 +22,15 @@ async function publications(source, manifest, run) {
     browser = await suiteBrowser();
     for (const development of [false, true]) {
       site = resolve(app, development ? 'development' : 'release');
-      const p = Bun.spawnSync([webPublisher(process.env.EXACT_BIN), '--static-web', 'build', app,
-        '--out', site, ...(development ? ['--dev'] : [])], {cwd:root});
-      expect(p.exitCode, p.stdout.toString()+p.stderr.toString()).toBe(0);
+      const base = baseline && resolve(app,'base-'+development);
+      for (const [publisher,out] of [[webPublisher(process.env.EXACT_BIN),site],[baseline,base]]) {
+        if (!publisher) continue;
+        const p = Bun.spawnSync([publisher, '--static-web', 'build', app,
+          '--out', out, ...(development ? ['--dev'] : [])], {cwd:root});
+        expect(p.exitCode, p.stdout.toString()+p.stderr.toString()).toBe(0);
+      }
       const page = await browser.newPage({reducedMotion:'no-preference'});
-      try { await run(page, server.url.href, site, development); } finally { await page.close(); }
+      try { await run(page, server.url.href, site, development, base); } finally { await page.close(); }
     }
   } finally { await browser?.close(); server?.stop(true); rmSync(app,{recursive:true,force:true}); }
 }
@@ -264,13 +268,13 @@ for (const [name, source] of Object.entries(cases)) {
   }, 30000);
 }
 
-test('adoption moves zero inputs and rejects a full instance key as a site', async () => {
+test('adoption moves zero inputs and rejects naming rows from the online sample', async () => {
   for (const count of [8, 64]) {
     const source = online.replace('[1, 2]', JSON.stringify(Array.from({length:count}, (_,i) => i+1)));
     await publications(source, {}, async (page, url, site) => {
       const html = publication(site);
       await checkAdoption(page, url, html, 'online', count);
-      const wrong = once(html, 'sites[site]?.pop()', 'sites[row.key]?.pop()');
+      const wrong = once(html, 'value:[false],enabled:true', 'value:[true],enabled:true');
       const failure = await rejectionMessage(checkAdoption(page, url, wrong, 'online', count));
       expect(failure).toContain('adopted sites and drafts');
     });
@@ -285,13 +289,100 @@ component Badge:
   view:
     text (initial ? "Yes" : "No")
 `;
-const app = header + '  view:\n    column:\n';
+const nav = header.replace('onLine: bool', 'navigationType: string');
+const view = '  view:\n    column:\n';
+const note = 'input aria-label=`Note ${i}`';
+const scalarState = online.replace(header, nav).replace(branch, '')
+  .replace(note, 'Badge(ready=page.navigationType != "")\n        ' + note) +
+  badge.replace('"Yes" : "No"', '"Online" : "Offline"');
 
-async function beforeClient(page, url, html, setup, observe) {
+function* programs() {
+  const app = header + view;
+  const loop = app + `      for flag in [page.onLine] key=1:
+        Badge(ready=flag)
+` + badge;
+  yield ['loop item', loop, {locals:1}];
+  yield ['offline loop item', loop, {locals:1, offline:true}];
+  yield ['restored rows', header + '  state ready = false persist\n' + view + `      if ready:
+        text "Restored"
+      else:
+        text "Default"
+` + repeat + `        Badge(ready=ready)
+        ${note}
+      text (page.onLine ? "Online" : "Offline")
+` + badge, {restore:true, locals:2}];
+  yield ['Markdown', app + branch.replace('button "Add" press=add', 'text "Online"') + repeat +
+    '        text "[Guide](https://example.org)" markup="markdown"\n', {link:true}];
+  yield ['scalar', scalarState, {locals:2}];
+  yield ['independent rows', app + `      for flag in [page.onLine] key=1:
+        for inner in [flag] key=1:
+          Badge(ready=inner)
+      for i in range(512) key=i:
+        ${note}
+` + badge, {locals:1}];
+  yield ['departing', nav + `  state draft = ""
+  action edit(v: string):
+    draft = v
+  state count = 0
+  action add:
+    count = count + 1
+` + view + `      if page.navigationType == "":
+        input value=draft input=edit aria-label="Draft"
+        button "Add" press=add
+      else:
+        text "Ready"
+      Badge(ready=page.navigationType != "")
+      text draft
+      text count.toString()
+` + badge, {early:true, locals:1}];
+  const retry = nav + `  state allowed = false
+  derive value = 10 / ((page.navigationType != "" && !allowed) ? 0 : 1)
+  action fix:
+    allowed = true
+` + view + `      button "Accept" press=fix
+      text \`\${value}\`
+      Badge(ready=page.navigationType != "")
+` + badge;
+  yield ['retry', retry, {retry:true, locals:1}];
+  yield ['retry row', retry.replace('      Badge(', '      for i in [1] key=i:\n        Badge('), {retry:true, locals:1}];
+  for (const [kind, from, to] of [
+    ['reverse', [1,2], [2,1]], ['insert', ['a','b'], ['c','a','b']],
+    ['replace', [30,10,20], [40,20,30,50]], ['equal', [1,1,2], [2,1,1]],
+    ['small', [0.0000001,2], [2]],
+  ]) {
+    for (const shape of ['input','nested','form']) {
+      const small = kind === 'small', form = shape === 'form', nested = shape === 'nested';
+      const condition = small ? 'page.navigationType == "reload"' : 'page.onLine';
+      const local = form || small || kind === 'equal';
+      // Mixed paths use both key types without putting different types in a Contract list.
+      const inside = kind === 'reverse' ? '[1]' : '["one"]';
+      const inner = nested ? '        for j in '+inside+' key=j:\n' : '';
+      const rows = '      for i in (' + condition + ' ? ' + JSON.stringify(to) + ' : ' +
+        (small ? '[0.0000001,2]' : JSON.stringify(from)) + ') key=i:\n';
+      const editor = nested ? note.replace('${i}', '${i}.${j}') : note;
+      const fields = (local ? '        Badge(ready=' + condition + ')\n' : '') +
+        '        ' + (form ? note.replace('input', 'input submit=save') : editor) + '\n';
+      const save = form ? '  state count = 0\n  action save:\n    count = count + 1\n' : '';
+      const source = (small ? nav : header) + save + view + rows + inner + (nested ? indent(fields) : fields) +
+        (form ? '      text count.toString()\n' : '      input aria-label="Tail"\n') + (local ? badge : '');
+      const used = new Set();
+      const live = small ? from : to;
+      const order = live.map(v => {
+        const i = from.findIndex((x,i) => x === v && !used.has(i));
+        used.add(i);
+        return i;
+      });
+      if (!form) order.push(from.length);
+      yield [kind+' '+shape, source, {order, form, locals:local ? live.length : 0, small, focus:order.find(i => i>=0)}];
+      if (kind === 'reverse' && !form) yield ['tail '+shape, source, {order, focus:from.length}];
+    }
+  }
+}
+
+async function beforeClient(page, url, html, setup) {
   const at = html.lastIndexOf('<script>');
   expect(at).toBeGreaterThan(0);
-  const script = observe ? observe(html.slice(at)) : html.slice(at);
-  const body = html.slice(0, at) + `<script>document.currentScript.remove();(${setup})();</script>` + script;
+  const body = html.slice(0, at) + `<script>document.currentScript.remove();(${setup})();</script>` + html.slice(at);
   await page.route(url, route => route.fulfill({contentType:'text/html', body}));
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -299,92 +390,119 @@ async function beforeClient(page, url, html, setup, observe) {
   expect(errors).toEqual([]);
 }
 
-function observeInitializers(script) {
-  return once(script, 'init?init():read()[slot]', 'init?record(init()):read()[slot]');
+// Pause after the recorder runs so the browser delivers trusted gestures to the baked controls.
+async function activate(page, url, html, options) {
+  const {early, restore, form, retry, focus=0, link} = options;
+  const at = html.lastIndexOf('<script>');
+  expect(at).toBeGreaterThan(0);
+  const script = html.slice(at+8, html.lastIndexOf('</script>'))
+    .replace('init?init():read()[slot]', 'init?record(init(),platformEntry.sequence):read()[slot]')
+    .replace('function write(i,v){', 'function write(i,v){writesSeen.push([i,v]);')
+    .replace('initialized=true;', 'record(read().at(-1),platformEntry.sequence);initialized=true;');
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.route(url, route => route.fulfill({contentType:'text/html', body:html.slice(0,at)}));
+  await page.goto(url);
+  if (options.offline) await page.context().setOffline(true);
+  await page.evaluate(({restore, focus, link}) => {
+    window.sites = [...document.querySelectorAll('[data-k]')].map(n=>[n,n.dataset.k]);
+    if (restore) localStorage.setItem('exact:settings:dev.exact.viewport:1:ready','true');
+    window.writesSeen = [];
+    window.calls = [];
+    window.record = (value, sequence) => { calls.push([value, sequence > 0]); return value; };
+    window.original = [...document.querySelectorAll('input,a')];
+    window.forms = [...document.forms];
+    window.blurs = 0;
+    const selected = original[link ? 1 : focus];
+    selected?.focus();
+    if (selected) selected.onblur = () => blurs++;
+    original.forEach((n,i) => {
+      if (n.localName === 'input') {
+        n.value = 'draft '+i;
+        n.setSelectionRange(1,4,'backward');
+      }
+    });
+  }, {restore, focus, link});
+  if (early) {
+    await page.getByLabel('Draft').fill('draft');
+    await page.getByRole('button').click();
+  }
+  await page.evaluate(script => {
+    const n = document.createElement('script');
+    n.textContent = script;
+    document.body.append(n);
+  }, script);
+  const initial = await page.evaluate(() => [document.body.innerText, calls]);
+  if (retry) await page.evaluate(() => document.querySelector('button').click());
+  const result = await page.evaluate(({focus, link, early, order}) => {
+    const nodes = [...document.querySelectorAll('input,a')];
+    const indices = order ?? (early ? [] : original.map((_,i)=>i));
+    const replaced = indices.filter((i,j) => i>=0 && nodes[j]!==original[i]);
+    const selected = original[link ? 1 : focus];
+    return {
+      reassigned:sites.filter(([n,key])=>n.isConnected &&
+        n.dataset.k.match(/^(?:m\d+-\d+|[nbf]\d+)/)?.[0]!==key).length,
+      order:nodes.map(n=>original.indexOf(n)),
+      recreated:replaced.length,
+      forms:[...document.forms].filter((n,i)=>indices[i]>=0 && n!==forms[indices[i]]).length,
+      drafts:nodes.filter((n,i)=>!link && indices[i]>=0 && n.value!=='draft '+indices[i]).length,
+      selection:nodes.filter((n,i)=>!link && indices[i]>=0 &&
+        (n.selectionStart!==1 || n.selectionEnd!==4 || n.selectionDirection!=='backward')).length,
+      focus:!early && selected && (document.activeElement!==selected || blurs) ? 1 : 0,
+      text:document.body.innerText.trim().split(/\s+/), calls, writesSeen,
+    };
+  }, options);
+  if (form) {
+    await page.evaluate(() => document.forms[0]?.requestSubmit());
+    result.submitted = await page.evaluate(() => writesSeen.length===1 && document.body.innerText.trim().endsWith('1'));
+  }
+  return {...result,initial,errors};
 }
 
-function recordState() {
-  window.calls = [];
-  window.record = value => { calls.push(value); return value; };
+for (const [name, source, options] of programs()) {
+  test('adoption compares '+name, async () => {
+    await publications(source, options.restore ? saved : {}, async (page, url, site, development, base) => {
+      const html = publication(site);
+      const result = await activate(page, url, html, options);
+      const {order, locals=0, small, early, retry, form} = options;
+      const writes = early ? [[0,'draft'],[1,1]] : retry ? [[0,true]] : [];
+      const failures = row => ({
+        sites:row.reassigned, nodes:row.recreated, forms:row.forms, drafts:row.drafts,
+        selection:row.selection, focus:row.focus, errors:row.errors.length,
+        state:Number(!Bun.deepEquals(row.calls, Array(locals).fill([!small && !options.offline,true]))),
+        actions:Number(!Bun.deepEquals(row.writesSeen, writes) || Boolean(form && !row.submitted)),
+      });
+      const after = failures(result);
+      if (base) {
+        const other = await page.context().browser().newPage();
+        try {
+          const before = await activate(other, url, publication(base), options);
+          const prior = failures(before);
+          console.log(name, development ? 'dev' : 'release', JSON.stringify({prior,after}));
+          for (const key in after) expect(after[key], key).toBeLessThanOrEqual(prior[key]);
+        } finally { await other.close(); }
+      }
+      expect(result.errors).toEqual([]);
+      if (order) expect(result.order).toEqual(order);
+      else if (!early) expect(result.order).toEqual(result.order.map((_,i)=>i));
+      for (const key in after) expect(after[key], key).toBe(0);
+      if (early) expect(result.text).toEqual(['Ready','Yes','draft','1']);
+      if (retry) {
+        expect(result.initial[1]).toEqual([]);
+        expect(result.text).toEqual(['Accept','10','Yes']);
+      }
+      if (name.endsWith('loop item')) expect(result.text).toEqual([options.offline ? 'No' : 'Yes']);
+      if (options.restore) expect(result.text).toEqual(['Restored','Yes','Yes','Online']);
+      if (name === 'scalar') expect(result.text).toEqual(['Online','Online','0']);
+      if (name === 'independent rows') {
+        expect(result.order.length).toBe(512);
+        expect(html).not.toContain('const paths=');
+        expect(html).not.toContain('function published()');
+        if (base && !development) expect(html.length).toBeLessThanOrEqual(publication(base).length);
+      }
+    }, process.env.EXACT_ADOPTION_BASE);
+  }, 30000);
 }
-
-test('adoption initializes a child from the live loop item', async () => {
-  const source = app + `      for flag in [page.onLine] key=1:
-        Badge(ready=flag)
-` + badge;
-  await publications(source, {}, async (page, url, site) => {
-    await beforeClient(page, url, publication(site), recordState, observeInitializers);
-    expect(await page.evaluate(() => [document.body.innerText, calls])).toEqual(['Yes', [true]]);
-  });
-}, 30000);
-
-test('adoption keeps restored component state in the retained list', async () => {
-  const source = header + `  state ready = false persist
-  view:
-    column:
-      if ready:
-        text "Restored"
-      else:
-        text "Default"
-      for i in [1, 2] key=i:
-        Badge(ready=ready)
-        input aria-label=\`Note \${i}\`
-      text (page.onLine ? "Online" : "Offline")
-` + badge;
-  await publications(source, saved, async (page, url, site) => {
-    await page.addInitScript(() => localStorage.setItem('exact:settings:dev.exact.viewport:1:ready', 'true'));
-    await beforeClient(page, url, publication(site), recordState, observeInitializers);
-    expect(await page.evaluate(() => [document.body.innerText.trim().split(/\s+/), calls]))
-      .toEqual([['Restored','Yes','Yes','Online'], [true,true]]);
-  });
-}, 30000);
-
-const reversed = app + `      for i in (page.onLine ? [2, 1] : [1, 2]) key=i:
-        input aria-label=\`Note \${i}\`
-      input aria-label="Tail"
-`;
-
-test('adoption bounds a reversed keyed range before the focused tail', async () => {
-  await publications(reversed, {}, async (page, url, site) => {
-    await beforeClient(page, url, publication(site), () => {
-      window.inputs = [...document.querySelectorAll('input')];
-      for (const node of inputs) node.value = node.ariaLabel;
-      inputs[2].focus();
-      inputs[2].setSelectionRange(1, 3, 'backward');
-      window.blurs = 0;
-      inputs[2].onblur = () => blurs++;
-    });
-    expect(await page.evaluate(() => {
-      const tail = inputs[2];
-      return {
-        order: [...document.querySelectorAll('input')].map(n => [inputs.indexOf(n), n.value, n.ariaLabel]),
-        tail: [blurs, document.activeElement === tail, tail.selectionStart, tail.selectionEnd, tail.selectionDirection],
-      };
-    })).toEqual({
-      order: [[1,'Note 2','Note 2'], [0,'Note 1','Note 1'], [2,'Tail','Tail']],
-      tail: [0, true, 1, 3, 'backward'],
-    });
-  });
-}, 30000);
-
-test('adoption keeps focused Markdown descendants of keyed rows', async () => {
-  const source = app + branch.replace('button "Add" press=add', 'text "Online"') + repeat +
-    '        text "[Guide](https://example.org)" markup="markdown"\n';
-  await publications(source, {}, async (page, url, site) => {
-    await beforeClient(page, url, publication(site), () => {
-      window.guides = [...document.links];
-      guides[1].focus();
-    });
-    expect(await page.evaluate(() => [
-      document.links.length, ...guides.map((node, i) => node === document.links[i]),
-      document.activeElement === guides[1],
-    ])).toEqual([2,true,true,true]);
-  });
-}, 30000);
-
-const scalarState = online.replace('onLine: bool', 'navigationType: string')
-    .replace(branch, '').replace('        input aria-label=', '        Badge(ready=page.navigationType != "")\n        input aria-label=') +
-    badge.replace('"Yes" : "No"', '"Online" : "Offline"');
 
 test('adoption adds no bytes for scalar component state', async () => {
   const {brotliCompressSync, constants} = await import('node:zlib');
@@ -396,30 +514,5 @@ test('adoption adds no bytes for scalar component state', async () => {
     const client = html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</script>'));
     expect(bytes(html)).toBeLessThanOrEqual(5821);
     expect(bytes(client)).toBeLessThanOrEqual(5692);
-  });
-}, 30000);
-
-test('adoption initializes row state once from the live page', async () => {
-  await publications(scalarState, {}, async (page, url, site) => {
-    await beforeClient(page, url, publication(site), recordState, observeInitializers);
-    expect(await page.getByText('Online').count()).toBe(2);
-    expect(await page.evaluate(() => calls)).toEqual([true, true]);
-  });
-}, 30000);
-
-test('adoption follows equal keys by occurrence when reordered rows initialize state', async () => {
-  const source = reversed.replace('[2, 1] : [1, 2]', '[2, 1, 1] : [1, 1, 2]')
-    .replace('        input', '        Badge(ready=page.onLine)\n        input') + badge;
-  await publications(source, {}, async (page, url, site) => {
-    await beforeClient(page, url, publication(site), () => {
-      window.calls = [];
-      window.record = value => { calls.push(value); return value; };
-      window.inputs = [...document.querySelectorAll('input')];
-      inputs[3].focus();
-    }, observeInitializers);
-    expect(await page.evaluate(() => [
-      calls, document.activeElement === inputs[3],
-      [...document.querySelectorAll('input')].map(n => inputs.indexOf(n)),
-    ])).toEqual([[true,true,true], true, [2,0,1,3]]);
   });
 }, 30000);

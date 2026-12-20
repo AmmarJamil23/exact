@@ -548,7 +548,8 @@ private final class MovingList: UIScrollView {
     didSet { policyWrites += 1 }
   }
   override var contentOffset: CGPoint {
-    didSet { if oldValue != contentOffset { originChanges += 1 } }
+    // UIKit can round a subpixel write back to the old offset.
+    willSet { if newValue != contentOffset { originChanges += 1 } }
   }
 }
 
@@ -563,18 +564,29 @@ extension SessionView {
 }
 
 extension FoldHostProbeMain {
-  // The old reader is at the end. Only the list can request following
-  // appended rows. Clearance alone still keeps the last row in view.
+  private static func addPane(_ host: SessionView, _ tag: Int, y: CGFloat = 0) -> SceneContent {
+    let pane = SceneContent(frame: host.bounds.offsetBy(dx: 0, dy: y))
+    pane.tag = tag
+    host.addSubview(pane)
+    return pane
+  }
+
+  private static func insetHost(_ list: UIScrollView, size: CGSize) -> SessionView {
+    let host = SessionView(frame: list.bounds)
+    host.snapshot?.header.revision = 9
+    list.contentSize = size
+    host.addSubview(list)
+    host.views[11] = list
+    host.locateScrollInset(11, under: host)
+    return host
+  }
+
+  // Keep the last row visible through clearance changes. Only a list can opt into following appends.
   static func appendedRows() {
     for growth: CGFloat in [0, 80] {
       for (top, bottom): (CGFloat, CGFloat) in [(0, 32), (16, 16), (32, 0)] {
-        let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
-        host.snapshot?.header.revision = 9
-        let list = UIScrollView(frame: host.bounds)
-        host.addSubview(list)
-        host.views[11] = list
-        host.locateScrollInset(11, under: host)
-        list.contentSize = CGSize(width: 320, height: 1000)
+        let list = UIScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        let host = insetHost(list, size: CGSize(width: 320, height: 1000))
         list.contentOffset.y = 600
         let saved = ViewportScrollInsets.Position(list)
         host.terms.overlap.top = Float(top)
@@ -595,17 +607,13 @@ extension FoldHostProbeMain {
   static func appendedCards() {
     for growth: CGFloat in [0, 80] {
       for (left, right): (CGFloat, CGFloat) in [(0, 84), (42, 42), (84, 0)] {
-        let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 140))
-        host.snapshot?.header.revision = 9
-        let strip = UIScrollView(frame: host.bounds)
+        let strip = UIScrollView(frame: CGRect(x: 0, y: 0, width: 320, height: 140))
+        let host = insetHost(strip, size: CGSize(width: 920, height: 140))
         let native = UIScrollView(frame: host.bounds)
-        for port in [strip, native] {
-          host.addSubview(port)
-          port.contentSize = CGSize(width: 920, height: 140)
-          port.contentOffset.x = 600
-        }
-        host.views[11] = strip
-        host.locateScrollInset(11, under: host)
+        host.addSubview(native)
+        native.contentSize = strip.contentSize
+        strip.contentOffset.x = 600
+        native.contentOffset = strip.contentOffset
         let saved = ViewportScrollInsets.Position(strip)
         native.contentSize.width += growth
         strip.contentSize.width += left + right + growth
@@ -626,17 +634,11 @@ extension FoldHostProbeMain {
   }
 
   private static func changedLeadingInsets() {
-    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
-    host.snapshot?.header.revision = 9
-    let list = MovingList(frame: host.bounds)
-    list.contentSize = CGSize(width: 1200, height: 1800)
-    host.addSubview(list)
-    host.views[11] = list
-    host.locateScrollInset(11, under: host)
+    let list = MovingList(frame: CGRect(x: 0, y: 0, width: 466, height: 678))
+    let host = insetHost(list, size: CGSize(width: 1200, height: 1800))
     host.applyReportedInsets()
-    list.contentInset.top = 24
-    list.contentOffset = CGPoint(x: 90, y: 206)
-    for top: CGFloat in [82, 24, 0, 24] {
+    list.contentOffset = CGPoint(x: 90, y: 230)
+    for top: CGFloat in [24, 82, 24, 0, 24] {
       let saved = ViewportScrollInsets.Position(list)
       // Model UIKit moving the reader with the bar before the new extent arrives.
       list.contentInset.top = top
@@ -651,8 +653,7 @@ extension FoldHostProbeMain {
         "trailing clearance undid the native adjustment")
       check(list.contentInset.bottom == top + 8, "trailing clearance was skipped")
     }
-    // A detached list loses its native band. The last owner can still
-    // report it until the next controller mounts and supplies its own.
+    // The former owner may still report a band after UIKit removes it during a move.
     let saved = ViewportScrollInsets.Position(list)
     list.contentInset.top = 0
     list.contentInset.left = 0
@@ -674,16 +675,37 @@ extension FoldHostProbeMain {
       list.contentOffset == saved.offset && list.contentInset.top == 24
         && list.contentInset.left == 12,
       "returning the band to UIKit moved the list")
+    list.contentInset = .zero
+    for gap in [1 / max(1, list.traitCollection.displayScale), 0] {
+      list.frame.origin.y = 0
+      host.terms.overlap.top = 24
+      host.applyReportedInsets()
+      list.contentOffset = CGPoint(x: 90, y: 206)
+      var positions: [UInt32: ViewportScrollInsets.Position] = [:]
+      host.recordScrollFrame(11, list, &positions)
+      list.frame.origin.y = 24 - gap
+      positions[11] = .init(horizontal: .init(list), vertical: positions[11]!)
+      host.terms.overlap.top = 0
+      host.applyReportedInsets(positions)
+      if gap == 0 {
+        check(list.contentOffset.y == 230, "moving below the bar lost the reader")
+      } else {
+        check(list.contentOffset.y == 206, "a partial bar move changed the reader")
+      }
+    }
+    list.originChanges = 0
+    for top: Float in [1 / 8, 0] {
+      host.terms.overlap.top = top
+      host.applyReportedInsets()
+    }
+    check(
+      list.originChanges == 0 && list.contentOffset.y == 230,
+      "a fractional inset moved a stationary list")
   }
 
   private static func returningBar() {
-    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
-    host.snapshot?.header.revision = 9
-    let list = StripScroll(frame: host.bounds)
-    list.contentSize = CGSize(width: 320, height: 1000)
-    host.addSubview(list)
-    host.views[11] = list
-    host.locateScrollInset(11, under: host)
+    let list = StripScroll(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+    let host = insetHost(list, size: CGSize(width: 320, height: 1000))
     list.contentOffset.y = 240
     let prior = ViewportScrollInsets.Position(list)
     // UIKit moved the origin before the document gained the same padding.
@@ -731,9 +753,7 @@ extension FoldHostProbeMain {
   private static func returningList() {
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 374, height: 565))
     host.snapshot?.header.revision = 9
-    let pane = SceneContent(frame: host.bounds)
-    pane.tag = 73
-    host.addSubview(pane)
+    let pane = addPane(host, 73)
     let list = ResizingStrip(frame: pane.bounds)
     pane.addSubview(list)
     host.views[11] = list
@@ -1079,15 +1099,9 @@ extension FoldHostProbeMain {
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     host.snapshot?.header.revision = 9
     host.terms.overlap.top = 64
-    let clear = SceneContent(frame: host.bounds)
-    let plain = SceneContent(frame: host.bounds)
-    clear.tag = 71
-    plain.tag = 72
-    let opaque = SceneContent(frame: host.bounds)
-    opaque.tag = 73
-    host.addSubview(opaque)
-    host.addSubview(clear)
-    host.addSubview(plain)
+    let opaque = addPane(host, 73)
+    let clear = addPane(host, 71)
+    let plain = addPane(host, 72)
     let group = UIView(frame: clear.bounds)
     let list = MovingList(frame: group.bounds)
     list.contentSize = CGSize(width: 390, height: 1800)
@@ -1212,15 +1226,9 @@ extension FoldHostProbeMain {
     root.view = host
     window.rootViewController = root
     root.additionalSafeAreaInsets.top = 32
-    let plain = SceneContent(frame: host.bounds)
-    let bar = SceneContent(frame: host.bounds)
-    plain.tag = 72
-    bar.tag = 73
-    host.addSubview(plain)
-    host.addSubview(bar)
-    let lower = SceneContent(frame: host.bounds.offsetBy(dx: 0, dy: 16))
-    lower.tag = 74
-    host.addSubview(lower)
+    let plain = addPane(host, 72)
+    let bar = addPane(host, 73)
+    let lower = addPane(host, 74, y: 16)
     let neighbor = MovingList(frame: plain.bounds)
     plain.addSubview(neighbor)
     host.views[12] = neighbor

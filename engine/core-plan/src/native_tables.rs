@@ -326,11 +326,14 @@ macro_rules! native_readers {
     ($( $(#[$attr:meta])* $field:ident: $ty:ty = $bit:ident => $reader:path; )*) => {
         #[derive(Clone, Copy)]
         pub struct NativeTables {
+            #[cfg(feature = "desktop-audio")]
+            pub(crate) desktop_audio: bool,
             #[cfg(feature = "gtk-live")]
             pub(crate) live_delivery: bool,
             mask: u8,
             pub(crate) sheet_headers: Option<crate::tags::PrepareHeaders>,
             pub(crate) style_snapshot: bool,
+            pub(crate) preview: bool,
             pub selectable_paragraphs: bool,
             /// Transitions can link the presentation reader without the UIKit interaction.
             pub selection_groups: bool,
@@ -348,11 +351,14 @@ macro_rules! native_readers {
         impl NativeTables {
             pub const fn select<const MASK: u8>() -> Self {
                 Self {
+                    #[cfg(feature = "desktop-audio")]
+                    desktop_audio: false,
                     #[cfg(feature = "gtk-live")]
                     live_delivery: false,
                     mask: MASK,
                     sheet_headers: None,
                     style_snapshot: false,
+                    preview: false,
                     selectable_paragraphs: false,
                     selection_groups: false,
                     #[cfg(any(not(exact_core_product), not(exact_native), target_os = "linux"))]
@@ -414,6 +420,12 @@ impl NativeTables {
         ..Self::DYNAMIC
     };
 
+    /// A portable development session records commands without a presenter.
+    pub const PREVIEW: Self = Self {
+        preview: true,
+        ..Self::DYNAMIC
+    };
+
     pub const fn with_sheet_headers(mut self) -> Self {
         self.sheet_headers = Some(crate::tags::prepare_headers);
         self
@@ -424,6 +436,13 @@ impl NativeTables {
         self.selection_groups = groups;
         self
     }
+
+    /// A portable listener for the audio element's source and pause state.
+    #[cfg(feature = "desktop-audio")]
+    pub const DESKTOP_AUDIO: Self = Self {
+        desktop_audio: true,
+        ..Self::select::<0>()
+    };
 
     /// The desktop resolves scroll spacing on the same computed boxes as native hosts.
     pub const GTK: Self = Self {
@@ -1100,8 +1119,8 @@ pub fn scroll_edges(
 /// Dynamic tags can become a different control while retaining the handler.
 pub(super) fn is_textarea(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     node.node_type == crate::vocab::NodeType::TextInput as u8
-        && crate::sites::literal_prop(plan, node, crate::vocab::PropId::SemanticTag)
-            .is_some_and(|id| plan.str(id) == "textarea")
+        && crate::sites::literal_text(plan, node, crate::vocab::PropId::SemanticTag)
+            == Some("textarea")
 }
 
 /// Whether `node_type` is a `<scroll>` or `<list>` node eligible for pull-to-refresh.
@@ -1129,12 +1148,32 @@ pub fn binding_is_refreshing(p: &Plan, id: exact_plan::BindingsId) -> bool {
 /// Contract lowers audio to a video leaf with a fixed semantic tag (LLP 1042).
 pub fn is_audio(plan: &Plan, node: &exact_plan::NodesRow) -> bool {
     node.node_type == crate::vocab::NodeType::Video as u8
-        && crate::sites::literal_prop(plan, node, crate::vocab::PropId::SemanticTag)
-            .is_some_and(|tag| plan.str(tag) == "audio")
+        && crate::sites::literal_text(plan, node, crate::vocab::PropId::SemanticTag)
+            == Some("audio")
 }
 
 pub fn uses_audio(plan: &Plan) -> bool {
     plan.nodes.iter().any(|node| is_audio(plan, &node))
+}
+
+#[cfg(feature = "desktop-audio")]
+pub(crate) fn desktop_audio(plan: &Plan, n: &exact_plan::NodesRow) -> bool {
+    use crate::vocab::PropId::*;
+    is_audio(plan, n)
+        && n.bindings.iter().all(|id| {
+            let b = plan.binding(id);
+            b.kind != BindingKind::Prop
+                || matches!(
+                    crate::vocab::PropId::from_wire(b.id),
+                    Some(SemanticTag | Src | Paused | Id | TestId)
+                )
+        })
+        && n.handlers.iter().all(|id| {
+            matches!(
+                plan.handler(id).event,
+                exact_plan::EventKind::Ended | exact_plan::EventKind::Error
+            )
+        })
 }
 
 pub fn requests_playback_controls(plan: &Plan, binding: &BindingsRow) -> bool {

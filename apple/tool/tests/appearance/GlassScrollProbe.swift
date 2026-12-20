@@ -6,8 +6,13 @@ extension Snapshot {
 
 extension SessionView {
   func platformFont(_ id: UInt32) -> UIFont { .systemFont(ofSize: 16) }
-  func mount(_ id: UInt32, ordering: Bool, framing: Bool) {}
+  func mount(
+    _ id: UInt32, ordering: Bool, tail: Bool, framing: Bool,
+    lastView: inout [ObjectIdentifier: UIView], lastLayer: inout [ObjectIdentifier: CALayer]
+  ) {}
 }
+
+func refreshGradient(_ view: UIView) {}
 
 @main @MainActor
 struct GlassScrollProbe {

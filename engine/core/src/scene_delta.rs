@@ -1205,12 +1205,8 @@ impl crate::CoreSession {
         let pending = &self.scene.pending;
         let edits = pending.edits.give_back();
         let children = pending.children.as_ref().is_some_and(Tree::give_back);
-        if edits || children {
-            self.scratch.release_idle();
-            // A sparse edit at a high slot needs its page again on the next turn.
-            if self.scratch.writes.is_empty() {
-                self.staged_text.rows.release_if_bulk();
-            }
+        if (edits || children) && self.scratch.writes.is_empty() {
+            self.staged_text.rows.release_if_bulk();
         }
         let reader = &self.scene.reader;
         reader.nodes.give_back();
@@ -1224,10 +1220,11 @@ impl crate::CoreSession {
         }
         self.layout.reclaim_pool();
         if self.scratch.journal.records_len() == 0 {
-            for page in self.arena.frozen_pages() {
+            self.scratch.release_idle();
+            self.arena.drain_removed_pages(|page| {
                 self.nodes.drop_empty_page(page);
                 self.layout.rows.drop_empty_page(page);
-            }
+            });
             self.nodes.rows.trim();
             self.layout.rows.rows.trim();
         }

@@ -439,7 +439,12 @@ impl KeyedRows {
                     *rows = Rc::from(next);
                 }
             }
-            Self::Large(dir) => dir.remove(key),
+            Self::Large(dir) => {
+                dir.remove(key);
+                if dir.is_empty() {
+                    *self = Self::Empty;
+                }
+            }
         }
     }
     fn any_row(&self, mut f: impl FnMut(&KeyedRow) -> bool) -> bool {

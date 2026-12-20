@@ -72,9 +72,9 @@ mod core_product;
 pub mod mac_store;
 pub use core_product::{
     build_app_core, build_app_core_from, build_app_core_seed, build_core, build_core_seed,
-    build_dev_device, build_observed_pair, build_simulator_app, build_target_core_archive,
-    build_target_dynamic_core_archive, build_tier2, core_archive_recipe, link_wall_clock,
-    CoreArchivePlan,
+    build_dev_device, build_observed_pair, build_path, build_simulator_app,
+    build_target_core_archive, build_target_dynamic_core_archive, build_tier2, core_archive_recipe,
+    link_wall_clock, CoreArchivePlan,
 };
 pub mod dev_host;
 pub(crate) mod images;
@@ -145,6 +145,9 @@ enum BuildAction<'a> {
     LinkWithLaunchAudit(&'a Path),
     /// Link the product with a session archive of its own (LLP 1190 C8).
     LinkOwn(core_product::Own),
+    LinkPath {
+        core: bool,
+    },
     LinkSimulatorApp,
     ModuleHost(&'a Path),
     /// Link that product again, with the host's launch mark compiled in.
@@ -197,6 +200,11 @@ fn build_at(
     };
     let manifest = contract::Manifest::read(app_dir).map_err(Failure::check)?;
     let manifest_id = publication::manifest_id(&action, &manifest, options)?;
+    let versions = manifest_id
+        .as_ref()
+        .map(|_| exact_apple_stamp::plist::BundleOverrides::default().versions(&manifest))
+        .transpose()
+        .map_err(|error| Failure::check(error.message))?;
     let launch_link = launch_link(&manifest.json)?;
     let app_worlds = worlds(&manifest.json)?;
     let default_world = app_worlds.keys().next().map_or("world", String::as_str);
@@ -224,6 +232,7 @@ fn build_at(
         let target = match action {
             _ if resident.is_some() => origin::Target::Resident,
             BuildAction::ModuleHost(_)
+            | BuildAction::LinkPath { core: true }
             | BuildAction::LinkSimulatorApp
             | BuildAction::LinkOwn(core_product::Own::Core | core_product::Own::DynamicCore)
             | BuildAction::LinkObserved(core_product::Own::Core) => origin::Target::Core,
@@ -1367,6 +1376,7 @@ fn build_at(
             executable: &executable,
             names: &names,
             identifier: &identifier,
+            versions,
             sdk_name,
             sdk: &sdk,
             triple: &triple,

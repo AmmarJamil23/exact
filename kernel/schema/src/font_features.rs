@@ -57,32 +57,23 @@ impl FontFeatures {
     /// is that.
     pub fn check(css: &str) -> Result<Self, &'static str> {
         let mut out = Self::default();
-        let mut t = Tokens {
-            s: css.chars().collect(),
-            i: 0,
-        };
-        t.space()?;
+        let mut t = Tokens(css.chars());
+        t.space();
         if t.word().0.eq_ignore_ascii_case("normal") {
-            t.space()?;
+            t.space();
             return if t.peek(0).is_none() {
                 Ok(out)
             } else {
                 Err(SHAPE)
             };
         }
-        t.i = 0;
+        t = Tokens(css.chars());
         loop {
-            t.space()?;
-            let tag = t.string()?;
-            if tag.len() != 4 || !tag.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
-                return Err(
-                    "a feature's tag is exactly four printable ASCII characters, as `\"tnum\"`",
-                );
-            }
-            t.space()?;
+            t.space();
+            let tag = t.tag()?;
+            t.space();
             let value = t.value()?;
-            t.space()?;
-            let tag = u32::from_be_bytes(tag.as_bytes().try_into().unwrap_or_default());
+            t.space();
             if let Some(f) = out.features[..out.len as usize]
                 .iter_mut()
                 .find(|(t, _)| *t == tag)
@@ -112,14 +103,7 @@ impl FontFeatures {
         self.features()
             .iter()
             .map(|(tag, value)| {
-                let mut out = String::from('"');
-                for c in tag.to_be_bytes().map(char::from) {
-                    if matches!(c, '"' | '\\') {
-                        out.push('\\');
-                    }
-                    out.push(c);
-                }
-                out.push('"');
+                let mut out = css_tag(*tag);
                 if *value != 1 {
                     out.push_str(&format!(" {value}"));
                 }
@@ -139,74 +123,95 @@ impl FontFeatures {
     }
 }
 
+pub(crate) fn split_tag(css: &str) -> Option<(u32, &str)> {
+    let mut tokens = Tokens(css.chars());
+    Some((tokens.tag().ok()?, tokens.0.as_str()))
+}
+
+pub(crate) fn css_tag(tag: u32) -> String {
+    let mut out = String::from('"');
+    for c in tag.to_be_bytes().map(char::from) {
+        if matches!(c, '"' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+    out
+}
+
 const WHITESPACE: [char; 5] = [' ', '\t', '\n', '\r', '\u{c}'];
 const SHAPE: &str = "each feature is a quoted tag, as `\"cv05\"`, then an optional value; features are separated by commas";
 
 /// The value's characters, read as CSS Syntax 3 §4 tokenizes them.
-struct Tokens {
-    s: Vec<char>,
-    i: usize,
-}
+struct Tokens<'a>(core::str::Chars<'a>);
 
-impl Tokens {
+impl Tokens<'_> {
     fn peek(&self, ahead: usize) -> Option<char> {
-        self.s.get(self.i + ahead).copied()
+        self.0.clone().nth(ahead)
     }
 
     fn next(&mut self) -> Option<char> {
-        let c = self.peek(0);
-        self.i += usize::from(c.is_some());
-        c
+        self.0.next()
     }
 
     /// Whitespace and comments.
-    fn space(&mut self) -> Result<(), &'static str> {
+    fn space(&mut self) {
         loop {
             match (self.peek(0), self.peek(1)) {
-                (Some(c), _) if WHITESPACE.contains(&c) => self.i += 1,
+                (Some(c), _) if WHITESPACE.contains(&c) => {
+                    self.next();
+                }
                 (Some('/'), Some('*')) => {
-                    self.i += 2;
+                    self.0.nth(1);
                     while self.peek(0).is_some()
                         && (self.peek(0), self.peek(1)) != (Some('*'), Some('/'))
                     {
-                        self.i += 1;
+                        self.next();
                     }
-                    self.i = (self.i + 2).min(self.s.len());
+                    self.0.nth(1);
                 }
-                _ => return Ok(()),
+                _ => return,
             }
         }
     }
 
     /// A string token's value (§4.3.5): an escape is its character, an
     /// escaped newline nothing, and the end of the input closes it.
-    fn string(&mut self) -> Result<String, &'static str> {
+    fn tag(&mut self) -> Result<u32, &'static str> {
+        const TAG: &str =
+            "a feature's tag is exactly four printable ASCII characters, as `\"tnum\"`";
         let quote = match self.next() {
             Some(q @ ('"' | '\'')) => q,
             _ => return Err(SHAPE),
         };
-        let mut out = String::new();
-        loop {
-            match self.next() {
-                None => return Ok(out),
-                Some(c) if c == quote => return Ok(out),
-                Some('\n' | '\r' | '\u{c}') => {
-                    return Err("a feature's tag is a string on one line")
-                }
-                Some('\\') => match self.peek(0) {
-                    None => {}
-                    Some('\r') => {
-                        self.i += 1;
-                        if self.peek(0) == Some('\n') {
-                            self.i += 1;
+        let mut bytes = [0; 4];
+        let mut len = 0;
+        while let Some(c) = self.next() {
+            let c = match c {
+                c if c == quote => break,
+                '\n' | '\r' | '\u{c}' => return Err("a feature's tag is a string on one line"),
+                '\\' => match self.peek(0) {
+                    None => break,
+                    Some('\r' | '\n' | '\u{c}') => {
+                        if self.next() == Some('\r') && self.peek(0) == Some('\n') {
+                            self.next();
                         }
+                        continue;
                     }
-                    Some('\n' | '\u{c}') => self.i += 1,
-                    Some(_) => out.push(self.escape()),
+                    Some(_) => self.escape(),
                 },
-                Some(c) => out.push(c),
+                c => c,
+            };
+            if !(' '..='~').contains(&c) || len == bytes.len() {
+                return Err(TAG);
             }
+            bytes[len] = c as u8;
+            len += 1;
         }
+        (len == bytes.len())
+            .then(|| u32::from_be_bytes(bytes))
+            .ok_or(TAG)
     }
 
     /// An escape after its backslash (§4.3.7): up to six hex digits and one
@@ -220,9 +225,9 @@ impl Tokens {
             return self.next().unwrap_or(char::REPLACEMENT_CHARACTER);
         }
         if self.peek(0) == Some('\r') && self.peek(1) == Some('\n') {
-            self.i += 2;
+            self.0.nth(1);
         } else if self.peek(0).is_some_and(|c| WHITESPACE.contains(&c)) {
-            self.i += 1;
+            self.next();
         }
         u32::from_str_radix(&hex, 16)
             .ok()
@@ -243,7 +248,7 @@ impl Tokens {
                         .peek(1)
                         .is_some_and(|c| !matches!(c, '\n' | '\r' | '\u{c}')) =>
                 {
-                    self.i += 1;
+                    self.next();
                     out.push(self.escape());
                     escaped = true;
                 }
@@ -252,7 +257,7 @@ impl Tokens {
                         || matches!(c, '+' | '-' | '.' | '_' | '%')
                         || !c.is_ascii() =>
                 {
-                    self.i += 1;
+                    self.next();
                     out.push(c);
                 }
                 _ => return (out, escaped),

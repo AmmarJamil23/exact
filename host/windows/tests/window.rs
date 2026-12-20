@@ -45,6 +45,147 @@ fn pointer_and_keyboard_reach_the_visible_controls() {
 }
 
 #[test]
+fn seeded_keyboard_record_keeps_the_key_modifiers_and_repeat() {
+    let source = r#"component App:
+  state result = ""
+  action readKey(key: string, e: KeyboardEvent):
+    result = `${key} ${e.key} ${e.shiftKey} ${e.ctrlKey} ${e.altKey} ${e.metaKey} ${e.repeat}`
+    preventDefault()
+  view:
+    column keydown=readKey:
+      text result testId="result"
+"#;
+    let mut app = Display::boot(contract::compile(source).unwrap(), (640, 480), 96).unwrap();
+    app.dispatch(Expose, |f, _| Ok(f)).unwrap();
+    for ([shift, control, alt, meta, repeat], flags) in [
+        (
+            [true, false, false, false, true],
+            "true false false false true",
+        ),
+        (
+            [false, true, true, false, false],
+            "false true true false false",
+        ),
+        (
+            [false, false, true, true, true],
+            "false false true true true",
+        ),
+        ([false; 5], "false false false false false"),
+    ] {
+        let held = Held {
+            shift,
+            control,
+            alt,
+            meta,
+        };
+        app.dispatch(Stroke("ArrowDown", held, repeat), |f, _| Ok(f))
+            .unwrap();
+        assert_eq!(
+            app.host.text("result"),
+            Some(format!("ArrowDown ArrowDown {flags}"))
+        );
+    }
+}
+
+#[test]
+fn seeded_context_request_uses_the_presented_control_without_pressing() {
+    let source = r#"component App:
+  state result = 0
+  action choose(n: number):
+    result = n
+  view:
+    column:
+      button "Open" height=48 press=choose(9) contextmenu=choose(1)
+      button "Copy" height=48 press=choose(8) contextmenu=choose(2)
+      button "Unavailable" height=48 disabled=true contextmenu=choose(3)
+      text `Selected: ${result}` testId="result"
+"#;
+    let mut app = Display::boot(contract::compile(source).unwrap(), (640, 480), 192).unwrap();
+    let show = |f, _| Ok(f);
+    app.dispatch(Expose, show).unwrap();
+    let at = |n: usize| {
+        let r = app.host.presented().unwrap().controls[n].rect;
+        Context(Some((2 * r.x + 12, 2 * r.y + 20)))
+    };
+    let (second, disabled) = (at(1), at(2));
+    app.dispatch(Stroke("Tab", Held::default(), false), show)
+        .unwrap();
+    app.dispatch(second, show).unwrap();
+    assert_eq!(app.host.text("result").as_deref(), Some("Selected: 2"));
+    app.dispatch(disabled, show).unwrap();
+    assert_eq!(app.host.text("result").as_deref(), Some("Selected: 2"));
+    app.dispatch(Context(None), show).unwrap();
+    assert_eq!(app.host.text("result").as_deref(), Some("Selected: 1"));
+    let stale = app.targets().capture(second);
+    app.dispatch(Resize((680, 480), 192), show).unwrap();
+    app.deliver(stale, show).unwrap();
+    assert_eq!(app.host.text("result").as_deref(), Some("Selected: 1"));
+    app.dispatch(second, show).unwrap();
+    assert_eq!(app.host.text("result").as_deref(), Some("Selected: 2"));
+}
+
+#[test]
+#[cfg(feature = "shortcut-menu")]
+fn seeded_shortcut_uses_the_current_selection_exactly_once() {
+    let source = r#"component App:
+  state selected = "None"
+  state result = ""
+  action select:
+    selected = "Tea"
+  action save:
+    result = `${result}${selected}`
+  action refresh:
+    selected = "Water"
+  view:
+    column:
+      button "Open" height=40 press=refresh contextmenu=select contextPopover="actions"
+      text `Result: ${result}` testId="result"
+      column id="actions" role="menu" popover="auto":
+        button `Save ${selected}` press=save popovertarget="actions" popovertargetaction="hide"
+        button "Disabled" press=save disabled=true popovertarget="actions" popovertargetaction="hide"
+"#;
+    let mut app = Display::boot(contract::compile(source).unwrap(), (640, 480), 96).unwrap();
+    let show = |f, _| Ok(f);
+    app.dispatch(Expose, show).unwrap();
+    let request = Context(Some((12, 12)));
+    app.dispatch(request, show).unwrap();
+    let first = app.host.shortcut().unwrap();
+    assert_eq!(
+        first.actions,
+        [("Save Tea".into(), true), ("Disabled".into(), false)]
+    );
+    app.host.invoke_shortcut(&first, 1).unwrap();
+    app.dispatch(request, show).unwrap();
+    let replaced = app.host.shortcut().unwrap();
+    for event in [Down(12, 12), Up(12, 12)] {
+        app.dispatch(event, show).unwrap();
+    }
+    app.host.invoke_shortcut(&replaced, 0).unwrap();
+    assert_eq!(app.host.text("result").as_deref(), Some("Result: "));
+    app.dispatch(request, show).unwrap();
+    let live = app.host.shortcut().unwrap();
+    app.host.invoke_shortcut(&live, 0).unwrap();
+    app.host.invoke_shortcut(&live, 0).unwrap();
+    assert_eq!(app.host.text("result").as_deref(), Some("Result: Tea"));
+
+    for unsupported in [
+        source.replace("role=\"menu\"", "role=\"group\""),
+        source.replace("action select:", "action select:\n    preventDefault()"),
+        source.replace("Disabled", &"x".repeat(257)),
+        source.replace(
+            "popovertargetaction=\"hide\"",
+            "popovertargetaction=\"show\"",
+        ),
+    ] {
+        let mut other =
+            Display::boot(contract::compile(&unsupported).unwrap(), (640, 480), 96).unwrap();
+        other.dispatch(Expose, show).unwrap();
+        other.dispatch(request, show).unwrap();
+        assert!(other.host.shortcut().is_none(), "opened {unsupported}");
+    }
+}
+
+#[test]
 fn seeded_lost_capture_and_failed_present() {
     let mut display = boot();
     display.dispatch(Expose, |f, _| Ok(f)).unwrap();
@@ -136,6 +277,76 @@ fn refused(plan: exact_plan::Plan, reason: &str) {
         Err(error) => assert!(error.contains(reason), "expected {reason} in {error}"),
         Ok(_) => panic!("admitted a plan without {reason}"),
     }
+}
+
+#[test]
+fn seeded_directory_answer_wakes_only_its_linked_display() {
+    use exact_plan::Value;
+    use exact_windows::{Answer, Calls, Sources};
+    use std::sync::mpsc::{channel, Sender};
+
+    struct Folder(Sender<Answer>);
+    impl Calls for Folder {
+        fn call(&mut self, name: &str, args: &[Value], answer: Answer) {
+            assert_eq!(name, "folder");
+            assert!(args.is_empty());
+            self.0.send(answer).unwrap();
+        }
+    }
+    impl Sources for Folder {
+        const NAMES: &'static [&'static str] = &["folder"];
+    }
+    let source = r#"type Folder = { name: string }
+component App:
+  resource root = folder() as shape Folder else empty()
+  view:
+    text (pending(root) ? "Opening" : root.name) testId="name"
+"#;
+    let plan = contract::compile(source).unwrap();
+    refused(plan.clone(), "folder");
+    let (tx, answers) = channel();
+    let (waker, wakes) = channel();
+    let mut display = Display::with_calls(
+        plan.clone(),
+        Folder(tx.clone()),
+        (320, 240),
+        96,
+        move || {
+            waker.send(()).unwrap();
+        },
+    )
+    .unwrap();
+    let show = |f, _| Ok(f);
+    display.dispatch(Expose, show).unwrap();
+    assert_eq!(display.host.text("name").unwrap(), "Opening");
+    let answer = answers.try_recv().unwrap();
+    std::thread::spawn(move || answer.give(Ok(Value::record(vec![Value::str("Sketches")]))))
+        .join()
+        .unwrap();
+    wakes.try_recv().expect("worker stayed asleep");
+    let mut painted = false;
+    display
+        .dispatch(Tick, |f, _| {
+            painted = true;
+            Ok(f)
+        })
+        .unwrap();
+    assert!(painted);
+    assert_eq!(display.host.text("name").unwrap(), "Sketches");
+    display
+        .dispatch(Tick, |_, _| panic!("idle repaint"))
+        .unwrap();
+    let closed = Display::with_calls(plan, Folder(tx.clone()), (320, 240), 96, || {
+        panic!("an answer woke a closed window")
+    })
+    .unwrap();
+    let late = answers.try_recv().unwrap();
+    drop(closed);
+    late.give(Ok(Value::record(vec![Value::str("Retired")])));
+    assert_eq!(display.host.text("name").unwrap(), "Sketches");
+    let wrong = contract::compile(&source.replace("folder()", "other()")).unwrap();
+    assert!(Display::with_calls(wrong, Folder(tx), (320, 240), 96, || {}).is_err());
+    assert!(answers.try_recv().is_err());
 }
 
 #[test]
@@ -424,4 +635,135 @@ fn seeded_large_spare_is_released_when_the_window_shrinks() {
     dispatch_reusing(&mut host, Size(2048, 1025), &mut spare, Ok).unwrap();
     dispatch_reusing(&mut host, Size(320, 240), &mut spare, Ok).unwrap();
     assert_eq!(spare.capacity(), 0);
+}
+
+#[cfg(feature = "script")]
+#[test]
+fn seeded_script_checks_exports_and_wakes_a_display_for_typed_results() {
+    use exact_windows::{Answer, Calls, Script, Sources};
+    use std::{sync::mpsc, time::Duration};
+    struct App(Script);
+    impl Sources for App {
+        const NAMES: &'static [&'static str] = &["total"];
+    }
+    impl Calls for App {
+        fn call(&mut self, name: &str, args: &[exact_plan::Value], answer: Answer) {
+            self.0.call(name, args, answer);
+        }
+    }
+    let source = r#"component App:
+  resource amount = total(6, 7) as shape number
+  view:
+    text `Total: ${amount}` testId="result"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let module = |s| {
+        exact_js_ibex_compile::compile_module("app.ts", s)
+            .unwrap()
+            .bytes
+    };
+    let valid = module("export function total(n: number, price: number) { return n * price }");
+    assert!(Script::verified(&plan, vec![1, 2, 3], &[]).is_err());
+    assert!(Script::verified(&plan, module("export function wrong() {return 42}"), &[]).is_err());
+    assert!(Script::verified(&plan, valid.clone(), &["unknown".into()]).is_err());
+    assert!(Display::boot(plan.clone(), (420, 320), 96).is_err());
+    let app = App(Script::verified(&plan, valid, &[]).unwrap());
+    let (send, recv) = mpsc::channel();
+    let mut display = Display::with_calls(plan, app, (420, 320), 96, move || {
+        let _ = send.send(());
+    })
+    .unwrap();
+    display.dispatch(Expose, |frame, _| Ok(frame)).unwrap();
+    while display.host.unanswered() != 0 {
+        recv.recv_timeout(Duration::from_secs(10)).unwrap();
+        display.dispatch(Tick, |frame, _| Ok(frame)).unwrap();
+    }
+    assert_eq!(display.host.text("result").as_deref(), Some("Total: 42"));
+}
+
+#[test]
+fn seeded_keydown_can_suppress_the_default_without_enabling_other_commands() {
+    let src = r#"component App:
+  state count = 0
+  action handle(key: string):
+    if key == "Enter":
+      count = count + 1
+      preventDefault()
+  action increment:
+    count = count + 10
+  view:
+    column keydown=handle:
+      text `${count}` testId="total"
+      button "Increment" press=increment
+"#;
+    let compile = |body: &str| contract::compile(&src.replace("preventDefault()", body)).unwrap();
+    for (body, expected) in [("preventDefault()", "1"), ("", "11")] {
+        let mut display = Display::boot(compile(body), (320, 240), 96).unwrap();
+        for input in [
+            Expose,
+            Stroke("Tab", Held::default(), false),
+            Stroke("Enter", Held::default(), false),
+        ] {
+            display.dispatch(input, |f, _| Ok(f)).unwrap();
+        }
+        assert_eq!(display.host.text("total").as_deref(), Some(expected));
+    }
+    refused(compile("preventDefault()\n      focus()"), "focus");
+    refused(compile("focus(\"total\")\n      blur()"), "blur");
+}
+
+#[cfg(feature = "copy-text")]
+#[test]
+fn seeded_a_loose_or_ungranted_plan_cannot_copy() {
+    let plan = contract::compile(
+        r#"component App:
+  action copy:
+    copyText("test")
+  view:
+    button "Copy" press=copy
+"#,
+    )
+    .unwrap();
+    refused(plan.clone(), "copyText");
+    struct Ungranted;
+    impl exact_windows::Calls for Ungranted {
+        fn call(&mut self, _: &str, _: &[exact_plan::Value], _: exact_windows::Answer) {
+            panic!("no app sources")
+        }
+    }
+    impl exact_windows::Sources for Ungranted {
+        const NAMES: &'static [&'static str] = &[];
+        const MANIFEST: Option<&'static str> = Some(r#"{"grants":[]}"#);
+    }
+    let error = Display::with_calls(plan, Ungranted, (320, 240), 96, || {})
+        .err()
+        .unwrap();
+    assert!(error.contains("clipboard.write"), "{error}");
+}
+
+#[cfg(feature = "copy-text")]
+#[path = "../src/win32/copies.rs"]
+mod copies;
+
+#[cfg(feature = "copy-text")]
+#[test]
+fn seeded_delayed_copy_dies_on_focus_loss_and_never_replaces_an_earlier_write() {
+    let mut copies = copies::Pending::default();
+    let first = copies.interval();
+    assert!(!copies.queue(None, "no press", || true));
+    assert!(!copies.queue(Some(first), "no wake", || false));
+    assert!(copies.queue(Some(first), "early", || true));
+    copies.cancel();
+    assert!(!copies.queue(Some(first), "late", || true));
+    assert!(copies.take().is_none());
+    let next = Some(copies.interval());
+    assert!(!copies.queue(next, &"a".repeat(65537), || true));
+    for i in 0..16 {
+        assert!(copies.queue(next, &i.to_string(), || true));
+    }
+    assert!(!copies.queue(next, "overflow", || true));
+    for i in 0..16 {
+        assert_eq!(copies.take(), Some(i.to_string()));
+    }
+    assert!(copies.take().is_none());
 }

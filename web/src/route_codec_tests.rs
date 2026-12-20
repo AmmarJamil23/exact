@@ -462,7 +462,7 @@ const depthAfterPath = st.stack.length;
 const nextBeforeReset = st.next;
 st = routeMove('reset', st, '/login');
 const vReset = st.stack.at(-1)[0];
-console.log(JSON.stringify({{ v1, frag1, v1Same, frag2, v1NewRev, v2, depthBefore, depthAfterRev, depthAfterPath, nextBeforeReset, vReset, resetLen: st.stack.length }}));
+console.log(JSON.stringify({{ v1, frag1, v1Same, frag2, v1NewRev, v2, depthBefore, depthAfterRev, depthAfterPath, nextBeforeReset, vReset, resetUrls: st.stack.map(e => e[2]) }}));
 }})
 "#
     );
@@ -496,7 +496,10 @@ console.log(JSON.stringify({{ v1, frag1, v1Same, frag2, v1NewRev, v2, depthBefor
         sres["vReset"].as_u64().unwrap() >= sres["nextBeforeReset"].as_u64().unwrap(),
         "reset must mint VisitId >= prior next: {sres}"
     );
-    assert_eq!(sres["resetLen"], 1);
+    let (reset, refusal) = exact_route::reset(plan.route_table(), Default::default(), "/login");
+    assert!(refusal.is_none());
+    let urls: Vec<_> = exact_route::stack(&reset).iter().map(|e| &e.url).collect();
+    assert_eq!(sres["resetUrls"], serde_json::json!(urls));
 }
 
 #[test]

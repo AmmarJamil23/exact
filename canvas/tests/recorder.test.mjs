@@ -99,6 +99,20 @@ test('a font-relative spacing follows a later font, as the Rust recorder does', 
   expect(Number.isFinite(width(ctx))).toBe(true);
 });
 
+test('measurement and drawing use the capped size and decoded family names', () => {
+  const ctx = new Recorder();
+  let measured;
+  ctx._.env.host = { measure(input) { measured = JSON.parse(input); } };
+  ctx.font = "2000em 'serif', a\\.b";
+  ctx.fillText('A', 0, 0);
+  expect(measured.css).toBe('10000px "serif", "a.b"');
+  expect(measured.font[0]).toBe(10000);
+  expect(measured.families).toBe('serif,a.b');
+  const font = records(ctx._.take()[0]).find(([code]) => code === 60)[1];
+  expect(font[0]).toBe(measured.font[0]);
+  expect(String.fromCodePoint(...font.slice(9))).toBe(measured.families);
+});
+
 test('a number after Z ends the path there, as Chrome does', () => {
   // `Z` takes no numbers (SVG 2 §9.5.4); repeating it for the number never ended.
   const drawn = (d) => { const ctx = new Recorder(); ctx.stroke(new Path2D(d)); return ctx._.take(); };

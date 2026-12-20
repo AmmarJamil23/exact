@@ -405,7 +405,9 @@ pub(crate) fn runtime(plan: &crate::plan::Plan, html: &mut String) -> Result<usi
     let mut prefix = 0;
     let image_values = plan.view_bindings().any(|b| {
         b.kind == exact_plan::BindingKind::Prop
-            && matches!(b.id, id if id == PropId::ImageSource as u16 || id == PropId::Poster as u16)
+            && [PropId::ImageSource, PropId::Poster, PropId::HeadImage]
+                .iter()
+                .any(|id| b.id == *id as u16)
             && !crate::expr::lower(plan, b.expr, &Default::default())
                 .is_ok_and(|v| serde_json::from_str::<String>(&v).is_ok())
     });
@@ -417,7 +419,7 @@ pub(crate) fn runtime(plan: &crate::plan::Plan, html: &mut String) -> Result<usi
     });
     let href_values = plan.bindings.iter().any(|b| {
         b.kind == exact_plan::BindingKind::Prop
-            && b.id == PropId::Href as u16
+            && (b.id == PropId::Href as u16 || b.id == PropId::HeadCanonical as u16)
             && !crate::expr::lower(plan, b.expr, &Default::default())
                 .is_ok_and(|v| serde_json::from_str::<String>(&v).is_ok())
     });

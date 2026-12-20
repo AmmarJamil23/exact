@@ -1099,7 +1099,8 @@ func postMacImageSizes(
         ));
     } else {
         swift.push_str(
-            r#"@inline(__always) func flushMacButtonSizes(_ host: SessionView) {}
+            r#"@inline(__always) func trimMacImageCaches(_ host: SessionView) {}
+@inline(__always) func flushMacButtonSizes(_ host: SessionView) {}
 @inline(__always) func configureMacButtonSymbol(_ face: MacButtonFace, _ id: UInt32?, leading: Bool, _ snapshot: Snapshot, _ host: SessionView) {}
 @inline(__always) func isImageSceneKind(_ kind: UInt32) -> Bool { false }
 @inline(__always) func makeMacImageView(_ id: UInt32) -> NSView { SceneBoxView(nodeId: id, frame: .zero) }
@@ -1244,7 +1245,8 @@ func stopMacControlServer(_ host: SessionView) {
     });
     if !selected.custom_fonts {
         swift.push_str(
-            "@inline(__always) func resolveMacCustomFont(_ host: SessionView?, _ familyIndex: UInt32, _ size: CGFloat, _ weight: UInt32, _ slant: UInt32, _ numeric: UInt32) -> NSFont? { nil }\n",
+            "@inline(__always) func trimMacFontCaches(_ host: SessionView) {}\n\
+             @inline(__always) func resolveMacCustomFont(_ host: SessionView?, _ familyIndex: UInt32, _ size: CGFloat, _ weight: UInt32, _ slant: UInt32, _ numeric: UInt32) -> NSFont? { nil }\n",
         );
     }
 }

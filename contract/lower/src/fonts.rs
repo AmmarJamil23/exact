@@ -232,15 +232,13 @@ impl Lowerer<'_> {
     ) -> Result<Code, LowerError> {
         let mut value = a.value.clone();
         fold_constant_families(&mut value);
-        let literal = Self::literal_arms(&value);
-        if literal {
+        // A choice can mix stack ids, string clears and missing class rows.
+        // A bare `none` still needs to fail the string check.
+        if !matches!(value, Expr::None(_)) && Self::literal_arms(&value) {
             self.replace_arms(&mut value)?;
+            return self.expr_code(&value, scope, locals);
         }
         let (code, ty) = self.typed_code(&value, scope, locals)?;
-        // Literal arms can mix numeric stack ids and string clears.
-        if literal && matches!(ty, Ty::Number | Ty::Unknown | Ty::String) {
-            return Ok(code);
-        }
         if !ty.is_string() && !matches!(&ty, Ty::Option(inner) if inner.is_string()) {
             return err("lower-attr-type", "`font-family` needs a string", a.span);
         }
@@ -326,7 +324,7 @@ impl Lowerer<'_> {
 
     fn literal_arms(e: &Expr) -> bool {
         match e {
-            Expr::Str(..) => true,
+            Expr::Str(..) | Expr::None(_) => true,
             Expr::Ternary(_, yes, no, _) => Self::literal_arms(yes) && Self::literal_arms(no),
             Expr::Match { some, none, .. } => Self::literal_arms(some) && Self::literal_arms(none),
             Expr::Let { body, .. } => Self::literal_arms(body),
@@ -349,6 +347,8 @@ impl Lowerer<'_> {
 
     fn replace_arms(&mut self, e: &mut Expr) -> Result<(), LowerError> {
         match e {
+            // A missing class row leaves the inherited family in effect.
+            Expr::None(_) => {}
             // A clear stays a string so the runner retains its written bit.
             Expr::Str(name, _) if family_clear(name) => {}
             Expr::Str(name, span) => {

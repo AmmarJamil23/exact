@@ -9,12 +9,12 @@ use crate::simple_inline::support::solve_childless_item;
 use crate::tracks::{unit, Breadth, Track};
 use exact_layout::*;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct ItemCell {
-    pub(super) row_start: usize,
-    pub(super) row_end: usize,
-    pub(super) col_start: usize,
-    pub(super) col_end: usize,
+    pub(super) row_start: u16,
+    pub(super) row_end: u16,
+    pub(super) col_start: u8,
+    pub(super) col_end: u8,
 }
 
 #[inline]
@@ -78,6 +78,8 @@ pub(super) fn recover_extent(
 
 pub(super) struct PatchEnv<'a, 'b> {
     pub(super) ctx: &'a StepContext<'b>,
+    pub(super) sp: &'a ConstraintSpace,
+    pub(super) info: &'a NodeInfo<'a>,
     pub(super) s: &'a BoxStyle,
     pub(super) geom: &'a BoxGeometry,
     pub(super) cols: &'a [Track],
@@ -85,13 +87,14 @@ pub(super) struct PatchEnv<'a, 'b> {
     pub(super) pf: FragmentId,
     pub(super) solvers: ItemSolvers,
     pub(super) rec_obs: bool,
+    pub(super) prev_serial: Option<u64>,
 }
 
 impl<'a, 'b> PatchEnv<'a, 'b> {
     #[inline]
-    pub(super) fn col_area_x(&self, c0: usize, c1: usize) -> (i64, LayoutUnit) {
-        let cx = self.cols[c0].start;
-        let last = &self.cols[c1 - 1];
+    pub(super) fn col_area_x(&self, cell: ItemCell) -> (i64, LayoutUnit) {
+        let cx = self.cols[usize::from(cell.col_start)].start;
+        let last = &self.cols[usize::from(cell.col_end) - 1];
         let cw = unit(last.start - cx + i64::from(last.base.raw()));
         (cx + i64::from(self.geom.start[0].raw()), cw)
     }
@@ -137,19 +140,6 @@ impl<'a, 'b> PatchEnv<'a, 'b> {
         col_w: LayoutUnit,
     ) -> Option<LayoutUnit> {
         recover_extent(self.ctx.tree, self.s, self.calc, ch, sp, 1, Some(col_w))
-    }
-
-    pub(super) fn recover_row_y(
-        &self,
-        cs: &BoxStyle,
-        is_leaf: bool,
-        col_w: LayoutUnit,
-        row_h: LayoutUnit,
-        old_p: PlacedChild,
-        old_sz: LayoutSize,
-    ) -> Option<i64> {
-        let (zero_off, _) = self.expected_offset(cs, is_leaf, [(0, col_w), (0, row_h)], old_sz)?;
-        Some(i64::from(old_p.offset.y.raw()) - i64::from(zero_off.y.raw()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -365,11 +355,28 @@ impl<'a, 'b> PatchEnv<'a, 'b> {
         Some((cid, f_size, f_ov, f_bls, offset, child_run, reused_prev))
     }
 
+    pub(super) fn recover_cell_row(
+        &self,
+        jp: PlacedChild,
+        ch: NodeKey,
+        cell: ItemCell,
+    ) -> Option<(LayoutUnit, Option<i64>)> {
+        let (sp_id, sz) = self.ctx.arena.with(jp.fragment, |f| (f.key.0, f.size));
+        let sp = self.ctx.arena.space(sp_id);
+        let (_, cw) = self.col_area_x(cell);
+        let rh = self.recover_row_h(ch, &sp, cw)?;
+        let info = self.ctx.tree.node_info(ch);
+        let is_leaf = info.children.is_empty() && info.has_leaf;
+        let ry = self
+            .expected_offset(info.style, is_leaf, [(0, cw), (0, rh)], sz)
+            .map(|(zero_off, _)| i64::from(jp.offset.y.raw()) - i64::from(zero_off.y.raw()));
+        Some((rh, ry))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn record_child_obs(
         &self,
         cold: &mut ColdContext<'_>,
-        prev_serial: Option<u64>,
         ch: NodeKey,
         display: Display,
         cell: ItemCell,
@@ -378,11 +385,11 @@ impl<'a, 'b> PatchEnv<'a, 'b> {
         child_run: u64,
         reused_prev: bool,
     ) {
-        if let Some(pser) = prev_serial {
+        if let Some(pser) = self.prev_serial {
             if !reused_prev {
                 let sp_id = self.ctx.arena.with(cid, |f| f.key.0);
                 let final_sp = self.ctx.arena.space(sp_id);
-                let col_auto = (cell.col_start..cell.col_end).any(|c| {
+                let col_auto = (usize::from(cell.col_start)..usize::from(cell.col_end)).any(|c| {
                     self.cols[c].min == Breadth::Auto || self.cols[c].max == Breadth::Auto
                 });
                 let ineligible = (col_auto && final_sp.fixed[0].is_some())
@@ -402,5 +409,48 @@ impl<'a, 'b> PatchEnv<'a, 'b> {
                 });
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish_fragment(
+        &self,
+        size: LayoutSize,
+        children: ChildList,
+        baselines: Baselines,
+        proof: HeightProof,
+        touched: u32,
+        cold: &mut ColdContext<'_>,
+        budget: &mut Budget,
+    ) -> FragmentId {
+        budget.charge(touched.saturating_mul(3).saturating_add(3));
+        let frag = Fragment {
+            node: self.ctx.node,
+            key: self.ctx.key.unwrap_or_default(),
+            size,
+            children,
+            baselines,
+            padding: self.geom.padding,
+            border: self.s.border,
+            overflow: border_box(size),
+            scroll: None,
+            proof,
+            provisional: self.ctx.provisional,
+            ..Default::default()
+        };
+        let id = if self.ctx.key.is_some() {
+            self.ctx.arena.insert(frag)
+        } else {
+            self.ctx.arena.insert_in_space(
+                self.sp,
+                self.info.deps,
+                self.info.hints,
+                self.info.epoch,
+                frag,
+            )
+        };
+        if let Some(pser) = self.prev_serial {
+            cold.set_last_serial(pser);
+        }
+        id
     }
 }

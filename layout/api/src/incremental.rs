@@ -204,6 +204,7 @@ impl<T> Chunked<T> {
         debug_assert!(self.is_empty());
         if self.full.capacity() > CHUNK {
             self.full = Vec::new();
+            self.top = Vec::new();
         }
     }
 }
@@ -374,6 +375,9 @@ impl LayoutJob {
         if let Some(removed) = &mut self.tree.removed {
             removed.clear();
             release_empty(removed);
+        }
+        if self.writes.is_empty() && self.writes.capacity() > KEPT {
+            self.writes = alloc::collections::VecDeque::new();
         }
         self.state.txn.clear();
         self.tree.clear_shared_dependencies();

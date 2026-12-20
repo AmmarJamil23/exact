@@ -2237,6 +2237,14 @@ grow = [
   [43, "Reconcile engine headroom shared with main for opt-in UIKit Hatch side-table projection in carried.rs and publication.rs (LLP 1075.003.000)."],
   [68, "Share the remaining controller margins across each inset list’s cards and section labels (LLP 1263.004 D6)."],
   [-281, "Share allocation imports and the development build condition. Keep 200 of the 481 lines saved (LLP 1177.010 W5)."],
+  [101, "Publish hidden audio changes for selected desktop players and reject completions for a retired source or mount (LLP 1197 D1)."],
+  [13, "Resolve the extent of an unmounted keyed row without replacing its list window (LLP 1197 D1)."],
+  [-161, "Share viewport geometry, resize rollback and style lookups. Keep 250 of the 411 lines saved (LLP 1177.010 W5)."],
+  [11, "Leave keyed reveals for a display that owns list offsets, including actions from button presses (LLP 1197 D1)."],
+  [2, "Publish the padding clip for text even when it has no children (LLP 1197 D3)."],
+  [3, "Dispatch a secondary request through the mounted desktop handler (LLP 1197 D1)."],
+  [10, "Expose the context popover name and automatic menu role only to desktop menu builds (LLP 1197 D1)."],
+  [19, "Build a requested keyboard record from desktop modifier states and repeat without reparsing the key name (LLP 1197 D1, LLP 1231 D10)."],
 ]
 
 [[piece]]
@@ -3695,6 +3703,7 @@ grow = [
   [393, "Open and save a single Markdown document on the Windows form worker, preserving edits across file conflicts and close (LLP 1197 D6)."],
   [45, "Dispatch Windows Markdown shortcuts and context menu actions through the ordered field input queue (LLP 1197 D2)."],
   [161, "Find text in a Windows document with the native dialog and repeat a search in either direction (LLP 1197 D2)."],
+  [-110, "Move bounded Unicode transfer to the shared Windows host and keep selection edits in the form (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3803,6 +3812,20 @@ grow = [
   [28, "Rasterize DirectWrite labels at client resolution and commit the input scale with the presented frame (LLP 1197 D1, D3)."],
   [283, "Present ordered DirectWrite layouts on the D3D11 back buffer and retain them through expose and retry (LLP 1197 D3, D4)."],
   [16, "Share the DirectWrite measurer and text format with Windows forms (LLP 1197 D3)."],
+  [89, "Bind a packaged Windows display to its declared application functions and wake it for asynchronous answers (LLP 1197 D1)."],
+  [264, "Embed the Files plan, pick a Windows folder and serve pages from one read grant on a worker (LLP 1197 D1)."],
+  [2, "Deliver F5 and Alt+Up to the shared display shortcut dispatcher (LLP 1197 D1)."],
+  [2, "Expose the shared TypeScript worker to packaged Windows apps only when selected (LLP 1197 D1)."],
+  [3, "Let a Contract keyboard handler cancel a display default through the shared host (LLP 1197 D1)."],
+  [114, "Build checked TypeScript with the Sheet plan and open a bounded local table through the Windows host (LLP 1197 D1)."],
+  [112, "Share the form's Unicode transfer with packaged apps and select paste separately from copy (LLP 1197 D2)."],
+  [118, "Deliver granted text copies from one foreground press to the owning Windows UI thread (LLP 1197 D1)."],
+  [348, "Play a queue of selected audio snapshots on one window worker and discard events from retired loads (LLP 1197 D1)."],
+  [66, "Open local conversations with the same verified TypeScript file binding as Sheet and select keyed list scrolling (LLP 1197 D1)."],
+  [10, "Trim nonwrapping DirectWrite labels with an ellipsis without reusing clipped layouts (LLP 1197 D3)."],
+  [1, "Supply the Files manifest for copying selected names (LLP 1197 D1)."],
+  [24, "Route keyboard and client requests for a shortcut menu through the versioned input queue (LLP 1197 D1)."],
+  [165, "Present an optional Windows shortcut menu on the window thread and queue a choice for the same displayed frame (LLP 1197 D1)."],
 ]
 
 [[piece]]
@@ -4026,6 +4049,13 @@ grow = [
   [43, "Build GTK dialog widgets on first use and share their open state with window input (LLP 1231.000 D3)."],
   [15, "Skip theme row measurements for single windows containing only views and scroll views (LLP 1231.000 D3)."],
   [4, "Keep a prepared reduction through a temporary allocation within the original image budget (LLP 1231.000 D3)."],
+  [13, "Let a packaged display receive committed clipboard writes on the first turn of a press (LLP 1197 D1)."],
+  [11, "Settle end and error handlers from the desktop audio presenter (LLP 1197 D1)."],
+  [50, "Align a virtualized row after applying the revision that changes its list (LLP 1197 D1)."],
+  [3, "Apply the same overflow clip to a label and its children in the desktop painter (LLP 1197 D3)."],
+  [17, "Target a secondary press at a visible enabled desktop control without firing its primary action (LLP 1197 D1)."],
+  [122, "Resolve one flat desktop shortcut menu per window and reject a changed or reused choice (LLP 1197 D1)."],
+  [2, "Keep the held modifiers and repeat bit through desktop key dispatch (LLP 1197 D1, LLP 1231 D10)."],
 ]
 
 [[piece]]

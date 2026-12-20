@@ -24,6 +24,57 @@ fn literal_values_match_the_evaluator_byte_for_byte() {
 }
 
 #[test]
+fn standalone_loads_match_tracked_evaluation_in_nested_frames() {
+    use exact_plan::asm::Asm;
+    let plan = contract::compile("component App:\n  view:\n    text \"literal\"\n").unwrap();
+    let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);
+    let number = builder.primitive(exact_plan::TypeKind::Number);
+    let constant = builder.constant(&Value::Number(5.0));
+    let slot = builder.slot("count", number, constant);
+    let derive = builder.derive("total", number, constant);
+    let mut codes = [(); 5].map(|_| Asm::new());
+    codes[0].load_item(1);
+    codes[1].load_index(1);
+    codes[2].load_bound(0);
+    codes[3].load_slot(slot);
+    codes[4].load_derive(derive);
+    let codes = codes.map(|asm| builder.code(asm));
+    let plan = builder.finish().unwrap();
+    let snapshot = project_static_snapshot(&plan, &[]).unwrap();
+    let plan = snapshot.plan();
+    let row = DevFrame::new(FrameKind::Row {
+        region: 0,
+        item: Value::str("item"),
+        index: 9,
+        key: "row".into(),
+        key_value: Value::str("row"),
+    });
+    let mut bound = DevFrame::new(FrameKind::Bound {
+        region: 1,
+        arm: 0,
+        value: Value::str("nested"),
+    });
+    bound.slots.push((slot.0, Value::Number(7.0)));
+    let frames = [Rc::new(row), Rc::new(bound)];
+    let mut reads = Vec::new();
+    for code in codes {
+        let direct = snapshot.eval.eval_in(plan, code, &frames).unwrap();
+        let tracked = snapshot
+            .eval
+            .eval_program(plan, code, &frames, Some(&mut reads))
+            .unwrap();
+        assert_eq!(direct, tracked);
+    }
+    assert_eq!(
+        reads,
+        [
+            (Opcode::LoadSlot, slot.0.into()),
+            (Opcode::LoadDerive, derive.0.into())
+        ]
+    );
+}
+
+#[test]
 fn views_in_one_row_share_a_frame() {
     let plan = contract::compile(
         r#"component App:

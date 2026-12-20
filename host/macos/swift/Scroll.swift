@@ -256,6 +256,9 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   /// A movement outside a gesture sent its epoch notice and awaits its report.
   fileprivate var movementNoticed = false
   private var roundedClip: (mask: CAShapeLayer, radius: CGFloat, border: NSEdgeInsets)?
+  var fill: (light: UInt32, dark: UInt32) = (0, 0) {
+    didSet { if fill != oldValue { needsDisplay = true } }
+  }
   var axHidden = false {
     didSet { if axHidden != oldValue { setAccessibilityElement(!axHidden) } }
   }
@@ -264,9 +267,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
   init(nodeId: UInt32, frame: NSRect = .zero) {
     self.nodeId = nodeId
     super.init(frame: frame)
-    let clip = RangeClipView()
-    clip.drawsBackground = false
-    contentView = clip
+    contentView = RangeClipView()
     wantsLayer = true
     drawsBackground = false
     borderType = .noBorder
@@ -283,7 +284,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     let center = NotificationCenter.default
     center.addObserver(
       self, selector: #selector(handleBoundsDidChange), name: NSView.boundsDidChangeNotification,
-      object: clip)
+      object: contentView)
     center.addObserver(
       self, selector: #selector(handleWillStartLiveScroll),
       name: NSScrollView.willStartLiveScrollNotification, object: self)
@@ -300,6 +301,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     super.viewDidHide()
     rowImages = nil
   }
+  override var wantsUpdateLayer: Bool { true }
   override class var isCompatibleWithResponsiveScrolling: Bool { true }
 
   func syncAccessibility(label: String, identifier: String, hidden: Bool) {
@@ -908,7 +910,9 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     if align && macosHasSnap && snapAxis != 0, let host {
       let cur = contentView.scrollPosition
       let snapped = snapMacScrollTarget(host, nodeId, self, cur)
-      if abs(snapped.x - cur.x) > 0.5 || abs(snapped.y - cur.y) > 0.5 {
+      if snapped != cur,
+        max(abs(snapped.x - cur.x), abs(snapped.y - cur.y)) > contentView.scrollPixel / 2
+      {
         contentView.scrollToPosition(snapped)
         reflectScrolledClipView(contentView)
         host.enqueueMacScroll(self, allowQuiet: false, interactive: true)
@@ -1160,6 +1164,12 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     if !queryAppScrollQuiet(session, nodeId, &lo, &hi) { reportResumedClip(viewportChanged: true) }
   }
 
+  override func updateLayer() {
+    super.updateLayer()
+    let rgba = fill.light != fill.dark && macViewIsDark(self) ? fill.dark : fill.light
+    layer?.backgroundColor = rgba & 255 == 0 ? nil : packedCGColor(rgba)
+  }
+
   // Clip at the padding edge.
   func applyRoundedClip(radius: CGFloat, border: NSEdgeInsets) {
     guard radius > 0 else {
@@ -1171,10 +1181,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     if let clip = roundedClip, clip.radius == radius, NSEdgeInsetsEqual(clip.border, border) {
       return
     }
-    let mask = roundedClip?.mask ?? CAShapeLayer()
-    if roundedClip == nil {
-      mask.actions = ["position": NSNull(), "bounds": NSNull(), "path": NSNull()]
-    }
+    let mask = roundedClip?.mask ?? MacBoxBorder.suppress(CAShapeLayer())
     roundedClip = (mask, radius, border)
     fitRoundedClip(styleChanged: true)
   }
@@ -1223,6 +1230,7 @@ final class SceneScrollView: NSScrollView, MacAccessibilityLeaf {
     setScrollPolicy(nil)
     setNavigationInsets(primary: false, creditLimit: NSEdgeInsets())
     moveClip(to: .zero)
+    fill = (0, 0)
     applyRoundedClip(radius: 0, border: NSEdgeInsets())
   }
 }

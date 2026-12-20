@@ -17,8 +17,23 @@ enum V {
 fn parse_value(s: &str) -> (V, &str) {
     let s = s.trim_start();
     if let Some(rest) = s.strip_prefix('"') {
-        let end = rest.find('"').unwrap();
-        return (V::S(rest[..end].replace("\\t", "\t")), &rest[end + 1..]);
+        // Decode the JavaScript string before the recorder sees CSS escapes.
+        let mut value = String::new();
+        let mut chars = rest.chars();
+        loop {
+            value.push(match chars.next().expect("unclosed string") {
+                '"' => return (V::S(value), chars.as_str()),
+                '\\' => match chars.next().expect("missing escape") {
+                    't' => '\t',
+                    'n' => '\n',
+                    'r' => '\r',
+                    'f' => '\x0c',
+                    c @ ('\\' | '"') => c,
+                    c => panic!("unknown escape \\{c}"),
+                },
+                c => c,
+            });
+        }
     }
     if let Some(mut rest) = s.strip_prefix('[') {
         let mut items = Vec::new();

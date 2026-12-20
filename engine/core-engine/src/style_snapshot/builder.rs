@@ -21,6 +21,7 @@ pub(super) struct Builder<'a> {
     pub(super) next_id: ViewId,
     /// Dense table indexed by `(view_id - 1) as usize`.
     pub(super) sites: Vec<(NodesId, SharedFrames)>,
+    pub(super) owners: Vec<Rc<DevFrame>>,
     pub(super) tokens: HashMap<(ViewId, StyleId), SharedToken>,
     /// Sparse non-zero mode tuples (`view_tuple_at` defaults to 0).
     pub(super) tuples: HashMap<ViewId, u32>,
@@ -32,6 +33,7 @@ pub(super) struct Builder<'a> {
     templates: HashMap<(NodesId, u32), NodeTemplate>,
     frames: Vec<Rc<DevFrame>>,
     frames_cached: Option<SharedFrames>,
+    empty_frames: SharedFrames,
     slot_links: Vec<DevSlotLink>,
 }
 
@@ -88,6 +90,7 @@ impl<'a> Builder<'a> {
             ops: Vec::with_capacity(est * 3),
             next_id: 1,
             sites: Vec::with_capacity(est),
+            owners: Vec::new(),
             tokens: HashMap::new(),
             tuples: HashMap::new(),
             collections: HashMap::new(),
@@ -98,16 +101,13 @@ impl<'a> Builder<'a> {
             templates: HashMap::with_capacity(plan.nodes.len()),
             frames: Vec::new(),
             frames_cached: None,
+            empty_frames: Rc::from([]),
             slot_links: Vec::new(),
         }
     }
 
-    fn push_frame(&mut self, region: RegionsId, kind: FrameKind) {
-        self.frames.push(Rc::new(DevFrame {
-            region,
-            kind,
-            slots: HashMap::new(),
-        }));
+    fn push_frame(&mut self, kind: FrameKind) {
+        self.frames.push(Rc::new(DevFrame::new(kind)));
         self.frames_cached = None;
     }
 
@@ -117,6 +117,9 @@ impl<'a> Builder<'a> {
     }
 
     fn frames_snapshot(&mut self) -> SharedFrames {
+        if self.frames.is_empty() {
+            return Rc::clone(&self.empty_frames);
+        }
         Rc::clone(
             self.frames_cached
                 .get_or_insert_with(|| Rc::from(self.frames.as_slice())),
@@ -155,26 +158,19 @@ impl<'a> Builder<'a> {
                     let cid = ComponentUsesId(id);
                     let u = self.plan.component_use(cid);
                     let def = self.plan.component_def(u.def);
-                    let carrier = self.plan.arm(def.arm).region;
-                    let mut args = HashMap::with_capacity(u.args.len as usize);
-                    let mut values = HashMap::with_capacity(u.args.len as usize);
-                    for (prop, arg) in def.props.iter().zip(u.args.iter()) {
-                        let expr = self.plan.arg(arg).expr;
-                        args.insert(prop.0, expr);
-                        if let Ok(val) = self.eval.eval_in(self.plan, expr, &self.frames) {
-                            values.insert(prop.0, val);
-                        }
+                    let carrier_region = self.plan.arm(def.arm).region.0;
+                    let mut props = Vec::with_capacity(u.args.len as usize);
+                    for (arg_id, prop_id) in u.args.iter().zip(def.props.iter()) {
+                        let arg = self.plan.arg(arg_id);
+                        let val = self.eval.eval_in(self.plan, arg.expr, &self.frames).ok();
+                        props.push((prop_id.0, arg.expr, val));
                     }
                     let slot_arm = self.plan.use_frame(cid).and_then(|uf| uf.slot_arm);
                     let caller_frames = slot_arm.map(|_| self.frames.clone()).unwrap_or_default();
-                    self.push_frame(
-                        carrier,
-                        FrameKind::ComponentUse {
-                            site: cid,
-                            args,
-                            values,
-                        },
-                    );
+                    self.push_frame(FrameKind::ComponentUse {
+                        carrier_region,
+                        props: props.into_boxed_slice(),
+                    });
                     self.init_arm_slots(def.arm);
                     self.slot_links
                         .push((u.def, slot_arm, caller_frames, use_id));
@@ -218,31 +214,23 @@ impl<'a> Builder<'a> {
                     .and_then(Rc::get_mut)
                     .expect("initialize slots before sharing the new arm frame")
                     .slots
-                    .insert(sid.0, v);
+                    .push((sid.0, v));
             }
         }
+        // An arm can initialize state even when it emits no elements.
+        self.owners.push(Rc::clone(self.frames.last().unwrap()));
     }
 
-    fn push_row_frame(
-        &mut self,
-        region_id: RegionsId,
-        key_code: Code,
-        item: &Value,
-        index: usize,
-        occurrences: &mut HashMap<String, usize>,
-    ) {
-        self.push_frame(
-            region_id,
-            FrameKind::Row {
-                item: item.clone(),
-                index,
-                key: (key_code.len == 0)
-                    .then(|| index.to_string())
-                    .unwrap_or_default(),
-                key_value: Value::Number(index as f64),
-                ordinal: 0,
-            },
-        );
+    fn push_row_frame(&mut self, region_id: RegionsId, key_code: Code, item: &Value, index: usize) {
+        self.push_frame(FrameKind::Row {
+            region: region_id.0,
+            item: item.clone(),
+            index,
+            key: (key_code.len == 0)
+                .then(|| index.to_string())
+                .unwrap_or_default(),
+            key_value: Value::Number(index as f64),
+        });
         if key_code.len == 0 {
             return;
         }
@@ -258,19 +246,10 @@ impl<'a> Builder<'a> {
                 },
             );
         if let Some(DevFrame {
-            kind:
-                FrameKind::Row {
-                    key,
-                    key_value,
-                    ordinal,
-                    ..
-                },
+            kind: FrameKind::Row { key, key_value, .. },
             ..
         }) = self.frames.last_mut().and_then(Rc::get_mut)
         {
-            let count = occurrences.entry(next.0.clone()).or_default();
-            *ordinal = *count;
-            *count += 1;
             (*key, *key_value) = next;
         }
     }
@@ -297,7 +276,15 @@ impl<'a> Builder<'a> {
                 };
                 if let Some(arm) = r.arms.iter().nth(idx) {
                     self.active_regions.insert((region_id, idx, use_id));
-                    self.push_frame(region_id, FrameKind::Arm { arm: idx, bound });
+                    let region = region_id.0;
+                    self.push_frame(match bound {
+                        Some(value) => FrameKind::Bound {
+                            region,
+                            arm: idx,
+                            value,
+                        },
+                        None => FrameKind::When { region, arm: idx },
+                    });
                     self.init_arm_slots(arm);
                     self.collect_children_into(None, Some(arm), tuple, use_id, out);
                     self.pop_frame();
@@ -311,9 +298,8 @@ impl<'a> Builder<'a> {
                     self.active_regions.insert((region_id, 0, use_id));
                     out.reserve(items.len());
                 }
-                let mut occurrences = HashMap::new();
                 for (index, item) in items.iter().enumerate() {
-                    self.push_row_frame(region_id, r.key, item, index, &mut occurrences);
+                    self.push_row_frame(region_id, r.key, item, index);
                     self.init_arm_slots(arm);
                     self.collect_children_into(None, Some(arm), tuple, use_id, out);
                     self.pop_frame();
@@ -322,20 +308,20 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn build_template(&self, node_id: NodesId) -> NodeTemplate {
+    fn build_template(plan: &Plan, node_id: NodesId) -> NodeTemplate {
         let (mut static_style, mut has_style, mut dyn_p, mut dyn_s) = (None, false, false, false);
         let (mut static_tokens, mut static_props, mut dynamic_bindings) =
             (Vec::new(), Vec::new(), Vec::new());
-        for b_id in self.plan.node(node_id).bindings.iter() {
-            let b = self.plan.binding(b_id);
-            let Some(val) = eval_literal(self.plan, b.expr) else {
+        for b_id in plan.node(node_id).bindings.iter() {
+            let b = plan.binding(b_id);
+            let Some(val) = eval_literal(plan, b.expr) else {
                 dyn_p |= b.kind == BindingKind::Prop;
                 dyn_s |= b.kind == BindingKind::Style;
                 dynamic_bindings.push(b_id);
                 continue;
             };
             match b.kind {
-                BindingKind::Prop => match (!dyn_p).then(|| eval_prop(self.plan, b.id, &val)) {
+                BindingKind::Prop => match (!dyn_p).then(|| eval_prop(plan, b.id, &val)) {
                     Some(Ok(pair)) => static_props.push(pair),
                     _ => {
                         dyn_p = true;
@@ -352,7 +338,7 @@ impl<'a> Builder<'a> {
                         continue;
                     }
                     let patch = static_style.get_or_insert_with(|| Box::new(StyleProps::default()));
-                    match apply_style_binding(self.plan, &b, &val, patch) {
+                    match apply_style_binding(plan, &b, &val, patch) {
                         Ok(tok) => {
                             has_style = true;
                             if let Some(tok) = tok {
@@ -416,11 +402,11 @@ impl<'a> Builder<'a> {
             .as_ref()
             .map(exact_kernel_style::style::theme::bind);
 
-        if !self.templates.contains_key(&(node_id, tuple)) {
-            let tpl = self.build_template(node_id);
-            self.templates.insert((node_id, tuple), tpl);
-        }
-        let tpl = &self.templates[&(node_id, tuple)];
+        let plan = self.plan;
+        let tpl = self
+            .templates
+            .entry((node_id, tuple))
+            .or_insert_with(|| Self::build_template(plan, node_id));
         for &(prop, ref value) in &tpl.static_props {
             let value = value.clone();
             self.ops.push(Op::SetProp { id, prop, value });
@@ -541,9 +527,8 @@ impl<'a> Builder<'a> {
                 let cap = items.len().min(32);
                 rows.reserve(cap);
                 children.reserve(cap);
-                let mut occurrences = HashMap::new();
                 for (index, item) in items.iter().take(cap).enumerate() {
-                    self.push_row_frame(region_id, r.key, item, index, &mut occurrences);
+                    self.push_row_frame(region_id, r.key, item, index);
                     self.init_arm_slots(row_arm);
                     let before = children.len();
                     self.collect_children_into(None, Some(row_arm), tuple, use_id, children);

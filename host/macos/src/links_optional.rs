@@ -76,15 +76,7 @@ pub(crate) fn emit_optional_host_links(
             header.push_str("int32_t exact_worker_next_scroll_geometry(void *, size_t *, ExactContentOwnerId *, uint8_t *, ExactScrollMeasurement *);\nint32_t exact_worker_update_scroll_geometry(void *, uint64_t, ExactContentOwnerId, const ExactScrollMeasurement *);\n");
             swift.push_str("let nextMacScrollGeometry = exact_worker_next_scroll_geometry\nlet exact_session_update_scroll_geometry = exact_worker_update_scroll_geometry\n");
         } else {
-            swift.push_str(
-                r#"
-func nextMacScrollGeometry(_ session: UnsafeMutableRawPointer, _ cursor: inout Int,
-  _ id: inout ExactContentOwnerId, _ fields: inout UInt8, _ prior: inout ExactScrollMeasurement) -> Int32 {
-  fields = exact_session_next_scroll_geometry(session, &cursor, &id)
-  return fields == 0 ? 0 : 1
-}
-"#,
-            );
+            swift.push_str("let nextMacScrollGeometry = exact_session_next_scroll_sample\n");
         }
     }
     swift_link!(swift, geometry, "ScrollGeometry" => r#"
@@ -422,6 +414,7 @@ fn emit_host_init_and_window_links(selected: &SelectedPlan, swift: &mut String) 
         swift.push_str(&format!("@inline(__always) func workspaceKeyView(_ host: SessionView, _ id: UInt32) -> NSView? {{ {body} }}\n"));
         swift.push_str(
             r#"@inline(__always) func installMacDocumentCommands() {}
+@inline(__always) func trimMacWorkspaceCaches(_ host: SessionView) {}
 @inline(__always) func installMacWorkspace(_ window: ExactWindow, _ host: SessionView) {}
 @inline(__always) func syncMacWorkspace(_ host: SessionView, _ snapshot: Snapshot, _ whole: Bool, _ changed: Set<UInt32>, _ removed: [UInt32], _ revision: Revision) {}
 @inline(__always) func canCloseMacWorkspace(_ window: ExactWindow) -> Bool { true }
@@ -593,16 +586,13 @@ func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, 
       thin: node.flags & SceneFlag.scrollbarThin != 0)
   }
   scroll.snapAxis = macosHasSnap ? (snapshotSnapPortRow(snapshot, id)?.axes ?? 0) : 0
-  if let paint: ExactScenePaint = snapshot.row(id, .paint) {
-    let r = CGFloat(paint.top_left_x)
-    scroll.applyRoundedClip(
-      radius: r,
-      border: NSEdgeInsets(
-        top: CGFloat(paint.top), left: CGFloat(paint.left),
-        bottom: CGFloat(paint.bottom), right: CGFloat(paint.right)))
-  } else {
-    scroll.applyRoundedClip(radius: 0, border: NSEdgeInsets())
-  }
+  let paint = snapshot.row(id, .paint) ?? ExactScenePaint()
+  scroll.fill = (paint.background_light, paint.background_dark)
+  scroll.applyRoundedClip(
+    radius: CGFloat(paint.top_left_x),
+    border: NSEdgeInsets(
+      top: CGFloat(paint.top), left: CGFloat(paint.left),
+      bottom: CGFloat(paint.bottom), right: CGFloat(paint.right)))
   // A content-derived name could visit every mounted row on each scroll.
   let label: ExactSceneLabel? = snapshot.row(id, .label)
   scroll.syncAccessibility(label: label == nil ? "" : snapshot.name(id), identifier: testId ?? "", hidden: axHidden)
@@ -639,6 +629,7 @@ func appRowRecycleContainsOld(_ plan: MacRowRecyclePlan, _ id: UInt32) -> Bool {
         swift.push_str(
             r#"@inline(__always) func deferMacScrollText(_ view: NSView) -> Bool { false }
 @inline(__always) func macScrollIsLive(_ view: NSView) -> Bool { false }
+@inline(__always) func trimMacScrollReports(_ host: SessionView) -> Bool { true }
 @inline(__always) func revealMacKeyView(
   _ host: SessionView?, from origin: NSView? = nil, expecting field: NSView? = nil
 ) {}
@@ -999,7 +990,7 @@ func applyAppDialogCommands(_ host: SessionView, _ commands: [MacDialogCommand])
 }
 func isClosedAppDialog(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot) -> Bool {
   guard let row: ExactSceneDialog = snapshot.row(id, .dialog), row.commanded != 0 else { return false }
-  return (host.dialogHostStorage as? MacDialogHost)?.openDialogIds.contains(id) != true
+  return (host.dialogHostStorage as? MacDialogHost)?.isOpenDialog(id) != true
 }
 func handleAppDialogPress(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot, _ mouseValue: String = "") -> Bool {
   (host.dialogHostStorage as? MacDialogHost)?.handleInvokerOrPart(id, snapshot, mouseValue) ?? false
@@ -1058,6 +1049,7 @@ func snapshotDialogSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacDialogSpec? {
 @inline(__always) func requestCloseAppDialog(_ host: SessionView, _ dialogId: UInt32) {}
 @inline(__always) func requestCloseTopmostAppDialog(_ host: SessionView) {}
 @inline(__always) func isInsideOpenAppDialog(_ host: SessionView, _ nodeId: UInt32, _ snapshot: Snapshot) -> Bool { false }
+@inline(__always) func trimMacDialogCaches(_ host: SessionView) {}
 @inline(__always) func syncAppDialogs(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {}
 @inline(__always) func applyAppDialogCommands<T>(_ host: SessionView, _ commands: [T]) {}
 @inline(__always) func isClosedAppDialog(_ host: SessionView, _ id: UInt32, _ snapshot: Snapshot) -> Bool { false }
@@ -1277,6 +1269,7 @@ func isAppToolbarChromeNode(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
         selected.material && selected.native_hints && selected.field,
         "FieldMaterials" =>
         r#"struct MacFieldMaterials {
+  @inline(__always) func compact(floor: Int) {}
   @inline(__always) subscript(_ id: UInt32) -> NSView? { nil }
   @inline(__always) func place(_ field: NSView, _ node: ExactSceneNode, _ snapshot: Snapshot) {}
   @inline(__always) func remove(_ id: UInt32) {}
@@ -1291,6 +1284,7 @@ func isAppToolbarChromeNode(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
              @inline(__always) func macGlassContent(_ view: NSView) -> NSView? { nil }\n\
              @inline(__always) func macGlassOwner(_ view: NSView) -> UInt32? { nil }\n\
              struct MacMaterialCapture { mutating func prepare(_ view: NSView) {}\n func restore() {} }\n\
+             @inline(__always) func trimMacMaterialCaches(_ host: SessionView) {}\n\
              struct MacGlassBackdrops {}\n\
              extension SessionView { @inline(__always) func prepareDialogGlass(_ opening: UInt32? = nil) {} }\n\
              @inline(__always) func removeAppMaterialFromBox(_ box: SceneBoxView, savingFor host: SessionView? = nil) {}\n\

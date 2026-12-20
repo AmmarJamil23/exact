@@ -25,19 +25,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         Some(reader.get(id)?.properties)
     }
 
-    /// The retained strings of a published node, including absence, in field order.
-    #[doc(hidden)]
-    pub fn retained_strings(
-        &self,
-        node: u32,
-        fields: &[exact_core::scene_delta::StringProperty],
-    ) -> Result<Vec<Option<String>>, exact_core::CoreFault> {
-        let props = self
-            .properties(node)
-            .ok_or(exact_core::CoreFault::StaleSlot)?;
-        fields.iter().map(|&field| props.owned(field)).collect()
-    }
-
     /// The carried columns of the node a host numbers `node`: each property ordinal and
     /// its value written as the kernel's property value of that kind is.
     #[doc(hidden)]
@@ -329,7 +316,6 @@ pub(super) fn keyboard_event<'a>(
     chord: &'a str,
     native: Option<(&str, bool, bool)>,
 ) -> (&'a str, exact_plan::Value) {
-    use exact_plan::Value;
     let (mut shift, mut ctrl, mut alt, mut meta) = (false, false, false, false);
     let mut rest = chord;
     while let Some((name, key)) = rest.split_once('+').filter(|(_, key)| !key.is_empty()) {
@@ -345,9 +331,19 @@ pub(super) fn keyboard_event<'a>(
     if native.is_none() && rest == "Space" {
         rest = " ";
     }
-    let (code, repeat, is_composing) = native.unwrap_or_default();
-    let record = Value::record(vec![
-        Value::str(rest),
+    let record = keyboard_record(rest, [shift, ctrl, alt, meta], native.unwrap_or_default());
+    (rest, record)
+}
+
+#[cfg(any(exact_native, not(exact_core_no_std)))]
+pub(super) fn keyboard_record(
+    key: &str,
+    [shift, ctrl, alt, meta]: [bool; 4],
+    (code, repeat, is_composing): (&str, bool, bool),
+) -> exact_plan::Value {
+    use exact_plan::Value;
+    Value::record(vec![
+        Value::str(key),
         Value::Bool(shift),
         Value::Bool(ctrl),
         Value::Bool(alt),
@@ -355,8 +351,7 @@ pub(super) fn keyboard_event<'a>(
         Value::str(code),
         Value::Bool(repeat),
         Value::Bool(is_composing),
-    ]);
-    (rest, record)
+    ])
 }
 
 /// Parse the wire keyboard record (`chord[\ncode\nrepeat[\nisComposing]]`).
@@ -961,108 +956,6 @@ pub(super) fn keyframe_anim_row(
     Ok(Some((exact_scene::KeyframeAnim::new(node, flags), wire)))
 }
 
-/// Remove a single `(table, key)` entry from a `Sides` container.
-pub(super) fn remove_table_key(sides: &mut exact_scene::Sides, table: u32, key: u64) {
-    struct RemoveKey<'a>(&'a mut exact_scene::Sides, u32, u64);
-    impl exact_scene::Visit for RemoveKey<'_> {
-        fn side<R: exact_scene::Side>(&mut self) {
-            if R::TABLE as u32 == self.1 {
-                R::of_mut(self.0).remove(&self.2);
-            }
-        }
-    }
-    exact_scene::each_side(&mut RemoveKey(sides, table, key));
-}
-
-/// Merge every row of `src` into `dst`.
-pub(super) fn merge_sides(dst: &mut exact_scene::Sides, src: exact_scene::Sides) {
-    struct Merge<'a>(&'a mut exact_scene::Sides, exact_scene::Sides);
-    impl exact_scene::Visit for Merge<'_> {
-        fn side<R: exact_scene::Side>(&mut self) {
-            let rows = R::of_mut(&mut self.1);
-            if rows.is_empty() {
-                return;
-            }
-            let held = R::of_mut(self.0);
-            if held.is_empty() {
-                *held = core::mem::take(rows);
-            } else {
-                held.extend(core::mem::take(rows));
-            }
-        }
-    }
-    exact_scene::each_side(&mut Merge(dst, src));
-}
-
-/// Diff a single rebuilt node's side rows (`now`) against `held`, recording upserts in `rows`
-/// and removals in `removals`. Drain the scratch rows used by an in-place edit. Structural
-/// changes keep their rebuilt rows to install after validation. Count the tables compared.
-pub(super) fn diff_node_sides(
-    key: u64,
-    keep_order: bool,
-    held: &exact_scene::Sides,
-    now: &mut exact_scene::Sides,
-    drain: bool,
-    rows: &mut exact_scene::Sides,
-    removals: &mut Vec<exact_scene::Removal>,
-) -> u64 {
-    struct Changed<'a> {
-        key: u64,
-        keep_order: bool,
-        held: &'a exact_scene::Sides,
-        now: &'a mut exact_scene::Sides,
-        drain: bool,
-        rows: &'a mut exact_scene::Sides,
-        removals: &'a mut Vec<exact_scene::Removal>,
-        compared: u64,
-    }
-    impl exact_scene::Visit for Changed<'_> {
-        fn side<R: exact_scene::Side>(&mut self) {
-            if !R::BY_NODE {
-                return;
-            }
-            let (held_map, now_map) = (R::of(self.held), R::of_mut(self.now));
-            if held_map.is_empty() && now_map.is_empty() {
-                return;
-            }
-            if self.keep_order && R::TABLE == exact_scene::Table::PaintOrder {
-                if self.drain {
-                    now_map.remove(&self.key);
-                }
-                return;
-            }
-            self.compared += 1;
-            let held = held_map.get(&self.key);
-            let now = if self.drain {
-                now_map.remove(&self.key).map(alloc::borrow::Cow::Owned)
-            } else {
-                now_map.get(&self.key).map(alloc::borrow::Cow::Borrowed)
-            };
-            match (held, now) {
-                (_, Some(row)) if held != Some(row.as_ref()) => {
-                    R::of_mut(self.rows).insert(self.key, row.into_owned());
-                }
-                (Some(_), None) => self
-                    .removals
-                    .push(exact_scene::Removal::new(self.key, R::TABLE as u32)),
-                _ => {}
-            }
-        }
-    }
-    let mut diff = Changed {
-        key,
-        keep_order,
-        held,
-        now,
-        drain,
-        rows,
-        removals,
-        compared: 0,
-    };
-    exact_scene::each_side(&mut diff);
-    diff.compared
-}
-
 #[cfg(all(exact_native, exact_host_appkit))]
 pub(super) fn uses_pointer(uses: &exact_core_plan::Counts) -> bool {
     [
@@ -1317,41 +1210,6 @@ impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         });
         Some((site.declaration, key))
     }
-
-    /// Each node of `nodes` that a windowed list owns as a row holder or a gap, as the
-    /// core itself holds it: `(node, list, Ok(row))` for a holder and `(node, list, Err(gap))`
-    /// for a gap numbered from one. Generic, so no product compiles or links it.
-    #[doc(hidden)]
-    pub fn windowed_children(&self, nodes: &[u32]) -> Vec<(u32, u32, Result<String, usize>)> {
-        let Some(core) = self.session.as_ref().map(|s| s.core()) else {
-            return Vec::new();
-        };
-        let reader = core.reader();
-        nodes
-            .iter()
-            .filter_map(|&node| {
-                let id = self.view.numbers.id(node)?;
-                let (_, site) = self.view.sites.site(core, id)?;
-                if site.declaration != exact_core_plan::lists::VIEW {
-                    return None;
-                }
-                let parent = reader.get(id)?.layout?.parent?;
-                let list = self.view.numbers.held(parent)?;
-                let key = match core.repeated_row(id)?.key(0)? {
-                    exact_core::keyed::Scalar::Utf8(key) => key,
-                    _ => return None,
-                };
-                if let Some(row) = key.strip_prefix("row/") {
-                    Some((node, list, Ok(row.to_owned())))
-                } else if let Some(gap) = key.strip_prefix("gap/") {
-                    let ordinal = gap.parse::<usize>().ok()? + 1;
-                    Some((node, list, Err(ordinal)))
-                } else {
-                    None
-                }
-            })
-            .collect()
-    }
 }
 
 #[cfg(any(exact_canvas_images, not(exact_core_no_std)))]
@@ -1402,19 +1260,6 @@ pub(crate) fn progress_valued_state(
         .unwrap_or(1.);
     let fraction = value.unwrap_or(0.).clamp(0., max) / max;
     Ok(Some((f64::from(fraction * 1e6) + 0.5) as u32))
-}
-
-/// Remove every side row keyed by `node`, in each table the scene declares for this target.
-pub(super) fn remove_rows(sides: &mut exact_scene::Sides, node: u32) {
-    struct Remove<'s>(&'s mut exact_scene::Sides, u64);
-    impl exact_scene::Visit for Remove<'_> {
-        fn side<R: exact_scene::Side>(&mut self) {
-            if R::BY_NODE {
-                R::of_mut(self.0).remove(&self.1);
-            }
-        }
-    }
-    exact_scene::each_side(&mut Remove(sides, u64::from(node)));
 }
 
 #[cfg(all(test, exact_native))]
