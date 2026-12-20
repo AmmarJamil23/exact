@@ -1,8 +1,6 @@
-//! Records built in expressions (LLP 1035.005.000 D3, LLP 1249 D2):
-//! `Shape(field=expr, …)` names every field of a declared shape once, none
-//! defaulted, and postfix `base with { field: expr, … }` copies `base` with
-//! the named fields replaced. Lowering reads the same arguments
-//! (`contract-lower`'s `record` / `compile_record_update`).
+//! Record constructors and updates (LLP 1249 D2). After normalization fills
+//! declared defaults, a constructor must supply each field exactly once.
+//! A postfix update copies the fields it leaves out from its base.
 
 use super::{checks, err, infer, Scope, Shapes, Ty, TypeError};
 use contract_syntax::{Expr, Span};
@@ -112,7 +110,29 @@ pub(crate) struct RecordUpdateShapes {
     by_span: BTreeMap<Span, String>,
 }
 
+pub(crate) type Defaults = BTreeMap<String, BTreeMap<String, Expr>>;
+
+pub(crate) fn defaults(file: &contract_syntax::File) -> Option<Arc<Defaults>> {
+    let fields = &file.names.vnext()?.field_defaults;
+    if fields.is_empty() {
+        return None;
+    }
+    let mut table = Defaults::new();
+    for ((shape, field), literal) in fields {
+        table
+            .entry(shape.clone())
+            .or_default()
+            .insert(field.clone(), literal.clone());
+    }
+    Some(Arc::new(table))
+}
+
 impl Shapes {
+    /// Borrow the declared literal at each site that omits the field.
+    pub fn field_default(&self, shape: &str, name: &str) -> Option<&Expr> {
+        self.defaults.as_ref()?.get(shape)?.get(name)
+    }
+
     /// The nominal shape resolved for a `base with { ... }` expression at `span`.
     pub fn record_update_shape(&self, span: Span) -> Option<String> {
         self.record_updates
@@ -246,7 +266,11 @@ pub(crate) fn infer_fields(
         let missing: Vec<&str> = fields
             .iter()
             .enumerate()
-            .filter(|(i, (f, _))| Some(f.as_str()) != generated_key && !given[*i])
+            .filter(|(i, (f, _))| {
+                Some(f.as_str()) != generated_key
+                    && !given[*i]
+                    && shapes.field_default(shape, f).is_none()
+            })
             .map(|(_, (f, _))| f.as_str())
             .collect();
         if !missing.is_empty() {
@@ -257,7 +281,7 @@ pub(crate) fn infer_fields(
                 .join(", ");
             let message = if matches!(mode, Fields::Record) {
                 format!(
-                    "`{shape}(…)` names every field, and {} {} missing: a field is never defaulted; `base with {{ field: value }}` copies the rest from `base`",
+                    "{} {} missing from `{shape}(…)`. Supply fields with no declared default or use `base with {{ field: value }}` to copy the rest from `base`",
                     fields,
                     if missing.len() == 1 { "is" } else { "are" }
                 )
@@ -582,5 +606,59 @@ mod tests {
             err.message.contains("`f7`, `f50` are missing"),
             "missing fields must stay in declaration order: {err}"
         );
+    }
+
+    #[test]
+    fn record_defaults_respect_refinements_without_a_constructor() {
+        for field in ["number where 0..10 = 11", r#"string where !isEmpty = """#] {
+            let src =
+                format!("type Note = {{ n: {field} }}\ncomponent App:\n  view:\n    text \"ok\"\n");
+            let file = contract_syntax::parse(&src).unwrap();
+            let error = crate::check(&file, |_| false).err().expect(field);
+            assert_eq!(error.id, "type-refinement-violated");
+            assert_eq!(error.span.col, src.rfind("= ").unwrap() as u32 + 3);
+        }
+    }
+
+    #[test]
+    fn record_default_text_is_owned_once_when_rows_omit_it() {
+        let file = contract_syntax::parse(
+            r#"type Note = { body: string = "One draft shared by these rows" }
+data notes: Note[] = [Note(), Note()]
+"#,
+        )
+        .unwrap();
+        let mut pending = vec![
+            file.field_default("Note", "body").unwrap(),
+            file.data_decls()[0].inline_expr.as_ref().unwrap(),
+        ];
+        let mut strings = std::collections::BTreeSet::new();
+        while let Some(expr) = pending.pop() {
+            if let contract_syntax::Expr::Str(s, _) = expr {
+                strings.insert(s.as_ptr());
+            }
+            pending.extend(expr.operands());
+        }
+        assert_eq!(strings.len(), 1);
+    }
+
+    #[test]
+    fn record_defaults_reach_task_and_sequence_expressions() {
+        let file = contract_syntax::parse(
+            r#"type Cue = { id: string, on: bool = true, ms: number = 120 }
+component App:
+  state fired = false
+  action fire:
+    fired = true
+  task later when Cue(id="a").on key=Cue(id="b").id:
+    after(Cue(id="c").ms, fire)
+  sequence music when Cue(id="d", on=false).on key=Cue(id="e").id:
+    play([], bpm=Cue(id="f").ms)
+  view:
+    text "ok"
+"#,
+        )
+        .unwrap();
+        crate::check(&file, |_| false).unwrap();
     }
 }

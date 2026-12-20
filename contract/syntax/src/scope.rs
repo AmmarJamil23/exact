@@ -213,12 +213,13 @@ impl Scope {
 /// [`resolve_clock_timelines_in`](crate::clock::resolve_clock_timelines_in),
 /// which knows the bindings that shadow it.
 pub fn rescope(file: &mut File, scope: &Scope) -> Result<(), SyntaxError> {
-    walk(file, scope, None)
+    walk(file, Rewriter::new(scope, None))
 }
 
 fn collect(file: &mut File) -> Seen {
     let mut seen = Seen::default();
-    walk(file, &Scope::default(), Some(&mut seen)).expect("an empty scope refuses nothing");
+    walk(file, Rewriter::new(&Scope::default(), Some(&mut seen)))
+        .expect("an empty scope refuses nothing");
     seen
 }
 
@@ -269,8 +270,7 @@ struct Seen {
     sources: HashMap<String, Span>,
 }
 
-fn walk(file: &mut File, scope: &Scope, seen: Option<&mut Seen>) -> Result<(), SyntaxError> {
-    let mut r = Rewriter::new(scope, seen);
+fn walk(file: &mut File, mut r: Rewriter<'_>) -> R {
     let File {
         names,
         routes,
@@ -604,15 +604,12 @@ impl<'a> Rewriter<'a> {
             }
         }
         for q in sequences {
-            let options = q.options.iter_mut().map(|o| &mut o.1);
-            for e in q
-                .gate
-                .iter_mut()
-                .chain(q.key.iter_mut())
-                .chain([&mut q.tracks])
-                .chain(options)
-            {
+            for e in q.gate.iter_mut().chain(&mut q.key) {
                 self.expr(e)?;
+            }
+            self.expr(&mut q.tracks)?;
+            for (_, value, _) in &mut q.options {
+                self.expr(value)?;
             }
         }
         self.nodes(view)?;
@@ -646,32 +643,31 @@ impl<'a> Rewriter<'a> {
             self.scope
                 .rename(Kind::Component, &mut app.root, app.span)?;
         }
-        let vocabs = std::mem::take(&mut vn.enum_vocabs);
-        for (mut name, v) in vocabs {
+        for (mut name, v) in std::mem::take(&mut vn.enum_vocabs) {
             self.scope.rename(Kind::Call, &mut name, v.span)?;
             vn.enum_vocabs.insert(name, v);
         }
-        let defaults = std::mem::take(&mut vn.prop_defaults);
-        for ((mut comp, prop), mut expr) in defaults {
-            let sp = expr.span();
-            self.scope.rename(Kind::Component, &mut comp, sp)?;
-            self.expr(&mut expr)?;
-            vn.prop_defaults.insert((comp, prop), expr);
+        for (kind, defaults) in [
+            (Kind::Component, &mut vn.prop_defaults),
+            (Kind::Call, &mut vn.field_defaults),
+        ] {
+            for ((mut owner, field), mut expr) in std::mem::take(defaults) {
+                self.scope.rename(kind, &mut owner, expr.span())?;
+                self.expr(&mut expr)?;
+                defaults.insert((owner, field), expr);
+            }
         }
-        let frags = std::mem::take(&mut vn.fragments);
-        for ((mut comp, fname), frag) in frags {
+        for ((mut comp, fname), frag) in std::mem::take(&mut vn.fragments) {
             self.scope.rename(Kind::Component, &mut comp, frag.span)?;
             vn.fragments.insert((comp, fname), frag);
         }
-        let slots = std::mem::take(&mut vn.named_slots);
-        for (mut comp, list) in slots {
+        for (mut comp, list) in std::mem::take(&mut vn.named_slots) {
             if let Some(to) = self.scope.get(Kind::Component, &comp) {
                 comp = to.to_owned();
             }
             vn.named_slots.insert(comp, list);
         }
-        let chromes = std::mem::take(&mut vn.chrome);
-        for (mut comp, ch) in chromes {
+        for (mut comp, ch) in std::mem::take(&mut vn.chrome) {
             self.scope.rename(Kind::Component, &mut comp, ch.span)?;
             vn.chrome.insert(comp, ch);
         }

@@ -68,6 +68,8 @@ Unrelated hourly ledger repairs (`gpu/ring/tests/replay.test.mjs`, `web/tests/*`
 
 ### D2. Type Checking, Single Span-to-Shape Table, Refinements & Retirement (`contract/types/`)
 
+For the field defaults proposal, check the field type and any `where` constraint at the default literal, even when no constructor uses it. Accept a boolean, finite number or string literal matching the field type. Wrap a literal for an optional field once. All constructors, including those in tasks and sequences, use the plan’s value for an omitted field. An explicit `none` stays absent. Parsing rows that omit a text field keeps one copy of its literal. In a collection write, `add` still generates its key even if the shape declares a default for that field (`cargo test -p exact-engine-origin --test origin_arguments record_defaults`). A record update still copies untouched fields from the base. The `record_default` tests compare omitted and explicit values and check the diagnostic location.
+
 1. **Bottom-up Type Inference (`contract/types/src/records.rs`):**
    - `infer_record_update(base, fields, span, scope, shapes)`:
      - Infer `base_ty = infer(base, scope, shapes)?`.
