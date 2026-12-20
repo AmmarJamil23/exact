@@ -27,7 +27,9 @@ export function fetchReply(promise, call = currentContext()) {
   });
 }
 function fetchInCall(input, options) {
-  try { input = fetchTarget(input, options); } catch (error) { return Promise.reject(error); }
+  let path = {};
+  try { input = fetchTarget(input, options, path); } catch (error) { return Promise.reject(error); }
+  if (!Object.hasOwn(path, 'exactBodyFrom')) path = options;
   if (globalThis.__exactRender && !globalThis.__exactProduction) {
     const call = currentContext();
     if (call && call !== backgroundCall && !call.mutation) {
@@ -39,7 +41,7 @@ function fetchInCall(input, options) {
   if (STREAM_REFUSAL && options?.exactStream !== undefined) return Promise.reject(new TypeError(STREAM_REFUSAL));
   // Its `keepalive` and the body that goes with it, read once and checked now (admission.js `keepaliveOf`).
   let kept;
-  try { kept = fetchTarget.keepaliveOf(input, options); } catch (error) { return Promise.reject(error); }
+  try { kept = fetchTarget.keepaliveOf(input, options, path); } catch (error) { return Promise.reject(error); }
   if (options?.exactLongPoll !== undefined && options.exactStream === undefined)
     return Promise.reject(new TypeError('exactLongPoll asks again for an answer that keeps coming: give exactStream too'));
   const upload = options?.exactUploadProgress; // LLP 1016.000 D10
@@ -77,7 +79,7 @@ function fetchInCall(input, options) {
       protocols = socketProtocols(offered, options.exactStream !== undefined && /^wss?:/i.test(input instanceof Request ? input.url : String(input)));
     // A stream counts by its own rule (D5), never here.
     if (options?.exactStream !== undefined) return fetchNow(input, options, protocols, undefined, 0, kept);
-    if (options && !kept && !prefetch) file = fileOptions(input, options, kept);
+    if (options && !kept && !prefetch) file = fileOptions(input, options, kept, path.exactBodyFrom);
   } catch (e) { return Promise.reject(e); }
   // In a render a body from a file or to one is storage, refused there (ts-body-from.js): it is no work to count.
   if (globalThis.__exactRender && file) return fetchNow(input, file, protocols, undefined, 0, kept, true);
@@ -205,12 +207,10 @@ function captured(options, kept, streamInput) {
   return init;
 }
 const INHERITED = ['redirect', 'exactIndependentHttp', 'method', 'body', 'exactStream', 'signal', 'exactTimeout'];
-function fileOptions(input, options, kept) {
-  // A getter may advance to the next part. Use the same path to choose and send the request.
-  const { exactBodyFrom, exactBodyTo } = options;
-  if (exactBodyFrom === undefined && exactBodyTo === undefined) return;
+function fileOptions(input, options, kept, exactBodyFrom) {
+  const inherited = { exactBodyFrom, exactBodyTo: options.exactBodyTo };
+  if (exactBodyFrom === undefined && inherited.exactBodyTo === undefined) return;
   const own = ownWithout(options, ['exactBodyFrom', 'exactBodyTo', 'headers', 'keepalive', 'exactPreload', 'exactPrefetch']);
-  const inherited = { exactBodyFrom, exactBodyTo };
   snapshotHeaders(own, input, options.headers);
   // Fetch reads policy by name. Keep inherited bodies separate for the file checks above.
   for (const key of POLICY) if (!Object.hasOwn(own, key)) own[key] = options[key];
