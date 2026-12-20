@@ -582,9 +582,12 @@ export class ObjectStoreOrigin {
       const { response, bytes } = await this.request('GET', null, { query, cap: 16 << 20 });
       if (!response.ok) throw this.fail('LIST', rel, response, bytes);
       const xml = bytes.toString('utf8'), truncated = xmlOne(xml, 'IsTruncated');
-      // What a pruning pass does not list it may take for unnamed: a page that is not whole stops the walk.
-      if (!/<ListBucketResult[\s>]/.test(xml) || !['true', 'false'].includes(truncated)) throw new Error(`LIST ${this.spec}/${rel}: not a ListObjectsV2 page`);
-      for (const item of xmlAll(xml, 'Contents')) {
+      const items = xmlAll(xml, 'Contents'), count = xmlOne(xml, 'KeyCount');
+      // A missing manifest can make pruning delete a live blob. We list without a delimiter, so every key has an entry.
+      if (!/<ListBucketResult[\s>]/.test(xml) || !xml.trimEnd().endsWith('</ListBucketResult>') ||
+          !['true', 'false'].includes(truncated) || (count !== undefined && count !== String(items.length)))
+        throw new Error(`LIST ${this.spec}/${rel}: incomplete ListObjectsV2 page`);
+      for (const item of items) {
         const key = xmlOne(item, 'Key'), modified = Date.parse(xmlOne(item, 'LastModified') ?? '');
         if (!key?.startsWith(prefix) || !Number.isFinite(modified)) throw new Error(`LIST ${this.spec}/${rel}: an entry without its key or time`);
         found.push({ path: key.slice(this.prefix.length), modified, version: xmlOne(item, 'ETag') ?? null });
