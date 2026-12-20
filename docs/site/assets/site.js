@@ -73,6 +73,13 @@
     applyTheme(localStorage.getItem(`${STATE_PREFIX}theme`) ?? 'system');
   } catch {}
 
+  const landingEntrance = document.getElementById('landing');
+  landingEntrance?.addEventListener('focusin', () => {
+    for (const animation of landingEntrance.getAnimations({ subtree: true })) {
+      if (['landing-copy-reveal', 'landing-control-reveal'].includes(animation.animationName)) animation.finish();
+    }
+  }, { once: true });
+
   const landingTheme = document.getElementById('landing-theme');
   if (landingTheme) {
     const systemDark = matchMedia('(prefers-color-scheme: dark)');
