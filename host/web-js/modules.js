@@ -140,20 +140,20 @@ export function modules(rows, bound = {}, views = {}, events = {}) {
   // the web's restrictions laid over it (`targets.web`). An interface that is its own substitute takes a partial
   // preferred value, laid over the default (LLP 1133.009 D10 item 11), as does a `partial` source (LLP 1133.011 §9),
   // as the runner's `value_of`.
-  const restricted = row => row.sub.default && row.sub.targets?.web ? overlay(structuredClone(row.sub.default), row.sub.targets.web) : row.sub.default;
-  const preferredOver = row => {
-    const p = prefers(row), d = restricted(row);
-    const partial = row.sub.partial || (row.sub.implementation && d && typeof d === "object");
-    return partial && p && !errorCode(p) ? overlay(structuredClone(d ?? {}), p) : p;
-  };
+  const isRecord = v => v !== null && typeof v === "object" && !Array.isArray(v);
   const valueOf = row => {
     if (row.sub.index === "entries") return rc?.value(row);
     if (row.sub.listed) return wk.listed(row.sub.listed, row);
-    let v = preferred.has(row.key) ? preferredOver(row) : restricted(row);
+    const { default: base, targets } = row.sub;
+    let v = isRecord(base) && targets?.web !== undefined ? overlay(structuredClone(base), targets.web) : base;
+    if (preferred.has(row.key)) {
+      const p = prefers(row), partial = row.sub.partial || (row.sub.implementation && isRecord(v));
+      v = partial && p && !errorCode(p) ? overlay(structuredClone(v ?? {}), p) : p;
+    }
     if (errorCode(v)) return v;
     if (row.sub.web) v = { ...(v ?? {}), ...row.sub.web };
     // The browser keeps no presence secrets (LLP 1133.010 D15), whatever the preferred status says.
-    if (row.sub.facts && v && typeof v === "object" && !Array.isArray(v)) {
+    if (row.sub.facts && isRecord(v)) {
       v = structuredClone(v);
       for (const [field, fact] of Object.entries(row.sub.facts ?? {})) if (fact === "presence-secrets") v[field] = false;
     }
@@ -203,7 +203,7 @@ export function modules(rows, bound = {}, views = {}, events = {}) {
     // A name that is no request answers the permission's `whilePrompt` while the state is `prompt`, where it has one: an
     // error naming the request that asks (LLP 1133.013 D11), as in the runner
     const { whilePrompt } = p;
-    return whilePrompt && typeof whilePrompt === "object" && !Array.isArray(whilePrompt) ? { now: structuredClone(whilePrompt) } : null;
+    return isRecord(whilePrompt) ? { now: structuredClone(whilePrompt) } : null;
   };
   const decide = (row, send, args = {}) => {
     // A target's own restriction holds under the agent too (§6): the web has no precision request.

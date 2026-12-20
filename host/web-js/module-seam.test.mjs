@@ -413,19 +413,18 @@ test('a package without a web implementation honors source defaults and explicit
       modules({
         status: ['device.status', false, { default: { available: true, count: 0 }, targets: { web: { available: false } } }, { available: 'b', count: 'n' }],
         optional: ['device.optional', false, { default: null }, ['?', 's']],
+        absent: ['device.absent', false, { default: { available: true }, targets: { web: null } }, ['?', { available: 'b' }]],
         missing: ['device.missing', false, {}, ['?', 's']],
         refused: ['device.refused', false, { default: 'present', unsupported: ['web'] }, 's'],
       }, { device: async () => ({ implementation: null }) });
-      const read = source => exact.extensions.call({ extension: 'device', source, args: {} });
-      const answers = [];
-      for (const agent of [false, true]) {
+      const read = agent => {
         clock.agent = agent;
-        answers.push(await Promise.all(['status', 'optional', 'missing', 'refused'].map(read)));
-      }
-      return answers;
+        return Promise.all(['status', 'optional', 'absent', 'missing', 'refused'].map(source =>
+          exact.extensions.call({ extension: 'device', source, args: {} })));
+      };
+      return [await read(false), await read(true)];
     });
-    const refused = { error: 'NotSupportedError' };
-    const expected = [{ available: false, count: 0 }, null, refused, refused];
+    const refused = { error: 'NotSupportedError' }, expected = [{ available: false, count: 0 }, null, null, refused, refused];
     expect(result).toEqual([expected, expected]);
   } finally { await browser.close(); server.stop(true); }
 });
