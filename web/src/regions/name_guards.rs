@@ -80,13 +80,10 @@ pub(super) fn name_guards<'a>(plan: &'a Plan<'_>) -> &'a NameGuards {
                     .is_none_or(|arm| plan.children(None, Some(arm)) == (&[][..], &[][..]))
             });
             match quiet {
-                Some(name) => guards
-                    .quiet
-                    .entry((name.clone(), site))
-                    .or_default()
-                    .push(id),
-                None => guards.kept.entry(site).or_default().push(id),
+                Some(name) => guards.quiet.entry((name.clone(), site)).or_default(),
+                None => guards.kept.entry(site).or_default(),
             }
+            .push(id);
         }
         guards
     })
@@ -146,7 +143,8 @@ pub(super) fn direct_name_guard<'a>(
             term = rest;
         }
         match term {
-            [(LoadSlot | LoadDerive, _)] | [_, (Not, _)] => {}
+            [(LoadSlot | LoadDerive, _)] | [_, (Not | Field, _)] => {}
+            [_, (Field, _), (Not, _)] => {}
             [entry @ .., (Str, n), (Eq, _)] | [(Str, n), entry @ .., (Eq, _)]
                 if split && entry.len() == 1 && current(entry).is_some() =>
             {
