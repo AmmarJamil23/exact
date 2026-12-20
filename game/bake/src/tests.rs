@@ -797,8 +797,8 @@ fn render_shader_decl_bakes_verifies_and_refuses_invalid_inputs() {
         decl.layouts[0][0].attributes[0].location = LOCATION.replace(0);
         vec![decl]
     });
-    let result = capture_shaders(&spec, TargetKind::Vulkan);
-    let err = result.err().expect("bake accepted a missing vertex input");
+    let result = capture_shaders(&spec, TargetKind::Vulkan).map(drop);
+    let err = result.expect_err("bake accepted a missing vertex input");
     assert!(err.contains("no vertex entry"), "{err}");
 
     let valid_decl = declaration("test-render-decl", 7);
