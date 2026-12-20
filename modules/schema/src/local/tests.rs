@@ -885,3 +885,16 @@ fn seeded_provider_grant_typo_points_to_the_declaration() {
         assert!(error.contains(part), "{error}");
     }
 }
+
+#[test]
+fn provider_grants_cover_every_installed_module() {
+    let templates = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/local/install");
+    for entry in fs::read_dir(templates).unwrap() {
+        let path = entry.unwrap().path().join("module.contract");
+        if path.is_file() {
+            let source = fs::read_to_string(&path).unwrap();
+            parse::read(&source, "local/example")
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        }
+    }
+}

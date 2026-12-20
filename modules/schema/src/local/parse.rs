@@ -211,6 +211,7 @@ fn capability(name: &str) -> Result<GrantSpec, String> {
         "notifications.push",
         "signin.apple",
         "signin.google",
+        "storage.files",
         "webview.partition.admin",
         "webview.partition.attach",
     ];
