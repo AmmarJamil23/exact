@@ -365,22 +365,14 @@ pub(crate) fn is_provably_numeric_bracket(
     open_idx: usize,
     close_idx: usize,
 ) -> bool {
-    let slice = &tokens[(open_idx + 1)..close_idx];
-    let is_atom = |t: &Tok<'_>| matches!(t.kind, TokKind::Num | TokKind::Ident(_));
-    match slice {
-        [a] => matches!(a.kind, TokKind::Num),
-        [op, a] => matches!(op.kind, TokKind::Other('+' | '-' | '~')) && is_atom(a),
-        [a, op, b] => {
-            is_atom(a)
-                && matches!(op.kind, TokKind::Other('|' | '&'))
-                && matches!(b.kind, TokKind::Num)
-        }
-        [a, g1, g2, g3, b] => {
-            is_atom(a)
-                && matches!(g1.kind, TokKind::Other('>'))
-                && matches!(g2.kind, TokKind::Other('>'))
-                && matches!(g3.kind, TokKind::Other('>'))
-                && matches!(b.kind, TokKind::Num)
+    use TokKind::{Ident, Num, Other};
+    let atom = |t: &Tok<'_>| matches!(t.kind, Num | Ident(_));
+    match &tokens[open_idx + 1..close_idx] {
+        [a] => a.kind == Num,
+        [op, a] => matches!(op.kind, Other('+' | '-' | '~')) && atom(a),
+        [a, op, b] => atom(a) && matches!(op.kind, Other('|' | '&')) && b.kind == Num,
+        [a, x, y, z, b] => {
+            atom(a) && b.kind == Num && [x, y, z].iter().all(|t| t.kind == Other('>'))
         }
         _ => false,
     }
@@ -392,42 +384,19 @@ pub(crate) fn static_member_after<'a>(
     tokens: &'a [Tok<'a>],
     i: usize,
 ) -> Option<(Cow<'a, str>, usize, usize)> {
-    match tokens.get(i + 1).map(|t| &t.kind) {
-        Some(TokKind::Dot) => match tokens.get(i + 2) {
-            Some(Tok {
-                kind: TokKind::Ident(m),
-                end,
-                ..
-            }) => Some((Cow::Borrowed(m.as_ref()), i + 3, *end)),
-            _ => None,
-        },
-        Some(TokKind::OptDot) => match tokens.get(i + 2) {
-            Some(Tok {
-                kind: TokKind::Ident(m),
-                end,
-                ..
-            }) => Some((Cow::Borrowed(m.as_ref()), i + 3, *end)),
-            Some(Tok {
-                kind: TokKind::LBracket,
-                ..
-            }) => {
-                let (eval, close) = inspect_bracket_key(tokens, i + 2)?;
-                let ConstStrEval::Value(key) = eval else {
-                    return None;
-                };
-                Some((key, close + 1, tokens[close].end))
-            }
-            _ => None,
-        },
-        Some(TokKind::LBracket) => {
-            let (eval, close) = inspect_bracket_key(tokens, i + 1)?;
-            let ConstStrEval::Value(key) = eval else {
-                return None;
-            };
-            Some((key, close + 1, tokens[close].end))
+    let member = tokens.get(i + 2)?;
+    let open = match (&tokens[i + 1].kind, &member.kind) {
+        (TokKind::Dot | TokKind::OptDot, TokKind::Ident(name)) => {
+            return Some((Cow::Borrowed(name), i + 3, member.end))
         }
-        _ => None,
-    }
+        (TokKind::OptDot, TokKind::LBracket) => i + 2,
+        (TokKind::LBracket, _) => i + 1,
+        _ => return None,
+    };
+    let (ConstStrEval::Value(key), close) = inspect_bracket_key(tokens, open)? else {
+        return None;
+    };
+    Some((key, close + 1, tokens[close].end))
 }
 
 /// Whether `LBrace` at `tokens[i]` starts an object literal rather than a statement/function/class block.

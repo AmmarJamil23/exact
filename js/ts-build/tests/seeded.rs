@@ -112,24 +112,25 @@ fn seeded_unmapped_code_between_dependency_lines_stays_strict() {
 fn seeded_generated_helper_diagnostic() {
     let helper =
         "var __export = (target, all) => {\n  for (var name in all) target.add(all[name]);\n};\n";
-    let inputs = ["app.ts"];
+    let inputs = ["app.ts", "node_modules/pkg/index.js"];
     let admit = |source| {
         let map = simple_sourcemap(&inputs, &[source; 3]);
         admit_bundle_with_origins(helper, &map, &inputs, Default::default()).unwrap_err()
     };
     let err = admit(None);
     assert!(err.location.is_none());
-    assert!(!err.message.contains("Map.get"), "{err}");
-    assert!(
-        err.message
-            .contains("generated helper `__export` at bundle line 2"),
-        "{err}"
-    );
-    let authored = admit(Some(0));
-    assert!(
-        authored.message.contains("in app at app.ts:1:1"),
-        "{authored}"
-    );
+    assert!(err
+        .message
+        .contains("generated helper `__export` at bundle line 2"));
+    let dep = admit(Some(1));
+    assert!(dep.message.contains("node_modules/pkg/index.js:1:1"));
+    for refusal in [err, dep] {
+        assert!(refusal.message.contains("entry point"), "{refusal}");
+        assert!(!refusal.message.contains("Map.get"), "{refusal}");
+    }
+    let app = admit(Some(0));
+    assert!(app.message.contains("in app at app.ts:1:1"), "{app}");
+    assert!(app.message.contains("nonnegative integer reads"), "{app}");
 }
 
 #[test]
