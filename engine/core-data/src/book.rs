@@ -735,7 +735,12 @@ impl<
         reads: &dyn Fn(usize) -> Option<RootReads<'a>>,
     ) -> Result<Box<dyn Any>, CoreFault> {
         let bits = match mutations {
-            Some(m) => *m.prepared.downcast().map_err(|_| CoreFault::InvalidPlan)?,
+            Some(m) => {
+                let mut changes: Box<MutationChanges<F>> =
+                    m.prepared.downcast().map_err(|_| CoreFault::InvalidPlan)?;
+                changes.refresh = m.refresh;
+                *changes
+            }
             None => MutationChanges::default(),
         };
         Ok(Box::new(Data::prepare(

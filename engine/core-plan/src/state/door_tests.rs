@@ -642,6 +642,49 @@ component App:
 }
 
 #[test]
+fn repeated_refreshes_retire_each_intermediate_request() {
+    let p = contract::compile(
+        r#"source store(q: string) -> number:
+  url "https://door.example/save"
+  header "X-Title" "{q}"
+
+component App:
+  state keys = [1, 2]
+  resource feed = read() as shape number
+  resource parts = part(id) for id in keys as shape number
+  mutation first as shape number refreshes feed, parts
+  mutation second as shape number refreshes feed, parts
+  action save:
+    send first = store("a\nb")
+    send second = store("c\nd")
+  view:
+    text feed.toString()
+"#,
+    )
+    .unwrap();
+    let mut s = boot(&p);
+    let initial = s.take_calls();
+    assert_eq!(initial.len(), 3);
+
+    // Each invalid header ends its send before the next writer starts.
+    s.action(ActionsId(0), &[]).unwrap();
+    assert!(s.take_http().is_empty());
+    let calls = s.take_calls();
+    assert_eq!(calls.len(), 2 * initial.len());
+    for (old, [first, last]) in initial.iter().zip(calls.as_chunks::<2>().0) {
+        for issued in [first, last] {
+            assert!(issued.call.forced);
+            assert_eq!(issued.call.target, old.call.target);
+            assert_eq!(issued.call.args, old.call.args);
+        }
+        for cap in [old.capability, first.capability] {
+            assert!(matches!(s.work_state(cap), TicketState::Cancelled));
+        }
+        assert!(matches!(s.work_state(last.capability), TicketState::Live));
+    }
+}
+
+#[test]
 fn installing_the_first_ticket_and_sample_allocates_nothing() {
     use exact_core_data::{Call, Question, Work, READS};
     let plan = contract::compile(
