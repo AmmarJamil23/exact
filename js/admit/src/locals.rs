@@ -252,27 +252,22 @@ fn preserves_number(parent: AstKind<'_>) -> bool {
     }
 }
 
-// A direct statement in a function body initializes the binding for later
-// statements. A loop inside a branch can only establish it within the loop.
+// A var initializer dominates later statements only in its own block.
 fn initialized_until(semantic: &Semantic<'_>, declaration: NodeId) -> Option<u32> {
     let nodes = semantic.nodes();
-    let statement = nodes.parent_id(declaration);
-    match nodes.kind(statement) {
+    let block_end = |id| match nodes.parent_kind(id) {
         AstKind::FunctionBody(body) => Some(body.span.end),
-        AstKind::ForStatement(stmt) => {
-            let Some(ForStatementInit::VariableDeclaration(init)) = &stmt.init else {
-                return None;
-            };
-            if init.node_id.get() != declaration {
-                return None;
-            }
-            Some(match nodes.parent_kind(statement) {
-                AstKind::FunctionBody(body) => body.span.end,
-                _ => stmt.span.end,
-            })
-        }
+        AstKind::BlockStatement(block) => Some(block.span.end),
         _ => None,
-    }
+    };
+    let AstKind::ForStatement(stmt) = nodes.parent_kind(declaration) else {
+        return block_end(declaration);
+    };
+    let ForStatementInit::VariableDeclaration(init) = stmt.init.as_ref()? else {
+        return None;
+    };
+    (init.node_id.get() == declaration)
+        .then(|| block_end(nodes.parent_id(declaration)).unwrap_or(stmt.span.end))
 }
 
 fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
