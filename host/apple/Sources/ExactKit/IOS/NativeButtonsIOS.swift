@@ -227,17 +227,9 @@ package final class NativeButtonIOS: UIButton {
     var written: Written?
     /// Its authored active properties in motion (NativeButtonState.swift).
     var activeMotion = ActiveMotion()
-    /// Its natural size, kept for what it was measured with: UIKit lays the
-    /// configuration out again for each ask, and every batch asks.
-    private var measured: (written: Written?, traits: [AnyHashable], size: CGSize)?
     package var naturalSize: CGSize {
-        let t = traitCollection
-        let traits: [AnyHashable] = [t.preferredContentSizeCategory, t.legibilityWeight.rawValue, t.displayScale]
-        if let measured, measured.written == written, measured.traits == traits { return measured.size }
-        let s = intrinsicContentSize
-        let size = CGSize(width: ceil(s.width), height: ceil(s.height))
-        measured = (written, traits, size)
-        return size
+        let size = intrinsicContentSize
+        return CGSize(width: ceil(size.width), height: ceil(size.height))
     }
     /// Whether it draws glass: a glass row on iOS 26 and later.
     var isGlass = false
