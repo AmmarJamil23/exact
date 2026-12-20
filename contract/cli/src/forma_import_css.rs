@@ -441,45 +441,41 @@ fn scope_hint() -> String {
     )
 }
 
-/// Whether a block's context applies in the dark scheme only (`true`) or in
-/// both, with its selector's specificity (`:root`, a pseudo-class, over
-/// `html`, a type), or why it is neither. A block the import reads has one
-/// or more preludes `:root` or `html` and any others the dark query, nested
-/// in either order (`:root { @media (prefers-color-scheme: dark) { … } }`,
-/// CSS Nesting's form, as well as the query around the rule).
+/// Allow spaces around punctuation, never inside a keyword.
+fn dark_query(rule: &str) -> bool {
+    let Some((at, query)) = rule.strip_suffix(')').and_then(|s| s.split_once('(')) else {
+        return false;
+    };
+    at.trim_ascii_end() == "@media"
+        && query.split_once(':').is_some_and(|(name, value)| {
+            name.trim_ascii() == "prefers-color-scheme" && value.trim_ascii() == "dark"
+        })
+}
+
+/// The root and dark query can nest in either order. A pseudo-class
+/// outranks a type selector.
 fn scope(context: &[String]) -> Result<(bool, u8), String> {
-    let squash = |s: &str| {
-        s.split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_ascii_lowercase()
-    };
-    // `html` is the root of an HTML page, as `:root` is.
-    let root = |s: &str| match squash(s).as_str() {
-        ":root" => Some(2),
-        "html" => Some(1),
-        _ => None,
-    };
-    let dark = |s: &str| {
-        matches!(
-            squash(s).as_str(),
-            "@media (prefers-color-scheme: dark)" | "@media (prefers-color-scheme:dark)"
-        )
-    };
-    let roots: Vec<u8> = context.iter().filter_map(|c| root(c)).collect();
-    let darks = context.iter().filter(|c| dark(c)).count();
-    let specificity = roots.iter().copied().max();
-    specificity
-        .filter(|_| roots.len() + darks == context.len())
-        .map(|s| (darks > 0, s))
-        .ok_or_else(|| {
+    let refused = || {
         let shown = context.join(" { ") + &" }".repeat(context.len().saturating_sub(1));
         let switched = context.iter().any(|c| c.contains('.') || c.contains('['));
         match switched {
             true => format!("`{shown}` is a scope the page switches: in Forma that is an app axis, which the design declares (`axes`, docs/recipes/forma.md)"),
             false => format!("`{shown}` is neither block the import reads: `:root` (or `html`), and `:root` inside `@media (prefers-color-scheme: dark)`"),
         }
-    })
+    };
+    let mut dark = false;
+    let mut specificity = 0;
+    for selector in context {
+        match selector.to_ascii_lowercase().as_str() {
+            ":root" => specificity = 2,
+            "html" => specificity = specificity.max(1),
+            rule if dark_query(rule) => dark = true,
+            _ => return Err(refused()),
+        }
+    }
+    (specificity > 0)
+        .then_some((dark, specificity))
+        .ok_or_else(refused)
 }
 
 /// A custom property's value as a token's: on one line, and one whole
@@ -603,6 +599,7 @@ mod tests {
             "@layer base { :root { --bg: white; } }\n",
             "@theme { --color-rose: red; }\n",
             "@variant dark { --bg: black; }\n",
+            "@media(prefers-color-scheme:d ark) { :root { --bg: black; } }",
             "@media (min-width: 600px) { :root { --bg: black; } }\n",
             ":root { --radius: 8px; }\nbutton.compact { --radius: 2px; }\n",
             "@media (prefers-color-scheme: dark) { --bg: black; }\n",
@@ -614,6 +611,8 @@ mod tests {
 
         for css in [
             ":root { --bg: white; }\n@media (prefers-color-scheme: dark) { :root { --bg: black; } }\n",
+            ":root { --bg: white; @media(prefers-color-scheme:dark) { --bg: black; } }",
+            "@media( prefers-color-scheme : dark ) { :root { --bg: black; } }",
             ":root { --bg: white; @media (prefers-color-scheme: dark) { --bg: black; } }\n",
             ":root { --bg: white; }\n.dark { color: red; }\n",
             ":root { --1x: 4px; --brand: hsl(var(--h) 50% 40%); }\n",
