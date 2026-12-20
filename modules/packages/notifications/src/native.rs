@@ -12,7 +12,7 @@ use exact_module_door::lease::{Admission, HostCoordinatorRegistry, LeaseId, Wait
 use exact_module_door::{CallOrigin, DoorError, ModuleDoor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Outcome of calling an operation through `ModuleDoor` without discarding queued admissions.
 #[derive(Clone, Debug, PartialEq)]
@@ -211,7 +211,7 @@ pub struct NativeNotificationsHost {
     core: NotificationCenterCore,
     scheduled: BTreeMap<String, LocalReminder>,
     routed_taps: Vec<NotificationActionEvent>,
-    queued: BTreeMap<u64, (String, BTreeMap<String, Json>)>,
+    queued: BTreeSet<u64>,
     resumed: Vec<(u64, Result<Json, DoorError>)>,
 }
 
@@ -231,7 +231,7 @@ impl NativeNotificationsHost {
             core: NotificationCenterCore::default(),
             scheduled: BTreeMap::new(),
             routed_taps: Vec::new(),
-            queued: BTreeMap::new(),
+            queued: BTreeSet::new(),
             resumed: Vec::new(),
         }
     }
@@ -370,8 +370,7 @@ impl NativeNotificationsHost {
             coords, PACKAGE_ID, operation, &args, owner, origin, false, true, false, None, None,
         )?;
         if let Admission::Queued(waiter) = admission {
-            self.queued
-                .insert(ctx.request_id, (operation.to_string(), args));
+            self.queued.insert(ctx.request_id);
             return Ok(DoorCallOutcome::Queued {
                 request_id: ctx.request_id,
                 waiter,
@@ -396,26 +395,34 @@ impl NativeNotificationsHost {
         let mut elsewhere = Vec::new();
         let mut pending: VecDeque<(u64, LeaseId)> = woken.into();
         while let Some((request_id, lease)) = pending.pop_front() {
-            let Some((operation, args)) = self.queued.remove(&request_id) else {
-                if door.holds_grant(request_id, lease) {
-                    elsewhere.push((request_id, lease));
-                }
+            let Some(call) = door.pending_call(request_id) else {
+                self.queued.remove(&request_id);
                 continue;
             };
-            let outcome = if self.destroyed {
+            if call.lease != Some(lease) {
+                continue;
+            }
+            if !self.queued.remove(&request_id) {
+                elsewhere.push((request_id, lease));
+                continue;
+            }
+            if call.context.generation != door.generation {
+                pending.extend(door.cancel_call(coords, request_id));
+                self.resumed
+                    .push((request_id, Err(DoorError::Cancelled { request_id })));
+                continue;
+            }
+            let outcome = if self.is_destroyed() {
                 Err(DoorError::SessionDestroyed {
                     session_id: self.session_id,
                 })
             } else {
-                self.run_operation(&operation, &args)
+                self.run_operation(&call.operation, &call.args)
             };
-            match door.deliver_reply(coords, request_id, &settled_reply(&outcome)) {
-                Ok(more) => {
-                    pending.extend(more);
-                    self.resumed.push((request_id, outcome));
-                }
-                Err(err) => self.resumed.push((request_id, Err(err))),
-            }
+            let (reply, more) =
+                door.deliver_reply_waking(coords, request_id, &settled_reply(&outcome));
+            pending.extend(more);
+            self.resumed.push((request_id, reply.and(outcome)));
         }
         elsewhere
     }
@@ -434,7 +441,7 @@ impl NativeNotificationsHost {
         coords: &mut HostCoordinatorRegistry,
         request_id: u64,
     ) -> Option<Woken> {
-        self.queued.remove(&request_id)?;
+        self.queued.take(&request_id)?;
         let woken = door.cancel_call(coords, request_id);
         Some(self.drain_woken(door, coords, woken))
     }
@@ -448,7 +455,7 @@ impl NativeNotificationsHost {
         coords: &mut HostCoordinatorRegistry,
     ) -> Woken {
         let mut woken = Vec::new();
-        for request_id in std::mem::take(&mut self.queued).into_keys() {
+        for request_id in std::mem::take(&mut self.queued) {
             woken.extend(door.cancel_call(coords, request_id));
         }
         self.destroy();
