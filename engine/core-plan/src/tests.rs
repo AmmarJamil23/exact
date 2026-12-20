@@ -654,7 +654,8 @@ component App:
         }
         let mut expected = positive.clone();
         let apple = matches!(host, AdmissionHost::UIKit | AdmissionHost::AppKit);
-        if host == AdmissionHost::AndroidCanvas && cfg!(any(not(exact_core_product), exact_vectors))
+        if (apple || host == AdmissionHost::AndroidCanvas)
+            && cfg!(any(not(exact_core_product), exact_vectors))
         {
             assert!(matches!(lookup("style.transform"), Some(Lower::Metadata)));
         } else {
@@ -1235,34 +1236,41 @@ fn check_screen_column(prop: crate::vocab::PropId, available: bool) {
 
 #[cfg(any(not(exact_core_product), exact_vectors))]
 #[test]
-fn android_bakes_only_literal_transforms_inside_an_svg() {
+fn vector_hosts_admit_literal_transforms_only_on_svg_groups_and_shapes() {
     let plan = contract::compile(
         r#"component App:
   state matrix = "scale(2)"
   view:
     svg width=24 height=24 transform="scale(2)":
-      g transform="scale(2)":
-        path transform="skewX(20)" d="M0 0L4 4"
+      g transform="scale(2) rotate(45 12 12)":
+        path transform="skewX(20) matrix(1 0 0 -1 0 24)" d="M0 0L4 4"
         rect width=2 height=2 transform=matrix
 "#,
     )
     .unwrap();
-    for controls in [0, CONTROLS] {
-        let mut sites = Vec::new();
-        let mut links = DYNAMIC;
-        links.property_mask |= controls;
-        let report = links
-            .admit_on(AdmissionHost::AndroidCanvas, &plan, |site, key| {
-                if let (AdmissionSite::NodeBinding(node, _), "value.style.transform") = (site, key)
-                {
-                    sites.push(node.0);
-                }
-            })
-            .unwrap();
-        assert_eq!(report.used["style.transform"], 4);
-        assert!(!report.missing.contains_key("style.transform"));
-        assert_eq!(report.missing["value.style.transform"], 2);
-        assert_eq!(sites, [0, 3]);
+    for host in [
+        AdmissionHost::UIKit,
+        AdmissionHost::AppKit,
+        AdmissionHost::AndroidCanvas,
+    ] {
+        for controls in [0, CONTROLS] {
+            let mut sites = Vec::new();
+            let mut links = DYNAMIC;
+            links.property_mask |= controls;
+            let report = links
+                .admit_on(host, &plan, |site, key| {
+                    if let (AdmissionSite::NodeBinding(node, _), "value.style.transform") =
+                        (site, key)
+                    {
+                        sites.push(node.0);
+                    }
+                })
+                .unwrap();
+            assert_eq!(report.used["style.transform"], 4);
+            assert!(!report.missing.contains_key("style.transform"));
+            assert_eq!(report.missing["value.style.transform"], 2);
+            assert_eq!(sites, [0, 3]);
+        }
     }
 }
 
