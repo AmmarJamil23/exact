@@ -600,7 +600,7 @@ final class SessionView: UIView {
         refreshChromeTitles(nil)
       }
     #endif
-    refreshButtonMetrics(self)
+    refreshButtonMetrics(self, previous)
     refreshRowRasterTraits(self)
   }
   override func layoutSubviews() {
@@ -978,7 +978,7 @@ private func closeAuthHost(_: some UIView) {}
 private func closeRowRasterHost(_: some UIView) {}
 private func buttonOpening(_: some UIView, _ open: Bool) -> Bool { open }
 private func prepareButtonMetrics(_: some UIView, _: UnsafeMutableRawPointer, _: Bool) throws {}
-private func refreshButtonMetrics(_: some UIView) {}
+private func refreshButtonMetrics(_: some UIView, _: UITraitCollection?) {}
 private func refreshRowRasterTraits(_: some UIView) {}
 private func attachWorkerHost(_: some UIView, _: UnsafeMutableRawPointer) {}
 private func closeWorkerHost(_: some UIView) {}

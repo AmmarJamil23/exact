@@ -1204,6 +1204,7 @@ fn reorder_reads_applied_credit_only_with_scroll_padding() {
             .emit(&mut out);
             let active = scroll && viewport && padding && (snap || (gestures && handle));
             assert_eq!(out.contains("struct SnapAreas {"), snap);
+            assert!(!out.contains("func pagesByWidth("));
             assert_eq!(out.contains("typealias SnapScrollBase = "), snap);
             assert_eq!(out.contains("func reorderCredit("), gestures || snap);
             assert_eq!(out.contains("scrollInsets.applied["), active);
