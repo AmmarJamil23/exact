@@ -371,6 +371,13 @@ test "a missed press cannot reuse an earlier header":
   tap "save"
   tap "title"
   expect fetch "https://example.org/items" has header "Authorization"
+test "the second press needs Save to remain mounted":
+  tap "save"
+  expect fetch "https://example.org/items" has header "Content-Type"
+  tap "save" expect refusal
+  tap "unreachable"
+test "a missing field cannot refuse an edit":
+  type "absent" "Tea" expect refusal
 "#,
     )
     .unwrap();
@@ -381,7 +388,7 @@ test "a missed press cannot reuse an earlier header":
     }
     let rows = tested["result"]["tests"].as_array().unwrap_or_else(|| panic!("{tested}"));
     let props = verified["result"]["properties"].as_array().unwrap_or_else(|| panic!("{verified}"));
-    assert_eq!((rows.len(), props.len()), (7, 7));
+    assert_eq!((rows.len(), props.len()), (9, 9));
     assert_eq!(rows[6]["unknown"], "press title did not run its input handler");
     assert_eq!(props[6]["obligation"], rows[6]["unknown"]);
     assert_eq!(rows[6]["inputs"], serde_json::json!(["open /", "press save", "press title"]));
@@ -395,6 +402,8 @@ test "a missed press cannot reuse an earlier header":
         (3, r#"last fetch "https://example.org/" missing header "Content-Type""#),
         (4, r#"no matching fetch "https://example.org/" method POST"#),
         (5, r#"no node has test ID "save""#),
+        (7, r#"the Contract test found no control "save""#),
+        (8, r#"the Contract test found no field "absent""#),
     ] {
         assert_eq!(rows[i]["failures"], serde_json::json!([reason]));
         assert_eq!(props[i]["verdict"], "false");

@@ -9,6 +9,7 @@ use exact_engine_api::{Answered, Event, Question, TestClock, Verdict, Viewport, 
 use exact_origin_state::time::WallTime;
 use exact_plan::{Plan, SlotsId, Value};
 use exact_plan_observe::{decode, encode, PERSIST_LIMIT};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -391,11 +392,11 @@ fn run_case<T>(
     Ok((value, warnings))
 }
 
-fn authored_test_ids(app: &Path) -> Vec<String> {
+fn authored_test_ids(app: &Path) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
     let Ok(sources) = crate::authored::Sources::read(app) else {
-        return Vec::new();
+        return ids;
     };
-    let mut ids = std::collections::BTreeSet::new();
     for (_, _, text) in sources.contracts() {
         let Some(parsed) = text.and_then(|text| contract_syntax::parse(text).ok()) else {
             continue;
@@ -406,14 +407,14 @@ fn authored_test_ids(app: &Path) -> Vec<String> {
             }
         }
     }
-    ids.into_iter().collect()
+    ids
 }
 
-fn did_you_mean(target: &str, known: &[String]) -> String {
-    if let Some(id) = known
-        .iter()
-        .find(|id| *id != target && id.eq_ignore_ascii_case(target))
-    {
+fn did_you_mean(target: &str, known: &BTreeSet<String>) -> String {
+    if known.contains(target) {
+        return String::new();
+    }
+    if let Some(id) = known.iter().find(|id| id.eq_ignore_ascii_case(target)) {
         return format!(" (did you mean {id:?}?)");
     }
     let lower = target.to_ascii_lowercase();
@@ -424,7 +425,7 @@ fn did_you_mean(target: &str, known: &[String]) -> String {
             let d = contract_syntax::edit_distance(&lower, &id.to_ascii_lowercase());
             (d <= limit).then_some((d, id))
         })
-        .min_by_key(|(d, _)| *d)
+        .min()
         .map(|(_, id)| format!(" (did you mean {id:?}?)"))
         .unwrap_or_default()
 }
@@ -815,27 +816,10 @@ fn run_lines(
                 }
             }
             _ => {
-                let target = match step {
-                    Step::Pick { target, .. }
-                    | Step::Tap { target, .. }
-                    | Step::TapRefusal { target, .. }
-                    | Step::Clipboard { target, .. }
-                    | Step::Key { target, .. }
-                    | Step::Type { target, .. }
-                    | Step::TypeRefusal { target, .. } => Some(target.as_str()),
-                    _ => None,
-                };
-                if has_request_assertions && (target.is_some() || matches!(step, Step::Back { .. }))
+                let hint = |target: &str| did_you_mean(target, &known_ids);
+                if let Some(why) =
+                    drive(client, step, Some(fixtures), hint, has_request_assertions)?
                 {
-                    let _ = take_requests(client)?;
-                }
-                let mismatch = drive(client, step, Some(fixtures)).map_err(|err| match target {
-                    Some(t) if err.contains("found no ") => {
-                        format!("{err}{}", did_you_mean(t, &known_ids))
-                    }
-                    _ => err,
-                })?;
-                if let Some(why) = mismatch {
                     assertions.push(why);
                     break;
                 }
@@ -866,15 +850,17 @@ fn find(client: &Client, target: &str) -> Result<Option<u32>, String> {
     }
 }
 
-/// The control a press names by its accessible name, where no node has that test ID: the
-/// one pressable control so named. With several, the press would have to choose among them.
-fn named(client: &Client, target: &str) -> Result<u32, String> {
+/// A test ID takes precedence over a unique accessible name.
+fn press_target(client: &Client, target: &str) -> Result<Option<u32>, String> {
+    if let Some(id) = find(client, target)? {
+        return Ok(Some(id));
+    }
     let Answer::Named(read) = call(client, Op::Named(target.into()))? else {
         return Err(format!("could not read the controls named {target:?}"));
     };
     match read?.as_slice() {
-        [] => Err(format!("the Contract test found no control {target:?}")),
-        [node] => Ok(*node),
+        [] => Ok(None),
+        [node] => Ok(Some(*node)),
         several => Err(format!(
             "the Contract test found {} controls named {target:?}; give the one to press a testId",
             several.len()
@@ -976,14 +962,27 @@ pub(crate) fn photo<'a>(root: &Path, path: &'a str) -> Option<(&'a str, &'static
 
 /// The steps shared by the authored test runner and the verifier's replays.
 pub fn run_step(client: &Client, step: &Step) -> Result<(), String> {
-    drive(client, step, None)?.map_or(Ok(()), Err)
+    drive(client, step, None, |_| String::new(), false)?.map_or(Ok(()), Err)
 }
 
 /// A failed expectation ends the script with an observation the verifier can replay.
-fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<Option<String>, String> {
+fn drive(
+    client: &Client,
+    step: &Step,
+    fixtures: Option<&Path>,
+    hint: impl Fn(&str) -> String,
+    checks_requests: bool,
+) -> Result<Option<String>, String> {
     let done = |()| None;
-    let require = |target: &str, kind: &str| {
-        find(client, target)?.ok_or_else(|| format!("the Contract test found no {kind} {target:?}"))
+    let absent = |target: &str, kind: &str| {
+        let help = hint(target);
+        format!("the Contract test found no {kind} {target:?}{help}")
+    };
+    let require =
+        |target: &str, kind: &str| find(client, target)?.ok_or_else(|| absent(target, kind));
+    let missing = |target: &str, kind: &str| match step {
+        Step::TapRefusal { .. } | Step::TypeRefusal { .. } => Ok(Some(absent(target, kind))),
+        _ => Err(absent(target, kind)),
     };
     let event = match step {
         Step::Pick { target, paths, .. } => {
@@ -1027,12 +1026,13 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<Option
             ..
         } if modifiers.is_empty() && matches!(form, TapForm::Contextmenu | TapForm::Press) => {
             if *form == TapForm::Contextmenu {
-                let node = require(target, "context target")?;
+                let Some(node) = find(client, target)? else {
+                    return missing(target, "context target");
+                };
                 Event::ContextMenu { node }
             } else {
-                let node = match find(client, target)? {
-                    Some(node) => node,
-                    None => named(client, target)?,
+                let Some(node) = press_target(client, target)? else {
+                    return missing(target, "control");
                 };
                 Event::Press { node }
             }
@@ -1058,7 +1058,9 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<Option
             append,
             ..
         } => {
-            let node = require(target, "field")?;
+            let Some(node) = find(client, target)? else {
+                return missing(target, "field");
+            };
             let text = if *append {
                 let current = read_text(client, node, target)?;
                 format!("{current}{text}")
@@ -1092,6 +1094,10 @@ fn drive(client: &Client, step: &Step, fixtures: Option<&Path>) -> Result<Option
         Step::BeforeData { .. } => return Ok(None),
         _ => return Err(format!("the hostless test cannot run {}", step.kind())),
     };
+    // Start a fresh request batch only when dispatching an input.
+    if checks_requests && !matches!(event, Event::KeyboardHeight { .. }) {
+        take_requests(client)?;
+    }
     let refused = || format!("the Contract test's {} was refused", step.kind());
     match (step, call(client, Op::Input(event))?) {
         (Step::TapRefusal { .. } | Step::TypeRefusal { .. }, verdict) => {
