@@ -41,7 +41,8 @@ where
             }
             let id = reader.resolve(node)?;
             let pressable = scene.item(node)?.node.flags & exact_scene::flag::PRESSABLE != 0
-                || session.handler(id, EventKind::Press).is_some();
+                || session.handler(id, EventKind::Press).is_some()
+                || reader.get(id)?.properties.has_href();
             (pressable && self.shown_mount(&reader, &shown, id).is_some()).then_some(node)
         });
         Ok(named.collect())

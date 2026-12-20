@@ -1,21 +1,17 @@
 use super::*;
 
-/// A control an authored test presses by its label and checks by state.
-const OPENED: &str = r#"component App:
-  state opened = false
-  action open:
-    opened = true
-  view:
-    button "View" press=open aria-label="Open Photo" testId="photo-1"
-"#;
-
-/// One control with a label that differs from its text and its test ID.
-const PHOTO: &str = r#"component App:
+const PHOTO: &str = r#"routes nav:
+  home "/"
+component App:
   state log = ""
   action open:
     log = log + "open "
+  action follow(path: string):
+    log = log + path
   view:
-    button "View" press=open aria-label="Open Photo" testId="photo-1"
+    main navigationKey=`${top(nav).id}` navigate=follow:
+      button "View" press=open aria-label="Open Photo" testId="photo-1"
+      text "View" href=(log == "" ? "" : "/photo") aria-label="Original" testId="full"
 "#;
 
 /// Controls named by their text alone, written on the button and as its child.
@@ -188,12 +184,14 @@ fn a_tap_presses_the_control_its_label_names() {
 #[test]
 fn a_tap_by_label_passes_an_authored_test() {
     let dir = Dir::fresh().unwrap();
-    std::fs::write(dir.0.join("app.contract"), OPENED).unwrap();
-    std::fs::write(
-        dir.0.join("app.test.contract"),
-        "test \"press by accessible name\"\n  tap \"Open Photo\"\n  expect state opened == true\n",
-    )
-    .unwrap();
+    std::fs::write(dir.0.join("app.contract"), PHOTO).unwrap();
+    let steps = r#"test "press by accessible name"
+  tap "Open Photo"
+  expect name "full" == "Original"
+  tap "Original"
+  expect state log == "open /photo"
+"#;
+    std::fs::write(dir.0.join("app.test.contract"), steps).unwrap();
     let outcome = exact_test(&dir.0, "app.test.contract");
     assert!(outcome.findings.is_empty(), "{:?}", outcome.findings);
     assert_eq!(outcome.text, "1 tests, 0 failed");
