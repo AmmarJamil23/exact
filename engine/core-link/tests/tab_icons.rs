@@ -20,7 +20,8 @@ component App
         ("assets/icons/home.png", true),
         ("assets/icons/home.jpg", false),
         ("assets/../home.png", false),
-        ("https://example.org/home.png", false),
+        ("https://example.org/home.png", true),
+        ("http://example.org/home.png", false),
     ] {
         let plan = contract::compile(&source.replace("symbol:house", icon)).unwrap();
         assert_eq!(

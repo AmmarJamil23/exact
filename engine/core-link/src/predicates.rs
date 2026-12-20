@@ -79,6 +79,7 @@ pub fn plan_uses_native_tab_bar(p: &Plan) -> bool {
                                 let src = p.str(exact_plan::StrId(s));
                                 src.starts_with("symbol:")
                                     || exact_core_plan::native_tables::bundled_tab_icon(src)
+                                    || exact_core_plan::native_tables::remote_tab_icon(src)
                             }
                             None => true,
                         }

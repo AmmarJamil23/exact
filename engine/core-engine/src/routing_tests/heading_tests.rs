@@ -187,3 +187,36 @@ component App:
         }
     }
 }
+
+/// A tab whose image is an https source publishes it as the tab icon, so the host can load
+/// it through the session's image pipeline.
+#[test]
+fn a_tab_publishes_a_remote_image_as_its_icon() {
+    let plan = contract::compile(
+        r#"routes nav:
+  tab chats "/"
+  tab profile "/profile"
+component App:
+  action pick(name: string):
+    nav = select(nav, name)
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back" width="100%" height="100%":
+      column flex=1 navigationKey=`${top(nav).id}` navigationBar="auto":
+        text "body"
+      row role="tablist" height=56:
+        button role="tab" aria-selected=(nav.tab == "chats") press=pick("chats") flex=1:
+          image "symbol:home" width=22 height=22
+          text "Chats"
+        button role="tab" aria-selected=(nav.tab == "profile") press=pick("profile") flex=1 testId="profile":
+          image "https://example.org/a.png" width=22 height=22 border-radius=11
+          text "Profile"
+"#,
+    )
+    .unwrap();
+    let mut h = crate::failure_tests::Host::new(&plan);
+    h.engine.open("/").unwrap();
+    h.apply(&Op::Present);
+    let tab = h.node("profile");
+    let spec = &h.scene.row::<exact_scene::TabBarItem>(tab).unwrap().1;
+    assert_eq!(spec, "7:Profile25:https://example.org/a.png0:");
+}

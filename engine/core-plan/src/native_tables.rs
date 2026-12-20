@@ -37,6 +37,14 @@ pub fn bundled_tab_icon(src: &str) -> bool {
         && !src.split('/').any(|part| matches!(part, "" | "." | ".."))
 }
 
+/// A tab icon the host loads through the session's image pipeline. Plain `http:` stays
+/// out, as App Transport Security refuses it for other images.
+pub fn remote_tab_icon(src: &str) -> bool {
+    src.get(..8)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+        && src.len() > 8
+}
+
 /// Native fields accept a password or a keyboard from the scene table.
 /// Live type changes use the field hint reader's fallback (LLP 1246.000).
 pub fn unsupported_field_type<'a>(p: &'a Plan, b: &BindingsRow) -> Option<&'a str> {
