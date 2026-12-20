@@ -516,6 +516,38 @@ component Clock
     r.advance_timed(3_000.0);
     assert_eq!((text(&r, "a"), text(&r, "b")), ("3".into(), "30".into()));
 
+    let scheduled = src
+        .replace(
+            "  view\n    column",
+            "  state speed = 5
+  action accelerate
+    speed = 10
+  view
+    let half = speed
+    let step = half + half
+    column",
+        )
+        .replace("step=10", "step=step")
+        .replace("refresh mount", "refresh when step > 0 key=step")
+        .replace("every(1000", "after(step * 100");
+    let mut r = boot(&scheduled);
+    r.advance_timed(500.0);
+    r.act("accelerate", vec![]).unwrap();
+    assert_eq!(r.timer_due_ms(), Some(2_500.0));
+    r.advance_timed(2_500.0);
+    assert_eq!((text(&r, "a"), text(&r, "b")), ("1".into(), "20".into()));
+
+    let mut chain = String::from("let v0 = speed");
+    for i in 1..=100 {
+        chain.push_str(&format!("\n    let v{i} = v{} + 1", i - 1));
+    }
+    chain.push_str("\n    let half = v100");
+    let deep = scheduled.replace("let half = speed", &chain);
+    assert_eq!(
+        contract::compile(&deep).unwrap_err().id,
+        "syntax-expression-depth"
+    );
+
     let armed = src.replace(
         "      Clock(id=\"b\", step=10)",
         "      if true:\n        Clock(id=\"b\", step=10)",

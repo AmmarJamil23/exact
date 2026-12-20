@@ -168,7 +168,10 @@ pub(super) fn lift(
         let mut continuation = |(a, at): &(String, crate::Span), failed: bool| {
             let kind = if failed { "failedWrapper" } else { "then" };
             let wrapper = || lifted(&format!("@{kind}:{}", m.name), n);
-            (callback(a, *at, subst, wrapper, failed, &mut wrappers), *at)
+            (
+                callback(a, *at, subst, wrapper, failed, &mut wrappers, Expr::clone),
+                *at,
+            )
         };
         ctx.extra_mutations.push(MutationDecl {
             name: owned[&m.name].clone(),
@@ -190,6 +193,7 @@ fn callback(
     wrapper: impl FnOnce() -> String,
     failed: bool,
     wrappers: &mut Vec<Action>,
+    capture: impl FnMut(&Expr) -> Expr,
 ) -> String {
     let Some(Expr::Call(f, held, _)) = subst.get(action) else {
         return action.to_owned();
@@ -198,7 +202,7 @@ fn callback(
         return f.clone();
     }
     let name = wrapper();
-    let mut args = held.clone();
+    let mut args: Vec<_> = held.iter().map(capture).collect();
     let mut params = Vec::new();
     if failed {
         params.push(Param {
@@ -226,6 +230,39 @@ fn callback(
     name
 }
 
+/// A timer runs outside the view. Bind each local it reads once, including
+/// those read by another local. The view still shares its own bindings.
+fn capture(mut body: Expr, ctx: &mut Ctx<'_>) -> Expr {
+    use subst::SubstitutionValue;
+    if ctx.view_lets.is_empty() {
+        return body;
+    }
+    let mut free = BTreeSet::new();
+    body.free_names(&mut free);
+    let mut captured = false;
+    for (name, value) in ctx.view_lets.iter().rev() {
+        if free.remove(name) {
+            captured = true;
+            value.free_names(&mut free);
+            body = Expr::Let {
+                name: name.clone(),
+                value: Box::new(value.clone()),
+                span: body.span(),
+                body: Box::new(body),
+            };
+        }
+    }
+    if captured && !body.fits_depth(crate::parser::MAX_TREE_DEPTH) {
+        ctx.refuse(
+            "syntax-expression-depth",
+            "this timer expression is too deep after binding view locals. Move the calculation to a parent derive.",
+            body.span(),
+        );
+        return Expr::None(body.span());
+    }
+    body
+}
+
 pub(super) fn lift_tasks(
     c: &Component,
     n: u32,
@@ -250,17 +287,27 @@ pub(super) fn lift_tasks(
     for t in &c.tasks {
         let (delay, action, at) = &t.timer;
         let wrapper = || lifted(&format!("@task:{}", t.name), n);
-        let action = callback(action, *at, child.map(), wrapper, false, &mut wrappers);
-        ctx.extra_tasks.push(crate::ast::Task {
+        let action = callback(
+            action,
+            *at,
+            child.map(),
+            wrapper,
+            false,
+            &mut wrappers,
+            |e| capture(e.clone(), ctx),
+        );
+        let mut resolve = |e: &Expr| capture(subst_expr(e, child), ctx);
+        let task = crate::ast::Task {
             name: lifted(&t.name, n),
             kind: t.kind,
-            gate: t.gate.as_ref().map(|g| subst_expr(g, child)),
-            key: t.key.as_ref().map(|k| subst_expr(k, child)),
-            timer: (subst_expr(delay, child), action, *at),
+            gate: t.gate.as_ref().map(&mut resolve),
+            key: t.key.as_ref().map(&mut resolve),
+            timer: (resolve(delay), action, *at),
             // Scheduling options are literals. A prop named `idle` cannot bind `wait=idle`.
             options: t.options.clone(),
             span: t.span,
-        });
+        };
+        ctx.extra_tasks.push(task);
     }
     Some(wrappers)
 }

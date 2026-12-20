@@ -357,6 +357,10 @@ type OperandsMut<'a> = (
 );
 
 impl Expr {
+    pub(crate) fn fits_depth(&self, remaining: usize) -> bool {
+        remaining > 0 && self.operands().all(|e| e.fits_depth(remaining - 1))
+    }
+
     /// The expressions directly under this one, in source order.
     pub fn operands(&self) -> impl Iterator<Item = &Expr> {
         self.scoped_operands().map(|(e, _)| e)

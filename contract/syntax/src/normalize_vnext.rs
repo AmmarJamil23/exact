@@ -674,9 +674,6 @@ fn ensure_media_resource(file: &mut File, needed: &[(&str, &str)]) {
 
 /// Each later guard falls back to the value selected by preceding rows.
 fn fold_media_rows(attrs: &mut Vec<Attr>, rows: Vec<Attr>) -> Result<(), SyntaxError> {
-    fn fits(value: &Expr, remaining: usize) -> bool {
-        remaining > 0 && value.operands().all(|e| fits(e, remaining - 1))
-    }
     for mut row in rows {
         if row.name.starts_with(WIDTH_PREFIX) {
             row.name.drain(..WIDTH_PREFIX.len());
@@ -691,7 +688,7 @@ fn fold_media_rows(attrs: &mut Vec<Attr>, rows: Vec<Attr>) -> Result<(), SyntaxE
         } else {
             attrs.push_mut(row)
         };
-        if !fits(&folded.value, crate::parser::MAX_TREE_DEPTH) {
+        if !folded.value.fits_depth(crate::parser::MAX_TREE_DEPTH) {
             return Err(SyntaxError {
                 id: "syntax-expression-depth",
                 message: format!(
