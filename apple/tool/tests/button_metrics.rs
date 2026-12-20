@@ -1,25 +1,15 @@
 #![cfg(target_os = "macos")]
 
-use exact_apple_tool::simulator::{simctl, Simulator};
-use std::path::Path;
-use std::process::Command;
+use exact_apple_tool::simulator::Simulator;
+
+#[path = "support/window_probe.rs"]
+mod window_probe;
 
 #[test]
 #[ignore = "requires an iOS 26 simulator and an Apple build slot"]
 fn button_metrics_match_independent_controls_before_mount() {
-    let apple = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let tmp = tempfile::tempdir().unwrap();
-    let binary = tmp.path().join("ButtonProbe");
-    let sdk = Command::new("xcrun")
-        .args(["--sdk", "iphonesimulator", "--show-sdk-path"])
-        .output()
-        .unwrap();
-    assert!(sdk.status.success());
-    let arch = if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x86_64"
-    };
+    let apple = exact_apple_tool::root().join("apple");
     // Count platform calls in the probe only. No instrumentation enters the host.
     let metrics = std::fs::read_to_string(apple.join("glass/ButtonMetrics.swift")).unwrap();
     let instrumented = tmp.path().join("ButtonMetrics.swift");
@@ -30,33 +20,6 @@ fn button_metrics_match_independent_controls_before_mount() {
         metrics.replace(create, &format!("Probe.didCapture()\n    {create}")),
     )
     .unwrap();
-    let compiled = Command::new("xcrun")
-        .args([
-            "--sdk",
-            "iphonesimulator",
-            "swiftc",
-            "-parse-as-library",
-            "-swift-version",
-            "5",
-            "-sdk",
-            String::from_utf8(sdk.stdout).unwrap().trim(),
-            "-target",
-            &format!("{arch}-apple-ios26.0-simulator"),
-        ])
-        .arg(apple.join("glass/ButtonConfiguration.swift"))
-        .arg(apple.join("glass/ButtonEnvironment.swift"))
-        .arg(apple.join("tool/tests/buttons/Startup.swift"))
-        .arg(instrumented)
-        .arg(apple.join("tool/tests/buttons/Probe.swift"))
-        .arg("-o")
-        .arg(&binary)
-        .output()
-        .unwrap();
-    assert!(
-        compiled.status.success(),
-        "{}",
-        String::from_utf8_lossy(&compiled.stderr)
-    );
     let owned;
     let id = match std::env::var("EXACT_TEST_BOOTED_SIMULATOR") {
         Ok(id) => id,
@@ -65,9 +28,19 @@ fn button_metrics_match_independent_controls_before_mount() {
             owned.id.clone()
         }
     };
-    let result = simctl(&["spawn", &id, binary.to_str().unwrap()]).unwrap();
-    println!("{result}");
-    assert!(result.contains("BUTTON_METRICS_PASSED 7938"), "{result}");
+    window_probe::check(
+        tmp.path(),
+        &id,
+        "26.0",
+        &[
+            "glass/ButtonConfiguration.swift",
+            "glass/ButtonEnvironment.swift",
+            "tool/tests/buttons/Startup.swift",
+            instrumented.to_str().unwrap(),
+            "tool/tests/buttons/Probe.swift",
+        ],
+        "BUTTON_METRICS_PASSED 7938",
+    );
 }
 
 #[test]

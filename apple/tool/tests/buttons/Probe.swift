@@ -1,16 +1,16 @@
 import UIKit
 
-@main @MainActor
+@MainActor
 struct Probe {
-  private final class Counter { var value = 0 }
-  private static let captures = Counter()
+  let owner: UIViewController
+  private static var captures = 0
   static func didCapture() {
     precondition(Thread.isMainThread)
-    captures.value += 1
+    Self.captures += 1
   }
 
   // Do not share the production configuration factory with the oracle.
-  static func reference(_ face: ButtonFace) -> UIButton.Configuration {
+  func reference(_ face: ButtonFace) -> UIButton.Configuration {
     var config: UIButton.Configuration
     switch face.style {
     case 1: config = .plain()
@@ -34,7 +34,7 @@ struct Probe {
 
   typealias Answer = (size: CGSize, baseline: CGFloat)
 
-  static func worker(
+  func worker(
     _ snapshot: ButtonSnapshot, _ face: ButtonFace, _ text: String,
     _ symbol: CGSize, _ width: CGFloat
   ) async -> Answer {
@@ -47,7 +47,7 @@ struct Probe {
     }
   }
 
-  static func main() async {
+  func run() async {
     let toggle = UIButton(type: .system)
     toggle.setTitle("Indicators automatic", for: .normal)
     var face = UIButton.Configuration.bordered()
@@ -65,7 +65,8 @@ struct Probe {
     precondition(toggle.titleLabel?.text == "Indicators fixed", "stale title after a tap")
 
     checkButtonStartup()
-    let scale = UIScreen.main.scale
+    let container = owner.view!
+    let scale = container.traitCollection.displayScale
     let faces = Set(
       [UInt32(1), 6, 8, 9, 10, 11, 12].flatMap { style in
         [UInt32(1), 2, 3].map { ButtonFace(style: style, size: $0) }
@@ -79,26 +80,22 @@ struct Probe {
       ("שלום", false), ("á", false), ("a\u{0301}", false), ("Save العربية", true),
       ("Save العربية", false), ("こんにちは世界のみなさん今日は", false), ("Add a little", false),
     ]
-    let container = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 900))
     var checks = 0
     var failures = 0
     var fontSizes: [CGFloat] = []
     var maxError: CGFloat = 0
     for category in [UIContentSizeCategory.large, .accessibilityExtraLarge] {
       container.traitOverrides.preferredContentSizeCategory = category
-      let traits = UITraitCollection(traitsFrom: [
-        UITraitCollection(displayScale: scale),
-        UITraitCollection(preferredContentSizeCategory: category),
-      ])
-      let symbol = UIImage(
-        systemName: "star.fill",
-        withConfiguration: UIImage.SymbolConfiguration(
-          font: UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)))!
-      let before = captures.value
+      container.updateTraitsIfNeeded()
+      let traits = container.traitCollection
+      let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
+      let symbolFont = UIImage.SymbolConfiguration(font: body)
+      let symbol = UIImage(systemName: "star.fill", withConfiguration: symbolFont)!
+      let before = Self.captures
       let parts = captions.flatMap { $0.0.components(separatedBy: " ") }.filter { !$0.isEmpty }
       let titles = Dictionary(uniqueKeysWithValues: faces.map { ($0, parts) })
       let snapshot = ButtonSnapshot(faces: titles, traits: traits, symbols: ["star": symbol])!
-      precondition(captures.value == before + faces.count)
+      precondition(Self.captures == before + faces.count)
       precondition(
         ButtonSnapshot(faces: [ButtonFace(style: 4, size: 2): []], traits: traits) == nil)
       precondition(
@@ -112,11 +109,20 @@ struct Probe {
           precondition(minimum.size.width <= natural.size.width + 1 / scale)
           for width: CGFloat in [70, 80, 88.5, 89, 89.5, 112, 115, 148, 320] {
             let first = await worker(snapshot, face, text, dimensions, width)
-            let identity = "\(category.rawValue) \(face) \(text) image=\(image) width=\(width)"
+            func check(_ part: String, _ actual: CGFloat, _ wanted: CGFloat) {
+              let error = abs(actual - wanted) * scale
+              precondition(error.isFinite)
+              maxError = max(maxError, error)
+              if error <= 1.000001 { return }
+              if failures < 8 {
+                print(
+                  "\(category.rawValue) \(face) \(text) image=\(image) width=\(width)"
+                    + " \(part) \(actual) vs \(wanted)")
+              }
+              failures += 1
+            }
             let oracle = UIButton(type: .system)
-            oracle.traitOverrides.preferredContentSizeCategory = category
             var config = reference(face)
-            let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
             config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
               incoming in
               var out = incoming
@@ -125,84 +131,55 @@ struct Probe {
             }
             config.title = text.isEmpty ? nil : text
             config.image = image ? symbol : nil
-            config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(font: body)
+            config.preferredSymbolConfigurationForImage = symbolFont
             oracle.configuration = config
+            container.addSubview(oracle)
             let unconstrained = oracle.sizeThatFits(CGSize(width: 4096, height: 4096))
-            let naturalError =
-              scale
-              * max(
-                abs(unconstrained.width - natural.size.width),
-                abs(unconstrained.height - natural.size.height))
-            maxError = max(maxError, naturalError)
-            if naturalError > 1.000001 {
-              print("NATURAL \(identity) \(natural) vs \(unconstrained)")
-              failures += 1
-            }
+            check("natural width", natural.size.width, unconstrained.width)
+            check("natural height", natural.size.height, unconstrained.height)
             let fit = oracle.sizeThatFits(CGSize(width: width, height: 4096))
             let expected = CGRect(x: 0, y: 0, width: min(width, fit.width), height: fit.height)
             oracle.frame = expected
-            container.addSubview(oracle)
             oracle.layoutIfNeeded()
-            var baseline = expected.height
-            if !text.isEmpty {
-              let label = oracle.titleLabel!
-              let font = label.font!
-              let firstLine = label.convert(CGPoint.zero, to: oracle).y
-              baseline = firstLine + font.ascender
-              if category == .accessibilityExtraLarge, face == ButtonFace(style: 1, size: 1),
-                width == 320, text == "Done" || text == "العربية"
-              {
-                print(
-                  "\(text) body=\(body.pointSize) face=\(fit.height) label=\(label.bounds.height) baseline=\(baseline)"
-                )
-              }
-              if face == ButtonFace(style: 1, size: 2) && text == "Go" && width == 320 {
-                fontSizes.append(font.pointSize)
-              }
+            func baseline(_ button: UIButton) -> CGFloat {
+              if text.isEmpty { return button.bounds.height }
+              let label = button.titleLabel!
+              return label.convert(CGPoint.zero, to: button).y + label.font.ascender
+            }
+            if face == ButtonFace(style: 1, size: 2) && text == "Go" && width == 320 {
+              fontSizes.append(oracle.titleLabel!.font.pointSize)
             }
             let mounted = UIButton(type: .system)
-            mounted.traitOverrides.preferredContentSizeCategory = category
             var visible = buttonConfiguration(style: face.style, size: face.size, traits: traits)
             visible.title = config.title
             visible.image = config.image
-            visible.preferredSymbolConfigurationForImage =
-              config.preferredSymbolConfigurationForImage
+            visible.preferredSymbolConfigurationForImage = symbolFont
             // An authored accent changes the face's color, never its size.
             visible.baseBackgroundColor = .systemPink
             mounted.configuration = visible
-            let frame = CGRect(
+            mounted.frame = CGRect(
               x: 0, y: 0, width: min(width, first.size.width), height: first.size.height)
-            mounted.frame = frame
             container.addSubview(mounted)
             container.layoutIfNeeded()
             mounted.layoutIfNeeded()
-            for (actual, wanted) in [
-              (frame.minX, expected.minX), (frame.minY, expected.minY),
-              (frame.maxX, expected.maxX), (frame.maxY, expected.maxY), (first.baseline, baseline),
-            ] {
-              let error = abs(actual - wanted) * scale
-              maxError = max(maxError, error)
-              if error > 1.000001 {
-                print(
-                  "ERR \(identity) got \(first) expected \(expected) baseline \(baseline) font \(body.pointSize) label \(oracle.titleLabel!.frame)"
-                )
-                failures += 1
-                break
-              }
-            }
+            precondition(oracle.window?.isKeyWindow == true && mounted.window === oracle.window)
+            precondition(oracle.window?.windowScene?.activationState == .foregroundActive)
+            precondition(oracle.traitCollection.preferredContentSizeCategory == category)
+            precondition(mounted.traitCollection.preferredContentSizeCategory == category)
+            check("left", mounted.frame.minX, expected.minX)
+            check("right", mounted.frame.maxX, expected.maxX)
+            check("top", mounted.frame.minY, expected.minY)
+            check("bottom", mounted.frame.maxY, expected.maxY)
+            check("baseline", first.baseline, baseline(oracle))
+            check("mounted baseline", baseline(mounted), baseline(oracle))
             let warm = await worker(snapshot, face, text, dimensions, width)
-            precondition(captures.value == before + faces.count, "warm capture")
+            precondition(Self.captures == before + faces.count, "warm capture")
             mounted.setNeedsLayout()
             mounted.layoutIfNeeded()
             let mountedFit = mounted.sizeThatFits(CGSize(width: width, height: 4096))
-            let resize = max(
-              abs(min(width, mountedFit.width) - mounted.bounds.width),
-              abs(mountedFit.height - mounted.bounds.height))
-            maxError = max(maxError, resize * scale)
-            if warm != first || resize * scale > 1.000001 {
-              print("RESIZE \(identity) \(mountedFit) vs \(mounted.bounds)")
-              failures += 1
-            }
+            precondition(warm == first, "warm measurement changed")
+            check("final width", mounted.bounds.width, min(width, mountedFit.width))
+            check("final height", mounted.bounds.height, mountedFit.height)
             oracle.removeFromSuperview()
             mounted.removeFromSuperview()
             checks += 1
