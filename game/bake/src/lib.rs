@@ -280,27 +280,20 @@ pub fn add_compute_keys(
         .merge(table, world)
         .map_err(|errs| format!("{world}: {}", errs.join("; ")))?;
     for decl in decls {
-        let (key, reflection) = reflect_wgsl(&decl.wgsl).map_err(|e| {
-            format!(
-                "{world}: compute shader `{}` failed reflection: {e}",
-                decl.name
-            )
-        })?;
-        if !reflection
-            .entries
-            .iter()
-            .any(|e| e.stage == Stages::Compute)
-        {
+        let name = &decl.name;
+        let (key, reflection) = reflect_wgsl(&decl.wgsl)
+            .map_err(|e| format!("{world}: compute shader `{name}` failed reflection: {e}"))?;
+        let entries = &reflection.entries;
+        if !entries.iter().any(|e| e.stage == Stages::Compute) {
             return Err(format!(
-                "{world}: compute shader `{}` declares no @compute entry point",
-                decl.name
+                "{world}: compute shader `{name}` declares no @compute entry point"
             ));
         }
         let selection = Selection {
-            name: decl.name.clone(),
+            name: name.clone(),
             words: decl.words.clone(),
         };
-        builder.insert(selection, Row::new(key, &decl.wgsl), &decl.name)?;
+        builder.insert(selection, Row::new(key, &decl.wgsl), name)?;
     }
     *table = builder.table();
     Ok(())
@@ -319,29 +312,24 @@ pub fn add_render_keys(
         .merge(table, world)
         .map_err(|errs| format!("{world}: {}", errs.join("; ")))?;
     for decl in decls {
+        let name = &decl.name;
         if decl.layouts.is_empty() {
             return Err(format!(
-                "{world}: render shader `{}` must declare at least one vertex layout",
-                decl.name
+                "{world}: render shader `{name}` must declare at least one vertex layout"
             ));
         }
-        let (key, reflection) = reflect_wgsl(&decl.wgsl).map_err(|e| {
-            format!(
-                "{world}: render shader `{}` failed reflection: {e}",
-                decl.name
-            )
-        })?;
+        let (key, reflection) = reflect_wgsl(&decl.wgsl)
+            .map_err(|e| format!("{world}: render shader `{name}` failed reflection: {e}"))?;
         if !reflection.entries.iter().any(|e| e.stage == Stages::Vertex) {
             return Err(format!(
-                "{world}: render shader `{}` declares no @vertex entry point",
-                decl.name
+                "{world}: render shader `{name}` declares no @vertex entry point"
             ));
         }
         let selection = Selection {
-            name: decl.name.clone(),
+            name: name.clone(),
             words: decl.words.clone(),
         };
-        builder.insert(selection, Row::new(key, &decl.wgsl), &decl.name)?;
+        builder.insert(selection, Row::new(key, &decl.wgsl), name)?;
     }
     *table = builder.table();
     Ok(())
@@ -358,13 +346,19 @@ pub fn expected_table_with_assets(
     spec: &AssetBakeSpec<'_>,
     target: TargetKind,
 ) -> Result<ShaderKeys, String> {
-    expected_table_inner(spec, target.capabilities())
+    Ok(expected_table_inner(spec, target.capabilities())?.table)
+}
+
+struct ShaderPlan {
+    table: ShaderKeys,
+    compute: Vec<ComputeShaderDecl>,
+    render: Vec<RenderShaderDecl>,
 }
 
 fn expected_table_inner(
     spec: &AssetBakeSpec<'_>,
     caps: Capabilities,
-) -> Result<ShaderKeys, String> {
+) -> Result<ShaderPlan, String> {
     let name = spec.name;
     let mut renderer = match spec.renderer {
         RendererKind::Standard => Renderer::new(caps, 1, 0),
@@ -376,30 +370,31 @@ fn expected_table_inner(
     let mut table = renderer.shader_table(|text| match shader_key(text) {
         Ok(key) => key,
         Err(err) => {
-            let mut slot = key_error.borrow_mut();
-            if slot.is_none() {
-                *slot = Some(err);
-            }
+            key_error.borrow_mut().get_or_insert(err);
             ShaderKey([0; 32])
         }
     })?;
     if let Some(err) = key_error.into_inner() {
         return Err(format!("{name}: shader key derivation failed: {err}"));
     }
-    if let Some(compute_fn) = spec.compute_shaders {
-        let decls = compute_fn(caps);
-        add_compute_keys(&mut table, name, &decls)?;
+    let compute = spec.compute_shaders.map(|f| f(caps)).unwrap_or_default();
+    if !compute.is_empty() {
+        add_compute_keys(&mut table, name, &compute)?;
     }
-    if let Some(render_fn) = spec.render_shaders {
-        let decls = render_fn(caps);
-        add_render_keys(&mut table, name, &decls)?;
+    let render = spec.render_shaders.map(|f| f(caps)).unwrap_or_default();
+    if !render.is_empty() {
+        add_render_keys(&mut table, name, &render)?;
     }
     if table.0.is_empty() {
         return Err(format!(
             "{name}: expected selection table is empty; register at least one shader producer"
         ));
     }
-    Ok(table)
+    Ok(ShaderPlan {
+        table,
+        compute,
+        render,
+    })
 }
 
 /// Incremental shader capture for a renderer that records its selections.
@@ -503,11 +498,9 @@ impl ShaderCapture {
         decls: &[ComputeShaderDecl],
     ) -> Result<(), String> {
         for decl in decls {
+            let name = &decl.name;
             let idx = self.module(&decl.wgsl, |e| {
-                format!(
-                    "{world}: declared compute WGSL `{}` failed reflection: {e}",
-                    decl.name
-                )
+                format!("{world}: declared compute WGSL `{name}` failed reflection: {e}")
             })?;
             self.modules[idx].0.record_layout(&[]);
         }
@@ -521,11 +514,6 @@ impl ShaderCapture {
     ) -> Result<(), String> {
         for decl in decls {
             let name = &decl.name;
-            if decl.layouts.is_empty() {
-                return Err(format!(
-                    "{world}: declared render WGSL `{name}` has zero vertex layouts"
-                ));
-            }
             let idx = self.module(&decl.wgsl, |e| {
                 format!("{world}: declared render WGSL `{name}` failed reflection: {e}")
             })?;
@@ -692,7 +680,7 @@ fn capture_shaders_inner(
         }
     }
 
-    let table = expected_table_inner(spec, caps)?;
+    let plan = expected_table_inner(spec, caps)?;
     let made = (spec.make_world)(caps, true)
         .map_err(|e| format!("{}: construct hosted world failed: {}", spec.name, e.0))?
         .into_made(None, WallTime(0))
@@ -740,15 +728,9 @@ fn capture_shaders_inner(
             .map_err(|e| format!("{}: capture frame {index} failed: {}", spec.name, e.why.0))?;
         acc.scan_frame(spec.name, &frame)?;
     }
-    if let Some(compute_fn) = spec.compute_shaders {
-        let decls = compute_fn(caps);
-        acc.add_declared_compute(spec.name, &decls)?;
-    }
-    if let Some(render_fn) = spec.render_shaders {
-        let decls = render_fn(caps);
-        acc.add_declared_render(spec.name, &decls)?;
-    }
-    acc.finalize(spec.name, table)
+    acc.add_declared_compute(spec.name, &plan.compute)?;
+    acc.add_declared_render(spec.name, &plan.render)?;
+    acc.finalize(spec.name, plan.table)
 }
 
 /// Bake a complete `EXGSKEY1` + native manifest bundle from pre-captured shaders.

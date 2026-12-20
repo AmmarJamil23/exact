@@ -786,6 +786,21 @@ fn render_shader_decl_bakes_verifies_and_refuses_invalid_inputs() {
             }]],
         }
     }
+    // A second read would hide the missing input in the selection's declaration.
+    thread_local! {
+        static LOCATION: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    LOCATION.set(1);
+    let mut spec = greybox_spec();
+    spec.render_shaders = Some(|_| {
+        let mut decl = declaration("changing-layout", 1);
+        decl.layouts[0][0].attributes[0].location = LOCATION.replace(0);
+        vec![decl]
+    });
+    let result = capture_shaders(&spec, TargetKind::Vulkan);
+    let err = result.err().expect("bake accepted a missing vertex input");
+    assert!(err.contains("no vertex entry"), "{err}");
+
     let valid_decl = declaration("test-render-decl", 7);
     for (location, format, reason) in [
         (0, VertexFormat::Uint32, "disagrees with entry"),
