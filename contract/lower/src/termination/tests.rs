@@ -373,6 +373,7 @@ fn plan_tables_require_a_decision_for_new_input_surfaces() {
         ("types", "kind elem fields name"),
         ("list_maxima", "maximum"),
         ("fields", "name ty"),
+        ("field_defaults", "field value"),
         ("faces", "source weight weight_max stretch_min stretch_max italic"),
         ("families", "name faces"),
         ("stacks", "members"),

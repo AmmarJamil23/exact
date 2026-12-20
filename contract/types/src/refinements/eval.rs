@@ -1,9 +1,8 @@
 //! Abstract expression evaluator and NaN-safe 1-level guard narrowing (`LLP 1223.002` D3).
 
 use super::domain::{round_down, round_up, FactEnv, Interval, SeqFact, VarFact};
-use super::Checker;
+use super::{field_target, Checker};
 use crate::{infer, Ref, Scope, Ty};
-use contract_syntax::ast::vnext::RefinementTarget;
 use contract_syntax::{BinOp, Expr, TemplatePart, UnOp};
 
 impl<'a> Checker<'a, '_> {
@@ -203,10 +202,7 @@ impl<'a> Checker<'a, '_> {
                     },
                 };
                 if let Some(shape) = shape {
-                    let key = RefinementTarget::ShapeField {
-                        shape: shape.clone(),
-                        field: field.clone(),
-                    };
+                    let key = field_target(&shape, field);
                     if let Some(r) = self.by_target.get(&key) {
                         return VarFact::from_kind(&r.kind);
                     }
