@@ -2783,7 +2783,8 @@ async function auth(store: Store, now: number, path: string, body: object, user?
   const out = res.ok ? await res.json() : await res.json().catch(() => null);
   if (!res.ok) throw new AuthError(res.status, typeof out?.error_code === 'string' ? out.error_code : '', out?.msg ?? out?.message ?? `Auth answered ${res.status}`);
   if (!Number.isSafeInteger(out?.expires_in) || out.expires_in <= 0 ||
-      ![out.access_token, out.refresh_token, out.user?.id].every(value => typeof value === 'string' && value.trim().length > 0))
+      typeof out.access_token !== 'string' || !/^[\w.~+/-]+=*$/.test(out.access_token) ||
+      ![out.refresh_token, out.user?.id].every(value => typeof value === 'string' && value.trim().length > 0))
     throw new AuthError(res.status, 'bad_session', 'Auth answered no session');
   if (user !== undefined && out.user.id !== user) throw new AuthError(res.status, 'bad_session', 'Auth returned another user');
   const s = { ...out, project: PROJECT, expires_at: Math.floor(now / 1000) + out.expires_in };
