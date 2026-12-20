@@ -31,6 +31,13 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   turn so a full queue cannot strand a reply. A late answer holds
   neither the window nor its input channel open. [Check the idle
   and closed cases](../host/windows/tests/window.rs).
+- **TypeScript calls.** Link the [application worker](../host/linux/src/worker.rs)
+  only when selected. Reuse LLP 1231.000 D25 and LLP 1208. Verify the
+  bundled bytecode against the plan and its native source partition
+  before opening the display. Run one interpreter off the engine and
+  window threads. Deliver replies with the original request and window.
+  [Check missing exports, invalid bytecode, the source partition and
+  typed delivery](../host/windows/tests/window.rs).
 - **Folder access.** [Files](../apps/files/app.contract) uses an
   embedded plan. Give a worker the directory handle selected at
   launch and a read grant for one [document](../host/windows/files/main.rs).

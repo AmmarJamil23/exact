@@ -33,6 +33,8 @@ pub mod remote;
 mod sends;
 #[cfg(target_os = "linux")]
 pub mod wayland;
+#[cfg(feature = "script-worker")]
+pub mod worker;
 
 pub use answer::{Answer, HttpAnswer, Typed};
 pub use frame::{Frame, Picture, Rect};

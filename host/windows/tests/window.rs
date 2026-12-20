@@ -495,3 +495,47 @@ fn seeded_large_spare_is_released_when_the_window_shrinks() {
     dispatch_reusing(&mut host, Size(320, 240), &mut spare, Ok).unwrap();
     assert_eq!(spare.capacity(), 0);
 }
+
+#[cfg(feature = "script")]
+#[test]
+fn seeded_script_checks_exports_and_wakes_a_display_for_typed_results() {
+    use exact_windows::{Answer, Calls, Script, Sources};
+    use std::{sync::mpsc, time::Duration};
+    struct App(Script);
+    impl Sources for App {
+        const NAMES: &'static [&'static str] = &["total"];
+    }
+    impl Calls for App {
+        fn call(&mut self, name: &str, args: &[exact_plan::Value], answer: Answer) {
+            self.0.call(name, args, answer);
+        }
+    }
+    let source = r#"component App:
+  resource amount = total(6, 7) as shape number
+  view:
+    text `Total: ${amount}` testId="result"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let module = |s| {
+        exact_js_ibex_compile::compile_module("app.ts", s)
+            .unwrap()
+            .bytes
+    };
+    let valid = module("export function total(n: number, price: number) { return n * price }");
+    assert!(Script::verified(&plan, vec![1, 2, 3], &[]).is_err());
+    assert!(Script::verified(&plan, module("export function wrong() {return 42}"), &[]).is_err());
+    assert!(Script::verified(&plan, valid.clone(), &["unknown".into()]).is_err());
+    assert!(Display::boot(plan.clone(), (420, 320), 96).is_err());
+    let app = App(Script::verified(&plan, valid, &[]).unwrap());
+    let (send, recv) = mpsc::channel();
+    let mut display = Display::with_calls(plan, app, (420, 320), 96, move || {
+        let _ = send.send(());
+    })
+    .unwrap();
+    display.dispatch(Expose, |frame, _| Ok(frame)).unwrap();
+    while display.host.unanswered() != 0 {
+        recv.recv_timeout(Duration::from_secs(10)).unwrap();
+        display.dispatch(Tick, |frame, _| Ok(frame)).unwrap();
+    }
+    assert_eq!(display.host.text("result").as_deref(), Some("Total: 42"));
+}

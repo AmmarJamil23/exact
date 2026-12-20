@@ -23,6 +23,7 @@ required-features = ["files"]
 bench = false
 
 [features]
+script = ["display/script-worker"]
 files = [
     "directwrite",
     "dep:contract",
@@ -82,6 +83,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+exact-js-ibex-compile = { path = "../../js/ibex-compile" }
 contract = { path = "../../contract/cli" }
 tempfile = "3"
 

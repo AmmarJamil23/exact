@@ -2,6 +2,9 @@
 use display::host::ExactApp;
 pub use display::paint::{Effect, Quad};
 pub use display::{Answer, Calls, Frame, Held, Host};
+/// An off-thread interpreter for packaged TypeScript functions.
+#[cfg(feature = "script")]
+pub type Script = display::worker::Worker<false>;
 use exact_core_plan::{vocab::NodeType, Links, StyleColumn};
 use exact_plan::Plan;
 use std::sync::{

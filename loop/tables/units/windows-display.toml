@@ -1,7 +1,7 @@
-check = "cargo test -p exact-windows --features files"
-measured_ms = 1803
-budget_ms = 3700
-readings_ms = [1803, 1007, 966, 949, 965]
+check = "cargo test -p exact-windows --features files,script"
+measured_ms = 1894
+budget_ms = 3800
+readings_ms = [1894, 1093, 1011, 1120, 1111]
 
 gate = true
 package = "exact-windows"
