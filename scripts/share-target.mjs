@@ -67,12 +67,33 @@ export function shareTargetProblems(manifest) {
 /** How Apple's share extension presents (D4, D6): `compose`, the sheet whose Post writes the share, or `confirmation`,
  * no editor: choosing the app writes the share and shows the app's name under a checkmark. The iOS extension of an
  * app with a handler defaults to the confirmation instead (`packageShareExtension`). */
-export const applePresentation = target => target.apple?.presentation ?? 'compose';
+export const applePresentation = (target, handle = false) => target.apple?.presentation ?? (handle ? 'confirmation' : 'compose');
 
 /** Whether Apple's share extension asks Safari for a shared page's details (D4): when the app maps `url`. Safari then
  * runs Exact's script in the page (`host/apple/share/SharePage.js`), and the share's `url` is the page's canonical
  * URL and its `title` the page's. An app that maps no `url` declares no script and ships none. */
 export const appleSharePage = target => !!target.params?.url;
+
+/** The extension builds outside SwiftPM. Use the same files for swiftc and the binary receipt. */
+export function appleShareSources(target, handle) {
+  const confirmation = applePresentation(target, handle) === 'confirmation';
+  const principalClass = confirmation ? 'ExactShareConfirmationViewController' : 'ExactShareViewController';
+  const swift = handle ? ['ShareHandle.swift'] : [];
+  swift.push('ShareInbox.swift', confirmation ? 'ShareConfirmation.swift' : 'ShareViewController.swift');
+  return { principalClass, swift, page: appleSharePage(target) };
+}
+
+export function appleEntryInputs({ share_target: share, widgets, live_activities }, os, gallery, root, add) {
+  const entries = os !== 'macos' && (widgets?.length || live_activities?.length);
+  if (entries) add(resolve(root, 'widget'), true);
+  const included = (os === 'ios' || os === 'macos') && shareTargetOn(share, os);
+  const handle = included && os === 'ios' && share.handle;
+  if (entries || gallery || handle) add(resolve(root, 'Sources/ExactSnapshot'), true);
+  if (!included) return;
+  const { swift, page } = appleShareSources(share, handle);
+  for (const file of swift) add(resolve(root, 'share', file));
+  if (page) add(resolve(root, 'share/SharePage.js'));
+}
 
 /** The web's member (D6): always GET with the text members, since a POST share needs a service worker (LLP 1030
  * D1); `notes` says what was rewritten, for the build to print. */

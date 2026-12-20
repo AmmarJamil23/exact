@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { plistFile } from './assets.mjs';
+import { appleEntryInputs } from '../../scripts/share-target.mjs';
 import { EXTENSION_KINDS, extensionKinds, packageShareExtension, withoutExtensions } from './extensions.mjs';
 import { entryProfiles, hasEntries, platformWidgetEntries, activityEntries } from './widgets.mjs';
 
@@ -185,6 +186,15 @@ test('a share handler links the runtime and carries only its plan and module', (
     }
     expect(() => build(shared)).toThrow('reached swiftc');
     expect(sources()).toEqual(['ShareHandle.swift', 'ShareInbox.swift', 'ShareConfirmation.swift']);
+    const inputs = (os, share_target = target) => {
+      const found = [];
+      appleEntryInputs({ share_target }, os, false, bundle, file => found.push(basename(file)));
+      return found;
+    };
+    expect(inputs('ios')).toEqual(['ExactSnapshot', ...sources()]);
+    expect(inputs('tvos')).toEqual([]);
+    expect(inputs('ios', { ...target, hosts: ['web'] })).toEqual([]);
+    expect(inputs('ios', { params: { url: 'url' } })).toEqual(['ShareInbox.swift', 'ShareViewController.swift', 'SharePage.js']);
     expect(defines()).toEqual(['EXACT_SHARE_HANDLE', 'EXACT_INSPECT']);
     expect(args).toContain(shared.snapshotArchive);
     expect(args.join(' ')).toContain('-framework ExactCore');
@@ -197,6 +207,7 @@ test('a share handler links the runtime and carries only its plan and module', (
     expect(existsSync(resolve(extension, 'typescript'))).toBe(false);
     expect(() => build(null)).toThrow('reached swiftc');
     expect(sources()).toEqual(['ShareInbox.swift', 'ShareViewController.swift']);
+    expect(inputs('macos')).toEqual(sources());
     expect([defines(), existsSync(resolve(extension, 'plans')), plist().includes('ExactShareHandle')]).toEqual([[], false, false]);
   } finally { rmSync(bundle, { recursive: true, force: true }); }
 });

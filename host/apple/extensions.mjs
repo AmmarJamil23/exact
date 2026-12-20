@@ -4,7 +4,7 @@ import { dirname, relative, resolve } from 'node:path';
 import { mkdirSync, mkdtempSync, writeFileSync, copyFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { plistFile } from './assets.mjs';
 import { stripProductionExecutable } from './link.mjs';
-import { appleActivationRule, applePresentation, appleShareMembers, appleSharePage, shareTargetOn } from '../../scripts/share-target.mjs';
+import { appleActivationRule, appleShareMembers, appleShareSources, shareTargetOn } from '../../scripts/share-target.mjs';
 export { shareTargetOn };
 import { embeddedProfile } from './devices.mjs';
 import { swiftOptimization } from './toolchain.mjs';
@@ -161,11 +161,9 @@ export function packageShareExtension({ app, bundle, directory, sdk, triple, dev
   if (profile) copyFileSync(profile.path, resolve(extensionContents, mac ? 'embedded.provisionprofile' : 'embedded.mobileprovision'));
   const appInfo = JSON.parse(runApple('plutil', ['-convert', 'json', '-o', '-', resolve(contents, 'Info.plist')], { read: true }).stdout);
   const versions = Object.fromEntries(['CFBundleVersion', 'CFBundleShortVersionString', mac ? 'LSMinimumSystemVersion' : 'MinimumOSVersion'].map(key => [key, appInfo[key]]).filter(([, v]) => v !== undefined));
-  const params = target.params ?? {}, page = appleSharePage(target), handle = shared ? target.handle : null;
+  const params = target.params ?? {}, handle = shared ? target.handle : null;
+  const { principalClass, page, swift } = appleShareSources(target, handle);
   const typescript = handle && existsSync(resolve(app.dir, 'app.ts'));
-  const presentation = target.apple?.presentation ?? (handle ? 'confirmation' : applePresentation(target));
-  const [principalClass, presentationSource] = presentation === 'confirmation'
-    ? ['ExactShareConfirmationViewController', 'ShareConfirmation.swift'] : ['ExactShareViewController', 'ShareViewController.swift'];
   writeFileSync(resolve(extensionContents, 'Info.plist'), plistFile({
     CFBundleIdentifier: shareId(app), CFBundleName: 'ExactShare', CFBundleDisplayName: appInfo.CFBundleDisplayName ?? appInfo.CFBundleName ?? app.displayName,
     CFBundleExecutable: 'ExactShare', CFBundlePackageType: 'XPC!', CFBundleInfoDictionaryVersion: '6.0', ...versions,
@@ -198,9 +196,8 @@ export function packageShareExtension({ app, bundle, directory, sdk, triple, dev
     ...(page ? ['-D', 'EXACT_SHARE_PAGE'] : []), '-module-name', 'ExactShare', '-target', triple, '-sdk', sdk, '-module-cache-path', extensionModuleCache,
     ...(!device && !mac ? ['-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__entitlements', '-Xlinker', entitlementPath] : []),
     ...(handle ? ['-D', 'EXACT_SHARE_HANDLE', ...(!production ? ['-D', 'EXACT_INSPECT'] : []), '-I', resolve(root, 'host/apple/Sources/CExact'), '-I', resolve(shared.framework, 'Modules'),
-      '-F', resolve(shared.framework, '..'), '-framework', 'ExactCore', '-Xlinker', '-rpath', '-Xlinker', '@executable_path/../../Frameworks', shared.snapshotArchive,
-      resolve(root, 'host/apple/share/ShareHandle.swift')] : []),
-    resolve(root, 'host/apple/share/ShareInbox.swift'), resolve(root, 'host/apple/share', presentationSource), '-o', binary]);
+      '-F', resolve(shared.framework, '..'), '-framework', 'ExactCore', '-Xlinker', '-rpath', '-Xlinker', '@executable_path/../../Frameworks', shared.snapshotArchive] : []),
+    ...swift.map(file => resolve(root, 'host/apple/share', file)), '-o', binary]);
   stripProductionExecutable(binary, { production, dsym: resolve(symbols, 'ExactShare.appex.dSYM'), sourceDsym: `${binary}.dSYM` });
   writePrivacyManifest(mac ? resolve(extensionContents, 'Resources') : extension, [binary], { mac });
   sign(extension, entitlementPath);
