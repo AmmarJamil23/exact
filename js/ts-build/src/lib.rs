@@ -343,7 +343,19 @@ fn build_snapshot(
         source.push_str(local::REEXPORT);
     }
     fs::write(&entry, &source)?;
-    let types = public_env.declarations(&snapshot.work.env_reads, req.contract_dts)?;
+    let mut types = public_env.declarations(&snapshot.work.env_reads, req.contract_dts)?;
+    if snapshot.work.http {
+        // Ambient modules live in a script, outside the Contract exports.
+        fs::write(
+            stage.join("__exact_http.d.ts"),
+            r#"declare module "exact:http" {
+    export function fetch(url: string, method?: string, body?: string): string;
+}"#,
+        )?;
+        types
+            .to_mut()
+            .insert_str(0, "/// <reference path=\"./__exact_http.d.ts\" />\n");
+    }
     fs::write(stage.join("app.contract.d.ts"), types.as_bytes())?;
     let skip = req.mode
         == (BuildMode::Development {

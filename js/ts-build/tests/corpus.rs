@@ -799,16 +799,15 @@ fn app_logic_imports_the_http_capability_and_nothing_else_virtual() {
     };
     let literal = compile(r#"export function load() { return "exact:http"; }"#).unwrap();
     assert!(!literal.ends_with(grant.as_bytes()));
-    let call = |name: &str| {
-        compile(&format!(
-            r#"// @ts-ignore
-import {{ fetch }} from "{name}";
-export function load(): string {{ return fetch("https://api.example.test/x"); }}"#
-        ))
-    };
-    assert!(call("exact:http").unwrap().ends_with(grant.as_bytes()));
+    let call = r#"import { fetch } from "exact:http";
+export function load(): string { return fetch("https://api.example.test/x"); }"#;
+    assert!(compile(call).unwrap().ends_with(grant.as_bytes()));
+    let wrong = call.replace("fetch(\"https://api.example.test/x\")", "fetch(3)");
+    assert_eq!(compile(&wrong).unwrap_err().code(), "contract-ts-typecheck");
     for other in ["exact:fs", "exact:env"] {
-        let err = call(other).unwrap_err();
+        let bad = call.replace("exact:http", other);
+        let err = compile(&format!("// @ts-ignore\n{bad}")).unwrap_err();
+        assert_eq!(err.code(), "contract-ts-bundle");
         assert!(err.to_string().contains(other), "{other}: {err}");
     }
 }
