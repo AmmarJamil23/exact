@@ -10,13 +10,13 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 12
     steps:
-      - name: Build both revisions with the same UIKit fixture
+      - name: Build the seeded UIKit fixture
         shell: bash
         run: |
           set -euo pipefail
           git clone -q --no-checkout --depth=3 --filter=blob:none -b checks/compile-live-menu https://github.com/expo/exact.git .
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          head=$(git rev-parse HEAD^)
+          head=$(git rev-parse HEAD^^)
           test "$head" = 7b2d324ab8e4b2badfe4cde600918be7d8daab76
           git show "$head:apple/tool/tests/native_bar_identifiers.rs" > probes.rs
           python3 - <<'PY'
@@ -26,12 +26,26 @@ jobs:
           PY
           mkdir products
           sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
-          for role in base head; do
+          for role in seeded; do
             revision=$head
-            if test "$role" = base; then revision=$(git rev-parse "$head^"); fi
             for file in BarMenu Control LinkPreview LinkMenu; do
               git show "$revision:apple/swift/$file.swift" > "$file.swift"
             done
+          python3 - <<'PY'
+          import json, re
+          from pathlib import Path
+          src = Path('probes.rs').read_text().split('fn link_menu() -> Probe {')[1]
+          cases = re.findall(r'file: "(.*?)",\s*anchor: "(.*?)",\s*replacement: "(.*?)",\s*failure: "(.*?)",', src)
+          assert len(cases) == 19
+          for i, (name, anchor, replace, reason) in enumerate(cases):
+              assert name in ('LinkMenu.swift', 'BarMenu.swift')
+              path = Path(name)
+              text = path.read_text()
+              assert text.count(anchor) == 1
+              guard = f'(CommandLine.arguments.last == "{i}")'
+              replacement = json.loads('"' + replace + '"').replace('$active', guard)
+              path.write_text(text.replace(anchor, replacement))
+          PY
             xcrun swiftc -parse-as-library -whole-module-optimization -swift-version 5 -sdk "$sdk" -target arm64-apple-ios17.0-simulator -framework UIKit -framework Foundation -Xlinker -S *.swift -o "products/$role"
             xcrun strip -x "products/$role"
             codesign --force --sign - "products/$role"
