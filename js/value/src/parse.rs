@@ -294,10 +294,12 @@ impl<'a> Parser<'a> {
         self.error_at((self.at + 1).min(self.bytes.len()), code)
     }
 
+    #[inline]
     fn peek(&self) -> Option<u8> {
         self.bytes.get(self.at).copied()
     }
 
+    #[inline]
     fn next(&mut self) -> Option<u8> {
         let byte = self.peek()?;
         self.at += 1;
@@ -397,12 +399,214 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[inline]
     fn enter(&mut self) -> Result<(), Error> {
         self.depth -= 1;
         if self.depth == 0 {
             return Err(self.peek_error(Code::RecursionLimitExceeded));
         }
         Ok(())
+    }
+
+    /// Validate and discard one JSON value without populating string or container scratch buffers.
+    pub(crate) fn skip_value(&mut self, read_float: fn(&str) -> Option<f64>) -> Result<(), Error> {
+        let Some(peek) = self.whitespace() else {
+            return Err(self.peek_error(Code::EofWhileParsingValue));
+        };
+        match peek {
+            b'n' => {
+                self.at += 1;
+                self.ident(b"ull")
+            }
+            b't' => {
+                self.at += 1;
+                self.ident(b"rue")
+            }
+            b'f' => {
+                self.at += 1;
+                self.ident(b"alse")
+            }
+            b'-' => {
+                let start = self.at;
+                self.at += 1;
+                self.number(start, false, read_float).map(drop)
+            }
+            b'0'..=b'9' => {
+                let start = self.at;
+                self.number(start, true, read_float).map(drop)
+            }
+            b'"' => {
+                self.at += 1;
+                self.skip_string()
+            }
+            b'[' => {
+                self.enter()?;
+                self.at += 1;
+                let res = self.skip_array_body(read_float);
+                self.depth += 1;
+                res?;
+                self.end_array()
+            }
+            b'{' => {
+                self.enter()?;
+                self.at += 1;
+                let res = self.skip_object_body(read_float);
+                self.depth += 1;
+                res?;
+                self.end_object()
+            }
+            _ => Err(self.peek_error(Code::ExpectedSomeValue)),
+        }
+    }
+
+    fn skip_array_body(&mut self, read_float: fn(&str) -> Option<f64>) -> Result<(), Error> {
+        let mut first = true;
+        loop {
+            let Some(peek) = self.whitespace() else {
+                return Err(self.peek_error(Code::EofWhileParsingList));
+            };
+            if peek == b']' {
+                return Ok(());
+            }
+            if first {
+                first = false;
+            } else if peek == b',' {
+                self.at += 1;
+                match self.whitespace() {
+                    Some(b']') => return Err(self.peek_error(Code::TrailingComma)),
+                    Some(_) => {}
+                    None => return Err(self.peek_error(Code::EofWhileParsingValue)),
+                }
+            } else {
+                return Err(self.peek_error(Code::ExpectedListCommaOrEnd));
+            }
+            self.skip_value(read_float)?;
+        }
+    }
+
+    fn skip_object_body(&mut self, read_float: fn(&str) -> Option<f64>) -> Result<(), Error> {
+        let mut first = true;
+        loop {
+            let Some(peek) = self.whitespace() else {
+                return Err(self.peek_error(Code::EofWhileParsingObject));
+            };
+            if peek == b'}' {
+                return Ok(());
+            }
+            if first {
+                first = false;
+                if peek != b'"' {
+                    return Err(self.peek_error(Code::KeyMustBeAString));
+                }
+            } else if peek == b',' {
+                self.at += 1;
+                match self.whitespace() {
+                    Some(b'"') => {}
+                    Some(b'}') => return Err(self.peek_error(Code::TrailingComma)),
+                    Some(_) => return Err(self.peek_error(Code::KeyMustBeAString)),
+                    None => return Err(self.peek_error(Code::EofWhileParsingValue)),
+                }
+            } else {
+                return Err(self.peek_error(Code::ExpectedObjectCommaOrEnd));
+            }
+            self.at += 1;
+            self.skip_string()?;
+            match self.whitespace() {
+                Some(b':') => self.at += 1,
+                Some(_) => return Err(self.peek_error(Code::ExpectedColon)),
+                None => return Err(self.peek_error(Code::EofWhileParsingObject)),
+            }
+            self.skip_value(read_float)?;
+        }
+    }
+
+    #[inline]
+    fn skip_string(&mut self) -> Result<(), Error> {
+        let start = self.at;
+        let end = scan_plain_json_bytes(self.bytes, start);
+        if self.bytes.get(end) == Some(&b'"') {
+            self.at = end + 1;
+            let raw = &self.bytes[start..end];
+            if let Err(err) = std::str::from_utf8(raw) {
+                let mut error = self.error_at(self.at, Code::InvalidUnicodeCodePoint);
+                error.column = error.column.saturating_sub(raw.len() - err.valid_up_to());
+                return Err(error);
+            }
+            return Ok(());
+        }
+        self.skip_string_slow(start, end)
+    }
+
+    #[cold]
+    fn skip_string_slow(&mut self, mut start: usize, mut end: usize) -> Result<(), Error> {
+        let mut utf8_error = None;
+        loop {
+            self.at = end;
+            match self.peek() {
+                None => return Err(self.error(Code::EofWhileParsingString)),
+                Some(b'"') => {
+                    let raw = &self.bytes[start..self.at];
+                    self.at += 1;
+                    if let Some(pos) = utf8_error {
+                        return Err(self.error_at(pos, Code::InvalidUnicodeCodePoint));
+                    }
+                    if let Err(err) = std::str::from_utf8(raw) {
+                        let mut error = self.error_at(self.at, Code::InvalidUnicodeCodePoint);
+                        error.column = error.column.saturating_sub(raw.len() - err.valid_up_to());
+                        return Err(error);
+                    }
+                    return Ok(());
+                }
+                Some(b'\\') => {
+                    if utf8_error.is_none() {
+                        if let Err(err) = std::str::from_utf8(&self.bytes[start..self.at]) {
+                            utf8_error = Some(start + err.valid_up_to() + 1);
+                        }
+                    }
+                    self.at += 1;
+                    self.skip_escape()?;
+                    start = self.at;
+                    end = scan_plain_json_bytes(self.bytes, start);
+                }
+                Some(_) => {
+                    self.at += 1;
+                    return Err(self.error(Code::ControlCharacterWhileParsingString));
+                }
+            }
+        }
+    }
+
+    fn skip_escape(&mut self) -> Result<(), Error> {
+        match self.next() {
+            None => Err(self.error(Code::EofWhileParsingString)),
+            Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => Ok(()),
+            Some(b'u') => {
+                let n = self.hex4()?;
+                match n {
+                    0xDC00..=0xDFFF => Err(self.error(Code::LoneLeadingSurrogateInHexEscape)),
+                    0xD800..=0xDBFF => {
+                        for expected in *b"\\u" {
+                            match self.peek() {
+                                None => return Err(self.error(Code::EofWhileParsingString)),
+                                Some(byte) => {
+                                    self.at += 1;
+                                    if byte != expected {
+                                        return Err(self.error(Code::UnexpectedEndOfHexEscape));
+                                    }
+                                }
+                            }
+                        }
+                        let low = self.hex4()?;
+                        if !(0xDC00..=0xDFFF).contains(&low) {
+                            return Err(self.error(Code::LoneLeadingSurrogateInHexEscape));
+                        }
+                        Ok(())
+                    }
+                    _ => Ok(()),
+                }
+            }
+            Some(_) => Err(self.error(Code::InvalidEscape)),
+        }
     }
 
     fn end_array(&mut self) -> Result<(), Error> {
@@ -640,11 +844,32 @@ impl<'a> Parser<'a> {
     /// A string after its opening quote: borrowed from the input when it has
     /// no escapes. Its UTF-8 is checked; escapes must pair their surrogates.
     /// Split the borrow so object keys can be interned even when text uses scratch space.
+    #[inline]
     fn string(&mut self) -> Result<(&str, &mut KeyInterner), Error> {
+        let start = self.at;
+        let end = scan_plain_json_bytes(self.bytes, start);
+        if self.bytes.get(end) == Some(&b'"') {
+            self.at = end + 1;
+            let raw = &self.bytes[start..end];
+            let text = std::str::from_utf8(raw).map_err(|err| {
+                let mut error = self.error_at(self.at, Code::InvalidUnicodeCodePoint);
+                error.column = error.column.saturating_sub(raw.len() - err.valid_up_to());
+                error
+            })?;
+            return Ok((text, &mut self.keys));
+        }
+        self.string_slow(start, end)
+    }
+
+    #[cold]
+    fn string_slow(
+        &mut self,
+        mut start: usize,
+        mut end: usize,
+    ) -> Result<(&str, &mut KeyInterner), Error> {
         self.scratch.clear();
-        let mut start = self.at;
         loop {
-            self.at = scan_plain_json_bytes(self.bytes, self.at);
+            self.at = end;
             match self.peek() {
                 None => return Err(self.error(Code::EofWhileParsingString)),
                 Some(b'"') => {
@@ -667,6 +892,7 @@ impl<'a> Parser<'a> {
                     self.at += 1;
                     self.escape()?;
                     start = self.at;
+                    end = scan_plain_json_bytes(self.bytes, start);
                 }
                 Some(_) => {
                     self.at += 1;
@@ -784,6 +1010,33 @@ impl Items<'_, '_> {
         take_tail(&mut self.parser.value_scratch, base)
     }
 
+    #[inline]
+    pub(crate) fn finish_value_items(&mut self, base: usize) -> exact_plan::Items {
+        if base == self.parser.value_scratch.len() {
+            exact_plan::Items::default()
+        } else {
+            exact_plan::Items::from(self.parser.value_scratch.drain(base..))
+        }
+    }
+
+    #[inline]
+    pub(crate) fn skip_next(&mut self, read_float: fn(&str) -> Option<f64>) -> Result<bool, Error> {
+        if !self.separator()? {
+            return Ok(false);
+        }
+        self.parser.skip_value(read_float)?;
+        Ok(true)
+    }
+
+    #[inline]
+    pub(crate) fn skip_remaining(
+        &mut self,
+        read_float: fn(&str) -> Option<f64>,
+    ) -> Result<(), Error> {
+        while self.skip_next(read_float)? {}
+        Ok(())
+    }
+
     /// The next element, visited; `None` at the closing bracket.
     pub(crate) fn next<V: Visit>(&mut self, visit: V) -> Result<Option<V::Out>, Error> {
         if !self.separator()? {
@@ -846,6 +1099,53 @@ impl Items<'_, '_> {
 }
 
 impl Members<'_, '_> {
+    #[inline]
+    pub(crate) fn value_scratch_len(&self) -> usize {
+        self.parser.value_scratch.len()
+    }
+
+    #[inline]
+    pub(crate) fn push_value(&mut self, value: Value) {
+        self.parser.value_scratch.push(value);
+    }
+
+    #[inline]
+    pub(crate) fn truncate_values(&mut self, base: usize) {
+        self.parser.value_scratch.truncate(base);
+    }
+
+    #[inline]
+    pub(crate) fn finish_value_items(&mut self, base: usize) -> exact_plan::Items {
+        if base == self.parser.value_scratch.len() {
+            exact_plan::Items::default()
+        } else {
+            exact_plan::Items::from(self.parser.value_scratch.drain(base..))
+        }
+    }
+
+    #[inline]
+    pub(crate) fn skip_value(&mut self, read_float: fn(&str) -> Option<f64>) -> Result<(), Error> {
+        let parser = &mut *self.parser;
+        match parser.whitespace() {
+            Some(b':') => parser.at += 1,
+            Some(_) => return Err(parser.peek_error(Code::ExpectedColon)),
+            None => return Err(parser.peek_error(Code::EofWhileParsingObject)),
+        }
+        parser.skip_value(read_float)
+    }
+
+    #[inline]
+    pub(crate) fn skip_remaining(
+        &mut self,
+        read_float: fn(&str) -> Option<f64>,
+    ) -> Result<(), Error> {
+        while self.next_key_quote()? {
+            self.parser.skip_string()?;
+            self.skip_value(read_float)?;
+        }
+        Ok(())
+    }
+
     #[inline]
     pub(crate) fn member_scratch_len(&self) -> usize {
         self.parser.member_scratch.len()

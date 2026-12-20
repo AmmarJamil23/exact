@@ -164,9 +164,14 @@ pub fn symbolicate(
                 error_code,
             } => {
                 let mut frames = Vec::with_capacity(bytecode_offsets.len());
+                let mut key_buf = [0u8; 24];
                 for &offset in bytecode_offsets {
-                    let key = SymbolArchive::ibex_key(*module_id, offset);
-                    let loc = archive.ibex_offsets.get(&key).cloned().ok_or_else(|| {
+                    let mut cur = std::io::Cursor::new(&mut key_buf[..]);
+                    let _ =
+                        std::io::Write::write_fmt(&mut cur, format_args!("{module_id}:{offset}"));
+                    let len = cur.position() as usize;
+                    let key = std::str::from_utf8(&key_buf[..len]).unwrap();
+                    let loc = archive.ibex_offsets.get(key).cloned().ok_or_else(|| {
                         SymbolicationError::UnknownSite(format!("ibex offset {key}"))
                     })?;
                     frames.push(loc);
@@ -233,11 +238,12 @@ pub struct TelemetrySample {
 
 /// Rejects telemetry attribute keys that could carry PII (`LLP 1209.004` D3).
 pub fn validate_telemetry_tag_key(key: &str) -> Result<(), &'static str> {
-    let lower = key.to_ascii_lowercase();
-    for forbidden in [
+    let k = key.as_bytes();
+    for bad in [
         "email", "phone", "token", "secret", "password", "cookie", "ip", "user_id",
     ] {
-        if lower.contains(forbidden) {
+        let b = bad.as_bytes();
+        if k.windows(b.len()).any(|w| w.eq_ignore_ascii_case(b)) {
             return Err("telemetry attribute key forbidden by schema PII exclusion");
         }
     }
