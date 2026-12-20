@@ -3,7 +3,7 @@
 use super::{name_error, CompileCx, File, Kind, Loader, Refused, Sources, Unit};
 use crate::resolve::Resolved;
 use crate::CompileError;
-use contract_syntax::Span;
+use contract_syntax::{Component, Span};
 use std::path::Path;
 
 pub(super) fn read_units<'a, 'b>(
@@ -11,10 +11,12 @@ pub(super) fn read_units<'a, 'b>(
     path: &Path,
     src: &str,
     app_root: &'a Path,
+    migrate_importers: bool,
 ) -> Loader<'a, 'b> {
     let root_key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let mut loader = Loader::new(cx, app_root, path, path.to_path_buf(), src, &root_key);
     loader.keep_going = true;
+    loader.migrate_importers = migrate_importers;
     let _ = loader.load_source(&root_key, src, 0);
     loader
 }
@@ -25,14 +27,22 @@ pub(crate) fn migration_components(
     cx: &mut CompileCx<'_>,
     entry: &Path,
     root: &Path,
-) -> Option<(impl Iterator<Item = contract_syntax::Component>, Sources)> {
+    single_file: bool,
+) -> Option<(String, impl Iterator<Item = Component>, Sources)> {
     let source = super::read_entry_source(cx, root, entry).ok()?;
-    let mut loader = read_units(cx, entry, &source.text, root);
-    if loader.prepare_members().is_ok() {
-        loader.splice_members();
+    let mut loader = read_units(cx, entry, &source.text, root, single_file);
+    // Collect each valid block once, even if a sibling has a different owner.
+    for host in 0..loader.units.len() {
+        for part in std::mem::take(&mut loader.units[host].parts) {
+            let [unit, member] = loader.units.get_disjoint_mut([host, part.unit]).unwrap();
+            let owner = &mut unit.file.components[part.component];
+            if let Some(block) = member.file.members.take_if(|b| b.name == owner.name) {
+                owner.tasks.extend(block.tasks);
+            }
+        }
     }
-    let components = loader.units.into_iter().flat_map(|u| u.file.components);
-    Some((components, loader.sources))
+    let mut components = loader.units.into_iter().flat_map(|u| u.file.components);
+    Some((components.next()?.name, components, loader.sources))
 }
 
 /// Continue past syntax refusals to check what parsed. The returned
