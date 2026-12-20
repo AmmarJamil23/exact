@@ -1,5 +1,6 @@
 """Prepare immutable native inputs on a trusted checkout (LLP 1265.000)."""
 import argparse
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,8 @@ import mobile_release as release
 from mobile_release import check, run, ANDROID
 
 ROOT = Path(__file__).resolve().parent.parent
+# XML serialization normalizes carriage returns in permission descriptions.
+device_plist = partial(plistlib.dumps, fmt=plistlib.FMT_BINARY)
 
 
 def latest(folder):
@@ -114,17 +117,13 @@ def device_product(app, work, meta):
     info = copied / "Info.plist"
     plist = plistlib.loads(info.read_bytes())
     # The skeleton's development URL schemes depend on the checkout directory.
-    for group in plist.get("CFBundleURLTypes", []):
-        schemes = group.get("CFBundleURLSchemes", [])
-        group["CFBundleURLSchemes"] = [s for s in schemes if s != "exact3" and not s.startswith("exact3-")]
-    groups = [g for g in plist.get("CFBundleURLTypes", []) if g["CFBundleURLSchemes"]]
-    if groups:
-        plist["CFBundleURLTypes"] = groups
-    else:
-        plist.pop("CFBundleURLTypes", None)
+    for group in plist.pop("CFBundleURLTypes", []):
+        schemes = [s for s in group.get("CFBundleURLSchemes", []) if s != "exact3" and not s.startswith("exact3-")]
+        if schemes:
+            plist.setdefault("CFBundleURLTypes", []).append(dict(group, CFBundleURLSchemes=schemes))
     plist.update(CFBundleName=meta["name"], CFBundleIdentifier=meta["id"], CFBundleDisplayName=meta["name"],
                  CFBundleShortVersionString=meta["version"], CFBundleVersion=meta["build"])
-    info.write_bytes(plistlib.dumps(plist))
+    info.write_bytes(device_plist(plist))
     target = dict(meta, product="ios-payload")
     meta["native"], meta["plan"] = release.apple_product(copied, target, signed=False)
     check(release.uuid(symbols) == meta["native"], "device symbols do not match")
@@ -208,7 +207,7 @@ def package_device(copied, symbols, work, dest, meta, icon, privacy):
     info.setdefault("UISupportedInterfaceOrientations~ipad",
                     ["UIInterfaceOrientation" + v for v in
                      ("Portrait", "PortraitUpsideDown", "LandscapeLeft", "LandscapeRight")])
-    (folder / "App.plist").write_bytes(plistlib.dumps(info))
+    (folder / "App.plist").write_bytes(device_plist(info))
     shutil.copyfile(privacy, files / "PrivacyInfo.xcprivacy")
     catalog = folder / "Assets.xcassets"
     icons = catalog / "AppIcon.appiconset"

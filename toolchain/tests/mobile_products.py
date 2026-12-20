@@ -938,24 +938,24 @@ class Products(unittest.TestCase):
 
         copied = self.root / "Plant Life.app"
         copied.mkdir()
-        (copied / "Info.plist").write_bytes(release.plistlib.dumps(info))
         privacy = self.root / "PrivacyInfo.xcprivacy"
         privacy.write_bytes(release.plistlib.dumps({}))
-        with self.assertRaisesRegex(ValueError, "unexpected device executable"):
-            worker.package_device(copied, self.root, self.root / "work", self.root / "dest",
-                                  meta, self.root / "icon.png", privacy)
+        info["NSSpeechRecognitionUsageDescription"] = "Dictate\r\nlocally."
+
+        def refuse(reason, **changes):
+            expected = dict(info, **changes)
+            payload = worker.device_plist(expected)
+            self.assertEqual(release.plistlib.loads(payload), expected)
+            (copied / "Info.plist").write_bytes(payload)
+            with self.assertRaisesRegex(ValueError, reason):
+                worker.package_device(copied, self.root, self.root / "work", self.root / "dest",
+                                      meta, self.root / "icon.png", privacy)
+
+        refuse("unexpected device executable")
         (copied / "Plant Life").write_bytes(b"bin")
-        (copied / "Info.plist").write_bytes(
-            release.plistlib.dumps(dict(info, MinimumOSVersion="bad"))
-        )
-        with self.assertRaisesRegex(ValueError, "invalid device version"):
-            worker.package_device(copied, self.root, self.root / "work", self.root / "dest",
-                                  meta, self.root / "icon.png", privacy)
-        (copied / "Info.plist").write_bytes(release.plistlib.dumps(info))
+        refuse("invalid device version", MinimumOSVersion="bad")
         (copied / "Assets.car").write_bytes(b"prelinked icon")
-        with self.assertRaisesRegex(ValueError, "prelinked"):
-            worker.package_device(copied, self.root, self.root / "work", self.root / "dest",
-                                  meta, self.root / "icon.png", privacy)
+        refuse("prelinked")
 
 
 if __name__ == "__main__":
