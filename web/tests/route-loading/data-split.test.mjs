@@ -269,28 +269,28 @@ async function clickCounts(browser, seed) {
   });
 }
 
-// On a held home, types `A` into the draft, presses Clear, then, when `next`, presses the
-// destination field with no edit between, and releases the modules: what the draft holds after
-// activation.
-async function clearedEarly(browser, seed, next = false) {
+// A held Clear owns the draft unless the person edits it again before activation.
+async function clearedEarly(browser, seed, next) {
   let reading;
   await withPublicationHost(sites.read.out, async origin => {
     const {page, errors} = await openPage(browser);
     await serveItems(page);
     await seed?.(page);
-    let release;
-    const held = new Promise(resolve => { release = resolve; });
-    await page.route('**/regions/**', async route => { await held; await route.fallback(); });
+    const held = Promise.withResolvers();
+    await page.route('**/regions/**', async route => { await held.promise; await route.fallback(); });
     await page.goto(origin, {waitUntil: 'domcontentloaded'});
-    await page.getByTestId('draft').click();
+    const draft = page.getByTestId('draft');
+    await draft.click();
     await page.keyboard.type('A');
     await page.getByTestId('clear').click();
+    if (next === 'retype') {
+      await draft.fill('');
+      await draft.fill('A');
+    }
     if (next) await page.getByTestId('destination').click();
-    await page.getByTestId('clear').evaluate(button =>
-      button.addEventListener('click', () => { window.clearReplayed = true; }, {once: true}));
-    release();
-    await page.waitForFunction(() => window.clearReplayed);
-    reading = {value: await page.getByTestId('draft').inputValue(), errors};
+    held.resolve();
+    await texted(page, 'clicks', '1');
+    reading = {value: await draft.inputValue(), errors};
     await page.close();
   });
   return reading;
@@ -659,12 +659,11 @@ for (const engine of Object.keys(engines)) {
     savedInOrder(await savedBetween(await suiteBrowser(engine, engines[engine])));
   }, 120000);
 
-  test(`${engine} a press held while the modules load keeps what it wrote into its field`, async () => {
-    stayedCleared(await clearedEarly(await suiteBrowser(engine, engines[engine])));
-  }, 120000);
-
-  test(`${engine} a press held after a clearing press leaves the cleared field empty`, async () => {
-    stayedCleared(await clearedEarly(await suiteBrowser(engine, engines[engine]), undefined, true));
+  test(`${engine} a held Clear keeps only a draft edited after it`, async () => {
+    const browser = await suiteBrowser(engine, engines[engine]);
+    stayedCleared(await clearedEarly(browser));
+    stayedCleared(await clearedEarly(browser, undefined, 'untouched'));
+    assert.deepEqual(await clearedEarly(browser, undefined, 'retype'), {value: 'A', errors: []});
   }, 120000);
 
   test(`${engine} a replace that starts a visit supersedes a pending navigation`, async () => {
@@ -921,7 +920,7 @@ test('the clearing check refuses a runtime that writes back every field after th
 }, 120000);
 test('the clearing check refuses a runtime that gives a later press every field its press held', async () => {
   const reading = await clearedEarly(await suiteBrowser('chromium', engines.chromium), page => seedRuntime(page, sites.read, text =>
-    replaceOnce(text, 'put(values,last);', 'put(values);')), true);
+    replaceOnce(text, 'put(values,last);', 'put(values);')), 'untouched');
   assert.deepEqual(reading.errors, []);
   assert.equal(reading.value, 'A', 'the seed wrote the typed text back');
   assert.throws(() => stayedCleared(reading));

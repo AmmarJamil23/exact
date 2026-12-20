@@ -56,11 +56,11 @@ fn runtime(
             "if(Object.hasOwn(regionPaths,e?.[1])&&!routes.includes(e[1]))routes.push(e[1]);",
             "{restore}return regionOpening??=Promise.all(routes.map(regionModule)).then({wait}([m])=>{{",
             "const r=regionScript.parentElement,held=door.held,map=regionScript.previousElementSibling{before}",
-            "now=door.values(),put=(values,was)=>{{for(const[i,[n,value]]of values.entries())",
-            "if(n.isConnected&&n.value!==value&&was?.[i]?.[1]!==value){{",
+            "now=door.values(),put=(values,was)=>{{for(const[i,[n,value,edited]]of values.entries())",
+            "if(n.isConnected&&n.value!==value&&(edited||was?.[i]?.[1]!==value)){{",
             "n.value=value;",
             "for(const type of['input','change'])n.dispatchEvent(new Event(type,{{bubbles:true}}));}}}};",
-            "r.removeEventListener('click',door,true);door.held=null;",
+            "for(const type of['click','input'])r.removeEventListener(type,door,true);door.held=null;",
             "{after}",
             "let last;for(const[n,values{event}]of held){{put(values,last);last=values;if(n.isConnected&&r.contains(n){enabled})n.{click};}}",
             "if(last)put(now,last);}},error=>{{regionOpening=null;throw error;}});}}"
@@ -113,10 +113,8 @@ pub(crate) fn tab_panel_active_expr(
     ))
 }
 
-/// The inline boot, around the runtime's address and the document's routes, each with its
-/// module, the document's own first. It fetches them all at once. A press on a link navigates
-/// natively; any other press is held for the activation with the values its fields held when
-/// it was pressed, and a failed fetch refuses the presses held until then.
+/// Native links navigate immediately. An input after a held press can restore
+/// the very text that press will clear, so comparing snapshots alone loses it.
 fn boot(runtime: &str, routes: &[(&str, &str)], mouse: bool) -> String {
     let imports: String = routes
         .iter()
@@ -128,11 +126,12 @@ fn boot(runtime: &str, routes: &[(&str, &str)], mouse: bool) -> String {
             "<script>{{const s=document.currentScript,r=s.parentElement,",
             "open=()=>Promise.all([import({runtime}){imports}]).then(([m])=>m.default(s,{names},d))",
             ".catch(e=>{{d.held?.splice(0);console.error(e)}}),",
-            "d=e=>{{if(e.target.closest('a[href]'))return;",
+            "edits=new WeakSet(),d=e=>{{if(e.type==='input')return edits.add(e.target);",
+            "if(e.target.closest('a[href]'))return;",
             "e.preventDefault();e.stopImmediatePropagation();d.held.push([e.target,d.values(){event}]);open();}};",
             "d.values=()=>Array.from(r.querySelectorAll('input:not([type=file]),select,textarea'),",
-            "n=>[n,n.value]);",
-            "d.held=[];r.addEventListener('click',d,true);open();}}",
+            "n=>[n,n.value,edits.delete(n)]);",
+            "d.held=[];for(const type of['click','input'])r.addEventListener(type,d,true);open();}}",
             "</script>"
         ),
         event = if mouse { ",e" } else { "" },
