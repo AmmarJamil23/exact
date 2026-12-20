@@ -2838,12 +2838,12 @@ export async function supabase(store: Store, now?: number, user?: string) {
 The rest of `supabase.ts`:
 
 ```ts
-/** Signs this device out. Revoking its refresh token is best effort: offline, the token stays valid on the server. */
-export const signOut = (store: Store, now: number) => exclusive(store, async () => {
+export const signOut = (store: Store, now: number, user: string) => exclusive(store, async () => {
   let s = kept(store);
-  if (due(s, now)) s = await refresh(store, s, now).catch(() => s);
+  if (s?.user.id === user && due(s, now)) s = await refresh(store, s, now).catch(() => s);
+  if (!s || s.user.id !== user) return;
   store.forget(SESSION);
-  if (s !== null) await fetch(`${PROJECT}/auth/v1/logout?scope=local`, { method: 'POST',
+  await fetch(`${PROJECT}/auth/v1/logout?scope=local`, { method: 'POST',
     headers: { apikey: KEY, Authorization: `Bearer ${s.access_token}` } }).catch(() => undefined);
 });
 
@@ -2873,22 +2873,18 @@ export async function sha256(text: string) {
   `authenticated` role (an anonymous user has it too), and the bucket policies
   on the first folder of an object's name, which is the user's id here. Row
   security that refuses a read answers an empty list, not an error.
-- **Sign out** from a mutation that refreshes `session`, passing the press's
-  time: `signOut: async ([now], store) => { await signOut(store, now); return {
-  ok: true, error: '' }; }`. The recipe's `anonymous` task then signs in a new
-  anonymous user. Until a read of the new user lands, and while a `when` is
-  false, a resource shows its last answer: put the user in the answer and show
-  rows only when it is `session.userId`, as [your own REST
-  server](recipes/rest-backend.md) does with `owner`.
-- **A refused refresh** (`refresh_token_not_found` and the other ended
-  sessions) forgets the session, and `session` answers `null`; a 429, a 5xx or
-  no network keeps it for the next tick, and a reply lost on the way is asked
-  for again at once. Auth takes a refresh token again within its reuse interval (10 s
-  by default), or when it is the active token's parent, and revokes the session
-  for any other reuse ([Supabase
-  sessions](https://supabase.com/docs/guides/auth/sessions)); the lease keeps
-  two answers from spending one token. A session kept for another
-  `SUPABASE_URL` is ignored, and its token never sent there.
+- **Sign out** with the time and `session.userId` at the press. Use a mutation
+  that refreshes `session` like `signOut: async ([now, user], store) => {
+  await signOut(store, now, user); return { ok: true, error: '' }; }`.
+  Offline, the server token stays valid. The `anonymous` task signs in a new user.
+  Resources keep their last answer. Include the owner and show only rows
+  for `session.userId`, as [your REST server](recipes/rest-backend.md) does.
+- **A refused refresh** such as `refresh_token_not_found` clears the session
+  and returns `null`. A 429, 5xx or network failure keeps it for the next tick.
+  Retry a lost reply at once. [Auth](https://supabase.com/docs/guides/auth/sessions)
+  permits reuse within its interval (10 s by default) or for the active token's
+  parent. Other reuse revokes the session. The lease serializes refreshes.
+  The recipe ignores sessions for another `SUPABASE_URL` and never sends their tokens.
 - **Sign in with Apple** links the Apple ID to the anonymous user. The project
   enables manual linking, and its Apple provider lists the app's bundle ID.
   `@exact/sign-in` passes `params.nonce` to Apple unchanged, and Auth compares
