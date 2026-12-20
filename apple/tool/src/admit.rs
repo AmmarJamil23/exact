@@ -76,15 +76,7 @@ pub fn format_refusal_guidance(raw: &str) -> (Option<String>, Option<String>) {
 
 /// The iOS archive omits the scene colour table, even when the build host has one.
 #[cfg(test)]
-pub(crate) fn ios_links(
-    plan: &Plan,
-    images: bool,
-    tier2: bool,
-    native_hints: bool,
-    scene_admission: bool,
-) -> Result<String, String> {
-    exact_core_link::emit_uikit(plan, images, tier2, native_hints, scene_admission)
-}
+pub(crate) use exact_core_link::emit_uikit as ios_links;
 
 pub(crate) fn paint_sites(
     plan: &Plan,
