@@ -822,7 +822,8 @@ component App
       const page = await browser.newPage();
       for (const [key, target] of [['Delete', 'third'], ['Escape', ''], ['End', 'after'], ['Backspace', 'first'], ['Home', '']]) {
         await page.goto(server.url.href);
-        await page.waitForFunction(() => globalThis.exact?.ready === true);
+        // The input module installs repaintPress and the arrow handlers after first paint.
+        await page.waitForFunction(() => globalThis.exact?.ready === true && typeof exact.repaintPress === 'function');
         await page.locator('#first').focus();
         await page.keyboard.press('ArrowRight');
         expect(await page.evaluate(() => document.activeElement.id)).toBe('second');
