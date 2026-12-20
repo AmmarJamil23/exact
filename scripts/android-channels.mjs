@@ -4,9 +4,11 @@
 // their sounds in `res/raw`, the status bar's small icon from the manifest's `monochrome` icon, and Firebase's
 // options from `google-services.json` for an app that pushes.
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, extname, resolve } from 'node:path';
+import { dirname, extname, relative, resolve, sep } from 'node:path';
+import { targetConfigs } from '../js/bake/src/package-config.mjs';
 import { androidImplementations } from '../js/bake/src/typescript.mjs';
 import { pickIcon, placeRgba, readPng, resize } from './app-icons.mjs';
+import { withCallsPush } from './android-manifest.mjs';
 import { encodePng } from './png.mjs';
 
 /** The small icon's densities: 24 dp at each, as Material sizes a status bar icon. */
@@ -74,22 +76,13 @@ function readGoogleServices(dir, id, path) {
  * beside app.json. Null when neither yields that client. */
 export const googleServices = (dir, id, path) => readGoogleServices(dir, id, path).values;
 
-/** Candidate Firebase files consulted for `id` in priority order, up to and including the first match. */
-export const googleServicesInputs = (dir, id, path) => readGoogleServices(dir, id, path).files;
-
-/** Binary-input paths for Android's Firebase options when the build uses `@exact/push` or `device.calls-push` (#1326). */
-export function androidGoogleServicesInputs(app, { compat, extensions, env = process.env } = {}) {
-  const wantsPush = Boolean(extensions?.push);
-  const wantsCallsPush = (compat?.reach?.rows ?? []).some((r) => r.grant === 'device.calls-push');
-  if (!wantsPush && !wantsCallsPush) return [];
-  const development = (compat?.embedded?.trust ?? env.EXACT_UPDATE_TRUST) !== 'production';
-  const pick = (name) => {
-    const base = app.manifest?.packages?.[name]?.android;
-    const ov = development ? app.manifest?.development?.packages?.[name]?.android : undefined;
-    return (ov && 'googleServices' in ov ? ov : base)?.googleServices;
-  };
-  const id = (app.manifest?.host?.android?.id ?? app.manifest?.app?.id ?? app.id ?? '').replaceAll('-', '_');
-  return googleServicesInputs(app.dir, id, pick('@exact/push') ?? pick('@exact/calls'));
+// Packaging and its receipt must agree on the providers and the incoming-call Kotlin sources.
+export function androidBindings(dir, extensions, compat) {
+  const unbound = new Map(), providers = extensions ? androidImplementations(dir, extensions, unbound) : [];
+  const empty = Object.fromEntries(Array.from(unbound, ([name, impl]) => [name, impl.name]));
+  const kotlin = Object.fromEntries(providers.map(({ extension, mavenSource }) => [extension, relative(dir, mavenSource).split(sep).join('/')]));
+  const boundPackages = extensions && new Set(providers.map(({ extension }) => extensions[extension]));
+  return { unbound, boundPackages, identity: { empty, kotlin }, bound: withCallsPush(providers, compat?.reach?.rows?.some(r => r.grant === 'device.calls-push')) };
 }
 
 /** Writes the notification resources under `res` (emptied first) and returns what the build says: `null` when the
@@ -157,18 +150,21 @@ const ANDROID_READER_INPUTS = [
 ];
 
 /** Binary-input paths for an Android APK build receipt: reader Kotlin/Gradle, app Kotlin/locks, bound package Kotlin, and Firebase config. */
-export function androidHostInputs(root, app, { compat, extensions, env = process.env } = {}) {
+export function androidHostInputs(root, app, { compat, extensions, env = process.env, inventories } = {}) {
+  const { bound, unbound, boundPackages, identity } = androidBindings(app.dir, extensions, compat);
+  // An installed dependency can become the first provider without either package changing.
+  if (Object.keys(extensions ?? {}).length) inventories?.push({ kind: 'android-providers', name: 'Android providers', path: app.dir, identity });
   const required = ANDROID_READER_INPUTS.map((path) => resolve(root, path));
-  const optional = [
-    resolve(app.dir, 'modules/android'),
-    resolve(app.dir, 'gradle.lockfile'),
-    resolve(app.dir, 'gradle-verification.xml'),
-    ...androidGoogleServicesInputs(app, { compat, extensions, env }),
-  ];
-  for (const impl of extensions ? androidImplementations(app.dir, extensions) : []) {
-    required.push(...impl.dirs, impl.mavenSource);
+  const optional = ['modules/android', 'gradle.lockfile', 'gradle-verification.xml'].map(path => resolve(app.dir, path));
+  for (const impl of unbound.values()) required.push(resolve(impl.root, 'package.json'), resolve(impl.dir, 'exact.json'));
+  for (const impl of bound) required.push(...impl.dirs, impl.mavenSource);
+  if (bound.some(b => b.extension === 'push' || b.callsPush)) {
+    const configs = targetConfigs(app.manifest, 'android', (compat?.embedded?.trust ?? env.EXACT_UPDATE_TRUST) !== 'production');
+    const path = ['push', 'calls'].map(ext => boundPackages.has(extensions[ext]) && configs.get(extensions[ext])?.given?.googleServices).find(Boolean);
+    const id = (app.manifest.host?.android?.id ?? app.manifest.app?.id ?? app.id).replaceAll('-', '_');
+    optional.push(...readGoogleServices(app.dir, id, path).files);
   }
-  return { required, optional };
+  return { required, optional, boundPackages };
 }
 
 /** Atomically write Android `.build.json` and packaging receipts after Gradle succeeds. */

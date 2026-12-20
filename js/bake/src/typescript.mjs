@@ -560,7 +560,7 @@ function packageOf(file, installed, entries=false) {
 function installedAt(name, dir) {
   for (let at=dir;;) {
     const candidate=join(at,'node_modules',name);
-    if (statSync(candidate,{throwIfNoEntry:false})) return candidate;
+    if (existsSync(candidate)) return candidate;
     const up=dirname(at);
     if (up===at) return null;
     at=up;
@@ -1112,84 +1112,88 @@ function moduleBindings(stage, app) {
   return out;
 }
 
-/** Each module interface installed above `app`, the nearest first: its
- * package's name and directory, its declaration, and the implementations
- * its package carries (`exports` subpaths whose target is an
- * implementation's `exact.json`). */
+/** Each installed interface and the implementations it exports. The nearest
+ * package.json wins even when it exports no Exact module. */
 export function moduleInterfaces(app) {
   return modulePackages(app).filter(i=>i.declaration.kind==='interface');
 }
 
+function exactExport(exports, key = '.') {
+  const subpaths = exports && typeof exports === 'object' && Object.keys(exports).some(k => k.startsWith('.'));
+  const entry = subpaths ? exports[key] : key === '.' ? exports : null;
+  const file = typeof entry === 'string' ? entry : entry?.contract === undefined ? entry?.default : entry.contract;
+  return typeof file === 'string' && /(^|\/)exact\.json$/.test(file) ? file : null;
+}
+
 function modulePackages(app) {
-  const out=new Map(), read=(path)=>{ try { return JSON.parse(readFileSync(path,'utf8')); } catch { return null; } };
-  const entry=(exports, key)=>{
-    const t=exports && typeof exports==='object' ? (Object.keys(exports).some(k=>k.startsWith('.')) ? exports[key] : key==='.' ? exports : null) : key==='.' ? exports : null;
-    return typeof t==='string' ? t : t && typeof t==='object' ? (t.contract ?? t.default ?? null) : null;
-  };
+  const out = [], seen = new Set();
+  const read=(path)=>{ try { return JSON.parse(readFileSync(path,'utf8')); } catch { return null; } };
   for (let dir=app; ; dir=dirname(dir)) {
     const modules=join(dir,'node_modules');
     if (existsSync(modules)) {
       const names=readdirSync(modules).flatMap(n=>n.startsWith('@') ? (statSync(join(modules,n)).isDirectory() ? readdirSync(join(modules,n)).map(m=>n+'/'+m) : []) : [n]);
       for (const name of names) {
-        if (out.has(name)) continue;
-        const root=join(modules,name), pkg=read(join(root,'package.json')), main=entry(pkg?.exports,'.');
-        if (!pkg || !main || !/(^|\/)exact\.json$/.test(main)) continue;
-        const declaration=read(resolve(root,main));
+        if (seen.has(name)) continue;
+        const root = join(modules, name), manifest = join(root, 'package.json');
+        const pkg = read(manifest);
+        if (pkg || existsSync(manifest)) seen.add(name);
+        const main = exactExport(pkg?.exports), declaration = main && read(resolve(root, main));
         if (!['interface','implementation'].includes(declaration?.kind)) continue;
-        const implementations=Object.keys(pkg.exports).filter(k=>k.startsWith('./')).map(k=>({name:name+k.slice(1),file:entry(pkg.exports,k)}))
-          .filter(i=>i.file && /\/exact\.json$/.test(i.file)).map(i=>({name:i.name,root,dir:dirname(resolve(root,i.file)),json:read(resolve(root,i.file))})).filter(d=>d.json?.kind==='implementation');
-        out.set(name,{name,root,declaration,implementations});
+        const implementations=Object.keys(pkg.exports).filter(k=>k.startsWith('./')).map(k=>({name:name+k.slice(1),file:exactExport(pkg.exports,k)}))
+          .filter(i=>i.file).map(i=>({name:i.name,root,dir:dirname(resolve(root,i.file)),json:read(resolve(root,i.file))})).filter(d=>d.json?.kind==='implementation');
+        out.push({ name, root, declaration, implementations });
       }
     }
     if (dirname(dir)===dir) break;
   }
-  return [...out.values()];
+  return out;
 }
 
-/** The implementation bound to interface `iface` for `target` (LLP 1133.001
- * D4): the one `app.json` names for the target, else the app's one direct
- * dependency that implements it there, else the one the interface carries;
- * `null` for none. Each choice is checked against the interface's version. */
+/** LLP 1133.001 D4: app.json wins (null opts out), then the app's one direct
+ * provider, then the first carried provider in the native compiler's UTF-8
+ * export order. Check the chosen provider against the interface version. */
 export function implementationFor(app, iface, target) {
   const read=(path)=>{ try { return JSON.parse(readFileSync(path,'utf8')); } catch { return null; } };
   const located=(name)=>{
-    const parts=name.split('/'), take=name.startsWith('@') ? 2 : 1;
-    const packageName=parts.slice(0,take).join('/'), subpath=parts.slice(take).join('/');
-    const key=subpath ? `./${subpath}` : '.';
-    for (let dir=app; ; dir=dirname(dir)) {
-      const root=join(dir,'node_modules',packageName), pkg=read(join(root,'package.json'));
-      const main=typeof pkg?.exports==='string' && key==='.' ? pkg.exports : pkg?.exports?.[key];
-      const at=typeof main==='string' ? main : main?.contract ?? main?.default;
-      if (pkg && typeof at==='string' && /(^|\/)exact\.json$/.test(at)) { const json=read(resolve(root,at)); return json && {name,root,dir:dirname(resolve(root,at)),json}; }
-      if (dirname(dir)===dir) return null;
-    }
+    const pkg = packageName(name), manifest = pkg && installedAt(join(pkg, 'package.json'), app);
+    const entry = manifest && exactExport(read(manifest)?.exports, '.' + name.slice(pkg.length));
+    if (!entry) return null;
+    const root = dirname(manifest), file = resolve(root, entry), json = read(file);
+    return json && { name, root, dir: dirname(file), json };
   };
-  const covers=(i)=>i?.json?.kind==='implementation' && String(i.json.implements ?? '').replace(/@[^@]*$/,'')===iface.name && (i.json.targets ?? []).includes(target);
+  const covers = i => i?.json?.kind === 'implementation' && (i.json.targets ?? []).includes(target)
+    && (i.json.implements === iface.name || String(i.json.implements).startsWith(iface.name + '@'));
   const checked=(i)=>{
     const range=String(i.json.implements).slice(iface.name.length+1), version=read(join(iface.root,'package.json'))?.version;
     if (range && version && !Bun.semver.satisfies(version,range)) throw new Error(`bake-implementation-mismatch: ${i.name ?? iface.name} implements ${i.json.implements}, and the installed ${iface.name} is ${version}`);
     return i;
   };
   const manifest=read(join(app,'app.json')), named=manifest?.implementations?.[iface.name]?.[target];
+  if (named === null) return null;
   if (named) {
     const i=located(named);
     if (!covers(i)) throw new Error(`bake-implementation-missing: app.json names ${named} for ${iface.name} on ${target}, and ${i ? `it does not implement it for ${target}` : 'it is not installed'}`);
     return checked(i);
   }
-  let dependencies = {};
-  for (let dir = app; ; dir = dirname(dir)) {
-    const manifest = join(dir, 'package.json');
-    if (existsSync(manifest)) {
-      dependencies = read(manifest)?.dependencies ?? {};
-      break;
-    }
-    if (dirname(dir) === dir) break;
-  }
+  let dir = app;
+  while (dirname(dir) !== dir && !existsSync(join(dir, 'package.json'))) dir = dirname(dir);
+  const dependencies = read(join(dir, 'package.json'))?.dependencies ?? {};
   const deps=Object.keys(dependencies).filter(n=>n!==iface.name).map(located).filter(covers);
   if (deps.length>1) throw new Error(`bake-implementation-ambiguous: ${deps.map(d=>d.name).join(' and ')} each implement ${iface.name} for ${target}; name one in app.json: "implementations": { "${iface.name}": { "${target}": "${deps[0].name}" } }`);
-  if (deps.length) return checked(deps[0]);
-  const carried=iface.implementations.find(i=>(i.json.targets ?? []).includes(target));
-  return carried ? checked({name:iface.name,...carried}) : null;
+  const selected = deps[0] ?? iface.implementations.filter(covers)
+    .sort((a, b) => Buffer.from(a.name).compare(Buffer.from(b.name)))[0];
+  return selected ? checked(selected) : null;
+}
+
+/** Only a provider the host can load receives configuration. */
+export function hostImplementation(app, iface, target, unbound) {
+  const impl = implementationFor(app, iface, target), json = impl?.json;
+  if (target === 'web') return json?.sources?.javascript?.[0] ? impl : null;
+  const android = target === 'android', sources = android ? json?.sources?.kotlin : json?.sources?.swift;
+  if (json?.platform === (android ? 'android' : 'apple') && sources?.length && json.class) return impl;
+  // An empty provider can gain sources by editing its declaration or changing its package export.
+  if (impl) unbound?.set(iface.name, impl);
+  return null;
 }
 
 /** The app's Rust data sources' text (`data/src`), where a generated binding's call writes its literal options. */
@@ -1239,19 +1243,13 @@ export function usedPackages(app) {
   return { names, text: texts.join('\n') };
 }
 
-/** The Swift implementations the app's interfaces carry for `target` (`ios`,
- * `macos`, `tvos`), of the `extensions` in the compiled plan (LLP 1133.001
- * D4): each extension, its own Swift module's name,
- * its class, its source files, what it adds to Info.plist (`plist`,
- * `plistKeys`), the host events it takes (`hostEvents`, LLP 1133.001.000
- * D2), and the system frameworks it needs from an OS version
- * (`frameworks`, LLP 1133.016 D15). */
+/** Swift providers for the compiled plan (LLP 1133.001 D4), including their
+ * host events (LLP 1133.001.000 D2) and system frameworks (LLP 1133.016 D15). */
 export function appleImplementations(app, target, extensions, contractSources = []) {
   const { text } = usedPackages(app), named = `${text}\n${appText(app)}\n${contractSources.map(path => readFileSync(path, 'utf8')).join('\n')}`;
   return moduleInterfaces(app).filter(i=>extensions[i.name.split('/').at(-1)] === i.name).flatMap(i=>{
-    const impl=implementationFor(app,i,target);
-    const files=impl?.json.platform==='apple' && impl.json.sources?.swift;
-    if (!impl || !files?.length || !impl.json.class) return [];
+    const impl = hostImplementation(app, i, target);
+    if (!impl) return [];
     const extension=i.name.split('/').at(-1);
     // An Info.plist dictionary keyed by each literal strings key the app passes at `name.option` (LLP 1133.002 D10).
     // A literal value is `plistKeys`', which host/apple checks against its allow-list.
@@ -1286,7 +1284,7 @@ export function appleImplementations(app, target, extensions, contractSources = 
       swiftPackages: impl.json.swiftPackages, swiftPackagesSource: resolve(impl.dir, 'exact.json'), swiftPackageRoot: impl.root, swiftPackageInterface: i.name, swiftPackageTarget: target,
       privacyManifest: resolve(impl.dir, 'PrivacyInfo.xcprivacy'), extension,
       module: 'ExactPkg_' + extension.replace(/\W/g, '_'), className: impl.json.class,
-      sources: files.map(f => resolve(impl.dir, f)), objc, objcModule, plist, plistKeys: impl.json.plistKeys ?? null,
+      sources: impl.json.sources.swift.map(f => resolve(impl.dir, f)), objc, objcModule, plist, plistKeys: impl.json.plistKeys ?? null,
       hostEvents: impl.json.hostEvents ?? null, views, trackProps, authenticator,
       start: i.declaration?.start === 'load', credentialMembers, frameworks: impl.json.frameworks ?? {},
       activity: impl.json.apple?.activity ?? null,
@@ -1300,14 +1298,12 @@ function packageViewTags(iface, impl) {
   return [...new Set([...tags(iface.declaration.views), ...tags(impl?.json.views)])].sort();
 }
 
-/** The Kotlin implementations bound for Android (LLP 1133.001 D4) of the compiled plan's `extensions`: each extension,
- * its class, its source directories, which join the APK's Kotlin, and the Maven coordinates it names, which join the
- * one locked Gradle graph (LLP 1133.008 D8 item 5). */
-export function androidImplementations(app, extensions) {
+/** Bound Kotlin providers and their Maven dependencies for the APK's locked graph (LLP 1133.008 D8 item 5). */
+export function androidImplementations(app, extensions, unbound) {
   return moduleInterfaces(app).filter(i=>extensions[i.name.split('/').at(-1)] === i.name).flatMap(i=>{
-    const impl=implementationFor(app,i,'android'), dirs=impl?.json.platform==='android' && impl.json.sources?.kotlin;
-    if (!impl || !dirs?.length || !impl.json.class) return [];
-    return [{extension:i.name.split('/').at(-1),className:impl.json.class,reader:impl.json.reader === true,dirs:dirs.map(d=>resolve(impl.dir,d)),views:packageViewTags(i,impl),mavenSource:resolve(impl.dir,'exact.json'),maven:impl.json.maven === undefined ? [] : impl.json.maven,mavenRepositories:impl.json.mavenRepositories === undefined ? [] : impl.json.mavenRepositories,manifest:impl.json.manifest ?? null,start:i.declaration?.start==='load'}];
+    const impl = hostImplementation(app, i, 'android', unbound);
+    if (!impl) return [];
+    return [{extension:i.name.split('/').at(-1),className:impl.json.class,reader:impl.json.reader === true,dirs:impl.json.sources.kotlin.map(d=>resolve(impl.dir,d)),views:packageViewTags(i,impl),mavenSource:resolve(impl.dir,'exact.json'),maven:impl.json.maven === undefined ? [] : impl.json.maven,mavenRepositories:impl.json.mavenRepositories === undefined ? [] : impl.json.mavenRepositories,manifest:impl.json.manifest ?? null,start:i.declaration?.start==='load'}];
   });
 }
 
@@ -1316,8 +1312,8 @@ export function androidImplementations(app, extensions) {
 export function webImplementations(app, extensions) {
   const out=new Map();
   for (const iface of moduleInterfaces(app).filter(i => extensions[i.name.split('/').at(-1)] === i.name)) {
-    const web=implementationFor(app,iface,'web'), file=web?.json.sources?.javascript?.[0];
-    if (file) out.set(iface.name.split('/').at(-1),resolve(web.dir,file));
+    const web = hostImplementation(app, iface, 'web');
+    if (web) out.set(iface.name.split('/').at(-1), resolve(web.dir, web.json.sources.javascript[0]));
   }
   return out;
 }

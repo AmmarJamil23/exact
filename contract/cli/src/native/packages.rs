@@ -189,6 +189,8 @@ fn interfaces(app_root: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
+type Provider = (String, PathBuf, Value);
+
 /// The implementation of interface `name` bound for `target`, with its
 /// directory: LLP 1133.001 D4's order.
 fn implementation_for(
@@ -196,7 +198,7 @@ fn implementation_for(
     name: &str,
     root: &Path,
     target: &str,
-) -> Result<Option<(String, PathBuf, Value)>, String> {
+) -> Result<Option<Provider>, String> {
     fn implements_name(raw: &str) -> &str {
         match raw.rsplit_once('@') {
             Some((i, _)) if !i.is_empty() => i,
@@ -230,7 +232,11 @@ fn implementation_for(
         Some((file.parent()?.to_path_buf(), read(&file)?))
     };
     let manifest = read_app_manifest(app_root)?;
-    if let Some(named) = manifest["implementations"][name][target].as_str() {
+    let choice = manifest["implementations"][name].get(target);
+    if choice == Some(&Value::Null) {
+        return Ok(None);
+    }
+    if let Some(named) = choice.and_then(Value::as_str) {
         return match at(named) {
             Some((dir, json)) if covers(&json) => Ok(Some((named.to_owned(), dir, json))),
             found => Err(format!(
@@ -243,7 +249,7 @@ fn implementation_for(
             )),
         };
     }
-    let direct: Vec<(String, PathBuf, Value)> = (dependencies(app_root).into_iter())
+    let direct: Vec<Provider> = (dependencies(app_root).into_iter())
         .filter(|d| d != name)
         .filter_map(|d| at(&d).map(|(dir, json)| (d, dir, json)))
         .filter(|(_, _, json)| covers(json))
@@ -257,26 +263,17 @@ fn implementation_for(
     if let Some(selected) = direct.into_iter().next() {
         return Ok(Some(selected));
     }
-    let Some(manifest) = read(&root.join("package.json")) else {
+    let manifest = read(&root.join("package.json")).unwrap_or_default();
+    let Some(exports) = manifest["exports"].as_object() else {
         return Ok(None);
     };
-    let exports = manifest["exports"].as_object().cloned().unwrap_or_default();
-    for key in exports.keys().filter(|k| k.starts_with("./")) {
-        let Some(file) = export(&manifest["exports"], key) else {
-            continue;
-        };
+    Ok(exports.keys().find_map(|key| {
+        let subpath = key.strip_prefix("./")?;
+        let file = export(&manifest["exports"], key).filter(|f| is_exact_json(f))?;
         let path = root.join(file);
-        if let (Some(json), Some(dir)) = (read(&path), path.parent()) {
-            if is_exact_json(file) && covers(&json) {
-                return Ok(Some((
-                    format!("{name}{}", key.strip_prefix('.').unwrap_or(key)),
-                    dir.to_path_buf(),
-                    json,
-                )));
-            }
-        }
-    }
-    Ok(None)
+        let json = read(&path).filter(covers)?;
+        Some((format!("{name}/{subpath}"), path.parent()?.to_owned(), json))
+    }))
 }
 
 /// Install-time Android permissions declared by bound packages and `app.json`,
@@ -302,6 +299,21 @@ fn read_app_manifest(app_root: &Path) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// The same Kotlin provider supplies manifest permissions and native entry points.
+pub(super) fn android_provider(root: &Path, name: &str) -> Result<Option<Provider>, String> {
+    let Some((dir, _)) = located(root, name).filter(|(_, json)| json["kind"] == "interface") else {
+        return Ok(None);
+    };
+    let provider = implementation_for(root, name, &dir, "android")?;
+    Ok(provider.filter(|(_, _, json)| {
+        json["platform"] == "android"
+            && json["sources"]["kotlin"]
+                .as_array()
+                .is_some_and(|dirs| !dirs.is_empty())
+            && json["class"].as_str().is_some_and(|c| !c.is_empty())
+    }))
+}
+
 /// Permissions declared in bound Android packages' `manifest.permissions` and
 /// in `app.json` `host.android.permissions` (LLP 1133.030 D9, LLP 1030.006 D4a).
 pub(crate) fn android_manifest_permissions(
@@ -316,7 +328,7 @@ pub(crate) fn android_manifest_permissions(
     let root = std::fs::canonicalize(app_root).unwrap_or_else(|_| app_root.to_path_buf());
     let mut permissions = BTreeSet::new();
     let mut files = Vec::new();
-    let collect = |value: &Value, owner: &str, out: &mut BTreeSet<String>| -> Result<(), String> {
+    let mut collect = |value: &Value, owner: &str| -> Result<(), String> {
         if value.is_null() {
             return Ok(());
         }
@@ -329,7 +341,7 @@ pub(crate) fn android_manifest_permissions(
                     "{owner}: each permission must be a non-empty string"
                 ));
             };
-            out.insert(name.to_owned());
+            permissions.insert(name.to_owned());
         }
         Ok(())
     };
@@ -337,43 +349,18 @@ pub(crate) fn android_manifest_permissions(
     collect(
         &manifest["host"]["android"]["permissions"],
         "app.json host.android.permissions",
-        &mut permissions,
     )?;
     for (extension, interface) in plan.package_extensions() {
-        let Some((iface_root, iface_json)) = located(&root, interface) else {
+        let Some((_, impl_dir, json)) = android_provider(&root, interface)? else {
             continue;
         };
-        if iface_json["kind"] != "interface" {
-            continue;
-        }
-        let Some((_, impl_dir, json)) =
-            implementation_for(&root, interface, &iface_root, "android")?
-        else {
-            continue;
-        };
-        let has_kotlin = json["platform"].as_str() == Some("android")
-            && json["sources"]["kotlin"]
-                .as_array()
-                .is_some_and(|dirs| !dirs.is_empty())
-            && json["class"].as_str().is_some_and(|c| !c.is_empty());
-        if !has_kotlin {
-            continue;
-        }
         files.push(impl_dir.join("exact.json"));
-        let fragment = &json["manifest"];
-        if fragment.is_null() {
-            continue;
+        let owner = format!("{extension}'s Android implementation: its manifest fragment");
+        match &json["manifest"] {
+            Value::Null => (),
+            fragment @ Value::Object(_) => collect(&fragment["permissions"], &owner)?,
+            _ => return Err(format!("{owner} is not an object")),
         }
-        if !fragment.is_object() {
-            return Err(format!(
-                "{extension}'s Android implementation: its manifest fragment is not an object"
-            ));
-        }
-        collect(
-            &fragment["permissions"],
-            &format!("{extension}'s Android implementation: its manifest fragment"),
-            &mut permissions,
-        )?;
     }
     Ok(AndroidManifestPermissions {
         permissions: permissions.into_iter().collect(),
@@ -440,26 +427,22 @@ pub(crate) fn implementation_imports(
         let Some((root, _)) = located(app_root, interface) else {
             continue;
         };
+        let Some(targets) = sub["implementationTargets"].as_array() else {
+            continue;
+        };
+        let choices = &manifest["implementations"][interface];
         let mut overrides = Vec::new();
-        for target in sub["implementationTargets"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            let Some(target) = target.as_str() else {
-                continue;
-            };
+        for target in targets.iter().filter_map(Value::as_str) {
             let selected =
                 implementation_for(app_root, interface, &root, target).map_err(refuse)?;
-            if selected.as_ref().is_some_and(|(name, _, _)| name == owner) {
+            let name = selected.as_ref().map(|p| p.0.as_str());
+            if name == Some(owner) {
                 continue;
             }
-            if manifest["implementations"][interface][target].is_string() {
+            if matches!(choices.get(target), Some(Value::Null | Value::String(_))) {
                 overrides.push(target.to_owned());
             } else {
-                let bound = selected
-                    .as_ref()
-                    .map_or("none", |(name, _, _)| name.as_str());
+                let bound = name.unwrap_or("none");
                 return Err(refuse(format!(
                     "bake-implementation-unbound: import `{}` from `{owner}` covers {target}, but `{interface}` binds `{bound}`; bind `{owner}` in app.json or remove the import",
                     plan.str(row.declared)
@@ -564,20 +547,21 @@ mod tests {
             r#"{"name":"@fixture/swatch-android","exports":"./exact.json"}"#,
         )
         .unwrap();
-        std::fs::write(
-            direct.join("exact.json"),
-            serde_json::json!({
+        let write_provider = |fragment: Value| {
+            let provider = serde_json::json!({
                 "kind": "implementation",
                 "implements": "@fixture/swatch",
                 "platform": "android",
                 "targets": ["android"],
                 "sources": { "kotlin": ["."] },
                 "class": "fixture.SwatchModule",
-                "manifest": { "permissions": ["android.permission.ACCESS_NETWORK_STATE"] }
-            })
-            .to_string(),
-        )
-        .unwrap();
+                "manifest": fragment
+            });
+            std::fs::write(direct.join("exact.json"), provider.to_string()).unwrap();
+        };
+        write_provider(
+            serde_json::json!({"permissions": ["android.permission.ACCESS_NETWORK_STATE"]}),
+        );
         std::fs::write(
             tree.join("package.json"),
             r#"{"dependencies":{"@fixture/swatch":"1.0.0","@fixture/swatch-android":"1.0.0"}}"#,
@@ -592,39 +576,23 @@ mod tests {
         );
         assert_eq!(found.files.len(), 1);
 
-        // Non-object manifest fragment fails loudly.
+        let manifest = tree.join("app.json");
         std::fs::write(
-            direct.join("exact.json"),
-            serde_json::json!({
-                "kind": "implementation",
-                "implements": "@fixture/swatch",
-                "platform": "android",
-                "targets": ["android"],
-                "sources": { "kotlin": ["."] },
-                "class": "fixture.SwatchModule",
-                "manifest": "bad"
-            })
-            .to_string(),
+            &manifest,
+            r#"{"implementations":{"@fixture/swatch":{"android":null}}}"#,
         )
         .unwrap();
-        assert!(android_manifest_permissions(&tree, &plan).is_err());
+        let omitted = android_manifest_permissions(&tree, &plan).unwrap();
+        assert!(omitted.permissions.is_empty() && omitted.files.is_empty());
+        std::fs::remove_file(manifest).unwrap();
 
-        // Empty permission name fails loudly.
-        std::fs::write(
-            direct.join("exact.json"),
-            serde_json::json!({
-                "kind": "implementation",
-                "implements": "@fixture/swatch",
-                "platform": "android",
-                "targets": ["android"],
-                "sources": { "kotlin": ["."] },
-                "class": "fixture.SwatchModule",
-                "manifest": { "permissions": [""] }
-            })
-            .to_string(),
-        )
-        .unwrap();
-        assert!(android_manifest_permissions(&tree, &plan).is_err());
+        for invalid in [
+            serde_json::json!("bad"),
+            serde_json::json!({"permissions": [""]}),
+        ] {
+            write_provider(invalid);
+            assert!(android_manifest_permissions(&tree, &plan).is_err());
+        }
 
         std::fs::remove_dir_all(&tree).unwrap();
     }

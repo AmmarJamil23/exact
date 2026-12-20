@@ -21,10 +21,10 @@ import {verifyRetiredHead} from './verify-heads.mjs';
 import {binarySourceInputs, buildInputCollector, directoryInputNames, swiftTargetInputs, watchOutput} from './cargo-dep-info.mjs';
 import {appleAssetCatalogInventory, launchImageInventory, nativeResourceInventory} from '../host/apple/assets.mjs';
 import {notificationServiceInputChanges, notificationServiceSourceRoot} from './notification-service.mjs';
+import {androidBindings} from './android-channels.mjs';
 import {addedSwiftPackageInputs, swiftPackageInputChanged} from './package-libraries.mjs';
 import {need} from './coverage.mjs';
-// The tools these tests run as built (docs/testing.md: a test runs a built binary and builds none), in Cargo's target
-// directory, the lane's own if it set one: the reason a test that needs one is skipped here, or null.
+// Use the lane's binaries (docs/testing.md). Return a skip reason for missing tools, or null.
 const built = (...tools) => {
   const debug = resolve(import.meta.dir, '..', process.env.CARGO_TARGET_DIR || 'target', 'debug');
   const absent = tools.filter(tool => !fs.existsSync(resolve(debug, `${tool}${EXE}`)));
@@ -54,7 +54,7 @@ function harness(classify=()=>({bundle:true}), runtime=4, {appBake, bake, graphT
   const bindings={
     ...Object.fromEntries(['closeSync','existsSync','mkdirSync','openSync','readFileSync','readlinkSync','realpathSync','writeFileSync','mkdtempSync','rmSync'].map(name=>[name,fs[name]])), watch,
     filesystem, filesystemRead, filesystemTree, unbundledTextures, streamBundle,
-    nativeManifestMetadata, directoryInputNames, watchOutput, addedSwiftPackageInputs, swiftPackageInputChanged, notificationServiceInputChanges, notificationServiceSourceRoot, appleAssetCatalogInventory, launchImageInventory, nativeResourceInventory,
+    nativeManifestMetadata, androidBindings, directoryInputNames, watchOutput, addedSwiftPackageInputs, swiftPackageInputChanged, notificationServiceInputChanges, notificationServiceSourceRoot, appleAssetCatalogInventory, launchImageInventory, nativeResourceInventory,
     channelOf,validateChannel,resolve,relative,homedir,ROOT:fileURLToPath(new URL('..',import.meta.url)),
     process:{env:{EXACT_GAME_PROOF_PROFILE:'gpu-dev',EXACT_UPDATE_TRUST:'development'}},
     console:{log(){}},Refusal:Error,refuse(message){throw Error(message)},needsMarkAdvance,readMark,resolveKeysDir:(k,s,e)=>resolveKeysDir(k??resolve(root,'keys'),s,e),verifyMarksWritable,

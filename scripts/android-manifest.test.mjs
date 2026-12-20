@@ -4,12 +4,15 @@ import assert from 'node:assert/strict';
 import { existsSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { fragmentPermissions, manifestFragment } from './android-manifest.mjs';
+import { configMetaData, fragmentPermissions, manifestFragment } from './android-manifest.mjs';
 import { androidImplementations, appleImplementations, webImplementations } from '../js/bake/src/typescript.mjs';
 import { composedModule } from '../host/apple/compose.mjs';
-import { packageConfig } from '../js/bake/src/package-config.mjs';
+import { nativePackageConfig, packageConfig, packageConfigs } from '../js/bake/src/package-config.mjs';
 import { need } from './coverage.mjs';
 import { EXE } from './paths.mjs';
+import { nativeManifestMetadata, pendingBuildInputs, readManifest } from './app.mjs';
+import { androidHostInputs } from './android-channels.mjs';
+import { binaryInputChanges } from './publisher.mjs';
 
 const built = (...tools) => {
   const debug = resolve(import.meta.dir, '..', process.env.CARGO_TARGET_DIR || 'target', 'debug');
@@ -17,9 +20,17 @@ const built = (...tools) => {
   return absent.length ? `${absent.join(' and ')} not built: cargo build ${absent.map(tool => `-p ${tool}`).join(' ')}` : null;
 };
 
-test('package implementation filters use the supplied identities and ignore unused source text', () => {
-  const app = mkdtempSync(resolve(tmpdir(), 'exact-library-views-'));
+const withPackages = (names, run) => () => {
+  const app = mkdtempSync(resolve(tmpdir(), 'exact-android-packages-'));
   try {
+    const modules = resolve(app, 'node_modules/@exact');
+    mkdirSync(modules, { recursive: true });
+    for (const name of names) symlinkSync(resolve(import.meta.dir, '../packages', name), resolve(modules, name), 'dir');
+    run(app, Object.fromEntries(names.map(name => [name, `@exact/${name}`])));
+  } finally { rmSync(app, { recursive: true, force: true }); }
+};
+
+test('package implementation filters use the supplied identities and ignore unused source text', withPackages(['maps'], (app, extensions) => {
     mkdirSync(resolve(app, 'node_modules/@fixture'), { recursive: true });
     symlinkSync(resolve(import.meta.dir, '../packages/fixtures/swatch'), resolve(app, 'node_modules/@fixture/swatch'), 'dir');
     writeFileSync(resolve(app, 'app.contract'), 'component App\n  view\n    text "plain"\n');
@@ -28,30 +39,106 @@ test('package implementation filters use the supplied identities and ignore unus
     writeFileSync(resolve(app, 'app.contract'), '// "@fixture/swatch"\ncomponent Unused\n  view\n    swatch-box tint="red"\ncomponent App\n  view\n    text "plain"\n');
     assert.deepEqual(appleImplementations(app, 'macos', {}), []);
     assert.deepEqual(androidImplementations(app, {}), []);
-    mkdirSync(resolve(app, 'node_modules/@exact'), { recursive: true });
-    symlinkSync(resolve(import.meta.dir, '../packages/maps'), resolve(app, 'node_modules/@exact/maps'), 'dir');
     writeFileSync(resolve(app, 'app.contract'), '// exact-map\ncomponent App\n  view\n    text "plain"\n');
     assert.deepEqual([...packageConfig(app, 'web', { extensions: {} })], []);
-    assert.throws(() => packageConfig(app, 'web', { extensions: { maps: '@exact/maps' } }), /maps-tiles-missing/);
-  } finally { rmSync(app, { recursive: true, force: true }); }
-});
+    assert.throws(() => packageConfig(app, 'web', { extensions }), /maps-tiles-missing/);
 
-test("push's Android configuration is the path of google-services.json, never required by packageConfig (LLP 1133.004.000 D6)", () => {
-  const app = mkdtempSync(resolve(tmpdir(), 'exact-push-config-'));
-  try {
-    mkdirSync(resolve(app, 'node_modules/@exact'), { recursive: true });
-    symlinkSync(resolve(import.meta.dir, '../packages/push'), resolve(app, 'node_modules/@exact/push'), 'dir');
+    const child = resolve(app, 'child'), local = resolve(child, 'node_modules/@exact/maps');
+    mkdirSync(local, { recursive: true });
+    writeFileSync(resolve(child, 'node_modules/.package-lock.json'), '{}');
+    assert.match(androidImplementations(child, extensions)[0].maven[0], /play-services-maps/);
+    writeFileSync(resolve(local, 'package.json'), '{"exports":"./index.js"}');
+    assert.deepEqual(androidImplementations(child, extensions), []);
+    assert.deepEqual(packageConfigs(child, 'android', { extensions, release: true }), []);
+}));
+
+test('an app can leave maps off Android without shipping its SDK or key', withPackages(['maps', 'usb'], (app, { maps, usb }) => {
+    const extensions = { maps };
+    const write = (file, data) => writeFileSync(resolve(app, file), JSON.stringify(data));
+    const release = { extensions, release: true };
+    const android = () => packageConfigs(app, 'android', release);
+    assert.match(androidImplementations(app, extensions)[0].maven[0], /play-services-maps/);
+    assert.throws(android, /maps-key-missing/);
+    const manifest = { name: 'Map', app: { id: 'com.example.map', name: 'Map' }, implementations: { '@exact/maps': { android: null } } };
+    write('app.json', manifest);
+    assert.equal(readManifest(app, 'map').implementations['@exact/maps'].android, null);
+    assert.deepEqual(androidImplementations(app, extensions), []);
+    assert.deepEqual(android(), []);
+    assert.ok(webImplementations(app, extensions).has('maps'));
+    assert.throws(() => packageConfig(app, 'web', release), /maps-tiles-missing/);
+    manifest.packages = { '@exact/maps': { android: { apiKey: { env: 'MAP_KEY' } } } };
+    write('app.json', manifest);
+    const env = { MAP_KEY: 'fixture' };
+    assert.deepEqual(configMetaData(packageConfigs(app, 'android', { ...release, env })), []);
+    assert.deepEqual(nativePackageConfig(manifest, 'android', env), { 'implementations.@exact/maps': { provider: null } });
+    assert.deepEqual(nativePackageConfig({ implementations: { '@exact/maps': null } }, 'android'), {});
+    const provider = 'node_modules/custom', dependencies = { custom: '*' };
+    mkdirSync(resolve(app, provider, 'android'), { recursive: true });
+    const entry = './android/exact.json';
+    const impl = { kind: 'implementation', implements: '@exact/maps@^1', targets: ['android'], platform: 'android' };
+    const target = 'aarch64-linux-android', compat = { target, inputs: { platform: 'android' } };
+    const fixture = { dir: app, manifest, target: resolve(app, 'target') };
+    const snapshot = (extensions, empty = false) => {
+      const inventories = [], { required, boundPackages } = androidHostInputs(app, fixture, { extensions, inventories });
+      if (empty) for (const file of ['package.json', 'android/exact.json']) assert.ok(required.includes(resolve(app, provider, file)), file);
+      const metadata = nativeManifestMetadata(fixture.manifest, 'android', target, env, true, boundPackages);
+      assert.equal(metadata['packages.@exact/maps'], undefined);
+      const binary = { inputs: [], missing: [], directories: [], inventories };
+      const evidence = { metadata, files: [], directories: [], absent: [], links: [], inventories: inventories.map(i => ({ ...i, root: 'app', path: '' })) };
+      return expected => {
+        assert.deepEqual(pendingBuildInputs({ binary, graph: { extensions } }), expected);
+        assert.deepEqual(binaryInputChanges(null, fixture, compat, [], evidence, {}, extensions), expected);
+      };
+    };
+    fixture.manifest = { app: manifest.app, packages: manifest.packages };
+    write('app.json', fixture.manifest);
+    snapshot({})([]);
+    // Dropping a direct dependency leaves the package installed in a workspace.
+    for (const exports of [entry, { contract: entry, default: './index.js' }, { default: entry }]) for (const mode of ['named', 'automatic', 'kotlin']) {
+      write(`${provider}/package.json`, { exports });
+      const named = mode === 'named', bound = mode === 'kotlin';
+      write(`${provider}/android/exact.json`, bound ? { ...impl, class: 'Custom', sources: { kotlin: ['.'] } } : impl);
+      fixture.manifest = named ? { ...manifest, implementations: { '@exact/maps': { android: 'custom' } } } : { app: manifest.app };
+      write('app.json', fixture.manifest);
+      write('package.json', { dependencies });
+      if (bound) assert.deepEqual(androidImplementations(app, extensions)[0].maven, []);
+      else assert.deepEqual(android(), []);
+      const check = snapshot(extensions, !bound);
+      write('package.json', { description: 'edit', dependencies });
+      check([]);
+      write('package.json', {});
+      check(named ? [] : ['Android providers']);
+      if (!named) assert.throws(android, /maps-key-missing/);
+    }
+    // Only an installed package can hide the workspace provider.
+    const child = resolve(app, 'child'), local = resolve(child, provider);
+    mkdirSync(resolve(child, 'node_modules'), { recursive: true });
+    write('child/app.json', { implementations: { [maps]: { android: 'custom' } } });
+    write(local, {});
+    assert.equal(androidImplementations(child, extensions)[0].className, 'Custom');
+    rmSync(local);
+    mkdirSync(local);
+    write(`child/${provider}/package.json`, { exports: './web.js' });
+    assert.throws(() => androidImplementations(child, extensions), /bake-implementation-missing/);
+    // USB carries no Android implementation. A dependency can supply the first one.
+    write(`${provider}/android/exact.json`, { ...impl, implements: '@exact/usb@^1', class: 'Custom', sources: { kotlin: ['.'] } });
+    assert.deepEqual(androidImplementations(app, { usb }), []);
+    const check = snapshot({ usb });
+    write('package.json', { dependencies });
+    assert.equal(androidImplementations(app, { usb })[0].className, 'Custom');
+    check(['Android providers']);
+    write(`${provider}/package.json`, { exports: { contract: null, default: entry } });
+    assert.deepEqual(androidImplementations(app, { usb }), []);
+}));
+
+test("push's Android configuration is the path of google-services.json, never required by packageConfig (LLP 1133.004.000 D6)", withPackages(['push'], (app, extensions) => {
     writeFileSync(resolve(app, 'app.contract'), 'component App\n  view\n    text "plain"\n');
-    const extensions = { push: '@exact/push' };
     assert.deepEqual(packageConfig(app, 'android', { extensions, release: true }).get('push'), {});
     writeFileSync(resolve(app, 'app.json'), JSON.stringify({ packages: { '@exact/push': { android: { googleServices: 'ci/firebase.json' } } } }));
     assert.deepEqual(packageConfig(app, 'android', { extensions, release: true }).get('push'), { googleServices: 'ci/firebase.json' });
-  } finally { rmSync(app, { recursive: true, force: true }); }
-});
+}));
 
-test('only the selected interface supplies an implementation and configuration when basenames match', () => {
-  const app = mkdtempSync(resolve(tmpdir(), 'exact-package-scopes-'));
-  try {
+test('only the selected interface supplies an implementation and configuration when basenames match', withPackages([], app => {
     for (const scope of ['a', 'b']) {
       const dir = resolve(app, `node_modules/@${scope}/swatch`);
       cpSync(resolve(import.meta.dir, '../packages/fixtures/swatch'), dir, { recursive: true });
@@ -63,26 +150,25 @@ test('only the selected interface supplies an implementation and configuration w
       json.config = { web: { key: { type: 'string', required: true } } };
       writeFileSync(path, JSON.stringify(json));
     }
+    // The first export serves another interface. The second is an alternative for this one.
+    const a = resolve(app, 'node_modules/@a/swatch'), manifest = resolve(a, 'package.json');
+    cpSync(resolve(app, 'node_modules/@b/swatch/android'), resolve(a, 'other'), { recursive: true });
+    cpSync(resolve(a, 'android'), resolve(a, 'alternate'), { recursive: true });
+    const pkg = JSON.parse(readFileSync(manifest, 'utf8'));
+    pkg.exports = { './a': './other/exact.json', './second': './alternate/exact.json', ...pkg.exports };
+    writeFileSync(manifest, JSON.stringify(pkg));
     writeFileSync(resolve(app, 'app.json'), JSON.stringify({ packages: { '@a/swatch': { web: { key: 'selected' } } } }));
     writeFileSync(resolve(app, 'app.contract'), 'component App\n  view\n    a-box tint="red"\n');
     const extensions = { swatch: '@a/swatch' };
     assert.equal(appleImplementations(app, 'macos', extensions).length, 1);
-    assert.equal(androidImplementations(app, extensions).length, 1);
+    assert.deepEqual(androidImplementations(app, extensions).map(i => i.dirs), [[resolve(a, 'android')]]);
     assert.ok(appleImplementations(app, 'macos', extensions)[0].sources.every(p => p.includes('/@a/swatch/')));
-    assert.ok(androidImplementations(app, extensions)[0].dirs.every(p => p.includes('/@a/swatch/')));
     assert.ok(webImplementations(app, extensions).get('swatch').includes('/@a/swatch/'));
     assert.deepEqual([...packageConfig(app, 'web', { extensions })], [['swatch', { key: 'selected' }]]);
-  } finally { rmSync(app, { recursive: true, force: true }); }
-});
+}));
 
-test('geofencing and background declare start=load for Android and Apple composition', () => {
-  const app = mkdtempSync(resolve(tmpdir(), 'exact-start-at-load-'));
-  try {
-    mkdirSync(resolve(app, 'node_modules/@exact'), { recursive: true });
-    symlinkSync(resolve(import.meta.dir, '../packages/geofencing'), resolve(app, 'node_modules/@exact/geofencing'), 'dir');
-    symlinkSync(resolve(import.meta.dir, '../packages/background'), resolve(app, 'node_modules/@exact/background'), 'dir');
+test('geofencing and background declare start=load for Android and Apple composition', withPackages(['geofencing', 'background'], (app, extensions) => {
     writeFileSync(resolve(app, 'app.contract'), 'component App\n  view\n    text "plain"\n');
-    const extensions = { geofencing: '@exact/geofencing', background: '@exact/background' };
     const android = androidImplementations(app, extensions);
     assert.deepEqual(android.filter(b => b.start).map(b => b.extension).sort(), ['background', 'geofencing']);
     for (const target of ['ios', 'macos']) {
@@ -92,8 +178,7 @@ test('geofencing and background declare start=load for Android and Apple composi
       assert.match(swift, /let exactStartAtLoad: \[String\] = \[[^\]]*"background"/);
       assert.match(swift, /let exactStartAtLoad: \[String\] = \[[^\]]*"geofencing"/);
     }
-  } finally { rmSync(app, { recursive: true, force: true }); }
-});
+}));
 
 const impl = (manifest) => [{ extension: 'alarms', className: 'exact.alarms.AlarmsModule', manifest }];
 
@@ -194,15 +279,10 @@ test('a query names exactly one package or action', () => {
   }
 });
 
-test('androidImplementations carries the bound speech packages through manifest fragments', () => {
-  const app = mkdtempSync(resolve(tmpdir(), 'exact-speech-manifest-'));
-  const packages = ['speech-recognition', 'speech-synthesis'];
-  try {
-    mkdirSync(resolve(app, 'node_modules/@exact'), { recursive: true });
-    for (const name of packages) symlinkSync(resolve(import.meta.dir, '../packages', name), resolve(app, 'node_modules/@exact', name), 'dir');
+test('androidImplementations carries the bound speech packages through manifest fragments', withPackages(['speech-recognition', 'speech-synthesis'], (app, extensions) => {
     writeFileSync(resolve(app, 'app.ts'), 'import { startSpeechRecognition } from "@exact/speech-recognition";\nimport { speak } from "@exact/speech-synthesis";\n');
-    const bound = androidImplementations(app, Object.fromEntries(packages.map(p => [p, `@exact/${p}`]))).sort((a, b) => a.extension.localeCompare(b.extension));
-    assert.deepEqual(bound.map((b) => b.extension), packages);
+    const bound = androidImplementations(app, extensions).sort((a, b) => a.extension.localeCompare(b.extension));
+    assert.deepEqual(bound.map((b) => b.extension), Object.keys(extensions));
     assert.deepEqual(bound.map((b) => b.manifest), [
       { queries: [{ action: 'android.speech.RecognitionService' }] },
       { queries: [{ action: 'android.intent.action.TTS_SERVICE' }] },
@@ -216,8 +296,7 @@ test('androidImplementations carries the bound speech packages through manifest 
     ].join('\n'));
     writeFileSync(resolve(app, 'app.ts'), 'export const unused = true;\n');
     assert.deepEqual(androidImplementations(app, {}), []);
-  } finally { rmSync(app, { recursive: true, force: true }); }
-});
+}));
 
 test('the allow-list refuses, naming what', () => {
   const refuses = (manifest, what) => assert.throws(() => manifestFragment(impl(manifest)), (e) => e.message.includes(what) && e.message.includes("alarms's Android implementation"));
@@ -583,14 +662,10 @@ test('transfer fragments name only WorkManager dataSync and a protected package 
   ]) expect(() => manifestFragment([{ ...impl, manifest: { services: [service] } }])).toThrow();
 });
 
-test('background transfers export only their imported Android implementation', () => {
-  const app = mkdtempSync(resolve(tmpdir(), 'exact-transfer-export-'));
-  try {
-    mkdirSync(resolve(app, 'node_modules/@exact'), { recursive: true });
-    symlinkSync(resolve(import.meta.dir, '../packages/background-transfer'), resolve(app, 'node_modules/@exact/background-transfer'), 'dir');
+test('background transfers export only their imported Android implementation', withPackages(['background-transfer'], (app, extensions) => {
     writeFileSync(resolve(app, 'app.contract'), 'component App\n  view\n    text "plain"\n');
     assert.deepEqual(androidImplementations(app, {}), []);
-    const bound = androidImplementations(app, { 'background-transfer': '@exact/background-transfer' });
+    const bound = androidImplementations(app, extensions);
     assert.equal(bound.length, 1);
     assert.equal(bound[0].className, 'exact.backgroundtransfer.BackgroundTransferModule');
     assert.deepEqual(bound[0].maven, ['androidx.work:work-runtime:2.12.0']);
@@ -602,8 +677,7 @@ test('background transfers export only their imported Android implementation', (
     assert.match(fragment, /exact\.backgroundtransfer\.TransferBoot/);
     assert.match(fragment, /android.intent.action.BOOT_COMPLETED/);
     assert.match(fragment, /android.intent.action.MY_PACKAGE_REPLACED/);
-  } finally { rmSync(app, { recursive: true, force: true }); }
-});
+}));
 
 test('NORMAL_PERMISSIONS admits MODIFY_AUDIO_SETTINGS', () => {
   const impl = { extension: 'audio', className: 'exact.audio.Module', manifest: { permissions: ['android.permission.MODIFY_AUDIO_SETTINGS'] } };
@@ -717,7 +791,6 @@ test('HTTPS auth callbacks containing $\' compose literally beside a private act
 
 test('Android backup rules use tools:replace and compose host.android.backupExclude without dropping exact-presence/ (LLP 1133.010 D6)', async () => {
   const { androidHostMetadata, backupExcludeArgs, backupExcludeProblems, backupRulesXml, fragmentBackupExcludes } = await import('./android-manifest.mjs');
-  const { readManifest } = await import('./app.mjs');
   const { withVendorReach } = await import('./install-page.mjs');
 
   const baseManifest = readFileSync(resolve(import.meta.dir, '../host/android/app/src/main/AndroidManifest.xml'), 'utf8');
@@ -825,7 +898,6 @@ test('Android backup rules use tools:replace and compose host.android.backupExcl
 
 test('host.android.removeProviders removes third-party AAR providers and refuses protected ones (LLP 1133.030 D9)', async () => {
   const { androidHostMetadata, removeProviderProblems } = await import('./android-manifest.mjs');
-  const { readManifest } = await import('./app.mjs');
   const { withVendorReach } = await import('./install-page.mjs');
 
   const sentry = ['io.sentry.android.core.SentryPerformanceProvider', 'io.sentry.android.core.SentryInitProvider'];
