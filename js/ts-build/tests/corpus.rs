@@ -801,6 +801,45 @@ fn a_package_reading_navigator_behind_its_guard_builds() {
     exact_js_ts_build::app_bytecode(app.path(), dts, &["ua".into()], BuildMode::Release).unwrap();
 }
 
+/// `exact:http` stays in the bundle for ibex to bind under the app's `net.fetch` lines,
+/// which the bytecode carries; any other `exact:` import still fails to resolve.
+#[test]
+fn app_logic_imports_the_http_capability_and_nothing_else_virtual() {
+    use exact_js_ts_build::build_with_default_tools;
+    let Some(_) = resolve_tools_or_skip("http_capability") else {
+        return;
+    };
+    let app = tempfile::tempdir().unwrap();
+    let req = BuildRequest {
+        app_dir: app.path(),
+        entry_file: "app.ts",
+        contract_dts: "export interface TypeScriptSources { load(): string }",
+        expected_sources: &["load".into()],
+        dep_root: None,
+        grants: Default::default(),
+        mode: BuildMode::Release,
+    };
+    let grant = "net.fetch https://api.example.test";
+    let compile = |body: &str| {
+        let module = format!("export const grants = {grant:?};\n{body}");
+        std::fs::write(app.path().join("app.ts"), module).unwrap();
+        build_with_default_tools(&req).and_then(|b| exact_js_ts_build::compile_to_ibc(&b))
+    };
+    let literal = compile(r#"export function load() { return "exact:http"; }"#).unwrap();
+    assert!(!literal.ends_with(grant.as_bytes()));
+    let call = r#"import { fetch } from "exact:http";
+export function load(): string { return fetch("https://api.example.test/x"); }"#;
+    assert!(compile(call).unwrap().ends_with(grant.as_bytes()));
+    let wrong = call.replace("fetch(\"https://api.example.test/x\")", "fetch(3)");
+    assert_eq!(compile(&wrong).unwrap_err().code(), "contract-ts-typecheck");
+    for other in ["exact:fs", "exact:env"] {
+        let bad = call.replace("exact:http", other);
+        let err = compile(&format!("// @ts-ignore\n{bad}")).unwrap_err();
+        assert_eq!(err.code(), "contract-ts-bundle");
+        assert!(err.to_string().contains(other), "{other}: {err}");
+    }
+}
+
 #[test]
 fn hoisted_local_imports_follow_runtime_edges_and_ignore_installed_namesakes() {
     use exact_js_ts_build::{build_with_hoisted_packages, watch_hoisted_inputs};

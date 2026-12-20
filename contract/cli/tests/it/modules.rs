@@ -64,6 +64,15 @@ component App:
         r#"export const grants = "net.fetch https://api.example.test";
 export function probe() { return typeof fetch; }"#,
     );
+    let fetch_warnings = || {
+        let report = contract::check_path(&path);
+        assert!(report.ok, "{:?}", report.diagnostics);
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.error.id == "grant-stateless-fetch")
+            .count()
+    };
     for (name, warnings) in [("bellStatus", 0), ("ring", 1)] {
         let mut interface: serde_json::Value =
             serde_json::from_str(include_str!("../bell/exact.json")).unwrap();
@@ -78,17 +87,17 @@ export function probe() { return typeof fetch; }"#,
             "node_modules/@fixture/bell/exact.json",
             &interface.to_string(),
         );
-        let report = contract::check_path(&path);
-        assert!(report.ok, "{:?}", report.diagnostics);
-        assert_eq!(
-            report
-                .diagnostics
-                .iter()
-                .filter(|d| d.error.id == "grant-stateless-fetch")
-                .count(),
-            warnings,
-            "{name}"
+        assert_eq!(fetch_warnings(), warnings, "{name}");
+    }
+    app.write("client.ts", r#"export {fetch} from "exact:http";"#);
+    for module in ["exact:http", "./client"] {
+        let source = format!(
+            r#"export const grants = "net.fetch https://api.example.test";
+import {{ fetch }} from "{module}";
+export function probe() {{ return typeof fetch; }}"#
         );
+        app.write("app.ts", &source);
+        assert_eq!(fetch_warnings(), 0, "{module}");
     }
 }
 

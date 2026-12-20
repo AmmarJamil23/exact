@@ -51,7 +51,7 @@ fn seeded_sqlite_open_is_refused_only_as_a_grant() {
             secret.keep sqlite.open
             crypto.random`;
     "#;
-    let (_, granted) = parse(control).unwrap();
+    let (_, granted, _) = parse(control).unwrap();
     assert!(granted.clock && granted.crypto_random);
     for entry in [
         r#"export const grants = "sqlite.open app:/data/items.db";"#,

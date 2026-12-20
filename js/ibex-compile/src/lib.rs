@@ -140,10 +140,14 @@ pub fn compile_bundle(
     module_name: &str,
     input: &BundleInput<'_>,
     range: Option<Range<usize>>,
+    imports_http: bool,
 ) -> Result<CompiledModule, RuntimeFault> {
     let expected_range = range.ok_or_else(missing_export_range)?;
     if expected_range != input.range {
         return Err(invalid_export_range());
+    }
+    if imports_http {
+        return compile_http_bundle(module_name, input.source);
     }
     let opts = CompileOptions {
         is_typescript: false,
@@ -199,6 +203,52 @@ pub fn compile_module_graph(
         .map_err(|e| invalid_bytecode(format!("ibex-compile failed for {entry}: {e}")))?;
     Ok(CompiledModule {
         name: entry.to_string(),
+        format: BytecodeFormat::Ibex,
+        bytes,
+    })
+}
+
+/// A bundle importing `exact:http` binds it as a virtual capability: the app may import
+/// that one capability and nothing else, and the carrier mints it under the app's
+/// `net.fetch` grants (LLP 1209.001 D1).
+fn compile_http_bundle(module_name: &str, source: &str) -> Result<CompiledModule, RuntimeFault> {
+    use ibex_compile::PackagePolicy;
+    use std::collections::{HashMap, HashSet};
+    struct Bundle<'a>(&'a str, &'a str);
+    impl ModuleResolver for Bundle<'_> {
+        fn resolve(&mut self, req: ResolveRequest<'_>) -> Result<ResolvedModule, ResolveError> {
+            match req.specifier {
+                "exact:http" => Ok(ResolvedModule {
+                    format: ModuleFormat::VirtualCap,
+                    side_effects: false,
+                    ..esm("exact:http", "")
+                }),
+                id if id == self.0 && req.importer_id.is_none() => Ok(esm(id, self.1)),
+                other => Err(ResolveError::new(format!(
+                    "unsupported app import {other:?}"
+                ))),
+            }
+        }
+    }
+    let opts = CompileOptions {
+        filename: module_name.to_string(),
+        return_module_namespace: true,
+        package_policy: Some(PackagePolicy {
+            allowed_imports: HashMap::new(),
+            allowed_capabilities: HashMap::from([(
+                "app".to_owned(),
+                HashSet::from(["exact:http".to_owned()]),
+            )]),
+            default_deny_imports: true,
+            default_deny_capabilities: true,
+            freeze_cjs_exports: true,
+        }),
+        ..CompileOptions::default()
+    };
+    let bytes = compile_with_resolver(module_name, &mut Bundle(module_name, source), &opts)
+        .map_err(|e| invalid_bytecode(format!("ibex-compile failed for {module_name}: {e}")))?;
+    Ok(CompiledModule {
+        name: module_name.to_string(),
         format: BytecodeFormat::Ibex,
         bytes,
     })
