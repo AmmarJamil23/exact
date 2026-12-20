@@ -38,7 +38,6 @@ viem-esm	[<dynamic>]	no	1	viem/_esm/utils/encoding/toHex.js	102@223:22
 @noble/curves	[<dynamic>]	no	1	@noble/curves/esm/utils.js	291@436:21
 @noble/curves	[<dynamic>]	no	2	@noble/hashes/esm/_md.js	82@152:11 92@154:13
 @noble/curves	[<dynamic>]	no	1	@noble/hashes/esm/utils.js	120@51:17
-@noble/curves	crypto	n/a, local binding shadows crypto	1	@noble/hashes/esm/crypto.js	1@2:5
 @noble/curves	globalThis.crypto	no, presence check only	1	@noble/hashes/esm/crypto.js	1@2:72
 @noble/curves	process	n/a, method name	1	@noble/hashes/esm/sha2.js	56@268:3
 # zod sha256 b419db545ddda13fd9180f0ffdf5ac12f22d6e09e3b107ea153ae744b454a55a
