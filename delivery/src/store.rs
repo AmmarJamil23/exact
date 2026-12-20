@@ -991,6 +991,17 @@ impl Delivery {
     }
 
     fn inspect_blobs(&self, manifest: &BundleManifest) -> Result<Vec<Blob>> {
+        if manifest.target == "ios-arm64" {
+            for name in ["hello.plan", "origin.plan", "app.ibc"] {
+                if self.embedded_assets.get(name).is_some()
+                    && manifest.assets.get(name).is_none_or(|blob| blob.bytes == 0)
+                {
+                    return Err(Error::Envelope(format!(
+                        "Include a nonempty {name} for the installed iOS app."
+                    )));
+                }
+            }
+        }
         let mut missing = Vec::new();
         for blob in blob_index(manifest.assets.entries())?.into_values() {
             if !self.blob_present(blob)? {
@@ -1012,8 +1023,7 @@ impl Delivery {
     }
 
     pub(crate) fn verify_recovery(&self, release: Release) -> Result<record::Lock> {
-        let directory = self.release_directory(release.id.manifest_sha256)?;
-        let pin = pin(&directory)?;
+        let (directory, pin) = self.pin_release(release)?;
         let manifest = Self::manifest_in(
             &directory,
             release.id.manifest_sha256,
