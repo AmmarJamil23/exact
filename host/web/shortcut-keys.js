@@ -166,7 +166,7 @@ export function replayShortcuts(keys, root, inertAncestor, backButton) {
  * disabled ones (Left and Right mirrored right to left), focused and pressed. */
 export const radiosOf = group => viewChildren(group).filter(el => el.getAttribute?.("role") === "radio");
 // Eligible as LLP 1166.000 D1 has it; the box test stands where a browser has no `checkVisibility`.
-export const radioUsable = el => !el.disabled && !el.matches?.(":disabled") && el.getAttribute("aria-disabled") !== "true" && !el.closest("[inert]")
+export const radioUsable = el => !el.disabled && !el.matches?.(":disabled") && el.getAttribute("aria-disabled") !== "true" && !inertAncestor(el)
   && el.checkVisibility?.({ visibilityProperty: true }) !== false && el.getClientRects().length > 0;
 // Both renderers keep authored updates here, even when the DOM already has roving's -1.
 export const roveAllowed = el => {

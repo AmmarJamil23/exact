@@ -82,7 +82,6 @@ async function inChrome(test) {
 }
 
 const CODES = { Tab: 9, End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
-const ids = node => [node.id, ...(node.children ?? []).flatMap(ids)];
 const nodes = node => [node, ...(node.children ?? []).flatMap(nodes)];
 // The attributes kernel/tests/it/role_keys.rs maps; it refuses any other, and so does this.
 const ATTRIBUTES = ['disabled', 'aria-label', 'aria-disabled', 'aria-checked', 'aria-selected', 'aria-orientation', 'tabindex', 'inert', 'href', 'hidden'];
@@ -98,9 +97,7 @@ async function focus(evaluate, c) {
   if (at !== c.focus) throw new Error(`${c.name}: ${c.focus} took no focus (${at} has it)`);
 }
 
-// A key case: the member the focus lands on and whether it is pressed, or `null` for a key that is not the group's,
-// which moves nothing and is left to the page (not consumed). A destination that is the focused member is a key the
-// group consumes without moving.
+// A group consumes a key even when its destination already has focus.
 check('each key case moves the focus and presses as the kernel answers', () => inChrome(async (evaluate, key) => {
   const differ = [], keyed = cases.filter(c => c.key !== undefined);
   expect(keyed.length).toBeGreaterThan(0);
@@ -116,11 +113,8 @@ check('each key case moves the focus and presses as the kernel answers', () => i
   expect(differ).toEqual([]);
 }), 120000);
 
-// A Tab-stop case, as a person finds the stop: with nothing in the group focused, Tab from the button before it and
-// Shift-Tab from the one after it each stop at the case's member and then leave, or pass the group when it has none.
-// With a member focused, the stop is the member the piece leaves in the Tab order (a `tabIndex` of 0 or more) as Tab
-// goes down, and the focus leaves the group. A menu sets no stop (D1), which on the web leaves each item its own: Tab
-// reaches every one in turn.
+// Tab and Shift-Tab enter at the same stop. From a member, Tab leaves the group.
+// Menus set no group stop, so Tab visits each item.
 check('each Tab-stop case stops where the kernel answers', () => inChrome(async (evaluate, key) => {
   const differ = [], stopped = cases.filter(c => c.stop !== undefined);
   expect(stopped.length).toBeGreaterThan(0);
@@ -137,7 +131,7 @@ check('each Tab-stop case stops where the kernel answers', () => inChrome(async 
     return [...seen, '(no exit)'];
   };
   for (const c of stopped) {
-    const members = ids(c.tree).slice(1), menu = c.tree.role === 'menu';
+    const members = nodes(c.tree).slice(1).map(n => n.id), menu = c.tree.role === 'menu';
     if (menu && c.stop !== null) throw new Error(`${c.name}: a menu sets no stop`);
     let got, want;
     if (c.focus === null) {
@@ -156,13 +150,18 @@ check('each Tab-stop case stops where the kernel answers', () => inChrome(async 
   expect(differ).toEqual([]);
 }), 120000);
 
-check('each removal case recovers focus without a press as the kernel answers', () => inChrome(async evaluate => {
+for (const scope of ['page', 'modal']) check(`each removal case recovers focus without a press in a ${scope}`, () => inChrome(async evaluate => {
+  if (scope === 'modal') await evaluate(`
+    const dialog = document.body.appendChild(document.createElement('dialog'));
+    dialog.append(document.getElementById('exact-root'));
+    document.body.inert = true;
+    dialog.showModal();`);
   const differ = [], removals = cases.filter(c => c.remove);
   expect(removals.length).toBeGreaterThan(0);
   for (const c of removals) {
     await focus(evaluate, c);
     const got = await evaluate(`(() => {
-      const recover = handlers.watchRemoval?.();
+      const recover = handlers.watchRemoval();
       for (const id of ${JSON.stringify(c.remove)}) document.getElementById(id)?.remove();
       recover?.();
       return [document.activeElement.id || null, ...pressed];
