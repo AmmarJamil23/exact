@@ -613,7 +613,7 @@ struct ScrollPositionWrites {
 }
 "#);
     swift_sources!(swift; selected.snap && selected.scroll => [
-        include_str!("../../../apple/swift/SnapAreas.swift"),
+        include_str!("../../../apple/scene/SnapAreas.swift"),
         include_str!("../swift/Snap.swift")
     ] else r#"struct SnapAreas { @inline(__always) func apply(_ revision: Revision) {} }
 struct StubSnapPort { let axes: UInt32 = 0; let mandatory: UInt32 = 0 }

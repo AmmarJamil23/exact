@@ -1,5 +1,30 @@
 import UIKit
 
+extension SnapAreas {
+  // UIKit pages only to multiples of the viewport. Holes, partial-width
+  // items, scroll padding and optional stops still use the authored solver.
+  fileprivate func pagesByWidth(
+    _ id: UInt32, _ port: ExactSceneSnapPort, width: CGFloat, content: CGFloat
+  )
+    -> Bool
+  {
+    guard port.axes == 1, port.mandatory != 0, port.padding_left == 0, port.padding_right == 0,
+      width > 0, let areas = groups[id], areas.count > 1,
+      abs(CGFloat(areas.count) * width - content) < 0.5
+    else { return false }
+    var covered = Set<Int>()
+    for area in areas.values {
+      let x = CGFloat(area.x)
+      let page = (x / width).rounded()
+      guard area.stop_always != 0, area.x_align != 0,
+        abs(CGFloat(area.width) - width) < 0.5, abs(x - page * width) < 0.5,
+        page >= 0, page < CGFloat(areas.count), covered.insert(Int(page)).inserted
+      else { return false }
+    }
+    return true
+  }
+}
+
 class SnapScroll: SnapScrollBase {
   var snapDragOrigin: CGPoint?
 }
