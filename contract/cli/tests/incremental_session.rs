@@ -500,11 +500,12 @@ component App:
     fs::write(&entry, source).unwrap();
     declare(r#""TEST_API_BASE""#);
     let mut session = CompileSession::new();
-    for (file, mark, origin, prefix, quote) in [
-        (".env", "", "https://stage.example", "/v1/", "'"),
-        (".env.local", "\u{feff}", "https://api.example", "/v2'", "\""),
+    for (file, origin, prefix, quote) in [
+        (".env", "https://api.example", "/v1/", "'"),
+        (".env.local", "https://stage.example", "/v2'", "\""),
     ] {
         let base = format!("{origin}{prefix}");
+        let mark = if file == ".env.local" { "\u{feff}" } else { "" };
         let setting = format!("{mark}TEST_API_BASE={quote}{base}{quote}\r\n");
         fs::write(tmp.path().join(file), setting).unwrap();
         let (compiled, paths) = session.observe_source_paths(|s| s.compile_path(&entry));
@@ -521,7 +522,13 @@ component App:
         assert_eq!(plan.encode(), literal.encode());
     }
     assert_eq!(session.cache_stats().file_hits, 1);
+    let (_, map) = session.compile_path_mapped(&entry).unwrap();
     fs::write(&local, "TEST_API_BASE=https://other.example").unwrap();
+    let settings = map.app_settings().unwrap();
+    assert_eq!(
+        settings["TEST_API_BASE"].as_deref(),
+        Some("https://stage.example/v2'")
+    );
     assert_eq!(
         session.compile_path(&entry).unwrap_err().id,
         "analyze-undeclared-capability"
