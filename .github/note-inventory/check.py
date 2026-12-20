@@ -4,8 +4,10 @@ from contextlib import contextmanager
 import hashlib, json, os, re, shutil, subprocess as sp, sys, time
 
 PINS = {
-    "stock": "52ab1e1d5b44551a8d161a95d0cb67b918c8a303 f3f80e3f824c8597c4d9fe746f615c82c4cc853b",
-    "defaults": "62498ecb7e0c457bc88d87397554c2fc065db691 a13ec2b6186d97ed0b65388b7054372d068b2ae6"
+    "stock": "fbe1bb06fa92f03f7ac157ddaf05d36631901ad5 07e8940cdc0986f2a4857f124841a4d5737a7a3e",
+    "defaults": "42bdb920ba5d7181d503732eb973544e0909c098 489773c613c52ec8ce34852fed4791406a323a97",
+    "recovery": "4d2353d1688479bbdfc42c203c8eaf60f8274a58 92181bf34fae65cfe8766a525cb5f21841c5d108",
+    "both": "931ecdf7872740a83562532a695bd966d4d57fe8 116c1b89939ac3c16709f4fa027065a15e9a7d9d"
 }
 ORIGINAL = "2397b55c33eb2cefc5267d9db2174c81aa0b9c63"
 BY_TOTAL = "b6e2f1332adee35d6da63629ad055e55545e27dd"
@@ -187,3 +189,5 @@ if __name__=="__main__":
         case=Trial(rev,series)
         data=case.web() if series=="web" else case.census(series)
         write(case.out/"result.json",data)
+        if rev in ("stock", "defaults"):
+            assert data["unchanged"], f"{rev} inventory is stale"

@@ -7,7 +7,7 @@ permissions: {}
 jobs:
   compare:
     if: github.repository == 'expo/exact'
-    name: Read both ${{ matrix.ledger }} inventories
+    name: Check all four ${{ matrix.ledger }} inventories
     runs-on: ubuntu-24.04
     timeout-minutes: 100
     strategy:
@@ -48,7 +48,7 @@ jobs:
         env:
           LEDGER: ${{ matrix.ledger }}
         run: python3 "$RUNNER_TEMP/check.py" "$LEDGER"
-      - name: Keep both inventories
+      - name: Keep each inventory
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
