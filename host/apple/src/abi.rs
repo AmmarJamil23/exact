@@ -296,7 +296,7 @@ impl<D: DataSource> Bridge<D> {
             Self::emit_without_io(h, *wake, s, *guest);
         }
         if let (Some(h), Some(x)) = (host.as_mut(), executor.as_deref()) {
-            if !h.runner_mut().intersect_due().is_empty() {
+            if h.runner_mut().intersect_pending() {
                 x.notify();
             }
             // An app's aborted fetches first (any method), then what the runner let go.

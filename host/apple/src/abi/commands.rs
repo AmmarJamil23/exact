@@ -283,7 +283,7 @@ impl<D: DataSource> Bridge<D> {
         if let Some(h) = self.host.as_mut() {
             h.runner_mut()
                 .scrolled((page == 0).then_some(view), left, top);
-            if !h.runner_mut().intersect_due().is_empty() {
+            if h.runner_mut().intersect_pending() {
                 if let Some(executor) = self.executor.as_deref() {
                     executor.notify();
                 }
