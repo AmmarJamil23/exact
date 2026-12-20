@@ -11,6 +11,7 @@ extension ExactMacAppDelegate {
       }
     }
     func check(_ label: String, _ open: Int, hidden: Bool) {
+      NSLog("Checking %@", label)
       let count = open + (hidden ? 1 : 0)
       let regular = expectRegular && open > 0
       until(label) {
@@ -59,8 +60,14 @@ extension ExactMacAppDelegate {
     let saved = settings.frame
     window.performClose(nil)
     check("settings only", 1, hidden: true)
+    let panel = NSPanel(contentRect: NSRect(x: 100, y: 100, width: 200, height: 120),
+      styleMask: [.titled, .utilityWindow], backing: .buffered, defer: false)
+    panel.hidesOnDeactivate = false
+    panel.orderFront(nil)
+    until("visible panel") { panel.isVisible }
     settings.close()
-    check("closed settings", 0, hidden: true)
+    check("panel only", 0, hidden: true)
+    panel.orderOut(nil)
     show()
     let reopened = open("settings", 3)
     precondition(reopened.frame == saved)
@@ -80,11 +87,6 @@ extension ExactMacAppDelegate {
     }
     document.close()
     check("last document closed", 0, hidden: true)
-    let panel = NSPanel(contentRect: NSRect(x: 100, y: 100, width: 200, height: 120),
-      styleMask: [.titled, .utilityWindow], backing: .buffered, defer: false)
-    panel.orderFront(nil)
-    check("panel only", 0, hidden: true)
-    panel.orderOut(nil)
     guard let menus = host.menuHostStorage as? MacMenuHost,
       let status = menus.statusStorage as? MacStatusItems,
       let button = status.items[find("tray")]?.button,

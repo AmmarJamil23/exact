@@ -17,7 +17,7 @@ component WindowChecks:
           text "Show notes"
         button id="tray" -exact-menu="status" commandfor="panel" command="toggle-popover" testId="tray":
           text "Info"
-        column id="panel" popover="auto" width=240 height=96 padding=12 gap=8:
+        column id="panel" testId="panel" popover="auto" width=240 height=96 padding=12 gap=8:
           text "Notes stays in the menu bar."
           button commandfor="panel" command="hide-popover":
             text "Dismiss"

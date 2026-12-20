@@ -19,7 +19,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
       BASE: a5040cd000ace49a03f5155b2e67ac285a8ee6bb
-      HEAD: 8826fe6476bf243d7df61aa44de79f0cb240ba4e
+      HEAD: e867c6bafe6f31041961fc94b3b41df889fee144
     steps:
       - name: Verify the host and fixture inputs
         run: |
