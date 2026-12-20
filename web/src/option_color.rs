@@ -1,7 +1,7 @@
-//! Collect the literal strings that can reach a background through state.
+//! Collect the literal strings that can reach a colour through state.
 use crate::plan::Plan;
 use exact_kernel_style::style::theme::Kind;
-use exact_plan::bytecode::{instructions, Instruction};
+use exact_plan::bytecode::instructions;
 use exact_plan::{Opcode, StrId, TypeKind};
 use std::{collections::BTreeSet, rc::Rc};
 
@@ -26,7 +26,7 @@ pub(crate) fn tokens<'a>(plan: &'a Plan, id: u32) -> impl Iterator<Item = &'a st
     })
 }
 
-fn literals(plan: &Plan, id: u32) -> Literals {
+pub(crate) fn literals(plan: &Plan, id: u32) -> Literals {
     plan.facts
         .color_literals
         .borrow_mut()
@@ -49,34 +49,28 @@ fn collect(plan: &Plan, id: u32) -> Option<BTreeSet<StrId>> {
         return None;
     }
     let mut names = BTreeSet::new();
-    let init = instructions(plan.code(slot.init))
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    prove(&init, |op| op.op == Opcode::Return, optional, &mut names)?;
+    prove(plan.code(slot.init), None, optional, &mut names)?;
     for action in &plan.actions {
-        let ops = instructions(plan.code(action.body))
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-        prove(
-            &ops,
-            |op| op.op == Opcode::StoreSlot && op.args[0] == u64::from(id),
-            optional,
-            &mut names,
-        )?;
+        prove(plan.code(action.body), Some(id), optional, &mut names)?;
     }
     Some(names)
 }
 
 fn prove(
-    ops: &[Instruction],
-    end: impl Fn(&Instruction) -> bool,
+    code: &[u8],
+    slot: Option<u32>,
     optional: bool,
     names: &mut BTreeSet<StrId>,
 ) -> Option<()> {
+    use Opcode::{Filter, Jump, JumpIfFalse, JumpIfNone, Map, Return, StoreSlot};
+    let ops = instructions(code).collect::<Result<Vec<_>, _>>().ok()?;
     let mut pending: Vec<_> = ops
         .iter()
         .enumerate()
-        .filter(|(_, op)| end(op))
+        .filter(|(_, op)| match slot {
+            Some(id) => op.op == StoreSlot && op.args[0] == u64::from(id),
+            None => op.op == Return,
+        })
         .map(|(index, _)| (index, !optional))
         .collect();
     if pending.is_empty() {
@@ -84,11 +78,7 @@ fn prove(
     }
     let mut before = vec![Vec::new(); ops.len()];
     for (index, op) in ops.iter().enumerate() {
-        use Opcode as O;
-        if matches!(
-            op.op,
-            O::Jump | O::JumpIfFalse | O::JumpIfNone | O::Map | O::Filter
-        ) {
+        if matches!(op.op, Jump | JumpIfFalse | JumpIfNone | Map | Filter) {
             let target = ops
                 .binary_search_by_key(&(op.args[0] as usize), |op| op.pc)
                 .ok()?;
@@ -97,7 +87,7 @@ fn prove(
             }
             before[target].push(index);
         }
-        if !matches!(op.op, O::Jump | O::Return) && index + 1 < ops.len() {
+        if !matches!(op.op, Jump | Return) && index + 1 < ops.len() {
             before[index + 1].push(index);
         }
     }

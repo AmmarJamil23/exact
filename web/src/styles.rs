@@ -9,8 +9,12 @@
 
 use contract_lower::{style_names::STYLE_NAMES, tags::AttrTarget};
 use cssparser::{Parser, ParserInput, Token};
-use exact_kernel_style::style::env::{Edge, InlineInset, Region, KEYBOARD_BOTTOM, LOCAL_PREFIX};
-use exact_kernel_style::{Dimension, RowValue, StyleId, StyleMask, StyleProps};
+use exact_kernel_style::style::{
+    calc::ContainerUnit,
+    env::{self, Edge, InlineInset, Region, KEYBOARD_BOTTOM, LOCAL_PREFIX},
+    roles,
+};
+use exact_kernel_style::{ColorValue, Dimension, RowValue, StyleId, StyleMask, StyleProps};
 use std::borrow::Cow;
 
 pub(crate) enum HtmlCss {
@@ -27,74 +31,67 @@ pub(crate) fn html_css(css: &str, context: HtmlCss) -> Cow<'_, str> {
 }
 
 #[derive(Default)]
-struct LengthReads {
+struct CssReads {
     percent: bool,
     local_inset: u32,
     container: bool,
+    paired: bool,
     invalid: Option<String>,
 }
 
-impl LengthReads {
-    fn of(css: &str) -> Self {
+impl CssReads {
+    fn of(mut css: &str) -> Self {
+        use Token::*;
         let mut reads = Self::default();
-        reads.record(&mut Parser::new(&mut ParserInput::new(css)));
-        reads
+        // Resume inside each block to visit deeply nested functions without recursion.
+        loop {
+            let mut input = ParserInput::new(css);
+            let mut parser = Parser::new(&mut input);
+            let var = loop {
+                match parser.next() {
+                    Ok(Dimension { unit, .. }) => {
+                        reads.container |= ContainerUnit::parse(unit).is_some()
+                    }
+                    Ok(Percentage { .. }) => reads.percent = true,
+                    Ok(Function(name)) => {
+                        reads.paired |= name.eq_ignore_ascii_case("light-dark");
+                        break name.eq_ignore_ascii_case("var");
+                    }
+                    Ok(ParenthesisBlock | SquareBracketBlock | CurlyBracketBlock) => break false,
+                    Ok(_) => {}
+                    Err(_) => return reads,
+                }
+            };
+            css = &css[parser.position().byte_index()..];
+            if var {
+                reads.variable(css);
+            }
+        }
     }
 
-    fn record(&mut self, parser: &mut Parser<'_, '_>) {
-        while let Ok(token) = parser.next() {
-            let var = match token {
-                Token::Dimension { unit, .. } => {
-                    self.container |=
-                        exact_kernel_style::style::calc::ContainerUnit::parse(unit).is_some();
-                    continue;
-                }
-                Token::Percentage { .. } => {
-                    self.percent = true;
-                    continue;
-                }
-                Token::Function(name) => name.eq_ignore_ascii_case("var"),
-                Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock => {
-                    false
-                }
-                _ => continue,
-            };
-            let _ = parser.parse_nested_block(|nested| {
-                if var {
-                    let invalid = match nested.try_parse(|p| p.expect_ident_cloned()) {
-                        Ok(name)
-                            if name == KEYBOARD_BOTTOM || name
-                                .strip_prefix(LOCAL_PREFIX)
-                                .and_then(Edge::from_name)
-                                .is_some() =>
-                        {
-                            self.local_inset |= 1;
-                            None
-                        }
-                        Ok(name) => {
-                            if let Some((source, _)) = name.strip_prefix("--").and_then(InlineInset::parse) {
-                                self.local_inset |= inline_bit(source);
-                                None
-                            } else if exact_kernel_style::style::env::window_inset(&name).is_some()
-                                || exact_kernel_style::style::env::BAR_INSETS.contains(&name.as_ref())
-                            {
-                                // Leave the fallback intact for measurements the browser doesn't supply.
-                                None
-                            } else if let Some((region, edge)) = name.strip_prefix('-').and_then(Region::from_name) {
-                                self.local_inset |= region_bit(region, edge);
-                                None
-                            } else {
-                                Some(format!("unmapped custom property {name}; use a declared token or an Exact local inset"))
-                            }
-                        }
-                        Err(_) => Some("var() needs a custom property name".into()),
-                    };
-                    if self.invalid.is_none() {
-                        self.invalid = invalid;
-                    }
-                }
-                self.record(nested);
-                Ok::<_, cssparser::ParseError<'_, ()>>(())
+    fn variable(&mut self, args: &str) {
+        let mut input = ParserInput::new(args);
+        let mut parser = Parser::new(&mut input);
+        let Ok(name) = parser.expect_ident() else {
+            self.invalid
+                .get_or_insert_with(|| "var() needs a custom property name".into());
+            return;
+        };
+        let name = name.as_ref();
+        let edge = name.strip_prefix(LOCAL_PREFIX).and_then(Edge::from_name);
+        if name == KEYBOARD_BOTTOM || edge.is_some() {
+            self.local_inset |= 1;
+        } else if let Some((source, _)) = name.strip_prefix("--").and_then(InlineInset::parse) {
+            self.local_inset |= inline_bit(source);
+        } else if env::window_inset(name).is_some() || env::BAR_INSETS.contains(&name) {
+            // Leave the fallback intact for measurements the browser doesn't supply.
+        } else if let Some((region, edge)) = name.strip_prefix('-').and_then(Region::from_name) {
+            self.local_inset |= region_bit(region, edge);
+        } else {
+            self.invalid.get_or_insert_with(|| {
+                format!(
+                    "unmapped custom property {name}; use a declared token or an Exact local inset"
+                )
             });
         }
     }
@@ -117,7 +114,7 @@ fn inline_bit(source: InlineInset) -> u32 {
 }
 
 pub(crate) fn reads_local_inset(css: &str) -> u32 {
-    LengthReads::of(css).local_inset
+    CssReads::of(css).local_inset
 }
 
 enum LengthEnd {
@@ -155,7 +152,7 @@ pub(crate) fn length_template(shape: &str) -> Option<Cow<'_, str>> {
         return Some(Cow::Borrowed(shape));
     }
     let mut css = String::with_capacity(shape.len());
-    exact_kernel_style::style::env::browser_css_text(shape, &mut css);
+    env::browser_css_text(shape, &mut css);
     Some(Cow::Owned(css))
 }
 
@@ -177,7 +174,7 @@ fn comparison_css(
             "{property}: close the CSS function, block or string before the end of the length"
         ));
     }
-    let reads = LengthReads::of(&css);
+    let reads = CssReads::of(&css);
     if let Some(reason) = reads.invalid {
         return Err(format!("{property}: {reason}"));
     }
@@ -581,7 +578,7 @@ pub(crate) fn root_value(style: &StyleProps) -> bool {
         RowValue::Dimension(Dimension::Compare(c)) => {
             let mut css = String::new();
             c.css(&mut css);
-            LengthReads::of(&css).percent
+            CssReads::of(&css).percent
         }
         _ => false,
     })
@@ -592,14 +589,16 @@ pub(crate) fn paired_shadow(style: &StyleProps) -> bool {
 }
 
 pub(crate) fn paired_value(value: RowValue<'_>) -> bool {
-    use exact_kernel_style::{
-        svg::{Paint, PaintFallback},
-        ColorValue::{LightDark, Wide},
-    };
-    let paired = |color| match color {
-        LightDark(..) => true,
-        Wide(id) => exact_kernel_style::style::wide::wide(id).is_some_and(|v| v.dark.is_some()),
-        _ => false,
+    use exact_kernel_style::svg::{Paint, PaintFallback};
+    let paired = |color: ColorValue| match color {
+        ColorValue::Role(id) => roles::role_of(id).is_some_and(|r| {
+            !roles::is_css_system(r) && !roles::web_accent(r) && color.fallback().is_scheme_aware()
+        }),
+        ColorValue::Platform(id) => roles::platform(id).is_some_and(|p| match &p.web {
+            Some(css) => CssReads::of(css).paired,
+            None => p.fallback.is_scheme_aware(),
+        }),
+        _ => color.is_scheme_aware(),
     };
     match value {
         RowValue::ColorValue(color) => paired(color),
@@ -974,9 +973,7 @@ pub(crate) fn value(
                 }
                 if !matches!(
                     shadow.color,
-                    exact_kernel_style::ColorValue::Fixed(_)
-                        | exact_kernel_style::ColorValue::LightDark(..)
-                        | exact_kernel_style::ColorValue::Wide(_)
+                    ColorValue::Fixed(_) | ColorValue::LightDark(..) | ColorValue::Wide(_)
                 ) {
                     return Err("box-shadow: use a plain or light-dark colour".into());
                 }

@@ -6,8 +6,8 @@ use crate::{
     plan::Plan,
     resource::{quote, shadow_binding},
 };
-use exact_kernel_style::{StyleId, StyleMask};
-use exact_plan::{BindingsId, BindingsRow};
+use exact_kernel_style::{NodeType, StyleId, StyleMask};
+use exact_plan::{BindingsId, BindingsRow, NodesId};
 use std::collections::BTreeMap;
 
 pub(crate) fn live_choice(plan: &Plan, b: &BindingsRow) -> bool {
@@ -262,17 +262,21 @@ impl Site<'_> {
         let mut color_scope = scope.clone();
         color_scope.numeric_style = numeric(b);
         let length = crate::bindings::length(b);
-        color_scope.string_choices = length || style == StyleId::BackgroundColor;
+        color_scope.string_choices =
+            length || matches!(style, StyleId::BackgroundColor | StyleId::TextColor);
         color_scope.optional_style = true;
         color_scope.root_background = root_background && style == StyleId::BackgroundColor;
-        let icon_tint =
-            matches!(tag, "svg" | "img") && style == StyleId::TextColor && !demand.resets;
+        let tint = style == StyleId::TextColor && !document_root && !demand.resets;
+        color_scope.label_ink = tint
+            && !is_link_color
+            && plan.node(NodesId(node_site as u32)).node_type == NodeType::Text as u8;
         color_scope.swatch = if is_link_color {
             // A raw hex value must clear inherited theme ink just as a literal does.
             Some((style, demand.color(plan, ink, String::new(), None)?))
         } else {
-            (!document_root && (style == StyleId::BackgroundColor || icon_tint))
-                .then(|| (style, String::new()))
+            (style == StyleId::BackgroundColor && !document_root
+                || tint && matches!(tag, "svg" | "img"))
+            .then(|| (style, String::new()))
         };
         let stops = if length {
             plan.facts
