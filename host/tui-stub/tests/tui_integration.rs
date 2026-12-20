@@ -43,6 +43,10 @@ type Ack = {
 component App:
   state filter = "all"
   resource meta = getMeta() as shape StaticMeta
+  resource rows = getRows() as shape StaticMeta[]
+  resource badList = wrongList() as shape StaticMeta[]
+  resource badRow = wrongRow() as shape StaticMeta[]
+  resource typed = typedRow() as shape StaticMeta
   resource feed = getFeed(filter) as shape Feed
   mutation burstRes as shape Ack
   mutation quitRes as shape Ack
@@ -58,15 +62,15 @@ component App:
   view:
     column width="100%" height="100%" keydown=onKey:
       text `${meta.title} metaCalls=${meta.calls}`
+      text `rows=${rows.length} errors=${failed(badList)}/${failed(badRow)}/${failed(typed)}`
       text `filter=${filter} count=${feed.count} last=${feed.last}`
 "#;
 
     let plan = contract::compile_terminal(contract_src).expect("compile terminal view");
 
-    // Verify Plan-generated TypeScript declarations include `ResourceSource`
     let dts = contract::typescript(&plan).expect("contract::typescript");
     assert!(
-        dts.contains("export type ResourceSource = \"getFeed\" | \"getMeta\";"),
+        dts.contains("export type ResourceSource = \"getFeed\" | \"getMeta\" | \"getRows\" | \"typedRow\" | \"wrongList\" | \"wrongRow\";"),
         "expected ResourceSource union in generated d.ts, got:\n{dts}"
     );
 
@@ -76,9 +80,15 @@ let count = 0;
 let last = "init";
 
 export function getMeta() {
-  metaCalls++;
-  return { calls: metaCalls };
+  return { calls: ++metaCalls };
 }
+
+export function getRows() {
+  return Object.defineProperty([null], "0", { get() { return {}; } });
+}
+export function typedRow() { return new Uint8Array([1]); }
+export function wrongList() { return {}; }
+export function wrongRow() { return [{}, []]; }
 
 export function getFeed(filter) {
   return { count, last: `${filter}:${last}` };
@@ -137,41 +147,28 @@ export function requestQuit() {
 
     let mut vt = Vt::new(&host);
     vt.render(&mut host);
-    for screen in [printed, vt.text_since(0)] {
-        assert!(screen.contains("ExactTui metaCalls=1"), "{screen}");
-        assert!(
-            screen.contains("filter=all count=0 last=all:init"),
-            "{screen}"
-        );
-    }
+    let check = |screen: String, feed: &str| {
+        for expected in ["ExactTui metaCalls=1", "rows=1 errors=true/true/true", feed] {
+            assert!(screen.contains(expected), "missing {expected} in {screen}");
+        }
+    };
+    let initial = "filter=all count=0 last=all:init";
+    check(printed, initial);
+    check(vt.text_since(0), initial);
 
     // Trigger async 50-token burst + trailing final token via keypress 'b'
     let after = host.handle_key(Key::Char('b')).expect("key b");
     assert_eq!(after, After::Continue);
-    // Give the 15ms timer + trailing invalidation time to complete
-    std::thread::sleep(Duration::from_millis(60));
     wait_for_async_settle(&mut host, Duration::from_secs(3)).expect("post-burst settle");
 
     vt.render(&mut host);
-    let screen1 = vt.text_since(0);
-    assert!(
-        screen1.contains("ExactTui metaCalls=1"),
-        "getMeta MUST NOT re-run on tui.invalidate(\"getFeed\"), screen:\n{screen1}"
-    );
-    assert!(
-        screen1.contains("filter=all count=51 last=all:tok-final"),
-        "expected all 51 updates coalesced with final token visible, screen:\n{screen1}"
-    );
+    check(vt.text_since(0), "filter=all count=51 last=all:tok-final");
 
     // Change Contract-owned filter state via keypress 'f'
     let _ = host.handle_key(Key::Char('f')).expect("key f");
     wait_for_async_settle(&mut host, Duration::from_secs(3)).expect("post-filter settle");
     vt.render(&mut host);
-    let screen2 = vt.text_since(0);
-    assert!(
-        screen2.contains("filter=hot count=51 last=hot:tok-final"),
-        "expected parameterized view update on filter change, screen:\n{screen2}"
-    );
+    check(vt.text_since(0), "filter=hot count=51 last=hot:tok-final");
 
     // Trigger soft process.exit(0) via keypress 'q' — must NOT kill the test process!
     let _ = host.handle_key(Key::Char('q')).expect("key q");
