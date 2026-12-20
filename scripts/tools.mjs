@@ -325,7 +325,7 @@ function recordMetadata(root, env) {
 export function setMetadata(set, root = ROOT) {
   const recorded = set?.manifest.metadata;
   if (!recorded || recorded.inputs.some(([file, bytes]) => digest(resolve(root, file)) !== bytes)) return null;
-  const metadata = JSON.parse(JSON.stringify(recorded.record).replaceAll('<root>', JSON.stringify(root).slice(1, -1)));
+  const metadata = JSON.parse(JSON.stringify(recorded.record).split('<root>').join(JSON.stringify(root).slice(1, -1)));
   return { ...metadata, workspace_root: root, target_directory: resolve(root, 'target') };
 }
 

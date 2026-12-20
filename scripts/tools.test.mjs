@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { digest, lockClosure, workspaceManifest } from './kept.mjs';
 import { depInfoOf } from './cargo-dep-info.mjs';
 import { cargoOnPath } from './cargo-check.mjs';
-import { ROOT, RustMissing, WEB_CRATES, builtContract, compilerFrom, fetchToolSet, freshCompiler, fromSet, fromSets, hostTriple, keep, publishToolSet, publishWatchedTip, readToolManifest, rustMissing } from './tools.mjs';
+import { ROOT, RustMissing, WEB_CRATES, builtContract, compilerFrom, fetchToolSet, freshCompiler, fromSet, fromSets, hostTriple, keep, publishToolSet, publishWatchedTip, readToolManifest, rustMissing, setMetadata } from './tools.mjs';
 import { DirectoryOrigin, HttpsOrigin, blobPath } from './origin.mjs';
 import { offlineMiss } from './filesystem.mjs';
 import { EXE } from './paths.mjs';
@@ -662,6 +662,12 @@ test.skipIf(process.platform === 'win32')('the gallery selects compilers against
     const { result, cargoTarget } = await preview();
     assert.deepEqual(result, ['set', null, 'cargo', cargoTarget]);
   } finally { m.done(); }
+});
+
+test('web metadata uses the literal checkout path even when it contains replacement patterns', () => {
+  const root = resolve(tmpdir(), "SDK $$ $& $'");
+  const metadata = { inputs: [], record: { packages: [{ manifest_path: '<root>/Cargo.toml' }] } };
+  assert.equal(setMetadata({ manifest: { metadata } }, root).packages[0].manifest_path, `${root}/Cargo.toml`);
 });
 
 test('when a cached compiler disappears, the next matching set supplies it', () => {
