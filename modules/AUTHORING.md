@@ -67,6 +67,7 @@ key a sentence in `apple.permissions` explaining how the app uses the data.
 | `contacts` | iOS, macOS | `contacts.read` | `NSContactsUsageDescription` |
 | `reminders` | iOS 17+, macOS 14+ | `reminders.write` | `NSRemindersFullAccessUsageDescription` |
 | `speech` | iOS, macOS | `speech.recognize`, `media.microphone` | `NSSpeechRecognitionUsageDescription`, `NSMicrophoneUsageDescription` |
+| `storage` | iOS, macOS, Android | `storage.files` | None |
 
 Import the members you use, for example
 `use { requestCamera, camera-preview } from "local/camera"`.
@@ -92,32 +93,30 @@ you plan to use.
 
 ## Keep files between launches
 
-For named TypeScript sources on iOS, macOS and Android, run
-`exact module install storage` and add `"storage.files"` to the
-`grants` array in `app.json`. Use the generated imports from `app.ts`.
+Run `exact module install storage` and grant `storage.files` in `app.json`.
+In `app.ts`, give each pending edit a unique ID, such as a lowercase UUID.
+Reuse the ID only for retries of the same edit.
 
 ```ts
-import { listFiles, readFile, writeFile, removeFile } from "local/storage";
+import { writeFile } from "local/storage";
 
-export async function enqueue(chunk: Uint8Array): Promise<number> {
-  await writeFile({ name: "outbox", cache: false, data: chunk, append: true });
-  const pending = await readFile({ name: "outbox", cache: false });
-  return pending.length;
+export async function enqueue(id: string, data: Uint8Array): Promise<boolean> {
+  return await writeFile({ name: `note-${id}`, cache: false, data, append: false });
 }
 ```
 
-Use `cache: false` for a durable queue or a picture the user saved.
-With `cache: true`, the system may reclaim space. A write replaces the
-file atomically. Setting `append: true` preserves existing bytes under
-the same lock. Supply your own record separators. For large queues,
-write each item under a unique name and list them with
-`await listFiles({ cache: false })`. A missing file fails a read.
-`await removeFile({ name: "outbox", cache: false })` returns false
-when the file was already absent.
+On restart, import `listFiles`, `readFile` and `removeFile` from the same module.
+Use `await listFiles({ cache: false })`, then `await readFile({ name, cache: false })`
+for each `note-` file. Have the server deduplicate by edit ID. After it confirms
+an edit, call `await removeFile({ name, cache: false })` for that edit alone.
+Clearing a shared log can lose newer edits. Your app schedules retries.
 
-A name has 1 to 191 ASCII letters, digits, hyphens, underscores or dots.
-Start with a character other than a dot. Each directory belongs to
-one app. Store credentials with the account host.
+Writes replace a file atomically. Use `append: true` for a locked append
+with your own record separators. Missing files fail reads and return
+false on removal. The system may reclaim files written with `cache: true`.
+
+Use 1 to 191 ASCII letters, digits, hyphens, underscores or dots per name,
+with no leading dot. Files belong to one app. Keep credentials in the account host.
 
 ## Tell a refresh from a relaunch
 
