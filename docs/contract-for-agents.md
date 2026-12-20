@@ -2848,7 +2848,7 @@ export const signOut = (store: Store, now: number, user: string) => exclusive(st
 export const signInWithApple = (store: Store, idToken: string, nonce: string, now: number, user: string, switching = false) =>
   exclusive(store, async () => {
     let s = kept(store, user);
-    if (due(s, now)) s = await refresh(store, s, now);
+    if (due(s, now) && (switching || s.user.is_anonymous)) s = await refresh(store, s, now);
     if (s?.user.id !== user) throw new AuthError(401, 'signed_out', 'Signed out');
     const body = { provider: 'apple', id_token: idToken, nonce };
     if (switching) return auth(store, now, 'token?grant_type=id_token', body);

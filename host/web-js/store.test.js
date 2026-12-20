@@ -906,10 +906,10 @@ test('the Supabase recipe sees sign-out, rotation and Apple linking before the s
   shared = kept('rotated');
   expect((await session(store)).access_token).toBe('rotated');
   await expect(supabase(store, 3600000, 'b')).rejects.toMatchObject({ code: 'signed_out' });
-  const apple = switching => signInWithApple(store, 'apple', 'nonce', 0, 'a', switching);
-  await expect(apple()).rejects.toMatchObject({ code: 'already_linked' });
+  const apple = (now, switching = false) => signInWithApple(store, 'apple', 'nonce', now, 'a', switching);
+  for (const now of [0, 3600000]) await expect(apple(now)).rejects.toMatchObject({ code: 'already_linked' });
   expect(requests).toHaveLength(0);
-  await expect(apple(true)).rejects.toThrow('sent');
+  await expect(apple(0, true)).rejects.toThrow('sent');
   expect(requests).toEqual([{ provider: 'apple', id_token: 'apple', nonce: 'nonce' }]);
   await signOut(store, 0, 'b');
   expect([shared, requests.slice(1)]).toEqual([kept('rotated'), []]);
