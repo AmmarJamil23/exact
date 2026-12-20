@@ -12,6 +12,14 @@ fn app(body: &str) -> String {
 const REFUSED: &[(&str, &str)] = &[
     (
         "lower-control-unnamed",
+        "button press=go\n  text \"Pause\" aria-hidden=true",
+    ),
+    (
+        "lower-control-unnamed",
+        "button press=go\n  row display=\"none\" aria-label=\"Pause\"\n    text \"II\"\n  image \"symbol:add\" alt=\"Add\" aria-hidden=\"true\"",
+    ),
+    (
+        "lower-control-unnamed",
         "button press=go\n  row\n    view width=10 height=10 background-color=\"red\"",
     ),
     (
@@ -91,6 +99,7 @@ const REFUSED: &[(&str, &str)] = &[
 ];
 
 const ACCEPTED: &[&str] = &[
+    "button press=go\n  text \"II\" aria-hidden=true\n  text \"Pause\" aria-hidden=on",
     "button \"Save\" press=go",
     "button press=go\n  text \"Save\"",
     "button press=go\n  row\n    image \"symbol:add\"\n    text \"Add\"",
@@ -132,7 +141,7 @@ fn every_unnamed_control_is_refused_by_its_reason_and_every_name_is_seen() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!((REFUSED.len(), ACCEPTED.len()), (27, 19));
+    assert_eq!((REFUSED.len(), ACCEPTED.len()), (29, 20));
 }
 
 /// The bare form of each refusal is warned of nowhere: the refusal replaced the warning.

@@ -358,7 +358,7 @@ fn extract_nodes_readonly(
     extract_nodes(&mut cloned, span, templates)
 }
 
-fn is_hidden_from_a11y(attrs: &[Attr]) -> bool {
+pub(crate) fn is_hidden_from_a11y(attrs: &[Attr]) -> bool {
     attrs.iter().any(|a| {
         (a.name == "aria-hidden"
             && (matches!(&a.value, Expr::Str(s, _) if s == "true")

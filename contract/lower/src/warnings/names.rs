@@ -145,6 +145,7 @@ fn content(nodes: &[Node], in_svg: bool) -> Option<Unnamed> {
                 children,
                 ..
             } => match tag.as_str() {
+                _ if crate::a11y_merge::is_hidden_from_a11y(attrs) => Some(Unnamed::Nothing),
                 _ if own(attrs) => None,
                 "text" | "p" | "strong" | "em" | "tspan" => match positional.first() {
                     Some(v) => blank(v).then_some(Unnamed::Nothing),
@@ -186,7 +187,7 @@ fn unnamed(
             "this {kind} shows only an image with no name: the web reads it as just \"{kind}\", and VoiceOver by the symbol's own name, not what it does. Name it: `aria-label=\"Add\"` on it, beside its `image`"
         )),
         Unnamed::Nothing if from_content => ("lower-control-unnamed", format!(
-            "this {kind} has no name: it holds no text and writes no `aria-label`, so it is blank to a person and just \"{kind}\" to VoiceOver. Give it text (a `text \"Save\"` inside it), or `aria-label=\"Save\"`"
+            "this {kind} has no name. Give it accessible text such as `text \"Save\"` or set `aria-label=\"Save\"` on the {kind}"
         )),
         Unnamed::Nothing => ("lower-control-unnamed", format!(
             "this {kind} has no name: nothing labels it{}, so VoiceOver reads just \"{kind}\" and a person on a screen reader cannot tell what it sets. Give it `aria-label=\"…\"` saying what it sets (`aria-label=\"Email\"`), or `aria-labelledby` with the `id` of the `text` that labels it",
