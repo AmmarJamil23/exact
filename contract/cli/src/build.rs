@@ -199,7 +199,20 @@ fn build_entry(options: &Options, kind: &str, output: &str) -> ExitCode {
             Ok((_, Err(errors))) => return report_all(&session, &errors, &[], json, 1),
             Err(errors) => return report_preflight(&errors, json),
         };
-    let Some(entry) = entries.get(kind) else {
+    let entry = entries.get(kind);
+    // A Live Activity renders supplied state and has no TypeScript refresh.
+    let activity = entry
+        .is_some_and(|e| matches!(e.declaration, contract::snapshot::Declaration::Activity(_)));
+    let module = dir.join("app.ts");
+    if !activity && module.exists() {
+        let message = format!("The {kind} entry does not support TypeScript data modules. Build the main app without `--entry` to use `app.ts`.");
+        return report(
+            &error("contract-typescript-unsupported", message, module.to_str()),
+            json,
+            1,
+        );
+    }
+    let Some(entry) = entry else {
         let message = format!(
             "app.json declares no widget `{kind}`; its kinds are {:?}",
             entries.keys().collect::<Vec<_>>()
@@ -330,19 +343,6 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         );
     };
     if let (Some(kind), Some(output)) = (options.entry, options.output) {
-        let dir = parent(Path::new(options.input));
-        let module = dir.join("app.ts");
-        if module.exists() {
-            return report(
-                &error(
-                    "contract-typescript-unsupported",
-                    format!("The {kind} entry does not support TypeScript data modules. Build the main app without `--entry` to use `app.ts`."),
-                    module.to_str(),
-                ),
-                options.json,
-                1,
-            );
-        }
         return build_entry(&options, kind, output);
     }
     let mut session = contract::CompileSession::new();

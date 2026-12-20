@@ -41,6 +41,23 @@ impl App {
         self.write("app.json", &value.to_string());
     }
 
+    fn build_snapshot(&self, kind: &str, output: &str) -> exact_plan::Plan {
+        self.run(
+            &[
+                "build",
+                "app.contract",
+                "--entry",
+                kind,
+                "--json",
+                "-o",
+                output,
+            ],
+            0,
+        );
+        let bytes = std::fs::read(self.0.join(output)).unwrap();
+        exact_plan::Plan::decode_snapshot(&bytes, kind).unwrap()
+    }
+
     fn run(&self, args: &[&str], status: i32) -> Vec<Value> {
         let output = Command::new(env!("CARGO_BIN_EXE_contract"))
             .current_dir(&self.0)
@@ -1145,20 +1162,7 @@ fn widget_build_lowers_the_imported_component_and_props_aliases() {
         "widgets": [{"kind": "recorder", "title": "Recorder", "description": "A card",
             "component": "Recording", "props": "Props", "families": ["systemSmall"],
             "refresh": "refreshCard", "preview": {"label": "Card"}}]}));
-    app.run(
-        &[
-            "build",
-            "app.contract",
-            "--entry",
-            "recorder",
-            "--json",
-            "-o",
-            "widget.plan",
-        ],
-        0,
-    );
-    let bytes = std::fs::read(app.0.join("widget.plan")).unwrap();
-    let plan = exact_plan::Plan::decode_snapshot(&bytes, "recorder").unwrap();
+    let plan = app.build_snapshot("recorder", "widget.plan");
     assert_eq!(plan.snapshot_entry, "recorder");
 }
 
@@ -1253,21 +1257,10 @@ component Card:
         "live_activities": [{"kind": "recorder", "component": "Recording",
             "state": "Status", "preview": {"label": "Recording"}}]}),
     );
-    app.run(
-        &[
-            "build",
-            "app.contract",
-            "--entry",
-            "recorder",
-            "--json",
-            "-o",
-            "activity.plan",
-        ],
-        0,
-    );
-    let bytes = std::fs::read(app.0.join("activity.plan")).unwrap();
-    let plan = exact_plan::Plan::decode_snapshot(&bytes, "recorder").unwrap();
+    let plan = app.build_snapshot("recorder", "activity.plan");
     assert_eq!(plan.activity_slots.len(), 8);
+    app.write("app.ts", "export function status() { return 'idle' }");
+    assert_eq!(app.build_snapshot("recorder", "second.plan"), plan);
 }
 
 #[test]
