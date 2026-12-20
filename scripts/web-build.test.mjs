@@ -11,7 +11,7 @@ import { signNativeCode } from '../host/apple/bundle.mjs';
 import { appleArtifacts } from '../host/apple/build.mjs';
 import { buildFirst, failureSummary, nativeBuild, planOverride } from './agent-build.mjs';
 import { oneScheme, webBuildFailure } from './app-cli.mjs';
-import { BESIDE_APP_MARKER, generatedPin } from './app-shells.mjs';
+import { BESIDE_APP_MARKER, bakeTargets, generatedPin } from './app-shells.mjs';
 import { linkedBakeDir } from './linked-plan.mjs';
 import { bakeTarget, buildBake, pendingBuildInputs, resolveApp } from './app.mjs';
 import { pinned } from './test-workspace.mjs';
@@ -405,6 +405,15 @@ const hostCrate = target => ({
     std::fs::write(out.join("compat.json"), r#"${JSON.stringify({ target, inputs: { platform: 'macos', app: 'APP_ID', keys: [], store: { L: '0' } } })}"#.replace("APP_ID", &id)).unwrap();
     std::fs::write(out.join("artifacts.json"), r#"{"version":1,"artifacts":[],"sources":{}}"#).unwrap();
   }`,
+});
+
+test('a Mac companion cannot share Cargo dependency files with the app archive', () => {
+  const root = { id: 'host', targets: [{ name: 'receipt_apple', kind: ['lib'] }] };
+  const data = { name: 'tools', id: 'data', targets: ['mcp', 'libreceipt_apple', 'LibReceipt_Apple'].map(name => ({ name, kind: ['bin'] })) };
+  const graph = { root, metadata: { packages: [data], workspace_members: [data.id] }, roles: new Set([data.id]) };
+  const plan = helper => bakeTargets({ manifest: { rust: { data: { crate: data.name } } } }, graph, 'macos', null, helper);
+  expect(plan('mcp').map(({ unit }) => unit.name)).toEqual(['mcp', 'receipt_apple']);
+  for (const bin of data.targets.slice(1)) expect(() => plan(bin.name)).toThrow(/host.macos.helper.*dependency file/);
 });
 
 test('a Mac companion can use a build tool that the app archive never reads', () => {

@@ -1463,6 +1463,8 @@ export function bakeTargets(app, graph, kind, part, helper) {
       && graph.metadata.workspace_members.includes(p.id) && graph.roles.has(p.id));
     const unit = pkg?.targets.find(t => t.name === helper && t.kind.includes('bin'));
     if (!unit) throw new Error(`host.macos.helper: declare a binary named ${helper} in rust.data.crate`);
+    if (selected.some(lib => helper.toLowerCase() === 'lib' + lib.unit.name.toLowerCase()))
+      throw new Error(`host.macos.helper: choose another binary name. A library overwrites Cargo’s dependency file ${helper}.d`);
     selected.unshift({ pkg, unit });
   }
   return selected;
