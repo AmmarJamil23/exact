@@ -78,13 +78,9 @@ fn invalid(message: impl Into<String>) -> Error {
 }
 
 fn document(path: &Path) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    let f = record::open(path)?.ok_or_else(|| Error::MissingAsset(path.display().to_string()))?;
-    f.take(INDEX_LIMIT as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > INDEX_LIMIT {
-        return Err(invalid("release document exceeds 64 MiB"));
-    }
-    Ok(bytes)
+    bounded(path, INDEX_LIMIT, || {
+        invalid("release document exceeds 64 MiB")
+    })
 }
 
 fn current(root: &Path) -> Result<Index> {
@@ -411,7 +407,7 @@ pub fn release_set(
                     verify_head(&verified, prior.manifest.as_bytes(), &config.envelope)?;
                 check_advance(old_id, &prior, &verified, id, &meta, now)?;
                 content(dir, &old, None)?;
-                check_data(v, &old, &new, &evolution(dir, &old)?, &new_state)?;
+                check_data(v, (&old, &evolution(dir, &old)?), (&new, &new_state))?;
                 Ok(old)
             };
             let source = blobs(&recovery)?;

@@ -6,7 +6,10 @@ use crate::{
     verify_head, Blob, BundleManifest, DeliveryBootstrap, Error, EvolutionManifest, ReleaseId,
     Result, Schema,
 };
-use exact_trust::{sha256_bytes, verify_update, RingEd25519Verifier, TrustError, TrustState};
+use exact_trust::{
+    parse_targets, parse_timestamp, sha256_bytes, verify_update, RingEd25519Verifier, TrustError,
+    TrustState,
+};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -28,21 +31,24 @@ pub struct Comparison {
     pub files: Vec<(PathBuf, Blob)>,
 }
 
-fn bounded(file: File) -> Result<Vec<u8>> {
+fn bounded(path: &Path, limit: usize, error: impl FnOnce() -> Error) -> Result<Vec<u8>> {
+    let file =
+        record::open(path)?.ok_or_else(|| Error::MissingAsset(path.display().to_string()))?;
     let mut bytes = Vec::new();
-    file.take(METADATA_JSON_LIMIT as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > METADATA_JSON_LIMIT {
-        return Err(Error::OversizedMetadata {
-            bytes: bytes.len(),
-            limit: METADATA_JSON_LIMIT,
-        });
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(error());
     }
     Ok(bytes)
 }
 
+const OVERSIZED_METADATA: Error = Error::OversizedMetadata {
+    bytes: METADATA_JSON_LIMIT + 1,
+    limit: METADATA_JSON_LIMIT,
+};
+
 fn input(path: &Path) -> Result<Vec<u8>> {
-    bounded(record::open(path)?.ok_or_else(|| Error::MissingAsset(path.display().to_string()))?)
+    bounded(path, METADATA_JSON_LIMIT, || OVERSIZED_METADATA)
 }
 
 fn blobs(path: &Path) -> Result<Directory> {
@@ -57,12 +63,7 @@ fn open(dir: &Directory, name: &str) -> Result<File> {
 }
 
 fn evolution(dir: &Directory, m: &BundleManifest) -> Result<EvolutionManifest> {
-    let blob = m
-        .assets
-        .get("evolution.json")
-        .ok_or_else(|| Error::MissingAsset("evolution.json".into()))?;
-    let bytes = bounded(crate::digest_hex::with_hex(blob.sha256, |n| open(dir, n))?)?;
-    verify_blob(&bytes[..], *blob)?;
+    let bytes = package(dir, m, "evolution.json")?;
     Ok(serde_json::from_slice(&bytes)?)
 }
 
@@ -92,19 +93,10 @@ fn historical(
     now: u64,
 ) -> Result<exact_trust::VerifiedOutcome> {
     let issued = match &meta.timestamp {
-        Some(ts) => {
-            exact_trust::parse_timestamp(ts.as_bytes())
-                .map_err(Error::Trust)?
-                .1
-                .issued_at
-        }
-        None => {
-            exact_trust::parse_targets(meta.targets.as_bytes())
-                .map_err(Error::Trust)?
-                .1
-                .issued_at
-        }
-    };
+        Some(ts) => parse_timestamp(ts.as_bytes()).map(|(_, m)| m.issued_at),
+        None => parse_targets(meta.targets.as_bytes()).map(|(_, m)| m.issued_at),
+    }
+    .map_err(Error::Trust)?;
     if issued > now {
         return Err(Error::Schema("recovery snapshot is dated in the future"));
     }
@@ -151,22 +143,16 @@ fn check_advance(
     }
     let mut next = metadata.clone();
     next.root_chain.drain(..prior.root_chain.len());
-    authenticate(&verified.next_state, &next, now)?;
-    Ok(())
+    authenticate(&verified.next_state, &next, now).map(|_| ())
 }
 
 fn check_data(
     v: u32,
-    old: &BundleManifest,
-    new: &BundleManifest,
-    old_state: &EvolutionManifest,
-    new_state: &EvolutionManifest,
+    (old, old_state): (&BundleManifest, &EvolutionManifest),
+    (new, new_state): (&BundleManifest, &EvolutionManifest),
 ) -> Result<()> {
-    if !new.schema.reads(v)
-        || !old.schema.reads(v)
-        || !old.schema.reads(new.schema.writes)
-        || !new.schema.reads(old.schema.writes)
-    {
+    let reads = |a: Schema, b: Schema| a.reads(v) && a.reads(b.writes);
+    if !reads(old.schema, new.schema) || !reads(new.schema, old.schema) {
         return Err(Error::Schema(
             "candidate and recovery must read each other's writes and the embedded schema",
         ));
@@ -199,15 +185,14 @@ fn package(dir: &Directory, manifest: &BundleManifest, name: &str) -> Result<Vec
         .assets
         .get(name)
         .ok_or_else(|| Error::MissingAsset(name.into()))?;
+    if name == "evolution.json" && blob.bytes > METADATA_JSON_LIMIT as u64 {
+        return Err(OVERSIZED_METADATA);
+    }
     if blob.bytes > crate::host::BUNDLE_JSON_LIMIT as u64 {
         return Err(Error::Envelope(format!("oversized {name}")));
     }
-    let mut bytes = Vec::new();
-    let len = blob.bytes as usize;
-    bytes.try_reserve_exact(len).map_err(io::Error::other)?;
     let file = crate::digest_hex::with_hex(blob.sha256, |n| open(dir, n))?;
-    transfer_blob(file, *blob, &mut bytes)?;
-    Ok(bytes)
+    crate::assets::snapshot(file, *blob)
 }
 
 pub const UIKIT_LINKS: &str = "exact.uikit.v1.";
@@ -259,11 +244,11 @@ pub fn compare(
     let now = clock()?;
     let raw = input(bootstrap)?;
     let (app, _) = DeliveryBootstrap::parse_for_launch(&raw)?;
-    let linux = app.target.starts_with("linux-x86_64/");
-    if !linux && !matches!(app.target.as_str(), "ios-arm64" | "android-arm64") {
+    let target = app.target.as_str();
+    let linux = target.starts_with("linux-x86_64/");
+    if !linux && !matches!(target, "ios-arm64" | "android-arm64") {
         return Err(Error::Envelope(format!(
-            "unsupported update target {}",
-            app.target
+            "unsupported update target {target}"
         )));
     }
     let v = app.schema_version;
@@ -310,13 +295,9 @@ pub fn compare(
         )
         .map_err(Error::Envelope)?;
     } else {
-        check_data(
-            v,
-            &old,
-            &new,
-            &evolution(&source, &old)?,
-            &evolution(&src, &new)?,
-        )?;
+        let prior = evolution(&source, &old)?;
+        let next = evolution(&src, &new)?;
+        check_data(v, (&old, &prior), (&new, &next))?;
         check_ios(&app, (&source, &old), (&src, &new), ios)?;
     }
 
@@ -340,7 +321,8 @@ pub fn compare(
         fs::create_dir(temp.path().join("blobs"))?;
         files = content(&src, &new, Some(temp.path()))?;
         record::sync_dir(&temp.path().join("blobs"))?;
-        record::write_bytes(&temp.path().join("candidate.json"), &bytes)?;
+        let receipt = temp.path().join("candidate.json");
+        record::write_bytes(&receipt, &bytes)?;
         authenticate(&state, signed.as_ref().unwrap(), clock()?)?;
         // create_dir reserves this exact destination even against a second writer.
         fs::create_dir(&out)?;
@@ -348,10 +330,7 @@ pub fn compare(
             let _ = fs::remove_dir(&out);
             return Err(e.into());
         }
-        if let Err(e) = fs::rename(
-            temp.path().join("candidate.json"),
-            out.join("candidate.json"),
-        ) {
+        if let Err(e) = fs::rename(receipt, out.join("candidate.json")) {
             let _ = fs::rename(out.join("blobs"), temp.path().join("blobs"));
             let _ = fs::remove_dir(&out);
             return Err(e.into());
