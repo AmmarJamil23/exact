@@ -2,14 +2,24 @@
 use super::*;
 
 const NOTIFICATIONS: &str = "@exact/notifications";
-const SCHEDULE: &str = "scheduleLocal";
+const DEVICE: &str = "@exact/device";
+
+/// The compiler and the stored-plan reader admit the same operations.
+fn linked(package: &str, ios: bool) -> Option<(&'static str, &'static [&'static str])> {
+    match package {
+        media::PACKAGE_ID if ios => Some((media::AUDIO, &[media::START, media::STOP])),
+        DEVICE if ios => Some(("core", &["getInfo"])),
+        NOTIFICATIONS => Some(("local", &["scheduleLocal"])),
+        _ => None,
+    }
+}
 
 /// A scoped name after `local/` is reserved for a linked Swift provider.
 /// It cannot collide with an app-owned slug. Keep the declaration identity
 /// for target checks and exclude the provider from app source discovery.
 pub fn provider_interface(id: &str) -> &str {
     match id.strip_prefix("local/") {
-        Some(name @ (media::PACKAGE_ID | NOTIFICATIONS)) => name,
+        Some(name) if linked(name, true).is_some() => name,
         _ => id,
     }
 }
@@ -23,12 +33,9 @@ pub fn bind_apple_calls(file: &mut contract_syntax::File, ios: bool) {
         else {
             continue;
         };
-        let linked = match (m.package.as_str(), slice, m.declared.as_str()) {
-            (media::PACKAGE_ID, media::AUDIO, media::START | media::STOP) => ios,
-            (NOTIFICATIONS, "local", SCHEDULE) => true,
-            _ => false,
-        };
-        if linked {
+        if linked(&m.package, ios)
+            .is_some_and(|(key, names)| key == slice && names.contains(&m.declared.as_str()))
+        {
             m.package.insert_str(0, "local/");
         }
     }
@@ -229,38 +236,42 @@ pub fn apple_provider(
     plan: &exact_plan::Plan,
     id: &str,
     root: &Path,
-    (media_schema, notification_schema): (
+    (media, notifications, device): (
+        impl FnOnce() -> ModuleSchema,
         impl FnOnce() -> ModuleSchema,
         impl FnOnce() -> ModuleSchema,
     ),
 ) -> Result<AppleProvider, AppleAccessError> {
-    let recording = target == Target::Ios && provider_interface(id) == media::PACKAGE_ID;
-    let (schema, folder, sources) = if recording {
-        let schema = linked_slice(
-            plan,
-            id,
-            media_schema(),
-            media::AUDIO,
-            &[media::START, media::STOP],
-            include_bytes!("../../../registry/declarations/media.json"),
-        )?;
-        let folder = root.join("modules/packages/media/swift");
-        let sources = ["ExactMedia.swift", "RecordingProvider.swift"].map(|name| folder.join(name));
-        (schema, folder, sources.into())
-    } else if matches!(target, Target::Ios | Target::Macos)
-        && provider_interface(id) == NOTIFICATIONS
-    {
-        let schema = linked_slice(
-            plan,
-            id,
-            notification_schema(),
-            "local",
-            &[SCHEDULE],
-            include_bytes!("../../../registry/declarations/notifications.json"),
-        )?;
-        let folder = root.join("modules/packages/notifications/swift");
-        let sources = ["ExactNotifications.swift", "NotificationProvider.swift"]
-            .map(|name| folder.join(name));
+    let package = provider_interface(id);
+    let selection = match target {
+        Target::Ios | Target::Macos => linked(package, target == Target::Ios),
+        _ => None,
+    };
+    let (schema, folder, sources) = if let Some((slice, names)) = selection {
+        let (schema, files, declaration): (_, _, &[u8]) = match package {
+            media::PACKAGE_ID => (
+                media(),
+                ["ExactMedia.swift", "RecordingProvider.swift"],
+                include_bytes!("../../../registry/declarations/media.json"),
+            ),
+            DEVICE => (
+                device(),
+                ["DeviceInfo.swift", "DeviceProvider.swift"],
+                include_bytes!("../../../registry/declarations/device.json"),
+            ),
+            NOTIFICATIONS => (
+                notifications(),
+                ["ExactNotifications.swift", "NotificationProvider.swift"],
+                include_bytes!("../../../registry/declarations/notifications.json"),
+            ),
+            _ => unreachable!(),
+        };
+        let schema = linked_slice(plan, id, schema, slice, names, declaration)?;
+        let folder = root
+            .join("modules/packages")
+            .join(package.trim_start_matches("@exact/"))
+            .join("swift");
+        let sources = files.map(|name| folder.join(name));
         (schema, folder, sources.into())
     } else {
         let schema = load(app, id, target)?;
@@ -274,7 +285,7 @@ pub fn apple_provider(
         (schema, folder, sources)
     };
     let access = apple_access(app, &schema.package_id, target, &schema.slices[0].grants)?;
-    let temporary_files = recording
+    let temporary_files = package == media::PACKAGE_ID
         || (target == Target::Ios
             && access
                 .names
@@ -314,6 +325,9 @@ fn linked_slice(
     schema
         .operations
         .retain(|op| op.slice == slice && names.contains(&op.name.as_str()));
+    if schema.package_id != provider_interface(id) || schema.slices.len() != 1 {
+        return Err(format!("Reinstall the {id} provider for {slice}"));
+    }
     schema.streams.clear();
     schema.views.clear();
     Ok(schema)
