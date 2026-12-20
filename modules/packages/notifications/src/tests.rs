@@ -1256,3 +1256,11 @@ fn regression_tap_url_encoded_traversal_ipv6_ports_and_fifo_wake_order() {
     let order: Vec<u64> = host.take_resumed().into_iter().map(|(id, _)| id).collect();
     assert_eq!(order, vec![w1, w2]);
 }
+
+#[test]
+fn apns_registration_does_not_broadcast_tokens_or_errors_to_other_modules() {
+    let delegate = include_str!("../swift/PushDelegate.swift");
+    let provider = include_str!("../swift/PushProvider.swift");
+    assert!(!delegate.contains("NotificationCenter"));
+    assert!(!provider.contains("userInfo"));
+}
