@@ -372,8 +372,8 @@ fn initialized_at(semantic: &Semantic<'_>, id: NodeId) -> Option<(ScopeId, u32)>
     None
 }
 
-// The parameter cannot change between the two reads. A getter can.
-fn checked_parameter(kind: AstKind<'_>, semantic: &Semantic<'_>) -> Option<ReferenceId> {
+// A local cannot change between the two reads. A getter can.
+fn checked_read(kind: AstKind<'_>) -> Option<ReferenceId> {
     use Expression::{StringLiteral, UnaryExpression};
     let c = kind.as_conditional_expression()?;
     let Expression::BinaryExpression(test) = c.test.get_inner_expression() else {
@@ -386,9 +386,6 @@ fn checked_parameter(kind: AstKind<'_>, semantic: &Semantic<'_>) -> Option<Refer
     };
     let id = arm.get_identifier_reference()?;
     let read = id.reference_id.get()?;
-    let symbol = semantic.scoping().get_reference(read).symbol_id()?;
-    let declaration = semantic.symbol_declaration(symbol);
-    declaration.kind().as_formal_parameter()?;
     let left = test.left.get_inner_expression();
     let right = test.right.get_inner_expression();
     matches!((left, right),
@@ -404,16 +401,15 @@ fn key_references(semantic: &Semantic<'_>) -> (HashSet<ReferenceId>, HashSet<Ref
     let scopes = semantic.scoping();
     let guarded: HashSet<_> = nodes
         .iter()
-        .filter_map(|n| checked_parameter(n.kind(), semantic))
+        .filter_map(|n| checked_read(n.kind()))
         .collect();
-    let mut numbers = guarded.clone();
+    let mut numbers = HashSet::new();
     let mut names = HashSet::new();
     let mut uses = HashMap::new();
     // Initializers need earlier candidates. A later write can copy a cursor back.
     for symbol in scopes.symbol_ids() {
         let decl = semantic.symbol_declaration(symbol);
-        let parent = nodes.parent_id(decl.id());
-        let (kind, init) = match (decl.kind(), nodes.kind(parent)) {
+        let (kind, init) = match (decl.kind(), nodes.parent_kind(decl.id())) {
             (VariableDeclarator(d), VariableDeclaration(v)) if !v.declare => (
                 v.kind,
                 d.init.as_ref().filter(|_| d.id.is_binding_identifier()),
@@ -443,6 +439,7 @@ fn key_references(semantic: &Semantic<'_>) -> (HashSet<ReferenceId>, HashSet<Ref
                 continue;
             }
         }
+        numbers.extend(refs.iter().filter(|&id| guarded.contains(id)));
         let mut record = |id| {
             uses.entry(id).or_insert_with(Vec::new).push(symbol);
             true
