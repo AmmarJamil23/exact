@@ -1001,7 +1001,7 @@ test('private Windows tests share input reads across sessions and reloads only w
     return child;
   });
   using reads = spyOn(fs, 'readFileSync');
-  const count = path => reads.mock.calls.filter(([file]) => file === path).length;
+  const count = (path, spy = reads) => spy.mock.calls.filter(([file]) => file === path).length;
   try {
     mkdirSync(output, { recursive: true });
     mkdirSync(bake);
@@ -1014,8 +1014,8 @@ test('private Windows tests share input reads across sessions and reloads only w
     };
     const build = {
       version: 1, trust: 'development', compat: { inputs: { app: 'test.probe', platform: 'windows' }, embedded: { assets: [] } },
-      binary: { inputs: [{ path: input, name: 'helper.rs', sha256: digest(input) }], missing: [], directories: [] },
-      sourceInputs: bakeSourceInputs({ dir, manifest: {} }, [source], [target]),
+      binary: { watchOutputs: [target, bake], inputs: [{ path: input, name: 'helper.rs', sha256: digest(input) }], missing: [], directories: [] },
+      sourceInputs: bakeSourceInputs({ dir, manifest: {} }, [source], [target, bake]),
       settings: { dir, env: { PROBE_ENDPOINT: { source: 'environment', value: 'built', launch: true } } },
       products: [{ path: exe, sha256: digest(exe) }],
     };
@@ -1025,15 +1025,15 @@ test('private Windows tests share input reads across sessions and reloads only w
     save();
     const authored = { properties: [], tests: [{ name: 'first', steps: [{ op: 'reload', line: 1 }] }, { name: 'second', steps: [] }] };
     const run = atResult => runTests({ host: 'windows', app: dir, env, authored, file: resolve(dir, 'app.test.contract'), atResult });
-    using parses = spyOn(JSON, 'parse');
-    const parsed = () => parses.mock.calls.filter(([text]) => text === original).length;
+    using parses = spyOn(JSON, 'parse'), roots = spyOn(fs, 'realpathSync');
     reads.mockClear();
     expect(await run()).toMatchObject({ passed: 2, failed: 0 });
-    expect([count(receipt), parsed(), count(input), count(source)]).toEqual([3, 1, 1, 1]);
+    expect(count(bake, roots)).toBe(3);
+    expect([count(receipt), count(original, parses), count(input), count(source)]).toEqual([3, 1, 1, 1]);
     expect([launch.mock.calls.length, count(exe), count(web)]).toEqual([3, 3, 3]);
     expect(triple).toHaveBeenCalledTimes(1);
     await expect(run(() => {
-      expect([count(input), count(source), parsed()]).toEqual([2, 2, 2]);
+      expect([count(input), count(source), count(original, parses)]).toEqual([2, 2, 2]);
       write(input, 'two');
       write(source, 'two');
     })).rejects.toThrow(/build is stale: helper\.rs, .*data\.txt/);
