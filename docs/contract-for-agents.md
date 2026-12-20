@@ -2776,7 +2776,7 @@ const kept = (store: Store, user?: string): Session | null => {
 };
 
 // One Auth (GoTrue) call that answers a session, kept with its expiry on the app's clock.
-async function auth(store: Store, now: number, path: string, body: object, jwt = KEY): Promise<Session> {
+async function auth(store: Store, now: number, path: string, body: object, user?: string, jwt = KEY): Promise<Session> {
   const res = await fetch(`${PROJECT}/auth/v1/${path}`, { method: 'POST', body: JSON.stringify(body),
     headers: { apikey: KEY, Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' } });
   // A proxy may send an empty or plain-text refusal. Only a lost reply warrants another POST.
@@ -2784,6 +2784,7 @@ async function auth(store: Store, now: number, path: string, body: object, jwt =
   if (!res.ok) throw new AuthError(res.status, typeof out?.error_code === 'string' ? out.error_code : '', out?.msg ?? out?.message ?? `Auth answered ${res.status}`);
   if (typeof out?.access_token !== 'string' || typeof out.refresh_token !== 'string' || typeof out.user?.id !== 'string' || !(out.expires_in > 0))
     throw new AuthError(res.status, 'bad_session', 'Auth answered no session');
+  if (user !== undefined && out.user.id !== user) throw new AuthError(res.status, 'bad_session', 'Auth returned another user');
   const s = { ...out, project: PROJECT, expires_at: Math.floor(now / 1000) + out.expires_in };
   store.set(SESSION, JSON.stringify(s));
   return s;
@@ -2799,7 +2800,7 @@ const due = (s: Session | null, now?: number): s is Session => s !== null && now
   && s.expires_at * 1000 - now <= Math.min(300_000, s.expires_in * 250);
 // Retry a lost reply once inside Auth's reuse interval.
 async function refresh(store: Store, s: Session, now: number): Promise<Session | null> {
-  const ask = () => auth(store, now, 'token?grant_type=refresh_token', { refresh_token: s.refresh_token });
+  const ask = () => auth(store, now, 'token?grant_type=refresh_token', { refresh_token: s.refresh_token }, s.user.id);
   try {
     return await ask().catch((e: unknown) => { if (e instanceof AuthError) throw e; return ask(); });
   } catch (e) {
@@ -2819,7 +2820,7 @@ export const session = (store: Store, now?: number, user?: string) =>
 /** Supabase's own clients, sending the session's access token; given `user`, only that user's. */
 export async function supabase(store: Store, now?: number, user?: string) {
   const s = await session(store, now, user);
-  if (s === null || (user !== undefined && s.user.id !== user)) throw new AuthError(401, 'signed_out', 'Signed out');
+  if (!s) throw new AuthError(401, 'signed_out', 'Signed out');
   const headers = { apikey: KEY, Authorization: `Bearer ${s.access_token}` };
   return {
     user: s.user, headers,
@@ -2853,7 +2854,7 @@ export const signInWithApple = (store: Store, idToken: string, nonce: string, no
     const body = { provider: 'apple', id_token: idToken, nonce };
     if (switching) return auth(store, now, 'token?grant_type=id_token', body);
     if (!s.user.is_anonymous) throw new AuthError(409, 'already_linked', 'Account already linked');
-    return auth(store, now, 'token?grant_type=id_token', { ...body, link_identity: true }, s.access_token);
+    return auth(store, now, 'token?grant_type=id_token', { ...body, link_identity: true }, user, s.access_token);
   });
 
 // Auth checks that an ID token's nonce is the hex SHA-256 of the nonce it is given: ask Apple for this.

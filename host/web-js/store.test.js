@@ -904,9 +904,9 @@ test('the Supabase recipe reads the current session and retries only a lost refr
     throw Error('sent');
   };
   const { session, signOut, signInWithApple, supabase, PROJECT } = runInNewContext(code + '\n({ session, signOut, signInWithApple, supabase, PROJECT })', { fetch });
-  const kept = token => JSON.stringify({ project: PROJECT, user: { id: 'a', is_anonymous: false }, access_token: token, expires_at: 3600, expires_in: 3600 });
+  const kept = (token, is_anonymous = false) => JSON.stringify({ project: PROJECT, user: { id: 'a', is_anonymous }, access_token: token, refresh_token: 'old', expires_at: 3600, expires_in: 3600 });
   let local = kept('old'), shared = null;
-  const store = { get: () => local, forget: () => { shared = null; }, exclusive: (_, work) => { local = shared; return work(); } };
+  const store = { get: () => local, set: (_, value) => { shared = value; }, forget: () => { shared = null; }, exclusive: (_, work) => { local = shared; return work(); } };
   expect(await session(store, 0)).toBeNull();
   shared = kept('rotated');
   expect((await session(store)).access_token).toBe('rotated');
@@ -920,6 +920,16 @@ test('the Supabase recipe reads the current session and retries only a lost refr
   expect([shared, requests.slice(1)]).toEqual([kept('rotated'), []]);
   await signOut(store, 0, 'a');
   expect([shared, requests.slice(1)]).toEqual([null, ['Bearer rotated']]);
+  const other = { access_token: 'new', refresh_token: 'next', expires_in: 3600, user: { id: 'b' } };
+  reply = () => Response.json(other);
+  const anonymous = kept('expired', true);
+  shared = anonymous;
+  for (const run of [() => session(store, 3600000), () => apple(0)]) {
+    await expect(run()).rejects.toMatchObject({ code: 'bad_session' });
+    expect(shared).toBe(anonymous);
+  }
+  await apple(0, true);
+  expect(JSON.parse(shared).user.id).toBe('b');
   shared = kept('expired');
   for (const [status, body] of [[429, 'Slow down'], [502, ''], [200, 'null'], [503, '{"error_code":"session_expired"}']]) {
     requests.length = 0;
