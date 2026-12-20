@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { open } from './agent-session.mjs';
 import { main } from './agent.mjs';
 import { launchFacts } from './agent-launch.mjs';
-import { compareOp } from './agent-compare.mjs';
+import { compareBox, compareOp, samplePoints } from './agent-compare.mjs';
 import { checkOp } from './agent-check.mjs';
 import { phoneScreenshot } from './agent-stdio.mjs';
 import { decodePng, encodePng, pngDimensions, readSrgbPng } from './png.mjs';
@@ -428,9 +428,13 @@ test('rotated panel captures scale on image axes and compare against rotated lay
       expect([scaled.image.width, scaled.image.height]).toEqual([w, h]);
       expect(scaled.shrunk).toBe(true);
       expect(render('screenshot', shot)).toContain(`${w}×${h}`);
-      const result = await compareOp(session, reference, async () => shot);
+      const driver = { ...session, screenshot: async () => shot };
+      const result = await compareOp(driver, reference, driver.screenshot);
       expect(result.compare.regions.length).toBeGreaterThan(0);
       expect(result.text).toContain(`under card [${box.x},${box.y} ${box.w}×${box.h}]`);
+      writeFileSync(reference, picture(60, 30, { ...logical, x: 0, y: 0 }, [0, 0, 0]));
+      expect(await compareBox(driver, logical, reference)).toBeNull();
+      expect((await samplePoints(driver, [[10, 40], [70, 40]])).values).toEqual([[0, 0, 0, 1], [1, 1, 1, 1]]);
       expect(await session.layout()).toEqual({ viewport: { w: 120, h: 200 }, nodes: [{ id: 1, ...logical }] });
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }

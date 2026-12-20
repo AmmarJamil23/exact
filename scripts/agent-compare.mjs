@@ -508,7 +508,22 @@ async function viewportPixels(s) {
     const sx = png.width / capture.w, sy = png.height / capture.h;
     if (Math.abs(sx - sy) / Math.max(sx, sy) > 0.02)
       throw new Error(`screenshot capture is ${png.width}×${png.height} px for ${capture.w}×${capture.h} pt (the window changed size under the capture)`);
-    return { png, w: shot.w, h: shot.h, capture };
+    // Linux turns only the final framebuffer. Read pixels in layout order for both samples and box references.
+    const { rotation, w, h } = shot;
+    if (s.host !== 'linux' || ![90, 180, 270].includes(rotation)) return { png, w, h, capture };
+    const { width, height, data } = png;
+    const source = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const swap = rotation === 90 || rotation === 270;
+    const out = new DataView(new ArrayBuffer(data.length));
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const i = y * width + x;
+      const j = rotation === 90 ? (width - 1 - x) * height + y
+        : rotation === 270 ? x * height + height - 1 - y : width * height - 1 - i;
+      out.setUint32(4 * j, source.getUint32(4 * i));
+    }
+    const logical = { width: swap ? height : width, height: swap ? width : height, data: new Uint8Array(out.buffer) };
+    const viewport = swap ? { w: h, h: w } : { w, h };
+    return { png: logical, ...viewport, capture: { x: 0, y: 0, ...viewport } };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
