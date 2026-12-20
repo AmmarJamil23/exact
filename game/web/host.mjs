@@ -112,12 +112,12 @@ export async function open(canvas, options = {}) {
   listen(canvas, 'lostpointercapture', e => cancel(e.pointerId, e));
   for (const [event, phase] of [['pointerdown', 'Down'], ['pointermove', 'Move'], ['pointerup', 'Up'], ['pointercancel', 'Cancel']]) listen(canvas, event, e => {
     if (contacts.size && !contacts.has(e.pointerId)) return;
-    if (event === 'pointerdown') { canvas.focus(); canvas.setPointerCapture(e.pointerId); }
-    if (['Up', 'Cancel'].includes(phase) && !contacts.has(e.pointerId)) return;
+    if (phase === 'Down') { canvas.focus(); canvas.setPointerCapture(e.pointerId); }
+    else if (!contacts.size && (phase !== 'Move' || e.pointerType === 'touch')) return;
     const box = canvas.getBoundingClientRect();
     const pointer = { position: [Math.round((e.clientX - box.left) * 64), Math.round((e.clientY - box.top) * 64)],
       view_size: [Math.round(box.width * 64), Math.round(box.height * 64)], view: 0, phase: { name: phase }, ray: null };
-    if (phase === 'Down' || (phase === 'Move' && contacts.has(e.pointerId))) contacts.set(e.pointerId, pointer);
+    if (phase === 'Down' || (phase === 'Move' && contacts.size)) contacts.set(e.pointerId, pointer);
     if (['Up', 'Cancel'].includes(phase)) contacts.delete(e.pointerId);
     postInput({ name: 'Pointer', 0: pointer }, e);
   });

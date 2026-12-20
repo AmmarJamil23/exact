@@ -24,7 +24,7 @@ ${game.touch ? TOUCH_PAGE : ''}${game.pointerLock ? pointerPage(game.wheel, game
   for (const [name, phase] of [['pointerdown', 0], ['pointermove', 1], ['pointerup', 2], ['pointercancel', 3], ['lostpointercapture', 3]]) {
     const handle = event => {
       ${game.touch ? 'if (options.touch && virtualTouch(event, phase)) return;\n      ' : ''}if (owner === null && !phase) { owner = event.pointerId; touch = event.pointerType === 'touch'; canvas.focus(); ${game.pointerLock ? 'if (!owns()) ' : ''}canvas.setPointerCapture(event.pointerId); }
-      else if (owner !== event.pointerId) { if (${game.pointerLock ? '!owns() && ' : ''}owner === null && phase === 1) point([event.clientX, event.clientY], 1, event); return; }
+      else if (owner !== event.pointerId) { if (${game.pointerLock ? '!owns() && ' : ''}owner === null && phase === 1 && event.pointerType !== 'touch') point([event.clientX, event.clientY], 1, event); return; }
       if (phase < 3) last = [event.clientX, event.clientY];
       ${game.pointerLock ? `if (!phase) absolute = !owns() && (!playing() || event.pointerType !== 'mouse');
       if (absolute) point(last, phase, event);

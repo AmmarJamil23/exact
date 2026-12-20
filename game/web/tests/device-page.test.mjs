@@ -14,6 +14,7 @@ import { turns } from './lifecycle-cases.mjs';
 import { devicePage, element, pointer, sources } from './device-harness.mjs';
 
 const contact = (phase, at = [100, 50]) => ({ name: 'Pointer', 0: [...at, 10, 20, phase] });
+const touch = (id, buttons, at) => ({ ...pointer(id, buttons, at), pointerType: 'touch' });
 const button = (number, down) => ({ name: 'Button', 0: number, 1: down });
 
 /** Each case: a sequence of page events and what the worker must be sent for it, and a seed of the seam that it refuses. */
@@ -44,10 +45,11 @@ const cases = {
   // mouse's move that reports 0 lets go.
   async touch(mutate) {
     const page = await devicePage({ mutate });
-    const touch = (id, buttons, at) => ({ ...pointer(id, buttons, at), pointerType: 'touch' });
-    page.canvas.dispatch('pointerdown', touch(1, 1));
+    for (const id of [1, 2]) page.canvas.dispatch('pointerdown', touch(id, 1));
     page.canvas.dispatch('pointermove', touch(1, 0, [120, 60]));
     page.canvas.dispatch('pointerup', touch(1, 0, [120, 60]));
+    page.canvas.dispatch('pointermove', touch(2, 1));
+    page.canvas.dispatch('pointerup', touch(2, 0));
     page.canvas.dispatch('pointerdown', { ...pointer(2, 1), pointerType: 'mouse' });
     page.canvas.dispatch('pointermove', { ...pointer(2, 0, [120, 60]), pointerType: 'mouse' });
     assert.deepEqual(page.events(), [contact(0), {...button(0, true), touch:true}, contact(1, [120, 60]), contact(2, [120, 60]), {...button(0, false), touch:true},
@@ -69,7 +71,6 @@ const cases = {
   // no pointer; a mouse's click asks for capture and sends no absolute contact while playing, so it cannot tap-act before lock.
   async touchTap(mutate) {
     const page = await devicePage({ mutate, pointerLock: true });
-    const touch = (id, buttons) => ({ ...pointer(id, buttons), pointerType: 'touch' });
     page.canvas.dispatch('pointerdown', touch(1, 1));
     page.canvas.dispatch('pointerup', touch(1, 0));
     page.canvas.dispatch('click', { pointerType: 'touch' });
@@ -104,21 +105,19 @@ const cases = {
     assert.deepEqual(page.events().filter(e => e.name === 'Pointer'), [contact(0), contact(2)]);
     assert.equal(page.grants(), 0);
   },
-  // On a keys page, while one pointer holds the contact another's down, moves and up are not sent and it is not captured.
+  // A rejected touch stays out until a fresh down, even after the owner lifts.
   async oneContact(mutate) {
     const page = await devicePage({ mutate, devices: false });
     const captured = [];
     page.canvas.setPointerCapture = id => captured.push(id);
-    const finger = (id, at) => ({ ...pointer(id, 1, at), pointerType: 'touch' });
-    page.canvas.dispatch('pointerdown', finger(1, [100, 50]));
-    page.canvas.dispatch('pointerdown', finger(2, [300, 50]));
-    page.canvas.dispatch('pointermove', finger(2, [310, 50]));
-    page.canvas.dispatch('pointermove', finger(1, [140, 50]));
-    page.canvas.dispatch('pointerup', finger(2, [310, 50]));
-    page.canvas.dispatch('pointercancel', finger(2, [310, 50]));
-    page.canvas.dispatch('lostpointercapture', finger(2, [310, 50]));
-    page.canvas.dispatch('pointerup', finger(1, [140, 50]));
-    page.canvas.dispatch('pointerdown', finger(2, [300, 50]));
+    const send = (type, id, x) => page.canvas.dispatch(type, touch(id, 1, [x, 50]));
+    send('pointerdown', 1, 100);
+    for (const id of [2, 3]) send('pointerdown', id, 300);
+    for (const type of ['pointermove', 'pointerup', 'pointercancel', 'lostpointercapture']) send(type, 2, 310);
+    send('pointermove', 1, 140);
+    send('pointerup', 1, 140);
+    send('pointermove', 3, 310);
+    send('pointerdown', 2, 300);
     await turns();
     const sent = page.sent.filter(m => m.type === 'input').map(m => [m.kind[0].phase.name, m.kind[0].position.map(v => v / 64)]);
     assert.deepEqual(sent, [['Down', [90, 30]], ['Move', [130, 30]], ['Up', [130, 30]], ['Down', [290, 30]]]);
@@ -329,11 +328,11 @@ async function unlockedModules(game) {
 const lockCode = /pointerLock|grabPointer|pointerWanted|wantsPointer|devices_(lock|motion|wheel|wants)/i;
 for (const [page, game, expected] of [
   ['Drift', await readPage('game/web/fixture'), {
-    host: '52288cf9e08fd1c06e3d8f30ad31162185ca7e03fbfffae7e251854182fe9a88',
+    host: '2fd593ea35a96662ffd5fc01203a9b7af17c9f11335a8e95547f2d09c312adc6',
     worker: 'c939ee6c5a968c8b45496b6be2f5def3aaeb50716a8f00958586442946e48880',
   }],
   ['device page', { devices: true, startText: '{}' }, {
-    host: 'dd62fc8f1a31e11ea25a9baf7f392677c0372e65716b4fbdab37436ff1385a74',
+    host: 'b39a9342cf6f85e963ab59b1ea734c7755f2ac4b3146cabf8513d62a088a50f6',
     worker: 'a4531fdc0bb9a39b79b6958ccc7e5d7a3ca3f0125e9464775e992b388f89e384',
   }],
 ]) {
