@@ -9,6 +9,7 @@
 //! ECMAScript `[[Set]]` (`put_prop_with_ic`) so frozen/immutable intrinsics and non-writable
 //! targets throw `TypeError` untouched.
 
+use crate::host::borrow_vm_str;
 use ibex_heap::{ArrayCell, CellHeader, CellKind, ElementsKind, OutOfMemory, SmallValueArrayCell};
 use ibex_value::{HeapPtr32, Value};
 use ibex_vm::coerce::to_string_val;
@@ -483,6 +484,35 @@ fn new_abort_signal(vm: &mut Vm, aborted: bool, reason: Value) -> Result<Value, 
     new_host_object(vm, KIND_SIGNAL, aborted, reason)
 }
 
+enum SmallStr {
+    Inline([u8; 64], u8),
+    Heap(String),
+}
+
+impl SmallStr {
+    #[inline]
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Inline(buf, len) => {
+                std::str::from_utf8(&buf[..*len as usize]).expect("inline strings are ASCII")
+            }
+            Self::Heap(s) => s.as_str(),
+        }
+    }
+}
+
+fn to_small_string(vm: &mut Vm, val: Value) -> Result<SmallStr, Value> {
+    if let Some(ptr) = val.as_ptr().filter(|_| val.is_string()) {
+        let (raw, is_two_byte, _, _) = unsafe { ibex_vm::string::string_parts(&vm.heap, ptr) };
+        if !is_two_byte && raw.len() <= 64 && raw.is_ascii() {
+            let mut buf = [0u8; 64];
+            buf[..raw.len()].copy_from_slice(raw);
+            return Ok(SmallStr::Inline(buf, raw.len() as u8));
+        }
+    }
+    to_string_val(vm, val).map(SmallStr::Heap)
+}
+
 fn et_add(
     vm: &mut Vm,
     r_this: usize,
@@ -496,7 +526,7 @@ fn et_add(
     if !is_callable(vm, listener) {
         return Ok(Value::UNDEFINED);
     }
-    let ev_type = to_string_val(vm, vm.root_at(r_a0))?;
+    let ev_type = to_small_string(vm, vm.root_at(r_a0))?;
     let opts = vm.root_at(r_a2);
     let once = if opts.is_object() {
         let a_once = vm.roots.atoms.intern("once");
@@ -509,12 +539,12 @@ fn et_add(
     if stored_array_len(vm, list) >= 1_000_000 {
         return Err(vm.make_range_error("EventTarget listener limit exceeded"));
     }
-    if find_listener(vm, list, &ev_type, vm.root_at(r_a1))?.is_some() {
+    if find_listener(vm, list, ev_type.as_str(), vm.root_at(r_a1))?.is_some() {
         return Ok(Value::UNDEFINED);
     }
     let base = vm.roots.handles.len();
     let result = (|| {
-        let ty = vm.alloc_str(&ev_type).map_err(|_| oom(vm))?;
+        let ty = vm.alloc_str(ev_type.as_str()).map_err(|_| oom(vm))?;
         let r_ty = vm.push_root(Value::from_string(ty));
         let entry = alloc_array(vm, 3, ElementsKind::PackedValues).map_err(|_| oom(vm))?;
         let r_entry = vm.push_root(Value::from_object(entry));
@@ -549,9 +579,10 @@ fn find_listener(
     Ok(None)
 }
 
+#[inline]
 fn listener_type_matches(vm: &Vm, entry: HeapPtr32, ty: &str) -> bool {
     let key = array_get(vm, entry, LISTENER_TYPE).as_ptr().unwrap();
-    unsafe { ibex_vm::string::heap_string_to_rust(&vm.heap, key) == ty }
+    borrow_vm_str(vm, key) == ty
 }
 
 fn remove_listener(vm: &mut Vm, list: HeapPtr32, index: usize) -> Result<(), Value> {
@@ -572,9 +603,9 @@ fn remove_listener(vm: &mut Vm, list: HeapPtr32, index: usize) -> Result<(), Val
 fn et_remove(vm: &mut Vm, r_this: usize, r_a0: usize, r_a1: usize) -> Result<Value, Value> {
     poll_deadline(vm, 0)?;
     let _ = get_listeners(vm, r_this)?;
-    let ev_type = to_string_val(vm, vm.root_at(r_a0))?;
+    let ev_type = to_small_string(vm, vm.root_at(r_a0))?;
     let list = get_listeners(vm, r_this)?;
-    if let Some(index) = find_listener(vm, list, &ev_type, vm.root_at(r_a1))? {
+    if let Some(index) = find_listener(vm, list, ev_type.as_str(), vm.root_at(r_a1))? {
         remove_listener(vm, list, index)?;
     }
     Ok(Value::UNDEFINED)
@@ -590,7 +621,7 @@ fn et_dispatch(vm: &mut Vm, r_this: usize, r_ev: usize) -> Result<Value, Value> 
     let a_target = vm.roots.atoms.intern("target");
     let a_type = vm.roots.atoms.intern("type");
     let ev_type_val = get_prop_result(vm, ev, a_type, None)?;
-    let ev_type = to_string_val(vm, ev_type_val)?;
+    let ev_type = to_small_string(vm, ev_type_val)?;
     let this_v = vm.root_at(r_this);
     // Checked [[Set]] refuses frozen, immutable, and non-writable targets.
     put_prop_with_ic(vm, vm.root_at(r_ev), a_target, this_v, None)?;
@@ -600,7 +631,7 @@ fn et_dispatch(vm: &mut Vm, r_this: usize, r_ev: usize) -> Result<Value, Value> 
         for (step, index) in (FIRST_LISTENER..stored_array_len(vm, list)).enumerate() {
             poll_deadline(vm, step)?;
             let entry = array_get(vm, list, index);
-            if listener_type_matches(vm, entry.as_ptr().unwrap(), &ev_type) {
+            if listener_type_matches(vm, entry.as_ptr().unwrap(), ev_type.as_str()) {
                 vm.push_root(entry);
             }
         }
@@ -616,7 +647,7 @@ fn et_dispatch(vm: &mut Vm, r_this: usize, r_ev: usize) -> Result<Value, Value> 
             let r_callback = vm.push_root(callback);
             if array_get(vm, entry, LISTENER_ONCE) == Value::TRUE {
                 let list = get_listeners(vm, r_this)?;
-                if let Some(index) = find_listener(vm, list, &ev_type, callback)? {
+                if let Some(index) = find_listener(vm, list, ev_type.as_str(), callback)? {
                     remove_listener(vm, list, index)?;
                 }
             }
@@ -645,6 +676,41 @@ fn btoa(vm: &mut Vm, args: &[Value]) -> Result<Value, Value> {
     let Some(&arg) = args.first() else {
         return Err(vm.make_type_error("btoa requires a binary string"));
     };
+    if let Some(ptr) = arg.as_ptr().filter(|_| arg.is_string()) {
+        let (n, is_two_byte) = {
+            let (raw, is_two_byte, _, _) = unsafe { ibex_vm::string::string_parts(&vm.heap, ptr) };
+            (raw.len(), is_two_byte)
+        };
+        if !is_two_byte {
+            let r_arg = vm.push_root(arg);
+            for step in (0..n).step_by(64) {
+                if let Err(err) = poll_deadline(vm, step) {
+                    vm.pop_roots(r_arg);
+                    return Err(err);
+                }
+            }
+            let ptr = vm.root_at(r_arg).as_ptr().unwrap();
+            vm.pop_roots(r_arg);
+            let len = base64::encoded_len(n, true).ok_or_else(|| oom(vm))?;
+            let mut stack = [0u8; 256];
+            let mut heap = Vec::new();
+            let encoded = if len <= stack.len() {
+                &mut stack[..len]
+            } else {
+                heap.try_reserve_exact(len).map_err(|_| oom(vm))?;
+                heap.resize(len, 0);
+                &mut heap[..]
+            };
+            let written = {
+                let (raw, _, _, _) = unsafe { ibex_vm::string::string_parts(&vm.heap, ptr) };
+                STANDARD.encode_slice(raw, encoded).map_err(|_| oom(vm))?
+            };
+            return vm
+                .alloc_ascii(&encoded[..written])
+                .map(Value::from_string)
+                .map_err(|_| oom(vm));
+        }
+    }
     let text = to_string_val(vm, arg)?;
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(text.len()).map_err(|_| oom(vm))?;
@@ -697,22 +763,27 @@ fn dispatch_rooted(
     match op_id {
         OP_DOM_EXCEPTION_CTOR => {
             let a0 = vm.root_at(r_a0);
-            let a1 = vm.root_at(r_a1);
             let msg = if a0.is_undefined() {
-                String::new()
+                None
             } else {
-                to_string_val(vm, a0)?
+                Some(to_small_string(vm, a0)?)
             };
+            // Coercing the message can move the name during collection.
+            let a1 = vm.root_at(r_a1);
             let name = if a1.is_undefined() {
-                "Error".to_owned()
+                None
             } else {
-                to_string_val(vm, a1)?
+                Some(to_small_string(vm, a1)?)
             };
-            new_dom_exception(vm, &msg, &name)
+            new_dom_exception(
+                vm,
+                msg.as_ref().map_or("", SmallStr::as_str),
+                name.as_ref().map_or("Error", SmallStr::as_str),
+            )
         }
         OP_EVENT_CTOR => {
-            let ev_type = to_string_val(vm, vm.root_at(r_a0))?;
-            new_event(vm, &ev_type)
+            let ev_type = to_small_string(vm, vm.root_at(r_a0))?;
+            new_event(vm, ev_type.as_str())
         }
         OP_EVENT_TARGET_CTOR => new_host_object(vm, KIND_TARGET, false, Value::UNDEFINED),
         OP_EVENT_TARGET_ADD => et_add(vm, r_this, r_a0, r_a1, r_a2),
@@ -862,5 +933,52 @@ mod tests {
                 start.elapsed()
             );
         }
+    }
+
+    #[test]
+    fn small_str_overflow_and_btoa_fast_path_match_spec() {
+        let mut engine = crate::IbexEngine::new(exact_js_api::EngineConfig::default()).unwrap();
+        let ibc = ibex_compile::compile_module_with_exports(
+            r#"
+            export function run() {
+                const longType = "x".repeat(80);
+                const t = new EventTarget();
+                let seen = 0;
+                const fn = () => { seen += 1; };
+                t.addEventListener(longType, fn);
+                t.dispatchEvent(new Event(longType));
+                t.removeEventListener(longType, fn);
+                t.dispatchEvent(new Event(longType));
+
+                const ascii300 = "abc1234567".repeat(30);
+                const b1 = btoa(ascii300);
+                const b2 = btoa("\u00e9\u00ff");
+                let threw = false;
+                try { btoa("\u0100"); } catch (e) { threw = e.name === "InvalidCharacterError"; }
+                return seen === 1 && b1 === "YWJjMTIzNDU2N2FiYzEyMzQ1NjdhYmMxMjM0NTY3".repeat(10) && b2 === "6f8=" && threw ? 1 : 0;
+            }
+            "#,
+            &ibex_compile::CompileOptions::default(),
+        )
+        .unwrap();
+        let sig = exact_js_api::CallSignature {
+            args: vec![],
+            result: Some(exact_js_value::Shape::Number),
+        };
+        let module = exact_js_api::CompiledModule {
+            name: "web.js".into(),
+            format: exact_js_api::BytecodeFormat::Ibex,
+            bytes: ibc,
+        };
+        let empty = exact_plan::Value::list(Vec::new()).to_bytes();
+        let out = exact_js_api::JsEngine::call_stateless_bytes(
+            &mut engine,
+            &module,
+            "run",
+            &empty,
+            Some(&sig),
+        )
+        .unwrap();
+        assert_eq!(out.value_bytes, exact_plan::Value::Number(1.0).to_bytes());
     }
 }

@@ -145,6 +145,16 @@ const KOTLIN_TESTS: &[(&str, &str, &str)] = &[
         "exact.modules.exact_auth_session.ExactAuthSessionAppContextLaunchTest",
     ),
     (
+        "oauth",
+        "android/test/ExactOAuthIdTokenTest.kt",
+        "exact.modules.exact_oauth.ExactOAuthIdTokenTest",
+    ),
+    (
+        "oauth",
+        "android/test/ExactOAuthSignOutTest.kt",
+        "exact.modules.exact_oauth.ExactOAuthSignOutTest",
+    ),
+    (
         "sign-in",
         "android/test/ExactSignInDestroyTest.kt",
         "exact.modules.exact_sign_in.ExactSignInDestroyTest",
@@ -266,10 +276,12 @@ fn find_cached(group: &str, artifact: &str, ext: &str) -> Option<PathBuf> {
             .map_while(|n| n.parse().ok())
             .collect();
         let file = format!("{artifact}-{}{ext}", name_of(&version));
-        // A multiplatform library's Android artifact is stored as `<name>-release.aar`.
-        let release = format!("{}-release{ext}", artifact.trim_end_matches("-android"));
+        // Multiplatform Android archives use either <name>.aar or <name>-release.aar.
+        let base = artifact.trim_end_matches("-android");
+        let release = format!("{base}-release{ext}");
+        let plain = format!("{base}{ext}");
         for hash in entries(&version) {
-            for name in [&file, &release] {
+            for name in [&file, &release, &plain] {
                 if hash.join(name).is_file() {
                     found.push((key.clone(), hash.join(name)));
                 }
@@ -282,11 +294,15 @@ fn find_cached(group: &str, artifact: &str, ext: &str) -> Option<PathBuf> {
 
 /// The newest cached `group:artifact`: its jar, or its archive's classes extracted into `out`.
 fn library(group: &str, artifact: &str, out: &Path) -> PathBuf {
+    cached_library(group, artifact, out)
+        .unwrap_or_else(|| panic!("no {group}:{artifact} in the Gradle cache"))
+}
+
+fn cached_library(group: &str, artifact: &str, out: &Path) -> Option<PathBuf> {
     if let Some(jar) = find_cached(group, artifact, ".jar") {
-        return jar;
+        return Some(jar);
     }
-    let aar = find_cached(group, artifact, ".aar")
-        .unwrap_or_else(|| panic!("no {group}:{artifact} in the Gradle cache"));
+    let aar = find_cached(group, artifact, ".aar")?;
     let classes = out.join(format!("{group}-{}.jar", artifact.replace(':', "-")));
     let extracted = Command::new("unzip")
         .arg("-p")
@@ -296,7 +312,7 @@ fn library(group: &str, artifact: &str, out: &Path) -> PathBuf {
         .expect("unzip");
     assert!(extracted.status.success(), "unzip {}", aar.display());
     std::fs::write(&classes, extracted.stdout).unwrap();
-    classes
+    Some(classes)
 }
 
 /// The Android sources `slice` declares, relative to its package directory. The WebView
@@ -356,14 +372,20 @@ fn slice_sources(
     written
 }
 
-fn adapter_classpath(out: &Path) -> Vec<PathBuf> {
+fn adapter_libraries(out: &Path) -> Vec<PathBuf> {
     let lib = kotlin_lib();
     let mut classpath = vec![
         jar(&lib, "kotlin-stdlib-"),
         jar(&lib, "kotlinx-coroutines-core-jvm-"),
-        android_jar(),
     ];
     classpath.extend(ADAPTER_LIBRARIES.iter().map(|(g, a)| library(g, a, out)));
+    // Activity 1.13 exposes NavigationEventDispatcherOwner through FragmentActivity.
+    // Older Activity installations may have no navigationevent archive.
+    classpath.extend(cached_library(
+        "androidx.navigationevent",
+        "navigationevent-android",
+        out,
+    ));
     classpath
 }
 
@@ -374,12 +396,9 @@ fn compile_slice(slice: &Slice, sources: &[String], tag: &str) -> Result<(), Str
     std::fs::create_dir_all(&src).unwrap();
     let mut files = vec![runtime()];
     files.extend(slice_sources(slice, sources, &src, &|_, _, s| s));
-    let compiled = kotlinc(
-        &adapter_classpath(&out),
-        &["-Werror"],
-        &out.join("classes"),
-        &files,
-    );
+    let mut libraries = adapter_libraries(&out);
+    libraries.push(android_jar());
+    let compiled = kotlinc(&libraries, &["-Werror"], &out.join("classes"), &files);
     let _ = std::fs::remove_dir_all(&out);
     if compiled.status.success() {
         Ok(())
@@ -441,14 +460,7 @@ fn run_kotlin_tests(
         }
         files.push(modules_root().join("packages").join(dir).join(test));
     }
-    let lib = kotlin_lib();
-    let mut libraries = vec![
-        jar(&lib, "kotlin-stdlib-"),
-        jar(&lib, "kotlinx-coroutines-core-jvm-"),
-    ];
-    for (group, artifact) in ADAPTER_LIBRARIES {
-        libraries.push(library(group, artifact, &out));
-    }
+    let mut libraries = adapter_libraries(&out);
     for (group, artifacts) in ROBOLECTRIC {
         libraries.extend(artifacts.iter().map(|a| library(group, a, &out)));
     }
@@ -487,7 +499,7 @@ fn mutated(mut source: String, edits: &[(&str, &str)]) -> String {
     source
 }
 
-const KOTLIN_TEST_COUNT: usize = 39;
+const KOTLIN_TEST_COUNT: usize = 45;
 
 #[test]
 #[ignore = "needs a JDK, a Kotlin compiler, Robolectric and Android 15's instrumented platform"]
@@ -511,6 +523,109 @@ struct Seed {
 }
 
 const SEEDS: &[Seed] = &[
+    Seed {
+        tag: "oauth-access-revocation",
+        dir: "oauth",
+        edits: &[("refreshToken ?: fallbackAccessToken", "refreshToken")],
+        test: "signOutRevokesTheRefreshOrAccessTokenOnce",
+        message: "two sign-outs must revoke exactly one token",
+        failures: 1,
+    },
+    Seed {
+        tag: "oauth-empty-replacement",
+        dir: "oauth",
+        edits: &[("!outcome.refreshToken.isNullOrEmpty()", "outcome.refreshToken != null")],
+        test: "anEmptyReplacementKeepsTheRefreshTokenForRevocation",
+        message: "an empty replacement refresh token displaced the stored one",
+        failures: 1,
+    },
+    Seed {
+        tag: "oauth-empty-revocation",
+        dir: "oauth",
+        edits: &[("!snapshot.token.isNullOrEmpty()", "snapshot.token != null")],
+        test: "signOutWithNoTokenSendsNothing",
+        message: "a sign-out with no token sent a revocation",
+        failures: 1,
+    },
+    // An ID token is accepted whatever issuer it names.
+    Seed {
+        tag: "oauth-id-token-issuer",
+        dir: "oauth",
+        edits: &[("if (claims.opt(\"iss\") != issuer) {", "if (false) {")],
+        test: "anIdTokenIsHeldToItsIssuerClientAndExpiryBeforeItIsStored",
+        message: "sign-in accepted an ID token from another issuer",
+        failures: 1,
+    },
+    // An ID token is accepted whatever client it was issued to.
+    Seed {
+        tag: "oauth-id-token-client",
+        dir: "oauth",
+        edits: &[(
+            "if (clientId.isNullOrEmpty() || clientId !in audiences(claims)) {",
+            "if (false) {",
+        )],
+        test: "anIdTokenIsHeldToItsIssuerClientAndExpiryBeforeItIsStored",
+        message: "sign-in accepted an ID token for another client",
+        failures: 1,
+    },
+    // An ID token is accepted after it has expired.
+    Seed {
+        tag: "oauth-id-token-expiry",
+        dir: "oauth",
+        edits: &[(
+            "if (nowSecs - ID_TOKEN_LEEWAY_SECS > (exp as Number).toLong()) {",
+            "if (false) {",
+        )],
+        test: "anIdTokenIsHeldToItsIssuerClientAndExpiryBeforeItIsStored",
+        message: "sign-in accepted an ID token that expired",
+        failures: 1,
+    },
+    // A refresh may return an ID token for another subject.
+    Seed {
+        tag: "oauth-refresh-subject",
+        dir: "oauth",
+        edits: &[(
+            "if (refreshed.opt(\"sub\") != original.opt(\"sub\")) {",
+            "if (false) {",
+        )],
+        test: "aRefreshedIdTokenIsHeldToItsLoginsSubjectAndAudiences",
+        message: "a refresh accepted an ID token for another subject",
+        // The login that began without an ID token relies on the same comparison.
+        failures: 2,
+    },
+    // A refresh may return an ID token that drops one of the login's audiences.
+    Seed {
+        tag: "oauth-refresh-audiences",
+        dir: "oauth",
+        edits: &[(
+            "if (!audiences(refreshed).containsAll(audiences(original))) {",
+            "if (false) {",
+        )],
+        test: "aRefreshedIdTokenIsHeldToItsLoginsSubjectAndAudiences",
+        message: "a refresh accepted an ID token without an original audience",
+        failures: 1,
+    },
+    // A refresh stores its refresh token before it compares its ID token with the login's.
+    Seed {
+        tag: "oauth-refused-refresh-stores",
+        dir: "oauth",
+        edits: &[(
+            "                if (original != null && idClaims != null) requireSameLogin(original, idClaims)\n                if (!outcome.refreshToken.isNullOrEmpty()) {\n                    refreshToken = outcome.refreshToken\n                }\n",
+            "                if (!outcome.refreshToken.isNullOrEmpty()) {\n                    refreshToken = outcome.refreshToken\n                }\n                if (original != null && idClaims != null) requireSameLogin(original, idClaims)\n",
+        )],
+        test: "aRefreshedIdTokenIsHeldToItsLoginsSubjectAndAudiences",
+        message: "a refused refresh changed the session",
+        failures: 1,
+    },
+    // A login that began without an ID token is held to none a refresh returns.
+    Seed {
+        tag: "oauth-first-refreshed-id-token",
+        dir: "oauth",
+        edits: &[("                    if (original == null) originalIdClaims = idClaims\n", "")],
+        test: "aLoginWithoutAnIdTokenIsHeldToTheFirstOneARefreshReturns",
+        message: "a login without a sign-in ID token was not held to the first one refreshed",
+        failures: 1,
+    },
     // An application-context launch starts its Custom Tab without a task, which Android refuses.
     Seed {
         tag: "auth-session-new-task",
@@ -658,7 +773,8 @@ const SEEDS: &[Seed] = &[
         message: "destroy() returned while a checked post was still to come",
         failures: 1,
     },
-    // Two posts whose tags hash alike share one PendingIntent, and the second's extras.
+    // Tap request codes include the post number. Alarms rely on the identifier
+    // to distinguish reminders whose tags hash alike.
     Seed {
         tag: "notifications-distinct-intents",
         dir: "notifications",
@@ -667,7 +783,7 @@ const SEEDS: &[Seed] = &[
             "private fun distinct(intent: Intent, tag: String, slot: String): Intent = intent\n",
         )],
         test: "postsWhoseTagsHashAlikeKeepTheirOwnTapsAndAlarms",
-        message: "a colliding tag's post opened another post",
+        message: "a colliding tag's alarm carried another reminder",
         failures: 1,
     },
     // A post outside its session's group is bundled by the system, not under the app's summary.
@@ -725,7 +841,8 @@ const SEEDS: &[Seed] = &[
         )],
         test: "theSummaryGoesWithTheLastPostWhileTheSystemStillShowsCancelledOnes",
         message: "the summary outlived its session's last post",
-        failures: 1,
+        // Both a cancel and a tap can retire the last child before it leaves the active list.
+        failures: 2,
     },
     // A post the user dismissed stays recorded, so the summary outlives the last one.
     Seed {
@@ -836,13 +953,26 @@ const SEEDS: &[Seed] = &[
         message: "interrupted enqueue reported failure",
         failures: 1,
     },
+    // An interrupt restored by awaitResult reaches the preference write.
+    Seed {
+        tag: "background-interrupted-commit",
+        dir: "background",
+        edits: &[(
+            "    val interrupted = Thread.interrupted()\n",
+            "    val interrupted = Thread.currentThread().isInterrupted\n",
+        )],
+        test: "anInterruptedEnqueueThatSucceedsKeepsStateAndRestoresInterruptFlag",
+        message: "enqueue still pending",
+        // The failed replacement also loses its rollback.
+        failures: 2,
+    },
     // The rollback's commit result is ignored.
     Seed {
         tag: "background-commit",
         dir: "background",
         edits: &[(
-            "                if (!restore.commit()) {\n",
-            "                if (!restore.commit() && false) {\n",
+            "                if (!restore.commitPreservingInterrupt()) {\n",
+            "                if (!restore.commitPreservingInterrupt() && false) {\n",
         )],
         test: "aRollbackThatCannotBeCommittedIsReportedAndRetriedBeforeNextWrite",
         message: "a failed rollback went unreported",

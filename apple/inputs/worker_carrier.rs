@@ -1,6 +1,7 @@
 //! Worker transport and clock C FFI entries (`LLP 1250.001`).
 use super::*;
 
+type Request = Work<WorkerCapability>;
 pub(super) type FixturesRx = Arc<(AtomicBool, Mutex<Option<Vec<u8>>>)>;
 
 pub(super) fn take_faults(rx: &FixturesRx) -> Option<Faults> {
@@ -16,25 +17,21 @@ pub(super) fn take_faults(rx: &FixturesRx) -> Option<Faults> {
     Faults::new(exact_apple_session::parse_fixture_rows(text).ok()?).ok()
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_fixtures(
-    raw: *mut c_void,
-    bytes: *const u8,
-    len: usize,
-) -> bool {
-    let s = &mut *raw.cast::<WorkerSession>();
-    if bytes.is_null() || len == 0 {
-        return false;
+worker_ffi! {
+    unsafe fn exact_worker_fixtures(&mut s, bytes: *const u8, len: usize) -> bool {
+        if bytes.is_null() || len == 0 {
+            return false;
+        }
+        let data = slice::from_raw_parts(bytes, len).to_vec();
+        *s.fixtures_rx.1.lock().unwrap() = Some(data);
+        s.fixtures_rx.0.store(true, Ordering::Release);
+        // Queue a non-blocking open("/") so the worker applies fixtures and settles all
+        // resource fetches on the worker thread, then wakes main once the populated scene lands.
+        if let Some(ref worker) = s.worker {
+            let _ = worker.open("/");
+        }
+        true
     }
-    let data = slice::from_raw_parts(bytes, len).to_vec();
-    *s.fixtures_rx.1.lock().unwrap() = Some(data);
-    s.fixtures_rx.0.store(true, Ordering::Release);
-    // Queue a non-blocking open("/") so the worker applies fixtures and settles all
-    // resource fetches on the worker thread, then wakes main once the populated scene lands.
-    if let Some(ref worker) = s.worker {
-        let _ = worker.open("/");
-    }
-    true
 }
 
 impl WorkerSession {
@@ -45,16 +42,26 @@ impl WorkerSession {
     ) {
         self.work_queue.extend(work);
         if !cancelled.is_empty() {
-            if cancelled.len() == 1 && self.work_queue.is_empty() && self.pending_replies.is_empty()
-            {
-                self.cancelled_queue.push_back(cancelled[0]);
-                return;
-            }
             // A request and its cancellation can arrive between carrier polls.
             // Only abort requests the host has actually started.
-            let mut retired: std::collections::BTreeSet<_> = cancelled.iter().copied().collect();
+            // Duplicate tickets share the bit at their first position.
+            let mut taken = 0u8;
+            let mut large: Option<std::collections::BTreeSet<_>> =
+                (cancelled.len() > u8::BITS as usize).then(|| cancelled.iter().copied().collect());
+            let mut take = |ticket: Ticket| {
+                if let Some(set) = &mut large {
+                    return set.remove(&ticket);
+                }
+                let Some(i) = cancelled.iter().position(|&t| t == ticket) else {
+                    return false;
+                };
+                let bit = 1 << i;
+                let first = taken & bit == 0;
+                taken |= bit;
+                first
+            };
             self.work_queue
-                .retain(|request| !retired.remove(&request.capability.ticket));
+                .retain(|request| !take(request.capability.ticket));
             self.pending_replies.retain(|(capability, _)| {
                 #[cfg(exact_mac_modules)]
                 if capability.module.is_some() {
@@ -64,13 +71,10 @@ impl WorkerSession {
                 if capability.app_call.is_some() {
                     return true;
                 }
-                !retired.remove(&capability.ticket)
+                !take(capability.ticket)
             });
-            self.cancelled_queue.extend(
-                cancelled
-                    .into_iter()
-                    .filter(|ticket| retired.remove(ticket)),
-            );
+            self.cancelled_queue
+                .extend(cancelled.iter().copied().filter(|&ticket| take(ticket)));
         }
     }
 
@@ -112,78 +116,33 @@ pub unsafe extern "C" fn exact_worker_carrier_poll(
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_carrier_release(raw: *mut c_void) {
     if !raw.is_null() {
-        drop(Box::from_raw(raw.cast::<Work<WorkerCapability>>()));
+        drop(Box::from_raw(raw.cast::<Request>()));
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_carrier_ticket(raw: *const c_void) -> u64 {
-    (*raw.cast::<Work<WorkerCapability>>()).capability.ticket
+    (*raw.cast::<Request>()).capability.ticket
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_carrier_url(
-    raw: *const c_void,
-    len: *mut usize,
-) -> *const u8 {
-    let v = &(*raw.cast::<Work<WorkerCapability>>()).url;
-    *len = v.len();
-    v.as_ptr()
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_carrier_method(
-    raw: *const c_void,
-    len: *mut usize,
-) -> *const u8 {
-    let v = &(*raw.cast::<Work<WorkerCapability>>()).method;
-    *len = v.len();
-    v.as_ptr()
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_carrier_request_body(
-    raw: *const c_void,
-    len: *mut usize,
-) -> *const u8 {
-    let v = &(*raw.cast::<Work<WorkerCapability>>()).body;
-    *len = v.len();
-    v.as_ptr()
-}
+request_bytes!(Request, exact_worker_carrier_url, url);
+request_bytes!(Request, exact_worker_carrier_method, method);
+request_bytes!(Request, exact_worker_carrier_request_body, body);
 
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_carrier_header_count(raw: *const c_void) -> usize {
-    (*raw.cast::<Work<WorkerCapability>>()).headers.len()
+    (*raw.cast::<Request>()).headers.len()
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_carrier_header_name(
-    raw: *const c_void,
-    index: usize,
-    len: *mut usize,
-) -> *const u8 {
-    let v = &(&(*raw.cast::<Work<WorkerCapability>>()).headers)[index].0;
-    *len = v.len();
-    v.as_ptr()
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_carrier_header_value(
-    raw: *const c_void,
-    index: usize,
-    len: *mut usize,
-) -> *const u8 {
-    let v = &(&(*raw.cast::<Work<WorkerCapability>>()).headers)[index].1;
-    *len = v.len();
-    v.as_ptr()
-}
+request_header!(Request, exact_worker_carrier_header_name, 0);
+request_header!(Request, exact_worker_carrier_header_value, 1);
 
 #[no_mangle]
 pub unsafe extern "C" fn exact_worker_carrier_request_debug(
     raw: *const c_void,
     len: *mut usize,
 ) -> *const u8 {
-    let w = &*raw.cast::<Work<WorkerCapability>>();
+    let w = &*raw.cast::<Request>();
     let value = serde_json::json!({
         "capability": w.capability.info,
         "target": w.target,
@@ -208,7 +167,7 @@ pub unsafe extern "C" fn exact_worker_carrier_deliver(
 ) -> *const u8 {
     let s = &mut *raw.cast::<WorkerSession>();
     let reply = *Box::from_raw(reply.cast::<Reply>());
-    let req = &*request.cast::<Work<WorkerCapability>>();
+    let req = &*request.cast::<Request>();
     let bytes: &[u8] = match &s.worker {
         Some(w) => {
             let res = w.deliver_or_push(
@@ -247,21 +206,18 @@ pub unsafe extern "C" fn exact_worker_carrier_open_kept(
     exact_worker_open(raw, url, url_len)
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_carrier_take_kept(
-    raw: *mut c_void,
-    len: *mut usize,
-) -> *const u8 {
-    let s = &mut *raw.cast::<WorkerSession>();
-    let Some(bytes) = s.meta.0.lock().unwrap().kept_bytes.take() else {
-        *len = 0;
-        return ptr::null();
-    };
-    let mut boxed = bytes.into_boxed_slice();
-    *len = boxed.len();
-    let out = boxed.as_mut_ptr();
-    std::mem::forget(boxed);
-    out
+worker_ffi! {
+    unsafe fn exact_worker_carrier_take_kept(&mut s, len: *mut usize) -> *const u8 {
+        let Some(bytes) = s.meta.0.lock().unwrap().kept_bytes.take() else {
+            *len = 0;
+            return ptr::null();
+        };
+        let mut boxed = bytes.into_boxed_slice();
+        *len = boxed.len();
+        let out = boxed.as_mut_ptr();
+        std::mem::forget(boxed);
+        out
+    }
 }
 
 #[cfg(not(any(exact_host_appkit, test)))]
@@ -294,74 +250,70 @@ pub unsafe extern "C" fn exact_worker_live_clock(
     }
 }
 
-/// # Safety
-/// The caller exclusively owns this worker handle during the post.
-#[cfg(exact_wall_clock)]
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_refresh_wall_clock(raw: *mut c_void) -> bool {
-    let session = &mut *raw.cast::<WorkerSession>();
-    match session.queue_signal(WorkerSignal::WallClock) {
-        Ok(_) => true,
-        Err(error) => {
-            session.error = format!("wall clock refresh refused ({error:?})");
-            false
+worker_ffi! {
+    /// # Safety
+    /// The caller exclusively owns this worker handle during the post.
+    #[cfg(exact_wall_clock)]
+    unsafe fn exact_worker_refresh_wall_clock(&mut session) -> bool {
+        match session.queue_signal(WorkerSignal::WallClock) {
+            Ok(_) => true,
+            Err(error) => {
+                session.error = format!("wall clock refresh refused ({error:?})");
+                false
+            }
         }
     }
-}
 
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_deadline(
-    raw: *mut c_void,
-    now: f64,
-    when: *mut f64,
-    leeway: *mut f64,
-    out_arm: *mut *mut ArmedDeadline,
-) -> bool {
-    let s = &*raw.cast::<WorkerSession>();
-    let m = s.meta.0.lock().unwrap();
-    let Some(arm) = m.armed_deadline else {
-        return false;
-    };
-    let (host_at, tol) = s.clock.lock().unwrap().project_deadline(arm.time, now);
-    if !when.is_null() {
-        *when = host_at;
+    unsafe fn exact_worker_deadline(
+        &s,
+        now: f64,
+        when: *mut f64,
+        leeway: *mut f64,
+        out_arm: *mut *mut ArmedDeadline,
+    ) -> bool {
+        let m = s.meta.0.lock().unwrap();
+        let Some(arm) = m.armed_deadline else {
+            return false;
+        };
+        let (host_at, tol) = s.clock.lock().unwrap().project_deadline(arm.time, now);
+        if !when.is_null() {
+            *when = host_at;
+        }
+        if !leeway.is_null() {
+            *leeway = tol;
+        }
+        if !out_arm.is_null() {
+            *out_arm = Box::into_raw(Box::new(arm));
+        }
+        true
     }
-    if !leeway.is_null() {
-        *leeway = tol;
-    }
-    if !out_arm.is_null() {
-        *out_arm = Box::into_raw(Box::new(arm));
-    }
-    true
-}
 
-#[no_mangle]
-pub unsafe extern "C" fn exact_worker_wake(
-    raw: *mut c_void,
-    arm: *const ArmedDeadline,
-    now: f64,
-    ran: *mut bool,
-) -> bool {
-    let s = &mut *raw.cast::<WorkerSession>();
-    if !ran.is_null() {
-        *ran = false;
+    unsafe fn exact_worker_wake(
+        &mut s,
+        arm: *const ArmedDeadline,
+        now: f64,
+        ran: *mut bool,
+    ) -> bool {
+        if !ran.is_null() {
+            *ran = false;
+        }
+        if arm.is_null() {
+            return true;
+        }
+        let engine_now = s.clock.lock().unwrap().to_engine_ms(now);
+        let mut m = s.meta.0.lock().unwrap();
+        let queued = s
+            .queue_signal(WorkerSignal::Deadline(*arm, engine_now))
+            .is_ok();
+        if queued {
+            m.armed_deadline
+                .take_if(|a| a.construction == (*arm).construction && a.owner == (*arm).owner);
+        }
+        if !ran.is_null() {
+            *ran = queued;
+        }
+        queued
     }
-    if arm.is_null() {
-        return true;
-    }
-    let engine_now = s.clock.lock().unwrap().to_engine_ms(now);
-    let mut m = s.meta.0.lock().unwrap();
-    let queued = s
-        .queue_signal(WorkerSignal::Deadline(*arm, engine_now))
-        .is_ok();
-    if queued {
-        m.armed_deadline
-            .take_if(|a| a.construction == (*arm).construction && a.owner == (*arm).owner);
-    }
-    if !ran.is_null() {
-        *ran = queued;
-    }
-    queued
 }
 
 #[cfg(exact_canvas_images)]

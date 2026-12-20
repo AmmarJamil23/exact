@@ -474,7 +474,7 @@ export function registerKeptHeights({ withPage, changeDocument, click, frames, s
       if (seed === 'finish-on-pixel') return once(probe,
         'if(next===undefined)waiting=true;else y=next;', 'y=next??y;');
       if (seed === 'ignore-wheel') return once(probe,
-        "addEventListener('wheel',scrollCancel,{passive:true});", '');
+        "['wheel','touchmove','pointerdown','keydown']", "['touchmove','pointerdown','keydown']");
       return probe;
     });
     return withPage('element', mode, async page => {

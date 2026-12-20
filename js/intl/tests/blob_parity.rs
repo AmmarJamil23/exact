@@ -83,3 +83,28 @@ fn blob_provider_exact_prefix_dedup_and_missing_parity() {
             + b"und-root".len()
     );
 }
+
+#[test]
+fn repeated_marker_hashes_use_the_last_wire_entry() {
+    // Interleave enough markers to exercise more than a single short sort run.
+    let markers: Vec<_> = (0..256u32)
+        .map(|i| {
+            (
+                [(i * 13 % 32) as u8; 4],
+                None::<u64>,
+                false,
+                vec![("und", "", i)],
+            )
+        })
+        .collect();
+    let payloads: Vec<_> = (1..=256).map(|n| vec![0u8; n]).collect();
+    let mut bytes = b"EXICU02\0".to_vec();
+    bytes.extend(postcard::to_allocvec(&(payloads, markers)).unwrap());
+    let provider = PostcardBlobProvider::from_bytes(&bytes).unwrap();
+    let sizes: Vec<_> = provider
+        .marker_byte_breakdown()
+        .into_iter()
+        .map(|(_, _, n)| n)
+        .collect();
+    assert_eq!(sizes, (225..=256).rev().collect::<Vec<_>>());
+}

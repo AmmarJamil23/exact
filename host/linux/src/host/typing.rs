@@ -143,7 +143,7 @@ where
             }
             return Ok(self.after());
         }
-        if self.heard(name)? || matches!(name, "Shift" | "Control" | "Alt" | "Meta") {
+        if self.heard(name, held, repeat)? || matches!(name, "Shift" | "Control" | "Alt" | "Meta") {
             return Ok(self.after());
         }
         // A key shows where the focus is, wherever a pointer left it unshown.

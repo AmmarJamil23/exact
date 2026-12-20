@@ -59,9 +59,13 @@ enum FoldHost {
   }
 }
 
-func exact_session_update_owner(
+@MainActor func exact_session_update_owner(
   _ s: UnsafeMutableRawPointer, _ id: ExactContentOwnerId, _ sample: UnsafeRawPointer?
-) -> Int32 { 0 }
+) -> Int32 {
+  precondition(sample == nil)
+  Unmanaged<SessionView>.fromOpaque(s).takeUnretainedValue().withdrawals.append(id.node)
+  return 0
+}
 
 final class SceneContent: UIView {}
 
@@ -88,6 +92,7 @@ final class SessionView: UIView {
   func splitColumnNav(_ id: UInt32, _ col: UInt32) -> UINavigationController? { secondary }
   func take() {}
   var reports = [UInt32]()
+  var withdrawals = [UInt32]()
   func reportContentOwner(
     _ view: UIView, rect: CGRect, node: UInt32, generation: UInt32, session: UnsafeMutableRawPointer
   ) { reports.append(node) }
@@ -275,7 +280,8 @@ private final class EdgeChange {
 
 @MainActor private func checkPaneEdges(_ host: SessionView, _ results: UIView) {
   let window = UIWindow(frame: host.bounds)
-  host.owner.view = host
+  // Keep the two-column viewport when UIKit sizes the tab to fit the device.
+  host.owner.view.addSubview(host)
   let tabs = UITabBarController()
   window.rootViewController = tabs
   tabs.viewControllers = [host.owner]
@@ -296,7 +302,6 @@ private final class EdgeChange {
     tabs.viewControllers = []
     window.rootViewController = nil
     host.removeFromSuperview()
-    host.owner.view = nil
   }
   func drain() {
     var finished = false
@@ -322,12 +327,7 @@ private final class EdgeChange {
   reportTabOwners(host, tabs)
   precondition(host.reports.isEmpty, "sidebar callback reentered layout")
   drain()
-  let expected: [UInt32]
-  if #available(iOS 27.1, *) {
-    expected = [20, 30]
-  } else {
-    expected = [20]
-  }
+  let expected: [UInt32] = if #available(iOS 27.1, *) { [20, 30] } else { [20] }
   precondition(host.reports.sorted() == expected, "sidebar skipped a mounted pane")
   host.reports.removeAll()
   reportTabOwners(host, UITabBarController())
@@ -364,6 +364,43 @@ private final class EdgeChange {
     controller.viewRespectsSystemMinimumLayoutMargins, "withdrawal left results opted out")
   setMinimum(2)
   precondition(!controller.viewRespectsSystemMinimumLayoutMargins, "search lost its margin edit")
+
+  // Keep the old controller in the window while another view takes its slot.
+  host.reports.removeAll()
+  (objc_getAssociatedObject(pane.view!, EdgeChange.key) as? EdgeChange)?.send()
+  host.views[30] = UIView()
+  drain()
+  precondition(!host.reports.contains(30), "a replaced pane reported its old safe area")
+  host.views[30] = pane.view
+
+  let scene = host.snapshot!
+  func bind(_ target: UInt32) {
+    scene.target = target
+    var geometry = [UInt32]()
+    bindSearchPanes(host, scene, &geometry)
+  }
+  host.reports.removeAll()
+  reportSearchOwners(host)
+  bind(0)
+  bind(20)
+  // A later UIKit layout can start another batch during the drain.
+  DispatchQueue.main.async {
+    precondition(host.reports == [20], "the remount must coalesce pending measurements")
+  }
+  drain()
+  precondition(host.withdrawals.isEmpty, "a remount lost its safe area")
+  bind(0)
+  scene.generation += 1
+  drain()
+  precondition(host.withdrawals.isEmpty, "a retired generation cleared a new owner")
+  scene.generation -= 1
+  bind(20)
+  bind(0)
+  precondition(host.withdrawals.isEmpty, "withdrawal reentered layout")
+  drain()
+  precondition(host.withdrawals == [20], "retiring a live result must withdraw its safe area once")
+  bind(20)
+  drain()
 }
 
 @main

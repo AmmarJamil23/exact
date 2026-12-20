@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 
 /// Track direct assignments too so row updates need no native identifier lookup.
 class SceneIdentifiedView: NSView {
@@ -62,11 +63,13 @@ func macDrawBitmap(
     let height = Int(exactly: ceil(size.height * scale)), height > 0,
     let context = macBitmapContext(width, height, scale, space)
   else { return nil }
-  NSGraphicsContext.saveGraphicsState()
-  defer { NSGraphicsContext.restoreGraphicsState() }
-  NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-  draw(context)
-  return context.makeImage()
+  return autoreleasepool {
+    NSGraphicsContext.saveGraphicsState()
+    defer { NSGraphicsContext.restoreGraphicsState() }
+    NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+    draw(context)
+    return context.makeImage()
+  }
 }
 
 let macDeviceRGB = CGColorSpaceCreateDeviceRGB()
@@ -78,4 +81,27 @@ let macDeviceRGB = CGColorSpaceCreateDeviceRGB()
     return rgb
   }
   return macDeviceRGB
+}
+
+func compactMacDict<K, V>(_ values: inout [K: V], floor: Int) {
+  guard values.capacity > max(floor, values.count * 4) else { return }
+  var compact = [K: V](minimumCapacity: values.count)
+  for (key, value) in values { compact[key] = value }
+  values = compact
+}
+
+func compactMacSet<T>(_ values: inout Set<T>, floor: Int) {
+  guard values.capacity > max(floor, values.count * 4) else { return }
+  var compact = Set<T>(minimumCapacity: values.count)
+  compact.formUnion(values)
+  values = compact
+}
+
+func compactMacArray<T>(_ values: inout [T], floor: Int) {
+  guard values.capacity > max(floor, values.count * 4) else { return }
+  values = values.map { $0 }
+}
+
+func releaseMacAllocatorPages() {
+  DispatchQueue.global(qos: .utility).async { _ = Darwin.malloc_zone_pressure_relief(nil, 0) }
 }

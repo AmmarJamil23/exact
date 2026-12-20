@@ -131,14 +131,18 @@ final class Snapshot {
   }
   func parent(_ id: Int64) -> Int64 { id >= 0 ? (parents[UInt32(id)] ?? -1) : -1 }
   func text(_ id: UInt32) -> String { role(id) == .text ? "Row \(id)" : "" }
-  func name(_ id: UInt32) -> String { labels[id] ?? text(id) }
+  var nameSource: [UInt32: UInt32] = [:]
+  func name(_ id: UInt32) -> String {
+    let source = nameSource[id] ?? id
+    return labels[source] ?? text(source)
+  }
   func scrollExtent(_ id: UInt32) -> CGSize {
     let bottom = children(id).compactMap { nodes[$0]?.frame.maxY }.max() ?? 0
     return CGSize(width: nodes[id]?.frame.width ?? 0, height: bottom)
   }
   func font(_ id: UInt32) -> Float? { nil }
   func role(_ id: UInt32) -> SceneRole {
-    nodes[id]?.kind == SceneKind.text.rawValue ? .text : .none
+    nodes[id]?.kind == SceneKind.text.rawValue || nameSource[id] != nil ? .text : .none
   }
   func place(_ id: UInt32) -> Int? { all.firstIndex(of: id) }
   func pixelRect(_ box: CGRect, in parent: Int64) -> CGRect { box }
@@ -347,6 +351,7 @@ struct FoldApplierProbeMain {
     func check(_ ok: Bool, _ msg: String) { if !ok { fail(msg) } }
 
     checkFlatRows(check)
+    checkContainerRows(check)
     guard #available(iOS 27.1, *) else {
       print("FOLD_APPLIER_SKIPPED_PRE_27_1")
       exit(0)
@@ -389,7 +394,7 @@ struct FoldApplierProbeMain {
     ]
     _ = try! hostView.apply(r1)
     window.layoutIfNeeded()
-    RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+    let clock = FoldClock(hostView.layer)
 
     guard let btn10 = hostView.views[10] as? UIButton, let btn12 = hostView.views[12] as? UIButton,
       let paint10 = hostView.layers[10]
@@ -436,34 +441,23 @@ struct FoldApplierProbeMain {
       (btn12.layer.animationKeys() ?? []).allSatisfy { $0 == "position-preview" },
       "reparented button animated from foreign container coordinates")
 
-    // Verify displayed forward motion (intermediate presentation width in (182, 232)) and
-    // require live title/image presentation layers aligned with the button center.
-    var turnWidth: CGFloat?
-    var sawForwardParts = false
-    for _ in 0..<25 {
-      RunLoop.main.run(until: Date().addingTimeInterval(0.015))
-      if let p = btn10.layer.presentation() {
-        let w = p.bounds.width
-        if w > 182 && w < 232 {
-          turnWidth = w
-          if let t = btn10.titleLabel?.layer.presentation(),
-            let im = btn10.imageView?.layer.presentation(),
-            let pp = paint10.presentation()
-          {
-            sawForwardParts = true
-            check(
-              abs(t.position.x - p.bounds.midX) < 2 && abs(im.position.x - p.bounds.midX) < 2
-                && abs(pp.bounds.width - w) < 2,
-              "mid-flight button title/image/paint drifted from button bounds")
-          }
-          break
-        }
-      }
+    func checkParts(_ button: CALayer) {
+      guard let title = btn10.titleLabel?.layer.presentation(),
+        let image = btn10.imageView?.layer.presentation()
+      else { fail("missing title/image presentation layers") }
+      let center = button.bounds.midX
+      check(
+        abs(title.position.x - center) < 2 && abs(image.position.x - center) < 2,
+        "moving button title/image drifted from center")
     }
-    guard let turn = turnWidth else {
+
+    guard let button = clock.intermediate(btn10.layer, above: 182, below: 232) else {
       fail("button never displayed intermediate presentation width during fold")
     }
-    check(sawForwardParts, "missing title/image presentation layers during forward fold")
+    let turn = button.bounds.width
+    checkParts(button)
+    guard let movingPaint = paint10.presentation() else { fail("missing mid-fold paint layer") }
+    check(abs(movingPaint.bounds.width - turn) < 2, "mid-fold paint drifted from button")
 
     // Frame 3 (flat reversal mid-flight): expand btn10 back to 240.
     let r3 = SceneRevision()
@@ -476,51 +470,34 @@ struct FoldApplierProbeMain {
     ]
     sendFold(active: false)
     _ = try! hostView.apply(r3)
-    var sawReverseIncrease = false
-    var sawReverseParts = false
-    var sawReversePaintAligned = false
-    var settledWidth: CGFloat = 0
-    var settledPaintWidth: CGFloat = 0
+    var increased = false
+    var aligned = false
+    var w: CGFloat = 0
+    var pw: CGFloat = 0
     for _ in 0..<90 {
-      RunLoop.main.run(until: Date().addingTimeInterval(0.016))
-      if let p = btn10.layer.presentation() {
-        let w = p.bounds.width
-        settledWidth = w
-        let pw = paint10.presentation()?.bounds.width ?? 0
-        settledPaintWidth = pw
-        if w > turn + 1 && w < 239 {
-          sawReverseIncrease = true
-          if pw > turn + 1 && pw < 239 && abs(pw - w) < 18 { sawReversePaintAligned = true }
-          if let t = btn10.titleLabel?.layer.presentation(),
-            let im = btn10.imageView?.layer.presentation()
-          {
-            sawReverseParts = true
-            check(
-              abs(t.position.x - p.bounds.midX) < 2 && abs(im.position.x - p.bounds.midX) < 2,
-              "reversed button title/image presentation drifted from button center")
-          }
-        }
-        if sawReverseIncrease && sawReversePaintAligned && abs(w - 240) < 1 && abs(pw - 240) < 1 {
-          break
-        }
+      clock.step()
+      guard let button = btn10.layer.presentation() else { continue }
+      w = button.bounds.width
+      pw = paint10.presentation()?.bounds.width ?? 0
+      if w > turn + 1 && w < 239 {
+        increased = true
+        checkParts(button)
+        if pw > turn + 1 && pw < 239 && abs(pw - w) < 18 { aligned = true }
       }
+      if aligned && abs(w - 240) < 1 && abs(pw - 240) < 1 { break }
     }
+    check(increased, "button never displayed increasing intermediate width during reversal")
+    check(aligned, "paint layer never moved in alignment with button on same reversal tick")
     check(
-      sawReverseIncrease,
-      "button never displayed increasing intermediate width during reversal")
-    check(sawReverseParts, "missing title/image presentation layers during reversal")
-    check(
-      sawReversePaintAligned,
-      "paint layer never moved in alignment with button on same reversal tick")
-    check(
-      abs(settledWidth - 240) < 1 && abs(settledPaintWidth - 240) < 1,
-      "reversed presentation never settled at 240 (btn=\(settledWidth), paint=\(settledPaintWidth))"
+      abs(w - 240) < 1 && abs(pw - 240) < 1,
+      "reversed presentation never settled at 240 (btn=\(w), paint=\(pw))"
     )
     check(
       abs(btn10.titleLabel!.center.x - btn10.bounds.midX) < 1
         && abs(btn10.imageView!.center.x - btn10.bounds.midX) < 1,
       "settled reversed button title/image drifted from center")
 
+    clock.resume()
     FoldHost.detach(from: hostView)
     // A controller resize inherits UIKit's animation only for layout.
     func layoutWidth(_ width: Float, revision: UInt64, resizing: Bool) {
@@ -581,7 +558,7 @@ struct FoldApplierProbeMain {
     }
     moveColumn(106, whole: true)
     let first = list.views[100]!
-    let target = CGPoint(x: 20, y: 102)
+    let target = list.views[2]!.convert(CGPoint(x: 20, y: 102), to: list)
     check(list.hitTest(target, with: nil) !== first, "first row started above the column")
     let lastID = rows.last!
     let last = list.views[lastID]!
@@ -595,6 +572,77 @@ struct FoldApplierProbeMain {
       "the column left the last row behind")
     print("FOLD_APPLIER_PASSED")
     exit(0)
+  }
+
+  private static func checkContainerRows(_ check: (Bool, String) -> Void) {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 669))
+    let list = SessionView(frame: window.bounds)
+    window.addSubview(list)
+    window.isHidden = false
+    list.snapshot = Snapshot()
+    let rows = Array(UInt32(100)..<614)
+    func place(_ rev: UInt64, top: Float, left: Float, edit: Bool = false) {
+      let change = SceneRevision()
+      change.header = ExactSceneHeader(revision: rev, whole: rev == 1 ? 1 : 0, roots: 1)
+      change.children = [2] + rows
+      if rev == 1 {
+        change.nodes.append(
+          ExactSceneNode(
+            node: 2, flags: SceneFlag.scrolls, children_offset: 1,
+            children_count: UInt32(rows.count), width: 390, height: 669))
+      }
+      for (index, id) in rows.enumerated() {
+        let label = id + 1000
+        let children = id == 100 ? (edit ? [2000, label] : [label, 2000]) : [label]
+        change.nodes.append(
+          ExactSceneNode(
+            node: id, children_offset: UInt32(change.children.count),
+            children_count: UInt32(children.count), x: left, y: top + Float(index * 44),
+            width: 306, height: 44))
+        change.children += children
+        if rev == 1 {
+          change.nodes.append(
+            ExactSceneNode(node: label, kind: SceneKind.text.rawValue, width: 240, height: 44))
+        }
+      }
+      if rev == 1 {
+        change.nodes.append(
+          ExactSceneNode(node: 2000, flags: SceneFlag.pressable, width: 44, height: 44))
+      }
+      if edit {
+        change.labels[101] = "Edited row"
+        change.labels[1102] = "Edited caption"
+      }
+      list.updates.removeAll()
+      _ = try! list.apply(change)
+    }
+    place(1, top: 106, left: 0)
+    let port = list.views[2] as! UIScrollView
+    let button = list.views[2000]!
+    let last = list.views[1613]!
+    let start = last.convert(CGPoint.zero, to: port)
+    let hit = port.convert(CGPoint(x: 104, y: 102), to: list)
+    check(list.hitTest(hit, with: nil) !== button, "button started in the top band")
+    place(2, top: 98, left: 84)
+    check(list.updates.isEmpty, "translation reconfigured \(list.updates.count) container rows")
+    check(list.hitTest(hit, with: nil) === button, "nested button missed the translated hit")
+    check(
+      list.views[1613] === last
+        && last.convert(CGPoint.zero, to: port) == CGPoint(x: start.x + 84, y: start.y - 8),
+      "last caption lost its translation")
+    port.contentOffset.y = 220
+    place(3, top: 106, left: 0, edit: true)
+    check(port.contentOffset.y == 220, "moving containers changed the reading position")
+    check(list.updates == [100, 101, 1102], "child order, row and caption edits need updates")
+    check(list.views[1102]?.accessibilityLabel == "Edited caption", "caption edit was lost")
+    // A group can take its accessible name from a caption updated in the same move.
+    list.snapshot?.nameSource[102] = 1102
+    place(1, top: 106, left: 0)
+    let group = list.views[102]!
+    check(group.accessibilityLabel == "Row 1102", "missing group name")
+    place(2, top: 98, left: 84, edit: true)
+    check(group.accessibilityLabel == "Edited caption", "translated group kept a stale name")
+    print("CONTAINER_ROWS_PASSED")
   }
 
   private static func checkFlatRows(_ check: (Bool, String) -> Void) {

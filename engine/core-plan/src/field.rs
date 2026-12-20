@@ -1,7 +1,9 @@
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::{catalog::ROLES, support::Field};
+use alloc::{
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
 use exact_core::{CoreFault, SlotId, Turn};
 use exact_plan::{BindingsId, Plan, Value};
 

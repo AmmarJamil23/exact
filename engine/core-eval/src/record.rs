@@ -1,6 +1,4 @@
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::string::String;
 use exact_plan::Value;
 
 /// A value as the current engine's record writes it: records positional, an integral

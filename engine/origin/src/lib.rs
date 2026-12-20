@@ -435,9 +435,9 @@ impl Collecting {
 
     /// Keep the collection window in sync with an authored viewport change.
     #[cfg(feature = "development")]
-    pub fn resize_with_insets(&mut self, viewport: Viewport, insets: SafeAreaInsets) -> Verdict {
-        self.resize_using(viewport, |engine, size| {
-            engine.resize_with_insets(size, insets)
+    pub fn resize_with_sample(&mut self, sample: ViewportSample) -> Verdict {
+        self.resize_using(sample.viewport(), |engine, _| {
+            engine.resize_with_sample(sample)
         })
     }
 
@@ -663,11 +663,6 @@ impl Collecting {
         (self.shape, SHAPE_VERSION)
     }
 
-    fn value(&self, row: &Row) -> Result<Value, &'static str> {
-        let served_order = self.check_window.is_some();
-        row_value((self.shape, &self.fields, served_order), row)
-    }
-
     fn mint(
         &mut self,
         kind: CollectionKind,
@@ -835,6 +830,8 @@ impl Collecting {
     }
 
     fn answer(&self, reply: CollectionReply, read: u64) -> Result<OriginAnswer, &'static str> {
+        let shape = (self.shape, &self.fields[..], self.check_window.is_some());
+        let window_answer = |rows| OriginAnswer::Window { read, rows };
         Ok(match reply {
             CollectionReply::Opened(result) => OriginAnswer::Opened(
                 result
@@ -856,10 +853,9 @@ impl Collecting {
             CollectionReply::Edited(EditDelivery::Reconcile { op }) => {
                 OriginAnswer::Reconcile { op: runner_op(op) }
             }
-            CollectionReply::Read(Err(why)) => OriginAnswer::Window {
-                read,
-                rows: Err(port_refusal("collection-window", why)),
-            },
+            CollectionReply::Read(Err(why)) => {
+                window_answer(Err(port_refusal("collection-window", why)))
+            }
             CollectionReply::Replaced(Err(ReplaceRefusal::Port(
                 why @ (OriginRefusal::RecoveryRequired
                 | OriginRefusal::Store(
@@ -877,7 +873,6 @@ impl Collecting {
             CollectionReply::Paged(result) => {
                 let page = (self.served.as_ref()).and_then(|served| served.paging.as_ref());
                 let page = page.ok_or("a page answers no paged collection")?;
-                let shape = (self.shape, &self.fields[..], self.check_window.is_some());
                 return (page.links.answer)(page, *result, shape);
             }
             CollectionReply::Read(Ok(ref window))
@@ -891,25 +886,17 @@ impl Collecting {
                 );
             }
             CollectionReply::Read(Ok(window)) if window.rows.iter().any(served::inexact) => {
-                OriginAnswer::Window {
-                    read,
-                    rows: Err(refusal(
-                        "collection-window",
-                        "a stored key is a number past 2^53 - 1, which no row shows exactly; \
-                         serve the collection again to replace its rows",
-                        "InexactNumber",
-                    )),
-                }
+                window_answer(Err(refusal(
+                    "collection-window",
+                    "a stored key is a number past 2^53 - 1, which no row shows exactly; \
+                     serve the collection again to replace its rows",
+                    "InexactNumber",
+                )))
             }
-            CollectionReply::Read(Ok(window)) => OriginAnswer::Window {
-                read,
-                rows: Ok((
-                    runner_head(window.head),
-                    (window.rows.iter())
-                        .map(|presented| self.value(&presented.row))
-                        .collect::<Result<Vec<_>, _>>()?,
-                )),
-            },
+            CollectionReply::Read(Ok(window)) => {
+                let rows = row_values(shape, window.rows.iter().map(|presented| &presented.row))?;
+                window_answer(Ok((runner_head(window.head), rows)))
+            }
         })
     }
 
@@ -987,41 +974,43 @@ impl Collecting {
     }
 }
 
-/// A stored row as the window shows it, read by the collection's row shape, its field
-/// kinds and whether it is in served order; a row of another shape or kind is refused.
-pub(crate) fn row_value(
+/// Decode the entire window or page before publishing any of its rows.
+fn row_values<'a>(
     (shape, fields, served_order): (u32, &[RowField], bool),
-    row: &Row,
-) -> Result<Value, &'static str> {
-    let bad = || "a row of another shape";
+    rows: impl ExactSizeIterator<Item = &'a Row>,
+) -> Result<Vec<Value>, &'static str> {
+    let bad = "a row of another shape";
     let expected_len = fields.len() + usize::from(served_order);
-    if (row.shape, row.version) != (shape, SHAPE_VERSION)
-        || row.fields.len() != expected_len
-        || (served_order && !matches!(row.fields.last(), Some(records::Value::Unsigned(_))))
-    {
-        return Err(bad());
+    let mut values = Vec::with_capacity(rows.len());
+    for row in rows {
+        if (row.shape, row.version) != (shape, SHAPE_VERSION)
+            || row.fields.len() != expected_len
+            || (served_order && !matches!(row.fields.last(), Some(records::Value::Unsigned(_))))
+        {
+            return Err(bad);
+        }
+        let mut out = Vec::with_capacity(fields.len());
+        for (field, kind) in row.fields.iter().zip(fields) {
+            let value = match (field, kind.kind) {
+                (records::Value::Null, _) if kind.optional => {
+                    out.push(Value::Option(None));
+                    continue;
+                }
+                (records::Value::Number(n), TypeKind::Number) => Value::Number(*n),
+                (records::Value::Signed(n), TypeKind::Number) => Value::Number(*n as f64),
+                (records::Value::Boolean(b), TypeKind::Bool) => Value::Bool(*b),
+                (records::Value::Text(s), TypeKind::String) => Value::str(s),
+                _ => return Err(bad),
+            };
+            out.push(if kind.optional {
+                Value::some(value)
+            } else {
+                value
+            });
+        }
+        values.push(Value::record(out));
     }
-    let fields = row.fields[..fields.len()]
-        .iter()
-        .zip(fields)
-        .map(|(field, kind)| match (field, kind.kind) {
-            (records::Value::Null, _) if kind.optional => Ok(Value::Option(None)),
-            (field, scalar) => {
-                let value = match (field, scalar) {
-                    (records::Value::Number(n), TypeKind::Number) => Value::Number(*n),
-                    (records::Value::Signed(n), TypeKind::Number) => Value::Number(*n as f64),
-                    (records::Value::Boolean(b), TypeKind::Bool) => Value::Bool(*b),
-                    (records::Value::Text(s), TypeKind::String) => Value::str(s),
-                    _ => return Err(bad()),
-                };
-                Ok(match kind.optional {
-                    true => Value::some(value),
-                    false => value,
-                })
-            }
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(Value::record(fields))
+    Ok(values)
 }
 
 fn refusal(code: &'static str, message: &str, reason: &str) -> PortRefusal {

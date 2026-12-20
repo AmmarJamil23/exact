@@ -13,7 +13,7 @@ mod tokens;
 mod typography;
 mod wire;
 use crate::CoreFault::{self, MalformedStyle};
-use alloc::{rc::Rc, vec::Vec};
+use alloc::{rc::Rc, sync::Arc, vec::Vec};
 pub use typography::{apply_text_transform, TypographyRows};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -585,6 +585,15 @@ pub enum StateChange {
     Focus(bool),
     Attribute(u16, Option<u16>),
 }
+impl StateChange {
+    fn into_input(self) -> (Input, Option<u16>) {
+        match self {
+            Self::Hover(on) => (Input::Hover, on.then_some(1)),
+            Self::Focus(on) => (Input::Focus, on.then_some(1)),
+            Self::Attribute(k, v) => (Input::Attribute(k), v),
+        }
+    }
+}
 #[derive(Default, Debug, PartialEq, Eq)]
 pub struct StyleIr {
     rules: Vec<StyleRule>,
@@ -642,30 +651,27 @@ impl StyleSite {
             return Ok(false);
         }
         let ir = self.0.as_ref().expect("subscribed program");
-        // Only this input changes. A matching conjunction can therefore only
-        // enter or leave when its own predicate changes.
-        let mut next = state.try_copy()?;
-        if !next.set(input, value)? {
+        let old = state.get(input);
+        if !state.set(input, value)? {
             return Ok(false);
         }
-        let changed = subscribers.iter().any(|&(_, i)| {
+        Ok(subscribers.iter().any(|&(_, i)| {
             let selector = ir.rules[i].selector;
-            state.matches(selector) != next.matches(selector)
-        });
-        *state = next;
-        Ok(changed)
+            state.matches_with(selector, Some((input, old))) != state.matches(selector)
+        }))
     }
     pub(crate) fn event(
         &self,
         state: &mut SelectorState,
         change: StateChange,
     ) -> Result<bool, CoreFault> {
-        let (input, value) = match change {
-            StateChange::Hover(on) => (Input::Hover, on.then_some(1)),
-            StateChange::Focus(on) => (Input::Focus, on.then_some(1)),
-            StateChange::Attribute(k, v) => (Input::Attribute(k), v),
-        };
+        let (input, value) = change.into_input();
         self.update(state, input, value)
+    }
+    pub(crate) fn reads_state(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|ir| !ir.subscriptions.is_empty())
     }
     pub(crate) fn ptr_key(&self) -> usize {
         self.0.as_ref().map_or(0, |ir| Rc::as_ptr(ir) as usize)
@@ -896,6 +902,16 @@ impl TextPresentation {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Tokens(Option<Arc<Vec<(u16, Option<StyleValue>)>>>);
+
+impl core::ops::Deref for Tokens {
+    type Target = [(u16, Option<StyleValue>)];
+    fn deref(&self) -> &Self::Target {
+        self.0.as_deref().map_or(&[], Vec::as_slice)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComputedStyle {
     pub text: TextPresentation,
@@ -936,7 +952,7 @@ pub struct ComputedStyle {
     /// Named styles and root-relative lengths read the body even under a fixed font.
     pub(crate) named: bool,
     inset_hidden: bool,
-    tokens: Vec<(u16, Option<StyleValue>)>,
+    tokens: Tokens,
 }
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(core::mem::size_of::<ComputedStyle>() <= 384);
@@ -978,7 +994,7 @@ impl Default for ComputedStyle {
             inherits: 4095,
             named: false,
             inset_hidden: false,
-            tokens: Vec::new(),
+            tokens: Tokens::default(),
         }
     }
 }
@@ -1066,12 +1082,6 @@ impl ComputedStyle {
     pub fn written(&self, property: StylePropId) -> bool {
         (1..=64).contains(&property.0) && self.written & (1 << (property.0 - 1)) != 0
     }
-    pub(crate) fn try_copy(&self) -> Result<Self, CoreFault> {
-        Ok(Self {
-            tokens: copy_slice(&self.tokens)?,
-            ..*self
-        })
-    }
     pub(crate) fn layout_equal(&self, other: &Self) -> bool {
         // Properties whose authored-vs-implied presence changes default box sizing or
         // scroll overflow even when their computed value equals the initial value.
@@ -1118,22 +1128,27 @@ impl ComputedStyle {
             && self.shrink_bits == other.shrink_bits
             && self.grow_bits == other.grow_bits
             && self.flex_basis == other.flex_basis
-            && self.extension(StylePropId::SAFE_AREA) == other.extension(StylePropId::SAFE_AREA)
-            && (!cfg!(exact_button_metrics)
-                || self.button_configuration() == other.button_configuration())
-            && self.content_sized_field() == other.content_sized_field()
-            && self.grid_columns() == other.grid_columns()
-            && self.justify_items() == other.justify_items()
-            && self.grid_column() == other.grid_column()
-            && self.grid_row() == other.grid_row()
-            && self.grid_rem().to_bits() == other.grid_rem().to_bits()
-            && self.extension(StylePropId::ASPECT_RATIO)
-                == other.extension(StylePropId::ASPECT_RATIO)
-            && self.measurement_typography() == other.measurement_typography()
             && self.position == other.position
             && self.insets == other.insets
             && self.wrap == other.wrap
             && self.align == other.align
+            && (match (&self.tokens.0, &other.tokens.0) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            } || (self.extension(StylePropId::SAFE_AREA)
+                == other.extension(StylePropId::SAFE_AREA)
+                && (!cfg!(exact_button_metrics)
+                    || self.button_configuration() == other.button_configuration())
+                && self.content_sized_field() == other.content_sized_field()
+                && self.grid_columns() == other.grid_columns()
+                && self.justify_items() == other.justify_items()
+                && self.grid_column() == other.grid_column()
+                && self.grid_row() == other.grid_row()
+                && self.grid_rem().to_bits() == other.grid_rem().to_bits()
+                && self.extension(StylePropId::ASPECT_RATIO)
+                    == other.extension(StylePropId::ASPECT_RATIO)
+                && self.measurement_typography() == other.measurement_typography()))
     }
     #[inline]
     pub(crate) fn has_custom_tokens(&self) -> bool {
@@ -1189,11 +1204,16 @@ impl ComputedStyle {
 
     fn set_extension(&mut self, property: StylePropId, value: StyleValue) -> Result<(), CoreFault> {
         let id = property.0 | 0x8000;
-        match self.tokens.binary_search_by_key(&id, |(id, _)| *id) {
-            Ok(at) => self.tokens[at].1 = Some(value),
+        let shared = self.tokens.0.get_or_insert_with(Arc::default);
+        if Arc::get_mut(shared).is_none() {
+            *shared = Arc::new(copy_slice(shared)?);
+        }
+        let tokens = Arc::get_mut(shared).unwrap();
+        match tokens.binary_search_by_key(&id, |entry| entry.0) {
+            Ok(at) => tokens[at].1 = Some(value),
             Err(at) => {
-                self.tokens.try_reserve(1)?;
-                self.tokens.insert(at, (id, Some(value)));
+                tokens.try_reserve(1)?;
+                tokens.insert(at, (id, Some(value)));
             }
         }
         Ok(())

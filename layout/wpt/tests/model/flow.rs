@@ -49,8 +49,9 @@ pub(super) fn normal_path(name: &str, viewport: bool, rules: &BTreeMap<String, S
         }
         "scrollbar-width" | "scrollbar-gutter" => viewport,
         "padding-left" | "padding-right" | "padding-top" | "padding-bottom" => {
-            name == "body" && matches!(value.as_str(), "0" | "0px")
+            matches!(name, "html" | "body") && matches!(value.as_str(), "0" | "0px")
         }
+        _ if name == "html" && margin(key) => matches!(value.as_str(), "0" | "0px"),
         _ => name != "html" && (key == "width" || margin(key)),
     })
 }
@@ -79,6 +80,10 @@ pub(super) fn labels(
     computed: &[parity::Computed],
     has_generated_boxes: bool,
 ) -> Result<BTreeSet<usize>, String> {
+    if let Some(ScriptAction::SetMeasuredSizes { probe, targets, .. }) = doc.actions.first() {
+        return measured_flex_sizes(doc, styles, computed, has_generated_boxes, *probe, targets)
+            .ok_or_else(|| "script".into());
+    }
     if let Some(resize) = &doc.grid_resize {
         return grid_labels::labels(doc, styles, computed, resize, has_generated_boxes)
             .ok_or_else(|| "grid resize context".into());
@@ -99,6 +104,163 @@ pub(super) fn labels(
     Ok(independent_text(doc, styles, computed, has_generated_boxes).unwrap_or_default())
 }
 
+fn empty_log(doc: &Document<'_>, styles: &[Resolved], body: usize, i: usize) -> bool {
+    let log = &doc.elements[i];
+    log.parent == Some(body)
+        && log.name == "div"
+        && inline_spacing::plain_block(&styles[i])
+        && log.children.is_empty()
+        && doc.unique_id("log") == Some(i)
+}
+
+fn independent_width(style: &Resolved, computed: &parity::Computed) -> bool {
+    let width = computed.style.size[0];
+    style.normal_flow_path
+        && (matches!(width, LengthValue::Auto | LengthValue::Px(_)) || width.is_percentage())
+        && style.writing == Writing::default()
+        && style.display == Display::Block
+}
+
+// A paragraph can change the row's vertical position. Its inline size
+// still comes from its containing block, even when an inner height edit
+// changes the width of a flex item through a preferred aspect ratio.
+pub(super) fn scroll_labels(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    computed: &[parity::Computed],
+    generated: bool,
+) -> Option<BTreeSet<usize>> {
+    let [ScriptAction::ForceLayout, ScriptAction::SetStyle {
+        target: ElementRef::Id(id),
+        prop,
+        ..
+    }, ScriptAction::Check { selectors, .. }] = doc.actions.as_slice()
+    else {
+        return None;
+    };
+    if generated
+        || doc.quirks
+        || !doc.inline_call
+        || prop != "height"
+        || selectors.reads_attributes()
+        || doc
+            .rules
+            .iter()
+            .any(|rule| rule.reads_style() || rule.reads_later_siblings())
+    {
+        return None;
+    }
+    let body = doc.elements.iter().position(|node| node.name == "body")?;
+    let port = doc.elements[doc.unique_id(id)?].parent?;
+    let [row] = *doc.select_indices(selectors).as_slice() else {
+        return None;
+    };
+    if doc.elements[row].parent != Some(body)
+        || styles[row].display != Display::Flex
+        || computed[port].style.overflow != [Overflow::Auto; 2]
+        || !doc.ancestors(port).any(|p| p == row)
+        || ![0, body]
+            .into_iter()
+            .all(|i| independent_width(&styles[i], &computed[i]))
+    {
+        return None;
+    }
+    let mut labels = BTreeSet::new();
+    for (i, node) in doc.elements.iter().enumerate() {
+        if super::metadata(&node.name) {
+            continue;
+        }
+        let s = &computed[i].style;
+        if s.writing != Writing::default()
+            || s.position != Position::Static
+            || s.float != FloatSide::None
+            || node.attrs.keys().any(|name| {
+                name.starts_with("data-") && !(name == "data-offset-x" && node.parent == Some(row))
+            })
+        {
+            return None;
+        }
+        if node.attrs.get("id").is_some_and(|id| id == "log") {
+            if !empty_log(doc, styles, body, i) {
+                return None;
+            }
+        } else if node.name == "p" && node.parent == Some(body) && i < row && styles[i].unstyled {
+            labels.insert(i);
+        } else if node.name == "em" {
+            if !node.parent.is_some_and(|p| labels.contains(&p))
+                || !styles[i].unstyled
+                || !text_only(&node.children)
+            {
+                return None;
+            }
+            labels.insert(i);
+        } else if i != 0
+            && i != body
+            && i != row
+            && (s.display != Display::Block || !doc.ancestors(i).any(|p| p == row))
+        {
+            return None;
+        }
+    }
+    (!labels.is_empty()).then_some(labels)
+}
+
+// Spaces can wrap the inline flex boxes and the probe onto new lines.
+// Only their own sizes are read. The browser still checks the full viewport.
+fn measured_flex_sizes(
+    doc: &Document<'_>,
+    styles: &[Resolved],
+    computed: &[parity::Computed],
+    generated: bool,
+    probe: usize,
+    targets: &[crate::mutations::MeasuredSize],
+) -> Option<BTreeSet<usize>> {
+    let body = doc.elements.iter().position(|e| e.name == "body")?;
+    let direct = |i: usize| doc.elements[i].parent == Some(body);
+    if generated
+        || !doc.elements[body].attrs.contains_key("onload")
+        || !inline_spacing::plain_block(&styles[0])
+        || !inline_spacing::plain_block(&styles[body])
+        || !direct(probe)
+        || doc.elements[probe].name != "div"
+        || !computed[probe]
+            .style
+            .size
+            .into_iter()
+            .all(LengthValue::is_nonneg_finite_px)
+        || !targets.iter().all(|t| {
+            direct(t.index)
+                && matches!(styles[t.index].display, Display::Flex | Display::InlineFlex)
+        })
+    {
+        return None;
+    }
+    for (i, node) in doc.elements.iter().enumerate().skip(body) {
+        if super::metadata(&node.name) {
+            continue;
+        }
+        let s = &computed[i].style;
+        if s.float != FloatSide::None
+            || !matches!(s.position, Position::Static | Position::Relative)
+            || node
+                .children
+                .iter()
+                .any(|c| matches!(c, Child::Text(t) if !css_whitespace(t)))
+        {
+            return None;
+        }
+        if node.attrs.get("id").is_some_and(|id| id == "log") {
+            if !empty_log(doc, styles, body, i) {
+                return None;
+            }
+        } else if direct(i) && i != probe && targets.binary_search_by_key(&i, |t| t.index).is_err()
+        {
+            return None;
+        }
+    }
+    Some(BTreeSet::from([body]))
+}
+
 // Sibling labels and the harness log can move the flex container between
 // the first layout and the check without contributing to its block size.
 fn flex_labels(
@@ -117,12 +279,7 @@ fn flex_labels(
     let mut labels = BTreeSet::new();
     for (i, node) in doc.elements.iter().enumerate() {
         if node.attrs.get("id").is_some_and(|id| id == "log") {
-            if !direct(i)
-                || node.name != "div"
-                || !styles[i].unstyled
-                || !node.children.is_empty()
-                || doc.unique_id("log") != Some(i)
-            {
+            if !empty_log(doc, styles, body, i) {
                 return None;
             }
             labels.insert(i);
@@ -164,11 +321,11 @@ fn flex_labels(
         Edit::AutoHeight { .. } => {
             for &root in roots {
                 let child = &computed[only_child(doc, root)?].style;
+                let height = usize::from(!child.writing.mode.is_vertical());
                 if !direct(root)
                     || computed[root].style.display != Display::Block
                     || child.display != Display::Flex
-                    || child.writing.mode.is_vertical()
-                    || !child.size[1].is_percentage()
+                    || !child.size[height].is_percentage()
                 {
                     return None;
                 }
@@ -225,15 +382,12 @@ fn independent_text(
     has_generated_boxes: bool,
 ) -> Option<BTreeSet<usize>> {
     let body = doc.elements.iter().position(|node| node.name == "body")?;
-    let plain_block = |i: usize| {
-        let width = computed[i].style.size[0];
-        styles[i].normal_flow_path
-            && (matches!(width, LengthValue::Auto | LengthValue::Px(_)) || width.is_percentage())
-            && styles[i].writing == Writing::default()
-            && styles[i].display == Display::Block
-    };
+    let plain_block = |i: usize| independent_width(&styles[i], &computed[i]);
     if has_generated_boxes || !plain_block(0) || !plain_block(body) {
         return None;
+    }
+    if let Some(grids) = grid_labels::scroll_widths(doc, computed, body) {
+        return Some(grids);
     }
     if let [ScriptAction::SetViewportSize {
         target: ElementRef::Id(target),
@@ -307,6 +461,13 @@ fn independent_text(
     // parent in an unaffected subtree moves together with its descendants.
     let containers: BTreeSet<_> = labels.iter().flat_map(|&i| doc.ancestors(i)).collect();
     let local = |i| i > body && !labels.contains(&i) && !containers.contains(&i);
+    if doc.stable_when_logging()
+        && crate::compare::only_scroll_heights(doc, |i| {
+            local(i) && doc.elements[i].parent == Some(body)
+        })
+    {
+        return Some(labels);
+    }
     // A sibling label can move a flex container, but the browser rounds
     // each item's padding-box size independently of its origin.
     if doc.stable_when_logging()

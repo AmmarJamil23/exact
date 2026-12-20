@@ -80,14 +80,24 @@ pub fn may_check_offset(doc: &Document<'_>, include: impl Fn(usize) -> bool) -> 
     })
 }
 
-fn only_item_metrics(doc: &Document<'_>, allow: impl Fn(usize, Metric) -> bool) -> bool {
+fn only_metrics(doc: &Document<'_>, allow: impl Fn(usize, Metric) -> bool) -> bool {
     doc.actions.is_empty()
         && doc.checked.iter().flatten().all(|&i| {
             let node = &doc.elements[i];
-            ATTRIBUTES.iter().all(|&(name, metric)| {
-                !node.attrs.contains_key(name) || node.parent.is_some_and(|p| allow(p, metric))
-            })
+            ATTRIBUTES
+                .iter()
+                .all(|&(name, metric)| !node.attrs.contains_key(name) || allow(i, metric))
         })
+}
+
+fn only_item_metrics(doc: &Document<'_>, allow: impl Fn(usize, Metric) -> bool) -> bool {
+    only_metrics(doc, |i, metric| {
+        doc.elements[i].parent.is_some_and(|p| allow(p, metric))
+    })
+}
+
+pub fn only_scroll_heights(doc: &Document<'_>, local: impl Fn(usize) -> bool) -> bool {
+    only_metrics(doc, |i, metric| metric == Metric::Scroll(1) && local(i))
 }
 
 pub fn only_item_offsets(doc: &Document<'_>, accepts: impl Fn(usize, usize) -> bool) -> bool {
@@ -162,7 +172,9 @@ pub fn only_local_geometry(
         !doc.actions.iter().any(|action| {
             matches!(
                 action,
-                ScriptAction::SetDataAttr { .. } | ScriptAction::SetViewportSize { .. }
+                ScriptAction::SetDataAttr { .. }
+                    | ScriptAction::SetViewportSize { .. }
+                    | ScriptAction::SetMeasuredSizes { .. }
             )
         }) && (0..doc.elements.len()).all(local)
     }
@@ -186,7 +198,7 @@ pub fn only_subtree_geometry(
             } => ATTRIBUTES.iter().any(|&(name, metric)| {
                 name == attr && local_metric(metric, |axis| local_size(*i, axis), || offset(*i))
             }),
-            ScriptAction::SetDataAttr { .. } => false,
+            ScriptAction::SetDataAttr { .. } | ScriptAction::SetMeasuredSizes { .. } => false,
             ScriptAction::SetViewportSize { target, axis, .. } => {
                 target.resolve(doc).is_some_and(|i| local_size(i, *axis))
             }
@@ -249,6 +261,35 @@ fn contained_scrollport(style: &BoxStyle) -> bool {
     style.size_containment().is_some()
         && style.display == Display::InlineBlock
         && style.is_scroll_container()
+}
+
+// A shifted block contributes its overflow through the grid until a
+// clipping ancestor intervenes (CSS Overflow 3 §2.2). A sticky offset
+// would instead depend on the scroll position.
+fn grid_scroll_height(tree: &SimpleTree, node: NodeKey) -> bool {
+    fn in_flow(tree: &SimpleTree, key: NodeKey) -> bool {
+        let s = tree.style(key);
+        s.writing == Writing::default()
+            && matches!(s.display, Display::Grid | Display::Block)
+            && matches!(s.position, Position::Static | Position::Relative)
+            && s.float == FloatSide::None
+            && tree.children(key).iter().all(|&child| in_flow(tree, child))
+    }
+    let [grid] = tree.children(node) else {
+        return false;
+    };
+    let s = tree.style(node);
+    s.display == Display::Block
+        && s.writing == Writing::default()
+        && s.position == Position::Static
+        && s.float == FloatSide::None
+        && s.overflow == [Overflow::Auto; 2]
+        && s.padding.into_iter().all(LengthValue::is_zero_px)
+        && s.size
+            .into_iter()
+            .all(|v| matches!(v, LengthValue::Px(n) if n > 0.))
+        && tree.style(*grid).display == Display::Grid
+        && in_flow(tree, *grid)
 }
 
 pub fn only_contained_sizes(doc: &Document<'_>, computed: &[crate::parity::Computed]) -> bool {
@@ -479,10 +520,16 @@ impl Checks {
                 {
                     return Err("padding serialization".into());
                 }
-                if matches!(metric, Metric::Scroll(_))
-                    && (index == 0 || (!hidden[index] && !contained_scrollport(style)))
-                {
-                    return Err("scrolling area".into());
+                if let Metric::Scroll(axis) = metric {
+                    let grid_height = axis == 1
+                        && doc.actions.is_empty()
+                        && node.parent.is_some_and(|p| doc.elements[p].name == "body")
+                        && grid_scroll_height(tree, nodes[index]);
+                    if index == 0
+                        || (!hidden[index] && !contained_scrollport(style) && !grid_height)
+                    {
+                        return Err("scrolling area".into());
+                    }
                 }
                 if matches!(metric, Metric::Offset(_) | Metric::Total(_))
                     && doc.ancestors(index).any(|parent| {
@@ -706,13 +753,41 @@ fn margin_bound(laid: &LaidOut, value: LengthValue, widest: f64) -> f64 {
     (px + fraction.max(0.) * widest).max(0.)
 }
 
-// The replay checks downward overflow and, for size-contained boxes
-// with fixed generated content, horizontal overflow under overlay scrollbars.
-fn unsupported_scrollbar(style: &BoxStyle, scroll: &ScrollGeometry) -> bool {
+// With both minima zero the flex item can shrink below its fixed child.
+// The overlay scrollbar takes no space from the item's cross size.
+fn flex_scrollport(tree: &SimpleTree, frame: &BoxGeometry) -> bool {
+    let key = frame.fragment.node;
+    let [child] = tree.children(key) else {
+        return false;
+    };
+    let item = tree.style(key);
+    let content = tree.style(*child);
+    frame
+        .parent
+        .is_some_and(|p| matches!(tree.style(p).display, Display::Flex | Display::InlineFlex))
+        && [item, content].into_iter().all(|s| {
+            s.display == Display::Block
+                && s.writing == Writing::default()
+                && s.position == Position::Static
+                && s.float == FloatSide::None
+        })
+        && item.overflow == [Overflow::Auto; 2]
+        && item.min_size.into_iter().all(LengthValue::is_zero_px)
+        && content
+            .size
+            .into_iter()
+            .all(|v| matches!(v, LengthValue::Px(n) if n > 0.))
+        && tree.children(*child).is_empty()
+}
+
+fn unsupported_scrollbar(tree: &SimpleTree, frame: &BoxGeometry, scroll: &ScrollGeometry) -> bool {
+    let style = tree.style(frame.fragment.node);
     let x = usize::from(style.writing.mode.is_vertical());
     (style.overflow[x] == Overflow::Auto
         && (scroll.overflow.x < LayoutUnit::ZERO
-            || (scroll.overflow.width > scroll.port.width && !contained_scrollport(style))))
+            || (scroll.overflow.width > scroll.port.width
+                && !contained_scrollport(style)
+                && !flex_scrollport(tree, frame))))
         || (style.overflow[1 - x] == Overflow::Auto && scroll.overflow.y < LayoutUnit::ZERO)
 }
 
@@ -726,7 +801,7 @@ fn unsupported_overflow(laid: &LaidOut, frames: &HashMap<NodeKey, BoxGeometry>, 
         let style = laid.job.tree().style(f.node);
         if f.scroll
             .as_deref()
-            .is_some_and(|s| unsupported_scrollbar(style, s))
+            .is_some_and(|s| unsupported_scrollbar(laid.job.tree(), frame, s))
         {
             return true;
         }
@@ -755,14 +830,15 @@ pub fn width_difference(
     nodes: &[NodeKey],
     hidden: &[bool],
     laid: &LaidOut,
-    id: &str,
+    index: usize,
+    display: Display,
+    overflow: Overflow,
 ) -> Result<f64, String> {
-    let index = doc.unique_id(id).ok_or("script")?;
     let style = laid.job.tree().style(nodes[index]);
     if matches!(doc.elements[index].name.as_str(), "html" | "body")
         || hidden[index]
-        || style.display != Display::Block
-        || style.overflow != [Overflow::Scroll; 2]
+        || style.display != display
+        || style.overflow != [overflow; 2]
     {
         return Err("script".into());
     }

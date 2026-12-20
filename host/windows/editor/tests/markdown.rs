@@ -140,6 +140,13 @@ fn seeded_typing_in_independent_lines_keeps_the_parse_local() {
 #[test]
 fn seeded_literal_punctuation_keeps_identifier_edits_local() {
     for text in [
+        r"C:\Reports\May\sales.csv",
+        r"\\archive\études\東京",
+        r"C:\drafts\",
+        "count < limit",
+        "total >= 10",
+        "<https://example.org/a> and <mail@example.org>",
+        r"*Report* at C:\reports\order_id if 0 < count && price > 2",
         "order_id",
         "café_東京",
         "part_2_id",
@@ -171,6 +178,8 @@ fn seeded_literal_punctuation_keeps_identifier_edits_local() {
 #[test]
 fn seeded_literal_markers_can_start_and_end_a_distant_span() {
     for (literal, open, close) in [
+        (r"C:\", " *b", "a* "),
+        (" > ", " *b", "a* "),
         ("a_b", " _b", "a_ "),
         ("a_b", "(_b", "a_)"),
         ("a_b", " _b", "a_!"),
@@ -253,6 +262,13 @@ fn seeded_groups_match_whole_source_styles_during_typing() {
         ("` unfinished", false),
         ("```rust\n", true),
         ("~~~rust\r\n**raw**\r\n  ~~~\r\n", true),
+        (r"C:\today\ready ", true),
+        (r"<mailto:x@example.org> ", true),
+        ("count > 2 ", true),
+        (r"ok \! ", true),
+        (r"\*open ", false),
+        (r"\\*open ", false),
+        ("  > first\nplain\n> next\n", false),
         ("[unfinished", false),
         ("[one [two](b)](a)", true),
         ("[text](url", false),

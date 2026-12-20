@@ -338,7 +338,7 @@
       "additionalProperties": false,
       "properties": {
         "client_shell": { "type": "boolean", "description": "Publish one shared document for client routes." },
-        "reserved_literals": { "type": "boolean", "description": "A fully literal route before a capture reserves that URL." },
+        "reserved_literals": { "type": "boolean", "description": "An earlier literal path reserves that URL. Two capture patterns may overlap if all literal segments in the table use only ASCII letters, digits, -, ., _ or ~. At the first position with a literal opposite a capture, the earlier row must have the literal. It owns every shared URL. Excludes typed parameters, redirects and static pages." },
         "preserve_query_order": { "type": "boolean", "description": "Retain the order of query keys in the browser." },
         "numbered_queries": {
           "type": "array",
@@ -2162,6 +2162,19 @@
             "tokenEndpoint": {
               "$ref": "#/$defs/pkceEndpoint"
             },
+            "userInfoEndpoint": {
+              "$ref": "#/$defs/pkceEndpoint"
+            },
+            "resource": {
+              "$ref": "#/$defs/pkceEndpoint"
+            },
+            "authorizationParameters": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
             "clientId": {
               "type": "string",
               "minLength": 1
@@ -2386,18 +2399,19 @@
       "x-hint": "use an HTTPS URL without userinfo or a fragment, or use loopback HTTP for development"
     },
     "webCookieSession": {
-      "description": "The web target's sign-in (LLP 1172.009 E5): a backend on the page's own origin keeps the tokens and sets an HttpOnly session cookie, so no script on the page reads one. `session` answers who is signed in, `signIn` starts a sign-in and `signOut` ends it.",
+      "description": "The web target's sign-in (LLP 1172.009 E5): one account backend keeps the tokens and sets an HttpOnly session cookie, so no script on the page reads one. `session` answers who is signed in, `signIn` starts a sign-in and `signOut` ends it.",
       "type": "object",
       "required": ["kind", "session", "signIn", "signOut"],
       "properties": {
         "kind": { "enum": ["cookie-session"] },
+        "origin": { "type": "string", "description": "The HTTPS origin of the cookie backend. Defaults to the page origin. HTTP is allowed on loopback." },
         "session": { "$ref": "#/$defs/sameOriginPath" },
         "signIn": { "$ref": "#/$defs/sameOriginPath" },
         "signOut": { "$ref": "#/$defs/sameOriginPath" }
       },
       "additionalProperties": false
     },
-    "sameOriginPath": { "type": "string", "pattern": "^(?!//)(?!(?:[^?]*/)?\\.{1,2}(?:[/?]|(?![\\s\\S])))/[^#%\\\\\\s\\x00-\\x1f\\x7f-\\x9f]*(?![\\s\\S])", "x-hint": "use a path on the page's own origin, such as /auth/session, without a scheme, host, percent escape, dot segment or fragment" },
+    "sameOriginPath": { "type": "string", "pattern": "^(?!//)(?!(?:[^?]*/)?\\.{1,2}(?:[/?]|(?![\\s\\S])))/[^#%\\\\\\s\\x00-\\x1f\\x7f-\\x9f]*(?![\\s\\S])", "x-hint": "use a path on the account origin, such as /auth/session, without a scheme, host, percent escape, dot segment or fragment" },
     "webCsp": {
       "description": "Directives by name in lower case, each a list of sources to add to Exact's, or a string that replaces Exact's value (the word `exact` standing for Exact's sources).",
       "type": "object",

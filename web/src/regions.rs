@@ -9,15 +9,13 @@ mod cold;
 mod drafts;
 #[path = "literal_regions.rs"]
 pub(crate) mod literal;
-#[path = "local_delivery.rs"]
-mod local_delivery;
 #[path = "press_rows.rs"]
 mod press;
 #[path = "scalar_region.rs"]
 mod scalar;
 use press::PressRows;
 mod data_arms;
-pub(crate) use data_arms::route_test;
+pub(crate) use data_arms::RouteTargets;
 mod data_library;
 pub(crate) mod data_split;
 mod eligibility;
@@ -60,14 +58,9 @@ impl Document {
     pub(crate) fn remap_ranges(
         &mut self,
         map: impl Fn(usize) -> usize,
-        mut resolve: impl FnMut(&str) -> String,
+        mut expand: impl FnMut(&mut String),
     ) {
         self.view = map(self.view.start)..map(self.view.end);
-        let mut expand = |text: &mut String| {
-            if text.contains(crate::css_sheet::Sheet::MARK) {
-                *text = resolve(text);
-            }
-        };
         for edit in &mut self.edits {
             edit.range = map(edit.range.start)..map(edit.range.end);
             // Preserve the independent edit check across CSS expansion.
@@ -319,7 +312,7 @@ fn continuation(
         "}finally{traversing=false;}};}"
     });
     if local {
-        local_delivery::check(&js)?;
+        crate::mutation::check_local_delivery(&js)?;
     }
     Ok(js)
 }
@@ -605,6 +598,15 @@ fn false_gate_slots(
     plan.facts.publication_work.record_timer_guard(entry);
     // Keep the router evaluation-cache probe active for linear-work verification tests.
     let _ = plan.evaluation_router().ok()?;
+    false_reads(plan, runner, gate, varying_url)
+}
+
+fn false_reads(
+    plan: &Plan,
+    runner: &DevStyleSnapshot,
+    gate: Code,
+    varying_url: bool,
+) -> Option<BTreeSet<u32>> {
     let result = runner.eval_root_tracking(gate).ok()?;
     if result.value != Value::Bool(false) {
         return None;
@@ -663,18 +665,23 @@ pub(crate) fn included(
         arm = node.arm;
     }
 }
-pub(crate) fn handlers(plan: &Plan) -> Vec<exact_plan::EventKind> {
+fn handler_events<'a>(plan: &'a Plan<'_>) -> impl Iterator<Item = exact_plan::EventKind> + 'a {
+    let cold = plan.facts.cold_region.is_some();
     plan.nodes
         .iter()
         .filter(|n| included(plan, n.parent, n.arm))
         .flat_map(|n| n.handlers.iter())
         .map(|h| plan.handler(h).event)
-        .filter(|e| plan.facts.cold_region.is_none() || *e != exact_plan::EventKind::Navigate)
-        .collect()
+        .filter(move |&e| !cold || e != exact_plan::EventKind::Navigate)
+}
+pub(crate) fn handlers(plan: &Plan) -> Vec<exact_plan::EventKind> {
+    handler_events(plan).collect()
 }
 pub(crate) fn handler_count(plan: &Plan) -> usize {
-    let count = &plan.facts.route_handlers;
-    *count.get_or_init(|| handlers(plan).len())
+    *plan
+        .facts
+        .route_handlers
+        .get_or_init(|| handler_events(plan).count())
 }
 pub(crate) fn codes(plan: &Plan) -> Vec<Code> {
     codes_for(plan, plan.facts.cold_region.is_some(), &BTreeSet::new())
@@ -764,12 +771,7 @@ pub(crate) fn sri_of(path: &str) -> String {
 
 pub(crate) fn import_map_markup(integrity: &BTreeMap<String, String>) -> (String, String) {
     let map = cold::Map::new(integrity, None);
-    let inner = map
-        .markup
-        .trim_start_matches("<script type=\"importmap\">")
-        .trim_end_matches("</script>");
-    let digest = crate::chunk_api::inline_digest(inner.as_bytes());
-    (map.markup, digest)
+    (map.markup, map.digest)
 }
 
 #[cfg(test)]

@@ -1,8 +1,127 @@
 import { test, expect } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { suiteBrowser } from '../../../tools/browser/launch.mjs';
+
+// Hold the parser before activation. Clearing the field is an edit even
+// when it leaves the same text as the original HTML.
+async function clearDuringReload(page, url, html) {
+  const held = Promise.withResolvers();
+  const at = html.lastIndexOf('<script>');
+  expect(at).toBeGreaterThan(0);
+  const body = html.slice(0, at) + '<script src="/pause.js"></script>' + html.slice(at);
+  await page.route(url.href, route => route.fulfill({ contentType: 'text/html', body }));
+  await page.route('**/pause.js', async route => {
+    await held.promise;
+    await route.fulfill({ contentType: 'text/javascript', body: 'document.currentScript.remove()' });
+  });
+  try {
+    await page.reload({ waitUntil: 'commit' });
+    const draft = page.getByLabel('Draft');
+    await draft.fill('Early edit');
+    await draft.clear();
+    expect(await page.evaluate(() => document.readyState)).toBe('loading');
+  } finally {
+    held.resolve();
+  }
+  await page.waitForLoadState();
+}
+
+async function storageChange(page, change) {
+  await page.evaluate(() => {
+    window.changed = new Promise(resolve => addEventListener('storage', () => resolve(), {once: true}));
+  });
+  await change();
+  await page.evaluate(() => window.changed);
+}
 
 export function registerPublications(build, visit, read, cli) {
+  test('an auto popover dismisses visible and pending tooltips and receives Escape', async () => {
+    const source = `component App:
+  view:
+    column:
+      button "Help" aria-describedby="hint"
+      text "Learn more" id="hint" role="tooltip" popover="manual"
+      text "Saved" id="toast" popover="manual"
+      text "Choices" id="menu" popover="auto"
+`;
+    const {result, out} = build('tooltip-popovers', source, false);
+    expect(result.exitCode, result.stdout.toString()).toBe(0);
+    await visit(readFileSync(join(out, 'index.html'), 'utf8'), async (page, url) => {
+      await page.goto(url.href);
+      await page.clock.install();
+      await page.clock.pauseAt(new Date(Date.now() + 1000));
+      const open = () => page.locator(':popover-open').allTextContents();
+      const showMenu = () => page.locator('#menu').evaluate(menu => {
+        menu.showPopover();
+        return document.getElementById('hint').matches(':popover-open');
+      });
+      const help = page.getByRole('button', {name:'Help'});
+      await help.hover();
+      await page.clock.runFor(380);
+      const toast = page.locator('#toast');
+      await toast.evaluate(node => node.showPopover());
+      expect(await open()).toEqual(['Learn more', 'Saved']);
+      expect(await showMenu()).toBe(false);
+      expect(await open()).toEqual(['Saved', 'Choices']);
+      await page.keyboard.press('Escape');
+      expect(await open()).toEqual(['Saved']);
+
+      await toast.hover();
+      await help.hover();
+      await showMenu();
+      await page.clock.runFor(380);
+      expect(await open()).toEqual(['Saved', 'Choices']);
+    });
+  });
+  test('a draggable column preserves clicks on its button and link', async () => {
+    const source = `routes nav:
+  home "/" render=build
+  details "/details" render=build
+  notfound render=build
+component App:
+  state clicks = 0
+  state ends = 0
+  state dx = 0
+  action down:
+    dx = 0
+  action move(e: PointerEvent):
+    dx = e.offsetX
+  action up:
+    ends = ends + 1
+  action select:
+    clicks = clicks + 1
+  view:
+    column width=160 margin-left=32 pointerdown=down pointermove=move pointerup=up testId="row":
+      button "Select" press=select
+      link href="/details":
+        text "Open details"
+      text (clicks.toString() + "/" + ends.toString() + "/" + dx.toString()) testId="counts"
+`;
+    const {result, out} = build('pointer-links', source, false);
+    expect(result.exitCode, result.stdout.toString()).toBe(0);
+    await visit(readFileSync(join(out, 'index.html'), 'utf8'), async (page, url) => {
+      await page.goto(url.href);
+      const {x, y} = await page.getByTestId('row').boundingBox();
+      await page.mouse.move(x + 20, y + 10);
+      await page.mouse.down();
+      await page.mouse.move(x + 24, y + 10);
+      await page.mouse.up();
+      expect(await read(page, 'counts')).toBe('1/1/24');
+      await page.mouse.down();
+      await page.mouse.move(x + 180, y + 10);
+      await page.mouse.up();
+      expect(await read(page, 'counts')).toBe('1/2/180');
+      await page.mouse.move(x + 159, y + 10);
+      await page.mouse.down();
+      await page.mouse.move(x + 161, y + 10);
+      await page.mouse.up();
+      expect(await read(page, 'counts')).toBe('1/3/161');
+      await page.getByText('Open details').click();
+      expect(new URL(page.url()).pathname).toBe('/details');
+    });
+  });
+
   test('a client shell needs a router before startup can adopt form controls', () => {
     const source = `component App:
   state name = ""
@@ -49,41 +168,63 @@ component App:
     }
   });
   for (const dev of [false,true]) {
-    test(`changing zoom in a stale tab preserves another tab's draft and skips oversize strings (dev=${dev})`, async () => {
-      const source = `component App:
+    for (const [name, slots] of [['plain'], ['mixed', { large: {} }], ['named', { draft: {} }]]) {
+      test(`changing zoom and reloading a stale tab preserves another tab's ${name} draft (dev=${dev})`, async () => {
+        const source = `component App:
   state draft = "" persist
   state large = false persist
+  state edits = 0
   action edit(value: string):
     draft = value
+    edits = edits + 1
   action zoom:
     large = !large
   view:
     column:
       input value=draft input=edit aria-label="Draft" font-size=(large ? 20 : 16)
+      text edits.toString() testId="edits"
       button (large ? "Shrink" : "Enlarge") press=zoom
 `;
-      for (const [name, slots] of [['plain'], ['mixed', { large: {} }], ['named', { draft: {} }]]) {
         const web_settings = slots && { version: 1, slots };
         const manifest = { app: { id: 'dev.exact.notes', name: 'Notes' }, web_settings };
         const { result, out } = build(`draft-${dev}-${name}`, source, dev, {
           'app.json': JSON.stringify(manifest),
         });
         expect(result.exitCode, result.stdout.toString()).toBe(0);
-        await visit(readFileSync(join(out, 'index.html'), 'utf8'), async (page, url) => {
+        const html = readFileSync(join(out, 'index.html'), 'utf8');
+        for (const engine of ['firefox', 'chromium']) await visit(html, async (page, url) => {
           await page.goto(url.href);
           const draft = page.getByLabel('Draft');
           await draft.fill('First draft');
           const stale = await page.context().newPage();
+          // Miss one notification so reload still has to displace a stale form value.
+          await stale.addInitScript(() => addEventListener('storage', event => {
+            if (event.newValue === '"New revision"') event.stopImmediatePropagation();
+          }));
           await stale.goto(url.href);
           expect(await stale.getByLabel('Draft').inputValue()).toBe('First draft');
+          await storageChange(stale, () => draft.fill('Live revision'));
+          expect(await stale.getByLabel('Draft').inputValue(), engine).toBe('Live revision');
+          expect(await read(stale, 'edits'), engine).toBe('0');
+
           await draft.fill('New revision');
           await page.reload();
+          expect(await stale.getByLabel('Draft').inputValue()).toBe('Live revision');
           expect(await draft.inputValue()).toBe('New revision');
           await stale.getByRole('button', { name: 'Enlarge' }).click();
-          // A reload can restore the browser's form value over the saved draft.
+          await stale.reload();
+          expect(await stale.getByLabel('Draft').inputValue(), engine).toBe('New revision');
+          expect(await read(stale, 'edits'), engine).toBe('0');
           await page.goto(url.href);
-          expect(await draft.inputValue()).toBe('New revision');
+          expect(await draft.inputValue(), engine).toBe('New revision');
           expect(await page.getByRole('button', { name: 'Shrink' }).count()).toBe(1);
+
+          if (name === 'named') {
+            await clearDuringReload(stale, url, html);
+            expect(await read(stale, 'edits'), engine).toBe('1');
+            await page.goto(url.href);
+            expect(await draft.inputValue(), engine).toBe('');
+          }
 
           const fits = slots?.draft ? 'a'.repeat(16384 - 2) : 'é'.repeat(65536 - 2);
           await draft.fill(fits);
@@ -105,8 +246,87 @@ component App:
           await page.goto(url.href);
           expect(await draft.inputValue()).toBe(fits);
           expect(await page.getByRole('button', { name: 'Enlarge' }).count()).toBe(1);
+        }, undefined, await suiteBrowser(engine));
+      }, 30000);
+    }
+    test(`storage events commit changed origin settings once (dev=${dev})`, async () => {
+      const source = `component App:
+  state theme = "light" persist
+  state tags: string[] = ["none"] persist
+  state note = "empty" persist
+  action edit:
+    note = "mine"
+  view:
+    column:
+      text theme testId="theme"
+      text tags.join(",") testId="tags"
+      text note testId="note"
+      button "Edit" press=edit
+`;
+      const slots = {theme: {}, tags: {}, note: {scope: 'window'}};
+      const manifest = {app: {id: 'dev.exact.notes', name: 'Notes'}, web_settings: {version: 1, slots}};
+      const {result, out} = build('storage-' + dev, source, dev, {'app.json': JSON.stringify(manifest)});
+      expect(result.exitCode, result.stdout.toString()).toBe(0);
+      const prefix = 'exact:settings:dev.exact.notes:1:';
+      await visit(readFileSync(join(out, 'index.html'), 'utf8'), async (page, url) => {
+        const peer = await page.context().newPage();
+        await peer.goto(url.href);
+        await peer.evaluate(key => localStorage.setItem(key, '"dark"'), prefix + 'theme');
+        await page.goto(url.href);
+        expect(await read(page, 'theme')).toBe('dark');
+
+        // A refused window save retries once per accepted turn. It also exposes any echo write.
+        await page.evaluate(() => {
+          window.writes = [];
+          Storage.prototype.setItem = key => {
+            writes.push(key);
+            throw new DOMException('Full', 'QuotaExceededError');
+          };
         });
-      }
+        await page.getByRole('button', {name: 'Edit'}).click();
+        const check = async (theme, tags, turns) => {
+          expect(await read(page, 'theme')).toBe(theme);
+          expect(await read(page, 'tags')).toBe(tags);
+          expect(await read(page, 'note')).toBe('mine');
+          expect(await page.evaluate(() => writes)).toEqual(Array(turns).fill(prefix + 'note'));
+        };
+        const set = (name, raw) => storageChange(page, () =>
+          peer.evaluate(([key, raw]) => localStorage.setItem(key, raw), [prefix + name, raw]));
+        await set('tags', '["one","two"]');
+        await check('dark', 'one,two', 2);
+        await set('tags', '[ "one", "two" ]');
+        await set('tags', '[123]');
+        await set('theme', '{');
+        await set('theme', JSON.stringify('é'.repeat(8192)));
+        await set('note', '"other"');
+        await set('theme:import', '"import"');
+        await check('dark', 'one,two', 2);
+        await storageChange(page, () => peer.evaluate(key => localStorage.removeItem(key), prefix + 'theme'));
+        await check('light', 'one,two', 3);
+        // Refuse one render. A retry with the same value must still reach the view.
+        await page.getByTestId('theme').evaluate(node => {
+          Object.defineProperty(node, 'textContent', {
+            configurable: true,
+            set() {
+              delete this.textContent;
+              throw Error('refuse theme');
+            },
+          });
+        });
+        await set('theme', '"blue"');
+        await check('light', 'one,two', 3);
+        await set('theme', ' "blue"');
+        await check('blue', 'one,two', 4);
+        await page.evaluate(key => {
+          sessionStorage[key] = '"tab"';
+          dispatchEvent(new StorageEvent('storage', {storageArea: sessionStorage, key, newValue: '"tab"'}));
+          dispatchEvent(new StorageEvent('storage', {storageArea: localStorage, key, newValue: '"late"'}));
+          dispatchEvent(new StorageEvent('storage', {storageArea: localStorage}));
+        }, prefix + 'theme');
+        await check('blue', 'one,two', 4);
+        await storageChange(page, () => peer.evaluate(() => localStorage.clear()));
+        await check('light', 'none', 5);
+      });
     });
     test(`declared settings survive publication and import each typed value once (${dev ? 'development' : 'release'})`, async () => {
       const source = `component App:
@@ -141,6 +361,11 @@ component App:
       const rebuilt=buildPage('rebuild','dev.exact.studio',settings,'      text "Help"\n');
       const peer=buildPage('peer','dev.exact.game',{...settings,slots:{maximum:{},factor:{}}});
       expect(peer).not.toContain('Object.hasOwn(item');
+      const tab = {scope: 'window'};
+      const windows = buildPage('windows', 'dev.exact.editor', {
+        version: 1, slots: {maximum: tab, factor: tab, selected: tab},
+      });
+      expect(windows).not.toContain("addEventListener('storage'");
       const unrelated=buildPage('other','dev.exact.other',{version:1,slots:{factor:{}}});
       const pages=new Map([['/other',unrelated],['/game',peer],['/rebuild',rebuilt]]);
       await visit(first, async (page, url) => {
@@ -243,6 +468,50 @@ component App:
         expect([changed,cleared,offset]).toEqual([[id,'second','#second'],[id,'',''],[400,400]]);
       }, path => path.startsWith('/assets/session.') ? new Response(Bun.file(join(out,path))) : undefined);
     });
+    test(`root key capture handles document keys and marks IME confirmation (dev=${dev})`, async () => {
+      const source = `component App:
+  state keys = ""
+  action capture(k: string, event: KeyboardEvent):
+    keys = keys + (event.isComposing ? "IME" : k)
+    if k == "/":
+      preventDefault()
+      stopPropagation()
+  action field(k: string, event: KeyboardEvent):
+    keys = keys + "!"
+  view:
+    column keycapture=capture:
+      input aria-label="Edit" keycapture=field
+      text keys testId="keys"
+`;
+      // Exercise the first key before a large release page has activated.
+      const rows = dev ? '' : `      text ("${'x'.repeat(512)}" + keys)\n`.repeat(48);
+      const {result,out} = build(`root-keys-${dev}`, source + rows, dev);
+      expect(result.exitCode,result.stdout.toString()).toBe(0);
+      const pageSource = readFileSync(join(out,'index.html'),'utf8');
+      if (!dev) expect(pageSource).toContain('function _boot(');
+      await visit(pageSource, async (page,url) => {
+        await page.goto(url.href);
+        expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+        await page.keyboard.press('/');
+        expect(await read(page,'keys')).toBe('/');
+        const slash = () => page.evaluate(() => document.documentElement.dispatchEvent(
+          new KeyboardEvent('keydown', {key:'/',bubbles:true,cancelable:true})));
+        expect(await slash()).toBe(false);
+        expect(await read(page,'keys')).toBe('//');
+        const field = page.getByRole('textbox');
+        await field.press('a');
+        await field.evaluate(n => {
+          for (const flags of [{keyCode:229}, {isComposing:true}, {keyCode:13}]) {
+            n.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',bubbles:true,...flags}));
+          }
+        });
+        expect(await read(page,'keys')).toBe('//a!IME!IME!Enter!');
+        await page.evaluate(() => document.body.appendChild(document.createElement('dialog')).showModal());
+        expect(await slash()).toBe(true);
+        await page.evaluate(() => document.body.remove());
+        expect(await slash()).toBe(true);
+      });
+    });
     test(`an unfocused client shell sends keys to its route host (dev=${dev})`, async () => {
       const source = `routes nav:
   home "/"
@@ -252,6 +521,7 @@ component App:
   action follow(url: string):
     nav = go(nav, url)
   action capture(k: string, event: KeyboardEvent):
+    last = last + "!"
     if k == "Escape":
       stopPropagation()
   action write(k: string, event: KeyboardEvent):
@@ -274,11 +544,60 @@ component App:
         await page.keyboard.press('Escape');
         await page.getByRole('button').focus();
         await page.keyboard.press('z');
-        expect(await read(page,'keys')).toBe('wz');
+        expect(await read(page,'keys')).toBe('!w!!z');
         await page.getByRole('link', {name:'Select'}).click();
         expect(await read(page,'keys')).toBe('selected');
         expect(page.url()).toBe(url.href);
       }, path => path.startsWith('/assets/session.') ? new Response(Bun.file(join(out,path))) : undefined);
+    });
+    test(`a submit handler keeps the input's flex width (dev=${dev})`, async () => {
+      const source = `component App:
+  state draft = ""
+  state saved = ""
+  state count = 0
+  state shown = true
+  action edit(value: string):
+    draft = value
+  action save:
+    saved = draft
+    count = count + 1
+  action toggle:
+    shown = !shown
+  view:
+    column:
+      row width=500 gap=10:
+        if shown:
+          input value=draft input=edit submit=save flex=1 min-width=0 aria-label="Draft"
+        button "Toggle" press=toggle width=50
+      text saved testId="saved"
+      text count.toString() testId="count"
+`;
+      const { result, out } = build(`submit-width-${dev}`, source, dev);
+      expect(result.exitCode, result.stdout.toString()).toBe(0);
+      const html = readFileSync(join(out, 'index.html'), 'utf8');
+      await visit(html, async (page, url) => {
+        const field = page.getByRole('textbox', { name: 'Draft' });
+        // Activation can repair a missing style before the first measurement.
+        await page.goto(new URL('/cold', url).href);
+        expect((await field.boundingBox()).width).toBe(440);
+        await page.goto(url.href);
+        const toggle = page.getByRole('button', { name: 'Toggle' });
+        for (const [index, value] of ['first', 'second'].entries()) {
+          if (index) {
+            await toggle.click();
+            await field.waitFor({ state: 'detached' });
+            await toggle.click();
+          }
+          await field.waitFor();
+          expect((await field.boundingBox()).width).toBe(440);
+          await field.fill(value);
+          await field.press('Enter');
+          await page.getByTestId('saved').filter({ hasText: value }).waitFor();
+          expect(await page.getByTestId('count').textContent()).toBe(String(index + 1));
+        }
+      }, path => path === '/cold' ? new Response(html, {
+        headers: { 'content-type': 'text/html', 'content-security-policy': "script-src 'none'" },
+      }) : undefined);
     });
     test(`a keyed list can reorder without a virtual rail (dev=${dev})`, async () => {
       const source = `component App:

@@ -2,9 +2,6 @@
 //! `clamp()`, `env()`). Unlinked products (such as `#![no_std]` `hello`) carry
 //! `math: None` and link zero bytes of comparison-tree evaluation.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use exact_core::{
     layout_seam::{FontCalculation, LayoutEnv},
     style_ir::{BodyFont, ComputedStyle, StyleValue},

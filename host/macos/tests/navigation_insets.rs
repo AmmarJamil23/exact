@@ -104,6 +104,24 @@ fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn appkit_idle_layer_memory_and_pixel_parity() {
+    run_appkit(&[
+        include_str!("../swift/ActualSize.swift"),
+        include_str!("../swift/IdentifiedView.swift"),
+        include_str!("../swift/Borders.swift"),
+        include_str!("../swift/Controls.swift"),
+        include_str!("../swift/Text.swift"),
+        include_str!("../../../apple/vectors/swift/VectorRecord.swift"),
+        include_str!("../swift/Vectors.swift"),
+        exact_scene::EXGL_SWIFT,
+        include_str!("../../../apple/selection/GlyphLayout.swift"),
+        include_str!("../swift/GlyphText.swift"),
+        include_str!("IdleLayerParity.swift"),
+    ]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn grouped_card_lines_follow_visible_rows_and_author_edges() {
     run_appkit(&[
         include_str!("../swift/GroupedLines.swift"),
@@ -131,13 +149,19 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         &format!("enum Plain {{\n{stub}\n}}"),
         include_str!("../swift/PageZoom.swift"),
         include_str!("../swift/MacDeferredWrites.swift"),
+        include_str!("../swift/Borders.swift").split_once("func macPaintMatches").unwrap().0,
+        "enum MacBoxBorder { static func suppress(_ layer: CAShapeLayer) -> CAShapeLayer { layer } }",
         &scroll,
+        include_str!("../swift/GeometryClip.swift"),
         include_str!("../swift/InspectorReader.swift"),
+        include_str!("../swift/IdentifiedView.swift"),
         include_str!("../swift/ScrollReports.swift"),
         include_str!("../swift/StripReader.swift"),
         include_str!("../swift/DeferredDisplays.swift"),
         include_str!("../swift/SectionHeaders.swift"),
         include_str!("../swift/Reveal.swift"),
+        include_str!("../swift/MacRefresh.swift"),
+        include_str!("Pull.swift"),
         include_str!("ScrollInsets.swift"),
         include_str!("SheetClearance.swift"),
         include_str!("ZoomScroll.swift"),
@@ -187,6 +211,15 @@ fn run_swift(source: &str, header: Option<&str>) {
     assert!(Command::new(dir.join("main")).status().unwrap().success());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn appkit_scroll_geometry_reads_only_changed_ports() {
+    run_appkit(&[
+        include_str!("../swift/ScrollGeometry.swift"),
+        include_str!("ScrollReaders.swift"),
+    ]);
+}
+
 #[test]
 fn adjusted_scroll_reads_link_only_for_scroll_readers() {
     let source = r#"
@@ -214,6 +247,11 @@ component App
             assert!(!selected.viewport);
             let (header, swift) = emit_links(&selected);
             assert_eq!(swift.contains("final class MacScrollGeometry"), reads);
+            assert_eq!(swift.contains("class MacGeometryClip:"), reads);
+            assert_eq!(
+                swift.contains("typealias MacGeometryClip = NSClipView"),
+                !reads
+            );
             assert_eq!(
                 header.contains("exact_worker_next_scroll_geometry"),
                 reads && worker
@@ -280,12 +318,9 @@ fn navigation_scroll_insets_link_only_for_native_viewport_sessions() {
     }
     let mut origin = selected;
     origin.origin = true;
-    assert!(emit_links(&origin)
-        .1
-        .contains("exact_origin_view_scroll_quiet(session, node, lo, hi)"));
-    assert!(!emit_links(&origin)
-        .1
-        .contains("exact_session_navigation_clearance("));
+    let links = emit_links(&origin).1;
+    assert!(links.contains("let queryAppScrollQuiet = exact_origin_view_scroll_quiet"));
+    assert!(!links.contains("exact_session_navigation_clearance("));
 }
 
 #[test]

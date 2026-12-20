@@ -376,6 +376,9 @@ check(d1!.lines.count == 1 && d1!.lines[0].runs.count == 1, "v1 structure")
 check(d1!.lines[0].runs[0].glyphs == [7, 8] && d1!.lines[0].runs[0].advances.isEmpty, "v1 glyphs")
 
 let emptyRaw: [UInt8] = {empty_raw}
+let emptyWire = Data(emptyRaw).base64EncodedString()
+check(ExglWire.decodeWire(emptyWire) != nil, "padded base64")
+check(ExglWire.decodeWire(String(emptyWire.dropLast(3)) + "B==") == nil, "nonzero pad bits")
 let dEmpty = decodeBytes(emptyRaw)
 check(dEmpty != nil && dEmpty!.version == 3 && dEmpty!.sourceText.isEmpty && dEmpty!.lines.isEmpty, "empty v3")
 

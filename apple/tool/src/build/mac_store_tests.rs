@@ -74,6 +74,7 @@ fn macos_release_store_package_uses_size_profile_and_disjoint_metadata() {
     let rel = base
         .build_args(dir, "aarch64-apple-darwin", true, true)
         .unwrap();
+    assert!(!rel.iter().any(|arg| arg.contains("machine-outliner")));
     for expected in [
         "profile.release.lto=\"fat\"",
         "profile.release.opt-level=\"z\"",

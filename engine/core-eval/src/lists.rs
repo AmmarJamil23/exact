@@ -5,9 +5,7 @@
 //! VM's to charge (`vm.rs`, the `Call` arm), as it charges `join`'s, whose
 //! text is built here too.
 
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::{string::String, vec::Vec};
 use exact_plan::Value;
 
 /// Why `join` refused.
@@ -28,7 +26,7 @@ pub fn join_into(
     limit: usize,
     out: &mut String,
 ) -> Result<(), JoinError> {
-    if items.len() > 2 {
+    if items.len() >= 2 {
         let sample = match &items[0] {
             exact_plan::str_value!() => items[0].text_len(),
             Value::Number(_) => 6,

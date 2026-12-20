@@ -166,8 +166,9 @@ pub fn plan_uses_element_scroll(p: &Plan) -> bool {
     })
 }
 
-fn field_command(name: &str, _: u64) -> bool {
+fn field_command(name: &str, n: u64) -> bool {
     matches!(name, "focus" | "blur" | "selectText" | "setRangeText")
+        || (name == "setSelectionRange" && n == 3)
 }
 
 /// UIKit can install field commands independently of app appearance.
@@ -205,18 +206,43 @@ pub fn plan_uses_open_window(p: &Plan) -> bool {
 
 /// Whether `p` declares any `color-scheme` binding (`Table::ColourScope` scheme override).
 pub fn plan_uses_color_scheme(p: &Plan) -> bool {
-    let color_scheme = exact_kernel_style::StyleId::ColorScheme as u16;
-    p.bindings
-        .iter()
-        .any(|b| b.kind == exact_plan::BindingKind::Style && b.id == color_scheme)
+    binds_style(p, &[StyleId::ColorScheme])
 }
 
 /// Whether `p` declares any `accent-color` binding (`Table::ColourScope` accent override).
 pub fn plan_uses_accent_color(p: &Plan) -> bool {
-    let accent_color = exact_kernel_style::StyleId::AccentColor as u16;
+    binds_style(p, &[StyleId::AccentColor])
+}
+
+pub(super) fn binds_style(p: &Plan, styles: &[StyleId]) -> bool {
     p.bindings
         .iter()
-        .any(|b| b.kind == exact_plan::BindingKind::Style && b.id == accent_color)
+        .any(|b| b.kind == BindingKind::Style && styles.iter().any(|&id| b.id == id as u16))
+}
+
+/// Only baked colours can name a role. The release parser for open values reads sRGB pairs.
+pub fn plan_paints_accent(p: &Plan) -> bool {
+    use crate::style::{ios_literal, metric_literal_colours};
+    use exact_core_plan::paint::{field, PaintField, PaintValue::Accent};
+    use exact_core_plan::{guarded_forms, literal_value, Declaration::Paint};
+    let accent = |d| matches!(d, Paint(op) if matches!(op.value, Accent(_)));
+    p.bindings
+        .iter()
+        .filter(|b| b.kind == BindingKind::Style)
+        .any(|b| {
+            let field = StyleId::from_bit(b.id.into()).and_then(|id| field(id.name()));
+            if !matches!(field, Some(PaintField::Background | PaintField::Border(_))) {
+                return false;
+            }
+            if let Some(v) = literal_value(p, &b) {
+                return ios_literal(p, &b, &v).is_some_and(accent)
+                    || crate::METRIC_COLUMNS
+                        .iter()
+                        .any(|&col| metric_literal_colours(p, &b, &v, col).is_some_and(accent));
+            }
+            guarded_forms::<{ crate::STYLE_CHOICES }>(p, &b, ios_literal)
+                .is_some_and(|forms| forms.into_iter().any(|(_, d)| accent(d)))
+        })
 }
 
 fn each_expanded(p: &Plan, b: &BindingsRow, value: &Value, check: impl Fn(&Value) -> bool) -> bool {
@@ -649,10 +675,7 @@ pub fn plan_uses_standalone_translate(p: &Plan) -> bool {
 /// Select the Android transform table when a painted node reads a translation or planar angle.
 pub fn plan_uses_android_transforms(plan: &Plan) -> bool {
     plan_uses_standalone_translate(plan)
-        || plan.bindings.iter().any(|b| {
-            exact_core_plan::presentation::planar_rotation(plan, &b)
-                .is_some_and(|angle| angle % 360. != 0.)
-        })
+        || exact_core_plan::presentation::uses_planar_rotation(plan)
 }
 
 /// Whether `p` declares any active `-exact-scroll-edge-effect` binding (`LLP 1172.002` E7, `P9` opt-in).

@@ -100,6 +100,12 @@ These are the system interface's own rules, from its guide to writing an app (`d
     roles. Check a covering panel's opacity in its active colour scheme.
     A translucent panel keeps the pixels and input targets beneath it
     (`seeded_dark_panel_keeps_ink_and_targets_visible_over_the_backdrop`).
+    A session can [change its colour scheme](../host/linux/src/host/stage.rs)
+    without a layout change. Recheck covering panels and stage CPU
+    pixels and hardware commands with the same palette. A duplicate
+    setting leaves the current frame in place. [Check both paths](../host/windows/tests/window.rs)
+    across two windows, resize and expose. Resolve a native editor's
+    dark Field and FieldText roles inside its local colour scheme.
     For a compositor backdrop, the presenter names a box in the current revision.
     Clear only the visible pixels of that box in paint order. Its children
     and later siblings blend over transparent black. Store premultiplied
@@ -172,10 +178,19 @@ These are the system interface's own rules, from its guide to writing an app (`d
   - The app likewise gives the host what Back does when it has no step left. On the Flipper One the requests (the background, the keyboard) are HTTP's form over the socket in `FLIPCTL_SOCKET`, and live with the app, not the host (D7). An app started outside the interface has no socket: Back at its first screen ends it, and a field's keyboard is put away with nothing.
 - **D9. Pictures.** A session boots with the links that admit images. An image reaches the host as a box and the name of its source, and the app gives the picture for a source: pixels as scene colours, drawn over the box with each of the box's pixels taking the picture's nearest, so a picture the size of its box is drawn pixel for pixel. An app that draws (a graph, a spectrum, a camera's frame) wakes the loop when it has a new picture; the session asks for it as it settles, and a source that gives nothing keeps its last (`1231/pictures`).
 
-  Clip each picture row once. Measure source coordinates from the full box so cropping a scaled picture keeps the same samples. When the widths match, each visible column maps directly to its source column.
+  Fit the picture inside the border in layout units. Clip each row to the
+  inherited clip and both rounded edges of the border. A wide border on
+  one side can leave an inset narrower than the opposite corner. Use the
+  same physical radii and widths as the border painter so the edges meet
+  even at 125% scale. Measure source coordinates from the full fitted
+  picture so cropping keeps the same samples. When the widths match,
+  each visible column maps directly to its source column.
 
 - **D10. A keyboard to type on.**
+  - Recognize the [media key names](https://www.w3.org/TR/uievents-key/#keys-multimedia) `MediaPlay`, `MediaPause`, `MediaPlayPause`, `MediaTrackNext` and `MediaTrackPrevious` in button shortcuts. A platform can send them through the desktop keyboard path (LLP 1197 D1).
+  - A platform that owns live editing can read `TerminalNodeMeta` through the desktop host and supply the resulting draft with `Host::enter`. Keep native editing keys out of the shared typing path while that field has focus (LLP 1197 D2).
   - A session says which keys its display's keyboard is: a keyboard to type on, which is how it boots, or a keypad (D4). Both arrive as Linux key codes.
+  - A desktop `keydown` action receives the key name. Build the optional `KeyboardEvent` only when the handler declares it. Include the four modifier states and whether this is a repeat. The keypad supplies no modifiers.
   - A keyboard's key is named by the US key map copied from exact2's Linux host (`host/linux/src/keymap.rs`), with Shift as held. The modifiers are tracked by their own key codes, each side apart, so the names do not depend on the compositor's keymap. The keys held as the keyboard arrives at the app count, and all are let go as it leaves.
   - A key goes, in order, to: a shown button whose `aria-keyshortcuts` names the chord with exactly the modifiers held; the page's `keydown` handlers; the key's default. A field keeps its typing: while the focus is in one, only Escape or a chord with Control or Meta is a button's. Enter and Space on a focused button are that button's and no other's chord.
   - The defaults are the web's. Tab moves the focus to the next stop in the page's order and Shift+Tab to the one before, around the ends, and scrolls it into view; a button with a key of its own is a stop here, as it is not for a keypad's arrows. A key that types joins the focused field's text at its end, and Backspace takes the last character. Enter and Space press the focused control, once for one hold. Escape dismisses an open dialog and otherwise does nothing: a window does not close on it. The Back key, and Alt with the left arrow, go one step back. The arrows scroll a line, Page Up and Page Down a port less a line, Home and End to the content's ends.
@@ -183,6 +198,7 @@ These are the system interface's own rules, from its guide to writing an app (`d
   - A field that takes each key as it is typed shows a caret at its text's end, and a text longer than the field is moved left to show it. On a keypad the system's keyboard types (D8), and a field shows none.
   - The bitmap painter measures back from the caret through the field width and one extra cell for ink that extends past its advance. It counts the displayed stars for a password. Placeholders and fields without a caret start at the left edge.
   - The focus is shown where a key put it. A focus a pointer or a finger placed is not shown until a key is struck, but on a field, which always shows it.
+  - Finish pending labels before marking focus in the rounded clip. Invert built-in faces. For an authored face, ask the native painter to mark focus. Its default is inversion. The Windows display draws a border (LLP 1197 D1).
   - The checks are exact2's keyboard and shortcut cases (`1231/typing`). The same key codes on a keypad type nothing, which is the seeded case.
 - **D11. A pointer and a finger.**
   - Both are aimed at the frame presented, as keys are (D2): the topmost control the frame shows at a point takes them, and behind an open dialog nothing does.
@@ -201,7 +217,7 @@ Each is a limit of this slice, stated so that no reader assumes otherwise.
 - **Run on a device.** The host has not run on a Flipper One, nor under its system interface.
 - **The surface has no check in the gate.** `wayland.rs` is compiled on Linux only. It is type-checked for Linux and has been run by hand under a headless compositor, with keys pressed by Linux key code through a virtual keyboard, the pointer moved and pressed through a virtual pointer, and the output set to twice the density; no unit runs it. A finger has not been run on a display: that compositor has no virtual touch device.
 - **Pictures from files.** The host decodes no image file: an app gives each picture as pixels. An SVG is laid out and not drawn, and a canvas node is laid out and not drawn.
-- **Paint.** `overflow="hidden"` on a box that does not scroll publishes no clip, and a dashed border is drawn solid: `pixels.rs` lists both pages as awaited, and each must differ until it is fixed. Opacity multiplies each paint's alpha, which is group opacity only where nothing in the group overlaps. Of nested rounded clips only the nearest rounds.
+- **Paint.** The painter draws dashed borders solid. Opacity multiplies each paint's alpha, which is group opacity only where nothing in the group overlaps. Of nested clipping ancestors, only the nearest rounded one contributes its curves.
 - **A desktop's look.** The painter draws a control plainly, as a small greyscale display's interface does, and draws text in one bitmap font with no antialiasing. A desktop's controls, the system's fonts and antialiased text are not built. A window draws no decorations of its own and asks the compositor for none, so a compositor that leaves them to the app shows the window with no title bar.
 - **Text.** One font and one weight, ASCII only. A field's Return is not sent: text typed reaches the page's `input` handler and no `submit`.
 - **Typing.** A keyboard is read as a US keyboard whatever keymap the compositor holds, and there is no input method. A field is typed at its end: the caret does not move, and there is no selection and no clipboard. A `keydown` handler is given the key's name and not the modifiers held.

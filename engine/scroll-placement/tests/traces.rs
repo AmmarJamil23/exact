@@ -1178,3 +1178,8 @@ fn seeded_reapplying_a_sequence_is_refused() {
 fn seeded_keying_applied_work_by_node_alone_is_refused() {
     assert!(reuse(Mutant::ForgetsIncarnation).is_err());
 }
+
+#[test]
+fn planner_footprint_stays_compact() {
+    assert!(std::mem::size_of::<Planner>() <= 112);
+}

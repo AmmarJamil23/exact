@@ -465,8 +465,12 @@ mod account_tests;
 #[path = "selection_tests.rs"]
 mod tests;
 
-/// Multiple tab roots and authored hints select the native scene catalogue.
+/// Only UIKit reads the accent mask to follow a view's tint.
 pub fn native_hints(plan: &exact_plan::Plan) -> bool {
+    shared_native_hints(plan) || exact_core_link::plan_paints_accent(plan)
+}
+
+pub fn shared_native_hints(plan: &exact_plan::Plan) -> bool {
     plan.routes
         .iter()
         .filter(|route| route.tab)
@@ -1191,7 +1195,7 @@ pub(crate) fn reads_window_safe_area(text: &str) -> bool {
 }
 
 // A local region adds one leading dash to the document name.
-fn reads_layout_region(text: &str) -> bool {
+pub(crate) fn reads_layout_region(text: &str) -> bool {
     exact_kernel_style::style::env::Region::ALL
         .iter()
         .any(|region| text.contains(region.prefix()))

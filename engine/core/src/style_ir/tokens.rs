@@ -1,5 +1,5 @@
-use super::{copy_slice, ComputedStyle, CoreFault, StyleOperand, StyleValue, TokenWork};
-use alloc::vec::Vec;
+use super::{copy_slice, ComputedStyle, CoreFault, StyleOperand, StyleValue, TokenWork, Tokens};
+use alloc::{sync::Arc, vec::Vec};
 
 #[derive(Clone, Copy)]
 enum Resolution {
@@ -26,10 +26,13 @@ pub(super) fn resolve_tokens(
     mut local: Vec<Declaration>,
     parent: Option<&ComputedStyle>,
     work: &TokenWork,
-) -> Result<Vec<(u16, Option<StyleValue>)>, CoreFault> {
+) -> Result<Tokens, CoreFault> {
     let inherited = parent.map_or(&[][..], ComputedStyle::custom_tokens);
     if local.is_empty() {
-        return copy_slice(inherited);
+        if let Some(p) = parent.filter(|p| p.tokens.len() == inherited.len()) {
+            return Ok(p.tokens.clone());
+        }
+        return Ok(Tokens(Some(Arc::new(copy_slice(inherited)?))));
     }
     // Within a token the last matching declaration wins the cascade.
     local.sort_unstable_by(|a, b| {
@@ -115,5 +118,5 @@ pub(super) fn resolve_tokens(
         tokens.push((d.token, value));
     }
     tokens.extend(inherited);
-    Ok(tokens)
+    Ok(Tokens(Some(Arc::new(tokens))))
 }

@@ -672,3 +672,21 @@ fn display_text_and_roles_follow_the_published_row() {
     assert_eq!(input.text.as_deref(), Some("draft"));
     assert!(old.display_fields(false, false).unwrap().text.is_none());
 }
+
+#[test]
+fn removal_checks_only_its_own_pages_after_acknowledgement() {
+    let mut session = crate::CoreSession::new(1);
+    let id = session.turn(|t| t.create_text("row")).unwrap();
+    let epoch = session.take_revision().unwrap().epoch;
+    session.acknowledge(epoch).unwrap();
+    session.release_records();
+    // An unrelated empty page makes a scan outside the removal set observable.
+    let other = crate::slot::SLOT_LIMIT - 1;
+    session.nodes.rows.ensure(other).unwrap();
+    session.turn(|t| t.remove(id)).unwrap();
+    let epoch = session.take_revision().unwrap().epoch;
+    session.acknowledge(epoch).unwrap();
+    session.release_records();
+    assert!(session.nodes.rows.get(id.slot).is_none());
+    assert!(session.nodes.rows.get(other).is_some());
+}

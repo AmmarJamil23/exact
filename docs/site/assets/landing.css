@@ -37,6 +37,7 @@
 }
 #landing-header a { display: inline-flex; align-items: center; gap: 7px; }
 #landing-header a:hover { color: var(--ink); }
+#landing-stars { white-space: nowrap; font-variant-numeric: tabular-nums; }
 #landing-theme {
   appearance: none;
   position: relative;
@@ -82,8 +83,7 @@ html:not([data-boot-ms]) #landing-theme { visibility: hidden; }
   cursor: pointer;
 }
 #landing-actions a::before, #landing-actions button::before { content: ""; position: absolute; inset: -4px 0; }
-#landing-actions a img, #landing-actions button img { transform: rotate(-90deg); }
-#landing [data-testid="placeholder-start-link"] { background: light-dark(#000, #f0f1f3); }
+#landing [data-testid="placeholder-start-link"] { padding-inline: 16px; background: light-dark(#000, #f0f1f3); }
 #landing [data-testid="placeholder-start-link"]:hover { background: light-dark(#303236, #d8dbe0); }
 #landing [data-testid="agent-prompt"] { max-width: min(522px, 100%); }
 #landing [data-testid="agent-prompt-text"] { margin-top: 16px; font-size: 14px; line-height: 1.6; white-space: pre-wrap; }
@@ -94,6 +94,30 @@ html:not([data-boot-ms]) #landing-theme { visibility: hidden; }
   color: var(--ink);
 }
 #landing [data-testid="agent-prompt-copy"]:hover { background: light-dark(#f6f7f8, #25272c); }
+#landing [data-testid="landing-check-icon"] { display: none; }
+#landing [data-testid="agent-prompt-copy"][data-copied="true"] [data-testid="landing-copy-icon"] { display: none; }
+#landing [data-testid="agent-prompt-copy"][data-copied="true"] [data-testid="landing-check-icon"] { display: block; }
+[data-testid="landing-copy-control"] { position: relative; display: inline-flex; }
+[data-testid="landing-copy-feedback"] {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: light-dark(#25272c, #eceef2);
+  color: light-dark(#fff, #17181a);
+  font: 400 12px/1.4 var(--font-sans);
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+}
+[data-testid="landing-copy-feedback"]:not(:empty) { opacity: 1; }
+
 html:not([data-boot-ms]) #landing [data-testid="agent-prompt-copy"] { visibility: hidden; }
 #landing-showcase {
   position: relative;
@@ -108,7 +132,7 @@ html:not([data-boot-ms]) #landing [data-testid="agent-prompt-copy"] { visibility
 }
 #landing-icon-stage {
   position: relative;
-  width: min(522px, 100%);
+  width: min(391.5px, 75%);
   aspect-ratio: 522 / 524.411;
   isolation: isolate;
 }
@@ -143,27 +167,57 @@ html:not([data-boot-ms]) #landing [data-testid="agent-prompt-copy"] { visibility
 html[data-theme="dark"] #landing-grid,
 html[data-theme="dark"] #landing-grid-trace,
 html[data-theme="dark"] #landing-footer img { filter: invert(1); }
+html[data-theme="dark"] #landing-stars img,
 html[data-theme="dark"] #landing-platforms img,
 html[data-theme="dark"] #landing [data-testid="agent-prompt-copy"] img { filter: brightness(1.7); }
-html[data-theme="dark"] #landing [data-testid="placeholder-start-link"] img { filter: invert(1); }
 @media (prefers-color-scheme: dark) {
   html:not([data-theme="light"]) #landing-grid,
   html:not([data-theme="light"]) #landing-grid-trace,
   html:not([data-theme="light"]) #landing-footer img { filter: invert(1); }
+  html:not([data-theme="light"]) #landing-stars img,
   html:not([data-theme="light"]) #landing-platforms img,
   html:not([data-theme="light"]) #landing [data-testid="agent-prompt-copy"] img { filter: brightness(1.7); }
-  html:not([data-theme="light"]) #landing [data-testid="placeholder-start-link"] img { filter: invert(1); }
 }
 @media (max-width: 600px) {
   #landing-header { margin: 26px 24px 0; }
   #landing-intro { margin: 27px 24px 32px; }
-  #landing-platforms { flex-basis: 100%; padding-inline: 0; margin-top: 12px; }
+  #landing-platforms { flex-basis: 100%; padding-inline: 0; margin-top: 44px; }
   #landing-showcase { min-height: calc(100vw + 88px); padding-inline: 24px; }
   #landing-footer { inset-inline: 24px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   #landing-thumb { transition: transform 180ms ease; }
   #landing-actions a, #landing-actions button { transition: background-color 150ms ease; }
+  #landing-copy { animation: landing-copy-reveal 900ms cubic-bezier(.22, .61, .36, 1) 180ms backwards; }
+  #landing-copy .landing-copy-word { display: inline-block; pointer-events: none; }
+  #landing [data-testid="placeholder-start-link"],
+  #landing [data-testid="agent-prompt-copy"],
+  #landing-platforms > img { animation: landing-control-reveal 160ms ease-out backwards; }
+  #landing [data-testid="placeholder-start-link"] { animation-delay: 960ms; }
+  #landing [data-testid="agent-prompt-copy"] { animation-delay: 1030ms; }
+  #landing-platforms > img:nth-of-type(1) { animation-delay: 1100ms; }
+  #landing-platforms > img:nth-of-type(2) { animation-delay: 1150ms; }
+  #landing-platforms > img:nth-of-type(3) { animation-delay: 1200ms; }
+  #landing-platforms > img:nth-of-type(4) { animation-delay: 1250ms; }
+  #landing-platforms > img:nth-of-type(5) { animation-delay: 1300ms; }
+  #landing-platforms > img:nth-of-type(6) { animation-delay: 1350ms; }
+  #landing:focus-within #landing-copy,
+  #landing:focus-within [data-testid="placeholder-start-link"],
+  #landing:focus-within [data-testid="agent-prompt-copy"],
+  #landing:focus-within #landing-platforms > img { opacity: 1 !important; }
+  #landing:focus-within #landing-copy { filter: none !important; mask-image: none !important; }
+  #landing.landing-entered :is(#landing-copy, [data-testid="placeholder-start-link"], [data-testid="agent-prompt-copy"], #landing-platforms > img) { animation: none; }
+  @keyframes landing-copy-reveal {
+    from, to {
+      mask-image: linear-gradient(90deg, #000 50%, transparent 60%);
+      mask-size: 250% 100%;
+      mask-repeat: no-repeat;
+    }
+    from { opacity: 0; filter: blur(3px); mask-position: 100% 0; }
+    to { opacity: 1; filter: blur(0); mask-position: 16.666667% 0; }
+  }
+  @keyframes landing-control-reveal {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
 }
-
-#landing #landing-art.pointer-rotation:focus { outline: none; }

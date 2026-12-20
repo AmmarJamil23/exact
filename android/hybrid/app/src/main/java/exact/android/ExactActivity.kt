@@ -25,7 +25,7 @@ internal fun presentationHandler(looper: Looper): Handler = Handler.createAsync(
  * Android Activity hosting the hybrid HWUI canvas and native platform primitives (LLP 1207 Q2).
  * All native library loading, plan decoding, layout, and network work run off the UI thread (P2).
  */
-class ExactActivity : WakeActivity() {
+class ExactActivity : PageActivity() {
     // One FIFO for every owner result. A pending traversal can still draw a ready scene.
     private val presentations = presentationHandler(Looper.getMainLooper())
 
@@ -218,7 +218,7 @@ class ExactActivity : WakeActivity() {
             appHandle = sharedApp
             val keptBytes = if (primaryArg && !rootedArg) keptStore.read() else null
             val h = ExactIbexBoot.createSessionHandle(
-                assets, sharedApp, sidArg, primaryArg, rootedArg, initialUrl, savedNav,
+                this@ExactActivity, sharedApp, sidArg, primaryArg, rootedArg, initialUrl, savedNav,
                 plan, keptBytes, initialWindow, measurer, waker,
             )
             if (EXACT_OPEN_URL) check(h != 0L) { "Could not open the URL app session" }
@@ -465,7 +465,7 @@ class ExactActivity : WakeActivity() {
                 }
             }
         }.also { it.start() }
-
+        if (EXACT_PAGE) bindPage(owner, { sessionHandle }, { nowMs() }) { drainOwner() }
         windowInsets.attach(rootLayout)
         window.applySystemBarAppearance(darkMode)
     }

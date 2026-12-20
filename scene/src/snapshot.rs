@@ -277,7 +277,11 @@ impl Snapshot {
             self.header = *h;
             return Ok(());
         }
-        let no_node_removals = removal_mask & Header::table_bit(Table::Node as u32) == 0;
+        if cfg!(exact_text_root) && !r.removals.is_empty() {
+            return Err("a fixed text revision cannot remove rows".into());
+        }
+        let no_node_removals =
+            cfg!(exact_text_root) || removal_mask & Header::table_bit(Table::Node as u32) == 0;
         let can_reuse = !whole
             && no_node_removals
             && h.roots as usize == self.roots.len()
@@ -435,7 +439,7 @@ impl Snapshot {
         #[cfg(test)]
         let entry_changes =
             NavigationChanges { keep_empty_top: seed == ApplySeed::KeepEmptyTop, ..entry_changes };
-        let _removed_reads = self.sides.remove_gone(gone);
+        let _removed_reads = if cfg!(exact_text_root) { 0 } else { self.sides.remove_gone(gone) };
         #[cfg(any(test, exact_canvas_measure))]
         {
             touched += _removed_reads;
@@ -446,7 +450,9 @@ impl Snapshot {
             #[cfg(any(test, exact_canvas_measure))]
             &mut touched,
         )?;
-        self.update_navigation(entry_changes);
+        if !cfg!(exact_text_root) {
+            self.update_navigation(entry_changes);
+        }
         // A new generation may reuse the same parent link. Retire its old record in full.
         if !gone.is_empty() {
             self.authored_inert -= self.items.remove_many(gone);
@@ -851,7 +857,7 @@ impl Snapshot {
                 pending = e.outlet == 0;
             }
             let order = e.stack_order();
-            if e.modal_group != 0 {
+            if e.modal_group != 0 && !e.presenter_live() {
                 let candidate = (e.modal_group, order);
                 if modal_top.is_none_or(|top| candidate > top) {
                     modal_top = Some(candidate);
@@ -869,10 +875,12 @@ impl Snapshot {
                 continue;
             }
             let order = entry.stack_order();
-            let covered = if let Some((top_group, top_order)) = modal_top {
+            let covered = if let Some((top_group, top_order)) =
+                modal_top.filter(|(group, _)| entry.modal_group <= *group)
+            {
                 !(entry.modal_group == top_group && order == top_order)
             } else {
-                top.get(&(entry.outlet, entry.column & 3)) != Some(&order)
+                top.get(&entry_partition(entry)) != Some(&order)
             };
             #[cfg(exact_native)]
             let covered = covered || pending || (tabbed && entry.stack().is_none());
@@ -1097,7 +1105,7 @@ fn navigation_changes(
 }
 
 /// Fields that affect entry references or coverage. URL, route and Back guard can change alone.
-fn entry_shape(entry: Entry) -> (u32, u32, u32, u32, u32, bool, bool) {
+fn entry_shape(entry: Entry) -> (u32, u32, u32, u32, u32, bool, bool, bool) {
     #[cfg(exact_native)]
     let selected = entry.stack().is_some();
     #[cfg(not(exact_native))]
@@ -1109,14 +1117,24 @@ fn entry_shape(entry: Entry) -> (u32, u32, u32, u32, u32, bool, bool) {
         entry.column & 3,
         entry.modal_group,
         entry.presentation == Presentation::Sheet as u32,
+        entry.presenter_live(),
         selected,
     )
 }
 
-#[allow(dead_code, reason = "only used by the reference and no_std coverage path")]
+#[cfg(any(test, exact_core_no_std, all(target_os = "ios", not(exact_native))))]
+fn entry_partition(entry: &Entry) -> (u32, u32) {
+    if entry.presenter_live() {
+        (entry.modal_group, u32::MAX)
+    } else {
+        (entry.outlet, entry.column & 3)
+    }
+}
+
+#[cfg(any(test, exact_core_no_std, all(target_os = "ios", not(exact_native))))]
 fn coverage_partition(previous: (u32, u32), entry: &Entry) -> (u32, u32) {
     if entry.node != 0 || cfg!(exact_native) {
-        (entry.outlet, entry.column & 3)
+        entry_partition(entry)
     } else {
         previous
     }

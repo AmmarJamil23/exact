@@ -18,6 +18,28 @@ use std::fs;
 mod inline_observer;
 
 #[test]
+#[ignore = "samples UIKit controls in light and dark appearances on a simulator"]
+fn forma_accent_tints_native_controls() -> Result<()> {
+    let product = build::build_app_core_from(
+        Options {
+            simulator: true,
+            development: false,
+            reference: false,
+        },
+        "control-tint",
+        &root().join("apple/tool/tests/accessibility/tint/app.contract"),
+    )?;
+    let out = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let mut device =
+        Simulator::named_for_automation(&format!("control-tint-{}", std::process::id()))?;
+    inline_observer::install(&device.id, &product.bundle)?;
+    let observe =
+        include_str!("accessibility/tint/Observe.swift").replace("BUNDLE_ID", &product.identifier);
+    inline_observer::observe(&device.id, out.path(), &observe, "Tint")?;
+    device.delete()
+}
+
+#[test]
 #[ignore = "drags a UIKit radio group and reads its buttons through XCTest"]
 fn radio_segments_follow_their_buttons_across_rotation_and_remount() -> Result<()> {
     let product = build::build_app_core_from(

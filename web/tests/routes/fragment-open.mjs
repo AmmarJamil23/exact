@@ -104,7 +104,7 @@ ${scrollers.replace(/^./gm, '          $&')}            else
     side "/side" render=build
   ${tab ? 'tab other "/other" render=build\n  ' : ''}notfound render=build
 component FragmentEntry
-  state count = 0
+${variant === 'pane-reader' ? '  derive frag = fragment(top(nav))\n' : ''}  state count = 0
   action increment
     count = count + 1
   action follow(url: string)
@@ -114,7 +114,7 @@ component FragmentEntry
   view
     main navigationKey=\`\${top(nav).id}\` navigate=follow
       text top(nav).name testId="screen"
-      button press=increment testId="increment"
+${variant === 'pane-reader' ? '      text frag testId="fragment"\n' : ''}      button press=increment testId="increment"
         text count.toString()
       if top(nav).name == "home"
         link href="/detail" testId="first"
@@ -306,6 +306,25 @@ const journeys = {
     assert.deepEqual([after.offset, after.target], [before.offset, before.target], 'the session preserves the browser fragment placement');
   },
 };
+
+async function fragmentLink({page, open}) {
+  const detail = await open('/detail#intro');
+  const fragment = page.getByTestId('fragment');
+  assert.equal(await fragment.textContent(), 'intro', 'the opening visit reads the fragment');
+  await page.getByTestId('second').click();
+  const side = await snapshot(page);
+  at(side, 'side', '/side#x', side.key);
+  assert.equal(await fragment.textContent(), 'x', 'the link supplies its fragment to the visit');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'x', 'the link focuses its target');
+  assert.equal(side.target, 0, 'the link scrolls to the target');
+  await page.evaluate(() => scrollTo(0, 412));
+  await page.goBack();
+  at(await snapshot(page), 'detail', '/detail#intro', detail.key);
+  await page.goForward();
+  const forward = await snapshot(page);
+  at(forward, 'side', '/side#x', side.key);
+  assert.equal(forward.offset, 412, 'Forward restores the reading position without repeating the jump');
+}
 
 async function reloadStack({page, context, origin, open}) {
   const home = await open('/#x');
@@ -629,6 +648,7 @@ export function fragmentOpenTests({test, afterAll}) {
   catch (error) { console.info('FRAGMENT_CACHE_UNAVAILABLE', error.message); }
   for (const profile of ['release', 'development']) {
     if (cache) test(`fragment open returns from the cache/${profile}`, () => run('whole', profile, cacheReturn, undefined, true), 60000);
+    test(`fragment open cross-page link/${profile}`, () => run('pane-reader', profile, fragmentLink), 60000);
     test(`fragment open reload adopts stack and scroll/${profile}`, () => run('pane', profile, reloadStack), 60000);
     for (const point of ['body', 'stamp', 'rewrite']) {
       for (const [name, move] of Object.entries(refusedMoves)) {

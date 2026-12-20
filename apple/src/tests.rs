@@ -1375,3 +1375,36 @@ fn only_the_complete_bundle_can_outlive_a_constructor() {
         assert_ne!(plan.as_ptr(), input.as_ptr());
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn translations_use_the_device_place_without_exact_time() {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../semantics/corpus/localized/texts.contract");
+    let plan =
+        contract::compile_path_source(&file, "component App:\n  view:\n    text t(\"plain\")\n")
+            .unwrap();
+    let mut session =
+        Session::boot::<false>(&plan.encode(), 1, 390., 700., 17., Box::new(Measured)).unwrap();
+    let loaded = session.engine().unwrap();
+    loaded.engine.set_wall_clock(|facts| {
+        core_product::clock_place::apply(facts, "UTC", "fr_CA");
+        Ok((0., 0.))
+    });
+    loaded.open("/").unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&presented(&mut session).utf8),
+        "Sans paramètres"
+    );
+    let engine = &mut session.engine().unwrap().engine;
+    engine.set_wall_clock(|facts| {
+        core_product::clock_place::apply(facts, "UTC", "en_US");
+        Ok((0., 0.))
+    });
+    engine.refresh_wall_clock().unwrap();
+    assert!(session.run(), "{}", session.error);
+    assert_eq!(
+        String::from_utf8_lossy(&presented(&mut session).utf8),
+        "No placeholders"
+    );
+}

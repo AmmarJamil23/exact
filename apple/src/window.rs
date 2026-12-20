@@ -87,6 +87,13 @@ pub unsafe fn write_target_id_out<E: Engine>(
     }
 }
 
+#[inline]
+unsafe fn set_out<T>(out: *mut T, value: T) {
+    if !out.is_null() {
+        *out = value;
+    }
+}
+
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn write_window_intent_out(
@@ -99,24 +106,12 @@ pub unsafe fn write_window_intent_out(
     flag_out: *mut bool,
     epoch_out: *mut u64,
 ) -> u32 {
-    if !url_out.is_null() {
-        *url_out = ptr::null();
-    }
-    if !url_len_out.is_null() {
-        *url_len_out = 0;
-    }
-    if !target_out.is_null() {
-        *target_out = ptr::null();
-    }
-    if !target_len_out.is_null() {
-        *target_len_out = 0;
-    }
-    if !flag_out.is_null() {
-        *flag_out = false;
-    }
-    if !epoch_out.is_null() {
-        *epoch_out = 0;
-    }
+    set_out(url_out, ptr::null());
+    set_out(url_len_out, 0);
+    set_out(target_out, ptr::null());
+    set_out(target_len_out, 0);
+    set_out(flag_out, false);
+    set_out(epoch_out, 0);
     let Some(intent) = intent else {
         return 0;
     };
@@ -129,38 +124,22 @@ pub unsafe fn write_window_intent_out(
         } => {
             io.intent_url = url;
             io.intent_target = target_id.unwrap_or_default();
-            if !url_out.is_null() {
-                *url_out = io.intent_url.as_ptr();
-            }
-            if !url_len_out.is_null() {
-                *url_len_out = io.intent_url.len();
-            }
+            set_out(url_out, io.intent_url.as_ptr());
+            set_out(url_len_out, io.intent_url.len());
             if !io.intent_target.is_empty() {
-                if !target_out.is_null() {
-                    *target_out = io.intent_target.as_ptr();
-                }
-                if !target_len_out.is_null() {
-                    *target_len_out = io.intent_target.len();
-                }
+                set_out(target_out, io.intent_target.as_ptr());
+                set_out(target_len_out, io.intent_target.len());
             }
-            if !flag_out.is_null() {
-                *flag_out = reuse;
-            }
-            if !epoch_out.is_null() {
-                *epoch_out = issued_epoch;
-            }
+            set_out(flag_out, reuse);
+            set_out(epoch_out, issued_epoch);
             1
         }
         WindowIntent::Close {
             force,
             issued_epoch,
         } => {
-            if !flag_out.is_null() {
-                *flag_out = force;
-            }
-            if !epoch_out.is_null() {
-                *epoch_out = issued_epoch;
-            }
+            set_out(flag_out, force);
+            set_out(epoch_out, issued_epoch);
             2
         }
     }
@@ -196,36 +175,20 @@ pub unsafe fn write_surface_message_out<E: Engine>(
     text_out: *mut *const u8,
     text_len_out: *mut usize,
 ) -> bool {
-    if !target_out.is_null() {
-        *target_out = ptr::null();
-    }
-    if !target_len_out.is_null() {
-        *target_len_out = 0;
-    }
-    if !text_out.is_null() {
-        *text_out = ptr::null();
-    }
-    if !text_len_out.is_null() {
-        *text_len_out = 0;
-    }
+    set_out(target_out, ptr::null());
+    set_out(target_len_out, 0);
+    set_out(text_out, ptr::null());
+    set_out(text_len_out, 0);
     let Some((target, text)) = message else {
         return false;
     };
     let io = s.window_io();
     io.intent_target = target;
     io.intent_url = text;
-    if !target_out.is_null() {
-        *target_out = io.intent_target.as_ptr();
-    }
-    if !target_len_out.is_null() {
-        *target_len_out = io.intent_target.len();
-    }
-    if !text_out.is_null() {
-        *text_out = io.intent_url.as_ptr();
-    }
-    if !text_len_out.is_null() {
-        *text_len_out = io.intent_url.len();
-    }
+    set_out(target_out, io.intent_target.as_ptr());
+    set_out(target_len_out, io.intent_target.len());
+    set_out(text_out, io.intent_url.as_ptr());
+    set_out(text_len_out, io.intent_url.len());
     true
 }
 
@@ -373,14 +336,14 @@ pub unsafe extern "C" fn exact_app_find_window_by_target(
     let Ok(target) = read(target_ptr, target_len) else {
         return 0;
     };
-    let handle = &*raw.cast::<AppHandle>();
     #[cfg(exact_core_product)]
-    {
-        handle.app.find_window_by_target(target).unwrap_or(0)
-    }
+    return (&*raw.cast::<AppHandle>())
+        .app
+        .find_window_by_target(target)
+        .unwrap_or(0);
     #[cfg(not(exact_core_product))]
     {
-        let _ = (handle, target);
+        let _ = target;
         0
     }
 }
@@ -388,40 +351,24 @@ pub unsafe extern "C" fn exact_app_find_window_by_target(
 /// # Safety
 /// `raw` was returned by `exact_app_create`. Returns the monotonic auth-fence epoch, or `0` if null.
 #[no_mangle]
-pub unsafe extern "C" fn exact_app_auth_epoch(raw: *mut c_void) -> u64 {
-    if raw.is_null() {
-        return 0;
-    }
-    let handle = &*raw.cast::<AppHandle>();
+pub unsafe extern "C" fn exact_app_auth_epoch(_raw: *mut c_void) -> u64 {
     #[cfg(exact_core_product)]
-    {
-        handle.app.auth_epoch()
+    if let Some(handle) = _raw.cast::<AppHandle>().as_ref() {
+        return handle.app.auth_epoch();
     }
-    #[cfg(not(exact_core_product))]
-    {
-        let _ = handle;
-        0
-    }
+    0
 }
 
 /// # Safety
 /// `raw` was returned by `exact_app_create`. Returns the shared app-level scheme preference
 /// (`0 = system`, `1 = light`, `2 = dark`).
 #[no_mangle]
-pub unsafe extern "C" fn exact_app_scheme(raw: *mut c_void) -> u8 {
-    if raw.is_null() {
-        return 0;
-    }
-    let handle = &*raw.cast::<AppHandle>();
+pub unsafe extern "C" fn exact_app_scheme(_raw: *mut c_void) -> u8 {
     #[cfg(exact_core_product)]
-    {
-        handle.app.app_scheme()
+    if let Some(handle) = _raw.cast::<AppHandle>().as_ref() {
+        return handle.app.app_scheme();
     }
-    #[cfg(not(exact_core_product))]
-    {
-        let _ = handle;
-        0
-    }
+    0
 }
 
 /// Both catalogue sessions and plan-specific products resolve commands in Core.
@@ -490,148 +437,93 @@ unsafe fn create_non_core_in_app(
     Box::into_raw(Box::new(result.unwrap_or_else(Session::failed))).cast()
 }
 
-/// # Safety
-/// `app_raw` was returned by `exact_app_create`; `links` is transferred once (matching
-/// `exact_session_create`); `initial_url` (when non-null) is readable for `initial_url_len`;
-/// `wake_drop(wake_ctx)` is invoked exactly once when the last `Arc<WindowWaker>` drops.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn exact_session_create_in_app(
-    app_raw: *mut c_void,
-    id: u64,
-    primary: bool,
-    rooted: bool,
-    width: f32,
-    height: f32,
-    font: f32,
-    measure: Option<Measure>,
-    links: *mut c_void,
-    initial_url: *const u8,
-    initial_url_len: usize,
-    wake_ctx: *mut c_void,
-    wake_fn: Option<unsafe extern "C" fn(*mut c_void)>,
-    wake_drop: Option<unsafe extern "C" fn(*mut c_void)>,
-) -> *mut c_void {
-    let viewport = Viewport {
-        width,
-        height,
-        font,
-    };
-    #[cfg(exact_core_product)]
-    {
-        let _ = links;
-        let result = build_core_in_app(
-            app_raw,
-            id,
-            primary,
-            rooted,
-            viewport,
-            measure,
-            initial_url,
-            initial_url_len,
-            wake_ctx,
-            wake_fn,
-            wake_drop,
-        )
-        .and_then(|(engine, initial)| Session::prepare_with_url(engine, initial.as_deref()));
-        Box::into_raw(Box::new(result.unwrap_or_else(Session::failed))).cast()
-    }
-    #[cfg(not(exact_core_product))]
-    {
-        let _ = (primary, rooted);
-        create_non_core_in_app(
-            app_raw,
-            links,
-            initial_url,
-            initial_url_len,
-            wake_ctx,
-            wake_fn,
-            wake_drop,
-            |plan_bytes, links| {
-                let Some(m) = measure else {
-                    return Err("missing text measurer; supply the platform callback".into());
-                };
-                Session::boot_selected::<true>(
-                    plan_bytes,
+// Both text measurers use the same viewport, initial route and wake lifetime.
+macro_rules! window_constructor {
+    ($name:ident, $callback:ty, $core:ident, $boot:ident, |$measure:ident| $adapter:expr) => {
+        /// # Safety
+        /// The app handle is live and ownership of links transfers once.
+        /// A non-null initial URL is readable for its length. The wake callbacks
+        /// accept the context until the last wake owner calls the drop callback.
+        #[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
+        #[allow(clippy::too_many_arguments)]
+        pub unsafe extern "C" fn $name(
+            app_raw: *mut c_void,
+            id: u64,
+            primary: bool,
+            rooted: bool,
+            width: f32,
+            height: f32,
+            font: f32,
+            $measure: $callback,
+            links: *mut c_void,
+            initial_url: *const u8,
+            initial_url_len: usize,
+            wake_ctx: *mut c_void,
+            wake_fn: Option<unsafe extern "C" fn(*mut c_void)>,
+            wake_drop: Option<unsafe extern "C" fn(*mut c_void)>,
+        ) -> *mut c_void {
+            let viewport = Viewport {
+                width,
+                height,
+                font,
+            };
+            #[cfg(exact_core_product)]
+            {
+                let _ = links;
+                let result = $core(
+                    app_raw,
                     id,
+                    primary,
+                    rooted,
                     viewport,
-                    Box::new(PlatformMeasure(m)),
-                    links,
+                    $measure,
+                    initial_url,
+                    initial_url_len,
+                    wake_ctx,
+                    wake_fn,
+                    wake_drop,
                 )
-            },
-        )
-    }
+                .and_then(|(engine, initial)| {
+                    Session::prepare_with_url(engine, initial.as_deref())
+                });
+                Box::into_raw(Box::new(result.unwrap_or_else(Session::failed))).cast()
+            }
+            #[cfg(not(exact_core_product))]
+            {
+                let _ = (primary, rooted);
+                create_non_core_in_app(
+                    app_raw,
+                    links,
+                    initial_url,
+                    initial_url_len,
+                    wake_ctx,
+                    wake_fn,
+                    wake_drop,
+                    |plan_bytes, links| {
+                        Session::$boot::<true>(plan_bytes, id, viewport, Box::new($adapter), links)
+                    },
+                )
+            }
+        }
+    };
 }
 
-/// # Safety
-/// `app_raw` was returned by `exact_app_create`; `links` is transferred once (matching
-/// `exact_session_create_styled`); `initial_url` (when non-null) is readable for `initial_url_len`;
-/// `wake_drop(wake_ctx)` is invoked exactly once when the last `Arc<WindowWaker>` drops.
-#[cfg_attr(any(not(feature = "captured-archive"), exact_apple_canvas), no_mangle)]
-#[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn exact_session_create_styled_in_app(
-    app_raw: *mut c_void,
-    id: u64,
-    primary: bool,
-    rooted: bool,
-    width: f32,
-    height: f32,
-    font: f32,
-    measure: StyledMeasure,
-    links: *mut c_void,
-    initial_url: *const u8,
-    initial_url_len: usize,
-    wake_ctx: *mut c_void,
-    wake_fn: Option<unsafe extern "C" fn(*mut c_void)>,
-    wake_drop: Option<unsafe extern "C" fn(*mut c_void)>,
-) -> *mut c_void {
-    let viewport = Viewport {
-        width,
-        height,
-        font,
-    };
-    #[cfg(exact_core_product)]
-    {
-        let _ = links;
-        let result = build_core_styled_in_app(
-            app_raw,
-            id,
-            primary,
-            rooted,
-            viewport,
-            measure,
-            initial_url,
-            initial_url_len,
-            wake_ctx,
-            wake_fn,
-            wake_drop,
-        )
-        .and_then(|(engine, initial)| Session::prepare_with_url(engine, initial.as_deref()));
-        Box::into_raw(Box::new(result.unwrap_or_else(Session::failed))).cast()
-    }
-    #[cfg(not(exact_core_product))]
-    {
-        let _ = (primary, rooted);
-        create_non_core_in_app(
-            app_raw,
-            links,
-            initial_url,
-            initial_url_len,
-            wake_ctx,
-            wake_fn,
-            wake_drop,
-            |plan_bytes, links| {
-                Session::boot_styled_selected::<true>(
-                    plan_bytes,
-                    id,
-                    viewport,
-                    Box::new(crate::PlatformStyledMeasure(measure)),
-                    links,
-                )
-            },
-        )
-    }
-}
+window_constructor!(
+    exact_session_create_in_app,
+    Option<Measure>,
+    build_core_in_app,
+    boot_selected,
+    |measure| PlatformMeasure(
+        measure.ok_or("missing text measurer; supply the platform callback")?
+    )
+);
+window_constructor!(
+    exact_session_create_styled_in_app,
+    StyledMeasure,
+    build_core_styled_in_app,
+    boot_styled_selected,
+    |measure| crate::PlatformStyledMeasure(measure)
+);
 
 #[doc(hidden)]
 pub use exact_core_engine::HostCommand;
@@ -639,7 +531,7 @@ pub use exact_core_engine::HostCommand;
 /// Shared by the direct, captured and worker presenters (LLP 1258.001 D3).
 #[doc(hidden)]
 pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32)> {
-    let mut rest = [0; 4];
+    let mut rest = [0; 6];
     let mut len = 0;
     let mut fixed = |kind, first, words: &[u32]| {
         rest[..words.len()].copy_from_slice(words);
@@ -655,6 +547,7 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
         HostCommand::SetPageZoom(bits) => fixed(74, bits as u32, &[(bits >> 32) as u32]),
         // Start, one word per scalar, then the word that opens it.
         HostCommand::OpenUrl(url) => {
+            parts.reserve(url.chars().count() + 1);
             parts.extend(url.chars().map(|c| (58, u32::from(c))));
             parts.push((59, 0));
             (57, 0)
@@ -663,18 +556,20 @@ pub fn host_command_wire(command: HostCommand) -> impl Iterator<Item = (u32, u32
         HostCommand::Focus(node) => (2, node),
         HostCommand::SelectText(node) => (60, node),
         HostCommand::RemoveAllRanges => (66, 0),
-        HostCommand::TextRange(node, range) => {
-            parts.extend([
-                (68, range.generation),
-                (69, range.revision as u32),
-                (70, (range.revision >> 32) as u32),
-                (71, range.offsets[0]),
-                (72, range.offsets[1]),
-                (73, range.mode as u32),
-            ]);
-            (67, node)
-        }
+        HostCommand::TextRange(node, range) => fixed(
+            67,
+            node,
+            &[
+                range.generation,
+                range.revision as u32,
+                (range.revision >> 32) as u32,
+                range.offsets[0],
+                range.offsets[1],
+                range.mode as u32,
+            ],
+        ),
         HostCommand::ReplaceText(node, edit) => {
+            parts.reserve(usize::from(edit.range.is_some()) * 2 + edit.text.chars().count() + 1);
             if let Some([start, end]) = edit.range {
                 parts.extend([(62, start), (63, end)]);
             }
@@ -735,6 +630,28 @@ macro_rules! window_entries {
             export_name = concat!($prefix, "update_controller_chain")
         );
     };
+    (@reports $prefix:literal, $session:ty, $export:meta;
+        $($name:ident($($arg:ident: $ty:ty),*) => $symbol:literal, $canvas:expr,
+          $method:ident($($value:expr),*);)*
+    ) => {$(
+        /// Record the layout or interaction change for the next publication.
+        /// # Safety
+        /// The session is live and exclusive. Non-null samples are readable for this call.
+        #[cfg_attr($export, export_name = concat!($prefix, $symbol))]
+        pub unsafe extern "C" fn $name(raw: *mut c_void, $($arg: $ty),*) -> i32 {
+            let s = &mut *raw.cast::<$session>();
+            #[cfg(not(exact_apple_canvas))]
+            {
+                let result = s.engine().map(|loaded| loaded.engine.$method($($value),*));
+                s.record_resize_with_insets(result)
+            }
+            #[cfg(exact_apple_canvas)]
+            {
+                let _ = (s, $($arg),*);
+                $canvas
+            }
+        }
+    )*};
     (@shared $prefix:literal, $session:ty, $export:meta) => {
         /// # Safety
         /// The session is live and exclusive. A zero-width hinge clears the fold.
@@ -766,107 +683,20 @@ macro_rules! window_entries {
             let _ = (s, dual_screen, hinge_x, hinge_w);
         }
 
-        /// # Safety
-        /// The session is live and exclusive. Pass container bounds in points.
-        /// Returns 1 for a layout change, 0 when idle and -1 on error.
-        #[cfg_attr($export, export_name = concat!($prefix, "set_modal_bounds"))]
-        pub unsafe extern "C" fn exact_session_set_modal_bounds(
-            raw: *mut c_void,
-            modal_group: u32,
-            width: f32,
-            height: f32,
-        ) -> i32 {
-            let s = &mut *raw.cast::<$session>();
-            #[cfg(not(exact_apple_canvas))]
-            {
-                let result = s.engine().map(|loaded| {
-                    loaded
-                        .engine
-                        .set_modal_container_bounds(modal_group, width, height)
-                });
-                s.record_resize_with_insets(result)
-            }
-            #[cfg(exact_apple_canvas)]
-            {
-                let _ = (s, modal_group, width, height);
-                0
-            }
-        }
-
-        /// # Safety
-        /// The session is live and exclusive. The owner identifies a mounted visit.
-        #[cfg_attr($export, export_name = concat!($prefix, "attach_inspector"))]
-        pub unsafe extern "C" fn exact_session_attach_inspector(
-            raw: *mut c_void,
-            visit: u64,
-            owner: $crate::ContentOwnerId,
-            attached: bool,
-        ) -> i32 {
-            let s = &mut *raw.cast::<$session>();
-            #[cfg(not(exact_apple_canvas))]
-            {
-                let result = s
-                    .engine()
-                    .map(|loaded| loaded.engine.attach_inspector(visit, owner, attached));
-                s.record_resize_with_insets(result)
-            }
-            #[cfg(exact_apple_canvas)]
-            {
-                let _ = (s, visit, owner, attached);
-                -1
-            }
-        }
-
-        /// # Safety
-        /// The session is live and exclusive. A non-null sample is readable for this call.
-        #[cfg_attr($export, export_name = concat!($prefix, "update_owner"))]
-        pub unsafe extern "C" fn exact_session_update_owner(
-            raw: *mut c_void,
-            owner: $crate::ContentOwnerId,
-            sample: *const $crate::OwnerSample,
-        ) -> i32 {
-            let s = &mut *raw.cast::<$session>();
-            #[cfg(not(exact_apple_canvas))]
-            {
-                let result = s
-                    .engine()
-                    .map(|loaded| loaded.engine.update_owner(owner, sample.as_ref().copied()));
-                s.record_resize_with_insets(result)
-            }
-            #[cfg(exact_apple_canvas)]
-            {
-                let _ = (s, owner, sample);
-                -1
-            }
-        }
-
-        /// # Safety
-        /// The session is live and exclusive. A non-null sample is readable for this call.
-        #[cfg_attr($export, export_name = concat!($prefix, "update_owner_with_keyboard"))]
-        pub unsafe extern "C" fn exact_session_update_owner_with_keyboard(
-            raw: *mut c_void,
-            owner: $crate::ContentOwnerId,
-            sample: *const $crate::OwnerSample,
-            keyboard: f32,
-        ) -> i32 {
-            let s = &mut *raw.cast::<$session>();
-            #[cfg(not(exact_apple_canvas))]
-            {
-                let result = s.engine().map(|loaded| {
-                    loaded.engine.update_owner_with_keyboard(
-                        owner,
-                        sample.as_ref().copied(),
-                        keyboard,
-                    )
-                });
-                s.record_resize_with_insets(result)
-            }
-            #[cfg(exact_apple_canvas)]
-            {
-                let _ = (s, owner, sample, keyboard);
-                -1
-            }
-        }
+        $crate::window_entries!(@reports $prefix, $session, $export;
+            exact_session_set_modal_bounds(modal_group: u32, width: f32, height: f32)
+                => "set_modal_bounds", 0, set_modal_container_bounds(modal_group, width, height);
+            exact_session_attach_inspector(visit: u64, owner: $crate::ContentOwnerId, attached: bool)
+                => "attach_inspector", -1, attach_inspector(visit, owner, attached);
+            exact_session_set_sheet_interaction(visit: u64, owner: $crate::ContentOwnerId, live: bool)
+                => "set_sheet_interaction", -1, set_sheet_interaction(visit, owner, live);
+            exact_session_update_owner(owner: $crate::ContentOwnerId, sample: *const $crate::OwnerSample)
+                => "update_owner", -1, update_owner(owner, sample.as_ref().copied());
+            exact_session_update_owner_with_keyboard(
+                owner: $crate::ContentOwnerId, sample: *const $crate::OwnerSample, keyboard: f32
+            ) => "update_owner_with_keyboard", -1,
+                update_owner_with_keyboard(owner, sample.as_ref().copied(), keyboard);
+        );
 
         /// # Safety
         /// The session is live and exclusive. Returns true after a cross-window reset.

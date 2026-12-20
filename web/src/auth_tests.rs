@@ -12,7 +12,7 @@ fn compiled(manifest: &str) -> (tempfile::TempDir, exact_plan::Plan) {
     (temp, plan)
 }
 
-/// Each account source becomes a request to its `auth.web` path on the page's own origin; a
+/// Each account source becomes a request to its `auth.web` path on the account origin; a
 /// sign-in and a sign-out carry the header a cross-site form cannot send.
 #[test]
 fn lower_answers_each_account_source_from_auth_web() {
@@ -77,6 +77,7 @@ fn page_fence_drops_the_previous_login_even_when_the_query_stays_the_same() {
         ..transaction.find("function schedule(").unwrap()];
     let setup = r#"
 const r={},BroadcastChannel=class{},addEventListener=()=>{},read=()=>[],restore=()=>{};
+const location=new URL("https://app.example.org/");
 const navigator={locks:{request:()=>new Promise(()=>{})}};
 const book=new Map(),cancelled=[],forced=new Set(),mutations=[];
 const feed=pages({pageLimit:3,gate:()=>true,query:()=>[],request:c=>c,next:v=>v[1]});

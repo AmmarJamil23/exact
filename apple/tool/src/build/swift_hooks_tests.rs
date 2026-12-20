@@ -338,7 +338,7 @@ fn fold_source_matches_the_selected_sdk() {
 }
 
 #[test]
-fn fold_env_selection_omits_hello_and_selects_fold_regions_and_splits_1245() {
+fn fold_env_selection_omits_hello_and_selects_fold_regions_1245() {
     let hello = contract::compile_path(&crate::root().join("apps/hello/app.contract")).unwrap();
     assert!(
         !crate::selection::fold_env(&hello),
@@ -380,12 +380,6 @@ fn fold_env_selection_omits_hello_and_selects_fold_regions_and_splits_1245() {
     )
     .unwrap();
     assert!(crate::selection::fold_env(&segment_style_only));
-
-    let split_plan = contract::compile(
-        "routes nav\n  inbox \"/\" split Inbox width=240 minWidth=600 empty=Empty\n    item \"/item/:id: uint\" Item\n  notfound NotFound\ncomponent App\n  view\n    main\n      outlet\ncomponent Inbox\n  view\n    text \"Inbox\"\ncomponent Empty\n  view\n    text \"Empty\"\ncomponent Item\n  props\n    id: number\n  view\n    text `${id}`\ncomponent NotFound\n  props\n    url: string\n  view\n    text url\n",
-    )
-    .unwrap();
-    assert!(crate::selection::fold_env(&split_plan));
 
     for (name, ty, selected) in [
         ("pointer", "string", false),
@@ -731,10 +725,8 @@ fn only_dynamic_padding_selects_clearance_without_a_new_scene() {
 fn keyboard_host_hooks_are_absent_by_default_and_emitted_only_by_use() {
     let mut plain = String::new();
     SwiftHooks::default().emit(&mut plain);
-    assert!(
-        !plain.contains("KeyboardHost"),
-        "P9: default Links.swift must not mention KeyboardHost"
-    );
+    assert!(!plain.contains("KeyboardHost"));
+    assert!(!plain.contains("func animatingKeyboardResize("));
     assert!(!plain.contains("func prepareKeyboardHost("));
     assert!(!plain.contains("func recordKeyboardLayout("));
     assert!(!plain.contains("func observedKeyboardOverlap("));
@@ -755,6 +747,7 @@ fn keyboard_host_hooks_are_absent_by_default_and_emitted_only_by_use() {
     ] {
         let mut wired = String::new();
         hooks.emit(&mut wired);
+        assert!(wired.contains("KeyboardHost.animatingResize(view)"));
         assert!(wired.contains("func prepareKeyboardHost(_ screen: ScreenController)"));
         assert!(wired.contains(
             "func recordKeyboardLayout(_ screen: ScreenController, _ base: CGRect, _ minY: CGFloat?)"

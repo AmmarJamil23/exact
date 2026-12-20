@@ -145,6 +145,20 @@ fn length_end(css: &str) -> LengthEnd {
     LengthEnd::Invalid
 }
 
+pub(crate) fn length_template(shape: &str) -> Option<Cow<'_, str>> {
+    // The parser can fold the sample to a single length. The page writes
+    // the original expression, so its final delimiter must survive too.
+    if !matches!(length_end(shape), LengthEnd::Boundary) {
+        return None;
+    }
+    if !shape.contains("-exact-") {
+        return Some(Cow::Borrowed(shape));
+    }
+    let mut css = String::with_capacity(shape.len());
+    exact_kernel_style::style::env::browser_css_text(shape, &mut css);
+    Some(Cow::Owned(css))
+}
+
 fn comparison_css(
     plan: &crate::plan::Plan,
     id: StyleId,
@@ -593,6 +607,7 @@ pub(crate) fn paired_value(value: RowValue<'_>) -> bool {
             paired(*color)
         }
         RowValue::BoxShadow(shadows) => shadows.shadows().iter().any(|shadow| paired(shadow.color)),
+        RowValue::TextShadow(value) => value.shadow().and_then(|s| s.color).is_some_and(paired),
         RowValue::BackgroundImage(image) | RowValue::MaskImage(image) => image
             .layers()
             .iter()
@@ -641,7 +656,6 @@ pub(crate) enum Disposition {
     NotYet(&'static str),
 }
 
-const UNUSED: &str = "a structured value needing a dedicated CSS printer and browser cases";
 const MOTION: &str = "motion the engine runs; a static page carries none";
 const PRESS: &str = "a pressed look the host applies while a press is held";
 const NATIVE: &str = "a native host's behaviour, with no CSS property";
@@ -669,7 +683,8 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         | S::BorderRadiusTopRight | S::BorderRadiusBottomRight | S::BorderRadiusBottomLeft => Print(Length),
         S::LineHeight => Print(LineHeight),
         S::FontVariantNumeric => Print(Bits),
-        S::ClipPath | S::CornerShape | S::BoxShadow | S::BackdropFilter | S::Filter | S::BackgroundImage | S::MaskImage => Print(Text),
+        S::ClipPath | S::CornerShape | S::BoxShadow | S::TextShadow | S::BackdropFilter | S::Filter | S::BackgroundImage | S::MaskImage
+        | S::FontVariationSettings | S::FontFeatureSettings => Print(Text),
         S::FontFamily => Print(FontStack),
 
         S::LocalInsetTop | S::LocalInsetRight | S::LocalInsetBottom | S::LocalInsetLeft => Print(Length),
@@ -725,11 +740,9 @@ pub(crate) const fn disposition(id: StyleId) -> Disposition {
         S::RotateAxis => MergedInto(S::Rotate),
         S::TranslatePercent => MergedInto(S::Translate),
         S::Translate | S::TranslateZ => NotYet("only planar translations have a static printer"),
-        S::AnimationTimeline | S::AnimationRange | S::TimelineScope | S::AnimationTrigger
-        | S::ScrollTimelineName | S::ViewTimelineName | S::ViewTimelineInset => NotYet("timeline values need an animated target and scroll-driven browser cases"),
-        S::ShapeOutside
-        | S::TextShadow
-        | S::FontVariationSettings | S::FontFeatureSettings => NotYet(UNUSED),
+        S::AnimationTimeline | S::AnimationRange | S::TimelineScope | S::ScrollTimelineName => Print(Text),
+        S::AnimationTrigger | S::ViewTimelineName | S::ViewTimelineInset => NotYet("timeline values need an animated target and scroll-driven browser cases"),
+        S::ShapeOutside => NotYet("a structured value needing a dedicated CSS printer and browser cases"),
     }
 }
 
@@ -948,6 +961,9 @@ pub(crate) fn value(
             clip.css()
         }
         (Printer::Text, RowValue::Filter(v)) => v.css(),
+        (Printer::Text, RowValue::TextShadow(v)) => v.css(),
+        (Printer::Text, RowValue::FontVariations(v)) => v.css(),
+        (Printer::Text, RowValue::FontFeatures(v)) => v.css(),
         (Printer::Text, RowValue::BoxShadow(v)) => {
             for shadow in v.shadows() {
                 if ![shadow.offset.x, shadow.offset.y, shadow.blur, shadow.spread]
@@ -975,12 +991,24 @@ pub(crate) fn value(
         (Printer::Text, RowValue::Paint(v)) => v.css(),
         (Printer::Text, RowValue::DashArray(v)) => v.css(),
         (Printer::Text, RowValue::PaintOrder(v)) => v.css(),
-        (Printer::Text, RowValue::Marker(v)) => v.css(),
+        (Printer::Text, RowValue::Marker(v)) => v.browser_css(),
         (Printer::Text, RowValue::AspectRatio(v)) => v.css(),
         (Printer::Text, RowValue::Tracks(v)) => v.css().into(),
         (Printer::Text, RowValue::Placement(v)) => v.css(),
         (Printer::Text, RowValue::Transform(v)) => v.css(),
         (Printer::Text, RowValue::TransformOrigin(v)) => v.css(),
+        (Printer::Text, RowValue::AnimationTimeline(v)) => {
+            if v.clock().is_some() {
+                return Err(format!(
+                    "{} has no CSS equivalent. Use auto for the document timeline or name a scroll timeline.",
+                    v.css()
+                ));
+            }
+            v.css()
+        }
+        (Printer::Text, RowValue::AnimationRange(v)) => v.css(),
+        (Printer::Text, RowValue::TimelineScope(v)) => v.css(),
+        (Printer::Text, RowValue::TimelineName(v)) => v.css(),
         (Printer::Text, RowValue::CornerShape(shape)) => {
             let css = shape.css();
             if css.contains("-exact-") {

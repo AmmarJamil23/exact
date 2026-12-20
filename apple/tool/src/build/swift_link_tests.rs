@@ -1,20 +1,23 @@
 use super::super::swift_hooks::SwiftHooks;
-use super::{
-    entitle_simulator_app_modules, needs_simulator_keychain_entitlements, select_opt_in_hosts,
-};
+use super::{entitle_simulator, select_opt_in_hosts};
+use exact_apple_stamp::{plist::Entitlements, SdkTarget};
 use std::fs;
 use std::path::Path;
 
-fn packages_with(views: bool, calls: bool) -> super::native_views::local::Packages {
-    let mut packages = super::native_views::local::Packages::default();
-    packages.views = views;
-    packages.calls = calls;
-    packages
+fn requirements(packages: &super::native_views::local::Packages, account: bool) -> Entitlements {
+    Entitlements::new(
+        &Default::default(),
+        "dev.exact.vault",
+        SdkTarget::Simulator,
+        true,
+        packages.views || packages.calls,
+        account,
+    )
 }
 
 #[test]
 fn macos_release_keeps_reflection_for_swift_compiled_with_the_host() {
-    let mut packages = packages_with(false, false);
+    let mut packages = super::native_views::local::Packages::default();
     let trims_fields = |packages: &super::native_views::local::Packages, launch| {
         let compile = super::macos_release_swift_flags(super::has_app_swift(packages, launch));
         compile
@@ -70,7 +73,7 @@ fn macos_release_exports_only_compiled_app_and_provider_hooks() {
     let app = dir.join("App.swift");
     fs::write(
         &app,
-        r#"import Darwin
+        r#"import Foundation
 @_cdecl(/* callback */ "app_hook")
 public func appHook() -> Int32 { 42 }
 @_cdecl("exact_mac_bundled_plan")
@@ -84,8 +87,18 @@ public func inactive() -> Int32 { 23 }
 
 struct Entry { let price: Int }
 
+private final class Pane: NSObject {
+  @objc dynamic var inset = 0
+}
+
 @main struct App {
   static func main() {
+    let pane = Pane()
+    print(NSClassFromString(NSStringFromClass(type(of: pane))) === Pane.self)
+    let watch = pane.observe(\.inset, options: .new) { _, change in
+      print(change.newValue ?? -1)
+    }
+    withExtendedLifetime(watch) { pane.inset = 34 }
     let fields = Mirror(reflecting: Entry(price: 13)).children
     print(fields.first?.label ?? "missing")
     for name in ["app_hook", "_provider_hook"] {
@@ -155,7 +168,7 @@ public func deadModuleHelper() -> Int32 { 88 }
         exports.lines().collect::<Vec<_>>(),
         ["__provider_hook", "_app_hook", "_main"]
     );
-    assert_eq!(run(path, &[]).unwrap(), "price\n42\n77");
+    assert_eq!(run(path, &[]).unwrap(), "true\n34\nprice\n42\n77");
 }
 
 #[test]
@@ -175,13 +188,19 @@ fn the_module_worker_wake_forwards_imports_before_requesting_a_take() {
 }
 
 #[test]
-fn simulator_app_modules_embed_and_clean_keychain_entitlements_for_views_and_calls() {
-    for (views, calls) in [(true, false), (false, true), (true, true)] {
-        let packages = packages_with(views, calls);
-        assert!(
-            needs_simulator_keychain_entitlements(true, &packages, false),
-            "expected simulator keychain entitlements for views={views} calls={calls}"
-        );
+fn simulator_embeds_one_keychain_group_for_modules_and_account_origins() {
+    for (views, calls, account) in [
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+        (false, false, true),
+        (true, true, true),
+    ] {
+        let mut packages = super::native_views::local::Packages::default();
+        packages.views = views;
+        packages.calls = calls;
+        let required = requirements(&packages, account);
+        assert_eq!(required.keychain_access_groups, ["dev.exact.vault"]);
         if !Path::new("/usr/bin/derq").exists() {
             eprintln!("skipped: /usr/bin/derq not present on this host");
             continue;
@@ -189,15 +208,7 @@ fn simulator_app_modules_embed_and_clean_keychain_entitlements_for_views_and_cal
         let out = tempfile::tempdir().unwrap();
         let bundle = out.path().join("Hello.app");
         let mut args = Vec::new();
-        let entitlements = entitle_simulator_app_modules(
-            &mut args,
-            &bundle,
-            "org.exact.native",
-            true,
-            &packages,
-            false,
-        )
-        .unwrap();
+        let entitlements = entitle_simulator(&mut args, &bundle, true, &required).unwrap();
         assert!(args.iter().any(|a| a == "__entitlements"), "{args:?}");
         assert!(args.iter().any(|a| a == "__ents_der"), "{args:?}");
         let xml = out.path().join("Keychain.entitlements");
@@ -251,16 +262,13 @@ component App:
     assert!(!hosts.native_views);
     assert!(!own.packages.views);
     assert!(own.packages.calls);
-    assert!(needs_simulator_keychain_entitlements(
-        true,
-        &own.packages,
-        false
-    ));
-
     let packed = super::native_views::local::ios(&plan, root).unwrap();
     assert!(!packed.views);
     assert!(packed.calls);
-    assert!(needs_simulator_keychain_entitlements(true, &packed, false));
+    assert_eq!(
+        requirements(&packed, false),
+        requirements(&own.packages, false)
+    );
 
     if !Path::new("/usr/bin/derq").exists() {
         eprintln!("skipped: /usr/bin/derq not present on this host");
@@ -275,15 +283,8 @@ component App:
         let xml = out.path().join("Keychain.entitlements");
         let der = out.path().join("Keychain.entitlements.der");
         let mut args = Vec::new();
-        let entitlements = entitle_simulator_app_modules(
-            &mut args,
-            &bundle,
-            "dev.exact.vault",
-            true,
-            packages,
-            false,
-        )
-        .unwrap();
+        let entitlements =
+            entitle_simulator(&mut args, &bundle, true, &requirements(packages, false)).unwrap();
         assert!(args.iter().any(|a| a == "__entitlements"), "{args:?}");
         assert!(args.iter().any(|a| a == "__ents_der"), "{args:?}");
         assert!(xml.is_file());
@@ -300,15 +301,8 @@ component App:
     let der = out.path().join("Keychain.entitlements.der");
     {
         let mut args = Vec::new();
-        let _guard = entitle_simulator_app_modules(
-            &mut args,
-            &bundle,
-            "dev.exact.vault",
-            true,
-            &packed,
-            false,
-        )
-        .unwrap();
+        let _guard =
+            entitle_simulator(&mut args, &bundle, true, &requirements(&packed, false)).unwrap();
         assert!(xml.is_file());
         assert!(der.is_file());
     }
@@ -317,7 +311,7 @@ component App:
 }
 
 #[test]
-fn app_module_entitlements_skip_plain_hello_device_and_account_origin_builds() {
+fn simulator_sections_skip_plain_hello_and_device_builds() {
     let hello_dir = super::root().join("apps/hello");
     let hello_plan = contract::compile_path(&hello_dir.join("app.contract")).unwrap();
     let mut sources = Vec::new();
@@ -349,57 +343,29 @@ fn app_module_entitlements_skip_plain_hello_device_and_account_origin_builds() {
     let out = tempfile::tempdir().unwrap();
     let bundle = out.path().join("Hello.app");
     for packages in [&own.packages, &hello_packed] {
-        assert!(!needs_simulator_keychain_entitlements(
-            true, packages, false
-        ));
         let mut args = Vec::new();
-        let entitlements = entitle_simulator_app_modules(
-            &mut args,
-            &bundle,
-            "com.exact.hello",
-            true,
-            packages,
-            false,
-        )
-        .unwrap();
+        let files =
+            entitle_simulator(&mut args, &bundle, true, &requirements(packages, false)).unwrap();
         assert!(
             args.is_empty(),
             "apps/hello must add 0 entitlement args: {args:?}"
         );
-        entitlements.remove().unwrap();
+        files.remove().unwrap();
     }
-
-    for (simulator, views, calls, has_account_origin) in [
-        (true, false, false, false),
-        (false, true, false, false),
-        (false, false, true, false),
-        (false, true, true, false),
-        (true, true, false, true),
-        (true, false, true, true),
-        (true, true, true, true),
-    ] {
-        let packages = packages_with(views, calls);
-        assert!(!needs_simulator_keychain_entitlements(
-            simulator,
-            &packages,
-            has_account_origin
-        ));
-        let mut args = Vec::new();
-        let entitlements = entitle_simulator_app_modules(
-            &mut args,
-            &bundle,
-            "org.exact.native",
-            simulator,
-            &packages,
-            has_account_origin,
-        )
+    let mut args = Vec::new();
+    let device = Entitlements::new(
+        &Default::default(),
+        "org.exact.native",
+        SdkTarget::Device,
+        true,
+        true,
+        true,
+    );
+    entitle_simulator(&mut args, &bundle, false, &device)
+        .unwrap()
+        .remove()
         .unwrap();
-        assert!(
-            args.is_empty(),
-            "expected no entitlement args for sim={simulator} views={views} calls={calls} acct={has_account_origin}: {args:?}"
-        );
-        entitlements.remove().unwrap();
-    }
+    assert!(args.is_empty());
     assert!(!out.path().join("Keychain.entitlements").exists());
     assert!(!out.path().join("Keychain.entitlements.der").exists());
 }
@@ -923,8 +889,25 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
 }
 
 #[test]
+fn image_constructor_roots_require_a_name_boundary() {
+    const ENTRY: &str = "exact_images_clock_shown_create";
+    for suffix in ["", "_styled_inputs", "_guarded_dialogs", "Extra"] {
+        let nm = format!("T _{ENTRY}{suffix}\n");
+        let roots = crate::selection::image_roots(&nm).unwrap();
+        if suffix == "Extra" {
+            assert!(roots.is_empty());
+        } else {
+            assert_eq!(roots, [ENTRY]);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn symbol_index_ignores_module_prefix_and_catches_real_swift_declarations() {
-    use crate::selection::SymbolIndex;
+    fn parse(nm: &str) -> crate::selection::SymbolIndex<'_> {
+        crate::selection::SymbolIndex::parse(nm).unwrap()
+    }
 
     // App named SceneSliderDemo or EchoEchoSceneSlider with only AppDelegate must not trigger SceneSlider audit.
     let clean_nm = "\
@@ -936,76 +919,63 @@ fn symbol_index_ignores_module_prefix_and_catches_real_swift_declarations() {
 0000000000000060 T _$s11ImageLoader11AppDelegateCN
 0000000000000060 T _$s12revisionWork11AppDelegateCN
 ";
-    let clean = SymbolIndex::parse(clean_nm).unwrap();
+    let clean = parse(clean_nm);
     assert!(!clean.has_root("SceneSlider"));
     assert!(!clean.has_root("ImageLoader"));
     assert!(!clean.has_root("revisionWork"));
     assert!(clean.has_root("AppDelegate"));
-    assert!(crate::selection::image_roots(clean_nm).unwrap().is_empty());
+    assert!(clean.image_roots().is_empty());
 
-    let zero_mod =
-        SymbolIndex::parse("0000000000000120 D _$s04EchoA11SceneSlider11AppDelegateCN\n").unwrap();
+    let zero_mod = parse("0000000000000120 D _$s04EchoA11SceneSlider11AppDelegateCN\n");
     assert!(!zero_mod.has_root("SceneSlider"));
     assert!(zero_mod.has_root("AppDelegate"));
 
     // Swift acronym word rules keep uppercase+lowercase together (`URLDemo` + `Motion` -> `B` = `Motion`,
     // `URLDemo` + `own` -> `B` = `own`), plus `AA` same-as-module nominal and member declarations.
-    let acronym_motion =
-        SymbolIndex::parse("0000000000000120 D _$s13URLDemoMotion0B4PoseVN\n").unwrap();
+    let acronym_motion = parse("0000000000000120 D _$s13URLDemoMotion0B4PoseVN\n");
     assert!(acronym_motion.has_root("MotionPose"));
     assert!(!acronym_motion.has_root("DemoPose"));
-    let acronym_own =
-        SymbolIndex::parse("00000000000001f0 D _$s11URLDemo_own13SceneDelegateC0B3URLSSSgvpWvd\n")
-            .unwrap();
+    let acronym_own = parse("00000000000001f0 D _$s11URLDemo_own13SceneDelegateC0B3URLSSSgvpWvd\n");
     assert!(acronym_own.has_root("ownURL"));
     assert!(!acronym_own.has_root("DemoURL"));
-    let aa_decl = SymbolIndex::parse("0000000000000120 D _$s10MotionPoseAAVN\n").unwrap();
+    let aa_decl = parse("0000000000000120 D _$s10MotionPoseAAVN\n");
     assert!(aa_decl.has_root("MotionPose"));
 
     // Exact module-name members use `AA` after the nominal context (`ownURL.SceneDelegate.ownURL`,
     // `revisionWork.SessionView.revisionWork`) while type metadata does not.
-    let own_url_meta =
-        SymbolIndex::parse("0000000000000120 D _$s6ownURL13SceneDelegateCN\n").unwrap();
+    let own_url_meta = parse("0000000000000120 D _$s6ownURL13SceneDelegateCN\n");
     assert!(!own_url_meta.has_root("ownURL"));
-    let own_url_field =
-        SymbolIndex::parse("00000000000001f0 D _$s6ownURL13SceneDelegateCAASSSgvpWvd\n").unwrap();
+    let own_url_field = parse("00000000000001f0 D _$s6ownURL13SceneDelegateCAASSSgvpWvd\n");
     assert!(own_url_field.has_root("ownURL"));
-    let rev_work_meta =
-        SymbolIndex::parse("0000000000000120 D _$s12revisionWork11SessionViewCN\n").unwrap();
+    let rev_work_meta = parse("0000000000000120 D _$s12revisionWork11SessionViewCN\n");
     assert!(!rev_work_meta.has_root("revisionWork"));
-    let rev_work_field = SymbolIndex::parse(
-        "00000000000001f0 D _$s12revisionWork11SessionViewCAASDySSSays6UInt32VGGvpWvd\n",
-    )
-    .unwrap();
+    let rev_work_field =
+        parse("00000000000001f0 D _$s12revisionWork11SessionViewCAASDySSSays6UInt32VGGvpWvd\n");
     assert!(rev_work_field.has_root("revisionWork"));
 
     // Conformance descriptors, protocol witness tables, function signatures, and argument labels
     // where `AA` qualifies the module or sits under `LabelList` must not emit the module/label as a root.
     let witness_own_url =
-        SymbolIndex::parse("0000000000000120 D _$s6ownURL13SceneTextAreaCAA0D9InputViewAAWP\n")
-            .unwrap();
+        parse("0000000000000120 D _$s6ownURL13SceneTextAreaCAA0D9InputViewAAWP\n");
     assert!(!witness_own_url.has_root("ownURL"));
     assert!(witness_own_url.has_root("SceneTextArea"));
     assert!(witness_own_url.has_root("TextInputView"));
 
     let conformance_slider =
-        SymbolIndex::parse("0000000000000120 D _$s11SceneSlider0A8TextAreaCAA0C9InputViewAAMc\n")
-            .unwrap();
+        parse("0000000000000120 D _$s11SceneSlider0A8TextAreaCAA0C9InputViewAAMc\n");
     assert!(!conformance_slider.has_root("SceneSlider"));
     assert!(conformance_slider.has_root("SceneTextArea"));
     assert!(conformance_slider.has_root("TextInputView"));
 
-    let fn_sig_own_url = SymbolIndex::parse(
+    let fn_sig_own_url = parse(
         "0000000000000120 T _$s6ownURL13shareCommandsyAA17AppleShareDecoderVAA11SessionViewCF\n",
-    )
-    .unwrap();
+    );
     assert!(!fn_sig_own_url.has_root("ownURL"));
     assert!(fn_sig_own_url.has_root("shareCommands"));
     assert!(fn_sig_own_url.has_root("AppleShareDecoder"));
     assert!(fn_sig_own_url.has_root("SessionView"));
 
-    let label_list =
-        SymbolIndex::parse("0000000000000120 T _$s5Notes7perform6ownURLySS_tF\n").unwrap();
+    let label_list = parse("0000000000000120 T _$s5Notes7perform6ownURLySS_tF\n");
     assert!(label_list.has_root("perform"));
     assert!(label_list.has_root("String"));
     assert!(!label_list.has_root("ownURL"));
@@ -1023,7 +993,7 @@ fn symbol_index_ignores_module_prefix_and_catches_real_swift_declarations() {
 0000000000000120 T _exact_host_create
                  U _OBJC_CLASS_$_UIRefreshControl
 ";
-    let seeded = SymbolIndex::parse(seeded_nm).unwrap();
+    let seeded = parse(seeded_nm);
     assert!(seeded.has_root("SceneSlider"));
     assert!(seeded.has_root("MotionPose"));
     assert!(seeded.has_root("revisionWork"));
@@ -1031,23 +1001,8 @@ fn symbol_index_ignores_module_prefix_and_catches_real_swift_declarations() {
     assert!(seeded.has_root("ImageLoader"));
     assert!(seeded.has_c_symbol("exact_host_create"));
     assert!(seeded.has_root("UIRefreshControl"));
-    assert_eq!(
-        crate::selection::image_roots(seeded_nm).unwrap(),
-        ["ImageLoader"]
-    );
+    assert_eq!(seeded.image_roots(), ["ImageLoader"]);
 
-    // Suffixed image constructor C entry points match while non-underscore lookalikes and
-    // Swift modules containing the constructor text do not.
-    assert_eq!(
-        crate::selection::image_roots("T _exact_images_clock_shown_create_styled_inputs\n")
-            .unwrap(),
-        vec!["exact_images_clock_shown_create"]
-    );
-    assert_eq!(
-        crate::selection::image_roots("T _exact_images_clock_shown_create_guarded_dialogs\n")
-            .unwrap(),
-        vec!["exact_images_clock_shown_create"]
-    );
     assert!(crate::selection::image_roots(
         "T _exact_images_clock_shown_createExtra\n0000000000000060 T _$s31exact_images_clock_shown_create11AppDelegateCN\n"
     )
@@ -1055,8 +1010,7 @@ fn symbol_index_ignores_module_prefix_and_catches_real_swift_declarations() {
     .is_empty());
 
     // Release marker audit accepts a module named ownURLDemo and rejects a live ownURL member.
-    let release_own_url_demo =
-        SymbolIndex::parse("0000000000000060 T _$s10ownURLDemo13SceneDelegateCN\n").unwrap();
+    let release_own_url_demo = parse("0000000000000060 T _$s10ownURLDemo13SceneDelegateCN\n");
     let release_expect = || super::publication::MarkerExpectations {
         flavor: "release",
         platform: "device",
@@ -1079,21 +1033,20 @@ fn symbol_index_ignores_module_prefix_and_catches_real_swift_declarations() {
     super::publication::verify_executable_markers(&witness_own_url, b"", release_expect()).unwrap();
     super::publication::verify_executable_markers(&fn_sig_own_url, b"", release_expect()).unwrap();
     let leaked_own_url =
-        SymbolIndex::parse("00000000000001f0 D _$s10ownURLDemo13SceneDelegateC0A3URLSSSgvpWvd\n")
-            .unwrap();
-    assert!(
-        super::publication::verify_executable_markers(&leaked_own_url, b"", release_expect())
-            .unwrap_err()
-            .to_string()
-            .contains("ownURL")
-    );
-    assert!(
-        super::publication::verify_executable_markers(&own_url_field, b"", release_expect())
-            .unwrap_err()
-            .to_string()
-            .contains("ownURL")
-    );
+        parse("00000000000001f0 D _$s10ownURLDemo13SceneDelegateC0A3URLSSSgvpWvd\n");
+    for leaked in [&leaked_own_url, &own_url_field] {
+        assert!(
+            super::publication::verify_executable_markers(leaked, b"", release_expect())
+                .unwrap_err()
+                .to_string()
+                .contains("ownURL")
+        );
+    }
+}
 
+#[cfg(unix)]
+#[test]
+fn demangler_errors_and_short_reads_refuse_the_index() {
     // Demangler failures surface as typed envelopes (never panicking or returning an empty index).
     let mut missing = std::process::Command::new("/bin/sh");
     missing.args([
@@ -1131,6 +1084,52 @@ fn symbol_index_ignores_module_prefix_and_catches_real_swift_declarations() {
     let pipe_err = crate::selection::symbols::run_demangler(&mut early_close, &big_batch)
         .expect_err("early stdin close must fail instead of returning a partial index");
     assert!(pipe_err.to_string().contains("closed stdin"));
+}
+
+#[test]
+fn forma_accent_reaches_the_window_only_for_themed_or_stampable_hosts() {
+    let app = super::root().join("apple/tool/tests/accessibility/tint");
+    let source = app.join("app.contract");
+    let (themed, _) = super::origin::compile(&source, super::origin::Target::Core, |errors| {
+        panic!("{errors:?}")
+    })
+    .unwrap();
+    let plain = contract::compile(&fs::read_to_string(source).unwrap()).unwrap();
+    for (plan, resident, dynamic, accent) in [
+        (&themed, false, false, Some([0xc8102eff, 0xff453aff])),
+        (&plain, false, false, None),
+        (&plain, true, false, None),
+        (&plain, false, true, None),
+    ] {
+        exact_core_link::admit_ios(plan, false).unwrap();
+        let hosts = select_opt_in_hosts(
+            plan,
+            &app,
+            false,
+            resident,
+            dynamic,
+            &mut Vec::new(),
+            &super::core_product::Selected::of(&super::BuildAction::Link),
+        )
+        .unwrap();
+        assert!(hosts.radio_segments);
+        assert_eq!(hosts.app_accent, accent);
+        let expected = resident || dynamic || accent.is_some();
+        let mut links = String::new();
+        hosts.emit(&mut links);
+        for read in [
+            "ExactAccentColor",
+            "window.tintColor =",
+            "selectedSegmentTintColor =",
+            "contrastingForeground(",
+        ] {
+            assert_eq!(
+                links.contains(read),
+                expected,
+                "{read} resident={resident} dynamic={dynamic}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1286,5 +1285,28 @@ fn only_search_inputs_select_the_search_editor() {
             selected && !padded,
             "{ty}"
         );
+    }
+}
+
+#[test]
+fn device_push_entitlement_tracks_the_signing_environment() {
+    for (debug, expected) in [(true, "development"), (false, "production")] {
+        let mut grants = Entitlements::new(
+            &Default::default(),
+            "dev.exact.alerts",
+            SdkTarget::Device,
+            debug,
+            true,
+            false,
+        );
+        assert!(!grants.plist(false).contains("aps-environment"));
+        grants.enable_push(debug);
+        assert_eq!(
+            serde_json::to_value(&grants).unwrap()["aps-environment"],
+            expected
+        );
+        assert!(grants
+            .plist(false)
+            .contains(&format!("<string>{expected}</string>")));
     }
 }

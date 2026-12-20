@@ -1463,7 +1463,7 @@ extension ExactMacAppDelegate {
       func reference(_ tighten: Bool) -> Data {
         let context = CGContext(
           data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
-          bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+          bytesPerRow: 0, space: macWindowRGBSpace(label.window),
           bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
             | CGBitmapInfo.byteOrder32Little.rawValue)!
         context.scaleBy(x: scale, y: scale)

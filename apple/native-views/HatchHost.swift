@@ -11,10 +11,19 @@ final class HatchHost {
     let name: String
     let type: ObjectIdentifier
   }
-  private enum Goal {
+  private enum Goal: Equatable {
     case none
     case refuse(String)
     case bind(String, [String: String], ExactModule.Type)
+    static func == (lhs: Goal, rhs: Goal) -> Bool {
+      switch (lhs, rhs) {
+      case (.none, .none): return true
+      case (.refuse(let a), .refuse(let b)): return a == b
+      case (.bind(let na, let da, let ta), .bind(let nb, let db, let tb)):
+        return na == nb && da == db && ObjectIdentifier(ta) == ObjectIdentifier(tb)
+      default: return false
+      }
+    }
     var key: Key? {
       if case .bind(let name, _, let type) = self {
         return Key(name: name, type: ObjectIdentifier(type))
@@ -42,7 +51,7 @@ final class HatchHost {
     var (retirements, frames) = ([Slot](), [Slot]())
     var savedBlocked: [(slot: Slot, notice: Notice?, retry: Retry?)] = []
     var faceIds: [UInt32] = []
-    var (faceSet, refreshRoots) = (Set<UInt32>(), Set<UInt32>())
+    var (faceSet, forcedFaces, refreshRoots) = (Set<UInt32>(), Set<UInt32>(), Set<UInt32>())
     var fullRefresh = false
   }
 
@@ -126,6 +135,15 @@ final class HatchHost {
         s.retry = nil
         b.retirements.append(s)
       }
+      if b.faceSet.insert(id).inserted { b.faceIds.append(id) }
+    }
+  }
+  func invalidateFace(_ owner: SessionView, _ id: UInt32) {
+    guard !closing, !(collector == nil && needsAppearance), let view = owner.views[id],
+      slots[ObjectIdentifier(view)] != nil
+    else { return }
+    submit(owner) { b in
+      b.forcedFaces.insert(id)
       if b.faceSet.insert(id).inserted { b.faceIds.append(id) }
     }
   }
@@ -256,6 +274,9 @@ final class HatchHost {
       if case .none = next, slots[ObjectIdentifier(view)] == nil { continue }
       let s = slotFor(view, id)
       guard !s.retiring else { continue }
+      if !b.forcedFaces.contains(id), let live = s.live, liveKey(live) == next.key, s.goal == next {
+        continue
+      }
       if s.goal.key != next.key {
         if s.notice?.source !== b.token { s.notice = nil }
         if s.live != nil { push(&ends, s, 1) }
@@ -398,12 +419,12 @@ final class HatchHost {
     let raw = stringBytes {
       exact_snapshot_side_text(snap.raw, SceneTable.hatch.rawValue, UInt64(id), $0)
     }
-    guard let sep = raw.firstIndex(of: "\0"), sep > raw.startIndex,
-      let mod = exactAppHatch(String(raw[..<sep])),
-      let data = try? JSONDecoder().decode(
-        [String: String].self, from: Data(raw[raw.index(after: sep)...].utf8))
-    else { return .none }
+    guard let sep = raw.utf8.firstIndex(of: 0), sep > raw.startIndex else { return .none }
     let name = String(raw[..<sep])
+    guard let mod = exactAppHatch(name),
+      let data = try? JSONSerialization.jsonObject(
+        with: Data(raw[raw.utf8.index(after: sep)...].utf8)) as? [String: String]
+    else { return .none }
     guard mod is ExactHatchProvider.Type else {
       return .refuse(
         "hatch \"\(name)\" requires \(mod) to conform to ExactHatchProvider; add ExactHatchProvider conformance to \(mod)"

@@ -82,13 +82,12 @@ fn every_windowed_list_needs_the_complete_placement_bridge_and_plain_apps_omit_i
 }
 
 #[test]
-fn wall_clock_needs_both_sides_only_when_exact_time_is_read() {
-    for reads in [false, true] {
-        let source = if reads {
-            "component App:\n  resource wall = exactTime()\n  view:\n    text wall.timeZone\n"
-        } else {
-            "component App:\n  view:\n    text \"Hello\"\n"
-        };
+fn launch_facts_need_both_sides_for_time_or_installed_version() {
+    for (reads, source) in [
+        (false, "component App:\n  view:\n    text \"Hello\"\n"),
+        (true, "component App:\n  resource wall = exactTime()\n  view:\n    text wall.timeZone\n"),
+        (true, "type Build = { buildNumber: string }\ncomponent App:\n  resource release = exactDelivery() as shape Build\n  view:\n    text release.buildNumber\n"),
+    ] {
         let plan = contract::compile(source).unwrap();
         for class in [false, true] {
             let classes = class
@@ -165,6 +164,35 @@ fn root_settings_require_both_the_class_and_export_only_for_persisted_slots() {
                 assert_eq!(
                     verify(&plan, false, &classes, &symbol).is_ok(),
                     persist == class && persist == (kind == "T")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn seeded_page_bridge_must_match_the_fields_android_publishes() {
+    for (field, required) in [
+        ("hasFocus: bool", true),
+        ("visibilityState: string", true),
+        ("persisted: bool, restores: number", false),
+        ("platform: string", false),
+    ] {
+        let plan = contract::compile(&format!(
+            "type Page = {{ {field} }}\ncomponent App:\n  resource page = exactPage() as shape Page\n  view:\n    text \"Hello\"\n"
+        ))
+        .unwrap();
+        for class in [false, true] {
+            let dex = class
+                .then(|| "exact.android.PageNative".to_owned())
+                .into_iter()
+                .collect();
+            for kind in ["T", "U"] {
+                let symbol = format!("00000100 {kind} Java_exact_android_PageNative_set");
+                assert_eq!(
+                    verify(&plan, false, &dex, &symbol).is_ok(),
+                    required == class && required == (kind == "T"),
+                    "{field}, class={class}, symbol={kind}"
                 );
             }
         }

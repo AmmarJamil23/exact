@@ -31,11 +31,8 @@ extension SessionView {
   #endif
 
   func take() {
-    #if FIELD
-      // A trait change can synchronously resize the keyboard during apply.
-      // The acknowledgement will take that resize after the field value is current.
-      guard !applyingFieldRevision else { return }
-    #endif
+    // A field's acknowledgement takes a keyboard resize after the edit is current.
+    guard !applyingFieldRevision else { return }
     #if VIEWPORT && DEVELOPMENT
       operationWork["viewport-takes", default: 0] += 1
     #endif
@@ -417,8 +414,10 @@ extension SessionView {
     typealias CapturedPress = Never
   #endif
 
-  func runPosted(shown: Bool = false, activation: Bool = false, completion: ((Bool) -> Void)? = nil)
-  {
+  func runPosted(
+    shown: Bool = false, activation: Bool = false, immediately: Bool = false,
+    completion: ((Bool) -> Void)? = nil
+  ) {
     #if FIELD
       postedRuns += 1
     #endif
@@ -426,7 +425,7 @@ extension SessionView {
       let observeClose = listPostsClose()
     #endif
     let refreshTurn = beginRefreshPostedTurnHook(self)
-    DispatchQueue.main.async { [weak self] in
+    let run = { @MainActor [weak self] in
       guard let self = self, let session = self.session else {
         completion?(false)
         return
@@ -477,6 +476,11 @@ extension SessionView {
       #if DEVELOPMENT
         if self.presentationIsSettled { self.afterPresentation?() }
       #endif
+    }
+    if immediately {
+      run()
+    } else {
+      DispatchQueue.main.async(execute: run)
     }
   }
 }

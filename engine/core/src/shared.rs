@@ -128,7 +128,7 @@ impl<T> Pool<T> {
         }
         let bytes =
             (s.live as usize + s.empty_pages as usize * WIDTH) * core::mem::size_of::<Entry<T>>();
-        if (s.empty_pages == 1 || s.live == 0) && bytes <= RETAINED {
+        if s.empty_pages == 1 && bytes <= RETAINED {
             return false;
         }
         for (p, mask) in s.used.iter_mut().enumerate() {
@@ -219,6 +219,9 @@ impl<T> Handle<T> {
         let storage = self.pool.0.borrow();
         let (count, value) = storage.held(self.slot);
         f(count, value)
+    }
+    pub(crate) fn shared_pool(&self) -> Option<Pool<T>> {
+        (Rc::strong_count(&self.pool.0) > 1).then(|| self.pool.clone())
     }
     pub fn read<R>(&self, f: impl FnOnce(&T) -> R) -> R {
         self.held(|_, value| f(value))

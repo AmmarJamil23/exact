@@ -564,6 +564,9 @@ where
         let (live, unnumbered) = self.evaluate_bindings(&self.drawers, |s, n, g| {
             tracked.push((s, n, g));
         });
+        if tracked.capacity() > 64 && tracked.len().saturating_mul(4) < tracked.capacity() {
+            tracked.shrink_to((tracked.len() * 2).max(16));
+        }
         self.observe.tracked = tracked;
         self.draws.observe(live, now_ms);
         self.wake_ready();
@@ -841,6 +844,9 @@ where
         if self.flight.is_some() {
             return Ok(None);
         }
+        if providers.is_empty() && bindings.is_empty() {
+            return self.publish_display(display, false);
+        }
         if !providers.is_disjoint(&self.drawers) {
             return Err("a canvas surface cannot have both a drawer and a host provider".into());
         }
@@ -879,10 +885,14 @@ where
 
     fn record_scene(&mut self, scene: &Revision) -> Acknowledgement {
         let h = scene.header;
-        self.scene = Some(SceneHead {
+        let head = self.scene.get_or_insert_with(|| SceneHead {
             header: h,
-            roots: scene.children[..h.roots as usize].to_vec(),
+            roots: Vec::new(),
         });
+        head.header = h;
+        head.roots.clear();
+        head.roots
+            .extend_from_slice(&scene.children[..h.roots as usize]);
         Acknowledgement::new(h.session, h.revision, h.generation)
     }
 

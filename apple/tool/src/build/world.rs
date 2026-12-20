@@ -174,15 +174,18 @@ pub(super) fn emit_swift_hooks(
 "#,
     );
     if !contacts.is_empty() {
-        let names = contacts
-            .iter()
-            .map(|name| format!("String(decoding: {:?}, as: UTF8.self)", name.as_bytes()))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let _ = writeln!(
-            out,
-            "      (world as? TwoContactWorldView)?.twoContactInput = [{names}].contains(surface)"
-        );
+        out.push_str("      (world as? TwoContactWorldView)?.twoContactInput = [");
+        for (i, name) in contacts.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            let _ = write!(
+                out,
+                "String(decoding: {:?}, as: UTF8.self)",
+                name.as_bytes()
+            );
+        }
+        out.push_str("].contains(surface)\n");
     }
     out.push_str(
         r#"
@@ -250,24 +253,23 @@ fn table_source_with_shaders(
     shaders: &BTreeMap<String, String>,
     assets: &BTreeMap<String, String>,
 ) -> Result<String> {
-    let mut rows = String::new();
+    let mut out = String::with_capacity(128 + worlds.len() * 96);
+    out.push_str("//! The app's world table, written by the Apple build from its `worlds`.\nexact_apple_world::world_table! {\n");
     for (surface, package) in worlds {
         let krate = crate_name(package).ok_or_else(|| {
             format!("worlds.{surface} names {package}, which is no Rust package name; fix: name the world's Cargo package")
         })?;
-        match (shaders.get(surface), assets.get(surface)) {
-            (Some(s), Some(a)) => rows.push_str(&format!(
-                "    {surface:?} => {krate}::{ENTRY} => include_bytes!({s:?}) => include_bytes!({a:?}),\n"
-            )),
-            (Some(s), None) => rows.push_str(&format!(
-                "    {surface:?} => {krate}::{ENTRY} => include_bytes!({s:?}),\n"
-            )),
-            (None, _) => rows.push_str(&format!("    {surface:?} => {krate}::{ENTRY},\n")),
+        write!(out, "    {surface:?} => {krate}::{ENTRY}").unwrap();
+        if let Some(shader) = shaders.get(surface) {
+            write!(out, " => include_bytes!({shader:?})").unwrap();
+            if let Some(asset) = assets.get(surface) {
+                write!(out, " => include_bytes!({asset:?})").unwrap();
+            }
         }
+        out.push_str(",\n");
     }
-    Ok(format!(
-        "//! The app's world table, written by the Apple build from its `worlds`.\nexact_apple_world::world_table! {{\n{rows}}}\n"
-    ))
+    out.push_str("}\n");
+    Ok(out)
 }
 
 /// Phase 1 (LLP 1225.002 D1/D2, LLP 1226.001 D3): bakes and verifies optional
@@ -760,18 +762,7 @@ pub(super) fn build_archive_with_options(
     }
     // Cargo names the archive it wrote, so no path inside the target directory is assumed.
     let name = TABLE_PACKAGE.replace('-', "_");
-    let archive = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|row| row["reason"] == "compiler-artifact" && row["target"]["name"] == name)
-        .filter_map(|row| {
-            row["filenames"]
-                .as_array()?
-                .iter()
-                .filter_map(|path| path.as_str())
-                .map(PathBuf::from)
-                .find(|path| path.extension().is_some_and(|ext| ext == "a"))
-        })
+    let archive = core_product::archives(&String::from_utf8_lossy(&output.stdout), &name)
         .next()
         .ok_or_else(|| "Cargo did not report the world archive")?;
     let dirs: Vec<_> = world_dirs.into_values().collect();
@@ -876,18 +867,12 @@ fn isolate_by_renaming(
 }
 
 #[cfg(any(not(target_os = "macos"), test))]
-fn renames(names: &BTreeSet<String>) -> impl Iterator<Item = (&str, String)> {
-    names
-        .iter()
-        .filter(|s| !s.starts_with("_exact_world_"))
-        .map(|s| (s.as_str(), format!("{PRIVATE_PREFIX}{s}")))
-}
-
-#[cfg(any(not(target_os = "macos"), test))]
 fn rename_map(names: &BTreeSet<String>) -> String {
-    renames(names)
-        .map(|(from, to)| format!("{from} {to}\n"))
-        .collect()
+    let mut out = String::with_capacity(names.len() * 48);
+    for from in names.iter().filter(|s| !s.starts_with("_exact_world_")) {
+        let _ = writeln!(out, "{from} {PRIVATE_PREFIX}{from}");
+    }
+    out
 }
 
 /// Account for each planned rename exactly. An unknown prefixed name is a leak.
@@ -896,7 +881,11 @@ fn public_exports(
     mut actual: BTreeSet<String>,
     names: &BTreeSet<String>,
 ) -> Result<BTreeSet<String>> {
-    for (name, renamed) in renames(names) {
+    let mut renamed = String::with_capacity(64);
+    for name in names.iter().filter(|s| !s.starts_with("_exact_world_")) {
+        renamed.clear();
+        renamed.push_str(PRIVATE_PREFIX);
+        renamed.push_str(name);
         if !actual.remove(&renamed) {
             return Err(
                 format!("missing renamed world symbol {name}. Check llvm-objcopy output.").into(),

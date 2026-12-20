@@ -265,6 +265,17 @@ fn seeded_native_intl_requires_a_provider_for_formatting_but_allows_probes() {
 }
 
 #[test]
+fn snapshot_resolves_a_nested_directory_before_probing_extensions() {
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join("src/helpers")).unwrap();
+    fs::write(root.join("src/app.ts"), "import './helpers/';").unwrap();
+    let paths = snapshot::watch_hoisted_inputs(&root, "src/app.ts");
+    assert!(paths.contains(&root.join("src/helpers/index.ts")));
+    assert!(!paths.contains(&root.join("src/helpers/.ts")));
+}
+
+#[test]
 fn snapshot_skips_unreferenced_assets_and_unimported_broken_sources() {
     let app = tempfile::tempdir().unwrap();
     fs::write(

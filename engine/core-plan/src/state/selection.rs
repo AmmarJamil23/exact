@@ -1,6 +1,4 @@
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
+use alloc::{boxed::Box, string::String};
 use exact_core::layout_seam::LayoutDriver;
 use exact_plan::{Opcode, Plan};
 

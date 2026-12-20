@@ -365,6 +365,12 @@ impl Revision {
     /// its roots, even when a reorder leaves all node records in place.
     #[doc(hidden)]
     pub fn compared(header: Header, last: &Tables, tables: &Tables) -> Refused<Option<Self>> {
+        if cfg!(exact_text_root) {
+            // Only the frame can change after publishing a literal leaf.
+            return (last.items != tables.items)
+                .then(|| encode_nodes_only(header, &tables.roots, tables.items.iter(), Vec::new()))
+                .transpose();
+        }
         if last == tables {
             return Ok(None);
         }
@@ -385,15 +391,11 @@ impl Revision {
             }
         };
         // Preserve removal order on the wire. Only the membership index needs sorting.
-        let mut wiped: Vec<u32> = rev.removals.iter().map(|r| r.key as u32).collect();
-        if !wiped.is_sorted() {
-            wiped.sort_unstable();
-        }
-        let wiped_runs = sides::collect_runs(&wiped);
+        let wiped_runs = sides::Runs::from_removals(&rev.removals);
         let mut diff = DiffEncode {
             old: &last.sides,
             new: &tables.sides,
-            wiped_runs: &wiped_runs,
+            wiped_runs: wiped_runs.as_slice(),
             revision: &mut rev,
             result: Ok(()),
         };
@@ -422,41 +424,106 @@ fn diff_items_fast<'a>(last: &Tables, tables: &'a Tables) -> Refused<Option<Item
         if prefix == old.len() && prefix == new.len() {
             return Ok(None);
         }
-        if let Some(diff) = local_edits(old, new, prefix) {
-            return Ok(Some(diff));
-        }
         let (rem_old, rem_new) = (&old[prefix..], &new[prefix..]);
         suffix = rem_old.iter().rev().zip(rem_new.iter().rev()).take_while(|(a, b)| a == b).count();
+        if old.len() == new.len() {
+            if let Some(diff) = same_order_field_edits(old, new, prefix, suffix) {
+                return Ok(Some(diff));
+            }
+        }
+        if let Some(diff) = local_edits(old, new, prefix, suffix) {
+            return Ok(Some(diff));
+        }
     }
     diff_items(last, tables, prefix, suffix).map(Some)
+}
+
+/// Fast path for frame/flag updates in place without building full indexes.
+fn same_order_field_edits<'a>(
+    old: &[Item],
+    new: &'a [Item],
+    prefix: usize,
+    suffix: usize,
+) -> Option<ItemDiff<'a>> {
+    let mid_end = old.len() - suffix;
+    let mut upserts = Vec::with_capacity((mid_end - prefix).min(256));
+    let (mut min_id, mut max_id) = (u32::MAX, 0u32);
+    for (before, after) in old[prefix..mid_end].iter().zip(&new[prefix..mid_end]) {
+        if before == after {
+            continue;
+        }
+        if before.node.key() != after.node.key() || before.children != after.children {
+            return None;
+        }
+        let id = after.node.node;
+        min_id = min_id.min(id);
+        max_id = max_id.max(id);
+        upserts.push(after);
+    }
+    // Check the edited ids against one another and against untouched siblings.
+    // For sparse ids prefer the general diff over a bitmap of the whole span.
+    let words = (max_id - min_id) as usize / 64 + 1;
+    let mut stack = [0u64; 64];
+    let mut heap;
+    let bits = if words <= stack.len() {
+        &mut stack[..words]
+    } else if words <= upserts.len() {
+        heap = vec![0; words];
+        &mut heap[..]
+    } else {
+        return None;
+    };
+    for item in &upserts {
+        let off = (item.node.node - min_id) as usize;
+        let bit = 1u64 << (off % 64);
+        let word = &mut bits[off / 64];
+        if *word & bit != 0 {
+            return None;
+        }
+        *word |= bit;
+    }
+    let mut seen = 0;
+    for item in new {
+        let id = item.node.node;
+        if (min_id..=max_id).contains(&id) {
+            let off = (id - min_id) as usize;
+            if bits[off / 64] & (1u64 << (off % 64)) != 0 {
+                seen += 1;
+            }
+        }
+    }
+    (seen == upserts.len()).then_some((upserts, Vec::new()))
 }
 
 /// Avoid both indexes for field edits and a single insertion or deletion in
 /// preorder. A changed edge to a retained child can be a move. Let the indexed
 /// diff find its old and new parents, even if the child's own record is equal.
-fn local_edits<'a>(old: &[Item], new: &'a [Item], prefix: usize) -> Option<ItemDiff<'a>> {
+fn local_edits<'a>(
+    old: &[Item],
+    new: &'a [Item],
+    prefix: usize,
+    suffix: usize,
+) -> Option<ItemDiff<'a>> {
     const LIMIT: usize = 16;
     if old.len().abs_diff(new.len()) > LIMIT {
         return None;
     }
     let (a, b) = (&old[prefix..], &new[prefix..]);
-    let suffix = if a.len() == b.len() {
-        0
-    } else {
-        a.iter().rev().zip(b.iter().rev()).take_while(|(a, b)| a == b).count()
-    };
     let common = a.len().min(b.len()) - suffix;
     let removed = &a[common..a.len() - suffix];
     let inserted = &b[common..b.len() - suffix];
     let extra = if removed.is_empty() { inserted } else { removed };
     let mut ids = [0; LIMIT];
     let mut count = 0;
+    let (mut min_id, mut max_id) = (u32::MAX, 0u32);
     let mut record = |id| {
         if count == LIMIT || ids[..count].contains(&id) {
             return None;
         }
         ids[count] = id;
         count += 1;
+        min_id = min_id.min(id);
+        max_id = max_id.max(id);
         Some(())
     };
     let retained = |id: &u32| !extra.iter().any(|i| i.node.node == *id);
@@ -486,7 +553,15 @@ fn local_edits<'a>(old: &[Item], new: &'a [Item], prefix: usize) -> Option<ItemD
     // The longer walk includes every touched id. An extra occurrence outside
     // the edit needs the same duplicate handling as a whole comparison.
     let longer = if old.len() > new.len() { old } else { new };
-    if longer.iter().filter(|i| ids[..count].contains(&i.node.node)).count() != count {
+    if longer
+        .iter()
+        .filter(|i| {
+            let id = i.node.node;
+            id >= min_id && id <= max_id && ids[..count].contains(&id)
+        })
+        .count()
+        != count
+    {
         return None;
     }
     upserts.extend(inserted);

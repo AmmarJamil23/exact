@@ -7,21 +7,26 @@ pub(super) struct CanvasProduct {
     pub rust_features: String,
     pub drawers: Vec<String>,
     pub fixture: bool,
-    pub images: bool,
-    pub clock: bool,
-    pub field_events: bool,
-    pub secure_field: bool,
-    pub field_change: bool,
-    pub field_submit: bool,
-    pub field_keys: bool,
-    pub hover: bool,
-    pub accessibility_hidden: bool,
-    pub status_announcements: bool,
-    pub authored_inert: bool,
-    pub prompt_fields: bool,
+    pub configuration: Configuration,
 }
 
-impl CanvasProduct {
+#[derive(Clone, Copy, Default)]
+pub(super) struct Configuration {
+    pub(super) images: bool,
+    pub(super) clock: bool,
+    pub(super) field_events: bool,
+    pub(super) secure_field: bool,
+    pub(super) field_change: bool,
+    pub(super) field_submit: bool,
+    pub(super) field_keys: bool,
+    pub(super) hover: bool,
+    pub(super) accessibility_hidden: bool,
+    pub(super) status_announcements: bool,
+    pub(super) authored_inert: bool,
+    pub(super) prompt_fields: bool,
+}
+
+impl Configuration {
     pub(super) fn emit_clock(&self, header: &mut String, swift: &mut String) {
         if self.clock {
             *header += "bool exact_canvas_deadline(void *, double, double *, double *, ExactArmedDeadline **);\n";
@@ -61,25 +66,7 @@ impl CanvasProduct {
         }
         args
     }
-}
 
-#[derive(Clone, Copy)]
-struct Configuration {
-    images: bool,
-    field_events: bool,
-    secure_field: bool,
-    field_change: bool,
-    field_submit: bool,
-    field_keys: bool,
-    hover: bool,
-    accessibility_hidden: bool,
-    status_announcements: bool,
-    authored_inert: bool,
-    prompt_fields: bool,
-    seek_clock: bool,
-}
-
-impl Configuration {
     fn for_plan(plan: &exact_plan::Plan) -> Self {
         use exact_plan::EventKind::{Blur, Change, Focus, Hover};
         let field_handles = |event| crate::selection::field_handles(plan, event);
@@ -109,7 +96,7 @@ impl Configuration {
             status_announcements: crate::selection::status_announcements(plan),
             authored_inert: prebuilt::authored_inert(plan),
             prompt_fields: crate::selection::prompt_fields(plan),
-            seek_clock: crate::selection::clock(plan),
+            clock: crate::selection::clock(plan),
         }
     }
 
@@ -120,7 +107,7 @@ impl Configuration {
             (self.images, "exact_canvas_images"),
             (self.field_events, "exact_canvas_field_events"),
             (self.field_keys, "exact_key_routes"),
-            (self.seek_clock, "exact_canvas_seek"),
+            (self.clock, "exact_canvas_seek"),
         ] {
             if selected {
                 flags.push_str(&format!(",'--cfg','{flag}'"));
@@ -202,18 +189,7 @@ pub(super) fn prepare(
         rust_flags: flags,
         rust_features: features.join(" "),
         drawers,
-        images: configuration.images,
-        clock: configuration.seek_clock,
-        field_events: configuration.field_events,
-        secure_field: configuration.secure_field,
-        field_change: configuration.field_change,
-        field_submit: configuration.field_submit,
-        field_keys: configuration.field_keys,
-        hover: configuration.hover,
-        accessibility_hidden: configuration.accessibility_hidden,
-        status_announcements: configuration.status_announcements,
-        authored_inert: configuration.authored_inert,
-        prompt_fields: configuration.prompt_fields,
+        configuration,
         fixture: contract::Manifest::read(app)?.id == "org.exact.resident-canvas",
     })
 }
@@ -343,12 +319,12 @@ pub fn typecheck_caltrain_canvas_inputs(compiler: &Path) -> Result<()> {
     let (canvas, _) = resident::admit(&plan, &map, &app, &app, Some(compiler))?;
     let kind = ResidentKind::for_plan(&plan.encode(), !canvas.drawers.is_empty())?;
     let configuration = Configuration::for_plan(&plan);
-    if !kind.draws() || !configuration.seek_clock {
+    if !kind.draws() || !configuration.clock {
         return Err("Caltrain type-check requires its Canvas field and deadline selection".into());
     }
     let (manifest, _) = write_shim(&app, compiler, Host::Resident(kind), canvas.has_undrawn)?;
     let clockless = Configuration {
-        seek_clock: false,
+        clock: false,
         ..configuration
     };
     let mut failures = Vec::new();

@@ -7,23 +7,13 @@
 #![cfg_attr(exact_core_no_std, no_std)]
 #![forbid(unsafe_code)]
 extern crate alloc;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-pub(crate) mod no_std_prelude {
-    pub use alloc::{
-        borrow::ToOwned,
-        boxed::Box,
-        format,
-        string::{String, ToString},
-        vec,
-        vec::Vec,
-    };
-}
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
 };
 use core::cell::{Cell, RefCell};
+use exact_core::layout_seam::driver::{ViewRegions, ViewReport};
 use exact_core::{
     layout_seam::{
         font_size, Constraints, DriverStats, LayoutDelta, LayoutDriver, LayoutFlush,
@@ -34,9 +24,6 @@ use exact_core::{
 };
 use exact_layout::no_std_collections::HashMap;
 use exact_layout::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use no_std_prelude::*;
 
 mod convert;
 mod drivers;
@@ -67,6 +54,14 @@ use text_edit::{DriverText, TextEdit};
 pub use text_root::driver_text_root;
 use undo::{DriverUndo, UndoLog};
 
+fn set_member(set: &mut BTreeSet<SlotId>, slot: SlotId, present: bool) -> bool {
+    if present {
+        set.insert(slot)
+    } else {
+        set.remove(&slot)
+    }
+}
+
 fn captions_children(kind: LayoutKind) -> bool {
     matches!(
         kind,
@@ -86,7 +81,7 @@ fn slot_key(slot: SlotId) -> NodeKey {
 }
 
 // A repeated row can evict its first style before the next row starts.
-// Search up to `TURN_STYLES` during a turn, then keep only the newest eight.
+// Keep a small group of styles between turns.
 const KEPT_STYLES: usize = 8;
 const TURN_STYLES: usize = 48;
 
@@ -155,7 +150,8 @@ pub struct CoreLayoutDriver {
     text_edit: Option<TextEdit>,
     meta_saved: NodeMarks,
     text_saved: NodeMarks,
-    /// The styles of the boxes most recently styled, most recent last.
+    dirty_seen: NodeMarks,
+    /// The last eight entries survive commit. Hits in that group keep their order.
     styled: Vec<(LayoutKind, Rc<ComputedStyle>, Rc<BoxStyle>)>,
     /// Those styles as the turn found them, once it first changed them: a style the
     /// turn converted may name a calculation its rollback takes back.
@@ -164,14 +160,10 @@ pub struct CoreLayoutDriver {
     default_viewport: Option<Rc<BoxStyle>>,
     /// Host-reported natural sizes of replaced image boxes, in points.
     intrinsic: BTreeMap<SlotId, (f32, f32)>,
-    /// Those natural sizes as the turn found them, once it first changed them.
-    intrinsic_before: Option<BTreeMap<SlotId, (f32, f32)>>,
     /// Measurement candidates for live times and fallback titles for native pop-ups.
     reservations: BTreeMap<SlotId, Rc<str>>,
-    reservations_before: Option<BTreeMap<SlotId, Rc<str>>>,
     /// Optional multi-run styled spans attached to Tier-1 text leaves (LLP 1186.005 D1).
     text_runs: BTreeMap<SlotId, Rc<[OwnedTextRun]>>,
-    text_runs_before: Option<BTreeMap<SlotId, Rc<[OwnedTextRun]>>>,
     /// The document root viewport, mirrored into out-of-flow modal dialog blocks.
     viewport_space: Constraints,
     viewport_space_before: Option<Constraints>,
@@ -180,7 +172,6 @@ pub struct CoreLayoutDriver {
     env: Option<Box<exact_core::layout_seam::LayoutEnv>>,
     env_before: Option<Option<Box<exact_core::layout_seam::LayoutEnv>>>,
     covered: BTreeSet<SlotId>,
-    covered_before: Option<BTreeSet<SlotId>>,
     math: Option<Box<math::BoxMath>>,
     math_slot: Option<(SlotId, bool)>,
     observations: Option<Rc<observations::Observations>>,
@@ -194,7 +185,6 @@ pub struct CoreLayoutDriver {
     /// Button owners whose caption subtree or style changed and need one coalesced leaf rebuild
     /// inside `flush_at` after `TextSource` is installed.
     dirty_buttons: BTreeSet<SlotId>,
-    dirty_buttons_before: Option<BTreeSet<SlotId>>,
     /// An unmount some of whose box's children are still to be made roots.
     unmounting: Option<unmount::Unmounting>,
     columns: Option<templates::Columns>,
@@ -254,6 +244,7 @@ impl CoreLayoutDriver {
         }
         self.meta_saved.reclaim(arena);
         self.text_saved.reclaim(arena);
+        self.dirty_seen.reclaim(arena);
         if let Some(edit) = self.text_edit.take() {
             edit.retire(arena);
         }
@@ -277,28 +268,22 @@ impl CoreLayoutDriver {
                 drop(item);
             }
         }
-        self.txn_active = false;
         self.styled
             .drain(..self.styled.len().saturating_sub(KEPT_STYLES));
         if self.styled.capacity() > KEPT_STYLES * 2 {
             self.styled.shrink_to(KEPT_STYLES);
         }
+        if self.roots.capacity() > 64 && self.roots.len() * 4 <= self.roots.capacity() {
+            self.roots.shrink_to(self.roots.len().max(16));
+        }
         self.observations_before = None;
         self.styled_before = None;
-        self.intrinsic_before = None;
-        self.reservations_before = None;
-        self.text_runs_before = None;
         self.viewport_space_before = None;
         self.safe_area_before = None;
         self.env_before = None;
-        self.covered_before = None;
         self.tables_before = None;
-        self.dirty_buttons_before = None;
         self.commit_math();
-        self.meta_saved.reclaim(self.job.arena());
-        self.text_saved.reclaim(self.job.arena());
-        self.undo.settle();
-        self.poll_releases();
+        self.finish_turn();
         true
     }
 
@@ -317,12 +302,12 @@ impl CoreLayoutDriver {
                 self.undo_one(item);
             }
         }
-        self.txn_active = false;
         self.observations = self.observations_before.take();
-        self.meta_saved.reclaim(self.job.arena());
-        self.text_saved.reclaim(self.job.arena());
         // A leaf the turn replaced is put back: nothing is to be published again.
         self.releafed.clear();
+        if self.releafed.capacity() > 256 {
+            self.releafed.shrink_to(64);
+        }
         macro_rules! restore {
             ($($field:ident <- $before:ident),* $(,)?) => {
                 $(if let Some(prev) = self.$before.take() { self.$field = prev; })*
@@ -330,19 +315,13 @@ impl CoreLayoutDriver {
         }
         restore!(
             styled <- styled_before,
-            intrinsic <- intrinsic_before,
-            reservations <- reservations_before,
-            text_runs <- text_runs_before,
             viewport_space <- viewport_space_before,
             safe_area <- safe_area_before,
             env <- env_before,
-            covered <- covered_before,
             tables <- tables_before,
-            dirty_buttons <- dirty_buttons_before,
         );
         self.rollback_math();
-        self.undo.settle();
-        self.poll_releases();
+        self.finish_turn();
         self.rollback_count.take().map(|n| n as u64)
     }
 
@@ -407,25 +386,26 @@ impl CoreLayoutDriver {
                 self.roots.insert(at.min(self.roots.len()), slot);
             }
             DriverUndo::RootRemoved { .. } => {}
-            DriverUndo::AbsAdded(slot) => {
-                self.abs_nodes.remove(&slot);
-            }
-            DriverUndo::AbsRemoved(slot) => {
-                self.abs_nodes.insert(slot);
+            DriverUndo::Absolute(slot, was) => {
+                set_member(&mut self.abs_nodes, slot, was);
             }
             DriverUndo::MathReader(slot, present) => {
-                let nodes = &mut self.math.as_mut().unwrap().nodes;
-                if present {
-                    nodes.insert(slot);
-                } else {
-                    nodes.remove(&slot);
-                }
+                set_member(&mut self.math.as_mut().unwrap().nodes, slot, present);
             }
             DriverUndo::InlineLines(slot, old) => {
                 restore(&mut self.inline.as_mut().unwrap().lines, slot, old);
             }
             DriverUndo::RunChildren(slot, old) => {
                 restore(&mut self.inline.as_mut().unwrap().run_children, slot, old);
+            }
+            DriverUndo::Intrinsic(slot, old) => restore(&mut self.intrinsic, slot, old),
+            DriverUndo::Reservation(slot, old) => restore(&mut self.reservations, slot, old),
+            DriverUndo::TextRuns(slot, old) => restore(&mut self.text_runs, slot, old),
+            DriverUndo::Covered(slot, was) => {
+                set_member(&mut self.covered, slot, was);
+            }
+            DriverUndo::DirtyButton(slot, was) => {
+                set_member(&mut self.dirty_buttons, slot, was);
             }
             DriverUndo::Keyed(key) => {
                 self.key_to_slot.remove(&key);
@@ -471,15 +451,13 @@ impl CoreLayoutDriver {
             text_edit: None,
             meta_saved: NodeMarks::default(),
             text_saved: NodeMarks::default(),
+            dirty_seen: NodeMarks::default(),
             styled: Vec::new(),
             styled_before: None,
             default_viewport: None,
             intrinsic: BTreeMap::new(),
-            intrinsic_before: None,
             reservations: BTreeMap::new(),
-            reservations_before: None,
             text_runs: BTreeMap::new(),
-            text_runs_before: None,
             viewport_space: Constraints::default(),
             viewport_space_before: None,
             safe_area: [0; 4],
@@ -487,7 +465,6 @@ impl CoreLayoutDriver {
             env: None,
             env_before: None,
             covered: BTreeSet::new(),
-            covered_before: None,
             math: None,
             math_slot: None,
             observations: None,
@@ -497,7 +474,6 @@ impl CoreLayoutDriver {
             terminal_tables: false,
             native_button_sizing: false,
             dirty_buttons: BTreeSet::new(),
-            dirty_buttons_before: None,
             unmounting: None,
             columns: None,
             typography: None,
@@ -526,10 +502,9 @@ impl CoreLayoutDriver {
         let Some(button) = self.owning_button_slot(slot) else {
             return;
         };
-        if self.txn_active && self.dirty_buttons_before.is_none() {
-            self.dirty_buttons_before = Some(self.dirty_buttons.clone());
+        if self.dirty_buttons.insert(button) && self.txn_active {
+            self.undo.push(DriverUndo::DirtyButton(button, false));
         }
-        self.dirty_buttons.insert(button);
     }
 
     fn collect_button_caption(
@@ -679,20 +654,23 @@ impl CoreLayoutDriver {
     }
 
     fn set_abs(&mut self, slot: SlotId, is_abs: bool) {
-        if !is_abs && self.abs_nodes.is_empty() {
-            return;
+        if set_member(&mut self.abs_nodes, slot, is_abs) && self.txn_active {
+            self.undo.push(DriverUndo::Absolute(slot, !is_abs));
         }
-        let changed = if is_abs {
-            self.abs_nodes.insert(slot)
-        } else {
-            self.abs_nodes.remove(&slot)
-        };
-        if changed && self.txn_active {
-            self.undo.push(if is_abs {
-                DriverUndo::AbsAdded(slot)
-            } else {
-                DriverUndo::AbsRemoved(slot)
-            });
+    }
+
+    fn finish_turn(&mut self) {
+        self.txn_active = false;
+        self.meta_saved.reclaim(self.job.arena());
+        self.text_saved.reclaim(self.job.arena());
+        self.undo.settle();
+        self.poll_releases();
+        if let Some(buttons) = &self.buttons {
+            let mut map = buttons.borrow_mut();
+            if map.capacity() > 64 && map.len() * 4 <= map.capacity() {
+                let target = map.len().max(32);
+                map.shrink_to(target);
+            }
         }
     }
 
@@ -794,19 +772,19 @@ impl CoreLayoutDriver {
                 && computed.font_size == style.font_size
                 && **computed == *style
         };
-        if let Some(at) = self.styled.iter().rposition(same) {
-            if at + 1 < self.styled.len() {
-                if self.txn_active && self.styled_before.is_none() {
-                    self.styled_before = Some(self.styled.clone());
-                }
-                self.styled[at..].rotate_left(1);
-            }
+        let hit = self.styled.iter().rposition(same);
+        if let Some(at) = hit.filter(|&at| self.styled.len() - at <= KEPT_STYLES) {
+            let (_, computed, solved) = &self.styled[at];
+            return Ok((computed.clone(), solved.clone()));
+        }
+        if self.txn_active && self.styled_before.is_none() {
+            self.styled_before = Some(self.styled.clone());
+        }
+        if let Some(at) = hit {
+            self.styled[at..].rotate_left(1);
         } else {
             let mut solved = self.box_style(kind, style)?;
             solved.overflow = Overflow::computed_pair(solved.overflow);
-            if self.txn_active && self.styled_before.is_none() {
-                self.styled_before = Some(self.styled.clone());
-            }
             if self.styled.len() == TURN_STYLES {
                 self.styled.remove(0);
             }
@@ -1050,9 +1028,7 @@ impl LayoutDriver for CoreLayoutDriver {
         if self.table_place_before(id, parent, before) {
             return Ok(());
         }
-        let Some(parent_key) = self.key_of(parent) else {
-            return Err(CoreFault::StaleSlot);
-        };
+        let parent_key = self.key_of(parent).ok_or(CoreFault::StaleSlot)?;
         let children = self.job.tree().children(parent_key);
         let index = |key| {
             self.job
@@ -1067,11 +1043,7 @@ impl LayoutDriver for CoreLayoutDriver {
             Some(b) => {
                 let b_key = self.key_of(b).ok_or(CoreFault::StaleBase)?;
                 let b_idx = index(b_key)?;
-                if b_idx > old_idx {
-                    b_idx - 1
-                } else {
-                    b_idx
-                }
+                b_idx - usize::from(b_idx > old_idx)
             }
         };
         if post_removal_idx != old_idx {
@@ -1125,7 +1097,9 @@ impl LayoutDriver for CoreLayoutDriver {
         }
         if redisplayed && self.buttons.is_some() {
             // A button box is sized by a rule its parent's display selects.
-            for child in self.job.tree().children(key).to_vec() {
+            let child_count = self.job.tree().children(key).len();
+            for idx in 0..child_count {
+                let child = self.job.tree().children(key)[idx];
                 let slot = self.key_to_slot.find(&child);
                 let button = slot.and_then(|slot| self.nodes.find(&slot_key(*slot)));
                 if button.is_some_and(|meta| meta.kind == LayoutKind::ButtonBox) {
@@ -1314,13 +1288,11 @@ impl LayoutDriver for CoreLayoutDriver {
     ) {
         self.record_owner(id, owner, container)
     }
-    fn view_regions(
-        &self,
-    ) -> Option<&BTreeMap<SlotId, exact_core::layout_seam::driver::ViewRegions>> {
+    fn view_regions(&self) -> Option<&BTreeMap<SlotId, ViewRegions>> {
         Some(&self.observations.as_ref()?.views)
     }
-    fn set_view_regions(&mut self, id: SlotId, generation: u32, bands: Option<[[i32; 4]; 4]>) {
-        self.record_view_regions(id, generation, bands)
+    fn set_view_regions(&mut self, id: SlotId, report: ViewReport) {
+        self.record_view_regions(id, report)
     }
 
     fn set_covered(&mut self, id: SlotId, covered: bool) -> Result<(), CoreFault> {

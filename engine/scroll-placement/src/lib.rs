@@ -62,15 +62,6 @@ pub struct Geometry {
     pub end_measured: bool,
 }
 
-impl Geometry {
-    fn moved(&self, other: &Self) -> bool {
-        self.count != other.count
-            || self.extent != other.extent
-            || self.viewport != other.viewport
-            || self.insets != other.insets
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Turn {
     pub geometry: Geometry,
@@ -145,60 +136,58 @@ impl Ack {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Run {
-    total: f64,
-    applied: f64,
-    /// The host position when the run began: a reader who leaves it by more
-    /// than a viewport has left the anchor's window.
-    from: Option<f64>,
-}
+const F_LIVE: u16 = 1 << 0;
+const F_TOUCHED: u16 = 1 << 1;
+const F_OPENED: u16 = 1 << 2;
+const F_PINNED: u16 = 1 << 3;
+const F_END_WANTED: u16 = 1 << 4;
+const F_RETIRED: u16 = 1 << 5;
+const F_HAS_GEOM: u16 = 1 << 6;
+const F_END_MEASURED: u16 = 1 << 7;
+const F_HAS_POS: u16 = 1 << 8;
+const F_HAS_RUN: u16 = 1 << 9;
+const F_PENDING_END: u16 = 1 << 10;
+const F_PENDING_DELTA: u16 = 1 << 11;
 
 #[derive(Clone, Debug)]
 pub struct Planner {
-    policy: Policy,
     /// Points per physical pixel: the tolerance of the measured end.
     pixel: f64,
-    sequence: u32,
-    epoch: u32,
-    live: bool,
-    /// A gesture began and no report has settled it yet.
-    touched: bool,
-    opened: bool,
-    pinned: bool,
-    /// End placement waits for a gesture to rest or for the end window's
-    /// measured extent.
-    end_wanted: bool,
-    geometry: Option<Geometry>,
-    position: Option<(f64, f64)>,
-    run: Option<Run>,
-    /// Last issued run identity. Zero means no correction has been issued.
-    run_id: u32,
-    pending: Option<Request>,
-    /// The newest sequence the host answered: an older answer is stale.
-    answered: u32,
-    retired: bool,
+    geom_count: usize,
+    /// `[extent, viewport, insets[0], insets[1]]`.
+    geom: [f64; 4],
+    /// `[offset, maximum]`.
+    pos: [f64; 2],
+    /// `[total, applied, from]` (`from` is `NaN` when no offset was observed).
+    run: [f64; 3],
+    /// `(sequence, answered, run_id)`.
+    seq: (u32, u32, u32),
+    /// `(epoch, pending_epoch)`.
+    epochs: (u32, u32),
+    flags: u16,
+    policy: Policy,
 }
 
 impl Planner {
+    fn has(&self, bit: u16) -> bool {
+        self.flags & bit != 0
+    }
+
+    fn set(&mut self, bit: u16, on: bool) {
+        self.flags = (self.flags & !bit) | (bit & u16::from(on).wrapping_neg());
+    }
+
     pub fn new(policy: Policy, pixel: f64) -> Self {
         Self {
-            policy,
             pixel,
-            sequence: 0,
-            epoch: 0,
-            live: false,
-            touched: false,
-            opened: false,
-            pinned: false,
-            end_wanted: false,
-            geometry: None,
-            position: None,
-            run: None,
-            run_id: 0,
-            pending: None,
-            answered: 0,
-            retired: false,
+            geom_count: 0,
+            geom: [0.; 4],
+            pos: [0.; 2],
+            run: [0.; 3],
+            seq: (0, 0, 0),
+            epochs: (0, 0),
+            flags: 0,
+            policy,
         }
     }
 
@@ -206,8 +195,9 @@ impl Planner {
     /// sequences and the host's applied totals until their answers arrive.
     pub fn set_follow_end(&mut self, enabled: bool, gap: Option<f64>) {
         self.policy.follow_end = enabled;
-        self.pinned = enabled && gap.is_some_and(|d| d <= self.pixel + 1e-6);
-        self.end_wanted &= self.pinned;
+        let pinned = enabled && gap.is_some_and(|d| d <= self.pixel + 1e-6);
+        self.set(F_PINNED, pinned);
+        self.set(F_END_WANTED, self.has(F_END_WANTED) && pinned);
     }
 
     /// The host's points per physical pixel.
@@ -217,139 +207,151 @@ impl Planner {
 
     /// The row to publish, until the host acknowledges it.
     pub fn pending(&self) -> Option<Request> {
-        self.pending
+        let payload = match self.flags & (F_PENDING_END | F_PENDING_DELTA) {
+            F_PENDING_END => Payload::End,
+            F_PENDING_DELTA => Payload::Delta {
+                run: self.seq.2,
+                total: self.run[0],
+            },
+            _ => return None,
+        };
+        Some(Request {
+            sequence: self.seq.0,
+            input_epoch: self.epochs.1,
+            payload,
+        })
     }
 
     pub fn pinned(&self) -> bool {
-        self.pinned
+        self.has(F_PINNED)
     }
 
     /// The gesture moving the list or still waiting for its settled report.
     pub fn gesture_epoch(&self) -> Option<u32> {
-        (self.live || self.touched).then_some(self.epoch)
+        self.has(F_LIVE | F_TOUCHED).then_some(self.epochs.0)
     }
 
     /// An epoch notice can begin a newer gesture or settle the current one. Each issued
     /// sequence advances the applied total at most once.
-    #[inline]
     pub fn accepts(&self, ack: &Ack) -> bool {
-        !self.retired
-            && ((ack.sequence == 0 && ack.epoch >= self.epoch)
-                || (self.answered < ack.sequence && ack.sequence <= self.sequence))
+        !self.has(F_RETIRED)
+            && ((ack.sequence == 0 && ack.epoch >= self.epochs.0)
+                || (self.seq.1 < ack.sequence && ack.sequence <= self.seq.0))
     }
 
     /// Whether core should choose the list's window from its end.
-    #[inline]
     pub fn from_end(&self) -> bool {
-        !self.retired
-            && (self.pinned
-                || self.end_wanted
-                || self.policy.start == Start::End && (!self.opened || self.pending_end()))
+        !self.has(F_RETIRED)
+            && (self.has(F_PINNED | F_END_WANTED)
+                || (self.policy.start == Start::End
+                    && (!self.has(F_OPENED) || self.has(F_PENDING_END))))
     }
 
     /// The displacement published to the host and not yet applied there.
-    #[inline]
     pub fn unapplied(&self) -> f64 {
-        self.run.map_or(0., |run| run.total - run.applied)
+        self.has(F_HAS_RUN)
+            .then(|| self.run[0] - self.run[1])
+            .unwrap_or(0.)
     }
 
     /// A host offset in core's frame, which already holds every published
     /// displacement.
-    #[inline]
     pub fn observed(&self, host_offset: f64) -> f64 {
         host_offset + self.unapplied()
     }
 
+    #[inline]
     pub fn turn(&mut self, turn: Turn) -> Option<Request> {
-        if self.retired {
+        if self.has(F_RETIRED) {
             return None;
         }
-        let geometry = turn.geometry;
-        let previous = self.geometry.replace(geometry);
+        let g = turn.geometry;
+        let next = [g.extent, g.viewport, g.insets[0], g.insets[1]];
+        let moved = !self.has(F_HAS_GEOM) || self.geom_count != g.count || self.geom != next;
+        (self.geom_count, self.geom) = (g.count, next);
+        self.flags |= F_HAS_GEOM;
+        self.set(F_END_MEASURED, g.end_measured);
         if turn.reveal {
-            self.supersede();
-            self.opened = true;
-            self.pinned = false;
+            self.flags = (self.flags | F_OPENED)
+                & !(F_PINNED | F_PENDING_END | F_PENDING_DELTA | F_HAS_RUN | F_END_WANTED);
             return None;
         }
         // A measured page that fits, even an empty one, needs no report to pin the end.
-        let fits = geometry.end_measured && geometry.extent <= geometry.viewport + self.pixel;
-        self.pinned |= self.policy.follow_end && fits;
-        if !self.opened {
+        if self.policy.follow_end && g.end_measured && g.extent <= g.viewport + self.pixel {
+            self.flags |= F_PINNED;
+        }
+        if !self.has(F_OPENED) {
             let end = self.policy.start == Start::End;
-            if geometry.count == 0 || (end && !geometry.end_measured) {
+            if g.count == 0 || (end && !g.end_measured) {
                 return None;
             }
-            self.opened = true;
-            self.pinned |= self.policy.follow_end && end;
-            self.end_wanted = end || self.pinned;
+            self.flags |= F_OPENED | ((self.policy.follow_end && end) as u16 * F_PINNED);
+            self.set(F_END_WANTED, end || self.has(F_PINNED));
             return self.publish_end(false);
         }
         if self.from_end() {
-            self.end_wanted = self.end_wanted || previous.is_none_or(|p| p.moved(&geometry));
+            self.flags |= (moved as u16) * F_END_WANTED;
             return self.publish_end(false);
         }
         if turn.displacement == 0. {
             return None;
         }
-        let run = self.run.get_or_insert_with(|| {
-            self.run_id = self.run_id.wrapping_add(1).max(1);
-            Run {
-                total: 0.,
-                applied: 0.,
-                from: self.position.map(|(offset, _)| offset),
-            }
-        });
-        run.total += turn.displacement;
-        let (run, total) = (self.run_id, run.total);
-        Some(self.issue(Payload::Delta { run, total }))
+        if !self.has(F_HAS_RUN) {
+            self.seq.2 = self.seq.2.wrapping_add(1).max(1);
+            let from = self
+                .has(F_HAS_POS)
+                .then_some(self.pos[0])
+                .unwrap_or(f64::NAN);
+            self.run = [0., 0., from];
+            self.flags |= F_HAS_RUN;
+        }
+        self.run[0] += turn.displacement;
+        Some(self.issue(Payload::Delta {
+            run: self.seq.2,
+            total: self.run[0],
+        }))
     }
 
+    #[inline]
     pub fn report(&mut self, report: Report) -> Option<Request> {
-        if self.retired {
+        if self.has(F_RETIRED) {
             return None;
         }
         // Within a physical pixel of the end, allowing for its rounding in points.
         let near = report.maximum - report.offset <= self.pixel + 1e-6;
-        let previous = self.position.replace((report.offset, report.maximum));
-        self.epoch = self.epoch.max(report.epoch);
-        self.live = report.live;
-        self.touched &= report.live;
+        let had_pos = self.has(F_HAS_POS);
+        let prev = self.pos;
+        self.pos = [report.offset, report.maximum];
+        self.flags |= F_HAS_POS;
+        self.epochs.0 = self.epochs.0.max(report.epoch);
+        self.set(F_LIVE, report.live);
+        self.set(F_TOUCHED, self.has(F_TOUCHED) && report.live);
         match report.origin {
             Origin::User => {
                 // A reader who moved away from the end leaves it; one whose rows
                 // grew under a still finger keeps it.
-                let moved =
-                    previous.is_none_or(|(offset, _)| (report.offset - offset).abs() > 1e-6);
-                if near || moved {
-                    self.pinned = self.policy.follow_end && near;
+                if near || !had_pos || (report.offset - prev[0]).abs() > 1e-6 {
+                    self.set(F_PINNED, self.policy.follow_end && near);
+                }
+                let viewport = self.has(F_HAS_GEOM).then_some(self.geom[1]).unwrap_or(0.);
+                if !report.live
+                    && self.has(F_HAS_RUN)
+                    && (report.offset - self.run[2]).abs() > viewport
+                {
+                    // The deferred anchor left the window with the reader.
+                    self.flags &= !(F_HAS_RUN | F_PENDING_DELTA);
                 }
             }
-            Origin::Directed => self.pinned = self.policy.follow_end && near,
+            Origin::Directed => self.set(F_PINNED, self.policy.follow_end && near),
             Origin::Placement => {}
-            Origin::Layout => {
-                let changed = previous.is_some_and(|(_, maximum)| maximum != report.maximum);
-                self.end_wanted |= self.pinned && changed;
+            Origin::Layout if had_pos && prev[1] != report.maximum && self.has(F_PINNED) => {
+                self.flags |= F_END_WANTED;
             }
+            Origin::Layout => {}
         }
-        if report.origin == Origin::User && !report.live {
-            let viewport = self.geometry.map_or(0., |g| g.viewport);
-            if self
-                .run
-                .and_then(|run| run.from)
-                .is_some_and(|from| (report.offset - from).abs() > viewport)
-            {
-                // The deferred anchor left the window with the reader.
-                self.run = None;
-                self.pending.take_if(|row| row.payload != Payload::End);
-            }
-        }
-        if !self.pinned && matches!(report.origin, Origin::User | Origin::Directed) {
+        if !self.has(F_PINNED) && matches!(report.origin, Origin::User | Origin::Directed) {
             // The reader left the end: an initial or deferred end request lapses.
-            self.end_wanted = false;
-            if self.pending_end() {
-                self.pending = None;
-            }
+            self.flags &= !(F_END_WANTED | F_PENDING_END);
         }
         self.publish_end(false)
     }
@@ -358,37 +360,44 @@ impl Planner {
     /// answer still records what the host applied for its run, and one older
     /// than an answer already recorded changes nothing. Sequence 0 reports the
     /// input epoch: a newer one begins a gesture, the same one ends it.
+    #[inline]
     pub fn acknowledge(&mut self, ack: Ack) -> Option<Request> {
         if !self.accepts(&ack) {
             return None;
         }
         if ack.sequence == 0 {
-            self.live = ack.epoch > self.epoch;
-            self.touched |= self.live;
-            self.epoch = ack.epoch;
+            let live = ack.epoch > self.epochs.0;
+            self.set(F_LIVE, live);
+            self.flags |= (live as u16) * F_TOUCHED;
+            self.epochs.0 = ack.epoch;
             return self.publish_end(false);
         }
-        self.epoch = self.epoch.max(ack.epoch);
-        self.answered = ack.sequence;
-        let revealed = ack.supersedes_end(self.pending);
+        self.epochs.0 = self.epochs.0.max(ack.epoch);
+        self.seq.1 = ack.sequence;
+        let pending = self.pending();
+        let revealed = ack.supersedes_end(pending);
         if !ack.cancelled || revealed {
             // The answer observed where the reader now is.
-            self.position = Some((ack.offset, self.position.map_or(ack.offset, |p| p.1)));
+            let max = self
+                .has(F_HAS_POS)
+                .then_some(self.pos[1])
+                .unwrap_or(ack.offset);
+            self.pos = [ack.offset, max];
+            self.flags |= F_HAS_POS;
         }
-        if let Some(run) = self.run.as_mut().filter(|_| self.run_id == ack.run) {
-            run.applied = ack.applied;
+        if self.has(F_HAS_RUN) && self.seq.2 == ack.run {
+            self.run[1] = ack.applied;
         }
-        let row = self.pending.take_if(|row| row.sequence == ack.sequence)?;
+        let row = pending.filter(|row| row.sequence == ack.sequence)?;
+        self.flags &= !(F_PENDING_END | F_PENDING_DELTA);
         if let Payload::Delta { run, total } = row.payload {
-            let settled = ack.cancelled || (ack.run == run && ack.applied == total);
-            if settled && self.run_id == run {
-                self.run = None;
+            if (ack.cancelled || (ack.run == run && ack.applied == total)) && self.seq.2 == run {
+                self.flags &= !F_HAS_RUN;
             }
         } else if revealed {
-            self.pinned = false;
-            self.end_wanted = false;
-        } else if ack.cancelled && self.pinned {
-            self.end_wanted = true;
+            self.flags &= !(F_PINNED | F_END_WANTED);
+        } else if ack.cancelled && self.has(F_PINNED) {
+            self.flags |= F_END_WANTED;
             return self.publish_end(false);
         }
         None
@@ -396,42 +405,33 @@ impl Planner {
 
     /// The list unmounted: retire its identity and every outstanding request.
     pub fn retire(&mut self) {
-        self.supersede();
-        self.retired = true;
-    }
-
-    fn pending_end(&self) -> bool {
-        self.pending.is_some_and(|row| row.payload == Payload::End)
-    }
-
-    fn supersede(&mut self) {
-        self.pending = None;
-        self.run = None;
-        self.end_wanted = false;
+        self.flags = (self.flags | F_RETIRED)
+            & !(F_PENDING_END | F_PENDING_DELTA | F_HAS_RUN | F_END_WANTED);
     }
 
     pub fn measured_end_wanted(&self) -> bool {
-        self.end_wanted && self.geometry.is_some_and(|g| g.end_measured)
+        let need = F_END_WANTED | F_HAS_GEOM | F_END_MEASURED;
+        self.flags & need == need
     }
 
     /// A host resolving a reveal can take the measured end early and defer it locally.
     pub fn publish_end(&mut self, allow_live: bool) -> Option<Request> {
-        if (self.live && !allow_live) || !self.measured_end_wanted() {
+        if (self.has(F_LIVE) && !allow_live) || !self.measured_end_wanted() {
             return None;
         }
-        self.end_wanted = false;
-        self.run = None;
+        self.flags &= !(F_END_WANTED | F_HAS_RUN);
         Some(self.issue(Payload::End))
     }
 
     fn issue(&mut self, payload: Payload) -> Request {
-        self.sequence += 1;
-        let row = Request {
-            sequence: self.sequence,
-            input_epoch: self.epoch,
+        self.seq.0 += 1;
+        self.epochs.1 = self.epochs.0;
+        let kind = [F_PENDING_DELTA, F_PENDING_END][matches!(payload, Payload::End) as usize];
+        self.flags = (self.flags & !(F_PENDING_END | F_PENDING_DELTA)) | kind;
+        Request {
+            sequence: self.seq.0,
+            input_epoch: self.epochs.0,
             payload,
-        };
-        self.pending = Some(row);
-        row
+        }
     }
 }

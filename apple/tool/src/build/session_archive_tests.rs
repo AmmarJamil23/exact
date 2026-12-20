@@ -37,8 +37,9 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
         }
     }
     let mut directories = std::collections::BTreeSet::new();
-    for mask in 1..128 {
+    for mask in 1..256 {
         let selected = SessionArchive {
+            bundle_version: mask & 128 != 0,
             development: mask & 64 != 0,
             gestures: mask & 1 != 0,
             ibex_carrier: mask & 2 != 0,
@@ -87,6 +88,10 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
         assert_eq!(flags.contains("exact_grouped_rows"), selected.grouped_rows);
         assert_eq!(flags.contains("exact_key_routes"), selected.key_routes);
         assert_eq!(flags.contains("exact_wall_clock"), selected.wall_clock);
+        assert_eq!(
+            flags.contains("exact_bundle_version"),
+            selected.bundle_version
+        );
         assert_eq!(
             flags.contains("exact_select_control"),
             selected.select_control
@@ -241,5 +246,25 @@ fn delivery_production_is_available_at_bake_and_projects_both_flavors() {
             project(&plan, &plan.resources[0], &facts),
             Some(Value::record(vec![Value::Bool(production)]))
         );
+    }
+}
+
+#[test]
+fn bundle_version_selects_the_reader_in_an_ordinary_development_or_release_app() {
+    let plan = contract::compile(
+        r#"type Delivery = { version: string, buildNumber: string }
+component App:
+  resource d = exactDelivery() as shape Delivery
+  view:
+    text d.version + " (" + d.buildNumber + ")"
+"#,
+    )
+    .unwrap();
+    exact_core_link::admit_ios(&plan, false).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for development in [Some(dir.path()), None] {
+        let archive = SessionArchive::for_plan(&plan, false, development).expect("version reader");
+        let (_, _, args) = archive.recipe("aarch64-apple-ios", "rust-native", "session");
+        assert!(args.iter().any(|arg| arg.contains("exact_bundle_version")));
     }
 }

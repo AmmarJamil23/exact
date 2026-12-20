@@ -94,6 +94,12 @@ impl<'a> Bundle<'a> {
 
     /// Return the bundle manifest flag and the first use that needs a native formatter.
     pub fn intl(&self) -> (bool, Option<&Finding>) {
+        if let Some(locals) = self.locals.get() {
+            return (locals.uses_intl, locals.native_intl.as_ref());
+        }
+        if !locals::might_use_intl(self.src) {
+            return (false, None);
+        }
         let locals = self.locals();
         (locals.uses_intl, locals.native_intl.as_ref())
     }
@@ -170,25 +176,38 @@ fn inspect(
         }
     };
 
-    if src.len() == bundle.src.len() && src.contains(':') {
-        let annotations = &locals().annotations;
-        if !annotations.is_empty() {
-            let mut end = 0;
-            tokens.retain(|tok| {
-                if let Some(&next) = annotations.get(&tok.start) {
-                    end = end.max(next);
-                }
-                tok.start >= end
-            });
+    if src.len() == bundle.src.len() && may_have_ts_type_annotation(&tokens) {
+        if bundle.locals.get().is_none() {
+            if let Some(ts_locals) = locals::parses_as_js_or_analyze_ts(src) {
+                let _ = bundle.locals.set(ts_locals);
+            }
+        }
+        if let Some(locals) = bundle.locals.get() {
+            let annotations = &locals.annotations;
+            if !annotations.is_empty() {
+                let mut cursor = 0usize;
+                let mut end = 0usize;
+                tokens.retain(|tok| {
+                    while cursor < annotations.len() && annotations[cursor].0 < tok.start {
+                        cursor += 1;
+                    }
+                    while cursor < annotations.len() && annotations[cursor].0 == tok.start {
+                        end = end.max(annotations[cursor].1);
+                        cursor += 1;
+                    }
+                    tok.start >= end
+                });
+            }
         }
     }
 
-    let mut brace_is_fn: Vec<bool> = Vec::new();
-    let mut brace_is_async: Vec<bool> = Vec::new();
-    let mut brace_is_obj: Vec<bool> = Vec::new();
-    let mut brace_is_expr: Vec<bool> = Vec::new();
-    let mut brace_is_class: Vec<bool> = Vec::new();
-    let mut paren_for_state: Vec<Option<bool>> = Vec::new(); // Some(saw_semi) when `for (...)`
+    const BRACE_FN: u8 = 1 << 0;
+    const BRACE_ASYNC: u8 = 1 << 1;
+    const BRACE_OBJ: u8 = 1 << 2;
+    const BRACE_EXPR: u8 = 1 << 3;
+    const BRACE_CLASS: u8 = 1 << 4;
+    let mut brace_flags: Vec<u8> = Vec::with_capacity(16);
+    let mut paren_for_state: Vec<Option<bool>> = Vec::with_capacity(8); // Some(saw_semi) when `for (...)`
     let mut fn_depth = 0usize;
     let mut pending_fn_paren_depth: Option<usize> = None;
     let mut pending_fn_is_expr = false;
@@ -207,7 +226,7 @@ fn inspect(
             )
             && !matches!(
                 &tokens[i - 1].kind,
-                TokKind::Ident(id) if matches!(id.as_str(), "export" | "default" | "async")
+                TokKind::Ident(id) if matches!(id.as_ref(), "export" | "default" | "async")
             );
         match &tok.kind {
             TokKind::Ident(id) if id == "async" => {
@@ -226,7 +245,7 @@ fn inspect(
                     )
                     && !matches!(
                         &tokens[i - 2].kind,
-                        TokKind::Ident(id) if matches!(id.as_str(), "export" | "default")
+                        TokKind::Ident(id) if matches!(id.as_ref(), "export" | "default")
                     );
                 pending_fn_is_expr = is_expr_pos || prev_async_expr;
             }
@@ -281,22 +300,33 @@ fn inspect(
                     pending_async = false;
                     fn_depth += 1;
                 }
-                brace_is_class.push(is_class);
-                brace_is_fn.push(is_fn);
-                brace_is_async.push(is_async);
-                brace_is_obj.push(is_obj);
-                brace_is_expr.push(is_expr);
+                let mut flags = 0u8;
+                if is_fn {
+                    flags |= BRACE_FN;
+                }
+                if is_async {
+                    flags |= BRACE_ASYNC;
+                }
+                if is_obj {
+                    flags |= BRACE_OBJ;
+                }
+                if is_expr {
+                    flags |= BRACE_EXPR;
+                }
+                if is_class {
+                    flags |= BRACE_CLASS;
+                }
+                brace_flags.push(flags);
             }
             TokKind::RBrace => {
-                if let Some(was_fn) = brace_is_fn.pop() {
-                    if was_fn {
+                if let Some(flags) = brace_flags.pop() {
+                    if flags & BRACE_FN != 0 {
                         fn_depth = fn_depth.saturating_sub(1);
                     }
+                    last_rbrace_was_expr = flags & BRACE_EXPR != 0;
+                } else {
+                    last_rbrace_was_expr = false;
                 }
-                let _ = brace_is_async.pop();
-                let _ = brace_is_obj.pop();
-                let _ = brace_is_class.pop();
-                last_rbrace_was_expr = brace_is_expr.pop().unwrap_or(false);
             }
             TokKind::Other(';') => {
                 pending_async = false;
@@ -308,17 +338,9 @@ fn inspect(
         }
 
         let in_fn = fn_depth > 0;
-        let in_async_context = !in_fn
-            || pending_async
-            || brace_is_fn
-                .iter()
-                .zip(&brace_is_async)
-                .rev()
-                .find(|(is_f, _)| **is_f)
-                .is_some_and(|(_, is_a)| *is_a);
-        let in_for_of_lhs = paren_for_state.last().copied().flatten() == Some(false);
-        let in_obj_literal = brace_is_obj.last().copied().unwrap_or(false);
-        let in_class_body = brace_is_class.last().copied().unwrap_or(false);
+        let top_brace = brace_flags.last().copied().unwrap_or(0);
+        let in_obj_literal = top_brace & BRACE_OBJ != 0;
+        let in_class_body = top_brace & BRACE_CLASS != 0;
         let prev_is_member = i > 0 && is_member_op(&tokens[i - 1].kind);
         let prev_is_typeof =
             i > 0 && matches!(&tokens[i - 1].kind, TokKind::Ident(id) if id == "typeof");
@@ -352,7 +374,7 @@ fn inspect(
                     }
                     ConstStrEval::Value(key) => {
                         if matches!(
-                            key.as_str(),
+                            key.as_ref(),
                             "eval" | "Function" | "constructor" | "require"
                         ) {
                             report.findings.push(Finding {
@@ -370,6 +392,15 @@ fn inspect(
                         }
                     }
                     ConstStrEval::Dynamic => {
+                        let in_for_of_lhs =
+                            paren_for_state.last().copied().flatten() == Some(false);
+                        let in_async_context = !in_fn
+                            || pending_async
+                            || brace_flags
+                                .iter()
+                                .rev()
+                                .find(|&&f| f & BRACE_FN != 0)
+                                .is_some_and(|&f| f & BRACE_ASYNC != 0);
                         if (is_computed_member_bracket(
                             &tokens,
                             i,
@@ -402,7 +433,7 @@ fn inspect(
         if let TokKind::Str(key) = &tok.kind {
             if in_prop_key_pos
                 && matches!(
-                    key.as_str(),
+                    key.as_ref(),
                     "constructor" | "eval" | "Function" | "require"
                 )
                 && matches!(
@@ -430,7 +461,7 @@ fn inspect(
         if prev_is_member {
             if let TokKind::Ident(prop) = &tok.kind {
                 if matches!(
-                    prop.as_str(),
+                    prop.as_ref(),
                     "constructor" | "eval" | "Function" | "require"
                 ) {
                     report.findings.push(Finding {
@@ -612,7 +643,7 @@ fn inspect(
                         ConstStrEval::Value(spec) if at == close => {
                             if is_forbidden_builtin_specifier(&spec) {
                                 report.findings.push(Finding {
-                                    symbol: spec,
+                                    symbol: spec.into_owned(),
                                     line: tok.line,
                                     byte_start: tok.start,
                                     byte_end: tokens[close].end,
@@ -660,7 +691,7 @@ fn inspect(
             if let Some(TokKind::Str(spec)) = tokens.get(i + 1).map(|t| &t.kind) {
                 if is_forbidden_builtin_specifier(spec) {
                     report.findings.push(Finding {
-                        symbol: spec.clone(),
+                        symbol: spec.as_ref().to_owned(),
                         line: tok.line,
                         byte_start: tok.start,
                         byte_end: tokens[i + 1].end,
@@ -687,32 +718,22 @@ fn inspect(
                 continue;
             }
 
-            // Detect object-literal shorthand property (`{ window }` or `{ a: 1, window }`)
-            // so lazy-trap rewriting preserves the property key as `window: <trap>`.
-            let is_shorthand = in_obj_literal
-                && i > 0
-                && matches!(tokens[i - 1].kind, TokKind::LBrace | TokKind::Other(','))
-                && matches!(
-                    tokens.get(i + 1).map(|t| &t.kind),
-                    Some(TokKind::RBrace | TokKind::Other(','))
-                );
-
-            let dot_member = if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::Dot)) {
-                match tokens.get(i + 2) {
-                    Some(Tok {
-                        kind: TokKind::Ident(m),
-                        end,
-                        ..
-                    }) => Some((m.as_str(), i + 3, *end)),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-
             // Guarded probe 2: ONLY non-evaluating `typeof <ident>` or `typeof <ident>.<prop>`
             // (must NOT be followed by `.`, `?.`, `(`, `[`, or `` ` ``).
             if prev_is_typeof {
+                let dot_member = if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::Dot))
+                {
+                    match tokens.get(i + 2) {
+                        Some(Tok {
+                            kind: TokKind::Ident(m),
+                            end,
+                            ..
+                        }) => Some((m.as_ref(), i + 3, *end)),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
                 let (sym, after_idx, end) = match dot_member {
                     Some((m, next_i, e)) if !matches!(m, "constructor" | "eval" | "Function") => {
                         (format!("typeof {name}.{m}"), next_i, e)
@@ -740,7 +761,8 @@ fn inspect(
                 }
             }
 
-            if name == "globalThis" {
+            let name_str = name.as_ref();
+            if name_str == "globalThis" {
                 let (sym, end) = match static_member_after(&tokens, i) {
                     Some((m, _, e)) => (format!("globalThis.{m}"), e),
                     None => ("globalThis".into(), tok.end),
@@ -764,15 +786,31 @@ fn inspect(
                 continue;
             }
 
-            let static_mem = static_member_after(&tokens, i);
-            let bare_assign_lhs = is_assignment_target(&tokens, i, i + 1);
+            let is_special = matches!(name_str, "crypto" | "Date" | "Math" | "setTimeout")
+                || is_foreign_global(name_str)
+                || is_nondeterministic_global(name_str);
+            if !is_special {
+                i += 1;
+                continue;
+            }
 
-            if name == "crypto"
+            // Detect object-literal shorthand property (`{ window }` or `{ a: 1, window }`)
+            // so lazy-trap rewriting preserves the property key as `window: <trap>`.
+            let is_shorthand = in_obj_literal
+                && i > 0
+                && matches!(tokens[i - 1].kind, TokKind::LBrace | TokKind::Other(','))
+                && matches!(
+                    tokens.get(i + 1).map(|t| &t.kind),
+                    Some(TokKind::RBrace | TokKind::Other(','))
+                );
+
+            if name_str == "crypto"
                 && !bundle
                     .locals()
                     .names
                     .contains(&(base + tok.start, base + tok.end))
             {
+                let static_mem = static_member_after(&tokens, i);
                 let digest = static_mem
                     .as_ref()
                     .filter(|(m, _, _)| m == "subtle")
@@ -826,10 +864,11 @@ fn inspect(
                 continue;
             }
 
-            if name == "Date" {
+            if name_str == "Date" {
+                let static_mem = static_member_after(&tokens, i);
                 if let Some((ref prop, ni, _)) = static_mem {
                     if !is_assignment_target(&tokens, i, ni)
-                        && matches!(prop.as_str(), "UTC" | "parse")
+                        && matches!(prop.as_ref(), "UTC" | "parse")
                     {
                         i = ni;
                         continue;
@@ -871,7 +910,8 @@ fn inspect(
             // `Math`: ONLY explicit deterministic ECMA-262 members are allowed;
             // `Math.random`, `Math.valueOf`, `Math.toString`, dynamic `Math[k]`, and bare `Math`
             // are refused (or trapped in `node_modules` functions, never `.constructor`).
-            if name == "Math" {
+            if name_str == "Math" {
+                let static_mem = static_member_after(&tokens, i);
                 match static_mem {
                     Some((ref prop, ni, _))
                         if !is_assignment_target(&tokens, i, ni) && is_safe_math_member(prop) =>
@@ -910,6 +950,7 @@ fn inspect(
                         continue;
                     }
                     None => {
+                        let bare_assign_lhs = is_assignment_target(&tokens, i, i + 1);
                         record_ungranted(
                             &mut report,
                             "Math".into(),
@@ -927,7 +968,8 @@ fn inspect(
                 }
             }
 
-            if name == "setTimeout" {
+            if name_str == "setTimeout" {
+                let bare_assign_lhs = is_assignment_target(&tokens, i, i + 1);
                 if !bare_assign_lhs && grants.timers {
                     report.bridged_e14.push(Finding {
                         symbol: "setTimeout".into(),
@@ -956,12 +998,13 @@ fn inspect(
                 continue;
             }
 
-            if (is_foreign_global(name) && !locals().names.contains(&(tok.start, tok.end)))
-                || is_nondeterministic_global(name)
+            if (is_foreign_global(name_str) && !locals().names.contains(&(tok.start, tok.end)))
+                || is_nondeterministic_global(name_str)
             {
+                let bare_assign_lhs = is_assignment_target(&tokens, i, i + 1);
                 record_ungranted(
                     &mut report,
-                    name.clone(),
+                    name_str.to_owned(),
                     tok.line,
                     tok.start,
                     tok.end,
@@ -996,21 +1039,107 @@ fn rewrite<'a>(src: &'a str, report: &AdmissionReport) -> Cow<'a, str> {
     if report.admitted_traps.is_empty() {
         return Cow::Borrowed(src);
     }
-    let mut rewritten = src.to_string();
-    let mut traps = report.admitted_traps.clone();
-    traps.sort_by_key(|b| std::cmp::Reverse(b.byte_start));
+    let traps = &report.admitted_traps;
+    let mut rewritten = String::with_capacity(src.len() + traps.len() * 64);
+    let mut cursor = 0usize;
+    // Inspection consumes each trap's tokens before it records the next site.
     for trap in traps {
-        let escaped = trap.symbol.replace('\\', "\\\\").replace('"', "\\\"");
-        let trap_expr = format!("(()=>{{throw new ExactForbiddenGlobalError(\"{escaped}\");}})()");
-        let replacement = if trap.shorthand_key {
-            let key = &src[trap.byte_start..trap.byte_end];
-            format!("{key}: {trap_expr}")
-        } else {
-            trap_expr
-        };
-        rewritten.replace_range(trap.byte_start..trap.byte_end, &replacement);
+        rewritten.push_str(&src[cursor..trap.byte_start]);
+        if trap.shorthand_key {
+            rewritten.push_str(&src[trap.byte_start..trap.byte_end]);
+            rewritten.push_str(": ");
+        }
+        rewritten.push_str("(()=>{throw new ExactForbiddenGlobalError(\"");
+        for ch in trap.symbol.chars() {
+            match ch {
+                '\\' => rewritten.push_str("\\\\"),
+                '"' => rewritten.push_str("\\\""),
+                _ => rewritten.push(ch),
+            }
+        }
+        rewritten.push_str("\");})()");
+        cursor = trap.byte_end;
     }
+    rewritten.push_str(&src[cursor..]);
     Cow::Owned(rewritten)
+}
+
+/// Skip the TypeScript parse only for colons that look like object properties.
+/// A preceding `<` can turn an object into a type argument or assertion.
+fn may_have_ts_type_annotation(tokens: &[Tok<'_>]) -> bool {
+    #[derive(Clone, Copy, Default)]
+    struct Context {
+        object: bool,
+        saw_lt: bool,
+    }
+
+    if !tokens.iter().any(|t| t.kind == TokKind::Other(':')) {
+        return false;
+    }
+    let mut stack = [Context::default(); 65];
+    let mut depth = 0usize;
+    for (i, tok) in tokens.iter().enumerate() {
+        match &tok.kind {
+            TokKind::Ident(id)
+                if matches!(
+                    id.as_ref(),
+                    "interface"
+                        | "type"
+                        | "declare"
+                        | "as"
+                        | "satisfies"
+                        | "class"
+                        | "implements"
+                        | "abstract"
+                        | "namespace"
+                ) =>
+            {
+                return true;
+            }
+            TokKind::Other('<') => stack[depth].saw_lt = true,
+            TokKind::Other(';') => stack[depth].saw_lt = false,
+            TokKind::LParen | TokKind::LBracket | TokKind::LBrace => {
+                if depth + 1 == stack.len() {
+                    return true;
+                }
+                let saw_lt = stack[depth].saw_lt;
+                let object = tok.kind == TokKind::LBrace
+                    && !saw_lt
+                    && i > 0
+                    && match &tokens[i - 1].kind {
+                        TokKind::LParen | TokKind::LBracket | TokKind::Other('=' | ':') => true,
+                        TokKind::Other(',') => depth > 0,
+                        TokKind::Ident(id) => matches!(
+                            id.as_ref(),
+                            "return" | "throw" | "yield" | "await" | "default"
+                        ),
+                        _ => false,
+                    };
+                depth += 1;
+                stack[depth] = Context { object, saw_lt };
+            }
+            TokKind::RParen | TokKind::ControlRParen | TokKind::RBracket | TokKind::RBrace => {
+                if depth == 0 {
+                    return true;
+                }
+                depth -= 1;
+            }
+            TokKind::Other(':') => {
+                let prop_key = stack[depth].object
+                    && i >= 2
+                    && matches!(
+                        tokens[i - 1].kind,
+                        TokKind::Ident(_) | TokKind::Str(_) | TokKind::Num
+                    )
+                    && matches!(tokens[i - 2].kind, TokKind::LBrace | TokKind::Other(','));
+                if !prop_key {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1090,6 +1219,9 @@ fn grant_export(
     text: &str,
     grants: &mut GrantedCapabilities,
 ) -> Result<Option<GrantExport>, GrantError> {
+    if !text.contains("grants") && !text.as_bytes().contains(&b'\\') {
+        return Ok(None);
+    }
     use oxc_allocator::Allocator;
     use oxc_parser::Parser;
     use oxc_span::SourceType;
@@ -1168,4 +1300,27 @@ pub fn app_grant_export(
         }));
     }
     Ok(None)
+}
+
+#[cfg(test)]
+#[test]
+fn plain_properties_borrow_source_without_resolving_locals() {
+    let src = "const obj = {first: '東京', second: `two`};";
+    let bundle = Bundle::new(src);
+    let report = inspect(
+        &bundle,
+        0..src.len(),
+        ModuleOrigin::AppAuthored,
+        Default::default(),
+    );
+    assert!(report.passed());
+    assert!(bundle.locals.get().is_none());
+    let mut words = Vec::new();
+    for token in tokenize(src).unwrap() {
+        if let TokKind::Ident(word) | TokKind::Str(word) = token.kind {
+            assert!(matches!(word, Cow::Borrowed(_)));
+            words.push(word);
+        }
+    }
+    assert_eq!(words, ["const", "obj", "first", "東京", "second", "two"]);
 }

@@ -140,6 +140,12 @@ impl<'p> PlanView<'p> {
     }
 }
 
+/// The fixed text session admits only font and type metadata, the leaf and its binding.
+pub const TEXT_ROOT_TABLES: u128 = {
+    use crate::table_id::*;
+    (1 << TYPES) | (1 << STACKS) | (1 << STACK_MEMBERS) | (1 << NODES) | (1 << BINDINGS)
+};
+
 /// The Format 7 table groups a product can decode. The wire reader and the
 /// validation pass must select the same groups for a given plan.
 pub struct Tables {
@@ -159,7 +165,11 @@ pub type Validator = for<'a> fn(PlanView<'a>, bool) -> Result<&'a Plan, PlanErro
 impl Tables {
     const fn base(components: bool, paginated: bool) -> u128 {
         use crate::table_id::*;
-        let mut mask = BASE_MASK;
+        let mut mask = if cfg!(exact_text_root) {
+            TEXT_ROOT_TABLES
+        } else {
+            BASE_MASK
+        };
         if components {
             mask |= COMPONENT_MASK | FRAMES_MASK;
         }

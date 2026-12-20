@@ -86,7 +86,7 @@ impl CoreImageScene {
             return Ok(None);
         };
         let (images, vectors) = engine.image_and_vector_rows()?;
-        convert_tables(core_tables, &images, &vectors, true).map(Some)
+        Ok(Some(convert_tables(core_tables, images, &vectors, true)))
     }
 
     pub fn take_with_access(
@@ -132,7 +132,7 @@ impl CoreImageScene {
         else {
             return Ok(None);
         };
-        let tables = convert_tables(core_tables, &images, &vectors, accessible)?;
+        let tables = convert_tables(core_tables, images, &vectors, accessible);
         #[allow(unused_mut)]
         let mut rev = match self.producer.inner.walked(tables)? {
             Some(rev) => rev,
@@ -409,62 +409,36 @@ impl exact_apple_session::LifecyclePublisher<CoreEngine> for CoreImageScene {
     }
 }
 
-fn map_kind(kind: u32) -> u32 {
-    exact_core_scene::Kind::of(kind)
-        .and_then(|k| scene::Kind::named(k.name()))
-        .map_or(kind, |k| k as u32)
-}
-
 fn convert_tables(
     core: exact_core_scene::Tables,
-    images: &[exact_apple_session::ImageNodeRow],
+    images: Vec<exact_apple_session::ImageNodeRow>,
     vectors: &[exact_apple_session::VectorNodeRow],
     accessible: bool,
-) -> Result<scene::Tables, String> {
-    let mut base = serde_json::to_value(scene::Sides::default()).map_err(|e| e.to_string())?;
-    let src = serde_json::to_value(&core.sides).map_err(|e| e.to_string())?;
-    if let (Some(dst_map), Some(src_map)) = (base.as_object_mut(), src.as_object()) {
-        for (k, v) in src_map {
-            if dst_map.contains_key(k) {
-                dst_map.insert(k.clone(), v.clone());
-            }
-        }
-    }
-    let mut sides: scene::Sides = serde_json::from_value(base).map_err(|e| e.to_string())?;
+) -> scene::Tables {
+    let mut tables = exact_core_scene::project_image_tables!(core, scene);
+    let sides = &mut tables.sides;
     if !accessible {
         for (authored, _) in sides.roles.values_mut() {
             authored.state = 0;
             authored.value = 0;
         }
     }
-    let image_nodes: BTreeMap<u32, &exact_apple_session::ImageNodeRow> =
-        images.iter().map(|row| (row.node, row)).collect();
-    let mut items = Vec::with_capacity(core.items.len());
-    for item in core.items {
-        let mut node: scene::Node =
-            serde_json::from_value(serde_json::to_value(item.node).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
-        if let Some(img) = image_nodes.get(&node.node) {
+    let mut image_flags: Vec<_> = images.iter().map(|r| (r.node, r.lazy)).collect();
+    image_flags.sort_unstable_by_key(|&(node, _)| node);
+    for item in &mut tables.items {
+        let node = &mut item.node;
+        if let Ok(idx) = image_flags.binary_search_by_key(&node.node, |&(id, _)| id) {
             node.kind = scene::Kind::Image as u32;
             node.flags |= scene::Kind::Image.flags();
-            if img.lazy {
+            if image_flags[idx].1 {
                 node.flags |= scene::flag::IMAGELAZY;
             }
-        } else {
-            node.kind = map_kind(node.kind);
         }
-        items.push(scene::Item {
-            node,
-            children: item.children,
-        });
     }
     for row in images {
         sides.images.insert(
             u64::from(row.node),
-            (
-                scene::ImageSource::new(row.node, row.kind),
-                row.source.clone(),
-            ),
+            (scene::ImageSource::new(row.node, row.kind), row.source),
         );
         if let Some(style) = scene::ImageStyle::for_image(
             row.node,
@@ -517,12 +491,12 @@ fn convert_tables(
     }
     #[cfg(not(exact_vectors))]
     let _ = vectors;
-    Ok(scene::Tables {
-        roots: core.roots,
-        items,
-        sides,
-    })
+    tables
 }
+
+#[cfg(test)]
+#[path = "scene_bridge_tests.rs"]
+mod tests;
 
 #[cfg(all(test, feature = "reports"))]
 mod row_pairs_tests {

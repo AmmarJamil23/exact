@@ -754,6 +754,7 @@ fn apple_off_main_lookup_scroll_priority_backoff_and_transport_invariants_hold_1
         // and ImageDecodeScheduler (above extension ImageLoader.Flight) so it compiles cleanly on macOS.
         let disk_core = disk
             .replace("import UIKit\n", "")
+            .replace("private static func encodeExic", "static func encodeExic")
             .split("  static func decodeImage(")
             .next()
             .unwrap()
@@ -864,6 +865,29 @@ for i in 0..<20 {
 precondition(group.wait(timeout: .now() + 5) == .success, "lookupAsync timed out")
 precondition(!sawMain, "lookupAsync callback ran on main thread!")
 precondition(hits == 10, "expected 10 cache hits, got \(hits)")
+// Decode a slice with a nonzero start index. Its payload must still share the file's storage.
+let headers = [("cAcHe-CoNtRoL", " \tMAX-age = \"60\", stale-while-revalidate=30"), ("Age", "70")]
+func policy(_ extra: [(String, String)]) -> ImageDiskCache.EntryMeta? {
+  ImageDiskCache.parseMeta(url: url.absoluteString, headers: headers + extra, byteLen: 1024, nowWallMs: 17)
+}
+let meta = policy([])!
+precondition(meta.maxAgeMs == 0 && meta.swrMs == 20_000 && meta.policyMaxAgeMs == 60_000)
+precondition(policy([("VARY", "Accept, \tCookie")]) == nil && policy([("Cache-Control", "no-store")]) == nil)
+let huge = String(repeating: "9", count: 40)
+precondition(policy([("Cache-Control", "max-age=\(huge)")])!.policyMaxAgeMs == .max)
+precondition(policy([("Cache-Control", "max-age=\(huge)x")])!.policyMaxAgeMs == 60_000)
+let body = Data(repeating: 0xa5, count: meta.byteLen)
+var file = Data([0, 0]) + ImageDiskCache.encodeExic(meta: meta, body: body)
+let slice = file.dropFirst(2)
+let entry = ImageDiskCache.decodeExic(slice)!
+precondition(entry.meta.staleRemainingMs == 20_000 && entry.data == body)
+slice.withUnsafeBytes { source in
+  entry.data.withUnsafeBytes { payload in
+    precondition(payload.baseAddress == source.baseAddress! + source.count - body.count, "copied EXIC body")
+  }
+}
+file[file.endIndex - body.count - 1] = 0xff
+precondition(ImageDiskCache.decodeExic(file.dropFirst(2)) == nil, "accepted invalid UTF-8 in EXIC metadata")
 let replacement = Data("new-bytes".utf8)
 let unrelated = DispatchGroup()
 cache.withPausedWrites {

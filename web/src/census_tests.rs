@@ -1,5 +1,6 @@
 use super::*;
 use crate::census::Census;
+use crate::tests::options;
 use std::path::{Path, PathBuf};
 
 fn files(path: &Path, out: &mut Vec<PathBuf>) {
@@ -22,14 +23,6 @@ fn copy(from: &Path, to: &Path) {
         } else {
             std::fs::copy(path, dest).unwrap();
         }
-    }
-}
-fn options(app: &Path, out: &Path) -> Build {
-    Build {
-        app: app.into(),
-        out: out.into(),
-        development: false,
-        fragment: None,
     }
 }
 

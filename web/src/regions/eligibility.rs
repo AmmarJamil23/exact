@@ -168,24 +168,25 @@ pub(crate) fn stack_views(plan: &Plan) -> BTreeSet<usize> {
 }
 
 pub(crate) fn admit_stack_entry(plan: &mut Plan) -> Result<(), Box<exact_diag::Diagnostic>> {
+    if crate::routes::stateful(plan) {
+        let mut inputs = codes(plan);
+        inputs.extend(plan.all_timer_codes());
+        plan.facts.route_options.stack_hash = reads_entry_fragment(plan, inputs);
+        return Ok(());
+    }
     let views = stack_views(plan);
     if views.is_empty() {
         return Ok(());
     }
     let codes = node_codes(plan, true, &views);
     let (why, fix) = if reads_entry_fragment(plan, codes.clone()) {
-        if crate::routes::stateful(plan) {
-            plan.facts.route_options.stack_hash = true;
-            return Ok(());
-        }
         (
             "A keyed stack view needs fragment-aware route sessions",
             "Remove the fragment read or use a literal fragment link",
         )
-    } else if !crate::routes::stateful(plan)
-        && codes
-            .iter()
-            .any(|&code| crate::url_inputs::reads(plan, code, false).is_some())
+    } else if codes
+        .iter()
+        .any(|&code| crate::url_inputs::reads(plan, code, false).is_some())
     {
         (
             "A keyed stack view that reads the opening URL needs a route session",
@@ -280,24 +281,18 @@ pub(super) fn uses_router_value(plan: &Plan, ops: &[exact_plan::bytecode::Instru
 }
 
 fn router_operation(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool {
-    changes_router(plan, op) || op.op == Opcode::Call && op.args[0] == Stdlib::Stack as u64
+    changes_router(plan, op)
+        || op.op == Opcode::Call
+            && matches!(
+                Stdlib::from_wire(op.args[0] as u8),
+                Some(Stdlib::Stack | Stdlib::Depth)
+            )
 }
 
 pub(crate) fn changes_router(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool {
     writes_router(plan, op)
         || op.op == Opcode::Call
-            && matches!(
-                Stdlib::from_wire(op.args[0] as u8),
-                Some(
-                    Stdlib::Push
-                        | Stdlib::Replace
-                        | Stdlib::Go
-                        | Stdlib::Open
-                        | Stdlib::Select
-                        | Stdlib::Back
-                        | Stdlib::Reset
-                )
-            )
+            && Stdlib::from_wire(op.args[0] as u8).is_some_and(crate::routes::moves_router)
 }
 
 pub(super) fn writes_router(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool {

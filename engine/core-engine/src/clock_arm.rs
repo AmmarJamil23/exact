@@ -87,6 +87,17 @@ pub(super) fn clamp_clock(sample: f64, floor: f64) -> f64 {
     }
 }
 
+/// A sampled or replayed instant can be behind a turn that already ran.
+pub(super) fn advance_to<const DATA: bool, const SELECT: u32>(
+    session: &mut Session<DATA, SELECT>,
+    now: f64,
+) {
+    let delta = now - session.now();
+    if delta > 0. {
+        let _ = session.advance(delta);
+    }
+}
+
 impl<const DATA: bool, const EDITS: bool, const ROUTES: bool, const SELECT: u32>
     CoreEngine<DATA, EDITS, ROUTES, SELECT>
 where
@@ -340,20 +351,18 @@ where
         verdict
     }
 
+    fn input_arrival(&self, at_ms: f64) -> Option<Arrival> {
+        let arrival = Arrival::try_from(at_ms).ok()?;
+        (at_ms <= MAX_CLOCK && at_ms >= self.clock_floor()).then_some(arrival)
+    }
+
     /// Post a new event with the host's reading on the selected session clock.
     pub fn post_at(&mut self, event: Event, at_ms: f64) -> Verdict {
         if matches!(self.timing.arm.mode, ClockMode::Plain | ClockMode::Disabled) {
             return Verdict::AppRefused;
         }
         self.sync_auth_fence();
-        if !at_ms.is_finite() || at_ms < 0. || at_ms > MAX_CLOCK {
-            return Verdict::AppRefused;
-        }
-        let floor = self.clock_floor();
-        if at_ms < floor {
-            return Verdict::AppRefused;
-        }
-        let Ok(arrival) = Arrival::try_from(at_ms) else {
+        let Some(arrival) = self.input_arrival(at_ms) else {
             return Verdict::AppRefused;
         };
         if let Some(refused) = self.refuse_posted(&event) {
@@ -377,10 +386,7 @@ where
         if matches!(self.timing.arm.mode, ClockMode::Plain | ClockMode::Disabled) {
             return Verdict::AppRefused;
         }
-        if !at_ms.is_finite() || at_ms < 0. || at_ms > MAX_CLOCK || at_ms < self.clock_floor() {
-            return Verdict::AppRefused;
-        }
-        let Ok(arrival) = Arrival::try_from(at_ms) else {
+        let Some(arrival) = self.input_arrival(at_ms) else {
             return Verdict::AppRefused;
         };
         self.queue_shown(identity, revision, generation, input.into(), Some(arrival))
@@ -436,21 +442,17 @@ where
         if let Some(refused) = self.refuse_posted(&event) {
             return Ok(refused);
         }
-        let (arrival, order) = if self.timing.clock.is_some() {
-            let floor_ms = self.clock_floor();
-            let floor = Arrival::try_from(floor_ms).ok();
-            match stamp {
-                None => (floor, PostedOrder::Untimed),
-                Some(s) if s.ms() > MAX_CLOCK => return Ok(Verdict::AppRefused),
-                Some(s) if s.ms() < floor_ms => (floor, PostedOrder::Worker(s.ms())),
-                Some(s) => (Some(s), PostedOrder::Arrival),
-            }
-        } else {
-            match stamp {
-                None => (None, PostedOrder::Untimed),
-                Some(s) if s.ms() > MAX_CLOCK => return Ok(Verdict::AppRefused),
-                Some(s) => (Some(s), PostedOrder::Arrival),
-            }
+        let floor = self.timing.clock.is_some().then(|| self.clock_floor());
+        let (arrival, order) = match stamp {
+            None => (
+                floor.and_then(|ms| Arrival::try_from(ms).ok()),
+                PostedOrder::Untimed,
+            ),
+            Some(s) if s.ms() > MAX_CLOCK => return Ok(Verdict::AppRefused),
+            Some(s) => match floor.filter(|&ms| s.ms() < ms) {
+                Some(ms) => (Arrival::try_from(ms).ok(), PostedOrder::Worker(s.ms())),
+                None => (Some(s), PostedOrder::Arrival),
+            },
         };
         Ok(self.push_input(event, false, false, arrival, order))
     }
@@ -531,10 +533,7 @@ where
         if order == PostedOrder::Replay {
             let target = base.observed_ms().unwrap_or(base.ms());
             if let Some(session) = self.session.as_mut() {
-                let by = (target - session.now()).max(0.);
-                if by > 0. {
-                    let _ = session.advance(by);
-                }
+                advance_to(session, target);
                 session.set_change_key(Some(base.ms()));
             }
             return Verdict::Accepted;
@@ -574,13 +573,8 @@ where
     pub(super) fn finish_timed_arrival(&mut self, committed: bool) {
         let sample = self.timing.arm.turn_sample.take();
         if let Some(session) = self.session.as_mut() {
-            if committed {
-                if let Some(live) = sample {
-                    let by = (live - session.now()).max(0.);
-                    if by > 0. {
-                        let _ = session.advance(by);
-                    }
-                }
+            if let Some(live) = sample.filter(|_| committed) {
+                advance_to(session, live);
             }
             session.set_change_key(None);
         }

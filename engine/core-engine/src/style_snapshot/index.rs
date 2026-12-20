@@ -1,8 +1,10 @@
-//! Immutable per-plan index shared across route/document snapshot projections (`LLP 1243.001` D3).
+//! Per-plan index shared across route/document snapshot projections (`LLP 1243.001` D3).
 //!
-//! Pre-sorts parent/arm children adjacency lists, indexes owned slots, caches decoded
-//! `exact-core-eval` `Step` sequences per `Code` slice, and builds a string-field
-//! lookup index for immutable static-data `List<Record>` derives.
+//! [`IndexTables`] pre-sorts parent/arm children adjacency lists, indexes owned slots and
+//! finds string-field lookups in immutable static-data `List<Record>` derives. Nothing
+//! writes them once built, so every thread of a publication reads one. A [`PlanIndex`]
+//! over them caches decoded `exact-core-eval` `Step` sequences per `Code` slice, the
+//! lookup groups and the constant derives its own evaluations compute.
 
 use exact_core::keyed::schedule::{PackedSite, Site};
 use exact_core_eval::Step;
@@ -12,6 +14,7 @@ use exact_plan::{
 };
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
+use std::ops::Deref;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -53,7 +56,7 @@ pub(super) struct Lookup {
     pub(super) list_derive_id: u32,
     field_idx: u32,
     first: bool,
-    pub(super) key_steps: Rc<[Step]>,
+    pub(super) key_steps: Arc<[Step]>,
 }
 
 #[inline]
@@ -82,27 +85,62 @@ pub(super) fn eval_literal(plan: &Plan, code: Code) -> Option<Value> {
     }
 }
 
-/// Shared immutable index over one compiled [`Plan`] for O(1) snapshot traversal and evaluation.
-pub struct PlanIndex {
+/// The immutable part of a [`PlanIndex`], built once per plan and shared across threads.
+pub struct IndexTables {
     pub(super) plan: Arc<Plan>,
     pub(super) root_children: Box<[PackedSite]>,
     pub(super) children_by_parent: ChildLists,
     pub(super) children_by_arm: ChildLists,
     pub(super) each_by_parent: HashMap<NodesId, RegionsId>,
     pub(super) slots_by_owner: HashMap<ArmsId, Box<[SlotsId]>>,
-    derives: Box<[OnceCell<Option<Rc<[Step]>>>]>,
-    steps_by_code: RefCell<HashMap<(u32, u32), Rc<[Step]>>>,
     /// Immutable root derives (read no slots, resources, mutations, frames, or clock).
     pub(super) is_const_derive: Box<[bool]>,
-    /// Precomputed constant root derive values (populated lazily on first eval).
-    pub(super) const_derives: RefCell<Vec<Option<Value>>>,
     /// Equality lookups keyed by `(code.offset, code.len)`.
     pub(super) lookups: HashMap<(u32, u32), Lookup>,
+}
+
+/// Index over one compiled [`Plan`] for O(1) snapshot traversal and evaluation.
+pub struct PlanIndex {
+    tables: Arc<IndexTables>,
+    derives: Box<[OnceCell<Option<Rc<[Step]>>>]>,
+    steps_by_code: RefCell<HashMap<(u32, u32), Rc<[Step]>>>,
+    /// Precomputed constant root derive values (populated lazily on first eval).
+    pub(super) const_derives: RefCell<Vec<Option<Value>>>,
     pub(super) groups: RefCell<HashMap<(u32, u32), Option<HashMap<String, Vec<usize>>>>>,
+}
+
+impl Deref for PlanIndex {
+    type Target = IndexTables;
+    fn deref(&self) -> &IndexTables {
+        &self.tables
+    }
 }
 
 impl PlanIndex {
     pub fn new(plan: Arc<Plan>) -> Self {
+        Self::sharing(Arc::new(IndexTables::new(plan)))
+    }
+
+    /// An index with its own evaluation caches over tables another index built.
+    pub fn sharing(tables: Arc<IndexTables>) -> Self {
+        let n = tables.plan.derives.len();
+        let has_const = tables.is_const_derive.iter().any(|&c| c);
+        Self {
+            derives: (0..n).map(|_| OnceCell::new()).collect(),
+            steps_by_code: RefCell::new(HashMap::new()),
+            const_derives: RefCell::new(if has_const { vec![None; n] } else { Vec::new() }),
+            groups: RefCell::new(HashMap::new()),
+            tables,
+        }
+    }
+
+    pub fn tables(&self) -> &Arc<IndexTables> {
+        &self.tables
+    }
+}
+
+impl IndexTables {
+    fn new(plan: Arc<Plan>) -> Self {
         let mut root_items = Vec::new();
         let mut parent_entries = Vec::with_capacity(plan.nodes.len());
         let mut arm_entries = Vec::new();
@@ -158,7 +196,6 @@ impl PlanIndex {
             .collect();
 
         let n = plan.derives.len();
-        let derives = (0..n).map(|_| OnceCell::new()).collect();
         let mut is_const_derive = vec![false; n];
         let mut visit_state = vec![0u8; n];
         for i in 0..n {
@@ -188,12 +225,8 @@ impl PlanIndex {
             children_by_arm,
             each_by_parent,
             slots_by_owner,
-            derives,
-            steps_by_code: RefCell::new(HashMap::new()),
             is_const_derive: is_const_derive.into_boxed_slice(),
-            const_derives: RefCell::new(if has_const { vec![None; n] } else { Vec::new() }),
             lookups,
-            groups: RefCell::new(HashMap::new()),
         }
     }
 
@@ -207,7 +240,9 @@ impl PlanIndex {
             &self.root_children
         }
     }
+}
 
+impl PlanIndex {
     pub(super) fn derive_steps(&self, idx: usize) -> Option<Rc<[Step]>> {
         self.derives
             .get(idx)?
@@ -246,7 +281,11 @@ impl PlanIndex {
                         return None;
                     };
                     let name = fields.get(query.field_idx as usize)?.as_str()?;
-                    map.entry(name.to_owned()).or_default().push(i);
+                    if let Some(bucket) = map.get_mut(name) {
+                        bucket.push(i);
+                    } else {
+                        map.insert(name.to_owned(), vec![i]);
+                    }
                 }
                 Some(map)
             });

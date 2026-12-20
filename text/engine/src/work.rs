@@ -152,6 +152,12 @@ impl<T> Default for Parts<T> {
     }
 }
 impl<T> Parts<T> {
+    pub(crate) fn with_capacity(cap: usize) -> Self {
+        Self {
+            full: Vec::new(),
+            last: Vec::with_capacity(cap.min(PART)),
+        }
+    }
     pub(crate) fn push(&mut self, value: T) {
         if self.last.len() == PART {
             let full = core::mem::replace(&mut self.last, Vec::with_capacity(PART));
@@ -198,10 +204,16 @@ impl<T> Parts<T> {
         }
     }
     pub(crate) async fn gather(self, work: &mut Work) -> Vec<T> {
+        let charges = core::mem::size_of::<T>().div_ceil(16).max(1);
+        if self.full.is_empty() {
+            for _ in 0..charges {
+                charge!(work);
+            }
+            return self.last;
+        }
         let mut out = Vec::with_capacity(self.len());
         // A part is `PART` elements whatever their size: a charge for each 16 bytes of
         // one, so a poll gathers about a megabyte.
-        let charges = core::mem::size_of::<T>().div_ceil(16).max(1);
         for part in self.full.into_iter().chain([self.last]) {
             for _ in 0..charges {
                 charge!(work);

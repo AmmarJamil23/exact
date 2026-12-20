@@ -287,6 +287,13 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
       strip.contentSize = CGSize(width: width - 40, height: 100)
       check(strip.adjustedContentInset.left >= 100, "strip missing controller clearance")
       check(canPop() == false, "content Back took a drag inside the inset strip")
+      let inset = strip.adjustedContentInset
+      let fitting = width - inset.left - inset.right
+      strip.contentSize.width = fitting
+      check(canPop() == true, "a strip fitting the safe area blocked content Back")
+      strip.contentSize.width += 1 / strip.traitCollection.displayScale
+      check(canPop() == false, "content Back took the last pixel of travel")
+      strip.contentSize.width = width - 40
       strip.isScrollEnabled = false
       check(canPop() == true, "disabled strip blocked content Back")
       strip.isScrollEnabled = true

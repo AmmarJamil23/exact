@@ -2,9 +2,6 @@
 //! generation after the one most lately retired: a row's content then its wrapper, then
 //! the spacers, and last the departed subtrees retire in the order they left.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 
 #[cfg(not(exact_core_no_std))]
 pub(super) type LiveMap =

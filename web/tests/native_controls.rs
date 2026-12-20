@@ -161,7 +161,42 @@ fn select_native_element_and_options_publish() {
         assert!(html.contains("<select"));
         assert!(html.contains("<option"));
         assert!(!html.contains("type=\"select\""));
+        assert!(!html.contains("combobox"));
     }
+}
+
+#[test]
+fn select_uses_its_native_role_without_changing_a_sibling_input() {
+    let html = publish(
+        "select-roles",
+        r#"routes nav:
+  home "/" render=build
+  other "/other" render=build
+
+component App:
+  state format = "text"
+  action pick(value: string):
+    format = value
+  view:
+    column:
+      select aria-label="Format" role=(format == "text" ? "combobox" : "menu") value=format change=pick:
+        option "Text" value="text"
+        option "Image" value="image"
+      select aria-label="Extension" role="combobox":
+        option ".com"
+      input role="combobox" aria-label="Search" aria-expanded=false
+      link href="/other":
+        text top(nav).url
+"#,
+        false,
+    );
+    let (markup, _) = html.split_once("<script").unwrap();
+    assert_eq!(markup.matches("<select ").count(), 2);
+    for tag in markup.split("<select ").skip(1) {
+        let (attrs, _) = tag.split_once('>').unwrap();
+        assert!(!attrs.contains("role="), "{attrs}");
+    }
+    assert!(markup.contains(r#"role="combobox""#));
 }
 
 #[test]

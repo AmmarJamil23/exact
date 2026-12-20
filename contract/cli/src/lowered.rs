@@ -128,7 +128,19 @@ fn compile_path_lowered(
         );
     }
     let mut own = Vec::new();
-    let compiled = loaded.and_then(|file| {
+    let compiled = loaded.and_then(|mut file| {
+        if cx.authored_test && file.collections().is_empty() {
+            // Unit commands need a private mutation to receive a test reply.
+            for m in &mut file.modules {
+                if m.package.starts_with("@exact/")
+                    && m.package != "@exact/clipboard"
+                    && m.request.starts_with("schema:")
+                    && m.kind != contract_syntax::ModuleKind::Event
+                {
+                    m.package.insert_str(0, "local/");
+                }
+            }
+        }
         let warned = warned.is_some().then_some(&mut own);
         // A language check runs before the selected host admits collections and streams.
         let (tier, checking, holes) = match mode {
@@ -136,7 +148,7 @@ fn compile_path_lowered(
             PathMode::Check(checked) => (ComponentTier::Frames, true, Some(&mut checked.holes)),
         };
         sources.allow_web_options = checking;
-        let target = (capture, surfaces, profile, checking, tier);
+        let target = (capture, surfaces, profile, checking, tier, None);
         compile_loaded_lowered_with_holes(
             cx,
             path,
@@ -230,7 +242,7 @@ pub(crate) fn compile_publication_in(
     })?;
     let mut own = Vec::new();
     let collect = warned.is_some().then_some(&mut own);
-    let compiled = loaded.and_then(|(file, mut sources)| {
+    let compiled = loaded.and_then(|(mut file, mut sources)| {
         if let Some(snapshot) = &mut cx.diagnostic_sources {
             snapshot.extend(
                 sources
@@ -241,13 +253,23 @@ pub(crate) fn compile_publication_in(
             );
         }
         sources.allow_web_options = target == Some("web");
+        if matches!(target, Some("ios" | "macos")) && file.collections().is_empty() {
+            exact_module_schema::local::bind_apple_calls(&mut file, target == Some("ios"));
+        }
         // All shipping targets (`CoreEngine` on Apple/Android/Desktop and `exact-static-web`)
         // execute Format-6 `FRAMES_FORMAT_DIGEST` framed components natively (`LLP 1243.002` D2/D3).
         // Collection-port builds still keep components inline inside `CollectionPlan` (via
         // `origin.is_some()`), while ordinary apps on the ported path use the same `Frames` tier
         // as `compile_path_mapped`.
         let tier = ComponentTier::Frames;
-        let options = (capture, true, contract_lower::Profile::Web, port, tier);
+        let options = (
+            capture,
+            true,
+            contract_lower::Profile::Web,
+            port,
+            tier,
+            target,
+        );
         compile_loaded_lowered(
             cx,
             path,
@@ -278,7 +300,14 @@ pub(crate) fn compile_loaded(
 ) -> Result<(Plan, Option<SourceMap>), Vec<CompileError>> {
     let mut cx = CompileCx::empty();
     let mut refused = sources::Refused::default();
-    let target = (capture, surfaces, profile, false, ComponentTier::Frames);
+    let target = (
+        capture,
+        surfaces,
+        profile,
+        false,
+        ComponentTier::Frames,
+        None,
+    );
     let compiled = compile_loaded_lowered(
         &mut cx,
         path,
@@ -293,14 +322,14 @@ pub(crate) fn compile_loaded(
     refused.join(compiled)
 }
 
-/// What a compile is for: its sites' capture, whether surface arguments are checked, its
-/// profile, whether its target carries the collection port, and its component lowering tier.
-type Target = (
+/// Site capture, surface checks, profile, collection port, component tier and publication host.
+type Target<'a> = (
     CaptureSites,
     bool,
     contract_lower::Profile,
     bool,
     ComponentTier,
+    Option<&'a str>,
 );
 
 #[allow(clippy::too_many_arguments)]
@@ -310,7 +339,7 @@ pub(crate) fn compile_loaded_lowered(
     app_root: &Path,
     file: File,
     sources: sources::Sources,
-    target: Target,
+    target: Target<'_>,
     warned: Option<&mut Vec<CompileError>>,
     refused: &mut sources::Refused,
 ) -> Result<(LoweredPlan, Option<SourceMap>), Vec<CompileError>> {
@@ -326,7 +355,7 @@ fn compile_loaded_lowered_with_holes(
     app_root: &Path,
     file: File,
     mut sources: sources::Sources,
-    (capture, surfaces, profile, port, tier): Target,
+    (capture, surfaces, profile, port, tier, host): Target<'_>,
     mut warned: Option<&mut Vec<CompileError>>,
     holes_out: Option<&mut TypedHoles>,
     refused: &mut sources::Refused,
@@ -432,17 +461,25 @@ fn compile_loaded_lowered_with_holes(
         if let Some(routes) = &file.routes {
             let options = &manifest.json["web_routes"];
             let reserved = options["reserved_literals"] == true;
-            if reserved && sources.allow_web_options {
+            let enabled = reserved && sources.allow_web_options;
+            let conflict = |later, enabled| {
+                contract_types::routes::conflict(
+                    &file,
+                    &exact_core_route::route_table(plan),
+                    later,
+                    enabled,
+                )
+            };
+            if enabled {
                 if let Some(why) = crate::reserved_literals_refusal(plan) {
                     let err = contract_lower::LowerError {
                         id: "route-pattern",
-                        message: why.into(),
+                        message: conflict(None, false)
+                            .map_or_else(|| why.to_string(), |pair| format!("{why}. {pair}")),
                         span: routes.span,
                     };
                     return Err(vec![sources.resolve(err.into())]);
                 }
-                contract_types::routes::check_reserved_paths(&file)
-                    .map_err(|error| vec![sources.resolve(error.into())])?;
             }
             let client_shell = sources.allow_web_options && options["client_shell"] == true;
             let check_table = checking || client_shell;
@@ -454,7 +491,7 @@ fn compile_loaded_lowered_with_holes(
                     || (documents && plan.str(r.pattern).contains(':'))
             }) {
                 exact_core_route::check_open_patterns(plan)
-            } else if sources.allow_web_options && reserved {
+            } else if enabled {
                 let patterns: Vec<_> = routes
                     .rows
                     .iter()
@@ -475,10 +512,14 @@ fn compile_loaded_lowered_with_holes(
                 let row = routes.rows.iter().find(|row| row.name == e.detail);
                 let err = contract_lower::LowerError {
                     id: "route-pattern",
-                    message: e.to_string(),
+                    message: conflict(Some(&e.detail), enabled).unwrap_or_else(|| e.to_string()),
                     span: row.map_or(routes.span, |row| row.span),
                 };
                 return Err(vec![sources.resolve(err.into())]);
+            }
+            if enabled {
+                contract_types::routes::check_reserved_paths(&file)
+                    .map_err(|error| vec![sources.resolve(error.into())])?;
             }
         }
         let placed = package_views::placed(plan);
@@ -575,9 +616,16 @@ fn compile_loaded_lowered_with_holes(
     if !surface.is_empty() {
         return Err(cap_diagnostics(surface));
     }
+    // Only an account partition can select the door that fills sealed headers.
+    let finish_without_account = |plan: &mut Plan| {
+        if let Some(host) = host {
+            manifest::auth::check_unsealed_headers(host, &file, &sources)?;
+        }
+        finish(plan)
+    };
     let lowered = match lowered {
         LoweredPlan::Ordinary(mut plan) => {
-            finish(&mut plan)?;
+            finish_without_account(&mut plan)?;
             if let (Some(warnings), Some(grants)) = (warned, &sources.fetch_grants) {
                 warnings.extend(grants.warning(&file, &plan, &app_root));
             }
@@ -587,7 +635,7 @@ fn compile_loaded_lowered_with_holes(
             if collection.account_partition().is_none() =>
         {
             let mut plan = collection.plan().clone();
-            finish(&mut plan)?;
+            finish_without_account(&mut plan)?;
             match plan == *collection.plan() {
                 true => LoweredPlan::Collection(collection, envelope),
                 false => enveloped(path, plan, &collection, envelope)?,
@@ -720,6 +768,13 @@ fn compile_file_lowered_with_holes<'a>(
     holes_out: Option<&mut TypedHoles>,
     declared_views: BTreeMap<String, DeclaredView>,
 ) -> Result<(LoweredPlan, Option<contract_lower::Sites>), Vec<CompileError>> {
+    let reserve_literals = (holes_out.is_some()
+        || matches!(capture, CaptureSites::Publication { .. }))
+        && manifest.is_some_and(|m| m["web_routes"]["reserved_literals"] == true)
+        && file
+            .routes
+            .as_ref()
+            .is_some_and(contract_types::routes::overlapping_captures);
     let mapped = capture.is_mapped();
     // Each pass runs on what the one before it accepted, and reports all of
     // its own refusals.
@@ -804,6 +859,7 @@ fn compile_file_lowered_with_holes<'a>(
     let analysis = contract_analyze::check_all(&checked);
     let mut lower_warnings = Vec::new();
     let lower_options = LowerOptions {
+        reserve_literals,
         declared_views: declared_views.clone(),
         stop: cx.retention.as_ref().map(|r| r.stop),
         keep_design_scan: cx.retention.is_some(),
@@ -919,4 +975,11 @@ fn compile_file_lowered_with_holes<'a>(
         ret.keep(file, &held, mapped, checked);
     }
     result
+}
+
+/// Lower one-shot module operations onto the test session's call carrier.
+pub fn compile_path_for_authored_test(path: &Path) -> Result<(Plan, SourceMap), CompileError> {
+    let mut cx = CompileCx::empty();
+    cx.authored_test = true;
+    compile_path_mapped_in(&mut cx, path)
 }

@@ -691,16 +691,20 @@ fn names_a_named_style(s: &Section) -> bool {
     s.of(&module) || resolved::names(&s.name, &module)
 }
 
-/// Destruction of the concrete evaluator state, including generic owners of it.
-fn state_drop(map: &Map) -> u64 {
+/// Destructors can be emitted in the product's object under a generic owner.
+fn drop_bytes(map: &Map, ty: &str) -> u64 {
     map.sections
         .iter()
         .filter(|s| {
             (s.name.contains("9drop_glue") || s.name.contains("13drop_in_place"))
-                && s.name.contains("5state5State")
+                && s.name.contains(ty)
         })
         .map(|s| s.size)
         .sum()
+}
+
+fn state_drop(map: &Map) -> u64 {
+    drop_bytes(map, "5state5State")
 }
 
 fn holds_whole_line_hash(map: &Map) -> bool {
@@ -1202,6 +1206,11 @@ fn the_source_and_router_free_engine_product_links_neither_family() {
     let fetch = PRODUCTS.iter().find(|p| p.name == "fetch").unwrap();
     let requesting = product("product_fetch", &plan(fetch.contract).encode());
     assert!(requesting.family(&["exact_core_eval", "op", "load_resource"]) > 0);
+    assert_eq!(
+        drop_bytes(&requesting, "16exact_core_route6Routes"),
+        0,
+        "scalar fetch links the route table destructor"
+    );
     let member_bytes = |map: &Map| -> u64 {
         map.sections
             .iter()

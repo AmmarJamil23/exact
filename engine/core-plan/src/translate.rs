@@ -1,12 +1,10 @@
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::{
     binding_name, catalog,
     code::{self, Value},
     inspect,
     support::{Field, Lower},
 };
+use alloc::{format, string::String, vec, vec::Vec};
 use exact_core::style_ir::literal as styles;
 use exact_core::{
     layout_seam::{Constraints, LayoutKind},

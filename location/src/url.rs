@@ -217,14 +217,17 @@ fn path_query(input: &str) -> String {
 }
 
 fn dot_kind(s: &str) -> u8 {
-    match s.len() {
-        1 if s == "." => 1,
-        2 if s == ".." => 2,
-        3 if s.eq_ignore_ascii_case("%2e") => 1,
-        4 if s.eq_ignore_ascii_case(".%2e") || s.eq_ignore_ascii_case("%2e.") => 2,
-        6 if s.eq_ignore_ascii_case("%2e%2e") => 2,
-        _ => 0,
+    let mut bytes = s.as_bytes();
+    for dots in 1..=2 {
+        bytes = match bytes {
+            [b'.', rest @ ..] | [b'%', b'2', b'e' | b'E', rest @ ..] => rest,
+            _ => return 0,
+        };
+        if bytes.is_empty() {
+            return dots;
+        }
     }
+    0
 }
 
 fn encode_into(out: &mut String, input: &str, escape: impl Fn(u8) -> bool) {

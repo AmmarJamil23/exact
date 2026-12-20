@@ -31,6 +31,39 @@ fn refused(request: &Build, feature: &str) -> Diagnostic {
 }
 
 #[test]
+fn web_admits_the_photo_picker_and_refuses_library_access_at_the_call() {
+    let picker = include_str!("../../modules/packages/photos/tests/picker.contract");
+    let (_temp, request) = fixture(picker);
+    let entry = request.app.join("app.contract");
+    let plan = contract::compile_path(&entry).unwrap();
+    let packages: Vec<_> = plan.package_extensions().into_values().collect();
+    let manifest = |grants: &[&str]| {
+        let value = json!({
+            "app": {"id": "dev.exact.test", "name": "Test"},
+            "packages": packages,
+            "grants": grants
+        });
+        std::fs::write(request.app.join("app.json"), value.to_string()).unwrap();
+    };
+    manifest(&[]);
+    assert!(check_source(&entry, picker).is_empty());
+
+    manifest(&["photos.library"]);
+    let query = picker
+        .replace("pickMedia,", "queryLibrary as browse,")
+        .replace("pickMedia()", "browse()");
+    let findings = check_source(&entry, &query);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let error = &findings[0];
+    assert_eq!(error.id, "contract-module-target-unsupported");
+    assert!(error.message.contains("queryLibrary") && error.message.contains("pickMedia"));
+    let at = error.range.as_ref().unwrap();
+    assert_eq!(at.file, "app.contract");
+    assert_eq!(at.start, query.find("browse()").unwrap());
+    assert_eq!(&query[at.start..at.end], "browse");
+}
+
+#[test]
 fn routed_share_target_reaches_the_linked_web_manifest() {
     let (_temp, mut request) = fixture(
         r#"routes nav:
@@ -117,6 +150,61 @@ component App:
     refused(&manifest, "share_target.params");
     manifest["share_target"]["params"] = json!({"title": "data", "text": "data"});
     refused(&manifest, "distinct names");
+}
+
+#[test]
+fn seeded_muted_projection_leaves_mounted_references_untouched() {
+    let references = include_str!("mounted-references.js");
+    for (muted, data, unmute) in [
+        ("quiet", false, "node.muted=false;}else "),
+        ("quiet", true, "node.muted=false;continue;"),
+        ("true", false, ""),
+    ] {
+        let compiled = contract::compile(&format!(
+            "component App\n  state quiet = true\n  view\n    video muted={muted}\n"
+        ))
+        .unwrap();
+        let plan = crate::plan::Plan::new(&compiled);
+        if data {
+            crate::expr::Helper::Data.require(&plan);
+        }
+        let writer =
+            crate::bindings::data_resource_patch(&plan, include_str!("resource.js")).unwrap();
+        let mut runtime = format!("{references}{writer}");
+        projection::nodes::runtime(&plan, &mut runtime).unwrap();
+        assert!(runtime.starts_with(references));
+        assert!(runtime.contains("if(name==='muted')node.muted=true;"));
+        assert_eq!(
+            runtime.matches("node.muted=false").count(),
+            usize::from(muted == "quiet")
+        );
+        if !unmute.is_empty() {
+            assert!(runtime.contains(&format!("if(name==='muted'){unmute}")));
+        }
+        assert!(projection::nodes::runtime(&plan, &mut writer.repeat(2)).is_err());
+    }
+}
+
+#[test]
+fn svg_references_publish_ids_that_css_escapes() {
+    let html = crate::expr_tests::build(
+        r#"component References:
+  view:
+    column:
+      svg width=40 height=20:
+        path d="M0 0L20 10" fill="url('#soft shade')" stroke="url('#edge(ink') currentcolor"
+          marker-end="url('#arrow head')" mask="url('#soft mask')"
+"#,
+    )
+    .unwrap();
+    for css in [
+        r"fill:url(#soft\20 shade)",
+        r"stroke:url(#edge\(ink) currentcolor",
+        r"marker-end:url(#arrow\20 head)",
+        r"mask:url(#soft\20 mask)",
+    ] {
+        assert!(html.contains(css), "{css} in {html}");
+    }
 }
 
 #[test]
@@ -339,6 +427,33 @@ component App:
 }
 
 #[test]
+fn mutation_completion_can_use_state_the_view_never_reads() {
+    let (_temp, request) = fixture(
+        r#"source save() -> string:
+  url "https://publication.example/save"
+  method "POST"
+component App:
+  state seed = "Saved"
+  state prefix = seed + " "
+  state message = ""
+  mutation result as shape string then finish
+  action commit:
+    send result = save()
+  action finish:
+    match result:
+      some(value):
+        message = prefix + value
+      none:
+        message = "Failed"
+  view:
+    button "Save" press=commit
+"#,
+    );
+    let result = build(&request);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+}
+
+#[test]
 fn sending_to_an_http_source_named_copy_text_keeps_the_declared_destination() {
     let (_temp, req) = fixture(
         r#"source copyText(value: string) -> bool:
@@ -366,6 +481,22 @@ component App:
     let html = std::fs::read_to_string(req.out.join("index.html")).unwrap();
     assert!(html.contains(r#"send(0,0,["outbox"])"#));
     assert!(html.contains(r#""writeText",[{text:"clip"}]"#));
+}
+
+#[test]
+fn calculated_lengths_require_complete_pixel_slots() {
+    let source = include_str!("../tests/numeric-lengths.contract.in");
+    for width in [
+        "calc(${size} * 1px)",
+        "calc(${size}px + ${size}%)",
+        "calc(${size}qu + 25px)",
+        "calc(.${size}px + 25px)",
+        "calc(1e${size}px + 25px)",
+        "calc(${size}px + 25px",
+    ] {
+        let (_temp, request) = fixture(&source.replace("calc(${size}px + 25px)", width));
+        refused(&request, "width needs numeric slots in a fixed template");
+    }
 }
 
 #[test]
@@ -414,6 +545,146 @@ component App:
             ]
         );
         assert!(!request.out.exists());
+    }
+}
+
+#[test]
+fn row_button_labels_are_scanned_once_per_publication() {
+    for count in [2, 32] {
+        let pages = (1..=count)
+            .map(|i| format!(r#""item-{i}""#))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let source = format!(
+            r#"routes nav:
+  home "/" render=build
+  item "/items/:slug" render=build pages=[{pages}]
+  notfound render=build
+component App:
+  state count = 0
+  action add:
+    count = count + 1
+  view:
+    column:
+      text top(nav).url
+      text count.toString()
+      scroll height=120:
+        for i in range(48) key=i:
+          button press=add height=30 flex-shrink=0:
+            text `Item ${{i}}`
+"#
+        );
+        let (_temp, mut request) = fixture(&source);
+        request.development = false;
+        let publish = |rebuild| {
+            let mut census = census::Census::default();
+            std::rc::Rc::get_mut(&mut census.publication_work)
+                .unwrap()
+                .rebuild_view_index = rebuild;
+            let site = prepare_recorded(&request, &mut census).unwrap();
+            (site.files, census.publication_work.row_label_scans.get())
+        };
+        let (files, scans) = publish(false);
+        assert_eq!(scans, 1, "{count} pages");
+        let (uncached, repeated) = publish(true);
+        assert!(repeated >= count, "{repeated} scans for {count} pages");
+        assert!(
+            files == uncached,
+            "sharing changed the {count}-page publication"
+        );
+        for i in 1..=count {
+            let path = format!("items/item-{i}/index.html");
+            let html = std::str::from_utf8(&files[&path]).unwrap();
+            assert!(html.contains(">Item 47</button>"), "{path}");
+        }
+    }
+}
+
+mod native_route {
+    use crate::native_route::{prove, Proof, Reason, SlotReason};
+    use crate::plan::Plan;
+    use std::path::Path;
+
+    #[test]
+    fn prove_computes_route_invariants_once_per_plan() {
+        let source = r#"routes nav:
+  a "/" render=build
+  b "/b" render=build
+  c "/c" render=build
+  notfound render=build
+component Routes:
+  state prefs = 0 persist
+  state count = 0
+  action bump:
+    count = count + 1
+  view:
+    column:
+      if top(nav).name == "a":
+        text "A"
+      if top(nav).name == "b":
+        button "Add" press=bump
+      if top(nav).name == "c":
+        text `${prefs}`
+"#;
+        let app = Path::new(".");
+        let (raw, map) =
+            contract::compile_path_source_mapped(&app.join("app.contract"), source).unwrap();
+        let plan = Plan::new(&raw);
+        assert_eq!(prove(&plan, &map, app, "/", None), Proof::Static);
+        assert!(matches!(
+            prove(&plan, &map, app, "/b", None),
+            Proof::Refused(Reason::Handler { .. })
+        ));
+        assert_eq!(
+            prove(&plan, &map, app, "/c", None),
+            Proof::Refused(Reason::Slot {
+                slot: "prefs".into(),
+                why: SlotReason::Persist,
+            })
+        );
+        assert_eq!(plan.facts.publication_work.native_route_invariants.get(), 1);
+    }
+
+    #[test]
+    fn only_visible_handlers_extend_post_boot_writes() {
+        let source = r#"source save() -> bool:
+  url "https://example.test/save"
+  method "POST"
+routes nav:
+  home "/" render=build
+  edit "/edit" render=build
+component App:
+  state armed = false
+  state wide = false
+  mutation saved as shape bool then arm
+  action submit:
+    send saved = save()
+  action arm:
+    armed = true
+  action widen:
+    wide = true
+  task reveal when armed:
+    after(20, widen)
+  view:
+    column width=(wide ? 240 : 120):
+      text "Details"
+      if top(nav).name == "edit":
+        button "Save" press=submit
+        button "Retry" press=submit
+"#;
+        let app = Path::new(".");
+        let (raw, map) =
+            contract::compile_path_source_mapped(&app.join("app.contract"), source).unwrap();
+        let plan = Plan::new(&raw);
+        let work = &plan.facts.publication_work;
+        assert!(matches!(
+            prove(&plan, &map, app, "/edit", None),
+            Proof::Refused(Reason::StateBinding { slot, .. }) if slot == "wide"
+        ));
+        // Both buttons reach the same chain. Its writes stay local to the editor.
+        assert_eq!(prove(&plan, &map, app, "/", None), Proof::Static);
+        assert_eq!(work.native_route_actions.get(), 3);
+        assert_eq!(work.native_route_timer_checks.get(), 2);
     }
 }
 
@@ -481,6 +752,53 @@ fn timer_without_handlers_does_not_borrow_a_text_range() {
     let d = refused(&request, "timer");
     assert!(!d.message.contains("Node 0"), "{d:?}");
     assert!(d.range.is_none(), "{d:?}");
+}
+
+#[test]
+fn route_depth_reads_the_stack_length() {
+    let source = r#"routes nav:
+  home "/" render=build
+component App:
+  view:
+    text `${depth(nav)}` testId="depth"
+"#;
+    for development in [false, true] {
+        let (_dir, mut req) = fixture(source);
+        req.development = development;
+        let result = build(&req);
+        assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+        let html = std::fs::read_to_string(req.out.join("index.html")).unwrap();
+        assert!(html.contains(r#"data-testid="depth">1<"#), "{html}");
+        if development {
+            assert!(html.contains("String(nav.stack.length)"), "{html}");
+        } else {
+            assert!(!html.contains("<script"), "{html}");
+        }
+    }
+}
+
+#[test]
+fn route_depth_uses_the_result_of_a_move() {
+    let (_dir, mut req) = fixture(
+        r#"routes nav:
+  home "/" render=build:
+    item "/items/:id"
+component App:
+  view:
+    text `${depth(push(nav, "/items/1"))}` testId="depth"
+"#,
+    );
+    req.development = false;
+    let result = build(&req);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+    let html = std::fs::read_to_string(req.out.join("index.html")).unwrap();
+    assert!(html.contains(r#"data-testid="depth">2<"#), "{html}");
+    let shell = std::fs::read_to_string(req.out.join("routes/1.html")).unwrap();
+    assert!(shell.contains("function routeMove("), "{shell}");
+    assert!(
+        shell.contains(r#"routeMove("push", nav, "/items/1").stack.length"#),
+        "{shell}"
+    );
 }
 
 #[test]
@@ -652,6 +970,34 @@ component App:
         let plan = crate::plan::Plan::new(&compiled);
         assert_eq!(active::changing_regions(&plan), local, "{condition}");
     }
+}
+
+#[test]
+fn route_guards_exclude_constant_prop_comparisons() {
+    let source = r#"routes nav:
+  home "/" render=build
+  about "/about" render=build
+  notfound render=build
+
+component App:
+  derive page = top(nav).name
+  view:
+    column:
+      if page == "home" || page == "about":
+        Drawer(kind="lists")
+
+component Drawer:
+  props:
+    kind: string
+  view:
+    column:
+      if kind == "search":
+        text "search footer"
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = crate::plan::Plan::new(&compiled);
+    assert_eq!(plan.regions.len(), 2);
+    assert_eq!(regions::route_guard_regions(&plan), [0]);
 }
 
 #[test]
@@ -1031,15 +1377,33 @@ fn keyboard_dismiss_mode_is_inert_on_static_and_live_web() {
 }
 
 #[test]
+fn route_scroll_keeps_declared_and_computed_scrollers() {
+    let source = r#"component App
+  state active = false
+  view
+    column
+      box overflow="hidden" testId="clipped"
+      box overflow="hidden auto" testId="auto"
+      box overflow-x="scroll" testId="x"
+      box overflow-x="hidden" testId="implicit"
+      box overflow="hidden" scrollTop=40 testId="bound"
+      box overflow-y=(active ? "auto" : "hidden") testId="live"
+      list height=80 testId="list"
+"#;
+    let compiled = contract::compile(source).unwrap();
+    let plan = plan::Plan::new(&compiled);
+    let ids: Vec<_> = route_scroll::scroll_kinds(&plan)
+        .into_iter()
+        .map(|i| projection::props::literal(&plan, i, exact_kernel_style::PropId::TestId).unwrap())
+        .collect();
+    assert_eq!(ids, ["auto", "x", "implicit", "bound", "live", "list"]);
+}
+
+#[test]
 fn native_scroll_adjustments_emit_no_web_attributes_or_effects() {
     let page = |attrs: &str| {
-        let (_dir, mut req) = fixture(&format!(
-            "component App\n  state mode = \"automatic\"\n  view\n    scroll height=120 {attrs}\n      text \"Body\"\n"
-        ));
-        req.development = false;
-        let result = build(&req);
-        assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
-        std::fs::read_to_string(req.out.join("index.html")).unwrap()
+        let source = format!("component App\n  state mode = \"automatic\"\n  view\n    scroll height=120 {attrs}\n      text \"Body\"\n");
+        crate::expr_tests::build(&source).unwrap()
     };
     let plain = page("");
     let declared = page(
@@ -1071,4 +1435,66 @@ component App:
     assert!(published.contains("No measurement") && published.contains("No controller"));
     let (_dir, bad) = fixture(&source.replace("top: number", "top: string"));
     assert_ne!(build(&bad).verdict, Verdict::Pass);
+}
+
+#[test]
+fn translate_and_filter_transitions_print_as_css() {
+    let html = crate::expr_tests::build(
+        r#"component App:
+  view:
+    column translate="10px 0px" transition="translate 200ms ease":
+      text "Hi" filter="blur(4px)" transition="filter 200ms ease"
+"#,
+    )
+    .unwrap();
+    for css in [
+        "translate:10px 0px;",
+        "transition:translate 0.2s ease 0s;",
+        "filter:blur(4px);",
+        "transition:filter 0.2s ease 0s;",
+    ] {
+        assert!(html.contains(css), "{css} missing from {html}");
+    }
+    assert!(!html.contains("<script"), "{html}");
+}
+
+#[test]
+fn retain_focus_on_a_container_marks_the_container_and_installs_the_listener() {
+    let (_dir, req) = fixture(
+        r#"component App:
+  state n = 0
+  action go:
+    n = n + 1
+  view:
+    column retainFocus=true:
+      button press=go:
+        text "Go"
+"#,
+    );
+    let result = build(&req);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+    let html = std::fs::read_to_string(req.out.join("index.html")).unwrap();
+    assert!(html.contains(r#"<div data-k="n0" data-exact-retain-focus"#));
+    assert!(html.contains("'[data-exact-retain-focus]'"), "{html}");
+}
+
+#[test]
+fn text_shadow_and_font_settings_print_as_css() {
+    let (_dir, req) = fixture(
+        r#"component App:
+  view:
+    text "Hi" text-shadow="1px 2px 3px light-dark(#555555, #aaaaaa)" font-variation-settings="'wght' 500" font-feature-settings="'liga' 0"
+"#,
+    );
+    let result = build(&req);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+    let html = std::fs::read_to_string(req.out.join("index.html")).unwrap();
+    for css in [
+        "html{color-scheme:light dark}",
+        "text-shadow:1px 2px 3px light-dark(#555555ff, #aaaaaaff);",
+        "font-variation-settings:&quot;wght&quot; 500;",
+        "font-feature-settings:&quot;liga&quot; 0;",
+    ] {
+        assert!(html.contains(css), "{css}");
+    }
 }

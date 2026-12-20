@@ -1077,11 +1077,12 @@ fn check_picker(
   action edit(v: string):
     day = v
     log = "input " + v
-  action commit(v: string):
-    log = log + " change " + v
+  action commit(label: string, v: string, e: InputEvent):
+    if e.value == v && !e.checked:
+      log = log + label + e.value
   view:
     column:
-      input type="{control}" value=day min="{min}" max="{max}" input=edit change=commit aria-label="Sample date" testId="day"
+      input type="{control}" value=day min="{min}" max="{max}" input=edit change=commit(" change ") aria-label="Sample date" testId="day"
       text log testId="log"
 "#)).unwrap();
     let mut engine = CoreEngine::new(
@@ -1250,6 +1251,9 @@ fn bound_svg_path_changes_on_a_retained_node_and_clears_bad_data() {
     column:
       svg width=40 height=40 viewBox="0 0 100 100":
         path d=d fill="gray" testId="line"
+        polygon points=`0 1 ${r} 3 4 5` fill="red" testId="polygon"
+        polyline points=`0 1 ${r} 3 4 5` stroke="green" testId="polyline"
+        line x1=2 y1=r x2=(r+2) y2=9 stroke="blue" testId="segment"
         circle cx=20 cy=20 r=r stroke="gray" stroke-width=(r + 2) stroke-opacity=(r == 4 ? 0.4 : 1) testId="point"
       button "Change" press=update testId="bump"
 "#,
@@ -1296,6 +1300,27 @@ fn bound_svg_path_changes_on_a_retained_node_and_clears_bad_data() {
         let (circle, _) = snapshot
             .row::<exact_scene::VectorPaint>(point)
             .expect("point");
+        let r = 4 + i;
+        for (name, path) in [
+            ("polygon", format!("M0 1 L{r} 3 L4 5 Z")),
+            ("polyline", format!("M0 1 L{r} 3 L4 5")),
+            ("segment", format!("M2 {r} L{} 9", r + 2)),
+        ] {
+            let Ok(Answered::Node(Some(node))) = engine.sync(Question::Find {
+                test_id: name.into(),
+            }) else {
+                panic!("{name}")
+            };
+            let (_, wire) = snapshot.row::<exact_scene::VectorPaint>(node).unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(wire)
+                .unwrap();
+            assert_eq!(
+                bytes,
+                exact_vector::lower::path_wire(&path).unwrap(),
+                "{name} at step {i}"
+            );
+        }
         assert_eq!(circle.radius, 4. + i as f32);
         assert_eq!(circle.stroke_width, 6. + i as f32);
         assert_eq!(circle.stroke_opacity, if i == 0 { 0.4 } else { 1. });
@@ -1392,6 +1417,10 @@ fn mount_voice(source: &str, names: &[&str]) -> (CoreEngine, Snapshot, Vec<u32>)
     let plan =
         contract::compile(&source.replace(r#""Voice" press"#, r#""Voice" testId="voice" press"#))
             .unwrap();
+    mount(plan, names)
+}
+
+fn mount(plan: Plan, names: &[&str]) -> (CoreEngine, Snapshot, Vec<u32>) {
     let mut engine = motion_engine(plan);
     let mut scene = Snapshot::default();
     apply_next(&mut engine, &mut scene);
@@ -1440,3 +1469,32 @@ fn check_voice(source: &str, names: &[&str]) {
 
 #[path = "native_views/search.rs"]
 mod search;
+
+#[test]
+fn markdown_return_mode_tracks_the_live_editor() {
+    let manifest = r#"{"name":"Notes","app":{"id":"org.example.notes","name":"Notes"},"data":["markdown-paragraphs"]}"#;
+    let source = r#"component App:
+  state body = "A note"
+  state step = 0
+  action advance:
+    step = step + 1
+  view:
+    column:
+      textarea bind=body testId="body" aria-label="Body" markup=(step == 2 ? "none" : "markdown") data-markdown-paragraphs=(step == 0 ? none : some(step == 3 ? "false" : "true"))
+      button "Next" testId="next" press=advance
+"#;
+    let (mut engine, mut snapshot, nodes) =
+        mount(compile_app(manifest, source).unwrap(), &["body", "next"]);
+    let [body, next] = nodes[..] else {
+        unreachable!()
+    };
+    for (step, expected) in [1, 2, 0, 1, 2].into_iter().enumerate() {
+        if step > 0 {
+            assert_eq!(engine.post(Event::Press { node: next }), Verdict::Queued);
+            assert_eq!(engine.run(), Verdict::Accepted);
+            apply_next(&mut engine, &mut snapshot);
+        }
+        let (row, _) = snapshot.row::<exact_scene::FieldHints>(body).unwrap();
+        assert_eq!(row.markdown, expected, "step {step}");
+    }
+}

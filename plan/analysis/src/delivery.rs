@@ -360,12 +360,9 @@ fn string_at(s: &str) -> Option<(String, usize)> {
                 'r' => out.push('\r'),
                 'b' => out.push('\u{8}'),
                 'f' => out.push('\u{c}'),
-                'u' => {
-                    let hex: String = (0..4)
-                        .filter_map(|_| chars.next().map(|(_, c)| c))
-                        .collect();
-                    out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
-                }
+                'u' => out.push(exact_plan::value::json_unicode_escape(
+                    chars.by_ref().map(|(_, c)| c),
+                )?),
                 other => out.push(other),
             },
             other => out.push(other),
@@ -501,6 +498,33 @@ mod tests {
                 .version,
             ""
         );
+    }
+
+    #[test]
+    fn a_surrogate_pair_in_a_key_preserves_later_members() {
+        let json = r#"{"\ud83d\ude80":0,"embedded":{"version":"1.0"}}"#;
+        assert_eq!(Delivery::default().with_compat(json).version, "1.0");
+    }
+
+    #[test]
+    fn a_unicode_escape_in_a_compat_file_reads_as_json_spells_it() {
+        let version = |text: &str| {
+            Delivery::default()
+                .with_compat(&format!(r#"{{"embedded":{{"version":"{text}"}}}}"#))
+                .version
+        };
+        assert_eq!(version(r"1.0 \u0041"), "1.0 A");
+        assert_eq!(version(r"1.0 \ud83d\ude80"), "1.0 \u{1f680}");
+        for bad in [
+            r"\u+041",
+            r"\u-041",
+            r"\u041",
+            r"\ud83d",
+            r"\ud83d\u0041",
+            r"\ude80",
+        ] {
+            assert_eq!(version(bad), "", "{bad}");
+        }
     }
 
     #[test]

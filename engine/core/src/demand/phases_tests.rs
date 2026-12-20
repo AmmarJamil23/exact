@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn demand_scratch_survives_commit_and_bounds_refused_bursts() {
+    let mut s = CoreSession::new(1);
+    let id = s.source(DemandValue::Int(0)).unwrap();
+    let root = s.derive(Expr::Read(id)).unwrap();
+    s.turn(|t| t.retain(root, RootKind::Settlement)).unwrap();
+    for i in 1..=2 {
+        s.turn(|t| t.write_cell(id, DemandValue::Int(i))).unwrap();
+        assert_eq!(s.demand_changes()[0].sample.value, DemandValue::Int(i));
+    }
+    let turn = &s.evaluation;
+    assert!(turn.candidates.capacity() > 0);
+    assert!(turn.overlay.0.capacity() > 0);
+    assert!(turn.changes.capacity() > 0);
+    s.turn(|t| {
+        for i in 0..1024 {
+            t.write_cell(id, DemandValue::Int(i))?;
+        }
+        Err::<(), _>(CoreFault::BudgetExceeded)
+    })
+    .unwrap_err();
+    let overlay = &s.evaluation.overlay.0;
+    assert!(overlay.is_empty());
+    assert!(overlay.capacity() * size_of::<(CellId, DemandValue)>() <= 2048);
+    assert_eq!(s.demand_changes()[0].sample.value, DemandValue::Int(2));
+    s.turn(|t| t.release(root, RootKind::Settlement)).unwrap();
+    assert!(s.evaluation.released.capacity() > 0);
+    assert!(s.demand_changes().is_empty());
+}
+
+#[test]
 fn end_scope_and_reconcile_reject_incomplete_records() {
     let mut s = CoreSession::new(1);
     let a = s.derive(Expr::Read(CellId(20))).unwrap();

@@ -1,8 +1,5 @@
 //! Evaluate an action against the committed snapshot and stage its intents together.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 
 impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     pub(super) fn press_invocation(
@@ -15,6 +12,25 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             args.push(mouse.unwrap_or_else(|| mouse_record(0, 0., 0., 0.)));
         }
         Ok((action, args, context))
+    }
+
+    /// Only the resolved action can tell us whether to build a keyboard record.
+    #[cfg(not(exact_core_no_std))]
+    pub fn dispatch_terminal_key(
+        &mut self,
+        target: SlotId,
+        chord: &str,
+        record: impl FnOnce() -> Value,
+    ) -> Result<Vec<SlotsId>, ActionError> {
+        let missing = ActionError::Event(EventError::UnknownTarget(target));
+        self.sampled(None, missing, |s| {
+            let (action, mut args, context) = s.invocation(target, EventKind::Key, None)?;
+            args.push(Value::str(chord));
+            if args.len() < s.plan.action(action).params.len as usize {
+                args.push(record());
+            }
+            s.invoke(action, &args, context, |_, _| Ok(()))
+        })
     }
 
     pub fn action(&mut self, id: ActionsId, params: &[Value]) -> Result<(), ActionError> {

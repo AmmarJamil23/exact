@@ -39,7 +39,7 @@ pub use placement::{project_subgrid_axis, GridPlacement, MAX_GRID_TRACKS};
 use position::Positioned;
 pub use repeat::auto_repeat_count;
 use repeat::RepeatPlan;
-use simple_inline::support::ChildFragments;
+use simple_inline::support::{retire_fragments, ChildFragments};
 use sizing::{AxisSizing, Progress};
 use style::{as_self, resolve_alignment, ContentAlign};
 use tracks::{unit, Contribution};
@@ -87,15 +87,14 @@ struct RowMeasured {
 impl RowMeasured {
     fn retire(rows: &mut Vec<Option<Self>>, arena: &FragmentArena) {
         if !rows.is_empty() {
-            let held = arena.clone();
-            let ids: Vec<FragmentId> = core::mem::take(rows)
-                .into_iter()
-                .flatten()
-                .map(|rm| rm.id)
-                .collect();
-            if !ids.is_empty() {
-                arena.retire_values(ids.into_iter().map(move |id| held.release(id)));
-            }
+            retire_fragments(
+                arena,
+                core::mem::take(rows)
+                    .into_iter()
+                    .flatten()
+                    .map(|r| r.id)
+                    .collect(),
+            );
         }
     }
 }
@@ -196,13 +195,13 @@ impl Drop for GridFrame {
             return;
         };
         if self.laid_out_held_from < self.laid_out.len() {
-            let held = arena.clone();
-            let ids: Vec<FragmentId> = self
-                .laid_out
-                .drain(self.laid_out_held_from..)
-                .map(|item| item.id)
-                .collect();
-            arena.retire_values(ids.into_iter().map(move |id| held.release(id)));
+            retire_fragments(
+                arena,
+                self.laid_out
+                    .drain(self.laid_out_held_from..)
+                    .map(|item| item.id)
+                    .collect(),
+            );
         }
         RowMeasured::retire(&mut self.row_measured, arena);
         if let Some(placement) = &mut self.placement {
@@ -1413,6 +1412,15 @@ impl SolverFrame for GridFrame {
 
     fn allows_cold_inline_dispatch(&self) -> bool {
         true
+    }
+
+    fn try_answer_inline(
+        &self,
+        kind: &QuestionKind,
+        ctx: &StepContext<'_>,
+        budget: &mut Budget,
+    ) -> Option<Result<FrameAnswer, LayoutRefusal>> {
+        simple_inline::support::try_answer_empty_grid(kind, ctx, budget)
     }
 
     fn try_answer_cold_inline(

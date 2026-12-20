@@ -416,9 +416,15 @@ impl Shaper for DeterministicShaper {
                 && req.target.end <= req.context.end
                 && req.context.end <= req.paragraph.len()
         );
-        let mut glyphs: Vec<_> = req.paragraph[req.target.clone()]
-            .char_indices()
-            .map(|(offset, ch)| Glyph {
+        let slice = &req.paragraph[req.target.clone()];
+        let cap = if slice.is_ascii() {
+            slice.len()
+        } else {
+            slice.chars().count()
+        };
+        let mut glyphs = Vec::with_capacity(cap);
+        glyphs.extend(slice.char_indices().map(|(offset, ch)| {
+            Glyph {
                 id: ch.into(),
                 advance: self.em,
                 x_offset: 0.,
@@ -426,8 +432,8 @@ impl Shaper for DeterministicShaper {
                 cluster: (req.target.start + offset)
                     .try_into()
                     .expect("paragraph exceeds cluster range"),
-            })
-            .collect();
+            }
+        }));
         if req.level.0 % 2 == 1 {
             glyphs.reverse()
         }

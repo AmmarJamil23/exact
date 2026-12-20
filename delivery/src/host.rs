@@ -230,8 +230,7 @@ impl HostSession {
 
     /// Parses a JSON [`HostConfig`] and opens a [`HostSession`].
     pub fn launch_json(config_json: &[u8], prior: PriorTermination) -> Result<Self> {
-        let config: HostConfig = serde_json::from_slice(config_json)?;
-        Self::launch(config, prior)
+        Self::launch(serde_json::from_slice(config_json)?, prior)
     }
 
     /// Parses a JSON [`HostConfig`], resolves a relative `store_root` under `base_dir`,
@@ -298,13 +297,11 @@ impl HostSession {
     /// Serializes an [`ActiveRelease`] as compact JSON for platform bridges.
     pub fn active_release_json(release: ActiveRelease) -> String {
         match release {
-            ActiveRelease::Embedded => serde_json::json!({ "kind": "embedded" }).to_string(),
-            ActiveRelease::Staged(id) => serde_json::json!({
-                "kind": "staged",
-                "sequence": id.sequence,
-                "manifest_sha256": encode_hex(id.manifest_sha256),
-            })
-            .to_string(),
+            ActiveRelease::Embedded => r#"{"kind":"embedded"}"#.to_owned(),
+            ActiveRelease::Staged(id) => crate::assets::with_hex(id.manifest_sha256, |h| {
+                let seq = id.sequence;
+                format!(r#"{{"kind":"staged","manifest_sha256":"{h}","sequence":{seq}}}"#)
+            }),
         }
     }
 
@@ -331,10 +328,7 @@ impl HostSession {
     /// Reads and verifies `name` from the pinned active generation.
     pub fn open_asset(&self, name: &str) -> Result<Vec<u8>> {
         let generation = self.generation.as_ref().ok_or(Error::StaleRelease)?;
-        let mut reader = generation.open_asset(name)?;
-        let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes)?;
-        Ok(bytes)
+        generation.asset_bytes(name)
     }
 
     /// Records the first healthy rendered frame on the monotonic host clock (ms)
@@ -500,9 +494,10 @@ impl HostSession {
             targets: meta.targets.as_bytes(),
             manifest: meta.manifest.as_bytes(),
         };
-        let id = self.store.stage_update(update, self.schema_version)?;
-        let missing = self.store.missing_blobs_importing_embedded(id)?;
-        Ok((id, missing))
+        let id = self
+            .store
+            .stage_published_update(update, self.schema_version)?;
+        Ok((id, self.store.missing_blobs_importing_embedded(id)?))
     }
 
     /// Phase 2 of streaming staging: streams one missing blob directly from `reader`,
@@ -620,16 +615,15 @@ impl HostSession {
     ) -> Result<ReleaseId> {
         require_clock(update.now)?;
         let manifest_bytes = update.manifest;
-        let id = self.store.stage_update(update, self.schema_version)?;
+        let id = self
+            .store
+            .stage_published_update(update, self.schema_version)?;
         let manifest: BundleManifest = serde_json::from_slice(manifest_bytes)?;
         let declared: BTreeSet<BlobDigest> = manifest.assets.values().map(|b| b.sha256).collect();
-        for digest in blobs.keys() {
-            if !declared.contains(digest) {
-                return Err(Error::UnexpectedBlob);
-            }
+        if !blobs.keys().all(|digest| declared.contains(digest)) {
+            return Err(Error::UnexpectedBlob);
         }
-        let missing = self.store.missing_blobs_importing_embedded(id)?;
-        for blob in missing {
+        for blob in self.store.missing_blobs_importing_embedded(id)? {
             let bytes = blobs.get(&blob.sha256).ok_or(Error::MissingBlobs)?;
             self.store.stage_blob(id, blob.sha256, bytes.as_slice())?;
         }

@@ -15,6 +15,8 @@ mod datetime;
 mod number_parts;
 
 pub use blob::{BlobBuilder, PostcardBlobProvider};
+#[doc(hidden)]
+pub use cache::BoundedCache;
 pub use catalogue::{
     CurrencyDisplay, DateTimeOptions, IntlCatalogue, ListKind, ListWidth, NumberNotation,
     NumberOptions, NumberStyle, PluralKind, RelativeNumeric, RelativeUnit, RelativeWidth,

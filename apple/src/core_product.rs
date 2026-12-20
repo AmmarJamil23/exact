@@ -15,9 +15,45 @@ use exact_scene::text::{AxisOffer, Measurement, StyledPlatform};
 #[path = "mac_text.rs"]
 mod mac_text;
 
-/// The links the tool generated for this product's plan, or dynamic core links
-/// when building the stampable `dev-device` host (LLP 1242 D2.2) or world/non-product builds.
-#[cfg(all(exact_core_product, not(exact_apple_world), not(exact_core_dynamic)))]
+/// The catalogue shares this record across literal plans. The text stays in the plan.
+#[cfg(exact_text_root)]
+const LINKS: exact_core_plan::Links = {
+    use exact_core_plan::{Bodies, Decoder, Links, Product, TEXT_ROOT};
+    // A literal is read directly from the plan. No evaluator body is admissible.
+    Links {
+        product: Some(&Product {
+            flex: false,
+            grid: false,
+            buttons: false,
+            bound_edges: &[],
+        }),
+        property_mask: TEXT_ROOT,
+        decoder: Decoder::new(TEXT_ROOT, false),
+        body: Bodies {
+            admits: Some(|_| false),
+            lower: |_| Err("a literal text root cannot run a body".into()),
+        },
+        opcodes: |_| true,
+        layout: Some(exact_core_layout::driver_text_root),
+        clipboard: None,
+        style_column: None,
+        uikit_row_inset: None,
+        run: None,
+        styles: None,
+        routes: None,
+        regions: None,
+        clips: None,
+        data: None,
+        fetches: None,
+        theme: None,
+        columns: None,
+        native: None,
+    }
+};
+#[cfg(all(
+    exact_core_product,
+    not(any(exact_apple_world, exact_core_dynamic, exact_text_root))
+))]
 const LINKS: exact_core_plan::Links = include!(env!("EXACT_CORE_LINKS"));
 #[cfg(all(
     exact_core_product,
@@ -101,12 +137,28 @@ fn product(
         || exact_core_plan::needs_switch(plan.plan());
     #[cfg(all(target_vendor = "apple", any(exact_root_settings, exact_core_dynamic)))]
     let settings = !cfg!(exact_core_dynamic) || plan.plan().root_settings_required();
-    #[cfg(any(
-        all(exact_core_product, not(exact_apple_world)),
-        all(feature = "tier2-text", exact_tier2_text)
-    ))]
+    #[cfg(all(exact_core_product, not(exact_apple_world), exact_core_dynamic))]
+    let row_pairs = crate::plan_has_list(plan.plan());
+    #[cfg(all(exact_core_product, not(exact_apple_world), not(exact_core_dynamic)))]
+    let row_pairs = const { LINKS.selection() & exact_core_plan::WINDOWS != 0 };
+    #[cfg(all(feature = "tier2-text", exact_tier2_text))]
     let shared = plan.plan().clone();
+    #[cfg(all(
+        target_vendor = "apple",
+        not(exact_core_no_std),
+        any(test, exact_core_dynamic, exact_bundle_version)
+    ))]
+    let reads_version = exact_core_plan::host_facts::reads_bundle_version(plan.plan());
     let mut engine = Interim::product(plan, id, host, links)?;
+    #[cfg(all(
+        target_vendor = "apple",
+        not(exact_core_no_std),
+        any(test, exact_core_dynamic, exact_bundle_version)
+    ))]
+    if reads_version {
+        let info = core_foundation::bundle::CFBundle::main_bundle().info_dictionary();
+        engine.update_host_facts(|facts| set_bundle_version(&mut facts.delivery, &info));
+    }
     prepare_apple(&mut engine);
     #[cfg(all(exact_grouped_rows, target_os = "ios"))]
     if let Some(points) = card_floor {
@@ -127,7 +179,9 @@ fn product(
         crate::settings::install(&mut engine);
     }
     #[cfg(all(exact_core_product, not(exact_apple_world)))]
-    maybe_enable_row_pairs(&mut engine, &shared);
+    if row_pairs {
+        engine.set_row_pairs(Some(crate::default_row_pairs()));
+    }
     #[cfg(all(feature = "tier2-text", exact_tier2_text))]
     crate::tier2_text::install(&mut engine, &shared);
     Ok(engine)
@@ -153,23 +207,6 @@ impl StyledPlatform for Plain {
             .map(|run| AsRef::<str>::as_ref(&run.text))
             .collect();
         self.0.measure(&text, size, width)
-    }
-}
-
-#[cfg(all(exact_core_product, not(exact_apple_world)))]
-fn maybe_enable_row_pairs(engine: &mut Interim, plan: &exact_plan::Plan) {
-    #[cfg(not(exact_core_dynamic))]
-    {
-        let _ = plan;
-        if const { LINKS.selection() & exact_core_plan::WINDOWS != 0 } {
-            engine.set_row_pairs(Some(crate::default_row_pairs()));
-        }
-    }
-    #[cfg(exact_core_dynamic)]
-    {
-        if crate::plan_has_list(plan) {
-            engine.set_row_pairs(Some(crate::default_row_pairs()));
-        }
     }
 }
 
@@ -320,6 +357,29 @@ fn wall_clock(
 #[path = "clock_place.rs"]
 pub(super) mod clock_place;
 
+#[cfg(all(
+    target_vendor = "apple",
+    not(exact_core_no_std),
+    any(test, exact_core_dynamic, exact_bundle_version)
+))]
+fn set_bundle_version(
+    delivery: &mut exact_core_plan::host_facts::DeliveryFacts,
+    info: &core_foundation::dictionary::CFDictionary<
+        core_foundation::string::CFString,
+        core_foundation::base::CFType,
+    >,
+) {
+    use core_foundation::string::CFString;
+    let read = |key: &str| {
+        info.find(CFString::new(key))
+            .and_then(|value| value.downcast::<CFString>())
+            .map(|text| text.to_string())
+            .unwrap_or_default()
+    };
+    delivery.version = read("CFBundleShortVersionString");
+    delivery.build_number = read("CFBundleVersion");
+}
+
 fn prepare_apple(engine: &mut Interim) {
     #[cfg(any(exact_wall_clock, all(test, unix)))]
     engine.set_wall_clock(wall_clock);
@@ -346,3 +406,7 @@ pub unsafe extern "C" fn exact_session_refresh_wall_clock(raw: *mut core::ffi::c
     });
     session.record(result)
 }
+
+#[cfg(all(test, target_vendor = "apple", not(exact_core_no_std)))]
+#[path = "bundle_version_tests.rs"]
+mod bundle_version_tests;

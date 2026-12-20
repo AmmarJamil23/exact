@@ -409,7 +409,7 @@ impl CoreSession {
             .ok_or(CoreVerdict::ResourceExhausted)?;
         let previous = self.clocks().0;
         let stamp = self.protocol.reserve(self.limits)?;
-        self.evaluation = demand::DemandTurn::new(Revision(previous.0 + 1), stamp);
+        self.evaluation.begin(Revision(previous.0 + 1), stamp);
         self.door.writer = true;
         let result = self.run_open(cap, action, stamp, epoch);
         self.door.writer = false;
@@ -468,7 +468,7 @@ impl CoreSession {
                 self.effects
                     .extend_from_slice(&self.scratch.effects[mark.effects..]);
                 self.timers.append(&mut self.scratch.timers);
-                self.evaluation = demand::DemandTurn::default();
+                self.evaluation.clear();
                 self.reset_writes(mark);
                 self.settled_records = self.outcomes().len();
                 Ok(value)
@@ -489,7 +489,7 @@ impl CoreSession {
                     Err(invalid) => invalid,
                 };
                 drop((reader, pending));
-                self.evaluation = demand::DemandTurn::default();
+                self.evaluation.clear();
                 self.reset_writes(mark);
                 let cause = RefusalCause::Fault(fault);
                 self.finish(cap, Some(cause))?;
@@ -523,7 +523,13 @@ impl CoreSession {
         reader: &mut ReaderProjection,
         pending: &mut Pending,
     ) -> Result<bool, CoreFault> {
-        self.apply_splices(epoch, reader, pending)?;
+        if cfg!(exact_text_root) {
+            if !self.scratch.splices.is_empty() {
+                return Err(CoreFault::InvalidPlan);
+            }
+        } else {
+            self.apply_splices(epoch, reader, pending)?;
+        }
         let mut changed = false;
         let mut recent_props = scene_delta::RecentProperties::default();
         self.prepare_writes(
@@ -544,7 +550,7 @@ impl CoreSession {
         }
         // Every splice has already been validated and staged. Comparing
         // orders again matters only if no node advanced the head.
-        if !changed {
+        if !changed && !cfg!(exact_text_root) {
             changed = self.orders_changed(epoch)?;
         }
         self.timers.try_reserve(self.scratch.timers.len())?;
@@ -1118,6 +1124,7 @@ impl CoreSession {
             ) => {
                 self.reserve_select_value(*id, value.as_ref())?;
             }
+            Write::Remove(_) if cfg!(exact_text_root) => return Err(CoreFault::InvalidPlan),
             Write::Remove(id) => self.unmount_node(*id, None)?,
             Write::Create(..) | Write::Property(..) => {}
         }

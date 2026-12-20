@@ -291,6 +291,7 @@ fn ordered_range_replacement_resolves_the_newly_mounted_editor() {
   action show:
     visible = true
     focus("note")
+    setSelectionRange("note", 1, 3)
     setRangeText("note", "x", 1, 3, "end")
     setRangeText("missing", "skip")
     setRangeText("note", "backwards", 2, 1)
@@ -313,6 +314,15 @@ fn ordered_range_replacement_resolves_the_newly_mounted_editor() {
     let id = host.node("editor");
     let expected = [
         HostCommand::Focus(id),
+        HostCommand::TextRange(
+            id,
+            Box::new(TextRange {
+                offsets: [1, 3],
+                generation: host.scene.item(id).unwrap().node.generation,
+                revision: host.scene.header.revision,
+                mode: RangeMode::None,
+            }),
+        ),
         HostCommand::ReplaceText(
             id,
             Box::new(TextReplacement {
@@ -358,11 +368,7 @@ fn keyboard_policy_reads_the_plan_once_including_an_absent_declaration() {
             assert_eq!(engine.keyboard_policy(), expected);
         }
         assert_eq!(engine.tests.policy_scans.get(), 1, "{decl:?}");
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
+        #[cfg(exact_engine_development)]
         {
             use exact_engine_api::Engine;
             let mut engine = engine;

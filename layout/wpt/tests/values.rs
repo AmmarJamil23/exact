@@ -847,6 +847,7 @@ fn validate(name: &str, value: &str) -> Result<(), String> {
         "grid-auto-rows" | "grid-auto-columns" => words.iter().all(|track| single_track(track)),
         "row-gap" | "column-gap" => value == "normal" || length(value, false, false),
         "overflow-x" | "overflow-y" => one_of(value, "visible hidden clip auto scroll"),
+        "visibility" => one_of(value, "visible hidden"),
         "scrollbar-gutter" => matches!(
             words.as_slice(),
             ["auto" | "stable"] | ["stable", "both-edges"] | ["both-edges", "stable"]

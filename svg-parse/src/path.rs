@@ -38,9 +38,14 @@ pub enum Seg {
     Close,
 }
 
+pub(crate) fn parse_f64_fast(text: &str) -> Option<f64> {
+    let (v, len) = exact_num::scan_decimal(text.as_bytes())?;
+    (len == text.len()).then_some(v)
+}
+
 impl Seg {
     /// Whether every coordinate is a finite number inside ±`range`.
-    fn within(&self, range: f32) -> bool {
+    pub fn within(&self, range: f32) -> bool {
         let inside = |coordinates: &[f32]| coordinates.iter().all(|v| v.abs() <= range);
         match *self {
             Seg::Move(x, y) | Seg::Line(x, y) => inside(&[x, y]),
@@ -67,6 +72,7 @@ impl Lexer<'_> {
             self.i += 1;
         }
     }
+    // In path data only a number or an arc flag can consume a following comma.
     fn skip_sep(&mut self) {
         self.skip();
         if self.i < self.s.len() && self.s[self.i] == b',' {
@@ -75,66 +81,29 @@ impl Lexer<'_> {
         }
     }
     fn number(&mut self) -> Option<f32> {
+        let (value, len) = exact_num::scan_decimal(&self.s[self.i..])?;
+        let v = value as f32;
+        self.i += len;
         self.skip_sep();
-        let start = self.i;
-        let s = self.s;
-        let mut i = self.i;
-        if i < s.len() && matches!(s[i], b'+' | b'-') {
-            i += 1;
-        }
-        let digits = |i: &mut usize| {
-            let from = *i;
-            while *i < s.len() && s[*i].is_ascii_digit() {
-                *i += 1;
-            }
-            *i > from
-        };
-        let int = digits(&mut i);
-        let mut frac = false;
-        if i < s.len() && s[i] == b'.' {
-            i += 1;
-            frac = digits(&mut i);
-        }
-        if !int && !frac {
-            return None;
-        }
-        if i < s.len() && matches!(s[i], b'e' | b'E') {
-            let mut j = i + 1;
-            if j < s.len() && matches!(s[j], b'+' | b'-') {
-                j += 1;
-            }
-            if digits(&mut j) {
-                i = j;
-            }
-        }
-        let text = std::str::from_utf8(&s[start..i]).ok()?;
-        let v = exact_num::parse_f64(text).ok()? as f32;
-        self.i = i;
         v.is_finite().then_some(v)
     }
     fn flag(&mut self) -> Option<bool> {
-        self.skip_sep();
         let f = match self.s.get(self.i)? {
             b'0' => false,
             b'1' => true,
             _ => return None,
         };
         self.i += 1;
+        self.skip_sep();
         Some(f)
     }
     fn command(&mut self) -> Option<u8> {
-        self.skip_sep();
         let c = *self.s.get(self.i)?;
         c.is_ascii_alphabetic().then(|| {
             self.i += 1;
+            self.skip();
             c
         })
-    }
-    fn at_number(&mut self) -> bool {
-        self.skip_sep();
-        self.s
-            .get(self.i)
-            .is_some_and(|c| c.is_ascii_digit() || matches!(c, b'+' | b'-' | b'.'))
     }
 }
 
@@ -179,6 +148,7 @@ fn parse<const WANT_ENDS: bool, const WANT_COMMANDS: bool>(
         s: d.as_bytes(),
         i: 0,
     };
+    lx.skip();
     let mut out = Vec::with_capacity(hint);
     let mut last_whole = 0usize;
     let (mut cx, mut cy) = (0f32, 0f32); // current point
@@ -186,22 +156,22 @@ fn parse<const WANT_ENDS: bool, const WANT_COMMANDS: bool>(
     let mut last_ctrl: Option<(u8, f32, f32)> = None; // for S and T
     let mut open = false; // a subpath is started
     let mut cmd: Option<u8> = None;
-    let mut clean = false;
+    let mut whole = false;
     loop {
         let start = lx.i;
         let c = if let Some(c) = lx.command() {
             c
-        } else if let Some(previous) = cmd.filter(|_| lx.at_number()) {
-            // An implicit repeat; a repeated move is a line.
-            match previous {
-                b'M' => b'L',
-                b'm' => b'l',
-                b'Z' | b'z' => break, // closepath has no implicit arguments
-                c => c,
-            }
-        } else {
-            clean = true; // between commands: every other `break` is an error
+        } else if lx.i == lx.s.len() {
+            whole = !d.trim_ascii_end().ends_with(',');
             break;
+        } else {
+            // Remaining input must start an implicit repeat. A repeated move is a line.
+            match cmd {
+                Some(b'M') => b'L',
+                Some(b'm') => b'l',
+                None | Some(b'Z' | b'z') => break,
+                Some(c) => c,
+            }
         };
         if out.is_empty() && !matches!(c, b'M' | b'm') {
             break;
@@ -327,7 +297,6 @@ fn parse<const WANT_ENDS: bool, const WANT_COMMANDS: bool>(
     }
     // An error leaves nothing of its command.
     out.truncate(last_whole);
-    let whole = clean && lx.i == lx.s.len() && !d.trim_end().ends_with(',');
     (Path(out), ends, whole, commands)
 }
 
@@ -373,8 +342,11 @@ fn arc(
         out.push(Seg::Line(x2, y2));
         return;
     }
-    let phi = (rotation as f64).to_radians();
-    let (sin, cos) = phi.sin_cos();
+    let (sin, cos) = if rotation == 0.0 {
+        (f64::from(rotation), 1.0)
+    } else {
+        (rotation as f64).to_radians().sin_cos()
+    };
     let (x1d, y1d, x2d, y2d) = (x1 as f64, y1 as f64, x2 as f64, y2 as f64);
     let dx = (x1d - x2d) / 2.0;
     let dy = (y1d - y2d) / 2.0;
@@ -386,9 +358,7 @@ fn arc(
         let s = lambda.sqrt();
         rx *= s;
         ry *= s;
-        let from_origin = [x1d, y1d, x2d, y2d]
-            .iter()
-            .fold(0.0, |m: f64, v| m.max(v.abs()));
+        let from_origin = x1d.abs().max(y1d.abs()).max(x2d.abs()).max(y2d.abs());
         far = rx.max(ry) > dx.hypot(dy) + from_origin + SCALED_ARC_LIMIT;
     }
     let num = (rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p).max(0.0);
@@ -436,6 +406,7 @@ fn arc(
         )
     };
     let first = out.len();
+    out.reserve(pieces);
     let mut t = theta1;
     let (mut p0, mut d0) = eval(t);
     for i in 0..pieces {
@@ -466,9 +437,13 @@ pub fn parse_points(text: &str) -> Vec<(f32, f32)> {
         s: text.as_bytes(),
         i: 0,
     };
+    lx.skip_sep();
     let mut out = Vec::new();
     while let Some(x) = lx.number() {
         let Some(y) = lx.number() else { break };
+        if out.is_empty() {
+            out.reserve((text.trim_ascii().len() / 8).min(64));
+        }
         out.push((x, y));
     }
     out
@@ -481,16 +456,13 @@ fn finite(segments: &[Seg]) -> bool {
 impl Path {
     /// A polyline, or a closed polygon.
     pub fn polyline(points: &[(f32, f32)], close: bool) -> Path {
-        let mut segs = Vec::with_capacity(points.len() + 1);
-        for (i, (x, y)) in points.iter().enumerate() {
-            segs.push(if i == 0 {
-                Seg::Move(*x, *y)
-            } else {
-                Seg::Line(*x, *y)
-            });
-        }
-        if close && !segs.is_empty() {
-            segs.push(Seg::Close);
+        let mut segs = Vec::with_capacity(points.len() + usize::from(close));
+        if let Some((&(x, y), rest)) = points.split_first() {
+            segs.push(Seg::Move(x, y));
+            segs.extend(rest.iter().map(|&(x, y)| Seg::Line(x, y)));
+            if close {
+                segs.push(Seg::Close);
+            }
         }
         Path(segs)
     }
@@ -534,54 +506,53 @@ impl Path {
     /// extremes are found where its derivative is zero, not at its control
     /// points.
     pub fn bounds(&self) -> Option<(f32, f32, f32, f32)> {
-        if !finite(&self.0) {
-            return None;
-        }
-        let mut b: Option<(f64, f64, f64, f64)> = None;
-        let mut add = |x: f64, y: f64| {
-            b = Some(match b {
-                None => (x, y, x, y),
-                Some((a, c, d, e)) => (a.min(x), c.min(y), d.max(x), e.max(y)),
-            });
-        };
+        let (mut x0, mut y0) = (f64::INFINITY, f64::INFINITY);
+        let (mut x1, mut y1) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
         let (mut cx, mut cy) = (0.0f64, 0.0f64);
+        let mut add = |x: f64, y: f64| {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        };
         for seg in &self.0 {
+            if !seg.within(f32::MAX) {
+                return None;
+            }
             match *seg {
                 Seg::Move(x, y) | Seg::Line(x, y) => {
                     (cx, cy) = (x as f64, y as f64);
                     add(cx, cy);
                 }
-                Seg::Cubic(x1, y1, x2, y2, x, y) => {
-                    let (x1, y1, x2, y2, x, y) = (
-                        x1 as f64, y1 as f64, x2 as f64, y2 as f64, x as f64, y as f64,
-                    );
+                Seg::Cubic(ax, ay, bx, by, x, y) => {
+                    let [ax, ay, bx, by, x, y] = [ax, ay, bx, by, x, y].map(f64::from);
                     add(x, y);
-                    for t in cubic_extrema(cx, x1, x2, x)
+                    for t in cubic_extrema(cx, ax, bx, x)
                         .into_iter()
-                        .chain(cubic_extrema(cy, y1, y2, y))
+                        .chain(cubic_extrema(cy, ay, by, y))
                         .flatten()
                     {
-                        let at = |a: f64, b: f64, c: f64, d: f64| {
-                            let u = 1.0 - t;
+                        let u = 1.0 - t;
+                        let at = |a, b, c, d| {
                             u * u * u * a
                                 + 3.0 * u * u * t * b
                                 + 3.0 * u * t * t * c
                                 + t * t * t * d
                         };
-                        add(at(cx, x1, x2, x), at(cy, y1, y2, y));
+                        add(at(cx, ax, bx, x), at(cy, ay, by, y));
                     }
                     (cx, cy) = (x, y);
                 }
                 Seg::Close => {}
             }
         }
-        let (x, y, right, bottom) = b?;
-        let (width, height) = ((right - x) as f32, (bottom - y) as f32);
-        (width.is_finite() && height.is_finite()).then_some((x as f32, y as f32, width, height))
+        let (width, height) = ((x1 - x0) as f32, (y1 - y0) as f32);
+        (x0 <= x1 && width.is_finite() && height.is_finite())
+            .then_some((x0 as f32, y0 as f32, width, height))
     }
 
     /// Map every point. An invalid transform or an unrepresentable point discards the path.
     pub fn transformed(&self, m: [f32; 6]) -> Path {
+        if !m.iter().all(|v| v.is_finite()) {
+            return Path::default();
+        }
         let [a, b, c, d, e, f] = m.map(f64::from);
         let p = |x: f32, y: f32| {
             let (x, y) = (f64::from(x), f64::from(y));
@@ -609,7 +580,7 @@ impl Path {
                 })
                 .collect(),
         );
-        if finite(&mapped.0) && m.iter().all(|v| v.is_finite()) {
+        if finite(&mapped.0) {
             mapped
         } else {
             Path::default()

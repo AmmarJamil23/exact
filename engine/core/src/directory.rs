@@ -37,18 +37,13 @@ impl<T> Default for Directory<T> {
     }
 }
 
-#[inline]
 const fn use_bitmap<T>() -> bool {
     core::mem::size_of::<T>() == 0 && !core::mem::needs_drop::<T>()
 }
-
-#[inline]
 const fn pack_leaf<T>() -> bool {
     let size = core::mem::size_of::<T>();
     !core::mem::needs_drop::<T>() && size > 0 && size <= 32
 }
-
-#[inline]
 const fn base_shift<T>() -> u8 {
     if use_bitmap::<T>() {
         6
@@ -56,18 +51,12 @@ const fn base_shift<T>() -> u8 {
         0
     }
 }
-
-#[inline]
 const fn bits_prefix(key: u64) -> u64 {
     key & !63
 }
-
-#[inline]
 const fn leaf_prefix(key: u64) -> u64 {
     key & !15
 }
-
-#[inline]
 fn single_node<T>(key: u64, value: T) -> Rc<Node<T>> {
     if use_bitmap::<T>() {
         Rc::new(Node::Bits(
@@ -79,21 +68,31 @@ fn single_node<T>(key: u64, value: T) -> Rc<Node<T>> {
         Rc::new(Node::Entry(key, value))
     }
 }
-
-#[inline]
 fn shrink_sparse<X>(v: &mut Vec<X>) {
     if v.capacity() > 4 && v.len() * 2 <= v.capacity() {
         v.shrink_to_fit();
     }
 }
-
-#[inline]
 fn entry_val_mut<T: Clone>(node: &mut Rc<Node<T>>) -> &mut T {
     match Rc::make_mut(node) {
         Node::Entry(_, value) => value,
         Node::Bits(_, _, value) => value,
         _ => unreachable!(),
     }
+}
+#[inline]
+fn branch_mut<T: Clone>(node: &mut Rc<Node<T>>) -> (&mut u16, &mut Vec<Rc<Node<T>>>) {
+    let Node::Branch { mask, children, .. } = Rc::make_mut(node) else {
+        unreachable!()
+    };
+    (mask, children)
+}
+#[inline]
+fn leaf_mut<T: Clone>(node: &mut Rc<Node<T>>) -> (&mut u16, &mut Vec<T>) {
+    let Node::Leaf(_, mask, values) = Rc::make_mut(node) else {
+        unreachable!()
+    };
+    (mask, values)
 }
 
 impl<T> Directory<T> {
@@ -117,14 +116,8 @@ impl<T> Directory<T> {
         while let Some(node) = stack.pop() {
             if let Ok(node) = Rc::try_unwrap(node) {
                 match node {
-                    Node::Bits(_, _, val) => {
-                        drop_val(*val).await;
-                        dropped += 1;
-                    }
-                    Node::Entry(_, val) => {
-                        drop_val(val).await;
-                        dropped += 1;
-                    }
+                    Node::Bits(_, _, val) => drop_val(*val).await,
+                    Node::Entry(_, val) => drop_val(val).await,
                     Node::Leaf(_, _, values) => {
                         for val in values {
                             drop_val(val).await;
@@ -135,11 +128,9 @@ impl<T> Directory<T> {
                         }
                         continue;
                     }
-                    Node::Branch { children, .. } => {
-                        stack.extend(children);
-                        dropped += 1;
-                    }
+                    Node::Branch { children, .. } => stack.extend(children),
                 }
+                dropped += 1;
                 if dropped % 16 == 0 {
                     crate::stepped::yield_checkpoint().await;
                 }
@@ -152,7 +143,6 @@ impl<T> Directory<T> {
 fn nibble(key: u64, shift: u8) -> u32 {
     ((key >> shift) & 0xf) as u32
 }
-
 #[inline]
 fn prefix_of(key: u64, shift: u8) -> u64 {
     if shift >= 60 {
@@ -161,8 +151,6 @@ fn prefix_of(key: u64, shift: u8) -> u64 {
         key & (!0u64 << (shift + 4))
     }
 }
-
-#[inline]
 fn diff_shift<T>(a: u64, b: u64) -> u8 {
     debug_assert_ne!(a, b);
     let base = base_shift::<T>();
@@ -170,7 +158,6 @@ fn diff_shift<T>(a: u64, b: u64) -> u8 {
     debug_assert!(bit >= base);
     base + ((bit - base) / 4) * 4
 }
-
 #[inline]
 fn child_index(mask: u16, bit: u16) -> usize {
     (mask & (bit - 1)).count_ones() as usize
@@ -350,9 +337,7 @@ fn upsert_in<T: Clone, E, const REPLACE: bool>(
                 let idx = child_index(*mask, bit);
                 let absent = *mask & bit == 0;
                 let val = (absent || REPLACE).then(make).transpose()?;
-                let Node::Leaf(_, mask, values) = Rc::make_mut(node) else {
-                    unreachable!()
-                };
+                let (mask, values) = leaf_mut(node);
                 if let Some(val) = val {
                     if absent {
                         *mask |= bit;
@@ -372,17 +357,12 @@ fn upsert_in<T: Clone, E, const REPLACE: bool>(
                 let idx = child_index(*mask, bit);
                 if *mask & bit == 0 {
                     let val = make()?;
-                    let Node::Branch { mask, children, .. } = Rc::make_mut(node) else {
-                        unreachable!()
-                    };
+                    let (mask, children) = branch_mut(node);
                     children.insert(idx, single_node(key, val));
                     *mask |= bit;
                     return Ok(entry_val_mut(&mut children[idx]));
                 }
-                let Node::Branch { children, .. } = Rc::make_mut(node) else {
-                    unreachable!()
-                };
-                node = &mut children[idx];
+                node = &mut branch_mut(node).1[idx];
                 continue;
             }
         };
@@ -390,21 +370,14 @@ fn upsert_in<T: Clone, E, const REPLACE: bool>(
         if pack_leaf::<T>() && shift == 0 && matches!(node.as_ref(), Node::Entry(..)) {
             let (leaf, idx) = make_leaf(other, node, key, val);
             *node = leaf;
-            let Node::Leaf(_, _, values) = Rc::make_mut(node) else {
-                unreachable!()
-            };
-            return Ok(&mut values[idx]);
+            return Ok(&mut leaf_mut(node).1[idx]);
         }
         *node = fork(shift, other, node.clone(), key, single_node(key, val));
-        let Node::Branch { children, .. } = Rc::make_mut(node) else {
-            unreachable!()
-        };
         let index = usize::from(nibble(other, shift) < nibble(key, shift));
-        return Ok(entry_val_mut(&mut children[index]));
+        return Ok(entry_val_mut(&mut branch_mut(node).1[index]));
     }
 }
 
-#[inline]
 fn put_in<T: Clone>(node: &mut Rc<Node<T>>, key: u64, value: T) {
     if use_bitmap::<T>() && Rc::strong_count(node) > 1 && get_in(node, key).is_some() {
         return;
@@ -415,6 +388,7 @@ fn put_in<T: Clone>(node: &mut Rc<Node<T>>, key: u64, value: T) {
 impl<T: Clone> Directory<T> {
     pub fn get_mut(&mut self, key: u64) -> Option<&mut T> {
         let mut node = self.0.as_mut()?;
+        let mut checked = false;
         loop {
             match node.as_ref() {
                 Node::Entry(k, _) => return (*k == key).then(|| entry_val_mut(node)),
@@ -428,26 +402,24 @@ impl<T: Clone> Directory<T> {
                         return None;
                     }
                     let idx = child_index(*mask, bit);
-                    let Node::Leaf(_, _, values) = Rc::make_mut(node) else {
-                        unreachable!()
-                    };
-                    return Some(&mut values[idx]);
+                    return Some(&mut leaf_mut(node).1[idx]);
                 }
                 Node::Branch {
                     shift,
                     prefix,
                     mask,
-                    ..
+                    children,
                 } => {
                     let bit = 1u16 << nibble(key, *shift);
                     if prefix_of(key, *shift) != *prefix || *mask & bit == 0 {
                         return None;
                     }
                     let idx = child_index(*mask, bit);
-                    let Node::Branch { children, .. } = Rc::make_mut(node) else {
-                        unreachable!()
-                    };
-                    node = &mut children[idx];
+                    if !checked && Rc::strong_count(node) > 1 {
+                        get_in(&children[idx], key)?;
+                        checked = true;
+                    }
+                    node = &mut branch_mut(node).1[idx];
                 }
             }
         }
@@ -489,11 +461,8 @@ impl<T: Clone> Directory<T> {
         ) -> Rc<Node<T>> {
             let (extra_nib, extra_bit) = ((extra_key & 15) as u32, 1u16 << (extra_key & 15));
             let out_mask = mask | extra_bit;
-            let (mut rem, mut vi, mut children) = (
-                out_mask,
-                0usize,
-                Vec::with_capacity(out_mask.count_ones() as usize),
-            );
+            let (mut rem, mut vi) = (out_mask, 0usize);
+            let mut children = Vec::with_capacity(out_mask.count_ones() as usize);
             while rem != 0 {
                 let b = rem.trailing_zeros();
                 rem &= rem - 1;
@@ -531,9 +500,7 @@ impl<T: Clone> Directory<T> {
                 match (held.as_ref(), new.as_ref()) {
                     (Node::Branch { shift, .. }, _) => {
                         let bit = 1u16 << nibble(b, *shift);
-                        let Node::Branch { mask, children, .. } = Rc::make_mut(held) else {
-                            unreachable!()
-                        };
+                        let (mask, children) = branch_mut(held);
                         let idx = child_index(*mask, bit);
                         if *mask & bit == 0 {
                             *mask |= bit;
@@ -571,6 +538,23 @@ impl<T: Clone> Directory<T> {
                     };
                     if covered {
                         *held = new.clone();
+                    } else if let Node::Leaf(hp, hm, hvals) = held_node {
+                        let out_mask = *hm | *nm;
+                        let mut merged = Vec::with_capacity(out_mask.count_ones() as usize);
+                        let (mut rem, mut hi, mut ni) = (out_mask, 0usize, 0usize);
+                        while rem != 0 {
+                            let bit = 1u16 << rem.trailing_zeros();
+                            rem &= rem - 1;
+                            let v = if *nm & bit != 0 {
+                                ni += 1;
+                                &values[ni - 1]
+                            } else {
+                                &hvals[hi]
+                            };
+                            hi += usize::from(*hm & bit != 0);
+                            merged.push(v.clone());
+                        }
+                        *held = Rc::new(Node::Leaf(*hp, out_mask, merged));
                     } else {
                         let mut rem = *nm;
                         for v in values {
@@ -644,9 +628,7 @@ impl<T: Clone> Directory<T> {
                     if Rc::strong_count(node) > 1 && get_in(&children[idx], key).is_none() {
                         return false;
                     }
-                    let Node::Branch { mask, children, .. } = Rc::make_mut(node) else {
-                        unreachable!()
-                    };
+                    let (mask, children) = branch_mut(node);
                     if erase(&mut children[idx], key) {
                         *mask &= !bit;
                         children.remove(idx);

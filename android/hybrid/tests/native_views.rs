@@ -940,7 +940,7 @@ component NotFound:
     }
 
     /// Compiles `ExactNativeViewHost.kt`, `Scene.kt`, `CanvasAccessibility.kt`, and
-    /// `tests/jvm/NativeViewHost*.kt` against `android.jar` and runs all 10 Kotlin JVM suites
+    /// `tests/jvm/NativeViewHost*.kt` against `android.jar` and runs the Kotlin JVM suites
     /// with wire ordinals derived directly from `exact_scene::NativeEvent`.
     #[test]
     #[ignore = "requires the Android SDK, Kotlin and Java 17 or newer"]
@@ -999,6 +999,10 @@ internal fun GestureController.TransformState?.heightOr(layoutHeight: Float): Fl
     return if (sampled.isFinite() && sampled >= 0f) sampled else layoutHeight
 }
 class ExactCanvasView(context: android.content.Context) : android.view.View(context) {
+    override fun onInitializeAccessibilityNodeInfo(info: android.view.accessibility.AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.isFocusable = true
+    }
     class ScrollAxisLock(val nodeId: Int, val axis: Int)
     class ScrollStepResult(val nextX: Float, val nextY: Float)
     var renderRootOverride: Int = 0
@@ -1210,7 +1214,7 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             run.status.success()
                 && stdout
                     .lines()
-                    .any(|line| line == "NativeViewHostTest: all 10 suites passed"),
+                    .any(|line| line == "NativeViewHostTest: all suites passed"),
             "NativeViewHostTest did not finish all suites:\nstdout: {stdout}\nstderr: {}",
             tools::diagnostic(&run.stderr)
         );

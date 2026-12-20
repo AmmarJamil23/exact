@@ -178,10 +178,17 @@ fn display_flex_none_with_direct_child_z_index_restacks_accurately() {
     let (mut engine, mut snap) = boot(&contract_for(true, true));
     let (_, fresh_closed) = boot(&contract_for(false, true));
     let (_, fresh_open) = boot(&contract_for(true, true));
-    assert!(
-        !fresh_open.tables().sides.stacking.is_empty(),
-        "z-index on flex child must produce a paint-order row"
-    );
+    let open = fresh_open.tables();
+    let column = &open.items[1];
+    let order = |node: u32| {
+        open.sides
+            .stacking
+            .get(&u64::from(node))
+            .map(|(row, _)| (row.rank, row.isolated))
+    };
+    assert_eq!(order(column.node.node), Some((1, 1)));
+    assert_eq!(order(column.children[0]), Some((10, 0)));
+    assert_eq!(order(column.children[1]), None);
     assert!(
         fresh_closed.tables().sides.stacking.is_empty(),
         "z-index on non-flex (display:none) child must not produce a paint-order row"

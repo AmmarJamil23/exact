@@ -219,19 +219,26 @@ impl Arena {
         n.set(n.get().checked_add(1).expect("live directory references"));
     }
 
-    fn release(&mut self, index: usize) {
+    fn release_one(&mut self, index: usize) -> Option<[usize; 2]> {
         let slot = &mut self[index];
         let remaining = slot.owners.get() - 1;
         slot.owners.set(remaining);
         if remaining != 0 {
-            return;
+            return None;
         }
         let node = core::mem::replace(&mut slot.node, Node::Free);
         if index != 0 {
             self.pages.vacate(index - 1, self.levels);
             self.pages.trim(&mut self.levels);
         }
-        if let Node::Fork { children, .. } = node {
+        match node {
+            Node::Fork { children, .. } => Some(children),
+            _ => None,
+        }
+    }
+
+    fn release(&mut self, index: usize) {
+        if let Some(children) = self.release_one(index) {
             for child in children {
                 self.release(child);
             }
@@ -244,18 +251,7 @@ impl Arena {
             let Some(index) = stack.pop() else {
                 break;
             };
-            let slot = &mut self[index];
-            let remaining = slot.owners.get() - 1;
-            slot.owners.set(remaining);
-            if remaining != 0 {
-                continue;
-            }
-            let node = core::mem::replace(&mut slot.node, Node::Free);
-            if index != 0 {
-                self.pages.vacate(index - 1, self.levels);
-                self.pages.trim(&mut self.levels);
-            }
-            if let Node::Fork { children, .. } = node {
+            if let Some(children) = self.release_one(index) {
                 stack.push(children[1]);
                 stack.push(children[0]);
             }
@@ -275,7 +271,7 @@ impl Arena {
         self.pages.grow(&mut self.levels, slot).map(|i| i + 1)
     }
 
-    fn unique(&mut self, index: usize) -> Result<usize, CoreFault> {
+    fn unique(&mut self, index: usize, for_insert: bool) -> Result<usize, CoreFault> {
         if self[index].owners.get() == 1 {
             return Ok(index);
         }
@@ -288,7 +284,7 @@ impl Arena {
                 *key,
                 Block {
                     parent: b.parent,
-                    entries: super::copy_entries(&b.entries)?,
+                    entries: super::copy_entries(&b.entries, for_insert)?,
                 },
             ),
             Node::Location(slot, leaf) => Node::Location(*slot, *leaf),
@@ -366,7 +362,7 @@ impl Arena {
             let side = usize::from(key & bit != 0);
             let mut fork = index;
             if slot.owners.get() != 1 {
-                fork = self.unique(index)?;
+                fork = self.unique(index, false)?;
                 link.set(root, self, fork);
             }
             link = Link::Child(fork, side);
@@ -480,6 +476,11 @@ impl Drop for Storage {
     }
 }
 impl Storage {
+    pub(super) fn shared_pool(&self) -> OrderPool {
+        self.arena
+            .shared_pool()
+            .map_or_else(OrderPool::default, OrderPool)
+    }
     pub(super) async fn drop_async(mut self) {
         let root = core::mem::replace(&mut self.root, usize::MAX);
         if root == usize::MAX {
@@ -515,13 +516,19 @@ impl Storage {
         })
     }
 
-    pub(super) fn edit(&mut self, key: u64) -> Result<RefMut<'_, Block>, CoreFault> {
+    pub(super) fn edit(
+        &mut self,
+        key: u64,
+        for_insert: bool,
+    ) -> Result<RefMut<'_, Block>, CoreFault> {
         let mut arena = self.arena.borrow_mut();
         let link = arena.path(&mut self.root, key, 0)?;
         let index = link.get(self.root, &arena);
-        let index = arena.unique(index)?;
-        link.set(&mut self.root, &mut arena, index);
-        Ok(RefMut::map(arena, |a| match &mut a[index].node {
+        let next = arena.unique(index, for_insert)?;
+        if next != index {
+            link.set(&mut self.root, &mut arena, next);
+        }
+        Ok(RefMut::map(arena, |a| match &mut a[next].node {
             Node::Block(k, block) if *k == key => block,
             _ => unreachable!(),
         }))
@@ -646,8 +653,10 @@ impl Storage {
                 arena.release(at);
                 return Ok(());
             }
-            let unique = arena.unique(at)?;
-            link.set(&mut self.root, &mut arena, unique);
+            let unique = arena.unique(at, false)?;
+            if unique != at {
+                link.set(&mut self.root, &mut arena, unique);
+            }
             link = Link::Child(unique, side);
         }
     }
@@ -748,10 +757,11 @@ mod tests {
                 assert_eq!(tree.insert_in_turn(at, id, 1), Err(CoreFault::StaleBase));
             }
         }
-        let beyond = tree.insert_in_turn(900, SlotId::initial(5_000), 1);
-        assert_eq!(beyond, Err(CoreFault::OutOfBounds));
-        assert_eq!(tree.len(), 500);
-        assert_eq!(tree.arena_pages_bytes(), reserved);
+        assert_eq!(
+            tree.insert_in_turn(900, SlotId::initial(5_000), 1),
+            Err(CoreFault::OutOfBounds)
+        );
+        assert_eq!((tree.len(), tree.arena_pages_bytes()), (500, reserved));
         for slot in [0, 7, 250, 499] {
             assert_eq!(tree.rank_logical(SlotId::initial(slot)), Ok(slot));
             assert_eq!(tree.select_logical(slot), Ok(SlotId::initial(slot)));

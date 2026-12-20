@@ -62,9 +62,9 @@ pub struct CompileAttr {
 pub const COMPILE_ATTRS: &[CompileAttr] = &[
     CompileAttr {
         name: "class",
-        accepts: "a style name: `class=Card`, or `class=(cond ? A : B)`",
+        accepts: "a style name, `none`, or a choice such as `class=(cond ? A : other ? B : none)`",
         only: "an element",
-        note: "Names a `style` in this file. Its rows apply before the node's own attributes; the node's own attributes win within each state layer.",
+        note: "Choose up to 16 arms. Each names a `style` or uses `none` to apply no style. The node's own attributes win within each state layer.",
     },
     CompileAttr {
         name: contract_syntax::anatomy::PART,
@@ -345,11 +345,11 @@ pub fn codec(row: StyleId) -> String {
 }
 
 /// What a `transition` names (`transition-property`, LLP 1002): `all`,
-/// `border-color`, and each property the engine moves, a path's `d` among
-/// them (LLP 1055.000 D15).
+/// `border-color`, `filter` (the web plays it), and each property the
+/// engine moves, a path's `d` among them (LLP 1055.000 D15).
 pub fn transition_properties() -> Vec<&'static str> {
     use exact_motion::Property;
-    let mut names = vec!["all", "border-color"];
+    let mut names = vec!["all", "border-color", "filter"];
     names.extend(
         Property::ALL
             .into_iter()

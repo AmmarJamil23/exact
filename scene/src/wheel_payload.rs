@@ -1,5 +1,6 @@
 //! Native wheel samples shared by worker admission and Contract delivery.
-use alloc::{format, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
+use core::fmt::Write as _;
 
 fn number(field: &str) -> Option<f64> {
     let n = field.parse::<f64>().ok()?;
@@ -102,7 +103,9 @@ struct WheelKind {
 #[derive(Default)]
 pub struct WheelRun {
     key: Option<(u64, WheelKind)>,
-    listeners: Vec<(u32, u32)>,
+    inline: [(u32, u32); 4],
+    inline_len: u8,
+    overflow: Vec<(u32, u32)>,
     limit: Option<usize>,
 }
 
@@ -116,6 +119,11 @@ impl WheelRun {
     pub fn include(&mut self, request: u64, value: &str) -> Option<()> {
         let key = (request, WheelPayload::parse(value)?.repeatable()?);
         (*self.key.get_or_insert(key) == key).then_some(())
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        usize::from(self.inline_len) + self.overflow.len()
     }
 
     /// A listener can differ from the scroll owner, but it cannot be replaced
@@ -134,23 +142,32 @@ impl WheelRun {
         if target.node == scroll.node {
             return target.generation == scroll.node_generation;
         }
-        if let Some((_, generation)) = self.listeners.iter().find(|(node, _)| *node == target.node)
+        let inline = &self.inline[..usize::from(self.inline_len)];
+        if let Some((_, generation)) =
+            inline.iter().chain(self.overflow.iter()).find(|(node, _)| *node == target.node)
         {
             return *generation == target.generation;
         }
-        if self.limit == Some(self.listeners.len()) {
+        if self.limit == Some(self.len()) {
             return false;
         }
-        self.listeners.push((target.node, target.generation));
+        let ilen = usize::from(self.inline_len);
+        if ilen < self.inline.len() {
+            self.inline[ilen] = (target.node, target.generation);
+            self.inline_len += 1;
+        } else {
+            self.overflow.push((target.node, target.generation));
+        }
         true
     }
 
     /// A look ahead must not turn a queued sample into an executed one.
     pub fn preview(&mut self, check: impl FnOnce(&mut Self) -> bool) -> bool {
-        let saved = (self.key, self.listeners.len());
+        let saved = (self.key, self.inline_len, self.overflow.len());
         let result = check(self);
         self.key = saved.0;
-        self.listeners.truncate(saved.1);
+        self.inline_len = saved.1;
+        self.overflow.truncate(saved.2);
         result
     }
 }
@@ -168,15 +185,10 @@ pub fn accumulate_wheel(previous: &str, incoming: &mut String) -> bool {
     if !(dx as f32).is_finite() || !(dy as f32).is_finite() {
         return false;
     }
+    let (x, y, mode, flags, momentum) = (b.x, b.y, b.mode, b.flags, u8::from(b.momentum));
+    let phase = if kind.discrete { "none" } else { "changed" };
     // Debug formatting round-trips binary64 and bounds the length of tiny fractions.
-    *incoming = format!(
-        "{:?},{:?},{dx:?},{dy:?},{},{},{},{}",
-        b.x,
-        b.y,
-        b.mode,
-        b.flags,
-        b.phase,
-        u8::from(b.momentum)
-    );
+    incoming.clear();
+    let _ = write!(incoming, "{x:?},{y:?},{dx:?},{dy:?},{mode},{flags},{phase},{momentum}");
     true
 }

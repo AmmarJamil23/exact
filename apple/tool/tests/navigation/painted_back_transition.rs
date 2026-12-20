@@ -142,7 +142,15 @@ fn one_push_and_back_visit_exactly_two_screens() -> Result<()> {
     let development = build("native-history", true, contract)?;
     let detour = build("native-history-detour", true, &extra)?;
     let steps = [json!({"press":"Show detail"}), json!({"back":"true"})];
-    let records = walk_publications("history", &steps, &release, &development, &detour)?;
+    let records = walk_publications(
+        "history",
+        &steps,
+        &release,
+        &development,
+        (&detour, ""),
+        None,
+        |index| index == 1,
+    )?;
     for (mode, record) in ["release", "development"].into_iter().zip(&records) {
         let states = visits(record);
         eprintln!("history {mode} {states:?}");

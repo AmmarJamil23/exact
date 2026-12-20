@@ -1,29 +1,40 @@
 //! Mounted static sites and their event targets.
 #[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
-#[cfg(exact_core_no_std)]
-use alloc::collections::BTreeMap as FastMap;
+pub(crate) use alloc::collections::BTreeMap as FastMap;
 use alloc::collections::VecDeque;
 use alloc::rc::Rc;
+use alloc::{string::String, vec::Vec};
 use core::cell::RefCell;
 use exact_core::{slot::PagedColumn, SlotId};
 use exact_core_eval::{Scope, Step, Trap};
 use exact_plan::{ActionsId, ArgsRange, Code, EventKind, NodesId, Plan, StrId, Value};
 #[cfg(not(exact_core_no_std))]
-use std::collections::HashMap as FastMap;
+pub(crate) use std::collections::HashMap as FastMap;
 
-const BODY_CACHE_LIMIT: usize = 1024;
+const BODY_CACHE_LIMIT: usize = 256;
+const BODY_CACHE_STEP_LIMIT: usize = 4096;
 type Lower = fn(&[u8]) -> Result<Vec<Step>, String>;
+
+pub(crate) fn body_hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+type Span = (u32, u32);
+
+#[derive(Default)]
+struct BodyCache {
+    by_span: FastMap<Span, Rc<[Step]>>,
+    by_hash: FastMap<u64, Span>,
+    order: VecDeque<(Span, u64)>,
+    steps: usize,
+}
 
 #[derive(Default)]
 pub struct Bodies {
     lower: Option<Lower>,
-    cache: RefCell<(
-        FastMap<(u32, u32), Rc<[Step]>>,
-        FastMap<u64, (u32, u32)>,
-        VecDeque<(u32, u32, u64)>,
-    )>,
+    cache: RefCell<BodyCache>,
 }
 
 impl Bodies {
@@ -36,43 +47,52 @@ impl Bodies {
 
     pub fn resolve(&self, plan: &Plan, code: Code) -> Result<Rc<[Step]>, String> {
         let key = (code.offset, code.len);
-        if let Some(steps) = self.cache.borrow().0.get(&key) {
+        let cache = self.cache.borrow();
+        if let Some(steps) = cache.by_span.get(&key) {
             return Ok(steps.clone());
         }
         let bytes = plan.code_at(code);
-        let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        });
-        let shared = {
-            let cache = self.cache.borrow();
-            cache
-                .1
-                .get(&hash)
-                .copied()
-                .filter(|&(o, l)| {
-                    l == code.len && plan.code_at(Code { offset: o, len: l }) == bytes
-                })
-                .and_then(|span| cache.0.get(&span).cloned())
-        };
+        let hash = body_hash(&bytes);
+        let shared = cache
+            .by_hash
+            .get(&hash)
+            .filter(|&&(offset, len)| {
+                len == code.len && plan.code_at(Code { offset, len }) == bytes
+            })
+            .map(|span| cache.by_span[span].clone());
+        drop(cache);
         let steps = match shared {
             Some(steps) => steps,
             None => Rc::from((self.lower.ok_or("missing body lowerer")?)(&bytes)?),
         };
+        if steps.len() > BODY_CACHE_STEP_LIMIT {
+            return Ok(steps);
+        }
         let mut cache = self.cache.borrow_mut();
-        if let Some(existing) = cache.0.get(&key) {
+        if let Some(existing) = cache.by_span.get(&key) {
             return Ok(existing.clone());
         }
-        if cache.2.len() >= BODY_CACHE_LIMIT {
-            if let Some((o, l, h)) = cache.2.pop_front() {
-                cache.0.remove(&(o, l));
-                if cache.1.get(&h) == Some(&(o, l)) {
-                    cache.1.remove(&h);
-                }
+        while cache.order.len() >= BODY_CACHE_LIMIT
+            || cache.steps + steps.len() > BODY_CACHE_STEP_LIMIT
+        {
+            let (span, digest) = cache.order.pop_front().unwrap();
+            cache.steps -= cache.by_span.remove(&span).unwrap().len();
+            if cache.by_hash.get(&digest) == Some(&span) {
+                cache.by_hash.remove(&digest);
             }
         }
-        cache.0.insert(key, steps.clone());
-        cache.1.entry(hash).or_insert(key);
-        cache.2.push_back((code.offset, code.len, hash));
+        if cache.order.capacity() > 64 && cache.order.len() * 4 < cache.order.capacity() {
+            cache.order.shrink_to_fit();
+            #[cfg(not(exact_core_no_std))]
+            {
+                cache.by_span.shrink_to_fit();
+                cache.by_hash.shrink_to_fit();
+            }
+        }
+        cache.by_span.insert(key, steps.clone());
+        cache.by_hash.entry(hash).or_insert(key);
+        cache.order.push_back((key, hash));
+        cache.steps += steps.len();
         Ok(steps)
     }
 }

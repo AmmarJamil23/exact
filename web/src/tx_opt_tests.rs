@@ -1,20 +1,4 @@
-fn build_app(
-    manifest: &str,
-    source: &str,
-    development: bool,
-) -> (tempfile::TempDir, exact_op::Envelope) {
-    let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("out");
-    std::fs::write(dir.path().join("app.json"), manifest).unwrap();
-    std::fs::write(dir.path().join("app.contract"), source).unwrap();
-    let res = crate::build_unmeasured(&crate::Build {
-        app: dir.path().into(),
-        out,
-        development,
-        fragment: None,
-    });
-    (dir, res)
-}
+use crate::tests::build_app;
 
 fn doc_script(dir: &std::path::Path, rel_html: &str) -> (String, String) {
     let html = std::fs::read_to_string(dir.join("out").join(rel_html)).unwrap();
@@ -301,6 +285,26 @@ fn seeded_tx_tx_wake_floor_interactive_vs_content() {
         .unwrap()
         .is_some(),
         "interactive route >= 16 KB must still extract to tx_wake"
+    );
+
+    let keys = src
+        .replace(
+            "  view\n",
+            "  action shortcut(k: string)\n    annual = k == \"a\"\n  view\n",
+        )
+        .replace("navigate=follow", "navigate=follow keycapture=shortcut")
+        .replace(
+            "          h1 \"Pricing\"",
+            &format!("          text (\"{pad_js}\" + count.toString())"),
+        );
+    let (dir, built) = build_app(manifest, &keys, false);
+    assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+    assert!(built.result.get("regions").is_some());
+    let (pricing, _) = doc_script(dir.path(), "pricing/index.html");
+    assert!(pricing.contains(crate::events::ROOT_CAPTURE));
+    assert!(
+        !pricing.contains(WAKE_DOOR),
+        "root capture must be able to cancel the first key synchronously"
     );
 }
 

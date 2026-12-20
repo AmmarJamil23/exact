@@ -89,3 +89,56 @@ fn only_computed_after_selects_the_delay_reader() {
         );
     }
 }
+
+#[test]
+fn only_a_fixed_literal_uses_the_text_session() {
+    use exact_plan::input::TEXT_ROOT_TABLES;
+    use exact_plan::{table_id, Plan, PlanError};
+    let literal = contract::compile("component App:\n  view:\n    text \"Other text\"\n").unwrap();
+    assert!(Plan::decode_admitted::<TEXT_ROOT_TABLES>(&literal.encode()).is_ok());
+    let mut extra = literal.clone();
+    extra.add_hatch("badge", Plan::hatch_platform_bit("web"));
+    assert!(matches!(
+        Plan::decode_admitted::<TEXT_ROOT_TABLES>(&extra.encode()),
+        Err(PlanError::UnadmittedTable {
+            id: table_id::HATCHES,
+            ..
+        })
+    ));
+    let boxes = contract::compile("component App:\n  view:\n    box:\n      text \"Other text\"\n")
+        .unwrap();
+    for (plan, development, updates, expected) in [
+        (&literal, false, false, "session"),
+        (&extra, false, false, "transport"),
+        (&literal, true, false, "transport"),
+        (&literal, false, true, "transport"),
+        (&boxes, false, false, "transport"),
+    ] {
+        let mut selected = Selected::for_build(&BuildAction::Link, development);
+        selected.delivery_check = updates;
+        let piece = selected.base_session(plan);
+        let (_, registry) = register(
+            &mut selected,
+            plan,
+            false,
+            false,
+            false,
+            ("header", "registry"),
+        );
+        let archive = selected
+            .archive(
+                Path::new("/out"),
+                Options {
+                    development,
+                    ..Options::release(false)
+                },
+                Path::new("/catalogue"),
+                ("rust", "aarch64-apple-ios", piece),
+                false,
+            )
+            .unwrap();
+        assert!(archive.ends_with(format!("libexact_apple_{expected}.a")));
+        assert_eq!(registry.contains(OPENS), expected == "session");
+        assert_eq!(registry.contains("fixedTextRoot"), expected == "session");
+    }
+}

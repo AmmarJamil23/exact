@@ -38,10 +38,14 @@ impl CacheEntry {
         }
     }
     #[inline(always)]
-    fn matches(&self, solver: crate::Solver, key: Key, arena: &FragmentArena) -> bool {
-        let (space, epoch) = key;
+    fn matches_packed(
+        &self,
+        packed: core::num::NonZeroU32,
+        (space, epoch): Key,
+        arena: &FragmentArena,
+    ) -> bool {
         self.epoch == epoch
-            && self.space_and_solver == Self::pack(solver, space)
+            && self.space_and_solver == packed
             && (space.0 < Self::WIDE || arena.with(self.fragment, |f| f.key.0 == space))
     }
 }
@@ -309,11 +313,10 @@ impl NodeCache {
     fn insert_slot_slow(
         &mut self,
         kind: CacheKind,
-        solver: crate::Solver,
         key: Key,
-        id: FragmentId,
+        entry: CacheEntry,
     ) -> Option<FragmentId> {
-        let entry = CacheEntry::new(solver, key, id);
+        let packed = entry.space_and_solver;
         let over = self.overflow.get_or_insert_with(Box::default);
         match kind {
             CacheKind::Layout => {
@@ -321,7 +324,7 @@ impl NodeCache {
                 let end = full
                     .layouts
                     .iter()
-                    .position(|v| v.is_some_and(|e| e.matches(solver, key, &self.arena)))
+                    .position(|v| v.is_some_and(|e| e.matches_packed(packed, key, &self.arena)))
                     .unwrap_or(full.layouts.len() - 1);
                 let old = full.layouts[end].map(|e| e.fragment);
                 full.layouts[..=end].rotate_right(1);
@@ -333,7 +336,7 @@ impl NodeCache {
             CacheKind::Measure => {
                 if over
                     .measure0
-                    .is_some_and(|e| e.matches(solver, key, &self.arena))
+                    .is_some_and(|e| e.matches_packed(packed, key, &self.arena))
                 {
                     let old = over.measure0.map(|e| e.fragment);
                     over.measure0 = Some(entry);
@@ -345,7 +348,7 @@ impl NodeCache {
                 }
                 let full = over.full.get_or_insert_with(Box::default);
                 put_lru_tail(&mut over.measure0, &mut full.measures, entry, |e, _| {
-                    e.matches(solver, key, &self.arena)
+                    e.matches_packed(packed, key, &self.arena)
                 })
                 .map(|e| e.fragment)
             }
@@ -354,15 +357,17 @@ impl NodeCache {
 
     #[inline]
     fn insert_slot(&mut self, kind: CacheKind, solver: crate::Solver, key: Key, id: FragmentId) {
+        let entry = CacheEntry::new(solver, key, id);
         let evicted = if kind == CacheKind::Layout {
+            let packed = entry.space_and_solver;
             if let Some(pos) = self
                 .layouts
                 .iter()
-                .position(|v| v.is_some_and(|e| e.matches(solver, key, &self.arena)))
+                .position(|v| v.is_some_and(|e| e.matches_packed(packed, key, &self.arena)))
             {
                 let old = self.layouts[pos].map(|e| e.fragment);
                 self.layouts[..=pos].rotate_right(1);
-                self.layouts[0] = Some(CacheEntry::new(solver, key, id));
+                self.layouts[0] = Some(entry);
                 old
             } else if self
                 .overflow
@@ -372,13 +377,13 @@ impl NodeCache {
                 && self.layouts[1].is_none()
             {
                 self.layouts[1] = self.layouts[0];
-                self.layouts[0] = Some(CacheEntry::new(solver, key, id));
+                self.layouts[0] = Some(entry);
                 None
             } else {
-                self.insert_slot_slow(kind, solver, key, id)
+                self.insert_slot_slow(kind, key, entry)
             }
         } else {
-            self.insert_slot_slow(kind, solver, key, id)
+            self.insert_slot_slow(kind, key, entry)
         };
         if let Some(old) = evicted {
             self.arena.release(old)
@@ -447,29 +452,27 @@ impl NodeCache {
             .map(|e| e.fragment)
     }
     /// A borrowed cache answer. Retain the id when giving it to another owner.
+    #[inline]
     pub fn lookup(
         &self,
         solver: crate::Solver,
         kind: CacheKind,
         key: Key,
     ) -> Option<(FragmentId, HeightProof)> {
-        let full = self.overflow.as_deref().and_then(|o| o.full.as_deref());
+        let packed = CacheEntry::pack(solver, key.0);
+        let find = |s: &[Option<CacheEntry>]| {
+            s.iter()
+                .flatten()
+                .find(|e| e.matches_packed(packed, key, &self.arena))
+                .map(|e| e.fragment)
+        };
         let id = match kind {
-            CacheKind::Layout => {
-                self.layouts
-                    .iter()
-                    .chain(full.into_iter().flat_map(|f| f.layouts.iter()))
-                    .flatten()
-                    .find(|e| e.matches(solver, key, &self.arena))?
-                    .fragment
-            }
+            CacheKind::Layout => find(&self.layouts)
+                .or_else(|| find(&self.overflow.as_deref()?.full.as_deref()?.layouts))?,
             CacheKind::Measure => {
                 let over = self.overflow.as_deref()?;
-                core::iter::once(&over.measure0)
-                    .chain(full.into_iter().flat_map(|f| f.measures.iter()))
-                    .flatten()
-                    .find(|e| e.matches(solver, key, &self.arena))?
-                    .fragment
+                find(core::slice::from_ref(&over.measure0))
+                    .or_else(|| find(&over.full.as_deref()?.measures))?
             }
         };
         Some((id, self.arena.with(id, |f| f.proof)))
@@ -509,21 +512,21 @@ impl NodeCache {
     #[inline]
     pub fn intrinsic(&self, solver: crate::Solver, key: IntrinsicInput) -> Option<MinMaxSizes> {
         let cache = self.intrinsics.as_deref()?;
-        let find = |slots: &[Option<CompactIntrinsicEntry>]| {
-            slots
-                .iter()
+        let packed = (key.stretch_fit == [None; 2]).then(|| CompactIntrinsicKey::pack(solver, key));
+        let find = |s: &[Option<CompactIntrinsicEntry>]| {
+            s.iter()
                 .flatten()
-                .find(|e| e.key.matches(solver, key))
+                .find(|e| {
+                    packed
+                        .as_ref()
+                        .map_or_else(|| e.key.matches(solver, key), |k| e.key == *k)
+                })
                 .map(|e| e.sizes)
         };
         if key.definite_block.is_some() {
             return find(&cache.overflow.as_deref()?.definite);
         }
-        cache
-            .indefinite0
-            .as_ref()
-            .filter(|e| e.key.matches(solver, key))
-            .map(|e| e.sizes)
+        find(core::slice::from_ref(&cache.indefinite0))
             .or_else(|| find(&cache.overflow.as_deref()?.indefinite))
     }
 }

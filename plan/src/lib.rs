@@ -34,6 +34,7 @@ extern crate alloc;
 use alloc::{borrow::Cow, collections::BTreeMap, string::String, vec, vec::Vec};
 mod components;
 mod mutation_failures;
+mod sheets;
 mod timers;
 
 pub mod asm;
@@ -543,21 +544,7 @@ impl Plan {
     ) -> Result<(), PlanError> {
         self.validate_unsettled_in(code)?;
         self.validate_list_maxima()?;
-        for (i, request) in self.route_inspectors.iter().enumerate() {
-            let slot = request.route.0;
-            if !self
-                .routes
-                .get(slot as usize)
-                .is_some_and(|r| r.parent.is_some() && r.presentation == RoutePresentation::Sheet)
-                || (i > 0 && self.route_inspectors[i - 1].route.0 >= slot)
-            {
-                return Err(PlanError::BadReference {
-                    table: "route_inspectors",
-                    row: i as u32,
-                    field: "route",
-                });
-            }
-        }
+        self.validate_sheet_routes()?;
         let activity = !self.activity_slots.is_empty();
         if self.snapshot_entry.is_empty() {
             if self.snapshot_refresh.is_some() || activity {
@@ -1444,13 +1431,14 @@ impl Plan {
     /// Root resource indices read transitively by `row.predicate` (`LLP 1212.001` D2),
     /// encoded as comma-separated decimal `u32` indices (`""` when synchronous).
     pub fn route_guard_resources(&self, row: &RouteGuardsRow) -> Vec<u32> {
-        let s = self.str(row.resources);
-        if s.is_empty() {
-            return Vec::new();
-        }
-        s.split(',')
-            .filter_map(|part| part.parse::<u32>().ok())
-            .collect()
+        self.route_guard_resource_ids(row).collect()
+    }
+
+    /// Iterate a guard's resource indices without materializing the list.
+    pub fn route_guard_resource_ids(&self, row: &RouteGuardsRow) -> impl Iterator<Item = u32> + '_ {
+        self.str(row.resources)
+            .split(',')
+            .filter_map(|part| part.parse().ok())
     }
 
     /// The synthesized `@route_hold` root bool slot, if any route guard is resource-backed

@@ -44,14 +44,15 @@ extension MacRowImages {
   fileprivate var pendingTrim: Timer? { trim }
 }
 
-private func imageBytes(_ img: CGImage) -> Data {
-  let w = img.width
+private func imageBytes(_ img: CGImage, paddedTo width: Int? = nil) -> Data {
+  let w = width ?? img.width
+  precondition(img.width <= w)
   let h = img.height
   let ctx = CGContext(
     data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
     space: CGColorSpaceCreateDeviceRGB(),
     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-  ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+  ctx.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: h))
   return Data(bytes: ctx.data!, count: w * h * 4)
 }
 
@@ -174,6 +175,27 @@ private func imageBytes(_ img: CGImage) -> Data {
   precondition(imageBytes(text.layer!.contents as! CGImage) == pixels1x)
   text.setFrameOrigin(.zero)
 
+  let host = SessionView(frame: .zero)
+  let glyph = MacGlyphTextView(frame: NSRect(x: 0, y: 1000, width: 140, height: 28))
+  doc.addSubview(glyph)
+  glyph.apply(
+    wire: glyphWire(host.font), lightInk: 0, darkInk: 0, hasInk: false, host: host)
+  glyph.updateLayer()
+  precondition(glyph.layer?.contents == nil && scroll.deferredDisplays?.contains(glyph) == true)
+  glyph.setFrameOrigin(.zero)
+  scroll.flushDeferredDisplays()
+  precondition(scroll.deferredDisplays?.contains(glyph) != true && glyph.needsDisplay)
+  glyph.updateLayer()
+  let visible = imageBytes(glyph.layer!.contents as! CGImage)
+  precondition(visible.contains { $0 != 0 })
+  glyph.setFrameOrigin(NSPoint(x: 0, y: 1000))
+  glyph.invalidateDisplay()
+  glyph.updateLayer()
+  precondition(glyph.layer?.contents == nil)
+  (glyph as MacTextRaster).updateLayer(allowDefer: false)
+  precondition(glyph.layer?.contents != nil, "snapshot skipped deferred glyphs")
+  precondition(glyph.host === host && imageBytes(glyph.layer!.contents as! CGImage) == visible)
+
   // Box paint color change preserves the existing glyph CGImage.
   var paint = ExactScenePaint()
   paint.bottom = 1
@@ -181,13 +203,31 @@ private func imageBytes(_ img: CGImage) -> Data {
   paint.bottom_dark = 0xff00_00ff
   configureText(paint)
   let paintedGlyphs = text.layer!.contents as! CGImage
+  let edge = text.layer!.sublayers!.last!
   paint.bottom_light = 0x00ff_00ff
   configureText(paint)
   precondition(
     text.layer!.contents as AnyObject? === paintedGlyphs, "paint-only update replaced glyphs")
+  precondition(
+    edge === text.layer!.sublayers!.last
+      && edge.backgroundColor == packedCGColor(paint.bottom_light))
+  paint.top_left_x = 6
+  paint.top_left_y = 6
+  configureText(paint)
+  let ring = text.layer!.sublayers!.last as! CAShapeLayer
+  let mask = text.layer!.mask as! CAShapeLayer
+  let oldPath = ring.path
+  text.setFrameSize(NSSize(width: 120, height: 28))
+  paint.bottom_light = 0x1122_33ff
+  configureText(paint)
+  precondition(text.layer!.mask === mask && ring === text.layer!.sublayers!.last)
+  precondition(ring.frame == text.bounds && mask.frame == text.bounds && ring.path != oldPath)
+  precondition(ring.fillColor == packedCGColor(paint.bottom_light))
+  text.setFrameSize(NSSize(width: 140, height: 28))
 
   // Backing scale change 1x -> 2x produces a 2x-wide CGImage.
   configureText()
+  precondition(text.layer!.mask == nil && ring.superlayer == nil)
   let light1x = text.layer!.contents as! CGImage
   window.scale = 2
   text.viewDidChangeBackingProperties()

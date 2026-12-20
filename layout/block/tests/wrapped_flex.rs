@@ -4,6 +4,57 @@ use common::*;
 use exact_layout::*;
 
 #[test]
+fn orthogonal_percentages_follow_the_viewport_through_auto_blocks() {
+    use LengthValue::{Auto, Percent, Px};
+    for (height, max, expected) in [
+        (Auto, Auto, [300, 200]),
+        (Auto, Px(500.), [250, 200]),
+        (Px(160.), Auto, [80, 80]),
+        (Px(0.), Auto, [0, 0]),
+    ] {
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(None, sized(120., 240.));
+        let frame = tree.insert(
+            Some(root),
+            BoxStyle {
+                size: [Auto, height],
+                max_size: [Auto, max],
+                ..block()
+            },
+        );
+        tree.insert(
+            Some(frame),
+            BoxStyle {
+                display: Display::Flex,
+                writing: Writing {
+                    mode: WritingMode::VerticalLr,
+                    ..Default::default()
+                },
+                size: [Percent(0.5), Px(96.)],
+                ..block()
+            },
+        );
+        let mut job = session(tree);
+        for (viewport, expected_height) in [600, 400].into_iter().zip(expected) {
+            let offer = ConstraintSpace::root(
+                [800, viewport].map(|n| Available::Definite(px(n))),
+                EnvRevision(1),
+            );
+            job.start(root, offer, Solver::Block).unwrap();
+            let mut id = finish(&mut job, 1).root;
+            for _ in 0..2 {
+                id = job.arena().get(id).children.get(0).unwrap().fragment;
+            }
+            assert_eq!(
+                job.arena().get(id).size.height,
+                px(expected_height),
+                "{viewport}"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_empty_orthogonal_items_inline_minimum_sizes_the_flex_line() {
     use LengthValue::Px;
     for budget in [1, u32::MAX] {

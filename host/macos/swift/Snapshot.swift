@@ -43,7 +43,7 @@ extension Snapshot {
     }
     let isBox = n.kind == SceneKind.box.rawValue
     if n.tier == .view || (isBox && MacHeaderFace.pins(n)) { return .view }
-    let live = liveTables
+    let live = seenTables
     let base = baseTier(n, live)
     if base != .view && isBox {
       if live & SceneTable.authoredBit != 0 {

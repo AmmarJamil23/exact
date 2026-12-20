@@ -59,6 +59,10 @@ admission! {
     constructs {
         ("style-binding.implied", Metadata),
         ("header.router", Metadata),
+        // What `t` reads: the resolved locale the launch place writes, and the tables.
+        ("header.locale", Metadata),
+        ("table.locales", Metadata),
+        ("table.texts", Metadata),
         ("table.routes", Metadata),
         ("table.query_params", Metadata),
         // A theme whose entries are all fixed values; `theme.contextual` refuses the rest.
@@ -308,6 +312,8 @@ admission! {
         ("table.route_splits", Metadata),
         ("table.route_windows", Metadata),
         ("table.route_inspectors", Metadata),
+        ("table.route_sheet_sizes", Metadata),
+        ("table.route_sheet_options", Metadata),
         ("command.openWindow", Metadata),
         ("route_params.kind.text", Metadata),
         ("route_params.kind.safe-uint", Metadata),

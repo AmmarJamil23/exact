@@ -676,6 +676,18 @@ void exact_identifier_cursor_free(struct ExactIdentifierCursor *cursor) {
             "    for saved in b.savedBlocked {\n",
             "committed grandchild retry 260 must survive middle throw",
         ),
+        (
+            "hatch_face_idempotent",
+            "      if !b.forcedFaces.contains(id), let live = s.live, liveKey(live) == next.key, s.goal == next {\n        continue\n      }\n",
+            "",
+            "identical hatchFace must not re-run updateHatch",
+        ),
+        (
+            "hatch_face_invalidate",
+            "      if !b.forcedFaces.contains(id), let live = s.live, liveKey(live) == next.key, s.goal == next {\n",
+            "      if let live = s.live, liveKey(live) == next.key, s.goal == next {\n",
+            "invalidateHatchFace must re-run updateHatch",
+        ),
     ] {
         assert!(
             host_src.contains(needle),

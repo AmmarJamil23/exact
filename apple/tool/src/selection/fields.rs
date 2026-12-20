@@ -81,25 +81,18 @@ pub fn markdown_editor(plan: &Plan) -> bool {
 }
 
 pub(crate) fn markdown_menu(plan: &Plan) -> bool {
-    use exact_plan::{EventKind, Opcode, Value};
+    use exact_plan::{EventKind, Opcode as Op, Value};
     markdown_fields(plan).any(|node| {
         let prop = |id| crate::admit::last_prop(plan, &node, id);
-        if [PropId::Disabled, PropId::Inert].into_iter().any(|id| {
-            prop(id).and_then(|b| exact_core_plan::literal_value(plan, &b))
-                == Some(Value::Bool(true))
-        }) {
+        let literal = |b| exact_core_plan::literal_value(plan, &b);
+        let blocked = |id| prop(id).and_then(literal) == Some(Value::Bool(true));
+        if blocked(PropId::Disabled) || blocked(PropId::Inert) {
             return false;
         }
         if let Some(b) = prop(PropId::Editable) {
             // Contract lowers readonly to editable = !readonly.
-            return exact_core_plan::literal_value(plan, &b) != Some(Value::Bool(false))
-                && plan.code_at(b.expr)
-                    != [
-                        Opcode::Bool as u8,
-                        1,
-                        Opcode::Not as u8,
-                        Opcode::Return as u8,
-                    ];
+            let readonly = [Op::Bool as u8, 1, Op::Not as u8, Op::Return as u8];
+            return literal(b) != Some(Value::Bool(false)) && plan.code_at(b.expr) != readonly;
         }
         node.handlers
             .iter()

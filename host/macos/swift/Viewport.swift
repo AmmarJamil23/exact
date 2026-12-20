@@ -67,7 +67,7 @@ final class AppViewport {
     let size = view.bounds.size
     guard let source, !fitting, size.width > 0, size.height > 0 else { return 0 }
     let points = macSessionInsets(view) ?? view.safeAreaInsets
-    let safe = view.pageZoom.insets(points)
+    let safe = readsNativeChain ? points : view.pageZoom.insets(points)
     let edges = SIMD4(Float(safe.top), Float(safe.right), Float(safe.bottom), Float(safe.left))
     let next = Sample(
       size: size, zoom: view.pageZoom.factor, insets: edges,

@@ -147,15 +147,45 @@ impl Build<'_, '_, '_> {
         Ok(())
     }
 
+    fn plain_break(&self, id: usize) -> bool {
+        let node = &self.doc.elements[id];
+        node.name == "br" && node.attrs.is_empty() && self.styles[id].unstyled
+    }
+
+    // Anonymous blocks move each container and its items together. A size
+    // can belong to the positioned box itself. An offset needs a positioned
+    // ancestor below the body (CSSOM View §7).
+    pub(super) fn anonymous_body_lines(&self, body: usize) -> bool {
+        let children = &self.doc.elements[body].children;
+        let in_positioned_box = |id| {
+            std::iter::once(id)
+                .chain(self.doc.ancestors(id))
+                .any(|i| i > body && self.computed[i].style.position == Position::Relative)
+        };
+        children
+            .iter()
+            .any(|child| matches!(child, Child::Text(t) if !css_whitespace(t)))
+            && independent_flow(self.doc, self.styles, body)
+            && !self.checks_sticky_offset
+            && self.before_boxes.iter().all(Option::is_none)
+            && self.doc.stable_when_logging()
+            && children.iter().all(|child| match *child {
+                Child::Text(_) => true,
+                Child::Element(i) => {
+                    self.styles[i].hidden
+                        || matches!(self.styles[i].display, Display::Flex | Display::Grid)
+                        || self.plain_break(i)
+                }
+            })
+            && crate::compare::only_local_geometry(self.doc, in_positioned_box, in_positioned_box)
+    }
+
     // A label on its own line moves each inline block with its children.
     // The browser still lays out the labels when checking viewport overflow.
     pub(super) fn independent_label_lines(&self, body: usize) -> bool {
         let style = &self.styles[body];
         let elements = &self.doc.elements;
-        let is_break = |child: &Child| {
-            matches!(*child, Child::Element(i) if elements[i].name == "br"
-                && elements[i].attrs.is_empty() && self.styles[i].unstyled)
-        };
+        let is_break = |child: &Child| matches!(*child, Child::Element(i) if self.plain_break(i));
         // An intrinsically sized body could pass the label's width to a percentage minimum.
         self.styles[0].unstyled
             && style.only_margins
@@ -298,25 +328,6 @@ impl Build<'_, '_, '_> {
                             && !self.subtree_needs_text_metrics(*id)
                     }
                 });
-        }
-        if children
-            .iter()
-            .any(|child| matches!(child, Child::Text(t) if !css_whitespace(t)))
-        {
-            return independent_flow(self.doc, self.styles, index)
-                && self.before_boxes.iter().all(Option::is_none)
-                && children.iter().all(|child| match child {
-                    Child::Text(_) => true,
-                    Child::Element(id) => {
-                        self.computed[*id].style.position == Position::Relative
-                            && matches!(self.styles[*id].display, Display::Flex | Display::Grid)
-                    }
-                })
-                && crate::compare::only_local_geometry(
-                    self.doc,
-                    |id| id > index,
-                    |parent| parent > index,
-                );
         }
         let only_inline_containers = children.iter().all(|child| match child {
             Child::Text(t) => css_whitespace(t),

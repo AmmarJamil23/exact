@@ -1,8 +1,5 @@
 //! A stateful mount builds the graph and installs its first settled transaction.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn boot_admitted<const DATA: bool, const SELECT: u32, const CARRY: bool>(
@@ -154,28 +151,26 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
     let p = &*plan;
     let now_ms = session.now_ms;
     let core = &mut session.core;
+    let mut journal = Vec::new();
     let (routes, router) = if p.router.is_some() {
         let link = links.routes.ok_or("link the declared router")?;
         let launch = launch_rooted.unwrap_or(link.launch);
-        let (routes, initial) = launch(p, location)?;
+        let (table, initial) = (link.operations.mount)(launch, p, location)?;
+        let routes = table.as_ref().borrow();
         #[cfg(not(exact_core_product))]
         let initial = admitted
             .reload_router
             .as_deref()
-            .map_or(initial, |r| (link.operations.reload_value)(&routes, r));
+            .map_or(initial, |r| (link.operations.reload_value)(routes, r));
         // The launch router is installed by the check every later router passes.
-        if !link.admits(p, &routes, &initial) {
+        if !link.admits(p, routes, &initial) {
             return Err("the route link refuses the launch router".into());
         }
-        (Some((routes, link)), Some(initial))
+        journal.extend(routes.launch_refusal().map(String::from));
+        (Some((table, link)), Some(initial))
     } else {
         (None, None)
     };
-    let (routes, check) = routes.unzip();
-    let mut journal: Vec<String> = routes
-        .iter()
-        .filter_map(|r| r.launch_refusal().map(String::from))
-        .collect();
     let lower = links.body.lower;
     let evaluator = links.run.ok_or("link the evaluator for a stateful plan")?;
     let failure_readers = if DATA && used.contains_key("opcode.FailureResource") {
@@ -217,7 +212,6 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         settled_ms: now_ms,
         now_ms,
         routes,
-        router: check,
         split_geometry: (p.router.is_some()).then_some(split_geom),
         run: Some(evaluator),
         theme: links.theme,
@@ -264,8 +258,12 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
         },
         ..State::default()
     };
-    if let (true, Some(facts), Some(data)) = (DATA, host_facts, state.data.as_mut()) {
-        data.replace_host_facts(facts);
+    // A slot initializer can read the locale before its row exists. The launch
+    // sample is available here even when the plan has no host resources.
+    let mut changes = BTreeMap::new();
+    let (locale, _) = state.stage_host_facts::<DATA>(p, host_facts);
+    if let Some((slot, table)) = locale {
+        changes.insert(slot.0 as usize, Value::str(table));
     }
     if CARRY {
         if let Some(seed) = carry.as_deref_mut() {
@@ -287,9 +285,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             let _ = data.enable_accounts();
         }
     }
-    let changes = BTreeMap::new();
-    let guard_res = match state.router {
-        Some(link) => (link.operations.lower)(p, &mut state, lower)?,
+    let guard_res = match state.routing() {
+        Some((_, link)) => (link.operations.lower)(p, &mut state, lower)?,
         None => BTreeSet::new(),
     };
     for (i, row) in p.slots.iter().enumerate() {
@@ -315,6 +312,8 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             router.clone().ok_or("missing route table")?
         } else if let Some(value) = restored_setting(p, &state, i) {
             value
+        } else if let Some(value) = changes.get(&i) {
+            value.clone()
         } else {
             evaluator(&lower(&p.code_at(row.init))?, p, &mut scope)
                 .map_err(|e| format!("slot {i}: {e:?}"))?
@@ -533,7 +532,7 @@ fn stateful<const DATA: bool, const SELECT: u32, const CARRY: bool>(
             }
         }
         // Phase 2: enforce route guards (Allow / Hold / Redirect) before router-dependent work.
-        let link = state.router.ok_or("link the guarded router")?;
+        let (_, link) = state.routing().ok_or("link the guarded router")?;
         let writes =
             (link.operations.guards)(p, &state, &changes, &state.settled_guard_resources, true)
                 .ok_or("route guard redirect refused at boot")?;

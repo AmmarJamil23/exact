@@ -275,6 +275,15 @@ pub enum Step {
         /// Where.
         span: Span,
     },
+    /// A JSON reply delivered to a named source or module operation in this test.
+    AnswerCall {
+        /// Name exported by the provider.
+        source: String,
+        /// The JSON value, checked at the ordinary delivery boundary.
+        body: String,
+        /// Where.
+        span: Span,
+    },
     /// Fail the next calls to a declared app source at the delivery door.
     FailCall {
         /// The declared app source's name.

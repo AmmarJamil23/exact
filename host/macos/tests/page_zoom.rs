@@ -90,6 +90,10 @@ fn page_zoom_preserves_the_scroll_anchor_native_geometry_and_window_insets() {
     let native = include_str!("../../../apple/native-views/NativeViewHost.swift");
     let prepare = &native[native.find("  func configure(").unwrap()
         ..native.find("    try mount.configure(").unwrap()];
+    // Exercise the native sample before it is rounded to the wire format.
+    let sheet = include_str!("../swift/SheetChain.swift");
+    let fields = &sheet[..sheet.find("    @MainActor func submit(").unwrap()];
+    let sample = &sheet[sheet.find("  func sample(").unwrap()..];
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("main.swift");
     std::fs::write(&source, [
@@ -99,6 +103,7 @@ fn page_zoom_preserves_the_scroll_anchor_native_geometry_and_window_insets() {
         include_str!("../swift/WindowCommands.swift"),
         include_str!("../swift/WindowInsets.swift"),
         include_str!("../swift/GeometryOnly.swift"),
+        fields, "  }", sample,
         include_str!("PageZoom.swift"),
         grid, document_grid, "extension SessionView {", placement, attach,
         "extension SessionView { func appliedFrame(_ id: UInt32, _ snapshot: Snapshot) -> CGRect {",

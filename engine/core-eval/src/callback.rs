@@ -1,9 +1,7 @@
 //! Inline list callbacks retain the caller's operand stack. The instruction
 //! loop resumes at the innermost callback boundary.
 use super::{bounds, Frame, Step, Trap};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::vec::Vec;
 use exact_plan::{Opcode, Value};
 
 pub(crate) struct Callback {
@@ -17,6 +15,7 @@ pub(crate) struct Callback {
     out: Vec<Value>,
     size: bounds::Size,
     index: usize,
+    all_kept: bool,
 }
 pub fn bind(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
     let value = f.pop(s.pc)?;
@@ -94,6 +93,7 @@ fn enter<const FILTER: bool>(f: &mut Frame<'_>, s: &Step) -> Result<(), Trap> {
         items: value,
         size: bounds::Size::container(),
         index: 0,
+        all_kept: FILTER,
     };
     f.stack_base = f.stack.len();
     f.callback_end = end;
@@ -109,10 +109,19 @@ fn resume<const FILTER: bool>(f: &mut Frame<'_>, pc: usize) -> Result<(), Trap> 
     let Value::List(items) = &c.items else {
         unreachable!()
     };
-    let kept = if FILTER {
+    if FILTER {
         match value {
-            Value::Bool(true) => Some(items[c.index].clone()),
-            Value::Bool(false) => None,
+            Value::Bool(true) => {
+                c.size.add(bounds::size(&items[c.index], c.pc)?, c.pc)?;
+                if !c.all_kept {
+                    c.out
+                        .push(core::mem::replace(&mut f.locals[c.locals], Value::Unit));
+                }
+            }
+            Value::Bool(false) if core::mem::take(&mut c.all_kept) => {
+                c.out.extend_from_slice(&items[..c.index]);
+            }
+            Value::Bool(false) => {}
             _ => {
                 return Err(Trap::TypeMismatch {
                     pc: c.pc,
@@ -121,11 +130,8 @@ fn resume<const FILTER: bool>(f: &mut Frame<'_>, pc: usize) -> Result<(), Trap> 
             }
         }
     } else {
-        Some(value)
-    };
-    if let Some(kept) = kept {
-        c.size.add(bounds::size(&kept, c.pc)?, c.pc)?;
-        c.out.push(kept);
+        c.size.add(bounds::size(&value, c.pc)?, c.pc)?;
+        c.out.push(value);
     }
     c.index += 1;
     if c.index < items.len() {
@@ -140,7 +146,7 @@ fn resume<const FILTER: bool>(f: &mut Frame<'_>, pc: usize) -> Result<(), Trap> 
         return Ok(());
     }
     f.locals.truncate(c.locals);
-    let kept_all = FILTER && c.out.len() == items.len();
+    let kept_all = FILTER && c.all_kept;
     let c = f.callbacks.pop().unwrap();
     f.stack_base = c.caller_stack_base;
     f.callback_end = f.active_callback().map_or(usize::MAX, |c| c.end);

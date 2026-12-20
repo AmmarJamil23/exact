@@ -1,8 +1,5 @@
 //! A positive row means this format-6 construct has a lowering at boot.
 //! Value, shape and ownership restrictions are checked per occurrence.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use exact_core::{layout_seam::LayoutKind, style_ir::StylePropId as P};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -145,7 +142,7 @@ pub(crate) fn lookup_for(key: &str, uikit: bool, host: crate::AdmissionHost) -> 
         #[cfg(any(not(exact_core_product), exact_vectors))]
         "style.transform" if !canvas => None,
         "style.background_image" | "style.field_sizing" if !apple_canvas => None,
-        "style.layout_transition" | "style.rotate" | "style.rotate_axis" if !apple_canvas => None,
+        "style.layout_transition" if !apple_canvas => None,
         "style.scroll_snap_stop" if !uikit => None,
         "style.press_haptic" if host != crate::AdmissionHost::UIKit => Some(Metadata),
         #[cfg(any(not(exact_core_product), exact_button_metrics))]

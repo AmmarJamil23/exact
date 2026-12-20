@@ -46,6 +46,33 @@ fn svg_path_variants_agree_across_commands_arcs_and_truncation() {
 }
 
 #[test]
+fn one_comma_separates_arguments_and_none_precedes_them() {
+    // SVG 2 §9.3.9 allows at most one comma between arguments.
+    for (d, kept) in [
+        ("M0 0 L10 10,,20 20", "M0 0 L10 10"),
+        ("M0 0 L10 10 , , 20 20", "M0 0 L10 10"),
+        ("M0 0 L10 10 L,20 20", "M0 0 L10 10"),
+        ("M0 0 L10 10 h , 5", "M0 0 L10 10"),
+        ("M,0 0", ""),
+        (" ,M0 0", ""),
+        ("M0 0 L10 10 Z,L5 5", "M0 0 L10 10 Z"),
+    ] {
+        assert_eq!(parse_d(d), parse_d(kept), "{d}");
+        assert_eq!(parse_d_commands(d), parse_d_commands(kept), "{d}");
+        assert!(parse_d_whole(d).is_none(), "{d}");
+        assert!(parse_d_authored(d).is_none(), "{d}");
+    }
+    let spaced = parse_d_whole("M 0 0 L 10 10 20 20 Z L 5 5").unwrap();
+    for d in ["M0,0L10,10,20,20ZL5,5", " M0 0,L10 10 , 20 20,Z L5 5"] {
+        assert_eq!(parse_d_whole(d).as_ref(), Some(&spaced), "{d}");
+    }
+    assert_eq!(
+        parse_d_whole("M0 0A5,5,0,0,1,10,0").unwrap(),
+        parse_d("M0 0A5 5 0 0110 0")
+    );
+}
+
+#[test]
 fn transform_list_parse_css_and_case_folding_parity() {
     let raw = "MATRIX(1, 0, 0, 1, 12, 24) Translate(10px, 5px) TranslateX(3px) TranslateY(4px) \
                SCALE(2) Scale(3, 4) ScaleX(1.5) ScaleY(0.5) \
@@ -66,8 +93,40 @@ fn transform_list_parse_css_and_case_folding_parity() {
         assert!((a - b).abs() < 1e-3, "matrix mismatch: {m1:?} vs {m2:?}");
     }
 
+    assert_eq!(
+        TransformList::parse(&raw.to_ascii_uppercase()),
+        Some(parsed)
+    );
+    assert_eq!(
+        TransformList::parse("rotate(1e2gRaD)").unwrap().0,
+        [TransformFn::Rotate(90.0, 0.0, 0.0)]
+    );
+    assert!(TransformList::parse("translate(2πx)").is_none());
     assert_eq!(TransformList::parse("NONE").unwrap().css(), "none");
     assert!(TransformList::parse("matrix(1, 2, 3, 4, 5, 6, 7)").is_none());
     assert!(TransformList::parse("unknownTransformFn(1)").is_none());
     assert!(TransformList::parse("translate(10px, 20px, 30px)").is_none());
+}
+
+#[test]
+fn transform_tokens_keep_whitespace_and_matrix_bits() {
+    assert_eq!(
+        TransformList::parse("translate\u{a0}(\u{a0}5)"),
+        TransformList::parse("translate(5)")
+    );
+    assert_eq!(
+        TransformList::parse(" , , "),
+        Some(TransformList::default())
+    );
+    assert_eq!(
+        TransformFn::Rotate(0., 0., 0.).matrix().map(f32::to_bits),
+        exact_svg_parse::IDENTITY.map(f32::to_bits)
+    );
+}
+
+#[test]
+fn a_cubic_extremum_contributes_both_coordinates() {
+    // The y derivative alone falls below the solver's tolerance.
+    let path = parse_d("M0 0C1 1e-14 1 1e-14 0 0");
+    assert_eq!(path.bounds(), Some((0., 0., 0.75, 0.75 * 1e-14)));
 }

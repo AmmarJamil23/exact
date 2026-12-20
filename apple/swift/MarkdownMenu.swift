@@ -2,38 +2,21 @@ import UIKit
 
 extension SessionView {
   func textView(
-    _ textView: UITextView, editMenuForTextIn range: NSRange,
-    suggestedActions: [UIMenuElement]
+    _ view: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
   ) -> UIMenu? {
-    guard range.length > 0, let area = textView as? SceneTextArea,
-      let id = UInt32(exactly: area.tag), let generation = snapshot?.node(id)?.generation
+    guard let area = view as? MarkdownTextArea, let id = UInt32(exactly: area.tag),
+      area.textInputHost === self, area.markdownMode != 0, range.length > 0,
+      let generation = snapshot?.node(id)?.generation, area.selectedRange == range,
+      let source = area.text
     else { return nil }
-
-    func permits(_ host: SessionView, _ view: SceneTextArea) -> Bool {
-      // A discontiguous selection can have the same enclosing range.
-      if #available(iOS 26.0, *), view.selectedRanges.count != 1 { return false }
-      guard view.textInputHost === host, view.tag == Int(id),
-        host.snapshot?.node(id)?.generation == generation,
-        let hints: ExactSceneFieldHints = host.snapshot?.row(id, .fieldhints)
-      else { return false }
-      return hints.markdown != 0 && view.isEditable && view.markedTextRange == nil
-        && view.selectedRange == range && host.textInputPermitsEdit(view)
-    }
-
-    guard permits(self, area), let source = area.text else { return nil }
     let items = markdownFormats(source, range).map { title, command, checked in
       UIAction(title: title, state: checked ? .on : .off) { [weak self, weak area] _ in
-        guard let self, let area, area.isFirstResponder, permits(self, area),
-          area.text?.utf8.elementsEqual(source.utf8) == true,
-          let edit = markdownEdit(area.textStorage, range, command)
+        // The field can be recycled or changed while the menu is visible.
+        guard let self, let area, area.textInputHost === self, area.activeMode != 0,
+          area.tag == Int(id), self.snapshot?.node(id)?.generation == generation,
+          area.selectedRange == range, area.text?.utf8.elementsEqual(source.utf8) == true
         else { return }
-        area.selectedRange = edit.span
-        if edit.text.length == 0 {
-          area.deleteBackward()
-        } else {
-          area.insertText(edit.text.string)
-        }
-        area.selectedRange = edit.selection
+        _ = area.applyMarkdown(command)
       }
     }
     guard !items.isEmpty else { return nil }
@@ -42,11 +25,54 @@ extension SessionView {
 
   @available(iOS 26.0, *)
   func textView(
-    _ textView: UITextView, editMenuForTextInRanges ranges: [NSValue],
-    suggestedActions: [UIMenuElement]
+    _ view: UITextView, editMenuForTextInRanges ranges: [NSValue], suggestedActions: [UIMenuElement]
   ) -> UIMenu? {
     guard ranges.count == 1 else { return nil }
-    return self.textView(
-      textView, editMenuForTextIn: ranges[0].rangeValue, suggestedActions: suggestedActions)
+    return textView(
+      view, editMenuForTextIn: ranges[0].rangeValue, suggestedActions: suggestedActions)
+  }
+}
+
+final class MarkdownTextArea: MarkdownTextAreaBase {
+  fileprivate var markdownMode: UInt32 {
+    // A discontiguous selection can have the same enclosing range.
+    if #available(iOS 26.0, *), selectedRanges.count != 1 { return 0 }
+    guard isEditable, markedTextRange == nil, let host = textInputHost,
+      let id = UInt32(exactly: tag), host.textInputPermitsEdit(self),
+      let row: ExactSceneFieldHints = host.snapshot?.row(id, .fieldhints)
+    else { return 0 }
+    return row.markdown
+  }
+
+  fileprivate var activeMode: UInt32 { isFirstResponder ? markdownMode : 0 }
+
+  override var keyCommands: [UIKeyCommand]? {
+    guard activeMode == 2 else { return super.keyCommands }
+    let line = UIKeyCommand(input: "\r", modifierFlags: .shift, action: #selector(softReturn))
+    line.wantsPriorityOverSystemBehavior = true
+    return (super.keyCommands ?? []) + [line]
+  }
+
+  @objc private func softReturn() {
+    if activeMode == 2 && !applyMarkdown("newline") { super.insertText("\n") }
+  }
+
+  override func insertText(_ text: String) {
+    let mode = text == "\n" ? activeMode : 0
+    if mode != 0 && applyMarkdown(mode == 2 ? "paragraph" : "newline") { return }
+    super.insertText(text)
+  }
+
+  // One replacement gives list renumbering a single Undo step. UIKit owns plain newlines.
+  fileprivate func applyMarkdown(_ command: String) -> Bool {
+    guard let edit = markdownEdit(textStorage, selectedRange, command) else { return false }
+    selectedRange = edit.span
+    if edit.text.length == 0 {
+      deleteBackward()
+    } else {
+      super.insertText(edit.text.string)
+    }
+    selectedRange = edit.selection
+    return true
   }
 }

@@ -99,12 +99,12 @@ pub(super) fn collection(
     let auth = contract::Manifest::read(root)?
         .auth()?
         .ok_or("A Linux account partition needs an oauth2-pkce auth block in app.json")?;
-    if root.join("app.ibc").exists()
-        || contract::kept_secret_names(root)
-            .iter()
-            .any(|s| *s != auth.secret)
+    let kept = contract::kept_secret_names(root);
+    if auth.user_info_endpoint.is_some()
+        || root.join("app.ibc").exists()
+        || kept.iter().any(|s| *s != auth.secret)
     {
-        return Err("Use only the declared sign-in secret and omit bundled bytecode in a Linux account collection.".into());
+        return Err("Use only the declared sign-in secret and omit auth.userInfoEndpoint and bundled bytecode in a Linux account collection.".into());
     }
     let config = api::account::AuthConfig {
         issuer: auth.issuer,
@@ -218,7 +218,6 @@ fn compile(
     dev: bool,
     release: Option<api::delivery::Release<'_>>,
 ) -> Result<(api::App, exact_plan::Plan, Option<updates::Package>), String> {
-    platform()?;
     let compiled = contract::CompileSession::new()
         .compile_path_ported_for_target(&root.join("app.contract"), "linux")
         .map_err(|errors| contract::format_compile_errors(&errors))?;
@@ -569,6 +568,7 @@ fn build_inner(r: &Request) -> Result<Outcome, String> {
         return Err("use --release --version with a dotted numeric Debian version".into());
     }
     let build_number = r.string("build-number");
+    platform()?;
     let (mut app, plan, mut updates) = compile(
         &r.cwd,
         false,
@@ -720,9 +720,15 @@ pub(super) fn dev(r: &Request) -> Outcome {
 }
 
 fn develop(r: &Request) -> Result<(u64, Option<PathBuf>), String> {
+    if r.flag("lan") {
+        return Err(
+            "Linux dev has no web server. Run `exact dev --lan` to share the web preview.".into(),
+        );
+    }
     if r.flag("pick") || r.string("sim").is_some() || r.integer("port").is_some() {
         return Err("Linux dev takes no simulator, picker or port".into());
     }
+    platform()?;
     let root = &r.cwd;
     let build = || {
         let (app, plan, mut updates) = compile(root, true, None)?;

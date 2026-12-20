@@ -1,6 +1,6 @@
 routes nav:
   home "/":
-    sheet "/sheet" modal
+    sheet "/sheet" modal detents="medium large"
     fit "/fit" modal detents="fit-content large"
   detail "/detail"
 component App:

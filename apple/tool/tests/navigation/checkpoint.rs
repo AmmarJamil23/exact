@@ -132,7 +132,9 @@ pub(super) fn walk_publications(
     steps: &[Value],
     release: &super::Product,
     development: &super::Product,
-    detour: &super::Product,
+    (mutation, seed): (&super::Product, &str),
+    content_size: Option<&str>,
+    capture_state: impl Fn(usize) -> bool,
 ) -> super::Result<[Value; 3]> {
     use super::{walk_capturing, Result, Simulator};
     use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
@@ -145,9 +147,17 @@ pub(super) fn walk_publications(
     let mut device = Simulator::named_for_automation(&format!("{name}-{}", std::process::id()))?;
     eprintln!("{name} simulator {}", device.id);
     let records = catch_unwind(AssertUnwindSafe(|| -> Result<_> {
-        let mut run =
-            |product| walk_capturing(&mut device, product, "/", steps, "", |index| index == 1);
-        Ok([run(release)?, run(development)?, run(detour)?])
+        if let Some(size) = content_size {
+            device.content_size(size)?;
+        }
+        let mut run = |product, seed: &str| {
+            walk_capturing(&mut device, product, "/", steps, seed, &capture_state)
+        };
+        Ok([
+            run(release, "")?,
+            run(development, "")?,
+            run(mutation, seed)?,
+        ])
     }));
     let cleanup = device.delete();
     let records = records.unwrap_or_else(|panic| {

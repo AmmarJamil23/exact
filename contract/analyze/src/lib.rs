@@ -253,10 +253,8 @@ pub fn check_all(checked: &Checked<'_>) -> Result<Analysis, Vec<AnalyzeError>> {
             related: Vec::new(),
         });
     }
-    // A child may own `state`, `derive`, `action` (LLP 1017 P4c), and its
-    // instance's own `resource`s and `mutation`s (LLP 1191 S4b); that it
-    // owns no `task` or host-owned source is the type pass's refusal
-    // (`type-child-resource`), made before its view is checked.
+    // Check timer targets against the actions declared in the same component.
+    // Gates and keys see the expanded root so they include the caller's props.
     for (ci, c) in file.components.iter().enumerate() {
         let ct = &types.components[ci];
         let scoped = if ci == 0 { &expanded.root } else { c };

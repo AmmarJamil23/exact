@@ -127,11 +127,12 @@ if(process.env.EXACT_ROUTES_SHELL)test('routes shell binds the requested URL bef
   const {publication}=await import('../routes-publication.mjs'),{siteFor}=await import('../routes-browser.mjs');
   const server=publication(process.env.EXACT_ROUTES_SHELL);
   await siteFor(server.handler,async origin=>{
-    for(const [raw,url,query,fragment='']of [['/','/',''],['/items/a','/items/a',''],['/items/a#end','/items/a','','end'],['/items/a#heading','/items/a','','heading'],['/missing?q=a+b','/missing?q=a%2Bb','a+b'],['/items/%61?q=a+b','/items/a?q=a%2Bb','a+b'],['/?%71=first','/?q=first','first'],['/items/b?unread=%ZZ','/items/b','']]) {
+    for(const [raw,url,query,fragment='']of [['/','/',''],['/items/a','/items/a',''],['/entries/7','/entries/7',''],['/items/a#end','/items/a','','end'],['/items/a#heading','/items/a','','heading'],['/missing?q=a+b','/missing?q=a%2Bb','a+b'],['/items/%61?q=a+b','/items/a?q=a%2Bb','a+b'],['/?%71=first','/?q=first','first'],['/items/b?unread=%ZZ','/items/b','']]) {
       const page=await tab();try {
         await page.navigate(origin+raw);
-        const actual=await page.evaluate(`({url:document.querySelector('[data-testid=url]').textContent,query:document.querySelector('[data-testid=query]').textContent,fragment:document.querySelector('[data-testid=fragment]').textContent,address:location.pathname+location.search})`);
-        const {compareFrame}=await import('../comparison.mjs');compareFrame(actual,{url,query,fragment,address:url},raw);
+        const {compareFrame}=await import('../comparison.mjs');
+        const actual=await page.evaluate(`({depth:document.querySelector('[data-testid=depth]').textContent,url:document.querySelector('[data-testid=url]').textContent,query:document.querySelector('[data-testid=query]').textContent,fragment:document.querySelector('[data-testid=fragment]').textContent,address:location.pathname+location.search})`);
+        compareFrame(actual,{depth:url.split('?')[0]==='/'?'1':'2',url,query,fragment,address:url},raw);
         compareFrame(await page.evaluate("document.querySelector('[data-testid=url]').tagName"),'H3','URL heading');
         if(fragment==='heading')compareFrame(await page.evaluate("document.querySelector('[data-testid=conditional-heading]').tagName"),'H4','conditional heading');
         if(raw.startsWith('/missing'))compareFrame(await page.evaluate("document.querySelector('[data-testid=missing]').textContent"),'Missing','authored 404');

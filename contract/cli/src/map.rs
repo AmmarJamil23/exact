@@ -10,6 +10,8 @@ use std::path::Path;
 
 #[path = "component_costs.rs"]
 mod component_costs;
+#[path = "component_locations.rs"]
+mod component_locations;
 #[path = "omitted_sites.rs"]
 mod omitted_sites;
 #[path = "plan_map.rs"]
@@ -18,6 +20,8 @@ mod plan_map;
 mod selection_sites;
 #[path = "style_sites.rs"]
 mod style_sites;
+
+pub use component_locations::ComponentLocations;
 
 /// Whether an attribute writes paint rows alone (LLP 1122 D14): `set-row`
 /// edits one; a layout row, a prop or a handler is the author's. The source
@@ -39,7 +43,12 @@ pub struct SourceMap {
     graph_base: std::sync::Arc<crate::sources::GraphBase>,
     event_streams: Result<Vec<(String, crate::EventStream)>, String>,
     wrote_notfound: bool,
-    collection: Option<Span>,
+    collection: Option<std::sync::Arc<CollectionSites>>,
+}
+
+struct CollectionSites {
+    declaration: Span,
+    calls: Box<[Span]>,
 }
 
 /// The declarations and combined data plan for a publication build.
@@ -135,12 +144,21 @@ pub fn compile_path_mapped_inline(
     })
 }
 
+fn write_hex_bytes(out: &mut String, bytes: &[u8]) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.reserve(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+}
+
 /// SHA-256 of the final encoded plan, matching the development envelope.
 pub fn plan_digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    write_hex_bytes(&mut out, &digest);
+    out
 }
 
 /// Revision of the authored Contract files, in public path order.
@@ -158,27 +176,28 @@ pub fn contract_revision<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>
 
 /// Wire spelling for a Contract source graph revision on a mounted-site request.
 pub fn contract_revision_label(revision: &[u8; 32]) -> String {
-    format!(
-        "contract:{}",
-        revision
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    )
+    let mut out = String::with_capacity("contract:".len() + revision.len() * 2);
+    out.push_str("contract:");
+    write_hex_bytes(&mut out, revision);
+    out
 }
 
 impl SourceMap {
-    pub(crate) fn check_mouse_detail(&self, target: &str) -> Result<(), Vec<CompileError>> {
-        if let Some(span) = self.sites.mouse_detail {
-            if !matches!(target, "web" | "macos") {
-                return Err(vec![self.sources.resolve(contract_lower::LowerError {
-                    id: "mouse-detail-target",
-                    message: format!("`{target}` cannot distinguish clicks from keyboard or assistive presses. Omit `MouseEvent.detail` or target web or macOS."),
-                    span,
-                }.into())]);
-            }
-        }
-        Ok(())
+    pub(crate) fn check_host_support(&self, target: &str) -> Result<(), Vec<CompileError>> {
+        let (id, span, message) = match (self.sites.backdrop, self.sites.mouse_detail) {
+            (Some(span), _) if target != "web" => (
+                "lower-attr-tag", span,
+                format!("`{target}` cannot paint a dialog's `::backdrop`. Omit the part or target web."),
+            ),
+            (_, Some(span)) if !matches!(target, "web" | "macos") => (
+                "mouse-detail-target", span,
+                format!("`{target}` cannot distinguish clicks from keyboard or assistive presses. Omit `MouseEvent.detail` or target web or macOS."),
+            ),
+            _ => return Ok(()),
+        };
+        Err(vec![self.sources.resolve(
+            contract_lower::LowerError { id, message, span }.into(),
+        )])
     }
 
     pub(crate) fn parts(&self) -> (&Sites, &Sources) {
@@ -207,7 +226,14 @@ impl SourceMap {
             }
         }
         let graph_base = crate::sources::graph_base_from_compiled(&sources, root, &file);
+        let collection = file.collections().first().map(|declaration| {
+            std::sync::Arc::new(CollectionSites {
+                declaration: declaration.span,
+                calls: file.names.sources.values().copied().collect(),
+            })
+        });
         Self {
+            collection,
             sites: sites.into(),
             event_streams: sources.manifest.as_ref().map_or_else(
                 || Ok(Vec::new()),
@@ -215,10 +241,6 @@ impl SourceMap {
             ),
             sources: sources.into(),
             wrote_notfound: contract_syntax::implicit_notfound(&file),
-            collection: file
-                .collections()
-                .first()
-                .map(|declaration| declaration.span),
             graph_base: std::sync::Arc::new(graph_base),
             snapshot_input: has_entries.then(|| std::sync::Arc::new((root.to_path_buf(), file))),
         }
@@ -319,14 +341,33 @@ impl SourceMap {
         self.wrote_notfound
     }
 
+    fn source_at(&self, span: Span) -> Option<(&Path, &str, Span)> {
+        let text = self.sources.texts.get(span.source_id as usize)?;
+        Some((self.sources.path(span), text, span))
+    }
+
+    /// The `detents` fields of modal routes in the admission map.
+    pub fn modal_detents(&self) -> impl Iterator<Item = (&Path, &str, Span)> {
+        self.sites
+            .modal_detents
+            .iter()
+            .filter_map(|&span| self.source_at(span))
+    }
+
     /// The declaration that selected the collection port, in its original source.
-    pub fn collection_source(&self) -> Option<(&std::path::Path, &str, Span)> {
-        let span = self.collection?;
-        Some((
-            self.sources.path(span),
-            self.sources.texts.get(span.source_id as usize)?.as_ref(),
-            span,
-        ))
+    pub fn collection_source(&self) -> Option<(&Path, &str, Span)> {
+        self.source_at(self.collection.as_ref()?.declaration)
+    }
+
+    /// The first authored call to `name` in a collection resource, fallback or send.
+    pub fn collection_call(&self, name: &str) -> Option<(&Path, &str, std::ops::Range<usize>)> {
+        let mut lines = Default::default();
+        self.collection.as_ref()?.calls.iter().find_map(|&span| {
+            let (file, text, _) = self.source_at(span)?;
+            let [start, end] = self.source_range(span, span, &mut lines).ok()?;
+            let range = start as usize..end as usize;
+            (text.get(range.clone())? == name).then_some((file, text, range))
+        })
     }
 
     /// The source files and their bytes as the compiler read them, in load order.
@@ -1049,48 +1090,6 @@ pub struct DevelopmentLocation {
     /// Line and column of each end: `[line, col, end_line, end_col]`.
     pub position: [u32; 4],
 }
-/// Byte ranges for compiled uses, sharing one public path per source file.
-#[derive(Default)]
-pub struct ComponentLocations {
-    paths: Vec<std::path::PathBuf>,
-    ranges: Vec<UseLocation>,
-}
-
-type FileRange = (u32, [u32; 2]);
-
-struct UseLocation {
-    call: FileRange,
-    enclosing: Option<Box<[FileRange]>>,
-}
-
-impl ComponentLocations {
-    /// Read the public path and byte offsets of a compiled use.
-    pub fn get(&self, id: exact_plan::ComponentUsesId) -> Option<(&Path, [u32; 2])> {
-        let (file, range) = self.ranges.get(id.0 as usize)?.call;
-        Some((&self.paths[file as usize], range))
-    }
-
-    /// The authored extent of each compiled use, in use order.
-    pub fn calls(&self) -> impl Iterator<Item = (&Path, [u32; 2])> {
-        self.ranges.iter().map(|use_site| {
-            let (file, range) = use_site.call;
-            (self.paths[file as usize].as_path(), range)
-        })
-    }
-
-    /// The enclosing callers, innermost first, when the call has one authored expansion.
-    pub fn enclosing(
-        &self,
-        id: exact_plan::ComponentUsesId,
-    ) -> Option<impl Iterator<Item = (&Path, [u32; 2])>> {
-        let enclosing = self.ranges.get(id.0 as usize)?.enclosing.as_deref()?;
-        Some(
-            enclosing
-                .iter()
-                .map(|&(file, range)| (self.paths[file as usize].as_path(), range)),
-        )
-    }
-}
 
 /// One lookup for source-backed and delivered development sessions.
 pub struct DevelopmentTable {
@@ -1247,94 +1246,6 @@ impl SourceMap {
         }
         out.extend_from_slice(&Sha256::digest(&out));
         Ok(out)
-    }
-    /// Whether lowering enabled caller capture, even when the plan has no uses.
-    pub fn captures_callers(&self) -> bool {
-        self.sites.captures_callers()
-    }
-
-    /// The number of caller extents captured during lowering.
-    pub fn component_use_count(&self) -> usize {
-        self.sites.component_uses.len()
-    }
-
-    /// The total caller records in the inline expansion and compiled use tables.
-    pub fn caller_record_count(&self) -> usize {
-        self.component_use_count()
-            + self
-                .sites
-                .instances
-                .iter()
-                .filter(|instance| instance.parent.is_some() && instance.span.is_some())
-                .count()
-    }
-
-    /// Translate caller extents before the compiler's sources are dropped.
-    pub fn component_locations(&self) -> Result<ComponentLocations, String> {
-        let mut table = ComponentLocations::default();
-        if self.sites.component_uses.is_empty() {
-            return Ok(table);
-        }
-        let instances = &self.sites.instances;
-        let mut expansions = std::collections::BTreeMap::new();
-        let mut callers = std::collections::HashMap::new();
-        for (index, instance) in instances.iter().enumerate() {
-            if instance.parent.is_some() {
-                callers
-                    .entry(instance.component.as_str())
-                    .and_modify(|caller| *caller = None)
-                    .or_insert(Some(index as u32));
-            }
-            if let Some(span) = instance.span {
-                expansions
-                    .entry(span)
-                    .and_modify(|parent| *parent = None)
-                    .or_insert(instance.parent);
-            }
-        }
-        let mut files = std::collections::HashMap::new();
-        let mut lines = Default::default();
-        let mut location = |span: Span, end: Span| -> Result<FileRange, String> {
-            let file = match files.entry(span.source_id) {
-                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    let path = self.public_name(span)?;
-                    let index = table.paths.len() as u32;
-                    table.paths.push(path.into());
-                    *entry.insert(index)
-                }
-            };
-            let range = self.source_range(span, end, &mut lines)?;
-            Ok((file, range))
-        };
-        for &(span, _) in &self.sites.component_uses {
-            let call = location(span, self.end(span))?;
-            let enclosing = (|| {
-                let mut parent = expansions.get(&span).copied().flatten()?;
-                let mut enclosing = Vec::new();
-                // Only the app root ends the chain. A shared body's root joins
-                // its caller when exactly one instance mounts that component.
-                while parent != 0 {
-                    if enclosing.len() >= instances.len() {
-                        return None;
-                    }
-                    let mut instance = &instances[parent as usize];
-                    if instance.parent.is_none() {
-                        let caller = callers
-                            .get(instance.component.as_str())
-                            .copied()
-                            .flatten()?;
-                        instance = &instances[caller as usize];
-                    }
-                    let span = instance.span?;
-                    enclosing.push(location(span, self.end(span)).ok()?);
-                    parent = instance.parent?;
-                }
-                Some(enclosing.into_boxed_slice())
-            })();
-            table.ranges.push(UseLocation { call, enclosing });
-        }
-        Ok(table)
     }
 
     fn public_name(&self, span: Span) -> Result<&str, String> {

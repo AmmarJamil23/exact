@@ -1,6 +1,4 @@
-//! A product on the incremental core (LLP 1190 C8): the links generated for its plan and
-//! the Apple session's archive built for them, in place of a catalogue archive. The
-//! current engine stays every product's default; this is a second, explicit build.
+//! Select a catalogue session or compile the links for a dedicated product (LLP 1190 C8).
 use super::*;
 
 const FIX: [&str; 7] = [
@@ -48,6 +46,7 @@ pub(super) struct Selected {
     pub(super) module_host: bool,
     pub(super) packages: super::native_views::local::Packages,
     development: bool,
+    text_root: bool,
     own: Option<Own>,
     observed: bool,
     stress_lab: bool,
@@ -77,6 +76,7 @@ pub(super) struct Selected {
     switch_control: bool,
     pub(super) grouped_rows: bool,
     wall_clock: bool,
+    bundle_version: bool,
     pub(super) button_metrics: bool,
     root_settings: bool,
     timer_delays: bool,
@@ -155,7 +155,12 @@ pub fn build_app_core_from(options: Options, app: &str, source: &Path) -> Result
     product_for(options, app, source, Own::Core, false)
 }
 
-/// Link a standalone Simulator app under the identity declared in its manifest.
+/// Link an app selected by source path, preserving the identity declared in app.json.
+pub fn build_path(options: Options, app: &str, source: &Path, core: bool) -> Result<Product> {
+    options.link_standalone(app, source, BuildAction::LinkPath { core })
+}
+
+/// Require an explicit identity for a standalone Simulator app.
 pub fn build_simulator_app(app: &str, source: &Path) -> Result<Product> {
     Options::release(true).link_standalone(app, source, BuildAction::LinkSimulatorApp)
 }
@@ -204,7 +209,9 @@ impl Selected {
     pub(super) fn of(action: &BuildAction<'_>) -> Self {
         let (own, observed) = match action {
             BuildAction::ModuleHost(_) => (Some(Own::DynamicCore), false),
-            BuildAction::LinkSimulatorApp => (Some(Own::Core), false),
+            BuildAction::LinkPath { core: true } | BuildAction::LinkSimulatorApp => {
+                (Some(Own::Core), false)
+            }
             BuildAction::LinkOwn(own) => (Some(*own), false),
             BuildAction::LinkObserved(own) => (Some(*own), true),
             _ => (None, false),
@@ -446,6 +453,21 @@ impl Selected {
         self.module_host || self.is_dynamic_core()
     }
 
+    pub(super) fn base_session(&mut self, plan: &exact_plan::Plan) -> &'static str {
+        self.text_root = !self.development
+            && !self.packages.selected()
+            && !self.delivery_check
+            && exact_core_plan::plain_text_root(plan)
+            && plan.populated_tables_mask() & !exact_plan::input::TEXT_ROOT_TABLES == 0;
+        if self.text_root {
+            "session"
+        } else {
+            // Transport exports the general session. Without a request entry
+            // the linker strips the carrier.
+            "transport"
+        }
+    }
+
     pub(super) fn select_plan_updates(&mut self, updates: bool) {
         if let (true, Some(links)) = (updates, &mut self.links) {
             exact_core_link::enable_plan_updates(links);
@@ -489,13 +511,14 @@ impl Selected {
     ) -> Result<()> {
         self.switch_control = exact_core_plan::needs_switch(plan);
         self.grouped_rows = exact_core_plan::presentation::has_grouped_rows(plan);
-        if !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
+        if !self.text_root && !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
             return Ok(());
         }
         if matches!(self.own, Some(Own::Core | Own::Tier2)) {
             self.images = images;
             self.select_control = exact_core_link::plan_uses_select(plan);
             self.key_routes = crate::selection::window_keys(plan);
+            self.bundle_version = exact_core_plan::host_facts::reads_bundle_version(plan);
             self.wall_clock = exact_origin_state::time::reads_wall_clock(plan);
             self.root_settings = plan.root_settings_required();
             let mut gaps = Vec::new();
@@ -566,6 +589,11 @@ impl Selected {
         };
         let image_shims = if images { CORE_IMAGE_SHIMS } else { "" };
         *registry = format!("import UIKit\n{OPENS}\n{entries}{image_shims}");
+        if self.text_root {
+            registry.push_str(
+                "@inline(__always) func fixedTextRoot(_: SessionView) -> Bool { true }\n",
+            );
+        }
         Ok(())
     }
 
@@ -647,6 +675,7 @@ impl Selected {
             switch_control: self.switch_control,
             grouped_rows: self.grouped_rows,
             wall_clock: self.wall_clock,
+            bundle_version: self.bundle_version || self.delivery_check,
             button_metrics: self.button_metrics,
             root_settings: self.root_settings,
             timer_delays: self.timer_delays,
@@ -689,7 +718,7 @@ const OPENS: &str = "func appLinks(_ openAtCreation: Bool = true) -> UnsafeMutab
 /// Core products with images publish `ImageSource` and `ImageStyle` directly through the
 /// primary scene tables, so `ImageHost.swift` reads sources from `exact_snapshot_side_text`
 /// without linking the companion image archive.
-const CORE_IMAGE_SHIMS: &str = "\
+pub(super) const CORE_IMAGE_SHIMS: &str = "\
 func exact_images_snapshot_source(_ raw: UnsafeRawPointer?, _ id: UInt32, _ count: UnsafeMutablePointer<Int>?) -> UnsafePointer<UInt8>? {
   exact_snapshot_side_text(raw, SceneTable.imagesource.rawValue, UInt64(id), count)
 }
@@ -751,7 +780,7 @@ pub fn link_wall_clock(header: &mut String, swift: &mut String, worker: bool, or
 }
 
 /// The directory, under a product's own, that its session archive is built in, and the
-/// cfg that selects the core in it. No catalogue recipe has either.
+/// cfg that selects the core in it. The catalogue shares the cfg for fixed text.
 const DIRECTORY: &str = "rust-core";
 const DIRECTORY_TIER2: &str = "rust-core-tier2";
 const DYNAMIC_DIRECTORY: &str = "rust-core-dynamic";
@@ -762,24 +791,14 @@ const TIER2_TEXT: &str = "exact_tier2_text";
 
 fn core_archive_args(directory: &str, target: &str, piece: &str) -> Vec<String> {
     let (package, _) = package_for(piece).expect("admitted core product piece");
-    strings(&[
+    let mut args = strings(&[
         "rustc",
         "--locked",
         "--offline",
         "--message-format=json-render-diagnostics",
-        "-p",
-        package,
-        "--release",
-        "--lib",
-        "--target",
-        target,
-        "--crate-type",
-        "staticlib",
-        "--target-dir",
-        directory,
-        "--config",
-        catalogue::RELEASE_CONFIG,
-    ])
+    ]);
+    args.extend(staticlib_args(target, directory, package));
+    args
 }
 
 fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>) -> Vec<String> {
@@ -840,6 +859,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         (plan.grouped_rows, "exact_grouped_rows"),
         (plan.root_settings, "exact_root_settings"),
         (plan.wall_clock, "exact_wall_clock"),
+        (plan.bundle_version, "exact_bundle_version"),
     ] {
         if enabled {
             flags.extend(["--cfg", flag]);
@@ -876,14 +896,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     for cfg in host_cfgs(plan, links) {
         flags.extend(["--cfg", cfg]);
     }
-    if !plan.development && plan.target.ends_with("-darwin") {
-        // Keep the speed profile for engine, layout and UTF-8 validation.
-        flags.extend([
-            "-Cpasses=mergefunc",
-            "-Cllvm-args=-mergefunc-use-aliases",
-            "-Cllvm-args=-tail-merge-size=2",
-        ]);
-    }
+    flags.extend_from_slice(macos_release_flags(target, plan.development));
     push_rustflags(&mut args, &flags);
     args
 }
@@ -1039,6 +1052,7 @@ pub struct CoreArchivePlan {
     pub switch_control: bool,
     pub grouped_rows: bool,
     pub wall_clock: bool,
+    pub bundle_version: bool,
     pub button_metrics: bool,
     pub root_settings: bool,
     pub timer_delays: bool,
@@ -1054,6 +1068,7 @@ impl CoreArchivePlan {
     pub fn uses_no_std(&self) -> bool {
         !self.development
             && !self.host_requires_std
+            && !self.bundle_version
             && !self.root_settings
             && !self.button_metrics
             && !self.images
@@ -1195,22 +1210,39 @@ fn archive(out: &Path, plan: &CoreArchivePlan, links_source: Option<&str>) -> Re
         .ok_or_else(|| Failure::Internal(format!("Cargo reported no {library} archive")))
 }
 
-/// The chosen static library, where Cargo's own messages say it wrote it.
-pub(super) fn artifact_archive(messages: &str, library: &str) -> Option<PathBuf> {
-    let archives = messages
+// Escapes can hide a matching name or reason from the plain-text filter.
+pub(super) fn artifacts<'a>(
+    messages: &'a str,
+    needle: &'a str,
+) -> impl Iterator<Item = serde_json::Value> + 'a {
+    messages
         .lines()
+        .filter(move |line| {
+            line.contains('\\') || line.contains(needle) && line.contains("\"compiler-artifact\"")
+        })
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|row| row["reason"] == "compiler-artifact" && row["target"]["name"] == library)
+        .filter(|row| row["reason"] == "compiler-artifact")
+}
+
+pub(super) fn archives<'a>(
+    messages: &'a str,
+    library: &'a str,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    artifacts(messages, library)
+        .filter(move |row| row["target"]["name"] == library)
         .filter_map(|row| {
-            let files = row["filenames"].as_array()?;
-            let archive = |path: &&str| Path::new(path).extension().is_some_and(|e| e == "a");
-            files
+            row["filenames"]
+                .as_array()?
                 .iter()
                 .filter_map(|path| path.as_str())
-                .find(archive)
+                .find(|path| Path::new(path).extension().is_some_and(|e| e == "a"))
                 .map(PathBuf::from)
-        });
-    archives.last()
+        })
+}
+
+/// The chosen static library, where Cargo's own messages say it wrote it.
+pub(super) fn artifact_archive(messages: &str, library: &str) -> Option<PathBuf> {
+    archives(messages, library).last()
 }
 
 #[cfg(test)]

@@ -9,9 +9,8 @@ use exact_plan::{ArmsId, BindingKind, BindingsRow, NodesId, NodesRow, Plan};
 use exact_schema::{NodeType, PropId};
 use std::collections::BTreeSet;
 
-pub const MESSAGE: &str =
-    "UIKit presents popovers only as alert dialogs or supported navigation bar and link menus";
-pub const GUIDANCE: &str = "Use a dialog or a native select, or open the menu from a navigation bar button or a routed link.";
+pub const MESSAGE: &str = "UIKit needs an unambiguous popover target and a supported opener";
+pub const GUIDANCE: &str = "Point a button at a unique popover id outside repeated content, or open a menu from a navigation bar button or a routed link.";
 
 pub fn last_prop(plan: &Plan, node: &NodesRow, prop: PropId) -> Option<BindingsRow> {
     node.bindings
@@ -508,6 +507,85 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
     accepted
 }
 
+/// The engine resolves ordinary invocations by id. A repeated route or a
+/// second matching name needs the visit-aware menu resolver instead.
+fn panel_nodes(plan: &Plan) -> BTreeSet<NodesId> {
+    use exact_core_plan::native_tables::{uikit_panel_mode, uikit_panel_role};
+    use PropId::*;
+    let mut names = std::collections::BTreeMap::new();
+    let mut panels = std::collections::BTreeMap::new();
+    let mut buttons = Vec::new();
+    for (index, node) in plan.nodes.iter().enumerate() {
+        let id = NodesId(index as u32);
+        let prop = |key| last_prop(plan, &node, key);
+        if let Some(binding) = prop(Id) {
+            if !exact_core_plan::closed_string_words(plan, &binding, |word| {
+                names
+                    .entry(word.to_owned())
+                    .or_insert_with(BTreeSet::new)
+                    .insert(id);
+            }) {
+                return BTreeSet::new();
+            }
+            if prop(Popover).is_some_and(|mode| all_closed_words(plan, &mode, uikit_panel_mode))
+                && prop(AccessibilityRole)
+                    .is_none_or(|role| all_closed_words(plan, &role, uikit_panel_role))
+                && prop(Popovertarget).is_none()
+            {
+                if let Some((name, (root, _))) = single_constant_word(plan, &binding)
+                    .zip(node_scope(plan, id))
+                    .filter(|(_, (_, arms))| arms.is_empty())
+                {
+                    panels.insert(name, (id, root));
+                }
+            }
+        }
+        if node.node_type != NodeType::Control as u8
+            || prop(Type)
+                .and_then(|b| single_constant_word(plan, &b))
+                .as_deref()
+                != Some("button")
+            || [Commandfor, Command, ContextPopover, Href, Popover]
+                .into_iter()
+                .any(|key| prop(key).is_some())
+        {
+            continue;
+        }
+        if let Some(target) = prop(Popovertarget).and_then(|b| single_constant_word(plan, &b)) {
+            let action = prop(Popovertargetaction);
+            if action.is_none_or(|a| {
+                all_closed_words(plan, &a, |v| matches!(v, "hide" | "show" | "toggle"))
+            }) {
+                buttons.push((
+                    id,
+                    target,
+                    action.is_none_or(|a| all_closed_words(plan, &a, |v| v != "hide")),
+                ));
+            }
+        }
+    }
+    let mut accepted = BTreeSet::new();
+    let mut controls = Vec::new();
+    for (id, target, opens) in buttons {
+        let Some(&(panel, owner)) = panels.get(&target) else {
+            continue;
+        };
+        if names[&target].len() == 1 && node_scope(plan, id).is_some_and(|(root, _)| root == owner)
+        {
+            if opens {
+                accepted.insert(panel);
+            }
+            controls.push((id, panel));
+        }
+    }
+    for (button, panel) in controls {
+        if accepted.contains(&panel) {
+            accepted.insert(button);
+        }
+    }
+    accepted
+}
+
 #[derive(Default)]
 pub struct Admission {
     pub menus: BTreeSet<NodesId>,
@@ -532,6 +610,7 @@ pub fn inspect(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> Admiss
         return Admission::default();
     }
     let menus = menu_nodes(plan, inactive_site);
+    let panels = panel_nodes(plan);
     let mut refused = Vec::new();
     let mut alert_popover_targets = None;
     for (idx, node) in plan.nodes.iter().enumerate() {
@@ -545,6 +624,9 @@ pub fn inspect(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> Admiss
         });
         let context =
             prop(ContextPopover).is_some_and(|b| !all_closed_words(plan, &b, str::is_empty));
+        if !unsupported_command && !context && panels.contains(&id) {
+            continue;
+        }
         if !unsupported_command && menus.contains(&id) && (!context || prop(Href).is_some()) {
             continue;
         }

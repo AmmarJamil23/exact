@@ -84,7 +84,9 @@ impl<K, V> Ordered<K, V> {
 
     /// Every entry, in key order.
     pub fn iter(&self) -> Iter<'_, K, V> {
-        let mut iter = Iter { stack: Vec::new() };
+        let mut iter = Iter {
+            stack: Vec::with_capacity(usize::from(height(&self.root))),
+        };
         iter.descend(&self.root);
         iter
     }
@@ -98,6 +100,9 @@ impl<K, V> Ordered<K, V> {
         let mut link = &self.root;
         while let Some(node) = link {
             if node.key.borrow() >= from {
+                if stack.is_empty() {
+                    stack.reserve(usize::from(node.height));
+                }
                 stack.push(&**node);
                 link = &node.left;
             } else {
@@ -108,7 +113,7 @@ impl<K, V> Ordered<K, V> {
     }
 
     /// Visit every entry in key order without allocating an iterator stack.
-    pub(crate) fn for_each(&self, mut f: impl FnMut(&K, &V)) {
+    pub fn for_each(&self, mut f: impl FnMut(&K, &V)) {
         fn walk<K, V>(link: &Link<K, V>, f: &mut impl FnMut(&K, &V)) {
             if let Some(node) = link {
                 walk(&node.left, f);
@@ -171,11 +176,7 @@ impl<K, V> Ordered<K, V> {
 
     /// Whether two maps share their root: a copy no write has changed.
     pub fn ptr_eq(&self, other: &Self) -> bool {
-        match (&self.root, &other.root) {
-            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        }
+        self.root.as_ref().map(Rc::as_ptr) == other.root.as_ref().map(Rc::as_ptr)
     }
 }
 
@@ -192,12 +193,9 @@ impl<K: Ord + Clone, V: Clone> Ordered<K, V> {
     where
         K: Borrow<Q>,
     {
-        if remove_if_present(&mut self.root, key) {
-            self.len -= 1;
-            true
-        } else {
-            false
-        }
+        let removed = remove_if_present(&mut self.root, key);
+        self.len -= usize::from(removed);
+        removed
     }
 }
 

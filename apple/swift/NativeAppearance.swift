@@ -51,6 +51,13 @@ extension SessionView {
     for id in touched.union(gates) { applyNativeAppearance(id, gated: gates.contains(id)) }
   }
 
+  private func syncLayerOpacity(_ id: UInt32, _ alpha: CGFloat) {
+    if let layer = layers[id], layer.opacity != Float(alpha) { layer.opacity = Float(alpha) }
+    for shadow in outerShadowLayers(self, id) where shadow.opacity != Float(alpha) {
+      shadow.opacity = Float(alpha)
+    }
+  }
+
   func applyNativeAppearance(_ id: UInt32, gated: Bool = false) {
     guard let s = snapshot, let n = s.node(id) else { return }
     let r: ExactSceneEffect? = s.row(id, .effect)
@@ -72,6 +79,13 @@ extension SessionView {
         applyTextAreaGate(self, view, enabled: enabled, node: n)
       }
       #if BUTTON
+        if let button = view as? SceneButton, button.configuration == nil,
+          button.plainDisabled
+            == (r?.disabled_styled == 1 ? (true, button.plainFace?.ink) : (false, nil))
+        {
+          syncLayerOpacity(id, alpha)
+          return
+        }
         if let button = view as? SceneButton, button.configuration == nil {
           let styled = r?.disabled_styled == 1
           (button.adjustsImageWhenDisabled, button.tintAdjustmentMode) = (
@@ -79,12 +93,12 @@ extension SessionView {
           )
           button.setTitleColor(
             styled ? button.titleColor(for: .normal) ?? button.tintColor : nil, for: .disabled)
+          button.plainDisabled = styled ? (true, button.plainFace?.ink) : (false, nil)
+          invalidateHatchFace(self, id)
         }
       #endif
     }
-    if let layer = layers[id], layer.opacity != Float(alpha) { layer.opacity = Float(alpha) }
-    for shadow in outerShadowLayers(self, id) where shadow.opacity != Float(alpha) {
-      shadow.opacity = Float(alpha)
-    }
+    syncLayerOpacity(id, alpha)
   }
 }
+@MainActor @inline(__always) private func invalidateHatchFace<T: UIView>(_: T, _: UInt32) {}

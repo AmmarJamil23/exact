@@ -29,16 +29,39 @@ impl<V> Local<V> {
     }
 }
 
+type Locals<V> = Option<Rc<[(u32, Rc<Local<V>>)]>>;
+
+fn local_slot<V>(locals: &Locals<V>, id: u32) -> Option<&Local<V>> {
+    let entries = locals.as_deref()?;
+    entries
+        .binary_search_by_key(&id, |(k, _)| *k)
+        .ok()
+        .map(|i| &*entries[i].1)
+}
+
 struct Frame<V> {
     region: Option<u32>,
     outer: Context<V>,
     address: Option<Rc<str>>,
     value: Option<V>,
     index: Option<usize>,
-    locals: BTreeMap<u32, Rc<Local<V>>>,
+    locals: Locals<V>,
     /// Optional mounted `component_uses` id and captured value-prop arguments for framed
     /// component action/handler dispatch (`LLP 1243.002` D1/D2).
     component_use: Option<(u32, u32, Rc<[V]>)>,
+}
+impl<V> Default for Frame<V> {
+    fn default() -> Self {
+        Self {
+            region: None,
+            outer: Context::default(),
+            address: None,
+            value: None,
+            index: None,
+            locals: None,
+            component_use: None,
+        }
+    }
 }
 impl<V> Default for Context<V> {
     fn default() -> Self {
@@ -62,7 +85,7 @@ impl<V> Context<V> {
     fn find_slot(&self, id: u32) -> Option<(&str, &Local<V>)> {
         let mut frame = self.0.as_deref();
         while let Some(f) = frame {
-            if let Some(v) = f.locals.get(&id) {
+            if let Some(v) = local_slot(&f.locals, id) {
                 return Some((f.address.as_deref().expect("a frame with locals"), v));
             }
             frame = f.outer.0.as_deref();
@@ -91,10 +114,11 @@ impl<V> Context<V> {
     ) -> Result<(), crate::CoreFault> {
         let (address, old) = self.owner_slot(slot).ok_or(crate::CoreFault::StaleScope)?;
         if !equal(&old, &value) {
-            changes
-                .entry(address.into())
-                .or_default()
-                .insert(slot, value);
+            if let Some(slots) = changes.get_mut(address) {
+                slots.insert(slot, value);
+            } else {
+                changes.insert(address.into(), BTreeMap::from([(slot, value)]));
+            }
         }
         Ok(())
     }
@@ -213,20 +237,47 @@ impl<V: Clone> Instances<V> {
         address: String,
         writes: &LocalWrites<V>,
         init: impl FnOnce() -> Result<BTreeMap<u32, V>, E>,
-    ) -> Result<(Option<Rc<str>>, BTreeMap<u32, Rc<Local<V>>>), E> {
+    ) -> Result<(Option<Rc<str>>, Locals<V>), E> {
         let previous = self.frames.get_key_value(address.as_str());
-        let mut locals = match previous {
-            Some((_, frame)) => frame.locals.clone(),
-            None => init()?
-                .into_iter()
-                .map(|(k, v)| (k, Local::new(v)))
-                .collect(),
+        let changes = writes.get(&address).filter(|c| !c.is_empty());
+        let locals = match (previous, changes) {
+            (Some((_, frame)), None) => frame.locals.clone(),
+            (Some((_, frame)), Some(changes)) => {
+                let old = frame.locals.as_deref().unwrap_or(&[]);
+                let mut merged = Vec::with_capacity(old.len() + changes.len());
+                let (mut oi, mut ci) = (0, changes.iter().peekable());
+                while oi < old.len() {
+                    let (ok, ov) = &old[oi];
+                    match ci.peek() {
+                        Some(&(&ck, cv)) if ck <= *ok => {
+                            merged.push((ck, Local::new(cv.clone())));
+                            ci.next();
+                            oi += usize::from(ck == *ok);
+                        }
+                        _ => {
+                            merged.push((*ok, ov.clone()));
+                            oi += 1;
+                        }
+                    }
+                }
+                merged.extend(ci.map(|(&ck, cv)| (ck, Local::new(cv.clone()))));
+                Some(merged.into())
+            }
+            (None, changes) => {
+                let mut initial = init()?;
+                if let Some(changes) = changes {
+                    initial.extend(changes.iter().map(|(&k, v)| (k, v.clone())));
+                }
+                (!initial.is_empty()).then(|| {
+                    initial
+                        .into_iter()
+                        .map(|(k, v)| (k, Local::new(v)))
+                        .collect()
+                })
+            }
         };
-        if let Some(changes) = writes.get(&address) {
-            locals.extend(changes.iter().map(|(&k, v)| (k, Local::new(v.clone()))));
-        }
         // A patch replaces the value at an existing key and retains that key.
-        let key = (!locals.is_empty()).then(|| match previous {
+        let key = locals.is_some().then(|| match previous {
             Some((key, _)) => key.clone(),
             None => Rc::from(address),
         });
@@ -239,7 +290,7 @@ impl<V: Clone> Instances<V> {
             self.frames.get(address.as_str()).is_some_and(|frame| {
                 slots
                     .keys()
-                    .all(|id| frame.locals.get(id).is_some_and(|v| !v.rendered.get()))
+                    .all(|&id| local_slot(&frame.locals, id).is_some_and(|v| !v.rendered.get()))
             })
         })
     }
@@ -249,9 +300,21 @@ impl<V: Clone> Instances<V> {
         for (address, slots) in writes {
             let frame = self.frames.get(address.as_str()).expect("checked owner");
             for (id, value) in slots {
-                frame.locals[&id].value.replace(value);
+                local_slot(&frame.locals, id)
+                    .expect("checked slot")
+                    .value
+                    .replace(value);
             }
         }
+    }
+
+    fn push_frame(&mut self, frame: Frame<V>) -> Context<V> {
+        let key = frame.address.clone();
+        let frame = Rc::new(frame);
+        if let Some(key) = key {
+            self.frames.insert(key, frame.clone());
+        }
+        Context(Some(frame))
     }
 
     pub fn enter<E>(
@@ -279,19 +342,15 @@ impl<V: Clone> Instances<V> {
         init: impl FnOnce() -> Result<BTreeMap<u32, V>, E>,
     ) -> Result<Context<V>, E> {
         let (address, locals) = previous.locals(address, writes, init)?;
-        let frame = Rc::new(Frame {
+        Ok(self.push_frame(Frame {
             region,
             outer: outer.clone(),
-            address: address.clone(),
+            address,
             value,
             index: index.into(),
             locals,
-            component_use: None,
-        });
-        if let Some(key) = address {
-            self.frames.insert(key, frame.clone());
-        }
-        Ok(Context(Some(frame)))
+            ..Frame::default()
+        }))
     }
     /// Enter a mounted `component_uses` frame: persists local slots (if any) under `address`,
     /// records `(use_id, props_start, prop_values)` for event/action dispatch, and chains `outer`
@@ -310,19 +369,14 @@ impl<V: Clone> Instances<V> {
         init: impl FnOnce() -> Result<BTreeMap<u32, V>, E>,
     ) -> Result<Context<V>, E> {
         let (address, locals) = previous.locals(address, writes, init)?;
-        let frame = Rc::new(Frame {
+        Ok(self.push_frame(Frame {
             region: Some(region),
             outer: outer.clone(),
-            address: address.clone(),
-            value: None,
-            index: None,
+            address,
             locals,
             component_use: Some((use_id, props_start, prop_values)),
-        });
-        if let Some(key) = address {
-            self.frames.insert(key, frame.clone());
-        }
-        Ok(Context(Some(frame)))
+            ..Frame::default()
+        }))
     }
     pub fn bind(&mut self, key: String, site: u32, context: &Context<V>) {
         self.sites.insert(Rc::from(key), (site, context.clone()));
@@ -344,17 +398,18 @@ impl<V: Clone> Instances<V> {
                 self.fields.remove(id.bits());
             }
         }
-        if self.is_empty() {
-            *self = render;
-            return;
+        fn overlay<T: Clone>(target: &mut Ordered<Rc<str>, T>, incoming: Ordered<Rc<str>, T>) {
+            if target.is_empty() {
+                *target = incoming;
+            } else {
+                incoming.for_each(|key, value| {
+                    target.insert(key.clone(), value.clone());
+                });
+            }
         }
         self.fields.overlay(render.fields);
-        render.frames.for_each(|key, frame| {
-            self.frames.insert(key.clone(), frame.clone());
-        });
-        render.sites.for_each(|key, site| {
-            self.sites.insert(key.clone(), site.clone());
-        });
+        overlay(&mut self.frames, render.frames);
+        overlay(&mut self.sites, render.sites);
     }
     /// A static site owns both its direct node path and every keyed arm
     /// at that position. A colon can also occur *inside* a key, so this
@@ -381,12 +436,10 @@ impl<V: Clone> Instances<V> {
         for (id, fields) in self.fields.iter() {
             copy.fields.put(id, fields.clone());
         }
-        for (key, frame) in self.frames.iter() {
-            copy.frames.insert(key.clone(), frame.clone());
-        }
-        for (key, site) in self.sites.iter() {
-            copy.sites.insert(key.clone(), site.clone());
-        }
+        self.frames
+            .for_each(|k, f| _ = copy.frames.insert(k.clone(), f.clone()));
+        self.sites
+            .for_each(|k, s| _ = copy.sites.insert(k.clone(), s.clone()));
         copy
     }
     /// These instances with `render` installed over them as [`Instances::patch`] installs
@@ -438,17 +491,8 @@ impl<V: Clone> Instances<V> {
     /// A tab panel whose contents were made at `address`, its node's site. It is held as a
     /// frame without locals, so it lasts while a render keeps the panel and goes with it.
     pub fn make(&mut self, address: String) {
-        let key: Rc<str> = Rc::from(address);
-        let frame = Rc::new(Frame {
-            region: None,
-            outer: Context::default(),
-            address: None,
-            value: None,
-            index: None,
-            locals: BTreeMap::new(),
-            component_use: None,
-        });
-        self.frames.insert(key, frame);
+        self.frames
+            .insert(Rc::from(address), Rc::new(Frame::default()));
     }
     /// Whether the contents of the tab panel at `address` were made.
     pub fn made(&self, address: &str) -> bool {

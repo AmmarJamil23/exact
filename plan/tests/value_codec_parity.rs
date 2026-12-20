@@ -177,3 +177,33 @@ fn conforms_record_list_fast_path_accepts_valid_and_rejects_mismatches() {
     let wrong_kind = Value::list(vec![Value::Number(1.0)]);
     assert!(!wrong_kind.conforms(&plan, t_list));
 }
+
+#[test]
+fn record_lists_keep_optional_numbers_and_bounded_enums_strict() {
+    let mut b = PlanBuilder::new(0, 1);
+    let number = b.primitive(TypeKind::Number);
+    let optional = b.option(number);
+    let status = b.string_enum(&["open".into(), "closed".into()]);
+    let states = b.list_with_maximum(status, std::num::NonZeroU32::new(1));
+    let row = b.record("Row", &[("amount", optional), ("states", states)]);
+    let rows = b.list(row);
+    let plan = b.finish().unwrap();
+    let page = |amount, names: &[&str]| {
+        Value::list(vec![Value::record(vec![
+            amount,
+            Value::list(names.iter().map(|name| Value::str(name)).collect()),
+        ])])
+    };
+    assert!(page(Value::NONE, &["open"]).conforms(&plan, rows));
+    let nonfinite = page(Value::some(Value::Number(f64::INFINITY)), &[]);
+    assert!(nonfinite.typed(&plan, rows));
+    assert!(!nonfinite.conforms(&plan, rows));
+    for bad in [
+        page(Value::some(Value::Bool(false)), &[]),
+        page(Value::NONE, &["other"]),
+        page(Value::NONE, &["open", "closed"]),
+    ] {
+        assert!(!bad.typed(&plan, rows));
+        assert!(!bad.conforms(&plan, rows));
+    }
+}

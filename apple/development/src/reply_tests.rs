@@ -859,3 +859,48 @@ fn seeded_null_and_corrupt_plan_return_zero_flags() {
     let bad_flags = unsafe { exact_session_plan_flags(garbage.as_ptr(), garbage.len()) };
     assert_eq!(bad_flags, 0);
 }
+
+#[test]
+fn plan_flags_distinguish_commands_from_text_and_bindings() {
+    let dir = std::env::temp_dir().join(format!("exact-plan-flags-parity-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cases = [
+        ("literal.contract", "component Min:\n  view:\n    text \"showModal\"\n", 0),
+        (
+            "routed.contract",
+            r#"routes nav:
+  home "/"
+  other "/other"
+component App:
+  action show:
+    showModal("confirm")
+  view:
+    main navigationBack="back":
+      button press=show:
+        text "Show"
+      dialog id="confirm":
+        text "Confirm"
+"#,
+            PLAN_FLAG_BACK_GUARDS | PLAN_FLAG_DIALOG_COMMANDS | PLAN_FLAG_NATIVE_DIALOG_INVOKERS,
+        ),
+        (
+            "popover.contract",
+            "component Pop\n  view\n    column\n      button popovertarget=\"menu\" testId=\"open\"\n        text \"Open\"\n      box id=\"menu\" popover=\"auto\"\n        text \"Menu\"\n",
+            PLAN_FLAG_NATIVE_DIALOG_INVOKERS | PLAN_FLAG_TEST_IDENTIFIERS,
+        ),
+        (
+            "inert_submit.contract",
+            "component Form\n  state v = \"\"\n  action send\n    v = \"\"\n  view\n    column inert=true\n      input value=v aria-label=\"Query\" submit=send\n",
+            PLAN_FLAG_AUTHORED_INERT | PLAN_FLAG_FIELD_SUBMIT,
+        ),
+    ];
+    for (name, src, expected) in cases {
+        let path = dir.join(name);
+        std::fs::write(&path, src).unwrap();
+        let bytes = Compiled::new(&path).unwrap().plan().encode();
+        let plan = exact_plan::Plan::decode(&bytes).unwrap();
+        assert_eq!(plan_flags(&plan), expected, "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

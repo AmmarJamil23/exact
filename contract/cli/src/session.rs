@@ -178,6 +178,7 @@ impl CompileSession {
                 .map(ActivePolicy::from_policy),
             cache: Some(&mut self.cache),
             retention: None,
+            authored_test: false,
             verification_entry: None,
             diagnostic_sources: None,
             observed_paths: self.observed_paths.as_mut(),

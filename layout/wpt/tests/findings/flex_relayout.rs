@@ -156,6 +156,7 @@ pub(crate) const AUTO: &str = r#"
       .frame { width:96px; height:160px }
       .fit .frame { height:auto }
       .row { display:flex }
+      .vertical { writing-mode:vertical-rl; width:100% }
       .content { height:48px }
     </style>
     <div id="log"></div>
@@ -171,6 +172,16 @@ pub(crate) const AUTO: &str = r#"
         <div data-expected-height="48"><div class="content"></div></div>
       </div>
     </div>
+    <div class="frame" data-expected-height="0">
+      <div class="row vertical" style="height:0%" data-expected-height="0">
+        <div data-expected-height="48"><div class="content"></div></div>
+      </div>
+    </div>
+    <div class="frame" data-expected-height="300">
+      <div class="row vertical" style="height:50%" data-expected-width="96" data-expected-height="300">
+        <div data-expected-height="48"><div class="content"></div></div>
+      </div>
+    </div>
     <script>
       document.body.offsetLeft;
       document.body.classList.add("fit");
@@ -178,16 +189,20 @@ pub(crate) const AUTO: &str = r#"
     </script>"#;
 
 #[test]
-fn a_body_class_can_make_the_percentage_height_of_a_flex_container_indefinite() {
+fn a_body_class_changes_the_flex_height_basis_in_both_writing_modes() {
     let run = fixture(AUTO, "", HARNESS);
     assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
-    assert_eq!((run.reading.calls, run.reading.harness_tests), (1, 2));
-    assert_eq!((run.reading.elements, run.reading.expectations), (6, 6));
+    assert_eq!((run.reading.calls, run.reading.harness_tests), (1, 4));
+    assert_eq!((run.reading.elements, run.reading.expectations), (12, 13));
     let html = run.html.unwrap();
     assert!(html.contains("body.fit>.frame{height:auto!important}"));
     assert!(html.contains(r#"classList.add("fit")"#));
     let changed = AUTO.replace("height:48px", "height:37px");
     assert!(matches!(fixture(&changed, "", HARNESS).outcome, Outcome::Differs(d) if d.got == "37"));
+    let quarter = AUTO.replace("height:50%", "height:25%");
+    assert!(
+        matches!(fixture(&quarter, "", HARNESS).outcome, Outcome::Differs(d) if d.got == "150")
+    );
 }
 
 #[test]
@@ -213,11 +228,7 @@ fn a_body_class_may_change_only_the_height_basis_of_each_checked_flex_box() {
     }
     for page in [
         AUTO.replace("display:flex", "display:block"),
-        AUTO.replace(
-            "display:flex",
-            "display:flex;writing-mode:vertical-rl;width:100%",
-        )
-        .replace("height:200%", "height:50%"),
+        AUTO.replace("height:50%", "height:50px"),
         AUTO.replace("height:200%", "height:200px"),
         AUTO.replace("<pre>", r#"<pre data-expected-height="13">"#),
         AUTO.replace("<div class=\"row\"", "<div></div><div class=\"row\""),

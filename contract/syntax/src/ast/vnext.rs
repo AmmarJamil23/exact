@@ -130,6 +130,10 @@ pub struct StmtMatchArm {
 /// Top-level and component-level Contract vNext metadata carried beside a [`crate::File`].
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct VNextSyntax {
+    /// At least one element has width rows to fold after module resolution.
+    pub(crate) element_media: bool,
+    /// Root resource selected after merging styles and expanding fragments.
+    pub media_viewport: Option<String>,
     /// Default prop expressions keyed by `(component_name, prop_name)`.
     pub prop_defaults: BTreeMap<(String, String), Expr>,
     /// Shorthand string-vocabulary enums (`enum Sort = *"featured" | "price-asc"`).
@@ -167,6 +171,7 @@ pub struct VNextSyntax {
 impl VNextSyntax {
     /// Merge another file's vNext metadata into this one.
     pub fn extend(&mut self, other: Self) {
+        self.element_media |= other.element_media;
         self.prop_defaults.extend(other.prop_defaults);
         self.enum_vocabs.extend(other.enum_vocabs);
         self.refinements.extend(other.refinements);
@@ -474,6 +479,17 @@ impl crate::File {
     /// Read-only access to Contract vNext metadata on this file.
     pub fn vnext(&self) -> Option<&VNextSyntax> {
         self.names.vnext()
+    }
+
+    /// The root viewport that answers the applied media queries.
+    pub fn media_viewport(&self) -> Option<(usize, &crate::ResourceDecl)> {
+        let name = self.vnext()?.media_viewport.as_ref()?;
+        self.components
+            .first()?
+            .resources
+            .iter()
+            .enumerate()
+            .find(|(_, r)| &r.name == name)
     }
 
     /// Compile-time assertions declared in this file.

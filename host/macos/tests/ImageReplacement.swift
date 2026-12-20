@@ -20,6 +20,13 @@ struct MacMarkdownStyle {
 }
 
 MainActor.assumeIsolated {
+  let rich = NSMutableAttributedString(
+    string: "🌊&\n<>\"", attributes: [.font: NSFont.boldSystemFont(ofSize: 14)])
+  rich.addAttribute(.strikethroughStyle, value: 1, range: NSRange(location: 0, length: 2))
+  precondition(
+    macMarkdownHTML(rich).hasSuffix(
+      "<s><strong>🌊</strong></s><strong>&amp;<br>&lt;&gt;&quot;</strong></div>"))
+
   let bitmap = NSBitmapImageRep(
     bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8,
     samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
