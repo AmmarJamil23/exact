@@ -1215,8 +1215,12 @@ fn page_button_opens_the_menu_beside_it() {
     assert!(product_menus(&plan).unwrap());
     let (dir, inert) = compile_ios_plan(&source.replace("press=pick(a) ", ""));
     let errors = admit_ios_plan(&inert, dir.path(), false).unwrap_err();
-    let mut hints = errors.iter().filter_map(|r| r.guidance.as_deref());
-    assert!(hints.any(|g| g.contains("press") && g.contains("popovertargetaction=\"hide\"")));
+    assert!(!errors.is_empty());
+    for error in errors {
+        let hint = error.guidance.unwrap();
+        assert!(hint.contains("press"));
+        assert!(hint.contains("popovertargetaction=\"hide\""));
+    }
     for (from, to) in [
         (
             "        button popovertarget=",

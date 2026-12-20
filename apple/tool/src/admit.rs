@@ -625,11 +625,9 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
             }
         }
         if let Some(ref rb) = role_binding {
+            use Role::{Menu, Menuitem, Menuitemcheckbox, Menuitemradio};
             let presented = |role| match role {
                 Role::Combobox | Role::Slider => native_role == Some(role),
-                Role::Menu | Role::Menuitem | Role::Menuitemradio | Role::Menuitemcheckbox => {
-                    role.presented(Host::Uikit) && popovers.menus.contains(&node_id)
-                }
                 _ => role.presented(Host::Uikit),
             };
             let closed =
@@ -652,6 +650,16 @@ fn inspect_scene(plan: &Plan, canvas: bool, has_world: bool) -> SceneAdmission {
                                 ),
                             );
                         }
+                    }
+                    Ok(Some(role @ (Menu | Menuitem | Menuitemradio | Menuitemcheckbox)))
+                        if !popovers.menus.contains(&node_id) =>
+                    {
+                        let name = role.name();
+                        refuse(
+                            format!("host.ios.unpresented-role.{name}"),
+                            format!("UIKit needs a supported menu for `role=\"{name}\"`."),
+                            popovers::GUIDANCE,
+                        );
                     }
                     Ok(_) => {}
                     Err(err) => refuse(
