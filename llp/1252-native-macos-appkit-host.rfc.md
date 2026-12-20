@@ -2096,6 +2096,14 @@ sets `LSUIElement` and starts without a Dock tile or a main menu. Refuse
 a Dock tile. Read the bundle setting in the reusable development host on
 each launch. Offscreen runs of regular apps keep the regular menu policy.
 
+Drain window intents and present auxiliary windows on the main actor.
+With `regularWhenOpen`, launch as an accessory with the same restrictions.
+While the app has a document or Settings window, switch to regular
+activation. Count registered sessions, including minimized windows,
+except the hidden primary. Status popovers and panels do not register.
+Return to accessory without activating a window when the count reaches
+zero. Offscreen runs keep their launch policy.
+
 An accessory waits for its primary session to place status items in the
 first accepted frame. With an enabled item, keep the window hidden until
 a command shows it. Otherwise show it immediately. Show it again if its
