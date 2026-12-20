@@ -43,7 +43,7 @@ component RowVisit
             box display="flex" justify-content="center" padding=6 min-height=56
               button press=buy testId="home-buy" aria-label=`Station tickets: ${tickets}`
                 box display="flex" gap=8 align-items="center"
-                  box width=20 height=20 aria-hidden=true background-color=(tickets % 2 == 0 ? "#A63D00" : "#FFC400")
+                  box width=20 height=20 aria-hidden=true background-color=(tickets % 2 == 0 ? "light-dark(#A63D00, #FF9E80)" : "light-dark(#FFC400, #FFEA00)")
                   text `Station tickets: ${tickets}` testId="home-tickets"
             list appearance="auto" id="sizes" flex=1 min-height=0
               section
@@ -63,7 +63,7 @@ component RowVisit
             box display="flex" justify-content="center" padding=6 min-height=56
               button press=buy testId="buy" aria-label=`Tickets: ${tickets}`
                 box display="flex" gap=8 align-items="center"
-                  box width=20 height=20 aria-hidden=true background-color=(tickets % 2 == 0 ? "#A63D00" : "#FFC400")
+                  box width=20 height=20 aria-hidden=true background-color=(tickets % 2 == 0 ? "light-dark(#A63D00, #FF9E80)" : "light-dark(#FFC400, #FFEA00)")
                   text `Tickets: ${tickets}` testId="tickets"
             list appearance="auto" id="trains" virtualized=false flex=1 min-height=0
               section
@@ -82,7 +82,7 @@ component RowVisit
                         else
                           column width=16 height=16
                       if t.number == 1
-                        box width=20 height=20 aria-hidden=true background-color="#2962FF"
+                        box width=20 height=20 aria-hidden=true background-color="light-dark(#2962FF, #40C4FF)"
                       text t.code flex=1 testId=`code-${t.number}`
                       button press=board(t.number) testId=`board-${t.number}`
                         text (boarded == t.number ? `On train ${t.number}` : `Board ${t.number}`) testId=`status-${t.number}`
