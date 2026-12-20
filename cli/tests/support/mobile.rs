@@ -56,6 +56,25 @@ impl Pair {
         (initial, candidate): (&[u8], &[u8]),
         state: &[u8],
     ) -> Self {
+        let (f, bootstrap) = Self::bootstrap(now, target);
+        Self::signed(
+            &f,
+            now,
+            bootstrap,
+            [
+                (
+                    recovery_seq,
+                    &[("evolution.json", STATE), ("hello.plan", initial)],
+                ),
+                (
+                    sequence,
+                    &[("evolution.json", state), ("hello.plan", candidate)],
+                ),
+            ],
+        )
+    }
+
+    fn bootstrap(now: u64, target: &str) -> (Fixture, Vec<u8>) {
         let mut f = Fixture::new();
         f.envelope.plan_format = exact_plan::FORMAT_VERSION;
         f.root.issued_at = now - 15;
@@ -75,21 +94,7 @@ impl Pair {
             "linked_capabilities": f.envelope.linked_capabilities
         }))
         .unwrap();
-        Self::signed(
-            &f,
-            now,
-            bootstrap,
-            [
-                (
-                    recovery_seq,
-                    &[("evolution.json", STATE), ("hello.plan", initial)],
-                ),
-                (
-                    sequence,
-                    &[("evolution.json", state), ("hello.plan", candidate)],
-                ),
-            ],
-        )
+        (f, bootstrap)
     }
 
     pub(super) fn signed(
@@ -568,5 +573,28 @@ fn signed_plans_that_agree_can_both_be_unlinked_in_the_installed_view() {
             assert_eq!(out.findings[0].id, "push.update-refused");
             assert!(out.findings[0].message.contains("installed"));
         }
+    }
+}
+
+#[test]
+fn ios_push_refuses_invalid_signed_bytecode_before_publication() {
+    let now = now();
+    let (f, bootstrap) = Pair::bootstrap(now, "ios-arm64");
+    let plan = ios_plan("Today");
+    let assets = [
+        ("evolution.json", STATE),
+        ("hello.plan", &plan),
+        ("app.ibc", b"wrong format"),
+    ];
+    for (old, new) in [(3, 3), (3, 2), (2, 3)] {
+        let pair = Pair::signed(
+            &f,
+            now,
+            bootstrap.clone(),
+            [(1, &assets[..old]), (2, &assets[..new])],
+        );
+        let (out, _) = super::run(CHECK, &pair.inputs());
+        assert_eq!(out.verdict, Verdict::Findings, "{out:?}");
+        assert!(out.findings[0].message.contains("app.ibc"));
     }
 }

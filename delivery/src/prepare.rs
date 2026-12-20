@@ -224,7 +224,11 @@ fn check_ios(
     let view = old.assets.contains_key(VIEW) || new.assets.contains_key(VIEW);
     let caps = &app.linked_capabilities;
     if app.target == "ios-arm64" && (view || caps.iter().any(|s| s.starts_with(UIKIT_LINKS))) {
-        let read = |dir, m| links(app, &package(dir, m, VIEW)?).map_err(Error::Envelope);
+        let script = old.assets.contains_key("app.ibc") || new.assets.contains_key("app.ibc");
+        let read = |dir, m| {
+            let ibc = script.then(|| package(dir, m, "app.ibc")).transpose()?;
+            links(app, &package(dir, m, VIEW)?, ibc.as_deref()).map_err(Error::Envelope)
+        };
         if read(source, old)? != read(src, new)? {
             return Err(Error::Envelope(
                 "The iOS static links changed. Keep the recovery plan's expressions and styles or ship a new binary.".into(),
@@ -235,7 +239,8 @@ fn check_ios(
 }
 
 /// Hash the release links in the publisher so the app needs no compiler.
-pub type IosLinks = fn(&DeliveryBootstrap, &[u8]) -> std::result::Result<crate::BlobDigest, String>;
+pub type IosLinks =
+    fn(&DeliveryBootstrap, &[u8], Option<&[u8]>) -> std::result::Result<crate::BlobDigest, String>;
 
 /// With no destination, the candidate is an unsigned bundle manifest. Staging
 /// accepts a signed head and the digest of the earlier comparison.

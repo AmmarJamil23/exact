@@ -2,17 +2,23 @@ use super::*;
 use exact_delivery::{prepare::UIKIT_LINKS, BlobDigest, DeliveryBootstrap};
 use sha2::{Digest, Sha256};
 
-fn capability(profile: [bool; 4], hash: BlobDigest) -> String {
+fn capability(profile: [bool; 4], hash: BlobDigest, carrier: bool) -> String {
     let [images, tier, native, scene] = profile.map(u8::from);
     let digest = exact_delivery::encode_hex(hash);
-    format!("{UIKIT_LINKS}{images}{tier}{native}{scene}.{digest}")
+    let suffix = if carrier { ".ibc" } else { "" };
+    format!("{UIKIT_LINKS}{images}{tier}{native}{scene}.{digest}{suffix}")
 }
 
 // The archive consumes these exact links after selecting its plan reader.
-pub(super) fn bind_view(bootstrap: &mut Vec<u8>, links: &str, profile: [bool; 4]) -> Result<()> {
+pub(super) fn bind_view(
+    bootstrap: &mut Vec<u8>,
+    links: &str,
+    profile: [bool; 4],
+    carrier: bool,
+) -> Result<()> {
     let mut app: DeliveryBootstrap =
         serde_json::from_slice(bootstrap).map_err(|e| e.to_string())?;
-    let id = capability(profile, Sha256::digest(links.as_bytes()).into());
+    let id = capability(profile, Sha256::digest(links.as_bytes()).into(), carrier);
     app.linked_capabilities.insert(id);
     *bootstrap = canonical(&app)?;
     Ok(())
@@ -26,7 +32,15 @@ fn canonical(cfg: &DeliveryBootstrap) -> Result<Vec<u8>> {
 }
 
 /// Check signed update inputs against the installed release's static UIKit links.
-pub fn ios_links(app: &DeliveryBootstrap, bytes: &[u8]) -> std::result::Result<BlobDigest, String> {
+pub fn ios_links(
+    app: &DeliveryBootstrap,
+    bytes: &[u8],
+    ibc: Option<&[u8]>,
+) -> std::result::Result<BlobDigest, String> {
+    if let Some(bytes) = ibc {
+        exact_js_ibex::verify_ibc_bytes(bytes)
+            .map_err(|why| format!("Rebuild app.ibc with the installed toolchain. {why}"))?;
+    }
     let mut pins = app
         .linked_capabilities
         .iter()
@@ -48,8 +62,10 @@ pub fn ios_links(app: &DeliveryBootstrap, bytes: &[u8]) -> std::result::Result<B
     let mut links = exact_core_link::emit_uikit(&plan, images, tier, native, scene)?;
     exact_core_link::enable_plan_updates(&mut links);
     let digest = Sha256::digest(links.as_bytes()).into();
-    if pins.next().is_some() || pin.is_some_and(|p| *p != capability(profile, digest)) {
-        return Err("The iOS static links differ from the installed view. Check the build and toolchain or ship a new binary.".into());
+    if pins.next().is_some()
+        || pin.is_some_and(|p| *p != capability(profile, digest, ibc.is_some()))
+    {
+        return Err("The iOS static links or app.ibc requirement differ from the installed view. Check the build and toolchain or ship a new binary.".into());
     }
     Ok(digest)
 }
