@@ -210,4 +210,27 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
     assert_eq!(display.host.focus(), display.host.find("selection"));
     key(&mut display, "Enter", plain, false);
     assert_eq!(display.host.text("detail"), None);
+    let folder = display.host.find("open-1").unwrap();
+    let row = display
+        .host
+        .presented()
+        .unwrap()
+        .controls
+        .iter()
+        .find(|c| c.node == folder)
+        .unwrap()
+        .rect;
+    display
+        .dispatch(Input::Context(Some((row.x + 8, row.y + 8))), show)
+        .unwrap();
+    assert_eq!(
+        display.host.text("detail").as_deref(),
+        Some("Morning    /    Enter to open")
+    );
+    key(&mut display, "c", ctrl, false);
+    assert_eq!(receive.try_recv().unwrap(), "Morning");
+    assert_eq!(
+        key(&mut display, "Enter", plain, false).as_deref(),
+        Some("Tea")
+    );
 }

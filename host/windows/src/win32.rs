@@ -373,6 +373,21 @@ unsafe fn handle(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             post(Input::Cancel);
             return DefWindowProcW(hwnd, message, wparam, lparam);
         }
+        WM_CONTEXTMENU if wparam == hwnd as usize => {
+            if (x, y) == (-1, -1) {
+                post(Input::Context(None));
+            } else {
+                let mut point = POINT { x, y };
+                let mut client = RECT::default();
+                if ScreenToClient(hwnd, &mut point) == 0
+                    || GetClientRect(hwnd, &mut client) == 0
+                    || PtInRect(&client, point) == 0
+                {
+                    return DefWindowProcW(hwnd, message, wparam, lparam);
+                }
+                post(Input::Context(Some((point.x, point.y))));
+            }
+        }
         WM_MOUSEWHEEL => {
             let mut point = POINT { x, y };
             if ScreenToClient(hwnd, &mut point) != 0 {

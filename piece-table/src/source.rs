@@ -38,14 +38,13 @@ enum StringLiteral {
 
 impl RustLines {
     fn has_code(&mut self, mut line: &[u8]) -> bool {
-        if self.comment_depth == 0 && self.string.is_none() {
-            line = line.trim_ascii_start();
-            if line.is_empty() || line.starts_with(b"//") {
-                return false;
-            }
+        // The string scanner can skip a whole run after inspecting its first byte.
+        line = line.trim_ascii_start();
+        if self.comment_depth == 0 && self.string.is_none() && line.starts_with(b"//") {
+            return false;
         }
         if !line.iter().any(|&b| b == b'/' || b == b'"') {
-            return self.comment_depth == 0 && !line.trim_ascii_start().is_empty();
+            return self.comment_depth == 0 && !line.is_empty();
         }
         let mut code = false;
         while let Some(&byte) = line.first() {

@@ -166,8 +166,9 @@ pub fn plan_uses_element_scroll(p: &Plan) -> bool {
     })
 }
 
-fn field_command(name: &str, _: u64) -> bool {
+fn field_command(name: &str, n: u64) -> bool {
     matches!(name, "focus" | "blur" | "selectText" | "setRangeText")
+        || (name == "setSelectionRange" && n == 3)
 }
 
 /// UIKit can install field commands independently of app appearance.

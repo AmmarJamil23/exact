@@ -27,7 +27,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let (styles, clips) = (links.styles, links.clips);
     let uikit = native_tables::uikit_scene(host, links.style_column);
     let apple = uikit || host == AdmissionHost::AppKit;
-    let one_way_url = SELECT & HOST_COMMANDS != 0 && url_opener(host, apple, preview);
+    let commands = SELECT & HOST_COMMANDS != 0;
+    let one_way_url = commands && url_opener(host, apple, preview);
     let mut a = Admission::default();
     if links.property_mask & TEXT_ROOT != 0 && !plain_text_root(p) {
         a.count_str("layout.text-root", 1, false);
@@ -146,15 +147,16 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                     record(key, count);
                     return;
                 }
+                let copy = i.args[1] == 1 && admits_clipboard(ClipboardSite::Command(name));
                 match (name, i.args[1]) {
-                    (_, 1) if admits_clipboard(ClipboardSite::Command(name)) => {
-                        // An unreachable write needs no host command.
-                        if writer && !controls() {
-                            record("command.copyText", count);
-                        }
-                    }
+                    // An unreachable write needs no host command.
+                    _ if copy && (!writer || controls()) => {}
+                    _ if copy => record("command.copyText", count),
                     _ if controls() && name != support::ROOT_FONT_COMMAND => {}
                     ("openURL", 2) if one_way_url => record("command.openURL.reply", count),
+                    ("setSelectionRange", 4) if commands && uikit => {
+                        record("command.setSelectionRange.direction", count)
+                    }
                     _ => record(&format!("command.{name}"), count),
                 }
             }

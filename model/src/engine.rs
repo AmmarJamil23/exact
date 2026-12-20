@@ -460,7 +460,7 @@ impl<A: App> Model<A> {
         {
             *value += 1;
         }
-        let proposal = match proposed {
+        let mut proposal = match proposed {
             Ok(proposal) => proposal,
             Err(verdict) => return verdict,
         };
@@ -492,11 +492,16 @@ impl<A: App> Model<A> {
             }
             return Verdict::CommitRefused;
         }
-        let mut changed = proposal.writes.iter().enumerate().any(|(i, w)| {
-            !proposal.writes[i + 1..].iter().any(|n| n.key == w.key)
-                && self.state.get(&w.key).copied().unwrap_or(0) != w.value
-        });
-        for write in &proposal.writes {
+        // A stable sort keeps the last write to each slot last. The trace retains issue order.
+        proposal.writes.sort_by_key(|write| write.key);
+        let mut changed = proposal
+            .writes
+            .chunk_by(|a, b| a.key == b.key)
+            .any(|writes| {
+                let last = writes.last().unwrap();
+                self.state.get(&last.key).copied().unwrap_or(0) != last.value
+            });
+        for write in &record.proposal.writes {
             if self.state.get(&write.key) != Some(&write.value) {
                 self.state.insert(write.key, write.value);
                 if faulty!(self, NetRevision) {
@@ -505,7 +510,7 @@ impl<A: App> Model<A> {
             }
         }
         if faulty!(self, Evaluation)
-            && let Some(write) = proposal.writes.first()
+            && let Some(write) = record.proposal.writes.first()
         {
             self.state.insert(write.key, write.value + 1);
         }

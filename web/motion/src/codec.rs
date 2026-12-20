@@ -69,25 +69,18 @@ pub fn decode_hit_chain(buf: &[f64]) -> Option<Vec<u64>> {
 #[inline]
 pub fn property_from_u32(code: u32) -> Option<Property> {
     match code {
-        0 => Some(Property::Translate),
-        1 => Some(Property::Scale),
-        2 => Some(Property::Rotate),
-        3 => Some(Property::Opacity),
         4 => Some(Property::Height),
-        _ => None,
+        _ => super::TARGETS.get(code as usize).copied(),
     }
 }
 
-/// Maps [`Property`] to its wire code `0.0..=4.0`.
+/// Maps a gesture property to its wire code. Unsupported properties use -1.
 #[inline]
 pub fn property_to_f64(property: Property) -> f64 {
-    match property {
-        Property::Translate => 0.0,
-        Property::Scale => 1.0,
-        Property::Rotate => 2.0,
-        Property::Opacity => 3.0,
-        Property::Height => 4.0,
-        _ => -1.0,
+    if property > Property::Height {
+        -1.0
+    } else {
+        super::property_index(property)
     }
 }
 
@@ -153,8 +146,7 @@ fn event_wire_len(ev: &GestureProgramEvent) -> usize {
     }
 }
 
-/// Encodes [`GestureProgramEvent`] items into `out` and returns the status bitmask in one pass,
-/// reserving the exact output float count upfront to avoid intermediate reallocations.
+/// Writes the events and records release status as each lifecycle event is encoded.
 pub fn encode_program_events_with_status(
     events: &[GestureProgramEvent],
     out: &mut Vec<f64>,
@@ -165,8 +157,10 @@ pub fn encode_program_events_with_status(
         return bits;
     }
     bits |= STATUS_HAS_EVENTS;
-    let needed: usize = events.iter().map(event_wire_len).sum();
-    out.reserve(needed);
+    // Warm buffers usually fit even the longest record for each event.
+    if out.capacity() < events.len() * 10 {
+        out.reserve(events.iter().map(event_wire_len).sum());
+    }
     for ev in events {
         match ev {
             GestureProgramEvent::Lifecycle {

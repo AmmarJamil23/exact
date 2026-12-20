@@ -263,7 +263,12 @@ extension FrameObserver {
       ]
       reading["labels"] = labels
       reading["refusal"] = h.failure?.text ?? ""
-      if let sheet = controller.presentedViewController {
+      let sheets = Array(
+        sequence(first: controller as UIViewController) { $0.presentedViewController }.dropFirst())
+      if let sheet = sheets.last {
+        if let p = sheet.presentingViewController?.viewIfLoaded?.safeAreaInsets {
+          reading["presenterInsets"] = [p.top, p.right, p.bottom, p.left]
+        }
         reading["sheetBarsHidden"] = sheet.prefersStatusBarHidden
         if let stack = sheet as? UINavigationController,
           let page = stack.topViewController?.viewIfLoaded
@@ -286,13 +291,7 @@ extension FrameObserver {
       #if ALERTS
         reading["modal"] = controller.presentedViewController != nil
         reading["alert"] = controller.presentedViewController is UIAlertController
-        var modalDepth = 0
-        var modal = controller.presentedViewController
-        while let presented = modal {
-          modalDepth += 1
-          modal = presented.presentedViewController
-        }
-        reading["modalDepth"] = modalDepth
+        reading["modalDepth"] = sheets.count
         if walk.count > 0, steps[walk.count - 1]["dismiss-sheet"] != nil {
           reading["dismissalPending"] = h.dialogues.pending != nil
         }
@@ -778,6 +777,11 @@ extension FrameObserver {
   private func drive(
     _ step: [String: String], _ controller: ScreenController, _ h: SessionView, _ window: UIWindow
   ) throws {
+    if let extra = step["outer-insets"].flatMap(Double.init),
+      let outer = controller.presentedViewController
+    {
+      outer.additionalSafeAreaInsets = .init(top: extra, left: 0, bottom: 2 * extra, right: 0)
+    }
     #if NAV_POP_ACCEPTANCE
       if step["remember-navigation"] != nil {
         guard h.navigation.count == 1, let nav = h.navigation.values.first,

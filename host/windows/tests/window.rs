@@ -45,6 +45,43 @@ fn pointer_and_keyboard_reach_the_visible_controls() {
 }
 
 #[test]
+fn seeded_context_request_uses_the_presented_control_without_pressing() {
+    let source = r#"component App:
+  state result = 0
+  action choose(n: number):
+    result = n
+  view:
+    column:
+      button "Open" height=48 press=choose(9) contextmenu=choose(1)
+      button "Copy" height=48 press=choose(8) contextmenu=choose(2)
+      button "Unavailable" height=48 disabled=true contextmenu=choose(3)
+      text `Selected: ${result}` testId="result"
+"#;
+    let mut app = Display::boot(contract::compile(source).unwrap(), (640, 480), 192).unwrap();
+    let show = |f, _| Ok(f);
+    app.dispatch(Expose, show).unwrap();
+    let at = |n: usize| {
+        let r = app.host.presented().unwrap().controls[n].rect;
+        Context(Some((2 * r.x + 12, 2 * r.y + 20)))
+    };
+    let (second, disabled) = (at(1), at(2));
+    app.dispatch(Stroke("Tab", Held::default(), false), show)
+        .unwrap();
+    app.dispatch(second, show).unwrap();
+    assert_eq!(app.host.text("result").as_deref(), Some("Selected: 2"));
+    app.dispatch(disabled, show).unwrap();
+    assert_eq!(app.host.text("result").as_deref(), Some("Selected: 2"));
+    app.dispatch(Context(None), show).unwrap();
+    assert_eq!(app.host.text("result").as_deref(), Some("Selected: 1"));
+    let stale = app.targets().capture(second);
+    app.dispatch(Resize((680, 480), 192), show).unwrap();
+    app.deliver(stale, show).unwrap();
+    assert_eq!(app.host.text("result").as_deref(), Some("Selected: 1"));
+    app.dispatch(second, show).unwrap();
+    assert_eq!(app.host.text("result").as_deref(), Some("Selected: 2"));
+}
+
+#[test]
 fn seeded_lost_capture_and_failed_present() {
     let mut display = boot();
     display.dispatch(Expose, |f, _| Ok(f)).unwrap();

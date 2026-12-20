@@ -247,7 +247,8 @@ pub fn of_link_map_for_module(
     let mut live = 0u64;
     for (key, size) in counts {
         live += size;
-        ledger.insert(format_key(key), size);
+        // An object fallback and a mangled symbol can name the same group.
+        *ledger.entry(format_key(key)).or_default() += size;
     }
     if live > total {
         return Err(format!("link-map symbols {live} exceed executable bytes {total}").into());

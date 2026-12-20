@@ -291,6 +291,7 @@ fn ordered_range_replacement_resolves_the_newly_mounted_editor() {
   action show:
     visible = true
     focus("note")
+    setSelectionRange("note", 1, 3)
     setRangeText("note", "x", 1, 3, "end")
     setRangeText("missing", "skip")
     setRangeText("note", "backwards", 2, 1)
@@ -313,6 +314,15 @@ fn ordered_range_replacement_resolves_the_newly_mounted_editor() {
     let id = host.node("editor");
     let expected = [
         HostCommand::Focus(id),
+        HostCommand::TextRange(
+            id,
+            Box::new(TextRange {
+                offsets: [1, 3],
+                generation: host.scene.item(id).unwrap().node.generation,
+                revision: host.scene.header.revision,
+                mode: RangeMode::None,
+            }),
+        ),
         HostCommand::ReplaceText(
             id,
             Box::new(TextReplacement {

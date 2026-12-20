@@ -581,11 +581,10 @@ fn translate_springs_settle_at_the_resolved_distance() {
 }
 
 #[test]
-fn decode_hit_chain_into_and_single_pass_event_encoding_match_wire_contract() {
+fn stack_hit_chain_and_gesture_events_match_the_wire_contract() {
     use crate::codec::{
-        decode_hit_chain, decode_hit_chain_into, encode_program_events,
-        encode_program_events_with_status, status_bitmask, MAX_F64_IN, STATUS_ACCEPTED,
-        STATUS_HAS_EVENTS, STATUS_RELEASED,
+        decode_hit_chain, decode_hit_chain_into, encode_program_events_with_status, status_bitmask,
+        MAX_F64_IN, STATUS_ACCEPTED, STATUS_HAS_EVENTS, STATUS_RELEASED,
     };
     use exact_motion::gesture::{
         GestureCommit, GestureCommitKind, HapticCue, HapticKind, ProgramId,
@@ -610,6 +609,9 @@ fn decode_hit_chain_into_and_single_pass_event_encoding_match_wire_contract() {
         assert_eq!(decode_hit_chain_into(bad, &mut stack), None);
         assert_eq!(decode_hit_chain(bad), None);
     }
+    let full = [1.0; MAX_F64_IN];
+    assert_eq!(decode_hit_chain_into(&full, &mut stack), Some(MAX_F64_IN));
+    assert_eq!(stack, [1; MAX_F64_IN]);
     let too_many = [1.0; MAX_F64_IN + 1];
     assert_eq!(decode_hit_chain_into(&too_many, &mut stack), None);
 
@@ -654,11 +656,13 @@ fn decode_hit_chain_into_and_single_pass_event_encoding_match_wire_contract() {
             velocity: [1.0, 2.0],
         },
     ];
-    let mut legacy = Vec::new();
-    encode_program_events(&events, &mut legacy);
     let mut fused = Vec::new();
     let mask = encode_program_events_with_status(&events, &mut fused);
-    assert_eq!(fused, legacy);
+    assert_eq!(&fused[..10], &[1., 3., 10., 0., 0., 0., 0., 0., 0., 0.]);
+    assert_eq!(&fused[10..16], &[2., 3., 10., 1., 1.25, 0.]);
+    assert_eq!(&fused[16..19], &[3., 10., 3.]);
+    assert_eq!(&fused[19..28], &[4., 10., 16., 5., -7., 0., 0., 0., 0.]);
+    assert_eq!(&fused[28..], &[1., 3., 10., 4., 2., 1., 0., 240., 1., 2.]);
     assert_eq!(mask, status_bitmask(&events));
     assert_eq!(mask, STATUS_ACCEPTED | STATUS_HAS_EVENTS | STATUS_RELEASED);
 }

@@ -30,7 +30,7 @@ impl Hasher for FastHasher {
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
         for &b in bytes {
-            self.0 = (self.0.rotate_left(5) ^ u64::from(b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+            self.write_u8(b);
         }
     }
 
@@ -41,7 +41,7 @@ impl Hasher for FastHasher {
 
     #[inline]
     fn write_u8(&mut self, i: u8) {
-        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        self.write_u64(u64::from(i));
     }
 
     #[inline]
@@ -58,35 +58,9 @@ impl Hasher for FastHasher {
 type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
 type FastSet<K> = HashSet<K, BuildHasherDefault<FastHasher>>;
 
-const CORE_PROPERTIES: [Property; 5] = [
-    Property::Translate,
-    Property::Scale,
-    Property::Rotate,
-    Property::Opacity,
-    Property::Height,
-];
-
-#[inline]
-pub(crate) fn property_index(property: Property) -> f64 {
-    match property {
-        Property::Translate => 0.0,
-        Property::Scale => 1.0,
-        Property::Rotate => 2.0,
-        Property::Opacity => 3.0,
-        _ => 4.0,
-    }
-}
-
-#[inline]
-fn is_core_property(property: Property) -> bool {
-    matches!(
-        property,
-        Property::Translate
-            | Property::Scale
-            | Property::Rotate
-            | Property::Opacity
-            | Property::Height
-    )
+// Spring and hold records use the height slot for any non-compositor property.
+fn property_index(property: Property) -> f64 {
+    f64::from((property as u8).min(Property::Height as u8))
 }
 
 /// The compositor properties the seam feeds, in the page's order.
@@ -268,14 +242,14 @@ impl Motion {
                 let mut any_extra = false;
                 self.playing.retain(|(n, prop), _| {
                     let keep = *n != node;
-                    if keep && !is_core_property(*prop) {
+                    if keep && *prop > Property::Height {
                         any_extra = true;
                     }
                     keep
                 });
                 self.playing_extra = any_extra;
             } else {
-                for property in CORE_PROPERTIES {
+                for property in TARGETS.into_iter().chain([Property::Height]) {
                     self.playing.remove(&(node, property));
                 }
             }
@@ -532,14 +506,12 @@ impl Motion {
                     let Some(frames) = self.engine.spring_frames(p.node, p.property) else {
                         continue;
                     };
-                    if !is_core_property(p.property) {
+                    if p.property > Property::Height {
                         self.playing_extra = true;
                     }
                     self.playing
                         .insert(key, (descriptor, frames.start + frames.duration));
-                    if out.is_empty() {
-                        out.reserve((7 + frames.values.len() * 4).next_power_of_two());
-                    }
+                    out.reserve(7 + frames.values.len() * 4);
                     out.extend_from_slice(&[
                         1.0,
                         p.node as f64,
@@ -556,15 +528,13 @@ impl Motion {
                     }
                 }
                 None => {
-                    if !self.playing.is_empty() {
-                        if let Some((previous, end)) = self.playing.remove(&key) {
-                            if now < end || p.value != previous.target {
-                                out.extend_from_slice(&[
-                                    2.0,
-                                    p.node as f64,
-                                    property_index(p.property),
-                                ]);
-                            }
+                    if let Some((previous, end)) = self.playing.remove(&key) {
+                        if now < end || p.value != previous.target {
+                            out.extend_from_slice(&[
+                                2.0,
+                                p.node as f64,
+                                property_index(p.property),
+                            ]);
                         }
                     }
                 }

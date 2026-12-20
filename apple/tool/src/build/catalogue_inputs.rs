@@ -189,7 +189,6 @@ fn locked_packages(
         }
         let mut edges = Vec::new();
         for dep in &node.deps {
-            let dep_id = id_hash(dep.pkg.as_str())?;
             for kind in dep
                 .dep_kinds
                 .iter()
@@ -197,7 +196,7 @@ fn locked_packages(
             {
                 edges.push((
                     dep.name.as_str(),
-                    dep_id,
+                    id_hash(dep.pkg.as_str())?,
                     kind.kind.as_deref(),
                     kind.target.as_deref(),
                 ));
@@ -881,10 +880,9 @@ pub(super) fn archive_key(common: &Hash, sources: &Hash, args: &[String]) -> Str
 }
 
 fn source_args<'a>(workspace: &Path, roots: impl IntoIterator<Item = &'a Path>) -> Vec<String> {
-    let ws = workspace.display().to_string();
     let mut args = strings(&[
         "-C",
-        &ws,
+        &workspace.display().to_string(),
         "ls-files",
         "--cached",
         "--others",
@@ -1005,6 +1003,7 @@ fn hash_sources(
             continue;
         }
         let file = workspace.join(name);
+        // Track absent files too. Restoring one need not change the Git listing.
         let mut covered = covered.borrow_mut();
         let watched = covered.entry(file.clone()).or_default();
         match read(&file) {
@@ -1091,6 +1090,7 @@ pub(super) fn settings(
         frame(&mut hash, file.as_bytes());
         let bytes = read(&workspace.join(file)).map_err(|e| format!("read {file}: {e}"))?;
         if file == "Cargo.toml" {
+            // Reached packages carry workspace membership. The audit rejects direct reads.
             frame(&mut hash, root_manifest_input(&bytes)?.as_bytes());
         } else {
             frame(&mut hash, &bytes);

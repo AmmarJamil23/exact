@@ -95,15 +95,9 @@ pub(crate) struct EncodeScratch {
     blur_tiles: Vec<(BlurTile, Option<u32>)>,
 }
 
-impl EncodeScratch {
-    pub(crate) fn release(&mut self) {
-        *self = Self::default();
-    }
-}
-
 #[inline]
 fn push_instance(instances: &mut Vec<u8>, rect: [f32; 4], origin: u32, color: [f32; 4]) {
-    let mut rec = [0u8; 36];
+    let mut rec = [0u8; STRIDE as usize];
     for (i, v) in rect.into_iter().enumerate() {
         rec[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
     }
@@ -117,7 +111,7 @@ fn push_instance(instances: &mut Vec<u8>, rect: [f32; 4], origin: u32, color: [f
 /// Encode up to one submission's worth of work from `replay` into `state.frame`.
 /// Returns `true` if any work was encoded, or `false` if blocked (e.g. glyph atlas shelves
 /// are all pinned by in-flight submissions so the caller should return `Pending`).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn encode(state: &mut EncodeState<'_>, replay: &mut Replay) -> bool {
     encode_with_scratch(state, replay, &mut EncodeScratch::default())
 }

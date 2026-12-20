@@ -3,7 +3,6 @@
 @MainActor struct MacBackground {
   private var transition: BackgroundTransition?
   private var generation: UInt32?
-
   mutating func configure(_ snapshot: Snapshot, _ node: ExactSceneNode) {
     guard let row: ExactSceneTransform = snapshot.row(node.node, .transform),
       row.transitions & 64 != 0
@@ -18,16 +17,13 @@
     }
     transition?.configure(row.background_timing)
   }
-
   mutating func reset() {
     transition?.cancel()
     transition = nil
     generation = nil
   }
-
   func detach() { transition?.detach() }
   var active: Bool { transition != nil }
-
   func painted(_ layer: CALayer) {
     transition?.painted(layer, reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
   }
@@ -49,20 +45,20 @@
   private let viewportChanged: Bool
   private var introduced = Set<UInt32>()
   private var prior: [UInt32: Before] = [:]
-
   init(_ host: SessionView, _ snapshot: Snapshot, _ revision: Revision) {
     viewportChanged = host.layoutViewport.changed(host)
     if revision.header.whole != 0 {
       guard snapshot.hasTable(.transform) else { return }
       for id in host.views.keys { capture(host, snapshot, id) }
     } else {
+      let hasTransform = snapshot.hasTable(.transform)
       for row in revision.transforms {
-        capture(host, snapshot, row.node)
-        // A new transform can arrive on an already attached recycled row.
+        if hasTransform { capture(host, snapshot, row.node) }
         if MacLayoutViewport.enabled, row.transitions & 16 != 0, prior[row.node] == nil {
           introduced.insert(row.node)
         }
       }
+      guard hasTransform else { return }
       for row in revision.effects { capture(host, snapshot, row.node) }
       for removal in revision.removals
       where removal.table == SceneTable.transform.rawValue
@@ -72,7 +68,6 @@
       }
     }
   }
-
   // Placement includes descendants carried by a layout-only parent.
   // The transform row is unchanged unless we handled it before the commit.
   mutating func placing(_ host: SessionView, _ snapshot: Snapshot, _ id: UInt32) {
@@ -81,7 +76,6 @@
     else { return }
     capture(host, snapshot, id, layoutOnly: true)
   }
-
   private mutating func capture(
     _ host: SessionView, _ snapshot: Snapshot, _ id: UInt32, layoutOnly: Bool = false
   ) {
@@ -106,34 +100,29 @@
       size: view.bounds.size, position: view.layer?.position ?? .zero,
       parent: view.superview, correction: correction)
   }
-
-  // The old correction is expressed in the old box. Settle both channels
-  // together before placing the new bounds. Other property clocks continue.
+  private static let scaleKeys = [
+    "exact.transform.scale.x", "exact.transform.scale.y", "exact.position.x", "exact.position.y",
+  ]
+  private static let allResetKeys: Set<String> = [
+    "exact.transform.scale.x", "exact.transform.scale.y", "exact.position.x", "exact.position.y",
+    "exact.layout.position.x", "exact.layout.position.y", "exact.layout.bounds.size.width",
+    "exact.layout.bounds.size.height", "exact.transform.translation.x",
+    "exact.transform.translation.y", "exact.opacity",
+  ]
   static func settleScale(_ view: NSView) {
     guard let layer = view.layer, layer.animation(forKey: "exact.transform.scale.x") != nil else {
       return
     }
-    for key in ["transform.scale.x", "transform.scale.y", "position.x", "position.y"] {
-      layer.removeAnimation(forKey: "exact." + key)
-    }
+    for key in scaleKeys { layer.removeAnimation(forKey: key) }
   }
-
   static func clearLayout(_ layer: CALayer?) {
-    guard MacLayoutViewport.enabled, let layer, layer.animationKeys() != nil else { return }
-    for key in ["position.x", "position.y", "bounds.size.width", "bounds.size.height"] {
-      layer.removeAnimation(forKey: "exact.layout." + key)
-    }
+    guard MacLayoutViewport.enabled, let layer, let keys = layer.animationKeys() else { return }
+    for key in keys where key.hasPrefix("exact.layout.") { layer.removeAnimation(forKey: key) }
   }
-
   static func reset(_ view: NSView) {
-    guard let layer = view.layer, layer.animationKeys() != nil else { return }
-    clearLayout(layer)
-    settleScale(view)
-    for key in ["transform.translation.x", "transform.translation.y", "opacity"] {
-      layer.removeAnimation(forKey: "exact." + key)
-    }
+    guard let layer = view.layer, let keys = layer.animationKeys() else { return }
+    for key in keys where allResetKeys.contains(key) { layer.removeAnimation(forKey: key) }
   }
-
   func apply(_ host: SessionView, _ snapshot: Snapshot) {
     guard !prior.isEmpty else { return }
     let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion

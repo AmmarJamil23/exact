@@ -60,6 +60,20 @@ fn seeded_sources(
             change(file, anchor, replacement, condition(name, expected));
         };
     seed(
+        "missing-range",
+        "FieldCommands.swift",
+        "case 73: selectRange",
+        "case 73: if $active { break }; selectRange",
+        "UTF16 selection",
+    );
+    seed(
+        "stale-range",
+        "FieldRangeUIKit.swift",
+        "guard snapshot?.header.revision == (",
+        "guard $active || snapshot?.header.revision == (",
+        "selection followed focus into a newer scene",
+    );
+    seed(
         "skip-acknowledgement",
         "FieldCommands.swift",
         "if var ack {",
@@ -423,6 +437,7 @@ fn textarea_shared_protocol_ime_readonly_and_w1_seeds_on_simulator_1245_s2() {
     let mut sources = [
         "Field.swift",
         "FieldCommands.swift",
+        "FieldRangeUIKit.swift",
         "FieldFocus.swift",
         "ReplaceText.swift",
         "SelectEditorText.swift",

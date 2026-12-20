@@ -8,8 +8,8 @@ const HEX: &[u8; 16] = b"0123456789abcdef";
 pub(crate) fn hex_into(text: &str, out: &mut String) {
     out.reserve(text.len() * 2);
     for b in text.bytes() {
-        let pair = [HEX[(b >> 4) as usize], HEX[(b & 0xf) as usize]];
-        out.push_str(core::str::from_utf8(&pair).expect("ascii"));
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0xf) as usize] as char);
     }
 }
 

@@ -85,24 +85,13 @@ impl Interpolation {
     /// CSS's serialisation, omitting the default hue method.
     pub fn css(self) -> String {
         let space = self.space.name();
-        match self.hue {
-            HueMethod::Shorter => {
-                let mut out = String::with_capacity(3 + space.len());
-                out.push_str("in ");
-                out.push_str(space);
-                out
-            }
-            m => {
-                let method = ["shorter", "longer", "increasing", "decreasing"][m as usize];
-                let mut out = String::with_capacity(8 + space.len() + method.len());
-                out.push_str("in ");
-                out.push_str(space);
-                out.push(' ');
-                out.push_str(method);
-                out.push_str(" hue");
-                out
-            }
-        }
+        let suffix = match self.hue {
+            HueMethod::Shorter => "",
+            HueMethod::Longer => " longer hue",
+            HueMethod::Increasing => " increasing hue",
+            HueMethod::Decreasing => " decreasing hue",
+        };
+        ["in ", space, suffix].concat()
     }
 }
 
@@ -461,7 +450,6 @@ pub fn mix(a: &Wide, b: &Wide, t: f64, how: Interpolation) -> ([f64; 3], f64) {
         (c, 1.0)
     } else {
         let alpha = a.alpha + (b.alpha - a.alpha) * t;
-        let inv_alpha = if alpha > 0.0 { 1.0 / alpha } else { 1.0 };
         let mut c = [0.0; 3];
         for i in 0..3 {
             if polar && i == hi {
@@ -470,7 +458,7 @@ pub fn mix(a: &Wide, b: &Wide, t: f64, how: Interpolation) -> ([f64; 3], f64) {
                 let pa = a.c[i] * a.alpha;
                 let pb = b.c[i] * b.alpha;
                 let v = pa + (pb - pa) * t;
-                c[i] = if alpha > 0.0 { v * inv_alpha } else { v };
+                c[i] = if alpha > 0.0 { v / alpha } else { v };
             }
         }
         (c, alpha)

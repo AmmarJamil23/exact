@@ -304,6 +304,8 @@ pub enum Input {
     Resize((u32, u32), u32),
     Down(i32, i32),
     Up(i32, i32),
+    /// Secondary press at a client point, or on the focused control.
+    Context(Option<(i32, i32)>),
     Cancel,
     Wheel(i32, i32, f32),
     Stroke(&'static str, Held, bool),
@@ -360,7 +362,11 @@ impl Viewport {
         let current = self.targets.0.load(Ordering::Acquire);
         Some(match message.input {
             Input::Wheel(..) if message.version >= self.wheel_since => message.input,
-            Input::Down(..) | Input::Up(..) | Input::Wheel(..) | Input::Stroke(..)
+            Input::Down(..)
+            | Input::Up(..)
+            | Input::Context(..)
+            | Input::Wheel(..)
+            | Input::Stroke(..)
                 if message.version == 0 || message.version != current =>
             {
                 Input::Cancel
@@ -709,6 +715,10 @@ fn dispatch_frame<const HARDWARE: bool, const COLLECT: bool, C: Sources>(
         Input::Up(px, py) => {
             let (x, y) = position(host, view.as_deref(), px, py);
             host.pointer_up(x, y)?;
+        }
+        Input::Context(at) => {
+            let at = at.map(|(x, y)| position(host, view.as_deref(), x, y));
+            host.context_menu(at)?;
         }
         Input::Cancel => host.pointer_leave(),
         Input::Wheel(px, py, dy) => {

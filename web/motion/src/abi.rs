@@ -3,11 +3,11 @@
 //! exact below 2^53. One thread, one engine.
 #![allow(static_mut_refs, clippy::missing_safety_doc)]
 
-use super::{codec, Motion, TARGETS};
+use super::{codec, Motion};
 use exact_motion::gesture::{
     EdgeDistances, GestureProgram, PointerPhase, PointerSample, ProgramId,
 };
-use exact_motion::{LayoutCause, Property, Value};
+use exact_motion::{LayoutCause, Value};
 
 static mut STATE: Option<Motion> = None;
 static mut IO: Vec<u8> = Vec::new();
@@ -18,13 +18,6 @@ static mut SCRATCH: [f64; 4] = [0.0; 4];
 
 fn state() -> &'static mut Motion {
     unsafe { STATE.get_or_insert_with(Motion::new) }
-}
-
-fn property(p: u32) -> Option<Property> {
-    match p {
-        4 => Some(Property::Height),
-        p => TARGETS.get(p as usize).copied(),
-    }
 }
 
 /// Room for `len` bytes of input text; its address.
@@ -160,7 +153,9 @@ pub extern "C" fn m_remove(node: f64) {
 /// Begin a hold: its serial (0 for none), its value in the scratch.
 #[no_mangle]
 pub extern "C" fn m_begin(node: f64, p: u32, x: f64, y: f64, now: f64) -> f64 {
-    let Some(p) = property(p) else { return 0.0 };
+    let Some(p) = codec::property_from_u32(p) else {
+        return 0.0;
+    };
     match state().begin(node as u64, p, Value::new(x, y), now) {
         Ok(Some((serial, value))) => {
             unsafe { SCRATCH[..2].copy_from_slice(&[value.x, value.y]) };

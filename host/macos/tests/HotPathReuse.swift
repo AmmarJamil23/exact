@@ -150,20 +150,16 @@ final class ScaledWindow: NSWindow {
 }
 
 final class ReferenceDrawShadowView: NSView {
-  var color: CGColor
-  var opacity: CGFloat
-  var offset: CGSize
-  var radius: CGFloat
-  var rect: CGRect
-  var corner: CGFloat
+  let color: CGColor
+  let offset: CGSize
+  let blur, corner: CGFloat
+  let rect: CGRect
   init(
-    frame: NSRect, color: CGColor, opacity: CGFloat, offset: CGSize, radius: CGFloat, rect: CGRect,
-    corner: CGFloat
+    frame: NSRect, color: CGColor, offset: CGSize, blur: CGFloat, rect: CGRect, corner: CGFloat
   ) {
     self.color = color
-    self.opacity = opacity
     self.offset = offset
-    self.radius = radius
+    self.blur = blur
     self.rect = rect
     self.corner = corner
     super.init(frame: frame)
@@ -176,22 +172,33 @@ final class ReferenceDrawShadowView: NSView {
     guard let ctx = NSGraphicsContext.current?.cgContext else { return }
     ctx.saveGState()
     ctx.setShadow(
-      offset: CGSize(width: offset.width, height: -offset.height), blur: radius * 2.0,
-      color: color.copy(alpha: opacity) ?? color)
+      offset: CGSize(width: offset.width + bounds.width, height: -offset.height),
+      blur: blur, color: color)
     let path = CGPath(roundedRect: rect, cornerWidth: corner, cornerHeight: corner, transform: nil)
-    let clip = CGMutablePath()
-    clip.addRect(bounds)
-    clip.addPath(path)
-    ctx.addPath(clip)
-    ctx.clip(using: .evenOdd)
+    ctx.addRect(bounds)
     ctx.addPath(path)
-    ctx.setFillColor(color)
+    ctx.clip(using: .evenOdd)
+    ctx.translateBy(x: -bounds.width, y: 0)
+    ctx.addPath(path)
+    ctx.setFillColor(CGColor(gray: 0, alpha: 1))
     ctx.fillPath()
     ctx.restoreGState()
   }
 }
 
 @MainActor private func checkOuterShadows() {
+  func pixels(_ x: CGFloat, _ y: CGFloat) -> Data {
+    let image = MacOuterShadowView.Raster(
+      color: 20, offset: CGSize(width: x, height: y), blur: 2, corner: 6, inset: 12,
+      size: CGSize(width: 64, height: 48), scale: 2
+    ).draw()!
+    return image.dataProvider!.data! as Data
+  }
+  let expected = pixels(-2, 1.5)
+  precondition(
+    expected.contains { $0 != 0 } && pixels(-1.75, 1.25) == expected,
+    "shadow shifted at a half pixel")
+
   let parsed = ShadowWire.decode(shadowWire)!
   let outerSpec = parsed.first(where: { !$0.inset })!
   let sizes: [(String, CGSize, CGFloat, Bool)] = [
@@ -231,10 +238,17 @@ final class ReferenceDrawShadowView: NSView {
         let carrier = shadowHost.outerCarriers(for: 1)[0]
         let got = captureRGBA(host)
 
-        guard let imgBefore = carrier.layer?.contents else {
-          preconditionFailure("outer shadow needs a bitmap")
+        let bitmap = carrier.layer!.contents as! CGImage
+        let rgba = dark ? outerSpec.darkRgba : outerSpec.lightRgba
+        let bytes = bitmap.dataProvider!.data! as Data
+        var peak: UInt8 = 0
+        for y in 0..<bitmap.height {
+          let row = y * bitmap.bytesPerRow
+          for x in 0..<bitmap.width {
+            peak = max(peak, bytes[row + 4 * x + 3])
+          }
         }
-        let bitmap = imgBefore as! CGImage
+        precondition(peak <= UInt8(rgba & 255), "shadow alpha \(peak) exceeded \(rgba & 255)")
         if name != "small" {
           precondition(bitmap.width < Int(carrier.bounds.width * scale), "full-width shadow image")
         }
@@ -255,10 +269,6 @@ final class ReferenceDrawShadowView: NSView {
         shadowHost.retire(1)
         target.removeFromSuperview()
 
-        let rgba = dark ? outerSpec.darkRgba : outerSpec.lightRgba
-        let col = CGColor(
-          srgbRed: CGFloat((rgba >> 24) & 0xff) / 255, green: CGFloat((rgba >> 16) & 0xff) / 255,
-          blue: CGFloat((rgba >> 8) & 0xff) / 255, alpha: 1)
         let sRect = CGRect(x: pad, y: pad, width: sz.width, height: sz.height).insetBy(
           dx: -CGFloat(outerSpec.spread), dy: -CGFloat(outerSpec.spread))
         let clampedCr =
@@ -266,9 +276,9 @@ final class ReferenceDrawShadowView: NSView {
           ? 0 : min(max(0, cr + CGFloat(outerSpec.spread)), min(sRect.width, sRect.height) * 0.5)
         let refView = ReferenceDrawShadowView(
           frame: NSRect(x: 10, y: 10, width: sz.width + 2 * pad, height: sz.height + 2 * pad),
-          color: col, opacity: CGFloat(rgba & 0xff) / 255,
+          color: packedCGColor(rgba),
           offset: CGSize(width: CGFloat(outerSpec.offsetX), height: CGFloat(outerSpec.offsetY)),
-          radius: CGFloat(outerSpec.blur) * 0.5, rect: sRect, corner: clampedCr)
+          blur: CGFloat(outerSpec.blur), rect: sRect, corner: clampedCr)
         host.addSubview(refView)
         let ref = captureRGBA(host)
         precondition(

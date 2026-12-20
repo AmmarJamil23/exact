@@ -57,61 +57,21 @@ const HEX: [u8; 256] = {
 };
 
 pub(super) fn hex_color(hex: &str) -> Option<Rgba8> {
-    let b = hex.as_bytes();
-    let (r, g, b, a) = match *b {
-        [r, g, b] => {
-            let (r, g, b) = (HEX[r as usize], HEX[g as usize], HEX[b as usize]);
-            if (r | g | b) >= 16 {
-                return None;
-            }
-            (r * 17, g * 17, b * 17, 255)
-        }
-        [r, g, b, a] => {
-            let (r, g, b, a) = (
-                HEX[r as usize],
-                HEX[g as usize],
-                HEX[b as usize],
-                HEX[a as usize],
-            );
-            if (r | g | b | a) >= 16 {
-                return None;
-            }
-            (r * 17, g * 17, b * 17, a * 17)
-        }
-        [r0, r1, g0, g1, b0, b1] => {
-            let (r0, r1, g0, g1, b0, b1) = (
-                HEX[r0 as usize],
-                HEX[r1 as usize],
-                HEX[g0 as usize],
-                HEX[g1 as usize],
-                HEX[b0 as usize],
-                HEX[b1 as usize],
-            );
-            if (r0 | r1 | g0 | g1 | b0 | b1) >= 16 {
-                return None;
-            }
-            ((r0 << 4) | r1, (g0 << 4) | g1, (b0 << 4) | b1, 255)
-        }
-        [r0, r1, g0, g1, b0, b1, a0, a1] => {
-            let (r0, r1, g0, g1, b0, b1, a0, a1) = (
-                HEX[r0 as usize],
-                HEX[r1 as usize],
-                HEX[g0 as usize],
-                HEX[g1 as usize],
-                HEX[b0 as usize],
-                HEX[b1 as usize],
-                HEX[a0 as usize],
-                HEX[a1 as usize],
-            );
-            if (r0 | r1 | g0 | g1 | b0 | b1 | a0 | a1) >= 16 {
-                return None;
-            }
-            (
-                (r0 << 4) | r1,
-                (g0 << 4) | g1,
-                (b0 << 4) | b1,
-                (a0 << 4) | a1,
-            )
+    fn digits<const N: usize>(bytes: [u8; N]) -> Option<[u8; N]> {
+        let values = bytes.map(|byte| HEX[byte as usize]);
+        (values.iter().fold(0, |bits, n| bits | n) < 16).then_some(values)
+    }
+    let [r, g, b, a] = match *hex.as_bytes() {
+        [r, g, b] => digits([r, g, b, b'f'])?.map(|v| v * 17),
+        [r, g, b, a] => digits([r, g, b, a])?.map(|v| v * 17),
+        [r0, r1, g0, g1, b0, b1, ..] => {
+            let (a0, a1) = match hex.as_bytes()[6..] {
+                [] => (b'f', b'f'),
+                [a0, a1] => (a0, a1),
+                _ => return None,
+            };
+            let d = digits([r0, r1, g0, g1, b0, b1, a0, a1])?;
+            [0, 2, 4, 6].map(|i| (d[i] << 4) | d[i + 1])
         }
         _ => return None,
     };
@@ -119,7 +79,7 @@ pub(super) fn hex_color(hex: &str) -> Option<Rgba8> {
         r,
         g,
         b,
-        a: if a == 255 { 1.0 } else { f64::from(a) / 255.0 },
+        a: f64::from(a) / 255.0,
     })
 }
 
@@ -127,75 +87,32 @@ const POW10: [f64; 16] = [
     1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
 ];
 
-/// Single-pass bit-exact fast path for plain CSS numbers (integers and simple decimals
-/// up to 15 significant digits); falls back to `exact_num::css_f64` for scientific
-/// notation or longer digit strings.
+/// With at most 15 digits both operands of the division are exact in binary64.
 #[inline]
 pub(super) fn css_number(word: &str) -> Option<f64> {
-    let b = word.as_bytes();
-    if b.is_empty() {
-        return None;
-    }
-    let mut i = 0;
-    let neg = match b[0] {
-        b'-' => {
-            i = 1;
-            true
-        }
-        b'+' => {
-            i = 1;
-            false
-        }
-        _ => false,
+    let (negative, body) = match word.as_bytes() {
+        [b'-', rest @ ..] => (true, rest),
+        [b'+', rest @ ..] => (false, rest),
+        bytes => (false, bytes),
     };
-    let mut mantissa: u64 = 0;
-    let mut digits: usize = 0;
-    let mut int_digits: usize = 0;
-    while i < b.len() {
-        let d = b[i].wrapping_sub(b'0');
-        if d < 10 {
-            if digits >= 15 {
-                return number(word);
+    let mut mantissa = 0u64;
+    let mut digits = 0;
+    let mut point = None;
+    for &b in body {
+        match b {
+            b'0'..=b'9' if digits < 15 => {
+                mantissa = mantissa * 10 + u64::from(b - b'0');
+                digits += 1;
             }
-            mantissa = mantissa * 10 + u64::from(d);
-            digits += 1;
-            int_digits += 1;
-            i += 1;
-        } else {
-            break;
+            b'.' if point.is_none() => point = Some(digits),
+            _ => return number(word),
         }
     }
-    if i == b.len() {
-        if int_digits == 0 {
-            return None;
-        }
-        let v = mantissa as f64;
-        return Some(if neg { -v } else { v });
-    }
-    if b[i] != b'.' {
-        return number(word);
-    }
-    i += 1;
-    let mut frac_digits: usize = 0;
-    while i < b.len() {
-        let d = b[i].wrapping_sub(b'0');
-        if d < 10 {
-            if digits >= 15 {
-                return number(word);
-            }
-            mantissa = mantissa * 10 + u64::from(d);
-            digits += 1;
-            frac_digits += 1;
-            i += 1;
-        } else {
-            return number(word);
-        }
-    }
-    if frac_digits == 0 {
+    if digits == 0 || point == Some(digits) {
         return None;
     }
-    let v = (mantissa as f64) / POW10[frac_digits];
-    Some(if neg { -v } else { v })
+    let value = mantissa as f64 / POW10[digits - point.unwrap_or(digits)];
+    Some(if negative { -value } else { value })
 }
 
 /// A component; an angle is in degrees. Only a hue takes an angle (Chrome
@@ -357,22 +274,19 @@ pub(super) fn function(
     name: &str,
     body: &str,
 ) -> Option<(Rgba8, [f64; 3], [bool; 4], LegacySpace)> {
-    let space = if name.eq_ignore_ascii_case("rgb") || name.eq_ignore_ascii_case("rgba") {
-        LegacySpace::Srgb
-    } else if name.eq_ignore_ascii_case("hsl") || name.eq_ignore_ascii_case("hsla") {
-        LegacySpace::Hsl
-    } else if name.eq_ignore_ascii_case("hwb") {
-        LegacySpace::Hwb
-    } else {
-        return None;
-    };
-    function_in_space(space, body)
+    function_key(ascii_key(name, &mut [0; 4])?, body)
 }
 
-pub(super) fn function_in_space(
-    space: LegacySpace,
+pub(super) fn function_key(
+    name: &[u8],
     body: &str,
 ) -> Option<(Rgba8, [f64; 3], [bool; 4], LegacySpace)> {
+    let space = match name {
+        b"rgb" | b"rgba" => LegacySpace::Srgb,
+        b"hsl" | b"hsla" => LegacySpace::Hsl,
+        b"hwb" => LegacySpace::Hwb,
+        _ => return None,
+    };
     let (parts, alpha, legacy) = args_kind(body)?;
     let c = [
         component(parts[0])?,

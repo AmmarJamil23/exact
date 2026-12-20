@@ -316,7 +316,6 @@ fn color_pass() -> PassDesc {
     }
 }
 
-#[cfg(debug_assertions)]
 fn pipeline_desc() -> PipelineDesc {
     PipelineDesc {
         layout: Handle::new(0, 1),
@@ -966,8 +965,7 @@ fn indexed_bind_group_layout_and_pass_reads_validate_large_inputs() {
     assert_eq!(err.command_index, bad_draw_index);
     assert!(err.reason.contains("undeclared sampled texture"), "{err:?}");
 
-    // Verify `Validator::draw` consults the indexed `BTreeSet` (`pass_reads`)
-    // rather than scanning `pass.reads`.
+    // A stale index must refuse the draw even if the pass descriptor lists the texture.
     let mut table_for_draw = table.clone();
     let setup_only = Frame {
         commands: draw_frame.commands[..10].to_vec(),
@@ -1220,234 +1218,136 @@ fn sampler_anisotropy_validation_enforces_range_and_linear_filters() {
 }
 
 #[test]
-fn small_inline_sets_and_bind_group_tables_handle_overflow_past_inline_capacity() {
+fn validation_checks_bindings_vertices_and_pass_reads_beyond_inline_capacity() {
+    use Command::*;
     let mut table = ResourceTable::new(1, Capabilities::default());
-    let mut setup = Vec::new();
-    let mut bytes = Vec::new();
-    let vs = ByteRange {
-        offset: bytes.len() as u32,
-        length: 7,
+    let buffer = Handle::new(0, 1);
+    let color = Handle::new(0, 1);
+    let layout = Handle::new(0, 1);
+    let group = Handle::new(0, 1);
+    let pipeline = Handle::new(0, 1);
+    let desc = PipelineDesc {
+        vertices: vec![
+            VertexLayout {
+                stride: 4,
+                step: VertexStep::Vertex,
+                attributes: vec![],
+            };
+            65
+        ],
+        ..pipeline_desc()
     };
-    bytes.extend_from_slice(b"vs_main");
-    let fs = ByteRange {
-        offset: bytes.len() as u32,
-        length: 7,
-    };
-    bytes.extend_from_slice(b"fs_main");
-    let wgsl = ByteRange {
-        offset: bytes.len() as u32,
-        length: 12,
-    };
-    bytes.extend_from_slice(b"@vertex fn()");
-
-    let buf = Handle::<Buffer>::new(0, 1);
-    setup.push(Command::CreateBuffer(
-        buf,
-        BufferDesc {
-            size: 4096,
-            usage: BufferUsage::UNIFORM | BufferUsage::VERTEX,
-        },
-    ));
-    let color = Handle::<Texture>::new(0, 1);
-    let color_view = Handle::<TextureView>::new(0, 1);
-    setup.push(Command::CreateTexture(
-        color,
-        TextureDesc {
-            size: Size {
-                width: 16,
-                height: 16,
+    let mut setup = vec![
+        CreateBuffer(
+            buffer,
+            BufferDesc {
+                size: 16,
+                usage: BufferUsage::VERTEX,
             },
-            format: Format::Bgra8Unorm,
-            usage: TextureUsage::RENDER_ATTACHMENT,
-            samples: SampleCount::One,
-            layers: 0,
-        },
-    ));
-    setup.push(Command::CreateTextureView(color_view, color));
-
-    // 10 sampled textures (> 8 inline SmallHandleSet capacity).
-    let mut reads = Vec::new();
-    for i in 1..=10u32 {
-        let tex = Handle::<Texture>::new(i, 1);
-        setup.push(Command::CreateTexture(
-            tex,
-            TextureDesc {
-                size: Size {
-                    width: 8,
-                    height: 8,
-                },
-                format: Format::Rgba8Unorm,
-                usage: TextureUsage::TEXTURE_BINDING,
-                samples: SampleCount::One,
-                layers: 0,
-            },
+        ),
+        CreateTexture(
+            color,
+            color_texture(TextureUsage::RENDER_ATTACHMENT | TextureUsage::TEXTURE_BINDING),
+        ),
+        CreateTextureView(Handle::new(0, 1), color),
+    ];
+    let mut pass = color_pass();
+    for i in 1..=10 {
+        let texture = Handle::new(i, 1);
+        setup.push(CreateTexture(
+            texture,
+            color_texture(TextureUsage::TEXTURE_BINDING),
         ));
-        setup.push(Command::CreateTextureView(Handle::new(i, 1), tex));
-        reads.push(tex);
+        pass.reads.push(texture);
     }
-
-    // Bind group layout with bindings past bit 63 (0, 63, 64, 128) to exercise bitmask overflow.
-    let bgl = Handle::<BindGroupLayout>::new(0, 1);
-    setup.push(Command::CreateBindGroupLayout(
-        bgl,
-        [0, 63, 64, 128]
-            .into_iter()
-            .map(|binding| BindingLayout {
-                binding,
-                visibility: Stages::Vertex,
-                kind: BindingKind::Uniform,
-            })
-            .collect(),
-    ));
-    let bg = Handle::<BindGroup>::new(0, 1);
-    setup.push(Command::CreateBindGroup(
-        bg,
-        bgl,
-        [0, 63, 64, 128]
+    let sampled = Handle::new(10, 1);
+    let bindings = |numbers: [u32; 4]| {
+        numbers
             .into_iter()
             .map(|binding| Binding {
                 binding,
-                resource: BindingResource::Buffer(buf, 0, 256),
+                resource: BindingResource::Texture(sampled),
             })
-            .collect(),
-    ));
+            .collect()
+    };
+    let numbers = [0, 63, 64, 128];
+    setup.extend([
+        CreateTextureView(sampled, pass.reads[9]),
+        CreateBindGroupLayout(
+            layout,
+            numbers
+                .into_iter()
+                .map(|binding| BindingLayout {
+                    binding,
+                    visibility: Stages::Fragment,
+                    kind: BindingKind::Texture,
+                })
+                .collect(),
+        ),
+        CreateBindGroup(group, layout, bindings(numbers)),
+        CreateShaderModule(desc.shader, desc.vertex_entry, Capabilities(0)),
+        CreatePipelineLayout(desc.layout, vec![layout; 10]),
+        CreateRenderPipeline(pipeline, desc),
+    ]);
+    let setup = Frame {
+        commands: setup,
+        bytes: b"vsfs".to_vec(),
+    };
+    table.commit(validate(&setup, &table).unwrap());
 
-    // Pipeline layout requiring 10 bind group slots (0..10 > 8 inline array).
-    let pl = Handle::<PipelineLayout>::new(0, 1);
-    setup.push(Command::CreatePipelineLayout(pl, vec![bgl; 10]));
-    let shader = Handle::<ShaderModule>::new(0, 1);
-    setup.push(Command::CreateShaderModule(
-        shader,
-        wgsl,
-        Capabilities::default(),
-    ));
-    let pipe = Handle::<RenderPipeline>::new(0, 1);
-    setup.push(Command::CreateRenderPipeline(
-        pipe,
-        PipelineDesc {
-            layout: pl,
-            shader,
-            vertex_entry: vs,
-            fragment_entry: Some(fs),
-            vertices: vec![],
-            targets: vec![ColorTarget {
-                format: Format::Bgra8Unorm,
-                blend: None,
-                write_mask: 15,
-            }],
-            depth: None,
-            topology: Topology::TriangleList,
-            strip_index: None,
-            samples: SampleCount::One,
-            cull: Cull::None,
-            front: FrontFace::Ccw,
-        },
-    ));
-    let changes = validate(
-        &Frame {
-            commands: setup,
-            bytes,
-        },
-        &table,
-    )
-    .unwrap();
-    table.commit(changes);
-
-    // Duplicate binding 64 (> 63 bitmask) must be refused.
-    let dup_bg = Frame {
-        commands: vec![Command::CreateBindGroup(
+    let duplicate = Frame {
+        commands: vec![CreateBindGroup(
             Handle::new(1, 1),
-            bgl,
-            vec![
-                Binding {
-                    binding: 64,
-                    resource: BindingResource::Buffer(buf, 0, 256),
-                },
-                Binding {
-                    binding: 64,
-                    resource: BindingResource::Buffer(buf, 0, 256),
-                },
-            ],
+            layout,
+            bindings([0, 63, 64, 64]),
         )],
         bytes: vec![],
     };
-    assert!(validate(&dup_bg, &table).is_err());
+    refusal(&duplicate, &table, 0, "duplicate binding");
 
-    // Pass with 10 reads + 10 bind groups (slots 0..10): succeeds when slot 9 is bound.
-    let mut cmds = vec![
-        Command::BeginRenderPass(PassDesc {
-            colors: vec![ColorAttachment {
-                view: color_view,
-                resolve: None,
-                load: ColorLoad::Clear([
-                    Scalar::new(0.0),
-                    Scalar::new(0.25),
-                    Scalar::new(0.5),
-                    Scalar::new(1.0),
-                ]),
-                store: Store::Store,
-            }],
-            depth: None,
-            reads: reads.clone(),
-            pass: 0,
-        }),
-        Command::SetPipeline(pipe),
-    ];
-    for slot in 0..10u32 {
-        cmds.push(Command::SetBindGroup(slot, bg));
-    }
-    cmds.push(Command::Draw(
-        Span { start: 0, end: 3 },
-        Span { start: 0, end: 1 },
-    ));
-    cmds.push(Command::EndRenderPass);
-    let ok_frame = Frame {
-        commands: cmds.clone(),
-        bytes: vec![0xAB; 4096],
+    let mut commands = vec![BeginRenderPass(pass), SetPipeline(pipeline)];
+    commands.extend((0..10).map(|slot| SetBindGroup(slot, group)));
+    commands.extend((0..65).map(|slot| SetVertexBuffer(slot, buffer, 0, 16)));
+    let draw = commands.len() as u32;
+    commands.push(Draw(Span { start: 0, end: 3 }, Span { start: 0, end: 1 }));
+    commands.push(EndRenderPass);
+    let mut frame = Frame {
+        commands,
+        bytes: vec![0xab; 4096],
     };
-    validate(&ok_frame, &table).unwrap();
-
-    // Wire round-trip (recorded + live) preserves [Scalar; 4] clear array and raw arena bytes.
-    let encoded = encode(&ok_frame);
-    let decoded = decode(&encoded).unwrap();
-    assert_eq!(decoded, ok_frame);
+    validate(&frame, &table).unwrap();
+    assert_eq!(decode(&encode(&frame)).unwrap(), frame);
     let mut live = Vec::new();
-    ok_frame.encode_live(&mut live);
-    assert_eq!(Frame::decode_live(&live).unwrap(), ok_frame);
-    // Truncated arena payload fails cleanly.
-    assert!(decode(&encoded[..encoded.len() - 1]).is_err());
+    frame.encode_live(&mut live);
+    assert_eq!(Frame::decode_live(&live).unwrap(), frame);
 
-    // Missing bind group slot 9 (in overflow map) must be refused.
-    cmds.retain(|c| !matches!(c, Command::SetBindGroup(9, _)));
-    assert!(
-        validate(
-            &Frame {
-                commands: cmds,
-                bytes: vec![]
-            },
-            &table
-        )
-        .is_err()
-    );
-
-    // Read-write hazard against color attachment appended past 8 inline reads must be refused.
-    reads.push(color);
-    let hazard = Frame {
-        commands: vec![
-            Command::BeginRenderPass(PassDesc {
-                colors: vec![ColorAttachment {
-                    view: color_view,
-                    resolve: None,
-                    load: ColorLoad::Load,
-                    store: Store::Store,
-                }],
-                depth: None,
-                reads,
-                pass: 0,
-            }),
-            Command::EndRenderPass,
-        ],
-        bytes: vec![],
+    // Bindings from the first pass cannot satisfy a missing slot in the second.
+    for (missing, reason) in [
+        (SetBindGroup(9, group), "missing bind group"),
+        (
+            SetVertexBuffer(64, buffer, 0, 16),
+            "draw with missing vertex buffer",
+        ),
+    ] {
+        let mut repeated = frame.clone();
+        repeated
+            .commands
+            .extend(frame.commands.iter().filter(|c| **c != missing).cloned());
+        refusal(
+            &repeated,
+            &table,
+            frame.commands.len() as u32 + draw - 1,
+            reason,
+        );
+    }
+    let BeginRenderPass(pass) = &mut frame.commands[0] else {
+        unreachable!()
     };
-    assert!(validate(&hazard, &table).is_err());
+    pass.reads.pop();
+    refusal(&frame, &table, draw, "undeclared sampled texture");
+    let BeginRenderPass(pass) = &mut frame.commands[0] else {
+        unreachable!()
+    };
+    pass.reads.push(color);
+    refusal(&frame, &table, 0, "pass samples what it writes");
 }

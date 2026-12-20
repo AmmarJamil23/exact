@@ -1,3 +1,7 @@
+//! Binary64 values from the locked sRGB transfer functions. Decode entry i is
+//! the linear value of i / 255. Encode entry i is the first linear value
+//! rounding to byte i + 1. The transfer test checks each entry and its predecessor.
+
 const fn bits_to_f64<const N: usize>(bits: [u64; N]) -> [f64; N] {
     let mut out = [0.0; N];
     let mut i = 0;

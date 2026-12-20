@@ -309,3 +309,19 @@ fn fast_number_parser_and_composed_matrices_preserve_exact_semantics() {
         "in srgb"
     );
 }
+
+#[test]
+fn tiny_positive_alpha_keeps_finite_premultiplied_components() {
+    let color = Wide::new(Space::SrgbLinear, [1.0, 0.0, 0.5], f64::MIN_POSITIVE / 8.0);
+    let (rgb, alpha) = mix(
+        &color,
+        &color,
+        0.5,
+        Interpolation {
+            space: MixSpace::SrgbLinear,
+            hue: HueMethod::Shorter,
+        },
+    );
+    assert_eq!(rgb, color.c);
+    assert_eq!(alpha, color.alpha);
+}

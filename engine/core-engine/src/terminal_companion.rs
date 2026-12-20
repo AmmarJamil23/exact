@@ -981,6 +981,10 @@ where
         Ok(())
     }
 
+    pub fn terminal_context_menu(&mut self, node: u32) -> Result<(), String> {
+        self.companion_event(node, exact_plan::EventKind::Contextmenu, None)
+    }
+
     pub fn terminal_hover(&mut self, node: u32, entered: bool) -> Result<(), String> {
         self.companion_event(
             node,

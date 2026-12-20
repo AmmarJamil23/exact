@@ -159,45 +159,6 @@ pub fn parse(input: &str) -> Option<Parsed> {
         let (name, body) = s[..b.len() - 1].split_once('(')?;
         // The function name must touch its opening parenthesis (CSS Syntax 3 §4.3.4).
         let space = match legacy::ascii_key(name, &mut [0; 5])? {
-            b"rgb" | b"rgba" => {
-                let (rgba, c, missing, _) =
-                    legacy::function_in_space(legacy::LegacySpace::Srgb, body)?;
-                return Some(Parsed::Legacy(
-                    rgba,
-                    Wide {
-                        space: Space::Srgb,
-                        c,
-                        alpha: rgba.a,
-                        missing,
-                    },
-                ));
-            }
-            b"hsl" | b"hsla" => {
-                let (rgba, c, missing, _) =
-                    legacy::function_in_space(legacy::LegacySpace::Hsl, body)?;
-                return Some(Parsed::Legacy(
-                    rgba,
-                    Wide {
-                        space: Space::Hsl,
-                        c,
-                        alpha: rgba.a,
-                        missing,
-                    },
-                ));
-            }
-            b"hwb" => {
-                let (rgba, c, missing, _) =
-                    legacy::function_in_space(legacy::LegacySpace::Hwb, body)?;
-                return Some(Parsed::Legacy(
-                    rgba,
-                    Wide {
-                        space: Space::Hwb,
-                        c,
-                        alpha: rgba.a,
-                        missing,
-                    },
-                ));
-            }
             b"lab" => Space::Lab,
             b"lch" => Space::Lch,
             b"oklab" => Space::Oklab,
@@ -208,7 +169,23 @@ pub fn parse(input: &str) -> Option<Parsed> {
                 let space = Space::from_color_ident(&body[..end])?;
                 return wide_space(space, &body[end..]).map(Parsed::Wide);
             }
-            _ => return None,
+            key => {
+                let (rgba, c, missing, space) = legacy::function_key(key, body)?;
+                let space = match space {
+                    legacy::LegacySpace::Srgb => Space::Srgb,
+                    legacy::LegacySpace::Hsl => Space::Hsl,
+                    legacy::LegacySpace::Hwb => Space::Hwb,
+                };
+                return Some(Parsed::Legacy(
+                    rgba,
+                    Wide {
+                        space,
+                        c,
+                        alpha: rgba.a,
+                        missing,
+                    },
+                ));
+            }
         };
         return wide_space(space, body).map(Parsed::Wide);
     }
@@ -531,29 +508,10 @@ fn quantized(alpha: f64) -> f64 {
 #[inline]
 fn encode8_channel(c: f64) -> u8 {
     let mut lo = 0usize;
-    if c >= SRGB8_ENCODE_STEPS[lo + 127] {
-        lo += 128;
-    }
-    if c >= SRGB8_ENCODE_STEPS[lo + 63] {
-        lo += 64;
-    }
-    if c >= SRGB8_ENCODE_STEPS[lo + 31] {
-        lo += 32;
-    }
-    if c >= SRGB8_ENCODE_STEPS[lo + 15] {
-        lo += 16;
-    }
-    if c >= SRGB8_ENCODE_STEPS[lo + 7] {
-        lo += 8;
-    }
-    if c >= SRGB8_ENCODE_STEPS[lo + 3] {
-        lo += 4;
-    }
-    if c >= SRGB8_ENCODE_STEPS[lo + 1] {
-        lo += 2;
-    }
-    if c >= SRGB8_ENCODE_STEPS[lo] {
-        lo += 1;
+    for stride in [128, 64, 32, 16, 8, 4, 2, 1] {
+        if c >= SRGB8_ENCODE_STEPS[lo + stride - 1] {
+            lo += stride;
+        }
     }
     lo as u8
 }
@@ -591,11 +549,7 @@ fn p3_8(linear_srgb: [f64; 3], alpha: f64) -> Rgba8 {
 /// An 8-bit sRGB colour as 8-bit Display P3.
 pub fn srgb8_to_p3(c: Rgba8) -> Rgba8 {
     p3_8(
-        [
-            SRGB8_TO_LINEAR[c.r as usize],
-            SRGB8_TO_LINEAR[c.g as usize],
-            SRGB8_TO_LINEAR[c.b as usize],
-        ],
+        [c.r, c.g, c.b].map(|byte| SRGB8_TO_LINEAR[byte as usize]),
         c.a,
     )
 }
@@ -604,11 +558,7 @@ pub fn srgb8_to_p3(c: Rgba8) -> Rgba8 {
 pub fn p3_8_to_srgb(c: Rgba8) -> Rgba8 {
     let lin = mul(
         &LINEAR_P3_TO_SRGB,
-        [
-            SRGB8_TO_LINEAR[c.r as usize],
-            SRGB8_TO_LINEAR[c.g as usize],
-            SRGB8_TO_LINEAR[c.b as usize],
-        ],
+        [c.r, c.g, c.b].map(|byte| SRGB8_TO_LINEAR[byte as usize]),
     );
     encode8(lin, c.a)
 }

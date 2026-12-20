@@ -2242,6 +2242,7 @@ grow = [
   [13, "Resolve the extent of an unmounted keyed row without replacing its list window (LLP 1197 D1)."],
   [11, "Leave keyed reveals for a display that owns list offsets, including actions from button presses (LLP 1197 D1)."],
   [2, "Publish the padding clip for text even when it has no children (LLP 1197 D3)."],
+  [3, "Dispatch a secondary request through the mounted desktop handler (LLP 1197 D1)."],
 ]
 
 [[piece]]
@@ -3821,6 +3822,7 @@ grow = [
   [66, "Open local conversations with the same verified TypeScript file binding as Sheet and select keyed list scrolling (LLP 1197 D1)."],
   [10, "Trim nonwrapping DirectWrite labels with an ellipsis without reusing clipped layouts (LLP 1197 D3)."],
   [1, "Supply the Files manifest for copying selected names (LLP 1197 D1)."],
+  [24, "Route keyboard and client requests for a shortcut menu through the versioned input queue (LLP 1197 D1)."],
 ]
 
 [[piece]]
@@ -4048,6 +4050,7 @@ grow = [
   [11, "Settle end and error handlers from the desktop audio presenter (LLP 1197 D1)."],
   [50, "Align a virtualized row after applying the revision that changes its list (LLP 1197 D1)."],
   [3, "Apply the same overflow clip to a label and its children in the desktop painter (LLP 1197 D3)."],
+  [17, "Target a secondary press at a visible enabled desktop control without firing its primary action (LLP 1197 D1)."],
 ]
 
 [[piece]]

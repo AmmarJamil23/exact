@@ -731,6 +731,13 @@ pub struct Painter {
     step_frame: Frame,
 }
 
+fn empty_frame() -> Frame {
+    Frame {
+        bytes: vec![],
+        commands: vec![],
+    }
+}
+
 impl Painter {
     pub fn new(key: ShaderKey, first_handle: u32, first_submission: SubmissionId) -> Self {
         Self {
@@ -757,10 +764,7 @@ impl Painter {
             fatal: false,
             fault: None,
             encode_scratch: EncodeScratch::default(),
-            step_frame: Frame {
-                bytes: vec![],
-                commands: vec![],
-            },
+            step_frame: empty_frame(),
         }
     }
 
@@ -846,11 +850,12 @@ impl Painter {
         self.trimming = false;
         self.creating = None;
         self.retiring = None;
-        self.encode_scratch.release();
-        self.step_frame = Frame {
-            bytes: vec![],
-            commands: vec![],
-        };
+        self.release_buffers();
+    }
+
+    fn release_buffers(&mut self) {
+        self.encode_scratch = EncodeScratch::default();
+        self.step_frame = empty_frame();
     }
 
     fn on_device_lost(&mut self) {
@@ -1285,6 +1290,7 @@ impl Painter {
         {
             return Err(fault.clone());
         }
+        self.release_buffers();
         let Some(r) = self.resources else {
             self.fault = None;
             self.trimming = false;
@@ -1313,13 +1319,7 @@ impl Painter {
         replay: &mut Replay,
     ) -> Result<Progress, String> {
         self.poll(device)?;
-        let mut frame = std::mem::replace(
-            &mut self.step_frame,
-            Frame {
-                bytes: vec![],
-                commands: vec![],
-            },
-        );
+        let mut frame = std::mem::replace(&mut self.step_frame, empty_frame());
         frame.bytes.clear();
         frame.commands.clear();
         let result = self.encode_step(device.generation(), replay, &mut frame);
@@ -1376,10 +1376,7 @@ impl Painter {
         if self.fatal {
             result?;
         }
-        let mut frame = Frame {
-            bytes: vec![],
-            commands: vec![],
-        };
+        let mut frame = empty_frame();
         let (progress, id) = self.encode_trim_step(&mut frame)?;
         if let Some(id) = id {
             d.submit(id, &frame);

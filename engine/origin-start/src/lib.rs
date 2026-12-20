@@ -48,7 +48,9 @@ pub fn account_directory(base: &Path, account_key: &str) -> Result<PathBuf, Star
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     {
-        let mut out = PathBuf::with_capacity(base.as_os_str().len() + 81);
+        let mut out = PathBuf::with_capacity(
+            base.as_os_str().len() + "/Accounts//Origin".len() + account_key.len(),
+        );
         out.push(base);
         out.extend(["Accounts", account_key, "Origin"]);
         return Ok(out);

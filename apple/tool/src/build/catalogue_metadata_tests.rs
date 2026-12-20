@@ -980,12 +980,12 @@ fn scope_sources_digest_is_order_independent_and_respects_exclusions_and_exact_r
 }
 
 #[test]
-fn locked_packages_skips_unused_serialization_and_refuses_duplicate_identities() {
+fn locked_packages_skips_dev_only_edges_and_refuses_duplicate_identities() {
     let ws = Path::new("/tmp/ws");
     let lock = b"version = 4\n\
 [[package]]\nname = \"used_crate\"\nversion = \"0.1.0\"\n\
 [[package]]\nname = \"unused_crate\"\nversion = \"0.2.0\"\nsource = \"registry+https://example.com\"\n";
-    let metadata = Metadata {
+    let mut metadata = Metadata {
         packages: vec![Package {
             id: "used_crate 0.1.0".into(),
             name: "used_crate".into(),
@@ -1006,6 +1006,21 @@ fn locked_packages_skips_unused_serialization_and_refuses_duplicate_identities()
     let used = BTreeSet::from(["used_crate 0.1.0"]);
     let (_, hashes) = locked_packages(ws, lock, &metadata, &used).unwrap();
     assert_eq!(hashes.len(), 1);
+    metadata.resolve.nodes[0].deps.push(Dependency {
+        name: "unused_crate".into(),
+        pkg: "unused_crate 0.2.0".into(),
+        dep_kinds: vec![Kind {
+            kind: Some("dev".into()),
+            target: None,
+        }],
+    });
+    let (_, with_dev) = locked_packages(ws, lock, &metadata, &used).unwrap();
+    assert_eq!(hashes, with_dev);
+    metadata.resolve.nodes[0].deps[0].dep_kinds[0].kind = None;
+    assert!(locked_packages(ws, lock, &metadata, &used)
+        .unwrap_err()
+        .to_string()
+        .contains("lacks an identity"));
 
     let dup_lock = b"version = 4\n\
 [[package]]\nname = \"used_crate\"\nversion = \"0.1.0\"\n\

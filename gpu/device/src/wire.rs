@@ -8,6 +8,14 @@ const LIVE: u32 = 1 << 31;
 pub struct DecodeError(pub &'static str);
 pub(crate) struct Reader<'a>(pub &'a [u8]);
 impl Reader<'_> {
+    fn vector_len(&mut self) -> Result<usize, DecodeError> {
+        let n = usize::try_from(u64::get(self)?).map_err(|_| DecodeError("length overflow"))?;
+        if n > self.0.len() {
+            return Err(DecodeError("length exceeds input"));
+        }
+        Ok(n)
+    }
+
     pub(crate) fn take(&mut self, n: usize) -> Result<&[u8], DecodeError> {
         let part = self.0.get(..n).ok_or(DecodeError("truncated field"))?;
         self.0 = &self.0[n..];
@@ -73,10 +81,7 @@ impl<T: Wire> Wire for Vec<T> {
         }
     }
     fn get(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let n = usize::try_from(u64::get(r)?).map_err(|_| DecodeError("length overflow"))?;
-        if n > r.0.len() {
-            return Err(DecodeError("length exceeds input"));
-        }
+        let n = r.vector_len()?;
         let mut out = Vec::with_capacity(n.min(1024));
         for _ in 0..n {
             out.push(T::get(r)?);
@@ -288,18 +293,15 @@ fn encode_into(
     #[cfg(all(test, debug_assertions))] excess: bool,
 ) -> usize {
     out.clear();
-    let cmd_est = if frame.commands.len() <= 1 {
-        frame.commands.len() * 4
-    } else {
-        frame.commands.len().saturating_mul(24)
-    };
-    out.reserve(24 + cmd_est + frame.bytes.len() + size_of::<u64>());
+    // Allow for both lengths, magic, version and checksum, plus a typical command.
+    out.reserve(32 + 32 * frame.commands.len() + frame.bytes.len());
     out.extend_from_slice(FRAME_MAGIC);
     (FRAME_VERSION | if live { LIVE } else { 0 }).put(out);
     frame.commands.put(out);
     (frame.bytes.len() as u64).put(out);
     let headers = out.len();
-    out.reserve(frame.bytes.len() + size_of::<u64>());
+    // A larger descriptor can exceed the estimate. Keep the arena from doubling.
+    out.reserve_exact(frame.bytes.len() + size_of::<u64>());
     out.extend_from_slice(&frame.bytes);
     let checked = if live { headers } else { out.len() };
     #[cfg(all(test, debug_assertions))]
@@ -334,7 +336,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, DecodeError> {
         return Err(DecodeError("magic or version"));
     }
     let commands = Vec::<Command>::get(&mut r)?;
-    let n = usize::try_from(u64::get(&mut r)?).map_err(|_| DecodeError("length overflow"))?;
+    let n = r.vector_len()?;
     let arena = r.take(n)?.to_vec();
     if !r.0.is_empty() {
         return Err(DecodeError("trailing bytes"));
@@ -437,6 +439,39 @@ mod live_tests {
         let mut out = vec![];
         frame.encode_live(&mut out);
         out
+    }
+
+    #[test]
+    fn a_single_upload_does_not_double_the_arena() {
+        let frame = Frame {
+            commands: vec![Command::WriteBuffer {
+                buffer: Handle::new(0, 1),
+                offset: 0,
+                bytes: ByteRange {
+                    offset: 0,
+                    length: 65536,
+                },
+            }],
+            bytes: vec![0; 65536],
+        };
+        for wire in [local(&frame), encode(&frame)] {
+            assert!(
+                wire.capacity() < 2 * frame.bytes.len(),
+                "{}",
+                wire.capacity()
+            );
+        }
+    }
+
+    #[test]
+    fn a_short_recorded_arena_keeps_the_vector_length_refusal() {
+        let mut wire = encode(&Frame {
+            commands: vec![],
+            bytes: vec![7],
+        });
+        wire.truncate(wire.len() - size_of::<u64>() - 1);
+        checksum(&wire).put(&mut wire);
+        assert_eq!(decode(&wire), Err(DecodeError("length exceeds input")));
     }
 
     #[test]

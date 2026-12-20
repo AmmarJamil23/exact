@@ -275,28 +275,21 @@ fn write_proposal(s: &mut String, p: &Proposal) {
 }
 pub(crate) fn proposal(text: &str) -> Result<Proposal, String> {
     let mut t = Tokens(text.split_whitespace());
-    let nw: usize = t.number()?;
-    let mut p = Proposal {
-        writes: Vec::with_capacity(nw),
-        effects: Vec::new(),
-    };
-    for _ in 0..nw {
+    // A truncated trace can claim arbitrarily many writes or effects.
+    let mut p = Proposal::default();
+    for _ in 0..t.number::<usize>()? {
         p.writes.push(Write {
             key: t.number()?,
             value: t.number()?,
             source: source(&mut t)?,
         });
     }
-    let ne: usize = t.number()?;
-    p.effects.reserve(ne);
-    for _ in 0..ne {
-        let (owner, kind, handler, tag, key) = (
-            t.number()?,
-            kind(&mut t)?,
-            t.number()?,
-            t.word()?,
-            t.number()?,
-        );
+    for _ in 0..t.number::<usize>()? {
+        let owner = t.number()?;
+        let kind = kind(&mut t)?;
+        let handler = t.number()?;
+        let tag = t.word()?;
+        let key = t.number()?;
         let ordering = match tag {
             "independent" if key == 0 => Ordering::Independent,
             "read" => Ordering::Read(key),
@@ -321,7 +314,7 @@ fn counted_u64s(text: &str, missing: &str, mismatch: &str) -> Result<Vec<u64>, S
         .ok_or(missing)?
         .parse()
         .map_err(|_| "Invalid integer list.")?;
-    let mut items = Vec::with_capacity(usize::try_from(count).unwrap_or(0).min(1024));
+    let mut items = Vec::with_capacity(usize::try_from(count).unwrap_or(0).min(text.len() / 2));
     for part in parts {
         items.push(part.parse().map_err(|_| "Invalid integer list.")?);
     }

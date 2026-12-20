@@ -108,7 +108,8 @@ fn rust_source_fast_paths_handle_slashes_quotes_and_raw_strings() {
         "let s = \"hello\"; // inline\n",
         "/* single line block */\n",
         "/* block */ let y = 1;\n",
-        "let r = r#\"line1\n\n// not a comment\n\"#;\n",
+        "let r = r#\"line1\n\n    // not a comment\n\"#;\n",
+        "let s = \"line1\n    path/file\n\";\n",
     );
-    assert_eq!(source_lines("p/src/lib.rs", text), 6);
+    assert_eq!(source_lines("p/src/lib.rs", text), 9);
 }

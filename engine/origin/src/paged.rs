@@ -419,7 +419,6 @@ fn answer(
     result: Result<PageAck, PageRefused>,
     shape: (u32, &[RowField], bool),
 ) -> Result<OriginAnswer, &'static str> {
-    let value = |row: &Row| crate::row_value(shape, row);
     let page = slot.state();
     page.answered
         .set(result.as_ref().ok().map(|ack| ack.load_id));
@@ -452,7 +451,7 @@ fn answer(
             OriginAnswer::Paged {
                 head: runner_head(ack.head),
                 more: true,
-                rows: rows.iter().map(value).collect::<Result<_, _>>()?,
+                rows: row_values(shape, rows.iter())?,
             }
         }
         Ok(ack) if ack.load_id != FIRST_LOAD => OriginAnswer::Paged {
@@ -463,12 +462,7 @@ fn answer(
         Ok(ack) => OriginAnswer::Paged {
             head: runner_head(ack.head),
             more: !ack.final_page,
-            rows: rows
-                .iter()
-                .try_fold(Vec::with_capacity(rows.len()), |mut out, row| {
-                    out.push(value(row)?);
-                    Ok::<_, &'static str>(out)
-                })?,
+            rows: row_values(shape, rows.iter())?,
         },
         Err(PageRefused::Replace(ReplaceRefusal::Port(
             why @ (OriginRefusal::RecoveryRequired

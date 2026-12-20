@@ -1088,3 +1088,11 @@ fn checkpoint_and_trace_text_roundtrip_all_variants() {
     let text = trace_text(&trace);
     assert_eq!(parse_trace(&text).expect("trace decodes"), trace);
 }
+
+#[test]
+fn truncated_proposals_refuse_impossible_write_and_effect_counts() {
+    for proposal in [usize::MAX.to_string(), format!("0 {}", usize::MAX)] {
+        let trace = format!("exact-trace 2\n0\tdrain\t\t{proposal}\tIdle\t0\t-\t0\n");
+        assert!(parse_trace(&trace).is_err());
+    }
+}

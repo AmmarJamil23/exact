@@ -44,6 +44,10 @@ component Files:
     else:
       scrollIntoView("entries", item.id, block="nearest")
       cursor = item.index
+  action select(item: Entry):
+    cursor = item.index
+    focus("selection")
+    scrollIntoView("entries", item.id, block="nearest")
   action copyName:
     copyText(selected.name)
   action enter:
@@ -79,7 +83,7 @@ component Files:
           else:
             list id="entries" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=42 background-color="light-dark(#ffffff, #202b34)" testId="entries":
               for item in listing.entries key=item.id:
-                button appearance="none" press=choose(item) padding=0 height=42 width="100%" aria-label=item.name testId=`open-${item.index}`:
+                button appearance="none" press=choose(item) contextmenu=select(item) padding=0 height=42 width="100%" aria-label=item.name testId=`open-${item.index}`:
                   row width="100%" height=42 align-items="center" gap=12 box-sizing="border-box" padding-left=16 padding-right=18 background-color=(cursor == item.index ? "light-dark(#daeee9, #194b45)" : "light-dark(#ffffff, #202b34)"):
                     column width=20 height=20 justify-content="center" flex-shrink=0:
                       if item.folder:

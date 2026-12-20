@@ -269,13 +269,10 @@ final class CustomFontsHost {
     _ name: String, size: CGFloat, weight: UInt32, slant: UInt32
   ) -> CTFont? {
     let norm = Self.normalize(name)
-    if let (ps, axis) = declaredFace(norm, weight, slant) {
+    let face = declaredFace(norm, weight, slant)
+    if let ps = face?.postScript ?? familyPostScript[norm] {
       let base = CTFontCreateWithName(ps as CFString, size, nil)
-      return applyCTTraits(base, size: size, weight: weight, slant: slant, axis: axis)
-    }
-    if let ps = familyPostScript[norm] {
-      return applyCTTraits(
-        CTFontCreateWithName(ps as CFString, size, nil), size: size, weight: weight, slant: slant)
+      return applyCTTraits(base, size: size, weight: weight, slant: slant, axis: face?.axis)
     }
     let candidate = CTFontCreateWithName(name as CFString, size, nil)
     let ps = CTFontCopyPostScriptName(candidate) as String
@@ -288,7 +285,7 @@ final class CustomFontsHost {
 
   private func declaredFace(
     _ name: String, _ weight: UInt32, _ slant: UInt32
-  ) -> (String, UInt32)? {
+  ) -> (postScript: String, axis: UInt32)? {
     let requested = weight == 0 ? 400 : weight
     func axis(_ face: DeclaredFace) -> UInt32 {
       min(face.weightMax, max(face.weight, requested))

@@ -1,4 +1,4 @@
-use FullScreen, FullScreenCover from "./fullscreen.contract"
+use FullScreen, FullScreenCover, NestedSheets, OuterSheet, InnerSheet from "./safe-areas.contract"
 use ScrollPolicies, MovingEdge from "./scroll-policies.contract"
 use ArrangementScreen from "./arrangement.contract"
 use ArrangementView, ArrangementSettings from "./arrangement-view.contract"
@@ -14,6 +14,9 @@ routes nav:
     note "/combos/note"
     scroll-policies "/safe-areas/scroll-policies"
     moving-edge "/safe-areas/moving-edge"
+    sheet-nested "/safe-areas/sheet-nested":
+      outer "/safe-areas/sheet-nested/outer" modal detents="large":
+        inner "/safe-areas/sheet-nested/outer/inner" modal detents="large"
     fullscreen "/safe-areas/fullscreen":
       fullscreen-cover "/safe-areas/fullscreen/cover" fullscreen
   tab keyboard "/keyboard":
@@ -193,6 +196,12 @@ component DuoLab:
     selected = id
   action selectTab(name: string):
     nav = select(nav, name)
+  action openNestedSheets:
+    nav = push(nav, path("sheet-nested"))
+  action openOuter:
+    nav = push(nav, path("outer"))
+  action openInner:
+    nav = push(nav, path("inner"))
   action openFullScreen:
     nav = push(nav, path("fullscreen"))
   action presentFullScreen:
@@ -471,6 +480,12 @@ component DuoLab:
                 ScrollPolicies(routeKey=`${entry.id}`)
               if entry.name == "moving-edge":
                 MovingEdge(routeKey=`${entry.id}`)
+              if entry.name == "sheet-nested":
+                NestedSheets(routeKey=`${entry.id}`, open=openOuter)
+              if entry.name == "outer":
+                OuterSheet(routeKey=`${entry.id}`, open=openInner, close=back)
+              if entry.name == "inner":
+                InnerSheet(routeKey=`${entry.id}`, close=back)
               if entry.name == "fullscreen":
                 FullScreen(routeKey=`${entry.id}`, open=presentFullScreen)
               if entry.name == "fullscreen-cover":
@@ -509,6 +524,7 @@ component DuoLab:
                         button "Scroll Policies" press=openScrollPolicies buttonStyle="bordered" testId="open-scroll-policies"
                         button "Moving Edge" press=openMovingEdge buttonStyle="bordered" testId="open-moving-edge"
                         button "Full Screen" press=openFullScreen buttonStyle="bordered" testId="open-fullscreen"
+                        button "Nested sheets" press=openNestedSheets buttonStyle="bordered" testId="open-sheet-nested"
                         text `Draft so far: ${title == "" && draft == "" ? "(nothing)" : title + " / " + draft}` testId="draft-echo"
                           font-size=14
                           color="-exact-secondary-label"

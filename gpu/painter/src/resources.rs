@@ -144,10 +144,17 @@ impl Resources {
         Handle::new(index, self.generation)
     }
 
-    fn push_shader(self, frame: &mut Frame, offset: u32, key: ShaderKey, wgsl: &str) {
+    fn push_shader(self, frame: &mut Frame, offset: u32, key: ShaderKey) {
         #[cfg(all(target_arch = "wasm32", not(exact_baked_shaders)))]
         {
             let _ = key;
+            let wgsl = match offset {
+                0 => crate::PAINTER_WGSL,
+                SCRATCH_SHADER => crate::DESTINATION_WGSL,
+                GLYPH_SHADER => crate::GLYPH_WGSL,
+                BLUR_SHADER => crate::BLUR_WGSL,
+                _ => unreachable!("unknown painter shader"),
+            };
             let source = append(frame, wgsl.as_bytes());
             frame.commands.push(Command::CreateShaderModule(
                 self.h(offset),
@@ -157,7 +164,6 @@ impl Resources {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = wgsl;
             frame.commands.push(Command::CreateBakedShaderModule(
                 self.h(offset),
                 key,
@@ -166,17 +172,13 @@ impl Resources {
         }
         #[cfg(all(target_arch = "wasm32", exact_baked_shaders))]
         {
-            let _ = (offset, key, wgsl);
+            let _ = (frame, offset, key);
             unreachable!("wasm32 requires WGSL source shaders");
         }
     }
 
     pub fn setup(self, frame: &mut Frame, key: ShaderKey, dim: u32) {
-        #[cfg(all(target_arch = "wasm32", not(exact_baked_shaders)))]
-        let wgsl = crate::PAINTER_WGSL;
-        #[cfg(not(all(target_arch = "wasm32", not(exact_baked_shaders))))]
-        let wgsl = "";
-        self.push_shader(frame, 0, key, wgsl);
+        self.push_shader(frame, 0, key);
         let cmds = &mut frame.commands;
         for (offset, size, format, usage) in [
             (
@@ -234,11 +236,7 @@ impl Resources {
     /// its entries, a 256 x 256 canvas-format texture, its view, the bind
     /// group layout and group of group 1 and the pipeline layout of both.
     pub fn create_scratch(self, frame: &mut Frame, key: ShaderKey, target_format: Format) {
-        #[cfg(all(target_arch = "wasm32", not(exact_baked_shaders)))]
-        let wgsl = crate::DESTINATION_WGSL;
-        #[cfg(not(all(target_arch = "wasm32", not(exact_baked_shaders))))]
-        let wgsl = "";
-        self.push_shader(frame, SCRATCH_SHADER, key, wgsl);
+        self.push_shader(frame, SCRATCH_SHADER, key);
         frame.commands.extend([
             Command::CreateTexture(
                 self.h(SCRATCH_TEXTURE),
@@ -269,11 +267,7 @@ impl Resources {
     /// Create dual-atlas glyph resources (opt-in): glyph shader module, R8 alpha atlas,
     /// RGBA8 color atlas, views, bind group layout, per-slot bind groups, and pipeline layout.
     pub fn create_glyph_resources(self, frame: &mut Frame, key: ShaderKey, dim: u32) {
-        #[cfg(all(target_arch = "wasm32", not(exact_baked_shaders)))]
-        let wgsl = crate::GLYPH_WGSL;
-        #[cfg(not(all(target_arch = "wasm32", not(exact_baked_shaders))))]
-        let wgsl = "";
-        self.push_shader(frame, GLYPH_SHADER, key, wgsl);
+        self.push_shader(frame, GLYPH_SHADER, key);
         let usage = TextureUsage::TEXTURE_BINDING | TextureUsage::COPY_DST;
         frame.commands.extend([
             Command::CreateTexture(
@@ -319,11 +313,7 @@ impl Resources {
     /// two ping-pong `128 × 128` textures in `target_format`, views, 16 KiB uniform buffer,
     /// bind group layout, persistent per-slot/per-tile bind groups, and pipeline layout.
     pub fn create_blur_resources(self, frame: &mut Frame, key: ShaderKey, target_format: Format) {
-        #[cfg(all(target_arch = "wasm32", not(exact_baked_shaders)))]
-        let wgsl = crate::BLUR_WGSL;
-        #[cfg(not(all(target_arch = "wasm32", not(exact_baked_shaders))))]
-        let wgsl = "";
-        self.push_shader(frame, BLUR_SHADER, key, wgsl);
+        self.push_shader(frame, BLUR_SHADER, key);
         let usage_a = TextureUsage::TEXTURE_BINDING
             | TextureUsage::RENDER_ATTACHMENT
             | TextureUsage::COPY_DST
@@ -388,21 +378,18 @@ impl Resources {
         ]);
         for flight in 0..2 {
             for tile in 0..BLUR_MAX_TILES_PER_SUBMISSION as u32 {
-                let u_h = BindingResource::Buffer(
-                    self.h(BLUR_UNIFORM_BUFFER),
-                    blur_uniform_offset(flight, tile, false),
-                    u64::from(BLUR_UNIFORM_STRIDE),
-                );
-                let u_v = BindingResource::Buffer(
-                    self.h(BLUR_UNIFORM_BUFFER),
-                    blur_uniform_offset(flight, tile, true),
-                    u64::from(BLUR_UNIFORM_STRIDE),
-                );
+                let uniform = |vertical| {
+                    BindingResource::Buffer(
+                        self.h(BLUR_UNIFORM_BUFFER),
+                        blur_uniform_offset(flight, tile, vertical),
+                        u64::from(BLUR_UNIFORM_STRIDE),
+                    )
+                };
                 frame.commands.push(Command::CreateBindGroup(
                     self.h(blur_group_offset(flight, tile, false)),
                     self.h(BLUR_BGL),
                     vec![
-                        bind_entry(0, u_h),
+                        bind_entry(0, uniform(false)),
                         bind_entry(1, BindingResource::Texture(self.h(BLUR_VIEW_A))),
                     ],
                 ));
@@ -410,7 +397,7 @@ impl Resources {
                     self.h(blur_group_offset(flight, tile, true)),
                     self.h(BLUR_MASKED_BGL),
                     vec![
-                        bind_entry(0, u_v),
+                        bind_entry(0, uniform(true)),
                         bind_entry(1, BindingResource::Texture(self.h(BLUR_VIEW_B))),
                         bind_entry(2, BindingResource::Texture(self.h(BLUR_VIEW_A))),
                         bind_entry(3, BindingResource::Texture(self.h(0))),
@@ -427,40 +414,24 @@ impl Resources {
             dst,
             operation,
         };
+        let glyph = |entry| {
+            let over = (One, OneMinusSrcAlpha, Add);
+            (
+                "vs_glyph",
+                entry,
+                GLYPH_PL,
+                GLYPH_SHADER,
+                true,
+                Some((over, over)),
+            )
+        };
+        let blur = |entry, layout| ("vs_blur", entry, layout, BLUR_SHADER, false, None);
         let (vs, fs, layout, shader, has_vertices, blend) = match i {
-            GLYPH_ALPHA_PIPELINE => (
-                "vs_glyph",
-                "fs_glyph_alpha",
-                GLYPH_PL,
-                GLYPH_SHADER,
-                true,
-                Some(((One, OneMinusSrcAlpha, Add), (One, OneMinusSrcAlpha, Add))),
-            ),
-            GLYPH_COLOR_PIPELINE => (
-                "vs_glyph",
-                "fs_glyph_color",
-                GLYPH_PL,
-                GLYPH_SHADER,
-                true,
-                Some(((One, OneMinusSrcAlpha, Add), (One, OneMinusSrcAlpha, Add))),
-            ),
-            BLUR_H_PIPELINE => ("vs_blur", "fs_blur_h", BLUR_PL, BLUR_SHADER, false, None),
-            BLUR_V_PIPELINE => (
-                "vs_blur",
-                "fs_blur_v",
-                BLUR_MASKED_PL,
-                BLUR_SHADER,
-                false,
-                None,
-            ),
-            BLUR_V_MASKED_PIPELINE => (
-                "vs_blur",
-                "fs_blur_v_masked",
-                BLUR_MASKED_PL,
-                BLUR_SHADER,
-                false,
-                None,
-            ),
+            GLYPH_ALPHA_PIPELINE => glyph("fs_glyph_alpha"),
+            GLYPH_COLOR_PIPELINE => glyph("fs_glyph_color"),
+            BLUR_H_PIPELINE => blur("fs_blur_h", BLUR_PL),
+            BLUR_V_PIPELINE => blur("fs_blur_v", BLUR_MASKED_PL),
+            BLUR_V_MASKED_PIPELINE => blur("fs_blur_v_masked", BLUR_MASKED_PL),
             _ => {
                 // A destination-reading entry's module and layout are the scratch's.
                 let (entry, layout, blend) = match i.checked_sub(BLENDS.len() as u32) {

@@ -33,6 +33,26 @@ impl<
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
+    /// A secondary press never activates the control's primary action.
+    /// Keyboard requests require a visible part of the focused control.
+    pub fn context_menu(&mut self, at: Option<(f32, f32)>) -> Result<(), String> {
+        self.pressed = None;
+        let target = match at {
+            Some((x, y)) => self.hit(x, y),
+            None => self.focus.filter(|&id| {
+                self.presented
+                    .iter()
+                    .flat_map(|frame| &frame.controls)
+                    .any(|c| c.node == id && !c.rect.intersect(c.clip).is_empty())
+            }),
+        };
+        if let Some(node) = target.filter(|&n| self.enabled(n) && !self.inert(n)) {
+            self.engine.terminal_context_menu(node)?;
+            self.settle()?;
+        }
+        Ok(())
+    }
+
     /// The pointer's button went down at a point of the frame presented. The focus moves
     /// to the control there, and is shown only on a field; a press on no control takes the
     /// focus from where it was.
