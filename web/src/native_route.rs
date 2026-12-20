@@ -483,23 +483,23 @@ fn check_expr_reason_inner(
 }
 
 fn active_timer_task(plan: &Plan, snap: &DevStyleSnapshot) -> Option<Option<String>> {
-    let mut best: Option<(f64, String)> = None;
-    for timer in plan.timers.iter() {
-        if timer.change {
+    let mut best = None;
+    for (i, t) in plan.timers.iter().enumerate() {
+        if t.change || t.gate.len != 0 && !matches!(snap.eval_root(t.gate), Ok(Value::Bool(true))) {
             continue;
         }
-        let gate_ok =
-            timer.gate.len == 0 || matches!(snap.eval_root(timer.gate), Ok(Value::Bool(true)));
-        if !gate_ok {
-            continue;
-        }
-        let due = f64::from(timer.interval_ms);
-        let name = authored_name(plan.str(timer.name));
-        if best.as_ref().is_none_or(|(b, _)| due < *b) {
-            best = Some((due, name));
+        let due = match plan.delay_code(i) {
+            None => f64::from(t.interval_ms),
+            Some(code) => match snap.eval_root(code) {
+                Ok(Value::Number(ms)) => ms,
+                _ => return Some(None),
+            },
+        };
+        if best.is_none_or(|(ms, _)| due < ms) {
+            best = Some((due, t.name));
         }
     }
-    best.map(|(_, name)| Some(name))
+    best.map(|(_, name)| Some(authored_name(plan.str(name))))
 }
 
 struct NavigateProbe<'a> {
@@ -606,18 +606,17 @@ pub(crate) fn prove(
     if let Some(reason) = persist_refusal {
         return Proof::Refused(reason.clone());
     }
-    let owned_runner;
-    let runner = match booted {
-        Some(existing) => existing,
-        None => match plan.boot(url) {
-            Ok(r) => {
-                owned_runner = r;
-                &owned_runner
-            }
-            Err(_) => return Proof::Refused(Reason::BootFailed),
-        },
+    let owned;
+    let runner = if let Some(snapshot) = booted {
+        snapshot
+    } else {
+        let Ok(snapshot) = plan.boot(url) else {
+            return Proof::Refused(Reason::BootFailed);
+        };
+        owned = snapshot;
+        &owned
     };
-    if let Some(task) = active_timer_task(plan, &runner) {
+    if let Some(task) = active_timer_task(plan, runner) {
         return Proof::Refused(Reason::Timer { task });
     }
     for r in &plan.resources {

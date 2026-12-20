@@ -284,9 +284,9 @@ fn static_route_reasons_cover_every_proof_stop() {
     let owned_slot_src = "routes nav\n  tab a \"/\" render=build\n  tab b \"/b\" render=build\n  notfound render=build\ncomponent Routes\n  action pick(name: string)\n    nav = select(nav, name)\n  view\n    main navigationKey=`${top(nav).id}`\n      button appearance=\"none\" press=pick(\"a\")\n        text \"A\"\n      button appearance=\"none\" press=pick(\"b\")\n        text \"B\"\n      for t in nav.tabs key=t.name\n        for e in t.stack key=e.id\n          column navigationKey=`${e.id}`\n            if e.name == \"a\"\n              Draft()\n            if e.name == \"b\"\n              Draft()\ncomponent Draft\n  state draft = \"\"\n  action edit(v: string)\n    draft = v\n  view\n    input aria-label=\"Draft\" value=draft input=edit\n".to_string();
     let timer_src = template(
         "",
+        "  state backoff = 2000\n",
         "",
-        "",
-        "  task pulse when top(nav).name == \"a\"\n    every(1000, add)\n",
+        "  task retry key=value\n    after(backoff, add)\n  task pulse when top(nav).name == \"a\"\n    every(1000, add)\n",
         "",
         "",
         "",
