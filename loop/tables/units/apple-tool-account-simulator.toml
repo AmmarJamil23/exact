@@ -21,6 +21,7 @@ paths = [
   "contract/cli/tests/fixtures/standard_modules",
   "contract/corpus/segments.contract",
   "contract/tests/fixtures/account",
+  "contract/tests/fixtures/section-reorder.contract",
   "delivery/tests/common",
   "host/macos/tests/mail/clip.mp4",
   "kernel/tables/schema.json",
