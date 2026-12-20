@@ -2,7 +2,7 @@
 +++ b/delivery/src/assets.rs
 @@ -126,7 +126,9 @@
 
- fn snapshot(mut file: File, blob: Blob) -> Result<Vec<u8>> {
+ pub(crate) fn snapshot(mut file: File, blob: Blob) -> Result<Vec<u8>> {
      if file.metadata()?.len() != blob.bytes {
 -        return Err(Error::BlobLength);
 +        let mut bytes = Vec::new();
