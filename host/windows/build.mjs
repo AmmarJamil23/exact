@@ -301,20 +301,23 @@ export function assertNoVcRuntimeImports(path, bytes = readFileSync(path)) {
   }
 }
 
-/** Read the previously packaged products list from `output/receipt.json`, or `null` if absent or unreadable. */
-export function readPackagedProducts(output) {
+/** Read the packaged build from `output/receipt.json`, or `null` if absent or unreadable. */
+export function readPackagedBuild(output) {
   try {
     const parsed = JSON.parse(readFileSync(resolve(output, 'receipt.json'), 'utf8'));
-    return Array.isArray(parsed?.build?.products) ? parsed.build.products : null;
+    return Array.isArray(parsed?.build?.products) && parsed.build.products.every(p => typeof p?.path === 'string' && typeof p.sha256 === 'string')
+      ? parsed.build : null;
   } catch { return null; }
 }
+
+export const readPackagedProducts = output => readPackagedBuild(output)?.products ?? null;
 
 /** The packaged copy's compatibility receipt, written with the exact numbers the bake recorded. */
 export function writePackagedCompat(output, compat) {
   writeAtomic(resolve(output, 'compat.json'), stringifyExactJson(compat, 2) + '\n');
 }
 
-const packagedProducts = (build, extras) => build.products.filter(p => /\.(exe|dll)$/.test(p.path)).concat(extras);
+export const packagedProducts = (build, extras) => build.products.filter(p => /\.(exe|dll)$/.test(p.path)).concat(extras);
 
 /** Check every name, digest and static-CRT import before replacing any file. */
 export function captureWindowsProducts(app, build, output, extras, staticCrt) {

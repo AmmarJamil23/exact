@@ -103,14 +103,8 @@ test('a package takes the app\'s named static trees whole, without Finder metada
 
 test.each(['source additions', 'package watches', 'build-script helpers', 'new Rust sources'])('Windows bake receipts track %s by content', async mode => {
   const { packagedBuildChanges } = await import('./agent-launch.mjs');
+  const { writePackagedReceipt } = await import('../host/windows/build.mjs');
   const { windowsBuild } = await import('./agent-build.mjs');
-  mkdirSync(resolve(import.meta.dir, '../target'), { recursive: true });
-const savedEnv = Object.fromEntries(['CARGO_BUILD_BUILD_DIR', 'GIT_CEILING_DIRECTORIES', 'EXACT_APP_DIR', 'RUSTUP_TOOLCHAIN'].map(k => [k, process.env[k]]));
-const activeChildren = [];
-afterEach(async () => {
-  for (const [k, v] of Object.entries(savedEnv)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
-  await Promise.all(activeChildren.splice(0).map(c => c.exitCode !== null || c.signalCode !== null ? null : new Promise(done => { c.once('close', done); try { c.kill('SIGKILL'); } catch { done(); } })));
-}, 60_000);
   const dir = pinned(realpathSync(mkdtempSync(resolve(import.meta.dir, '../target/windows-inputs-'))));
   const write = (path, bytes) => { mkdirSync(dirname(resolve(dir, path)), { recursive: true }); writeFileSync(resolve(dir, path), bytes); };
   const old = new Date('2000-01-01T00:00:00Z'), target = bakeTarget('windows'), id = 'com.exact.inputs';
@@ -177,6 +171,9 @@ afterEach(async () => {
     build.products = [{...original,path:resolve(dirname(original.path),'inputs-windows.exe')}, {path:dll,sha256:digest(dll)}];
     const receipt = resolve(bakeOutput(app), `windows-${target}.build.json`);
     writeFileSync(receipt, JSON.stringify(build));
+    const web = resolve(dir, 'dist-windows/exact_web.dll');
+    write('dist-windows/exact_web.dll', 'web');
+    writePackagedReceipt(app, build, dirname(binary), [{ path: web, sha256: digest(web) }]);
     const hashes = new Map();
     const sessionChanges = () => packagedBuildChanges(receipt, dirname(binary), app, { hashes });
     const fresh = () => {
@@ -243,7 +240,7 @@ afterEach(async () => {
       Object.assign(build, bake(), {products:build.products});
       writeFileSync(receipt, JSON.stringify(build)); fresh();
     }
-    for (const path of [binary, dll]) {
+    for (const path of [binary, dll, web]) {
       const before = readFileSync(path);
       writeFileSync(path, 'changed');
       assert.ok(sessionChanges().includes(path));

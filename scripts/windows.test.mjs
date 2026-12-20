@@ -1020,7 +1020,8 @@ test('private Windows tests share input reads across sessions and reloads only w
       products: [{ path: exe, sha256: digest(exe) }],
     };
     write(receipt, JSON.stringify(build));
-    writePackagedReceipt(apps.resolveApp(dir), build, output, [{ path: web, sha256: digest(web) }]);
+    const app = apps.resolveApp(dir), save = () => writePackagedReceipt(app, build, output, [{ path: web, sha256: digest(web) }]);
+    save();
     const authored = { properties: [], tests: [{ name: 'first', steps: [{ op: 'reload', line: 1 }] }, { name: 'second', steps: [] }] };
     const run = atResult => runTests({ host: 'windows', app: dir, env, authored, file: resolve(dir, 'app.test.contract'), atResult });
     reads.mockClear();
@@ -1043,6 +1044,10 @@ test('private Windows tests share input reads across sessions and reloads only w
       await expect(run(() => write(path, 'two'))).rejects.toThrow(`build is stale: ${path}`);
       write(path, 'one');
     }
+    await expect(run(() => rmSync(resolve(output, 'receipt.json'), { force: true }))).rejects.toThrow(/package receipt/);
+    save();
+    await expect(run(() => writePackagedReceipt(app, build, output))).rejects.toThrow(/package receipt/);
+    save();
     await expect(run(() => write(receipt, '{}'))).rejects.toThrow(/invalid compiler build receipt/);
     write(receipt, JSON.stringify({ ...build, trust: 'production' }));
     reads.mockClear();
@@ -1072,9 +1077,17 @@ test('packaged native freshness rejects changed source, copied binary bytes and 
     writeFileSync(shader, 'shader');
     build.compat = { inputs: { platform: 'windows' }, embedded: { assets: [{ name, bytes: 6, sha256: digest(shader) }] } };
     writeFileSync(copy, JSON.stringify(build.compat));
+    const web = resolve(root, 'exact_web.dll'), runtime = resolve(root, 'vcruntime140.DLL');
+    for (const path of [web, runtime]) writeFileSync(path, 'dll');
+    writePackagedReceipt(app, build, root, [web, runtime].map(path => ({ path, sha256: digest(path) })));
     build.trust = 'development';
     const hashes = new Map();
     writeFileSync(receipt, JSON.stringify(build));
+    for (const path of [web, runtime]) {
+      writeFileSync(path, 'bad');
+      expect(packagedBuildChanges(receipt, root, app, { hashes })).toEqual([path]);
+      writeFileSync(path, 'dll');
+    }
     expect(packagedBuildChanges(receipt, root, app, { hashes })).toEqual([]);
     writeFileSync(shader, 'edited');
     expect(packagedBuildChanges(receipt, root, app, { hashes })).toEqual([shader]);
