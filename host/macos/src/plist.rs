@@ -99,6 +99,7 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
         }
     };
     flag(&mut xml, "LSUIElement", config.accessory, "  ");
+    flag(&mut xml, "ExactDockWhenOpen", config.dock_when_open, "  ");
     flag(
         &mut xml,
         "NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac",
