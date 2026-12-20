@@ -217,12 +217,11 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     }
   }
 
-  func openAuxiliaryWindow(
+  @MainActor func openAuxiliaryWindow(
     planData: Data, url: String, title: String, size: NSSize, targetId: String? = nil,
     reuse: Bool, epoch: UInt64
   ) -> ExactWindow {
-    let name = self.name(of: targetId)
-    let settings = name == "settings"
+    let name = self.name(of: targetId), settings = name == "settings"
     if reuse, let targetId, !targetId.isEmpty {
       let existingSid = findAppWindowByTarget(appHandle, targetId)
       if let existing = findWindow(sessionId: existingSid, targetId: targetId) {
@@ -282,7 +281,7 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     win.initialFirstResponder = view
     _ = register(win, sessionId: sessionId)
     requests[sessionId] = (targetId, url, epoch)
-    MainActor.assumeIsolated { installMacWorkspace(win, view) }
+    installMacWorkspace(win, view)
     view.bootIfNeeded()
     if windows[sessionId] != nil && !ExactWindow.headless {
       refreshMacDock()

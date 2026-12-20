@@ -128,7 +128,7 @@ extension ExactMacAppDelegate {
     precondition(registry.liveCount == 1 && macDockPolicy(self) == .accessory)
     showMacWindow(window)
     window.becomeKey()
-    precondition(macDockPolicy(self) == .regular)
+    precondition(!keptWindow.active && macDockPolicy(self) == .regular)
     precondition(host.performKeyEquivalent(with: key))
     let fromKey = preferences(3)
     precondition(fromKey.title == "Privacy" && fromKey.frame == savedFrame)
@@ -171,8 +171,7 @@ extension ExactMacAppDelegate {
 
     // Offscreen orderOut has no key callback. Supply it after the actual close request.
     window.performClose(nil)
-    precondition(keptWindow.active && !host.retired)
-    precondition(macDockPolicy(self) == .regular)
+    precondition(keptWindow.active && !host.retired && macDockPolicy(self) == .regular)
     window.resignKey()
     precondition(applicationShouldHandleReopen(NSApp, hasVisibleWindows: false) == false)
     window.becomeKey()
