@@ -66,7 +66,7 @@ test('an app can leave maps off Android without shipping its SDK or key', withPa
     assert.deepEqual(nativePackageConfig({ implementations: { '@exact/maps': null } }, 'android'), {});
     const provider = 'node_modules/custom', dependencies = { custom: '*' };
     mkdirSync(resolve(app, provider, 'android'), { recursive: true });
-    write(`${provider}/package.json`, { exports: './android/exact.json' });
+    const entry = './android/exact.json';
     const impl = { kind: 'implementation', implements: '@exact/maps@^1', targets: ['android'], platform: 'android' };
     const target = 'aarch64-linux-android', compat = { target, inputs: { platform: 'android' } };
     const fixture = { dir: app, manifest, target: resolve(app, 'target') };
@@ -83,7 +83,8 @@ test('an app can leave maps off Android without shipping its SDK or key', withPa
       };
     };
     // Dropping a direct dependency leaves the package installed in a workspace.
-    for (const mode of ['named', 'automatic', 'kotlin']) {
+    for (const exports of [entry, { contract: entry, default: './index.js' }, { default: entry }]) for (const mode of ['named', 'automatic', 'kotlin']) {
+      write(`${provider}/package.json`, { exports });
       const named = mode === 'named', bound = mode === 'kotlin';
       write(`${provider}/android/exact.json`, bound ? { ...impl, class: 'Custom', sources: { kotlin: ['.'] } } : impl);
       fixture.manifest = named ? { ...manifest, implementations: { '@exact/maps': { android: 'custom' } } } : { app: manifest.app };

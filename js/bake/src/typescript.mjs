@@ -1120,24 +1120,27 @@ export function moduleInterfaces(app) {
   return modulePackages(app).filter(i=>i.declaration.kind==='interface');
 }
 
+function exactExport(exports, key = '.') {
+  const subpaths = exports && typeof exports === 'object' && Object.keys(exports).some(k => k.startsWith('.'));
+  const entry = subpaths ? exports[key] : key === '.' ? exports : null;
+  const file = typeof entry === 'string' ? entry : entry?.contract ?? entry?.default;
+  return typeof file === 'string' && /(^|\/)exact\.json$/.test(file) ? file : null;
+}
+
 function modulePackages(app) {
   const out=new Map(), read=(path)=>{ try { return JSON.parse(readFileSync(path,'utf8')); } catch { return null; } };
-  const entry=(exports, key)=>{
-    const t=exports && typeof exports==='object' ? (Object.keys(exports).some(k=>k.startsWith('.')) ? exports[key] : key==='.' ? exports : null) : key==='.' ? exports : null;
-    return typeof t==='string' ? t : t && typeof t==='object' ? (t.contract ?? t.default ?? null) : null;
-  };
   for (let dir=app; ; dir=dirname(dir)) {
     const modules=join(dir,'node_modules');
     if (existsSync(modules)) {
       const names=readdirSync(modules).flatMap(n=>n.startsWith('@') ? (statSync(join(modules,n)).isDirectory() ? readdirSync(join(modules,n)).map(m=>n+'/'+m) : []) : [n]);
       for (const name of names) {
         if (out.has(name)) continue;
-        const root=join(modules,name), pkg=read(join(root,'package.json')), main=entry(pkg?.exports,'.');
-        if (!pkg || !main || !/(^|\/)exact\.json$/.test(main)) continue;
+        const root=join(modules,name), pkg=read(join(root,'package.json')), main=exactExport(pkg?.exports);
+        if (!main) continue;
         const declaration=read(resolve(root,main));
         if (!['interface','implementation'].includes(declaration?.kind)) continue;
-        const implementations=Object.keys(pkg.exports).filter(k=>k.startsWith('./')).map(k=>({name:name+k.slice(1),file:entry(pkg.exports,k)}))
-          .filter(i=>i.file && /\/exact\.json$/.test(i.file)).map(i=>({name:i.name,root,dir:dirname(resolve(root,i.file)),json:read(resolve(root,i.file))})).filter(d=>d.json?.kind==='implementation');
+        const implementations=Object.keys(pkg.exports).filter(k=>k.startsWith('./')).map(k=>({name:name+k.slice(1),file:exactExport(pkg.exports,k)}))
+          .filter(i=>i.file).map(i=>({name:i.name,root,dir:dirname(resolve(root,i.file)),json:read(resolve(root,i.file))})).filter(d=>d.json?.kind==='implementation');
         out.set(name,{name,root,declaration,implementations});
       }
     }
@@ -1155,12 +1158,10 @@ export function implementationFor(app, iface, target) {
   const located=(name)=>{
     const parts=name.split('/'), take=name.startsWith('@') ? 2 : 1;
     const packageName=parts.slice(0,take).join('/'), subpath=parts.slice(take).join('/');
-    const key=subpath ? `./${subpath}` : '.';
     for (let dir=app; ; dir=dirname(dir)) {
       const root=join(dir,'node_modules',packageName), pkg=read(join(root,'package.json'));
-      const main=typeof pkg?.exports==='string' && key==='.' ? pkg.exports : pkg?.exports?.[key];
-      const at=typeof main==='string' ? main : main?.contract ?? main?.default;
-      if (pkg && typeof at==='string' && /(^|\/)exact\.json$/.test(at)) { const json=read(resolve(root,at)); return json && {name,root,dir:dirname(resolve(root,at)),json}; }
+      const at = exactExport(pkg?.exports, subpath ? `./${subpath}` : '.');
+      if (at) { const json=read(resolve(root,at)); return json && {name,root,dir:dirname(resolve(root,at)),json}; }
       if (dirname(dir)===dir) return null;
     }
   };
@@ -1177,15 +1178,9 @@ export function implementationFor(app, iface, target) {
     if (!covers(i)) throw new Error(`bake-implementation-missing: app.json names ${named} for ${iface.name} on ${target}, and ${i ? `it does not implement it for ${target}` : 'it is not installed'}`);
     return checked(i);
   }
-  let dependencies = {};
-  for (let dir = app; ; dir = dirname(dir)) {
-    const manifest = join(dir, 'package.json');
-    if (existsSync(manifest)) {
-      dependencies = read(manifest)?.dependencies ?? {};
-      break;
-    }
-    if (dirname(dir) === dir) break;
-  }
+  let dir = app;
+  while (dirname(dir) !== dir && !existsSync(join(dir, 'package.json'))) dir = dirname(dir);
+  const dependencies = read(join(dir, 'package.json'))?.dependencies ?? {};
   const deps=Object.keys(dependencies).filter(n=>n!==iface.name).map(located).filter(covers);
   if (deps.length>1) throw new Error(`bake-implementation-ambiguous: ${deps.map(d=>d.name).join(' and ')} each implement ${iface.name} for ${target}; name one in app.json: "implementations": { "${iface.name}": { "${target}": "${deps[0].name}" } }`);
   if (deps.length) return checked(deps[0]);
