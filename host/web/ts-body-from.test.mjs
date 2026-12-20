@@ -29,7 +29,8 @@ test('an exactBodyFrom fetch captures its options before loading the file-body m
     answering.call = {};
     const signal = AppAbortSignal.timeout(5000);
     answering.call = null;
-    const third = appFetch('https://x.test/up', { method: 'POST', exactBodyFrom: 'app:/data/c', exactTimeout: 5000, signal });
+    let part = 0;
+    const third = appFetch('https://x.test/up', { method: 'POST', get exactBodyFrom() { return 'app:/data/' + ++part; }, exactTimeout: 5000, signal });
     let reads = 0;
     const inherited = { method: 'PUT', credentials: 'omit', referrerPolicy: 'no-referrer', signal, get headers() { reads++; return headers; }, exactBodyFrom: 'app:/data/d', exactTimeout: 5000 };
     const fourth = appFetch(new Request('https://x.test/up', { method: 'POST' }), Object.create(inherited));
@@ -39,7 +40,7 @@ test('an exactBodyFrom fetch captures its options before loading the file-body m
     const uploads = Object.fromEntries(globalThis.uploads.map(({ path, ...sent }) => [path, sent]));
     expect(uploads).toMatchObject({ 'app:/data/a': { method: 'POST', part: '1' }, 'app:/data/b': { method: 'PUT', part: '2' } });
     expect(uploads['app:/data/a'].timeout).toBeGreaterThan(uploads['app:/data/b'].timeout);
-    expect(uploads['app:/data/c'].timeout).toBeUndefined();
+    expect([part, uploads['app:/data/1']?.method, uploads['app:/data/1']?.timeout]).toEqual([1, 'POST', undefined]);
     const sent = uploads['app:/data/d'];
     expect([sent.method, sent.credentials, sent.policy, sent.timeout, sent.signal === signal, sent.part, reads]).toEqual(['PUT', 'omit', 'no-referrer', undefined, true, '2', 1]);
     // Every upload's deadline was decided before its file work, so `fetchWith` does not weigh it again
