@@ -1231,10 +1231,19 @@ style Base:
 style Card = Base with:
   @media (min-width: 900):
     opacity=0.9
+style Wide:
+  @media (min-width: 900):
+    opacity=0.9
+style wide(value: number):
+  @media (min-width: 900):
+    opacity=value
 component App:
+  state active = true
   view:
     column(testId="root"):
       text("card", class=Card, testId="card")
+      text("choice", style=[Base, active ? Wide : none], testId="choice")
+      text("argument", style=[Base, !active ? none : wide(0.9)], testId="argument")
       text("named", class=Card, testId="named"):
         @media (max-width: 599px):
           opacity=0.5
@@ -1258,7 +1267,9 @@ component App:
         (400.0, 0.2, 0.5),
     ] {
         r.set_viewport(width, 800.0).unwrap();
-        assert_eq!(opacity(&r, "card"), card, "card at {width}");
+        for id in ["card", "choice", "argument"] {
+            assert_eq!(opacity(&r, id), card, "{id} at {width}");
+        }
         let named = if width < 600.0 { narrow } else { card };
         assert_eq!(opacity(&r, "named"), named, "named at {width}");
         assert_eq!(opacity(&r, "narrow"), narrow, "narrow at {width}");

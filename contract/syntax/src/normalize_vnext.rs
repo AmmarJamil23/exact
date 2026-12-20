@@ -107,7 +107,7 @@ pub fn normalize_merged(file: &mut File) -> Result<(), SyntaxError> {
         }
     }
 
-    let elements = fold_media(file)?;
+    let elements = bind_media(file);
 
     let empty = VNextSyntax::default();
     let vnext = file.names.vnext().unwrap_or(&empty);
@@ -140,6 +140,11 @@ pub fn normalize_merged(file: &mut File) -> Result<(), SyntaxError> {
         )?;
     }
 
+    // A style list supplies its own fallback for each entry. Standalone classes
+    // can fold the same queries with no preceding style once the lists are expanded.
+    for style in &mut file.styles {
+        fold_media_rows(&mut style.attrs, std::mem::take(&mut style.media), &[])?;
+    }
     crate::inline::routes::normalize_stack_splits(file);
     Ok(())
 }
@@ -715,27 +720,25 @@ fn fold_media_rows(
     Ok(())
 }
 
-fn fold_media(file: &mut File) -> Result<Option<BTreeSet<String>>, SyntaxError> {
+fn bind_media(file: &mut File) -> Option<BTreeSet<String>> {
     let has_elements = file.vnext().is_some_and(|v| v.element_media);
     if !has_elements && file.styles.iter().all(|s| s.media.is_empty()) {
-        return Ok(None);
+        return None;
     }
     let (styles, elements) = media_uses(file);
     let mut width = !elements.is_empty();
     let mut motion = false;
     for style in &mut file.styles {
         if !styles.contains(&style.name) {
-            continue;
+            style.media.clear();
         }
-        let rows = std::mem::take(&mut style.media);
-        for row in &rows {
+        for row in &style.media {
             if row.name.starts_with(WIDTH_PREFIX) {
                 width = true;
             } else {
                 motion = true;
             }
         }
-        fold_media_rows(&mut style.attrs, rows, &[])?;
     }
     let mut needed = Vec::new();
     if motion {
@@ -747,7 +750,7 @@ fn fold_media(file: &mut File) -> Result<Option<BTreeSet<String>>, SyntaxError> 
     if !needed.is_empty() {
         ensure_media_resource(file, &needed);
     }
-    Ok(has_elements.then_some(elements))
+    has_elements.then_some(elements)
 }
 
 struct Styles<'a> {

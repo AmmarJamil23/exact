@@ -250,28 +250,18 @@ fn expand_style_list_attrs(attrs: &[Attr], styles: &Styles<'_>) -> Result<Vec<At
     if rest.is_empty() {
         return Ok(static_class.into_iter().chain(explicit).collect());
     }
-    let mut prior = leading.map_or_else(Vec::new, |s| s.attrs.clone());
-    let mut overrides: Vec<Attr> = Vec::new();
+    let base = if leading.is_some() {
+        resolve_style_item(&items[0], &[], styles)?
+    } else {
+        Vec::new()
+    };
+    let mut prior = base.clone();
     for item in rest {
-        let rows = resolve_style_item(item, &prior, styles)?;
-        // Track only rows that actually differ from `prior` when a `static_class` prefix carries `prior`.
-        if leading.is_some() {
-            for r in &rows {
-                let unchanged_from_base = prior
-                    .iter()
-                    .rfind(|p| p.name == r.name)
-                    .is_some_and(|p| p.value == r.value);
-                if !unchanged_from_base {
-                    overrides = merge_attrs(&overrides, std::slice::from_ref(r));
-                }
-            }
-        }
-        prior = merge_attrs(&prior, &rows);
+        prior = merge_attrs(&prior, &resolve_style_item(item, &prior, styles)?);
     }
-
-    let base = if leading.is_some() { overrides } else { prior };
+    prior.retain(|r| !base.iter().any(|b| r.name == b.name && r.value == b.value));
     let mut out = Vec::from_iter(static_class);
-    out.extend(merge_attrs(&base, &explicit));
+    out.extend(merge_attrs(&prior, &explicit));
     Ok(out)
 }
 
@@ -294,6 +284,18 @@ fn resolve_style_item(
     prior: &[Attr],
     styles: &Styles<'_>,
 ) -> Result<Vec<Attr>, SyntaxError> {
+    let mut media = Vec::new();
+    let mut rows = style_branches(expr, prior, styles, &mut media)?;
+    fold_media_rows(&mut rows, media, prior)?;
+    Ok(rows)
+}
+
+fn style_branches(
+    expr: &Expr,
+    prior: &[Attr],
+    styles: &Styles<'_>,
+    media: &mut Vec<Attr>,
+) -> Result<Vec<Attr>, SyntaxError> {
     match expr {
         Expr::None(_) => Ok(Vec::new()),
         Expr::Ident(name, span) => {
@@ -313,6 +315,7 @@ fn resolve_style_item(
                     span: *span,
                 });
             }
+            media.extend_from_slice(&decl.media);
             Ok(decl.attrs.clone())
         }
         Expr::Call(name, args, span) => {
@@ -355,6 +358,7 @@ fn resolve_style_item(
                 }
             }
             let mut rows = crate::inline::renamed_values(&decl.attrs, &names);
+            let mut queries = crate::inline::renamed_values(&decl.media, &names);
             for (p, arg) in decl.params.iter().zip(args).rev() {
                 let name = names.get(&p.name).unwrap_or(&p.name);
                 let bound = match &p.ty {
@@ -364,12 +368,32 @@ fn resolve_style_item(
                 for r in &mut rows {
                     wrap_let_in_expr(&mut r.value, name, &bound, p.span);
                 }
+                for q in &mut queries {
+                    if let Expr::Ternary(_, value, _, _) = &mut q.value {
+                        wrap_let_in_expr(value, name, &bound, p.span);
+                    }
+                }
             }
+            media.extend(queries);
             Ok(rows)
         }
         Expr::Ternary(cond, yes, no, span) => {
-            let yes_rows = resolve_style_item(yes, prior, styles)?;
-            let no_rows = resolve_style_item(no, prior, styles)?;
+            // Guard the queries themselves. Copying the prior value into both
+            // arms at each list entry would double the expression on every step.
+            let start = media.len();
+            let yes_rows = style_branches(yes, prior, styles, media)?;
+            let split = media.len();
+            let no_rows = style_branches(no, prior, styles, media)?;
+            for (index, row) in media.iter_mut().enumerate().skip(start) {
+                if let Expr::Ternary(guard, _, _, _) = &mut row.value {
+                    let enabled = if index < split {
+                        cond.clone()
+                    } else {
+                        Box::new(Expr::Unary(crate::UnOp::Not, cond.clone(), *span))
+                    };
+                    **guard = Expr::Binary(BinOp::And, enabled, guard.clone(), *span);
+                }
+            }
 
             // Compare effective merged host-look rows (`:hover`, `:focus-visible`) including
             // any leading static prefix styles (`LLP 1223.001` D2).
@@ -399,74 +423,19 @@ fn resolve_style_item(
             for name in names {
                 let a = yes_rows.iter().rfind(|r| r.name == name);
                 let b = no_rows.iter().rfind(|r| r.name == name);
-                let prev = prior.iter().rfind(|r| r.name == name);
-                if is_host_look(&name) {
-                    // Already proved identical in effective merged looks above; keep static value.
-                    if let Some(r) = a.or(b) {
-                        merged.push(r.clone());
+                let mut row = a.or(b).unwrap().clone();
+                if !is_host_look(&name) {
+                    let prev = prior.iter().rfind(|r| r.name == name);
+                    let missing = Expr::None(*span);
+                    let [left, right] = [a, b].map(|r| r.or(prev).map_or(&missing, |r| &r.value));
+                    if left != right {
+                        row.value = Expr::Ternary(cond.clone(), Box::new(left.clone()), Box::new(right.clone()), *span);
+                        if a.is_some() && b.is_some() {
+                            row.span = *span;
+                        }
                     }
-                    continue;
                 }
-                let (val, sp) = match (a, b) {
-                    (Some(ra), Some(rb)) => {
-                        if ra.value == rb.value {
-                            (ra.value.clone(), ra.span)
-                        } else {
-                            (
-                                Expr::Ternary(
-                                    cond.clone(),
-                                    Box::new(ra.value.clone()),
-                                    Box::new(rb.value.clone()),
-                                    *span,
-                                ),
-                                *span,
-                            )
-                        }
-                    }
-                    (Some(ra), None) => {
-                        if prev.is_some_and(|p| p.value == ra.value) {
-                            (ra.value.clone(), ra.span)
-                        } else {
-                            let fallback = prev
-                                .map(|p| p.value.clone())
-                                .unwrap_or_else(|| Expr::None(*span));
-                            (
-                                Expr::Ternary(
-                                    cond.clone(),
-                                    Box::new(ra.value.clone()),
-                                    Box::new(fallback),
-                                    *span,
-                                ),
-                                ra.span,
-                            )
-                        }
-                    }
-                    (None, Some(rb)) => {
-                        if prev.is_some_and(|p| p.value == rb.value) {
-                            (rb.value.clone(), rb.span)
-                        } else {
-                            let fallback = prev
-                                .map(|p| p.value.clone())
-                                .unwrap_or_else(|| Expr::None(*span));
-                            (
-                                Expr::Ternary(
-                                    cond.clone(),
-                                    Box::new(fallback),
-                                    Box::new(rb.value.clone()),
-                                    *span,
-                                ),
-                                rb.span,
-                            )
-                        }
-                    }
-                    (None, None) => continue,
-                };
-                merged.push(Attr {
-                    name,
-                    value: val,
-                    span: sp,
-                    written: true,
-                });
+                merged.push(row);
             }
             Ok(merged)
         }
