@@ -170,11 +170,11 @@ test.each(['cleared', 'conflicting'])('%s preferences cancel the camera clip dur
       const { modules } = await import('/host/web-js/modules.js');
       const camera = await import('/packages/camera/web/index.js');
       rt.clock.agent = true;
-      const logs = [], written = new Map();
-      const entry = { kind: 'video', state: () => ({ readyState: 'live', enabled: true, muted: false }) };
+      const logs = [], written = new Map(), capture = [];
+      const entry = { kind: 'video', holdPhoto() { capture.push('hold'); return () => capture.push('release'); } };
       modules({}, { camera: async () => ({
         implementation: context => camera.implementation({ ...context, log: line => logs.push(line),
-          tracks: { lookup: () => entry }, files: { write: async (path, bytes) => written.set(path, bytes) } }),
+          tracks: { lookup: () => entry }, files: { write: async (path, bytes) => { capture.push('write'); written.set(path, bytes); } } }),
         roster: { 'exact-camera': { view: class { constructor({ implementation }) { this.impl = implementation; } } } },
       }) }, { 'exact-camera': ['camera', false, [], { clip: 'record', picture: 'record' }] });
       const prefer = extension => {
@@ -182,27 +182,26 @@ test.each(['cleared', 'conflicting'])('%s preferences cancel the camera clip dur
         if (result.error) throw new Error(result.error);
       };
       const fetch = window.fetch;
-      let release, started;
-      const held = new Promise(resolve => { release = resolve; });
-      const fetching = new Promise(resolve => { started = resolve; });
-      window.fetch = async (...args) => { started(); await held; return fetch(...args); };
+      const held = Promise.withResolvers(), fetching = Promise.withResolvers();
+      window.fetch = async (...args) => { fetching.resolve(); await held.promise; return fetch(...args); };
       prefer({ 'camera.clip': { path: 'packages/camera/fixture/frames.mp4' } });
       let made = false;
       const loading = exact.packageViews.make('exact-camera', {element:document.createElement('div')}).then(view => { made = true; return view; });
-      await fetching;
+      await fetching.promise;
       prefer(change === 'cleared' ? { 'camera.clip': 'clear' }
         : { 'camera.picture': { path: 'packages/camera/fixture/card.jpg' } });
       const initializing = !made;
-      release();
+      held.resolve();
       const { impl } = await loading;
       window.fetch = fetch;
       const photo = await impl.takePhoto({ track: 't' });
       const { card } = await import('/packages/camera/web/card.js');
       const expected = Uint8Array.from(atob(card), c => c.charCodeAt(0)), bytes = written.get(photo.path);
       impl.destroy();
-      return { initializing, same: bytes.length === expected.length && bytes.every((b, i) => b === expected[i]), logs };
+      return { initializing, capture, same: bytes.length === expected.length && bytes.every((b, i) => b === expected[i]), logs };
     }, change);
     expect(result.initializing).toBe(true);
+    expect(result.capture).toEqual(['hold', 'write', 'release']);
     expect(result.same).toBe(true);
     expect(result.logs.some(line => line.includes('clip') && line.includes('sha256'))).toBe(false);
     if (change === 'conflicting') expect(result.logs.some(line => line.includes('cannot both be set'))).toBe(true);
