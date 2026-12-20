@@ -410,10 +410,11 @@ test('a package without a web implementation honors source defaults and explicit
     const result = await page.evaluate(async () => {
       const { clock } = await import('/host/web-js/rt.js');
       const { modules } = await import('/host/web-js/modules.js');
+      const permission = { name: 'device', status: 'absent', field: 'state', denied: 'NotAllowedError' };
       modules({
         status: ['device.status', false, { default: { available: true, count: 0 }, targets: { web: { available: false } } }, { available: 'b', count: 'n' }],
         optional: ['device.optional', false, { default: null }, ['?', 's']],
-        absent: ['device.absent', false, { default: { available: true }, targets: { web: null } }, ['?', { available: 'b' }]],
+        absent: ['device.absent', false, { permission, default: { state: 'unknown' }, targets: { web: null } }, ['?', { state: 's' }]],
         missing: ['device.missing', false, {}, ['?', 's']],
         refused: ['device.refused', false, { default: 'present', unsupported: ['web'] }, 's'],
       }, { device: async () => ({ implementation: null }) });
@@ -422,10 +423,12 @@ test('a package without a web implementation honors source defaults and explicit
         return Promise.all(['status', 'optional', 'absent', 'missing', 'refused'].map(source =>
           exact.extensions.call({ extension: 'device', source, args: {} })));
       };
-      return [await read(false), await read(true)];
+      const ordinary = await read(false), prompt = await read(true);
+      await exact.extensions.prefer({ permission: { device: 'granted' } });
+      return [ordinary, prompt, await read(true)];
     });
     const refused = { error: 'NotSupportedError' }, expected = [{ available: false, count: 0 }, null, null, refused, refused];
-    expect(result).toEqual([expected, expected]);
+    expect(result).toEqual([expected, expected, expected]);
   } finally { await browser.close(); server.stop(true); }
 });
 

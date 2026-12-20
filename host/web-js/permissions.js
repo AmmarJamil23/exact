@@ -34,8 +34,8 @@ export function permissions(rows, states) {
     const name = names.find(n => stateOf(n) === "denied") ?? names.find(n => stateOf(n) === "prompt");
     return name ? permissionNamed(row, name) : own;
   };
-  const statusValue = (row, value) => {
-    const out = structuredClone(value ?? {});
+  const statusValue = (row, value = {}) => {
+    const out = structuredClone(value);
     for (const p of statusesOf(row)) {
       const parts = p.field.split("."), last = parts.pop();
       let at = out;

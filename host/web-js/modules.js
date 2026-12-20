@@ -129,7 +129,6 @@ export function modules(rows, bound = {}, views = {}, events = {}) {
   const wordFits = (ty, v) => ty === "string" ? typeof v === "string" : ty === "number" ? typeof v === "number" : ty === "bool" ? typeof v === "boolean"
     : ty.endsWith("[]") ? Array.isArray(v) && v.every(x => wordFits(ty.slice(0, -2), x)) : true;
   const { stateOf, permissionOf, permissionsOf, permissionNamed, statusesOf, statusValue } = permissions(() => byKey.values(), permission);
-  const isStatus = row => statusesOf(row).length > 0;
   const now = () => reportTime(clock.now)[0] + clock.now; // the agent clock's date, as `exactTime` reads it
   const filled = (row, v) => {
     if (errorCode(v)) return v;
@@ -186,7 +185,7 @@ export function modules(rows, bound = {}, views = {}, events = {}) {
   // `prompt` (`admission`, LLP 1133.004 §7).
   // `p` is the permission `permissionOf` selected: none when a permission it requires is not this row's, as in the runner
   const decidePermission = (row, send, p, args = {}) => {
-    if (!send && isStatus(row) && (preferred.has(row.key) || (p && row.sub.admission !== "none"))) {
+    if (!send && statusesOf(row).length && (preferred.has(row.key) || (p && row.sub.admission !== "none"))) {
       const status = valueOf(row);
       return { now: errorCode(status) ? status : statusValue(row, status) };
     }
@@ -1105,9 +1104,10 @@ export function modules(rows, bound = {}, views = {}, events = {}) {
   const allow = name => {
     const grants = (data.grants ?? "").split("\n").map(l => l.trim().split(/\s+/)[0]);
     for (const row of byKey.values()) {
-      if (row.sub.permission?.name !== name || !isStatus(row)) continue;
-      const status = { ...(valueOf(row) ?? {}) };
-      delete status[row.sub.permission.field]; // the state is the permission's
+      if (row.sub.permission?.name !== name || !statusesOf(row).length) continue;
+      const value = valueOf(row);
+      if (value === null) continue;
+      const { [row.sub.permission.field]: _, ...status } = value ?? {};
       for (const [field, byLine] of Object.entries(row.sub.permission.allow ?? {})) {
         const line = Object.keys(byLine).filter(l => grants.includes(l)).sort((a, b) => b.length - a.length)[0];
         if (line) status[field] = byLine[line];
