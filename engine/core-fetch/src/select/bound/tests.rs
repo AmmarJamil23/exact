@@ -587,6 +587,17 @@ fn mapped_field_pointers_extract_nested_objects_and_arrays_in_one_pass() {
 }
 
 #[test]
+fn only_the_last_selected_list_supplies_a_field_error() {
+    let p = source("type Item = { pin: bool? = false }", "Item[]", "/data");
+    let body = br#"{"data":[false],"data":[{},{"pin":1},false]}"#;
+    let got =
+        crate::decode_bound_mapped(&p, &p.fetches[0], p.resources[0].ty, &[String::new()], body);
+    let failure = got.0.unwrap().unwrap_err();
+    assert_eq!((failure.row, failure.slot), (1, Some(0)));
+    assert_eq!((failure.expected, failure.actual), ("boolean", "number"));
+}
+
+#[test]
 fn mapped_decoder_checks_pointer_depth_before_reading_an_empty_reply() {
     let plan = source("type Item = {\n  title: string,\n}\n", "Item[]", "");
     let (row, ty) = (&plan.fetches[0], plan.resources[0].ty);
