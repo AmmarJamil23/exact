@@ -3,17 +3,27 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from pathlib import Path
 from threading import Event
-import os, re, select, signal, socket, time, uuid
+import os, plistlib, re, select, signal, socket, time, uuid
 from cold import SIM
 from receipts import logged, read, write
 
 
+def match_install(device, bundle, app_id, program, *, abrupt):
+    if abrupt:
+        assert app_id in ("org.exact.skeleton.notebook-origin.release", "org.exact.skeleton.account-origin.release")
+        assert program.suffix == "" and program.name in ("Notes", "Notebook") and program.parent.suffix == ".app"
+    installs = device.resolve(strict=True) / "data/Containers/Bundle/Application"
+    assert bundle == bundle.resolve(strict=True) and installs in bundle.parents and bundle.suffix == ".app"
+    assert program.is_file() and program.resolve(strict=True) == program and program.parent == bundle
+    info = plistlib.loads((bundle / "Info.plist").read_bytes())
+    assert info["CFBundleExecutable"] == program.name and info["CFBundleIdentifier"] == app_id
+
+
 @contextmanager
 def live_app(unit, app_id, program, dest, *, abrupt):
-    assert app_id in ("org.exact.skeleton.notebook-origin.release", "org.exact.skeleton.account-origin.release")
-    assert program.suffix == "" and program.name in ("Notes", "Notebook") and program.parent.suffix == ".app"
     device = Path.home()/"Library/Developer/CoreSimulator/Devices"/str(uuid.UUID(unit)).upper()
-    assert device.resolve(strict=True) / "data/Containers/Bundle/Application" in program.parents
+    bundle = Path(read(*SIM, "get_app_container", unit, app_id, "app")).resolve(strict=True)
+    match_install(device, bundle, app_id, program, abrupt=abrupt)
     caller = [*SIM, "launch", unit, app_id]
     requested = time.time()
     output = read(*caller)

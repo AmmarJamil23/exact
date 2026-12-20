@@ -8,6 +8,11 @@ from receipts import read, sha, write
 
 def photos(unit, result, visit, dest):
     want = {"Notes-" + json.loads(step[5:])["name"] for step in visit.steps if step.startswith("book ")}
+    pictures(unit, result, want, dest)
+
+
+def pictures(unit, result, want, dest):
+    assert all(name not in {"", ".", ".."} and Path(name).name == name for name in want)
     export = result.parent / "images"
     read("xcrun", "xcresulttool", "export", "attachments", "--path", result, "--output-path", export)
     seen = {}
