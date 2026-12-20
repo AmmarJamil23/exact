@@ -1007,56 +1007,47 @@ fn post(handle: *mut ExactWorldHandle, text: &str) {
     assert!(unsafe { exact_world_post_message(handle, text.as_ptr(), text.len()) });
 }
 
-/// Takes records until one equals `want`, and returns the last one taken.
-fn record_reaching_c(handle: *mut ExactWorldHandle, want: &str) -> Option<String> {
-    let mut last = None;
-    until(|| {
-        if let Some(record) = take_record(handle) {
-            last = Some(record);
-        }
-        (last.as_deref() == Some(want)).then_some(())
-    });
-    last
+fn expect_record(handle: *mut ExactWorldHandle, want: &str) {
+    until(|| take_record(handle).filter(|record| record == want)).expect(want);
 }
 
-/// A world suspended with a post waiting for a tick is closed and its handle
-/// gone, its thread ended; a fresh mount on the same directory continues from
-/// the save on disk: the count, the kept origin, and the waiting post, which
-/// runs on its first tick.
+fn with_kept_world(dir: &Path, check: impl FnOnce(*mut ExactWorldHandle)) {
+    let counters = Counters::new();
+    let handle = mount_kept(b"world", Some(dir), [64, 64], 1.0, &counters);
+    assert!(!handle.is_null());
+    check(handle);
+    unsafe { exact_world_close(handle) };
+    assert!(counters.released());
+}
+
+fn wait_ready(handle: *mut ExactWorldHandle) {
+    until(|| take_record(handle)).expect("the world's first record");
+}
+
 #[test]
 fn c_abi_a_relaunch_continues_from_the_save_kept_on_disk() {
     let dir = scratch("relaunch");
-    let counters = Counters::new();
-    let first = mount_kept(b"world", Some(&dir), [64, 64], 1.0, &counters);
-    assert!(!first.is_null());
-    until(|| take_record(first)).expect("the first record: the world is ready");
-    post(first, "\u{1}origin:wake\u{1}hi");
-    let woke = r#"{"_origin":"wake","presented":true,"taps":0,"messages":1}"#;
-    assert_eq!(record_reaching_c(first, woke).as_deref(), Some(woke));
-    unsafe { exact_world_set_suspended(first, true) };
-    let on_suspend = until(|| {
-        std::fs::read(dir.join("world.save"))
-            .ok()
-            .filter(|bytes| is_envelope(bytes))
-    })
-    .expect("suspending writes the save to disk while the first handle is still alive");
-    assert!(is_envelope(&on_suspend));
-    post(first, "\u{1}origin:tool\u{1}later");
-    unsafe { exact_world_close(first) };
-    assert!(counters.released(), "the first world's thread ended");
-    let on_disk = std::fs::read(dir.join("world.save")).expect("the save is on disk");
-    assert!(is_envelope(&on_disk));
+    let file = dir.join("world.save");
+    with_kept_world(&dir, |first| {
+        wait_ready(first);
+        post(first, "\u{1}origin:wake\u{1}hi");
+        expect_record(
+            first,
+            r#"{"_origin":"wake","presented":true,"taps":0,"messages":1}"#,
+        );
+        unsafe { exact_world_set_suspended(first, true) };
+        until(|| std::fs::read(&file).ok().filter(|bytes| is_envelope(bytes)))
+            .expect("suspending writes the envelope before close");
+        post(first, "\u{1}origin:tool\u{1}later");
+    });
+    assert!(is_envelope(&std::fs::read(file).unwrap()));
 
-    let again = Counters::new();
-    let second = mount_kept(b"world", Some(&dir), [64, 64], 1.0, &again);
-    assert!(!second.is_null());
-    let restored = r#"{"_origin":"wake","presented":true,"taps":0,"messages":2}"#;
-    assert_eq!(
-        record_reaching_c(second, restored).as_deref(),
-        Some(restored)
-    );
-    unsafe { exact_world_close(second) };
-    assert!(again.released());
+    with_kept_world(&dir, |second| {
+        expect_record(
+            second,
+            r#"{"_origin":"wake","presented":true,"taps":0,"messages":2}"#,
+        );
+    });
     assert!(!dir.join("world.aside").exists(), "nothing was set aside");
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -1067,13 +1058,9 @@ fn c_abi_a_relaunch_continues_from_the_save_kept_on_disk() {
 fn c_abi_two_distinct_refused_saves_are_both_preserved_aside() {
     let dir = scratch("aside");
     std::fs::create_dir_all(&dir).unwrap();
-    for (round, payload) in [(0, b"junk-a".as_slice()), (1, b"junk-b".as_slice())] {
+    for payload in [b"junk-a", b"junk-b"] {
         std::fs::write(dir.join("world.save"), payload).unwrap();
-        let counters = Counters::new();
-        let handle = mount_kept(b"world", Some(&dir), [64, 64], 1.0, &counters);
-        assert!(until(|| take_record(handle)).is_some(), "round {round}");
-        unsafe { exact_world_close(handle) };
-        assert!(counters.released());
+        with_kept_world(&dir, wait_ready);
         assert!(is_envelope(&std::fs::read(dir.join("world.save")).unwrap()));
     }
     assert_eq!(std::fs::read(dir.join("world.aside")).unwrap(), b"junk-a");
@@ -1088,45 +1075,28 @@ fn c_abi_failed_set_aside_does_not_overwrite_world_save() {
     let dir = scratch("aside-fail");
     std::fs::create_dir_all(dir.join("world.aside")).unwrap();
     std::fs::write(dir.join("world.save"), b"keep-me").unwrap();
-    let counters = Counters::new();
-    let handle = mount_kept(b"world", Some(&dir), [64, 64], 1.0, &counters);
-    assert!(until(|| take_record(handle)).is_some());
-    unsafe { exact_world_close(handle) };
-    assert!(counters.released());
+    with_kept_world(&dir, wait_ready);
     assert_eq!(std::fs::read(dir.join("world.save")).unwrap(), b"keep-me");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Mounting a second handle on a save directory already held by a live handle
-/// refuses without blocking and releases its context cleanly when closed while
-/// the first handle stays open.
 #[test]
 fn c_abi_second_mount_on_locked_directory_refuses_and_releases_cleanly() {
     let dir = scratch("locked");
-    let first_counters = Counters::new();
-    let first = mount_kept(b"world", Some(&dir), [64, 64], 1.0, &first_counters);
-    assert!(!first.is_null());
-    assert!(until(|| take_record(first)).is_some());
+    with_kept_world(&dir, |first| {
+        wait_ready(first);
+        with_kept_world(&dir, |second| {
+            until(|| unsafe { exact_world_ended(second) }.then_some(())).expect("busy mount ends");
+            let reason = take_refusal(second, 512).expect("busy refusal reported");
+            assert!(
+                reason.contains("already locked") && reason.contains("fix:"),
+                "{reason}"
+            );
+        });
 
-    let second_counters = Counters::new();
-    let second = mount_kept(b"world", Some(&dir), [64, 64], 1.0, &second_counters);
-    assert!(!second.is_null());
-    assert!(until(|| unsafe { exact_world_ended(second) }.then_some(())).is_some());
-    let reason = take_refusal(second, 512).expect("busy refusal reported");
-    assert!(
-        reason.contains("already locked") && reason.contains("fix:"),
-        "{reason}"
-    );
-    unsafe { exact_world_close(second) };
-    assert!(
-        second_counters.released(),
-        "second handle released its context while first stayed open"
-    );
-
-    post(first, "still-alive");
-    assert!(record_reaching_c(first, r#"{"presented":true,"taps":0,"messages":1}"#,).is_some());
-    unsafe { exact_world_close(first) };
-    assert!(first_counters.released());
+        post(first, "still-alive");
+        expect_record(first, r#"{"presented":true,"taps":0,"messages":1}"#);
+    });
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
