@@ -4,6 +4,7 @@
 
 use crate::ast::{Attr, EnumMatchArm, Expr, Node, Task, TemplatePart, ViewMatchArm};
 use crate::stack::Stack;
+use std::collections::BTreeSet;
 
 /// The names a node or an expression binds over one list or operand under
 /// it: a `for`'s item and position over its body, a `match`'s `some(x)` or
@@ -569,12 +570,39 @@ impl Expr {
     /// This expression and every one under it, each before its operands
     /// and in source order otherwise.
     pub fn walk(&self) -> impl Iterator<Item = &Expr> {
+        self.at_depth().map(|(e, _, _)| e)
+    }
+
+    /// Each free name and the identifier or call that reads it, in source order.
+    pub(crate) fn free_reads(&self) -> impl Iterator<Item = (&str, &Expr)> {
+        let mut bound = BTreeSet::new();
+        let mut added = Vec::new();
+        self.at_depth().filter_map(move |(e, names, depth)| {
+            // A sibling at the same depth has left the previous operand's scope.
+            while let Some((_, name)) = added.pop_if(|(at, _)| *at >= depth) {
+                bound.remove(name);
+            }
+            for name in names.iter() {
+                if bound.insert(name) {
+                    added.push((depth, name));
+                }
+            }
+            let (Expr::Ident(name, _) | Expr::Call(name, _, _)) = e else {
+                return None;
+            };
+            let name = name.as_str();
+            (!bound.contains(name)).then_some((name, e))
+        })
+    }
+
+    fn at_depth(&self) -> impl Iterator<Item = (&Expr, Binds<'_>, usize)> {
         let mut parents = Stack::<_, EXPR_WALK_INLINE>::new((self, 0));
-        std::iter::once(self).chain(std::iter::from_fn(move || {
+        std::iter::once((self, Binds::NONE, 0)).chain(std::iter::from_fn(move || {
             while let Some((parent, at)) = parents.last_mut() {
-                if let Some((child, _)) = parent.next_operand(at) {
+                if let Some((child, names)) = parent.next_operand(at) {
+                    let depth = parents.len();
                     parents.push((child, 0));
-                    return Some(child);
+                    return Some((child, names, depth));
                 }
                 parents.pop();
             }
