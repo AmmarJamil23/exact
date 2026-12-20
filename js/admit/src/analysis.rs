@@ -419,44 +419,16 @@ pub(crate) fn brace_opens_object_literal(
 /// Whether the token sequence starting at `pos` is a JavaScript assignment or update operator
 /// (`=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `**=`, `<<=`, `>>=`, `&&=`, `||=`, `??=`, `>>>=`, `++`, `--`).
 fn is_assignment_op_at(tokens: &[Tok<'_>], pos: usize) -> bool {
-    let k0 = tokens.get(pos).map(|t| &t.kind);
-    let k1 = tokens.get(pos + 1).map(|t| &t.kind);
-    let k2 = tokens.get(pos + 2).map(|t| &t.kind);
-    let k3 = tokens.get(pos + 3).map(|t| &t.kind);
-    match (k0, k1, k2, k3) {
-        (Some(TokKind::PostfixUpdate), _, _, _) => true,
-        (Some(TokKind::Other('=')), Some(TokKind::Other('=' | '>')), _, _) => false,
-        (Some(TokKind::Other('=')), _, _, _) => true,
-        (
-            Some(TokKind::Other('+' | '-' | '*' | '/' | '%' | '&' | '|' | '^')),
-            Some(TokKind::Other('=')),
-            _,
-            _,
-        ) => true,
-        (Some(TokKind::Other('*')), Some(TokKind::Other('*')), Some(TokKind::Other('=')), _) => {
-            true
+    use TokKind::{Other, PostfixUpdate};
+    let at = |i: usize| tokens.get(pos + i).map(|t| &t.kind);
+    match (at(0), at(1), at(2), at(3)) {
+        (Some(PostfixUpdate), ..) => true,
+        (Some(Other('=')), next, ..) => !matches!(next, Some(Other('=' | '>'))),
+        (Some(Other('+' | '-' | '*' | '/' | '%' | '&' | '|' | '^')), Some(Other('=')), ..) => true,
+        (Some(Other(a)), Some(Other(b)), Some(Other('=')), _) => {
+            a == b && matches!(a, '*' | '<' | '>' | '&' | '|' | '?')
         }
-        (Some(TokKind::Other('<')), Some(TokKind::Other('<')), Some(TokKind::Other('=')), _) => {
-            true
-        }
-        (Some(TokKind::Other('>')), Some(TokKind::Other('>')), Some(TokKind::Other('=')), _) => {
-            true
-        }
-        (Some(TokKind::Other('&')), Some(TokKind::Other('&')), Some(TokKind::Other('=')), _) => {
-            true
-        }
-        (Some(TokKind::Other('|')), Some(TokKind::Other('|')), Some(TokKind::Other('=')), _) => {
-            true
-        }
-        (Some(TokKind::Other('?')), Some(TokKind::Other('?')), Some(TokKind::Other('=')), _) => {
-            true
-        }
-        (
-            Some(TokKind::Other('>')),
-            Some(TokKind::Other('>')),
-            Some(TokKind::Other('>')),
-            Some(TokKind::Other('=')),
-        ) => true,
+        (Some(Other('>')), Some(Other('>')), Some(Other('>')), Some(Other('='))) => true,
         _ => false,
     }
 }
@@ -478,56 +450,27 @@ fn is_inside_destructuring_target(tokens: &[Tok<'_>], start_idx: usize) -> bool 
                 paren_depth -= 1;
             }
             TokKind::LBrace => brace_depth += 1,
-            TokKind::RBrace => {
-                if brace_depth == 0 && paren_depth == 0 {
-                    if is_assignment_op_at(tokens, j + 1)
-                        || matches!(
-                            tokens.get(j + 1).map(|t| &t.kind),
-                            Some(TokKind::Ident(id)) if id == "of" || id == "in"
-                        )
-                    {
-                        return true;
-                    }
-                    if matches!(
-                        tokens.get(j + 1).map(|t| &t.kind),
-                        Some(
-                            TokKind::Other(',')
-                                | TokKind::RBrace
-                                | TokKind::RBracket
-                                | TokKind::RParen
-                        )
-                    ) {
-                        continue;
-                    }
-                    break;
-                }
-                brace_depth = brace_depth.saturating_sub(1);
-            }
             TokKind::LBracket => bracket_depth += 1,
-            TokKind::RBracket => {
-                if bracket_depth == 0 && paren_depth == 0 {
-                    if is_assignment_op_at(tokens, j + 1)
-                        || matches!(
-                            tokens.get(j + 1).map(|t| &t.kind),
-                            Some(TokKind::Ident(id)) if id == "of" || id == "in"
-                        )
-                    {
-                        return true;
-                    }
-                    if matches!(
-                        tokens.get(j + 1).map(|t| &t.kind),
-                        Some(
-                            TokKind::Other(',')
-                                | TokKind::RBrace
-                                | TokKind::RBracket
-                                | TokKind::RParen
-                        )
-                    ) {
-                        continue;
-                    }
-                    break;
+            TokKind::RBrace | TokKind::RBracket => {
+                let depth = if tok.kind == TokKind::RBrace {
+                    &mut brace_depth
+                } else {
+                    &mut bracket_depth
+                };
+                if *depth > 0 || paren_depth > 0 {
+                    *depth = depth.saturating_sub(1);
+                    continue;
                 }
-                bracket_depth = bracket_depth.saturating_sub(1);
+                if is_assignment_op_at(tokens, j + 1) {
+                    return true;
+                }
+                match tokens.get(j + 1).map(|t| &t.kind) {
+                    Some(TokKind::Ident(id)) => return id == "of" || id == "in",
+                    Some(
+                        TokKind::Other(',') | TokKind::RBrace | TokKind::RBracket | TokKind::RParen,
+                    ) => continue,
+                    _ => break,
+                }
             }
             TokKind::Other(';') if brace_depth == 0 && bracket_depth == 0 && paren_depth == 0 => {
                 break;

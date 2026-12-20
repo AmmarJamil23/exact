@@ -207,10 +207,14 @@ fn seeded_ungranted_globals_and_lazy_trap_rewrite() {
     );
 
     // Assignment/update/destructuring LHS targets are refused rather than emitting invalid JS.
+    for op in "= += -= *= /= %= &= |= ^= **= <<= >>= &&= ||= ??= >>>=".split_whitespace() {
+        let src = format!("export function mutate() {{ window {op} 1; }}");
+        assert!(
+            admit_and_rewrite_traps(&src, ModuleOrigin::NodeModules, Default::default()).is_err()
+        );
+    }
     for lhs_fn in [
-        "export function mutate() { window = 1; }",
-        "export function mutate() { window ||= 1; }",
-        "export function mutate() { window ??= 1; }",
+        "export function mutate(x) { [{ a: [window] }] = x; }",
         "export function mutate() { ++window; }",
         "export function mutate() { Math.random = 1; }",
         "export function mutate(x) { ({ window } = x); }",
@@ -764,6 +768,8 @@ fn seeded_array_annotations_leave_runtime_keys_checked() {
 #[test]
 fn seeded_numeric_indices() {
     let proven = [
+        "function f(a, x) { let {i} = x; a[i++] = 1, x.reset && (i = 0); for (let j = i; j < 8; j++) a[j] = 0; }",
+        "function f(a, x) { let i = x; --i; return a[i]; }",
         "function f(a) { let i = 0, j = 0, n = 1; i = j = n; return a[i] + a[j]; }",
         "function origin(map, def) { return map[typeof def.value]; }",
         "function pad(s, dir) { return s[dir === 'right' ? 'padEnd' : 'padStart'](8, '0'); }",
@@ -802,6 +808,15 @@ fn seeded_numeric_indices() {
         "function f(a) { let i = 0; { let i = 'word'; i = 'other'; } return a[i]; }",
     ];
     let unknown = [
+        "async function f(a, x) { let i = x; const p = (async () => { i += (await 0, 1); })(); i++; await p; return a[i]; }",
+        "function f(a, x) { let i = x; function* g() { i += (yield 0, 1); } const it = g(); it.next(); i++; it.next(); return a[i]; }",
+        "function f(a, x) { let i = x; if (x) a[i++] = 1; return a[i]; }",
+        "function f(a, x) { let i = x; x.done ||= a[i++]; return a[i]; }",
+        "function f(a, x) { let i = x; a[i++] = 1; i = x; return a[i]; }",
+        "function f(a, x) { let i = x; a[i]; a[i++] = 1; }",
+        "function f(a, x) { let i = x; a[i++] = 1; ({i} = x); return a[i]; }",
+        "function f(a, x) { let i = x; g(); a[i++] = 1; function g() { i = x; } return a[i]; }",
+        "function f(a, x) { let i = x; g(); a[i++] = 1; function g() { return a[i]; } }",
         "function f(a, key) { return a[key || 1]; }",
         "function f(a, key) { return a[1 && key]; }",
         "function f(a, key) { let i = 0, j = 0, n = 1; n = key; i = j = n; return a[j]; }",

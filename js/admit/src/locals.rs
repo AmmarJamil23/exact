@@ -317,13 +317,17 @@ fn numeric_compound(op: AssignmentOperator) -> bool {
     op.is_bitwise() || (op.is_arithmetic() && op != Addition)
 }
 
-fn preserves_number(parent: AstKind<'_>, known: &mut dyn FnMut(ReferenceId) -> bool) -> bool {
+fn preserves_number(
+    parent: AstKind<'_>,
+    initialized: bool,
+    known: &mut dyn FnMut(ReferenceId) -> bool,
+) -> bool {
     match parent {
         AstKind::UpdateExpression(_) => true,
         AstKind::AssignmentExpression(a) if numeric_compound(a.operator) => true,
         AstKind::AssignmentExpression(a) => {
             matches!(a.left, AssignmentTarget::AssignmentTargetIdentifier(_))
-                && matches!(a.operator, Assign | Addition)
+                && (a.operator == Assign || initialized && a.operator == Addition)
                 && numeric(&a.right, known, 0)
         }
         _ => false,
@@ -348,6 +352,30 @@ fn initialized_until(semantic: &Semantic<'_>, declaration: NodeId) -> Option<u32
         .then(|| block_end(nodes.parent_id(declaration)).unwrap_or(stmt.span.end))
 }
 
+// A direct update or indexed store in the function body always converts
+// the cursor before the next statement. Short-circuiting can skip an operand.
+fn converted_at(semantic: &Semantic<'_>, id: NodeId) -> Option<u32> {
+    use AstKind::*;
+    let mut parents = semantic.nodes().ancestor_kinds(id);
+    if !matches!(parents.next()?, UpdateExpression(_)) {
+        return None;
+    }
+    let mut next = parents.next()?;
+    if let ComputedMemberExpression(m) = next {
+        if !matches!(parents.next()?, AssignmentExpression(a) if a.left.span() == m.span) {
+            return None;
+        }
+        next = parents.next()?;
+    }
+    if matches!(next, SequenceExpression(_)) {
+        next = parents.next()?;
+    }
+    match (next, parents.next()?) {
+        (ExpressionStatement(s), FunctionBody(_)) => Some(s.span.end),
+        _ => None,
+    }
+}
+
 fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
     let nodes = semantic.nodes();
     let scopes = semantic.scoping();
@@ -368,25 +396,35 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
             true
         };
         let initializer = |init| numeric(init, &mut |r| numbers.contains(&r) && record(r), 0);
+        let initialized =
+            decl.id.is_binding_identifier() && decl.init.as_ref().is_some_and(initializer);
         if vars.declare
             || scopes.scope_flags(scope).is_ts_module_block()
-            || !decl.id.is_binding_identifier()
             || !scopes.symbol_redeclarations(symbol).is_empty()
             || (scope == scopes.root_scope_id() && vars.kind != Const)
-            || !decl.init.as_ref().is_some_and(initializer)
             || scopes.get_resolved_references(symbol).any(|r| {
-                r.is_write() && !preserves_number(nodes.parent_kind(r.node_id()), &mut record)
+                r.is_write()
+                    && !preserves_number(nodes.parent_kind(r.node_id()), initialized, &mut record)
             })
         {
             continue;
         }
         let refs = scopes.get_resolved_reference_ids(symbol);
-        if matches!(vars.kind, Let | Const) {
+        if initialized && matches!(vars.kind, Let | Const) {
             numbers.extend(refs);
-        } else if vars.kind.is_var() {
-            let Some(end) = initialized_until(semantic, parent) else {
-                continue;
+        } else {
+            let range = if initialized && vars.kind.is_var() {
+                initialized_until(semantic, parent).map(|end| decl.span.end..end)
+            } else if vars.kind == Let && scopes.scope_flags(scope).is_function() {
+                scopes
+                    .get_resolved_references(symbol)
+                    .filter(|r| r.scope_id() == scope)
+                    .find_map(|r| converted_at(semantic, r.node_id()))
+                    .map(|start| start..u32::MAX)
+            } else {
+                None
             };
+            let Some(range) = range else { continue };
             // A captured function can run before the hoisted initializer.
             for &id in refs {
                 let r = scopes.get_reference(id);
@@ -394,7 +432,7 @@ fn numeric_references(semantic: &Semantic<'_>) -> HashSet<ReferenceId> {
                 let function = scopes
                     .scope_ancestors(r.scope_id())
                     .find(|&s| scopes.scope_flags(s).is_function());
-                if (decl.span.end..end).contains(&pos) && function == Some(scope) {
+                if range.contains(&pos) && function == Some(scope) {
                     numbers.insert(id);
                 }
             }
