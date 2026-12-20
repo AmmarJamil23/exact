@@ -5,6 +5,7 @@ import { appendFileSync, readFileSync, readdirSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { captureCommand, captureFrames, checkContact, id, identify, save, sim, stamp, within } from './capture.mjs';
 import { marks } from './prior-visits.mjs';
+import { meterFor } from './meter.mjs';
 import { supply } from './timetable.mjs';
 const host = process.env.EXACT + '/host/apple';
 const { readTree, tapPoint } = await import(host + '/elements.mjs');
@@ -39,8 +40,10 @@ export async function visit(phone, trial, dir, point, series) {
   async function lookup(state, select) {
     for (const deadline = Date.now() + (count === 80 ? 160_000 : 60_000); ; await sleep(140)) {
       const start = stamp();
+      // Keep the time of a slow tree read at rest. Don't retry a spent connection.
+      try { last = await readTree(req => touches.ask(req, 60_000)); }
+      catch (e) { log({ lookup: state, start, treeError: String(e) }); throw e; }
       try {
-        last = await readTree(req => touches.ask(req));
         const result = select(last);
         log({ lookup: state, start, found: true, result });
         return result;
@@ -66,15 +69,16 @@ export async function visit(phone, trial, dir, point, series) {
   try {
     save(dir + '/trial.json', { ...trial, series, link, url, point });
     const trace = dir + '/trace.jsonl';
+    const meter = meterFor(mode, tmp, dir);
     const extra = mode === 'feel'
-      ? Object.fromEntries(Object.entries(recorderEnv(trace, { hold: 25 })).map(([k, v]) => ['SIMCTL_CHILD_' + k, v]))
-      : {};
+      ? Object.fromEntries(Object.entries({ ...recorderEnv(trace, { hold: 25, sample: 0 }), FEEL_STACKS: '0' }).map(([k, v]) => ['SIMCTL_CHILD_' + k, v]))
+      : meter?.env ?? {};
     const start = stamp();
     const launch = await sim(['launch', udid, id], extra);
     const pid = Number(launch.match(/: (\d+)$/)?.[1]);
     identity = await identify(pid, binary);
     assert(Number(identity.born) * 1000 >= start.wall);
-    log({ launch, start, identity, probed: mode === 'feel' });
+    log({ launch, start, identity, probed: meter?.name ?? (mode === 'feel') });
     const { displays } = await touches.ask({ op: 'screen' });
     assert.equal(displays.length, 1);
     display = displays[0];
@@ -84,6 +88,7 @@ export async function visit(phone, trial, dir, point, series) {
     await shot('station');
     if (['film', 'sample'].includes(mode)) stop = await captureCommand({ mode, pid, udid, dir, log });
     if (mode === 'frames') stop = captureFrames(shot);
+    if (meter) stop = await meter.start(identity, udid, log);
     assert.equal(feed.issued(), 0, 'a fetch ran before the push');
     const push = await contact('push', center(target));
     let ticket;
@@ -97,8 +102,8 @@ export async function visit(phone, trial, dir, point, series) {
     }
     const response = await within(feed.first, 35_000, 'the first reply');
     assert.equal(response.count, count);
-    // Capture the next two seconds without asking the app for its tree.
-    await sleep(2000);
+    // Bound the measured window without asking the app for its tree.
+    await sleep(count === 80 ? 6000 : 3000);
     log({ endOfTiming: true });
     if (stop && mode !== 'film') { const finish = stop; stop = undefined; await finish(); }
 

@@ -11,13 +11,11 @@ export function plan() {
   return [
     { ...table, count: 1, days: 'week', offset: null },
     table,
-    { ...table, mode: 'frames' },
-    { ...table, mode: 'frames', when: 'empty', delay: 4000, offset: 1400 },
-    { ...table, mode: 'frames', delay: 4000 },
-    { ...table, mode: 'feel' },
-    { ...table, mode: 'tree', offset: null },
-    { ...table, mode: 'film' },
-    { ...table, mode: 'sample' },
+    { ...table, mode: 'display' },
+    { ...table, mode: 'display', count: 5 },
+    { ...table, mode: 'display', count: 80 },
+    { ...table, mode: 'display', kind: 'boxes' },
+    { ...table, mode: 'profile' },
   ];
 }
 
@@ -35,15 +33,23 @@ async function experiment(udid, out) {
     const binary = realpathSync(join(app, executable));
     assert.equal(binary, join(app, 'First Visit'));
     const { openTouches } = await import(process.env.TRAIN_TOUCH_DRIVER);
-    const start = stamp();
-    const touches = await openTouches({ udid, appId: id });
-    try {
-      save(out + '/setup.json', { start, end: stamp(), binary, data });
-      // Startup may already have opened the station. Give every push a new process.
+    let touches;
+    async function close() {
+      if (!touches) return;
+      const current = touches;
+      touches = null;
+      try { await current.end(); } finally { await current.close(); }
+    }
+    async function connect(dir) {
+      const start = stamp();
+      touches = await openTouches({ udid, appId: id });
+      save(dir + '/setup.json', { start, end: stamp(), binary, data, runner: touches.pid });
       const launch = await sim(['launch', udid, id]);
       const pid = Number(launch.match(/: (\d+)$/)?.[1]);
-      save(out + '/before-trials.json', await identify(pid, binary));
+      save(dir + '/reset.json', await identify(pid, binary));
       await sim(['terminate', udid, id]);
+    }
+    try {
       const used = new Set(), errors = {};
       let point = null;
       for (const [i, trial] of trials.entries()) {
@@ -53,17 +59,19 @@ async function experiment(udid, out) {
         do { series = randomBytes(2).toString('hex').toUpperCase(); } while (used.has(series));
         used.add(series);
         console.log('Visit', i, JSON.stringify({ series, ...trial }));
+        if (!touches) await connect(dir);
         try { point = await visit({ udid, touches, binary, tmp: data + '/tmp' }, trial, dir, point, series); }
         catch (e) {
           errors[i] = e.stack ?? String(e);
           console.error(i, e);
+          await close();
           if (!point) break;
         }
       }
       save(out + '/errors.json', errors);
       assert.deepEqual(errors, {});
     } finally {
-      try { await touches.end(); } finally { await touches.close(); }
+      await close();
     }
   } finally {
     try { verify('after'); } finally { await sim(['uninstall', udid, id]); }
