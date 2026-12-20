@@ -343,6 +343,15 @@ pub(crate) fn stop_ends(held: bool, refused: bool) -> bool {
     held || refused
 }
 
+// A window can open without focus and receive no focus loss. Queue that
+// state before the controller can send its first sample.
+fn window_wake(events: &Arc<Sender<Event>>, background: bool) -> Wake {
+    if background {
+        events.send(Event::Focus(false)).unwrap();
+    }
+    Wake::new(events)
+}
+
 /// Opens the game's window.
 fn create<G: Game>(
     el: &ActiveEventLoop,
@@ -493,7 +502,8 @@ impl<E: Executor, G: Game<Args: Send>> App<E, G> {
             });
             drop(tell.send_event(note))
         };
-        let wake = Some(Wake::new(&events));
+        let background = options.start.gamepads.is_some() && !window.has_focus();
+        let wake = Some(window_wake(&events, background));
         let surface_wake = self.overlay.is_some().then(|| {
             let proxy = self.proxy.clone();
             let notify: Box<dyn Fn() + Send + 'static> =
@@ -790,30 +800,13 @@ pub(crate) fn main_with_overlay<E: Executor, G: Game<Args: Send>>(
 pub(crate) mod both;
 
 #[cfg(test)]
+mod lifecycle_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{period_from_millihertz, MonitorState};
     use std::cell::{Cell, RefCell};
     use std::time::Duration;
-
-    #[test]
-    fn destruction_closes_the_world_and_a_late_renewal_makes_no_surface() {
-        use super::{shared, window_close, Event, Note, On, Side};
-        let surfaces = shared();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut side = Side::new(tx, None, surfaces.clone(), ());
-        assert_eq!(window_close(&On::RedrawRequested, Some(&mut side)), None);
-        assert!(side.surface_note(Note::Renew, |_| Ok(1)).is_none());
-        assert_eq!(surfaces.lock().unwrap().made.take(), Some(Ok(1)));
-        assert_eq!(rx.try_recv(), Ok(Event::Redraw));
-
-        assert_eq!(window_close(&On::Destroyed, Some(&mut side)), Some(false));
-        assert_eq!(rx.try_recv(), Ok(Event::Close));
-        assert!(side
-            .surface_note(Note::Renew, |_| panic!("made a surface after close"))
-            .is_none());
-        assert!(surfaces.lock().unwrap().made.is_none());
-        assert!(rx.try_recv().is_err());
-    }
 
     fn accepts_refresh(convert: impl Fn(Option<u32>) -> Option<Duration>) {
         assert_eq!(convert(None), None);
