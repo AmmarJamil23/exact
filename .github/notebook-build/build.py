@@ -113,6 +113,15 @@ def measure(product, out):
     assert binary == bundle / info["CFBundleExecutable"]
     assert info["CFBundleIdentifier"] == product["identifier"]
     assert product["executable_bytes"] == binary.stat().st_size
+    plan = out / "collection.plan"
+    if plan.is_file():
+        assert plan.read_bytes() == (bundle / "origin.plan").read_bytes()
+    with (out / "signature.log").open("xb") as log:
+        sp.run(["codesign", "--verify", "--strict", "--verbose=2", bundle], stdout=log, stderr=log, check=True)
+    assert sp.check_output(["xcrun", "lipo", "-archs", binary]).strip() == b"arm64"
+    platform = sp.check_output(["xcrun", "vtool", "-show-build", binary])
+    (out / "platform.txt").write_bytes(platform)
+    assert [line.split() for line in platform.splitlines() if line.split()[:1] == [b"platform"]] == [[b"platform", b"IOSSIMULATOR"]]
     with (out / "segments.txt").open("w") as log:
         sp.run(["xcrun", "size", "-m", binary.name], cwd=bundle, stdout=log, check=True)
     write(out / "bundle.json", {str(p.relative_to(bundle)): sha(p)
@@ -124,10 +133,9 @@ def measure(product, out):
 
 
 def pairs(suite, arm):
-    if arm in ("peer", "selected"):
+    if arm == "selected":
         for key in ("key", "title"):
             yield suite, key, "plan-only"
-    if arm == "selected":
         yield suite, "defaults", "release"
     yield suite, "plain", "release"
     if suite == "local":
@@ -178,19 +186,8 @@ def main(suite, arm):
                 with (out / "build.log").open("w") as log:
                     if app != "hello":
                         plan = invoke(log, "plan", out / "plan-result.json")
-                        if mode == "plan-only" and arm == "peer":
-                            reason = plan.get("refusal", {})
-                            want = ("types", "type-write-add-key") if case == "key" else (
-                                "lower", "lower-collection-plan")
-                            assert (reason.get("pass"), reason.get("id")) == want, plan
-                            assert Path(reason["file"]).resolve() == path
-                            line = body.splitlines()[reason["line"]-1]
-                            assert reason["first"] < reason["end"] <= len(line) + 1
-                            if case == "title":
-                                assert reason["message"] == 'UnadmittedTable { id: 64, table: "field_defaults" }'
-                        else:
-                            assert plan.get("bytes", 0) > 0, plan
-                            assert plan["bytes"] == (out / "collection.plan").stat().st_size
+                        assert plan.get("bytes", 0) > 0, plan
+                        assert plan["bytes"] == (out / "collection.plan").stat().st_size
                     if mode == "plan-only":
                         continue
                     reply = invoke(log, mode, receipt)

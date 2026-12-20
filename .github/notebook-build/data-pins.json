@@ -1,18 +1,14 @@
 {
   "main": [
-    "5e712c4fd6ce2c32e5fa7b9981c59532a8ac39fb",
-    "d68ede2d5a58e80c1618d5d3e74d5eb4932d1b5a"
+    "ddebe9cf638356db510d617293aa036adf70ffd3",
+    "74593be7a5b9d2973cb0b1c89a092319d0d85f7b"
   ],
   "builder": [
-    "3d5497d077b9dae7b65bd97f131151bf77737090",
-    "62e290d064d938eedba5384c7d21318e9226fde7"
-  ],
-  "peer": [
-    "23968914a18bc700f67c724c5a3f9b5be0db2c37",
-    "de6e4953bf4311f6d0fbf797a4834ca13e6b9512"
+    "6706d9aaa8afcc6d24ff104a6f342dd07bcbeece",
+    "82bae161b6d9a6db7be37a9cc44da50bbb3603b8"
   ],
   "selected": [
-    "a937ace8606c115f006c40735dca28541a7f991b",
-    "2d1d9f7e87d9942def54b9de41bdf8c798defa8d"
+    "7dfa20c2bcf87484f8e04f86d71ef2610ecbae1c",
+    "c6396a5e7ee368eb1b63bc7e133b3125800cd173"
   ]
 }

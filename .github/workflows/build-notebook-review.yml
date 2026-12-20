@@ -1,5 +1,5 @@
 # Release builds for #3712. Do not merge this recipe.
-name: Sign the Notebooks with defaulted fields
+name: Sign Notes for the reopen test
 on:
   push:
     branches: [review/field-readers-check]
@@ -82,21 +82,6 @@ jobs:
           name: ${{ matrix.app }}-notes-builder
           path: |
             ${{ runner.temp }}/results/builder
-            ${{ runner.temp }}/results/machine.txt
-            ${{ runner.temp }}/results/recipe.txt
-          retention-days: 5
-          if-no-files-found: error
-      - name: Build against peer
-        id: peer
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: python3 "$RUNNER_TEMP/recipe/build.py" "${{ matrix.app }}" peer
-      - name: Keep peer apps and receipts
-        if: ${{ !cancelled() && steps.peer.outcome != 'skipped' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ${{ matrix.app }}-notes-peer
-          path: |
-            ${{ runner.temp }}/results/peer
             ${{ runner.temp }}/results/machine.txt
             ${{ runner.temp }}/results/recipe.txt
           retention-days: 5
