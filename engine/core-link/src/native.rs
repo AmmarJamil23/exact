@@ -297,6 +297,9 @@ pub fn admit_ios(plan: &Plan, with_images: bool) -> Result<Admission, String> {
 pub fn admit_ios_account(plan: &Plan) -> Result<Admission, String> {
     let mut links = DYNAMIC_LITERAL_COLOURS;
     links.data = Some(&super::development::ACCOUNT_SOURCES);
+    if super::plan_uses_images(plan) {
+        links.property_mask |= exact_core_plan::IMAGES;
+    }
     admit_uikit(plan, links)
 }
 
@@ -367,7 +370,7 @@ pub struct AndroidStyleRefusal {
     pub sites: BTreeSet<exact_core_plan::AdmissionSite>,
 }
 
-/// The canvas receives final translations and opacity, and the width and colour of each edge.
+/// The canvas receives final translations, rotations and opacity, and the width and colour of each edge.
 pub fn android_style_refusals(p: &Plan) -> impl Iterator<Item = AndroidStyleRefusal> {
     use exact_core_plan::{binding_closed_values, presentation::transition_text, AdmissionSite};
     use exact_kernel_style::StyleId;
@@ -390,7 +393,7 @@ pub fn android_style_refusals(p: &Plan) -> impl Iterator<Item = AndroidStyleRefu
         if b.id == StyleId::Transition as u16 {
             let known = binding_closed_values(p, &b, |value| {
                 let rows = Transitions::parse(transition_text(&value)?).ok()?;
-                for property in [Property::Translate, Property::Opacity] {
+                for property in [Property::Translate, Property::Opacity, Property::Rotate] {
                     if rows.matching(property).is_some_and(|row| row.starts()) {
                         gaps.entry(Gap::Transition(property))
                             .or_default()
@@ -463,7 +466,7 @@ pub(super) fn require_presenters(p: &Plan, target: Option<NativeTarget>) -> Resu
         }
     }
     if !presents_gradients_and_rotation && p.bindings.iter().any(|b| rotates(&b)) {
-        return Err("Select the native UIKit transform presenter, use a literal z rotation on AppKit or an Android canvas leaf, or remove `rotate`.".into());
+        return Err("Select the native UIKit transform presenter, use a z rotation on AppKit or an Android canvas leaf, or remove `rotate`.".into());
     }
     if scene.is_none() && host != Some(AdmissionHost::UIKit) {
         if super::plan_uses_refresh(p) {

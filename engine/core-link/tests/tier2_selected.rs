@@ -49,9 +49,24 @@ fn emit_tier2_selects_per_plan_solver_driver_and_shared_predicate_matches() {
         .args([
             "--has-images",
             "--tier2-text",
+            "--has-markdown",
             "--has-video",
             "--has-list-placement",
         ])
+        .arg(&path)
+        .output()
+        .unwrap();
+    let reader = contract::compile(
+        r#"component App:
+  state plain = true
+  view:
+    text "Water **level**" markup=(plain ? "none" : "markdown")
+"#,
+    )
+    .unwrap();
+    std::fs::write(&path, reader.encode()).unwrap();
+    let markup = std::process::Command::new(env!("CARGO_BIN_EXE_exact-core-link"))
+        .args(["--tier2-text", "--has-markdown"])
         .arg(&path)
         .output()
         .unwrap();
@@ -69,7 +84,9 @@ fn emit_tier2_selects_per_plan_solver_driver_and_shared_predicate_matches() {
     assert!(placement.status.success(), "{placement:?}");
     assert_eq!(placement.stdout, b"1\n");
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(result.stdout, b"0 1 0 0\n");
+    assert_eq!(result.stdout, b"0 1 0 0 0\n");
+    assert!(markup.status.success(), "{markup:?}");
+    assert_eq!(markup.stdout, b"0 1\n");
     assert!(String::from_utf8(result.stderr)
         .unwrap()
         .contains("balance"));
@@ -1278,4 +1295,32 @@ component App
             "{bad}"
         );
     }
+}
+
+#[path = "../../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
+#[test]
+fn custom_font_stacks_write_escaped_names_and_faces_into_one_buffer() {
+    use exact_plan::builder::{Face, PlanBuilder};
+    use exact_plan::StackMemberKind::{Family, Serif};
+
+    let mut b = PlanBuilder::new(0, 0);
+    let face = Face {
+        source: "assets/b.ttf",
+        weight: [300, 700],
+        stretch: [1000, 1000],
+        italic: true,
+    };
+    let family = b.font_family("A\"B", &[face]);
+    b.font_stack(&[(Family, Some(family)), (Serif, None)]);
+    b.font_stack(&[(Family, Some(family))]);
+    let plan = b.finish().unwrap();
+    let (bytes, count, _, _) =
+        allocations::measure(|| exact_core_link::serialize_custom_font_stacks(&plan).unwrap());
+    assert_eq!(
+        bytes,
+        br#"{"stacks":{"8":["A\"B","serif"],"9":["A\"B"]},"faces":{"A\"B":[{"source":"assets/b.ttf","weight":300,"weightMax":700,"italic":true}]}}"#
+    );
+    assert_eq!(count, 1);
 }

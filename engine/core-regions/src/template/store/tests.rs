@@ -1,6 +1,7 @@
 use super::*;
 use crate::template::Template;
 use exact_core::{layout_seam::LayoutKind, scene_delta::Field};
+use exact_core_eval::run;
 use exact_plan::{builder::PlanBuilder, ArmsId, BindingKind, BindingsRow};
 
 fn conditional() -> (PlanBuilder, [ArmsId; 2]) {
@@ -301,7 +302,7 @@ fn direct_ops_match_evaluator_values_return_offsets_and_traps() {
     for code in cases {
         let steps = exact_core_eval::lower(p.code(code)).unwrap();
         let id = arena.intern(&p, code).unwrap();
-        assert!(matches!(arena.entry(id), Some(ExecBody::Direct(_))));
+        assert!(matches!(arena.entry(id), Some(ExecBody::Direct(..))));
         let body = arena.exec(id, code);
         assert_eq!(body.return_pc(), steps.last().unwrap().pc);
         assert_eq!(body.run(&p, &mut scope), run(&steps, &p, &mut scope));
@@ -321,7 +322,7 @@ fn direct_ops_match_evaluator_values_return_offsets_and_traps() {
 
     // Nested depth check on owned local slot refuses when region cut is absent.
     let local_id = arena.intern(&p, local_slot_code).unwrap();
-    let ExecBody::Direct(op) = arena.exec(local_id, local_slot_code) else {
+    let ExecBody::Direct(op, None) = arena.exec(local_id, local_slot_code) else {
         panic!("expected direct op");
     };
     assert_eq!(
@@ -357,4 +358,151 @@ fn handler_ancestors_cross_a_local_owner_but_skip_the_other_arm() {
     assert!(forest.scoped(inner[0].0 as usize));
     assert!(forest.scoped(outer[0].0 as usize));
     assert!(!forest.scoped(outer[1].0 as usize));
+}
+
+#[test]
+fn step_arena_hash_deduplicates_identical_spans_and_separates_distinct_programs() {
+    let (mut b, _) = conditional();
+    let ty = b.primitive(exact_plan::TypeKind::Number);
+    let zero = b.constant(&Value::Number(0.0));
+    let slot = b.slot("s", ty, zero);
+    let mut item_asm = exact_plan::asm::Asm::new();
+    item_asm.load_item(0);
+    let item_a = b.code(item_asm);
+    let mut slot_asm = exact_plan::asm::Asm::new();
+    slot_asm.load_slot(slot);
+    let slot_code = b.code(slot_asm);
+    let mut add_asm = exact_plan::asm::Asm::new();
+    add_asm.number(1.0).number(2.0).simple(Opcode::Add);
+    let add_code = b.code(add_asm);
+
+    // The builder interns equal bodies. Append a second copy at a distinct offset.
+    let mut p = b.finish().unwrap();
+    let item_b = Code {
+        offset: p.code_len() as u32,
+        len: item_a.len,
+    };
+    let start = item_a.offset as usize;
+    p.code_mut()
+        .extend_from_within(start..start + item_a.len as usize);
+    let mut arena = StepArena::new(exact_core_eval::lower);
+    let id_a = arena.intern(&p, item_a).unwrap();
+    let id_b = arena.intern(&p, item_b).unwrap();
+    let id_slot = arena.intern(&p, slot_code).unwrap();
+    let id_add = arena.intern(&p, add_code).unwrap();
+    assert_eq!(
+        id_a, id_b,
+        "identical bytecode spans deduplicate by content hash"
+    );
+    assert_ne!(id_a, id_slot);
+    assert_ne!(id_a, id_add);
+    assert_eq!(arena.intern(&p, item_a).unwrap(), id_a);
+    assert_eq!(arena.intern(&p, zero).unwrap(), LITERAL_BODY);
+}
+
+#[test]
+fn direct_field_and_resource_ops_match_evaluator_without_growing_exec_body() {
+    use exact_core_eval::ResourcePart;
+    assert!(core::mem::size_of::<DirectOp>() <= 8);
+    assert!(core::mem::size_of::<ExecBody>() <= 24);
+
+    struct ResourceScope {
+        record: Value,
+    }
+    impl Scope for ResourceScope {
+        fn slot(&mut self, _: SlotsId, _: usize) -> Result<Value, Trap> {
+            Ok(self.record.clone())
+        }
+        fn derive(&mut self, _: u32, _: usize) -> Result<Value, Trap> {
+            Ok(self.record.clone())
+        }
+        fn resource(&mut self, index: u32, part: ResourcePart, _: usize) -> Result<Value, Trap> {
+            assert_eq!(index, 0);
+            Ok(match part {
+                ResourcePart::Value => self.record.clone(),
+                status => Value::Number(status as u8 as f64),
+            })
+        }
+        fn executable(&self, _: u32) -> Option<Rc<[Step]>> {
+            None
+        }
+        fn cut(&self, _: Option<u32>) -> Option<u16> {
+            None
+        }
+    }
+
+    let (mut b, _) = conditional();
+    let num = b.primitive(exact_plan::TypeKind::Number);
+    let zero = b.constant(&Value::Number(0.0));
+    let slot = b.slot("rec", num, zero);
+    let derive = b.derive("drec", num, zero);
+    let res = b.resource("items", "api", &[], num, None);
+    let mut emit = |f: &dyn Fn(&mut exact_plan::asm::Asm)| {
+        let mut a = exact_plan::asm::Asm::new();
+        f(&mut a);
+        b.code(a)
+    };
+    let cases = [
+        emit(&|a| {
+            a.load_slot(slot).field(1);
+        }),
+        emit(&|a| {
+            a.load_slot(slot).field(9);
+        }),
+        emit(&|a| {
+            a.load_derive(derive).field(0);
+        }),
+        emit(&|a| {
+            a.load_resource(res);
+        }),
+        emit(&|a| {
+            a.load_resource(res).field(1);
+        }),
+        emit(&|a| {
+            a.pending_resource(res);
+        }),
+        emit(&|a| {
+            a.failed_resource(res);
+        }),
+        emit(&|a| {
+            a.current_resource(res);
+        }),
+        emit(&|a| {
+            a.op(Opcode::HasMoreResource, &[exact_plan::asm::Arg::Idx(res.0)]);
+        }),
+        emit(&|a| {
+            a.op(Opcode::CappedResource, &[exact_plan::asm::Arg::Idx(res.0)]);
+        }),
+        emit(&|a| {
+            a.op(
+                Opcode::PendingMoreResource,
+                &[exact_plan::asm::Arg::Idx(res.0)],
+            );
+        }),
+        emit(&|a| {
+            a.op(
+                Opcode::FailedMoreResource,
+                &[exact_plan::asm::Arg::Idx(res.0)],
+            );
+        }),
+    ];
+    let p = b.finish().unwrap();
+    let mut arena = StepArena::new(exact_core_eval::lower);
+    let mut scope = ResourceScope {
+        record: Value::record(vec![Value::Number(7.0), Value::str("ok")]),
+    };
+    for code in cases {
+        let steps = exact_core_eval::lower(p.code(code)).unwrap();
+        let id = arena.intern(&p, code).unwrap();
+        assert!(matches!(arena.entry(id), Some(ExecBody::Direct(..))));
+        let body = arena.exec(id, code);
+        assert_eq!(body.return_pc(), steps.last().unwrap().pc);
+        assert_eq!(body.run(&p, &mut scope), run(&steps, &p, &mut scope));
+    }
+    scope.record = Value::Number(1.0);
+    for &code in &[cases[0], cases[2], cases[4]] {
+        let steps = exact_core_eval::lower(p.code(code)).unwrap();
+        let body = arena.program(&p, code).unwrap();
+        assert_eq!(body.run(&p, &mut scope), run(&steps, &p, &mut scope));
+    }
 }

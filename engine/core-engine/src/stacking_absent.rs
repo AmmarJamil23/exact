@@ -33,7 +33,11 @@ impl Inputs {
 }
 
 impl Stacking {
-    pub fn visit(&mut self, _: u32, _: Inputs) {}
+    pub fn with_capacity(_: usize) -> Self {
+        Self
+    }
+
+    pub fn visit(&mut self, _: Inputs) {}
 
     pub fn publish(self, _: &mut Tables, _: &Reader<'_>) {}
 }

@@ -33,6 +33,38 @@ impl<
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
+    /// A secondary press never activates the control's primary action.
+    /// Keyboard requests require a visible part of the focused control.
+    pub fn context_menu(&mut self, at: Option<(f32, f32)>) -> Result<(), String> {
+        self.pressed = None;
+        let target = match at {
+            Some((x, y)) => self.hit(x, y),
+            None => self.focus.filter(|&id| {
+                self.presented
+                    .iter()
+                    .flat_map(|frame| &frame.controls)
+                    .any(|c| c.node == id && !c.rect.intersect(c.clip).is_empty())
+            }),
+        };
+        #[cfg(feature = "shortcut-menu")]
+        let opener = {
+            self.shortcut = None;
+            self.prevented = false;
+            target.and_then(|n| self.shortcut_owner(n))
+        };
+        if let Some(node) = target.filter(|&n| self.enabled(n) && !self.inert(n)) {
+            self.engine.terminal_context_menu(node)?;
+            self.settle()?;
+            #[cfg(feature = "shortcut-menu")]
+            if !self.prevented {
+                self.shortcut = opener
+                    .and_then(|owner| self.read_shortcut(owner))
+                    .map(std::sync::Arc::new);
+            }
+        }
+        Ok(())
+    }
+
     /// The pointer's button went down at a point of the frame presented. The focus moves
     /// to the control there, and is shown only on a field; a press on no control takes the
     /// focus from where it was.
@@ -72,8 +104,7 @@ where
         more: impl Iterator<Item = f32>,
     ) -> Result<(), String> {
         if let Some((node, single)) = self.scroll_target((x, y), dy) {
-            if let Some((_, port, content)) = self.port(node) {
-                let most = (content - port).max(0.);
+            if let Some((_, most)) = self.port(node) {
                 let mut next = self.offset(node);
                 for delta in std::iter::once(dy).chain(more) {
                     let before = next;
@@ -82,7 +113,7 @@ where
                         break;
                     }
                 }
-                self.scroll_to(node, next, port, content);
+                self.scroll_to(node, next, most);
             }
         }
         self.settle()

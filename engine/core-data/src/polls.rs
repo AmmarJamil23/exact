@@ -2,9 +2,7 @@
 //! `send = false`, and `"poll"` in their substitute JSON). Allocated only for plans that
 //! declare a live module, so products without modules pay zero bytes.
 use super::{zero, Due, Plan, TypeKind, TypesId, Value};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::vec::Vec;
 
 pub struct Entry {
     pub resource: usize,
@@ -75,24 +73,19 @@ fn build_value(
     if record.kind != TypeKind::Record {
         return None;
     }
-    let fields = record
-        .fields
-        .iter()
-        .map(|index| {
-            let field = plan.field(index);
-            let value = match plan.str(field.name) {
-                "timestamp" => Value::Number(timestamp),
-                "marker" => Value::Number(marker.unwrap_or(0.)),
-                "sequence" => Value::Number(seq as f64),
-                "dropped" => Value::Number(0.),
-                "interrupted" => Value::Bool(false),
-                "samples" => Value::list(Vec::new()),
-                _ => zero(plan, field.ty)?,
-            };
-            value.conforms(plan, field.ty).then_some(value)
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(Value::record(fields))
+    crate::viewport::collect_record::<16>(record.fields, |index| {
+        let field = plan.field(index);
+        let value = match plan.str(field.name) {
+            "timestamp" => Value::Number(timestamp),
+            "marker" => Value::Number(marker.unwrap_or(0.)),
+            "sequence" => Value::Number(seq as f64),
+            "dropped" => Value::Number(0.),
+            "interrupted" => Value::Bool(false),
+            "samples" => Value::list(Vec::new()),
+            _ => zero(plan, field.ty)?,
+        };
+        value.conforms(plan, field.ty).then_some(value)
+    })
 }
 
 #[cfg(not(exact_core_no_std))]

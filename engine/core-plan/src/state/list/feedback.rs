@@ -278,6 +278,62 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         self.seek_row(list_id, key, block, outer, 0., false)
     }
 
+    /// The indexed top and height include estimates for unmeasured rows.
+    /// Querying a distant key leaves the mounted window untouched.
+    pub fn window_row(
+        &self,
+        list_id: &str,
+        key: &Value,
+        outer: Option<&Value>,
+    ) -> Option<(SlotId, f64, f64)> {
+        let (slot, pos) = self.locate_row(list_id, key, outer)?;
+        let list = self.list(slot)?;
+        let index = list.index.borrow();
+        let inset = self.core.scroll_port(slot)?.padding[0];
+        Some((
+            slot,
+            index.prefix(pos)? + f64::from(inset),
+            index.height(pos)?,
+        ))
+    }
+
+    fn locate_row(
+        &self,
+        list_id: &str,
+        key: &Value,
+        outer: Option<&Value>,
+    ) -> Option<(SlotId, usize)> {
+        use exact_core::scene_delta::StringProperty;
+        use exact_core_regions::key_identity;
+        let windows = self.window_reader()?;
+        let ident = key_identity(key)?;
+        let owner = match outer {
+            Some(value) => Some(key_identity(value)?),
+            None => None,
+        };
+        let reader = self.core.reader();
+        let resolve_slot = |slot| {
+            let name = reader.get(slot)?.properties.string(StringProperty::Id)?;
+            if !name.with_str(|name| name == list_id) {
+                return None;
+            }
+            let (list, _) = windows.get(slot)?;
+            if let Some(key) = &owner {
+                let enclosing = exact_core_regions::template::occurrences(&list.site.node)
+                    .filter(|s| s.starts_with("n:") || s.starts_with("s:") || s.starts_with("b:"))
+                    .last();
+                if enclosing != Some(key.as_str()) {
+                    return None;
+                }
+            }
+            Some((slot, list.index.borrow().position(&ident)?))
+        };
+        match windows {
+            WindowReader::Single(parent, ..) => resolve_slot(parent),
+            WindowReader::Forest(windows) => windows.slots().find_map(resolve_slot),
+        }
+    }
+
     fn seek_row(
         &mut self,
         list_id: &str,
@@ -287,40 +343,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         offset: f64,
         force: bool,
     ) -> Result<Option<SlotId>, ActionError> {
-        use exact_core::scene_delta::StringProperty;
-        use exact_core_regions::key_identity;
-        let resolve = || {
-            let windows = self.window_reader()?;
-            let ident = key_identity(key)?;
-            let owner = match outer {
-                Some(value) => Some(key_identity(value)?),
-                None => None,
-            };
-            let reader = self.core.reader();
-            let resolve_slot = |slot| {
-                let name = reader.get(slot)?.properties.string(StringProperty::Id)?;
-                if !name.with_str(|name| name == list_id) {
-                    return None;
-                }
-                let (list, _) = windows.get(slot)?;
-                if let Some(key) = &owner {
-                    let enclosing = exact_core_regions::template::occurrences(&list.site.node)
-                        .filter(|s| {
-                            s.starts_with("n:") || s.starts_with("s:") || s.starts_with("b:")
-                        })
-                        .last();
-                    if enclosing != Some(key.as_str()) {
-                        return None;
-                    }
-                }
-                Some((slot, list.index.borrow().position(&ident)?))
-            };
-            match windows {
-                WindowReader::Single(parent, ..) => resolve_slot(parent),
-                WindowReader::Forest(windows) => windows.slots().find_map(resolve_slot),
-            }
-        };
-        let Some((slot, pos)) = resolve() else {
+        let Some((slot, pos)) = self.locate_row(list_id, key, outer) else {
             return Ok(None);
         };
         let canvas = cfg!(exact_android_canvas) && !force;
@@ -347,34 +370,32 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             };
             Some(target.clamp(0., max_offset))
         };
-        let Some(target_offset) = target(self) else {
-            return Ok(None);
-        };
-        // A directed reveal supersedes passive follow and anchors for its turn.
-        if let Some((list, _)) = self.window_mut(slot) {
-            list.placement.reveal(!force && block == "nearest");
-        }
-        let mounted = |session: &Self| {
-            session
-                .list(slot)?
-                .mounted
+        let mounted = |list: &List| {
+            list.mounted
                 .iter()
                 .find(|m| m.child == Child::Row(pos))?
                 .slot
         };
-        // The clip may have moved within a quiet interval. Let the presenter
-        // align an existing row using the actual, possibly unreported position.
-        if !force && (!canvas || self.unmeasured_window_offset(slot).is_none()) {
-            if let Some(row) = mounted(self) {
-                return Ok(Some(row));
+        let prepared = !force && self.unmeasured_window_offset(slot).is_none();
+        let (Some(target_offset), Some((list, _))) = (target(self), self.window_mut(slot)) else {
+            return Ok(None);
+        };
+        list.placement.reveal(!force && block == "nearest");
+        // The presenter aligns the laid-out wrapper. If rows above it still
+        // carry estimates, its report would count their height changes again.
+        if prepared && !list.remeasure {
+            if let (Some(row), Some(first)) = (mounted(list), list.mounted_row_indices().next()) {
+                if list.index.borrow().range_measured(first..pos + 1) {
+                    return Ok(Some(row));
+                }
             }
         }
-        if canvas || self.hostless_lists() {
+        if !force || self.hostless_lists() {
             self.settle_window(slot, target)?;
         } else {
             self.report_window(slot, target_offset)?;
         }
-        Ok(mounted(self))
+        Ok(self.list(slot).and_then(mounted))
     }
 
     pub fn hostless_lists(&self) -> bool {
@@ -387,8 +408,8 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .is_some_and(|r| r.hostless_lists)
     }
 
-    /// A mounted row can replace an estimate and move the target. On Android
-    /// the canvas aligns the measured wrapper and reports the actual offset.
+    /// A mounted row can replace an estimate and move the target. A native
+    /// presenter aligns the measured wrapper and reports the actual offset.
     fn settle_window(
         &mut self,
         id: SlotId,

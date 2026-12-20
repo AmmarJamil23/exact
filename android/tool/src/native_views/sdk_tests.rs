@@ -54,7 +54,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::process::Command;
 
-fn run(dir: &Path, name: &str, args: &[&str]) -> Vec<u8> {
+pub(super) fn run(dir: &Path, name: &str, args: &[&str]) -> Vec<u8> {
     let out = Command::new(name)
         .args(args)
         .current_dir(dir)
@@ -197,7 +197,7 @@ fn seeded_gradle_verifies_transitives_and_reuses_unchanged_library_builds() {
     assert!(!dir.join("bad").exists());
 }
 
-fn resource_app() -> (tempfile::TempDir, exact_plan::Plan) {
+pub(super) fn resource_app() -> (tempfile::TempDir, exact_plan::Plan) {
     let (tmp, plan) = app();
     for slug in ["one", "two"] {
         fs::remove_file(

@@ -1066,3 +1066,61 @@ if(getterRuns!==0)throw Error('code getter ran '+getterRuns+' times');
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn a_package_refusal_keeps_its_code() {
+    use crate::app_data::esm;
+    let temp = tempfile::tempdir().unwrap();
+    let entry = temp.path().join("app.contract");
+    std::fs::write(
+        &entry,
+        format!(
+            r#"use readText, ClipboardText from "{}"
+component App:
+  mutation pasted as shape ClipboardText
+  action paste:
+    send pasted = readText()
+  view:
+    button "Paste" press=paste
+"#,
+            exact_pkg_clipboard::PACKAGE_ID
+        ),
+    )
+    .unwrap();
+    let compiled = contract::compile_path(&entry).unwrap();
+    let mut plan = crate::plan::Plan::new(&compiled);
+    plan.facts.app_module.exports.insert("readText".into());
+    let app_mutation = include_str!("app-mutation.js");
+    let check = r#"
+let answered,completed;
+const hidden=false,$modHost={call:async()=>answered},$modReady=Promise.resolve($modHost);
+const mutations=[{active:[],decode:v=>v}];
+function complete(_cap,reply){completed=reply;}
+async function send(reply){
+  answered=reply;
+  const entry={mutation:0,capability:1,request:{appSource:"readText",args:[]}};
+  mutations[0].active=[entry];
+  await appMutationStart(entry);
+  return JSON.stringify(appMutationReply(entry,completed));
+}
+const long="A".repeat(65);
+for(const [error,code] of [
+  ["PERMISSION_DENIED","PERMISSION_DENIED"],
+  // A string that is no code stays in the message alone.
+  ["no clipboard here","error"],
+  [long,"error"],
+]){
+  const seen=await send({error}),want=JSON.stringify({failure:[code,"readText: "+error,""]});
+  if(seen!==want)throw Error("expected "+want+" got "+seen);
+}
+const text=await send({text:"hi"});
+if(text!=='{"value":{"text":"hi"}}')throw Error("answer became "+text);
+"#;
+    let script = format!("{}{app_mutation}\n{check}", esm::runtime(&plan));
+    let output = crate::tests::bun::run(&script);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

@@ -146,13 +146,13 @@ edit(
     "ApplierTake.swift",
     [
         (
-            "      #else\n        autofocus = try apply(revision)",
+            "      #else\n        autofocus = try withHatchApply(self) { try apply(revision) }",
             "      #else\n"
             "        if rowRecycleChecks?.interceptRevision(self, revision) == true {\n"
             "          take()\n"
             "          return\n"
             "        }\n"
-            "        autofocus = try apply(revision)",
+            "        autofocus = try withHatchApply(self) { try apply(revision) }",
         )
     ],
 )
@@ -261,12 +261,9 @@ if "ImageView.swift" in original:
             )
         )
     edit("ImageView.swift", image_edits)
+    queue_size = "      self.queueImageSize(session, revision, id, n.generation, source, size)"
     host_edits = [
-        (
-            "      self.pendingImageSizes[id] = (r, source)",
-            "      self.rowRecycleChecks?.recordImageSize(id)\n"
-            "      self.pendingImageSizes[id] = (r, source)",
-        )
+        (queue_size, "      self.rowRecycleChecks?.recordImageSize(id)\n" + queue_size)
     ]
     if seed == "image-asks":
         host_edits.append(

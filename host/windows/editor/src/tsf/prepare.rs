@@ -245,7 +245,12 @@ impl Preparation {
                     let first = n.saturating_sub(span);
                     let end = (n + 1).saturating_add(span).min(source.len_lines());
                     let bytes = source.line_to_byte(end) - source.line_to_byte(first);
-                    pending.text.len_bytes() > bytes - job.text.len_bytes()
+                    let size = pending.text.len_bytes();
+                    // A neighbor can end in LF, CRLF or no break. Bound
+                    // the work on the input thread for large views.
+                    let fits = |i| (size..=size + 2).contains(&source.line(i).len_bytes());
+                    size > bytes - job.text.len_bytes()
+                        || (end - first <= 64 && !(first..end).any(|i| i != n && fits(i)))
                 };
                 if obsolete {
                     stop.store(true, Relaxed);

@@ -24,7 +24,6 @@ mod project;
 mod router;
 mod table;
 
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
@@ -83,6 +82,12 @@ impl Params {
         self.0[index].1 = value;
     }
 
+    pub(crate) fn set_existing(&mut self, name: &str, value: String) {
+        if let Some(index) = self.index_of(name) {
+            self.0[index].1 = value;
+        }
+    }
+
     /// The value of `name`.
     pub fn get(&self, name: &str) -> Option<&String> {
         self.find(name).ok().map(|i| &self.0[i].1)
@@ -125,7 +130,8 @@ impl Params {
 
 impl FromIterator<(String, String)> for Params {
     fn from_iter<I: IntoIterator<Item = (String, String)>>(iter: I) -> Self {
-        let mut params = Params::new();
+        let iter = iter.into_iter();
+        let mut params = Params::with_capacity(iter.size_hint().0);
         for (name, value) in iter {
             params.insert(name, value);
         }
@@ -257,7 +263,11 @@ impl Entry {
         if self.fragment.is_empty() {
             self.url.clone()
         } else {
-            format!("{}#{}", self.url, self.fragment)
+            let mut out = String::with_capacity(self.url.len() + 1 + self.fragment.len());
+            out.push_str(&self.url);
+            out.push('#');
+            out.push_str(&self.fragment);
+            out
         }
     }
 }

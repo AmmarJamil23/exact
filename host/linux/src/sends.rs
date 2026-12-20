@@ -447,7 +447,7 @@ impl Http for Sends {
             } else if !write && work.method == "POST" && work.cacheable {
                 self.service
                     .reads
-                    .query(request.work.url, request.work.body, request.answer);
+                    .post_json(request.work.url, request.work.body, request.answer);
             } else if !write || !matches!(work.method.as_str(), "POST" | "PATCH") || work.cacheable
             {
                 request

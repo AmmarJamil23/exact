@@ -2,21 +2,7 @@
 #![cfg_attr(exact_core_no_std, no_std)]
 #![forbid(unsafe_code)]
 extern crate alloc;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-pub(crate) mod no_std_prelude {
-    pub use alloc::{
-        borrow::ToOwned,
-        boxed::Box,
-        format,
-        string::{String, ToString},
-        vec,
-        vec::Vec,
-    };
-}
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use no_std_prelude::*;
+use alloc::{format, string::String, vec, vec::Vec};
 pub mod template;
 use exact_core_eval::{Scope, Step, Trap};
 use exact_plan::{Plan, Value};
@@ -172,6 +158,29 @@ macro_rules! forward_reads {
 }
 pub(crate) use forward_reads;
 
+// Item and component frames share local initialization and sibling ownership.
+macro_rules! forward_frame {
+    () => {
+        fn slot(&mut self, id: SlotsId, pc: usize) -> Result<Value, Trap> {
+            if let Some(v) = self.initializing.get(&id.0) {
+                return Ok(v.clone());
+            }
+            read_slot(&self.context, self.outer, self.track_owned, id, pc)
+        }
+        crate::forward_reads!(outer);
+        fn siblings(
+            &mut self,
+        ) -> Option<(
+            &mut exact_core::keyed::tree::Siblings<Value>,
+            &mut BTreeSet<usize>,
+        )> {
+            self.forward_siblings
+                .then(|| self.outer.siblings())
+                .flatten()
+        }
+    };
+}
+
 impl Scope for Item<'_> {
     fn component_prop(
         &mut self,
@@ -189,23 +198,7 @@ impl Scope for Item<'_> {
         }
         Ok(value)
     }
-    fn slot(&mut self, id: SlotsId, pc: usize) -> Result<Value, Trap> {
-        if let Some(v) = self.initializing.get(&id.0) {
-            return Ok(v.clone());
-        }
-        read_slot(&self.context, self.outer, self.track_owned, id, pc)
-    }
-    crate::forward_reads!(outer);
-    fn siblings(
-        &mut self,
-    ) -> Option<(
-        &mut exact_core::keyed::tree::Siblings<Value>,
-        &mut BTreeSet<usize>,
-    )> {
-        self.forward_siblings
-            .then(|| self.outer.siblings())
-            .flatten()
-    }
+    forward_frame!();
     fn cut(&self, region: Option<u32>) -> Option<u16> {
         if self.region.is_none() {
             return self.outer.cut(region);
@@ -290,6 +283,10 @@ pub(crate) struct ComponentFrame<'a> {
     pub(crate) forward_siblings: bool,
 }
 
+fn caller_depth(depth: u16, pc: usize) -> Result<u16, Trap> {
+    depth.checked_sub(1).ok_or(Trap::BadScope { pc, depth })
+}
+
 impl Scope for ComponentFrame<'_> {
     fn component_prop(
         &mut self,
@@ -319,20 +316,8 @@ impl Scope for ComponentFrame<'_> {
                     return Err(Trap::CallDepth { pc });
                 }
                 let prior = self.outer.reads().map(core::mem::take);
-                let value = match &args[index] {
-                    template::ExecBody::Literal(code) => template::eval_literal(plan, *code),
-                    template::ExecBody::Direct(op) => op.run(
-                        plan,
-                        &mut Item::inputs(&self.context, self.outer, None),
-                        depth + 1,
-                    ),
-                    template::ExecBody::Steps(steps) => exact_core_eval::run_at_depth(
-                        steps,
-                        plan,
-                        &mut Item::inputs(&self.context, self.outer, None),
-                        depth + 1,
-                    ),
-                };
+                let mut caller = Item::inputs(&self.context, self.outer, None);
+                let value = args[index].run_at_depth(plan, &mut caller, depth + 1);
                 let reads = finish_reads(self.outer, prior);
                 let value = value?;
                 cache[index] = Some((value.clone(), reads));
@@ -341,23 +326,7 @@ impl Scope for ComponentFrame<'_> {
             _ => self.outer.component_prop(plan, derive, pc, depth),
         }
     }
-    fn slot(&mut self, id: SlotsId, pc: usize) -> Result<Value, Trap> {
-        if let Some(v) = self.initializing.get(&id.0) {
-            return Ok(v.clone());
-        }
-        read_slot(&self.context, self.outer, self.track_owned, id, pc)
-    }
-    crate::forward_reads!(outer);
-    fn siblings(
-        &mut self,
-    ) -> Option<(
-        &mut exact_core::keyed::tree::Siblings<Value>,
-        &mut BTreeSet<usize>,
-    )> {
-        self.forward_siblings
-            .then(|| self.outer.siblings())
-            .flatten()
-    }
+    forward_frame!();
     fn cut(&self, region: Option<u32>) -> Option<u16> {
         if region == Some(self.carrier_region) {
             Some(0)
@@ -366,25 +335,13 @@ impl Scope for ComponentFrame<'_> {
         }
     }
     fn bound(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        if depth == 0 {
-            Err(Trap::BadScope { pc, depth })
-        } else {
-            self.outer.bound(depth - 1, pc)
-        }
+        self.outer.bound(caller_depth(depth, pc)?, pc)
     }
     fn item(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        if depth == 0 {
-            Err(Trap::BadScope { pc, depth })
-        } else {
-            self.outer.item(depth - 1, pc)
-        }
+        self.outer.item(caller_depth(depth, pc)?, pc)
     }
     fn index(&self, depth: u16, pc: usize) -> Result<Value, Trap> {
-        if depth == 0 {
-            Err(Trap::BadScope { pc, depth })
-        } else {
-            self.outer.index(depth - 1, pc)
-        }
+        self.outer.index(caller_depth(depth, pc)?, pc)
     }
 }
 

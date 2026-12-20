@@ -95,6 +95,25 @@ fn pure_ltr_fast_path_matches_full_uax9() {
 }
 
 #[test]
+fn flat_bidi_matches_isolating_sequences_and_restarts() {
+    for text in [
+        "… ا123 (a[ב] ٣) \u{301} 45!",
+        " 1.2 אב (x)\u{301} [س 34] z",
+        "abc ([ب) 12] (ג) a",
+        &"א(abc [ع] 12)".repeat(300),
+    ] {
+        for base in [None, Some(0), Some(1)] {
+            let full = resolve_slow_reference(text, base);
+            assert_eq!(resolve(text, base), full);
+            for cp in full.checkpoints.iter().take(4) {
+                let tail = &text[cp.byte..];
+                assert_eq!(resume(tail, cp), resolve_slow_reference_seeded(tail, cp));
+            }
+        }
+    }
+}
+
+#[test]
 fn ascii_bidi_tables_match_unicode_tables() {
     for b in 0u8..128 {
         let ch = b as char;

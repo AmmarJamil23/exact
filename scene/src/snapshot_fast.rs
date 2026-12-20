@@ -1,5 +1,5 @@
 //! Reuse the node index for a whole tree and child storage for frame changes.
-use super::IdMap;
+use super::compact_map::CompactMap;
 #[cfg(exact_core_no_std)]
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
@@ -10,16 +10,12 @@ const WHOLE_ROOT: u32 = u32::MAX - 1;
 const IN_PLACE_LIMIT: usize = 32;
 
 /// Leave malformed trees to the full walker so it reports the same first refusal.
-pub(super) fn validate_whole_tree(
-    roots: &[u32],
-    items: &[Item],
-) -> Option<(IdMap<u32, u32>, Vec<u32>)> {
+pub(super) fn validate_whole_tree(roots: &[u32], items: &[Item]) -> Option<(CompactMap, Vec<u32>)> {
     if items.len() > WHOLE_ROOT as usize {
         return None;
     }
-    let mut node_idx = IdMap::<u32, u32>::default();
-    #[cfg(not(exact_core_no_std))]
-    node_idx.reserve(items.len());
+    let mut node_idx = CompactMap::default();
+    node_idx.reset_for_whole(items.len(), items.iter().map(|i| i.node.node));
     for (idx, item) in items.iter().enumerate() {
         if node_idx.insert(item.node.node, idx as u32).is_some() {
             return None;
@@ -76,51 +72,130 @@ pub(super) fn validate_whole_tree(
     Some((node_idx, parent_idx))
 }
 
+pub(super) enum InPlace {
+    Inline([u32; IN_PLACE_LIMIT]),
+    Dynamic,
+}
+
 impl Snapshot {
-    pub(super) fn install_parents(&mut self, items: &[Item], parents: &[u32], _roots: usize) {
+    pub(super) fn install_parents(
+        &mut self,
+        items: &[Item],
+        parents: &[u32],
+        roots: usize,
+        index: &CompactMap,
+    ) {
         #[cfg(test)]
         self.work.count(|work| {
             work.listings += items.len();
-            work.parent_writes += items.len() - _roots;
+            work.parent_writes += items.len() - roots;
         });
-        #[cfg(not(exact_core_no_std))]
-        self.parents.reserve(items.len() - _roots);
-        for (item, &parent) in items.iter().zip(parents) {
-            if parent != WHOLE_ROOT {
-                self.parents.insert(item.node.node, items[parent as usize].node.node);
+        let count = items.len() - roots;
+        let links = items.iter().zip(parents).filter_map(|(item, &parent)| {
+            (parent != WHOLE_ROOT).then(|| (item.node.node, items[parent as usize].node.node))
+        });
+        // A fully dense index rules out the empty marker as a parent number.
+        if let Some(len) = index.dense_span(count) {
+            let mut dense = vec![u32::MAX; len];
+            for (id, parent) in links {
+                dense[id as usize] = parent;
+            }
+            self.parents = CompactMap::from_dense(dense, count);
+        } else {
+            let eligible = links.clone().filter_map(|(id, p)| (p != u32::MAX).then_some(id));
+            self.parents.reset_for_whole(count, eligible);
+            for (id, parent) in links {
+                self.parents.insert(id, parent);
             }
         }
     }
 
-    /// Only unchanged edges at held generations can skip tree validation. Keep
-    /// the dense positions until side-table validation has also succeeded.
-    pub(super) fn in_place_indices(&self, r: &Revision) -> Option<[u32; IN_PLACE_LIMIT]> {
-        if r.nodes.len() > IN_PLACE_LIMIT {
+    #[inline(always)]
+    fn match_in_place(&self, r: &Revision, node: &Node) -> Option<u32> {
+        let idx = *self.items.index.get(&node.node)?;
+        let held = &self.items.dense[idx as usize];
+        if held.node.generation != node.generation {
             return None;
         }
-        let mut indices = [0; IN_PLACE_LIMIT];
-        for (i, node) in r.nodes.iter().enumerate() {
-            let idx = *self.items.index.get(&node.node)?;
-            let held = &self.items.dense[idx as usize];
-            if held.node.generation != node.generation || indices[..i].contains(&idx) {
-                return None;
-            }
-            let children =
-                crate::sides::range(&r.children, node.children_offset, node.children_count).ok()?;
-            if held.children != children {
-                return None;
-            }
-            indices[i] = idx;
-        }
-        Some(indices)
+        let children =
+            crate::sides::range(&r.children, node.children_offset, node.children_count).ok()?;
+        (held.children == children).then_some(idx)
     }
 
-    pub(super) fn update_nodes(&mut self, nodes: &[Node], indices: &[u32; IN_PLACE_LIMIT]) {
-        for (node, &idx) in nodes.iter().zip(indices) {
+    /// Unchanged edges and generations let us reuse the held tree. Increasing
+    /// dense positions also prove uniqueness without a set.
+    pub(super) fn in_place_indices(&self, r: &Revision) -> Option<InPlace> {
+        if r.nodes.len() <= IN_PLACE_LIMIT {
+            let mut indices = [0; IN_PLACE_LIMIT];
+            for (i, node) in r.nodes.iter().enumerate() {
+                let idx = self.match_in_place(r, node)?;
+                if indices[..i].contains(&idx) {
+                    return None;
+                }
+                indices[i] = idx;
+            }
+            return Some(InPlace::Inline(indices));
+        }
+        let mut previous = None;
+        for node in &r.nodes {
+            let idx = self.match_in_place(r, node)?;
+            if previous.is_some_and(|p| idx <= p) {
+                return self.check_unordered(r);
+            }
+            previous = Some(idx);
+        }
+        Some(InPlace::Dynamic)
+    }
+
+    fn check_unordered(&self, r: &Revision) -> Option<InPlace> {
+        let words = self.items.len().div_ceil(64);
+        let mut stack = [0u64; 64];
+        let mut heap;
+        let bits = if words <= stack.len() {
+            &mut stack[..words]
+        } else if words <= r.nodes.len() {
+            heap = vec![0; words];
+            &mut heap[..]
+        } else {
+            // A sparse edit must not allocate in proportion to the held tree.
+            let mut indices = Vec::with_capacity(r.nodes.len());
+            for node in &r.nodes {
+                indices.push(self.match_in_place(r, node)?);
+            }
+            indices.sort_unstable();
+            return (!indices.windows(2).any(|w| w[0] == w[1])).then_some(InPlace::Dynamic);
+        };
+        for node in &r.nodes {
+            let idx = self.match_in_place(r, node)? as usize;
+            let word = &mut bits[idx / 64];
+            let bit = 1u64 << (idx % 64);
+            if *word & bit != 0 {
+                return None;
+            }
+            *word |= bit;
+        }
+        Some(InPlace::Dynamic)
+    }
+
+    pub(super) fn update_nodes(&mut self, nodes: &[Node], in_place: &InPlace) {
+        let mut apply_one = |node: &Node, idx: u32| {
             let held = &mut self.items.dense[idx as usize].node;
             self.authored_inert -= u32::from(held.flags & flag::AUTHOREDINERT != 0);
             self.authored_inert += u32::from(node.flags & flag::AUTHOREDINERT != 0);
             *held = Node { children_offset: 0, children_count: 0, ..*node };
+        };
+        match in_place {
+            InPlace::Inline(indices) => {
+                for (node, &idx) in nodes.iter().zip(indices) {
+                    apply_one(node, idx);
+                }
+            }
+            InPlace::Dynamic => {
+                for node in nodes {
+                    let idx = *self.items.index.get(&node.node).expect("validated in-place node");
+                    apply_one(node, idx);
+                }
+            }
         }
     }
 }

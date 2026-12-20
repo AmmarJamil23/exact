@@ -98,7 +98,7 @@ pub(super) unsafe fn check_scroll(
     let children = window.children();
     let email = &children.fields[0];
     // Query both provider types against the same moving window.
-    let plain = email.automation();
+    let plain = email.automation()?;
     let secure = exact_windows_password::Element::new(email.hwnd, "Private code".into());
     let check_visibility = |offscreen: bool| -> Result<()> {
         for provider in [&plain, secure.provider()] {
@@ -515,8 +515,8 @@ pub(super) unsafe fn check_contrast(window: &Window, page: Page) -> Result<()> {
 fn seeded_markdown_repaints_unchanged_text_after_a_fence_edit() -> Result<()> {
     let source = include_str!("../../letter.contract")
         .replace("textarea value", r#"textarea markup="markdown" value"#)
-        .replace("A walk by the river?", r"``\n\n*future*");
-    run(&source, Trial::Markdown)
+        .replace("A walk by the river?", r"``\n\n*future* ~~past~~ **now**");
+    run(&source, Trial::Markdown(check_markdown))
 }
 
 #[cfg(feature = "markdown")]
@@ -525,17 +525,17 @@ pub(super) unsafe fn check_markdown(window: &Window) -> Result<()> {
     window.activate(1);
     let store = note.store();
     let text = actions::text_provider(note)?;
-    let word = text
-        .DocumentRange()?
-        .FindText(&"future".into(), false, false)?;
+    let full = text.DocumentRange()?;
+    let find = |s: &str| full.FindText(&s.into(), false, false);
+    let words = [find("future")?, find("past")?, find("now")?];
     let row = |ticks: &str| -> Result<_> {
         InvalidateRect(Some(note.hwnd), None, false).ok()?;
         UpdateWindow(note.hwnd).ok()?;
-        let expected = format!("{ticks}\n\n*future*");
+        let expected = format!("{ticks}\n\n*future* ~~past~~ **now**");
         assert_eq!(store.value()?, expected);
-        actions::check_italics(&text, &word, &expected)?;
+        actions::check_styles(&text, &words, &expected)?;
         let offset = ticks.len() + 2;
-        let rows = store.span_rects(offset..offset + 8)?;
+        let rows = store.span_rects(offset..expected.len())?;
         assert_eq!(rows.len(), 1);
         let mut area = RECT::default();
         GetClientRect(note.hwnd, &mut area)?;
@@ -704,7 +704,7 @@ pub(super) unsafe fn check_read_only(window: &Window, events: &Receiver<Event>) 
     let background = |field: &Control| -> Result<()> {
         assert_eq!(GetFocus(), field.hwnd);
         assert_ne!(GetForegroundWindow(), window.hwnd);
-        let provider = field.automation();
+        let provider = field.automation()?;
         let focused = bool::try_from(&provider.GetPropertyValue(UIA_HasKeyboardFocusPropertyId)?)?;
         let text: ITextProvider2 = provider.GetPatternProvider(UIA_TextPattern2Id)?.cast()?;
         let mut active = Default::default();
@@ -778,6 +778,7 @@ pub(super) unsafe fn check(
     let note = &window.children().fields[1];
     let hwnd = note.hwnd;
     assert_eq!(GetFocus(), hwnd);
+    let painted = || note.store().painted_selection().unwrap().0;
     let press = |key, ctrl, count| press_key(window, note, key, ctrl, false, count);
     let edits = || {
         events.try_iter().filter_map(|event| match event {
@@ -850,10 +851,7 @@ pub(super) unsafe fn check(
             "return waited, submitted={submit}"
         );
         assert_eq!(caret(hwnd)?, edited);
-        assert_eq!(
-            note.store().painted_selection().unwrap().0,
-            end + 1..end + 1
-        );
+        assert_eq!(painted(), end + 1..end + 1);
         assert!(drain(form, None).is_empty());
     }
     // A jump to a different cold paragraph must request its own paint.
@@ -868,7 +866,7 @@ pub(super) unsafe fn check(
     let middle = first.encode_utf16().count();
     assert_eq!(note.store().selection(), middle..middle);
     settle(hwnd)?;
-    assert_eq!(note.store().painted_selection().unwrap().0, middle..middle);
+    assert_eq!(painted(), middle..middle);
     press(VK_END, true, 1)?;
     assert!(!note.store().preparing());
     assert_eq!(caret(hwnd)?, edited);
@@ -972,7 +970,7 @@ pub(super) unsafe fn check(
         while note.store().preparing() {
             paint(hwnd)?;
         }
-        assert_eq!(note.store().painted_selection().unwrap().0, 0..end);
+        assert_eq!(painted(), 0..end);
         press(key, false, 1)?;
         note.handle(window, WM_CHAR, WPARAM(b'X' as usize), LPARAM(1))?;
         assert_eq!(settle(hwnd)?, placed);
@@ -983,6 +981,8 @@ pub(super) unsafe fn check(
         ("", "d", "raft", VK_RIGHT, VK_LEFT),
         ("", "서", "울", VK_RIGHT, VK_LEFT),
         ("", "한", "국", VK_RIGHT, VK_LEFT),
+        ("", "कि", "ताब", VK_RIGHT, VK_LEFT),
+        ("", "বি", "কেল", VK_RIGHT, VK_LEFT),
         ("", "2", "048", VK_RIGHT, VK_LEFT),
         ("\u{2067}", "٢", "٠٤٨", VK_RIGHT, VK_LEFT),
         ("", "ש", "לום", VK_LEFT, VK_RIGHT),
@@ -1019,7 +1019,7 @@ pub(super) unsafe fn check(
         while note.store().preparing() {
             paint(hwnd)?;
         }
-        assert_eq!(note.store().painted_selection().unwrap().0, selected);
+        assert_eq!(painted(), selected);
         let undo = (expected..expected + 1, first.to_owned());
         assert_eq!(drain(form, None), [undo]);
         press(VK_END, true, 1)?;
@@ -1229,7 +1229,7 @@ pub(super) unsafe fn check(
         document.Pop(TF_POPF_ALL)?;
         let service = windows_core::ComObject::new(Listener {
             text: text.clone(),
-            provider: field.automation(),
+            provider: field.automation()?,
             reply,
             fired: Cell::new(false),
         });

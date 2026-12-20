@@ -403,7 +403,7 @@ function rejectTimer(focus=true){
  exactClock.set=()=>{exactClock.set=set;throw refused};
  if(focus)get('modal-blur').focus();
 }
-for(const name of ['blur-timer','blur-timer-release']){
+for(const name of ['blur-timer','blur-timer-release','blur-delay','blur-delay-release']){
  test(name+' keeps an accepted redirect when the clock refuses its first deadline',async()=>{
   const run=mutate=>page(name,async e=>{
    await e(`click('push');(${rejectTimer})();navigation.back().finished.catch(e=>{if(e.name!=='AbortError')throw e})`);

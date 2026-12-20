@@ -344,6 +344,12 @@ pub(crate) fn apply_block_offer(
         return Ok(());
     }
     let style = tree.style(node);
+    if style.size[0].is_intrinsic_keyword()
+        || style.aspect_ratio.is_some()
+        || matches!(style.position, Position::Absolute | Position::Fixed)
+    {
+        return Ok(());
+    }
     let fills_block = match style.leaf_sizing {
         LeafSizing::Block { .. } => {
             space.ignore_own_size[0]
@@ -359,9 +365,6 @@ pub(crate) fn apply_block_offer(
         _ => false,
     };
     if fills_block
-        && !style.size[0].is_intrinsic_keyword()
-        && style.aspect_ratio.is_none()
-        && !matches!(style.position, Position::Absolute | Position::Fixed)
         && tree
             .parent(node)
             .is_none_or(|p| matches!(tree.style(p).display, Display::Block | Display::InlineBlock))
@@ -721,11 +724,7 @@ fn read(
 
 #[cold]
 #[inline(never)]
-fn check_unsupported_measurement(
-    ctx: &StepContext<'_>,
-    writing: Writing,
-) -> Result<(), LayoutRefusal> {
-    let text = ctx.tree.text_style(ctx.node);
+fn check_unsupported_measurement(text: &TextStyle, writing: Writing) -> Result<(), LayoutRefusal> {
     if let Some(name) = text
         .properties
         .as_ref()
@@ -746,15 +745,19 @@ fn answer(
     mut memos: Option<&mut Pages<LeafMemo>>,
     budget: &mut Budget,
 ) -> Result<FrameAnswer, LayoutRefusal> {
-    if !ctx.tree.children(ctx.node).is_empty() || !ctx.tree.text(ctx.node).is_empty() {
+    let info = ctx.tree.node_info(ctx.node);
+    if !info.children.is_empty() || info.has_text {
         return Err(LayoutRefusal::Leaf(LeafFailure::HasChildren));
     }
-    let style = ctx.tree.style(ctx.node);
+    let style = info.style;
     if matches!(
         style.leaf_sizing,
         LeafSizing::BlockText | LeafSizing::Button
     ) {
-        check_unsupported_measurement(ctx, style.writing)?;
+        let text = ctx.tree.text_style(ctx.node);
+        if text.properties.is_some() {
+            check_unsupported_measurement(text, style.writing)?;
+        }
     }
     let calc = ctx.tree.calc_table();
     let padding = resolve_nonneg_edges(&style.padding, space.padding_basis(), calc)?;

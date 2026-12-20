@@ -161,13 +161,19 @@ pub(super) fn in_column(
 pub(super) fn resolve_role_pair(plan: &Plan, role_id: u8) -> Option<[u32; 2]> {
     use exact_kernel_style::style::roles;
     let info = roles::role_of(role_id)?;
-    let fixed = plan
-        .theme
+    fixed_role_pair(plan, info.name).or_else(|| apple_pair(role_id))
+}
+
+/// Leave the window's system tint intact unless the app overrides the role.
+pub fn app_accent(plan: &Plan) -> Option<[u32; 2]> {
+    fixed_role_pair(plan, "AccentColor")
+}
+
+fn fixed_role_pair(plan: &Plan, role: &str) -> Option<[u32; 2]> {
+    plan.theme
         .iter()
-        .find(|r| r.slices.len == 0 && plan.str(r.role).eq_ignore_ascii_case(info.name));
-    fixed
+        .find(|r| r.slices.len == 0 && plan.str(r.role).eq_ignore_ascii_case(role))
         .and_then(|r| literal_role(plan, plan.str(r.name)))
-        .or_else(|| apple_pair(role_id))
 }
 
 fn literal_role(plan: &Plan, name: &str) -> Option<[u32; 2]> {

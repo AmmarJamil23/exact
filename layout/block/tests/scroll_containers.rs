@@ -14,6 +14,116 @@ fn rect(x: i32, y: i32, width: i32, height: i32) -> LayoutRect {
 }
 
 #[test]
+fn vertical_scrollports_keep_borders_outside_the_flow_end() {
+    for budget in [1, u32::MAX] {
+        for mode in [WritingMode::VerticalRl, WritingMode::VerticalLr] {
+            for direction in [Direction::Ltr, Direction::Rtl] {
+                let writing = Writing { mode, direction };
+                let mut tree = SimpleTree::default();
+                let mut style = BoxStyle {
+                    writing,
+                    overflow: [Overflow::Auto; 2],
+                    border: physical_sides([2, 4, 6, 8].map(px)),
+                    ..sized(40., 60.)
+                };
+                let root = tree.insert(None, style.clone());
+                let mut child = BoxStyle {
+                    writing,
+                    ..sized(40., 60.)
+                };
+                let item = tree.insert(Some(root), child.clone());
+                let mut job = session(tree);
+                let check = |job: &mut LayoutSession, w, h, width, height| {
+                    let mut offer = space(300);
+                    offer.writing = writing;
+                    job.start(root, offer, Solver::Block).unwrap();
+                    let result = finish(job, budget);
+                    let f = job.arena().get(result.root);
+                    let scroll = f.scroll.as_deref().unwrap();
+                    assert_eq!(scroll.port, rect(8, 2, w, h));
+                    let x = if mode == WritingMode::VerticalRl {
+                        w - width
+                    } else {
+                        0
+                    };
+                    let y = if direction == Direction::Rtl {
+                        h - height
+                    } else {
+                        0
+                    };
+                    assert_eq!(scroll.overflow, rect(x, y, width, height), "{writing:?}");
+                };
+                check(&mut job, 60, 40, 60, 40);
+                style.padding = [3., 5., 7., 11.].map(LengthValue::Px);
+                child.size = [70., 100.].map(LengthValue::Px);
+                child.margin = [2., 4., 6., 8.].map(LengthValue::Px);
+                let enlarged = child.clone();
+                assert_eq!(
+                    job.write(move |tree| {
+                        tree.set_style(root, style);
+                        tree.set_style(item, enlarged);
+                    }),
+                    WriteDisposition::Applied
+                );
+                check(&mut job, 76, 50, 128, 88);
+                child.margin = [LengthValue::Px(0.); 4];
+                child.position = Position::Relative;
+                child.inset[0] = LengthValue::Px(20.);
+                child.inset[3] = LengthValue::Px(-20.);
+                assert_eq!(
+                    job.write(move |tree| tree.set_style(item, child)),
+                    WriteDisposition::Applied
+                );
+                let width = if mode == WritingMode::VerticalRl {
+                    125
+                } else {
+                    116
+                };
+                let height = if direction == Direction::Ltr { 93 } else { 80 };
+                check(&mut job, 76, 50, width, height);
+            }
+        }
+    }
+}
+
+#[test]
+fn vertical_lines_extend_the_scrollport_by_their_block_end_padding() {
+    for (mode, x) in [(WritingMode::VerticalRl, -30), (WritingMode::VerticalLr, 0)] {
+        let writing = Writing {
+            mode,
+            ..Writing::default()
+        };
+        let mut tree = SimpleTree::default();
+        let root = tree.insert(
+            None,
+            BoxStyle {
+                writing,
+                overflow: [Overflow::Auto; 2],
+                padding: [3., 5., 7., 11.].map(LengthValue::Px),
+                ..sized(40., 10.)
+            },
+        );
+        tree.set_text(root, "A\u{2028}B".into());
+        tree.set_text_style(
+            root,
+            TextStyle {
+                line_height: Some(px(20)),
+                ..TextStyle::default()
+            },
+        );
+        let mut job = session(tree);
+        let mut offer = space(300);
+        offer.writing = writing;
+        job.start(root, offer, Solver::Block).unwrap();
+        let result = finish(&mut job, 1);
+        let f = job.arena().get(result.root);
+        let scroll = f.scroll.as_deref().unwrap();
+        assert_eq!(scroll.port, rect(0, 0, 26, 50));
+        assert_eq!(scroll.overflow, rect(x, 0, 56, 50));
+    }
+}
+
+#[test]
 fn size_containment_keeps_child_layout_and_scroll_overflow() {
     for budget in [1, u32::MAX] {
         let mut tree = SimpleTree::default();

@@ -577,7 +577,10 @@ fn pre_and_backdrop_filter_reach_the_kernel_and_the_rest_of_css_filters_is_refus
             .style
             .clone()
     };
-    assert_eq!(style("code").white_space, exact_kernel_style::WhiteSpace::Pre);
+    assert_eq!(
+        style("code").white_space,
+        exact_kernel_style::WhiteSpace::Pre
+    );
     assert_eq!(
         style("glass").backdrop_filter.css(),
         "blur(8px) saturate(1.14)"
@@ -777,7 +780,9 @@ fn a_glass_group_is_a_spacing_and_refused_where_it_cannot_group() {
 fn a_box_that_clips_transforms_or_animates_is_lowered_relative() {
     use exact_kernel_style::PositionType::{Absolute, Relative, Static};
     let r = boot(
-        r#"component App
+        r#"style Overlay
+  position="absolute"
+component App
   view
     column testId="plain"
       box testId="clips" overflow="hidden"
@@ -796,6 +801,10 @@ fn a_box_that_clips_transforms_or_animates_is_lowered_relative() {
       box testId="open" overflow="visible"
       box testId="clips-holding" overflow="hidden"
         box position="absolute"
+      box testId="clips-class" overflow="hidden"
+        box class=Overlay
+      box testId="clips-override" overflow="hidden"
+        box class=Overlay position="relative"
       box testId="clips-a-component" overflow="hidden"
         Pin()
 component Pin
@@ -812,6 +821,8 @@ component Pin
         ("presses", Static),
         ("fades", Static),
         ("clips-holding", Relative),
+        ("clips-class", Relative),
+        ("clips-override", Static),
         ("clips-a-component", Relative),
         ("glass", Relative),
         ("dim", Static),
@@ -1060,7 +1071,10 @@ fn repeated_context_branches_contain_descendants_in_every_instance() {
                 (p.frame.x + 95., p.frame.y + 25.),
                 "{virtualized}: {id}"
             );
-            assert_eq!(p.style.position_type, exact_kernel_style::PositionType::Relative);
+            assert_eq!(
+                p.style.position_type,
+                exact_kernel_style::PositionType::Relative
+            );
         }
     }
 }
@@ -1351,21 +1365,19 @@ component App
       button "Finish" press=finish testId="finish"
       text "Card" class=Card border-top="thick #abcdef" border-bottom="solid" text-decoration=(done ? "underline line-through" : "none") testId="card"
 "##;
-    let plan = contract::bake(contract::compile(source).unwrap(), NoData).unwrap();
-    let mut runner = Runner::boot(
-        plan,
-        NoData,
-        Kernel::with_monospace(),
-        Default::default(),
-        "/",
-    )
-    .unwrap();
+    let mut runner = boot(source);
     let card = runner.kernel().find_by_test_id("card")[0];
     let style = runner.kernel().node_by_key(card).unwrap().style;
     assert_eq!(style.border_width_top, 5.0);
-    assert_eq!(style.border_style_top, exact_kernel_style::BorderStyle::None);
+    assert_eq!(
+        style.border_style_top,
+        exact_kernel_style::BorderStyle::None
+    );
     assert_eq!(style.border_width_right, 2.0);
-    assert_eq!(style.border_style_right, exact_kernel_style::BorderStyle::Solid);
+    assert_eq!(
+        style.border_style_right,
+        exact_kernel_style::BorderStyle::Solid
+    );
     assert_eq!(style.border_width_bottom, 3.0);
     assert_eq!(
         style.border_color_bottom, None,

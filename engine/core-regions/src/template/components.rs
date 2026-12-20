@@ -239,14 +239,25 @@ impl Forest {
         let can_split =
             !scope.captured || (call.args.is_empty() && self.arm_slots(def.arm.0).is_empty());
         // Handlers and fills retain the props captured before slot initialization.
-        let captured = if !scope.captured {
-            None
+        let captured: Option<Rc<[Value]>> = if scope.captured {
+            let mut eval = |arg: &ExecBody| arg.run_with(&mut run.scratch, p, caller.base);
+            Some(match &*call.args {
+                [] => Rc::from([]),
+                [a] => Rc::from([eval(a)?]),
+                [a, b] => Rc::from([eval(a)?, eval(b)?]),
+                [a, b, c] => Rc::from([eval(a)?, eval(b)?, eval(c)?]),
+                [a, b, c, d] => Rc::from([eval(a)?, eval(b)?, eval(c)?, eval(d)?]),
+                args => {
+                    for arg in args {
+                        run.args.push(eval(arg)?);
+                    }
+                    let values = run.args.drain(..).collect();
+                    run.args.shrink_to(16);
+                    values
+                }
+            })
         } else {
-            for body in call.args.iter() {
-                run.args
-                    .push(body.run_with(&mut run.scratch, p, caller.base)?);
-            }
-            Some(run.args.drain(..).collect::<Rc<[Value]>>())
+            None
         };
         let mut frame = call.frame(
             p.arm(def.arm).region.0,

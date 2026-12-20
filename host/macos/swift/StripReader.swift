@@ -26,12 +26,12 @@ struct MacStripReader {
     let clip = scroll.contentView
     let x = clip.scrollPosition.x
     let limit = clip.scrollRange.width
-    guard x >= -0.5, x <= limit + 0.5 else { return }
-    let atEnd = x >= limit - 0.5
-    if let saved, atEnd {
-      held = saved
-    } else if x > 0.5 {
-      held = atEnd ? .end : .distance(x)
+    let tolerance = clip.scrollPixel / 2
+    guard x >= -tolerance, x <= limit + tolerance else { return }
+    if x >= limit - tolerance {
+      held = saved ?? (x > tolerance ? .end : nil)
+    } else if x > tolerance {
+      held = .distance(x)
     }
   }
 

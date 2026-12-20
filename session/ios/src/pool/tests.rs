@@ -464,34 +464,39 @@ fn seeded_duplicate_session_and_unbounded_pool_are_refused() {
 
 #[test]
 fn waiting_retries_a_foreign_holder_but_refuses_its_own_holders() {
-    let mut attempts = 0;
-    let taken = wait_for_slot(Duration::from_millis(10), || {
-        attempts += 1;
-        if attempts == 1 {
-            Err(TakeError::Occupied {
-                message: "foreign holder".into(),
-                foreign: true,
-            })
-        } else {
-            Ok("released slot")
-        }
-    });
-    assert_eq!(taken.unwrap(), "released slot");
-    assert_eq!(attempts, 2);
-
-    let mut attempts = 0;
-    let blocked = wait_for_slot(Duration::from_secs(1), || {
-        attempts += 1;
-        Err::<(), _>(TakeError::Occupied {
-            message: "own holders".into(),
-            foreign: false,
+    let wait = Duration::from_millis(10);
+    let occupied = |foreign| {
+        Err(TakeError::Occupied {
+            message: "slot held".into(),
+            foreign,
         })
-    });
+    };
+    let run = |attempts: Vec<_>, expected_wait| {
+        let mut attempts = attempts.into_iter();
+        let elapsed = std::cell::Cell::new(Duration::ZERO);
+        let result = wait_for_slot_with_clock(
+            wait,
+            || attempts.next().expect("unexpected retry"),
+            || elapsed.get(),
+            |delay| elapsed.set(elapsed.get() + delay),
+        );
+        assert_eq!(attempts.len(), 0);
+        assert_eq!(elapsed.get(), expected_wait);
+        result
+    };
+
+    let taken = run(vec![occupied(true), Ok("released slot")], wait);
+    assert_eq!(taken.unwrap(), "released slot");
+    let expired = run(vec![occupied(true), occupied(true)], wait);
     assert!(matches!(
-        blocked,
+        expired,
+        Err(TakeError::Occupied { foreign: true, .. })
+    ));
+    let own = run(vec![occupied(false)], Duration::ZERO);
+    assert!(matches!(
+        own,
         Err(TakeError::Occupied { foreign: false, .. })
     ));
-    assert_eq!(attempts, 1);
 }
 
 #[test]

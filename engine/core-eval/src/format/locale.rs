@@ -6,13 +6,39 @@
 //! names.
 
 use super::{compact_parts, day_index, Decimal, CURRENCIES};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
-use core::fmt::Write as _;
+use alloc::string::String;
 use exact_num::date::civil;
 use exact_plan::{Stdlib, Value};
 use exact_stdlib::time::wall_ms;
+
+struct Buf([u8; 64], usize, Option<String>);
+
+impl Buf {
+    #[inline]
+    fn as_str(&self) -> &str {
+        self.2
+            .as_deref()
+            .unwrap_or_else(|| core::str::from_utf8(&self.0[..self.1]).expect("utf8"))
+    }
+
+    #[inline]
+    fn push_str(&mut self, s: &str) {
+        if let Some(out) = &mut self.2 {
+            out.push_str(s);
+            return;
+        }
+        let end = self.1 + s.len();
+        if end <= self.0.len() {
+            self.0[self.1..end].copy_from_slice(s.as_bytes());
+            self.1 = end;
+        } else {
+            let mut out = String::with_capacity(end);
+            out.push_str(core::str::from_utf8(&self.0[..self.1]).expect("utf8"));
+            out.push_str(s);
+            self.2 = Some(out);
+        }
+    }
+}
 
 /// The record's fields, in `contract_lower::formats::FIELDS`' order.
 #[derive(Clone, Copy)]
@@ -61,7 +87,7 @@ const FIELD_COUNT: usize = Field::Time2Digit23Periods as usize + 1;
 type Digits<'a> = [&'a str; 10];
 type Symbols<'a> = (&'a str, &'a str, &'a str);
 
-fn push_digits(table: &Digits<'_>, slice: &[u8], out: &mut String) {
+fn push_digits(table: &Digits<'_>, slice: &[u8], out: &mut Buf) {
     if table[0].is_empty() {
         out.push_str(core::str::from_utf8(slice).expect("ascii"));
     } else {
@@ -71,7 +97,7 @@ fn push_digits(table: &Digits<'_>, slice: &[u8], out: &mut String) {
     }
 }
 
-fn push_u32(table: &Digits<'_>, mut v: u32, width: usize, out: &mut String) {
+fn push_u32(table: &Digits<'_>, mut v: u32, width: usize, out: &mut Buf) {
     let mut buf = [b'0'; 10];
     let mut pos = buf.len();
     loop {
@@ -131,18 +157,23 @@ impl<'a> Record<'a> {
         frac: &[u8],
         least: usize,
         (decimal, group, grouping): Symbols<'_>,
-        out: &mut String,
+        out: &mut Buf,
     ) {
         let g = grouping.as_bytes();
         let size = |i: usize| g.get(i).map_or(3, |b| usize::from(b - b'0'));
         let (primary, secondary) = (size(0), size(1));
         let grouped = int.len() >= primary + least.max(size(2));
-        for (i, &d) in int.iter().enumerate() {
-            let left = int.len() - i;
-            if i > 0 && grouped && left >= primary && (left - primary).is_multiple_of(secondary) {
-                out.push_str(group);
+        if digits[0].is_empty() && !grouped {
+            out.push_str(core::str::from_utf8(int).expect("ascii"));
+        } else {
+            for (i, &d) in int.iter().enumerate() {
+                let left = int.len() - i;
+                if i > 0 && grouped && left >= primary && (left - primary).is_multiple_of(secondary)
+                {
+                    out.push_str(group);
+                }
+                push_digits(digits, &[d], out);
             }
-            push_digits(digits, &[d], out);
         }
         if !frac.is_empty() {
             out.push_str(decimal);
@@ -157,13 +188,7 @@ impl<'a> Record<'a> {
     }
 }
 
-fn write_pair(
-    mut tpl: &str,
-    a: &str,
-    b: &str,
-    out: &mut String,
-    mut f: impl FnMut(bool, &mut String),
-) {
+fn write_pair(mut tpl: &str, a: &str, b: &str, out: &mut Buf, mut f: impl FnMut(bool, &mut Buf)) {
     while let Some(pos) = tpl.find('{') {
         out.push_str(&tpl[..pos]);
         let rest = &tpl[pos..];
@@ -174,7 +199,7 @@ fn write_pair(
             f(true, out);
             tpl = &rest[b.len()..];
         } else {
-            out.push('{');
+            out.push_str("{");
             tpl = &rest[1..];
         }
     }
@@ -197,7 +222,7 @@ pub(super) fn formatting(
     };
     let num = |i: usize| args.get(i).and_then(Value::as_number);
     let style = |i: usize| args.get(i).and_then(Value::as_str);
-    let mut out = String::new();
+    let mut out = Buf([0; 64], 0, None);
     match f {
         Stdlib::FormatTime => {
             let two_digit = match style(2)? {
@@ -241,7 +266,7 @@ pub(super) fn formatting(
         }
         _ => return None,
     }
-    Some(Value::str(&out))
+    Some(Value::str(out.as_str()))
 }
 
 fn take_symbols<'a>(it: &mut impl Iterator<Item = &'a str>) -> Option<Symbols<'a>> {
@@ -254,7 +279,7 @@ fn styled(
     style: &str,
     code: &str,
     exact_digits: Option<usize>,
-    out: &mut String,
+    out: &mut Buf,
 ) -> Option<()> {
     let (pair, symbol, min, max, shift, symbols) = match style {
         "decimal" => {
@@ -284,7 +309,6 @@ fn styled(
     let sym_tag = if symbol.is_some() { "{¤}" } else { "" };
     let mut decimal = Decimal::EMPTY;
     let (int, frac) = decimal.rounded(n, shift, min, max);
-    out.reserve((int.len() + frac.len()) * digit_map[0].len().max(1) + 16);
     write_pair(tpl, "{#}", sym_tag, out, |is_sym, out| {
         if is_sym {
             out.push_str(symbol.unwrap_or(""));
@@ -295,7 +319,7 @@ fn styled(
     Some(())
 }
 
-fn compact(r: &mut Record<'_>, n: f64, out: &mut String) {
+fn compact(r: &mut Record<'_>, n: f64, out: &mut Buf) {
     if !n.is_finite() {
         return;
     }
@@ -327,7 +351,6 @@ fn compact(r: &mut Record<'_>, n: f64, out: &mut String) {
     } else {
         "{#}"
     };
-    out.reserve((int.len() + kept.len()) * digit_map[0].len().max(1) + 16);
     write_pair(outer, "{#}", "", out, |_, out| {
         write_pair(template, "{#}", "", out, |_, out| {
             Record::write_body_in(&digit_map, int, kept, 2, symbols, out);
@@ -365,7 +388,7 @@ fn fill_into(
     wall: f64,
     names: &str,
     periods: &str,
-    out: &mut String,
+    out: &mut Buf,
 ) {
     let days = day_index(wall);
     let (year, month, day) = civil(days);
@@ -386,7 +409,6 @@ fn fill_into(
         (rem / 60_000.0) as u32
     };
     let (hour, minute) = (minutes / 60, minutes % 60);
-    out.reserve(rest.len() + 16);
     while let Some(open) = rest.find('{') {
         let Some(close) = rest[open..].find('}') else {
             break;
@@ -417,18 +439,22 @@ fn fill_into(
                     .last()
                     .map_or("", |(_, name)| name),
             ),
-            other => write!(out, "{{{other}}}").unwrap(),
+            other => {
+                for s in ["{", other, "}"] {
+                    out.push_str(s);
+                }
+            }
         }
     }
     out.push_str(rest);
 }
 
-fn write_date(r: &mut Record<'_>, wall: f64, (t, n): (Field, Field), out: &mut String) {
+fn write_date(r: &mut Record<'_>, wall: f64, (t, n): (Field, Field), out: &mut Buf) {
     let (digits, tpl, names) = (r.digits(), r.get(t), r.get(n));
     fill_into(&digits, tpl, wall, names, "", out);
 }
 
-fn write_time(r: &mut Record<'_>, wall: f64, cycle: Option<&str>, two: bool, out: &mut String) {
+fn write_time(r: &mut Record<'_>, wall: f64, cycle: Option<&str>, two: bool, out: &mut Buf) {
     use Field as F;
     let (t, p) = match (cycle, two) {
         (Some("h12"), false) => (F::Time12, F::Time12Periods),
@@ -456,7 +482,7 @@ fn day(
     };
     let (days, today_days) = (day_index(wall), day_index(today));
     let (apart, wd) = (days - today_days, (days + 4).rem_euclid(7) as usize);
-    let mut out = String::new();
+    let mut out = Buf([0; 64], 0, None);
     if mode == "section" {
         match apart {
             0 => return Value::str(r.item(F::Days, 0)),
@@ -468,7 +494,7 @@ fn day(
             }
             _ => write_date(r, wall, (F::WeekdayYear, F::WeekdayYearNames), &mut out),
         }
-        return Value::str(&out);
+        return Value::str(out.as_str());
     }
     if mode == "list" {
         match apart {
@@ -477,9 +503,9 @@ fn day(
             -6..=-2 => return Value::str(r.item(F::Weekdays, wd)),
             _ => write_date(r, wall, (F::Short, F::ShortNames), &mut out),
         }
-        return Value::str(&out);
+        return Value::str(out.as_str());
     }
-    let write_day = |r: &mut Record<'_>, out: &mut String| match apart {
+    let write_day = |r: &mut Record<'_>, out: &mut Buf| match apart {
         0 => out.push_str(r.item(F::Days, 0)),
         -1 => out.push_str(r.item(F::Days, 1)),
         1 => out.push_str(r.item(F::Days, 2)),
@@ -496,5 +522,5 @@ fn day(
             }
         });
     }
-    Value::str(&out)
+    Value::str(out.as_str())
 }

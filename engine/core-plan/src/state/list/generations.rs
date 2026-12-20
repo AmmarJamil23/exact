@@ -2,14 +2,17 @@
 //! generation after the one most lately retired: a row's content then its wrapper, then
 //! the spacers, and last the departed subtrees retire in the order they left.
 use super::*;
+
+#[cfg(not(exact_core_no_std))]
+pub(super) type LiveMap =
+    std::collections::HashMap<SlotId, u32, core::hash::BuildHasherDefault<exact_schema::IdHasher>>;
 #[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
+pub(super) type LiveMap = BTreeMap<SlotId, u32>;
 
 #[derive(Clone, Default)]
 pub(in crate::state) struct Mounts {
     retired: Vec<u32>,
-    pub(in crate::state) live: BTreeMap<SlotId, u32>,
+    pub(in crate::state) live: LiveMap,
 }
 
 #[derive(Default)]
@@ -86,6 +89,11 @@ impl Mounts {
             self.take(id);
         }
         self.retire(retired);
+        // A later scroll copies this table, including its spare buckets.
+        #[cfg(not(exact_core_no_std))]
+        if self.live.capacity() > 64 && self.live.len() * 4 < self.live.capacity() {
+            self.live.shrink_to(16);
+        }
         if self.retired.capacity() > 64 && self.retired.len() * 4 < self.retired.capacity() {
             self.retired.shrink_to(self.retired.len().max(16));
         }

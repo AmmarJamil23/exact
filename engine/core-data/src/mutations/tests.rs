@@ -62,7 +62,7 @@ fn prepare_reserves_the_entire_release_and_cancellation_batch() {
             context: 0,
             placeholder: Value::NONE,
             baked: None,
-            args: vec![],
+            args: Box::default(),
             gate: None,
             mount: None,
             held: Default::default(),

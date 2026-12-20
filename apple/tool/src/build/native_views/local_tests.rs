@@ -1,3 +1,5 @@
+#[path = "device_provider_tests.rs"]
+mod device;
 use super::*;
 use std::fs;
 
@@ -128,6 +130,10 @@ component App:
     let plan = contract::compile_path(&entry).unwrap();
     let local = ios(&plan, root).unwrap();
     assert!(local.providers[0].bindings.contains("AsyncStream<String>"));
+    assert_eq!(
+        local.provider_archives(root),
+        [root.join("libLocalFirst.a")]
+    );
     assert!(local.calls);
     assert!(!local.background_calls);
 }
@@ -1139,4 +1145,327 @@ fn mixed_local_view_and_legacy_hatch_emits_and_typechecks_sdk_imports() {
         "generated exactAppHatch lookup failed: {:?}",
         exec.status
     );
+}
+
+#[test]
+fn recording_alone_selects_only_foreground_calls() {
+    use local::media::{PACKAGE_ID, START};
+    let app = tempfile::tempdir().unwrap();
+    let entry = app.path().join("app.contract");
+    fs::write(
+        &entry,
+        format!(
+            r#"use {START} from "{PACKAGE_ID}"
+component App:
+  action record:
+    {START}()
+  view:
+    button "Record" press=record
+"#
+        ),
+    )
+    .unwrap();
+    let manifest = app.path().join("app.json");
+    let mut app_json = serde_json::json!({
+        "app":{"name":"Voice","id":"dev.exact.voice"},"packages":[PACKAGE_ID],
+        "grants":["media.microphone"],
+        "apple":{"permissions":{"NSMicrophoneUsageDescription":"Record a voice note."}}
+    });
+    fs::write(&manifest, app_json.to_string()).unwrap();
+    let contract::PortCompiled::Ordinary(plan, _) =
+        contract::compile_path_ported_for_target(&entry, "ios").unwrap()
+    else {
+        panic!("expected an ordinary app")
+    };
+    let pkg = ios(&plan, app.path()).unwrap();
+    assert!(pkg.calls && pkg.temporary_files);
+    assert!(!pkg.background_calls);
+
+    app_json["apple"]["permissions"] = serde_json::json!({});
+    fs::write(manifest, app_json.to_string()).unwrap();
+    let issues = crate::admit_ios_plan(&plan, app.path(), false).unwrap_err();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(
+        issues[0].key.as_deref(),
+        Some("apple.permissions.NSMicrophoneUsageDescription")
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "encodes a voice note and retries it in an installed iOS simulator app"]
+fn local_provider_retries_a_recording() -> crate::Result<()> {
+    use crate::{
+        build,
+        simulator::{simctl, Simulator},
+    };
+    let fixture = root().join("modules/packages/media/tests/ios");
+    let product = build::build_simulator_app("recording", &fixture.join("app.contract"))?;
+    let mut device = Simulator::fresh_named("w-recording-ios")?;
+    let result = (|| -> crate::Result<_> {
+        device.install(&product)?;
+        simctl(&[
+            "privacy",
+            &device.id,
+            "grant",
+            "microphone",
+            &product.identifier,
+        ])?;
+        let pid = device.start(&product, &[])?;
+        device.tree(&product, "recording.json", pid)
+    })();
+    device.delete()?;
+    let report = result?;
+    assert_eq!(report["status"], "Recognized", "{report}");
+    eprintln!(
+        "Both reads matched all {} bytes of the finalized recording.",
+        report["bytes"]
+    );
+    Ok(())
+}
+
+#[test]
+fn seeded_ios_location_follows_the_selected_recorder() {
+    use exact_apple_stamp::plist::{render_info_plist, PlistOptions};
+    let probe = root().join("apple/tool/tests/fixtures/track-probe");
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path();
+    let entry = app.join("app.contract");
+    for path in [
+        "app.contract",
+        "modules/recorder/module.contract",
+        "modules/recorder/ios/Recorder.swift",
+    ] {
+        let dest = app.join(path);
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::copy(probe.join(path), dest).unwrap();
+    }
+    let mut manifest = contract::Manifest::read(&probe).unwrap();
+    let key = "NSLocationWhenInUseUsageDescription";
+    let grant = "geolocation.background-updates";
+    let compile = |doc: &serde_json::Value| {
+        fs::write(app.join("app.json"), doc.to_string()).unwrap();
+        contract::compile_path(&entry).unwrap()
+    };
+    let plist = |packages: &Packages, manifest: &contract::Manifest| {
+        let mut opts = PlistOptions::minimal(&manifest.id, &manifest.name)
+            .with_background_tasks(manifest)
+            .unwrap();
+        packages.apply_plist(&mut opts);
+        render_info_plist(&opts)
+    };
+    let recorder = ios(&compile(&manifest.json), app).unwrap();
+    let xml = plist(&recorder, &manifest);
+    assert!(xml.contains("<key>UIBackgroundModes</key><array><string>location</string></array>"));
+    assert!(!xml.contains("BGTaskSchedulerPermittedIdentifiers"));
+    assert!(!recorder.needs_capture_permission());
+    assert!(recorder.providers[0]
+        .bindings
+        .contains("case \"start\":\n    guard context.userActivation && context.foreground"));
+
+    let map = app.join("modules/map");
+    fs::create_dir_all(map.join("ios")).unwrap();
+    fs::write(map.join("ios/Map.swift"), "").unwrap();
+    fs::write(
+        map.join("module.contract"),
+        "module:\n  requires geolocation\n  async locate() -> bool\n",
+    )
+    .unwrap();
+    manifest.json["packages"] = serde_json::json!(["local/map", "local/recorder"]);
+    manifest.json["link"] = serde_json::json!(["local/map"]);
+    manifest.json["apple"]["permissions"][key] = "  Record the route while locked.  ".into();
+    manifest.json["background_tasks"] = serde_json::json!([
+        {"id":"sync","kind":"refresh","handler":"sync"},
+        {"id":"upload","kind":"processing","handler":"upload"}
+    ]);
+    let both = ios(&compile(&manifest.json), app).unwrap();
+    let xml = plist(&both, &manifest);
+    assert!(xml.contains(&format!(
+        "<key>{key}</key><string>Record the route while locked.</string>"
+    )));
+    assert!(xml.contains(
+        "<key>UIBackgroundModes</key><array><string>fetch</string>\
+         <string>location</string><string>processing</string></array>"
+    ));
+    assert!(xml.contains(
+        "<key>BGTaskSchedulerPermittedIdentifiers</key><array>\
+         <string>org.example.trackprobe.processing.network</string>\
+         <string>org.example.trackprobe.refresh</string></array>"
+    ));
+
+    manifest
+        .json
+        .as_object_mut()
+        .unwrap()
+        .remove("background_tasks");
+    fs::write(&entry, "component App:\n  view:\n    text \"Map\"\n").unwrap();
+    for link in [serde_json::json!([]), serde_json::json!(["local/map"])] {
+        manifest.json["link"] = link;
+        let unused = compile(&manifest.json);
+        let errors = crate::admit_ios_plan(&unused, app, false).unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.message.contains(grant)),
+            "{errors:?}"
+        );
+    }
+    manifest.json["grants"] = serde_json::json!(["geolocation"]);
+    let remaining = ios(&compile(&manifest.json), app).unwrap();
+    let mut expected = PlistOptions::minimal(&manifest.id, &manifest.name);
+    expected
+        .usage_descriptions
+        .insert(key.into(), "Record the route while locked.".into());
+    assert_eq!(plist(&remaining, &manifest), render_info_plist(&expected));
+    assert_eq!(remaining.providers.len(), 1);
+    assert_eq!(remaining.providers[0].module, "LocalMap");
+    let release = |p: &Packages| {
+        serde_json::from_slice::<local::Release>(p.receipt.as_ref().unwrap()).unwrap()
+    };
+    let (full, subset) = (release(&both), release(&remaining));
+    full.check(&subset).unwrap();
+    assert!(subset
+        .delivery_capabilities()
+        .is_subset(&full.delivery_capabilities()));
+}
+
+#[test]
+fn standalone_reminders_link_only_the_local_notification_slice() {
+    check_reminder_providers(|_, _| {});
+}
+
+fn check_reminder_providers(check: impl Fn(&str, &Packages)) {
+    use exact_pkg_notifications::PACKAGE_ID;
+    let app = tempfile::tempdir().unwrap();
+    let entry = app.path().join("app.contract");
+    fs::write(
+        &entry,
+        format!(
+            r#"use scheduleLocal from "{PACKAGE_ID}"
+component App:
+  action remind:
+    scheduleLocal(id="review", title="Read", body="Chapter 3", requestPermission=true)
+  view:
+    button "Notify" press=remind
+"#
+        ),
+    )
+    .unwrap();
+    let manifest = app.path().join("app.json");
+    let granted = serde_json::json!({
+        "app":{"name":"Read","id":"dev.exact.read"},
+        "packages":[PACKAGE_ID],
+        "grants":["notifications.deliver"]
+    })
+    .to_string();
+    for host in ["ios", "macos"] {
+        fs::write(&manifest, &granted).unwrap();
+        let contract::PortCompiled::Ordinary(plan, _) =
+            contract::compile_path_ported_for_target(&entry, host).unwrap()
+        else {
+            panic!("expected an ordinary app")
+        };
+        let load = || {
+            if host == "ios" {
+                ios(&plan, app.path())
+            } else {
+                macos(&plan, app.path())
+            }
+        };
+        let pkg = load().unwrap();
+        assert!(pkg.calls && !pkg.temporary_files);
+        assert_eq!(pkg.operations.len(), 1);
+        assert_eq!(pkg.operations[0].name, "scheduleLocal");
+        assert!(!pkg.push_notifications());
+        check(host, &pkg);
+        fs::write(&manifest, granted.replace("\"notifications.deliver\"", "")).unwrap();
+        assert!(load().err().unwrap().contains("notifications.deliver"));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "hourly: compiles both Swift providers with Xcode"]
+fn standalone_reminders_compile_for_both_apple_hosts() {
+    check_reminder_providers(|host, pkg| {
+        let (sdk_name, triple) = if host == "ios" {
+            ("iphonesimulator", "arm64-apple-ios17.0-simulator")
+        } else {
+            ("macosx", "arm64-apple-macos14.0")
+        };
+        let sdk = std::process::Command::new("xcrun")
+            .args(["--sdk", sdk_name, "--show-sdk-path"])
+            .output()
+            .unwrap();
+        let sdk = String::from_utf8(sdk.stdout).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let ctx = Build {
+            out: out.path(),
+            cache: out.path(),
+            resources: out.path(),
+            sdk: sdk.trim(),
+            sdk_name,
+            triple,
+            has_exact_modules: false,
+        };
+        pkg.attach_swift(&ctx, &mut Vec::new(), false).unwrap();
+    });
+}
+
+#[test]
+fn apns_registration_needs_its_own_grant_and_can_share_local_reminders() {
+    use exact_pkg_notifications::PACKAGE_ID;
+    let app = tempfile::tempdir().unwrap();
+    let entry = app.path().join("app.contract");
+    let manifest = app.path().join("app.json");
+    for local in [false, true] {
+        let (additional, schedule) = if local {
+            (
+                ", scheduleLocal",
+                "    scheduleLocal(id=\"test\", title=\"Ready\")\n",
+            )
+        } else {
+            ("", "")
+        };
+        let source = format!(
+            r#"use PushSubscription, subscribePush, unsubscribePush{additional} from "{PACKAGE_ID}"
+component App:
+  mutation registered as shape PushSubscription
+  action enable:
+{schedule}    send registered = subscribePush()
+  action disable:
+    unsubscribePush()
+  view:
+    column:
+      button "Enable" press=enable
+      button "Disable" press=disable
+"#
+        );
+        fs::write(&entry, source).unwrap();
+        let mut grants = vec!["notifications.push"];
+        if local {
+            grants.push("notifications.deliver");
+        }
+        let mut json = serde_json::json!({
+            "app":{"name":"Reader","id":"dev.exact.reader"},
+            "packages":[PACKAGE_ID], "grants":grants
+        });
+        fs::write(&manifest, json.to_string()).unwrap();
+        let contract::PortCompiled::Ordinary(plan, _) =
+            contract::compile_path_ported_for_target(&entry, "ios").unwrap()
+        else {
+            panic!()
+        };
+        let package = ios(&plan, app.path()).unwrap();
+        assert!(package.push_notifications());
+        assert_eq!(package.operations.len(), if local { 3 } else { 2 });
+        assert!(package
+            .operations
+            .iter()
+            .any(|op| op.name == "subscribePush"));
+        json["grants"] = serde_json::json!(["notifications.deliver"]);
+        fs::write(&manifest, json.to_string()).unwrap();
+        assert!(ios(&plan, app.path())
+            .err()
+            .unwrap()
+            .contains("notifications.push"));
+    }
 }

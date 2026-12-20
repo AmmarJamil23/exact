@@ -57,7 +57,8 @@ fn seeded_line_advance_keeps_spaces_and_exact_breaks() {
             for limit in (0..=width(text) + 1).map(Some).chain([None]) {
                 let mut actual = Vec::new();
                 each_line(text, limit, space, |line, ink| {
-                    actual.push((line.to_owned(), ink))
+                    actual.push((line.to_owned(), ink));
+                    true
                 });
                 assert_eq!(
                     actual,

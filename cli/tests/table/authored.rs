@@ -31,12 +31,20 @@ fn android_refuses_element_reveals_and_file_inputs_but_keeps_list_seeks() {
 #[test]
 fn android_check_locates_rotation_outside_the_canvas_presenter() {
     let source = br#"component App:
+  state on = false
+  state angle = "45deg"
   view:
     column:
       text "Turn" rotate="45deg"
       text "Reverse" rotate="0 0 -1 30deg"
+      text "Turn" rotate=(on ? "180deg" : "0deg")
+      text "Tilt" rotate=(on ? "x 30deg" : "0deg")
+      input aria-label="Name" rotate=(on ? "45deg" : "none")
+      text "Unbounded" rotate=angle
       text "Tilt" rotate="x 30deg"
-      input aria-label="Name" rotate="45deg"
+      input aria-label="Title" rotate="45deg"
+      column rotate=(on ? "90deg" : "none"):
+        text "Child"
 "#;
     let (out, _) = run("exact check android", &[("app.contract", source)]);
     for key in ["style.rotate", "style.rotate_axis"] {
@@ -45,11 +53,11 @@ fn android_check_locates_rotation_outside_the_canvas_presenter() {
     for key in ["value.style.rotate", "value.style.rotate_axis"] {
         assert_eq!(
             finding_sites(&out, key),
-            [("app.contract", 6), ("app.contract", 7)]
+            [9, 10, 11, 12, 13, 14].map(|line| ("app.contract", line))
         );
         let hint = finding(&out, key).unwrap().expected.as_deref().unwrap();
         assert!(
-            hint.contains("z axis") && hint.contains("no children"),
+            hint.contains("z axis") && hint.contains("no children") && hint.contains("choose"),
             "{hint}"
         );
     }

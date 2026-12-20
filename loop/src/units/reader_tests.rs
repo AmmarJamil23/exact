@@ -283,3 +283,28 @@ fn timing_reader_must_name_each_file_exactly() {
         assert!(Units::load(repo.directory.path(), None).is_ok());
     }
 }
+
+#[test]
+fn blocking_rows_cannot_hide_empty_requirements_in_a_quoted_key() {
+    let text = r#"check = "true"
+gate = true
+"requ\u0069res" = []
+"#;
+    let (_, declared) = crate::units::parse_unit("sample.toml", text).unwrap();
+    assert!(declared);
+}
+
+#[test]
+fn inherited_keys_include_dependencies_from_older_manifests() {
+    let text = r#"
+[dev_dependencies]
+fixture.workspace = true
+[target.'cfg(unix)'.build_dependencies]
+builder.workspace = true
+[dependencies]
+shared.workspace = true
+local = "1"
+"#;
+    let keys = crate::units::parse_inherited_keys(text).unwrap();
+    assert_eq!(keys, BTreeSet::from(["builder".into(), "fixture".into(), "shared".into()]));
+}

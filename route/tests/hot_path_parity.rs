@@ -1,6 +1,9 @@
 //! Parity and edge-case tests for canonical URL checks, query decoding,
 //! trie lookup, precomputed `LaunchIndex` bindings, and `Params` fast paths.
 
+#[path = "../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
 use exact_route::{canonical, is_canonical, CheckedTable, Params, Route, Table};
 
 #[test]
@@ -157,6 +160,17 @@ fn indexed_and_linear_checked_tables_match_on_ambiguous_deep_and_constrained_rou
     let indexed = CheckedTable::new(table.clone(), true).expect("indexed");
     let linear = CheckedTable::new(table, false).expect("linear");
 
+    let (row, lookups, _, _) =
+        allocations::measure(|| indexed.matches_pattern_index("/items/special"));
+    assert_eq!(row, Some(1));
+    let (router, refusal) = indexed.launch("/items/special", false);
+    assert_eq!(refusal, None);
+    let ((router, refusal), reselects, _, _) =
+        allocations::measure(|| exact_route::select(&indexed, router, "home"));
+    assert_eq!(refusal, None);
+    assert_eq!(exact_route::depth(&router), 1);
+    assert_eq!((lookups, reselects), (0, 0));
+
     let urls = [
         "/",
         "/items/special",
@@ -217,4 +231,104 @@ fn params_sorted_and_unsorted_inserts_stay_identical() {
     unsorted.insert("b".into(), "22".into());
 
     assert_eq!(sorted, unsorted);
+}
+
+#[test]
+fn project_stacks_small_and_large_route_tables_preserve_last_duplicate_and_split_width() {
+    use exact_route::{
+        project_stacks_for_viewport, Entry, Router, SplitSpec, Tab, ViewportGeometry, WidthClass,
+    };
+
+    let mut routes = Vec::new();
+    for i in 0..48 {
+        routes.push(Route {
+            name: format!("r{i}"),
+            pattern: format!("/r{i}"),
+            parent: (i > 0).then_some(0),
+            tab: i == 0,
+            notfound: false,
+            allowed_values: None,
+        });
+    }
+    // The second declaration of r5 has the one-based route number 49.
+    routes.push(Route {
+        name: "r5".into(),
+        pattern: "/r5-dup".into(),
+        parent: Some(0),
+        tab: false,
+        notfound: false,
+        allowed_values: None,
+    });
+    let table = Table { routes };
+    let splits = vec![SplitSpec {
+        route: 0,
+        width: 280,
+        min_width: 720,
+    }];
+    let wide = ViewportGeometry::from_width_class(WidthClass::Regular);
+    let narrow = ViewportGeometry::from_width_class(WidthClass::Compact);
+    let entry = |id: u64, name: &str| Entry {
+        id,
+        name: name.into(),
+        url: format!("/{name}"),
+        tab: "r0".into(),
+        params: Params::new(),
+        fragment: String::new(),
+    };
+
+    let mut small_router = Router {
+        tab: "r0".into(),
+        tabs: vec![Tab {
+            name: "r0".into(),
+            stack: vec![entry(1, "r0"), entry(2, "r5")],
+        }],
+        next: 3,
+    };
+    let (small_proj, small_allocs, _, _) = allocations::measure(|| {
+        project_stacks_for_viewport(&table, &small_router, &[], &splits, wide)
+    });
+    assert_eq!(small_proj.len(), 2);
+    assert_eq!(small_proj[1].route, 49);
+    assert_eq!(small_proj[1].column, 1);
+
+    small_router.tabs[0].stack.pop();
+    let root = project_stacks_for_viewport(&table, &small_router, &[], &splits, wide);
+    let layout =
+        exact_route::active_split_layout(&small_router, &root, &splits, wide, 0, 1024, false, true);
+    assert_eq!(layout.placeholder, Some((1, 1)));
+    assert_eq!(layout.columns[0].width_px, 280);
+    assert_eq!(layout.columns[1].width_px, 744);
+
+    let large_stack: Vec<Entry> = (0..12)
+        .map(|i| {
+            let name = if i == 11 {
+                "r5".to_string()
+            } else {
+                format!("r{i}")
+            };
+            entry((i + 1) as u64, &name)
+        })
+        .collect();
+    let large_router = Router {
+        tab: "r0".into(),
+        tabs: vec![Tab {
+            name: "r0".into(),
+            stack: large_stack,
+        }],
+        next: 13,
+    };
+    let (large_wide, large_allocs, _, _) = allocations::measure(|| {
+        project_stacks_for_viewport(&table, &large_router, &[], &splits, wide)
+    });
+    // One output buffer and at most one index for a large stack.
+    assert!(
+        small_allocs <= 1 && large_allocs <= 2,
+        "{small_allocs}, {large_allocs}"
+    );
+    let large_narrow = project_stacks_for_viewport(&table, &large_router, &[], &splits, narrow);
+    assert_eq!(large_wide.len(), 12);
+    assert_eq!(large_wide[11].route, 49);
+    assert_eq!(large_wide[11].column, 1);
+    assert_eq!(large_narrow[11].route, 49);
+    assert_eq!(large_narrow[11].column, 0);
 }

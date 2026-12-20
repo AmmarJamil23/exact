@@ -85,6 +85,8 @@ pub mod selection_payload;
 mod sides;
 mod snapshot;
 pub mod text;
+#[cfg(exact_native)]
+pub mod wheel_payload;
 pub use exact_schema::DialogAction;
 
 /// A dialog action for the node in the revision the host just applied (LLP 1172.023.000 §9).

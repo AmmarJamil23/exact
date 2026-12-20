@@ -174,6 +174,11 @@ where
                 .pending_projection::<EDITS>(core, &self.view.numbers, based);
         let direct_structural =
             based && self.view.scene.based() && !self.receiver.needs_text_comparison();
+        #[cfg(exact_host_appkit)]
+        let history = self.view.sites.history_policy || self.view.entries.history.is_some();
+        // A structural change can replace a guard without touching the root.
+        #[cfg(exact_host_appkit)]
+        let direct_structural = direct_structural && !history;
         let direct = direct_structural
             && !self.view.sites.navigation
             && self.view.last.as_ref().is_some_and(|l| l.nav.is_none());
@@ -283,6 +288,7 @@ where
                                         &mut numbers_cell.borrow_mut(),
                                         last_mut,
                                         pushed,
+                                        &sites.plan,
                                     )?;
                                     sites.update_stacking_inputs(last_mut, &removed_slots, fresh);
                                     Ok(())
@@ -295,7 +301,13 @@ where
                         let mut next = last.clone();
                         core.table_work()
                             .count(|c| c.bytes_copied += publication::extent(&last.tables).1);
-                        built.install(core, &mut numbers, &mut next, &self.view.entries.pushed)?;
+                        built.install(
+                            core,
+                            &mut numbers,
+                            &mut next,
+                            &self.view.entries.pushed,
+                            &self.view.sites.plan,
+                        )?;
                         if self.view.sites.navigation {
                             self.view.sites.publish_tab_bars(
                                 &core.reader(),
@@ -343,6 +355,12 @@ where
                     .project::<EDITS>(core, &self.view.entries, &mut numbers)?
             }
         };
+        #[cfg(exact_host_appkit)]
+        let mut projection = projection;
+        #[cfg(exact_host_appkit)]
+        if history {
+            self.publish_history(&mut projection.tables, &numbers);
+        }
         let session = self.session.as_mut().expect("a booted session");
         if SELECT & exact_core_plan::NATIVE_BAR != 0 && self.view.sites.navigation {
             let reader = session.reader();
@@ -432,6 +450,8 @@ where
         let next = self.with_dialog_commands(next);
         self.freeze_revision(next.as_ref())?;
         self.receiver.retire(retired);
+        #[cfg(all(exact_native, exact_host_appkit))]
+        self.retire_swipe();
         Ok(next)
     }
 
@@ -569,11 +589,7 @@ where
             }
         }
         // Number a staged copy: a refused publication leaves the host numbers.
-        let mut numbers = self.view.numbers.clone();
-        let projection =
-            self.view
-                .sites
-                .project::<EDITS>(core, &self.view.entries, &mut numbers)?;
+        let (projection, numbers) = self.view.project::<EDITS>(core)?;
         let (entries, _) = publication::extent(&projection.tables);
         let held = self.view.last.as_ref().map(|l| &l.tables);
         core.table_work().count(|c| {
@@ -602,7 +618,7 @@ impl<const SELECT: u32> publication::Sites<SELECT> {
         next: &mut publication::Projection,
     ) -> Result<(), String> {
         let reader = core.reader();
-        let mut order = stacking::Stacking::default();
+        let mut order = stacking::Stacking::with_capacity(next.tables.items.len());
         let mut retained = stacking::Retained::new(&self.stacking_written);
         for item in &next.tables.items {
             let node = item.node.node;
@@ -613,7 +629,7 @@ impl<const SELECT: u32> publication::Sites<SELECT> {
             if stacking::can_change(&self.plan, site) {
                 retained.insert(id, inputs);
             }
-            order.visit(node, inputs);
+            order.visit(inputs);
         }
         order.publish(&mut next.tables, core);
         next.stacking_inputs = (!retained.is_empty()).then(|| alloc::rc::Rc::new(retained));

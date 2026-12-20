@@ -20,23 +20,131 @@ const MERGE_LIMIT: usize = CHUNK_CAP;
 type Pair<R> = (u64, (R, String));
 
 #[derive(Clone)]
+enum ChunkBuf<R> {
+    /// Single-allocation, zero-slack immutable chunk shared across clones.
+    Frozen(Arc<[Pair<R>]>),
+    /// Mutable chunk used while incrementally growing/editing via single-key operations.
+    Live(Arc<Vec<Pair<R>>>),
+}
+
+#[derive(Clone)]
 struct Chunk<R> {
     max_key: u64,
-    entries: Arc<Vec<Pair<R>>>,
+    entries: ChunkBuf<R>,
 }
 
 impl<R> Chunk<R> {
     #[inline]
-    fn new(max_key: u64, entries: Vec<Pair<R>>) -> Self {
-        Self { max_key, entries: Arc::new(entries) }
+    fn from_drain(max_key: u64, scratch: &mut Vec<Pair<R>>) -> Self {
+        Self { max_key, entries: ChunkBuf::Frozen(Arc::from_iter(scratch.drain(..))) }
     }
 
     #[inline]
+    fn new_live(max_key: u64, entries: Vec<Pair<R>>) -> Self {
+        Self { max_key, entries: ChunkBuf::Live(Arc::new(entries)) }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[Pair<R>] {
+        match &self.entries {
+            ChunkBuf::Frozen(s) => s,
+            ChunkBuf::Live(v) => v,
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    #[inline]
+    fn ptr_eq(&self, other: &Self) -> bool {
+        core::ptr::eq(self.as_slice(), other.as_slice())
+    }
+
+    #[inline]
+    fn slice_mut(&mut self) -> &mut [Pair<R>]
+    where
+        R: Clone,
+    {
+        match &mut self.entries {
+            ChunkBuf::Frozen(s) => Arc::make_mut(s),
+            ChunkBuf::Live(v) => Arc::make_mut(v).as_mut_slice(),
+        }
+    }
+
     fn entries_mut(&mut self) -> &mut Vec<Pair<R>>
     where
         R: Clone,
     {
-        Arc::make_mut(&mut self.entries)
+        if let ChunkBuf::Frozen(s) = &mut self.entries {
+            let mut entries = Vec::with_capacity(s.len());
+            Self::append_frozen(s, &mut entries);
+            self.entries = ChunkBuf::Live(Arc::new(entries));
+        }
+        match &mut self.entries {
+            ChunkBuf::Live(v) => Arc::make_mut(v),
+            ChunkBuf::Frozen(_) => unreachable!(),
+        }
+    }
+
+    fn freeze_if_full(&mut self) {
+        if let ChunkBuf::Live(v) = &mut self.entries {
+            if v.len() == CHUNK_CAP {
+                if let Some(vec) = Arc::get_mut(v) {
+                    self.entries = ChunkBuf::Frozen(Arc::from_iter(vec.drain(..)));
+                }
+            }
+        }
+    }
+
+    // A unique slice owns its strings, even though its length cannot change.
+    fn append_frozen(src: &mut Arc<[Pair<R>]>, dst: &mut Vec<Pair<R>>)
+    where
+        R: Clone,
+    {
+        if let Some(slice) = Arc::get_mut(src) {
+            dst.extend(
+                slice.iter_mut().map(|(k, (row, text))| (*k, (row.clone(), core::mem::take(text)))),
+            );
+        } else {
+            dst.extend_from_slice(src);
+        }
+    }
+
+    fn into_vec(self) -> Vec<Pair<R>>
+    where
+        R: Clone,
+    {
+        match self.entries {
+            ChunkBuf::Live(v) => Arc::unwrap_or_clone(v),
+            ChunkBuf::Frozen(mut s) => {
+                let mut entries = Vec::with_capacity(s.len());
+                Self::append_frozen(&mut s, &mut entries);
+                entries
+            }
+        }
+    }
+
+    fn append_to(&mut self, dst: &mut Vec<Pair<R>>)
+    where
+        R: Clone,
+    {
+        match &mut self.entries {
+            ChunkBuf::Live(v) => match Arc::get_mut(v) {
+                Some(src) => dst.append(src),
+                None => dst.extend_from_slice(v),
+            },
+            ChunkBuf::Frozen(s) => Self::append_frozen(s, dst),
+        }
+    }
+
+    fn shrink_if_unique(&mut self) {
+        if let ChunkBuf::Live(v) = &mut self.entries {
+            if let Some(entries) = Arc::get_mut(v) {
+                shrink_entries(entries);
+            }
+        }
     }
 }
 
@@ -120,7 +228,8 @@ impl<R> Rows<R> {
             Repr::Chunked(c) => {
                 let ci = c.chunks.partition_point(|ch| ch.max_key < k);
                 let ch = c.chunks.get(ci)?;
-                ch.entries.binary_search_by_key(&k, |p| p.0).ok().map(|i| &ch.entries[i].1)
+                let slice = ch.as_slice();
+                slice.binary_search_by_key(&k, |p| p.0).ok().map(|i| &slice[i].1)
             }
         }
     }
@@ -137,8 +246,8 @@ impl<R> Rows<R> {
             Repr::Chunked(c) => {
                 let ci = c.chunks.partition_point(|ch| ch.max_key < k);
                 let ch = c.chunks.get_mut(ci)?;
-                let i = ch.entries.binary_search_by_key(&k, |p| p.0).ok()?;
-                Some(&mut ch.entries_mut()[i].1)
+                let i = ch.as_slice().binary_search_by_key(&k, |p| p.0).ok()?;
+                Some(&mut ch.slice_mut()[i].1)
             }
         }
     }
@@ -173,7 +282,7 @@ impl<R> Rows<R> {
                     return None;
                 }
                 let mut chunks = Vec::with_capacity(4);
-                chunks.push(Chunk::new(last, core::mem::take(v)));
+                chunks.push(Chunk::from_drain(last, v));
                 self.repr = Repr::Chunked(Box::new(Chunked { len: CHUNK_CAP, chunks }));
             }
             Repr::Chunked(_) => {}
@@ -181,23 +290,25 @@ impl<R> Rows<R> {
         let Repr::Chunked(c) = &mut self.repr else { unreachable!() };
         let tail = c.chunks.last_mut().unwrap();
         if key > tail.max_key {
-            if tail.entries.len() < CHUNK_CAP {
+            if tail.len() < CHUNK_CAP {
                 tail.entries_mut().push((key, value));
                 tail.max_key = key;
+                tail.freeze_if_full();
             } else {
                 let mut entries = Vec::with_capacity(4);
                 entries.push((key, value));
-                c.chunks.push(Chunk::new(key, entries));
+                c.chunks.push(Chunk::new_live(key, entries));
             }
         } else {
             let ci = c.chunks.partition_point(|ch| ch.max_key < key);
             let ch = &mut c.chunks[ci];
-            let at = match ch.entries.binary_search_by_key(&key, |p| p.0) {
-                Ok(i) => return Some(core::mem::replace(&mut ch.entries_mut()[i].1, value)),
+            let at = match ch.as_slice().binary_search_by_key(&key, |p| p.0) {
+                Ok(i) => return Some(core::mem::replace(&mut ch.slice_mut()[i].1, value)),
                 Err(i) => i,
             };
-            if ch.entries.len() < CHUNK_CAP {
+            if ch.len() < CHUNK_CAP {
                 ch.entries_mut().insert(at, (key, value));
+                ch.freeze_if_full();
             } else {
                 let max_key = ch.max_key;
                 let entries = ch.entries_mut();
@@ -209,7 +320,7 @@ impl<R> Rows<R> {
                 }
                 let left_max = entries.last().unwrap().0;
                 ch.max_key = left_max;
-                c.chunks.insert(ci + 1, Chunk::new(max_key, right));
+                c.chunks.insert(ci + 1, Chunk::new_live(max_key, right));
             }
         }
         c.len += 1;
@@ -284,15 +395,12 @@ impl<R> Rows<R> {
             work: crate::apply_work::Counter::default(),
         };
         let mut chunks: Vec<Chunk<R>> = Vec::new();
-        let mut cur: Vec<Pair<R>> = Vec::with_capacity(CHUNK_CAP);
+        let mut cur: Vec<Pair<R>> = Vec::with_capacity((old.len() + total).min(CHUNK_CAP));
         let mut count = 0usize;
         let mut push = |pair: Pair<R>| {
             if cur.len() == CHUNK_CAP {
                 let max_key = cur.last().unwrap().0;
-                chunks.push(Chunk::new(
-                    max_key,
-                    core::mem::replace(&mut cur, Vec::with_capacity(CHUNK_CAP)),
-                ));
+                chunks.push(Chunk::from_drain(max_key, &mut cur));
             }
             cur.push(pair);
             count += 1;
@@ -310,11 +418,13 @@ impl<R> Rows<R> {
             }
         }
         held.for_each(push);
-        shrink_entries(&mut cur);
         if chunks.is_empty() {
+            shrink_entries(&mut cur);
             self.repr = Repr::Flat(cur);
         } else {
-            chunks.push(Chunk::new(cur.last().unwrap().0, cur));
+            let max_key = cur.last().unwrap().0;
+            chunks.push(Chunk::from_drain(max_key, &mut cur));
+            chunks.shrink_to_fit();
             self.repr = Repr::Chunked(Box::new(Chunked { len: count, chunks }));
         }
     }
@@ -326,7 +436,9 @@ impl<R> Rows<R> {
     {
         if self.is_empty() {
             if remaining <= CHUNK_CAP {
-                self.repr = Repr::Flat(iter.collect());
+                let mut flat = Vec::with_capacity(remaining);
+                flat.extend(iter);
+                self.repr = Repr::Flat(flat);
                 return;
             }
             let chunks = Vec::with_capacity(remaining.div_ceil(CHUNK_CAP));
@@ -340,12 +452,16 @@ impl<R> Rows<R> {
             }
             let (old_len, last) = (v.len(), v.last().unwrap().0);
             let mut chunks = Vec::with_capacity(1 + remaining.div_ceil(CHUNK_CAP));
-            chunks.push(Chunk::new(last, core::mem::take(v)));
+            chunks.push(if old_len == CHUNK_CAP {
+                Chunk::from_drain(last, v)
+            } else {
+                Chunk::new_live(last, core::mem::take(v))
+            });
             self.repr = Repr::Chunked(Box::new(Chunked { len: old_len, chunks }));
         }
         let Repr::Chunked(c) = &mut self.repr else { unreachable!() };
         if let Some(tail) = c.chunks.last_mut() {
-            let take = remaining.min(CHUNK_CAP.saturating_sub(tail.entries.len()));
+            let take = remaining.min(CHUNK_CAP.saturating_sub(tail.len()));
             if take > 0 {
                 let entries = tail.entries_mut();
                 entries.reserve_exact(take);
@@ -353,21 +469,24 @@ impl<R> Rows<R> {
                     entries.push(iter.next().unwrap());
                 }
                 tail.max_key = entries.last().unwrap().0;
+                tail.freeze_if_full();
                 c.len += take;
                 remaining -= take;
             }
         }
-        c.chunks.reserve(remaining.div_ceil(CHUNK_CAP));
-        while remaining > 0 {
-            let take = remaining.min(CHUNK_CAP);
-            let mut entries = Vec::with_capacity(take);
-            for _ in 0..take {
-                entries.push(iter.next().unwrap());
+        if remaining > 0 {
+            c.chunks.reserve_exact(remaining.div_ceil(CHUNK_CAP));
+            let mut scratch = Vec::with_capacity(remaining.min(CHUNK_CAP));
+            while remaining > 0 {
+                let take = remaining.min(CHUNK_CAP);
+                for _ in 0..take {
+                    scratch.push(iter.next().unwrap());
+                }
+                let max_key = scratch.last().unwrap().0;
+                c.chunks.push(Chunk::from_drain(max_key, &mut scratch));
+                c.len += take;
+                remaining -= take;
             }
-            let max_key = entries.last().unwrap().0;
-            c.chunks.push(Chunk::new(max_key, entries));
-            c.len += take;
-            remaining -= take;
         }
     }
 
@@ -383,7 +502,7 @@ impl<R> Rows<R> {
         match &self.repr {
             Repr::Empty => unreachable!(),
             Repr::Flat(v) => v,
-            Repr::Chunked(c) => &c.chunks[index].entries,
+            Repr::Chunked(c) => c.chunks[index].as_slice(),
         }
     }
 
@@ -547,14 +666,14 @@ impl<R> Rows<R> {
             Repr::Chunked(c) => {
                 let ci = c.chunks.partition_point(|ch| ch.max_key < k);
                 let ch = c.chunks.get_mut(ci)?;
-                let i = ch.entries.binary_search_by_key(&k, |p| p.0).ok()?;
+                let i = ch.as_slice().binary_search_by_key(&k, |p| p.0).ok()?;
                 let (_, val) = ch.entries_mut().remove(i);
                 c.len -= 1;
-                if ch.entries.is_empty() {
+                if ch.len() == 0 {
                     c.chunks.remove(ci);
                 } else {
-                    if i == ch.entries.len() {
-                        ch.max_key = ch.entries.last().unwrap().0;
+                    if i == ch.len() {
+                        ch.max_key = ch.as_slice().last().unwrap().0;
                     }
                     rebalance_chunk(&mut c.chunks, ci);
                 }
@@ -593,7 +712,7 @@ impl<R> Rows<R> {
                     return;
                 }
                 let mut end_ci = start_ci;
-                while end_ci < c.chunks.len() && c.chunks[end_ci].entries[0].0 <= last {
+                while end_ci < c.chunks.len() && c.chunks[end_ci].as_slice()[0].0 <= last {
                     end_ci += 1;
                 }
                 if start_ci == end_ci {
@@ -604,8 +723,8 @@ impl<R> Rows<R> {
                 let mut drop_end = end_ci;
                 if start_ci + 1 == end_ci {
                     let ch = &mut c.chunks[start_ci];
-                    let lo = ch.entries.partition_point(|p| p.0 < first);
-                    let hi = ch.entries.partition_point(|p| p.0 <= last);
+                    let lo = ch.as_slice().partition_point(|p| p.0 < first);
+                    let hi = ch.as_slice().partition_point(|p| p.0 <= last);
                     if lo < hi {
                         removed += hi - lo;
                         let entries = ch.entries_mut();
@@ -620,9 +739,9 @@ impl<R> Rows<R> {
                 } else {
                     // Trim start boundary chunk if it keeps a prefix below `first`.
                     let first_ch = &mut c.chunks[start_ci];
-                    let lo = first_ch.entries.partition_point(|p| p.0 < first);
+                    let lo = first_ch.as_slice().partition_point(|p| p.0 < first);
                     if lo > 0 {
-                        removed += first_ch.entries.len() - lo;
+                        removed += first_ch.len() - lo;
                         let entries = first_ch.entries_mut();
                         entries.truncate(lo);
                         first_ch.max_key = entries.last().unwrap().0;
@@ -631,14 +750,14 @@ impl<R> Rows<R> {
                     // Trim end boundary chunk if it keeps a suffix above `last`.
                     let last_ci = end_ci - 1;
                     let last_ch = &mut c.chunks[last_ci];
-                    let hi = last_ch.entries.partition_point(|p| p.0 <= last);
-                    if hi < last_ch.entries.len() {
+                    let hi = last_ch.as_slice().partition_point(|p| p.0 <= last);
+                    if hi < last_ch.len() {
                         removed += hi;
                         last_ch.entries_mut().drain(..hi);
                         drop_end = last_ci;
                     }
                     for ch in &c.chunks[drop_start..drop_end] {
-                        removed += ch.entries.len();
+                        removed += ch.len();
                     }
                     if drop_start < drop_end {
                         c.chunks.drain(drop_start..drop_end);
@@ -700,7 +819,7 @@ impl<R> Rows<R> {
             }
             Repr::Chunked(c) => {
                 if c.chunks[c.chunks.len() - 1].max_key < first_all
-                    || c.chunks[0].entries[0].0 > last_all
+                    || c.chunks[0].as_slice()[0].0 > last_all
                 {
                     return;
                 }
@@ -711,7 +830,7 @@ impl<R> Rows<R> {
                 let len = c.chunks.len();
                 let mut read = start_ci;
                 while read < len {
-                    let ch_first = c.chunks[read].entries[0].0;
+                    let ch_first = c.chunks[read].as_slice()[0].0;
                     let ch_last = c.chunks[read].max_key;
                     while ri < runs.len() && u64::from(runs[ri].1) < ch_first {
                         ri += 1;
@@ -728,12 +847,12 @@ impl<R> Rows<R> {
                         continue;
                     }
                     if u64::from(runs[ri].0) <= ch_first && ch_last <= u64::from(runs[ri].1) {
-                        removed += c.chunks[read].entries.len();
+                        removed += c.chunks[read].len();
                         read += 1;
                         continue;
                     }
                     let ch = &mut c.chunks[read];
-                    let before = ch.entries.len();
+                    let before = ch.len();
                     let entries = ch.entries_mut();
                     #[cfg(test)]
                     work.count(|w| w.retirement_searches += before);
@@ -810,14 +929,11 @@ impl<R> Rows<R> {
             self.clear();
         } else if c.len <= CHUNK_CAP {
             let mut entries = if c.chunks.len() == 1 {
-                Arc::unwrap_or_clone(c.chunks.pop().unwrap().entries)
+                c.chunks.pop().unwrap().into_vec()
             } else {
                 let mut flat = Vec::with_capacity(c.len);
-                for ch in c.chunks.drain(..) {
-                    match Arc::try_unwrap(ch.entries) {
-                        Ok(v) => flat.extend(v),
-                        Err(arc) => flat.extend(arc.iter().cloned()),
-                    }
+                for mut ch in c.chunks.drain(..) {
+                    ch.append_to(&mut flat);
                 }
                 flat
             };
@@ -846,7 +962,7 @@ impl<R> Rows<R> {
             Repr::Flat(v) => Iter { chunks: &[], cur: v.iter(), len: v.len() },
             Repr::Chunked(c) => {
                 let (first, rest) = c.chunks.split_first().unwrap();
-                Iter { chunks: rest, cur: first.entries.iter(), len: c.len }
+                Iter { chunks: rest, cur: first.as_slice().iter(), len: c.len }
             }
         }
     }
@@ -865,7 +981,7 @@ impl<R> Rows<R> {
             Repr::Chunked(c) => {
                 let len = c.len;
                 let (first, rest) = c.chunks.split_first_mut().unwrap();
-                IterMut { chunks: rest, cur: first.entries_mut().iter_mut(), len }
+                IterMut { chunks: rest, cur: first.slice_mut().iter_mut(), len }
             }
         }
     }
@@ -925,15 +1041,12 @@ fn emit_old_slice_removals<R, E>(
 
 fn compact_chunks<R: Clone>(chunks: &mut Vec<Chunk<R>>) {
     chunks.dedup_by(|right, left| {
-        if left.entries.len() + right.entries.len() > MERGE_LIMIT {
+        if left.len() + right.len() > MERGE_LIMIT {
             return false;
         }
-        let dst = left.entries_mut();
-        match Arc::get_mut(&mut right.entries) {
-            Some(src) => dst.append(src),
-            None => dst.extend(right.entries.iter().cloned()),
-        }
+        right.append_to(left.entries_mut());
         left.max_key = right.max_key;
+        left.freeze_if_full();
         true
     });
 }
@@ -942,33 +1055,25 @@ fn rebalance_chunk<R: Clone>(chunks: &mut Vec<Chunk<R>>, ci: usize) {
     if ci >= chunks.len() {
         return;
     }
-    if chunks[ci].entries.len() <= MERGE_TRIGGER {
-        if ci + 1 < chunks.len()
-            && chunks[ci].entries.len() + chunks[ci + 1].entries.len() <= MERGE_LIMIT
-        {
-            let right = chunks.remove(ci + 1);
-            let dst = chunks[ci].entries_mut();
-            match Arc::try_unwrap(right.entries) {
-                Ok(v) => dst.extend(v),
-                Err(arc) => dst.extend(arc.iter().cloned()),
-            }
-            chunks[ci].max_key = right.max_key;
+    if chunks[ci].len() <= MERGE_TRIGGER {
+        if ci + 1 < chunks.len() && chunks[ci].len() + chunks[ci + 1].len() <= MERGE_LIMIT {
+            let mut right = chunks.remove(ci + 1);
+            let max_key = right.max_key;
+            right.append_to(chunks[ci].entries_mut());
+            chunks[ci].max_key = max_key;
+            chunks[ci].freeze_if_full();
             return;
         }
-        if ci > 0 && chunks[ci - 1].entries.len() + chunks[ci].entries.len() <= MERGE_LIMIT {
-            let cur = chunks.remove(ci);
-            let dst = chunks[ci - 1].entries_mut();
-            match Arc::try_unwrap(cur.entries) {
-                Ok(v) => dst.extend(v),
-                Err(arc) => dst.extend(arc.iter().cloned()),
-            }
-            chunks[ci - 1].max_key = cur.max_key;
+        if ci > 0 && chunks[ci - 1].len() + chunks[ci].len() <= MERGE_LIMIT {
+            let mut cur = chunks.remove(ci);
+            let max_key = cur.max_key;
+            cur.append_to(chunks[ci - 1].entries_mut());
+            chunks[ci - 1].max_key = max_key;
+            chunks[ci - 1].freeze_if_full();
             return;
         }
     }
-    if let Some(entries) = Arc::get_mut(&mut chunks[ci].entries) {
-        shrink_entries(entries);
-    }
+    chunks[ci].shrink_if_unique();
 }
 
 pub enum Entry<'a, R> {
@@ -1030,13 +1135,15 @@ impl<R: PartialEq> PartialEq for Rows<R> {
             (Repr::Flat(a), Repr::Flat(b)) => a == b,
             (Repr::Chunked(a), Repr::Chunked(b))
                 if a.chunks.len() == b.chunks.len()
-                    && a.chunks.iter().zip(&b.chunks).all(|(ca, cb)| {
-                        ca.max_key == cb.max_key && ca.entries.len() == cb.entries.len()
-                    }) =>
+                    && a.chunks
+                        .iter()
+                        .zip(&b.chunks)
+                        .all(|(ca, cb)| ca.max_key == cb.max_key && ca.len() == cb.len()) =>
             {
-                a.chunks.iter().zip(&b.chunks).all(|(ca, cb)| {
-                    Arc::ptr_eq(&ca.entries, &cb.entries) || *ca.entries == *cb.entries
-                })
+                a.chunks
+                    .iter()
+                    .zip(&b.chunks)
+                    .all(|(ca, cb)| ca.ptr_eq(cb) || ca.as_slice() == cb.as_slice())
             }
             _ => self.iter().eq(other.iter()),
         }
@@ -1093,7 +1200,7 @@ impl<'a, R> Iterator for Iter<'a, R> {
             }
             let (first, rest) = self.chunks.split_first()?;
             self.chunks = rest;
-            self.cur = first.entries.iter();
+            self.cur = first.as_slice().iter();
         }
     }
 
@@ -1124,7 +1231,7 @@ impl<'a, R: Clone> Iterator for IterMut<'a, R> {
             let chunks = core::mem::take(&mut self.chunks);
             let (first, rest) = chunks.split_first_mut()?;
             self.chunks = rest;
-            self.cur = first.entries_mut().iter_mut();
+            self.cur = first.slice_mut().iter_mut();
         }
     }
 
@@ -1153,8 +1260,7 @@ impl<R: Clone> Iterator for IntoIter<R> {
                 return Some(pair);
             }
             let ch = self.chunks.next()?;
-            let vec = Arc::unwrap_or_clone(ch.entries);
-            self.cur = vec.into_iter();
+            self.cur = ch.into_vec().into_iter();
         }
     }
 

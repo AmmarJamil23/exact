@@ -4,7 +4,7 @@
 //! emit `dN(...)` calls without recursively unfolding the derive's entire DAG,
 //! while value-position derives unfold on demand to prove finite literal alternatives.
 
-use super::{capture_thunk, entry, known, lower_checked, Checked, Condition, Entry, Scope};
+use super::{capture_thunk, entry, known, lower_checked, Checked, Entry, Scope};
 use crate::plan::Plan;
 use exact_plan::bytecode::instructions;
 use exact_plan::{Code, Opcode, TypeKind, Value};
@@ -39,10 +39,7 @@ pub(super) fn concat_choices(left: &Entry, right: &Entry) -> Option<Entry> {
                 joined
             };
             let (yes, no) = (branch(true)?, branch(false)?);
-            let mut result = entry(
-                Condition::select(&condition.js, condition.taken, &yes.js, &no.js),
-                true,
-            );
+            let mut result = entry(condition.select(&yes.js, &no.js), true);
             result.choice = Some(std::rc::Rc::new((condition.clone(), yes, no)));
             Some(result)
         } else {
@@ -91,6 +88,27 @@ impl Template {
         result.slots.extend(next.slots);
         Some(result)
     }
+
+    fn percent_share(&self) -> Option<(u32, &str)> {
+        let n = self
+            .shape
+            .strip_prefix("calc(")?
+            .strip_suffix("% / #)")?
+            .parse()
+            .ok()?;
+        Some((n, &self.slots[0]))
+    }
+
+    fn pixel_slots(&self) -> bool {
+        // A digit or decimal point joined to the probe could make a
+        // different number or invalid CSS when the slot becomes fractional.
+        self.shape.match_indices('#').all(|(at, _)| {
+            let before = &self.shape[..at];
+            let start = before.strip_suffix(['+', '-']).unwrap_or(before);
+            (start.is_empty() || start.ends_with(['(', ',', ' ', ']']))
+                && self.shape[at + 1..].starts_with("px")
+        })
+    }
 }
 
 fn checked_number(js: &str, prop: &str, signed: bool) -> String {
@@ -110,13 +128,19 @@ fn numeric_css(
     let prop = crate::projection::styles::css_name(id);
     let checked = |js: &str, signed: bool| checked_number(js, prop, signed);
     let mut css = format!("'{prop}:'");
-    let comparison = length
-        && value.template.as_ref().is_some_and(|t| {
-            ["min(", "max(", "clamp("]
-                .iter()
-                .any(|prefix| t.shape.starts_with(prefix))
-        });
-    if comparison || matches!(id, Translate | GridTemplateColumns | GridTemplateRows) {
+    let length_template = value.template.as_deref().filter(|_| length);
+    if let Some((n, slot)) = length_template.and_then(Template::percent_share) {
+        map(&Value::str("1%"))?;
+        let divisor = checked(slot, false);
+        let percent = checked(&format!("{n}/({divisor})"), false);
+        return Ok(format!("({css}+{percent}+'%;')"));
+    }
+    let math = length_template.is_some_and(|t| {
+        ["min(", "max(", "clamp(", "calc("]
+            .iter()
+            .any(|prefix| t.shape.starts_with(prefix))
+    });
+    if math || matches!(id, Translate | GridTemplateColumns | GridTemplateRows) {
         let error = || format!("{prop} needs numeric slots in a fixed template");
         let template = value.template.as_ref().ok_or_else(error)?;
         let signed = id == Translate;
@@ -139,22 +163,22 @@ fn numeric_css(
             }
         };
         if !accepted {
-            // The style parser checks named tracks and comparisons. Only
-            // finite pixel counts may replace the probe in the same grammar.
             if signed
                 || template.slots.is_empty()
+                || !template.pixel_slots()
                 || !shape
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b" #,%.[]()+-".contains(&b))
-                || !shape
-                    .split('#')
-                    .skip(1)
-                    .all(|suffix| suffix.starts_with("px"))
             {
                 return Err(error());
             }
             map(&Value::str(&shape.replace('#', "100")))?;
         }
+        let shape = if math {
+            crate::projection::styles::length_template(shape).ok_or_else(error)?
+        } else {
+            shape.into()
+        };
         let mut parts = shape.split('#');
         css.push_str(&format!(
             "+{}",
@@ -171,19 +195,8 @@ fn numeric_css(
     } else {
         let signed = matches!(id, Left | Right | Top | Bottom | Scale | Order | Rotate)
             || crate::bindings::styles::margin(id);
-        let (number, unit) = match value.template.as_deref() {
-            Some(template) if length => {
-                if let Some(n) = template
-                    .shape
-                    .strip_prefix("calc(")
-                    .and_then(|s| s.strip_suffix("% / #)"))
-                    .and_then(|s| s.parse::<u32>().ok())
-                {
-                    map(&Value::str("1%"))?;
-                    let divisor = checked(&template.slots[0], false);
-                    let percent = checked(&format!("{n}/({divisor})"), false);
-                    return Ok(format!("({css}+{percent}+'%;')"));
-                }
+        let (number, unit) = match length_template {
+            Some(template) => {
                 let unit = match template.shape.as_str() {
                     "#%" => {
                         // A percent alternative on the document root selects its viewport basis.
@@ -341,7 +354,7 @@ pub(super) fn finite_lower(
             let cond_key = condition.key().to_owned();
             if let Some(taken) = condition.taken {
                 let chosen = visit(if taken { yes } else { no }, dimension, path, cx, map)?;
-                return Ok(format!("({},{chosen})", condition.js));
+                return Ok(condition.select(&chosen, &chosen));
             }
             if dimension {
                 if let Some(&test) = path.get(&cond_key) {
@@ -357,7 +370,7 @@ pub(super) fn finite_lower(
             if dimension {
                 path.remove(&cond_key);
             }
-            Ok(format!("({}?{yes}:{no})", condition.js))
+            Ok(condition.select(&yes, &no))
         } else if let Some(value) = &value.value {
             map(value)
         } else if let Some((id, owner)) = value.lazy_derive {

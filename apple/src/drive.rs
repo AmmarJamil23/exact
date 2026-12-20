@@ -7,21 +7,19 @@ use serde_json::{json, Value};
 pub fn parse_fixture_rows(text: &str) -> Result<Vec<exact_loader::faults::Row>, String> {
     use exact_loader::faults::{Action, Row};
     let rows: Vec<Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    let field = |v: &Value, key: &str| {
-        v[key]
-            .as_str()
-            .map(String::from)
-            .ok_or_else(|| format!("fixture needs {key}; rebuild its table"))
+    let take = |v: &mut Value, key: &str| match v.as_object_mut().and_then(|m| m.remove(key)) {
+        Some(Value::String(s)) => Ok(s),
+        _ => Err(format!("fixture needs {key}; rebuild its table")),
     };
-    rows.iter()
-        .map(|v| {
+    rows.into_iter()
+        .map(|mut v| {
             Ok(Row {
-                prefix: field(v, "prefix")?,
-                method: Some(field(v, "method")?),
+                prefix: take(&mut v, "prefix")?,
+                method: Some(take(&mut v, "method")?),
                 action: Action::Answer(Reply::Response {
                     status: 200,
                     headers: vec![],
-                    body: field(v, "body")?.into_bytes(),
+                    body: take(&mut v, "body")?.into_bytes(),
                 }),
                 after: 0,
                 park: false,
@@ -75,20 +73,17 @@ impl<E: Engine> SessionState<E> {
                     message: failed.into(),
                 }
             } else {
+                let body = reply["bytes"].as_str().ok_or("embed the fixture bytes")?;
                 Reply::Response {
                     status: 200,
                     headers: vec![],
-                    body: reply["bytes"]
-                        .as_str()
-                        .ok_or("embed the fixture bytes")?
-                        .as_bytes()
-                        .to_vec(),
+                    body: body.as_bytes().to_vec(),
                 }
             };
             delivery = Some(format!("{:?}", self.engine()?.deliver(&token, answer)));
         }
         let work = self.engine()?.take_work();
-        let wanted = step["work"].as_array().cloned().unwrap_or_default();
+        let wanted = step["work"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         if work.len() != wanted.len() {
             return Err(format!(
                 "released {} requests, expected {}; inspect the slice",
@@ -103,13 +98,8 @@ impl<E: Engine> SessionState<E> {
                     w.method, w.url
                 ));
             }
-            self.carried.insert(
-                expected["label"]
-                    .as_str()
-                    .ok_or("work needs a label")?
-                    .into(),
-                w.capability.clone(),
-            );
+            let label = expected["label"].as_str().ok_or("work needs a label")?;
+            self.carried.insert(label.into(), w.capability.clone());
         }
         let mut cancelled = Vec::new();
         for token in self.engine()?.take_cancelled() {
@@ -122,11 +112,10 @@ impl<E: Engine> SessionState<E> {
             cancelled.push(name);
         }
         cancelled.sort();
-        let ids = [
-            "list", "row-1", "row-2", "title-1", "title-2", "title", "save", "error",
-        ];
         let mut nodes = serde_json::Map::new();
-        for id in ids {
+        for id in [
+            "list", "row-1", "row-2", "title-1", "title-2", "title", "save", "error",
+        ] {
             if let Ok(Answered::Node(Some(n))) =
                 self.engine()?.sync(Question::Find { test_id: id.into() })
             {

@@ -297,7 +297,13 @@ pub fn stage_android_native_views(
             write(dir, &format!("provider_{idx}_{sources}.kt"), &src)?;
             sources += 1;
         }
-        let approved = libraries.stage(&root, &module, dir, &mut schema)?;
+        let approved = match libraries.stage(&root, &module, dir, &mut schema) {
+            Ok(names) => names,
+            Err(error) => {
+                libraries.refusals.push(error);
+                continue;
+            }
+        };
         for op in schema
             .operations
             .iter()
@@ -346,6 +352,9 @@ pub fn stage_android_native_views(
                 "        \"{id}\" -> {pkg}.invokeExact(context, operation, arguments, command) {{ bytes, latest -> emitSample(context, bytes, latest) }}\n"
             ));
         }
+    }
+    if !libraries.refusals.is_empty() {
+        return Err(libraries.refusals.join("\n"));
     }
     if has_views && views.is_empty() {
         return Err("A native view tag alone has no Android implementation. Import the view from local/<slug> and add its provider under modules/<slug>/android/".into());

@@ -20,7 +20,7 @@ use exact_module_schema::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 
-pub const PACKAGE_ID: &str = "@exact/media";
+pub use exact_module_schema::local::media::{AUDIO, PACKAGE_ID, START, STOP};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -201,7 +201,7 @@ pub fn schema() -> ModuleSchema {
         }],
         slices: vec![
             SliceDecl {
-                name: "audio".into(),
+                name: AUDIO.into(),
                 link_unit: "exact_pkg_media_audio".into(),
                 shared_rust_core: Some("exact-pkg-media".into()),
                 host_services: vec![],
@@ -318,8 +318,8 @@ pub fn schema() -> ModuleSchema {
         }],
         operations: vec![
             OperationDecl {
-                name: "startAudioRecording".into(),
-                slice: "audio".into(),
+                name: START.into(),
+                slice: AUDIO.into(),
                 affinity: ExecutionAffinity::Pool,
                 sync_from_owner: false,
                 args: vec![],
@@ -339,8 +339,8 @@ pub fn schema() -> ModuleSchema {
                 doc: "Start audio-only recording without touching camera slice.".into(),
             },
             OperationDecl {
-                name: "stopAudioRecording".into(),
-                slice: "audio".into(),
+                name: STOP.into(),
+                slice: AUDIO.into(),
                 affinity: ExecutionAffinity::Pool,
                 sync_from_owner: false,
                 args: vec![],
@@ -393,7 +393,7 @@ pub fn schema() -> ModuleSchema {
         published_values: vec![],
         streams: vec![StreamDecl {
             name: "pcmTap".into(),
-            slice: "audio".into(),
+            slice: AUDIO.into(),
             item: TypeRef::Bytes {
                 max_bytes: Some(65536),
             },
@@ -468,7 +468,7 @@ impl L1Reducer for MediaReducer {
                 request_id,
                 operation,
                 ..
-            } if operation == "startAudioRecording" => {
+            } if operation == START => {
                 let result = if next.session["recording"] == json!(true) {
                     Err("AlreadyRecording".to_string())
                 } else {
@@ -489,7 +489,7 @@ impl L1Reducer for MediaReducer {
                 request_id,
                 operation,
                 ..
-            } if operation == "stopAudioRecording" => {
+            } if operation == STOP => {
                 let result = if next.session["recording"] == json!(true) {
                     let started = next.session["startedAtMs"].as_u64().unwrap_or(env.now_ms);
                     let duration = env.now_ms.saturating_sub(started);

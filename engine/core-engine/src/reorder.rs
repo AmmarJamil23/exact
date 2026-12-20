@@ -1,9 +1,6 @@
 //! Shared `ReorderDrop` validation and dispatch in `CoreEngine` (`LLP 1215.004` D3, P13).
 
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use exact_core::scene_delta::{columns::Value as ColValue, ReaderProjection, StringProperty};
 use exact_core_plan::vocab::{NodeType, PropId};
 use exact_plan::Value;

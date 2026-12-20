@@ -196,11 +196,13 @@ final class SessionView: UIView {
   var pendingModalBarHidden: [UInt32: Bool] = [:]
   var interactiveReconcileOutlets: [UInt32: ObjectIdentifier] = [:]
   var interactiveReconcileModals: [UInt32: ObjectIdentifier] = [:]
+  var postedPops: [ObjectIdentifier: ObjectIdentifier] = [:]
   var interactiveDivergedNavs: [ObjectIdentifier: ObjectIdentifier] = [:]
   var interactiveChromeCoords: [ObjectIdentifier: ObjectIdentifier] = [:]
 
   func take() {}
-  func runPosted() {}
+  var posts = 0
+  func runPosted() { posts += 1 }
   func sessionError() -> String { "err" }
   func refuse(_ msg: String) {}
   func worked(_ name: String, _ id: UInt32) {}
@@ -453,6 +455,7 @@ struct PrePushAndInsetProbeMain {
       let nav = PopNav(rootViewController: page)
       let session = SessionView()
       let scene = Snapshot()
+      session.session = scene.raw
       scene.entries = [home, detail]
       scene.chromes[10] = ExactSceneChrome(node: 10, bar: rootHidden ? 2 : 1)
       scene.chromes[20] = ExactSceneChrome(node: 20, bar: rootHidden ? 1 : 2)
@@ -464,10 +467,18 @@ struct PrePushAndInsetProbeMain {
       check(
         nav.isNavigationBarHidden == rootHidden && nav.lastAnimation == false,
         "unanimated Back missed the destination bar")
+      check(session.posts == 0, "Back posted without a transition")
+      nav.transition = BackTransition(from: UIViewController(), to: page, interactive: false)
+      session.navigationController(nav, willShow: page, animated: true)
+      check(session.posts == 0, "a different source posted Back")
       nav.setNavigationBarHidden(!rootHidden, animated: false)
       let change = BackTransition(from: leaving, to: page, interactive: interactive)
       nav.transition = change
       session.navigationController(nav, willShow: page, animated: true)
+      if !interactive { session.navigationController(nav, willShow: page, animated: true) }
+      check(
+        session.posts == (interactive ? 0 : 1),
+        interactive ? "swipe posted Back before completion" : "Back waited for the slide to end")
       check(nav.isNavigationBarHidden == rootHidden, "native Back missed the destination bar")
       check(nav.lastAnimation == true, "native Back did not follow the UIKit transition")
       if revise { scene.chromes[20]?.bar = rootHidden ? 2 : 1 }
@@ -491,6 +502,9 @@ struct PrePushAndInsetProbeMain {
       nav.edgeRestored = false
       change.completions.forEach { $0(change) }
       nav.transition = nil
+      // Delay the scene revision until both delegate callbacks have run.
+      session.navigationController(nav, didShow: cancel ? leaving : page, animated: true)
+      check(session.posts == (cancel ? 0 : 1), "Back delivery count differs at completion")
       if cancel {
         check(
           !nav.edgeRestored && nav.isNavigationBarHidden == rootHidden,
@@ -654,13 +668,15 @@ struct PrePushAndInsetProbeMain {
         interactive: true, switchTab: false, rootHidden: hidden, cancel: true, replace: true)
     }
 
-    // 2. switchPrimaryNavigation clears interactiveDivergedNavs and interactiveChromeCoords.
+    // 2. A new tab must not inherit the old stack's transition.
     let token = ObjectIdentifier(NSObject())
     let navId = ObjectIdentifier(spyNav)
     host.interactiveDivergedNavs[navId] = token
     host.interactiveChromeCoords[navId] = token
+    host.postedPops[navId] = token
     let altNav = host.makePrimaryNavigationController(outlet: 100)
     host.switchPrimaryNavigation(outlet: 100, to: altNav)
+    check(host.postedPops[navId] == nil, "the old tab kept a posted Back")
     check(
       host.interactiveDivergedNavs[navId] == nil,
       "switchPrimaryNavigation must clear interactiveDivergedNavs")

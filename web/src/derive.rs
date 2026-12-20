@@ -3,7 +3,7 @@ use crate::{expr::Scope, plan::Plan, resource::slots};
 use exact_plan::bytecode::{
     instructions, page_derive, page_projection, Instruction, PageProjection,
 };
-use exact_plan::{Code, Opcode};
+use exact_plan::{Code, Opcode, Stdlib};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn equality() -> &'static str {
@@ -435,8 +435,7 @@ pub(crate) fn reply_order(plan: &Plan, resources: bool) -> Result<Vec<usize>, &'
         .collect())
 }
 
-// The copied runner settles root derives even when no binding reads them.
-// Preserve its refusal boundary for code which can trap; pure unread work stays absent.
+// A root that can refuse must settle before the view, even if no binding reads it.
 pub(crate) fn validation(plan: &Plan) -> Result<(String, String, String), String> {
     let mut eager = Vec::new();
     let mut boot = String::new();
@@ -446,7 +445,7 @@ pub(crate) fn validation(plan: &Plan) -> Result<(String, String, String), String
     let ids = reply_order(plan, false)?;
     for (rank, &id) in ids.iter().enumerate() {
         let derive = &plan.derives[id];
-        if derive.owner.is_some() || derive.unsettled {
+        if !candidate(plan, id as u32) {
             continue;
         }
         if indexed_range(plan, derive) {
@@ -465,7 +464,7 @@ pub(crate) fn validation(plan: &Plan) -> Result<(String, String, String), String
                     ranges.entry(index).or_default().push(rank);
                 }
             }
-        } else if validates(plan, id as u32) {
+        } else if active_on_route(plan, id as u32) {
             if standalone(plan) && range_may_refuse(plan, derive.body, action_bodies(plan)) {
                 crate::expr::Helper::RangeLimit.require(plan);
             }
@@ -486,46 +485,32 @@ pub(crate) fn validation(plan: &Plan) -> Result<(String, String, String), String
     }
     let row = ranges
         .iter()
-        .map(|(i, derives)| format!("{i}:{}", indices(derives.iter().copied())))
+        .map(|(i, ranks)| format!("{i}:{}", serde_json::to_string(ranks).unwrap()))
         .collect::<Vec<_>>()
         .join(",");
     let functions = ranges
         .values()
         .flatten()
-        .copied()
-        .chain(eager.iter().copied())
+        .chain(&eager)
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .map(|rank| format!("{rank}:d{}", ids[rank]))
+        .map(|&rank| format!("{rank}:d{}", ids[rank]))
         .collect::<Vec<_>>()
         .join(",");
-    let edge = if plan.facts.development {
-        "$work.rangeEdges=($work.rangeEdges||0)+1;"
+    let (edge, visit, order) = if plan.facts.development {
+        (
+            "$work.rangeEdges=($work.rangeEdges||0)+1;",
+            "$work.rangeChecks=($work.rangeChecks||0)+1;",
+            "(a,b)=>{$work.rangeOrder=($work.rangeOrder||0)+1;return a-b}",
+        )
     } else {
-        ""
+        ("", "", "(a,b)=>a-b")
     };
-    let visit = if plan.facts.development {
-        "$work.rangeChecks=($work.rangeChecks||0)+1;"
-    } else {
-        ""
-    };
-    let order = if plan.facts.development {
-        "(a,b)=>{$work.rangeOrder=($work.rangeOrder||0)+1;return a-b}"
-    } else {
-        "(a,b)=>a-b"
-    };
-    let eager = indices(eager.into_iter());
+    let eager = serde_json::to_string(&eager).unwrap();
     let lookup = format!(
         "const ranges={{{row}}},validators={{{functions}}};function validateRanges(){{const checks=new Set({eager});for(const i of new Set(edits.map(e=>e[0])))for(const d of ranges[i]??[]){{{edge}checks.add(d);}}for(const d of [...checks].sort({order})){{{visit}validators[d]('');}}}}"
     );
     Ok((lookup, "validateRanges();".into(), boot))
-}
-
-fn indices(values: impl Iterator<Item = usize>) -> String {
-    format!(
-        "[{}]",
-        values.map(|i| i.to_string()).collect::<Vec<_>>().join(",")
-    )
 }
 
 pub(crate) fn dependencies(plan: &Plan, body: Code) -> BTreeSet<u32> {
@@ -571,38 +556,24 @@ fn indexed_range(plan: &Plan, d: &exact_plan::DerivesRow) -> bool {
 /// True when validation root `id` is provably invariant on the currently selected route.
 pub(crate) fn validator_disjoint_on_route(plan: &Plan, id: u32) -> bool {
     use crate::active;
-    let d = &plan.derives[id as usize];
-    let ops = active::walk(plan, vec![d.body]);
-    if ops.iter().any(|i| {
-        active::reads_request_state(i.op)
-            || (i.op == Opcode::Call
-                && exact_plan::Stdlib::from_wire(i.args[0] as u8)
-                    .is_some_and(active::reads_host_or_url))
-    }) {
-        return false;
-    }
-    let read_slots = active::access(plan, d.body, Opcode::LoadSlot);
-    if plan.router.is_some_and(|r| read_slots.contains(&r.0)) {
-        return false;
-    }
-    let writes = plan
-        .facts
-        .validation_writes
-        .get_or_init(|| active::stores(plan, crate::regions::codes_with_timer_actions(plan), true));
-    read_slots.is_disjoint(writes)
+    let ops = active::walk(plan, vec![plan.derives[id as usize].body]);
+    !ops.iter().any(|i| match i.op {
+        Opcode::LoadSlot => {
+            let slot = i.args[0] as u32;
+            let writes = plan.facts.validation_writes.get_or_init(|| {
+                active::stores(plan, crate::regions::codes_with_timer_actions(plan), true)
+            });
+            plan.router.is_some_and(|r| r.0 == slot) || writes.contains(&slot)
+        }
+        Opcode::Call => Stdlib::from_wire(i.args[0] as u8).is_some_and(active::reads_host_or_url),
+        op => active::reads_request_state(op),
+    })
 }
 
 /// Validation roots active on the currently selected route (`plan.facts.route_arms`).
 pub(crate) fn route_validators(plan: &Plan) -> Vec<u32> {
     (0..plan.derives.len() as u32)
-        .filter(|&id| {
-            let d = &plan.derives[id as usize];
-            d.owner.is_none()
-                && !d.unsettled
-                && page_derive(plan, id as usize).is_none()
-                && candidate(plan, id)
-                && !validator_disjoint_on_route(plan, id)
-        })
+        .filter(|&id| candidate(plan, id) && !validator_disjoint_on_route(plan, id))
         .collect()
 }
 
@@ -610,35 +581,70 @@ pub(crate) fn route_validators(plan: &Plan) -> Vec<u32> {
 // can cut off an enclosing subtree without entering its retained instances.
 pub(crate) fn validates(plan: &Plan, id: u32) -> bool {
     let d = &plan.derives[id as usize];
-    // The page transaction validates the projected list before exposing the new version.
-    if d.owner.is_some() || d.unsettled || page_derive(plan, id as usize).is_some() {
+    if !candidate(plan, id) {
         return false;
     }
     if indexed_range(plan, d) {
         return crate::active::depends(plan, d.body);
     }
-    if plan.facts.route_arms.is_some() {
-        if plan.facts.tx_split {
-            if validator_disjoint_on_route(plan, id) {
-                return false;
-            }
-        } else {
-            let writes = plan
-                .facts
-                .validation_writes
-                .get_or_init(|| crate::active::stores(plan, crate::regions::codes(plan), false));
-            if crate::active::access(plan, d.body, Opcode::LoadSlot).is_disjoint(writes) {
-                return false;
-            }
+    active_on_route(plan, id)
+}
+
+fn active_on_route(plan: &Plan, id: u32) -> bool {
+    if plan.facts.route_arms.is_none() {
+        return true;
+    }
+    if plan.facts.tx_split {
+        return !validator_disjoint_on_route(plan, id);
+    }
+    let writes = plan
+        .facts
+        .validation_writes
+        .get_or_init(|| crate::active::stores(plan, crate::regions::codes(plan), false));
+    !dependencies(plan, plan.derives[id as usize].body).is_disjoint(writes)
+}
+
+// The page transaction validates a projected list before exposing its new version.
+fn settled_root(plan: &Plan, id: usize) -> bool {
+    let d = &plan.derives[id];
+    d.owner.is_none() && !d.unsettled && page_derive(plan, id).is_none()
+}
+
+// Skip a reader only when its checks belong to settled inputs. An input
+// evaluated at the read can still refuse here.
+pub(crate) fn may_need_root_guard(plan: &Plan, id: usize) -> bool {
+    use Opcode::{Call, Field, LoadDerive};
+    if !settled_root(plan, id) {
+        return false;
+    }
+    let d = &plan.derives[id];
+    let numeric = crate::active::numeric(plan, d.ty);
+    let reads_item = |id| matches!(Stdlib::from_wire(id), Some(Stdlib::First | Stdlib::At));
+    let mut inherited = false;
+    for i in instructions(plan.code(d.body)).map(Result::unwrap) {
+        match i.op {
+            LoadDerive if settled_root(plan, i.args[0] as usize) => inherited = true,
+            LoadDerive => return true,
+            // A container's finite check does not inspect the numbers inside it.
+            Field if numeric => return true,
+            Call if numeric && reads_item(i.args[0] as u8) => return true,
+            op if arithmetic(op) || crate::expr::can_refuse(plan, &i) => return true,
+            _ => {}
         }
     }
-    candidate(plan, id)
+    !inherited
+}
+
+fn arithmetic(op: Opcode) -> bool {
+    use Opcode::*;
+    matches!(op, Add | Sub | Mul | Div | Rem)
 }
 
 fn candidate(plan: &Plan, id: u32) -> bool {
-    *checks(plan, id)
-        .candidate
-        .get_or_init(|| validation_candidate(plan, plan.derives[id as usize].body))
+    let index = id as usize;
+    *checks(plan, id).candidate.get_or_init(|| {
+        may_need_root_guard(plan, index) && validation_candidate(plan, plan.derives[index].body)
+    })
 }
 
 /// Reachable refusal triggers. Route-specific decisions stay with the caller.
@@ -668,7 +674,7 @@ pub(crate) fn summarize(plan: &Plan, roots: Vec<Code>) -> Effects {
         }
         e.nonliteral = true;
         match i.op {
-            Add | Sub | Mul | Div | Rem => e.arithmetic = true,
+            op if arithmetic(op) => e.arithmetic = true,
             Concat => e.concat = true,
             Call if i.args[0] == exact_plan::Stdlib::Range as u64 => e.range = true,
             Call if i.args[0] == exact_plan::Stdlib::ToFixed as u64 => e.to_fixed = true,

@@ -1084,6 +1084,18 @@ fn inline_nodes(
     Ok(out)
 }
 
+pub(crate) fn renamed_values(attrs: &[Attr], map: &BTreeMap<String, String>) -> Vec<Attr> {
+    attrs
+        .iter()
+        .map(|a| Attr {
+            name: a.name.clone(),
+            value: renamed_locals(&a.value, map),
+            span: a.span,
+            written: a.written,
+        })
+        .collect()
+}
+
 // View binders must differ from lifted declarations as well as parent names:
 // a substituted derive or provider still reads its component's scope.
 // Borrow renamed strings directly; subst_expr retains each reference's span.
@@ -1130,15 +1142,7 @@ fn rename_nodes(
                 span,
             } => Node::Use {
                 name: name.clone(),
-                args: args
-                    .iter()
-                    .map(|a| Attr {
-                        name: a.name.clone(),
-                        value: renamed_locals(&a.value, map),
-                        span: a.span,
-                        written: a.written,
-                    })
-                    .collect(),
+                args: renamed_values(args, map),
                 // A fill no one renders is not copied; one placeholder keeps the
                 // span `syntax-no-slot` names for a slotless component.
                 children: if discarded_slots.contains(name) {
@@ -1264,7 +1268,8 @@ fn rename_nodes(
 
 // Class names, surface names and transfer constructors are syntax. Share only their values.
 enum AttrValue<'a> {
-    ClassChoice(&'a Expr, &'a Expr, &'a Expr, crate::Span),
+    /// A `class=` choice tree; only its conditions are values (`crate::class`).
+    ClassChoice(&'a Expr),
     AttributeCall(&'a str, &'a [Expr], crate::Span),
     Syntax,
     Value(&'a Expr),
@@ -1272,9 +1277,7 @@ enum AttrValue<'a> {
 
 fn attr_value(a: &Attr) -> AttrValue<'_> {
     match (a.name.as_str(), &a.value) {
-        ("class", Expr::Ternary(cond, yes, no, span)) => {
-            AttrValue::ClassChoice(cond, yes, no, *span)
-        }
+        ("class", Expr::Ternary(..)) => AttrValue::ClassChoice(&a.value),
         ("surface" | "dataTransfer", Expr::Call(name, args, span)) => {
             AttrValue::AttributeCall(name, args, *span)
         }
@@ -1284,22 +1287,23 @@ fn attr_value(a: &Attr) -> AttrValue<'_> {
 }
 
 /// Expressions read by an attribute, excluding syntax such as class names.
-pub fn attribute_values(a: &Attr) -> &[Expr] {
-    match attr_value(a) {
-        AttrValue::ClassChoice(value, ..) | AttrValue::Value(value) => std::slice::from_ref(value),
+pub fn attribute_values(a: &Attr) -> impl Iterator<Item = &Expr> {
+    let mut conditions = Vec::new();
+    let values: &[Expr] = match attr_value(a) {
+        AttrValue::ClassChoice(tree) => {
+            crate::class::for_each_cond(tree, &mut |cond| conditions.push(cond));
+            &[]
+        }
+        AttrValue::Value(value) => std::slice::from_ref(value),
         AttrValue::AttributeCall(_, args, _) => args,
         AttrValue::Syntax => &[],
-    }
+    };
+    values.iter().chain(conditions)
 }
 
 fn map_attr_value(a: &Attr, mut f: impl FnMut(&Expr) -> Expr) -> Expr {
     match attr_value(a) {
-        AttrValue::ClassChoice(cond, yes, no, span) => Expr::Ternary(
-            Box::new(f(cond)),
-            Box::new(yes.clone()),
-            Box::new(no.clone()),
-            span,
-        ),
+        AttrValue::ClassChoice(tree) => crate::class::map_conds(tree, &mut f),
         AttrValue::AttributeCall(name, args, span) => {
             let fields = args.iter().map(|arg| match arg {
                 Expr::NamedArg(key, value, at) if a.name == "dataTransfer" => {

@@ -236,26 +236,23 @@ where
             return;
         }
         // The authored viewport settles element and keyed list reveals itself.
-        let authored = self.authored_test();
+        let reveal_targets = Self::HOST_REVEALS && !self.authored_test();
         let Some(session) = self.session.as_mut() else {
             return;
         };
-        let apple = cfg!(any(exact_host_appkit, target_os = "ios"));
-        let hostless_lists = Self::HOST_REVEALS && session.hostless_lists();
-        let drained = session.drain_command_overloads(|name, n| {
-            if name == "scrollIntoView" && (authored || (hostless_lists && n == 7)) {
-                return false;
-            }
-            matches!(name, "setScheme" | "focus" | "blur")
-                || (NATIVE_SHARE && name == "share")
-                || (apple
-                    && (matches!(name, "selectText" | "setRangeText")
-                        || (Self::HOST_REVEALS && name == "scrollBy" && n == 3)))
-                || ((apple || exact_core_plan::ANDROID_URL_BRIDGE) && name == "openURL" && n == 1)
-                || (Self::HOST_REVEALS && name == "scrollIntoView")
-                || (cfg!(exact_host_appkit)
-                    && (exact_core_plan::appkit_command(name)
-                        || matches!(name, "setSelectionRange" | "removeAllRanges")))
+        let appkit = cfg!(exact_host_appkit);
+        let apple = appkit || cfg!(target_os = "ios");
+        let hostless_lists = reveal_targets && session.hostless_lists();
+        let drained = session.drain_command_overloads(|name, n| match name {
+            "setScheme" | "focus" | "blur" => true,
+            "share" => NATIVE_SHARE,
+            "selectText" | "setRangeText" => apple,
+            "setSelectionRange" => appkit || (apple && n == 3),
+            "scrollBy" => apple && Self::HOST_REVEALS && n == 3,
+            "scrollIntoView" => reveal_targets && !(hostless_lists && n == 7),
+            "openURL" => n == 1 && (apple || exact_core_plan::ANDROID_URL_BRIDGE),
+            "removeAllRanges" => appkit,
+            _ => appkit && exact_core_plan::appkit_command(name),
         });
         let session_id = self.view.scene.session();
         for (name, args) in drained {

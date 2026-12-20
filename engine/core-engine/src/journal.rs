@@ -1,7 +1,4 @@
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use exact_plan::{SlotsId, Value};
 
 pub(super) fn initial_writes<const DATA: bool, const SELECT: u32>(
@@ -43,11 +40,7 @@ where
                 slot,
                 session.slot(slot).expect("committed slot"),
             );
-            #[cfg(all(
-                feature = "development",
-                not(exact_core_no_std),
-                not(exact_core_product)
-            ))]
+            #[cfg(exact_engine_development)]
             let row = self.inspect.locate_write(row, session.last_write_pc(slot));
             row
         }));
@@ -76,11 +69,7 @@ where
         writes: Vec<Write>,
         arrival: Option<Arrival>,
     ) -> Verdict {
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
+        #[cfg(exact_engine_development)]
         let (verdict, writes) = {
             let mut writes = writes;
             let verdict = self.present_authored(verdict, &mut writes);
@@ -104,11 +93,7 @@ where
             url: self.url.clone(),
             arrival,
         });
-        #[cfg(all(
-            feature = "development",
-            not(exact_core_no_std),
-            not(exact_core_product)
-        ))]
+        #[cfg(exact_engine_development)]
         self.record_dev_detail();
         verdict
     }

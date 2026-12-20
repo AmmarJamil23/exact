@@ -451,31 +451,16 @@ fn relay(
                 memory.listed.extend(listed.iter().cloned());
                 reply["result"]["Ok"]["work"] = json!(listed);
             }
-            Seed::DropsCancelled if op.get("turns").is_some() => {
-                for turn in reply["result"]["Ok"]["turns"]
+            Seed::DropsCancelled if op.get("effects").is_some() => {
+                reply["result"]["Ok"]["effects"]["Ok"]["cancelled"] = json!([]);
+            }
+            Seed::ReleasesOnOpen if opened && op.get("effects").is_some() => {
+                let listed = reply["result"]["Ok"]["effects"]["Ok"]["released"]
                     .as_array_mut()
-                    .into_iter()
-                    .flatten()
-                {
-                    turn["cancelled"] = json!([]);
-                }
-            }
-            Seed::ReleasesOnOpen if op == json!("outstanding") => {
-                let listed = reply["result"]["Ok"]["work"].as_array_mut().unwrap();
-                match (&memory.first, opened) {
-                    (None, _) => memory.first = listed.first().cloned(),
-                    (Some(first), true) => listed.push(first.clone()),
-                    _ => {}
-                }
-            }
-            Seed::ReleasesOnOpen if opened && op.get("turns").is_some() => {
-                let first = memory
-                    .first
-                    .as_ref()
-                    .map(|w| w["capability"]["ticket"].clone());
-                let turns = reply["result"]["Ok"]["turns"].as_array_mut().unwrap();
-                if let (Some(ticket), Some(turn)) = (first, turns.last_mut()) {
-                    turn["released"].as_array_mut().unwrap().push(ticket);
+                    .unwrap();
+                match &memory.first {
+                    None => memory.first = listed.first().cloned(),
+                    Some(first) => listed.push(first.clone()),
                 }
             }
             Seed::EditKeepsCheckpoint if token.is_some() => {
@@ -767,12 +752,8 @@ impl exact_session::Carries for Stub {
         self.0.test_preference(name, value)
     }
 
-    fn test_viewport(
-        &mut self,
-        size: exact_engine_api::Viewport,
-        edges: exact_engine_api::SafeAreaInsets,
-    ) -> Verdict {
-        self.0.test_viewport(size, edges)
+    fn test_viewport(&mut self, sample: exact_engine_api::ViewportSample) -> Verdict {
+        self.0.test_viewport(sample)
     }
     fn dispatch_type(
         &mut self,

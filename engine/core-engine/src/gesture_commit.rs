@@ -60,6 +60,8 @@ pub(super) fn parse_core_gesture_commit(
     use exact_scene::NativeEvent::*;
     let pixel = |v: f64| (v as f32).is_finite();
     let args = match kind {
+        #[cfg(exact_host_appkit)]
+        Wheel => vec![super::wheel::wheel_record(value)?],
         SwipeRight | SwipeLeft | DoubleTap | LongPress | PanCancel if value.is_empty() => {
             Vec::new()
         }

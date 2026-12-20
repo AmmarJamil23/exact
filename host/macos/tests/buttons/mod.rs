@@ -159,8 +159,9 @@ fn flat_rows_share_the_document_translation() {
     .unwrap();
     let output = workspace_root().join("target/macos-flat-rows");
     let app = build_app(root, &release_in(output)).unwrap();
-    let run =
-        |steps| run_with_probe_and_script(&app.executable, &root.join("rows.json"), Some(steps));
+    let run = |steps: &str| {
+        run_with_probe_and_script(&app.executable, &root.join("rows.json"), Some(steps))
+    };
     for (steps, rows, label) in [
         ("press:shift", 100, "Moved"),
         ("press:expand;press:shift", 800, "Moved"),
@@ -172,6 +173,23 @@ fn flat_rows_share_the_document_translation() {
         assert!(report["view_count"].as_u64().unwrap() >= rows);
         assert_eq!(report["last_apply_placements"], 2, "{steps}");
     }
+    let missed = [
+        "scroll:absent:90",
+        "scroll-settle:absent",
+        "scroll:shift:90",
+        "scroll-settle:shift",
+        "scroll:rows",
+        "scroll:rows:bad",
+        "scroll:rows:NaN",
+        "scroll:rows:inf",
+    ];
+    let report = run(&format!(
+        "{};scroll:rows:0;scroll:rows:100000;scroll-settle:rows;press:shift",
+        missed.join(";")
+    ));
+    assert_eq!(report["script"]["missed"], serde_json::json!(missed));
+    assert_eq!(report["script"]["steps"], 4);
+    assert!(probe_texts(&report).contains(&"Moved"));
     // The first button's centre moves from 128 to 120, across the clip edge.
     for (steps, hit) in [
         ("scroll:rows:124;scroll-settle:rows;hover:first", true),

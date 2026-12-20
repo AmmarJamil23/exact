@@ -375,3 +375,39 @@ fn element_header_keeps_its_colon_before_continued_attributes() {
     assert!(slate.contains("min-height=0:\n"), "{slate}");
     assert_eq!(format_slate(&slate).unwrap(), slate);
 }
+
+#[test]
+fn a_string_enum_may_list_one_member_per_line() {
+    let inline = "enum Sort = \"price-asc\" | *\"featured\"\n";
+    let lines = "enum Sort =\n  | \"price-asc\"\n  | *\"featured\"\n";
+    let slate = format_slate(lines).unwrap();
+    let expected = parse_source_partial_raw(inline, 0).unwrap();
+    let sort = &expected.vnext().unwrap().enum_vocabs["Sort"];
+    assert_eq!(sort.values, ["price-asc", "featured"]);
+    assert_eq!(sort.default.as_deref(), Some("featured"));
+    for source in [
+        lines,
+        &slate,
+        "enum Sort = | \"price-asc\" | *\"featured\"\n",
+        "enum Sort =\n  \"price-asc\"\n  *\"featured\"\n",
+    ] {
+        let actual = parse_source_partial_raw(source, 0).unwrap();
+        assert!(semantic_eq(expected.clone(), actual), "{source}");
+    }
+    assert_eq!(format_slate(&slate).unwrap(), slate);
+}
+
+#[test]
+fn a_string_enum_reports_the_invalid_member() {
+    for (member, col, reason) in [
+        ("draft", 5, "quoted strings"),
+        ("\"uploaded\"", 5, "duplicate"),
+        ("*\"draft\"", 6, "at most one"),
+    ] {
+        let source = format!("enum Status =\n  | *\"uploaded\"\n  | {member}\n");
+        let err = contract_syntax::parse(&source).unwrap_err();
+        assert_eq!(err.id, "syntax-enum", "{source}");
+        assert_eq!((err.span.line, err.span.col), (3, col), "{source}");
+        assert!(err.message.contains(reason), "{err}");
+    }
+}

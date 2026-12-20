@@ -7,6 +7,8 @@ mod hourly;
 mod modal_sheet_bounds;
 #[path = "navigation/readouts.rs"]
 mod readouts;
+#[path = "navigation/scroll_regions.rs"]
+mod scroll_regions;
 #[path = "navigation/tabs_insets_headers.rs"]
 mod tabs_insets_headers;
 use exact_apple_tool::{

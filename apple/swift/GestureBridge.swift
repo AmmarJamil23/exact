@@ -900,29 +900,23 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
       var skipStep = false
       if let (minDetent, _) = handoffBounds {
         if phase == 0 {
-          if let scroll = sheetScroll(at: touch.view, within: view) {
-            handoffScroll = scroll
+          handoffScroll = sheetScroll(at: touch.view, within: view)
+          if let scroll = handoffScroll {
             handoffLastY = feedY
             handoffConsumedY = 0
             handoffLockedOffset = max(scroll.contentOffset.y, -scroll.adjustedContentInset.top)
             handoffSheetOwns = currentTy > minDetent + 0.5
-          } else {
-            handoffScroll = nil
-            handoffSheetOwns = false
           }
         } else if let scroll = handoffScroll {
-          let dy = feedY - handoffLastY
-          handoffLastY = feedY
-          let topY = -scroll.adjustedContentInset.top
-          let atTop = scroll.contentOffset.y <= topY + 0.5
-          let expanded = currentTy <= minDetent + 0.5
           if phase == 1 {
-            let sheetOwns = !expanded || (atTop && dy > 0)
-            handoffSheetOwns = sheetOwns
-            if sheetOwns {
-              let lockY = atTop ? topY : handoffLockedOffset
-              handoffLockedOffset = lockY
-              scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: lockY)
+            let dy = feedY - handoffLastY
+            handoffLastY = feedY
+            let (topY, atTop) = scroll.panTop
+            let expanded = currentTy <= minDetent + 0.5
+            handoffSheetOwns = !expanded || (atTop && dy > 0)
+            if handoffSheetOwns {
+              if atTop { handoffLockedOffset = topY }
+              scroll.contentOffset.y = handoffLockedOffset
               scroll.panGestureRecognizer.setTranslation(.zero, in: scroll)
               feedY -= handoffConsumedY
             } else {
@@ -931,10 +925,7 @@ final class ExactGestureBridge: UIGestureRecognizer, UIGestureRecognizerDelegate
               skipStep = true
             }
           } else if phase == 2 {
-            if handoffSheetOwns {
-              scroll.setContentOffset(
-                CGPoint(x: scroll.contentOffset.x, y: handoffLockedOffset), animated: false)
-            }
+            if handoffSheetOwns { scroll.contentOffset.y = handoffLockedOffset }
             feedY -= handoffConsumedY
             handoffScroll = nil
           } else {

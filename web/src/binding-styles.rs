@@ -16,9 +16,14 @@ pub(crate) fn live_choice(plan: &Plan, b: &BindingsRow) -> bool {
             Some(StyleId::PressColor | StyleId::PressBackgroundColor | StyleId::PressCursor) => {
                 crate::expr::constant(plan, b.expr, &Scope::default()).is_none()
             }
-            Some(StyleId::Filter | StyleId::BackgroundColor) => {
-                crate::active::depends(plan, b.expr)
-            }
+            Some(
+                StyleId::Filter
+                | StyleId::BackgroundColor
+                | StyleId::AnimationTimeline
+                | StyleId::AnimationRange
+                | StyleId::ScrollTimelineName
+                | StyleId::TimelineScope,
+            ) => crate::active::depends(plan, b.expr),
             Some(
                 StyleId::BoxShadow | StyleId::Animation | StyleId::ClipPath | StyleId::PressHaptic,
             ) => crate::active::reads_state(plan, b.expr),
@@ -358,7 +363,7 @@ impl Site<'_> {
                 }
             }
         }
-        if literal {
+        if literal && !crate::css_sheet::follows_animation(plan, node_site, style) {
             if census.paint.is_some() && (omitted_color || crate::paint_edit::eligible(b)) {
                 paint_parts.push((id.0 as usize, styles.len()));
             }

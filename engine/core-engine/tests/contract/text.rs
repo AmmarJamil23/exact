@@ -478,6 +478,47 @@ component Field(id: string, onEdit: action(string, InputEvent)):
 }
 
 #[test]
+fn date_and_time_edits_supply_the_input_event() {
+    use super::find;
+    use exact_engine_api::{Answered, Event, Question};
+
+    let plan = contract::compile(
+        r#"component App:
+  state day = "2026-12-06"
+  state meal = "12:30"
+  action pickDay(value: string, e: InputEvent):
+    let unselected = e.selectionStart == 0 && e.selectionEnd == 0 && e.selectionDirection == "none"
+    if e.value == value && !e.checked && unselected && e.data == none:
+      day = value
+  action pickMeal(value: string, e: InputEvent):
+    if e.value == value:
+      meal = value
+  view:
+    column:
+      input type="date" value=day input=pickDay aria-label="Day" testId="day"
+      input type="time" value=meal change=pickMeal aria-label="Meal" testId="meal"
+"#,
+    )
+    .unwrap();
+    let mut engine = exact_core_engine::CoreEngine::new(&plan, 1, host(VIEWPORT)).unwrap();
+    engine.open("/").unwrap();
+    for (id, text) in [("day", "2026-12-07"), ("meal", "13:45")] {
+        let node = find(&mut engine, id).unwrap();
+        let edit = Event::Text {
+            node,
+            text: text.into(),
+        };
+        assert_eq!(engine.post(edit), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted, "{id}");
+        assert_eq!(
+            engine.sync(Question::Text { node }),
+            Ok(Answered::Texts(vec![text.into()])),
+            "{id}"
+        );
+    }
+}
+
+#[test]
 fn date_and_time_controls_report_values_and_deliver_hostless_text() {
     use super::find;
     use exact_engine_api::{Answered, Event, Question};

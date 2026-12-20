@@ -158,7 +158,7 @@ fn inline(migrated: &str) -> Result<Option<String>, SyntaxError> {
     let file = contract_syntax::parse_source_partial_raw(migrated, 0)
         .map_err(|mut p| p.errors.remove(0))?;
     for style in &file.styles {
-        for attr in style.attrs.iter().chain(&style.reduced_motion) {
+        for attr in style.attrs.iter().chain(&style.media) {
             if property_name(&attr.name).starts_with("--") {
                 return Err(manual(attr.span, "move the declaration from the reusable style to its owning element or app design"));
             }

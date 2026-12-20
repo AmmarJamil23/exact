@@ -54,17 +54,21 @@ class SessionViewBase: NSView {
     }
     let header = change.header
     guard header.revision == scene.header.revision else { return }
+    revision = header.revision
     if session != header.session || generation != header.generation {
       readings.removeAll()
       order.removeAll()
       session = header.session
       generation = header.generation
+    } else if order.isEmpty && change.sites.isEmpty {
+      return
     }
-    revision = header.revision
     pending = []
-    for row in change.removals
-    where row.table == SceneTable.node.rawValue || row.table == SceneTable.site.rawValue {
-      readings[UInt32(truncatingIfNeeded: row.key)] = nil
+    if !readings.isEmpty {
+      for row in change.removals
+      where row.table == SceneTable.node.rawValue || row.table == SceneTable.site.rawValue {
+        readings[UInt32(truncatingIfNeeded: row.key)] = nil
+      }
     }
     order.removeAll { id in
       guard let node = scene.node(id), let site: ExactSceneSite = scene.row(id, .site),
@@ -100,6 +104,7 @@ class SessionViewBase: NSView {
   }
 
   func moved(_ host: SessionView, _ root: UInt32?) {
+    guard !byRoot.isEmpty else { return }
     let key = rootKey(root)
     guard byRoot[key] != nil else { return }
     dirty.insert(key)
@@ -129,7 +134,11 @@ class SessionViewBase: NSView {
       scene.header.revision == revision
     else { return }
     if pending.isEmpty {
-      pending = dirty.sorted().flatMap { byRoot[$0] ?? [] }[...]
+      if dirty.count == 1, let key = dirty.first {
+        pending = (byRoot[key] ?? [])[...]
+      } else {
+        pending = dirty.sorted().flatMap { byRoot[$0] ?? [] }[...]
+      }
       dirty.removeAll(keepingCapacity: true)
     }
     // Bound each pass, including callbacks that ran and refused their commit. Only worker
@@ -201,36 +210,39 @@ class SessionViewBase: NSView {
     let placement = host.placement(id, in: scene)
     let view = host.views[id]
     let source = view ?? placement.parent
+    // A layout-only leaf borrows its parent's coordinates but has its own display state.
+    let hidden = source.isHiddenOrHasHiddenAncestor || (view == nil && scene.displayNone(id))
     let box = view?.bounds ?? placement.frame
     var visible = box
     var root: Root?
+    var port = CGRect.zero
     var at = scene.parent(id)
-    let viewport = source.window === host.window ? host : source.window?.contentView ?? host
-    var port = source.convert(viewport.bounds, from: viewport)
     while let owner = UInt32(exactly: at), let ancestor = scene.node(owner) {
       defer { at = scene.parent(owner) }
       guard let container = host.views[owner] else { continue }
-      let clip: ExactSceneClipRect? = scene.row(owner, .cliprect)
-      let rect =
-        clip.map {
+      if let scroll = container as? NSScrollView {
+        if !hidden { port = source.convert(scroll.contentView.bounds, from: scroll.contentView) }
+      } else {
+        let info: ExactSceneSite? = scene.row(owner, .site)
+        let clip: ExactSceneClipRect? = hidden ? nil : scene.row(owner, .cliprect)
+        let rect = clip.map {
           CGRect(
             x: Double($0.x), y: Double($0.y), width: Double($0.width), height: Double($0.height))
-        } ?? container.bounds
-      let info: ExactSceneSite? = scene.row(owner, .site)
-      if let scroll = container as? NSScrollView {
-        port = source.convert(scroll.contentView.bounds, from: scroll.contentView)
-      } else if info?.observer_root == 1 {
-        port = source.convert(rect, from: container)
-      } else {
-        if clip != nil { visible = visible.intersection(source.convert(rect, from: container)) }
-        continue
+        }
+        if info?.observer_root == 1 {
+          if !hidden { port = source.convert(rect ?? container.bounds, from: container) }
+        } else {
+          if let rect { visible = visible.intersection(source.convert(rect, from: container)) }
+          continue
+        }
       }
       root = Root(node: owner, generation: ancestor.generation)
       break
     }
-    // A layout-only leaf borrows its parent's coordinates but has its own display state.
-    if source.isHiddenOrHasHiddenAncestor || (view == nil && scene.displayNone(id)) {
-      return (root, false, 0)
+    if hidden { return (root, false, 0) }
+    if root == nil {
+      let viewport = source.window === host.window ? host : source.window?.contentView ?? host
+      port = source.convert(viewport.bounds, from: viewport)
     }
     // IntersectionObserver resolves all four percentage margins against the root width.
     func margin(_ value: Float, _ bit: UInt32) -> CGFloat {

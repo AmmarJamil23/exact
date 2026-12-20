@@ -841,8 +841,9 @@ component App
         targets.push(pair);
     }
     assert_eq!(targets.len(), 2);
-    for id in [card, other] {
-        assert!(targets.contains(&(id, 1)));
+    // The card reads all four families. The second view reads only ordinary readable content.
+    for (id, mask) in [(card, 0b11_1101), (other, 0b01_0001)] {
+        assert!(targets.contains(&(id, mask)), "{targets:?}");
         assert!(scene.row::<ViewMargins>(id.node).is_some());
     }
     assert_eq!(
@@ -924,7 +925,7 @@ component App
     sync_snapshot(&mut engine, &mut scene);
     let id = mounted(&mut engine, &scene, "card");
     let mut cursor = 0;
-    assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, 3)));
+    assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, 0b111)));
     assert_eq!(engine.next_view_geometry(&mut cursor), None);
     let actual = LayoutRegions::some([[0., 0., 0., 33.]; 5]);
     assert_eq!(
@@ -933,7 +934,7 @@ component App
     );
     sync_snapshot(&mut engine, &mut scene);
     assert_eq!(node_frame(&mut engine, &scene, "child").0, 33.);
-    for (fields, x) in [(2, 7.), (3, 0.)] {
+    for (fields, x) in [(2, 7.), (0b111, 0.)] {
         let node = node_id(&mut engine, "toggle");
         assert_eq!(
             engine.post(exact_engine_api::Event::Press { node }),
@@ -993,76 +994,6 @@ component App
             (0., 0., width, height)
         );
         assert_eq!(node_text(&mut engine, &scene, "insets"), expected);
-    }
-}
-
-#[cfg(exact_native)]
-#[test]
-fn measured_pane_starts_in_its_own_controller_below_a_toolbar() {
-    let plan = compile(
-        r#"
-routes nav:
-  home "/"
-component App:
-  action goBack:
-    nav = back(nav)
-  view:
-    main navigationKey=`${top(nav).id}` navigationBack="goBack" viewport-fit="cover" interactive-widget="resizes-visual" width="100%" height="100%":
-      for e in stack(nav) key=e.id:
-        column navigationKey=`${e.id}` position="absolute" inset=0 padding-left=24:
-          column height=138
-          column hatch="arranged-panes" data-pane-layout="split" testId="pair" flex=1 min-height=0 display="flex" flex-direction="row":
-            scroll testId="pane" flex=1 min-width=0:
-              text "First"
-            scroll testId="peer" position="absolute" top=0 left=0 width=464 height=531 box-sizing="border-box":
-              text "Second"
-"#,
-    );
-    let window = sample_at(951., 669.);
-    let mut e = CoreEngine::new(&plan, 1, host(window.viewport())).unwrap();
-    e.open("/").unwrap();
-    let mut s = Snapshot::default();
-    sync_snapshot(&mut e, &mut s);
-    let pane = mounted(&mut e, &s, "pane");
-    let before = node_frame(&mut e, &s, "pane");
-    let report = OwnerSample {
-        width: 464.,
-        height: 531.,
-        cover: 1,
-        safe_area: SafeAreaInsets {
-            left: 16.,
-            bottom: 34.,
-            ..Default::default()
-        },
-    };
-    for (overlap, expected) in [
-        (0., Verdict::Accepted),
-        (264., Verdict::Idle),
-        (0., Verdict::Idle),
-    ] {
-        assert_eq!(
-            e.update_owner_with_keyboard(pane, Some(report), overlap),
-            expected
-        );
-        sync_snapshot(&mut e, &mut s);
-        assert_eq!(node_frame(&mut e, &s, "pair"), (24., 138., 927., 531.));
-        assert_eq!(node_frame(&mut e, &s, "pane"), (0., 0., 464., 531.));
-        assert_eq!(e.local_safe_area(pane).unwrap().bottom, 34.);
-        let terms = e.scroll_terms(s.header.revision, pane.node).unwrap();
-        assert_eq!(terms.keyboard.bottom, overlap);
-    }
-    assert_eq!(e.update_owner(pane, None), Verdict::Accepted);
-    sync_snapshot(&mut e, &mut s);
-    assert_eq!(node_frame(&mut e, &s, "pane"), before);
-
-    // The solver can reuse the peer's entire box when only its owner changes.
-    let peer = mounted(&mut e, &s, "peer");
-    let authored = (-24., -138., 464., 531.);
-    assert_eq!(node_frame(&mut e, &s, "peer"), authored);
-    for (sample, frame) in [(Some(report), (0., 0., 464., 531.)), (None, authored)] {
-        assert_eq!(e.update_owner(peer, sample), Verdict::Accepted);
-        sync_snapshot(&mut e, &mut s);
-        assert_eq!(node_frame(&mut e, &s, "peer"), frame);
     }
 }
 
@@ -1420,7 +1351,7 @@ component App
     column
       button testId="flip" press=flip "Flip"
       scroll height=180
-        column testId="card" width=320 height=64 box-sizing="border-box" direction=(rtl ? "rtl" : "ltr") padding-top="var(--exact-layout-margins-inset-start, 1px)"
+        column testId="card" width=320 height=64 box-sizing="border-box" direction=(rtl ? "rtl" : "ltr") padding-top="var(--exact-layout-margins-inset-start, 1px)" padding-left="var(--exact-layout-margins-inset-top, 1px)"
           column testId="inside" flex=1
 "#,
     );
@@ -1430,32 +1361,72 @@ component App
     sync_snapshot(&mut engine, &mut scene);
     let id = mounted(&mut engine, &scene, "card");
     let mut regions = LayoutRegions::some([[0.; 4]; 5]);
-    regions.edges[1] = [0., 5., 0., 30.];
+    regions.edges[1] = [9., 5., 0., 30.];
+    let check = |e: &mut CoreEngine, s: &mut Snapshot, margins: [f32; 4], start: usize| {
+        sync_snapshot(e, s);
+        let (_, _, w, h) = node_frame(e, s, "inside");
+        assert_eq!((w, h), (320. - margins[0], 64. - margins[start]));
+    };
     for (active, other) in [(3, 1), (1, 3), (3, 1)] {
         let mut cursor = 0;
-        assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, 1)));
+        assert_eq!(engine.next_view_geometry(&mut cursor), Some((id, 0b101)));
         assert_eq!(engine.next_view_geometry(&mut cursor), None);
         let report = |e: &mut CoreEngine, s: &Snapshot, r| {
             e.update_view_geometry(s.header.revision, id, r, None)
         };
         assert_eq!(report(&mut engine, &scene, regions), Verdict::Accepted);
-        sync_snapshot(&mut engine, &mut scene);
-        assert_eq!(
-            node_frame(&mut engine, &scene, "inside").3,
-            64. - regions.edges[1][active]
-        );
+        assert_eq!(report(&mut engine, &scene, regions), Verdict::Idle);
+        check(&mut engine, &mut scene, regions.edges[1], active);
         regions.edges[1][other] += 1.;
         assert_eq!(report(&mut engine, &scene, regions), Verdict::Idle);
         regions.edges[1][active] += 2.;
         assert_eq!(report(&mut engine, &scene, regions), Verdict::Accepted);
-        sync_snapshot(&mut engine, &mut scene);
-        assert_eq!(
-            node_frame(&mut engine, &scene, "inside").3,
-            64. - regions.edges[1][active]
-        );
+        check(&mut engine, &mut scene, regions.edges[1], active);
+        if active == 1 {
+            // Queue a report for the old direction before the next publication.
+            regions.edges[1][0] += 1.;
+            assert_eq!(report(&mut engine, &scene, regions), Verdict::Accepted);
+        }
         let node = node_id(&mut engine, "flip");
         engine.post(exact_engine_api::Event::Press { node });
         assert_eq!(engine.run(), Verdict::Accepted);
         sync_snapshot(&mut engine, &mut scene);
+        // Before the next native report only the newly selected edge needs a fallback.
+        let (_, _, w, h) = node_frame(&mut engine, &scene, "inside");
+        assert_eq!((w, h), (320. - regions.edges[1][0], 64.));
     }
 }
+
+#[cfg(exact_native)]
+#[test]
+fn mounted_regions_combine_styles_and_observations_by_family() {
+    let plan = compile(
+        r#"
+type Insets = { top: number, right: number, bottom: number, left: number }
+type Regions = { layoutMargins: Insets? }
+type Box = { observations: Regions? }
+component App
+  resource measured = exactGeometry("shared") as shape Box
+  view
+    column
+      column id="shared" testId="shared" height=60 padding-left="var(--exact-readable-content-inset-left, 2px)"
+      column testId="outer" height=60 padding-right="var(--exact-layout-margins-corners-inset-right, 1px)"
+      column testId="inner" height=60 padding-top="var(--exact-readable-content-corners-inset-top, 4px)"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let mut cursor = 0;
+    let targets: Vec<_> = std::iter::from_fn(|| engine.next_view_geometry(&mut cursor)).collect();
+    assert_eq!(targets.len(), 3);
+    let mut id = |name| mounted(&mut engine, &scene, name);
+    assert!(targets.contains(&(id("shared"), 0b01_0101)));
+    assert!(targets.contains(&(id("outer"), 0b1001)));
+    assert!(targets.contains(&(id("inner"), 0b10_0001)));
+}
+
+#[cfg(exact_native)]
+#[path = "panes.rs"]
+mod panes;

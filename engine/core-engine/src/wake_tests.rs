@@ -241,7 +241,9 @@ fn each_session_is_a_later_incarnation_that_starts_released() {
     );
     wake.observe(slot(1), 1, true, |s| tree.judge(s));
     held(&mut wake);
+    wake.seen.extend((0..512).map(slot));
     wake.close();
+    assert_eq!(wake.seen.capacity(), 0);
     assert_eq!(
         wake.state(),
         Wakelock {
@@ -262,11 +264,7 @@ fn a_holder_no_longer_mounted_holds_nothing() {
 }
 
 /// The engine's holders, read through the question a hostless test asks.
-#[cfg(all(
-    feature = "development",
-    not(exact_core_no_std),
-    not(exact_core_product)
-))]
+#[cfg(exact_engine_development)]
 mod engine {
     use crate::screen_tests::App;
     use exact_engine_api::{Answered, Engine, Event, Question, Verdict, Wakelock};

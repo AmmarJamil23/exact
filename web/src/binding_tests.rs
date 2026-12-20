@@ -184,3 +184,101 @@ fn seeded_binding_hooks_require_each_anchor_once() {
         }
     }
 }
+
+#[test]
+fn scalar_handlers_check_the_division_once_before_writing() {
+    let (_dir, mut request) = crate::regressions_tests::fixture(
+        r#"component App:
+  state denom = 1
+  derive ratio = 10 / denom
+  derive label = ratio == 5 ? "five" : "other"
+  action zero:
+    denom = 0
+  view:
+    column:
+      button "Zero" press=zero
+      text label
+"#,
+    );
+    request.development = false;
+    let site = crate::prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    assert_eq!(html.matches("10/v0").count(), 1, "{html}");
+}
+
+#[test]
+fn scroll_timeline_rows_print_as_css() {
+    let (_dir, mut req) = crate::regressions_tests::fixture(
+        r#"keyframes grow:
+  from scale=0.5
+  to scale=1
+
+component App:
+  view:
+    column timeline-scope="--feed":
+      scroll height=100 scroll-timeline-name="--feed":
+        view height=400
+      view animation="grow 1s linear both" animation-timeline="--feed" animation-range="0% 50%" width=10 height=10
+"#,
+    );
+    req.development = false;
+    let site = crate::prepare(&req).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    assert!(!html.contains("<script"), "{html}");
+    for css in [
+        "timeline-scope:--feed;",
+        "scroll-timeline-name:--feed;",
+        "animation-timeline:--feed;",
+        "animation-range:normal 50%;",
+    ] {
+        assert!(html.contains(css), "{css}: {html}");
+    }
+}
+
+#[test]
+fn named_clock_timelines_cannot_be_published_as_css() {
+    let (_dir, req) = crate::regressions_tests::fixture(
+        r#"timeline Pending
+component App:
+  view:
+    view animation-timeline=Pending
+"#,
+    );
+    let result = crate::build(&req);
+    assert_eq!(
+        result.verdict,
+        exact_op::Verdict::Findings,
+        "{:?}",
+        result.findings
+    );
+    let diagnostic = &result.findings[0];
+    assert_eq!(diagnostic.id, "web.static-required");
+    assert!(
+        diagnostic.message.contains("-exact-clock(Pending)"),
+        "{diagnostic:?}"
+    );
+    assert!(!req.out.exists());
+}
+
+#[test]
+fn a_scroll_timeline_range_can_change_without_changing_the_animation() {
+    let (_dir, mut req) = crate::regressions_tests::fixture(
+        r#"keyframes grow:
+  from scale=0.5
+  to scale=1
+component App:
+  state short = true
+  action toggle:
+    short = !short
+  view:
+    scroll height=100:
+      button "Toggle" press=toggle
+      view height=400 animation="grow 1s linear both" animation-timeline="scroll()" animation-range=(short ? "0% 50%" : "0% 100%")
+"#,
+    );
+    req.development = false;
+    let site = crate::prepare(&req).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    assert!(html.contains("animation-range:normal 50%;"), "{html}");
+    assert!(html.contains("animation-range:normal;"), "{html}");
+}

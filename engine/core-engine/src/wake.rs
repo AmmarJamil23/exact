@@ -17,9 +17,6 @@
 //! after that. An edit elsewhere judges no holder and copies none. A revision that is
 //! published whole, or the first of a session, reads every row into a fresh set that
 //! replaces the holders only when the read succeeds.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 pub(crate) use crate::screen::Shown;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -120,7 +117,7 @@ impl Holders {
     pub fn close(&mut self) {
         self.holders.clear();
         self.chain.clear();
-        self.seen.clear();
+        self.seen = Vec::new();
         self.contributing = 0;
         self.cold = false;
         self.commit();
@@ -217,6 +214,9 @@ impl Holders {
     /// The router or the open dialogs moved: whether each holder's route or dialog is
     /// shown may have changed.
     pub fn rejudge_all(&mut self, mut judge: impl FnMut(SlotId) -> Option<Judged>) {
+        if self.holders.is_empty() {
+            return;
+        }
         let ids: Vec<SlotId> = self.holders.keys().copied().collect();
         for id in ids {
             self.rejudge(id, &mut judge);
@@ -393,22 +393,24 @@ where
                 }
             }
             WakeChange::Rows { change, routed } => {
-                let changed: Vec<SlotId> = (change.created.iter().copied())
-                    .chain(change.updated.iter().map(|row| row.id))
-                    .collect();
+                let mut changed = Vec::with_capacity(change.created.len() + change.updated.len());
+                changed.extend(change.created.iter().copied());
+                changed.extend(change.updated.iter().map(|row| row.id));
                 let seen = core::mem::take(&mut wake.seen);
                 // A pending record can carry its properties without the layout the turn
                 // settled, so each row is read as the reader holds it now.
                 let rows = seen.iter().chain(&changed).copied();
-                let left = change.removed.iter().map(|&id| (id, None));
-                wake.changed(left.chain(rows.clone().map(|id| (id, now(id)))), judge);
+                if !wake.holders.is_empty() {
+                    let left = change.removed.iter().map(|&id| (id, None));
+                    wake.changed(left.chain(rows.clone().map(|id| (id, now(id)))), judge);
+                }
                 for id in rows {
                     if let Some(row) = reader.get(id) {
                         wake.observe(id, row.mount_generation, requests(&row), judge);
                     }
                 }
                 wake.seen = changed;
-                if routed || moved {
+                if (routed || moved) && !wake.holders.is_empty() {
                     wake.rejudge_all(judge);
                 }
             }

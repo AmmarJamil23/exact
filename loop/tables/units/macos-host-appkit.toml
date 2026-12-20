@@ -19,6 +19,7 @@ paths = [
     "engine",
     "scene",
     "apps/hello",
+    "apps/process-identity",
     "apps/apple-appearance",
     "apps/apple-text",
 ]

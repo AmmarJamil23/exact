@@ -2,8 +2,8 @@
 //! and LLP 1235 (pure compile-time `pages=<expr>`).
 
 use super::diagnostics::App as TempApp;
-use crate::exact_runner::Runner;
 use crate::exact_runner::Kernel;
+use crate::exact_runner::Runner;
 use exact_plan::Opcode;
 use std::fs;
 
@@ -293,9 +293,15 @@ component App:
     let runner = Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
     let k = runner.kernel();
     let count_node = k.node_by_key(k.find_by_test_id("count")[0]).unwrap();
-    assert_eq!(count_node.props.str(exact_kernel_style::PropId::Text), Some("2"));
+    assert_eq!(
+        count_node.props.str(exact_kernel_style::PropId::Text),
+        Some("2")
+    );
     let first_node = k.node_by_key(k.find_by_test_id("first")[0]).unwrap();
-    assert_eq!(first_node.props.str(exact_kernel_style::PropId::Text), Some("p1"));
+    assert_eq!(
+        first_node.props.str(exact_kernel_style::PropId::Text),
+        Some("p1")
+    );
 }
 
 #[test]
@@ -1102,5 +1108,162 @@ component App:
         );
         let published = contract::compile_path_mapped_with_omissions(&path, false).map(drop);
         assert_eq!(published, Err(vec![error]), "{row}");
+    }
+}
+
+#[test]
+fn seeded_overlaps_name_the_conflicting_routes_and_shared_url() {
+    let app = TempApp::new("route-owner");
+    let studio = r#""/studio/:id""#;
+    let search = r#""/:ws/search""#;
+    let page = r#""/:ws/studio/:id""#;
+    let check = |a: &str, b: &str, reserved: bool, refusal: Option<&str>| {
+        app.write(
+            "app.json",
+            &serde_json::json!({
+                "app":{"id":"dev.exact.workspace","name":"Workspace"},
+                "web_routes":{"reserved_literals":reserved}
+            })
+            .to_string(),
+        );
+        let src = format!(
+            r#"routes nav:
+  root "/"
+    first {a}
+    second {b}
+component App:
+  view:
+    text top(nav).name
+"#
+        );
+        let path = app.write("app.contract", &src);
+        let report = contract::check_path(&path);
+        let publish = contract::compile_path_mapped_with_omissions(&path, false);
+        if let Some(detail) = refusal {
+            assert!(!report.ok, "{src}");
+            let error = &report.diagnostics[0].error;
+            assert_eq!(publish.err().unwrap()[0], *error);
+            for expected in ["first", "second", "both match /", detail] {
+                assert!(error.message.contains(expected), "{src} {error:?}");
+            }
+            if reserved && a == search && b == studio {
+                assert!(error
+                    .message
+                    .contains("disjoint patterns on native targets"));
+            }
+        } else {
+            assert!(report.ok && publish.is_ok(), "{src}");
+        }
+    };
+    for (a, b, shared) in [
+        (studio, search, "/studio/search"),
+        (r#""/:ws/studio/reports""#, page, "/x/studio/reports"),
+    ] {
+        check(a, b, true, None);
+        check(b, a, true, Some(shared));
+        check(a, b, false, Some(shared));
+        check(b, a, false, Some(shared));
+    }
+    let refuse = |a, b, detail| check(a, b, true, Some(detail));
+    let plain = "plain literal segments";
+    refuse(r#""/%2B/:id""#, search, plain);
+    refuse(r#""/é/:id""#, search, plain);
+    refuse(studio, r#""/:ws/a%2Bb""#, plain);
+    refuse(r#""/a%20b/studio/:id""#, r#""/a%20b/:ws/search""#, plain);
+    let mixed = r#""/:ws/search"
+    extra "/a/%2B/:id""#;
+    refuse(studio, mixed, plain);
+    let shared = "/studio/search";
+    refuse(page, r#""/:space/studio/:key""#, "/x/studio/x");
+    refuse(r#""/:ws/:id""#, r#""/studio/search""#, shared);
+    refuse(r#""/studio/:id: uint""#, r#""/:ws/:number""#, "/studio/0");
+    refuse(r#""/studio/:id: string""#, search, shared);
+    let page_list = r#""/studio/:key" render=build pages=["one"]"#;
+    let searches = r#""/:ws/search" render=build pages=["studio"]"#;
+    refuse(studio, page_list, "/studio/one");
+    refuse(studio, searches, shared);
+    let src = r#"routes nav:
+  root "/"
+  second "/:ws/search"
+  redirect "/studio/:ws" -> second
+component App:
+  view:
+    text top(nav).name
+"#;
+    let path = app.write("app.contract", src);
+    let error = &contract::check_path(&path).diagnostics[0].error;
+    assert_eq!(error.id, "route-redirect");
+    for expected in ["/studio/:ws", "second", "/studio/search"] {
+        assert!(error.message.contains(expected), "{error:?}");
+    }
+}
+
+#[test]
+fn named_paths_refuse_injected_and_numeric_values_that_change_the_owner() {
+    let app = TempApp::new("route-owner-values");
+    app.write(
+        "app.json",
+        r#"{"app":{"id":"dev.exact.workspace","name":"Workspace"},"web_routes":{"reserved_literals":true}}"#,
+    );
+    for (literal, value) in [("studio", "ws"), ("1e-7", "0.0000001")] {
+        let src = format!(
+            r#"routes nav:
+  root "/"
+    special "/{literal}/:id"
+    search "/:ws/search"
+component App:
+  provide:
+    ws = "studio"
+  view:
+    Child()
+component Child:
+  inject:
+    ws: string
+  view:
+    link href=path("search", {value}):
+      text "Open"
+"#
+        );
+        let path = app.write("app.contract", &src);
+        let report = contract::check_path(&path);
+        assert!(!report.ok, "accepted path(\"search\", {value})");
+        let error = &report.diagnostics[0].error;
+        assert_eq!(error.id, "route-unknown");
+        assert!(error
+            .message
+            .contains(&format!("/{literal}/search is reserved for special")));
+    }
+}
+
+#[test]
+fn a_free_constant_path_needs_no_ownership_test() {
+    let app = TempApp::new("route-no-guard");
+    app.write(
+        "app.json",
+        r#"{"app":{"id":"dev.exact.workspace","name":"Workspace"},"web_routes":{"reserved_literals":true}}"#,
+    );
+    for (value, guarded) in [(r#""acme""#, false), ("workspace", true)] {
+        let src = format!(
+            r#"routes nav:
+  root "/"
+    studio "/studio/:id"
+    search "/:ws/search"
+component App:
+  state workspace = "acme"
+  action find:
+    nav = push(nav, path("search", {value}))
+  view:
+    button "Find" press=find
+"#
+        );
+        let path = app.write("app.contract", &src);
+        let (plan, _) = contract::compile_path_mapped_with_omissions(&path, false).unwrap();
+        let checks = plan
+            .actions
+            .iter()
+            .flat_map(|a| crate::exact_runner::vm::instructions(plan.code(a.body)))
+            .filter(|op| op.as_ref().unwrap().op == Opcode::JumpIfFalse)
+            .count();
+        assert_eq!(checks, usize::from(guarded), "{src}");
     }
 }

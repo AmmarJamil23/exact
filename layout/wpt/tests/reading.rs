@@ -11,6 +11,7 @@
 use crate::{
     css,
     document::{Child, Document, AHEM},
+    mutations::{flex::Edit, ScriptAction},
 };
 use exact_layout::LayoutUnit;
 use std::{collections::BTreeMap, fmt::Write};
@@ -122,15 +123,21 @@ pub fn html(doc: &Document<'_>, styles: &Styles) -> String {
         }
     }
     for action in &doc.actions {
-        if let crate::mutations::ScriptAction::WidthClass {
-            index,
-            class,
-            width,
-        } = action
-        {
-            // The original width is inline. Only the replacement class overrides it.
-            let id = &doc.elements[*index].attrs["id"];
-            write!(extra_style, "#{id}.{class}{{width:{width}!important}}").unwrap();
+        // The reading freezes initial sizes inline. Only the class change
+        // overrides them, on the elements checked by both cascades.
+        match action {
+            ScriptAction::WidthClass {
+                index,
+                class,
+                width,
+            } => {
+                let id = &doc.elements[*index].attrs["id"];
+                write!(extra_style, "#{id}.{class}{{width:{width}!important}}").unwrap();
+            }
+            ScriptAction::Flex(Edit::AutoHeight { class, query, .. }) => {
+                write!(extra_style, "body.{class}>{query}{{height:auto!important}}").unwrap();
+            }
+            _ => (),
         }
     }
     element(doc, styles, &extra_style, 0, &mut out);

@@ -10,9 +10,6 @@ use super::*;
 use alloc::rc::Rc;
 
 pub(in crate::state) mod readers;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 #[cfg(test)]
 use exact_core::keyed::tree::place;
 use exact_core::keyed::tree::{Node, Placed};
@@ -170,14 +167,15 @@ fn prefix(path: &str, identity: &str) -> String {
     exact_core_regions::template::address(path, identity)
 }
 
-/// The occurrence of the region at `path` a frame address belongs to: its identity.
-fn owner<'a>(path: &str, address: &'a str) -> Option<&'a str> {
+/// The occurrence identity and the remaining path below it. Keys may contain delimiters.
+fn owner<'a>(path: &str, address: &'a str) -> Option<(&'a str, &'a str)> {
     let rest = address.strip_prefix(path)?.strip_prefix(':')?;
     let (len, rest) = rest.split_once(':')?;
-    let len: usize = len.parse().ok()?;
-    let identity = rest.get(..len)?;
-    let tail = &rest[len..];
-    (tail.is_empty() || tail.starts_with('/')).then_some(identity)
+    if !matches!(len.as_bytes(), [b'0'] | [b'1'..=b'9', ..]) {
+        return None;
+    }
+    let (identity, tail) = rest.split_at_checked(len.parse().ok()?)?;
+    (tail.is_empty() || tail.starts_with('/')).then_some((identity, tail))
 }
 
 /// The kept-rows entries, reached only through a product's region link, so that a product
@@ -725,7 +723,7 @@ impl Rows {
         }
         for (address, write) in writes {
             let Some((id, &idx)) =
-                owner(&self.path, address).and_then(|id| Some((id, self.at.get(id)?)))
+                owner(&self.path, address).and_then(|(id, _)| Some((id, self.at.get(id)?)))
             else {
                 return Ok(None);
             };

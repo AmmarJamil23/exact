@@ -70,7 +70,9 @@ pub(super) fn extents(m: FontMetrics, s: &TextStyle) -> Extent {
 }
 pub(super) const STEPS_PER_CHARGE: usize = 128;
 
+#[derive(Default)]
 enum Phase {
+    #[default]
     Trim,
     DirectLtr(fast::DirectLtr),
     Slots,
@@ -131,6 +133,16 @@ impl Glyphs {
     }
 }
 
+#[derive(Default)]
+pub(super) struct PaintScratch {
+    slots: Vec<Slot>,
+    order: Vec<usize>,
+    order_levels: Vec<Option<u8>>,
+    spills: Vec<Vec<Glyph>>,
+    alignment: Option<Alignment>,
+}
+
+#[derive(Default)]
 pub(super) struct PaintJob {
     phase: Phase,
     start: usize,
@@ -257,83 +269,62 @@ impl PaintJob {
         let fit_end = p.trim_end_at(end).max(first);
         let space = fit_end < end;
         let root = extents(p.strut, &p.styles[0]);
-        Self {
-            phase: Phase::Trim,
-            start,
-            end,
-            first,
-            fit_end,
-            places: fit_end,
-            hyphen_end: None,
-            selection_extension: None,
-            ink_end: end,
-            cursor: 0,
-            run: p
-                .runs
-                .partition_point(|r| r.run.bytes.end <= p.flow.byte(first)),
-            run_start: 0,
-            cluster_end: 0,
-            slots: Vec::new(),
-            spills: Vec::new(),
-            releases: p.runs.releases.clone(),
-            alignment: None,
-            needs_alignment: !p.itemization.boxes.is_empty(),
-            ascent: root.above,
-            descent: root.below,
-            x: origin,
-            used: 0.,
-            available,
-            spaces: 0,
-            skipped_space: 0,
-            share: 0.,
-            break_spaces_text: p.styles[0].white_space == WhiteSpace::BreakSpaces,
-            text_ends: None,
-            content_fits: false,
-            prefix_spaces: if start == 0 || p.flow.cells[start - 1].is_forced_break() {
-                start..start
-            } else {
-                end..end
-            },
-            leading_end: first,
-            leading_width: 0.,
-            justification_edges: None,
-            aligned: origin,
-            order: Default::default(),
-            direct_ltr: false,
-            order_levels: Vec::new(),
-            visual_cursor: 0,
-            pieces: Pieces::default(),
-            placed_pieces: Vec::new(),
-            has_empty_inline: false,
-            has_line_content: false,
-            hanging: None,
-            glyphs: Vec::new(),
-            text_ranges: Vec::new(),
-            range_count: 0,
-            pen_gap: 0.,
-            atomics: Vec::new(),
-            shape_failure: p.shape_failure,
-            b,
-            block,
-            origin,
-            tab_offset: 0.,
-            synchronous: false,
-            #[cfg(test)]
-            steps: 0,
-            #[cfg(test)]
-            piece_steps: 0,
-            #[cfg(test)]
-            alignment_lookups: 0,
-            #[cfg(test)]
-            justification_corrections: 0,
-            ends: Some(Ends::Content { stepped: false }),
-            space,
-            #[cfg(test)]
-            end_reads: [0; 3],
-            #[cfg(test)]
-            whole_walk: None,
-            #[cfg(test)]
-            lookup_every_cell: false,
+        let mut job = Self::default();
+        job.start = start;
+        job.end = end;
+        job.first = first;
+        job.fit_end = fit_end;
+        job.places = fit_end;
+        job.ink_end = end;
+        job.run = p
+            .runs
+            .partition_point(|r| r.run.bytes.end <= p.flow.byte(first));
+        job.releases = p.runs.releases.clone();
+        job.needs_alignment = !p.itemization.boxes.is_empty();
+        job.ascent = root.above;
+        job.descent = root.below;
+        job.x = origin;
+        job.available = available;
+        job.break_spaces_text = p.styles[0].white_space == WhiteSpace::BreakSpaces;
+        job.prefix_spaces = if start == 0 || p.flow.cells[start - 1].is_forced_break() {
+            start..start
+        } else {
+            end..end
+        };
+        job.leading_end = first;
+        job.aligned = origin;
+        job.shape_failure = p.shape_failure;
+        job.b = b;
+        job.block = block;
+        job.origin = origin;
+        job.ends = Some(Ends::Content { stepped: false });
+        job.space = space;
+        job
+    }
+
+    pub(super) fn with_scratch(mut self, mut scratch: PaintScratch) -> Self {
+        self.slots = scratch.slots;
+        self.order = scratch.order;
+        self.order_levels = scratch.order_levels;
+        self.spills = scratch.spills;
+        self.alignment = self
+            .needs_alignment
+            .then(|| scratch.alignment.take())
+            .flatten();
+        self
+    }
+
+    pub(super) fn take_scratch(&mut self) -> PaintScratch {
+        self.slots.clear();
+        self.order.clear();
+        self.order_levels.clear();
+        self.spills.clear();
+        PaintScratch {
+            slots: core::mem::take(&mut self.slots),
+            order: core::mem::take(&mut self.order),
+            order_levels: core::mem::take(&mut self.order_levels),
+            spills: core::mem::take(&mut self.spills),
+            alignment: self.alignment.take(),
         }
     }
 
@@ -403,14 +394,16 @@ impl PaintJob {
                 }
                 self.fit_end = p.measured_end(self.fit_end, self.ink_end);
                 self.slots.reserve_exact(self.end - self.start);
-                self.glyphs.reserve(self.end - self.start);
+                if self.first < self.ink_end {
+                    self.glyphs.reserve_exact(self.ink_end - self.first);
+                }
                 self.phase = Phase::Slots;
             }
             Phase::DirectLtr(_) => unreachable!(),
             Phase::Slots if self.slots.len() < self.end - self.start => {
                 let i = self.start + self.slots.len();
                 let cell = &p.flow.cells[i];
-                self.range_count += usize::from(has_text_range(&p.flow, i, &p.settings));
+                self.range_count += usize::from(has_text_range(&p.flow, i, p.settings));
                 self.has_empty_inline |=
                     cell.is_empty_inline() || cell.is_place() && p.itemization.context(i).is_some();
                 let separate = |c: &Cell| c.is_atomic() || c.is_empty_inline();
@@ -480,16 +473,16 @@ impl PaintJob {
             Phase::Visual(order) => {
                 if order.step(&p.bidi) {
                     self.order = core::mem::take(&mut order.result.order);
+                    self.order_levels = core::mem::take(&mut order.result.levels);
                     self.phase = if p.itemization.boxes.is_empty() {
                         Phase::Emit
                     } else {
-                        self.order_levels = core::mem::take(&mut order.result.levels);
                         Phase::Observe
                     };
                 }
             }
             Phase::Observe => {
-                if let Some(&cell) = self.order.get(self.visual_cursor) {
+                if let Some(cell) = self.order_at(self.visual_cursor) {
                     self.visual_cursor += 1;
                     if let Some(index) = p.itemization.context(cell) {
                         self.phase = Phase::ObserveBox { cell, index };
@@ -592,7 +585,8 @@ impl PaintJob {
                     let opening = self.slots[i]
                         .opening_box
                         .is_some_and(|box_index| box_index < *index);
-                    let rtl = self.order_levels[i].is_some_and(|level| level % 2 != 0);
+                    let rtl = !self.direct_ltr
+                        && self.order_levels[i].is_some_and(|level| level % 2 != 0);
                     let boundary = [opening && !rtl, opening && rtl];
                     self.pieces
                         .fragment(*index, *cell, *visual, boundary, *interval);
@@ -605,7 +599,8 @@ impl PaintJob {
                         && matches!(leaf, Some(Leaf::Text(_)))
                         && p.settings.applies(PlaceRule::DiscretionaryPiece);
                     if discretionary && self.hyphen_end == Some(p.flow.byte(*cell + 1)) {
-                        let level = self.order_levels[*cell - self.start];
+                        let level =
+                            order_level_at(self.direct_ltr, &self.order_levels, *cell - self.start);
                         let rtl = level.is_some_and(|level| level % 2 != 0);
                         let position = content[usize::from(rtl)];
                         let mut parts = [(leaf, [position; 2]), (Some(Leaf::Hyphen), *content)];
@@ -625,7 +620,7 @@ impl PaintJob {
                             && hyphen::hidden_piece(p, *cell, self.start, self.end);
                         let leaf = if spaced { None } else { leaf };
                         let level = if discretionary {
-                            self.order_levels[*cell - self.start]
+                            order_level_at(self.direct_ltr, &self.order_levels, *cell - self.start)
                         } else {
                             level
                         };
@@ -690,9 +685,13 @@ impl PaintJob {
         let Some(cache) = p.runs.get(self.run).filter(|r| r.run.bytes.start < last) else {
             self.cursor = 0;
             if self.needs_alignment {
-                self.alignment = Some(Alignment::new(p, self.start..self.end));
+                match &mut self.alignment {
+                    Some(a) => a.reset(p, self.start..self.end),
+                    None => self.alignment = Some(Alignment::new(p, self.start..self.end)),
+                }
                 self.phase = Phase::Align;
             } else {
+                self.alignment = None;
                 self.phase = Phase::Width;
             }
             return;
@@ -778,10 +777,7 @@ impl PaintJob {
         self.ascent = self.ascent.max(extent.above);
         self.descent = self.descent.max(extent.below);
         if c.is_text() {
-            slot.advance += style.letter_spacing.to_f64();
-            if c.ch() == ' ' {
-                slot.advance += style.word_spacing.to_f64();
-            }
+            c.add_spacing(&mut slot.advance, style);
         }
     }
 
@@ -1015,23 +1011,27 @@ impl PaintJob {
         let uniform = p.bidi.levels.is_empty() && base == 0;
         #[cfg(test)]
         let uniform = uniform && !self.lookup_every_cell;
-        if uniform
-            && self.hyphen_end.is_none()
-            && p.itemization.boxes.is_empty()
-            && self.justification_edges.is_none()
-        {
+        if uniform && self.hyphen_end.is_none() && self.justification_edges.is_none() {
             self.direct_ltr = true;
-            self.phase = Phase::Emit;
+            self.phase = if p.itemization.boxes.is_empty() {
+                Phase::Emit
+            } else {
+                Phase::Observe
+            };
             return;
         }
+        let levels_buf = core::mem::take(&mut self.order_levels);
+        let order_buf = core::mem::take(&mut self.order);
         self.phase = Phase::Visual(
-            bidi::VisualOrder::new(
+            bidi::VisualOrder::with_buffers(
                 self.start..self.end,
                 base,
                 self.hyphen_end.map(|end| {
                     let run = p.runs.partition_point(|r| r.run.bytes.end < end);
                     (p.flow.index(end) - 1, p.runs[run].run.level.0)
                 }),
+                levels_buf,
+                order_buf,
             )
             .with_paint_positions(p.settings.applies(PlaceRule::RemovedBesideNext))
             .with_kept_spaces(keep_spaces)
@@ -1091,7 +1091,7 @@ impl PaintJob {
             *a = a.min(inline);
             *b = b.max(end);
         }
-        if has_text_range(&p.flow, i, &p.settings) {
+        if has_text_range(&p.flow, i, p.settings) {
             let left = unit(inline, Rounding::Trunc);
             self.text_ranges.push(PlacedTextRange {
                 byte: cell.byte(),
@@ -1158,7 +1158,7 @@ impl PaintJob {
         if leading {
             Some(u8::MAX - 1)
         } else if hanging && self.selection_extension.is_some() {
-            self.order_levels[cell - self.start]
+            order_level_at(self.direct_ltr, &self.order_levels, cell - self.start)
         } else if hanging {
             Some(u8::MAX)
         } else if c.ch() == ' '
@@ -1168,7 +1168,7 @@ impl PaintJob {
                 _ => false,
             }
         {
-            self.order_levels[cell - self.start]
+            order_level_at(self.direct_ltr, &self.order_levels, cell - self.start)
         } else {
             p.bidi.level(cell)
         }
@@ -1269,7 +1269,8 @@ impl PaintJob {
     fn justifiable_space(&self, p: PreparedRef<'_>, i: usize) -> bool {
         (self.first..self.fit_end).contains(&i)
             && i != self.skipped_space
-            && p.flow.cells[i].ch() == ' '
+            // A no-break space separates words too (CSS Text 3 §7.1).
+            && matches!(p.flow.cells[i].ch(), ' ' | '\u{a0}')
     }
 
     fn justification_end(&self, cell: usize) -> Option<f64> {
@@ -1340,7 +1341,7 @@ impl PaintJob {
 #[cfg(test)]
 mod tests;
 
-fn has_text_range(flow: &Flow, i: usize, settings: &Settings) -> bool {
+fn has_text_range(flow: &Flow, i: usize, settings: prepared::QuerySettings<'_>) -> bool {
     let cell = flow.cells[i];
     !flow.source(i).is_empty()
         && if cell.is_forced_break() {
@@ -1353,6 +1354,10 @@ fn has_text_range(flow: &Flow, i: usize, settings: &Settings) -> bool {
         } else {
             false
         }
+}
+
+fn order_level_at(direct_ltr: bool, levels: &[Option<u8>], offset: usize) -> Option<u8> {
+    direct_ltr.then_some(0).or_else(|| levels[offset])
 }
 
 /// The shaping run that holds cell `i`.

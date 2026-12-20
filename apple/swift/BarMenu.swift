@@ -1,6 +1,6 @@
 import UIKit
 
-// UIKit can open the returning bar before didShow posts Back. Resolve the menu
+// UIKit can open the returning bar before the Back revision arrives. Resolve the menu
 // immediately, but hold a selection until the same visit owns the scene again.
 @MainActor
 struct BarPop {

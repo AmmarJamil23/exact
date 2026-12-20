@@ -1184,7 +1184,7 @@ fn inherited_rows_awaiting_live_pin_projection_are_named() {
         (StyleId::Fill, "fill", "ink", true),
         (StyleId::Stroke, "stroke", "ink", true),
         (StyleId::AccentColor, "accent-color", "ink", true),
-        (StyleId::TextShadow, "text-shadow", "0px 0px 1px ink", false),
+        (StyleId::TextShadow, "text-shadow", "0px 0px 1px ink", true),
         (
             StyleId::TextStrokeColor,
             "-webkit-text-stroke-color",
@@ -1202,31 +1202,30 @@ fn inherited_rows_awaiting_live_pin_projection_are_named() {
     .enumerate()
     {
         let source = format!(
-            "component App\n  state on = true\n  view\n    column {name}=\"{value}\" testId=\"owner\"\n      column {PIN} testId=\"boundary\"\n        text \"Inherited\"\n"
+            "component App\n  state on = true\n  view\n    column {name}=\"{value}\" testId=\"owner\"\n      column {PIN} testId=\"boundary\"\n        text \"Inherited\"\n        column {name}=\"{value}\" testId=\"reader\"\n"
         );
         fixture(&app, &source);
         std::fs::write(app.join("app.forma"), design).unwrap();
-        let mut engine = Interim::new(&app.join("app.contract"), 1).unwrap();
-        engine.open("/").unwrap();
-        let read = |engine: &mut Interim, target| {
-            let Answered::Node(Some(node)) =
-                engine.sync(Question::Find { test_id: target }).unwrap()
-            else {
-                panic!("missing engine node");
-            };
-            engine
-                .read_development(|snap, _, _| {
-                    let node = snap.node(node).unwrap();
-                    let mut css = String::new();
-                    exact_kernel_style::row_json::row_json(row, node.computed(row), &mut css);
-                    Ok(css)
-                })
-                .unwrap()
+        let plan = contract::compile_path(&app.join("app.contract")).unwrap();
+        let snapshot = exact_core_engine::project_static_snapshot(&plan, &[]).unwrap();
+        let read = |test_id| {
+            let target = snapshot.find_by_test_id(test_id).unwrap();
+            let node = snapshot.node(target).unwrap();
+            let mut css = String::new();
+            exact_kernel_style::row_json::row_json(row, node.computed(row), &mut css);
+            serde_json::from_str::<String>(&css).unwrap()
         };
-        let owner = read(&mut engine, "owner".into());
-        let implied = read(&mut engine, "boundary".into());
-        assert_ne!(owner, implied, "{name}: the engine re-reads the token");
-        drop(engine);
+        let inherited = read("boundary");
+        let pinned = read("reader");
+        assert_eq!(
+            inherited,
+            read("owner"),
+            "{name} inherits its owner’s value"
+        );
+        assert_ne!(
+            inherited, pinned,
+            "{name} reads the pinned token explicitly"
+        );
         for development in [false, true] {
             let out = temp.path().join(format!("{index}-{development}"));
             let result = exact_static_web::build(&exact_static_web::Build {
@@ -1239,11 +1238,15 @@ fn inherited_rows_awaiting_live_pin_projection_are_named() {
                 assert_eq!(result.exit_code, 0, "{name}: {:?}", result.findings);
                 let html = std::fs::read_to_string(out.join("index.html")).unwrap();
                 assert!(
-                    html.contains(&format!("{name}:#aabbcc")),
-                    "{name}: the cold engine row should be printed"
+                    html.contains(&format!("{name}:{inherited}")),
+                    "{name}: the cold document must match the snapshot"
                 );
                 assert!(
-                    !html.contains(&format!("\\\"{name}:#aabbcc")),
+                    html.contains(&format!("{name}:{pinned}")),
+                    "{name}: explicit token"
+                );
+                assert!(
+                    !html.contains(&format!("\\\"{name}:{pinned}")),
                     "{name}: live pin projection is awaited"
                 );
             } else {

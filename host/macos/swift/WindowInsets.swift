@@ -3,6 +3,7 @@ import AppKit
 struct WindowSample: Equatable {
   var content, screen: SIMD4<Float>?
   var frames: Frames?
+  var pageZoom = 1.0
   var scheme = SchemeReading()
 
   struct Frames: Equatable {
@@ -24,14 +25,11 @@ struct WindowSample: Equatable {
     _ session: UnsafeMutableRawPointer, _ width: Float, _ height: Float, _ font: Float,
     _ insets: ExactSafeAreaInsets
   ) -> Int32 {
-    func submit(_ frames: UnsafePointer<ExactWindowFrames>?) -> Int32 {
-      send(session, width, height, font, insets, frames)
-    }
-    guard let frames else { return submit(nil) }
+    guard let frames else { return send(session, width, height, font, insets, nil) }
     var sample = ExactWindowFrames(
       session: rect(frames.session), content: rect(frames.content),
-      display: rect(frames.display), content_safe: edges(frames.safe))
-    return submit(&sample)
+      display: rect(frames.display), content_safe: edges(frames.safe), page_zoom: pageZoom)
+    return send(session, width, height, font, insets, &sample)
   }
 }
 
@@ -58,18 +56,19 @@ final class WindowSource: NSObject {
         host?.needsLayout = true
       }
     }
-    if readsNativeChain {
-      center.addObserver(
-        self, selector: #selector(changed), name: NSWindow.didMoveNotification, object: window)
+    func listen(_ name: Notification.Name, on object: NSWindow?) {
+      center.addObserver(self, selector: #selector(changed), name: name, object: object)
     }
+    if readsNativeChain { listen(NSWindow.didMoveNotification, on: window) }
     if readsScreen {
-      center.addObserver(
-        self, selector: #selector(changed), name: NSWindow.didChangeScreenNotification,
-        object: window)
-      center.addObserver(
-        self, selector: #selector(changed),
-        name: NSApplication.didChangeScreenParametersNotification, object: nil)
+      listen(NSWindow.didChangeScreenNotification, on: window)
+      listen(NSApplication.didChangeScreenParametersNotification, on: nil)
     }
+  }
+
+  // Converting zoomed bounds back to points can turn a zero edge positive.
+  func frame(_ view: NSView) -> CGRect {
+    view.superview?.convert(view.frame, to: nil) ?? view.convert(view.bounds, to: nil)
   }
 
   func topDown(_ rect: CGRect, in window: NSWindow) -> CGRect {
@@ -79,32 +78,34 @@ final class WindowSource: NSObject {
   }
 
   func sample(
-    _ host: NSView, safe hostSafe: NSEdgeInsets, _ zoom: MacPageZoom = MacPageZoom()
+    _ host: NSView, safe hostSafe: NSEdgeInsets, _ pageZoom: MacPageZoom = MacPageZoom()
   ) -> WindowSample {
     if window !== host.window { observe(host) }
     var result = WindowSample(scheme: scheme.reading)
     guard let window else { return result }
-    // Page zoom maps both window-point readings to the session's logical points.
+    // A hierarchy report carries raw edges and the scale for layout together.
+    let zoom = readsNativeChain ? MacPageZoom() : pageZoom
     if readsWindowContent, let content = window.contentView {
-      let frame = content.convert(content.bounds, to: nil)
+      let root = frame(content)
       let rect = window.contentLayoutRect
       let safe = zoom.insets(
         NSEdgeInsets(
-          top: max(0, frame.maxY - rect.maxY), left: max(0, rect.minX - frame.minX),
-          bottom: max(0, rect.minY - frame.minY), right: max(0, frame.maxX - rect.maxX)))
+          top: max(0, root.maxY - rect.maxY), left: max(0, rect.minX - root.minX),
+          bottom: max(0, rect.minY - root.minY), right: max(0, root.maxX - rect.maxX)))
       result.content = SIMD4(
         Float(safe.top), Float(safe.right), Float(safe.bottom), Float(safe.left))
-    }
-    if readsNativeChain, let content = window.contentView {
-      let safe = content === host ? hostSafe : (macSessionInsets(content) ?? content.safeAreaInsets)
-      let session = topDown(host.convert(host.bounds, to: nil), in: window)
-      result.frames = WindowSample.Frames(
-        session: session,
-        content: content === host
-          ? session : topDown(content.convert(content.bounds, to: nil), in: window),
-        display: window.screen.map { topDown(window.convertFromScreen($0.frame), in: window) }
-          ?? .zero,
-        safe: SIMD4(Float(safe.top), Float(safe.right), Float(safe.bottom), Float(safe.left)))
+      if readsNativeChain {
+        let edges =
+          content === host ? hostSafe : (macSessionInsets(content) ?? content.safeAreaInsets)
+        let bounds = topDown(root, in: window)
+        result.pageZoom = pageZoom.factor
+        result.frames = WindowSample.Frames(
+          session: content === host ? bounds : topDown(frame(host), in: window),
+          content: bounds,
+          display: window.screen.map { topDown(window.convertFromScreen($0.frame), in: window) }
+            ?? .zero,
+          safe: SIMD4(Float(edges.top), Float(edges.right), Float(edges.bottom), Float(edges.left)))
+      }
     }
     if readsScreen, let display = window.screen {
       let safe = zoom.insets(display.safeAreaInsets)

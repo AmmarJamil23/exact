@@ -50,7 +50,13 @@ fn new_session() -> (CoreSession, SlotId, Vec<SlotId>) {
 }
 
 fn mount_burst(session: &mut CoreSession, root: SlotId, count: usize, cycle: usize) -> Vec<SlotId> {
-    let nodes = session
+    let nodes = mount_rows(session, root, count, cycle);
+    publish_and_release(session);
+    nodes
+}
+
+fn mount_rows(session: &mut CoreSession, root: SlotId, count: usize, cycle: usize) -> Vec<SlotId> {
+    session
         .turn(|turn| {
             let container = turn.layout_node(
                 "",
@@ -78,12 +84,15 @@ fn mount_burst(session: &mut CoreSession, root: SlotId, count: usize, cycle: usi
             }
             Ok(ids)
         })
-        .unwrap();
-    publish_and_release(session);
-    nodes
+        .unwrap()
 }
 
 fn unmount_burst(session: &mut CoreSession, ids: Vec<SlotId>) {
+    remove_rows(session, ids);
+    publish_and_release(session);
+}
+
+fn remove_rows(session: &mut CoreSession, ids: Vec<SlotId>) {
     session
         .turn(|turn| {
             for id in ids.into_iter().rev() {
@@ -92,7 +101,6 @@ fn unmount_burst(session: &mut CoreSession, ids: Vec<SlotId>) {
             Ok(())
         })
         .unwrap();
-    publish_and_release(session);
 }
 
 #[test]
@@ -227,4 +235,123 @@ fn held_reader_projection_stays_intact_across_unmount_reclamation() {
         bytes_after_drop + 100_000 < bytes_while_held,
         "expected reader pool pages to reclaim after dropping held projection: while_held={bytes_while_held}, after_drop={bytes_after_drop}"
     );
+}
+
+#[test]
+fn small_post_burst_scroll_reuses_low_slots_and_bounds_retention() {
+    let (mut session, root, _chrome) = new_session();
+    let burst = mount_burst(&mut session, root, 1_000, 0);
+    unmount_burst(&mut session, burst);
+
+    // Each window fits below the 16 KiB threshold for bulk edits.
+    let mut active = Vec::new();
+    let mut max_slot = 0u32;
+    let mut after_warmup = 0isize;
+    for step in 0..30usize {
+        let added = session
+            .turn(|turn| {
+                for id in active.drain(..) {
+                    turn.remove(id)?;
+                }
+                let mut next = Vec::with_capacity(12);
+                for i in 0..12 {
+                    let id = turn.layout_node(
+                        &format!("window-row-{step}-{i}-sliding-payload"),
+                        Some(root),
+                        LayoutKind::Text,
+                        Constraints::default(),
+                        Default::default(),
+                    )?;
+                    turn.set_string_property(
+                        id,
+                        StringProperty::Label,
+                        &format!("lbl-{step}-{i}"),
+                    )?;
+                    next.push(id);
+                }
+                Ok(next)
+            })
+            .unwrap();
+        publish_and_release(&mut session);
+        for &id in &added {
+            max_slot = max_slot.max(id.slot);
+        }
+        active = added;
+        if step == 4 {
+            after_warmup = live_stats().0;
+        }
+    }
+    let (end_bytes, _) = live_stats();
+    eprintln!(
+        "Window max slot {max_slot}, live byte change after warmup {}",
+        end_bytes - after_warmup
+    );
+    assert!(
+        max_slot < 64,
+        "sliding window swept high slots after burst unmount: max_slot={max_slot}"
+    );
+    assert!(
+        end_bytes - after_warmup <= 32_768,
+        "sliding window heap drifted across steps: warmup={after_warmup}, end={end_bytes}"
+    );
+    let reader = session.reader();
+    for (i, &id) in active.iter().enumerate() {
+        assert_eq!(
+            reader.get(id).unwrap().text.try_string().unwrap(),
+            format!("window-row-29-{i}-sliding-payload")
+        );
+    }
+}
+
+#[test]
+fn ack_before_release_records_reclaims_empty_node_and_layout_pages() {
+    let (mut session, root, _chrome) = new_session();
+    let (cold_bytes, cold_allocs) = live_stats();
+    let acknowledge_first = |session: &mut CoreSession| {
+        let epoch = session.take_revision().unwrap().epoch;
+        session.acknowledge(epoch).unwrap();
+        session.release_records();
+    };
+    let burst = mount_rows(&mut session, root, 1_500, 0);
+    acknowledge_first(&mut session);
+    let (peak_bytes, _) = live_stats();
+    remove_rows(&mut session, burst);
+    acknowledge_first(&mut session);
+    let (post_bytes, post_allocs) = live_stats();
+    let peak_growth = peak_bytes - cold_bytes;
+    let retained_bytes = post_bytes - cold_bytes;
+    let retained_allocs = post_allocs - cold_allocs;
+    eprintln!("After acknowledgement, {retained_bytes} B in {retained_allocs} allocations above idle, peak {peak_growth} B");
+    assert!(
+        retained_bytes * 4 < peak_growth,
+        "ack-before-release retained {retained_bytes} B above cold idle (peak {peak_growth} B)"
+    );
+    assert!(
+        retained_allocs <= 32,
+        "ack-before-release leaked {retained_allocs} allocations above cold idle"
+    );
+}
+
+#[test]
+fn counted_order_tree_demotes_and_releases_storage_when_emptied() {
+    use exact_core::order_tree::CountedOrderTree;
+    let mut trees: Vec<CountedOrderTree> = (0..64).map(|_| CountedOrderTree::default()).collect();
+    let (before_bytes, before_allocs) = live_stats();
+    for tree in &mut trees {
+        for i in 0..24u32 {
+            tree.insert_at(i, SlotId::initial(i), 1).unwrap();
+        }
+        assert_eq!(tree.len(), 24);
+        for i in 0..24u32 {
+            tree.remove(SlotId::initial(i)).unwrap();
+        }
+        assert!(tree.is_empty());
+    }
+    let (after_bytes, after_allocs) = live_stats();
+    assert_eq!(after_bytes - before_bytes, 0);
+    assert_eq!(after_allocs - before_allocs, 0);
+    for tree in &mut trees {
+        tree.insert_at(0, SlotId::initial(7), 1).unwrap();
+        assert_eq!(tree.select_logical(0).unwrap(), SlotId::initial(7));
+    }
 }

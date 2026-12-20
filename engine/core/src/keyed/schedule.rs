@@ -180,6 +180,16 @@ const ID_MASK: u32 = (1 << TAG_SHIFT) - 1;
 pub struct PackedSite(u32);
 
 impl PackedSite {
+    pub fn new(site: Site) -> Result<Self, &'static str> {
+        let (tag, id) = match site {
+            Site::Branch(id) => (0, id),
+            Site::Use(id) => (1, id),
+            Site::Slot(id) => (2, id),
+            Site::Node(id) => (3, id),
+        };
+        Self::pack(tag, id as usize)
+    }
+
     #[inline]
     fn pack(tag: u32, id: usize) -> Result<Self, &'static str> {
         if id > ID_MASK as usize {

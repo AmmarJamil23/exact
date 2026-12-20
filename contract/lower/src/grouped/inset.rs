@@ -21,12 +21,15 @@ pub(crate) fn sheet(tag: &str, attrs: &[Attr]) -> Result<Option<Sheet>, LowerErr
                 a.span,
             );
         }
+        if matches!(&a.value, super::Expr::Str(value, _) if value == "automatic") {
+            return Ok(style.map(|style| Sheet { style, inset: None }));
+        }
         let Some(value) =
             crate::values::numeric_literal(&a.value).filter(|v| *v >= 0. && v.is_finite())
         else {
             return err(
                 "lower-grouped-list",
-                "Write a nonnegative number literal such as `cardInset=8`, or omit `cardInset` for automatic margins.",
+                "Write a nonnegative number literal such as `cardInset=8`, or use `cardInset=\"automatic\"` for platform margins.",
                 a.span,
             );
         };

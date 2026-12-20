@@ -99,6 +99,11 @@ Without one of the two, a reviewer refuses the change.
 
 ## Authoring and verification
 
+- **Compile-time selection of `page.platform` branches** ([LLP 1258.003 D4](../llp/1258.003-button-sizing-layered-shadows-and-admission-parity.rfc.md)).
+  Both arms remain subject to target admission in the beta. Reopen selection
+  after beta once every reader shares one resolved tree, both arms pass the
+  language checks now in lowering, and the migration preserves plan bytes,
+  web output and diagnostics across the app corpus.
 - **Verification-only syntax in ordinary app source** (`Id<T, carrier>`, `parseId`, `formatId`;
   LLP 1196). It stays opt-in until real apps show it earns its place (D6).
 - **A second primary authoring surface.** Contract is the primary surface (LLP 1207 D6).
@@ -118,11 +123,54 @@ Without one of the two, a reviewer refuses the change.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-19)
 
+- **Web workspace routes** (LLP 1172.011 §1, LLP 1212.002 D3). The panel
+  granted a narrow beta waiver on 2026-12-19 pending owner ratification.
+  With `web_routes.reserved_literals`, two capture patterns may overlap in a
+  table of plain literals and untyped captures. The earlier row must hold
+  the literal at the first literal versus capture position. It owns the
+  shared URLs. Redirects and static pages remain excluded.
+
+- **Web session admission** (LLP 1172.025 A2a). Granted on 2026-12-19
+  under the owner's delegation, pending ratification. The CLI and session
+  implementers may start a web session from the development publication
+  and defer engine admission until an operation needs it. This covers
+  interactive sessions only.
+
+- **Local iPhone development signing** (LLP 1242 D3, LLP 1246 §3).
+  The panel granted this beta waiver on 2026-12-19, pending owner
+  ratification. It authorizes the Apple toolchain to sign a separate
+  development build on macOS with an explicitly supplied identity and
+  profile. Shop’s native modules are the beta consumer. Physical iPhone
+  verification is pending. Account access, automatic provisioning, device
+  registration and installation remain outside this waiver.
+
+- **One TypeScript data actor per session and login** (LLP 1192 D1,
+  LLP 1209.001 D1). The panel granted this beta waiver on 2026-12-19,
+  pending owner ratification, for the session client port. It covers one
+  declared source in ordinary iOS and macOS apps. Only the runtime is
+  implemented. New globals, durable state, streaming and heap migration
+  remain deferred.
+
+- **Foreground-started iOS location recording** (LLP 1207 D8, LLP 1172.008.003 D2,
+  LLP 1266.003 D2). Granted on 2026-12-19 under the owner's delegation,
+  pending ratification before shipment. The modules and Apple builders
+  admit the paired grants for the port of a shipped track recorder under
+  When In Use authorization. Always access, background starts and relaunch
+  remain deferred. Recording on a locked physical iPhone is unverified.
+  Withhold the support announcement until D7 passes and revert the waiver
+  at beta exit if that evidence is missing.
+
 - **Routed cookie sessions and persisted drafts** (LLP 1172.009 E5, E15).
   Granted on 2026-12-18 under the owner's delegation for this backlog run,
   pending the owner's ratification. Refuse `persist` on routed web pages
   with an account operation until restoration can prove that the draft
   belongs to the confirmed login. A draft can contain a private reply.
+
+- **Computed one-shot delays** (LLP 1172.013 E11, LLP 1217.000 D4).
+  The 2026-12-18 beta waiver covers `after(expr, action)` on a task with
+  `when` or `key=` for the C1 client’s reconnect backoff. Native and static
+  web sessions read the delay once per arm. Mount tasks, repeating intervals
+  and scheduling options keep their literal rules.
 
 - **Mutation failure handlers** (LLP 1217.000 D4, LLP 1172.013 E11), granted 2026-12-18 under the owner's delegation, pending ratification.
   The waiver covers only `on failed(e)` on mutations. Answers keep `then`.
@@ -169,9 +217,9 @@ Without one of the two, a reviewer refuses the change.
   `press`. Refuse reads on UIKit and Android until they can distinguish
   pointer clicks from keyboard and assistive activation.
 
-- **Beta Notes voice notes on the web** (LLP 1209.003 D1, LLP 1172.008.000 §3.5).
+- **Beta Notes voice notes on iOS and the web** (LLP 1209.003 D1, LLP 1172.008.000 §3.5).
   Granted on 2026-12-18 under the owner's delegation for the backlog run,
-  pending the owner's ratification. An app-owned web provider may read,
+  pending the owner's ratification. An app-owned provider on iOS or the web may read,
   retry and discard a finished `@exact/media` recording through the
   session's temporary app files. Speech recognition and persistent storage
   remain outside this waiver.
@@ -190,6 +238,12 @@ Without one of the two, a reviewer refuses the change.
 
 - **Optional layout pan cancellation** (owner waiver, LLP 1215.003 D1). A sheet can restore its
   last settled position when a recognized layout drag is interrupted.
+
+- **Web dialog backdrop colors** (LLP 1207 D8, LLP 1172.011 E6). The panel
+  granted this waiver on 2026-12-19, pending owner ratification. A dialog
+  editor can use the panel’s typed colors in `::backdrop`, inline or in a
+  reusable style, so a scheme change preserves the open draft. Native
+  backdrop painting remains deferred.
 
 - **Web editor controls** (owner waiver, LLP 1172.011). The web host may draw authored keyboard
   outlines on native checkboxes, ranges and selects, position opt-in tooltips on resize and

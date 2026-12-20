@@ -1,6 +1,102 @@
 use super::*;
 
 #[test]
+fn flex_items_blockify_hyphenated_elements_but_keep_their_inline_children() {
+    let page = r#"<style>
+        flex-stack { display:flex; flex-direction:column; height:120px; line-height:0 }
+        stack-item { flex:1 1 auto }
+        word-box { display:inline-block; width:10px; height:20px }
+        </style>
+        <flex-stack id="t">
+          <stack-item style="writing-mode:vertical-rl" data-expected-display="block" data-expected-height="70">
+            <word-box data-expected-display="inline-block"></word-box><word-box></word-box>
+          </stack-item>
+          <stack-item data-expected-height="50"><word-box></word-box></stack-item>
+        </flex-stack>"#;
+    admit(page, CHECK);
+    let shorter = page.replacen("<word-box></word-box>", "", 1);
+    assert!(matches!(
+        fixture(&shorter, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-height" && d.got == "60"
+    ));
+    admit(
+        &format!(
+            r#"{AHEM}<div id="t" style="display:flex;font:20px/1 Ahem">
+            <box-item data-expected-display="block"><box-item data-expected-display="inline">X</box-item></box-item>
+            </div>"#
+        ),
+        READY,
+    );
+    for name in ["wordbox", "word--box", "word-box:part"] {
+        refuse(
+            &format!(r#"<{name} id="t" data-expected-display="inline"></{name}>"#),
+            CHECK,
+            &format!("element {name}"),
+        );
+    }
+    refuse(
+        page,
+        "<script>customElements.define('word-box',class extends HTMLElement{});checkLayout('#t')</script>",
+        "script",
+    );
+}
+
+#[test]
+fn flex_padding_moves_children_within_a_positioned_item_after_body_text() {
+    let page = r#"Introductory text.
+        <card-row id="t" style="display:flex;width:240px">
+          <card-item style="position:relative;padding-left:25%">
+            <div style="width:40px;height:10px" data-offset-x="60"></div>
+          </card-item>
+        </card-row>"#;
+    admit(page, CHECK);
+    let narrow = page.replace("240px", "160px");
+    assert!(matches!(
+        fixture(&narrow, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-offset-x" && d.got == "40"
+    ));
+    for dependent in [
+        page.replace("position:relative", "position:static"),
+        page.replace("position:relative", "position:sticky"),
+        page.replace("<card-item ", r#"<card-item data-offset-y="0" "#),
+        page.replace("display:flex", "display:inline-flex"),
+        page.replace(
+            "Introductory",
+            "<style>card-row:last-child{width:80px}</style>Introductory",
+        ),
+    ] {
+        refuse(&dependent, CHECK, "font");
+    }
+}
+
+#[test]
+fn forced_breaks_in_anonymous_body_lines_keep_flex_offsets_local() {
+    let page = r#"First line.<br>Second line.
+        <div id="t" style="display:flex;position:relative;flex-flow:column wrap;
+            max-height:120px;justify-content:center">
+          <div style="height:120px"></div>
+          <div style="height:50px" data-offset-y="35"></div>
+        </div>"#;
+    let run = fixture(page, CHECK, crate::seeds::HARNESS);
+    assert!(matches!(run.outcome, Outcome::Matched), "{:?}", run.outcome);
+    let html = run.html.unwrap();
+    assert!(html.contains("First line.<br") && html.contains(">Second line."));
+    let start = page.replace("justify-content:center", "justify-content:start");
+    assert!(matches!(
+        fixture(&start, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-offset-y" && d.got == "0"
+    ));
+    for dependent in [
+        page.replace("<br>", "<br clear=both>"),
+        page.replace("position:relative", "position:static"),
+        page.replace("data-offset-y", "data-expected-client-height"),
+        page.replace("First line.", "<div style='float:left'></div>First line."),
+    ] {
+        refuse(&dependent, CHECK, "br context");
+    }
+}
+
+#[test]
 fn seeded_anonymous_body_lines_preserve_local_item_geometry() {
     let page = r#"First line.
         <div style="display:grid;position:relative;grid-template-columns:30px 20px">
@@ -38,6 +134,14 @@ fn seeded_anonymous_body_lines_require_independent_geometry() {
         page.replace(r#"id="t""#, r#"id="t" data-offset-y="0""#),
         page.replace("data-offset-y", "data-expected-client-height"),
         page.replace("data-offset-y", "data-expected-scroll-height"),
+        // The label keeps the row below the sticky inset. Without it the
+        // row starts at 8 px and the child's offset changes from 0 to 12 px.
+        page.replace("display:flex", "display:flex;height:60px")
+            .replace(
+                "<div data-",
+                "<div style='position:sticky;top:20px;height:10px' data-",
+            ),
+        page.replace("<div data-", "<div id='log' data-"),
         page.replace("display:flex", "display:inline-flex"),
         page.replace("></div>", ">Text</div>"),
         page.replace("Label", "<p>Label</p>more text"),

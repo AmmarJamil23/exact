@@ -1,9 +1,7 @@
 use super::sites::selected_layout_kind;
 use super::support::{Field, Lower};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::vocab::StyleId as S;
+use alloc::{boxed::Box, string::String, vec::Vec};
 use core::any::Any;
 use exact_core::keyed::{instances::Instances, schedule::Interval, tree::Node};
 use exact_core::{CoreFault, SlotId, Turn};

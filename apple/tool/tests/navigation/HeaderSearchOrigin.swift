@@ -15,8 +15,77 @@ private final class FindField: UITextField {
   override var isFirstResponder: Bool { reportsFocus }
 }
 
+private final class ResultsRoot: UIView {}
+
+@MainActor
+func searchScrollRoute(_ view: UIView) -> UInt32? {
+  view is ResultsRoot ? 73 : nil
+}
+
 extension FoldHostProbeMain {
+  private static func resultTitleChanges() {
+    let host = SessionView(frame: CGRect(x: 0, y: 0, width: 466, height: 620))
+    host.snapshot?.header.revision = 9
+    let list = MovingList(frame: host.bounds)
+    list.contentSize = CGSize(width: 466, height: 1800)
+    let results = ResultsRoot(frame: host.bounds)
+    host.addSubview(results)
+    results.addSubview(list)
+    host.views[11] = list
+    host.locateScrollInset(11, under: results)
+    host.terms.overlap.top = 24
+    host.applyReportedInsets()
+    list.contentOffset.y = 148
+
+    for detached in [false, true] {
+      // UIKit adds the title during the move, then withdraws it before
+      // the result controller reports the full obstruction.
+      list.contentInset.top += 58
+      list.contentOffset.y = 90
+      let moving = ViewportScrollInsets.Position(list)
+      list.contentInset.top -= 58
+      list.contentOffset.y = 148
+      list.frame.size = CGSize(width: 951, height: 635)
+      list.originChanges = 0
+      host.terms.overlap.top = 82
+      host.applyReportedInsets([11: moving])
+      host.applyReportedInsets()
+      check(
+        list.contentOffset.y == 90 && list.adjustedContentInset.top == 82
+          && list.originChanges == 1,
+        "the expanded result title covered the reader")
+
+      let open = ViewportScrollInsets.Position(list)
+      list.frame.size = host.bounds.size
+      list.originChanges = 0
+      if detached {
+        host.terms.overlap.top = 0
+        host.applyReportedInsets([11: open])
+        check(list.contentOffset.y == 172, "the result reader lost the intermediate edge")
+        list.originChanges = 0
+      }
+      host.terms.overlap.top = 24
+      host.applyReportedInsets(detached ? [:] : [11: open])
+      check(
+        list.contentOffset.y == 148 && list.adjustedContentInset.top == 24
+          && list.originChanges == 1,
+        "the collapsed result title moved the reader")
+    }
+
+    let resting = ViewportScrollInsets.Position(list)
+    list.frame.size = CGSize(width: 951, height: 635)
+    list.simulateDrag = true
+    list.contentOffset.y = 163
+    list.originChanges = 0
+    host.terms.overlap.top = 82
+    host.applyReportedInsets([11: resting])
+    check(
+      list.contentOffset.y == 163 && list.originChanges == 0,
+      "the result title took over a drag")
+  }
+
   static func headerSearchOrigin() {
+    resultTitleChanges()
     indicatorChanges()
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let page = UIViewController()
@@ -39,6 +108,26 @@ extension FoldHostProbeMain {
     func apply(_ height: Float) {
       host.terms.keyboard.bottom = height
       host.applyReportedInsets()
+    }
+    func requestAtClamp(_ label: String, _ focus: () -> Void, from y: Float, keyboard: Float) {
+      let requests = Snapshot()
+      list.contentSize.width += 50
+      requests.publish(host, left: 0, top: y)
+      focus()
+      requests.publish(host, left: 20, top: y)
+      apply(keyboard)
+      check(
+        list.contentOffset == CGPoint(x: 20, y: CGFloat(y)),
+        "\(label) lost its reader on a horizontal request")
+      focus()
+      // The new request reaches the same end as UIKit's clamp.
+      requests.publish(host, left: 20, top: 1330)
+      apply(keyboard)
+      check(
+        list.contentOffset == CGPoint(x: 20, y: 1330 + CGFloat(keyboard)),
+        "\(label) overrode a new bottom request")
+      list.contentSize.width -= 50
+      list.contentOffset.x = 0
     }
     func focusAtEnd() {
       apply(0)
@@ -65,6 +154,7 @@ extension FoldHostProbeMain {
     list.contentOffset.y = 400
     apply(347)
     check(list.contentOffset.y == 400, "search overrode a new reading position")
+    requestAtClamp("header", focusAtEnd, from: 1350, keyboard: 347)
     focusAtEnd()
     list.contentSize.height -= 48
     list.contentOffset.y = 1282
@@ -121,6 +211,7 @@ extension FoldHostProbeMain {
     list.contentOffset.y = 507
     apply(320)
     check(list.contentOffset.y == 507, "find overrode a new reading position")
+    requestAtClamp("find", clampAtFocus, from: 1364, keyboard: 320)
     clampAtFocus()
     list.contentSize.height -= 20
     list.contentOffset.y = 1310

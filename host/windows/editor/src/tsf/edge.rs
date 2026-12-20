@@ -1,7 +1,8 @@
 use exact_text_tables::{
-    bidi_class, grapheme_break_class, is_extended_pictographic, script,
+    bidi_class, grapheme_break_class, indic_conjunct_break, is_extended_pictographic, script,
     BidiClass::*,
     GraphemeBreakClass,
+    IndicConjunctBreak::{Consonant, Linker},
     Script::{Arabic, Cyrillic, Greek, Han, Hebrew, Hiragana, Katakana, Latin},
 };
 
@@ -17,6 +18,28 @@ pub(super) fn step_rtl(mut chars: impl Iterator<Item = char>) -> Option<bool> {
     let digit = matches!(c, '0'..='9' | '٠'..='٩' | '۰'..='۹' | '０'..='９');
     if digit || HANGUL_SYLLABLES.contains(&c) {
         return chars.next().is_none().then_some(false);
+    }
+    cluster_rtl(c, chars)
+}
+
+fn cluster_rtl(c: char, chars: impl Iterator<Item = char>) -> Option<bool> {
+    if matches!(c, '\u{900}'..='\u{9ff}') && indic_conjunct_break(c) == Consonant {
+        let base_script = script(c);
+        // A Devanagari or Bengali vowel sign can paint before its base.
+        // Cross a consonant pair joined under UAX #29 GB9c as a unit.
+        let mut rest = chars.peekable();
+        let mut take = |test: fn(char) -> bool| {
+            rest.next_if(|&m| script(m) == base_script && test(m))
+                .is_some()
+        };
+        if take(|m| indic_conjunct_break(m) == Linker)
+            && !take(|m| indic_conjunct_break(m) == Consonant)
+        {
+            return None;
+        }
+        take(|m| matches!(m, '\u{93e}'..='\u{94c}' | '\u{9be}'..='\u{9cc}'));
+        take(|m| matches!(m, '\u{901}'..='\u{903}' | '\u{981}'..='\u{983}'));
+        return rest.next().is_none().then_some(false);
     }
     letter_rtl(c, chars)
 }
@@ -63,7 +86,7 @@ pub(super) fn outer_grapheme(mut chars: impl Iterator<Item = char>) -> bool {
         chars
             .all(|c| matches!(c, '\u{fe0f}' | '\u{200d}' | '\u{1f3fb}'..='\u{1f3ff}') || picture(c))
     } else {
-        letter_rtl(base, chars) == Some(false)
+        cluster_rtl(base, chars) == Some(false)
     }
 }
 

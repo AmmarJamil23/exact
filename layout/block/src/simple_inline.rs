@@ -123,6 +123,7 @@ fn try_answer_cold_block_inner(
         || (s.display == Display::Inline
             && matches!(s.position, Position::Absolute | Position::Fixed)))
         || s.writing != Writing::default()
+        || info.deps.viewport != 0
         || s.aspect_ratio.is_some()
         || s.block.is_some()
         || s.uses_intrinsic_keyword(0)

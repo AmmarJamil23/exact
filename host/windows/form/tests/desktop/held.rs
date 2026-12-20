@@ -206,7 +206,7 @@ pub(super) unsafe fn typing(
                 repaint = true;
             }
             Event::Press { .. } | Event::Submit { .. } => panic!("typing submitted the form"),
-            Event::Back | Event::Close => panic!("unexpected navigation during local echo"),
+            _ => panic!("unexpected form action during local echo"),
         }
     }
     assert!(expected.next().is_none(), "lost an edit");

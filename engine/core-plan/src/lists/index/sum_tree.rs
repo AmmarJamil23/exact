@@ -1,7 +1,9 @@
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct SumTree {
     sums: Entries<f64>,
-    measured: Entries<u64>,
+    // Epochs relative to epoch_base. Zero means stale and u32::MAX marks unused leaves.
+    measured: Entries<u32>,
+    epoch_base: u64,
     base: usize,
     head: usize,
     len: usize,
@@ -9,12 +11,19 @@ struct SumTree {
 }
 
 impl SumTree {
+    #[inline]
+    fn pack_epoch(&self, epoch: u64) -> u32 {
+        epoch
+            .saturating_sub(self.epoch_base)
+            .min(u64::from(u32::MAX - 1)) as u32
+    }
+
     fn min_epoch(&self, range: Range<usize>) -> u64 {
         let (mut left, mut right) = (
             range.start + self.head + self.base,
             range.end + self.head + self.base,
         );
-        let mut epoch = u64::MAX;
+        let mut epoch = u32::MAX;
         while left < right {
             if left & 1 != 0 {
                 epoch = epoch.min(self.measured[left]);
@@ -27,12 +36,16 @@ impl SumTree {
             left /= 2;
             right /= 2;
         }
-        epoch
+        match epoch {
+            0 => 0,
+            u32::MAX => u64::MAX,
+            delta => self.epoch_base + u64::from(delta),
+        }
     }
     fn set_epoch(&mut self, index: usize, epoch: u64) {
-        self.set_epoch_raw(self.head + index, epoch);
+        self.set_epoch_raw(self.head + index, self.pack_epoch(epoch));
     }
-    fn set_epoch_raw(&mut self, raw: usize, mut epoch: u64) {
+    fn set_epoch_raw(&mut self, raw: usize, mut epoch: u32) {
         let mut node = self.base + raw;
         while self.measured[node] != epoch {
             self.measured[node] = epoch;
@@ -43,6 +56,17 @@ impl SumTree {
             epoch = self.measured[node * 2].min(self.measured[node * 2 + 1]);
         }
     }
+    fn rebase(&mut self, base: u64, journal: Option<&mut Journal>) {
+        if let Some(journal) = journal {
+            journal.undo.push(Undo::Tree(Box::new(self.clone())));
+        }
+        self.epoch_base = base;
+        self.measured.fill(u32::MAX);
+        self.measured[self.base + self.head..self.base + self.head + self.len].fill(0);
+        for node in (1..self.base).rev() {
+            self.measured[node] = self.measured[node * 2].min(self.measured[node * 2 + 1]);
+        }
+    }
     fn capacity(len: usize) -> Result<usize, IndexError> {
         len.max(1)
             .checked_next_power_of_two()
@@ -51,11 +75,12 @@ impl SumTree {
             .ok_or(IndexError::CapacityOverflow)
     }
 
-    fn empty(len: usize) -> Result<Self, IndexError> {
+    fn empty(len: usize, epoch_base: u64) -> Result<Self, IndexError> {
         let capacity = Self::capacity(len)?;
         Ok(Self {
             sums: vec![0.0; capacity].into(),
-            measured: vec![u64::MAX; capacity].into(),
+            measured: vec![u32::MAX; capacity].into(),
+            epoch_base,
             base: capacity / 2,
             head: 0,
             len: 0,
@@ -63,8 +88,8 @@ impl SumTree {
         })
     }
 
-    fn new(rows: &[Row]) -> Result<Self, IndexError> {
-        let mut tree = Self::empty(rows.len())?;
+    fn new(rows: &[Row], epoch_base: u64) -> Result<Self, IndexError> {
+        let mut tree = Self::empty(rows.len(), epoch_base)?;
         tree.head = (tree.base - rows.len()) / 2;
         tree.len = rows.len();
         #[cfg(test)]
@@ -72,7 +97,7 @@ impl SumTree {
         for (i, Row { size: row, .. }) in rows.iter().enumerate() {
             let slot = tree.base + tree.head + i;
             tree.sums[slot] = row.height;
-            tree.measured[slot] = row.measured_epoch.unwrap_or(0);
+            tree.measured[slot] = tree.pack_epoch(row.measured_epoch);
             tree.zeros += usize::from(row.height == 0.0);
         }
         tree.rebuild();
@@ -82,6 +107,27 @@ impl SumTree {
         Ok(tree)
     }
 
+    fn resize(&mut self, capacity: usize, journal: Option<&mut Journal>) -> Result<(), IndexError> {
+        // Keep the old tree for exact rollback. Recentring can change sum rounding.
+        let mut next = Self::empty(capacity, self.epoch_base)?;
+        next.len = self.len;
+        next.zeros = self.zeros;
+        next.head = (next.base - self.len) / 2;
+        let from = self.base + self.head;
+        let to = next.base + next.head;
+        next.sums[to..to + self.len].copy_from_slice(&self.sums[from..from + self.len]);
+        next.measured[to..to + self.len].copy_from_slice(&self.measured[from..from + self.len]);
+        next.rebuild();
+        if !next.total().is_finite() {
+            return Err(IndexError::ExtentOverflow);
+        }
+        let old = core::mem::replace(self, next);
+        if let Some(journal) = journal {
+            journal.undo.push(Undo::Tree(Box::new(old)));
+        }
+        Ok(())
+    }
+
     fn push(
         &mut self,
         row: RowHeight,
@@ -89,20 +135,7 @@ impl SumTree {
         journal: Option<&mut Journal>,
     ) -> Result<(), IndexError> {
         if (front && self.head == 0) || (!front && self.head + self.len == self.base) {
-            // Keep the old tree for exact rollback. Recentring can change sum rounding.
-            let mut next = Self::empty(self.len + 2)?;
-            next.len = self.len;
-            next.zeros = self.zeros;
-            next.head = (next.base - self.len) / 2;
-            let from = self.base + self.head;
-            let to = next.base + next.head;
-            next.sums[to..to + self.len].copy_from_slice(&self.sums[from..from + self.len]);
-            next.measured[to..to + self.len].copy_from_slice(&self.measured[from..from + self.len]);
-            next.rebuild();
-            let old = core::mem::replace(self, next);
-            if let Some(journal) = journal {
-                journal.undo.push(Undo::Tree(Box::new(old)));
-            }
+            self.resize(self.len + 2, journal)?;
         }
         let raw = if front {
             self.head - 1
@@ -110,7 +143,7 @@ impl SumTree {
             self.head + self.len
         };
         self.set_raw(raw, row.height, false)?;
-        self.set_epoch_raw(raw, row.measured_epoch.unwrap_or(0));
+        self.set_epoch_raw(raw, self.pack_epoch(row.measured_epoch));
         self.zeros += usize::from(row.height == 0.0);
         if front {
             self.head = raw;
@@ -122,15 +155,16 @@ impl SumTree {
     fn pop(&mut self, front: bool) {
         self.len -= 1;
         let raw = if front {
-            let first = self.head;
             self.head += 1;
-            first
+            self.head - 1
         } else {
             self.head + self.len
         };
         let was_zero = self.sums[self.base + raw] == 0.0;
-        self.set_raw(raw, 0.0, false).expect("zero fits");
-        self.set_epoch_raw(raw, u64::MAX);
+        if !was_zero {
+            self.set_raw(raw, 0.0, false).expect("zero fits");
+        }
+        self.set_epoch_raw(raw, u32::MAX);
         self.zeros -= usize::from(was_zero);
     }
 
@@ -147,18 +181,22 @@ impl SumTree {
 
     /// Prune whole zero-height subtrees, including gaps inside the endpoint band.
     /// Work depends on selected rows and tree depth, not on the gap's row count.
-    fn positive_ranges(&self, band: &Range<usize>) -> Vec<Range<usize>> {
-        let mut ranges = Vec::with_capacity(3);
+    fn positive_ranges(&self, band: &Range<usize>, extra: usize) -> Vec<Range<usize>> {
+        let base = if band.is_empty() {
+            0
+        } else {
+            1 + 2 * usize::from(self.zeros != 0)
+        };
+        let mut ranges = Vec::with_capacity(base + extra);
         if !band.is_empty() {
             if self.zeros == 0 {
                 // Keep the usual all-positive window lookup O(log N).
                 ranges.push(band.clone());
             } else {
-                let raw_band = (band.start + self.head)..(band.end + self.head);
-                self.collect_positive(1, 0..self.base, &raw_band, &mut ranges);
+                let raw = (band.start + self.head)..(band.end + self.head);
+                self.collect_positive(1, 0..self.base, &raw, &mut ranges);
                 for r in &mut ranges {
-                    r.start -= self.head;
-                    r.end -= self.head;
+                    (r.start, r.end) = (r.start - self.head, r.end - self.head);
                 }
             }
         }
@@ -195,17 +233,19 @@ impl SumTree {
     }
 
     fn set_raw(&mut self, raw: usize, height: f64, track_zeros: bool) -> Result<(), IndexError> {
-        // Check the new root before publishing any writes; overflow is atomic.
         let mut node = self.base + raw;
-        let mut sum = height;
-        while node > 1 {
-            sum += self.sums[node ^ 1];
-            node /= 2;
+        if !(self.sums[1] + height < f64::MAX * 0.5) {
+            // Check the new root before publishing any writes; overflow is atomic.
+            let mut probe = node;
+            let mut sum = height;
+            while probe > 1 {
+                sum += self.sums[probe ^ 1];
+                probe /= 2;
+            }
+            if !sum.is_finite() {
+                return Err(IndexError::ExtentOverflow);
+            }
         }
-        if !sum.is_finite() {
-            return Err(IndexError::ExtentOverflow);
-        }
-        let mut node = self.base + raw;
         if track_zeros {
             self.zeros =
                 self.zeros - usize::from(self.sums[node] == 0.0) + usize::from(height == 0.0);
@@ -219,14 +259,14 @@ impl SumTree {
     }
 
     fn prefix(&self, end: usize) -> f64 {
+        if end == 0 {
+            return 0.0;
+        }
         if end == self.len {
             return self.total();
         }
-        let mut node = 1;
-        let mut span = self.base;
-        let mut remaining = self.head + end;
-        let mut before = 0.0;
-        let mut after = self.total();
+        let (mut node, mut span, mut remaining, mut before, mut after) =
+            (1, self.base, self.head + end, 0.0, self.total());
         while node < self.base {
             span /= 2;
             let middle = self.split(node, before, after);
@@ -267,19 +307,11 @@ impl SumTree {
         if self.len == 0 || self.total() == 0.0 {
             return None;
         }
-        let contains = |bottom: f64| {
-            if inclusive {
-                bottom >= offset
-            } else {
-                bottom > offset
-            }
-        };
+        let contains = |b: f64| if inclusive { b >= offset } else { b > offset };
         if !contains(self.total()) {
             return None;
         }
-        let mut node = 1;
-        let mut before = 0.0;
-        let mut after = self.total();
+        let (mut node, mut before, mut after) = (1, 0.0, self.total());
         while node < self.base {
             let bottom = self.split(node, before, after);
             node *= 2;

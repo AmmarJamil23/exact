@@ -615,10 +615,13 @@ final class RowRasterHost {
         let captured = captureRowIfEligible(
           rowId: rowId, rowNode: rowNode, view: view, snapshot: snapshot, scale: scale)
       else {
-        // Row became ineligible: synchronously retire tile and restore native projection.
-        pendingOffscreenRows.removeValue(forKey: rowId)
-        let oldSubtree = retireTile(rowId)
-        for id in oldSubtree where snapshot.node(id) != nil { restored.append(id) }
+        // A pending tile already displaced the row's native views, including untouched children.
+        let pending = pendingOffscreenRows.removeValue(forKey: rowId)
+        inFlightTokens.removeValue(forKey: rowId)?.cancel()
+        let installed = retireTile(rowId)
+        for id in pending?.captured.subtree ?? installed where snapshot.node(id) != nil {
+          restored.append(id)
+        }
         continue
       }
       if let existing = activeTiles[rowId], existing.key == captured.snapshot.key,

@@ -23,6 +23,9 @@ fn seeded_worker_and_window_lifetimes_are_bounded() {
     // The kept plan stays clean, evictable file pages instead of a heap copy.
     assert!(setup.contains("Data(contentsOf: planURL, options: .mappedIfSafe)"));
     let vectors = include_str!("../swift/Vectors.swift");
+    let images = include_str!("../swift/Images.swift");
+    assert!(images
+        .contains("Data(contentsOf: dir.appendingPathComponent(relPath), options: .mappedIfSafe)"));
     assert!(vectors.contains("Data(contentsOf: url, options: .mappedIfSafe)"));
     assert!(window.contains("let view = earlyView ?? makeView()"));
     assert!(app.contains("sessionView = nil"));
@@ -86,6 +89,8 @@ fn seeded_mixed_app_links_both_carriers_and_only_opted_in_discard() {
         let (header, swift) = emit_links(&selected);
         assert!(selected.archive_plan.ibex_carrier && selected.archive_plan.mac_store.is_some());
         assert!(swift.contains("applicationSupportDirectory") && swift.contains("macDeliveryIbc"));
+        assert!(swift
+            .contains("Data(contentsOf: url, options: .mappedIfSafe) { app.pinBytecode(bytes) }"));
         assert!(!header.contains("exact_mac_calls_discard"));
     }
     let mut store_only = config.clone();

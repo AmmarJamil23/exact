@@ -18,6 +18,12 @@ fn formatting_menu_and_edit_share_utf16_ranges() {
             serde_json::from_slice(CString::from_raw(result).as_bytes()).unwrap()
         }
     };
+    let selected = run("A **🌊** B", 4, 6, "newline");
+    assert_eq!(selected["replacements"], json!([[2, 8, "\n"]]));
+    assert_eq!(selected["selection"], json!([3, 3]));
+    let collapsed = run("A **🌊** B", 6, 6, "newline");
+    assert_eq!(collapsed["replacements"], json!([[8, 8, "\n"]]));
+    assert_eq!(collapsed["selection"], json!([9, 9]));
     assert_eq!(run("🎵 note", 3, 7, "selection")["formats"], "");
     let edit = run("🎵 note", 3, 7, "bold");
     assert_eq!(edit["selection"], json!([5, 9]));

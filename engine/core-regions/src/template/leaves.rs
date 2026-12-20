@@ -1,9 +1,6 @@
 //! A direct, stateless style leaf keeps the fields whose only inputs
 //! are its unchanged item and position in the collection (LLP 1190 C9.2).
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use alloc::collections::BTreeSet;
 
 pub struct Styles<'a> {
@@ -32,12 +29,7 @@ impl Forest {
 
     fn stateless_row(&self, region: u32, p: &Plan) -> Option<u32> {
         let arm = p.regions.get(region as usize)?.arms.iter().next()?.0;
-        let [site] = self.tree.children(Group::Arm(arm)) else {
-            return None;
-        };
-        let Site::Node(id) = site.unpack() else {
-            return None;
-        };
+        let id = single_node(self, Group::Arm(arm))?;
         (!self.scoped(arm as usize)).then_some(id)
     }
 
@@ -46,10 +38,7 @@ impl Forest {
     /// of the changing cells.
     pub fn empty_guard(&self, region: u32, p: &Plan) -> Option<EmptyGuard> {
         let id = self.stateless_row(region, p)?;
-        let [child] = self.tree.children(Group::Node(id)) else {
-            return None;
-        };
-        let Site::Branch(branch) = child.unpack() else {
+        let Site::Branch(branch) = only_site(&self.tree, Group::Node(id))? else {
             return None;
         };
         let guard = &p.regions[branch as usize];

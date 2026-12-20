@@ -404,6 +404,8 @@ let exactModule: ExactModule.Type = DualLegacyModule.self
             "-D",
             "APPEARANCE",
             "-D",
+            "VISUAL_STYLE",
+            "-D",
             "NATIVE_HINTS",
         ]
         .into_iter()

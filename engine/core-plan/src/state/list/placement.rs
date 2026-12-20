@@ -85,10 +85,12 @@ impl List {
         let follow = value.as_bool().ok_or(Trap::Malformed { pc: 0 })?;
         if let (Some(earlier), Some(cells)) = (earlier, scope.reads()) {
             let reads = core::mem::replace(cells, earlier);
-            self.options.follow_reader = Some(Rc::new(crate::lists::FollowReader {
-                body: reader.body.clone(),
-                reads,
-            }));
+            if reads != reader.reads {
+                self.options.follow_reader = Some(Rc::new(crate::lists::FollowReader {
+                    body: reader.body.clone(),
+                    reads,
+                }));
+            }
         }
         if follow != self.options.follow_end {
             self.options.follow_end = follow;
@@ -224,14 +226,19 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         if const { !PLACES || SELECT & crate::WINDOWS == 0 } {
             return false;
         }
-        self.virtualized_list_slots().into_iter().any(|id| {
-            self.list(id).is_some_and(|list| {
-                let p = &list.placement;
-                p.planner.pending() != p.published
-                    || (p.revealed && self.core.scroll_port(id).is_some())
-                    || (offer_end && p.planner.measured_end_wanted())
-            })
-        })
+        let moved = |id, list: &List| {
+            let p = &list.placement;
+            p.planner.pending() != p.published
+                || (p.revealed && self.core.scroll_port(id).is_some())
+                || (offer_end && p.planner.measured_end_wanted())
+        };
+        match self.window_reader() {
+            Some(WindowReader::Single(id, list, _)) => moved(id, list),
+            Some(WindowReader::Forest(windows)) => windows
+                .slots()
+                .any(|id| windows.get(id).is_some_and(|w| moved(id, &w.list))),
+            None => false,
+        }
     }
 
     pub fn list_request(&self, id: SlotId) -> Option<Request> {

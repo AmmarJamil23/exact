@@ -413,6 +413,8 @@ component App:
         "      text `${ticks}` testId=\"ticks\"\n      text top(nav).url",
     );
     covered_publications("blur-timer", &timed);
+    let computed = replace_fixture(&timed, "after(300, count)", "after(blurred * 300, count)");
+    covered_publications("blur-delay", &computed);
     let scheme = replace_fixture(source, effects, "    setScheme(\"dark\")\n");
     let scheme = replace_fixture(
         &scheme,

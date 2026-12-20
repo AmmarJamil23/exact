@@ -30,23 +30,28 @@ extension SessionView {
     guard !pairs.isEmpty, !removed.isEmpty, revision.header.whole == 0, rowRecycleAllowed
     else { return [] }
     return macRowRecyclePlan(
-      revision.nodes, revision.children, pairs, removed,
-      node: snapshot.node, oldChildren: snapshot.children)
+      revision.nodes, revision.children, pairs, removed, node: snapshot.node,
+      withOldChildren: snapshot.withChildren)
   }
 
   func macRowRecyclePlan(
     _ nodes: UnsafeBufferPointer<ExactSceneNode>, _ children: UnsafeBufferPointer<UInt32>,
     _ pairs: UnsafeBufferPointer<ExactSceneReplace>, _ removed: [UInt32],
-    node: (UInt32) -> ExactSceneNode?, oldChildren: (UInt32) -> [UInt32]
+    node: (UInt32) -> ExactSceneNode?,
+    withOldChildren: (UInt32, (UnsafeBufferPointer<UInt32>) -> Void) -> Void
   ) -> MacRowRecyclePlan {
     let gone = Set(removed)
-    var rows: [UInt32: ExactSceneNode] = [:]
+    var rows: [UInt32: Int] = [:]
     rows.reserveCapacity(nodes.count)
-    for n in nodes where rows.updateValue(n, forKey: n.node) != nil { return [] }
-    var seenOld = Set<UInt32>()
-    var seenNew = Set<UInt32>()
+    for idx in nodes.indices where rows.updateValue(idx, forKey: nodes[idx].node) != nil {
+      return []
+    }
+    let cap = min(gone.count, rows.count)
+    var (seenOld, seenNew) = (Set<UInt32>(minimumCapacity: cap), Set<UInt32>(minimumCapacity: cap))
     var result: MacRowRecyclePlan = []
-    result.reserveCapacity(min(gone.count, rows.count))
+    result.reserveCapacity(cap)
+    var scratch: [UInt32] = []
+    scratch.reserveCapacity(32)
 
     func departing(_ id: UInt32) -> MacRowShape? {
       guard gone.contains(id), !seenOld.contains(id), let n = node(id) else { return nil }
@@ -54,10 +59,10 @@ extension SessionView {
     }
 
     func entering(_ id: UInt32) -> (ExactSceneNode, MacRowShape)? {
-      guard !seenNew.contains(id), let n = rows[id], let shape = MacRowShape(n) else { return nil }
-      if let held = node(id), !(gone.contains(id) && held.generation != n.generation) {
-        return nil
-      }
+      guard !seenNew.contains(id), let idx = rows[id] else { return nil }
+      let n = nodes[idx]
+      guard let shape = MacRowShape(n) else { return nil }
+      if let held = node(id), !(gone.contains(id) && held.generation != n.generation) { return nil }
       return (n, shape)
     }
 
@@ -69,29 +74,33 @@ extension SessionView {
       seenNew.insert(new.node)
       result.append((old, new.node))
       guard start < end else { return }
-      let prior = oldChildren(old)
-      var cursor = 0
-      var indexed = false
+      // Nested matches append their children after the current sibling range.
+      let base = scratch.count
+      withOldChildren(old) { scratch.append(contentsOf: $0) }
+      let count = scratch.count - base
+      defer { scratch.removeLast(count) }
+      var (cursor, indexed) = (0, false)
       var positions: [MacRowShape: [Int]] = [:]
       for id in children[start..<end] {
-        guard cursor < prior.count else { break }
+        guard cursor < count else { break }
         guard let (child, shape) = entering(id) else { continue }
         if !indexed {
-          if departing(prior[cursor]) == shape {
-            adopt(prior[cursor], child)
+          let prev = scratch[base + cursor]
+          if departing(prev) == shape {
+            adopt(prev, child)
             cursor += 1
             continue
           }
-          // Only a mismatch needs an index. Pop in sibling order, skipping positions
-          // passed by a match of another shape.
-          for i in (cursor..<prior.count).reversed() {
-            if let key = departing(prior[i]) { positions[key, default: []].append(i) }
+          // Index only mismatched siblings and pop them in order.
+          for i in (cursor..<count).reversed() {
+            if let key = departing(scratch[base + i]) { positions[key, default: []].append(i) }
           }
           indexed = true
         }
         while let i = positions[shape]?.popLast() {
-          if i >= cursor && !seenOld.contains(prior[i]) {
-            adopt(prior[i], child)
+          let prev = scratch[base + i]
+          if i >= cursor && !seenOld.contains(prev) {
+            adopt(prev, child)
             cursor = i + 1
             break
           }
@@ -135,7 +144,7 @@ extension SessionView {
     case let text as SceneTextView: text.resetForRecycle(live: true)
     case _ where isMacGlyphTextView(view): resetRecycledMacGlyphText(view, snapshot, newId)
     case _ where isMacImageView(view): resetRecycledMacImage(view, newId: newId, in: snapshot)
-    case _ where isMacVectorView(view): resetRecycledMacVector(view, newId: newId)
+    case _ where isMacVectorView(view): resetRecycledMacVector(view)
     case _ where isMacVideoView(view): resetRecycledMacVideo(view, newId: newId)
     case let scroll as SceneScrollView:
       scroll.resetForRecycle(oldId: oldId, newId: newId, host: self)
@@ -165,27 +174,29 @@ typealias MacRowImages = MacImageClockCache<MacTextImageKey>
   _ view: NSView, _ label: MacLabel, _ ink: CGColor, _ scale: CGFloat, _ space: CGColorSpace,
   _ draw: () -> CGImage?, centered: Bool = false
 ) -> CGImage? {
-  let key = MacTextImageKey(
-    label: label, ink: ink, size: view.bounds.size, scale: scale, space: space,
-    inlineDark: label.runs.joined != nil && macViewIsDark(view), centered: centered)
+  let utf8Count = label.text.utf8.count
+  guard utf8Count <= 256 else { return draw() }
+  func makeKey() -> MacTextImageKey {
+    MacTextImageKey(
+      label: label, ink: ink, size: view.bounds.size, scale: scale, space: space,
+      inlineDark: label.runs.joined != nil && macViewIsDark(view), centered: centered)
+  }
   if macCoreOffMain, !centered, let list = view.enclosingScrollView as? SceneScrollView {
-    guard label.text.utf8.count <= 64 else { return draw() }
+    guard utf8Count <= 64 else { return draw() }
     let images = list.rowImages ?? MacRowImages(active: list.isLiveScrolling)
     if list.rowImages == nil { list.rowImages = images }
     return images.image(
-      for: key, allowPreview: scale >= 2,
+      for: makeKey(), allowPreview: scale >= 2,
       admitLarge: list.isLiveScrolling
         || list.contentView.bounds.intersects(view.convert(view.bounds, to: list.contentView)), draw
     )
   }
-  guard label.text.utf8.count <= 256, let host = view.window?.contentView as? SessionView else {
-    return draw()
-  }
+  guard let host = view.window?.contentView as? SessionView else { return draw() }
   let reports = host.scrollReports
   let images =
     reports.textImages
     ?? MacRowImages(
       entries: 192, bytes: 6 << 20, small: 32 << 10, budget: 6 << 20, maxCost: 640 << 10)
   if reports.textImages == nil { reports.textImages = images }
-  return images.image(for: key, draw)
+  return images.image(for: makeKey(), draw)
 }

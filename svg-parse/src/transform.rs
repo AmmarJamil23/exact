@@ -125,6 +125,10 @@ impl TransformList {
         if t.eq_ignore_ascii_case("none") || t.is_empty() {
             return Some(TransformList::default());
         }
+        let count = t.bytes().filter(|&b| b == b'(').count();
+        if count > Self::MAX {
+            return None;
+        }
         let mut out = Vec::new();
         let mut rest = t;
         loop {
@@ -142,11 +146,12 @@ impl TransformList {
             if iter.next().is_some() {
                 return None;
             }
-            out.push(function(name, args)?);
-            rest = &rest[close + 1..];
-            if out.len() > Self::MAX {
-                return None;
+            let f = function(name, args)?;
+            if out.is_empty() {
+                out.reserve_exact(count);
             }
+            out.push(f);
+            rest = &rest[close + 1..];
         }
         Some(TransformList(out))
     }
@@ -158,7 +163,16 @@ impl TransformList {
             return "none".into();
         }
         let n = |v: f32| exact_num::Shortest(v as f64);
-        let mut out = String::with_capacity(self.0.len() * 24);
+        let cap: usize = self
+            .0
+            .iter()
+            .map(|f| match *f {
+                TransformFn::Matrix(_) => 48,
+                TransformFn::Rotate(_, x, y) if x != 0.0 || y != 0.0 => 68,
+                _ => 28,
+            })
+            .sum();
+        let mut out = String::with_capacity(cap + self.0.len());
         for (i, f) in self.0.iter().enumerate() {
             if i > 0 {
                 out.push(' ');
@@ -229,25 +243,27 @@ fn function(name: &str, args: [Option<&str>; 6]) -> Option<TransformFn> {
 }
 
 fn number(text: &str) -> Option<f32> {
-    let v = exact_num::parse_f64(text.trim()).ok()? as f32;
+    let v = crate::path::parse_f64_fast(text.trim())? as f32;
     v.is_finite().then_some(v)
 }
 
+/// CSS Values 4 §5.4 makes unit identifiers ASCII case-insensitive.
+fn strip_unit<'a>(text: &'a str, unit: &str) -> Option<&'a str> {
+    let (number, found) = text.split_at_checked(text.len().checked_sub(unit.len())?)?;
+    found.eq_ignore_ascii_case(unit).then_some(number)
+}
+
 pub fn parse_length(text: &str) -> Option<f32> {
-    number(text.strip_suffix("px").unwrap_or(text))
+    number(strip_unit(text, "px").unwrap_or(text))
 }
 
 fn angle(text: &str) -> Option<f32> {
-    let (n, scale) = if let Some(n) = text.strip_suffix("deg") {
-        (n, 1.0)
-    } else if let Some(n) = text.strip_suffix("grad") {
-        (n, 0.9)
-    } else if let Some(n) = text.strip_suffix("rad") {
-        (n, 180.0 / std::f32::consts::PI)
-    } else if let Some(n) = text.strip_suffix("turn") {
-        (n, 360.0)
-    } else {
-        (text, 1.0)
-    };
-    number(n).map(|v| v * scale)
+    const RAD: f32 = 180.0 / std::f32::consts::PI;
+    // Match grad before its suffix rad.
+    for (unit, scale) in [("deg", 1.0), ("grad", 0.9), ("rad", RAD), ("turn", 360.0)] {
+        if let Some(n) = strip_unit(text, unit) {
+            return Some(number(n)? * scale);
+        }
+    }
+    number(text)
 }

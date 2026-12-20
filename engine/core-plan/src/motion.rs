@@ -1,8 +1,6 @@
 //! Resolved keyframe animations shared across mounts of a declaring node (`#![no_std]`).
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use alloc::borrow::Cow;
+use alloc::boxed::Box;
 
 /// Whether a relative `press_opacity` multiplier differs from the resting `1.0` default.
 pub fn press_opacity_active(v: f32) -> bool {

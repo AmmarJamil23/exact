@@ -138,7 +138,7 @@ impl MeasuredBlockFrame {
         };
         let (overflow, scroll) = if style.writing.mode.is_vertical() {
             logical::rebuild_vertical_overflow_and_scroll(
-                style.writing,
+                self.scroll_content().copied(),
                 style,
                 size,
                 &self.children,

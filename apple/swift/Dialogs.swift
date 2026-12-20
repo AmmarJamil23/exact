@@ -5,7 +5,7 @@ enum AlertClose {
   case immediate, afterPostedTurn
 }
 typealias AlertDelivery = (NativeTarget, @escaping (AlertClose) -> Void) -> Bool
-final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
+final class DialogHost: NSObject, UIPopoverPresentationControllerDelegate {
   weak var host: SessionView?
   let storage = UIView()
   var controllers: [UInt32: UIViewController] = [:]
@@ -497,6 +497,7 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
       controller.sheetPresentationController?.prefersGrabberVisible = true
     }
     if r.kind == 3 {
+      controller.popoverPresentationController?.delegate = self
       configurePopoverAnchor(
         for: controller, invoker: nil, invokerGen: nil, in: host, container: host)
     }
@@ -1325,6 +1326,13 @@ final class DialogHost: NSObject, UIAdaptivePresentationControllerDelegate {
     else { return nil }
     return answer
   }
+  func adaptivePresentationStyle(
+    for controller: UIPresentationController, traitCollection: UITraitCollection
+  ) -> UIModalPresentationStyle {
+    controller is UIPopoverPresentationController
+      ? .none : controller.adaptivePresentationStyle(for: traitCollection)
+  }
+
   func presentationControllerShouldDismiss(_ presentationController: UIPresentationController)
     -> Bool
   { false }

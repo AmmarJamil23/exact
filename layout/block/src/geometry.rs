@@ -11,6 +11,9 @@ pub fn sides(
     basis: Option<U>,
     calc: &CalcTable,
 ) -> Result<LayoutSides, UnitDiagnostic> {
+    if values.iter().all(|v| v.is_zero_px()) {
+        return Ok(LayoutSides::default());
+    }
     resolve_signed_edges(&values, basis, calc).map(physical_sides)
 }
 #[inline]
@@ -19,6 +22,9 @@ pub(crate) fn block_margins(
     basis: Option<U>,
     calc: &CalcTable,
 ) -> Result<LayoutSides, UnitDiagnostic> {
+    if style.margin.iter().all(|v| v.is_zero_px()) {
+        return Ok(LayoutSides::default());
+    }
     resolve_margins(style, basis, calc).map(physical_sides)
 }
 #[inline]
@@ -70,18 +76,10 @@ pub fn separate(s: &BoxStyle) -> bool {
         // CSS Box Alignment 3 §5.1: a block container with content
         // alignment establishes an independent formatting context.
         || s.align_content != AlignContent::Normal
+        || s.display.is_flex_or_grid()
         || matches!(
             s.display,
-            Display::FlowRoot
-                | Display::Flex
-                | Display::InlineFlex
-                | Display::Grid
-                | Display::InlineGrid
-                | Display::GridLanes
-                | Display::InlineGridLanes
-                | Display::InlineBlock
-                | Display::Table
-                | Display::TableCell
+            Display::FlowRoot | Display::InlineBlock | Display::Table | Display::TableCell
         )
         || s.is_scroll_container()
         || s.establishes_columns()
@@ -255,7 +253,9 @@ impl Metrics {
             ..Self::default()
         };
         for a in 0..2 {
-            if !sp.ignore_own_bounds[a] {
+            if !sp.ignore_own_bounds[a]
+                && (s.min_size[a] != LengthValue::Auto || s.max_size[a] != LengthValue::Auto)
+            {
                 [metrics.min[a], metrics.max[a]] = sp.border_limits(s, a, edges[a], calc)?;
             }
             if let Some((fixed, definite)) = sp.fixed[a] {
@@ -357,19 +357,15 @@ impl Metrics {
         calc: &CalcTable,
         intrinsic: MinMaxSizes,
     ) -> Result<(U, bool), UnitDiagnostic> {
-        let has_kw = style.uses_intrinsic_keyword(0);
-        if !has_kw {
+        if !style.uses_intrinsic_keyword(0) {
             let w = if space.available[0] == Available::MinContent {
                 intrinsic.min_content
             } else {
                 intrinsic.max_content
             };
-            let used = if space.stretch_fit[0].is_some() || self.grows[0] {
-                self.clamp(0, w)
-            } else {
-                w
-            };
-            return Ok((used, self.definite[0]));
+            // Empty blocks supply their edges directly, without an intrinsic
+            // measurement that would have applied the inline limits.
+            return Ok((self.clamp(0, w), self.definite[0]));
         }
         self.fit_inline(style, space, calc, intrinsic)
     }

@@ -11,6 +11,14 @@ use crate::{
 use contract_syntax::{Expr, File, Node, Span, Stmt, TypeExpr};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) fn media_viewport(file: &File) -> Option<Box<(u32, String)>> {
+    let (slot, resource) = file.media_viewport()?;
+    let TypeExpr::Named(shape, _) = &resource.shape else {
+        return None;
+    };
+    Some(Box::new((slot as u32, shape.clone())))
+}
+
 impl Shapes {
     /// Resolve `action(T1, T2, ...)` or `action()` into `Ty::Action(Some(Vec<Ty>))`.
     pub(crate) fn resolve_action_ty(&self, params: &[TypeExpr]) -> Result<Ty, TypeError> {

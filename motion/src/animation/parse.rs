@@ -28,7 +28,7 @@ struct Grammars {
 }
 
 const GRAMMARS: Grammars = Grammars {
-    animations: Animations::grammar,
+    animations: Animations::grammar::<false>,
     keyframes: Keyframes::grammar,
 };
 
@@ -70,12 +70,18 @@ impl Animations {
         parse_linked(text, |g| g.animations)
     }
 
-    fn grammar(text: &str) -> Result<Animations, ParseError> {
+    /// Keep each shorthand position until the compiler has applied the
+    /// longhands. Even an unnamed entry can supply a duration to a new name.
+    pub fn parse_for_longhands(text: &str) -> Result<Animations, ParseError> {
+        Self::grammar::<true>(text)
+    }
+
+    fn grammar<const KEEP_UNNAMED: bool>(text: &str) -> Result<Animations, ParseError> {
         let text = text.trim();
         if text.is_empty() || text.eq_ignore_ascii_case("none") {
             return Ok(Animations::NONE);
         }
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(1);
         for decl in split_top_level(text, ',') {
             let decl = decl.trim();
             let mut parts = [""; 8];
@@ -93,7 +99,7 @@ impl Animations {
                 )));
             }
             let mut a = Animation::default();
-            let (mut slots, mut named) = (Slots::default(), false);
+            let mut slots = Slots::default();
             for &part in &parts[..nparts] {
                 let delay = slots.times > 0;
                 match slots.take(part) {
@@ -104,10 +110,7 @@ impl Animations {
                     Some(Role::Direction) => a.direction = direction(part).unwrap(),
                     Some(Role::Fill) => a.fill = fill(part).unwrap(),
                     Some(Role::Play) => a.paused = play_state(part).unwrap(),
-                    Some(Role::Name) => {
-                        a.name = held_name(part);
-                        named = true;
-                    }
+                    Some(Role::Name) => a.name = held_name(part),
                     None if time(part).is_ok() => {
                         return Err(ParseError::BadShape(format!(
                         "`{decl}` has a third time: an animation takes a duration, then a delay"
@@ -120,9 +123,13 @@ impl Animations {
                 }
             }
             a.validate().map_err(ParseError::InvalidAnimation)?;
-            if named && a.name != "none" {
-                out.push(a);
+            if !slots.named || a.name == "none" {
+                if !KEEP_UNNAMED {
+                    continue;
+                }
+                a.name = "none".into();
             }
+            out.push(a);
         }
         if out.len() > super::MAX_ANIMATIONS {
             return Err(ParseError::InvalidAnimation(AnimationError::TooMany));
@@ -254,7 +261,14 @@ impl Keyframes {
             let selectors = &rest[..open];
             let body = &rest[open + 1..close];
             let mut easing_here = None;
-            let mut values: Vec<(Property, Value)> = Vec::new();
+            let decl_cap = body
+                .as_bytes()
+                .iter()
+                .filter(|&&b| b == b';')
+                .count()
+                .saturating_add(1)
+                .min(super::MAX_VALUES);
+            let mut values: Vec<(Property, Value)> = Vec::with_capacity(decl_cap);
             let mut dark: Vec<(Property, Value)> = Vec::new();
             for decl in split_top_level(body, ';')
                 .map(str::trim)
@@ -316,18 +330,32 @@ impl Keyframes {
                         frame.values.extend(values.iter().copied());
                         frame.dark.extend(dark.iter().copied());
                     }
-                    None if is_last => frames.push(Keyframe {
-                        offset,
-                        easing: easing_here.take(),
-                        values: std::mem::take(&mut values),
-                        dark: std::mem::take(&mut dark),
-                    }),
-                    None => frames.push(Keyframe {
-                        offset,
-                        easing: easing_here.clone(),
-                        values: values.clone(),
-                        dark: dark.clone(),
-                    }),
+                    None if is_last => {
+                        if values.capacity() > values.len().saturating_mul(2) {
+                            values.shrink_to_fit();
+                        }
+                        if dark.capacity() > dark.len().saturating_mul(2) {
+                            dark.shrink_to_fit();
+                        }
+                        frames.push(Keyframe {
+                            offset,
+                            easing: easing_here.take(),
+                            values: std::mem::take(&mut values),
+                            dark: std::mem::take(&mut dark),
+                        });
+                    }
+                    None => {
+                        let mut v = Vec::with_capacity(values.len());
+                        v.extend_from_slice(&values);
+                        let mut d = Vec::with_capacity(dark.len());
+                        d.extend_from_slice(&dark);
+                        frames.push(Keyframe {
+                            offset,
+                            easing: easing_here.clone(),
+                            values: v,
+                            dark: d,
+                        });
+                    }
                 }
             }
             rest = rest[close + 1..].trim_start();

@@ -64,14 +64,15 @@ fn main_axis_stretch_fits_the_margin_box_at_both_budgets() {
             ..container()
         };
         parent.size[main] = Px(100.);
-        for (preferred, min, max) in [
-            (stretch, Auto, Auto),
-            (Px(0.), stretch, Auto),
-            (Px(120.), Auto, stretch),
+        for (preferred, min, max, basis) in [
+            (stretch, Auto, Auto, Auto),
+            (Px(0.), stretch, Auto, Auto),
+            (Px(120.), Auto, stretch, Auto),
+            (Px(20.), Auto, Auto, stretch),
         ] {
             let mut child = BoxStyle {
                 size: [Px(20.); 2],
-                flex_basis: Auto,
+                flex_basis: basis,
                 flex_shrink: 0.,
                 margin: [Px(5.); 4],
                 ..item(20.)
@@ -86,9 +87,36 @@ fn main_axis_stretch_fits_the_margin_box_at_both_budgets() {
                 assert_eq!(
                     [size.width, size.height][main],
                     px(90.),
-                    "{direction:?} {preferred:?} {min:?} {max:?} {budget}"
+                    "{direction:?} {preferred:?} {min:?} {max:?} {basis:?} {budget}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn stretch_basis_shrinks_in_proportion_to_the_content_box() {
+    use LengthValue::{Keyword, Px};
+    let parent = BoxStyle {
+        size: [Px(120.), Px(60.)],
+        ..container()
+    };
+    for sizing in [BoxSizing::ContentBox, BoxSizing::BorderBox] {
+        let child = BoxStyle {
+            box_sizing: sizing,
+            flex_basis: Keyword(SizeKeyword::Stretch),
+            margin: [Px(0.), Px(10.), Px(0.), Px(10.)],
+            padding: [Px(10.); 4],
+            ..item(30.)
+        };
+        // The 80 px and 120 px content bases share a 120 px deficit in a 2:3 ratio.
+        for budget in [1, u32::MAX] {
+            let (tree, root) = flat(parent.clone(), &[child.clone(), item(120.)]);
+            let (tree, _) = run(tree, root, ConstraintSpace::default(), flex_factory, budget);
+            let boxes = children(&tree);
+            assert_eq!(boxes[0].1.width, px(52.));
+            assert_eq!(boxes[1].1.width, px(48.));
+            assert_eq!(boxes[1].0.x, px(72.));
         }
     }
 }

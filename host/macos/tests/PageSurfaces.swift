@@ -49,6 +49,8 @@ extension SessionView {
 }
 
 final class AppRoutePane: NSView {
+  weak var split: NSSplitView?
+  var onLayout: (() -> Void)?
   let splitOwner: ExactContentOwnerId? = nil
   func belongs(to document: NSWindow, owner: ExactContentOwnerId) -> Bool { window != nil }
 }
@@ -72,6 +74,10 @@ struct RouteOwners {
 }
 
 final class SheetWindow: NSWindow {
+  var presented: [NSWindow] = []
+  override var sheets: [NSWindow] { presented }
+  weak var presenter: NSWindow?
+  override var sheetParent: NSWindow? { presenter }
   var scale: CGFloat = 1
   override var backingScaleFactor: CGFloat { scale }
 }

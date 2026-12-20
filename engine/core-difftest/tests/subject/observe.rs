@@ -574,7 +574,9 @@ pub fn state(
     out: &mut Vec<String>,
 ) -> Result<(), String> {
     for (i, slot) in plan.slots.iter().enumerate() {
-        if slot.owner.is_some() {
+        // The locale and format slots are host facts the reference observes nowhere.
+        let id = Some(SlotsId(i as u32));
+        if slot.owner.is_some() || plan.locale == id || plan.format == id {
             continue;
         }
         let v = session

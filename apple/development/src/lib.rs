@@ -10,7 +10,7 @@ use exact_schema::StyleId;
 use exact_session_host::{Answered, Applied, Located, Record, Through, Ticket, Verdict, Work};
 use exact_style::StyleRead;
 use serde_json::{json, Value};
-use std::{ffi::c_void, slice};
+use std::{borrow::Cow, ffi::c_void, slice};
 mod selections;
 #[derive(Default)]
 struct Listener {
@@ -20,7 +20,7 @@ struct Listener {
     work: Vec<Work<Exchange>>,
     cancelled: Vec<Ticket>,
     ended: Vec<Ticket>,
-    output: String,
+    output: Vec<u8>,
     kept: bool,
     selections: Option<Vec<u8>>,
     #[cfg(test)]
@@ -52,51 +52,49 @@ pub const PLAN_FLAG_FIELD_SUBMIT: u32 = 1 << 5;
 /// replacing the four Exact-private `Info.plist` keys.
 pub fn plan_flags(plan: &exact_plan::Plan) -> u32 {
     use exact_plan::{BindingKind, EventKind};
-    use exact_schema::{NodeType, PropId};
-    let has_prop = |prop: PropId| {
-        plan.bindings
-            .iter()
-            .any(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
-    };
-    let mut flags = 0u32;
+    use exact_schema::{NodeType, PropId::*};
+    let mut flags = 0;
     if exact_core_engine::dialog_commands_required(plan) {
         flags |= PLAN_FLAG_DIALOG_COMMANDS;
     }
-    if exact_core_engine::back_guards_required(plan) {
+
+    const BINDING_BITS: u32 =
+        PLAN_FLAG_NATIVE_DIALOG_INVOKERS | PLAN_FLAG_AUTHORED_INERT | PLAN_FLAG_TEST_IDENTIFIERS;
+    let mut saw_nav_back = false;
+    for b in plan.bindings.iter().filter(|b| b.kind == BindingKind::Prop) {
+        if flags & PLAN_FLAG_NATIVE_DIALOG_INVOKERS == 0
+            && (b.id == Commandfor as u16
+                || b.id == Popovertarget as u16
+                || b.id == Popover as u16
+                || (b.id == SemanticTag as u16 && code_names_role(plan, b.expr, "dialog"))
+                || (b.id == AccessibilityRole as u16
+                    && code_names_role(plan, b.expr, "alertdialog")))
+        {
+            flags |= PLAN_FLAG_NATIVE_DIALOG_INVOKERS;
+        } else if b.id == Inert as u16 {
+            flags |= PLAN_FLAG_AUTHORED_INERT;
+        } else if b.id == TestId as u16 {
+            flags |= PLAN_FLAG_TEST_IDENTIFIERS;
+        } else if b.id == NavigationBack as u16 {
+            saw_nav_back = true;
+        }
+        if flags & BINDING_BITS == BINDING_BITS && (plan.router.is_none() || saw_nav_back) {
+            break;
+        }
+    }
+    if saw_nav_back && exact_core_engine::back_guards_required(plan) {
         flags |= PLAN_FLAG_BACK_GUARDS;
     }
-    if plan_alerts(plan) {
-        flags |= PLAN_FLAG_NATIVE_DIALOG_INVOKERS;
-    }
-    if has_prop(PropId::Inert) {
-        flags |= PLAN_FLAG_AUTHORED_INERT;
-    }
-    if has_prop(PropId::TestId) {
-        flags |= PLAN_FLAG_TEST_IDENTIFIERS;
-    }
-    if plan.nodes.iter().any(|n| {
-        n.node_type == NodeType::TextInput as u8
-            && n.handlers
-                .iter()
-                .any(|h| plan.handler(h).event == EventKind::Submit)
-    }) {
+    let submits = |h: &exact_plan::HandlersRow| h.event == EventKind::Submit;
+    if plan.handlers.iter().any(submits)
+        && plan.nodes.iter().any(|n| {
+            n.node_type == NodeType::TextInput as u8
+                && n.handlers.iter().any(|id| submits(plan.handler(id)))
+        })
+    {
         flags |= PLAN_FLAG_FIELD_SUBMIT;
     }
     flags
-}
-
-fn plan_alerts(plan: &exact_plan::Plan) -> bool {
-    use exact_plan::BindingKind;
-    use exact_schema::PropId;
-    plan.bindings.iter().any(|b| {
-        b.kind == BindingKind::Prop
-            && (b.id == PropId::Commandfor as u16
-                || b.id == PropId::Popovertarget as u16
-                || b.id == PropId::Popover as u16
-                || (b.id == PropId::SemanticTag as u16 && code_names_role(plan, b.expr, "dialog"))
-                || (b.id == PropId::AccessibilityRole as u16
-                    && code_names_role(plan, b.expr, "alertdialog")))
-    })
 }
 
 fn code_names_role(plan: &exact_plan::Plan, code: exact_plan::Code, role: &str) -> bool {
@@ -168,15 +166,17 @@ impl Listener {
         work.bytes += input.len() + old.len();
         Ok((table, work))
     }
-    fn selections(&self) -> Result<Vec<u8>, String> {
+    fn selections(&self) -> Result<Cow<'_, [u8]>, String> {
         if let Some(table) = &self.selections {
-            return Ok(table.clone());
+            return Ok(Cow::Borrowed(table.as_slice()));
         }
         let executable = std::env::current_exe().map_err(|e| e.to_string())?;
         let bundle = executable
             .parent()
             .ok_or("no app bundle; rebuild the development host")?;
-        std::fs::read(bundle.join("hello.selections")).map_err(|e| e.to_string())
+        std::fs::read(bundle.join("hello.selections"))
+            .map(Cow::Owned)
+            .map_err(|e| e.to_string())
     }
     fn node(s: &mut Session, id: String) -> Result<Option<u32>, String> {
         match s.engine()?.sync(Question::Find { test_id: id }) {
@@ -401,7 +401,9 @@ impl Listener {
         })
     }
     fn output(&mut self, value: Value, count: *mut usize) -> *const u8 {
-        self.output = value.to_string();
+        self.output.clear();
+        serde_json::to_writer(&mut self.output, &value)
+            .expect("a JSON value serializes into a vector");
         unsafe { *count = self.output.len() };
         self.output.as_ptr()
     }
@@ -427,32 +429,30 @@ unsafe fn host_begin<const SKIP_DRAIN: bool>(
     count: *mut usize,
 ) -> *const u8 {
     let l = &mut *raw.cast::<Listener>();
+    let s = session.cast::<Session>();
     let result = (|| -> Result<Value, String> {
-        let wire: Value =
-            serde_json::from_slice(slice::from_raw_parts(bytes, len)).map_err(|e| e.to_string())?;
-        let record: Record = serde_json::from_value(wire.clone()).map_err(|e| e.to_string())?;
+        let raw_bytes = slice::from_raw_parts(bytes, len);
+        let record: Record = serde_json::from_slice(raw_bytes).map_err(|e| e.to_string())?;
         l.kept = false;
-        if matches!(record, Record::SetToken { .. }) && !wire["set_token"]["publication"].is_null()
-        {
-            let bytes: Vec<u8> = serde_json::from_value(wire["set_token"]["publication"].clone())
-                .map_err(|e| e.to_string())?;
-            let old = (&mut *session.cast::<Session>())
-                .engine()?
-                .engine
-                .read_development(|plan, _| Ok(plan.encode()))?;
-            let (table, _) = l.bound_selections(&old, &bytes, false)?;
-            #[cfg(not(exact_apple_canvas))]
-            if !cfg!(test) || !SKIP_DRAIN {
-                exact_apple_images::drain_input(session)?;
+        if matches!(record, Record::SetToken { .. }) {
+            let mut wire: Value = serde_json::from_slice(raw_bytes).map_err(|e| e.to_string())?;
+            let publication = wire.pointer_mut("/set_token/publication");
+            if let Some(value) = publication.filter(|v| !v.is_null()) {
+                let bytes: Vec<u8> =
+                    serde_json::from_value(value.take()).map_err(|e| e.to_string())?;
+                let engine = &(*s).engine()?.engine;
+                let old = engine.read_development(|plan, _| Ok(plan.encode()))?;
+                let (table, _) = l.bound_selections(&old, &bytes, false)?;
+                #[cfg(not(exact_apple_canvas))]
+                if !cfg!(test) || !SKIP_DRAIN {
+                    exact_apple_images::drain_input(session)?;
+                }
+                (*s).engine()?.engine.replace_design_plan(&bytes)?;
+                l.selections = Some(table);
+                l.kept = true;
             }
-            (&mut *session.cast::<Session>())
-                .engine()?
-                .engine
-                .replace_design_plan(&bytes)?;
-            l.selections = Some(table);
-            l.kept = true;
         }
-        let s = &mut *session.cast::<Session>();
+        let s = &mut *s;
         let action = match &record {
             Record::Press(id) => json!({"press":Listener::node(s,id.clone())?, "inputTarget":id}),
             Record::Type { test_id, text } => {

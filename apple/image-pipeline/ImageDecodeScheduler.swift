@@ -9,7 +9,8 @@ final class ImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked S
   private var buffers: [Int: Data] = [:]
   private var responses: [Int: HTTPURLResponse] = [:]
   private var refusals: [Int: Error] = [:]
-  private var handlers: [Int: (Data?, HTTPURLResponse?, Error?) -> Void] = [:]
+  private typealias Completion = (Data?, HTTPURLResponse?, Error?) -> Void
+  private var handlers: [Int: (headers: ((HTTPURLResponse) -> Void)?, done: Completion)] = [:]
   private let maxBytes: Int
 
   init(maxBytes: Int = 16 * 1024 * 1024) {
@@ -17,10 +18,11 @@ final class ImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked S
   }
 
   func register(
-    _ task: URLSessionDataTask, done: @escaping (Data?, HTTPURLResponse?, Error?) -> Void
+    _ task: URLSessionDataTask, headers: ((HTTPURLResponse) -> Void)? = nil,
+    done: @escaping (Data?, HTTPURLResponse?, Error?) -> Void
   ) {
     lock.lock()
-    handlers[task.taskIdentifier] = done
+    handlers[task.taskIdentifier] = (headers, done)
     buffers[task.taskIdentifier] = Data()
     lock.unlock()
   }
@@ -42,8 +44,11 @@ final class ImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked S
     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
   ) {
     lock.lock()
-    responses[dataTask.taskIdentifier] = response as? HTTPURLResponse
+    let http = response as? HTTPURLResponse
+    responses[dataTask.taskIdentifier] = http
+    let headers = handlers[dataTask.taskIdentifier]?.headers
     lock.unlock()
+    if let http { headers?(http) }
     completionHandler(.allow)
   }
 
@@ -70,7 +75,7 @@ final class ImageSessionDelegate: NSObject, URLSessionDataDelegate, @unchecked S
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
     let id = task.taskIdentifier
     lock.lock()
-    let done = handlers.removeValue(forKey: id)
+    let done = handlers.removeValue(forKey: id)?.done
     let buf = buffers.removeValue(forKey: id)
     let resp = responses.removeValue(forKey: id)
     let refusal = refusals.removeValue(forKey: id)
@@ -180,8 +185,8 @@ final class ImageDecodeScheduler: @unchecked Sendable {
   private let lock = NSLock()
   private let queue = DispatchQueue(
     label: "exact.image.decode", qos: .userInitiated, attributes: .concurrent)
-  private var buckets: [[Job]] = Array(repeating: [], count: ImagePriority.visible.rawValue + 1)
-  private var locations: [UUID: Int] = [:]
+  private var buckets: [[Job?]] = Array(repeating: [], count: ImagePriority.visible.rawValue + 1)
+  private var locations: [UUID: (bucket: Int, index: Int)] = [:]
   private var active = 0
   private(set) var maxConcurrent: Int
 
@@ -207,31 +212,42 @@ final class ImageDecodeScheduler: @unchecked Sendable {
     let id = UUID()
     let b = priority.rawValue
     lock.lock()
-    buckets[b].append(Job(id: id, isCancelled: isCancelled, run: work))
-    locations[id] = b
+    append(Job(id: id, isCancelled: isCancelled, run: work), to: b)
     lock.unlock()
     drain()
     return id
   }
 
+  private func append(_ job: Job, to bucket: Int) {
+    locations[job.id] = (bucket, buckets[bucket].count)
+    buckets[bucket].append(job)
+  }
+
+  // Both helpers run under lock. Rebuild a sparse bucket in order so a busy
+  // worker can hold two jobs through any number of priority changes.
+  private func remove(_ id: UUID) -> Job? {
+    guard let (b, index) = locations.removeValue(forKey: id) else { return nil }
+    let job = buckets[b][index]
+    buckets[b][index] = nil
+    while let last = buckets[b].last, last == nil { buckets[b].removeLast() }
+    if buckets[b].count > 2 * locations.count + 32 {
+      let pending = buckets[b]
+      buckets[b] = []
+      for case let job? in pending { append(job, to: b) }
+    }
+    return job
+  }
+
   func cancel(_ id: UUID) {
     lock.lock()
-    if let b = locations.removeValue(forKey: id),
-      let idx = buckets[b].lastIndex(where: { $0.id == id })
-    {
-      buckets[b].remove(at: idx)
-    }
+    let cancelled = remove(id)
     lock.unlock()
+    withExtendedLifetime(cancelled) {}
   }
 
   func updatePriority(_ id: UUID, to priority: ImagePriority) {
-    let target = priority.rawValue
     lock.lock()
-    if let b = locations[id], let idx = buckets[b].lastIndex(where: { $0.id == id }) {
-      let job = buckets[b].remove(at: idx)
-      buckets[target].append(job)
-      locations[id] = target
-    }
+    if let job = remove(id) { append(job, to: priority.rawValue) }
     lock.unlock()
   }
 
@@ -244,7 +260,8 @@ final class ImageDecodeScheduler: @unchecked Sendable {
       }
       var nextJob: Job?
       for b in buckets.indices.reversed() {
-        while let candidate = buckets[b].popLast() {
+        while let slot = buckets[b].popLast() {
+          guard let candidate = slot else { continue }
           locations.removeValue(forKey: candidate.id)
           if !candidate.isCancelled() {
             nextJob = candidate
@@ -535,7 +552,16 @@ extension ImageLoader {
       fetchLock.unlock()
       self.recordNetworkRequest(url)
       let started = ProcessInfo.processInfo.systemUptime
-      self.delegate.register(task) { [weak self, weak flight] data, response, error in
+      let headers = { [weak self, weak flight] (response: HTTPURLResponse) in
+        guard ImageDiskCache.noStore(response) else { return }
+        // The serial delegate queue posts this before completion, even for an empty body.
+        DispatchQueue.main.async {
+          guard let self, let flight, self.flights[url] === flight else { return }
+          self.receivedNoStore(url, flight)
+        }
+      }
+      self.delegate.register(task, headers: headers) {
+        [weak self, weak flight] data, response, error in
         let finished = ProcessInfo.processInfo.systemUptime
         self?.releaseNetworkFetchSlot()
         DispatchQueue.main.async {
@@ -549,6 +575,21 @@ extension ImageLoader {
         }
       }
       task.resume()
+    }
+  }
+
+  private func receivedNoStore(_ url: URL, _ flight: Flight) {
+    flight.noStore = true
+    guard flight.detachedDemand != nil else { return }
+    flight.cancelAndTakeTask()?.cancel()
+    flights.removeValue(forKey: url)
+    guard !flight.demands.isEmpty else { return }
+    let next = Flight()
+    next.demands = flight.demands
+    next.trackedPriority = flight.trackedPriority
+    flights[url] = next
+    DispatchQueue.global(qos: .userInitiated).async {
+      self.enqueueNetworkFetch(url, next, revalidating: nil)
     }
   }
 
@@ -612,6 +653,8 @@ extension ImageLoader {
         header: response?.value(forHTTPHeaderField: "Retry-After"))
     else { return false }
     flight.retryCount += 1
+    flight.detachedDemand = nil
+    flight.noStore = false
     flight.clearTask()
     flight.data = nil
     flight.response = nil

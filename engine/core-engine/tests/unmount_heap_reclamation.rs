@@ -222,3 +222,62 @@ fn unmount_reclaims_engine_and_publisher_heap_with_remount_parity() {
         );
     }
 }
+
+const VIRTUALIZED_SCROLL_SOURCE: &str = r##"type Msg = {
+  id: number,
+  title: string,
+  body: string,
+}
+
+component App:
+  state rows = range(300).map(i => Msg(
+    id=i,
+    title=`Row ${i}`,
+    body=`Virtualized row payload ${i} for incremental window shift parity`
+  ))
+
+  view:
+    column width=640 height=480:
+      list virtualized=true listStyle="none" estimated-item-height=40 testId="vlist" width="100%" height=480:
+        for m in rows key=`r-${m.id}`:
+          column height=40 padding=4:
+            text m.title font-size=12
+            text m.body font-size=11
+"##;
+
+#[test]
+fn virtualized_window_shift_matches_whole_walk_parity() {
+    let plan = Rc::new(contract::compile(VIRTUALIZED_SCROLL_SOURCE).expect("compile vlist"));
+    let mut engine = CoreEngine::new(&plan, 2, host_inputs()).expect("new vlist engine");
+    engine.open("/").expect("open vlist");
+    let mut snapshot = Snapshot::default();
+    settle(&mut engine, &mut snapshot);
+    let list_node = find(&mut engine, "vlist");
+
+    let whole = engine.table_work().unwrap().whole_projections;
+    for offset in (1..=16)
+        .chain((0..16).rev())
+        .map(|step| step as f64 * 160.0)
+    {
+        assert_eq!(
+            engine.post(Event::Scroll {
+                node: list_node,
+                motion: ScrollMotion::Offset(offset),
+                position: None,
+            }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        settle(&mut engine, &mut snapshot);
+        assert_eq!(
+            engine.table_work().unwrap().whole_projections,
+            whole,
+            "walk at {offset}"
+        );
+        assert_eq!(
+            snapshot.tables(),
+            engine.project_tables().unwrap().unwrap(),
+            "structural window shift diverged from full walk at offset {offset}"
+        );
+    }
+}

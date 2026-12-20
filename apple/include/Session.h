@@ -120,6 +120,7 @@ void exact_snapshot_visit_reorders(const void *, void *, ExactReorderRowEmit);
 typedef struct { float top, right, bottom, left; } ExactSafeAreaInsets;
 typedef struct { uint32_t node, generation; } ExactContentOwnerId;
 int32_t exact_session_attach_inspector(void *, uint64_t, ExactContentOwnerId, bool);
+int32_t exact_session_set_sheet_interaction(void *, uint64_t, ExactContentOwnerId, bool);
 typedef struct {
     float width, height;
     ExactSafeAreaInsets safe_area;
@@ -143,9 +144,10 @@ typedef struct {
     ExactSegmentRect frame, content;
 } ExactScrollMeasurement;
 // Start cursor at zero. Bits 0, 1 and 2 request adjustment, frame and content.
-// Bits 3 and 4 select the moving frame origin (x, y). Zero ends the walk.
+// Bits 3 and 4 select frame x and y. Bits 5 and 6 select content x and y.
+// Return 0 at the end, 1 before measurement or 2 with the last accepted sample in prior.
+int32_t exact_session_next_scroll_sample(void *, size_t *cursor, ExactContentOwnerId *, uint8_t *fields, ExactScrollMeasurement *prior);
 // Pass a null report on detachment.
-uint8_t exact_session_next_scroll_geometry(void *, size_t *cursor, ExactContentOwnerId *);
 int32_t exact_session_update_scroll_geometry(void *, uint64_t, ExactContentOwnerId, const ExactScrollMeasurement *);
 // Returns false without writing for an obsolete revision or a non-scroll node.
 bool exact_session_scroll_terms(void *, uint64_t, uint32_t, ExactScrollTerms *);

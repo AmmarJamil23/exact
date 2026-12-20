@@ -88,8 +88,9 @@ impl Item {
         let basis = c.item_basis();
         // The gutter consumes part of the item after its CSS size is assigned.
         let mut metrics = BoxMetrics::new(s, [basis[swap], basis[1 ^ swap]], basis[0], calc, None)?;
-        let basis_length = if s.flex_basis == LengthValue::Auto {
-            None
+        let stretch_basis = s.flex_basis.is_stretch();
+        let basis_length = if stretch_basis {
+            resolve_stretch(s, axis, basis[c.main], basis[0], metrics.edges[axis], calc)?
         } else {
             resolve_length(s.flex_basis, basis[c.main], calc)?
         };
@@ -131,12 +132,15 @@ impl Item {
                 }
             }
         }
-        let inner_base = |v: U| match s.box_sizing {
-            BoxSizing::ContentBox => v.max(ZERO),
-            // CSS Box Sizing 3 §3.1: the content box is floored at zero.
-            BoxSizing::BorderBox => (v.max(ZERO) - metrics.edges[axis]).max(ZERO),
-        };
-        let explicit = basis_length.map(inner_base);
+        // Stretch already fits the border box regardless of box-sizing.
+        // The shrink weight uses only the content inside it (Flexbox §9.7).
+        let explicit = basis_length.map(|v| {
+            if stretch_basis || s.box_sizing == BoxSizing::BorderBox {
+                (v - metrics.edges[axis]).max(ZERO)
+            } else {
+                v.max(ZERO)
+            }
+        });
         let specified = metrics.size[axis].map(|v| v - metrics.edges[axis]);
         let base = explicit.or_else(|| {
             (s.flex_basis == LengthValue::Auto && keywords.basis().is_none())

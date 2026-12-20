@@ -95,6 +95,21 @@ def manifest_identity(config, platform):
     check(config.get("id", identifier) == identifier, "app identifiers disagree")
     if platform == "android":
         identifier = identifier.replace("-", "_")
+    host = config.get("host", {})
+    check(isinstance(host, dict), "expected host settings in app.json")
+    for target, key, pattern in (
+        ("ios", "bundleId", r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"),
+        ("android", "applicationId", r"[A-Za-z]\w*(?:\.[A-Za-z]\w*)+"),
+    ):
+        settings = host.get(target, {})
+        check(isinstance(settings, dict), f"expected host.{target} settings in app.json")
+        check("id" not in settings, f"use host.{target}.{key} instead of host.{target}.id")
+        if key in settings:
+            value = settings[key]
+            check(isinstance(value, str) and re.fullmatch(pattern, value, re.ASCII),
+                  f"invalid host.{target}.{key}")
+            if platform == target:
+                identifier = value
     return identifier, label
 
 
@@ -388,6 +403,10 @@ def profile_grants(profile, meta):
         return None
     grants = {"application-identifier": identifier,
               "com.apple.developer.team-identifier": team, "get-task-allow": False}
+    if meta.get("push"):
+        check(permissions.get("aps-environment") == "production",
+              "push requires a production aps-environment in the distribution profile")
+        grants["aps-environment"] = "production"
     if permissions.get("beta-reports-active"):
         grants["beta-reports-active"] = True
     if permissions.get("keychain-access-groups"):
@@ -464,6 +483,8 @@ def distribution(app, meta):
     allowed = profile_grants(profile, meta)
     check_app_grants(ent, team, meta["id"])
     if allowed is not None:
+        if meta.get("push"):
+            check(ent.get("aps-environment") == "production", "missing production aps-environment")
         check(all(k in allowed and value == allowed[k] for k, value in ent.items()),
               "unexpected entitlement on signed application")
     with tempfile.TemporaryDirectory() as tmp:
@@ -668,6 +689,8 @@ def approve(app, root, approval, platform, version, build):
         check(re.fullmatch(r"[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", meta["native"]),
               "invalid archive UUID")
         check_apple_purposes(root / "App.xcarchive", config)
+        if meta["product"] == "ios" and "notifications.push" in config.get("grants", []):
+            meta["push"] = True
     origin = "local-unattested"
     if os.getenv("EXACT_WORKER_PUBLIC_KEY") or os.getenv("EXACT_WORKER_SIGNATURE"):
         run("openssl", "dgst", "-sha256", "-verify", require("EXACT_WORKER_PUBLIC_KEY"),

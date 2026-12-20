@@ -103,7 +103,9 @@ private final class RecycledBox: SceneBoxView {
               reads += 1
               return held[$0]
             },
-            oldChildren: { $0 == 1 ? old.map(\.node) : [] })
+            withOldChildren: { id, visit in
+              (id == 1 ? old.map(\.node) : []).withUnsafeBufferPointer(visit)
+            })
         }
       }
     }
@@ -111,6 +113,11 @@ private final class RecycledBox: SceneBoxView {
     let limit = old.count + next.count + 3
     if reads > limit { fatalError("row matching read \(reads) nodes for a limit of \(limit)") }
   }
+
+  var invalid = row(20, .box)
+  invalid.children_offset = .max
+  invalid.children_count = 1
+  check([row(10, .box)], [invalid], [])
 
   let labels = (10..<138).map { row(UInt32($0), .text) }
   let boxes = (200..<328).map { row(UInt32($0), .box) }
@@ -527,6 +534,29 @@ extension ExactMacAppDelegate {
       let path = mask.path, path.contains(CGPoint(x: 120, y: 30)),
       !path.contains(CGPoint(x: 1, y: 1))
     else { fatalError("rounded strip clipped at the wrong size") }
+    func stripPixel(_ view: SceneScrollView) -> NSColor {
+      let sample = CGRect(x: 188, y: view.bounds.height - 18, width: 2, height: 2)
+      let rect = view.convert(sample, to: host)
+      let pixels = host.bitmapImageRepForCachingDisplay(in: rect)!
+      host.cacheDisplay(in: rect, to: pixels)
+      return pixels.colorAt(x: 0, y: 0)!.usingColorSpace(.sRGB)!
+    }
+    host.applyWindowScheme(1)
+    let filled = stripPixel(strip)
+    guard filled.redComponent > max(filled.greenComponent, filled.blueComponent) + 0.25 else {
+      fatalError("expected red strip, got \(filled)")
+    }
+    host.applyWindowScheme(2)
+    let dark = stripPixel(strip)
+    guard dark.greenComponent > max(dark.redComponent, dark.blueComponent) + 0.25 else {
+      fatalError("expected green strip in dark mode, got \(dark)")
+    }
+    host.applyWindowScheme(0)
+    let layer = strip.layer!
+    layer.displayIfNeeded()
+    guard configureMacScrollView(strip, strip.nodeId, host.snapshot!, host, "strip", false),
+      !layer.needsDisplay()
+    else { fatalError("unchanged scroll fill scheduled a repaint") }
     move("rows", 83)
     expect("status", "1:80:1:row:0:83:r2:3")
     move("rows", 83)
@@ -545,6 +575,10 @@ extension ExactMacAppDelegate {
     expect("status", "2:100:5:row:0:0:r0:0")
     move("strip", 240)
     expect("page", "240:0:240:720:240")
+    let cleared = stripPixel(strip)
+    guard cleared.blueComponent > max(cleared.redComponent, cleared.greenComponent) + 0.25 else {
+      fatalError("expected blue parent, got \(cleared)")
+    }
     func press(_ name: String) {
       guard let id = find(name), host.performAccessiblePress(id) else {
         fatalError("missing \(name)")
@@ -662,7 +696,9 @@ extension ExactMacAppDelegate {
     snap("pages", 250, 240)
     pages.scrollerInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 6)
     pages.layoutSubtreeIfNeeded()
+    let pixel = 1 / window.backingScaleFactor
     snap("pages", 180, 192)
+    snap("pages", 192 - pixel, 192)
     snap("pages", 270, 246)
     pages.scrollerInsets = NSEdgeInsets()
     pages.contentInsets = NSEdgeInsets()
@@ -689,10 +725,20 @@ extension ExactMacAppDelegate {
       move("inset-strip", axis.maximum)
       expect("page", across ? "80:0:80:320:240" : "0:20:0:240:240")
     }
+    let blend = stripPixel(rail)
+    guard min(blend.redComponent, blend.blueComponent) > blend.greenComponent + 0.25,
+      abs(blend.redComponent - blend.blueComponent) < 0.15, rail.layer?.mask != nil
+    else { fatalError("expected one translucent red fill over blue, got \(blend)") }
     checkAxis(true)
     snap("chapters", 150, 125)
+    snap("chapters", 125 + pixel, 125)
     press("advance")
     expect("stage", "1")
+    let paint: ExactScenePaint? = host.snapshot?.row(rail.nodeId, .paint)
+    let bare = stripPixel(rail)
+    guard paint == nil, rail.layer?.mask == nil,
+      bare.blueComponent > max(bare.redComponent, bare.greenComponent) + 0.25
+    else { fatalError("removing scroll paint left a fill or clip, got \(bare)") }
     checkAxis(false)
     snap("chapters", 150, 124)
     snap("pages", 230, 400)

@@ -7,18 +7,22 @@ use exact_layout::*;
 pub(crate) type U = LayoutUnit;
 pub(crate) const ZERO: U = U::ZERO;
 
+#[inline]
 pub(crate) fn unit(raw: i64) -> U {
     LayoutSum::from_raw(raw).saturate_to_unit()
 }
 
+#[inline]
 pub(crate) fn vertical(w: Writing) -> bool {
     w.mode != WritingMode::HorizontalTb
 }
 
+#[inline]
 pub(crate) fn physical(axis: usize, w: Writing) -> usize {
     axis ^ usize::from(vertical(w))
 }
 
+#[inline]
 pub(crate) fn side_array(s: LayoutSides) -> [U; 4] {
     [s.top, s.right, s.bottom, s.left]
 }
@@ -45,7 +49,11 @@ impl BoxMetrics {
         container: Option<&ConstraintSpace>,
     ) -> Result<Self, UnitDiagnostic> {
         let include_gutter = container.is_some();
-        let padding = resolve_nonneg_edges(&s.padding, inline_basis, calc)?;
+        let padding = if s.padding.iter().all(|v| v.is_zero_px()) {
+            [ZERO; 4]
+        } else {
+            resolve_nonneg_edges(&s.padding, inline_basis, calc)?
+        };
         let padding_edge = if include_gutter {
             s.padding_edge_inset()
         } else {
@@ -387,6 +395,25 @@ impl Default for SourceOrder {
 }
 
 impl SourceOrder {
+    #[inline]
+    pub(crate) fn from_scratch(mut items: Vec<NodeKey>) -> Self {
+        items.clear();
+        if items.capacity() > 0 {
+            Self::Heap { items, head: 0 }
+        } else {
+            Self::default()
+        }
+    }
+    #[inline]
+    pub(crate) fn take_scratch(&mut self, max_cap: usize) -> Vec<NodeKey> {
+        match core::mem::take(self) {
+            Self::Heap { mut items, .. } if items.capacity() <= max_cap => {
+                items.clear();
+                items
+            }
+            _ => Vec::new(),
+        }
+    }
     #[inline]
     pub(crate) fn len(&self) -> usize {
         match self {

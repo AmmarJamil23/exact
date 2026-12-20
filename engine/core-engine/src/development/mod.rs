@@ -103,7 +103,7 @@ impl Locations {
 /// An app compiled once: its plan and its development source map, from which
 /// [`CoreEngine::compiled`] builds each engine without recompiling.
 pub struct Compiled {
-    manifest: PathBuf,
+    clipboard_writer: Result<bool, String>,
     plan: exact_core_plan::PlanRef,
     portable: [std::cell::OnceCell<Result<Admitted<true, { u32::MAX }>, String>>; 2],
     dev: DevState,
@@ -176,8 +176,9 @@ impl Compiled {
         let mut dev = DevState::new(Locations::read(map, &bytes)?, DEFAULT_VIEWPORT);
         dev.directory = directory.into();
         dev.declarations = declarations.into();
+        let manifest = map.compiled_app_root().join("app.json");
         Ok(Self {
-            manifest: map.compiled_app_root().join("app.json"),
+            clipboard_writer: exact_core_link::app_clipboard_writer(&plan, &manifest),
             plan: plan.into(),
             portable: Default::default(),
             dev,
@@ -435,18 +436,19 @@ impl CoreEngine {
         accounts: bool,
         test: bool,
     ) -> Result<Self, String> {
-        use exact_core_plan::StyleColumn;
+        use exact_core_plan::{native_tables::NativeTables, StyleColumn};
         let plan = &app.plan;
+        let writer = app.clipboard_writer.clone()?;
         let hostless = test && exact_core_plan::lists::uses_window(plan);
-        let links = |column| {
-            let mut links =
-                exact_core_link::development(plan, column, accounts).with_wakelock(true);
+        let start = |column, native| {
+            let mut links = exact_core_link::development(plan, column, accounts)
+                .with_clipboard_writer(writer)
+                .with_wakelock(true)
+                .with_orientationlock(!accounts);
+            links.native = Some(native);
             if let Some(regions) = &mut links.regions {
                 regions.hostless_lists = hostless;
             }
-            links.with_orientationlock(!accounts)
-        };
-        let start = |column, links| {
             let host = HostInputs {
                 viewport: DEFAULT_VIEWPORT,
                 platform: Box::new(Monospace),
@@ -461,17 +463,9 @@ impl CoreEngine {
                     .clone()
             })
         };
-        let portable = start(StyleColumn::Web, links(StyleColumn::Web));
-        let mut engine = match (portable, test) {
-            (Err(_), true) => {
-                let writer = exact_core_link::app_clipboard_writer(plan, &app.manifest)?;
-                let ios = Links {
-                    native: Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST),
-                    ..links(StyleColumn::Ios)
-                };
-                start(StyleColumn::Ios, ios.with_clipboard_writer(writer))?
-            }
-            (result, _) => result?,
+        let mut engine = match start(StyleColumn::Web, &NativeTables::PREVIEW) {
+            Err(_) if test => start(StyleColumn::Ios, &NativeTables::UIKIT_TEST)?,
+            result => result?,
         };
         let mut dev = app.dev.clone();
         dev.authored = test;
@@ -540,8 +534,7 @@ where
     }
 
     pub(super) fn dev_site(&mut self, node: Node) -> Option<Site> {
-        let session = self.session.as_ref()?;
-        let id = self.view.numbers.resolve(&session.reader(), node)?;
+        let (session, id) = self.mounted_node(node)?;
         let (_, site) = self.view.sites.site(session.core(), id)?;
         let declaration = site.declaration;
         if declaration == exact_core_plan::lists::VIEW {
@@ -794,10 +787,7 @@ where
         if let Some(error) = dev.and_then(|d| d.list_error.as_ref()) {
             return Err(error.clone());
         }
-        let mut numbers = view.numbers.clone();
-        let projection =
-            view.sites
-                .project::<EDITS>(&session.style_reader(), &view.entries, &mut numbers)?;
+        let (projection, _) = view.project::<EDITS>(&session.style_reader())?;
         #[cfg(debug_assertions)]
         if let Some(dev) = dev {
             dev.visits

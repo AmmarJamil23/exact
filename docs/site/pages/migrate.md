@@ -32,11 +32,11 @@ The remaining lines name files in your app, as in this output for an Exact 2 app
 
 ```text
 app.json#/rust: Use a value allowed by the manifest schema.
-app.contract: ready for `contract migrate`.
+app.contract: ready for `exact migrate --write`.
 ```
 
 - **`app.json`.** Each line names a field by its JSON pointer and says what Exact 3 expects there.
-- **Contract files.** A file marked `ready for contract migrate` uses spellings that Exact 3 retired. A line that gives a line and column needs a manual edit.
+- **Contract files.** The scan includes nested `.contract` files and labels each one ready, unchanged or in need of repair. It skips symbolic links, `.git`, `node_modules` and `target`. A line that gives a line and column needs a manual edit.
 
 ## Check Siri and Shortcuts metadata on iOS
 
@@ -57,10 +57,10 @@ To use that host, remove both `intents` and the Contract `tool` declarations. Ke
 
 ## Update Contract files
 
-`contract migrate` rewrites one file in place, so run it on a copy or a committed file for each `.contract` file the checklist marks ready. From `exact3`, run the following command.
+`exact migrate --write` uses the same rewriter as `contract migrate`. It changes one file in place, so run it on a copy or a committed file for each `.contract` file the checklist marks ready. From `exact3`, run the following command.
 
 ```sh
-cargo run --locked -p contract -- migrate ../my-app/app.contract
+cargo run --locked -p exact-cli --bin exact -- migrate ../my-app/app.contract --write
 ```
 
 For an Exact 2 file, it updates retired syntax, such as ending each block's first line with a colon and turning a `shape` into a `type`. This Exact 2 declaration:
@@ -88,7 +88,16 @@ cargo run --locked -p exact-cli --bin exact -- check ../my-app/app.contract
 
 Exact 3 has 13 `@exact/*` packages: `auth-session`, `background`, `clipboard`, `device`, `keyboard`, `local-auth`, `local-server`, `media`, `notifications`, `oauth`, `photos`, `sign-in` and `webview`.
 
-Check [which operations run on each host](../../@main/modules/PACKAGES.md#where-packages-run) before porting a package call. The web runs selected operations. On iOS, Android, macOS and Linux the only standard package call available from Contract is `writeText` from `@exact/clipboard`, used as a statement. Adding a grant cannot enable a missing operation.
+Check [which operations run on each host](../../@main/modules/PACKAGES.md#where-packages-run) before porting a package call. The web runs selected operations. iOS, Android, macOS and Linux support `writeText` from `@exact/clipboard` as a statement. Standalone iOS builds also support audio recording through `@exact/media`. Standalone iOS and macOS apps without collections support `scheduleLocal`. Adding a grant cannot enable a missing operation.
+
+## Move test steps
+
+| Exact 2 step | How to exercise the behavior |
+| --- | --- |
+| `answer source` | For a declared URL, use [`answer fetch`](testing.md#answer-requests). For a named app source, use [`answer source "load" with "Ready"`](testing.md#answer-a-source-or-module) or run the export in `app.ts`. Use `fail call "load" as unavailable times 1` to exercise a failure. |
+| `scroll` | Trigger the app's `scrollIntoView` action with `tap` and assert `expect layout "row" top == 80`. A wheel or touch gesture needs a host. |
+| `hold fetch` | To leave a read pending, omit its reply and check `expect request`. To test completion separately, supply `answer fetch` before the request. The hostless driver cannot release a held response later. |
+| `request POST` | Drive the action that sends the write and check its method, URL and body with `expect request POST`. For a direct setup write, [set the loopback server](testing.md#set-up-a-test-server) and keep the `request POST` step. |
 
 ## Migrate an SVG chart to iOS
 
@@ -113,10 +122,10 @@ On the web, iOS, Android, macOS and Linux, replace the `answer` dispatcher with 
 
 | Exact 2 feature | What to use in Exact 3 |
 | --- | --- |
-| Authenticated requests | The web uses a same-origin cookie session. The iOS account build can fill a `{secret:name}` header from the Keychain. Linux account requests are limited to the issuer's `GET /api/me`. Android and macOS refuse account reads. See [Sign-in and secrets](sign-in.md). |
+| Authenticated requests | The web uses a same-origin cookie session. The iOS and single-window macOS account builds can fill a `{secret:name}` header from the data protection Keychain. macOS sign-in is unverified for distribution. Linux account requests are limited to the issuer's `GET /api/me`. Android refuses account reads. See [Sign-in and secrets](sign-in.md). |
 | A live feed | The web supports [declared server-sent events](../../@main/web/DATA.md#follow-a-declared-stream). The four native targets refuse `event_streams`. The old `fetch` option `exactStream` cannot open a WebSocket in an Exact 3 app source. WebSocket support for data actors is planned for web, iOS and Android. |
 | A setting or draft | Declare [root state with `persist`](data.md#save-a-small-value). Web, iOS, Android and macOS can save it. Linux starts from the declared value on each launch. On the web, `web_settings.slots` can [import an older key](../../@main/web/DATA.md#offline-data-on-the-web) on the same origin. |
-| Durable rows | macOS and Linux support local collections. iOS and Linux support account collections. Local iOS collections are limited to a qualification build. Web and Android refuse both forms. See [offline web storage](../../@main/web/DATA.md#offline-data-on-the-web) for alternatives. |
+| Durable rows | macOS and Linux support local collections. iOS, Linux and single-window macOS apps support account collections. [macOS sign-in](sign-in.md#try-sign-in-on-macos) is unverified for distribution. Local iOS collections are limited to a qualification build. Web and Android refuse both forms. See [offline web storage](../../@main/web/DATA.md#offline-data-on-the-web) for alternatives. |
 
 ## Plan the installed app upgrade
 

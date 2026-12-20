@@ -377,6 +377,7 @@ struct ChromeBarItemsMain {
       "ineligible target must NOT dispatch press"
     )
 
+    let pendingSettings = gear.primaryAction
     // Scoped itemRoutes update updates only the affected route's buttons without changed=true.
     snap.store.texts[(UInt64(SceneTable.chromeitem.rawValue) << 32) | 23] = "9:Restoring0:0:"
     session.applyNavigationChrome(changed: false, coverage: [], itemRoutes: [20])
@@ -384,6 +385,13 @@ struct ChromeBarItemsMain {
       detailVC.navigationItem.rightBarButtonItems?[1].title == "Restoring",
       "scoped itemRoutes update must update Restore title to Restoring"
     )
+
+    pendingSettings?.performWithSender(nil, target: nil)
+    check(
+      detailVC.navigationItem.rightBarButtonItem === gear && gear.image != nil
+        && session.pressed.count == 2 && session.pressed.last?.0 == 24,
+      "sibling edit interrupted the Settings action")
+    session.pressed.removeLast()
 
     // An outstanding action cannot acquire a new target when the same face is rebound.
     snap.blockedTargets.remove(23)

@@ -1,8 +1,5 @@
 //! Run-based structural matching and installation for order-changing replies (LLP 1190 C9.2).
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 
 /// Compact structural order change carried in [`Patch`]: surviving runs `(old, new, len)`,
 /// the final length, and the newly inserted occurrences by `(new_index, identity)`.
@@ -49,12 +46,9 @@ impl RunPatch {
 /// maximizing the number of surviving rows that stay in place without moving.
 fn steady_runs(runs: &[(usize, usize, usize)]) -> Vec<bool> {
     let m = runs.len();
-    if m == 0 {
-        return Vec::new();
-    }
     let mut weight = vec![0usize; m];
     let mut prev = vec![usize::MAX; m];
-    let mut best = 0usize;
+    let mut best = None;
     for i in 0..m {
         let (oi, _, li) = runs[i];
         weight[i] = li;
@@ -64,20 +58,11 @@ fn steady_runs(runs: &[(usize, usize, usize)]) -> Vec<bool> {
                 prev[i] = j;
             }
         }
-        if weight[i] > weight[best] {
-            best = i;
+        if best.is_none_or(|j| weight[i] > weight[j]) {
+            best = Some(i);
         }
     }
-    let mut on = vec![false; m];
-    let mut cur = best;
-    loop {
-        on[cur] = true;
-        if prev[cur] == usize::MAX {
-            break;
-        }
-        cur = prev[cur];
-    }
-    on
+    mark_subsequence(&prev, best)
 }
 
 impl Rows {
@@ -95,31 +80,32 @@ impl Rows {
     ) -> (Vec<Placed<Value>>, Vec<(usize, Placed<Value>)>) {
         // Combine unchanged surviving runs with any updated rows whose identity already
         // stands in `self.at`, coalescing adjacent runs so tail edits stay O(1).
-        let mut raw_runs = runs.to_vec();
+        let mut all_runs = Vec::with_capacity(runs.len() + keyed.len());
+        all_runs.extend_from_slice(runs);
         let mut inserted = Vec::new();
         for (idx, k) in keyed {
             match self.at.get(k.identity.as_str()) {
                 Some(&old_idx) => {
                     kept_tracker.visit();
-                    raw_runs.push((old_idx, *idx, 1));
+                    all_runs.push((old_idx, *idx, 1));
                 }
                 None => inserted.push((*idx, Rc::from(k.identity.as_str()))),
             }
         }
-        raw_runs.sort_unstable_by_key(|&(_, n, _)| n);
-        let mut all_runs: Vec<(usize, usize, usize)> = Vec::with_capacity(raw_runs.len());
-        for (o, n, l) in raw_runs {
-            if let Some(last) = all_runs.last_mut() {
-                if last.0 + last.2 == o && last.1 + last.2 == n {
-                    last.2 += l;
-                    continue;
-                }
+        all_runs.sort_unstable_by_key(|&(_, n, _)| n);
+        all_runs.dedup_by(|next, prev| {
+            let adjacent = prev.0 + prev.2 == next.0 && prev.1 + prev.2 == next.1;
+            if adjacent {
+                prev.2 += next.2;
             }
-            all_runs.push((o, n, l));
-        }
+            adjacent
+        });
 
-        let mut by_old = all_runs.clone();
-        by_old.sort_unstable_by_key(|&(o, _, _)| o);
+        let ordered = all_runs.windows(2).all(|w| w[0].0 < w[1].0);
+        let mut by_old = alloc::borrow::Cow::Borrowed(all_runs.as_slice());
+        if !ordered {
+            by_old.to_mut().sort_unstable_by_key(|&(o, _, _)| o);
+        }
         let (mut edits, mut placed) = (Vec::new(), Vec::new());
         let mut len = self.kept.len();
         let mut remove_old = |j: usize| {
@@ -136,35 +122,26 @@ impl Rows {
             patch.kept.push((k.identity.clone(), None));
         };
         let mut cursor = 0usize;
-        for &(o, _, l) in &by_old {
-            for j in cursor..o {
-                remove_old(j);
-            }
+        for &(o, _, l) in by_old.iter() {
+            (cursor..o).for_each(&mut remove_old);
             cursor = o + l;
         }
-        for j in cursor..self.kept.len() {
-            remove_old(j);
-        }
-        if all_runs.is_empty() && !self.kept.is_empty() {
-            patch.all_replaced = true;
-        }
-        let steady = steady_runs(&all_runs);
-        for (i, &(o, n, l)) in all_runs.iter().enumerate() {
-            if !steady[i] {
+        (cursor..self.kept.len()).for_each(remove_old);
+        patch.all_replaced = all_runs.is_empty() && !self.kept.is_empty();
+        if !ordered {
+            for (&(o, n, l), steady) in all_runs.iter().zip(steady_runs(&all_runs)) {
+                if steady {
+                    continue;
+                }
                 for k in 0..l {
                     kept_tracker.visit();
                     let id = self.kept[o + k].slots[0];
+                    let to = n + k;
                     edits.push(Placed::Move {
                         id,
                         to: len as u32 - 1,
                     });
-                    placed.push((
-                        n + k,
-                        Placed::Move {
-                            id,
-                            to: (n + k) as u32,
-                        },
-                    ));
+                    placed.push((to, Placed::Move { id, to: to as u32 }));
                 }
             }
         }
@@ -261,8 +238,11 @@ fn increasing(values: &[Option<usize>]) -> Vec<bool> {
             tails[at] = i;
         }
     }
-    let mut on = vec![false; values.len()];
-    let mut at = tails.last().copied();
+    mark_subsequence(&back, tails.last().copied())
+}
+
+fn mark_subsequence(back: &[usize], mut at: Option<usize>) -> Vec<bool> {
+    let mut on = vec![false; back.len()];
     while let Some(i) = at {
         on[i] = true;
         at = (back[i] != usize::MAX).then_some(back[i]);

@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn flush(w: &Worker<BurstEngine>) {
     let _ = w.turns(0).unwrap();
@@ -8,6 +9,7 @@ struct BurstEngine {
     gate: Arc<(Mutex<bool>, Condvar)>,
     entered: mpsc::Sender<()>,
     url: String,
+    url_reads: Arc<AtomicUsize>,
     rev: u64,
     pending_rev: Option<Revision>,
     pending_work: Vec<Work<u64>>,
@@ -25,6 +27,7 @@ impl BurstEngine {
             gate,
             entered,
             url: "/initial".into(),
+            url_reads: Default::default(),
             rev: 0,
             pending_rev: None,
             pending_work: Vec::new(),
@@ -103,9 +106,13 @@ impl Engine for BurstEngine {
         Verdict::Accepted
     }
     fn resize(&mut self, viewport: Viewport) -> Verdict {
+        // A resize drains earlier navigation before it validates the sample.
         if viewport.width < 400. {
             self.url = "/compact".into();
             self.pending_rev = Some(Revision::default());
+            if viewport.height < 0. {
+                return Verdict::AppRefused;
+            }
         }
         Verdict::Accepted
     }
@@ -130,6 +137,7 @@ impl Engine for BurstEngine {
         std::mem::take(&mut self.pending_cancelled)
     }
     fn url(&self) -> String {
+        self.url_reads.fetch_add(1, Ordering::Relaxed);
         self.url.clone()
     }
     fn turns(&self, _: u64) -> Vec<Turn> {
@@ -344,13 +352,9 @@ fn url_updates_on_navigation_and_persists_across_acks_and_resizes() {
     let gate = Arc::new((Mutex::new(false), Condvar::new()));
     let (entered_tx, _entered_rx) = channel();
     let (log_tx, _log_rx) = channel();
-    let gate_c = gate.clone();
-    let worker = Worker::start(
-        16,
-        move || BurstEngine::new(gate_c, entered_tx, log_tx),
-        || {},
-    )
-    .unwrap();
+    let engine = BurstEngine::new(gate, entered_tx, log_tx);
+    let reads = engine.url_reads.clone();
+    let worker = Worker::start(16, move || engine, || {}).unwrap();
     let mailbox = worker.mailbox();
     flush(&worker);
     assert_eq!(mailbox.url().as_deref(), Some("/initial"));
@@ -359,8 +363,11 @@ fn url_updates_on_navigation_and_persists_across_acks_and_resizes() {
     flush(&worker);
     assert_eq!(mailbox.url().as_deref(), Some("/docs"));
 
+    let before = reads.load(Ordering::Relaxed);
     worker.acknowledge(ack(1)).unwrap();
     worker.refuse(ack(1)).unwrap();
+    flush(&worker);
+    assert_eq!(reads.load(Ordering::Relaxed), before);
     worker
         .resize(Viewport {
             width: 800.,
@@ -379,25 +386,27 @@ fn url_updates_on_navigation_and_persists_across_acks_and_resizes() {
 
 #[test]
 fn resize_publishes_the_url_after_draining_input() {
-    let gate = Arc::new((Mutex::new(false), Condvar::new()));
-    let (wake, ready) = channel();
-    let worker = Worker::start(
-        4,
-        move || BurstEngine::new(gate, channel().0, channel().0),
-        move || {
-            let _ = wake.send(());
-        },
-    )
-    .unwrap();
-    worker
-        .resize(Viewport {
-            width: 320.,
-            height: 600.,
-            font: 16.,
-        })
+    for height in [600., -1.] {
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let (wake, ready) = channel();
+        let worker = Worker::start(
+            4,
+            move || BurstEngine::new(gate, channel().0, channel().0),
+            move || {
+                let _ = wake.send(());
+            },
+        )
         .unwrap();
-    ready.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(worker.url().as_deref(), Some("/compact"));
+        worker
+            .resize(Viewport {
+                width: 320.,
+                height,
+                font: 16.,
+            })
+            .unwrap();
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(worker.url().as_deref(), Some("/compact"));
+    }
 }
 
 #[test]

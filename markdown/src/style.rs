@@ -167,6 +167,7 @@ struct FlattenScratch {
 /// link's target kept, and nothing over a hidden marker. One sweep over the
 /// range boundaries, so a paragraph of many marks stays linear.
 fn flatten(
+    source: &str,
     marks: &[Mark],
     hidden: &[B],
     scratch: &mut FlattenScratch,
@@ -178,7 +179,7 @@ fn flatten(
     if marks.len() == 1 && hidden.is_empty() {
         let m = &marks[0];
         if !m.range.is_empty() {
-            let href = m.href.as_deref().unwrap_or("");
+            let href = m.href.as_ref().map_or("", |h| h.as_str(source));
             match spans.last_mut() {
                 Some(last)
                     if last.0.end == m.range.start && last.1 == m.flags && last.2 == href =>
@@ -218,7 +219,9 @@ fn flatten(
                     best = Some(m);
                 }
             }
-            let href = best.and_then(|m| m.href.as_deref()).unwrap_or("");
+            let href = best
+                .and_then(|m| m.href.as_ref())
+                .map_or("", |h| h.as_str(source));
             match spans.last_mut() {
                 Some(last) if last.0.end == at && last.1 == flags && last.2 == href => {
                     last.0.end = pos
@@ -237,24 +240,52 @@ fn flatten(
     }
 }
 
-fn scan_content(source: &str, block: &Block, scratch: &mut inline::Scratch, out: &mut inline::Out) {
+fn scan_content(
+    source: &str,
+    block: &Block,
+    scratch: &mut inline::Scratch,
+    out: &mut inline::Out,
+    need_constructs: bool,
+    need_construct_href: bool,
+) {
     if block.kind == BlockKind::Table {
         // Delimiters in one cell cannot pair with delimiters in another.
         for cell in crate::segment::table_rows(source, block).flatten() {
             let range = source
                 .substr_range(cell)
                 .expect("table cells borrow their source");
-            inline::scan_with(source, &[range.into()], scratch, out);
+            inline::scan_with(
+                source,
+                &[range.into()],
+                scratch,
+                out,
+                need_constructs,
+                need_construct_href,
+            );
         }
     } else {
-        inline::scan_with(source, &block.content, scratch, out);
+        inline::scan_with(
+            source,
+            &block.content,
+            scratch,
+            out,
+            need_constructs,
+            need_construct_href,
+        );
     }
 }
 
-/// Keep every block for list renumbering. Inline syntax cannot cross a
-/// block boundary, so edits and toolbar queries need only the selected blocks.
+/// Inline syntax cannot cross a block boundary. Only style the selected blocks.
 pub(crate) fn analyze_selection(source: &str, sel: &B) -> Analysis {
-    analyze(source, sel, None, &Atoms::default(), block::scan(source))
+    analyze(
+        source,
+        sel,
+        None,
+        &Atoms::default(),
+        block::scan_with_selection(source, Some(sel)),
+        true,
+        true,
+    )
 }
 
 pub(crate) fn analyze_with(source: &str, reveal: Option<B>, atoms: &Atoms) -> Analysis {
@@ -264,6 +295,21 @@ pub(crate) fn analyze_with(source: &str, reveal: Option<B>, atoms: &Atoms) -> An
         reveal,
         atoms,
         block::scan(source),
+        true,
+        !atoms.is_empty(),
+    )
+}
+
+pub(crate) fn analyze_for_pieces(source: &str, atoms: &Atoms) -> Analysis {
+    let has_atoms = !atoms.is_empty();
+    analyze(
+        source,
+        &(0..source.len()),
+        None,
+        atoms,
+        block::scan(source),
+        has_atoms,
+        has_atoms,
     )
 }
 
@@ -273,6 +319,8 @@ fn analyze(
     reveal: Option<B>,
     atoms: &Atoms,
     blocks: Vec<Block>,
+    need_constructs: bool,
+    need_construct_href: bool,
 ) -> Analysis {
     let mut analysis = Analysis {
         blocks,
@@ -292,10 +340,13 @@ fn analyze(
         ordinals: &mut BTreeMap<String, usize>,
         label: &str,
     ) -> usize {
-        *ordinals.entry(label.to_string()).or_insert_with(|| {
-            footnotes.push((label.to_string(), Vec::new(), None));
-            footnotes.len() - 1
-        })
+        if let Some(&at) = ordinals.get(label) {
+            return at;
+        }
+        let at = footnotes.len();
+        footnotes.push((label.to_string(), Vec::new(), None));
+        ordinals.insert(label.to_string(), at);
+        at
     }
     let mut inline_scratch = inline::Scratch::default();
     let mut flatten_scratch = FlattenScratch::default();
@@ -318,7 +369,14 @@ fn analyze(
             continue;
         }
         let mut out = inline::Out::default();
-        scan_content(source, block, &mut inline_scratch, &mut out);
+        scan_content(
+            source,
+            block,
+            &mut inline_scratch,
+            &mut out,
+            need_constructs,
+            need_construct_href,
+        );
         for (range, label) in &out.footnotes {
             let at = index(&mut footnotes, &mut ordinals, label);
             footnotes[at].1.push(range.clone());
@@ -388,12 +446,26 @@ fn analyze(
                         Some(("", target, false)) => out.marks.push(Mark {
                             range,
                             flags: LINK,
-                            href: Some(target.to_string()),
+                            href: Some(inline::Href::Owned(target.to_string())),
                         }),
-                        _ => scan_content(source, block, &mut inline_scratch, out),
+                        _ => scan_content(
+                            source,
+                            block,
+                            &mut inline_scratch,
+                            out,
+                            need_constructs,
+                            need_construct_href,
+                        ),
                     }
                 }
-                _ => scan_content(source, block, &mut inline_scratch, out),
+                _ => scan_content(
+                    source,
+                    block,
+                    &mut inline_scratch,
+                    out,
+                    need_constructs,
+                    need_construct_href,
+                ),
             }
         }
         if !atoms.is_empty() {
@@ -443,15 +515,18 @@ fn analyze(
             }
         }
         flatten(
+            source,
             &out.marks,
             &analysis.hidden[first_hidden..],
             &mut flatten_scratch,
             &mut analysis.spans,
         );
-        analysis.constructs.append(&mut out.constructs);
+        if need_constructs {
+            analysis.constructs.append(&mut out.constructs);
+        }
     }
 
-    analysis.hidden.sort_by_key(|r| (r.start, r.end));
+    analysis.hidden.sort_unstable_by_key(|r| (r.start, r.end));
     if !analysis.hidden.is_empty() {
         let mut write = 0usize;
         for read in 1..analysis.hidden.len() {
@@ -497,7 +572,15 @@ pub fn style_table_row(source: &str) -> Styled {
     let mut row = Block::new(BlockKind::Table, range.clone());
     row.content.push(range.clone());
     let atoms = Atoms::default();
-    let analysis = analyze(source, &range, Some(range.clone()), &atoms, vec![row]);
+    let analysis = analyze(
+        source,
+        &range,
+        Some(range.clone()),
+        &atoms,
+        vec![row],
+        true,
+        false,
+    );
     styled(source, &Offsets::new(source), analysis, &atoms)
 }
 
@@ -514,10 +597,11 @@ fn styled(source: &str, offsets: &Offsets, analysis: Analysis, atoms: &Atoms) ->
     // A link's label is scanned before the link, so an image in it comes first.
     let mut links = Vec::new();
     let mut delimiters = Vec::new();
+    let has_atoms = !found_atoms.is_empty();
     for c in &constructs {
         if c.kind & (LINK | IMAGE) != 0
             && source[c.inner.end..].starts_with("](")
-            && !in_atom(&found_atoms, &c.outer)
+            && (!has_atoms || !in_atom(&found_atoms, &c.outer))
         {
             links.push(LinkSyntax {
                 open: offsets.range16(&(c.outer.start..c.inner.start)),
@@ -525,7 +609,7 @@ fn styled(source: &str, offsets: &Offsets, analysis: Analysis, atoms: &Atoms) ->
             });
         }
         if c.kind & (crate::BOLD | crate::ITALIC | crate::CODE | crate::STRIKE) != 0
-            && !in_atom(&found_atoms, &c.outer)
+            && (!has_atoms || !in_atom(&found_atoms, &c.outer))
         {
             delimiters.push((
                 offsets.range16(&(c.outer.start..c.inner.start)),
@@ -533,7 +617,7 @@ fn styled(source: &str, offsets: &Offsets, analysis: Analysis, atoms: &Atoms) ->
             ));
         }
     }
-    links.sort_by_key(|l| l.open.start);
+    links.sort_unstable_by_key(|l| l.open.start);
     Styled {
         paragraphs: blocks
             .into_iter()
@@ -613,8 +697,22 @@ fn styled(source: &str, offsets: &Offsets, analysis: Analysis, atoms: &Atoms) ->
 
 #[test]
 fn editing_only_styles_selected_blocks() {
-    let a = analyze_selection("**one**\n\n**two**\n\n**three**", &(12..12));
-    assert_eq!(a.blocks.len(), 3);
+    let source = "🌊\r\n\r\n1. **one**\n2. **two**\n\nafter";
+    let at = source.find("one").unwrap();
+    let a = analyze_selection(source, &(at..at));
+    assert_eq!(a.blocks.len(), 2);
+    assert_eq!(&source[a.blocks[1].range.clone()], "2. **two**");
     assert_eq!(a.constructs.len(), 1);
-    assert_eq!(a.constructs[0].inner, 11..14);
+    assert_eq!(a.constructs[0].inner, at..at + 3);
+}
+
+#[test]
+fn an_empty_line_in_a_fence_keeps_the_selection_in_code() {
+    for opener in ["~~~", "```", "   ```rust"] {
+        let source = format!("{opener}\n\n**two**\n\n");
+        let at = source.find("two").unwrap();
+        let a = analyze_selection(&source, &(at..at));
+        assert!(a.constructs.is_empty());
+        assert_eq!(a.blocks[1].kind, BlockKind::Code);
+    }
 }

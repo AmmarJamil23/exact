@@ -6,6 +6,19 @@ import UIKit
   host.reportedColumns
 }
 
+// Ending a search edit can lay out the split during the move.
+final class ReenteringSidebar: UINavigationController {
+  var onRemoval: (() -> Void)?
+
+  override func willMove(toParent parent: UIViewController?) {
+    if parent == nil, let reenter = onRemoval {
+      onRemoval = nil
+      reenter()
+    }
+    super.willMove(toParent: parent)
+  }
+}
+
 extension SessionView {
   func checkColumnPush(_ home: ExactSceneEntry, _ check: (Bool, String) -> Void) {
     split = SplitHost()
@@ -131,7 +144,32 @@ extension SessionView {
       columns.layoutColumns(self, outlet: 100)
     }
     select([home])
+    final class SidebarSearch: UISearchController {
+      override var isActive: Bool {
+        get { searching }
+        set { searching = newValue }
+      }
+      var searching = false
+    }
+    let search = SidebarSearch(searchResultsController: nil)
+    primaryPage.navigationItem.searchController = search
+    search.isActive = true
+    let shared = sidebar.splitViewController
+    columns.layoutColumns(self, outlet: 100)
+    check(shared?.viewController(for: .compact) == nil, "blank detail displaced search")
+    reportedColumns = []
+    columns.layoutColumns(self, outlet: 100)
+    check(
+      shared != nil && sidebar.splitViewController === shared
+        && columns.nav(outlet: 100, column: 1) === empty,
+      "fold replaced the active search split")
+    reportedColumns = [leading, trailing]
+    columns.layoutColumns(self, outlet: 100)
+    check(sidebar.splitViewController === shared, "expansion replaced the search split")
     select([home, detail])
+    check(shared?.viewController(for: .compact) === empty, "selection lost its compact stack")
+    search.isActive = false
+    primaryPage.navigationItem.searchController = nil
     check(
       columns.nav(outlet: 100, column: 1) === empty && empty?.topViewController === selected
         && empty?.viewControllers.count == 1 && blank?.navigationController == nil,

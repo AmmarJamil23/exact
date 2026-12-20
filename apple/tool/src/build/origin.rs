@@ -23,6 +23,8 @@ pub(super) struct Origin {
     pub(super) archive: OriginArchive,
     /// The sign-in record of an account product (`account_origin.rs`).
     pub(super) account: Option<String>,
+    pub(super) account_images: bool,
+    pub(super) account_sources: bool,
 }
 
 pub(super) fn compile(
@@ -116,26 +118,33 @@ pub fn admit_ios_collection(
     source: &Path,
     compiled: CompiledCollection,
 ) -> Result<(Plan, SourceMap)> {
-    let app = source.parent().unwrap_or(Path::new("."));
+    let app = compiled.directory.clone();
     let (mapped, origin) =
-        select_collection(source, Target::Standalone(app, false), compiled, false)?;
+        select_collection(source, Target::Standalone(&app, false), compiled, false)?;
     admit_engine(&mapped.0, Some(&origin)).map_err(|why| refusal(source, origin.range, why))?;
     Ok(mapped)
 }
 
-fn select_collection(
+pub(super) fn select_collection(
     source: &Path,
     target: Target<'_>,
     compiled: CompiledCollection,
     qualify: bool,
 ) -> Result<((Plan, SourceMap), Origin)> {
-    let app = source.parent().unwrap_or(Path::new("."));
-    let account = super::account_origin::select(app, &compiled.plan)
+    let account = super::account_origin::select(&compiled.directory, &compiled.plan)
         .map_err(|why| refusal(source, collection_declaration_range(&compiled.map), why))?;
     let (plan, mut origin) =
         Origin::select(source, target, compiled, collection_declaration_range)?;
-    origin.account = account;
+    origin.account = account.map(|account| account.record);
     if qualify || origin.account.is_some() {
+        if origin.account.is_some() {
+            origin.account_images = crate::selection::native(&plan.0, "Image");
+            origin.account_sources = !exact_core_plan::app_sources(&plan.0).is_empty()
+                && plan.1.compiled_app_root().join("app.ts").is_file();
+        }
+        if !origin.account_sources {
+            super::app_bytecode::admit_origin(&plan.0, &plan.1)?;
+        }
         Ok((plan, origin))
     } else {
         Err(origin.window_refusal(source))
@@ -203,6 +212,8 @@ impl Origin {
                             range,
                             archive,
                             account: None,
+                            account_images: false,
+                            account_sources: false,
                         },
                     ));
                 }

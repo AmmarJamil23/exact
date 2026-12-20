@@ -131,6 +131,15 @@ test('decodePng round-trips stored blocks, deflate, RGB/RGBA, and all five PNG f
   assert.throws(() => decodePng(storedPng.subarray(0, 25)), /not a valid PNG|truncated/);
 });
 
+test('luma percentiles use the first bin that reaches the requested rank', () => {
+  for (const size of [1, 19, 20, 21, 256]) {
+    const rgba = new Uint8Array(size * 4);
+    for (let i = 0; i < size; i++) rgba.fill(size - i - 1, i * 4, i * 4 + 3);
+    const { p05, p50, p95 } = analyzeImage(rgba, size, 1);
+    assert.deepEqual([p05, p50, p95], [5, 50, 95].map(p => Math.ceil(size * p / 100) - 1));
+  }
+});
+
 test('analyzeImage computes objective metrics and flags unambiguous visual failures', () => {
   const w = 16, h = 16;
   const rich1 = makeRichRgba(w, h, 0);

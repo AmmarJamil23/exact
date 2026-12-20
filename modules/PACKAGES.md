@@ -8,11 +8,14 @@ before adding a package to `app.json`.
 
 ## Where packages run
 
-On **iOS, Android, macOS and Linux**, the only standard package call
-available from Contract is `writeText(text=value)` from `@exact/clipboard`
-as a statement. Wider iOS and Android support is planned. For other
-device features, check the [built-ins](BUILTINS.md) or supply an
-[app-owned module](AUTHORING.md) for each target.
+On **iOS, Android, macOS and Linux**, Contract can call
+`writeText(text=value)` from `@exact/clipboard` as a statement. In a
+standalone iOS app without collections, Canvas drawers or `worlds`, it
+can also call `startAudioRecording` and `stopAudioRecording` from
+[`@exact/media`](#exactmedia). Standalone iOS and macOS apps can also call
+[`scheduleLocal`](#exactnotifications) without collections.
+For other device features, check the [built-ins](BUILTINS.md) or supply
+an [app-owned module](AUTHORING.md) for each target.
 
 When `exact check ios` reports `modules.send`, it names each operation
 the host cannot run, even if you imported it under an alias. Adding a
@@ -34,7 +37,7 @@ Check each package's entry for browser requirements.
 | [`@exact/local-auth`](#exactlocal-auth) | Biometric or passcode check | Refused |
 | [`@exact/local-server`](#exactlocal-server) | Listen on a local port | Refused |
 | [`@exact/media`](#exactmedia) | Record audio and take photos | `startAudioRecording`, `stopAudioRecording`, `takePhoto` |
-| [`@exact/notifications`](#exactnotifications) | Local reminders | `scheduleLocal` |
+| [`@exact/notifications`](#exactnotifications) | Local reminders and iOS push registration | `scheduleLocal`, `subscribePush`, `unsubscribePush` |
 | [`@exact/oauth`](#exactoauth) | OAuth 2.0 and OpenID Connect | Refused |
 | [`@exact/photos`](#exactphotos) | Pick photos and videos | `pickMedia` |
 | [`@exact/sign-in`](#exactsign-in) | Sign in with Apple or Google | `signInWithApple` and `signInWithGoogle` with the provider's SDK, plus `getAppleCredentialState` |
@@ -235,7 +238,10 @@ All five targets refuse the listener operations.
 
 ### `@exact/media`
 
-Web only. Records audio from the microphone and takes photos with the camera.
+Records audio from the microphone and takes photos with the camera. The
+web runs all three operations. A standalone iOS app without collections,
+Canvas drawers or `worlds` runs `startAudioRecording` and
+`stopAudioRecording`.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -244,36 +250,86 @@ Web only. Records audio from the microphone and takes photos with the camera.
 | `takePhoto` | none | `string` | `media.camera` |
 
 `RecordingOutput` is `{ durationMs: number, fragmentedMp4: bool, path: string? }`.
-On the web, match `result.path` and pass the string in `some(path)` to a
+On iOS and the web, match `result.path` and pass the string in `some(path)` to a
 `local/` provider. Each finished clip has its own `app:/tmp/` file.
 Cancelling before the microphone opens yields no file.
 
 Declare `requires fs.read` in the provider's `module.contract` and add
-`"fs.read app:/tmp"` to the app's `grants`. In `implementation({storage})`,
-`await storage.fs.readFile(path)` returns a fresh `ArrayBuffer` on each
-attempt. To discard the clip, declare `requires fs.write`, grant
-`"fs.write app:/tmp"` and call `await storage.fs.rm(path)`. The session
-drops any remaining clips when it ends. A path cannot reopen a clip after
-a reload.
+`"fs.read app:/tmp"` to the app's `grants`. To discard a clip, declare `requires fs.write` and
+grant `"fs.write app:/tmp"`. Each read returns a fresh copy. The session
+deletes any remaining clips when it ends.
 
-`takePhoto` returns a `blob:` URL for the photo.
+- On iOS, add `apple.permissions.NSMicrophoneUsageDescription` to
+  `app.json` and start recording from a foreground user action. In the
+  Swift provider, use `try await self.context.readFile(path, for: call)`
+  for the bytes and `try await self.context.removeFile(path, for: call)`
+  to discard them. Pass the operation's `CallContext` as `call`.
+- On the web, use `await storage.fs.readFile(path)` and
+  `await storage.fs.rm(path)` in `implementation({storage})`.
+
+`takePhoto` returns a `blob:` URL for the photo. It fails with
+`CameraUnavailable` when the browser refuses camera access or finds no
+camera.
 
 ### `@exact/notifications`
 
-Only the web supports `scheduleLocal`. Push subscriptions are planned.
-None of the five targets can subscribe or unsubscribe from Contract.
+The web and standalone iOS and macOS apps support `scheduleLocal`.
+Standalone iOS apps can also register for Apple Push Notification service (APNs).
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
-| `scheduleLocal` | `id: string`, `title: string` | none | `notifications.deliver` |
+| `scheduleLocal` | `id: string`, `title: string`, optional `body: string` and `requestPermission: bool` | none | `notifications.deliver` |
 | `subscribePush` | none | `PushSubscription` | `notifications.push` |
 | `unsubscribePush` | none | none | `notifications.push` |
 
 `PushSubscription` is `{ token: string, apnsEnvironment: string? }`.
-On the web, `scheduleLocal` requires notification permission for the site.
-The package does not request it. The web and Android exclude the push
-operations. On iOS the declarations pass the package check but the host
-has no linked provider. macOS, Linux and Windows exclude the package.
+
+Add `@exact/notifications` to `packages` and `notifications.deliver` to
+`grants` in `app.json`. To ask for permission and show a notification,
+call the operation directly from a button press.
+
+```contract
+use scheduleLocal from "@exact/notifications"
+component App:
+  action remind:
+    scheduleLocal(id="review", title="Read", body="Chapter 3", requestPermission=true)
+  view:
+    button "Notify" press=remind
+```
+
+The body can use up to 4096 UTF-8 bytes. Omit `requestPermission` to post
+without asking. The person can change a prior denial in system or site
+settings. On the web, use a [secure context](https://developer.mozilla.org/en-US/docs/Web/API/Notification/requestPermission_static)
+with support for page notifications. Apple uses the app's
+[notification authorization](https://developer.apple.com/documentation/usernotifications/unusernotificationcenter/requestauthorization%28options%3Acompletionhandler%3A%29).
+The notification belongs to the current session. Closing it removes
+the notifications it posted.
+
+For remote notifications on iOS, enable push on the app identifier,
+use a matching provisioning profile and add `notifications.push` to
+`grants`. Request registration from a button press.
+
+```contract
+use PushSubscription, subscribePush, unsubscribePush from "@exact/notifications"
+component Alerts:
+  mutation registered as shape PushSubscription
+  action enable:
+    send registered = subscribePush()
+  action disable:
+    unsubscribePush()
+  view:
+    column:
+      button "Enable alerts" press=enable
+      button "Stop alerts" press=disable
+```
+
+Send the returned hex token and `apnsEnvironment` to your service
+over HTTPS. The development build uses `sandbox` and a distribution
+build uses `production`. Refresh registration on subsequent launches.
+Unregistering applies to the app on this device. Remove the token
+from your server when the user opts out. The OS delivers visible alerts.
+Silent background wakes and notification actions are outside this API.
+See [Registering your app with APNs](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns).
 
 ### `@exact/oauth`
 
@@ -292,9 +348,10 @@ to an origin. For an app that signs in to its own backend, see the
 
 ### `@exact/photos`
 
-Only the web supports `pickMedia`. The web check also accepts
-`queryLibrary`, but the browser adapter has no implementation and the
-call fails at runtime. The four native targets refuse both calls.
+On the web, use `pickMedia` to let the user choose photos and videos.
+The browser picker returns only the selected files. `exact check web`
+refuses `queryLibrary` even with the `photos.library` grant. The four
+native targets refuse both calls.
 
 | Operation | Options | Result | Grants |
 |---|---|---|---|
@@ -303,7 +360,8 @@ call fails at runtime. The four native targets refuse both calls.
 
 `PhotoAsset` is `{ id: string, kind: string }`, where `kind` is `"image"`
 or `"video"`. `pickMedia` opens the system picker and needs no grant. Call
-it from an action that a person starts.
+it from an action that a person starts. Closing the picker without choosing
+a file fails the call with `Cancelled`.
 
 On iOS, if the images are in Files, use
 `input type="file" accept="image/*" multiple change=picked aria-label="Choose images"`.
@@ -330,7 +388,8 @@ needs `google.serverClientId` in the same object.
 On the web, load Sign in with Apple JS (`AppleID.auth`) or Google Identity
 Services (`google.accounts.id`) before calling the corresponding operation.
 The page includes the client ID for each provider the app uses. A sign-in
-call fails with `Unavailable` if its SDK is missing.
+call fails with `Unavailable` if its SDK is missing, and with `Cancelled`
+when the person closes the provider's prompt.
 `getAppleCredentialState` reports `"authorized"` for a user who signed in
 with Apple in this session and `"not-found"` for an unknown user.
 

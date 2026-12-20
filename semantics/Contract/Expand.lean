@@ -753,12 +753,17 @@ def hygiene (records : List String) (actions : List ActionDecl) : TailM (List Ac
 
 /-! ## Inlining (inline.rs) -/
 
+/-- Map every condition in a nested `class=` ternary tree while preserving style and `none` leaves. -/
+def mapClassConds (f : Expr → Expr) : Expr → Expr
+  | .ternary c a b => .ternary (f c) (mapClassConds f a) (mapClassConds f b)
+  | e => e
+
 /-- Style and surface names are syntax; only their conditions and arguments are values. -/
 def mapAttrValue (f : Expr → Expr) (name : String) (e : Expr) : Expr :=
   match name, e with
-  | "class", .ternary c a b => .ternary (f c) a b
+  | "class", e => mapClassConds f e
   | "surface", .call a args => .call a (args.map f)
-  | "class", _ | "surface", _ => e
+  | "surface", _ => e
   | _, _ => f e
 
 def mapPositional (f : Expr → Expr) (tag : String) (e : Expr) : Expr :=

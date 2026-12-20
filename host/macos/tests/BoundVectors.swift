@@ -79,7 +79,7 @@ func shapeLayers(of view: SceneVectorView) -> [CAShapeLayer] {
   (view.layer?.sublayers?.first?.sublayers ?? []).compactMap { $0 as? CAShapeLayer }
 }
 
-let view = SceneVectorView(nodeId: 1, frame: CGRect(x: 0, y: 0, width: 24, height: 24))
+let view = SceneVectorView(frame: CGRect(x: 0, y: 0, width: 24, height: 24))
 view.appearance = NSAppearance(named: .aqua)
 
 let s1 = makeSnapshot(dWire: wire1, strokeWidth: 2.0, strokeOpacity: 0.4, radius: 6.0)
@@ -159,7 +159,7 @@ precondition(configureMacVectorView(view, 1, clampedHigh, host, "icon"))
 precondition(near(pathLayer.strokeColor!.alpha, 1.0))
 
 // Recycling at the same site must still populate the new layers.
-view.resetForRecycle(newId: 99)
+view.resetForRecycle()
 precondition(shapeLayers(of: view).isEmpty)
 precondition(!view.isAccessibilityElement() && view.axIdentifier.isEmpty)
 let recycledSnap = makeSnapshot(dWire: wire1, strokeWidth: 2.0, strokeOpacity: 0.4, radius: 6.0)
@@ -172,7 +172,14 @@ precondition(near(recycledLayers[0].lineWidth, 2.0))
 precondition(near(recycledLayers[0].strokeColor!.alpha, 0.4))
 
 // Two views share a baked record but update their layers independently.
-let peer = SceneVectorView(nodeId: 200)
+_ = NSApplication.shared
+let window = NSWindow(
+  contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+host.wantsLayer = true
+window.contentView = host
+let peer = SceneVectorView(frame: .zero)
+host.appearance = NSAppearance(named: .aqua)
+host.addSubview(peer)
 let peerSnap = makeSnapshot(dWire: wire2, strokeWidth: 5.0, strokeOpacity: 0.8, radius: 3.0)
 precondition(configureMacVectorView(peer, 1, peerSnap, host, "peer"))
 peer.frame = view.frame
@@ -187,3 +194,33 @@ precondition(
   nearRect(recycledLayers[0].path!.boundingBoxOfPath, CGRect(x: 0, y: 0, width: 12, height: 12)))
 precondition(near(recycledLayers[0].lineWidth, 2.0))
 precondition(near(recycledLayers[0].strokeColor!.alpha, 0.4))
+
+func checkRestoredShapes(_ expected: [CAShapeLayer], ink: UInt32, opacity: Float) {
+  let restored = shapeLayers(of: peer)
+  precondition(restored.count == 2 && peer.layer?.contents == nil)
+  precondition(restored[0].path == expected[0].path, "lost bound path")
+  precondition(restored[1].path == expected[1].path, "lost bound radius")
+  precondition(restored[0].lineWidth == expected[0].lineWidth, "lost stroke width")
+  let stroke = packedCGColor(ink).copy(alpha: CGFloat(opacity))!
+  precondition(restored[0].strokeColor == stroke, "wrong stroke color or opacity on reveal")
+}
+
+peer.isHidden = true
+precondition(shapeLayers(of: peer).isEmpty, "hidden icon kept its layers")
+peer.isHidden = false
+checkRestoredShapes(peerLayers, ink: 0x1122_33ff, opacity: 0.8)
+
+host.isHidden = true
+precondition(configureMacVectorView(peer, 1, recycledSnap, host, "peer"))
+host.appearance = NSAppearance(named: .darkAqua)
+peer.updateLayer()
+precondition(shapeLayers(of: peer).isEmpty, "hidden update allocated layers")
+host.isHidden = false
+checkRestoredShapes(recycledLayers, ink: 0xeeff_ffff, opacity: 0.4)
+
+peer.setFrameSize(.zero)
+peer.layout()
+precondition(shapeLayers(of: peer).isEmpty, "collapsed icon kept its layers")
+peer.setFrameSize(view.frame.size)
+peer.layout()
+checkRestoredShapes(recycledLayers, ink: 0xeeff_ffff, opacity: 0.4)

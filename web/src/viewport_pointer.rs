@@ -27,7 +27,7 @@ fn field(plan: &exact_plan::Plan, row: &exact_plan::ResourcesRow) -> Option<usiz
         .position(|id| plan.str(plan.field(id).name) == "pointer")
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Sheet {
     nodes: BTreeMap<u32, &'static str>,
     bindings: BTreeSet<u32>,

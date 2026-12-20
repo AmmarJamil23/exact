@@ -6,6 +6,8 @@ license.workspace = true
 publish = false
 
 [features]
+desktop-audio = []
+text-export = []
 gtk-live = []
 app-modules = ["exact-core-regions/app-modules"]
 

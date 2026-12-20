@@ -1087,6 +1087,11 @@ fn check_scroll_rows(port_height: LengthValue) {
             tree.insert(
                 Some(port),
                 BoxStyle {
+                    position: if i == 80 {
+                        Position::Relative
+                    } else {
+                        Position::Static
+                    },
                     size: [LengthValue::Auto, height],
                     margin: [lpx(1.), lpx(0.), lpx(2.), lpx(0.)],
                     ..block()
@@ -1246,6 +1251,29 @@ fn check_scroll_rows(port_height: LengthValue) {
         } else {
             while !job.commit_txn(&mut Budget::new(1)) {}
         }
+    }
+
+    // A relative row shifted beyond the content box can extend the scroll range.
+    // Adding the offset must retire the proof even when the next port is as wide.
+    let row = job.tree().children(port)[81];
+    let mut shifted = job.tree().style(row).clone();
+    shifted.inset[3] = lpx(40.);
+    for (left, right) in [(0., 84.), (84., 0.)] {
+        let mut style = job.tree().style(port).clone();
+        style.padding = [lpx(106.), lpx(right), lpx(34.), lpx(left)];
+        job.begin_txn();
+        if left == 0. {
+            job.txn_set_style(row, shifted.clone());
+        }
+        job.txn_set_style(port, style.clone());
+        let (got, _) = at(&mut job, root, 440, 7);
+        let (mut fresh, other, _) = build(false, 20);
+        fresh.begin_txn();
+        fresh.txn_set_style(row, shifted.clone());
+        fresh.txn_set_style(port, style);
+        let (expected, _) = at(&mut fresh, other, 440, u32::MAX);
+        assert_same_geometry(job.arena(), got, fresh.arena(), expected);
+        while !job.commit_txn(&mut Budget::new(1)) {}
     }
 
     // A simultaneous width or content edit must invalidate the old placements.

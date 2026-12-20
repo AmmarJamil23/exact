@@ -89,3 +89,38 @@ fn give_back_reclaims_empty_pages_with_live_entries_and_reuses_holes_atomically(
     assert_eq!(pool.allocated_slots(), 0);
     assert!(pool.0.borrow().pages.pages.is_empty());
 }
+
+#[test]
+fn lowest_page_allocation_prevents_high_slab_pinning() {
+    let pool = Pool::default();
+    let mut burst: alloc::vec::Vec<_> = (0..512u32)
+        .map(|i| pool.put([u64::from(i); 16]).unwrap())
+        .collect();
+    let keep_low = burst[0].clone();
+    // Free the low slot first so a stack would reuse a high slot.
+    burst.remove(1);
+    burst.truncate(255);
+    let persistent = pool.put([999; 16]).unwrap();
+    assert_eq!(persistent.slot, 1);
+    burst.clear();
+    assert!(pool.give_back());
+    {
+        let s = pool.0.borrow();
+        assert_eq!(s.pages.pages.len(), 1);
+        assert_eq!(s.pages.pages.iter().flatten().count(), 1);
+        assert_eq!(s.live, 2);
+    }
+    assert_eq!(keep_low.read(|v| v[0]), 0);
+    assert_eq!(persistent.read(|v| v[0]), 999);
+}
+
+#[test]
+fn an_idle_pool_keeps_at_most_one_small_page() {
+    let pool = Pool::default();
+    drop(pool.put(0u32).unwrap());
+    assert!(!pool.give_back());
+    let handles: Vec<_> = (0..=WIDTH).map(|_| pool.put(0).unwrap()).collect();
+    drop(handles);
+    assert!(pool.give_back());
+    assert_eq!(pool.allocated_slots(), 0);
+}

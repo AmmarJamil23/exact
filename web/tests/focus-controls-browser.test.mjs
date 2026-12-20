@@ -58,13 +58,13 @@ function blurSource(events = '') {
     '      button "Drop" testId="drop" press=drop retainFocus=true\n' + readLog;
 }
 
-function editorSource(kind, hold, {text = 'abcdef', events = '', siblings = 8} = {}) {
+function editorSource(kind, hold, {text = 'abcdef', events = '', siblings = 8, parent = column} = {}) {
   return app + withEvents(events) +
     `  state draft = ${JSON.stringify(text)}\n  state rows = ${JSON.stringify(Array.from({length:siblings}, (_, i) => String(i)))}\n` +
     '  action write(v: string):\n    draft = v\n    events = events + "input;"\n' +
     '  action press:\n    events = events + "press;"\n' +
     '  action rewrite:\n    draft = "abcXYZdef"\n    events = events + "rewrite;"\n' +
-    column + `      ${kind} id="entry" aria-label="Draft" value=draft input=write ${focusEvents}\n` +
+    parent + `      ${kind} id="entry" aria-label="Draft" value=draft input=write ${focusEvents}\n` +
     `      button "Toolbar" testId="toolbar" press=press${hold ? ' retainFocus=true' : ''}\n` +
     `      button "Rewrite" testId="rewrite" press=rewrite${hold ? ' retainFocus=true' : ''}\n` + readLog +
     '      text draft testId="draft"\n      for item in rows key=item:\n        text "Row" testId="retained"\n';
@@ -392,22 +392,23 @@ for (const mode of modes) {
 
   test(`${mode} toolbar press keeps pointer focus and remains keyboard accessible`, async () => {
     let accepted = 0;
-    for (const kind of fieldKinds) for (const hold of [false, true]) for (const act of activations) {
-      const keyboard = act === 'Enter' || act === 'Space';
-      const {before, frame, dom} = await page(mode, editorSource(kind, hold), async p => {
+    for (const kind of fieldKinds) for (const scope of ['none', 'button', 'column']) for (const act of activations) {
+      const parent = scope === 'column' ? '  view:\n    column retainFocus=true:\n' : column;
+      const source = events => editorSource(kind, scope === 'button', {events, parent});
+      const {before, frame, dom} = await page(mode, source(), async p => {
         await selectText(p);
         expect(await read(p)).toMatchObject({active:'entry', selection:[1, 2, 'forward'], events:'focus;'});
         const before = await project(p);
         if (act === 'mouse') await p.evaluate(`document.querySelector('[data-testid=toolbar]').addEventListener('pointerdown',e=>e.stopPropagation())`);
         const frame = await activateToolbar(p, act);
-        expect(toolbarFailures(frame, hold && !keyboard), `${kind} ${hold} ${act}`).toEqual([]);
+        expect(toolbarFailures(frame, scope !== 'none' && ['mouse', 'touch'].includes(act)), `${kind} ${scope} ${act}`).toEqual([]);
         return {before, frame, dom:await project(p)};
       });
-      await agreesWithCold(mode, editorSource(kind, hold, {events:'focus;'}), before);
-      await agreesWithCold(mode, editorSource(kind, hold, {events:frame.events}), dom);
+      await agreesWithCold(mode, source('focus;'), before);
+      await agreesWithCold(mode, source(frame.events), dom);
       accepted++;
     }
-    expect(accepted).toBe(16);
+    expect(accepted).toBe(24);
   }, 120000);
 
   test(`${mode} input rewrites carry the caret past visible changes only`, async () => {
@@ -458,7 +459,7 @@ for (const mode of modes) {
     ['toolbar gains touch focus', editorSource('input', true),
       async p => {await selectText(p); return activateToolbar(p, 'touch');},
       frame => toolbarFailures(frame, true),
-      patch('if(button&&r.contains(button)', "if(event.pointerType!=='touch'&&button&&r.contains(button)"),
+      patch('if(scope&&r.contains(scope)', "if(event.pointerType!=='touch'&&scope&&r.contains(scope)"),
       ['active element', 'event order']],
     ['toolbar loses its Tab stop', editorSource('input', true),
       async p => {await selectText(p); return activateToolbar(p, 'Enter');},
@@ -857,7 +858,7 @@ test('publication selects only the requested helpers and records their bytes', a
     for (const [name, yes, no, marker] of [
       ['focus', focus, focus.replace('    focus("entry")\n', ''), 'function focusById('],
       ['blur', blur, blur.replaceAll('blur()', 'events = events'), 'function blurActive('],
-      ['retainFocus', retain, editorSource('input', false), 'button[data-exact-retain-focus]'],
+      ['retainFocus', retain, editorSource('input', false), '[data-exact-retain-focus]'],
       ['textarea', textarea, textarea.replace(' value=draft', ''), 'function writeTextarea('],
       ['scopedDialog', dialog, dialogControl, 'r.getRootNode().getElementById(id)'],
     ]) {
@@ -889,8 +890,8 @@ test('publications without focus helpers match the base publisher digests', asyn
     ['apps/hello', helloPublication.hello],
     // This dialog has no mutations. Its release page omits the write queue.
     ['apps/web-fixture/dialog-command', {
-      release: 'bd4482712ca304b5805614f76e9f98796e2acbbaa06ed6be685ec39fd8db28c6',
-      development: 'fd3c274e65f9fc4022e7fac9110515cc22bda4bd3cc4789ccc1adf84129b47e4',
+      release: '316b20a34f9e4a227e2aac80b9bebdfbc79d9011c835cdf228ae116917c78a02',
+      development: '5d1cf987227377895e0b76596e2c245ab5830b78c86bf585d34c6d731dc6bccc',
     }],
   ];
   for (const [fixture, expected] of fixtures) {
@@ -1130,7 +1131,7 @@ for (const mode of modes) {
     const plain = app + column + '      text "Visible"\n';
     const dead = plain + '      if false\n        button "Unreachable" retainFocus=true\n';
     const html = (await publish(mode, dead)).html;
-    expect(html, 'unreachable retaining button must ship no listener').not.toContain('button[data-exact-retain-focus]');
+    expect(html, 'unreachable retaining button must ship no listener').not.toContain('[data-exact-retain-focus]');
     if (mode === 'release') expect(html, 'unreachable retaining button must be byte-free')
       .toBe((await publish(mode, plain)).html);
   });

@@ -1,6 +1,73 @@
 use super::*;
 
 #[test]
+fn calc_size_keeps_the_auto_basis_for_a_cyclic_percentage() {
+    let page = r#"<div id="t" style="float:left;aspect-ratio:1;width:calc-size(auto, size)"
+        data-expected-width="37" data-expected-height="37">
+        <div style="height:100%;aspect-ratio:2" data-expected-width="74"></div>
+        <div style="width:37px"></div></div>"#;
+    admit(page, CHECK);
+    let wider = page.replace("37px", "49px");
+    assert!(
+        matches!(fixture(&wider, CHECK, crate::seeds::HARNESS).outcome,
+        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "49")
+    );
+    for expression in ["size + 5px", "size * 2", "50%", "size, size"] {
+        refuse(
+            &page.replace(", size", &format!(", {expression}")),
+            CHECK,
+            "value width",
+        );
+    }
+}
+
+#[test]
+fn calc_size_uses_the_winning_size_keyword() {
+    let page = r#"<style>#t {inline-size:CALC-SIZE( Auto , SiZe ) !important}</style>
+        <div style="width:142px;height:100px">
+          <div id="t" style="width:13px;height:11px;min-height:calc-size(min-content, size)"
+              data-expected-width="142" data-expected-height="21">
+            <div style="width:33px;height:21px"></div>
+          </div>
+        </div>"#;
+    admit(page, CHECK);
+    let limit = page
+        .replace("inline-size", "max-inline-size")
+        .replace("13px", "199px");
+    admit(&limit.replace("Auto", "stretch"), CHECK);
+    for (changed, width) in [
+        (page.replace(" !important", ""), "13"),
+        (page.replace("Auto", "max-content"), "33"),
+        (limit.replace("Auto", "fit-content"), "33"),
+    ] {
+        assert!(
+            matches!(fixture(&changed, CHECK, crate::seeds::HARNESS).outcome,
+            Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == width)
+        );
+    }
+    for basis in ["any", "13px", "calc-size(auto, size)"] {
+        refuse(&page.replace("Auto", basis), CHECK, "value inline-size");
+    }
+    for basis in ["auto", "none"] {
+        refuse(
+            &limit.replace("Auto", basis),
+            CHECK,
+            "value max-inline-size",
+        );
+    }
+    refuse(
+        &page.replace("inline-size", "margin-left"),
+        CHECK,
+        "value margin-left",
+    );
+    refuse(
+        &page.replace(" !important", ""),
+        "<script>t.style.width = 'calc-size(auto, size)'; checkLayout('#t')</script>",
+        "value width",
+    );
+}
+
+#[test]
 fn size_property_names_are_invalid_as_size_values_before_the_cascade() {
     let page = r#"<style>#t {width:47px;max-width:39px;height:11px}</style>
         <div id="t" style="width:MAX-WIDTH!important;max-width:inline-size;height:min-height"
@@ -302,8 +369,7 @@ fn a_column_resize_keeps_floats_in_their_own_formatting_context() {
 
 #[test]
 fn intrinsic_column_wrapping_uses_the_contained_floats() {
-    let page = r#"<p>Wrapped columns</p>
-      <div id="t" style="display:flex;flex-flow:column wrap;position:relative;width:max-content;height:100px"
+    let column = r#"<div id="t" style="display:flex;flex-flow:column wrap;position:relative;width:max-content;height:100px"
         data-expected-width="100">
         <div style="width:10%;aspect-ratio:1/5;min-height:0;flex:none" data-expected-height="50">
           <div style="float:left;width:10px;height:200px"></div>
@@ -311,12 +377,20 @@ fn intrinsic_column_wrapping_uses_the_contained_floats() {
         </div>
         <div style="width:80px;flex:0 0 1px;min-height:0" data-offset-x="0"></div>
       </div>"#;
-    admit(page, CHECK);
-    let shorter = page.replace("1/5", "1/4");
-    assert!(
-        matches!(fixture(&shorter, CHECK, crate::seeds::HARNESS).outcome,
-        Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "80")
+    let labeled = |s: &str| format!("<p>Wrapped columns</p>\n      {s}");
+    let float = column.replace(
+        "width:max-content",
+        "float:left;width:calc-size(auto, size)",
     );
+    refuse(&labeled(&float), CHECK, "font");
+    for page in [labeled(column), float] {
+        admit(&page, CHECK);
+        let shorter = page.replace("1/5", "1/4");
+        assert!(
+            matches!(fixture(&shorter, CHECK, crate::seeds::HARNESS).outcome,
+            Outcome::Differs(d) if d.attribute == "data-expected-width" && d.got == "80")
+        );
+    }
 }
 
 #[test]

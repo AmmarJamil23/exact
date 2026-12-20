@@ -41,7 +41,8 @@ cargo run --locked -p exact-apple-tool -- build simulator --app ../my-app/app.co
 
 | Key | Sets | Default |
 | --- | --- | --- |
-| `app.id` | The bundle identifier | Required |
+| `app.id` | The identity in the compiled plan | Required |
+| `host.ios.bundleId` | The bundle identifier for builds and signing | `app.id` |
 | `short_name`, then `name` | The name under the icon | The app's name |
 | `app.version` | The version | `1.0.0` |
 | `host.ios.buildNumber`, then `app.buildNumber` | The build number | `1` |
@@ -66,7 +67,7 @@ xcrun simctl install booted .exact/build/ios/simulator/MyApp.app
 xcrun simctl launch booted com.example.myapp
 ```
 
-Replace `MyApp.app` with the bundle name the build prints and `com.example.myapp` with your app's `app.id`. The prebuilt Simulator host cannot send HTTP requests. For an HTTP data source, [build a standalone Simulator app](#run-the-app-in-the-simulator).
+Replace `MyApp.app` with the bundle name the build prints and `com.example.myapp` with the bundle identifier (`host.ios.bundleId` or, by default, `app.id`). The prebuilt Simulator host cannot send HTTP requests. For an HTTP data source, [build a standalone Simulator app](#run-the-app-in-the-simulator).
 
 For a device preview archive (`.ipa`), start in the clone on a Mac with Xcode. Pack the device host, then switch to the app directory you [created from Hello](../start.md#create-an-app).
 
@@ -74,10 +75,12 @@ For a device preview archive (`.ipa`), start in the clone on a Mac with Xcode. P
 rustup target add aarch64-apple-ios
 cargo run --locked --release -p exact-apple-tool -- pack-dev-device ../ios-host-device
 cd ../my-app
-exact build ios --profile app-drop --host-pack ../ios-host-device
+exact build ios --profile app-drop --unsigned --host-pack ../ios-host-device
 ```
 
 This writes the stamped device bundle and `<AppName>.ipa` to `.exact/build/ios/device/`. `--profile app-drop` targets devices (`--sdk device`, the default) and is refused with `--sdk simulator`. Run `exact build ios --profile app-drop --plan --json` to check preview support and inspect blockers without building.
+
+To [sign a development build for your iPhone](../../../@main/modules/AUTHORING.md#sign-a-development-build-for-your-iphone), replace `--profile app-drop --unsigned` with `--sign-identity <fingerprint> --provisioning-profile <path>`. The signed copy goes to `.exact/build/ios/device-signed/`. Physical iPhone verification is pending. Keep `--unsigned` for an external signer.
 
 The prebuilt host cannot take every app: features such as an `app.ts`, custom Swift files, collections, canvas worlds, gestures, `wakelock`, `copyText` or `delivery.json` require a native build. When stamping is refused, `exact build ios` stops with `build.stamp-refused` and names the blockers; run `exact build ios --plan --json` to inspect them in advance.
 

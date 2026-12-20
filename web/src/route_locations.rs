@@ -144,6 +144,14 @@ impl<'a> CheckedLocations<'a> {
             checked: Default::default(),
         }
     }
+
+    /// Locations another plan of the publication checked.
+    pub(crate) fn checked(checked: Result<exact_location::Routes<'a>, String>) -> Self {
+        Self {
+            rows: &[],
+            checked: checked.into(),
+        }
+    }
 }
 
 pub(crate) trait LocationLookup {

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { PassThrough } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { cargoArtifact } from '../../scripts/artifact.mjs';
@@ -17,7 +18,7 @@ import { readGame } from '../line.mjs';
 import { scaffold } from '../new.mjs';
 import { copyGenerationArtifacts } from '../snapshot.mjs';
 import * as shell from '../web-shell.mjs';
-import { apart, copiedLock } from './games.mjs';
+import { apart, copiedLock, fakeGame } from './games.mjs';
 
 const ENGINE = resolve(import.meta.dir, '../../..');
 const temps = [];
@@ -113,13 +114,7 @@ function makeDoubleFactory(behaviors) {
   };
 }
 
-function makeFakeGame() {
-  const dir = makeTemp('exact-loop-game-');
-  mkdirSync(join(dir, 'src'), { recursive: true });
-  writeFileSync(join(dir, 'Cargo.toml'), '[package]\nname = "fake-game"\n');
-  writeFileSync(join(dir, 'src/lib.rs'), 'pub fn tick() -> u32 { 1 }\n');
-  return { dir, own: true, engine: ENGINE, name: 'fake-game' };
-}
+const makeFakeGame = () => fakeGame(makeTemp('exact-loop-game-'));
 
 describe('Slice 4 resident game dev loop (LLP 1183.009 & LLP 1229)', () => {
   test('parseDevArgs accepts valid flags and refuses unknown options', () => {
@@ -323,6 +318,14 @@ describe('Slice 4 resident game dev loop (LLP 1183.009 & LLP 1229)', () => {
     await loop.close();
   });
 
+  function previewLoop(game, cacheRoot, server) {
+    return createWebBuildLoop({
+      game, cacheRoot, webServer: server,
+      compileWasm: async ({ snapshotDir }) => ({ ok: true, artifactPath: join(snapshotDir, 'src/lib.rs') }),
+      generateSchema: async () => ({ ok: true, schemaSource: 'export {};' }),
+    });
+  }
+
   test('reload keeps the page bootstrap and substitutes the development host at its import', async () => {
     const game = makeFakeGame();
     const author = `<canvas></canvas>
@@ -336,10 +339,21 @@ window.game = open(document.querySelector('canvas')).then(game => {
 </script>`;
     mkdirSync(join(game.dir, 'web'), { recursive: true });
     writeFileSync(join(game.dir, 'web/index.html'), author);
-    const server = startWebReloadServer({ game, cacheRoot: makeTemp('exact-loop-input-') });
+    const cacheRoot = makeTemp('exact-loop-input-');
+    const descriptor = join(game.dir, 'page.mjs');
+    writeFileSync(descriptor, 'export default {};');
+    const server = startWebReloadServer({ game, cacheRoot, ...await loadPageShellOptions(game.dir) });
+    const loop = previewLoop(game, cacheRoot, server);
     try {
+      expect((await loop.trigger()).ok).toBe(true);
+      writeFileSync(descriptor, 'export default { keys: { KeyS: "start" } };');
+      writeFileSync(join(game.dir, 'web/index.html'), '<title>Rejected</title>');
+      expect((await loop.trigger()).ok).toBe(false);
       const html = await (await fetch(server.url)).text();
       expect(html).toContain(author);
+      writeFileSync(descriptor, 'export default {};');
+      expect((await loop.trigger()).ok).toBe(true);
+      expect(await (await fetch(server.url)).text()).toContain('<title>Rejected</title>');
       const host = await fetch(server.url + '/host.mjs');
       expect(host.status).toBe(200);
       expect(host.headers.get('content-type')).toContain('text/javascript');
@@ -362,19 +376,17 @@ window.game = open(document.querySelector('canvas')).then(game => {
       ['web/extra.js', 'text/javascript', 'window.loaded = 1;'],
     ];
     const names = files.map(([name]) => name);
-    writeFileSync(join(game.dir, 'page.mjs'), `export default { files: ${JSON.stringify(names)} };`);
+    writeFileSync(join(game.dir, 'page.mjs'), `export default { html: 'web/index.html', files: ${JSON.stringify(names)} };`);
     for (const dir of [game.dir, dist]) {
       mkdirSync(join(dir, 'web'), { recursive: true });
       for (const [name, , body] of files) writeFileSync(join(dir, name), body);
     }
+    const entry = join(game.dir, 'web/index.html');
+    writeFileSync(entry, '<title>First</title>');
     writeFileSync(join(game.dir, 'web/private.js'), 'not declared');
     const server = startWebReloadServer({ game, cacheRoot, ...await loadPageShellOptions(game.dir) });
     const page = serve(0, dist);
-    const loop = createWebBuildLoop({
-      game, cacheRoot, webServer: server,
-      compileWasm: async ({ snapshotDir }) => ({ ok: true, artifactPath: join(snapshotDir, 'src/lib.rs') }),
-      generateSchema: async () => ({ ok: true, schemaSource: 'export {};' }),
-    });
+    const loop = previewLoop(game, cacheRoot, server);
     try {
       const first = await loop.trigger();
       for (const base of [server.url, page.url]) {
@@ -385,6 +397,15 @@ window.game = open(document.querySelector('canvas')).then(game => {
         }
         expect((await fetch(new URL('web/private.js', base))).status).toBe(404);
       }
+      const document = async () => (await fetch(server.url)).text();
+      expect(await document()).toContain('<title>First</title>');
+      expect((await fetch(server.url + '/web/index.html')).status).toBe(404);
+      writeFileSync(entry, '<title>Second</title>');
+      expect(await document()).toContain('<title>First</title>');
+      const second = await loop.trigger();
+      expect(second.gen).toBe(first.gen + 1);
+      expect(second.pageDigest).not.toBe(first.pageDigest);
+      expect(await document()).toContain('<title>Second</title>');
       const extra = new URL('./extra.js', new URL('web/app.mjs', server.url));
       rmSync(join(game.dir, 'web/extra.js'));
       symlinkSync('private.js', join(game.dir, 'web/extra.js'));
@@ -394,10 +415,24 @@ window.game = open(document.querySelector('canvas')).then(game => {
       rmSync(join(game.dir, 'web/extra.js'));
       writeFileSync(join(game.dir, 'web/extra.js'), 'window.loaded = 2;');
       const edit = await loop.trigger();
-      expect(edit.gen).toBe(first.gen + 1);
-      expect(edit.pageDigest).not.toBe(first.pageDigest);
+      expect(edit.gen).toBe(second.gen + 1);
+      expect(edit.pageDigest).not.toBe(second.pageDigest);
       expect(await (await fetch(extra)).text()).toBe('window.loaded = 2;');
       writeFileSync(join(game.dir, 'src/lib.rs'), 'pub fn tick() {}');
+      expect((await loop.trigger()).pageDigest).toBe(edit.pageDigest);
+      const config = join(game.dir, 'page.mjs');
+      const saved = readFileSync(config);
+      for (const field of ["keys: { KeyT: 'turn' }", "files: ['web/private.js']", "start: () => ({ speed: 2 })"]) {
+        writeFileSync(config, `export default { html: 'web/index.html', ${field} };`);
+        const refused = await loop.trigger();
+        expect(refused.ok).toBe(false);
+        expect(refused.message).toContain('restart');
+      }
+      rmSync(config);
+      expect((await loop.trigger()).ok).toBe(false);
+      expect(await document()).toContain('<title>Second</title>');
+      expect((await fetch(new URL('web/private.js', server.url))).status).toBe(404);
+      writeFileSync(config, saved);
       expect((await loop.trigger()).pageDigest).toBe(edit.pageDigest);
     } finally {
       server.stop();
@@ -454,6 +489,8 @@ window.game = open(document.querySelector('canvas')).then(game => {
       server.broadcast('generation', { gen: 1 });
       const [first] = await reconnect();
       expect(first).toContain('event: generation');
+      const session = JSON.parse(first.split('data: ')[1]).session;
+      expect(session).toBeTruthy();
       const id = first.match(/^id: (.+)$/m)?.[1];
       expect(id).toBeTruthy();
       // Receipt can precede a failed Wasm fetch. Only the shell knows whether a swap succeeded.
@@ -466,7 +503,7 @@ window.game = open(document.querySelector('canvas')).then(game => {
       expect(diagnostic).toContain('src/lib.rs:1');
       server.broadcast('generation', { gen: 2 });
       const [next] = await reconnect(id);
-      expect(next).toContain('data: {"gen":2}');
+      expect(JSON.parse(next.split('data: ')[1])).toEqual({ gen: 2, session });
       expect(next).not.toContain(id);
     } finally {
       server.stop();
@@ -674,6 +711,7 @@ for await (const chunk of Bun.stdin.stream()) {
     const cacheRoot = makeTemp('exact-web-dev-loop-');
     const shellOpts = await loadPageShellOptions(game.dir);
     expect(shellOpts).toEqual({
+      descriptor: readFileSync(join(game.dir, 'page.mjs'), 'utf8'),
       keyMap: { ArrowLeft: 'left', ArrowRight: 'right' },
       defaultArgs: { stride: 7 },
     });
@@ -975,6 +1013,212 @@ for await (const chunk of Bun.stdin.stream()) {
     for (const key of ['wasmUrl', 'schemaUrl']) {
       expect(readFileSync(join(root, first[key]), 'utf8')).toBe('first');
       expect(readFileSync(join(root, restarted[key]), 'utf8')).toBe('second');
+    }
+  });
+
+  test('a failed first web build picks up a repair before any watcher notification', async () => {
+    for (const [edit, missingEngine] of [['fixed', false], ['fixed', true], ['unchanged', false], ['still broken', false]]) {
+      const game = makeFakeGame();
+      const cacheRoot = makeTemp('exact-startup-repair-');
+      const file = join(game.dir, 'src/lib.rs');
+      const artifactPath = join(cacheRoot, 'built.wasm');
+      writeFileSync(file, 'broken');
+      const builds = [], events = [];
+      const loop = createWebBuildLoop({
+        game,
+        cacheRoot,
+        webServer: { broadcast: name => events.push(name) },
+        compileWasm: async ({ snapshotDir }) => {
+          const source = readFileSync(join(snapshotDir, 'src/lib.rs'), 'utf8');
+          builds.push(source);
+          if (source === 'fixed') {
+            writeFileSync(artifactPath, source);
+            return { ok: true, artifactPath };
+          }
+          if (edit !== 'unchanged') writeFileSync(file, builds.length === 1 ? edit : 'fixed');
+          return { ok: false, stderr: source };
+        },
+        generateSchema: async () => ({ ok: true, schemaSource: '' }),
+      });
+      if (missingEngine) {
+        game.engine = join(cacheRoot, 'missing');
+        expect(await loop.trigger()).toMatchObject({ ok: false, stage: 'snapshot' });
+        expect(events.splice(0)).toEqual(['diagnostic']);
+        game.engine = ENGINE;
+      }
+      const result = await loop.trigger();
+      expect(builds).toEqual(edit === 'unchanged' ? ['broken'] : ['broken', edit]);
+      expect(result.ok).toBe(edit === 'fixed');
+      expect(events).toEqual(edit === 'fixed' ? ['generation'] : ['diagnostic']);
+      expect(loop.idle()).toBeNull();
+    }
+  });
+
+  test('window dev accepts a command split over writes and closes its input on quit', async () => {
+    const game = makeFakeGame();
+    const env = { EXACT_GAME_DEV_CACHE: makeTemp('exact-window-commands-') };
+    const input = new PassThrough();
+    const starts = [];
+    const stop = setTimeout(() => input.end('restart\n'), 2000);
+    try {
+      input.write('res');
+      await dev(game, ['--window'], {
+        env, input,
+        compileNative: async ({ snapshotDir }) => ({ ok: true, artifactPath: join(snapshotDir, 'src/lib.rs') }),
+        spawnInstance: makeDoubleFactory(({ gen }) => {
+          starts.push(gen);
+          if (starts.length === 1) setImmediate(() => input.write('tart\nquit\nrestart\n'));
+        }),
+      });
+      expect(starts).toEqual([1, 1]);
+      expect(input.listenerCount('data')).toBe(0);
+      expect(input.writableEnded).toBe(false);
+    } finally {
+      clearTimeout(stop);
+      input.destroy();
+    }
+  });
+
+  test('a busy window stops reading ahead of the current command', async () => {
+    const game = makeFakeGame();
+    const env = { EXACT_GAME_DEV_CACHE: makeTemp('exact-window-pressure-') };
+    const input = new PassThrough({ highWaterMark: 64 });
+    let blocked = false;
+    try {
+      await dev(game, ['--window'], {
+        env, input,
+        compileNative: async ({ snapshotDir }) => ({ ok: true, artifactPath: join(snapshotDir, 'src/lib.rs') }),
+        spawnInstance: makeDoubleFactory((_, id) => {
+          if (id === 1) setImmediate(() => input.write('restart\n'));
+          if (id === 2) {
+            input.write('quit\n');
+            for (let i = 0; i < 128 && !blocked; i++) blocked = !input.write('restart\n');
+            input.end();
+          }
+        }),
+      });
+      expect(blocked).toBe(true);
+      expect(input.listenerCount('data')).toBe(0);
+    } finally {
+      input.destroy();
+    }
+  });
+
+  test('window dev drains complete commands and discards the final fragment at EOF', async () => {
+    for (const batch of ['restart', 'restart\nrestart']) {
+      const game = makeFakeGame();
+      const env = { EXACT_GAME_DEV_CACHE: makeTemp('exact-window-eof-') };
+      const input = new PassThrough();
+      const starts = [];
+      await dev(game, ['--window'], {
+        env, input,
+        compileNative: async ({ snapshotDir }) => ({ ok: true, artifactPath: join(snapshotDir, 'src/lib.rs') }),
+        spawnInstance: makeDoubleFactory(({ gen }) => {
+          starts.push(gen);
+          if (starts.length === 1) setImmediate(() => input.end(batch));
+        }),
+      });
+      expect(starts).toEqual(batch.includes('\n') ? [1, 1] : [1]);
+      expect(input.listenerCount('data')).toBe(0);
+    }
+  });
+
+  test('web dev --stdin ignores an unfinished request on EOF and drains a build on input error', async () => {
+    for (const fail of [true, false]) {
+      const game = makeFakeGame();
+      const env = { EXACT_GAME_DEV_CACHE: makeTemp('exact-web-command-eof-') };
+      const input = new PassThrough();
+      let builds = 0;
+      let drained = false;
+      const session = dev(game, ['--stdin', '--port', '0'], {
+        env, input,
+        compileWasm: async ({ snapshotDir }) => {
+          if (++builds === 1) {
+            writeFileSync(join(game.dir, 'src/lib.rs'), 'partial');
+            if (fail) input.destroy(new Error('read failed'));
+            else input.end('reload');
+            await new Promise(resolve => setImmediate(resolve));
+            drained = true;
+          }
+          return { ok: true, artifactPath: join(snapshotDir, 'src/lib.rs') };
+        },
+        generateSchema: async () => ({ ok: true, schemaSource: 'export const seed = 1n;' }),
+      });
+      if (fail) await expect(session).rejects.toThrow('read failed');
+      else await session;
+      expect(drained).toBe(true);
+      expect(builds).toBe(1);
+      expect(input.listenerCount('data')).toBe(0);
+      expect(existsSync(join(devCacheRoot(game.dir, env), 'active-0'))).toBe(false);
+    }
+  });
+
+  test('web dev --stdin exits on interrupt with an open command stream', async () => {
+    const game = makeFakeGame();
+    const before = process.listeners('SIGINT');
+    const env = { EXACT_GAME_DEV_CACHE: makeTemp('exact-web-command-stop-') };
+    const input = new PassThrough();
+    const stop = setTimeout(() => input.end(), 2000);
+    try {
+      await dev(game, ['--stdin', '--port', '0'], {
+        env, input,
+        compileWasm: async () => {
+          setImmediate(() => process.listeners('SIGINT').find(fn => !before.includes(fn))('SIGINT'));
+          return { ok: false, stderr: 'broken' };
+        },
+      });
+      expect(input.writableEnded).toBe(false);
+      expect(input.listenerCount('data')).toBe(0);
+      expect(process.listeners('SIGINT')).toEqual(before);
+    } finally {
+      clearTimeout(stop);
+      input.destroy();
+    }
+  });
+
+  test('web dev --stdin takes one snapshot on a complete reload line even without a watch event', async () => {
+    const game = makeFakeGame();
+    const env = { EXACT_GAME_DEV_CACHE: makeTemp('exact-web-commands-') };
+    const cache = devCacheRoot(game.dir, env);
+    const source = join(game.dir, 'src/lib.rs');
+    const input = new PassThrough();
+    const first = readFileSync(source, 'utf8');
+    const seen = [];
+    const warnings = [];
+    const stop = setTimeout(() => input.end(), 3000);
+    try {
+      await dev(game, ['--stdin', '--port', '0'], {
+        env, input, warn: message => warnings.push(message),
+        compileWasm: async ({ snapshotDir }) => {
+          const artifactPath = join(snapshotDir, 'src/lib.rs');
+          seen.push(readFileSync(artifactPath, 'utf8'));
+          if (seen.length === 1) {
+            writeFileSync(source, 'incomplete');
+            input.write('unknown\nre');
+            setImmediate(() => {
+              writeFileSync(source, 'finished');
+              input.write('load\nreload\r');
+            });
+            return { ok: false, stderr: 'bad first build' };
+          }
+          return { ok: true, artifactPath };
+        },
+        generateSchema: async () => {
+          setTimeout(() => input.end('\n'), 200);
+          return { ok: true, schemaSource: 'export const seed = 1n;' };
+        },
+      });
+      expect(seen).toEqual([first, 'finished']);
+      expect(warnings).toEqual(['game dev: send reload on its own line']);
+      expect(readFileSync(join(cache, 'gen/1/fixture.wasm'), 'utf8')).toBe('finished');
+      expect(existsSync(join(cache, 'active-0'))).toBe(false);
+      expect(input.listenerCount('data')).toBe(0);
+      for (const option of ['--once', '--window']) {
+        expect(() => parseDevArgs(['--stdin', option])).toThrow(/--stdin/);
+      }
+    } finally {
+      clearTimeout(stop);
+      input.destroy();
     }
   });
 

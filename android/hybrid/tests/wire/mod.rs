@@ -51,10 +51,12 @@ pub struct Node {
     pub content_width: f32,
     pub content_height: f32,
     pub background: u32,
+    pub border_widths: [f32; 4],
     pub border_colors: [u32; 4],
     pub text_color: u32,
     pub has_text_color: bool,
     pub text_flags: u8,
+    pub letter_spacing: f32,
     pub max_lines: u32,
     pub pointer_none: bool,
     pub opacity: Option<f32>,
@@ -66,6 +68,7 @@ pub struct Node {
     pub placeholder: String,
     pub picker: Option<(u8, i32, i32)>,
     pub field_insets: [f32; 4],
+    pub field_margins: [f32; 2],
     pub field_hints: Option<exact_android::fields::DecodedFieldHints>,
 }
 
@@ -233,14 +236,15 @@ impl Mirror {
             }
             if mask & MASK_PAINT != 0 {
                 node.background = r.u32();
-                r.take(16);
+                node.border_widths = std::array::from_fn(|_| r.f32());
                 node.border_colors = [r.u32(), r.u32(), r.u32(), r.u32()];
                 r.take(16);
             }
             if mask & MASK_TEXT_STYLE != 0 {
                 // Colour, size, weight, line height, alignment, text flags, opacity, fit, font_family.
                 node.text_color = r.u32();
-                r.take(4 + 2 + 4 + 1);
+                r.take(4 + 2 + 4);
+                let alignment = r.u8();
                 node.text_flags = r.u8();
                 node.has_text_color = (node.text_flags & 16) != 0;
                 node.pointer_none = (node.text_flags & 32) != 0;
@@ -251,6 +255,7 @@ impl Mirror {
                 } else {
                     u32::from(node.text_flags & 0x40 != 0)
                 };
+                node.letter_spacing = if alignment & 0x80 != 0 { r.f32() } else { 0. };
             }
             if mask & MASK_CLIP != 0 {
                 let on = r.u8() != 0;
@@ -275,22 +280,24 @@ impl Mirror {
                 node.placeholder = r.string();
                 let has_hints = r.u8();
                 node.picker = None;
-                node.field_insets = [0.; 4];
                 node.field_hints = match has_hints {
-                    0 => None,
-                    1 | 3 => {
-                        let packed = r.u32();
-                        let color = r.u32();
-                        if has_hints == 3 {
-                            node.field_insets = std::array::from_fn(|_| r.f32());
-                        }
-                        Some(exact_android::fields::unpack_traits(packed, color))
-                    }
+                    0 | 4 => None,
+                    1 | 3 | 5 | 6 => Some(exact_android::fields::unpack_traits(r.u32(), r.u32())),
                     2 => {
                         node.picker = Some((has_hints, r.u32() as i32, r.u32() as i32));
                         None
                     }
                     other => panic!("unexpected field_hints tag {other}"),
+                };
+                node.field_margins = if matches!(has_hints, 5 | 6) {
+                    [r.f32(), r.f32()]
+                } else {
+                    [0.; 2]
+                };
+                node.field_insets = if matches!(has_hints, 3 | 4 | 6) {
+                    std::array::from_fn(|_| r.f32())
+                } else {
+                    [0.; 4]
                 };
             }
         }

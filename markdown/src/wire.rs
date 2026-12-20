@@ -23,6 +23,23 @@ fn push_u32(out: &mut String, mut n: u32) {
     out.push_str(std::str::from_utf8(&buf[i..]).unwrap());
 }
 
+#[inline]
+fn push_range_open(out: &mut String, n: usize, r: Range) {
+    if n > 0 {
+        out.push(',');
+    }
+    out.push('[');
+    push_u32(out, r.start);
+    out.push(',');
+    push_u32(out, r.end);
+}
+
+#[inline]
+fn push_comma_u32(out: &mut String, n: u32) {
+    out.push(',');
+    push_u32(out, n);
+}
+
 /// Serialize styling already made, for a host that reads it for more.
 pub fn styled(styled: &crate::Styled) -> String {
     let cap = 28
@@ -35,7 +52,7 @@ pub fn styled(styled: &crate::Styled) -> String {
     for (n, p) in styled.paragraphs.iter().enumerate() {
         use crate::ParagraphKind as K;
         let (kind, level) = match &p.kind {
-            K::Body => (0u32, 0u32),
+            K::Body => (0, 0),
             K::Heading(l) => (1, u32::from(*l)),
             K::Bullet => (2, 0),
             K::Ordered => (3, 0),
@@ -49,47 +66,24 @@ pub fn styled(styled: &crate::Styled) -> String {
             K::Image => (11, 0),
             K::Video => (12, 0),
         };
-        if n > 0 {
-            json.push(',');
-        }
-        json.push('[');
-        push_u32(&mut json, p.range.start);
-        json.push(',');
-        push_u32(&mut json, p.range.end);
-        json.push(',');
-        push_u32(&mut json, kind);
-        json.push(',');
-        push_u32(&mut json, level);
-        json.push(',');
-        push_u32(&mut json, u32::from(p.depth));
-        json.push(',');
-        push_u32(&mut json, u32::from(p.quote));
+        push_range_open(&mut json, n, p.range);
+        push_comma_u32(&mut json, kind);
+        push_comma_u32(&mut json, level);
+        push_comma_u32(&mut json, u32::from(p.depth));
+        push_comma_u32(&mut json, u32::from(p.quote));
         json.push(']');
     }
     json.push_str("],\"s\":[");
     for (n, sp) in styled.spans.iter().enumerate() {
-        if n > 0 {
-            json.push(',');
-        }
-        json.push('[');
-        push_u32(&mut json, sp.range.start);
-        json.push(',');
-        push_u32(&mut json, sp.range.end);
-        json.push(',');
-        push_u32(&mut json, u32::from(sp.style));
+        push_range_open(&mut json, n, sp.range);
+        push_comma_u32(&mut json, u32::from(sp.style));
         json.push(',');
         json_string(&mut json, &sp.href);
         json.push(']');
     }
     json.push_str("],\"h\":[");
-    for (n, h) in styled.hidden.iter().enumerate() {
-        if n > 0 {
-            json.push(',');
-        }
-        json.push('[');
-        push_u32(&mut json, h.start);
-        json.push(',');
-        push_u32(&mut json, h.end);
+    for (n, &h) in styled.hidden.iter().enumerate() {
+        push_range_open(&mut json, n, h);
         json.push(']');
     }
     json.push_str("],\"r\":[");
@@ -102,15 +96,8 @@ pub fn styled(styled: &crate::Styled) -> String {
             R::Rule => (3, ""),
             R::Footnote(t) => (4, t.as_str()),
         };
-        if n > 0 {
-            json.push(',');
-        }
-        json.push('[');
-        push_u32(&mut json, r.range.start);
-        json.push(',');
-        push_u32(&mut json, r.range.end);
-        json.push(',');
-        push_u32(&mut json, kind);
+        push_range_open(&mut json, n, r.range);
+        push_comma_u32(&mut json, kind);
         json.push(',');
         json_string(&mut json, text);
         json.push(']');
@@ -165,13 +152,12 @@ pub fn command(name: &str, argument: &str) -> Option<Command> {
         "code" => Command::Code,
         "strike" => Command::Strike,
         "link" => Command::Link(argument.into()),
-        "heading" => {
-            let n = argument.parse::<u8>().ok()?;
-            if !(1..=6).contains(&n) {
-                return None;
-            }
-            Command::Heading(n)
-        }
+        "heading" => Command::Heading(
+            argument
+                .parse::<u8>()
+                .ok()
+                .filter(|n| (1..=6).contains(n))?,
+        ),
         "bullet" => Command::Bullet,
         "ordered" => Command::Ordered,
         "task" => Command::Task,
@@ -194,32 +180,31 @@ pub fn edit(source: &str, selection: Range, name: &str, argument: &str) -> Strin
     let Some(command) = command(name, argument) else {
         return r#"{"error":"unknown command or invalid argument"}"#.into();
     };
-    if crate::selection(source, selection)
-        .unavailable
-        .split_whitespace()
-        .any(|s| s == name)
+    if crate::has_fence_marker(source)
+        && crate::selection::UNAVAILABLE_IN_CODE
+            .split_whitespace()
+            .any(|s| s == name)
+        && !crate::selection(source, selection).unavailable.is_empty()
     {
         return r#"{"error":"command unavailable in a code block"}"#.into();
     }
     let edit = crate::edit(source, selection, command);
-    let mut json = String::with_capacity(48 + edit.replacements.len() * 24);
+    let cap = 48
+        + edit
+            .replacements
+            .iter()
+            .map(|(_, t)| 24 + t.len())
+            .sum::<usize>();
+    let mut json = String::with_capacity(cap);
     json.push_str("{\"replacements\":[");
-    for (n, (range, text)) in edit.replacements.iter().enumerate() {
-        if n > 0 {
-            json.push(',');
-        }
-        json.push('[');
-        push_u32(&mut json, range.start);
-        json.push(',');
-        push_u32(&mut json, range.end);
+    for (n, &(range, ref text)) in edit.replacements.iter().enumerate() {
+        push_range_open(&mut json, n, range);
         json.push(',');
         json_string(&mut json, text);
         json.push(']');
     }
-    json.push_str("],\"selection\":[");
-    push_u32(&mut json, edit.selection.start);
-    json.push(',');
-    push_u32(&mut json, edit.selection.end);
+    json.push_str("],\"selection\":");
+    push_range_open(&mut json, 0, edit.selection);
     json.push_str("]}");
     json
 }
@@ -242,14 +227,15 @@ pub fn selection_with(source: &str, range: Range, atoms: &crate::Atoms) -> Strin
             .find(|a| a.range == range)
         {
             if !a.href.is_empty() {
-                state.link = a.href.clone();
+                state.link = a.href;
                 state.mixed = false;
             }
             if !state.unavailable.split(' ').any(|c| c == "link") {
-                if !state.unavailable.is_empty() {
-                    state.unavailable.push(' ');
-                }
-                state.unavailable.push_str("link");
+                state.unavailable.push_str(if state.unavailable.is_empty() {
+                    "link"
+                } else {
+                    " link"
+                });
             }
             atom = a.source;
         }

@@ -3,16 +3,16 @@
 import { existsSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { inspect } from './inspect.mjs';
-import { cargoEnv, checkCargo, engineState, holds, readGame, Refusal, resolvedPackages, sourced } from './line.mjs';
+import { cargoEnv, checkCargo, engineState, holds, parseDevArgs, readGame, Refusal, resolvedPackages, sourced } from './line.mjs';
 import { movedManifest, relink, scaffold, seedLock } from './new.mjs';
 
 /** The engine checkout this tool is in. */
 export const ENGINE = resolve(import.meta.dir, '../..');
 
 /** Runs a program with the terminal's output, in the environment given, refusing a failure. */
-export async function run(command, { cwd, env = process.env } = {}) {
+export async function run(command, { cwd, env = process.env, fix = 'read its output above' } = {}) {
   const child = Bun.spawn(command, { cwd, stdout: 'inherit', stderr: 'inherit', env: { ...env, CARGO_BUILD_JOBS: env.CARGO_BUILD_JOBS ?? '4' } });
-  if (await child.exited !== 0) throw new Refusal(`${command.slice(0, 3).join(' ')} … failed`, 'read its output above');
+  if (await child.exited !== 0) throw new Refusal(`${command.slice(0, 3).join(' ')} … failed`, fix);
 }
 
 /** Cargo's arguments that name the game: its own manifest and lock, or its package in the engine's workspace. */
@@ -41,11 +41,12 @@ export async function prove(game, _, { env = process.env } = {}) {
 /** Select by directory because another game can share the page name. Pin both toolchains
  * explicitly so the environment cannot override them. Both run the requested checks.
  * Only a standalone game's first stable record can use the starter's allowance. */
-export function deliveries(game, allowance = [], checks = []) {
+export function deliveries(game, allowance = [], checks = [], only) {
   const dir = game.own ? game.dir : relative(game.engine, game.dir).split(sep).join('/'), build = join(game.engine, 'game/web/build.mjs');
   const nightly = existsSync(build) && readFileSync(build, 'utf8').match(/^export const NIGHTLY = '(nightly-\d{4}-\d{2}-\d{2})';$/m)?.[1];
   if (!nightly) throw new Refusal(`${build} does not state the engine's pinned nightly`, "state it there as export const NIGHTLY = 'nightly-YYYY-MM-DD';");
-  return [['stable', ...(game.own ? allowance : [])], [nightly]].map(toolchain => ['--game', dir, '--toolchain', ...toolchain, '--check', ...(game.own ? ['--record'] : []), ...checks]);
+  const releases = { stable: ['stable', ...(game.own ? allowance : [])], nightly: [nightly] };
+  return (only ? [releases[only]] : Object.values(releases)).map(toolchain => ['--game', dir, '--toolchain', ...toolchain, '--check', ...(game.own ? ['--record'] : []), ...checks]);
 }
 
 /** `game engine --at <path>` points the game at a checkout; `game engine <commit>` moves its line
@@ -73,10 +74,7 @@ async function engine(game, [first, path], seams) {
   console.log(`engine: the game is at ${first}`);
 }
 
-const dev = async (game, args, seams) => {
-  const { dev: runDev } = await import('./loop.mjs');
-  return runDev(game, args, seams);
-};
+const dev = async (...args) => (await import('./loop.mjs')).dev(...args);
 // A reader that closes early (a pager, `head`) ends the print.
 export const stripPublishedBanner = text =>
   text.replace(/^(?:<!--\s*Published on exact\.expo\.dev\b[^\r\n]*?-->[ \t]*(?:\r?\n)+)+/, '');
@@ -93,7 +91,8 @@ export const NAMES = ['test', 'prove', 'inspect', 'ship', 'dev', 'guide', 'engin
 export const BUILDS = ['test', 'prove', 'inspect', 'ship', 'dev'];
 /** Their bodies, but `ship`'s. */
 export const BODIES = { test, prove, inspect, dev, guide, engine };
-const USAGE = 'usage: game new <dir> [--starter <kind>] [--member] | game [--dir <game>] test [filter] | prove | inspect | ship [--webgpu hardware|software] | dev | guide | engine --at <path> | engine <commit>';
+const SHIP = 'ship [--mac | [--toolchain stable|nightly] [--webgpu hardware|software]]';
+const USAGE = 'usage: game new <dir> [--starter <kind>] [--member] | game [--dir <game>] test [filter] | prove | inspect | ' + SHIP + ' | dev | guide | engine --at <path> | engine <commit>';
 
 /** Runs one command line with the bodies in `commands`, one for each of `NAMES`. A check
  * doubles how the engine checkout is read (`state`), the check itself (`held`), what Cargo
@@ -113,12 +112,15 @@ export async function main(argv, { cwd = process.cwd(), state = engineState, hel
   if (!NAMES.includes(command ?? '')) throw new Refusal(command ? `game has no command ${JSON.stringify(command)}` : 'no command given', USAGE);
   const game = readGame(dir);
   if (command !== 'engine') held(game, state, { env, home });
-  if (command === 'dev' && rest.some(a => a.startsWith('-') && !['--window', '--port', '--once'].includes(a))) {
-    throw new Refusal(`game dev has no option ${JSON.stringify(rest.find(a => a.startsWith('-') && !['--window', '--port', '--once'].includes(a)))}`, 'game dev [--window] [--port N] [--once]');
-  }
-  if (command === 'ship' && rest.length && (rest.length !== 2 || rest[0] !== '--webgpu' || !['hardware', 'software'].includes(rest[1]))) {
-    throw new Refusal('invalid ship options', './game ship [--webgpu hardware|software]');
+  if (command === 'dev') parseDevArgs(rest);
+  let toolchain;
+  if (command === 'ship') {
+    const i = rest.indexOf('--toolchain');
+    if ((i === 0 || i === 2) && ['stable', 'nightly'].includes(rest[i + 1])) toolchain = rest.splice(i, 2)[1];
+    const mac = !toolchain && rest.length === 1 && rest[0] === '--mac';
+    const gpu = rest.length === 2 && rest[0] === '--webgpu' && ['hardware', 'software'].includes(rest[1]);
+    if (rest.length && !mac && !gpu) throw new Refusal('invalid ship options', './game ' + SHIP);
   }
   if (game.own && BUILDS.includes(command)) sourced(game, resolved(game, env));
-  return commands[command](game, rest, { cwd, state, resolved, commands, env, home, ...(lock ? { lock } : {}) });
+  return commands[command](game, rest, { cwd, state, resolved, commands, env, home, toolchain, ...(lock ? { lock } : {}) });
 }

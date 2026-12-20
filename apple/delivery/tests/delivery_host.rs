@@ -1443,6 +1443,11 @@ public func exactSwiftVerifyDelivery(
       pair.plan == Data("linked".utf8), pair.asset == Data("good".utf8)
     else { return -60 }
     if index == 1 {
+      guard let path = DeliveryHost.originPlanPath(attachedTo: owner, name: "app.plan", withScript: true),
+        (try? Data(contentsOf: URL(fileURLWithPath: path))) == pair.plan,
+        (try? Data(contentsOf: URL(fileURLWithPath: path).deletingLastPathComponent()
+          .appendingPathComponent("app.ibc"))) == pair.asset
+      else { return -64 }
       guard (try? candidate.markFirstPixel(nowMs: 1)) != nil,
         (try? candidate.markHealthy(nowMs: 30001)) != nil else { return -61 }
     } else {

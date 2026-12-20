@@ -66,31 +66,32 @@ pub fn width(text: &str) -> u32 {
 pub fn wrap(text: &str, limit: Option<u32>, white_space: WhiteSpace) -> Vec<String> {
     let mut lines = Vec::new();
     each_line(text, limit, white_space, |line, _| {
-        lines.push(line.to_owned())
+        lines.push(line.to_owned());
+        true
     });
     lines
 }
 
 /// Send the painter and measurer the same line and its trimmed width.
 /// A following word makes any trailing spaces part of the interior.
+/// Stop at the first line for which the caller returns false.
 pub(crate) fn each_line(
     text: &str,
     limit: Option<u32>,
     white_space: WhiteSpace,
-    mut emit: impl FnMut(&str, u32),
-) {
+    mut emit: impl FnMut(&str, u32) -> bool,
+) -> bool {
     let preserves = matches!(white_space, WhiteSpace::Pre | WhiteSpace::PreWrap);
     let breaks = preserves || white_space == WhiteSpace::PreLine;
     let limit = limit.filter(|_| !matches!(white_space, WhiteSpace::Nowrap | WhiteSpace::Pre));
     let mut line = String::with_capacity(text.len().min(128));
     let mut paragraph = |part: &str| {
-        let mut advance = 0u32;
-        let mut end = 0u32;
+        line.clear();
+        let (mut advance, mut end) = (0u32, 0u32);
         let add = |word: &str| {
             let gap = !preserves && !line.is_empty();
             let start = advance + if gap { glyph(' ').0 } else { 0 };
-            let mut next = start;
-            let mut ink = end;
+            let (mut next, mut ink) = (start, end);
             for c in word.chars() {
                 next += glyph(c).0;
                 if !c.is_whitespace() {
@@ -98,7 +99,9 @@ pub(crate) fn each_line(
                 }
             }
             if !line.is_empty() && limit.is_some_and(|w| ink.saturating_sub(1) > w) {
-                emit(&line, end.saturating_sub(1));
+                if !emit(&line, end.saturating_sub(1)) {
+                    return false;
+                }
                 line.clear();
                 next -= start;
                 ink = ink.saturating_sub(start);
@@ -108,19 +111,19 @@ pub(crate) fn each_line(
             line.push_str(word);
             advance = next;
             end = ink;
+            true
         };
-        if preserves {
-            part.split_inclusive(' ').for_each(add);
+        let complete = if preserves {
+            part.split_inclusive(' ').all(add)
         } else {
-            part.split_ascii_whitespace().for_each(add);
-        }
-        emit(&line, end.saturating_sub(1));
-        line.clear();
+            part.split_ascii_whitespace().all(add)
+        };
+        complete && emit(&line, end.saturating_sub(1))
     };
     if breaks {
-        text.split('\n').for_each(paragraph);
+        text.split('\n').all(paragraph)
     } else {
-        paragraph(text);
+        paragraph(text)
     }
 }
 
@@ -150,6 +153,7 @@ impl StyledPlatform for Measurer {
         each_line(text, limit, request.paragraph.white_space, |_, ink| {
             widest = widest.max(ink);
             count += 1;
+            true
         });
         Metrics::new(
             (widest * scale) as f32,

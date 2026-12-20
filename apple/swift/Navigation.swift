@@ -62,6 +62,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
   }
   private func clearModalInteractiveState(_ group: UInt32, _ nav: UINavigationController) {
     let id = ObjectIdentifier(nav)
+    postedPops[id] = nil
     (interactiveDivergedNavs[id], interactiveChromeCoords[id]) = (nil, nil)
     if modals.navigation[group] == nil || modals.navigation[group] === nav {
       (interactiveReconcileModals[group], pendingModalBarHidden[group]) = (nil, nil)
@@ -89,6 +90,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     pendingPops[outlet] = nil
     pendingBarHidden[outlet] = nil
     interactiveReconcileOutlets[outlet] = nil
+    postedPops[id] = nil
     interactiveDivergedNavs.removeValue(forKey: id)
     interactiveChromeCoords[id] = nil
   }
@@ -333,10 +335,12 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     }
   }
   private func transitionAwaitsBack(
-    _ nav: UINavigationController?, from: UIViewController?, to: UIViewController?
+    _ nav: UINavigationController?, from: UIViewController?, to: UIViewController?,
+    entries: [ExactSceneEntry]? = nil
   ) -> Bool {
     guard let nav, let from, let to, nav.topViewController === to,
-      let entries = popStack(nav)?.1, let top = entries.last, let previous = entries.dropLast().last
+      let entries = entries ?? popStack(nav)?.1, let top = entries.last,
+      let previous = entries.dropLast().last
     else { return false }
     return controllers[top.visit] === from && controllers[previous.visit] === to
   }
@@ -538,13 +542,17 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
           }
         }
       default:
-        nav.modalPresentationStyle = .automatic
-        if let sheet = nav.sheetPresentationController, registered == nil {
-          let r = item.entries.first
-          configureSheetDetents(
-            sheet, overrideDetents: self.routeDetents[r?.route ?? 0],
-            declared: { self.declaredRouteDetents(r?.route ?? 0, visit: r?.visit ?? 0) },
-            declaredInitial: { routeInitialDetent(self, r?.route ?? 0) })
+        if registered == nil, let root = item.entries.first {
+          nav.modalPresentationStyle = routeSheetStyle(self, root.route)
+          if let sheet = nav.sheetPresentationController {
+            configureSheetDetents(
+              sheet, overrideDetents: self.routeDetents[root.route],
+              declared: { self.declaredRouteDetents(root.route, visit: root.visit) },
+              declaredInitial: {
+                requestedSheetStop(self, root) ?? routeInitialDetent(self, root.route)
+              })
+            if self.routeDetents[root.route] == nil { routeSheetOptions(self, root, sheet) }
+          }
         }
       }
       nav.presentationController?.delegate = self
@@ -597,15 +605,24 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
   }
   func syncModalContainerBounds() {
     guard let session else { return }
+    var interactionChanged = false
     var changedGroups: [UInt32] = []
     var failure: String?
     for item in modalEntryGroups() {
       guard item.presentation != .fullscreen,
         let nav = modals.navigation[item.group], nav.viewIfLoaded?.window != nil,
         !nav.isBeingDismissed,
-        let top = item.entries.last, controllers[top.visit]?.isViewLoaded == true,
-        let size = changedModalSize(top)
+        let top = item.entries.last, controllers[top.visit]?.isViewLoaded == true
       else { continue }
+      if let root = item.entries.first, let sheet = nav.sheetPresentationController {
+        let result = reportSheetInteraction(self, root, sheet)
+        if result < 0 {
+          failure = sessionError()
+          break
+        }
+        if result > 0 { interactionChanged = true }
+      }
+      guard let size = changedModalSize(top) else { continue }
       let status = exact_session_set_modal_bounds(
         session, item.group, Float(size.width), Float(size.height))
       if status < 0 {
@@ -615,7 +632,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       modals.reportedBounds[item.group] = size
       if status > 0 { changedGroups.append(item.group) }
     }
-    if !changedGroups.isEmpty {
+    if interactionChanged || !changedGroups.isEmpty {
       take()
       for group in changedGroups {
         modals.navigation[group]?.sheetPresentationController?.invalidateDetents()
@@ -773,8 +790,8 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     #endif
     return old.node != entry.node || old.outlet != entry.outlet
       || old.presentation != entry.presentation || old.route != entry.route
-      || old.modal_group != entry.modal_group || old.stackOrder != entry.stackOrder
-      || old.column != entry.column || old.backGuarded != entry.backGuarded
+      || old.modal_group != entry.modal_group || old.order != entry.order
+      || old.column != entry.column
   }
 
   func finishPendingPops() {
@@ -832,19 +849,21 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       let mainGroups = entryGroups()
       let mainUncovered =
         modalGroups.isEmpty && hostViewController()?.presentedViewController == nil
-      var interactiveFrom = Set<ObjectIdentifier>()
+      var departing = Set<ObjectIdentifier>()
       for nav in Array(navigation.values) + Array(modals.navigation.values) + splitColumnNavs() {
         guard nav.viewIfLoaded?.window != nil, !nav.view.isHidden,
-          let coordinator = nav.transitionCoordinator, isInteractiveTransition(coordinator),
+          let coordinator = nav.transitionCoordinator,
+          isInteractiveTransition(coordinator)
+            || postedPops[ObjectIdentifier(nav)] == ObjectIdentifier(coordinator),
           let from = coordinator.viewController(forKey: .from)
         else { continue }
-        interactiveFrom.insert(ObjectIdentifier(from))
+        departing.insert(ObjectIdentifier(from))
       }
       for visit in visits {
         guard let controller = controllers[visit], let layer = controller.viewIfLoaded?.layer else {
           continue
         }
-        if interactiveFrom.contains(ObjectIdentifier(controller)) {
+        if departing.contains(ObjectIdentifier(controller)) {
           retained.insert(layer)
           continue
         }
@@ -1227,25 +1246,40 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     }
     return navigation.values.contains(where: blocks) || splitColumnNavs().contains(where: blocks)
   }
-  #if BACK_GUARDS || NAV_CHROME
-    func navigationController(
-      _ nav: UINavigationController, willShow page: UIViewController, animated: Bool
-    ) {
-      #if BACK_GUARDS
-        (nav as? GuardedNavigationController)?.expectCompletion(page)
-      #endif
-      #if NAV_CHROME
-        guard !installing else { return }
-        preparePopChrome(nav, page, stack: popStack(nav), animated: animated)
-      #endif
+  func navigationController(
+    _ nav: UINavigationController, willShow page: UIViewController, animated: Bool
+  ) {
+    #if BACK_GUARDS
+      (nav as? GuardedNavigationController)?.expectCompletion(page)
+    #endif
+    let id = ObjectIdentifier(nav)
+    let change = nav.transitionCoordinator
+    if let posted = postedPops[id], change.map(ObjectIdentifier.init) != posted {
+      postedPops[id] = nil
     }
-  #endif
+    guard !installing else { return }
+    let stack = popStack(nav)
+    #if NAV_CHROME
+      preparePopChrome(nav, page, stack: stack, animated: animated)
+    #endif
+    // A Back tap commits before the slide ends. A swipe can still cancel after lift.
+    guard animated, let change, !isInteractiveTransition(change), !change.isCancelled,
+      postedPops[id] == nil, interactiveDivergedNavs[id] == nil,
+      change.viewController(forKey: .to) === page,
+      let from = change.viewController(forKey: .from), !guardsPop(from),
+      let (outlet, entries) = stack,
+      transitionAwaitsBack(nav, from: from, to: page, entries: entries)
+    else { return }
+    postedPops[id] = ObjectIdentifier(change)
+    postBack(outlet)
+  }
   func navigationController(
     _ navigationController: UINavigationController, didShow viewController: UIViewController,
     animated: Bool
   ) {
     // A later revision may have replaced the stack before this transition completed.
     guard navigationController.topViewController === viewController else { return }
+    let posted = postedPops.removeValue(forKey: ObjectIdentifier(navigationController)) != nil
     #if BACK_GUARDS
       let guardedNavigation = navigationController as? GuardedNavigationController
       guardedNavigation?.updatePopGuard()
@@ -1258,7 +1292,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
       else { return }
     }
     refreshSystemBars(self)
-    guard let (outlet, entries) = popStack(navigationController) else { return }
+    guard !posted, let (outlet, entries) = popStack(navigationController) else { return }
     // Compare the shown platform destination with the entries; the native array is never the stack.
     guard let top = entries.last, controllers[top.visit] !== viewController else { return }
     let previous = entries.dropLast().last
@@ -1309,7 +1343,7 @@ extension SessionView: UINavigationControllerDelegate, UISheetPresentationContro
     #if DEVELOPMENT
       if let session = session {
         navigationTrace.append([
-          "phase": "didShow", "url": stringBytes { exact_session_url(session, $0) },
+          "phase": "postBack", "url": stringBytes { exact_session_url(session, $0) },
         ])
       }
       if let sink = backSink {
@@ -1388,6 +1422,15 @@ private func searchDetailBase<T: UIViewController>(_ controller: T?) -> UInt64? 
   nil
 }
 @MainActor private func refreshSystemBars<T: UIView>(_: T) {}
+private func routeSheetOptions(_: some UIView, _: ExactSceneEntry, _: UISheetPresentationController)
+{}
+private func reportSheetInteraction(
+  _: some UIView, _: ExactSceneEntry, _: UISheetPresentationController
+) -> Int32 { 0 }
+private func routeSheetStyle(_: some UIView, _: UInt32) -> UIModalPresentationStyle { .automatic }
+private func requestedSheetStop(_: some UIView, _: ExactSceneEntry) -> UISheetPresentationController
+  .Detent.Identifier?
+{ nil }
 private func routeInitialDetent(_: some UIView, _: UInt32) -> UISheetPresentationController.Detent
   .Identifier?
 { nil }

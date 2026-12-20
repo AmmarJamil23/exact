@@ -78,10 +78,10 @@ fn captured_products_select_turn_record_inspection_only_outside_device_release()
 
 #[test]
 fn canvas_clock_links_do_not_emit_a_turn_record_reader() {
-    use super::super::canvas::{self, CanvasProduct};
+    use super::super::canvas::{self, Configuration};
 
     for clock in [false, true] {
-        let canvas = CanvasProduct {
+        let canvas = Configuration {
             clock,
             ..Default::default()
         };
@@ -156,7 +156,7 @@ fn captured_navigation_products_link_window_and_in_app_abi_only_when_selected() 
         "exact_session_update_controller_chain",
         "exact_session_next_view_geometry",
         "exact_session_update_view_geometry",
-        "exact_session_next_scroll_geometry",
+        "exact_session_next_scroll_sample",
         "exact_session_update_scroll_geometry",
         "exact_session_scroll_terms",
         "exact_session_scroll_padding",

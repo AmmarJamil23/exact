@@ -257,8 +257,16 @@ final class ChromeBarCache {
       {
         return false
       }
+      // UIKit can be tracking an action while another button changes.
+      var buttons: [UInt32: ChromeBarItemKey] = [:]
+      if let next, old.controller === controller, prior.route == next.route {
+        for item in next.leading + next.trailing where item.readout == nil {
+          buttons[item.id] = item
+        }
+      }
       let trackReadouts = chromeReadoutCacheEnabled(self)
       for item in prior.leading + prior.trailing where owns(item) {
+        if buttons[item.id] == item { continue }
         if trackReadouts, (item.flags & chromeReadoutFlag) != 0 { releasedReadouts.append(item.id) }
         itemsByNode[item.id] = nil
       }
@@ -395,7 +403,7 @@ extension SessionView {
     _ nav: UINavigationController, _ page: UIViewController, stack: (UInt32, [ExactSceneEntry])?,
     animated: Bool = true
   ) {
-    // UIKit starts a native pop before didShow commits Back to the router.
+    // Read the destination bar from the stack that still includes the departing page.
     guard let (outlet, entries) = stack,
       navigation[outlet] === nav, searchDetailRoot(nav) == nil,
       let previous = entries.dropLast().last, controllers[previous.visit] === page
@@ -550,6 +558,9 @@ extension SessionView {
     guard cache.updateSignature(projecting ? sig : nil, for: controller) else { return }
     func makeBarItem(_ item: ChromeBarItemKey) -> UIBarButtonItem? {
       let (id, generation) = (item.id, item.generation)
+      if let current = cache.itemsByNode[id] as? ProjectedBarButton, current.owner === controller {
+        return current
+      }
       if chromeReadoutCacheEnabled(cache) {
         (cache.itemsByNode[id] as? ProjectedBarButton)?.detachReadout()
       }
