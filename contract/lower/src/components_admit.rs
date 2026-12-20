@@ -3,10 +3,12 @@
 
 use crate::components::{component_reads, ContextKey};
 use crate::components_frames::{bundled_family, style_prop_reads, style_results, SVG_INNER_TAGS};
-use contract_syntax::{Attr, Component, Expr, Node, Span};
+use contract_syntax::{Attr, Component, Expr, Node, Span, VisitSpans};
 #[cfg(test)]
 use contract_types::Checked;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::mem::discriminant;
 
 /// Ancestors under which a use stays inline: each sets a flag a body's lowering reads
 /// (`svg_depth`, `row_depth`, `in_dl_group`, a paragraph or a `select` parent).
@@ -257,6 +259,26 @@ fn literal_inputs<'a>(
     !svg_tint_props.is_empty() && !crate::components_svg_tint::is_self_contained_svg_component(c)
 }
 
+/// Group expansions by their literals and names. Only equal expressions
+/// share a check, even when different patterns fall in the same bucket.
+fn style_bucket(value: &Expr) -> u64 {
+    let mut hash = DefaultHasher::new();
+    for e in value.walk() {
+        discriminant(e).hash(&mut hash);
+        match e {
+            Expr::Number(n, _) => n.to_bits().hash(&mut hash),
+            Expr::Bool(b, _) => b.hash(&mut hash),
+            Expr::Str(s, _) | Expr::Ident(s, _) | Expr::Call(s, ..) | Expr::Member(_, s, _) => {
+                s.hash(&mut hash)
+            }
+            Expr::Binary(op, ..) => discriminant(op).hash(&mut hash),
+            Expr::Unary(op, ..) => discriminant(op).hash(&mut hash),
+            _ => {}
+        }
+    }
+    hash.finish()
+}
+
 fn expanded_style_refusals<'a>(
     file: &'a contract_syntax::File,
     types: &contract_types::Types,
@@ -294,6 +316,10 @@ fn expanded_style_refusals<'a>(
     let (_theme, _) = crate::theme::lint_scope_folded(&mut cx, file, folding());
     let root = &expanded.root;
     let scope = types.component_scope(root, &types.components[0]);
+    // Numeric props expand directly to literals in large repeated views.
+    // Keep just their bits beside the authored attribute's span.
+    let mut numbers = HashSet::new();
+    let mut expressions: HashMap<(Span, u64), Vec<Expr>> = HashMap::new();
     for node in Node::walk(&root.view) {
         #[cfg(test)]
         {
@@ -308,6 +334,29 @@ fn expanded_style_refusals<'a>(
             };
             if refused.contains(name) {
                 continue;
+            }
+            if let Expr::Number(n, _) = a.value {
+                if !numbers.insert((a.span, n.to_bits())) {
+                    continue;
+                }
+            } else {
+                let mut value = a.value.clone();
+                value.visit_spans(&mut |span| *span = Span::default());
+                let seen = expressions
+                    .entry((a.span, style_bucket(&value)))
+                    .or_default();
+                #[cfg(test)]
+                {
+                    work.style_probes += seen.len();
+                }
+                if seen.contains(&value) {
+                    continue;
+                }
+                seen.push(value);
+            }
+            #[cfg(test)]
+            {
+                work.style_checks += 1;
             }
             let fails = if shorthand {
                 crate::values::scheme_colour(a, rows).is_err()
@@ -332,6 +381,10 @@ pub(crate) struct AdmissionWork {
     pub(crate) nodes: usize,
     /// Folds of the design admission made.
     pub(crate) foldings: usize,
+    /// Expanded style values admission checked.
+    pub(crate) style_checks: usize,
+    /// Prior values in the buckets searched by admission.
+    pub(crate) style_probes: usize,
 }
 
 /// The deepest chain of unsettled derive reads a use of `c` starts, a prop read one more.

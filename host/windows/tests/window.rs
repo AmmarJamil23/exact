@@ -139,6 +139,76 @@ fn refused(plan: exact_plan::Plan, reason: &str) {
 }
 
 #[test]
+fn seeded_directory_answer_wakes_only_its_linked_display() {
+    use exact_plan::Value;
+    use exact_windows::{Answer, Calls, Sources};
+    use std::sync::mpsc::{channel, Sender};
+
+    struct Folder(Sender<Answer>);
+    impl Calls for Folder {
+        fn call(&mut self, name: &str, args: &[Value], answer: Answer) {
+            assert_eq!(name, "folder");
+            assert!(args.is_empty());
+            self.0.send(answer).unwrap();
+        }
+    }
+    impl Sources for Folder {
+        const NAMES: &'static [&'static str] = &["folder"];
+    }
+    let source = r#"type Folder = { name: string }
+component App:
+  resource root = folder() as shape Folder else empty()
+  view:
+    text (pending(root) ? "Opening" : root.name) testId="name"
+"#;
+    let plan = contract::compile(source).unwrap();
+    refused(plan.clone(), "folder");
+    let (tx, answers) = channel();
+    let (waker, wakes) = channel();
+    let mut display = Display::with_calls(
+        plan.clone(),
+        Folder(tx.clone()),
+        (320, 240),
+        96,
+        move || {
+            waker.send(()).unwrap();
+        },
+    )
+    .unwrap();
+    let show = |f, _| Ok(f);
+    display.dispatch(Expose, show).unwrap();
+    assert_eq!(display.host.text("name").unwrap(), "Opening");
+    let answer = answers.try_recv().unwrap();
+    std::thread::spawn(move || answer.give(Ok(Value::record(vec![Value::str("Sketches")]))))
+        .join()
+        .unwrap();
+    wakes.try_recv().expect("worker stayed asleep");
+    let mut painted = false;
+    display
+        .dispatch(Tick, |f, _| {
+            painted = true;
+            Ok(f)
+        })
+        .unwrap();
+    assert!(painted);
+    assert_eq!(display.host.text("name").unwrap(), "Sketches");
+    display
+        .dispatch(Tick, |_, _| panic!("idle repaint"))
+        .unwrap();
+    let closed = Display::with_calls(plan, Folder(tx.clone()), (320, 240), 96, || {
+        panic!("an answer woke a closed window")
+    })
+    .unwrap();
+    let late = answers.try_recv().unwrap();
+    drop(closed);
+    late.give(Ok(Value::record(vec![Value::str("Retired")])));
+    assert_eq!(display.host.text("name").unwrap(), "Sketches");
+    let wrong = contract::compile(&source.replace("folder()", "other()")).unwrap();
+    assert!(Display::with_calls(wrong, Folder(tx), (320, 240), 96, || {}).is_err());
+    assert!(answers.try_recv().is_err());
+}
+
+#[test]
 fn seeded_unlinked_sources_and_images_are_refused_at_boot() {
     let source = r#"type Word = { word: string }
 component App:
@@ -424,4 +494,79 @@ fn seeded_large_spare_is_released_when_the_window_shrinks() {
     dispatch_reusing(&mut host, Size(2048, 1025), &mut spare, Ok).unwrap();
     dispatch_reusing(&mut host, Size(320, 240), &mut spare, Ok).unwrap();
     assert_eq!(spare.capacity(), 0);
+}
+
+#[cfg(feature = "script")]
+#[test]
+fn seeded_script_checks_exports_and_wakes_a_display_for_typed_results() {
+    use exact_windows::{Answer, Calls, Script, Sources};
+    use std::{sync::mpsc, time::Duration};
+    struct App(Script);
+    impl Sources for App {
+        const NAMES: &'static [&'static str] = &["total"];
+    }
+    impl Calls for App {
+        fn call(&mut self, name: &str, args: &[exact_plan::Value], answer: Answer) {
+            self.0.call(name, args, answer);
+        }
+    }
+    let source = r#"component App:
+  resource amount = total(6, 7) as shape number
+  view:
+    text `Total: ${amount}` testId="result"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let module = |s| {
+        exact_js_ibex_compile::compile_module("app.ts", s)
+            .unwrap()
+            .bytes
+    };
+    let valid = module("export function total(n: number, price: number) { return n * price }");
+    assert!(Script::verified(&plan, vec![1, 2, 3], &[]).is_err());
+    assert!(Script::verified(&plan, module("export function wrong() {return 42}"), &[]).is_err());
+    assert!(Script::verified(&plan, valid.clone(), &["unknown".into()]).is_err());
+    assert!(Display::boot(plan.clone(), (420, 320), 96).is_err());
+    let app = App(Script::verified(&plan, valid, &[]).unwrap());
+    let (send, recv) = mpsc::channel();
+    let mut display = Display::with_calls(plan, app, (420, 320), 96, move || {
+        let _ = send.send(());
+    })
+    .unwrap();
+    display.dispatch(Expose, |frame, _| Ok(frame)).unwrap();
+    while display.host.unanswered() != 0 {
+        recv.recv_timeout(Duration::from_secs(10)).unwrap();
+        display.dispatch(Tick, |frame, _| Ok(frame)).unwrap();
+    }
+    assert_eq!(display.host.text("result").as_deref(), Some("Total: 42"));
+}
+
+#[test]
+fn seeded_keydown_can_suppress_the_default_without_enabling_other_commands() {
+    let src = r#"component App:
+  state count = 0
+  action handle(key: string):
+    if key == "Enter":
+      count = count + 1
+      preventDefault()
+  action increment:
+    count = count + 10
+  view:
+    column keydown=handle:
+      text `${count}` testId="total"
+      button "Increment" press=increment
+"#;
+    let compile = |body: &str| contract::compile(&src.replace("preventDefault()", body)).unwrap();
+    for (body, expected) in [("preventDefault()", "1"), ("", "11")] {
+        let mut display = Display::boot(compile(body), (320, 240), 96).unwrap();
+        for input in [
+            Expose,
+            Stroke("Tab", Held::default(), false),
+            Stroke("Enter", Held::default(), false),
+        ] {
+            display.dispatch(input, |f, _| Ok(f)).unwrap();
+        }
+        assert_eq!(display.host.text("total").as_deref(), Some(expected));
+    }
+    refused(compile("preventDefault()\n      focus()"), "focus");
+    refused(compile("focus(\"total\")\n      blur()"), "blur");
 }

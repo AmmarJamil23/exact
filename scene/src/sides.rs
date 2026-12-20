@@ -243,10 +243,18 @@ struct ValidateSides<'a> {
     result: Refusal,
 }
 
+fn accepts_side(table: Table) -> bool {
+    !cfg!(exact_text_root) || matches!(table, Table::Text | Table::Font)
+}
+
 impl Visit for ValidateSides<'_> {
     fn side<R: Side>(&mut self) {
         let rows = R::rows(self.revision);
         if rows.is_empty() {
+            return;
+        }
+        if !accepts_side(R::TABLE) {
+            self.result = Err("unexpected side table for a fixed text root".into());
             return;
         }
         self.present_mask |= Header::table_bit(R::TABLE as u32);
@@ -325,6 +333,9 @@ pub(crate) fn validate_sides(r: &Revision) -> Refused<(u64, Rows<Entry>, Option<
     let mut check = ValidateSides { revision: r, utf8_str, present_mask: 0, result: Ok(()) };
     each_side(&mut check);
     check.result?;
+    if cfg!(exact_text_root) {
+        return Ok((check.present_mask, Rows::new(), utf8_str));
+    }
     let mut entries = Rows::new();
     #[cfg(any(test, exact_chunked_rows))]
     if !r.entries.is_empty() && r.entries.windows(2).all(|w| w[0].key() < w[1].key()) {
@@ -490,10 +501,9 @@ impl Visit for Pass<'_> {
         if self.commit && self.result.is_err() {
             return;
         }
-        if self.active_mask & Header::table_bit(R::TABLE as u32) == 0 {
-            return;
+        if accepts_side(R::TABLE) && self.active_mask & Header::table_bit(R::TABLE as u32) != 0 {
+            self.table::<R>(self.commit);
         }
-        self.table::<R>(self.commit);
     }
 }
 
@@ -562,7 +572,7 @@ impl Pass<'_> {
     #[inline(always)]
     fn table<R: Side>(&mut self, commit: bool) {
         let (held, incoming, table) = (R::of_mut(self.held), R::rows(self.revision), R::TABLE);
-        if self.removal_mask & Header::table_bit(table as u32) != 0 {
+        if !cfg!(exact_text_root) && self.removal_mask & Header::table_bit(table as u32) != 0 {
             for r in self.removals.iter().filter(|r| r.table == table as u32) {
                 #[cfg(any(test, exact_canvas_measure))]
                 {

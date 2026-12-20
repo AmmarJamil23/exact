@@ -43,7 +43,7 @@ pub use fonts::{
     plan_uses_select, serialize_custom_font_stacks,
 };
 pub use predicates::{
-    literal_gesture, plan_uses_accent_color, plan_uses_android_transforms,
+    literal_gesture, plan_paints_accent, plan_uses_accent_color, plan_uses_android_transforms,
     plan_uses_border_patterns, plan_uses_color_scheme, plan_uses_colour_roles, plan_uses_dialogs,
     plan_uses_element_scroll, plan_uses_field_commands, plan_uses_growing_textarea,
     plan_uses_host_commands, plan_uses_hrefs, plan_uses_image_events, plan_uses_images,
@@ -481,6 +481,8 @@ fn emit_for_with_sites(
     // Admission and product emission must ask the same metric reader.
     let (style_links, column) = match (terminal_surface, literal_colours, host) {
         (true, _, _) => (terminal(), StyleColumn::Terminal),
+        // Computed choices use the parser directly. Give it the same column as the Android session.
+        (_, false, AdmissionHost::AndroidCanvas) => (dynamic(StyleColumn::Web), StyleColumn::Web),
         (_, false, _) => (DYNAMIC, exact_kernel_style::style::metrics::column()),
         (_, true, AdmissionHost::AppKit) => (APPKIT_LITERAL_COLOURS, StyleColumn::Web),
         _ => (DYNAMIC_LITERAL_COLOURS, StyleColumn::Web),
@@ -946,8 +948,10 @@ fn style_entries(
                         (F::Border(i), V::Role(role)) => {
                             format!("role(exact_core_plan::paint::PaintField::Border({i}), {role})")
                         }
-                        (F::Background, V::Pair(c)) => format!("background({c:?})"),
-                        (F::Border(i), V::Pair(c)) => format!("border({i}, {c:?})"),
+                        (F::Background, V::Accent(c)) if host == AdmissionHost::UIKit => format!("accent_background({c:?})"),
+                        (F::Border(i), V::Accent(c)) if host == AdmissionHost::UIKit => format!("accent_border({i}, {c:?})"),
+                        (F::Background, V::Pair(c) | V::Accent(c)) => format!("background({c:?})"),
+                        (F::Border(i), V::Pair(c) | V::Accent(c)) => format!("border({i}, {c:?})"),
                         (F::Border(i), V::Current) => format!("border_current({i})"),
                         (F::Fill, c @ (V::None | V::Current | V::Pair(_) | V::Role(_))) => {
                             format!("fill(exact_core_plan::paint::VectorColor::{c:?})")

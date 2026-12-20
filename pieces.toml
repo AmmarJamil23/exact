@@ -3692,6 +3692,9 @@ grow = [
   [1, "Use the Windows editor for UI Automation line moves (LLP 1197 D2)."],
   [-24, "Remove the Windows form loop over individual text range steps (LLP 1197 D2)."],
   [-2, "Let the Windows editor bound text search and return the matching range (LLP 1197 D2)."],
+  [393, "Open and save a single Markdown document on the Windows form worker, preserving edits across file conflicts and close (LLP 1197 D6)."],
+  [45, "Dispatch Windows Markdown shortcuts and context menu actions through the ordered field input queue (LLP 1197 D2)."],
+  [161, "Find text in a Windows document with the native dialog and repeat a search in either direction (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3768,6 +3771,7 @@ grow = [
   [1, "Check Windows run and glyph limits together for text and strikethroughs (LLP 1197 D2)."],
   [-1, "Share caret placement across Windows edits and explicit selections (LLP 1197 D2)."],
   [33, "Search live Windows text ranges in overlapping UTF-16 blocks (LLP 1197 D2)."],
+  [71, "Apply shared Markdown commands as one reversible Windows edit with the intended selection (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3799,6 +3803,12 @@ grow = [
   [28, "Rasterize DirectWrite labels at client resolution and commit the input scale with the presented frame (LLP 1197 D1, D3)."],
   [283, "Present ordered DirectWrite layouts on the D3D11 back buffer and retain them through expose and retry (LLP 1197 D3, D4)."],
   [16, "Share the DirectWrite measurer and text format with Windows forms (LLP 1197 D3)."],
+  [89, "Bind a packaged Windows display to its declared application functions and wake it for asynchronous answers (LLP 1197 D1)."],
+  [264, "Embed the Files plan, pick a Windows folder and serve pages from one read grant on a worker (LLP 1197 D1)."],
+  [2, "Deliver F5 and Alt+Up to the shared display shortcut dispatcher (LLP 1197 D1)."],
+  [2, "Expose the shared TypeScript worker to packaged Windows apps only when selected (LLP 1197 D1)."],
+  [3, "Let a Contract keyboard handler cancel a display default through the shared host (LLP 1197 D1)."],
+  [114, "Build checked TypeScript with the Sheet plan and open a bounded local table through the Windows host (LLP 1197 D1)."],
 ]
 
 [[piece]]

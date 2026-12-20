@@ -19,7 +19,9 @@ fn long_list(size: &str, padding: &str, grouped: bool) -> Plan {
     let mut rows = vec![
         r#"text "A row whose text must wrap when its available width becomes narrower." testId="row""#,
     ];
-    rows.extend(std::iter::repeat_n("column height=44", 512));
+    rows.extend(std::iter::repeat_n("column height=44", 511));
+    // One row establishes a containing block without an offset.
+    rows.push(r#"column height=44 position="relative""#);
     rows.push(r#"column height=24 testId="last""#);
     let body = if grouped {
         format!(
@@ -195,7 +197,7 @@ fn check_header(padded: bool, size: &str, grouped: bool) {
     sync_snapshot(&mut engine, &mut scene);
     assert!(node_frame(&mut engine, &scene, "last").1 > last.1);
     assert!(
-        worst < 20,
+        worst <= 3,
         "visited {worst} children for a change in height only"
     );
 }
@@ -1254,4 +1256,77 @@ component App
     assert_eq!(engine.run(), Verdict::Accepted);
     sync_snapshot(&mut engine, &mut scene);
     assert_eq!(overlap(&mut engine, &scene, "dynamic"), vertical_only);
+}
+
+#[test]
+fn swapping_scroll_ids_retires_both_view_and_scroll_measurements() {
+    use exact_engine_api::ScrollMeasurement;
+    let plan = compile(
+        r#"
+type Insets = { top: number, right: number, bottom: number, left: number }
+type Adjust = { adjustedContentInset: Insets }
+type Guide = { readableContentGuide: Insets? }
+type Box = { scroll: Adjust?, observations: Guide? }
+fn guide(b: Box) -> number = match b.observations { case some(o) => match o.readableContentGuide { case some(g) => g.top, case none => -1 }, case none => -1 }
+fn top(b: Box) -> number = match b.scroll { case some(s) => s.adjustedContentInset.top, case none => -1 }
+component App
+  state swap = false
+  action flip
+    swap = !swap
+  resource a = exactGeometry("a") as shape Box
+  resource b = exactGeometry("b") as shape Box
+  view
+    column
+      scroll id=(swap ? "b" : "a") testId="first" height=40
+        column height=100
+      scroll id=(swap ? "a" : "b") testId="second" height=40
+        column height=100
+      text `${top(a)},${top(b)}` testId="answer"
+      text `${guide(a)},${guide(b)}` testId="guides"
+      button "Swap" press=flip testId="flip"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let first = mounted(&mut engine, &scene, "first");
+    let second = mounted(&mut engine, &scene, "second");
+    for order in [[first, second], [second, first]] {
+        assert_eq!(node_text(&mut engine, &scene, "answer"), "-1,-1");
+        assert_eq!(node_text(&mut engine, &scene, "guides"), "-1,-1");
+        assert_eq!(engine.next_view_geometry(&mut 0), Some((order[0], 2)));
+        assert_eq!(engine.next_scroll_geometry(&mut 0), Some((order[0], 1)));
+        for (id, top) in [(second, 47.), (first, 20.)] {
+            let inset = SafeAreaInsets {
+                top,
+                ..Default::default()
+            };
+            assert_eq!(
+                engine.update_view_geometry(
+                    scene.header.revision,
+                    id,
+                    LayoutRegions::default(),
+                    Some(inset)
+                ),
+                Verdict::Accepted
+            );
+            let sample = ScrollMeasurement {
+                adjusted: inset,
+                ..Default::default()
+            };
+            assert_eq!(
+                engine.update_scroll_geometry(scene.header.revision, id, Some(sample)),
+                Verdict::Accepted
+            );
+        }
+        sync_snapshot(&mut engine, &mut scene);
+        let expected = if order[0] == first { "20,47" } else { "47,20" };
+        assert_eq!(node_text(&mut engine, &scene, "answer"), expected);
+        assert_eq!(node_text(&mut engine, &scene, "guides"), expected);
+        let node = node_id(&mut engine, "flip");
+        engine.post(exact_engine_api::Event::Press { node });
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+    }
 }

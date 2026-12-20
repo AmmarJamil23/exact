@@ -422,7 +422,8 @@ impl<'a> ColdS0<'a> {
                     d.owner.is_none() && !d.unsettled
                 }
                 Opcode::Call => !Stdlib::from_wire(ins.args[0] as u8).is_some_and(|f| {
-                    active::reads_host_or_url(f) || matches!(f, Stdlib::Top | Stdlib::Stack)
+                    active::reads_host_or_url(f)
+                        || matches!(f, Stdlib::Top | Stdlib::Stack | Stdlib::Depth)
                 }),
                 op => !active::reads_request_state(op),
             })

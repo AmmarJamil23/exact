@@ -21,6 +21,59 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
 `exact3`'s Windows UI host owns its Win32 window class, `CreateWindowExW`, `WndProc`, and message loop directly over `windows` / `windows-sys`. (`exact3`'s standalone `game/native` harness stays governed by `LLP 1183`.)
 
 - **Admission.** Derive capabilities from the selected links. Inspect the entire validated plan, including inactive routes, conditional bodies, application calls and the declared update envelope. Check at bake and again before creating a window or replacing a revision. Name the unsupported feature. The loose-plan preview checks at load and has no update channel.
+- **Application functions.** A packaged display can bind a trusted
+  Contract to a window's [source provider](../host/windows/src/lib.rs).
+  Reject a reference outside its declared names before opening the
+  window. The loose-plan runner links no provider. Neither path admits
+  HTTP or native modules. Use the asynchronous answer and mailbox in
+  LLP 1231 D8. The mailbox wakes only its own window. Settle after
+  installing the wake to cover an early answer, then on each input
+  turn so a full queue cannot strand a reply. A late answer holds
+  neither the window nor its input channel open. [Check the idle
+  and closed cases](../host/windows/tests/window.rs).
+- **TypeScript calls.** Link the [application worker](../host/linux/src/worker.rs)
+  only when selected. Reuse LLP 1231.000 D25 and LLP 1208. Verify the
+  bundled bytecode against the plan and its native source partition
+  before opening the display. Run one interpreter off the engine and
+  window threads. Deliver replies with the original request and window.
+  [Check missing exports, invalid bytecode, the source partition and
+  typed delivery](../host/windows/tests/window.rs).
+- **Folder access.** [Files](../apps/files/app.contract) uses an
+  embedded plan. Give a worker the directory handle selected at
+  launch and a read grant for one [document](../host/windows/files/main.rs).
+  Keep paths and handles in the worker. Return display names, sizes,
+  kinds and opaque navigation keys. Resolve only the root, current
+  directory, parent and folders on the current page. Retire the
+  previous keys on a successful read. Sort the full name list before
+  requesting metadata for up to 128 entries. [Check navigation,
+  virtualization, shortcuts and stale keys](../host/windows/tests/files/folder.rs).
+- **Display shortcuts.** Forward F5 and Alt+Up to the existing
+  [shortcut dispatcher](../host/linux/src/host/typing.rs) with the
+  modifiers and repeat bit recorded on receipt. A visible button
+  declares the chord in `aria-keyshortcuts`. Leave other unrecognized
+  system keys to the default window procedure. Accept the zero-argument
+  `preventDefault()` command handled by the shared display. A keydown
+  handler can keep Enter from pressing the focused button or an arrow
+  from scrolling. [Require the default when the handler lets the key
+  through](../host/windows/tests/window.rs).
+- **Active cell.** Allow the four-argument element form of
+  `scrollIntoView` on the shared display. Reveal the mounted element
+  vertically at the nearest edge. The preview ignores alignment
+  and animation options and refuses the keyed list command. Accept
+  `focus(id)` for a mounted target in the same display. Leave the
+  other commands closed. [Sheet](../apps/sheet/app.contract) keeps
+  one grid tab stop on the current address so pressing Enter after
+  a move cannot select a previously clicked cell. Use the mounted
+  neighbor for an arrow and native scrolling for Home and End.
+  Verify that the [last cell and the first cell](../host/windows/tests/sheet/app.rs)
+  become visible when their original rows are no longer mounted.
+- **Tabular input.** [Open](../host/windows/sheet/main.rs) one regular
+  UTF-8 table of at most 64 KiB at launch. Answer `tableText` from that
+  snapshot. Keep the path out of the plan. Compile and check
+  [the calculation module](../apps/sheet/app.ts) against the remaining
+  Contract sources. Limit the first viewer to 512 rows and six columns.
+  A formula can read numbers and cell references, never executable
+  code or host services. Selection and formula display stay in Contract.
 - **One application owner.** Use LLP 1172.017 E11 and LLP 1212.000 D1. The app owns shared facts and durable writes. Each session owns its router, viewport, focus, capture, scroll offsets, presentation and live edit. Navigation causes zero writes or wakes in another window. Both windows see an app-scoped write within one commit. Close A during a reply and verify that B continues without duplicate work. Keep the preview single-window until these checks pass.
 - **Input at acquisition.** Publish the displayed window, revision, target
   identities, clips and physical transform as one immutable result. Capture
@@ -2375,6 +2428,12 @@ composition or conversion target. Compare the count across replay so
 the host's own edits can advance the caret. Preserve the queue for
 reads, unchanged selections and refused replacements.
 
+Include the service change count in each saved input target. Two
+completed requests can move the caret and restore it before the host
+resumes. [Discard the pending drag, paste and queued typing](../host/windows/form/tests/desktop/actions.rs)
+even when the final selection matches. [Reject a split character](../host/windows/editor/tests/tsf.rs)
+if the two UTF-16 units arrived on opposite sides of these requests.
+
 [Test the draft](../host/windows/form/tests/desktop/reflow.rs) on a separate
 desktop. Paste a long paragraph, press Up and Home, then send two
 presses of an edit key in one message and type 🦊. Check Backspace and
@@ -3259,6 +3318,20 @@ dismissal against the picker window itself.
   code and links with DirectWrite. Links stay inert.
   Collapsing syntax and replacing markers with controls need separate
   geometry and accessibility checks.
+  - Ctrl+B and Ctrl+I toggle bold and italic. The field menu also
+    offers inline code and strikethrough. Use the [shared formatting
+    commands](../markdown/src/edit.rs) on the blocks covering the
+    selection. Submit the changed span as one edit, including both
+    delimiters. Preserve the selection on undo and redo. Ignore
+    formatting during composition and refuse the whole edit when
+    the markers would exceed the field limit.
+  - In a document build, Ctrl+F opens the Windows Find dialog for a
+    multiline field. A single-line selection shorter than 512 UTF-16
+    units supplies the initial query. Use the same bounded ordinal
+    search as UI Automation. F3 and Shift+F3 repeat in either direction
+    and wrap through the starting caret. Change only the selection.
+    Each window owns the dialog and the query. Discard a result if the
+    field has been replaced.
   - Use the [same worker](../host/windows/editor/src/tsf/prepare.rs)
     and length thresholds as plain fields. Parse styles on the window
     thread. For each decorated range create a brush on the software
@@ -4834,6 +4907,28 @@ tree and replaces identities on revision changes. It cannot establish
 incremental cost, stable identity for surviving nodes or Narrator support.
 
 ### D6. Windows delivery, per-user packaging, unified CRT policy, Windows 10 floor, and durable-storage gate
+
+The private [Notes document](../apps/notes/document/app.contract) uses
+one fixed textarea. A build with `documents` can load a companion plan
+named after the executable. Only the path chosen at launch can supply
+the document. The plan has no file operations. Admit a regular UTF-8
+Markdown file of at most 16 MiB without nulls, or a new path. Reject
+another editor holding the same sidecar lock. Load the field before
+its first frame and retain its mount across saves.
+
+The [form worker](../host/windows/form/src/desktop/save.rs) starts a
+400 ms timer at the first unsaved edit. Further edits share the deadline.
+At the next opportunity, flush a sibling file, check the original content
+and replace the file. Keep a displaced version if it changed during
+replacement. A new file must still be absent. Only a successful write
+acknowledges the field revision. Finish queued input before closing.
+On failure, keep the draft available for copying and retry on close.
+Discard requires an explicit choice.
+
+[Check](../host/windows/form/tests/document.rs) Unicode edits, restart,
+a second writer, conflicting content and invalid input. A process exit
+can lose work since the last successful save. Collection storage, power
+loss and signed update qualification remain open.
 
 1. **Durable-storage gate and opt-in update store (`LLP 1172.014` E1, E9; `LLP 1115.004` D15):**
    - Qualify durable storage on Windows (atomic renames under antivirus/indexer locks, crash recovery) before enabling an update store.

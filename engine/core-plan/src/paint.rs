@@ -21,6 +21,8 @@ pub enum PaintValue {
     None,
     Current,
     Pair([u32; 2]),
+    /// A role's pair where the platform draws that role in the accent.
+    Accent([u32; 2]),
     Origin([u32; 2], u8),
     Rotation([u32; 3], u32),
     Fit(u32),
@@ -148,6 +150,9 @@ pub struct PaintInputs<'a> {
     /// One plus the schema colour role of the background and each physical side.
     pub roles: [u8; 5],
     pub borders: [Option<[u32; 2]>; 4],
+    /// Accent marks for the background, then each physical side.
+    #[cfg(exact_native)]
+    pub accent: u8,
     /// Zero for an absent declaration, otherwise one plus the schema enum.
     pub object_fit: u32,
     pub press_haptic: u32,
@@ -350,6 +355,34 @@ impl PaintOp {
             |o, p, [s, _], _| o.borders[s as usize] = Some(p),
         )
     }
+    /// A literal link keeps the pair of a role the platform draws in the accent,
+    /// so a host can still follow the tint of the view it paints.
+    pub fn accent_background(pair: [u32; 2]) -> Self {
+        Self::new(
+            PaintField::Background,
+            PaintValue::Accent(pair),
+            |out, pair, _, _| {
+                out.background = pair;
+                #[cfg(exact_native)]
+                {
+                    out.accent |= 1;
+                }
+            },
+        )
+    }
+    pub fn accent_border(side: u8, pair: [u32; 2]) -> Self {
+        Self::new(
+            PaintField::Border(side),
+            PaintValue::Accent(pair),
+            |out, pair, [side, _], _| {
+                out.borders[side as usize] = Some(pair);
+                #[cfg(exact_native)]
+                {
+                    out.accent |= 2 << side;
+                }
+            },
+        )
+    }
     pub fn border_current(side: u8) -> Self {
         Self::new(
             PaintField::Border(side),
@@ -516,7 +549,7 @@ impl Op {
                 };
                 let value = match op.value {
                     PaintValue::None | PaintValue::Current => [0; 2],
-                    PaintValue::Pair(pair) => pair,
+                    PaintValue::Pair(pair) | PaintValue::Accent(pair) => pair,
                     PaintValue::Rotation([x, y, z], degrees) => {
                         detail = [z, degrees];
                         [x, y]

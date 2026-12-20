@@ -17,8 +17,23 @@ enum V {
 fn parse_value(s: &str) -> (V, &str) {
     let s = s.trim_start();
     if let Some(rest) = s.strip_prefix('"') {
-        let end = rest.find('"').unwrap();
-        return (V::S(rest[..end].replace("\\t", "\t")), &rest[end + 1..]);
+        // Decode the JavaScript string before the recorder sees CSS escapes.
+        let mut value = String::new();
+        let mut chars = rest.chars();
+        loop {
+            value.push(match chars.next().expect("unclosed string") {
+                '"' => return (V::S(value), chars.as_str()),
+                '\\' => match chars.next().expect("missing escape") {
+                    't' => '\t',
+                    'n' => '\n',
+                    'r' => '\r',
+                    'f' => '\x0c',
+                    c @ ('\\' | '"') => c,
+                    c => panic!("unknown escape \\{c}"),
+                },
+                c => c,
+            });
+        }
     }
     if let Some(mut rest) = s.strip_prefix('[') {
         let mut items = Vec::new();
@@ -639,13 +654,17 @@ fn a_font_relative_spacing_follows_a_later_font() {
     };
     assert_eq!(width(&ctx) - plain_twenty, 2.0 * at_ten);
     assert_eq!(ctx.letter_spacing(), "1em");
-    ctx.set_word_spacing("1ex");
+    ctx.set_letter_spacing("1rem");
+    assert_eq!(width(&ctx) - plain_twenty, 2.0 * at_ten);
+    ctx.set_word_spacing("10e-1ex");
     ctx.fill_text("Hello World", 0.0, 0.0).unwrap();
     let lists = ctx.take_lists();
     let records = list::records(&lists[0]).unwrap();
     let font = records.iter().find(|r| r.op == list::Op::Font).unwrap();
     let spacing: Vec<f64> = font.operands().skip(7).take(2).collect();
-    assert_eq!(spacing, [20.0, 10.0], "1em and 1ex of a 20px font");
+    assert_eq!(spacing, [20.0, 10.0], "1rem and 1ex of a 20px font");
+    ctx.set_letter_spacing("1e308em");
+    assert!(width(&ctx).is_finite());
 }
 
 /// A dashed stroke carries whether its path is, as its author wrote it, one

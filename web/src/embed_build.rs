@@ -143,17 +143,6 @@ fn sanitize_embed_body(raw_js: &str, shape_data: &str, history: HistoryMode) -> 
 
     // 4. Mode-specific isolation (`Memory` and `Hash`).
     if history == HistoryMode::Memory {
-        // Suppress host document title/head writes, host window scrolling, and host localStorage
-        // auth-fence mutations (keeping per-app BroadcastChannel eviction intact).
-        js = js.replace("document.title=", "void(");
-        // Close any `void(...)` safely only on exact `documentHead` line if present:
-        if js.contains("function documentHead(){") {
-            if let Some((before, rest)) = js.split_once("function documentHead(){") {
-                if let Some((_, after)) = rest.split_once("else m?.remove();}") {
-                    js = format!("{before}function documentHead(){{}}{after}");
-                }
-            }
-        }
         js = js.replace("window.scrollTo(", "__noop(");
         js = js.replace("scrollTo(", "__noop(");
         js = js.replace("location.replace(", "__noop(");

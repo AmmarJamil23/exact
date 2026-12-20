@@ -175,19 +175,18 @@ fn order(nodes: &[Node], out: &mut std::collections::HashMap<usize, usize>) {
     }
 }
 
-/// The styles an element's `class=` names: one, or a choice's two.
+/// The styles an element's `class=` names (one or any nested ternary choice).
 fn class_names(attrs: &[Attr]) -> Vec<&str> {
-    match attrs.iter().find(|a| a.name == "class").map(|c| &c.value) {
-        Some(Expr::Ident(name, _)) => vec![name.as_str()],
-        Some(Expr::Ternary(_, yes, no, _)) => [&**yes, &**no]
-            .into_iter()
-            .filter_map(|e| match e {
-                Expr::Ident(name, _) => Some(name.as_str()),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
+    attrs
+        .iter()
+        .find(|a| a.name == "class")
+        .map(|c| {
+            contract_syntax::class::style_names(&c.value)
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Whether `grouped::style` refuses `tag`, its class's rows with its own.

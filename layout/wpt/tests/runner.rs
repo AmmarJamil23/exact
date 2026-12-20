@@ -330,7 +330,16 @@ pub fn evaluate_scripted(
             } => {
                 let mut size = f64::from(crate::VIEWPORT[*axis]);
                 if let Some((id, factor)) = deduction {
-                    let width = crate::compare::width_difference(doc, &nodes, &hidden, &laid, id)?;
+                    let probe = doc.unique_id(id).ok_or("script")?;
+                    let width = crate::compare::width_difference(
+                        doc,
+                        &nodes,
+                        &hidden,
+                        &laid,
+                        probe,
+                        Display::Block,
+                        Overflow::Scroll,
+                    )?;
                     size -= f64::from(*factor) * width;
                 }
                 let attr = ["data-expected-width", "data-expected-height"][*axis];
@@ -338,6 +347,30 @@ pub fn evaluate_scripted(
                     .entry(resolve_target(target)?)
                     .or_default()
                     .insert(attr.into(), size.to_string());
+                continue;
+            }
+            ScriptAction::SetMeasuredSizes {
+                probe,
+                base,
+                targets,
+            } => {
+                let gap = crate::compare::width_difference(
+                    doc,
+                    &nodes,
+                    &hidden,
+                    &laid,
+                    *probe,
+                    Display::InlineBlock,
+                    Overflow::Auto,
+                )?;
+                for target in targets {
+                    let size = f64::from(*base) + if target.add_gap { gap } else { 0. };
+                    let attr = ["data-expected-width", "data-expected-height"][target.axis];
+                    attr_overrides
+                        .entry(target.index)
+                        .or_default()
+                        .insert(attr.into(), size.to_string());
+                }
                 continue;
             }
             ScriptAction::ForceLayout => continue,

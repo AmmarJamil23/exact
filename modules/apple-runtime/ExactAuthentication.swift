@@ -52,7 +52,7 @@ extension ExactModuleContext {
         let context = AuthenticationAnchor(window)
       #endif
       let session = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) {
-        response, error in
+        @Sendable response, error in
         Task { @MainActor in
           if let error {
             reply.fail(error)

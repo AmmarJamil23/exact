@@ -353,7 +353,8 @@ pub(crate) fn check_component_expanded(
         let args: Vec<Ty> = r
             .args
             .iter()
-            .map(|arg| sink.keep(crate::source_argument(arg, &r.source, scope, shapes)))
+            .enumerate()
+            .map(|(i, arg)| sink.keep(crate::source_argument(arg, i, &r.source, scope, shapes)))
             .collect();
         resource_args.push(args);
     }
@@ -474,10 +475,15 @@ pub(crate) fn check_component_expanded(
                 .args
                 .iter()
                 .zip(&resource_args[i])
-                .map(|(arg, before)| match before {
+                .enumerate()
+                .map(|(j, (arg, before))| match before {
                     Ty::Unknown => Ty::Unknown,
                     _ => {
-                        let t = infer(arg, arguments, shapes).unwrap_or(Ty::Unknown);
+                        // A write since may have given its branches two types.
+                        let t = sink.keep(infer(arg, arguments, shapes));
+                        let t =
+                            crate::declared::argument(arg, j, &r.source, &t, arguments, shapes)
+                                .unwrap_or(t);
                         // Every write has now typed the slots; what is still
                         // `?` here has no plan type (a source's parameter
                         // is not filled in by another site).
@@ -537,7 +543,10 @@ pub(crate) fn check_component_expanded(
             let params = p
                 .args
                 .iter()
-                .map(|arg| sink.keep(crate::source_argument(arg, &p.source, &values, shapes)))
+                .enumerate()
+                .map(|(i, arg)| {
+                    sink.keep(crate::source_argument(arg, i, &p.source, &values, shapes))
+                })
                 .collect();
             let result = crate::each::answer(r, &ct.resources[i]);
             sink.keep_unit(

@@ -230,7 +230,7 @@ impl LayoutSeam {
         driver: &mut Option<Box<dyn LayoutDriver>>,
     ) -> Result<(), CoreFault> {
         let row = self.row(id)?;
-        let mut style = row.style.get().try_copy()?;
+        let mut style = row.style.get().clone();
         for (index, property) in [
             StylePropId::TOP,
             StylePropId::RIGHT,
@@ -800,7 +800,7 @@ impl Turn<'_> {
     /// uses the current application style, including edits during a drag.
     pub fn present_height(&mut self, id: SlotId, height: Option<f32>) -> Result<(), CoreFault> {
         self.stage(|s| {
-            let mut style = s.layout.style(id).ok_or(CoreFault::StaleSlot)?.try_copy()?;
+            let mut style = s.layout.style(id).ok_or(CoreFault::StaleSlot)?.clone();
             if let Some(h) = height {
                 if !h.is_finite() || h < 0. || !style.border_box {
                     return Err(CoreFault::InvalidPlan);
@@ -1070,6 +1070,9 @@ impl Turn<'_> {
     ) -> Result<SlotId, CoreFault> {
         let id = self.create_text(text)?;
         self.stage(|s| {
+            if cfg!(exact_text_root) && parent.is_some() {
+                return Err(CoreFault::InvalidPlan);
+            }
             let Some(Write::Create(_, text_val)) = s.scratch.writes.last() else {
                 return Err(CoreFault::StaleSlot);
             };
@@ -1308,6 +1311,6 @@ impl ViewQuery<'_, '_> {
     }
     pub fn computed_style(&mut self, id: SlotId) -> Result<ComputedStyle, CoreFault> {
         self.turn
-            .guarded(|s| s.layout.style(id).ok_or(CoreFault::StaleSlot)?.try_copy())
+            .guarded(|s| Ok(s.layout.style(id).ok_or(CoreFault::StaleSlot)?.clone()))
     }
 }

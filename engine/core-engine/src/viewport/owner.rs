@@ -59,11 +59,18 @@ where
 
     /// Return only mounted scroll ports requested by a geometry reader.
     pub fn next_scroll_geometry(&self, cursor: &mut usize) -> Option<(ContentOwnerId, u8)> {
-        if !DATA || self.view.status.in_flight() || self.view.status.recovering() {
+        self.next_acknowledged_scroll_geometry(cursor)
+            .map(|(id, fields, _)| (id, fields))
+    }
+
+    pub fn next_acknowledged_scroll_geometry(
+        &self,
+        cursor: &mut usize,
+    ) -> Option<(ContentOwnerId, u8, Option<ScrollMeasurement>)> {
+        if self.view.status.in_flight() || self.view.status.recovering() {
             return None;
         }
         self.next_projected_scroll_geometry(cursor)
-            .map(|(id, fields, _)| (id, fields))
     }
 
     /// The worker pins these identities to its outgoing frame. Reports still

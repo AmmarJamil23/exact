@@ -76,15 +76,7 @@ pub(crate) fn emit_optional_host_links(
             header.push_str("int32_t exact_worker_next_scroll_geometry(void *, size_t *, ExactContentOwnerId *, uint8_t *, ExactScrollMeasurement *);\nint32_t exact_worker_update_scroll_geometry(void *, uint64_t, ExactContentOwnerId, const ExactScrollMeasurement *);\n");
             swift.push_str("let nextMacScrollGeometry = exact_worker_next_scroll_geometry\nlet exact_session_update_scroll_geometry = exact_worker_update_scroll_geometry\n");
         } else {
-            swift.push_str(
-                r#"
-func nextMacScrollGeometry(_ session: UnsafeMutableRawPointer, _ cursor: inout Int,
-  _ id: inout ExactContentOwnerId, _ fields: inout UInt8, _ prior: inout ExactScrollMeasurement) -> Int32 {
-  fields = exact_session_next_scroll_geometry(session, &cursor, &id)
-  return fields == 0 ? 0 : 1
-}
-"#,
-            );
+            swift.push_str("let nextMacScrollGeometry = exact_session_next_scroll_sample\n");
         }
     }
     swift_link!(swift, geometry, "ScrollGeometry" => r#"
@@ -593,16 +585,13 @@ func configureMacScrollView(_ view: NSView, _ id: UInt32, _ snapshot: Snapshot, 
       thin: node.flags & SceneFlag.scrollbarThin != 0)
   }
   scroll.snapAxis = macosHasSnap ? (snapshotSnapPortRow(snapshot, id)?.axes ?? 0) : 0
-  if let paint: ExactScenePaint = snapshot.row(id, .paint) {
-    let r = CGFloat(paint.top_left_x)
-    scroll.applyRoundedClip(
-      radius: r,
-      border: NSEdgeInsets(
-        top: CGFloat(paint.top), left: CGFloat(paint.left),
-        bottom: CGFloat(paint.bottom), right: CGFloat(paint.right)))
-  } else {
-    scroll.applyRoundedClip(radius: 0, border: NSEdgeInsets())
-  }
+  let paint = snapshot.row(id, .paint) ?? ExactScenePaint()
+  scroll.fill = (paint.background_light, paint.background_dark)
+  scroll.applyRoundedClip(
+    radius: CGFloat(paint.top_left_x),
+    border: NSEdgeInsets(
+      top: CGFloat(paint.top), left: CGFloat(paint.left),
+      bottom: CGFloat(paint.bottom), right: CGFloat(paint.right)))
   // A content-derived name could visit every mounted row on each scroll.
   let label: ExactSceneLabel? = snapshot.row(id, .label)
   scroll.syncAccessibility(label: label == nil ? "" : snapshot.name(id), identifier: testId ?? "", hidden: axHidden)

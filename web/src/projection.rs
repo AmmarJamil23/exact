@@ -769,14 +769,9 @@ fn emit_checked(
     let range = ranges.range(site.0 as usize, app).map_err(unsupported)?;
     let needs = |e| unsupported(format!("Node {} needs {e}", site.0)).range(range.clone());
     if node.node_type == NodeType::Head {
-        for (id, _) in node.props.iter() {
-            if crate::head::field(id).is_none() {
-                return Err(unsupported(format!(
-                    "head property {} needs its document projection",
-                    id.name()
-                ))
-                .into());
-            }
+        for (id, value) in node.props.iter() {
+            crate::head::validate(id, value.as_str())
+                .map_err(|why| unsupported(why).range(range.clone()))?;
         }
         if !*live {
             for id in plan.node(site).bindings.iter() {

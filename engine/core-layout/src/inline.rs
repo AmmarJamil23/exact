@@ -4,36 +4,10 @@
 use super::*;
 use core::ops::Range;
 
-/// Session-local shared shaper forwarding `exact_layout::Shaper` to one `Rc<RefCell<_>>`.
-struct SharedShaper(Rc<RefCell<dyn Shaper>>);
-
-impl Shaper for SharedShaper {
-    fn shape(&mut self, req: &ShapeRequest<'_>) -> ShapedRun {
-        self.0.borrow_mut().shape(req)
-    }
-    fn metrics(&mut self, font: FontId) -> FontMetrics {
-        self.0.borrow_mut().metrics(font)
-    }
-    fn fallback(
-        &mut self,
-        text: &str,
-        style: &FontStyle,
-        lang: Lang,
-    ) -> Vec<(Range<usize>, FontId)> {
-        self.0.borrow_mut().fallback(text, style, lang)
-    }
-    fn word_boundaries(&mut self, text: &str, lang: Lang) -> Option<Segmentation> {
-        self.0.borrow_mut().word_boundaries(text, lang)
-    }
-    fn capabilities(&self) -> ShaperCapabilities {
-        self.0.borrow().capabilities()
-    }
-}
-
 /// Session-local slot populated once by [`attach_shaper`] before the first layout turn.
 pub(crate) type LateShaperSlot = Rc<RefCell<Option<Rc<RefCell<dyn Shaper>>>>>;
 
-/// Late-bound `Shaper` wrapper held by emit-selected `driver_*_tier2` factories.
+/// The layout job and its block frames use the same session shaper.
 struct LateShaper(LateShaperSlot);
 
 impl LateShaper {
@@ -111,13 +85,13 @@ fn tight_width_with_exact_text(
     prec: LayoutUnit,
 ) -> Option<i32> {
     let items = exact_text::items::Items::plain(text);
-    let styles = [style.clone()];
+    let styles = core::slice::from_ref(style);
     let settings = exact_text::lines::Settings {
         width: max_w,
         direction,
         ..Default::default()
     };
-    let prepared = exact_text::lines::Prepared::new(&items, &styles, settings, shaper).ok()?;
+    let prepared = exact_text::lines::Prepared::new(&items, styles, settings, shaper).ok()?;
     let tight = prepared
         .core
         .tight_width_exact(max_w, prec, Some(shaper))
@@ -151,13 +125,7 @@ pub(super) fn finish_tier2<const BUTTONS: bool>(mut reg: SolverRegistry) -> Box<
         let flex = reg.flex;
         let grid = reg.grid;
         reg = reg.with_configured_factory(move |q| {
-            let entry = {
-                let map = button_boxes.borrow();
-                (!map.is_empty())
-                    .then(|| map.get(&q.node).copied())
-                    .flatten()
-            };
-            if let Some((fits, inner)) = entry {
+            if let Some(&(fits, inner)) = button_boxes.borrow().get(&q.node) {
                 let node = q.node;
                 let slot = shaper.clone();
                 let frame =
@@ -217,7 +185,7 @@ pub fn attach_shaper_with_label_breaks(
     *slot.borrow_mut() = Some(shaper.clone());
     driver
         .job
-        .set_shaper(Some(Box::new(SharedShaper(shaper.clone()))));
+        .set_shaper(Some(Box::new(LateShaper(slot.clone()))));
     let mut inline = InlineState::new(shaper);
     inline.native_hyphens = native_hyphens;
     driver.inline = Some(Box::new(inline));
@@ -617,18 +585,19 @@ impl CoreLayoutDriver {
             return;
         }
         let base_ts = text_style(kind, style);
-        self.job.txn_set_text_style(key, base_ts.clone());
         self.job
             .txn_set_paragraph_limit(key, core::num::NonZeroU32::new(style.typography().clamp));
-        let Some(runs) = self.text_runs.get(&id) else {
-            return;
-        };
-        if let Some(children) = self.inline.as_ref().and_then(|i| i.run_children.get(&id)) {
+        if let Some((runs, children)) = self
+            .text_runs
+            .get(&id)
+            .zip(self.inline.as_ref().and_then(|i| i.run_children.get(&id)))
+        {
             for (&child, run) in children.iter().zip(runs.iter()) {
                 self.job
                     .txn_set_text_style(child, run_text_style(&base_ts, run));
             }
         }
+        self.job.txn_set_text_style(key, base_ts);
     }
 
     /// Synchronizes synthetic `Display::Inline` child nodes for multi-run Tier-2

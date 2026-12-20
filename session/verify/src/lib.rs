@@ -280,18 +280,22 @@ fn walked(
         },
     };
     let program = verification_program(app);
-    let sym_ctx = program.as_ref().map(|(file, _)| {
+    let sidecar_props = properties::read_sidecar(app)?;
+    let mut context = walk::Context::new(&router, &journal, &url_projection, plan);
+    if let Some((file, expanded)) = &program {
+        use contract_syntax::{PropertyForm, PropertyKind};
         let has_collection = plan.sources.iter().any(|s| {
             let n = plan.str(s.name);
             n.contains("collection") || n.contains("Collection")
         });
         let report = symmetry::analyze_file(file, !calls, has_collection);
         let id_slots = collect_id_slots(file);
-        walk::SymmetryContext { report, id_slots }
-    });
-    let mut context = walk::Context::new(&router, &journal, &url_projection, plan);
-    if let Some(sym) = sym_ctx {
-        context = context.with_symmetry(sym);
+        context.symmetry = Some(walk::SymmetryContext { report, id_slots });
+        context.after = properties::declarations(file, expanded, &sidecar_props)
+            .filter(|(_, p)| p.lines.iter().any(|line| matches!(line.form, PropertyForm::Expr(_))))
+            .map(|(_, p)| &p.kind)
+            .filter(|k| matches!(k, PropertyKind::After(_) | PropertyKind::Clock))
+            .collect();
     }
     let walk = match (calls, options.seed, options.built) {
         (_, _, Built::Host(build)) => {
@@ -324,7 +328,6 @@ fn walked(
     claims.push(facts::termination(termination, app, options.seed));
     let mut props: Vec<Claim<String>> =
         tests.iter().map(|t| authored::check(t, sessions, supplied && calls, &journal)).collect();
-    let sidecar_props = properties::read_sidecar(app)?;
     let engine = match options.built {
         Built::Development => "the session's own engine, with no host, at a 390 x 844 viewport, text measured monospace",
         Built::Host(_) => "a host's engine, built from the delivered plan with the links its registry selects, at a 390 x 844 viewport, text measured by the host's platform",

@@ -105,7 +105,8 @@ refuse lost matches by name, and the ordinary replay names new matches.
 - **Elements.** The [HTML rendering rules](https://html.spec.whatwg.org/multipage/rendering.html#non-replaced-elements)
   supply block display for `html body div p section article main header footer aside nav hgroup search figure figcaption form`,
   headings `h1` through `h6`, `pre`, `hr`, `fieldset` and `legend`,
-  inline display for `span a code img canvas svg video` and the unknown HTML elements `container item`,
+  inline display for `span a code img canvas svg video`, for `em` in the independent
+  scrollport labels below, and for the unknown HTML elements `container item`,
   a forced break for `br` in the inline contexts below,
   and no box for `head style script title meta link`.
   The body starts with 8 px margins, paragraphs with 1 em block margins, and figures
@@ -600,6 +601,28 @@ refuse lost matches by name, and the ordinary replay names new matches.
   or depend on later siblings. Appending the log can
   change which boxes match a rule such as `:last-child`. Important
   declarations on the edited property also exclude this replay.
+- **Flex sizes with overlay scrollbars.** The last script in the body may
+  look up one fixed-size inline-block probe by ID, read its
+  `offsetWidth - clientWidth` and iterate a single class in document order.
+  Require automatic overflow on both probe axes and a single ASCII letter
+  for the global loop counter. The loop assigns each
+  flex container an expected height or width. One empty marker on a div
+  selects height. A second determines whether to add the measured difference
+  to a nonnegative integer. For example, a 40.5 px probe with a 3 px right
+  border gives 44 − 41 = 3 px. An expectation starting at 26 px becomes
+  29 px only on the marked boxes. Preserve the script, markers and spaces
+  between boxes in both browser documents.
+
+  Require the body load handler's single check to select exactly the loop
+  targets by class. The two reads, writes and check share the 256-action
+  limit. Exclude other expectations, attribute selectors and selectors
+  that depend on later siblings. With an unstyled root and body, the
+  flex containers, probe and optional empty harness log are siblings.
+  Wrapping can move them without changing their sizes. Exclude floats,
+  out-of-flow or sticky boxes, generated content and text other than
+  collapsible spaces.
+  [CSSOM View §6](https://drafts.csswg.org/cssom-view/#extensions-to-the-element-interface) ·
+  [CSSOM View §7](https://drafts.csswg.org/cssom-view/#extensions-to-the-htmlelement-interface)
 - **Viewport sizes.** A viewport check may assign the selected element's expected width or
   height from `window.innerWidth` or `window.innerHeight` immediately before
   one final checker call. It may subtract one or two copies of a single
@@ -958,6 +981,41 @@ refuse lost matches by name, and the ordinary replay names new matches.
   mutations exclude this case. Both browser documents keep the text and
   whitespace and must fit the viewport.
   [CSS Overflow 3 §3.1](https://drafts.csswg.org/css-overflow-3/#overflow-properties)
+- **Resizing scrollport content.** A script can flush layout, set the height
+  of a child in an automatic scrollport by ID and check the horizontal offsets
+  of items in a body-level flex container. A preceding unstyled paragraph
+  may include unstyled `em` text. Its lines can move the row vertically
+  without changing the available width. Refuse an intrinsic body width,
+  which can depend on the paragraph. Require normal horizontal flow
+  with static boxes, no floats or generated content, and an unchanged set
+  of targets. Check these conditions again after the height edit. Keep the
+  emphasized text in both browser documents.
+
+  Preserve `visibility: hidden` and `visible` in the reading. Both keep
+  the box in layout. Refuse `collapse`, which can affect flex line sizing.
+  When a square inside a scrollport grows from 50 to 90 px, its flex item
+  can grow by 40 px. In a 320 px row, the item's automatic side margins
+  then fall from 135 to 115 px.
+  [CSS Display 3 §4](https://www.w3.org/TR/css-display-3/#visibility) ·
+  [CSS Flexbox §8.1](https://www.w3.org/TR/css-flexbox-1/#auto-margins)
+- **Grid scrollports.** A body-level block with positive pixel dimensions,
+  zero padding and automatic overflow can report its scroll height when
+  its only child is a grid. Require horizontal left-to-right flow, static
+  positioning on the block and only static or relatively positioned
+  blocks and grids in its contents. Read the reachable height of the
+  block from its published scroll geometry. A shifted descendant can
+  extend it through the grid unless the grid clips the overflow.
+  When only these scroll heights are checked, a sibling paragraph may
+  move the block without changing its scrolling area.
+
+  A grid with fixed pixel columns and gaps, row auto-placement and a
+  vertical scrollbar can contain a single anonymous text item. Its
+  min-content and max-content widths agree even if a word overflows
+  the first column. Require only width checks on these body-level grids
+  and no preferred ratio. Keep the text in both browser documents.
+  Neither case permits scripted edits.
+  [CSS Grid 2 §12.4](https://www.w3.org/TR/css-grid-2/#algo-init) ·
+  [CSS Overflow 3 §2.2](https://www.w3.org/TR/css-overflow-3/#scrollable)
 - **Float sizes after text.** A leading text block can move a group of floats
   down without changing the width available to them. The solver can leave
   that text unmeasured when every check reads a border-box size on a float
@@ -1001,7 +1059,7 @@ a nonnumeric attribute fails against a finite CSSOM observation.
 | 5 | `data-expected-client-width` | `assert_tolerance(node.clientWidth, expectedWidth, ...)` | Viewport width for the root, padding-box width for other boxes |
 | 6 | `data-expected-client-height` | `assert_tolerance(node.clientHeight, expectedHeight, ...)` | Viewport height for the root, padding-box height for other boxes |
 | 7 | `data-expected-scroll-width` | `assert_tolerance(node.scrollWidth, expectedWidth, ...)` | Rounded reachable scroll width under size containment, zero without a box |
-| 8 | `data-expected-scroll-height` | `assert_tolerance(node.scrollHeight, expectedHeight, ...)` | Rounded reachable scroll height under size containment, zero without a box |
+| 8 | `data-expected-scroll-height` | `assert_tolerance(node.scrollHeight, expectedHeight, ...)` | Rounded reachable scroll height under size containment or around a grid, zero without a box |
 | 9 | `data-expected-bounding-client-rect-width` | `assert_tolerance(node.getBoundingClientRect().width, expectedWidth, ...)` | Fractional border-box width |
 | 10 | `data-expected-bounding-client-rect-height` | `assert_tolerance(node.getBoundingClientRect().height, expectedHeight, ...)` | Fractional border-box height |
 | 11 | `data-total-x` | `var totalLeft = node.clientLeft + node.offsetLeft;` | Horizontal offset plus client-left border |
@@ -1100,9 +1158,12 @@ right-to-left, the check also covers the left edge.
 An inner scroll container clips its contents at the scrollport. Its border
 box and end margins still count toward viewport overflow. A live replay
 checks that downward overflow in an `overflow: auto` box leaves both client
-dimensions unchanged in the pinned browser. Only the size-contained
-scrollports above also admit horizontal automatic overflow. Negative
-automatic scroll origins remain unsupported.
+dimensions unchanged in the pinned browser. Admit horizontal automatic
+overflow on the size-contained scrollports above and on flex items with
+zero minimum sizes, automatic overflow on both axes and one child with
+positive pixel sizes. Require both item and child to be static, in-flow
+blocks in horizontal left-to-right flow. Negative automatic scroll
+origins remain unsupported.
 [CSS Overflow 3 §2.2](https://www.w3.org/TR/css-overflow-3/#scrollable) ·
 [§3.3](https://www.w3.org/TR/css-overflow-3/#overflow-propagation)
 

@@ -16,7 +16,38 @@ path = "src/main.rs"
 test = false
 bench = false
 
+[[bin]]
+name = "exact-files"
+path = "files/main.rs"
+required-features = ["files"]
+bench = false
+
+[[bin]]
+name = "exact-sheet"
+path = "sheet/main.rs"
+required-features = ["sheet"]
+bench = false
+
 [features]
+script = ["display/script-worker"]
+sheet = [
+    "script",
+    "directwrite",
+    "dep:contract",
+    "dep:exact-js-ts-build",
+    "windows/Win32_UI_WindowsAndMessaging",
+    "windows/Win32_Storage_FileSystem",
+]
+files = [
+    "directwrite",
+    "dep:contract",
+    "dep:exact-fs",
+    "dep:exact-grants",
+    "dep:getrandom",
+    "windows/Win32_UI_Shell",
+    "windows/Win32_UI_WindowsAndMessaging",
+    "windows/Win32_Storage_FileSystem",
+]
 directwrite = [
     "dep:windows-numerics",
     "windows/Win32_Graphics_DirectWrite",
@@ -27,11 +58,18 @@ warp = ["dep:windows"]
 quads = ["warp", "windows/Win32_Graphics_Direct3D_Fxc"]
 
 [dependencies]
+exact-fs = { path = "../../fs", optional = true }
+exact-grants = { path = "../../grants", optional = true }
+getrandom = { version = "0.4", optional = true }
 display = { package = "exact-linux", path = "../linux" }
 exact-plan = { path = "../../plan" }
 exact-scene = { path = "../../scene" }
 exact-core-link = { path = "../../engine/core-link" }
 exact-core-plan = { path = "../../engine/core-plan" }
+
+[build-dependencies]
+contract = { path = "../../contract/cli", optional = true }
+exact-js-ts-build = { path = "../../js/ts-build", optional = true }
 
 [target.'cfg(windows)'.build-dependencies]
 windows = { version = "0.62.2", optional = true, features = ["Win32_Graphics_Direct3D_Fxc"] }
@@ -60,7 +98,9 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+exact-js-ibex-compile = { path = "../../js/ibex-compile" }
 contract = { path = "../../contract/cli" }
+tempfile = "3"
 
 [target.'cfg(windows)'.dev-dependencies]
 exact-windows-editor = { path = "editor" }

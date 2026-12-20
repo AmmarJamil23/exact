@@ -58,6 +58,54 @@ fn capped_bodies_check_jump_targets_after_selecting_the_handlers() {
 }
 
 #[test]
+fn android_links_both_colours_of_a_grouped_button_with_bound_disabled() {
+    let plan = contract::compile(
+        r#"component App
+  state busy = false
+  state shown = true
+  action go:
+    busy = !busy
+  view:
+    column:
+      list(listStyle="inset-grouped"):
+        section:
+          button((busy ? "Saving…" : "Save"), press=go, disabled=busy)
+      if shown:
+        list(listStyle="inset-grouped"):
+          section:
+            button("Delete", press=go, destructive=true, disabled=(busy == true))
+"#,
+    )
+    .unwrap();
+    let colour = plan
+        .bindings
+        .iter()
+        .find(|b| {
+            b.kind == exact_plan::BindingKind::Style
+                && b.id == exact_kernel_style::StyleId::TextColor as u16
+        })
+        .unwrap();
+    for host in [AdmissionHost::AndroidCanvas, AdmissionHost::AndroidHybrid] {
+        let target = NativeTarget {
+            host,
+            scene_admission: None,
+        };
+        let (links, _) = emit_for(&plan, false, false, false, Some(target), false, false).unwrap();
+        for (name, role) in [
+            ("-exact-tertiary-label", "-exact-tertiary-label"),
+            ("-exact-grouped-action-color", "AccentColor"),
+            ("-exact-grouped-destructive-color", "-exact-system-red"),
+        ] {
+            let expected =
+                crate::parse_style(&plan, &colour, &exact_plan::Value::str(role)).unwrap();
+            let arm = format!("Some({name:?}) => Some({expected:?})");
+            assert!(links.contains(&arm), "{arm}");
+        }
+        assert!(!links.contains("parse_scalar_open"));
+    }
+}
+
+#[test]
 fn android_links_refuse_missing_canvas_effects() {
     for (style, reason) in [
         (r#"transition="translate -exact-spring()""#, "translate"),

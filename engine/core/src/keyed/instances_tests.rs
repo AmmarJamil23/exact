@@ -142,3 +142,30 @@ fn patches_share_the_local_address_and_preserve_other_sites() {
     assert!(next.made("/0:1:tab"));
     assert_eq!(live.sites.len(), 8);
 }
+
+#[test]
+fn patch_handles_partially_empty_target_tables() {
+    let ctx = Context::default();
+    let mut base = Instances::<u32>::default();
+    base.make("/0/panel".into());
+    let mut render = Instances::<u32>::default();
+    for i in 0..8u32 {
+        render.bind(format!("/0/row/{i}"), i, &ctx);
+    }
+    let next = base.staged(&[], &[], render.clone());
+    assert_eq!(next.sites.copied_from(&render.sites), 0);
+    assert!(next.made("/0/panel"));
+    assert_eq!(next.sites.len(), 8);
+    for i in 0..8u32 {
+        assert_eq!(next.site(&format!("/0/row/{i}")).map(|(v, _)| *v), Some(i));
+    }
+
+    let mut base2 = Instances::<u32>::default();
+    site(&mut base2, "/0/keep/0");
+    let mut render2 = Instances::<u32>::default();
+    render2.make("/0/fresh".into());
+    let next2 = base2.staged(&[], &[], render2.clone());
+    assert_eq!(next2.frames.copied_from(&render2.frames), 0);
+    assert!(next2.made("/0/fresh"));
+    assert_eq!(next2.sites.len(), 1);
+}

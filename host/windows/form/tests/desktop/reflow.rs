@@ -516,7 +516,7 @@ fn seeded_markdown_repaints_unchanged_text_after_a_fence_edit() -> Result<()> {
     let source = include_str!("../../letter.contract")
         .replace("textarea value", r#"textarea markup="markdown" value"#)
         .replace("A walk by the river?", r"``\n\n*future* ~~past~~ **now**");
-    run(&source, Trial::Markdown)
+    run(&source, Trial::Markdown(check_markdown))
 }
 
 #[cfg(feature = "markdown")]

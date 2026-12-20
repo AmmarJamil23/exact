@@ -311,6 +311,69 @@ fn pressed_background_accepts_transparent_and_opaque_colors() {
     assert_eq!(parse("not-a-color"), None);
 }
 
+/// A literal link flattens a role to its pair. A role the platform draws in the accent keeps
+/// that identity in its operand, and the same pair written as a literal does not.
+#[test]
+fn uikit_links_keep_the_accent_of_a_role_and_never_of_its_literal_pair() {
+    let emit = |paint: &str| {
+        let source = format!("component App:\n  view:\n    column:\n      dialog id=\"sheet\":\n        text \"Details\"\n      view width=80 height=40 {paint}\n");
+        let plan = contract::compile(&source).unwrap();
+        let mac = exact_core_link::emit_appkit(&plan, false, false, true, true).unwrap();
+        assert!(!mac.contains("PaintOp::accent_"), "{mac}");
+        exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap()
+    };
+    let border = r#"border-width=2 border-style="solid""#;
+    let pair = "[8978431, 9568255]";
+    let role = emit(&format!(
+        r#"background-color="AccentColor" {border} border-color="AccentColor""#
+    ));
+    assert!(
+        role.contains(&format!("PaintOp::accent_background({pair})")),
+        "{role}"
+    );
+    for side in 0..4 {
+        assert!(
+            role.contains(&format!("PaintOp::accent_border({side}, {pair})")),
+            "{role}"
+        );
+    }
+    let literal = emit(&format!(
+        r##"background-color="light-dark(#0088ff, #0091ff)" {border} border-color="light-dark(#0088ff, #0091ff)""##
+    ));
+    assert!(
+        literal.contains(&format!("PaintOp::background({pair})")),
+        "{literal}"
+    );
+    assert!(
+        literal.contains(&format!("PaintOp::border(0, {pair})")),
+        "{literal}"
+    );
+    assert!(!literal.contains("PaintOp::accent_"), "{literal}");
+    // A role outside the accent stays a plain pair on a literal link.
+    let canvas = emit(r#"background-color="Canvas""#);
+    assert!(canvas.contains("PaintOp::background("), "{canvas}");
+    assert!(!canvas.contains("PaintOp::accent_"), "{canvas}");
+    for (plan, expected) in [
+        (r#"background-color="AccentColor""#, true),
+        (
+            r#"border-left-color=(w > 20 ? "red" : "AccentColor")"#,
+            true,
+        ),
+        (r##"background-color="#0088ff""##, false),
+    ] {
+        let source =
+            format!("component App:\n  state w = 80\n  view:\n    column:\n      dialog id=\"sheet\":\n        text \"Details\"\n      view width=w height=40 {plan}\n");
+        let plan = contract::compile(&source).unwrap();
+        let links = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+        assert_eq!(links.contains("PaintOp::accent_"), expected, "{source}");
+        assert_eq!(
+            exact_core_link::plan_paints_accent(&plan),
+            expected,
+            "{source}"
+        );
+    }
+}
+
 #[test]
 fn only_open_colours_link_the_srgb_parser() {
     for (declaration, srgb) in [
@@ -328,7 +391,10 @@ fn only_open_colours_link_the_srgb_parser() {
     w = width
     ink = next
   view:
-    view width=w {declaration}
+    column:
+      dialog id="sheet":
+        text "Details"
+      view width=w {declaration}
 "##
         ))
         .unwrap();
@@ -337,6 +403,9 @@ fn only_open_colours_link_the_srgb_parser() {
             links.contains(&format!("parse_scalar_open_with::<{srgb}>")),
             "{declaration}"
         );
+        let ios = exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+        assert!(!ios.contains("PaintOp::accent_"), "{declaration}");
+        assert!(!exact_core_link::plan_paints_accent(&plan), "{declaration}");
     }
 }
 

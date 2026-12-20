@@ -422,24 +422,26 @@ fn seeded_discovery_cannot_overwrite_a_concurrent_selection() {
     assert_eq!(other.select_launch().unwrap(), ActiveRelease::Staged(id));
 }
 
+fn published_roots(f: &Fixture, third_expiry: u64) -> [Vec<u8>; 3] {
+    let mut root = f.root.clone();
+    [NOW + 100, third_expiry, NOW + 100].map(|expires_at| {
+        root.version += 1;
+        root.expires_at = expires_at;
+        f.sign(&exact_trust::serialize_root(&root))
+    })
+}
+
 #[test]
 fn seeded_discovery_resumes_only_a_verified_published_prefix() {
     let f = Fixture::new();
-    let mut root = f.root.clone();
-    let mut successor = || {
-        root.version += 1;
-        f.sign(&exact_trust::serialize_root(&root))
-    };
-    let second = successor();
-    let third = successor();
-    let fourth = successor();
-    let chain = [second.as_slice(), third.as_slice(), fourth.as_slice()];
+    let roots = published_roots(&f, NOW + 100);
+    let chain = roots.each_ref().map(Vec::as_slice);
     let signed = f.signed(1, &f.manifest(&[("plan", b"next")]));
     let mut store = f.open();
     let mut original = signed.input();
     original.root_chain = &chain[..2];
     let staged = store.stage_published_update(original, SCHEMA).unwrap();
-    let damaged = [&b"wrong"[..], third.as_slice(), fourth.as_slice()];
+    let damaged = [&b"wrong"[..], chain[1], chain[2]];
     let mut wrong = signed.input();
     wrong.root_chain = &damaged;
     assert!(matches!(
@@ -455,4 +457,36 @@ fn seeded_discovery_resumes_only_a_verified_published_prefix() {
         store.stage_update(strict, SCHEMA),
         Err(Error::Trust(TrustError::VersionJump { .. }))
     ));
+}
+
+#[test]
+fn a_published_chain_renews_an_accepted_root_that_has_expired() {
+    let f = Fixture::new();
+    let roots = published_roots(&f, NOW + 1);
+    let chain = roots.each_ref().map(Vec::as_slice);
+    let mut store = f.open();
+    let signed = f.signed(1, &f.manifest(&[("plan", b"first")]));
+    let mut current = signed.input();
+    current.root_chain = &chain[..2];
+    store.stage_published_update(current, SCHEMA).unwrap();
+    let accepted = f.trust();
+
+    let signed = f.signed(2, &f.manifest(&[("plan", b"second")]));
+    let mut expired = signed.input();
+    expired.now = Some(NOW + 1);
+    expired.root_chain = &chain[..2];
+    assert!(matches!(
+        store.stage_published_update(expired, SCHEMA),
+        Err(Error::Trust(TrustError::RootExpired { version: 3, .. }))
+    ));
+    assert_eq!(f.trust(), accepted);
+
+    let mut renewed = signed.input();
+    renewed.now = Some(NOW + 1);
+    renewed.root_chain = &chain;
+    let id = store
+        .stage_published_update(renewed, SCHEMA)
+        .expect("an expired accepted root must still verify its successor");
+    assert_eq!(id.sequence, 2);
+    assert_eq!(store.stored_trust().unwrap().unwrap().root_bytes, chain[2]);
 }

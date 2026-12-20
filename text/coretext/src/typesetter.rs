@@ -3,7 +3,7 @@
 //! told is done around it or refused by name (the table of §5.7).
 use crate::{
     ffi::*,
-    shaper::{attributed, monotone, pens},
+    shaper::{attributed, for_each_run_pens, monotone},
     FastHashMap, Fonts,
 };
 use exact_layout::{
@@ -589,19 +589,23 @@ impl Paragraph {
         let shift = origin - lead + if rtl { before } else { 0. };
         let baseline = unit(baseline, Rounding::Trunc);
         let shown = soft.map(|cell| flow.byte(cell));
-        let mut glyphs = vec![];
+        let total_glyphs: usize = runs.iter().map(|r| r.advances.len()).sum();
+        let mut glyphs = Vec::with_capacity(total_glyphs);
         // Each glyph's place on the line before the hyphen is set, its
         // advance, and whether its run is right to left.
-        let mut placed = vec![];
+        let mut placed = Vec::with_capacity(total_glyphs);
         // Where each glyphless cell stands, by its flow byte: its pen and
         // its advance.
         let mut glyphless = vec![];
-        for (run, pens) in runs.iter().zip(pens(&runs)) {
+        let mut clusters = Vec::new();
+        for_each_run_pens(&runs, |run, mut pen, lead| {
             let font = self.fonts.borrow_mut().intern(&run.font);
             // The record's clusters run one way, as the shaper's do.
-            let mut clusters: Vec<_> = run.indices.iter().map(|i| utf16.byte(*i) as u32).collect();
+            clusters.clear();
+            clusters.extend(run.indices.iter().map(|i| utf16.byte(*i) as u32));
             monotone(&mut clusters, run.rtl, |cluster| cluster);
-            for (i, &(pen, advance)) in pens.iter().enumerate() {
+            for (i, advance) in run.advances.iter().enumerate() {
+                let advance = advance.width + if i == 0 { lead } else { 0. };
                 let own = utf16.byte(run.indices[i]);
                 let cell = flow.cells[flow.index(own)];
                 let drawn = cell.is_text() && !hidden(cell.ch());
@@ -627,8 +631,9 @@ impl Paragraph {
                         baseline,
                     });
                 }
+                pen += advance;
             }
-        }
+        });
         // A glyph's source is its cluster's: from its own start to the next
         // cluster's on the line, through the flow's map back to the source.
         // A tab, a forced break and a directional mark are items of their
@@ -640,11 +645,9 @@ impl Paragraph {
             .filter(|cell| cell.is_glyphless_interval())
             .map(|c| c.byte());
         let bounds = bounds.chain(shown);
-        let starts = glyphs
-            .iter()
-            .map(|g| g.glyph.cluster as usize)
-            .chain(bounds);
-        let mut starts: Vec<_> = starts.collect();
+        let mut starts = Vec::with_capacity(glyphs.len() + usize::from(shown.is_some()));
+        starts.extend(glyphs.iter().map(|g| g.glyph.cluster as usize));
+        starts.extend(bounds);
         starts.sort_unstable();
         starts.dedup();
         for glyph in &mut glyphs {
