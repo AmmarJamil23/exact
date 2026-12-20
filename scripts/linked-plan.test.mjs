@@ -968,36 +968,33 @@ test('replacing a watched file with an old directory invalidates freshness', asy
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });
 
-test('Windows watches trace a shared parent once per launch and pick up source and output retargets', async () => {
+test('Windows watches trace each shared directory once per launch and pick up source and output retargets', async () => {
   const {bakeSourceInputs, pendingSourceInputs} = await import('./cargo-dep-info.mjs');
   const dir = realpathSync(mkdtempSync(resolve(tmpdir(), 'source-output-alias-')));
   try {
-    const app = {dir, manifest:{}}, output = resolve(dir, 'output');
+    const output = resolve(dir, 'output'), hashes = new Map();
     const first = resolve(dir, 'first'), second = resolve(dir, 'second');
-    const sources = root => ['entry.contract', 'other.ts'].map(name => resolve(root, name));
-    const paths = [first, second].map(root => {
-      mkdirSync(root);
-      for (const file of sources(root)) writeFileSync(file, 'source');
-      return sources(root)[0];
-    });
-    const linkOutput = target => symlinkSync(target, output, process.platform === 'win32' ? 'junction' : 'dir');
-    // Identical bytes on both sides. Only the parent link changes.
-    const siblings = sources(output), hashes = new Map();
-    linkOutput(second);
-    const shared = bakeSourceInputs({dir:first, manifest:{}}, siblings, []);
-    {
-      using reads = spyOn(fs, 'readlinkSync'), stats = spyOn(fs, 'statSync');
-      expect(pendingSourceInputs(shared, hashes)).toEqual([]);
-      expect(stats.mock.calls.some(([path]) => siblings.includes(path))).toBe(false);
-      expect(reads.mock.calls.filter(([path]) => path === output)).toHaveLength(1);
+    // Identical bytes on both sides. Only the junction changes.
+    const files = ['entry.contract', 'other.ts', 'sub/third.ts'];
+    for (const root of [first, second]) {
+      mkdirSync(resolve(root, 'sub'), {recursive:true});
+      for (const name of files) writeFileSync(resolve(root, name), 'source');
     }
+    const paths = [first, second].map(root => resolve(root, files[0]));
+    const linkOutput = target => symlinkSync(target, output, process.platform === 'win32' ? 'junction' : 'dir');
+    const watched = files.map(name => resolve(output, name));
+    linkOutput(second);
+    const shared = bakeSourceInputs({dir:first, manifest:{}}, watched, []);
+    using reads = spyOn(fs, 'readlinkSync'), stats = spyOn(fs, 'statSync');
+    expect(pendingSourceInputs(shared, hashes)).toEqual([]);
+    expect(stats.mock.calls.some(([path]) => watched.includes(path))).toBe(false);
+    expect(reads.mock.calls.filter(([path]) => path === output)).toHaveLength(1);
     rmSync(output); linkOutput(first);
-    expect(pendingSourceInputs(shared, hashes)).toEqual(siblings);
+    expect(pendingSourceInputs(shared, hashes)).toEqual(watched);
 
-    const directory = bakeSourceInputs({dir:first, manifest:{}}, [output + '/'], []);
-    expect(pendingSourceInputs(directory, hashes)).toEqual([]);
+    expect(pendingSourceInputs(bakeSourceInputs({dir:first, manifest:{}}, [output + '/'], []), hashes)).toEqual([]);
 
-    const record = bakeSourceInputs(app, paths, [output]);
+    const record = bakeSourceInputs({dir, manifest:{}}, paths, [output]);
     expect(pendingSourceInputs(record)).toEqual([]);
     writeFileSync(paths[0], 'ignored output');
     expect(pendingSourceInputs(record)).toEqual([]);
