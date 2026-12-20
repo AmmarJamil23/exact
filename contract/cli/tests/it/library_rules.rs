@@ -704,7 +704,7 @@ fn a_library_button_is_named_and_says_the_state_its_look_shows() {
         ),
         (
             "hidden-text",
-            "      button press=go\n        text \"Go\" aria-hidden=true\n",
+            "      button press=go\n        text \"Go\" aria-hidden=true\n        text \"Go\" aria-hidden=\"true\"\n",
             "without a name",
         ),
         (
@@ -739,7 +739,7 @@ fn a_library_button_is_named_and_says_the_state_its_look_shows() {
         ),
         (
             "hidden-text-says",
-            "      button press=go opacity=(selected ? 1 : 0.5)\n        text \"Home\"\n        text (selected ? \"On\" : \"Off\") aria-hidden=true\n",
+            "      button press=go opacity=(selected ? 1 : 0.5)\n        text \"Home\"\n        text (selected ? \"On\" : \"Off\") aria-hidden=true\n        text (selected ? \"Yes\" : \"No\") display=\"none\"\n",
             "doesn't say aloud",
         ),
         (

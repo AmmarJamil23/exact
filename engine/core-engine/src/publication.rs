@@ -1124,7 +1124,11 @@ impl<const SELECT: u32> Sites<SELECT> {
                 computed_style.as_deref(),
             )?;
         }
-        let fields = crate::carried::display_fields(row, kind).map_err(fault)?;
+        #[cfg(not(exact_native))]
+        let implicit_role = (cfg!(exact_engine_development) && row.properties.has_href())
+            .then_some(exact_scene::Role::Link as u32);
+        let mut fields = crate::carried::display_fields(row, kind).map_err(fault)?;
+        fields.role = fields.role.or(implicit_role);
         #[cfg(exact_canvas_images)]
         if kind == Kind::Image {
             let resolve = if self.portable_symbols {
@@ -1222,12 +1226,6 @@ impl<const SELECT: u32> Sites<SELECT> {
                 |id| self.site(core, id).map(|(_, s)| s),
             )?;
         }
-        #[cfg(exact_native)]
-        let fields = {
-            let mut fields = fields;
-            fields.role = fields.role.or(implicit_role);
-            fields
-        };
         let role = fields.authored_role(
             kind.role() as u32,
             kind.decorative_when_unnamed(),
