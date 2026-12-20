@@ -338,12 +338,17 @@ fn hybrid_verify_app_json_normalizes_hyphens_and_respects_package_override() {
     assert_eq!(exp.world.as_ref().unwrap().spec.stem, "plant-life");
     assert_eq!(exp.min_sdk, 33);
 
+    for id in ["org..app", "org.3app", "org.-app", "org.app.", "org.app "] {
+        let app = serde_json::json!({"app":{"id":id,"name":"Sample"}});
+        assert!(resolve(&app, None).is_err(), "{id:?}");
+    }
+
     manifest["host"]["android"]["applicationId"] = "org.example.play_app".into();
     let store = resolve(&manifest, None).unwrap();
     assert_eq!(store.package, "org.example.play_app");
     assert_eq!(store.world, exp.world);
 
-    // Explicit --package overrides package only, preserving app.json world detection.
+    assert!(resolve(&manifest, Some("org..app".into())).is_err());
     let exp_override = resolve(&manifest, Some("com.custom.plant-demo".into())).unwrap();
     assert_eq!(exp_override.package, "com.custom.plant_demo");
     assert_eq!(exp_override.world, exp.world);

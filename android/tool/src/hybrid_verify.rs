@@ -218,16 +218,10 @@ impl HybridTools for LiveTools<'_> {
 
 /// Normalize a Contract `app.id` into an Android package name (matching `android/hybrid/build.sh`).
 pub(crate) fn normalize_package(raw: &str) -> Result<String> {
-    let folded = raw.trim().replace('-', "_");
-    if folded.is_empty()
-        || !folded.contains('.')
-        || !folded
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_')
-    {
-        return Err(format!("invalid Android package identifier {raw:?}"));
-    }
-    Ok(folded)
+    let folded = raw.replace('-', "_");
+    valid_package(&folded).then_some(folded).ok_or_else(|| {
+        format!("invalid Android package identifier {raw:?}. Use a name like org.example.app")
+    })
 }
 
 fn valid_package(id: &str) -> bool {
