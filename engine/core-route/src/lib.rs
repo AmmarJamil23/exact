@@ -754,59 +754,40 @@ impl Routes {
             return None;
         };
         let tab = tab.as_str()?;
-        tabs.iter().find_map(|held| {
-            let [name, Value::List(stack)] = fields(held)? else {
-                return None;
-            };
-            (name.as_str()? == tab).then_some(stack.as_slice())
+        tabs.iter().find_map(|held| match fields(held)? {
+            [name, Value::List(stack)] if name.as_str()? == tab => Some(stack.as_slice()),
+            _ => None,
         })
     }
     /// Read the selected visit without cloning the router on every drag update.
     pub fn top_visit(&self, value: &Value) -> Option<u64> {
-        fields(Self::current_stack(value)?.last()?)?
-            .first()
-            .and_then(integer)
+        visit_id(Self::current_stack(value)?.last()?)
     }
 
     /// A restored stack outside the declared tabs can be covered by another stack.
     pub fn uncovered_top(&self, value: &Value) -> Option<u64> {
-        let [_, Value::List(tabs), _] = fields(value)? else {
-            return None;
-        };
-        if tabs.len() != 1 {
-            self.selected(value, || {})?;
+        match fields(value)? {
+            [_, Value::List(tabs), _] if tabs.len() == 1 => self.top_visit(value),
+            _ => visit_id(self.selected(value, || {})?.stack.last()?),
         }
-        self.top_visit(value)
     }
 
     /// Borrowed visit id at the top of the selected stack when its depth exceeds 1,
     /// matching `exact_route::back()` without cloning the router value.
     pub fn back_top_visit(&self, value: &Value) -> Option<u64> {
-        let stack = Self::current_stack(value)?;
-        (stack.len() > 1).then(|| fields(stack.last()?)?.first().and_then(integer))?
+        visit_id(Self::current_stack(value)?.get(1..)?.last()?)
     }
     /// Borrowed visit ids removed by `CoreEngine::back` on the selected stack, matching
     /// `exact_route::back` (top entry when depth > 1) or `exact_route::dismiss_group`
     /// when `dismiss_root` names a live inspector's detail root above the tab root.
     pub fn back_popped_visits(&self, value: &Value, dismiss_root: Option<u64>) -> Vec<u64> {
-        let Some(stack) = Self::current_stack(value) else {
-            return Vec::new();
+        let stack = Self::current_stack(value).unwrap_or_default();
+        let start = match dismiss_root {
+            Some(root) => stack.iter().rposition(|e| visit_id(e) == Some(root)),
+            None => stack.len().checked_sub(1),
         };
-        let visit_of = |e: &Value| fields(e)?.first().and_then(integer);
-        let start = if let Some(root) = dismiss_root {
-            let Some(pos) = stack.iter().rposition(|e| visit_of(e) == Some(root)) else {
-                return Vec::new();
-            };
-            if pos == 0 {
-                return Vec::new();
-            }
-            pos
-        } else if stack.len() > 1 {
-            stack.len() - 1
-        } else {
-            return Vec::new();
-        };
-        stack[start..].iter().filter_map(visit_of).collect()
+        let start = start.filter(|&i| i > 0).unwrap_or(stack.len());
+        stack[start..].iter().filter_map(visit_id).collect()
     }
     /// The spelling `spell` gives a router value's reading, `None` for a value that reads
     /// as no router. `spell` is a function of the router alone, so the value last read
@@ -891,6 +872,10 @@ fn is_fast_path(path: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~'))
 }
+fn visit_id(entry: &Value) -> Option<u64> {
+    integer(fields(entry)?.first()?)
+}
+
 fn fields(value: &Value) -> Option<&[Value]> {
     match value {
         Value::Record(v) => Some(v),

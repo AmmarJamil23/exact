@@ -154,6 +154,18 @@ fn routes_spelled_and_router_cache_match_fresh_reads_and_reject_malformed_values
     assert_eq!(routes.router(&val), Some(r.clone()));
     assert_eq!(routes.router(&val), fresh.router(&val));
 
+    let visit = top(&r).unwrap().id;
+    assert_eq!(routes.uncovered_top(&val), Some(visit));
+    assert_eq!(routes.back_top_visit(&val), Some(visit));
+    assert_eq!(routes.back_popped_visits(&val, None), [visit]);
+    let mut restored = r.clone();
+    let tab = restored.tabs.iter_mut().find(|t| t.name == r.tab).unwrap();
+    restored.tab = "archived".into();
+    tab.name = restored.tab.clone();
+    assert_eq!(routes.uncovered_top(&routes.value(&restored)), None);
+    restored.tabs.retain(|t| t.name == restored.tab);
+    assert_eq!(routes.uncovered_top(&routes.value(&restored)), Some(visit));
+
     // Verify `spelled` hits cache without re-invoking closure after first call.
     let mut calls = 0usize;
     let first = routes.spelled(&val, |router| {
