@@ -451,6 +451,26 @@ fn grouped_reorder_requires_one_keyed_section_and_a_matching_grip() {
 }
 
 #[test]
+fn grouped_reorder_refuses_a_list_inside_a_repeated_component() {
+    let component = GROUPED.replacen("component App:", "component Choices:", 1);
+    let source = format!(
+        "component App:\n  view:\n    column:\n      for i in [1, 2] key=i:\n        Choices()\n{component}"
+    );
+    let Err(errors) = compile(&source, false) else {
+        panic!("repeated list admitted");
+    };
+    let error = &errors[0];
+    assert_eq!(error.id, "lower-reorder-collection");
+    assert!(error.message.contains("outside"), "{error:?}");
+    assert!(source
+        .lines()
+        .nth(error.span.line as usize - 1)
+        .unwrap()
+        .contains("reorderdrop"));
+    compile(&source.replace(" reorderdrop=drop", ""), false).unwrap();
+}
+
+#[test]
 fn grouped_reorder_refuses_unreachable_or_ambiguous_grips_at_the_declaration() {
     let source = GROUPED.replace(
         "  view:",

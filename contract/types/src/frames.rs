@@ -7,6 +7,13 @@
 use crate::{Ref, Scope, Shapes, Ty};
 
 impl Scope {
+    /// Whether an enclosing `for` repeats this declaration.
+    pub fn in_each(&self) -> bool {
+        self.frames
+            .iter()
+            .any(|frame| frame.region && matches!(frame.names.first(), Some((_, Ref::Item(_), _))))
+    }
+
     /// A `for`'s frame over a list typed `list`: its item the `t` of `[t]`,
     /// not known for any other type, and its position when named. Lowering
     /// and the design server's write check push it alike.

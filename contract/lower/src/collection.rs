@@ -582,6 +582,13 @@ impl Lowerer<'_> {
             let each = if virtualized {
                 children.first()
             } else if grouped {
+                if scope.in_each() {
+                    return err(
+                        "lower-reorder-collection",
+                        "Move the grouped list with `reorderdrop` outside the enclosing `for`. Repeat only the rows in one section.",
+                        drop.span,
+                    );
+                }
                 let Some(each) = reorder_section(attrs, children) else {
                     return err("lower-reorder-collection", "Give the grouped list a literal `id`. Use one section with one string-keyed `for` whose `row` contains a single direct `box` with `reorderFor` naming the list. Keep the other sections fixed and do not nest sections. To disable reordering, remove `reorderdrop` and `reorderFor`.", drop.span);
                 };
