@@ -453,33 +453,39 @@ fn validate(schema: &Schema) {
 #[path = "src/code_links.rs"]
 mod code_links;
 
-fn flat_code() -> bool {
+fn select_readers() {
     println!("cargo:rerun-if-env-changed=EXACT_ORIGIN_CODE");
     println!("cargo:rerun-if-env-changed=EXACT_CORE_LINKS");
     println!("cargo:rerun-if-changed=src/code_links.rs");
-    if let Ok(storage) = std::env::var("EXACT_ORIGIN_CODE") {
-        return match storage.as_str() {
+    let flat = if let Ok(mode) = std::env::var("EXACT_ORIGIN_CODE") {
+        let storage = mode.strip_suffix(code_links::DEFAULT_FIELDS_SUFFIX);
+        if storage.is_none() {
+            println!("cargo:rustc-cfg=exact_base_collection_tables");
+        }
+        match storage.unwrap_or(&mode) {
             "flat" => true,
             "paged" => false,
             _ => panic!("regenerate the origin archive with flat or paged code"),
-        };
-    }
-    let Some(path) = std::env::var_os("EXACT_CORE_LINKS") else {
-        return false;
+        }
+    } else if let Some(path) = std::env::var_os("EXACT_CORE_LINKS") {
+        let path = Path::new(&path);
+        println!("cargo:rerun-if-changed={}", path.display());
+        let links = std::fs::read_to_string(path).expect("read the generated core links");
+        links.starts_with(code_links::header(false))
+    } else {
+        return;
     };
-    let path = Path::new(&path);
-    println!("cargo:rerun-if-changed={}", path.display());
-    let links = std::fs::read_to_string(path).expect("read the generated core links");
-    links.starts_with(code_links::header(false))
+    if flat {
+        println!("cargo:rustc-cfg=exact_flat_code");
+    }
 }
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(exact_literal_timers)");
     println!("cargo:rustc-check-cfg=cfg(exact_flat_code)");
     println!("cargo:rustc-check-cfg=cfg(exact_text_root)");
-    if flat_code() {
-        println!("cargo:rustc-cfg=exact_flat_code");
-    }
+    println!("cargo:rustc-check-cfg=cfg(exact_base_collection_tables)");
+    select_readers();
     println!("cargo:rerun-if-changed={SCHEMA_PATH}");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=build/codec.rs");

@@ -213,7 +213,7 @@ pub fn target_archive(plan: &CoreArchivePlan) -> Result<PathBuf> {
 pub(super) fn build_archive(
     target: &str,
     unit: &str,
-    account: Option<(&str, bool)>,
+    account: Option<(&str, crate::selection::OriginArchive)>,
     development: bool,
 ) -> Result<PathBuf> {
     let root = root();
@@ -242,8 +242,8 @@ pub(super) fn build_archive(
     push_rustflags(&mut args, &flags);
     args.push("--message-format=json".into());
     let mut cargo = catalogue::device_cargo(&root, &target_dir, &mut args)?;
-    if let Some((_, paged)) = account {
-        origin_product::select_code(&mut cargo, paged);
+    if let Some((_, selected)) = account {
+        origin_product::select_readers(&mut cargo, selected);
     }
     let output = catalogue::run_recipe_command(&root, cargo, "cargo", &args)
         .map_err(|e| format!("{package} build failed for {target}: {e}"))?;
