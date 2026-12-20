@@ -1,0 +1,23 @@
+component App:
+  state last = ""
+  state count = 0
+  action choose(name: string):
+    last = name
+    count = count + 1
+  view:
+    column padding-top=24 gap=28 align-items="center" width="100%" height="100%" box-sizing="border-box" background-color="-exact-background":
+      text (count == 0 ? "No taps yet" : `${last} · ${count}`) font-size=24 testId="receipt"
+      row gap=16 align-items="flex-start":
+        column gap=8 width=148 align-items="center":
+          button press=choose("Save") testId="save" buttonStyle="prominent-glass" -exact-control-size="large" width=148:
+            image "symbol:star-fill"
+            text "Save"
+          button press=choose("Back") testId="back" buttonStyle="plain" -exact-control-size="regular" width=148:
+            text "Back"
+          button press=choose("Favorite") testId="favorite" aria-label="Favorite" buttonStyle="glass" -exact-control-size="small" width=89.5:
+            image "symbol:star-fill"
+        column gap=8 width=148 align-items="center":
+          button press=choose("Add a little") testId="add" buttonStyle="prominent-clear-glass" -exact-control-size="large" width=148:
+            text "Add a little"
+          button press=choose("Save العربية") testId="mixed" buttonStyle="clear-glass" -exact-control-size="large" width=148:
+            text "Save العربية"

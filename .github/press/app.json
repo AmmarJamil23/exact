@@ -1,0 +1,29 @@
+{
+  "name": "Buttons",
+  "short_name": "Buttons",
+  "id": "org.example.buttons",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#ffffff",
+  "background_color": "#ffffff",
+  "app": {
+    "id": "org.example.buttons",
+    "name": "Buttons"
+  },
+  "host": {
+    "ios": {
+      "minimumOS": "26.0",
+      "deviceFamily": [
+        "iphone",
+        "ipad"
+      ]
+    }
+  },
+  "deploy": {
+    "store": {
+      "macos": "0",
+      "ios": "0"
+    }
+  },
+  "orientation": "portrait"
+}
