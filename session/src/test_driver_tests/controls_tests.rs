@@ -470,9 +470,7 @@ component App:
 
 #[test]
 fn authored_paste_appends_plain_text_and_identifies_the_edit() {
-    let dir = Dir::fresh().unwrap();
-    std::fs::write(
-        dir.0.join("app.contract"),
+    let out = run_inline(
         r#"component App:
   state query = ""
   state draft = "🫖 "
@@ -506,9 +504,7 @@ test "type the same URL":
   expect state draft == "https://example.com"
   expect state source == "insertText"
 "#,
-    )
-    .unwrap();
-    let out = exact_test(&dir.0, "app.contract");
+    );
     assert_eq!(out.text, "3 tests, 0 failed", "{:?}", out.findings);
     assert_eq!(
         out.result["tests"][0]["inputs"],

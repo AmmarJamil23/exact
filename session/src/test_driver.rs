@@ -294,6 +294,11 @@ impl Case {
             })?;
             if !decoded.conforms(plan, row.ty) {
                 let why = exact_plan::mismatch(plan, &decoded, row.ty);
+                let elem = plan.type_(row.ty).elem.unwrap_or(row.ty);
+                if let Some(field) = plan.type_(elem).fields.iter().next() {
+                    let example = plan.str(plan.field(field).name);
+                    return Err(format!("{at}: {why}. One member is {example:?}"));
+                }
                 return Err(format!("{at}: {why}"));
             }
             let text = persisted_text(&decoded)

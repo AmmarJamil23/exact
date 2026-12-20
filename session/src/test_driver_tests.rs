@@ -641,6 +641,12 @@ fn exact_test(cwd: &Path, file: &str) -> exact_op::Outcome {
     crate::cli::authored_test(&request(cwd, file))
 }
 
+fn run_inline(source: &str) -> exact_op::Outcome {
+    let dir = Dir::fresh().unwrap();
+    std::fs::write(dir.0.join("app.contract"), source).unwrap();
+    exact_test(&dir.0, "app.contract")
+}
+
 fn card_app(card: &str) -> Dir {
     let dir = Dir::fresh().unwrap();
     std::fs::write(dir.0.join("app.contract"), BESIDE).unwrap();

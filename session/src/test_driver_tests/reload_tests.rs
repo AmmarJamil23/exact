@@ -1,11 +1,5 @@
 use super::*;
 
-fn run_inline(source: &str) -> exact_op::Outcome {
-    let dir = Dir::fresh().unwrap();
-    std::fs::write(dir.0.join("app.contract"), source).unwrap();
-    exact_test(&dir.0, "app.contract")
-}
-
 #[test]
 fn seeded_stored_settings_precede_initializers_and_reload_keeps_edits() {
     let limit = exact_plan_observe::PERSIST_LIMIT;
@@ -21,6 +15,7 @@ fn seeded_stored_settings_precede_initializers_and_reload_keeps_edits() {
         ("draft false", "string"),
         ("tags [true]", "list of string"),
         (r#"values ["Tea"]"#, "list of number"),
+        (r#"units ["cups","oz"]"#, r#""grams""#),
         ("owner false", "string or null"),
         (r#"tags ["a","b"]"#, "maximum 1"),
         (&format!(r#"draft ["{lines}"]"#), "string"),
@@ -29,7 +24,9 @@ fn seeded_stored_settings_precede_initializers_and_reload_keeps_edits() {
         (&format!("values [{numbers}]"), &bound),
     ];
     let mut source = format!(
-        r#"component App:
+        r#"enum Unit = *"grams" | "cups"
+component App:
+  state units: Unit[] = [] persist
   state draft = "" persist
   state tags: string[1] = [] persist
   state values: number[] = [] persist
@@ -47,10 +44,12 @@ fn seeded_stored_settings_precede_initializers_and_reload_keeps_edits() {
 test "previous account":
   stored draft "old note"
   stored tags ["work"]
+  stored units ["cups"]
   stored values [{compact}]
   expect state total == 65536
   expect state initial == "old note"
   expect state tags == ["work"]
+  expect state units == ["cups"]
 test "restore before initialization":
   stored draft "unfinished"
   expect state initial == "unfinished"
@@ -78,7 +77,7 @@ test "at the limit":
         source.push_str(&format!("test \"case {i}\":\n  stored {fixture}\n"));
     }
     let out = run_inline(&source);
-    assert_eq!(out.text, "15 tests, 0 failed, 11 unknown");
+    assert_eq!(out.text, "16 tests, 0 failed, 12 unknown");
     for (i, (_, reason)) in cases.iter().enumerate() {
         let row = &out.result["tests"][i + 4];
         let why = row["unknown"].as_str().unwrap();

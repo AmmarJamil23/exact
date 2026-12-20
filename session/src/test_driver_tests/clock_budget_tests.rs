@@ -81,9 +81,7 @@ test "unanswered"
 
 #[test]
 fn clock_settle_runs_after_one_and_leaves_later_timers_pending() {
-    let dir = Dir::fresh().unwrap();
-    std::fs::write(
-        dir.0.join("app.contract"),
+    let out = run_inline(
         r#"component App:
   state seen = 0
   task check mount:
@@ -108,9 +106,7 @@ test "advance only to deadlines within one millisecond"
   expect state seen == 2
   clock settle
 "#,
-    )
-    .unwrap();
-    let out = exact_test(&dir.0, "app.contract");
+    );
     assert_eq!(out.text, "1 tests, 0 failed", "{:?}", out.findings);
     assert_eq!(
         out.result["tests"][0]["inputs"],
@@ -120,9 +116,7 @@ test "advance only to deadlines within one millisecond"
 
 #[test]
 fn clock_settle_reports_only_work_left_after_sixteen_rounds() {
-    let dir = Dir::fresh().unwrap();
-    std::fs::write(
-        dir.0.join("app.contract"),
+    let out = run_inline(
         r#"component App:
   state fires = 0
   task pulse when fires < 17:
@@ -139,9 +133,7 @@ test "sixteen remaining"
 test "seventeen remaining"
   clock settle
 "#,
-    )
-    .unwrap();
-    let out = exact_test(&dir.0, "app.contract");
+    );
     let ran = failures(&out);
     assert_eq!(ran.len(), 2, "{out:?}");
     assert!(ran[0].1.is_empty(), "{ran:?}");
