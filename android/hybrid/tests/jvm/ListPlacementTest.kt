@@ -62,6 +62,21 @@ object ListPlacementTest {
 
     @JvmStatic
     fun main(args: Array<String>) {
+        with(SceneState()) {
+            fun child(id: Int, top: Float) = SceneNode(id).also {
+                it.parentId = id - 1
+                it.y = top
+                nodes[id] = it
+            }
+            val list = child(1, 32f)
+            list.flags = FLAG_SCROLLS
+            list.scrollY = 35f
+            child(2, 72f)
+            child(3, 28f)
+            val row = child(4, 60f)
+            check(reorderY(row, 1) == 160f)
+            check(reorderY(row, 3) == 60f)
+        }
         with(Trace()) {
             publish(1)
             reports.clear()

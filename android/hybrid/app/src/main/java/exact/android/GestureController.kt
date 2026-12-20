@@ -23,6 +23,19 @@ internal fun GestureController.TransformState?.heightOr(layoutHeight: Float): Fl
     return if (sampled.isFinite() && sampled >= 0f) sampled else layoutHeight
 }
 
+// A list receives its scroll offset separately. Stop before its origin and
+// scroll when measuring slots, including those nested in a section's card.
+internal fun SceneState.reorderY(row: SceneNode, list: Int): Float {
+    var y = row.y
+    var node = row
+    repeat(MAX_SCENE_DEPTH) {
+        if (node.parentId == list) return y
+        node = nodes[node.parentId] ?: return y
+        y += node.y
+    }
+    return y
+}
+
 /**
  * UI-thread session-scoped gesture controller for the Android hybrid canvas (LLP 1215.002).
  *
@@ -497,11 +510,12 @@ class GestureController(
 
         writeU32(liveLists.size)
         for ((list, node) in liveLists) {
-            val origin = computeRootOrigin(node)
             writeU32(list.node)
             writeU32(list.totalCount)
-            writeF32(origin[0])
-            writeF32(origin[1])
+            rootPoint(node, 0f, 0f) { x, y ->
+                writeF32(x)
+                writeF32(y)
+            }
             writeF32(node.width)
             writeF32(node.height)
             writeF32(node.scrollY)
@@ -509,16 +523,14 @@ class GestureController(
             writeF32(maxOf(node.contentHeight, node.height))
             writeStr(list.listId)
             writeStr(list.group)
-            val liveSlots = ArrayList<Pair<ReorderSlotMeta, SceneNode>>(list.slots.size)
-            for (slot in list.slots) {
-                val rn = scene.nodes[slot.rowNode] ?: continue
-                if (rn.height > 0f) liveSlots.add(slot to rn)
+            val liveSlots = list.slots.mapNotNullTo(ArrayList(list.slots.size)) { slot ->
+                scene.nodes[slot.rowNode]?.takeIf { it.height > 0f }?.let { slot to it }
             }
             writeU32(liveSlots.size)
             for ((slot, rn) in liveSlots) {
                 writeU32(slot.rowNode)
                 writeU32(slot.logicalIndex)
-                writeF32(rn.y)
+                writeF32(scene.reorderY(rn, list.node))
                 writeF32(rn.height)
                 writeStr(slot.key)
             }
@@ -544,28 +556,22 @@ class GestureController(
         scheduleDeadline(nowS)
     }
 
-    private fun computeRootOrigin(node: SceneNode): FloatArray {
-        val rootOverride = (hostView as? ExactCanvasView)?.renderRootOverride ?: 0
-        if (rootOverride != 0 && node.id == rootOverride) return floatArrayOf(0f, 0f)
-        var x = node.x
-        var y = node.y
+    private inline fun rootPoint(node: SceneNode, dx: Float, dy: Float, use: (Float, Float) -> Unit) {
+        val root = (hostView as? ExactCanvasView)?.renderRootOverride ?: 0
+        if (root != 0 && node.id == root) return use(dx, dy)
+        var x = node.x + dx
+        var y = node.y + dy
         var pid = node.parentId
-        var steps = 0
-        while (pid != 0 && steps < MAX_SCENE_DEPTH) {
+        for (step in 0 until MAX_SCENE_DEPTH) {
+            if (pid == 0) break
             val p = scene.nodes[pid] ?: break
-            if (rootOverride != 0 && pid == rootOverride) {
-                if (p.isScrollable) {
-                    x -= p.scrollX
-                    y -= p.scrollY
-                }
-                break
-            }
-            x += p.x - if (p.isScrollable) p.scrollX else 0f
-            y += p.y - if (p.isScrollable) p.scrollY else 0f
+            val atRoot = pid == root
+            x += (if (atRoot) 0f else p.x) - if (p.isScrollable) p.scrollX else 0f
+            y += (if (atRoot) 0f else p.y) - if (p.isScrollable) p.scrollY else 0f
+            if (atRoot) break
             pid = p.parentId
-            steps++
         }
-        return floatArrayOf(x, y)
+        use(x, y)
     }
 
     fun rejectReorderHold() {
@@ -1052,32 +1058,10 @@ class GestureController(
             anchorCenterYDp = 0f
             return
         }
-        val rootOverride = (hostView as? ExactCanvasView)?.renderRootOverride ?: 0
-        if (rootOverride != 0 && nodeId == rootOverride) {
-            anchorCenterXDp = node.width * 0.5f
-            anchorCenterYDp = node.height * 0.5f
-            return
+        rootPoint(node, node.width * 0.5f, node.height * 0.5f) { x, y ->
+            anchorCenterXDp = x
+            anchorCenterYDp = y
         }
-        var ax = node.x + node.width * 0.5f
-        var ay = node.y + node.height * 0.5f
-        var pid = node.parentId
-        var steps = 0
-        while (pid != 0 && steps < MAX_SCENE_DEPTH) {
-            val p = scene.nodes[pid] ?: break
-            if (rootOverride != 0 && pid == rootOverride) {
-                if (p.isScrollable) {
-                    ax -= p.scrollX
-                    ay -= p.scrollY
-                }
-                break
-            }
-            ax += p.x - if (p.isScrollable) p.scrollX else 0f
-            ay += p.y - if (p.isScrollable) p.scrollY else 0f
-            pid = p.parentId
-            steps++
-        }
-        anchorCenterXDp = ax
-        anchorCenterYDp = ay
     }
 
     private fun stepPointer(
