@@ -5,8 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { decodePng } from '../../tools/browser/png.mjs';
 import { suiteBrowser } from '../../tools/browser/launch.mjs';
-import { tool } from '../../tools/browser/paths.mjs';
-import { fixtureReady } from './support/browser.mjs';
+import { fixtureReady, webPublisher } from './support/browser.mjs';
 import { once } from './support/differential.mjs';
 
 import { intrinsicWidths, tooltipContent, tooltipFixture } from './support/tooltip-content.mjs';
@@ -27,7 +26,7 @@ for (const engine of ['chromium','firefox']) for (const dev of [false,true]) {
 }
 
 const root = resolve(import.meta.dir, '../..');
-const cli = process.env.EXACT_LIST_MAXIMUM_CLI ?? tool(root, 'exact', ['-p', 'exact-cli', '--bin', 'exact']);
+const cli = webPublisher(process.env.EXACT_LIST_MAXIMUM_CLI);
 const replies = `type Row = { id: number }
 source load() -> Row[2]:
   url "https://bounds.example/rows"
@@ -950,14 +949,13 @@ test('a context menu can run an action without taking the browser menu', async (
 
 test('captured pointers stay on the pressed row and finish once', async () => {
   const html = publish('pointer-rows', readFileSync(new URL('./fixtures/pointer-rows.contract', import.meta.url), 'utf8'), false);
-  await visit(html, async (page, url) => {
+  await visit(once(html, '<body>', '<body><main>'), async (page, url) => {
     await page.goto(url.href);
-    const row = page.getByRole('button').last();
+    const row = await page.getByRole('button').last().elementHandle();
     await row.evaluate(n => n.addEventListener('contextmenu', e => { globalThis.menuEvent = e; }, {capture: true, once: true}));
     await row.click({button: 'right'});
     expect(await read(page, 'sample')).toBe('1/mouse/2');
     expect(await page.evaluate(() => globalThis.menuEvent.defaultPrevented)).toBe(true);
-    const node = await row.elementHandle();
     const { x, y } = await row.boundingBox();
     const border = await row.evaluate(n => n.clientLeft);
     await page.mouse.move(x + border + 10, y + 20);
@@ -966,7 +964,7 @@ test('captured pointers stay on the pressed row and finish once', async () => {
     await page.keyboard.down('Shift');
     await page.mouse.move(x + border + 130, y + 20);
     await page.keyboard.up('Shift');
-    await node.evaluate(n => n.dispatchEvent(new PointerEvent('pointermove', { pointerId: 23 })));
+    await row.evaluate(n => n.dispatchEvent(new PointerEvent('pointermove', { pointerId: 23 })));
     expect(await read(page, 'sample')).toBe('mouse/1/130/shift');
     await page.mouse.move(x + 10, y + 20);
     await page.mouse.up();
@@ -974,36 +972,39 @@ test('captured pointers stay on the pressed row and finish once', async () => {
     await row.click();
     expect(await read(page, 'counts')).toBe('2/2/1');
     await page.mouse.down();
-    await node.evaluate(n => n.releasePointerCapture(1));
+    await row.evaluate(n => n.releasePointerCapture(1));
     await page.mouse.move(x + 18, y + 20);
     await page.mouse.up();
     expect(await read(page, 'counts')).toBe('3/3/1');
     await row.press('Space');
     expect(await read(page, 'counts')).toBe('3/3/2');
     await page.mouse.down();
-    await node.evaluate(n => n.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 })));
+    await row.evaluate(n => n.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 })));
     await page.mouse.up();
     expect(await read(page, 'counts')).toBe('4/4/2');
     await page.mouse.down();
     await page.getByText('Remove').evaluate(n => n.click());
     await page.mouse.up();
-    expect(await node.evaluate(n => n.isConnected)).toBe(false);
-    await row.click();
+    expect(await row.evaluate(n => n.isConnected)).toBe(false);
+    await page.getByRole('button').last().click();
     expect(await read(page, 'counts')).toBe('6/5/3');
 
+    await page.evaluate(() => document.body.attachShadow({ mode: 'open' }).append(...document.querySelectorAll('style,main')));
+    await page.evaluate(() => document.body.addEventListener('pointerup', e => e.stopPropagation()));
     const cdp = await page.context().newCDPSession(page);
+    const touch = (type, ...touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
     for (const [name, type, moves, counts] of [
       ['Hold', 'touchCancel', [], '7/6/3'], ['Hold', 'touchEnd', [], '8/7/4'],
       ['Hold', 'touchEnd', [5, 0], '9/8/4'], ['Hold', 'touchEnd', [4, 0], '10/9/5'],
-      ['Next', 'touchEnd', [5, 0], '11/10/5'],
+      ['Next', 'touchEnd', [5, 0], '11/10/5'], ['Talk', 'touchEnd', [], '12/11/5'],
     ]) {
-      const box = await page.getByRole('button', { name }).boundingBox();
+      const box = await page.getByRole('button', { name, exact: true }).boundingBox();
       const point = { x: box.x + 40, y: box.y + 20 };
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
-      for (const dx of moves)
-        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: point.x + dx, y: point.y }] });
-      await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: [] });
-      expect(await read(page, 'counts')).toBe(counts);
+      await touch('touchStart', point);
+      if (name === 'Talk') await page.getByText('Pin Talk').evaluate(n => n.click());
+      for (const dx of moves) await touch('touchMove', { ...point, x: point.x + dx });
+      await touch(type);
+      await page.getByText(counts, { exact: true }).waitFor();
     }
   });
 });

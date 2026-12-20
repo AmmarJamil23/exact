@@ -1,6 +1,15 @@
 let activePointer,endedPointer;
+// A moved row can lose pending capture silently. Check before another
+// control can stop the release, ignoring our own cancellation.
+const pointerEnds=['pointerup','pointercancel'];
+function endElsewhere(e){
+  const {node,id}=activePointer;
+  if(e.isTrusted&&id===e.pointerId&&!node.hasPointerCapture(id))
+    node.dispatchEvent(new PointerEvent('pointercancel',e));
+}
 function retirePointer(node){
   if(activePointer?.node===node){
+    for(const event of pointerEnds)removeEventListener(event,endElsewhere,true);
     endedPointer=activePointer;
     activePointer=null;
     const {id}=endedPointer;
@@ -19,6 +28,7 @@ function samplePointer(e){
   if(type==='pointerdown'){
     if(drag||e.button!==0)return;
     activePointer={node,id,x:e.clientX,y:e.clientY};
+    for(const event of pointerEnds)addEventListener(event,endElsewhere,true);
   }else if(drag){
     if(cancel||Math.hypot(e.clientX-drag.x,e.clientY-drag.y)>4)drag.cancelled=true;
     if(end)retirePointer(node);

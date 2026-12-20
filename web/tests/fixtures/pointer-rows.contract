@@ -17,6 +17,8 @@ component App:
     preventDefault()
   action finish(e: PointerEvent):
     ends = ends + (e.pointerId == pointer && e.buttons == 0 ? 1 : 100)
+  action pin:
+    raised = "Pinned"
   action remove:
     rows = 1
   action select:
@@ -25,8 +27,9 @@ component App:
     column:
       text sample testId="sample"
       text (starts.toString() + "/" + ends.toString() + "/" + clicks.toString()) testId="counts"
+      button "Pin Talk" press=pin
       button "Remove" press=remove
-      for label in (raised == "Hold" ? ["Hold", "Next"] : ["Next", "Hold"]) key=label:
+      for label in (raised == "Pinned" ? ["Talk", "Next", "Hold"] : raised == "Hold" ? ["Hold", "Next", "Talk"] : ["Next", "Hold", "Talk"]) key=label:
         button label width=100 height=40 pointerdown=start(label) pointerup=finish press=select
       for item, i in range(rows) key=i:
         button "Drag" width=100 height=40 contextmenu=menu(i) pointerdown=start("") pointermove=move pointerup=finish press=select
