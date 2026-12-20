@@ -2,8 +2,7 @@ use oxc_allocator::Allocator;
 use oxc_ast::{
     ast::{
         AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern, Expression,
-        ForStatementInit, SimpleAssignmentTarget, Statement, UnaryOperator,
-        VariableDeclarationKind,
+        ForStatementInit, Statement, UnaryOperator, VariableDeclarationKind,
     },
     AstKind,
 };
@@ -238,20 +237,16 @@ fn numeric(expr: &Expression<'_>, numbers: Option<&HashSet<ReferenceId>>, depth:
     match expr.without_parentheses() {
         Expression::NumericLiteral(_) => true,
         Expression::Identifier(id) => known(id.reference_id.get()),
-        Expression::UpdateExpression(update) => match &update.argument {
-            SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => known(id.reference_id.get()),
-            _ => false,
-        },
-        Expression::UnaryExpression(unary) => match unary.operator {
-            UnaryOperator::UnaryPlus => true,
-            UnaryOperator::UnaryNegation => operand(&unary.argument),
-            _ => false,
-        },
+        // Every arithmetic operator but `+` converts its operands with
+        // ToNumeric, so it yields a number or a BigInt, or throws.
+        Expression::UpdateExpression(_) => true,
+        Expression::UnaryExpression(unary) => matches!(
+            unary.operator,
+            UnaryOperator::UnaryPlus | UnaryOperator::UnaryNegation | UnaryOperator::BitwiseNot
+        ),
         Expression::BinaryExpression(binary) => match binary.operator {
             BinaryOperator::Addition => operand(&binary.left) && operand(&binary.right),
-            // With a number on the right, subtraction yields a number or throws.
-            BinaryOperator::Subtraction => operand(&binary.right),
-            _ => false,
+            operator => operator.is_arithmetic() || operator.is_bitwise(),
         },
         Expression::ConditionalExpression(cond) => {
             operand(&cond.consequent) && operand(&cond.alternate)
