@@ -169,16 +169,16 @@ fn link_app(input: LinkInput<'_>) -> Result<()> {
     {
         args.push(dir.join(name).display().to_string());
     }
-    args.extend(strings(SWIFT_FRAMEWORKS));
-    args.extend(strings(&[
-        "-liconv",
+    args.extend(frameworks(false, false));
+    args.push("-liconv".into());
+    args.extend(swift_args(
         "-Xlinker",
-        "-dead_strip",
-        "-Xlinker",
-        "-unexported_symbol",
-        "-Xlinker",
-        "_exact_links_create_deferred",
-    ]));
+        [
+            "-dead_strip",
+            "-unexported_symbol",
+            "_exact_links_create_deferred",
+        ],
+    ));
     if simulator {
         args.extend(strings(&["-Xlinker", "-objc_stubs_small"]));
     }

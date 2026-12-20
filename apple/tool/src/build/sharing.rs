@@ -1,5 +1,5 @@
 use super::captured_inputs::CapturedInputs;
-use super::swift_if;
+use super::SwiftFiles;
 use exact_core_plan::open_url_required as uses_open_url;
 use exact_plan::Plan;
 use std::path::PathBuf;
@@ -163,12 +163,12 @@ pub(super) fn emit(
 "#,
         );
     }
-    sources.extend(swift_if(commands.open_url, "OpenURL"));
+    sources.swift(commands.open_url, "swift/OpenURL");
     if commands.share {
         sources.push(crate::root().join("apple/swift/ShareRequest.swift"));
         sources.push(crate::root().join("apple/swift/Share.swift"));
     }
-    sources.extend(swift_if(commands.reveal, "Reveal"));
+    sources.swift(commands.reveal, "swift/Reveal");
 }
 
 #[cfg(test)]

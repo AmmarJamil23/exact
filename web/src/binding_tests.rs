@@ -158,6 +158,30 @@ for(n of [8,64]){{bindingCache.clear();regionCache.clear();covered=false;s0=0;vi
     }
 }
 #[test]
+fn viewport_rollback_leaves_list_captions_intact() {
+    let caption =
+        "const saved=snapshot();function cacheRefuse(){turn.error=error;}return verdict;}";
+    let source =
+        include_str!("../tests/route-loading/search/app.contract").replace("Pick", caption);
+    let (_temp, mut request) = crate::regressions_tests::fixture(&source);
+    for development in [false, true] {
+        request.development = development;
+        let site = crate::prepare(&request).unwrap();
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        assert!(html.contains(&format!(">{caption}<")));
+        let emitted = |code: &str| {
+            site.files
+                .values()
+                .any(|bytes| std::str::from_utf8(bytes).is_ok_and(|s| s.contains(code)))
+        };
+        assert!(emitted(&format!(r#"text:"{caption}""#)));
+        assert!(emitted("const saved=snapshot();viewportBegin();"));
+        assert!(emitted("function cacheRefuse(){viewportRollback();"));
+        assert!(emitted("turn.error=error;}viewportEnd();return verdict;}"));
+    }
+}
+
+#[test]
 fn cache_refusal_requires_one_rollback_anchor() {
     assert!(rollback("function putBack(saved){", false).is_ok());
     assert!(rollback("restore(saved);turn.error=error;", true).is_ok());

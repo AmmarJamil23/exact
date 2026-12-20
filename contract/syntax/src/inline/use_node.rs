@@ -3,6 +3,34 @@
 use super::*;
 use std::borrow::Cow;
 
+/// Inline uses substitute these values. Shared uses pass them as arguments.
+pub(super) fn bind_injects<'a>(
+    c: &'a Component,
+    span: crate::Span,
+    ctx: &mut Ctx<'a>,
+    typed: bool,
+    mut bind: impl FnMut(String, Expr),
+) {
+    let mut missing = Vec::new();
+    for (index, p) in c.injects.iter().enumerate() {
+        let Some((_, e)) = ctx.provides.iter().rev().find(|(n, _)| n == &p.name) else {
+            missing.push(index);
+            bind(p.name.clone(), absent(span));
+            continue;
+        };
+        let e = match &p.ty {
+            Some(ty) if typed && !is_action(ty) => {
+                Expr::Typed(Box::new(e.clone()), ty.clone(), e.span())
+            }
+            _ => e.clone(),
+        };
+        bind(p.name.clone(), e);
+    }
+    if !missing.is_empty() {
+        refuse_missing_injects(c, span, ctx, missing);
+    }
+}
+
 #[cold]
 fn refuse_missing_injects<'a>(
     c: &'a Component,
@@ -328,24 +356,9 @@ fn prepare_use<'a>(
         };
         child_subst.insert(p.name.clone(), value);
     }
-    let mut missing = Vec::new();
-    for (index, p) in c.injects.iter().enumerate() {
-        let Some((_, e)) = ctx.provides.iter().rev().find(|(n, _)| n == &p.name) else {
-            missing.push(index);
-            child_subst.insert(p.name.clone(), absent(*span));
-            continue;
-        };
-        let e = match &p.ty {
-            Some(ty) if ctx.typed_props && !is_action(ty) => {
-                Expr::Typed(Box::new(e.clone()), ty.clone(), e.span())
-            }
-            _ => e.clone(),
-        };
-        child_subst.insert(p.name.clone(), e);
-    }
-    if !missing.is_empty() {
-        refuse_missing_injects(c, *span, ctx, missing);
-    }
+    bind_injects(c, *span, ctx, ctx.typed_props, |name, value| {
+        child_subst.insert(name, value);
+    });
     // The child's own `state`, `derive`, and `action` (LLP 1017 P4c):
     // renamed apart with this use's number and lifted into the
     // root — a derive as an expression substituted at each read.

@@ -223,20 +223,16 @@ pub fn append_link_tail(
     executable: &Path,
     args: &mut Vec<String>,
 ) -> Result<Option<StagedOrderFile>> {
-    args.extend(
+    let map = out.join("link.map");
+    args.extend(crate::build::swift_args(
+        "-Xlinker",
         [
-            "-Xlinker",
             "-dead_strip",
-            "-Xlinker",
             "-no_adhoc_codesign",
-            "-Xlinker",
             "-map",
-            "-Xlinker",
-        ]
-        .into_iter()
-        .map(str::to_owned),
-    );
-    args.push(out.join("link.map").display().to_string());
+            &map.display().to_string(),
+        ],
+    ));
     let staged = stage_if_configured(out, args)?;
     args.extend(["-o".into(), executable.display().to_string()]);
     Ok(staged)

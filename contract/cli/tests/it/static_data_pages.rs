@@ -1211,6 +1211,11 @@ component App:
     refuse(r#""/é/:id""#, search, plain);
     refuse(studio, r#""/:ws/a%2Bb""#, plain);
     refuse(r#""/a%20b/studio/:id""#, r#""/a%20b/:ws/search""#, plain);
+    refuse(
+        r#""/a%20b/:ws/search""#,
+        r#""/a b/studio/:id""#,
+        "/a%20b/studio/search",
+    );
     let mixed = r#""/:ws/search"
     extra "/a/%2B/:id""#;
     refuse(studio, mixed, plain);

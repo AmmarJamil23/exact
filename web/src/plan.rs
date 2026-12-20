@@ -5,6 +5,7 @@ use exact_core_engine::{
     project_static_snapshot_indexed, DevStyleSnapshot, IndexTables, PlanIndex,
 };
 use exact_core_route::{RouteTables, Routes};
+use exact_location::url::web_path_key;
 use exact_plan::{ActionsId, HandlersId, HandlersRow, TimersRow};
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -653,27 +654,32 @@ impl<'p> Plan<'p> {
     }
 
     pub(crate) fn route_index(&self) -> &exact_route::PatternIndex {
-        self.facts
-            .view
-            .route_index
-            .get_or_init(|| self.route_table().pattern_index(|| self.count_route_node()))
+        self.facts.view.route_index.get_or_init(|| {
+            let mut table = std::borrow::Cow::Borrowed(self.route_table());
+            for (i, row) in self.route_table().routes.iter().enumerate() {
+                if row.notfound {
+                    continue;
+                }
+                let key = web_path_key(&row.pattern, true).expect("checked web pattern");
+                if key != row.pattern {
+                    table.to_mut().routes[i].pattern = key.into_owned();
+                }
+            }
+            table.pattern_index(|| self.count_route_node())
+        })
     }
 
     pub(crate) fn route_pattern(&self, url: &str) -> Option<usize> {
+        let path = web_path_key(url.split(['?', '#']).next()?, false)?;
         #[cfg(test)]
         if self.facts.scan_route_patterns {
-            return self.scan_route_patterns(url);
+            return self.scan_route_patterns(&path);
         }
-        self.route_index().lookup(url, || self.count_route_node())
+        self.route_index().lookup(&path, || self.count_route_node())
     }
 
     #[cfg(test)]
-    fn scan_route_patterns(&self, url: &str) -> Option<usize> {
-        let url = exact_route::canonical(url);
-        let path = url.split('?').next().unwrap();
-        if path != "/" && path.ends_with('/') {
-            return None;
-        }
+    fn scan_route_patterns(&self, path: &str) -> Option<usize> {
         let segments = |path: &str| {
             if path == "/" {
                 0
@@ -686,7 +692,7 @@ impl<'p> Plan<'p> {
             if row.notfound {
                 return false;
             }
-            let pattern = exact_route::canonical(self.str(row.pattern));
+            let pattern = web_path_key(self.str(row.pattern), true).unwrap();
             segments(&pattern) == segments(path)
                 && pattern[1..]
                     .split('/')

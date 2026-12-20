@@ -162,15 +162,17 @@ fn account_script(paginated: bool) -> Result<String, String> {
     )
 }
 
-/// Attach the account runtime to the document's request and delivery paths.
-/// Each edit must find exactly one hook in the selected runtime.
+const ACCOUNT_RUNTIME: &str = "/*account.runtime*/";
+
+/// Wire the request template before the view or app modules can supply matching text.
 pub(crate) fn runtime(
     plan: &Plan,
     web: Option<&contract::WebAuth>,
-    activation: &mut String,
-) -> Result<(), String> {
+    mut template: String,
+) -> Result<String, String> {
+    use crate::active::events::replace_once;
     if !declared(plan) {
-        return Ok(());
+        return replace_once(&template, ACCOUNT_RUNTIME, "");
     }
     let web = web.ok_or("account sign-in on the web needs `auth.web`")?;
     let indices = |name: &str| -> Vec<String> {
@@ -189,8 +191,8 @@ pub(crate) fn runtime(
         found.map_or("-1".into(), |i| i.to_string())
     };
     let rows = indices("exactAccount");
-    let template = account_script(!plan.resource_pages.is_empty())?;
-    let mut script = crate::routes::select_template(&template, "routed", plan.router.is_some());
+    let script = account_script(!plan.resource_pages.is_empty())?;
+    let mut script = crate::routes::select_template(&script, "routed", plan.router.is_some());
     for (from, to) in [
         ("/*account.app*/''", crate::resource::quote(&plan.app_id)),
         ("/*account.issuer*/''", crate::resource::quote(&web.issuer)),
@@ -209,12 +211,7 @@ pub(crate) fn runtime(
         script = script.replacen(from, &to, 1);
     }
     let mut edit = |from: &str, to: &str| -> Result<(), String> {
-        if activation.matches(from).count() != 1 {
-            return Err(format!(
-                "Restore the request runtime the account runtime edits: {from}"
-            ));
-        }
-        *activation = activation.replacen(from, to, 1);
+        template = replace_once(&template, from, to)?;
         Ok(())
     };
     // The action can copy a private reply before it asks to change the login.
@@ -244,15 +241,7 @@ pub(crate) fn runtime(
         "const result=turn(apply(decodeReply(entry,reply)));",
         "const result=accountReceive(entry,reply,apply);",
     )?;
-    let anchor = "function turn(";
-    if activation.matches(anchor).count() != 1 {
-        return Err(format!(
-            "Restore the turn the account runtime precedes: {anchor}"
-        ));
-    }
-    let at = activation.find(anchor).expect("counted once");
-    activation.insert_str(at, &script);
-    Ok(())
+    replace_once(&template, ACCOUNT_RUNTIME, &script)
 }
 
 #[cfg(test)]

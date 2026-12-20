@@ -468,6 +468,21 @@ fn compile_loaded_lowered_with_holes(
             let options = &manifest.json["web_routes"];
             let reserved = options["reserved_literals"] == true;
             let enabled = reserved && sources.allow_web_options;
+            if sources.allow_web_options {
+                for row in routes.rows.iter().filter(|r| r.pattern.contains('%')) {
+                    if exact_route::loc::url::web_path_key(&row.pattern, true).is_none() {
+                        let err = contract_lower::LowerError {
+                            id: "route-pattern",
+                            message: format!(
+                                "Use valid UTF-8 escapes without separators or NUL in {}",
+                                row.pattern
+                            ),
+                            span: row.span,
+                        };
+                        return Err(vec![sources.resolve(err.into())]);
+                    }
+                }
+            }
             let conflict = |later, enabled| {
                 contract_types::routes::conflict(
                     &file,

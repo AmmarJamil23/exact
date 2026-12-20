@@ -3,8 +3,9 @@ use std::{fs, process::Command};
 
 #[test]
 fn route_rows_keep_the_fallback_flag_and_escape_inline_scripts() {
-    let encoded = super::quote_rows(&[("missing", "/</script>", true)]);
-    assert_eq!(encoded, r#"[["missing","/\u003c/script>",true]]"#);
+    let parts = crate::routes::codec::pattern_literals("/%3C%2Fscript%3E/:id");
+    let encoded = super::quote_rows(&[("missing", parts, true)]);
+    assert_eq!(encoded, r#"[["missing",["","\u003c/script>",null],true]]"#);
 }
 
 #[test]

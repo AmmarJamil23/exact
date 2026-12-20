@@ -122,8 +122,16 @@ pub fn conflict(
             if captures_only && !(first.pattern.contains("/:") && row.pattern.contains("/:")) {
                 continue;
             }
-            let a = Pattern::route(first, pages(j));
-            let b = Pattern::route(row, pages(i));
+            let a_key = exact_route::loc::url::web_path_key(&first.pattern, true)?;
+            let b_key = exact_route::loc::url::web_path_key(&row.pattern, true)?;
+            let a = Pattern {
+                path: &a_key,
+                ..Pattern::route(first, pages(j))
+            };
+            let b = Pattern {
+                path: &b_key,
+                ..Pattern::route(row, pages(i))
+            };
             if !a.overlaps(&b) {
                 continue;
             }

@@ -1,4 +1,5 @@
 //! App-owned Swift packages (LLP 1172.008.003 D2–D5).
+use crate::build::swift_link;
 use crate::{root, run_swift, strings};
 use exact_module_schema::{codegen, local, Target};
 use exact_plan::Plan;
@@ -403,19 +404,13 @@ impl Build<'_> {
         product: Product,
         compiler_flags: &[String],
     ) -> Result<PathBuf, String> {
-        let mut command = strings(&["swiftc", "-parse-as-library"]);
-        command.extend_from_slice(compiler_flags);
-        command.extend(strings(&[
-            "-whole-module-optimization",
-            "-swift-version",
-            "6",
-            "-module-name",
+        let mut command = swift_link::module_command(
             name,
-            "-sdk",
+            "6",
             self.sdk,
-            "-target",
             self.triple,
-        ]));
+            compiler_flags.iter().cloned(),
+        );
         let archive = matches!(product, Product::Archive | Product::PublicAPI);
         let output = if archive {
             command.extend(strings(&[
@@ -430,27 +425,13 @@ impl Build<'_> {
             self.out.join(format!("{name}.o"))
         };
         if !matches!(product, Product::InstalledRegistration) {
-            command.extend(strings(&[
-                "-emit-module",
-                "-emit-module-path",
-                &self
-                    .out
-                    .join(format!("{name}.swiftmodule"))
-                    .display()
-                    .to_string(),
-            ]));
+            swift_link::emit_module(&mut command, self.out, name);
         }
         if matches!(product, Product::PublicAPI | Product::InstalledRegistration) {
             command.push("-enable-library-evolution".into());
         }
         if matches!(product, Product::PublicAPI) {
-            command.extend([
-                "-emit-module-interface-path".into(),
-                self.out
-                    .join(format!("{name}.swiftinterface"))
-                    .display()
-                    .to_string(),
-            ]);
+            swift_link::emit_interface(&mut command, self.out, name);
         }
         command.extend_from_slice(search);
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;

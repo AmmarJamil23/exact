@@ -38,33 +38,26 @@ impl Configuration {
     }
 
     pub(super) fn swift_input_flags(&self) -> impl Iterator<Item = String> {
-        [
+        swift_defines([
             (self.field_events, "CANVAS_FIELD_EVENTS"),
             (self.clock, "CAPTURED_CLOCK"),
-        ]
-        .into_iter()
-        .filter(|(selected, _)| *selected)
-        .flat_map(|(_, flag)| strings(&["-D", flag]))
+        ])
     }
 
     pub(super) fn resident_swift_defines(&self, kind: ResidentKind) -> Vec<String> {
         let mut args: Vec<String> = prebuilt::Recipe::new(kind).swift_defines().collect();
-        args.extend(strings(&["-D", "FIELD_POLICY", "-D", "FIELD_INPUT"]));
-        for (needed, flag) in [
+        args.extend(swift_defines([
+            (true, "FIELD_POLICY"),
+            (true, "FIELD_INPUT"),
             (self.accessibility_hidden, "ACCESSIBILITY_HIDDEN"),
             (self.status_announcements, "STATUS_ANNOUNCEMENTS"),
             (self.authored_inert, "AUTHORED_INERT"),
             (self.prompt_fields, "PROMPT_FIELDS"),
             (self.field_keys, "FIELD_KEYS"),
             (self.hover, "HOVER"),
-        ] {
-            if needed {
-                args.extend(strings(&["-D", flag]));
-            }
-        }
-        if self.images {
-            args.extend(strings(&["-D", "IMAGES", "-D", "IMAGE_CONTROL_HIT"]));
-        }
+            (self.images, "IMAGES"),
+            (self.images, "IMAGE_CONTROL_HIT"),
+        ]));
         args
     }
 
@@ -74,7 +67,7 @@ impl Configuration {
         let field_change = field_handles(Change);
         let field_submit = crate::selection::field_submit(plan);
         let field_keys = crate::selection::window_keys(plan);
-        let hover = plan.handlers.iter().any(|handler| handler.event == Hover);
+        let hover = crate::selection::listens(plan, Hover);
         let image_load = super::images::plan_uses_image_load(plan);
         let field_events = field_change
             || field_submit
@@ -355,25 +348,14 @@ pub fn typecheck_caltrain_canvas_inputs(compiler: &Path) -> Result<()> {
 }
 
 fn product_archive(output: &str, manifest: &Path) -> Result<PathBuf> {
-    let mut archives = output
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+    let mut archives = core_product::artifacts(output, "staticlib")
         .filter(|row| {
-            row["reason"] == "compiler-artifact"
-                && row["manifest_path"].as_str().map(Path::new) == Some(manifest)
+            row["manifest_path"].as_str().map(Path::new) == Some(manifest)
                 && row["target"]["crate_types"]
                     .as_array()
                     .is_some_and(|types| types.iter().any(|kind| kind == "staticlib"))
         })
-        .filter_map(|row| {
-            row["filenames"]
-                .as_array()?
-                .iter()
-                .filter_map(|path| path.as_str())
-                .map(Path::new)
-                .find(|path| path.extension().is_some_and(|ext| ext == "a"))
-                .map(Path::to_path_buf)
-        });
+        .filter_map(core_product::static_archive);
     let archive = archives.next().ok_or(
         "Cargo did not report the Canvas product archive; rebuild the app's Canvas data crate",
     )?;

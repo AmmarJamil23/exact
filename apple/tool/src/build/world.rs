@@ -83,29 +83,21 @@ pub(super) fn link_if_selected(
     if worlds.is_empty() {
         return Ok(());
     }
-    let rust_target = if simulator {
-        "aarch64-apple-ios-sim"
-    } else {
-        "aarch64-apple-ios"
-    };
+    let rust_target = catalogue::target(simulator);
     let world_archive = build_archive(root, app_dir, worlds, rust_target, out)?;
     args.push(world_archive.display().to_string());
-    args.extend(strings(&[
+    args.extend(swift_args(
         "-framework",
-        "Metal",
-        "-framework",
-        "MetalPerformanceShaders",
-        "-framework",
-        "GameController",
-        "-framework",
-        "AVFoundation",
-        "-framework",
-        "CoreText",
-        "-framework",
-        "CoreGraphics",
-        "-framework",
-        "CoreFoundation",
-    ]));
+        [
+            "Metal",
+            "MetalPerformanceShaders",
+            "GameController",
+            "AVFoundation",
+            "CoreText",
+            "CoreGraphics",
+            "CoreFoundation",
+        ],
+    ));
     Ok(())
 }
 
@@ -797,12 +789,11 @@ pub fn link_swift_product(
 }
 
 fn world_link_flags() -> Vec<String> {
-    strings(&[
+    swift_args(
         "-Xlinker",
-        "-unexported_symbol",
-        "-Xlinker",
-        &format!("{PRIVATE_PREFIX}*"),
-    ])
+        ["-unexported_symbol", &format!("{PRIVATE_PREFIX}*")],
+    )
+    .collect()
 }
 
 fn verify_world_link(globals: &str) -> Result<()> {

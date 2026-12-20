@@ -234,12 +234,7 @@ impl SwiftHooks {
         self.route_grabber = navigation
             && crate::selection::route_sheets(plan)
             && plan.nodes.iter().any(|node| {
-                let has = |prop: exact_schema::PropId| {
-                    node.bindings.iter().any(|id| {
-                        let binding = plan.binding(id);
-                        binding.kind == exact_plan::BindingKind::Prop && binding.id == prop as u16
-                    })
-                };
+                let has = |prop| crate::selection::has_prop(plan, &node, prop);
                 has(exact_schema::PropId::NavigationGrabber)
                     && has(exact_schema::PropId::NavigationKey)
             });

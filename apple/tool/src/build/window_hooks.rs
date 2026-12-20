@@ -1,7 +1,7 @@
 //! Multi-window (`ExactApp` / `WindowHost`) and adaptive split (`SplitHost`) Swift hook
 //! generation for `Links.swift` (`LLP 1212.003` D2, `P9`).
 use super::SwiftSource;
-use crate::build::swift_if;
+use crate::build::SwiftFiles;
 use std::fmt::Write;
 use std::path::PathBuf;
 
@@ -238,11 +238,12 @@ impl super::SwiftHooks {
             sources.push(root.join("apple/swift/Navigation.swift"));
             sources.push(root.join("apple/swift/ModalPresent.swift"));
             sources.push(root.join("apple/swift/WindowHost.swift"));
-            sources.extend(swift_if(self.route_split, "SplitHost"));
+            sources.swift(self.route_split, "swift/SplitHost");
         }
-        if self.window_split_acceptance {
-            sources.push(root.join("apple/tests/swift/WindowSplitChecks.swift"));
-        }
+        sources.swift(
+            self.window_split_acceptance,
+            "tests/swift/WindowSplitChecks",
+        );
         if self.resident
             || self.navigation_acceptance
             || self.tabs_acceptance
@@ -254,9 +255,7 @@ impl super::SwiftHooks {
             sources.push(root.join("apple/development/Input.swift"));
             sources.push(root.join("apple/development/Listener.swift"));
         }
-        if self.tabs_acceptance {
-            sources.push(root.join("apple/development/Input.swift"));
-        }
+        sources.swift(self.tabs_acceptance, "development/Input");
         if self.notes_acceptance {
             let patterns = root.join(BORDER_PATTERNS);
             if !sources.contains(&patterns) {
@@ -506,14 +505,10 @@ fn fitted_routes(specs: &[(u32, Vec<String>)]) -> impl Iterator<Item = u32> + '_
 pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
     use exact_schema::{safe_area, PropId};
     let has = |prop| crate::selection::native_property(plan, &[prop]);
-    let listens = |event| plan.handlers.iter().any(|h| h.event == event);
-    let widget = plan
-        .bindings
-        .iter()
-        .find(|b| {
-            b.kind == exact_plan::BindingKind::Prop && b.id == PropId::InteractiveWidget as u16
-        })
-        .and_then(|b| crate::selection::literal_string(plan, b.expr));
+    let listens = |event| crate::selection::listens(plan, event);
+    let widget = crate::selection::property_values(plan, PropId::InteractiveWidget)
+        .next()
+        .and_then(|code| crate::selection::literal_string(plan, code));
     let insets = crate::selection::inset_readers::inset_readers(plan);
     let routed = insets.routed;
     let regions = insets.regions;
@@ -522,11 +517,7 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         && plan.nodes.iter().any(|node| {
             let mut clear = false;
             let mut scroll = false;
-            for id in node.bindings.iter() {
-                let b = plan.binding(id);
-                if b.kind != exact_plan::BindingKind::Prop {
-                    continue;
-                }
+            for b in crate::selection::node_props(plan, &node) {
                 if b.id == PropId::NavigationBar as u16 {
                     clear = crate::selection::literal_string(plan, b.expr)
                         .is_none_or(|s| s == "transparent");
@@ -540,11 +531,8 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
     let reorder_credit = scroll_credit && has(PropId::ReorderFor);
     let hatch = |name: &str| {
         routed
-            && plan.bindings.iter().any(|b| {
-                b.kind == exact_plan::BindingKind::Prop
-                    && b.id == PropId::Hatch as u16
-                    && crate::selection::literal_string(plan, b.expr) == Some(name)
-            })
+            && crate::selection::property_values(plan, PropId::Hatch)
+                .any(|code| crate::selection::literal_string(plan, code) == Some(name))
     };
     let arrangement = hatch("arranged-panes");
     let route_bar = hatch("navigation-bar");
@@ -980,10 +968,10 @@ impl super::SwiftHooks {
         self.chrome_badges = chrome && self.appearance;
         if self.chrome_badges {
             sources.push(crate::root().join("apple/swift/ChromeBadge.swift"));
-            sources.extend(swift_if(
+            sources.swift(
                 self.owner.inspector && self.window_host,
-                "InspectorPaint",
-            ));
+                "swift/InspectorPaint",
+            );
         }
     }
 
@@ -996,7 +984,7 @@ impl super::SwiftHooks {
     ) {
         self.select_chrome_badges(chrome, sources);
         self.chrome_readouts = chrome && (reloadable || crate::selection::status_role(plan));
-        sources.extend(swift_if(self.chrome_readouts, "ChromeReadout"));
+        sources.swift(self.chrome_readouts, "swift/ChromeReadout");
     }
 
     fn sidebar_lists(&self) -> bool {
@@ -1017,13 +1005,13 @@ impl super::SwiftHooks {
             self.appearance && (dynamic || crate::selection::pinned_headers(plan));
         self.grouped_rows =
             self.appearance && (dynamic || exact_core_plan::presentation::has_grouped_rows(plan));
-        sources.extend(swift_if(self.pinned_headers, "SectionHeaders"));
+        sources.swift(self.pinned_headers, "swift/SectionHeaders");
         if self.grouped_rows {
             sources.push(crate::root().join("apple/swift/GroupedLines.swift"));
             self.delete_rows =
                 self.snap && (dynamic || exact_core_plan::presentation::has_grouped_delete(plan));
-            sources.extend(swift_if(self.delete_rows, "DeleteDismissal"));
-            sources.extend(swift_if(self.sidebar_lists(), "SidebarList"));
+            sources.swift(self.delete_rows, "swift/DeleteDismissal");
+            sources.swift(self.sidebar_lists(), "swift/SidebarList");
         }
     }
 
@@ -1227,22 +1215,17 @@ pub(crate) fn attach_effect_hosts(
     if reloadable || exact_core_link::plan_uses_border_patterns(plan) {
         sources.push(crate::root().join(BORDER_PATTERNS));
     }
-    if !canvas && (reloadable || exact_core_link::plan_paints_accent(plan)) {
-        sources.push(crate::root().join("apple/accent/AccentPaint.swift"));
-    }
+    sources.swift(
+        !canvas && (reloadable || exact_core_link::plan_paints_accent(plan)),
+        "accent/AccentPaint",
+    );
     let box_shadow = !canvas && (reloadable || exact_core_link::plan_uses_box_shadow(plan));
     let transform = !canvas && (reloadable || uses_transform);
     let scroll_edge = !canvas && (reloadable || exact_core_link::plan_uses_scroll_edge(plan));
-    for (enabled, path) in [
-        (box_shadow, "apple/shadow/BoxShadowHost.swift"),
-        (transform, "apple/transform/TransformHost.swift"),
-        (transform, "apple/transform/TransitionTiming.swift"),
-        (scroll_edge, "apple/scroll-edge/ScrollEdgeHost.swift"),
-    ] {
-        if enabled {
-            sources.push(crate::root().join(path));
-        }
-    }
+    sources.swift(box_shadow, "shadow/BoxShadowHost");
+    sources.swift(transform, "transform/TransformHost");
+    sources.swift(transform, "transform/TransitionTiming");
+    sources.swift(scroll_edge, "scroll-edge/ScrollEdgeHost");
     (box_shadow, transform, scroll_edge)
 }
 

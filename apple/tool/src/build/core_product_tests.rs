@@ -524,12 +524,12 @@ fn only_the_observed_link_reports_a_mark() {
     };
     for (own, name) in [(Own::Core, "core"), (Own::Seed, "core-seed")] {
         let shipping = Selected::of(&BuildAction::LinkOwn(own));
-        assert!(!shipping.observed());
+        assert!(!shipping.observed);
         assert_eq!(shipping.suffix(), format!("-{name}"));
         assert_eq!(shipping.named(list()), list());
         assert!(!marks(&shipping));
         let observed = Selected::of(&BuildAction::LinkObserved(own));
-        assert!(observed.observed() && observed.is_some());
+        assert!(observed.observed && observed.is_some());
         assert_eq!(observed.suffix(), format!("-{name}-observed"));
         assert!(marks(&observed));
         let named = observed.named(list());
@@ -950,7 +950,7 @@ fn a_separator_that_stops_a_key_selects_the_route_at_runtime() {
 fn bar_menu_reader_only_enters_selected_products() {
     let mut own = Selected::of(&BuildAction::LinkOwn(Own::Core));
     for enabled in [false, true] {
-        own.bar_menus = enabled;
+        own.config.bar_menus = enabled;
         let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
         let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
         assert_eq!(
@@ -1003,7 +1003,7 @@ fn date_picker_selects_the_scene_reader_only_in_products_that_present_dates() {
                 "{element} {file}"
             );
         }
-        own.date_picker = hosts.date_picker.any();
+        own.config.date_picker = hosts.date_picker.any();
         let plan = own.ios_plan(false, ("rust-native", "aarch64-apple-ios", "session"), true);
         let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
         assert_eq!(
@@ -1332,12 +1332,12 @@ fn button_metrics_leave_hello_links_sources_and_archive_recipe_unchanged() {
             true,
         )
         .unwrap();
-    assert!(!unsized_product.button_metrics);
+    assert!(!unsized_product.config.button_metrics);
     let mut promoted = Selected::of(&BuildAction::Link);
     promoted
         .select_app_providers(&button, &serde_json::Value::Null, true)
         .unwrap();
-    assert!(promoted.is_core() && promoted.button_metrics);
+    assert!(promoted.is_core() && promoted.config.button_metrics);
     let mixed = contract::compile(
         r#"component App:
   view:
@@ -1366,7 +1366,7 @@ fn button_metrics_leave_hello_links_sources_and_archive_recipe_unchanged() {
         let before = own.ios_plan(false, ("rust", "aarch64-apple-ios", "session"), false);
         own.select_app_providers(app, &serde_json::Value::Null, true)
             .unwrap();
-        assert_eq!(own.button_metrics, enabled);
+        assert_eq!(own.config.button_metrics, enabled);
         let mut sources = Vec::new();
         swift_link::select_opt_in_hosts(
             app,
@@ -1379,7 +1379,7 @@ fn button_metrics_leave_hello_links_sources_and_archive_recipe_unchanged() {
         )
         .unwrap();
         let (mut header, mut registry) = register(&mut own, app, false, enabled, false, ("", ""));
-        if own.button_metrics {
+        if own.config.button_metrics {
             button_metrics::emit(app, true, &mut sources, &mut header, &mut registry);
         }
         let catalogue = if enabled { "rust-native" } else { "rust" };

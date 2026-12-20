@@ -10,15 +10,33 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { assertOutputDirectory, games, servedFile } from '../../game/web/build.mjs';
 import { tool } from '../../tools/browser/paths.mjs';
 import { mountAdapters } from './world-bridge.mjs';
+import { parseAst } from 'rolldown/parseAst';
+import { Visitor } from 'rolldown/utils';
 
 const ROOT = resolve(import.meta.dir, '../..');
 const BOOT = '<script type="module" src="./world-boot.mjs"></script>';
 const REQUIRED = ['embed.mjs', 'host.mjs', 'worker.mjs', 'fixture.wasm', 'bridge.json', 'bytes.json'];
 const DEVELOPMENT = ['looks', 'protocol.mjs', 'schema.mjs', 'plain.mjs', 'check'];
-const DEV_HOOKS = [
-  /\bdevelopment\s*:\s*\(\s*topic\s*,\s*bytes\s*\)/,
-  /data\.type\s*===\s*['"]development['"]/,
-];
+
+// bytes.json records the page builder's profile. A staged directory can also
+// contain a module from a different build. Check its syntax without running it.
+function verifyReleaseModule(file, source) {
+  const name = (key, computed) => computed ? key.value : key.name ?? key.value;
+  function refuse() {
+    throw new Error(`refusing development hook in release world file ${file}`);
+  }
+  new Visitor({
+    Property({ key, computed, value }) {
+      if (name(key, computed) !== 'development') return;
+      if (value.type === 'ArrowFunctionExpression' && value.params.length === 2 &&
+          value.params[0].name === 'topic' && value.params[1].name === 'bytes') refuse();
+    },
+    BinaryExpression({ operator, left, right }) {
+      if (operator === '===' && right.value === 'development' && left.type === 'MemberExpression' &&
+          left.object.name === 'data' && name(left.property, left.computed) === 'type') refuse();
+    },
+  }).visit(parseAst(source));
+}
 
 function readJson(path) {
   try {
@@ -147,10 +165,7 @@ function verifyWorldDist({ page, command }, worldDir, { development = false } = 
     }
     for (const file of new Set([...REQUIRED, ...bridge.files])) {
       if (!file.endsWith('.mjs')) continue;
-      const text = readFileSync(join(worldDir, file), 'utf8');
-      if (DEV_HOOKS.some(pattern => pattern.test(text))) {
-        throw new Error(`refusing development hook in release world file ${file}`);
-      }
+      verifyReleaseModule(file, readFileSync(join(worldDir, file), 'utf8'));
     }
   }
   return { bridge, meta };

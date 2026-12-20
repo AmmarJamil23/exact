@@ -398,12 +398,18 @@ pub(super) fn platform_wire(plan: &Plan, mut runtime: String) -> Checked<String>
             "do{changed=false;for(const i of platformRows){const row=resources[i],before=row.enabled;platformGate(row,forced.has(i));if(row.enabled!==before)changed=true;}",
         )?;
     }
+    let lists = crate::viewport_list::enabled(plan);
+    if lists || transactional_sample {
+        let mut save = String::from("const saved=snapshot();");
+        if lists {
+            save.push_str("viewportBegin();");
+        }
+        if transactional_sample {
+            save.push_str("const savedProjection=platformNeedsProjection;");
+        }
+        runtime = replace(&runtime, "const saved=snapshot();", &save)?;
+    }
     if transactional_sample {
-        runtime = replace(
-            &runtime,
-            "const saved=snapshot();",
-            "const saved=snapshot();const savedProjection=platformNeedsProjection;",
-        )?;
         runtime = replace(
             &runtime,
             "commitView();",

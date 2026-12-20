@@ -1244,18 +1244,19 @@ pub fn check_reserved_paths(file: &File) -> Result<(), TypeError> {
                 continue;
             }
             let mut input = values.iter();
-            let mut literal = earlier.pattern.split('/');
+            let mut literal = earlier
+                .pattern
+                .split('/')
+                .map(|s| exact_route::loc::decode_url(s, false));
             let matches = pattern.split('/').all(|part| {
                 let Some(value) = literal.next() else {
                     return false;
                 };
                 if !part.starts_with(':') {
-                    return part == value;
+                    return exact_route::loc::decode_url(part, false) == value;
                 }
                 match input.next() {
-                    Some(Expr::Str(s, _)) => {
-                        exact_route::encode_route_segment(s).as_deref() == Ok(value)
-                    }
+                    Some(Expr::Str(s, _)) => *s == value,
                     Some(Expr::Number(n, _)) => n.to_string() == value,
                     Some(Expr::Bool(b, _)) => b.to_string() == value,
                     Some(Expr::NamedArg(..)) | None => false,

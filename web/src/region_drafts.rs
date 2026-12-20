@@ -590,7 +590,13 @@ fn navigation_manifest(plan: &Plan, paths: &str) -> String {
     let rows: Vec<_> = plan
         .routes
         .iter()
-        .map(|r| (plan.str(r.name), plan.str(r.pattern), r.notfound))
+        .map(|r| {
+            (
+                plan.str(r.name),
+                crate::routes::codec::pattern_literals(plan.str(r.pattern)),
+                r.notfound,
+            )
+        })
         .collect();
     let rows = quote_rows(&rows);
     format!("const regionPaths={paths},regionRows={rows};")

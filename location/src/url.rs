@@ -80,13 +80,36 @@ pub fn protocol_location_of(href: &str, protocol: &str, template: &str) -> Optio
 
 /// JavaScript's `encodeURIComponent` for a Rust string.
 pub fn encode_uri_component(value: &str) -> String {
-    encode(value, |b| {
-        !b.is_ascii_alphanumeric()
-            && !matches!(
-                b,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            )
-    })
+    encode(value, component_escape)
+}
+
+fn component_escape(b: u8) -> bool {
+    !b.is_ascii_alphanumeric() && !b"-_.!~*'()".contains(&b)
+}
+
+/// A web path's comparison key uses the same spelling as the route index's
+/// finite domains. Only a raw colon in a pattern introduces a capture.
+pub fn web_path_key(path: &str, pattern: bool) -> Option<Cow<'_, str>> {
+    let body = path.strip_prefix('/')?;
+    let plain = |s: &str| pattern && s.starts_with(':') || crate::plain_literal(s);
+    if body.is_empty() || body.split('/').all(plain) {
+        return Some(Cow::Borrowed(path));
+    }
+    let mut key = String::with_capacity(path.len());
+    for part in body.split('/') {
+        key.push('/');
+        if plain(part) {
+            key.push_str(part);
+            continue;
+        }
+        let escaped = encode(part, path_escape);
+        let text = crate::codec::unescape_cow(&escaped).ok()?;
+        if matches!(text.as_ref(), "" | "." | "..") || text.contains(['/', '\\', '\0']) {
+            return None;
+        }
+        encode_into(&mut key, &text, component_escape);
+    }
+    Some(Cow::Owned(key))
 }
 
 /// Encode a route parameter that survives standard URL canonicalization.

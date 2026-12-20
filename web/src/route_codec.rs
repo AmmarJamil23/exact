@@ -243,6 +243,13 @@ pub(crate) fn split_parts(pattern: &str, notfound: bool) -> Vec<&str> {
     }
 }
 
+pub(crate) fn pattern_literals(pattern: &str) -> Vec<Option<String>> {
+    pattern
+        .split('/')
+        .map(|part| (!part.starts_with(':')).then(|| exact_location::decode_url(part, false)))
+        .collect()
+}
+
 /// Emit standalone guard admission (`routeGuards`, `routeAdmit`, `routeGuardEnforce`)
 /// compiled from full plan predicate bytecode (`plan.route_guards[].predicate`), placed
 /// after slot and `resources` declarations in `mutation.rs` so `routeURL` stays pure and
@@ -412,23 +419,14 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
     let destinations = spec.routes.iter().filter(|r| !r.notfound && !r.tab).count();
     let has_tab_contexts = tab_contexts.len() >= 2 && destinations > 0;
     let share_contexts = has_tab_contexts && destinations > 1;
-    let shared = spec.reserve_literals
-        && exact_location::overlapping_captures(spec.routes.iter().map(|r| r.pattern.as_str()));
+    let shared = spec.reserve_literals && has_path_params;
     let rows: Vec<Json> = spec
         .routes
         .iter()
         .map(|r| {
             let parts = split_parts(&r.pattern, r.notfound);
-            let spell: Vec<String> = parts
-                .iter()
-                .map(|p| {
-                    if p.starts_with(':') || exact_location::plain_literal(p) {
-                        (*p).to_owned()
-                    } else {
-                        exact_location::url::canonical(&format!("/{p}"))[1..].to_owned()
-                    }
-                })
-                .collect();
+            let canonical = exact_location::url::canonical(&r.pattern);
+            let spell = split_parts(&canonical, r.notfound);
             let mut row = json!({
                 "name": r.name,
                 "parts": parts,
@@ -463,7 +461,10 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
                 FullScreen => row["presentation"] = json!("fullscreen"),
                 ModalOnCompact => row["presentation"] = json!("modalOnCompact"),
             }
-            if spell.iter().zip(&parts).any(|(a, b)| a != b) {
+            if r.pattern.contains('%') {
+                row["literals"] = json!(pattern_literals(&r.pattern[1..]));
+            }
+            if spell != parts {
                 row["spell"] = json!(spell);
             }
             if has_scoped_queries {
@@ -582,18 +583,6 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
                 "if(owner!==row)urlRefuse('UnknownRoute',row.name,path+' belongs to '+owner.name+'. Choose a different path value.');",
                 "return path;}",
             ));
-        } else if spec.reserve_literals {
-            js.push_str(concat!(
-                "const reservedPaths=new Map(routeRows.filter(r=>!r.notfound&&!r.parts.some(p=>p.startsWith(':')))",
-                ".map(r=>['/'+r.parts.join('/'),r]));",
-                "const routePathname=(row,params)=>{const path=",
-            ));
-            js.push_str(&path);
-            js.push_str(concat!(
-                ",owner=reservedPaths.get(path);",
-                "if(owner&&owner!==row)urlRefuse('UnknownRoute',row.name,'choose a path value that does not name a reserved literal');",
-                "return path;};",
-            ));
         } else {
             js.push_str(&format!("const routePathname=(row,params)=>{path};"));
         }
@@ -658,7 +647,7 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
             "if(rParts.length!==segments.length)continue;",
             "const bound=Object.create(null);let ok=true;",
             "for(let i=0;i<rParts.length;i++){const rp=rParts[i],sv=segments[i];",
-            "if(rp.startsWith(':')){if(!sv||sv==='.'||sv==='..'||/[\\/\\\\]/.test(sv)){ok=false;break;}bound[rp.slice(1)]=sv;}",
+            "if(rp.startsWith(':')){if(!sv||sv==='.'||sv==='..'||/[\\/\\\\\\0]/.test(sv)){ok=false;break;}bound[rp.slice(1)]=sv;}",
             "else if(rp!==sv){ok=false;break;}}",
             "if(ok){const target=routeRows.find(r=>!r.notfound&&r.name===toRoute);",
             "segments=target.parts.map(tp=>tp.startsWith(':')?bound[pMap.find(([d])=>d===tp.slice(1))[1]]:tp);",
@@ -672,20 +661,26 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
     } else {
         "!!segments[i]"
     };
-    if has_typed && has_path_params {
-        js.push_str(&format!(
-            "let row=routeRows.find(r=>{notfound_filter}r.parts.length===segments.length&&r.parts.every((p,i)=>!p.startsWith(':')&&p===segments[i]))||routeRows.find(r=>{notfound_filter}r.parts.length===segments.length&&r.parts.every((p,i)=>p.startsWith(':')?{param_match}:p===segments[i]));"
-        ));
+    // Test the capture marker before decoding. An escaped colon is literal.
+    let literal = if spec.routes.iter().any(|r| r.pattern.contains('%')) {
+        "(r.literals||r.parts)[i]===segments[i]"
     } else {
-        let seg_match = if has_path_params {
-            format!("p.startsWith(':')?{param_match}:p===segments[i]")
-        } else {
-            "p===segments[i]".into()
-        };
-        js.push_str(&format!(
-            "let row=routeRows.find(r=>{notfound_filter}r.parts.length===segments.length&&r.parts.every((p,i)=>{seg_match}));"
-        ));
+        "p===segments[i]"
+    };
+    let find = |condition: &str| {
+        format!("routeRows.find(r=>{notfound_filter}r.parts.length===segments.length&&r.parts.every((p,i)=>{condition}))")
+    };
+    js.push_str("let row=");
+    if has_typed && has_path_params {
+        js.push_str(&find(&format!("!p.startsWith(':')&&{literal}")));
+        js.push_str("||");
     }
+    if has_path_params {
+        js.push_str(&find(&format!("p.startsWith(':')?{param_match}:{literal}")));
+    } else {
+        js.push_str(&find(literal));
+    }
+    js.push(';');
     if has_fallback {
         js.push_str("const unmatched=!row;if(unmatched)row=routeRows.find(r=>r.notfound);else");
     } else {
@@ -713,7 +708,7 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
         };
         js.push_str(&format!("const keys=[...values.keys()]{sort};for(const k of keys){check}urlRefuse('UnknownParameter',k,'use a parameter declared on this destination');"));
         if has_path_params {
-            js.push_str(r"for(const k of keys)if(/^[.]{0,2}$|[\/\\]/.test(values.get(k)))urlRefuse('Type',k,'use a non-empty, non-dot path segment without separators');");
+            js.push_str(r"for(const k of keys)if(/^[.]{0,2}$|[\/\\\0]/.test(values.get(k)))urlRefuse('Type',k,'exclude ., .., separators and NUL from path segments');");
         }
     } else {
         js.push_str(if spec.preserve_query_order {
@@ -747,7 +742,7 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
         }
 
         if has_path_params {
-            js.push_str("for(const [name,value]of ordered)if(row.parts.includes(':'+name)&&(!value||value==='.'||value==='..'||/[\\/\\\\]/.test(value)))urlRefuse('Type',name,'use a non-empty, non-dot path segment without separators');");
+            js.push_str("for(const [name,value]of ordered)if(row.parts.includes(':'+name)&&(!value||value==='.'||value==='..'||/[\\/\\\\\\0]/.test(value)))urlRefuse('Type',name,'exclude ., .., separators and NUL from path segments');");
         }
     }
     let query_list = if has_scoped_queries {

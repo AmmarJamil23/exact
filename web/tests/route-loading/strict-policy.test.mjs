@@ -571,13 +571,11 @@ test('the static publication host sends the recorded policy on every cold route'
       assert.equal(unmatched.status, 404, path);
       assert.match(await unmatched.text(), /Not found/);
     }
-    const shell = routes.find(row => row.pattern === '/items/:id');
-    const bytes = readFileSync(join(site.out, shell.document), 'utf8');
-    for (const id of ['%zz', '%FF']) {
+    for (const id of ['%zz', '%FF', 'a%2Fb', 'a%5Cb', 'a%00b']) {
       const response = await fetch(new URL('/items/' + id, origin));
-      assert.equal(response.status, 200);
-      assert.equal(response.headers.get('content-security-policy'), policies[shell.document]);
-      assert.equal(await response.text(), bytes);
+      assert.equal(response.status, 404, id);
+      assert.equal(response.headers.get('content-security-policy'), null);
+      assert.equal(await response.text(), '');
     }
     const coldPage = await browser.newPage({javaScriptEnabled: false});
     const encoded = new URL('/it%65ms/one', origin).href;
@@ -833,7 +831,7 @@ component App
     }
     const slash = await fetch(new URL('/it%2Fms/one', origin));
     assert.equal(slash.status, 404);
-    assert.match(await slash.text(), /Not found/);
+    assert.equal(await slash.text(), '');
     const document = await fetch(new URL('/caf%C3%A9/index.html', origin));
     assert.equal(document.status, 404);
     assert.match(await document.text(), /Not found/);
@@ -917,7 +915,7 @@ component App
     assert.equal(await page('/it%65ms/two?q=other'), sample);
     assert.equal(await page('/it%65ms/one?q=other'), sample);
     assert.equal(await page('/items/%25zz'), percent);
-    assert.equal(await page('/items/%zz'), sample);
+    assert.equal((await fetch(new URL('/items/%zz', origin))).status, 404);
   });
 }, 60000);
 

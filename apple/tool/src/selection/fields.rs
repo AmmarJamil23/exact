@@ -114,7 +114,7 @@ pub(super) fn inputs(plan: &Plan) -> impl Iterator<Item = NodesRow> + '_ {
         .filter(|node| node.node_type == NodeType::TextInput as u8)
 }
 
-fn handles(plan: &Plan, node: &NodesRow, event: EventKind) -> bool {
+pub(crate) fn handles(plan: &Plan, node: &NodesRow, event: EventKind) -> bool {
     node.handlers
         .iter()
         .any(|id| plan.handler(id).event == event)
@@ -161,7 +161,7 @@ fn focus_listener(plan: &Plan, event: EventKind) -> bool {
         Blur => Focusout,
         _ => return false,
     };
-    plan.handlers.iter().any(|h| h.event == observer)
+    super::listens(plan, observer)
 }
 
 /// The scene selects individual fields once the containing groups are mounted.

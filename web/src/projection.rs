@@ -473,9 +473,6 @@ pub(crate) fn project_plan<'p>(
         page.root_height |= context.census.root_height;
         page.paired_paint |= context.census.paired_paint;
         if context.census.refusals.is_empty() && !page.activation.is_empty() {
-            page.activation =
-                crate::viewport_list::finish(plan, std::mem::take(&mut page.activation))
-                    .map_err(unsupported)?;
             crate::control::activate(plan, &mut page).map_err(unsupported)?;
             crate::markup::row::finish(context.census, &mut page);
         }
