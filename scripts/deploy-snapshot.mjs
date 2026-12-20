@@ -122,6 +122,14 @@ export function sourcePaths(repo, app, exactRoot, commit) {
     if (basename(file) === 'app.contract') appRoots.add(dir);
     else cargoOutputs.push(resolve(dir, 'target'));
   }
+  const tracked = gitText(repo, ['ls-files', '-z', '--cached'], 'could not inventory tracked source').split('\0').filter(Boolean);
+  const head = commit ? gitText(repo, ['ls-tree', '-rz', '--name-only', commit], 'could not inventory committed source').split('\0').filter(Boolean) : [];
+  // Git can ignore a contract left on disk by git rm --cached. The snapshot still reads it.
+  for (const file of head) {
+    if (basename(file) !== 'app.contract') continue;
+    const dir = resolve(repo, dirname(file));
+    if (!appRoots.has(dir) && lstatOrNull(resolve(repo, file))?.isFile()) appRoots.add(dir);
+  }
   const appOutputs = [];
   const untrackedTypes = new Set();
   for (const dir of appRoots) {
@@ -133,8 +141,6 @@ export function sourcePaths(repo, app, exactRoot, commit) {
     for (const name of names) if (APP_RECORDS.has(name)) appOutputs.push(resolve(state, name));
   }
   // A checked-in declaration is source. Check both inventories so staged additions and deletions stay visible.
-  const tracked = gitText(repo, ['ls-files', '-z', '--cached'], 'could not inventory tracked source').split('\0').filter(Boolean);
-  const head = commit ? gitText(repo, ['ls-tree', '-rz', '--name-only', commit], 'could not inventory committed source').split('\0').filter(Boolean) : [];
   for (const path of tracked) untrackedTypes.delete(path);
   for (const path of head) untrackedTypes.delete(path);
   // Linked Git worktrees nested inside this repository are separate checkouts too,

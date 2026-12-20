@@ -575,15 +575,16 @@ function compilerRoot(source = 'fn main() {}\n') {
   return root;
 }
 
+function git(repo, ...args) {
+  const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+  expect(result.status, result.stderr).toBe(0);
+  return result.stdout;
+}
+
 test('a deploy snapshot omits the Exact corpus link and still validates application links', () => {
   const root = mkdtempSync(join(fixture, 'snapshot-'));
   const exact = join(root, 'exact'), corpus = join(root, 'corpus'), external = join(root, 'app');
   const compiler = contractCompiler(compilerRoot('fn main() { print!(r#"{{"packages":[],"sources":[],"consulted":[],"errors":[]}}"#); }\n'));
-  const git = (repo, ...args) => {
-    const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
-    expect(result.status, result.stderr).toBe(0);
-    return result.stdout;
-  };
   const write = (name, text) => {
     const path = join(root, name);
     mkdirSync(dirname(path), { recursive: true });
@@ -626,11 +627,6 @@ test('a deploy omits each Cargo crate target and still refuses dirty source', ()
   const root = mkdtempSync(join(fixture, 'cargo-outputs-'));
   const exact = join(root, 'exact'), external = join(root, 'app');
   const compiler = contractCompiler(compilerRoot('fn main() { print!(r#"{{"packages":[],"sources":[],"consulted":[],"errors":[]}}"#); }\n'));
-  const git = (repo, ...args) => {
-    const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
-    expect(result.status, result.stderr).toBe(0);
-    return result.stdout;
-  };
   const write = (repo, name, text) => {
     const path = join(repo, name);
     mkdirSync(dirname(path), { recursive: true });
@@ -682,11 +678,6 @@ test('Android build products leave Git and deploy clean while host source edits 
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, bytes);
   };
-  const git = (repo, ...args) => {
-    const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
-    expect(result.status, result.stderr).toBe(0);
-    return result.stdout;
-  };
   write('.gitignore', readFileSync(new URL('../host/android/.gitignore', import.meta.url)));
   write('build.gradle.kts', '// root project\n');
   for (const module of ['canvas', 'widgets']) write(`${module}/build.gradle.kts`, '// module\n');
@@ -731,10 +722,6 @@ function deployAppFixture(prefix) {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, text);
   };
-  const git = (repo, ...args) => {
-    const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
-    expect(result.status, result.stderr).toBe(0);
-  };
   const commit = (repo) => {
     git(repo, 'add', '-A');
     git(repo, '-c', 'user.name=Exact Test', '-c', 'user.email=exact@example.invalid', 'commit', '-qm', 'fixture');
@@ -756,6 +743,9 @@ test('a deploy snapshot omits the app\'s generated workspace and Exact\'s run re
   write(exact, 'scripts/app-shells.mjs', 'export function settleShells() {}\n');
   commit(dir);
   commit(exact);
+  // A sibling contract still matches HEAD on disk after it leaves the index.
+  git(exact, 'rm', '--cached', 'apps/other/app.contract');
+  write(exact, '.git/info/exclude', '/apps/other/app.contract\n');
   const appOutputs = ['.exact/shells/Cargo.toml', '.exact/shells/.stamp.json', '.exact/shells/src/lib.rs',
     '.exact/shells.use.lock', '.exact/shells.refresh.lock',
     '.exact/gpu/Cargo.toml', '.exact/package-gpu/sky/Cargo.toml', '.exact/commands.jsonl', '.exact/runs.jsonl',
