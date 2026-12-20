@@ -1,7 +1,7 @@
 //! `Opcode::NativeProps` serialization matching `exact_runner::stdlib::native_props`,
 //! implemented without `std` or `serde_json` so `exact-core-eval` remains `#![no_std]`.
 use crate::record::quote;
-use alloc::{string::String, vec::Vec};
+use alloc::{borrow::Cow, string::String, vec::Vec};
 use exact_plan::Value;
 
 const MAX_SCHEMA_DEPTH: usize = 64;
@@ -11,7 +11,23 @@ pub fn string_property(input: &str, key: &str) -> Option<String> {
     if !input.contains('\\') && !input.contains(key) {
         return None;
     }
-    parse_json(input)?.get(key)?.as_str().map(String::from)
+    let mut p = Parser { s: input, pos: 0 };
+    p.ws();
+    let mut found = None;
+    p.delimited(b'{', b'}', |p| {
+        let k = p.field::<true>()?;
+        if k == key && p.peek() == Some(b'"') {
+            found = Some(p.str_cow::<true>()?);
+        } else {
+            p.value::<false>(1)?;
+            if k == key {
+                found = None;
+            }
+        }
+        Some(())
+    })?;
+    p.ws();
+    (p.pos == p.s.len()).then_some(found)?.map(Cow::into_owned)
 }
 
 pub fn serialize(pairs: &[Value]) -> Option<String> {
@@ -63,7 +79,7 @@ pub fn serialize(pairs: &[Value]) -> Option<String> {
     Some(out)
 }
 
-fn typed_json(v: &Value, schema: &Json, out: &mut String) -> Option<()> {
+fn typed_json(v: &Value, schema: &Json<'_>, out: &mut String) -> Option<()> {
     match v {
         Value::Option(None) => out.push_str("null"),
         Value::Option(Some(inner)) => {
@@ -81,7 +97,9 @@ fn typed_json(v: &Value, schema: &Json, out: &mut String) -> Option<()> {
             out.push(']');
         }
         Value::Record(fields) => {
-            let names = schema.get("r")?.as_array()?;
+            let Json::Array(names) = schema.get("r")? else {
+                return None;
+            };
             out.push('{');
             let mut first = true;
             for (field, x) in names.iter().zip(fields.iter()) {
@@ -92,12 +110,15 @@ fn typed_json(v: &Value, schema: &Json, out: &mut String) -> Option<()> {
                     out.push(',');
                 }
                 first = false;
-                let pair = field.as_array()?;
-                let name = pair.first()?.as_str()?;
-                let field_schema = pair.get(1)?;
+                let Json::Array(pair) = field else {
+                    return None;
+                };
+                let Json::Str(name) = pair.first()? else {
+                    return None;
+                };
                 quote(name, out);
                 out.push(':');
-                typed_json(x, field_schema, out)?;
+                typed_json(x, pair.get(1)?, out)?;
             }
             out.push('}');
         }
@@ -110,75 +131,89 @@ fn typed_json(v: &Value, schema: &Json, out: &mut String) -> Option<()> {
     Some(())
 }
 
-enum Json {
+enum Json<'a> {
     Null,
     Bool,
     Num,
-    Str(String),
-    Array(Vec<Json>),
-    Object(Vec<(String, Json)>),
+    Str(Cow<'a, str>),
+    Array(Vec<Json<'a>>),
+    Object(Vec<(Cow<'a, str>, Json<'a>)>),
 }
 
-impl Json {
-    fn get(&self, key: &str) -> Option<&Json> {
+impl<'a> Json<'a> {
+    fn get(&self, key: &str) -> Option<&Json<'a>> {
         match self {
             Json::Object(entries) => entries.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v),
-            _ => None,
-        }
-    }
-
-    fn as_array(&self) -> Option<&[Json]> {
-        match self {
-            Json::Array(items) => Some(items),
-            _ => None,
-        }
-    }
-
-    fn as_str(&self) -> Option<&str> {
-        match self {
-            Json::Str(s) => Some(s),
             _ => None,
         }
     }
 }
 
 struct Parser<'a> {
-    bytes: &'a [u8],
+    s: &'a str,
     pos: usize,
 }
 
-fn parse_json(input: &str) -> Option<Json> {
-    let mut p = Parser {
-        bytes: input.as_bytes(),
-        pos: 0,
-    };
-    let value = p.value(0)?;
+fn parse_json(input: &str) -> Option<Json<'_>> {
+    let mut p = Parser { s: input, pos: 0 };
+    let value = p.value::<true>(0)?;
     p.ws();
-    (p.pos == p.bytes.len()).then_some(value)
+    (p.pos == p.s.len()).then_some(value)
 }
 
 impl<'a> Parser<'a> {
     fn ws(&mut self) {
-        while self.pos < self.bytes.len()
-            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\n' | b'\r')
+        while self
+            .peek()
+            .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
         {
             self.pos += 1;
         }
     }
 
     fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
+        self.s.as_bytes().get(self.pos).copied()
     }
 
-    fn value(&mut self, depth: usize) -> Option<Json> {
+    fn field<const COLLECT: bool>(&mut self) -> Option<Cow<'a, str>> {
+        let k = self.str_cow::<COLLECT>()?;
+        self.ws();
+        self.eat(b':').then_some(())?;
+        self.ws();
+        Some(k)
+    }
+
+    fn value<const COLLECT: bool>(&mut self, depth: usize) -> Option<Json<'a>> {
         if depth > MAX_SCHEMA_DEPTH {
             return None;
         }
+        let keep = |v: Json<'a>| if COLLECT { v } else { Json::Null };
         self.ws();
         match self.peek()? {
-            b'"' => self.string().map(Json::Str),
-            b'[' => self.array(depth + 1),
-            b'{' => self.object(depth + 1),
+            b'"' => Some(keep(Json::Str(self.str_cow::<COLLECT>()?))),
+            b'[' => {
+                let mut items = Vec::new();
+                self.delimited(b'[', b']', |p| {
+                    let v = p.value::<COLLECT>(depth + 1)?;
+                    if COLLECT {
+                        items.push(v);
+                    }
+                    Some(())
+                })?;
+                Some(keep(Json::Array(items)))
+            }
+            b'{' => {
+                let mut entries = Vec::new();
+                self.delimited(b'{', b'}', |p| {
+                    let k = p.field::<COLLECT>()?;
+                    let v = p.value::<COLLECT>(depth + 1)?;
+                    if COLLECT {
+                        entries.push((k, v));
+                    }
+                    Some(())
+                })?;
+                Some(keep(Json::Object(entries)))
+            }
             b't' => self.lit(b"true").map(|()| Json::Bool),
             b'f' => self.lit(b"false").map(|()| Json::Bool),
             b'n' => self.lit(b"null").map(|()| Json::Null),
@@ -187,13 +222,31 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn lit(&mut self, word: &[u8]) -> Option<()> {
-        if self.bytes.get(self.pos..self.pos + word.len()) == Some(word) {
-            self.pos += word.len();
-            Some(())
-        } else {
-            None
+    fn delimited(
+        &mut self,
+        open: u8,
+        close: u8,
+        mut item: impl FnMut(&mut Self) -> Option<()>,
+    ) -> Option<()> {
+        self.eat(open).then_some(())?;
+        self.ws();
+        if self.eat(close) {
+            return Some(());
         }
+        loop {
+            self.ws();
+            item(self)?;
+            self.ws();
+            if self.eat(close) {
+                return Some(());
+            }
+            self.eat(b',').then_some(())?;
+        }
+    }
+
+    fn lit(&mut self, word: &[u8]) -> Option<()> {
+        (self.s.as_bytes().get(self.pos..self.pos + word.len()) == Some(word))
+            .then(|| self.pos += word.len())
     }
 
     fn eat(&mut self, b: u8) -> bool {
@@ -227,95 +280,63 @@ impl<'a> Parser<'a> {
         Some(())
     }
 
-    fn string(&mut self) -> Option<String> {
-        if !self.eat(b'"') {
-            return None;
-        }
-        let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            match self.bytes[self.pos] {
+    fn str_cow<const COLLECT: bool>(&mut self) -> Option<Cow<'a, str>> {
+        self.eat(b'"').then_some(())?;
+        let bytes = self.s.as_bytes();
+        let start = self.pos;
+        let mut out: Option<String> = None;
+        while self.pos < bytes.len() {
+            match bytes[self.pos] {
                 b'"' => {
+                    let end = self.pos;
                     self.pos += 1;
-                    return Some(out);
+                    return Some(match out {
+                        Some(s) => Cow::Owned(s),
+                        None => Cow::Borrowed(if COLLECT { &self.s[start..end] } else { "" }),
+                    });
                 }
                 b'\\' => {
+                    let buf = COLLECT
+                        .then(|| out.get_or_insert_with(|| String::from(&self.s[start..self.pos])));
                     self.pos += 1;
                     let esc = self.peek()?;
                     self.pos += 1;
-                    match esc {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\u{0008}'),
-                        b'f' => out.push('\u{000C}'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
+                    let ch = match esc {
+                        b'"' => '"',
+                        b'\\' => '\\',
+                        b'/' => '/',
+                        b'b' => '\u{0008}',
+                        b'f' => '\u{000C}',
+                        b'n' => '\n',
+                        b'r' => '\r',
+                        b't' => '\t',
                         b'u' => {
-                            let mut chars = self.bytes[self.pos..].iter().copied().map(char::from);
-                            out.push(exact_plan::value::json_unicode_escape(&mut chars)?);
-                            self.pos = self.bytes.len() - chars.len();
+                            let mut chars = bytes[self.pos..].iter().copied().map(char::from);
+                            let ch = exact_plan::value::json_unicode_escape(&mut chars)?;
+                            self.pos = bytes.len() - chars.len();
+                            ch
                         }
                         _ => return None,
+                    };
+                    if let Some(buf) = buf {
+                        buf.push(ch);
                     }
                 }
-                0x00..=0x1F => return None,
+                0..=0x1F => return None,
                 _ => {
-                    let start = self.pos;
-                    while self.pos < self.bytes.len()
-                        && !matches!(self.bytes[self.pos], b'"' | b'\\' | 0x00..=0x1F)
+                    let run = self.pos;
+                    while self.pos < bytes.len()
+                        && !matches!(bytes[self.pos], b'"' | b'\\' | 0..=0x1F)
                     {
                         self.pos += 1;
                     }
-                    out.push_str(core::str::from_utf8(&self.bytes[start..self.pos]).ok()?);
+                    if let Some(buf) = &mut out {
+                        buf.push_str(&self.s[run..self.pos]);
+                    }
                 }
             }
         }
         None
-    }
-
-    fn array(&mut self, depth: usize) -> Option<Json> {
-        self.pos += 1;
-        let mut items = Vec::new();
-        self.ws();
-        if self.eat(b']') {
-            return Some(Json::Array(items));
-        }
-        loop {
-            items.push(self.value(depth)?);
-            self.ws();
-            if self.eat(b']') {
-                return Some(Json::Array(items));
-            }
-            if !self.eat(b',') {
-                return None;
-            }
-        }
-    }
-
-    fn object(&mut self, depth: usize) -> Option<Json> {
-        self.pos += 1;
-        let mut entries = Vec::new();
-        self.ws();
-        if self.eat(b'}') {
-            return Some(Json::Object(entries));
-        }
-        loop {
-            self.ws();
-            let k = self.string()?;
-            self.ws();
-            if !self.eat(b':') {
-                return None;
-            }
-            entries.push((k, self.value(depth)?));
-            self.ws();
-            if self.eat(b'}') {
-                return Some(Json::Object(entries));
-            }
-            if !self.eat(b',') {
-                return None;
-            }
-        }
     }
 }
 

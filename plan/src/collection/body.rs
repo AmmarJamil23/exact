@@ -280,12 +280,21 @@ impl<'a> Body<'a> {
             self.row(SLOTS, id.0)
                 .is_some_and(|row| word(row, SLOTS_OWNER) == u32::MAX)
         };
-        let mut statuses = HashMap::new();
-        for id in [decl.pending, decl.current, decl.failure] {
-            if !root_slot(id) || statuses.insert(id, None).is_some() {
-                return Err(bad(Refusal::StatusSlot));
-            }
+        let status_ids = [decl.pending, decl.current, decl.failure];
+        if !root_slot(decl.pending)
+            || !root_slot(decl.current)
+            || !root_slot(decl.failure)
+            || decl.pending == decl.current
+            || decl.pending == decl.failure
+            || decl.current == decl.failure
+        {
+            return Err(bad(Refusal::StatusSlot));
         }
+        let mut inline_results: [(SlotsId, (SlotsId, SlotsId, super::Operation)); 8] =
+            [(SlotsId(0), (SlotsId(0), SlotsId(0), super::Operation::Add)); 8];
+        let mut inline_len = 0usize;
+        let mut overflow_results: Option<HashMap<SlotsId, (SlotsId, SlotsId, super::Operation)>> =
+            None;
         for site in &decl.sites {
             let action = self
                 .row(ACTIONS, site.action.0)
@@ -302,19 +311,37 @@ impl<'a> Body<'a> {
             match (site.result, site.pending) {
                 (None, None) => {}
                 (Some(result), Some(pending)) if result != pending => {
-                    let pair = Some((result, pending, site.operation));
+                    let pair = (result, pending, site.operation);
                     for id in [result, pending] {
-                        if !root_slot(id)
-                            || statuses.insert(id, pair).is_some_and(|old| old != pair)
-                        {
+                        if !root_slot(id) || status_ids.contains(&id) {
                             return Err(bad(Refusal::ResultSlot));
+                        }
+                        if let Some(map) = overflow_results.as_mut() {
+                            if map.insert(id, pair).is_some_and(|old| old != pair) {
+                                return Err(bad(Refusal::ResultSlot));
+                            }
+                        } else if let Some((_, old)) =
+                            inline_results[..inline_len].iter().find(|(k, _)| *k == id)
+                        {
+                            if *old != pair {
+                                return Err(bad(Refusal::ResultSlot));
+                            }
+                        } else if inline_len < inline_results.len() {
+                            inline_results[inline_len] = (id, pair);
+                            inline_len += 1;
+                        } else {
+                            let mut map: HashMap<_, _> = inline_results.into_iter().collect();
+                            if map.insert(id, pair).is_some_and(|old| old != pair) {
+                                return Err(bad(Refusal::ResultSlot));
+                            }
+                            overflow_results = Some(map);
                         }
                     }
                 }
                 _ => return Err(bad(Refusal::ResultSlot)),
             }
         }
-        if statuses.len() > 3 {
+        if inline_len > 0 || overflow_results.is_some() {
             let slot_rows = [(MUTATIONS, MUTATIONS_SLOT), (WRITES, WRITES_SLOT)]
                 .into_iter()
                 .flat_map(|(table, field)| {
@@ -322,11 +349,18 @@ impl<'a> Body<'a> {
                         .chunks_exact(ROW_WIDTHS[table])
                         .map(move |row| word(row, field))
                 });
+            let is_result_slot = |id: u32| {
+                let slot = SlotsId(id);
+                match &overflow_results {
+                    Some(map) => map.contains_key(&slot),
+                    None => inline_results[..inline_len].iter().any(|(k, _)| *k == slot),
+                }
+            };
             if self
                 .header_slots
                 .into_iter()
                 .chain(slot_rows)
-                .any(|id| statuses.get(&SlotsId(id)).is_some_and(Option::is_some))
+                .any(is_result_slot)
             {
                 return Err(bad(Refusal::ResultSlot));
             }
