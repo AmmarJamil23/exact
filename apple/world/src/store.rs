@@ -16,7 +16,17 @@ pub struct SaveStore {
     stem: String,
     save: PathBuf,
     inhibit_save: AtomicBool,
-    _lock: File,
+    lock: File,
+    owner: u32,
+}
+
+impl Drop for SaveStore {
+    fn drop(&mut self) {
+        // A child between fork and exec may still hold a copy of the descriptor.
+        if self.owner == std::process::id() {
+            let _ = self.lock.unlock();
+        }
+    }
 }
 
 /// A surface name as a file stem: letters, digits, `-` and `_` as they are,
@@ -47,22 +57,20 @@ impl SaveStore {
             .write(true)
             .open(dir.join(format!("{stem}.lock")))
             .map_err(|why| refuse("open its lock", why))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                return Err(Refusal(format!(
-                    "the world's save directory {} is already locked by another session for {surface}; fix: close the existing session before mounting {surface} again",
-                    dir.display()
-                )));
-            }
-            Err(TryLockError::Error(why)) => return Err(refuse("take its lock", why)),
-        }
+        lock.try_lock().map_err(|why| match why {
+            TryLockError::WouldBlock => Refusal(format!(
+                "the world's save directory {} is already locked by another session for {surface}; fix: close the existing session before mounting {surface} again",
+                dir.display()
+            )),
+            TryLockError::Error(why) => refuse("take its lock", why),
+        })?;
         Ok(Self {
             dir: dir.to_path_buf(),
             save: dir.join(format!("{stem}.save")),
             stem,
             inhibit_save: AtomicBool::new(false),
-            _lock: lock,
+            lock,
+            owner: std::process::id(),
         })
     }
 
@@ -226,9 +234,10 @@ mod tests {
             why.0.contains("already locked") && why.0.contains("fix:"),
             "{why:?}"
         );
+        #[cfg(unix)]
+        let _inherited = first.lock.try_clone().unwrap();
         drop(first);
-        let second = SaveStore::open(&dir, "world").unwrap();
-        drop(second);
+        drop(SaveStore::open(&dir, "world").unwrap());
         fs::remove_dir_all(&dir).unwrap();
     }
 
