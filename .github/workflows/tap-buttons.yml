@@ -1,0 +1,73 @@
+name: Tap the button releases
+on:
+  push:
+    branches: [review/date-face-check]
+    paths: [.github/button-visits/**, .github/workflows/tap-buttons.yml]
+permissions:
+  actions: read
+jobs:
+  visit:
+    if: github.repository == 'expo/exact'
+    runs-on: xcode-27
+    timeout-minutes: 190
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      RECEIPTS: f6a11d03933b9a5a8fd6ba29d1057a4c210ce11f
+      COLD: f7e517039fdcca3dd191d35fd12da85ccfa25192
+      DRIVER: 2397b55c33eb2cefc5267d9db2174c81aa0b9c63
+      SAVED: a386536628e09f8e253462d8da8861943ea979bf
+      COPY_REV: 9f1ecccfbb9c8720cf3dc94c5e150de199ff07d1
+      MANIFEST: fe05c3a694890253ed83ece66a954f05c70110034d7d65a9b28b8fac839a8373
+    steps:
+      - name: Prepare the Exact XCTest
+        shell: bash
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          for pin in "$RECEIPTS" "$COLD" "$DRIVER" "$SAVED" "$COPY_REV" "$GITHUB_SHA"; do
+            git fetch -q origin "$pin"
+            test "$(git rev-parse FETCH_HEAD)" = "$pin"
+          done
+          d=$RUNNER_TEMP/test
+          mkdir "$d"
+          git archive "$SAVED:.github/notebook-save" setup.py screens.py process.py process.c Saved.swift | tar -xf - -C "$d"
+          git archive "$COPY_REV:.github/button-copies" copies.py releases.json | tar -xf - -C "$d"
+          git archive "$GITHUB_SHA:.github/button-visits" | tar -xf - -C "$d"
+          xcrun --sdk macosx clang -Wall -Werror "$d/process.c" -o "$d/inspect_note_pid"
+          python3 "$d/visit.py" prepare
+      - name: Read first-tap-releases
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50620446416
+          artifact-ids: 17364339886
+          merge-multiple: true
+          path: ${{ runner.temp }}/originals
+      - name: Read button-app-checks
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50628113255
+          artifact-ids: 17367141067
+          merge-multiple: true
+          path: ${{ runner.temp }}/manifests
+      - name: Read button-apps
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50628113255
+          artifact-ids: 17366538929
+          merge-multiple: true
+          path: ${{ runner.temp }}/copies
+      - name: Launch cold at each text size and tap the controls
+        id: observe
+        run: python3 -u "$RUNNER_TEMP/test/visit.py"
+      - name: Compare first frames and responses with native controls
+        run: python3 "$RUNNER_TEMP/test/judge.py" "$RUNNER_TEMP/observations"
+      - name: Keep the screens and process checks
+        if: ${{ !cancelled() && (steps.observe.outcome == 'success' || steps.observe.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: first-button-visits
+          path: ${{ runner.temp }}/observations
+          if-no-files-found: error
+          retention-days: 7
