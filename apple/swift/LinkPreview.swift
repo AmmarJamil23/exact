@@ -21,3 +21,26 @@ func linkPreviewTarget(_ view: UIView) -> UIDragPreviewTarget? {
   guard determinant.isFinite, determinant != 0 else { return nil }
   return UIDragPreviewTarget(container: container, center: center, transform: transform)
 }
+
+#if APPEARANCE && (NAVIGATION || ALERTS)
+  private final class PageBody: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+      let hit = sceneHit(self, point, event)
+      return hit === self ? nil : hit
+    }
+  }
+
+  // UIKit lifts the card in the controller view. Group the page's layers
+  // under one child at depth zero, even when the route itself has no view.
+  @MainActor
+  func pageBody(_: SessionView, _ view: UIView) -> UIView {
+    guard view is SceneContent else { return view }
+    if let body = view.subviews.first(where: { $0 is PageBody }) { return body }
+    let body = PageBody(frame: view.bounds)
+    body.isOpaque = false
+    body.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    body.tag = view.tag
+    view.insertSubview(body, at: 0)
+    return body
+  }
+#endif

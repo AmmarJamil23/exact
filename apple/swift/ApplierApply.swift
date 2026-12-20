@@ -1051,7 +1051,7 @@ extension SessionView {
     var (at, frame, parent) = (snapshot.parent(id), n.frame, Optional<UIView>.none)
     #if ALERTS
       if let target = dialogues.parent(id) {
-        parent = target
+        parent = pageBody(self, target)
         frame.origin = dialogues.dialogOrigin(id, frame)
       }
     #endif
@@ -1060,7 +1060,7 @@ extension SessionView {
         guard let entry = entryByNode[node], let c = controllers[entry.visit] else { return }
         // The reported root already carries the controller's offset.
         let rect: CGRect = acceptsOwner(self, entry.route) ? .zero : entryContent(entry)
-        (parent, frame.origin.x) = (c.view, frame.origin.x + rect.minX)
+        (parent, frame.origin.x) = (pageBody(self, c.view), frame.origin.x + rect.minX)
         frame.origin.y += rect.minY
       }
       if parent == nil { parent = arrangedParent(self, id) ?? resultParent(self, id) }
@@ -1322,6 +1322,7 @@ private func isNativeViewHook(_: some UIView, _: UIView) -> Bool { false }
 private func affectsNativeRootScroll(_: some UIView, _: UIView) -> Bool { false }
 private func materialFace(_: some UIView, _: UInt32) {}
 private func prepareButtonMaterialHook(_: some UIView, _: UInt32) {}
+private func pageBody(_: some UIView, _ view: UIView) -> UIView { view }
 private func materialMountTargetHook(_: some UIView, _ view: UIView) -> UIView { view }
 private func retireMaterial(_: some UIView, _: UInt32, _: UIView, keepingDisplay: Bool) {}
 private func syncTabBarHostHook(_: some UIView) {}
