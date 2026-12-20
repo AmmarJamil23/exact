@@ -3,7 +3,7 @@ use crate::api::{Answer, Commit, Handler, Op, Range, Recorded, Until};
 use crate::client::Client;
 use crate::startup::AppPlan;
 use crate::test_faults::Faults;
-use crate::{Carrying, Hosts, Started};
+use crate::{app_calls, start_chosen, Carrying, Hosts, Started};
 use contract_syntax::{LayoutOperand, StateComparison, Step, TapForm, TestDecl};
 use exact_engine_api::{Answered, Event, Question, TestClock, Verdict, Viewport, DEFAULT_VIEWPORT};
 use exact_origin_state::time::WallTime;
@@ -111,14 +111,12 @@ impl<'a> TestApp<'a> {
     }
 
     pub fn start_replay(self, dir: &Path, mode: CompileMode) -> Result<Started, String> {
-        let options = (Hosts::default(), self.suite, None, None, mode);
-        crate::start_chosen(
-            dir,
-            self.path,
-            options,
-            self.carrying.clone(),
-            crate::app_calls,
-        )
+        self.start(dir, mode, None)
+    }
+
+    fn start(self, dir: &Path, mode: CompileMode, case: Setup<'_>) -> Result<Started, String> {
+        let options = (Hosts::default(), self.suite, case, None, mode);
+        start_chosen(dir, self.path, options, self.carrying.clone(), app_calls)
     }
 
     pub fn run<T>(
@@ -245,6 +243,8 @@ pub(super) struct Case {
     pub(super) clock: Option<(WallTime, String)>,
 }
 
+pub(super) type Setup<'a> = Option<(Case, &'a [Step])>;
+
 impl Case {
     pub(super) fn prepare(mut self, app: &AppPlan, launch: &[Step]) -> Result<Self, String> {
         self.faults.lock().before_data =
@@ -345,8 +345,7 @@ fn run_case<T>(
     read: impl FnOnce(&mut Client, TestResult) -> Result<T, String>,
 ) -> Result<(T, Vec<String>), String> {
     let lines @ (initial, _) = Step::split_launch(&test.steps);
-    let (app, carrying) = (case_app.path, case_app.carrying);
-    let roots = (app, case_app.fixtures);
+    let roots = (case_app.path, case_app.fixtures);
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let case = Case {
         faults: Faults::watching(&test.steps),
@@ -365,10 +364,7 @@ fn run_case<T>(
         if let Some(previous) = handle.take() {
             close(previous)?;
         }
-        let opening = Some((case.clone(), setup));
-        let options = (Hosts::default(), case_app.suite, opening, None, mode);
-        let started =
-            crate::start_chosen(dir.path(), app, options, carrying.clone(), crate::app_calls)?;
+        let started = case_app.start(dir.path(), mode, Some((case.clone(), setup)))?;
         let Started::New(session) = started else {
             return Err("a session already answered at a fresh test directory".into());
         };
