@@ -2,6 +2,7 @@
 //! structured edits and P15 editor grammar generation (`LLP 1209.009` D3, `LLP 1223.003` D2).
 
 use contract::PortCompiled::{Collection, Ordinary};
+use exact_apple_tool::admit::check_ios_plan;
 use exact_core_plan::{AdmissionHost, AdmissionSite};
 use exact_diag::{ids, Applicability, Diagnostic, FileEdit, Fix, Id, Range, Replacement};
 use exact_op::{Outcome, Request};
@@ -14,6 +15,14 @@ mod overlays;
 
 const CANVAS_ROTATION: &str =
     "Use a literal angle around the z axis on a view, text, image or button with no children.";
+
+fn selection_repair(plan: &exact_plan::Plan) -> Option<String> {
+    use exact_core_plan::{selectable_text, tier2_text_promotions};
+    tier2_text_promotions(plan, &Default::default()).iter().any(|site| {
+        site.property == "overflow_wrap"
+            && selectable_text::<{ u32::MAX }>(plan, exact_plan::NodesId(site.node))
+    }).then(|| r#"Native selection cannot use `overflow-wrap="anywhere"`. Try `overflow-wrap="break-word"` on the selectable label. This can increase its minimum width."#.into())
+}
 
 fn diag_id_for(error: &contract::CompileError) -> Id {
     if error.is_warning() {
@@ -338,12 +347,9 @@ pub(super) fn check_source(
             .and_then(Result::err);
         let mut gaps = None;
         if host != "linux" && (preview || !is_origin) {
-            let mut admission_sites = admit::Sites::new();
-            let column = if host == "ios" {
-                exact_core_plan::StyleColumn::Ios
-            } else {
-                exact_core_plan::StyleColumn::Web
-            };
+            use exact_core_plan::StyleColumn::{Ios, Web};
+            let mut sites = admit::Sites::new();
+            let column = if host == "ios" { Ios } else { Web };
             let links = if preview {
                 let accounts = is_origin && plan.needs_account_classification();
                 exact_core_plan::Links {
@@ -363,13 +369,10 @@ pub(super) fn check_source(
                 _ => AdmissionHost::CURRENT,
             };
             let admission = links.admit_on(admission_host, &plan, |id, key| {
-                admission_sites
-                    .entry(key.to_owned())
-                    .or_default()
-                    .insert(id);
+                sites.entry(key.to_owned()).or_default().insert(id);
             });
             match admission {
-                Ok(adm) if !adm.missing.is_empty() => gaps = Some((adm.missing, admission_sites)),
+                Ok(adm) if !adm.missing.is_empty() => gaps = Some((adm.missing, sites)),
                 Err(err) => {
                     error_count += 1;
                     findings.push(Diagnostic::new(ids::CHECK_FINDING, err.to_string()));
@@ -383,12 +386,7 @@ pub(super) fn check_source(
             // Prepared archives supply their own Info.plist, checked at export.
             let from_source = request.verb == "check"
                 || (request.verb == "build" && request.string("store-input").is_none());
-            match exact_apple_tool::admit::check_ios_plan(
-                &plan,
-                app_dir,
-                is_origin,
-                engine_admitted,
-            ) {
+            match check_ios_plan(&plan, app_dir, is_origin, engine_admitted) {
                 Err(errors) => ios_refusals = errors,
                 Ok(omitted) if from_source => {
                     for key in omitted {
@@ -413,6 +411,7 @@ pub(super) fn check_source(
                         "The preview cannot report whether a URL opened. Call openURL(url).".into(),
                     ),
                     (true, _, _) => None,
+                    (_, "ios", "value.style.user_select") => selection_repair(&plan),
                     (_, "android", "command.openURL.reply") => {
                         android_url.as_ref().map(|(_, message)| message.clone())
                     }

@@ -1,6 +1,27 @@
 use super::{finding, finding_sites, run};
 
 #[test]
+fn selectable_label_names_the_wrap_conflict_and_accepts_the_repair() {
+    let app = r#"component App:
+  view:
+    text "Copy this" user-select="text" font-family="monospace" overflow-wrap="anywhere"
+"#;
+    let check = |s: &str| run("exact check ios", &[("app.contract", s.as_bytes())]).0;
+    let refused = check(app);
+    let error = finding(&refused, "value.style.user_select").unwrap();
+    let range = error.range.as_ref().unwrap();
+    assert_eq!((range.line, range.column), (3, 22));
+    for term in [
+        r#"overflow-wrap="anywhere""#,
+        r#"overflow-wrap="break-word""#,
+    ] {
+        assert!(error.message.contains(term), "{error:?}");
+    }
+    let fixed = check(&app.replace("anywhere", "break-word"));
+    assert_eq!(fixed.exit_code, 0, "{:?}", fixed.findings);
+}
+
+#[test]
 fn intersect_refusal_points_to_an_admitted_list_edge() {
     let source = r#"component App:
   state count = 10
