@@ -1,0 +1,58 @@
+# First-launch check for #4213. Keep this recipe out of the product branch.
+name: Test untapped buttons
+on:
+  push:
+    branches: [review/native-size-check]
+    paths: ['.github/launch-glass/**', .github/workflows/first-save-check.yml]
+permissions: {}
+jobs:
+  pair:
+    if: github.repository == 'expo/exact'
+    runs-on: xcode-27
+    timeout-minutes: 210
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Exact 2 patch 64 moved these same SHA-pinned releases to expo/ibex2.
+      HERMES_LEAN_SYS_MIRROR: https://github.com/expo/ibex2/releases/download
+      VISIT: e1013a44daa992cf5ec9d949da2ea0a6442d8e98
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_BUILD_JOBS: '3'
+      RAYON_NUM_THREADS: '3'
+    steps:
+      - name: Read the pinned build tools
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          for pin in "$GITHUB_SHA" "$VISIT"; do
+            git fetch -q origin "$pin"
+            test "$(git rev-parse FETCH_HEAD)" = "$pin"
+          done
+          git checkout -q --detach "$GITHUB_SHA"
+          d="$RUNNER_TEMP/glass"
+          cp -R .github/launch-glass "$d"
+          git show "$VISIT:.github/first-row/native-tools.sh" >"$d/native-tools.sh"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.2
+          no-cache: true
+      - name: Prepare the compiler
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
+            --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
+          { sw_vers && uname -m && xcodebuild -version && xcrun --sdk iphonesimulator --show-sdk-version && \
+            bun --version && rustc -Vv && shasum -a 256 "$RUNNER_TEMP"/glass/{untapped.py,native-tools.sh}; } \
+            >"$RUNNER_TEMP/host.txt"
+      - name: Run both official UIKit suites on this host
+        run: python3 "$RUNNER_TEMP/glass/untapped.py"
+      - name: Keep the test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: native-width-checks
+          path: ${{ runner.temp }}/results
+          retention-days: 5
+          if-no-files-found: error
