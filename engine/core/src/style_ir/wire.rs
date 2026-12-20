@@ -38,126 +38,105 @@ fn byte(input: &mut &[u8]) -> Result<u8, CoreFault> {
 fn short(input: &mut &[u8]) -> Result<u16, CoreFault> {
     Ok(u16::from_le_bytes(bytes(input)?))
 }
+fn u32_le(input: &mut &[u8]) -> Result<u32, CoreFault> {
+    Ok(u32::from_le_bytes(bytes(input)?))
+}
+fn i32_le(input: &mut &[u8]) -> Result<i32, CoreFault> {
+    Ok(i32::from_le_bytes(bytes(input)?))
+}
 fn read_value(tag: u8, input: &mut &[u8]) -> Result<StyleValue, CoreFault> {
     use StyleValue as V;
-    Ok(match tag {
-        1 => V::Length(i32::from_le_bytes(bytes(input)?)),
-        30 => V::ControllerMargin(i32::from_le_bytes(bytes(input)?)),
-        33 => V::ControllerPadding(
-            i32::from_le_bytes(bytes(input)?),
-            i32::from_le_bytes(bytes(input)?),
-        ),
-        2 => V::Percent(i32::from_le_bytes(bytes(input)?)),
-        3 => V::Auto,
-        4 => V::Color(u32::from_le_bytes(bytes(input)?)),
-        5 => V::Display(
-            *[Display::Block, Display::Flex, Display::None, Display::Grid]
-                .get(byte(input)? as usize)
-                .ok_or(MalformedStyle)?,
-        ),
-        6 => V::FlexDirection(
-            *FlexDirection::BY_TAG
-                .get(byte(input)? as usize)
-                .ok_or(MalformedStyle)?,
-        ),
-        7 => V::Align(
-            *[
-                Align::Start,
-                Align::Center,
-                Align::End,
-                Align::Stretch,
-                Align::FlexStart,
-                Align::FlexEnd,
-                Align::Baseline,
-            ]
+    const DISPLAYS: [Display; 4] = [Display::Block, Display::Flex, Display::None, Display::Grid];
+    const ALIGNS: [Align; 7] = [
+        Align::Start,
+        Align::Center,
+        Align::End,
+        Align::Stretch,
+        Align::FlexStart,
+        Align::FlexEnd,
+        Align::Baseline,
+    ];
+    const DIRS: [Direction; 2] = [Direction::Ltr, Direction::Rtl];
+    #[inline]
+    fn pick<T: Copy>(table: &[T], input: &mut &[u8]) -> Result<T, CoreFault> {
+        table
             .get(byte(input)? as usize)
-            .ok_or(MalformedStyle)?,
-        ),
-        8 => V::Direction(
-            *[Direction::Ltr, Direction::Rtl]
-                .get(byte(input)? as usize)
-                .ok_or(MalformedStyle)?,
-        ),
+            .copied()
+            .ok_or(MalformedStyle)
+    }
+    Ok(match tag {
+        1 => V::Length(i32_le(input)?),
+        30 => V::ControllerMargin(i32_le(input)?),
+        33 => V::ControllerPadding(i32_le(input)?, i32_le(input)?),
+        2 => V::Percent(i32_le(input)?),
+        3 => V::Auto,
+        4 => V::Color(u32_le(input)?),
+        5 => V::Display(pick(&DISPLAYS, input)?),
+        6 => V::FlexDirection(pick(&FlexDirection::BY_TAG, input)?),
+        7 => V::Align(pick(&ALIGNS, input)?),
+        8 => V::Direction(pick(&DIRS, input)?),
         12 => V::Keyword(short(input)?),
         14 => V::NamedFont(short(input)?),
         29 => V::LengthRamp(byte(input)?),
-        28 => V::CappedFont(short(input)?, u32::from_le_bytes(bytes(input)?)),
+        28 => V::CappedFont(short(input)?, u32_le(input)?),
         15 => V::HeadingWeight,
         32 => V::Hairline,
         18 => V::ColorRole(byte(input)?),
-        19 => V::ColorPair([
-            u32::from_le_bytes(bytes(input)?),
-            u32::from_le_bytes(bytes(input)?),
-        ]),
-        16 => V::Em(u32::from_le_bytes(bytes(input)?)),
-        17 => V::Points(u32::from_le_bytes(bytes(input)?)),
-        20 => V::GridColumns(u32::from_le_bytes(bytes(input)?)),
-        21 => V::Integer(u32::from_le_bytes(bytes(input)?)),
+        19 => V::ColorPair([u32_le(input)?, u32_le(input)?]),
+        16 => V::Em(u32_le(input)?),
+        17 => V::Points(u32_le(input)?),
+        20 => V::GridColumns(u32_le(input)?),
+        21 => V::Integer(u32_le(input)?),
         22 => V::Inset(InsetLength {
             edge: byte(input)?,
-            adjustment: i32::from_le_bytes(bytes(input)?),
+            adjustment: i32_le(input)?,
         }),
-        23 => V::Ratio([
-            u32::from_le_bytes(bytes(input)?),
-            u32::from_le_bytes(bytes(input)?),
-        ]),
-        24 => V::AutoRatio([
-            u32::from_le_bytes(bytes(input)?),
-            u32::from_le_bytes(bytes(input)?),
-        ]),
-        25 => V::Math(u32::from_le_bytes(bytes(input)?)),
+        23 => V::Ratio([u32_le(input)?, u32_le(input)?]),
+        24 => V::AutoRatio([u32_le(input)?, u32_le(input)?]),
+        25 => V::Math(u32_le(input)?),
         31 => V::MathPx(short(input)?, bytes(input)?),
-        26 => V::Rem(u32::from_le_bytes(bytes(input)?)),
-        27 => V::GridPlacement([
-            u32::from_le_bytes(bytes(input)?),
-            u32::from_le_bytes(bytes(input)?),
-        ]),
-        13 => V::Factor(u32::from_le_bytes(bytes(input)?)),
+        26 => V::Rem(u32_le(input)?),
+        27 => V::GridPlacement([u32_le(input)?, u32_le(input)?]),
+        13 => V::Factor(u32_le(input)?),
         9 if byte(input)? == 1 => V::Calc(CalcExpr {
-            length: i32::from_le_bytes(bytes(input)?),
-            basis_points: i32::from_le_bytes(bytes(input)?),
+            length: i32_le(input)?,
+            basis_points: i32_le(input)?,
         }),
         _ => return Err(MalformedStyle),
+    })
+}
+#[inline]
+fn read_selector_body(r: &mut &[u8]) -> Result<Selector, CoreFault> {
+    let flags = byte(r)?;
+    if flags & !15 != 0 {
+        return Err(MalformedStyle);
+    }
+    Ok(Selector {
+        hover: flags & 1 != 0,
+        focus: flags & 2 != 0,
+        last_child: flags & 4 != 0,
+        attribute: (flags & 8 != 0)
+            .then(|| Ok::<_, CoreFault>((short(r)?, short(r)?)))
+            .transpose()?,
     })
 }
 fn read_rule(input: &mut &[u8]) -> Result<StyleRule, CoreFault> {
     let n = short(input)?;
     let mut r = take(input, usize::from(n))?;
     let specificity = short(&mut r)?;
-    let order = u32::from_le_bytes(bytes(&mut r)?);
+    let order = u32_le(&mut r)?;
     let property = StylePropId(short(&mut r)?);
-    let flags = byte(&mut r)?;
-    if flags & !15 != 0 {
-        return Err(MalformedStyle);
-    }
-    let selector = Selector {
-        hover: flags & 1 != 0,
-        focus: flags & 2 != 0,
-        last_child: flags & 4 != 0,
-        attribute: if flags & 8 != 0 {
-            Some((short(&mut r)?, short(&mut r)?))
-        } else {
-            None
-        },
-    };
-    let tag = byte(&mut r)?;
-    let operand = if tag == 10 {
-        let token = short(&mut r)?;
-        let tag = byte(&mut r)?;
-        StyleOperand::Var {
-            token,
-            fallback: if tag != 0 {
-                Some(read_value(tag, &mut r)?)
-            } else {
-                None
+    let selector = read_selector_body(&mut r)?;
+    let operand = match byte(&mut r)? {
+        10 => StyleOperand::Var {
+            token: short(&mut r)?,
+            fallback: match byte(&mut r)? {
+                0 => None,
+                t => Some(read_value(t, &mut r)?),
             },
-        }
-    } else {
-        if tag == 11 {
-            StyleOperand::Implied(read_value(byte(&mut r)?, &mut r)?)
-        } else {
-            StyleOperand::Value(read_value(tag, &mut r)?)
-        }
+        },
+        11 => StyleOperand::Implied(read_value(byte(&mut r)?, &mut r)?),
+        tag => StyleOperand::Value(read_value(tag, &mut r)?),
     };
     if !r.is_empty() {
         return Err(MalformedStyle);
@@ -174,77 +153,63 @@ fn read_rule(input: &mut &[u8]) -> Result<StyleRule, CoreFault> {
 }
 fn write_value(out: &mut Vec<u8>, value: StyleValue) {
     use StyleValue as V;
-    let mut word = |tag, bits: u32| {
+    fn w1(out: &mut Vec<u8>, tag: u8, bits: u32) {
         out.push(tag);
         out.extend_from_slice(&bits.to_le_bytes());
-    };
+    }
+    fn w2(out: &mut Vec<u8>, tag: u8, a: u32, b: u32) {
+        w1(out, tag, a);
+        out.extend_from_slice(&b.to_le_bytes());
+    }
+    fn s1(out: &mut Vec<u8>, tag: u8, v: u16) {
+        out.push(tag);
+        out.extend_from_slice(&v.to_le_bytes());
+    }
     match value {
-        V::Length(x) => word(1, x as u32),
-        V::ControllerMargin(x) => word(30, x as u32),
-        V::ControllerPadding(outer, inner) => {
-            word(33, outer as u32);
-            out.extend_from_slice(&inner.to_le_bytes());
-        }
-        V::Percent(x) => word(2, x as u32),
+        V::Length(x) => w1(out, 1, x as u32),
+        V::ControllerMargin(x) => w1(out, 30, x as u32),
+        V::ControllerPadding(a, b) => w2(out, 33, a as u32, b as u32),
+        V::Percent(x) => w1(out, 2, x as u32),
         V::Auto => out.push(3),
-        V::Color(x) => word(4, x),
+        V::Color(x) => w1(out, 4, x),
         V::Display(d) => out.extend_from_slice(&[5, d as u8]),
         V::FlexDirection(d) => out.extend_from_slice(&[6, d as u8]),
         V::Align(a) => out.extend_from_slice(&[7, a as u8]),
         V::Direction(d) => out.extend_from_slice(&[8, d as u8]),
-        V::Keyword(k) => {
-            out.push(12);
-            out.extend_from_slice(&k.to_le_bytes());
-        }
+        V::Keyword(k) => s1(out, 12, k),
         V::LengthRamp(id) => out.extend_from_slice(&[29, id]),
-        V::NamedFont(id) => {
-            out.push(14);
-            out.extend_from_slice(&id.to_le_bytes());
-        }
+        V::NamedFont(id) => s1(out, 14, id),
         V::CappedFont(id, bits) => {
-            out.push(28);
-            out.extend_from_slice(&id.to_le_bytes());
+            s1(out, 28, id);
             out.extend_from_slice(&bits.to_le_bytes());
         }
         V::HeadingWeight => out.push(15),
         V::Hairline => out.push(32),
         V::ColorRole(id) => out.extend_from_slice(&[18, id]),
-        V::ColorPair([light, dark]) => {
-            out.push(19);
-            out.extend_from_slice(&light.to_le_bytes());
-            out.extend_from_slice(&dark.to_le_bytes());
-        }
-        V::Em(bits) => word(16, bits),
-        V::Points(bits) => word(17, bits),
+        V::ColorPair([a, b]) => w2(out, 19, a, b),
+        V::Em(bits) => w1(out, 16, bits),
+        V::Points(bits) => w1(out, 17, bits),
         V::Inset(inset) => {
             out.extend_from_slice(&[22, inset.edge]);
             out.extend_from_slice(&inset.adjustment.to_le_bytes());
         }
-        V::GridColumns(id) => word(20, id),
-        V::Integer(id) => word(21, id),
-        V::Factor(bits) => word(13, bits),
+        V::GridColumns(id) => w1(out, 20, id),
+        V::Integer(id) => w1(out, 21, id),
+        V::Factor(bits) => w1(out, 13, bits),
         V::Calc(c) => {
             out.extend_from_slice(&[9, 1]);
             out.extend_from_slice(&c.length.to_le_bytes());
             out.extend_from_slice(&c.basis_points.to_le_bytes());
         }
-        V::Ratio([w, h]) | V::AutoRatio([w, h]) => {
-            out.push(if matches!(value, V::Ratio(_)) { 23 } else { 24 });
-            out.extend_from_slice(&w.to_le_bytes());
-            out.extend_from_slice(&h.to_le_bytes());
-        }
-        V::Math(id) => word(25, id),
+        V::Ratio([w, h]) => w2(out, 23, w, h),
+        V::AutoRatio([w, h]) => w2(out, 24, w, h),
+        V::Math(id) => w1(out, 25, id),
         V::MathPx(id, bits) => {
-            out.push(31);
-            out.extend_from_slice(&id.to_le_bytes());
+            s1(out, 31, id);
             out.extend_from_slice(&bits);
         }
-        V::Rem(bits) => word(26, bits),
-        V::GridPlacement([a, b]) => {
-            out.push(27);
-            out.extend_from_slice(&a.to_le_bytes());
-            out.extend_from_slice(&b.to_le_bytes());
-        }
+        V::Rem(bits) => w1(out, 26, bits),
+        V::GridPlacement([a, b]) => w2(out, 27, a, b),
     }
 }
 // The sorted inverse index follows the declarations. Each entry contains an
@@ -281,19 +246,19 @@ fn indexed(index: &[u8], target: (Input, usize)) -> Result<bool, CoreFault> {
     }
     Ok(false)
 }
+fn read_selector(input: &mut &[u8]) -> Result<Selector, CoreFault> {
+    let n = short(input)?;
+    let mut r = take(input, usize::from(n))?;
+    let _ = take(&mut r, 8)?;
+    read_selector_body(&mut r)
+}
 impl StyleIr {
     pub fn encode(&self) -> Result<Vec<u8>, CoreFault> {
+        let est = 12usize
+            .saturating_add(self.rules.len().saturating_mul(20))
+            .saturating_add(self.subscriptions.len().saturating_mul(8));
         let mut out = Vec::new();
-        // Leave a full record for the last reservation even in a one-rule style.
-        const RECORD: usize = 32;
-        let estimated = if self.rules.is_empty() {
-            12
-        } else {
-            (12 + RECORD)
-                .saturating_add((self.rules.len() - 1).saturating_mul(18))
-                .saturating_add(self.subscriptions.len().saturating_mul(8))
-        };
-        out.try_reserve(estimated)?;
+        out.try_reserve(est)?;
         out.extend_from_slice(b"SIR1");
         out.extend_from_slice(
             &u32::try_from(self.rules.len())
@@ -302,7 +267,6 @@ impl StyleIr {
         );
         out.extend_from_slice(&[0; 4]);
         for rule in &self.rules {
-            out.try_reserve(RECORD)?;
             let start = out.len();
             out.extend_from_slice(&[0; 2]);
             out.extend_from_slice(&rule.specificity.to_le_bytes());
@@ -338,12 +302,6 @@ impl StyleIr {
             let len = (out.len() - start - 2) as u16;
             out[start..start + 2].copy_from_slice(&len.to_le_bytes());
         }
-        out.try_reserve(
-            self.subscriptions
-                .len()
-                .checked_mul(8)
-                .ok_or(MalformedStyle)?,
-        )?;
         for &(input, rule) in &self.subscriptions {
             out.extend_from_slice(&input_code(input).to_le_bytes());
             out.extend_from_slice(&(rule as u32).to_le_bytes());
@@ -418,7 +376,7 @@ impl StyleIr {
         }
         if !DECODE && expected != 0 {
             for i in 0..count {
-                for key in read_rule(&mut input)?.selector.inputs() {
+                for key in read_selector(&mut input)?.inputs() {
                     if !indexed(index, (key, i))? {
                         return Err(MalformedStyle);
                     }
