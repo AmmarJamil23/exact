@@ -90,12 +90,18 @@ Fix the shared actor contract in **`data/actor-api/`** (W3) and add a separate g
 1. **Dedicated JS/TS static admission crate (`js/admit/`, amending `LLP 1172.005 E17`):**
    - Separate JS/TS bundle analysis from `contract/analyze/` (`.ct` ASTs only). Pre-bundle module-graph provenance tags every module as **app-authored (`app.ts`/project source)** or **third-party (`node_modules`)**.
    - Borrow unchanged token text from the source. A colon in a complete JavaScript module needs no type annotation lookup. Resolve bindings when a rule needs them.
+   - In JavaScript and TypeScript, a method name such as `process` or `with` declares a property. Check computed keys, parameter defaults and method bodies as expressions.
    - A browser name is local only at a declaration or reference resolved to that binding in a fully parsed origin segment. Keep checking unresolved references, including uses of that name in another scope.
+   - A class method, a plain parameter and a direct call to a local binding can be named `constructor`. Check those positions in the parsed module. Refuse property reads, destructuring and free calls.
    - Resolve `crypto` in the complete emitted module because a dependency can declare the binding and the app can read it. Only declarations, resolved references and export names pass as local data. Apply the grant table to each free reference at its own origin.
-   - Apply app rules to unmapped code. When a refusal falls inside a generated helper in the unmapped bundle prefix, report the helper name and bundle line.
-   - For standalone TypeScript, skip parsed type annotations before checking runtime expressions. An array type such as `unknown[]` performs no lookup. A `number` annotation cannot prove a key is numeric at runtime.
-   - Admit numeric member keys in both origins when the emitted JavaScript proves the key is a number (LLP 1192.000).
+   - Apply app rules to unmapped code. When a refusal falls inside a generated helper in the unmapped bundle prefix, report the helper name and bundle line. For unresolved keys in dependencies and generated helpers, suggest testing a narrower import in a release build. In app code, suggest `.at(i)` only for nonnegative integer reads because negative indices count from the end.
+   - A `typeof` member key yields one of eight type names (ECMA-262 §13.5.3). For a choice between string literals, check both decoded names. Refuse restricted names and locale methods. Check the receiver, operands and any surrounding expression separately.
+   - Locate a refusal at the first source map segment inside its span or the segment covering its start. Keep an unmapped position in the bundle.
+   - In standalone TypeScript, skip annotations. Resolve a possible dynamic lookup such as `Row[]` or `Row[number]` by its closing bracket in the parsed module. Type brackets perform no lookup. Check runtime brackets separately. A `number` annotation cannot prove a key is numeric at runtime.
+   - Admit member keys in both origins when the emitted JavaScript proves a numeric result (LLP 1192.000).
    - Refuse `import.meta` before web or native publication. App logic has no module URL. Pass the URL as an argument or use an explicit configured URL.
+   - Refuse `Function` even when a validator only reads its prototype. For an own-property check, point to `Object.hasOwn(object, key)`.
+   - Grouping the whole operand of a `typeof` probe preserves its classification. Check the parsed operand so `typeof (crypto.randomUUID)()` still needs a grant.
    - Enforce a **total classification table** aligned with `LLP 1172.005 E14` (`crypto.getRandomValues`/`randomUUID` and declared host grants work in both app and dependency code under host read-marking, `data/src/crypto.rs:156,183`):
 
 | Origin | Position | Recognized guarded probe (`typeof x`, `"k" in globalThis`, false platform branch) | Granted `E14` deterministic global (`crypto.getRandomValues`/`randomUUID`/`subtle.digest(...)`, granted clock/timers) | Ungranted nondeterminism (`Date.now` without grant, `Math.random`, `setInterval`) or foreign host global (`window`, `document`, `process`) | Residual / dynamic (`globalThis[expr]`, indirect `eval`, builtin import, unknown syntax) |
