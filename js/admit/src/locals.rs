@@ -319,8 +319,8 @@ fn preserves_number(
         AstKind::UpdateExpression(_) => true,
         AstKind::AssignmentExpression(a) if numeric_compound(a.operator) => true,
         AstKind::AssignmentExpression(a) => {
-            matches!(a.left, AssignmentTarget::AssignmentTargetIdentifier(_))
-                && (a.operator == Assign || initialized)
+            matches!(&a.left, AssignmentTarget::AssignmentTargetIdentifier(id)
+                if a.operator == Assign || initialized || id.reference_id.get().is_some_and(&mut *known))
                 && numeric(&a.right, known, 0)
         }
         _ => false,
