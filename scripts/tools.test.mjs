@@ -151,7 +151,7 @@ test('fetch authenticates the whole set before the cache can run it and falls ba
     assert.deepEqual([...new Set(requests)].slice(0, 4), [`${base}/commits/${head}.json`, `${base}/manifests/${stale}.json`, `${base}/recent.json`, `${base}/manifests/${good}.json`]);
     assert.deepEqual(readFileSync(fromSets('contract', env).path), tool);
     assert.deepEqual(readFileSync(fromSets('motion.wasm', env).path), wasm);
-    const failures = [path => writeFileSync(path, ''), rmSync];
+    const failures = [path => writeFileSync(path, ''), rmSync, () => rmSync(resolve(m.cache, good, 'manifest.json'))];
     if (process.platform !== 'win32') failures.push(path => chmodSync(path, 0o644));
     for (const damage of failures) {
       damage(resolve(m.cache, good, 'contract'));

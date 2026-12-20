@@ -19,7 +19,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, createPrivateKey, createPublicKey, sign, verify } from 'node:crypto';
 import { parseArgs } from 'node:util';
-import { accessSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -653,12 +653,10 @@ async function installSet(origin, cache, id, bytes, manifest) {
     writeFileSync(resolve(temp, 'manifest.json'), bytes);
     try { renameSync(temp, entry); }
     catch (error) {
-      // A simultaneous fetch may have published the same complete set.
-      if (!['ENOTEMPTY', 'EEXIST', 'EPERM'].includes(error.code) ||
-          !readFileSync(resolve(entry, 'manifest.json')).equals(bytes)) throw error;
-      // Replace incomplete files and executables that lost their execute bit.
-      for (const [name, product] of Object.entries(manifest.products))
-        if (!productFile({ dir: entry }, name, product)) renameSync(resolve(temp, name), resolve(entry, name));
+      if (!['ENOTEMPTY', 'EEXIST', 'EPERM'].includes(error.code) || !lstatSync(entry).isDirectory()) throw error;
+      // A restored cache can lack its manifest. Publish it last so readers see only verified files.
+      for (const file of [...Object.keys(manifest.products), 'manifest.json'])
+        renameSync(resolve(temp, file), resolve(entry, file));
     }
   } finally { rmSync(temp, { recursive: true, force: true }); }
 }
