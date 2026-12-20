@@ -727,7 +727,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
 }
 "#];
         policy.keep_height => ["@MainActor func keepsViewportHeight(_ view: SessionView) -> Bool { true }\n"];
-        hooks.snap => [include_str!("../../../swift/SnapAreas.swift")];
+        hooks.snap => [include_str!("../../../scene/SnapAreas.swift")];
     }
     let needs_credit = (hooks.gestures && policy.reorder_credit)
         || ((hooks.snap || hooks.field) && policy.scroll_credit)
@@ -780,9 +780,8 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         out.push_str(include_str!("../../../swift/ScrollPolicy.swift"));
         if policy.scroll_content_inset || hooks.resident || hooks.development {
             out.push_str(
-                r#"@MainActor func appliedScrollMarginWidth(_ view: SessionView, _ id: UInt32) -> CGFloat {
-  guard let margin = view.scrollInsets.applied[id]?.policy?.content else { return 0 }
-  return margin.left + margin.right
+                r#"@MainActor func appliedScrollMargin(_ view: SessionView, _ id: UInt32) -> UIEdgeInsets {
+  view.scrollInsets.applied[id]?.policy?.content ?? .zero
 }
 "#,
             );
