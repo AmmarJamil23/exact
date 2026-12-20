@@ -316,29 +316,31 @@ describe("@exact/media web adapters (P9 slices + combined)", () => {
     await expect(session.stopAudioRecording()).rejects.toMatchObject({ code: "SESSION_DESTROYED" });
   });
 
-  test("final dataavailable chunk on stop enforces maxCaptureBytes per recorder", async () => {
-    const clock = { now: 0 };
-    const { env } = makeMediaEnv(clock);
-    class FinalChunkRecorder {
-      constructor() {
-        this.state = "inactive";
-      }
-      start() {
-        this.state = "recording";
-      }
-      stop() {
-        this.state = "inactive";
-        queueMicrotask(() => {
-          this.ondataavailable?.({ data: new Blob([new Uint8Array(256)]) });
-          this.onstop?.();
-        });
-      }
-    }
+  test("wall clock changes neither discard a short clip nor extend the recording limit", async () => {
+    const wall = { now: 0 };
+    const { env } = makeMediaEnv(wall);
+    let elapsed = 0;
     const session = createAudioMediaSession({
       ...env,
-      MediaRecorder: FinalChunkRecorder,
-      maxCaptureBytes: 128,
+      now: () => elapsed,
+      temporaryFile: () => "app:/tmp/note",
     });
+    await session.startAudioRecording();
+    wall.now += 3_600_000;
+    elapsed += 250.75;
+    expect(await session.stopAudioRecording()).toEqual({
+      durationMs: 250, fragmentedMp4: false, path: "app:/tmp/note",
+    });
+    await session.startAudioRecording();
+    wall.now = 0;
+    elapsed += 600_000.5;
+    await expect(session.stopAudioRecording()).rejects.toMatchObject({ code: "DurationExceeded" });
+    session.destroy();
+  });
+
+  test("final dataavailable chunk on stop enforces maxCaptureBytes per recorder", async () => {
+    const { env } = makeMediaEnv({ now: 0 }, { recorded: [new Uint8Array(256)] });
+    const session = createAudioMediaSession({ ...env, maxCaptureBytes: 128 });
     await session.startAudioRecording();
     await expect(session.stopAudioRecording()).rejects.toMatchObject({
       code: "PayloadTooLarge",
@@ -351,13 +353,7 @@ describe("@exact/media web adapters (P9 slices + combined)", () => {
     const { env } = makeMediaEnv(clock);
 
     // 1. destroy() while stopAudioRecording() is awaiting onstop rejects with SESSION_DESTROYED.
-    class HungStopRecorder {
-      constructor() {
-        this.state = "inactive";
-      }
-      start() {
-        this.state = "recording";
-      }
+    class HungStopRecorder extends env.MediaRecorder {
       stop() {
         this.state = "inactive";
         // Never calls onstop.
@@ -373,13 +369,7 @@ describe("@exact/media web adapters (P9 slices + combined)", () => {
     expect(await Promise.race([firstStop, Promise.resolve("still pending")])).toBe("SESSION_DESTROYED");
 
     // 2. Synchronous throw from recorder.stop() settles without hanging.
-    class ThrowingStopRecorder {
-      constructor() {
-        this.state = "inactive";
-      }
-      start() {
-        this.state = "recording";
-      }
+    class ThrowingStopRecorder extends env.MediaRecorder {
       stop() {
         throw new Error("boom on stop");
       }
