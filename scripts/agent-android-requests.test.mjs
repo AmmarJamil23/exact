@@ -121,23 +121,21 @@ test('samplePoints and compareBox map viewport points through capture after keyb
       },
     });
 
-    const got = await samplePoints(session({ x: 0, y: 36, w: 390, h: 844 }), [[100, 232.75], [100, 240]]);
+    const field = session({ x: 0, y: 36, w: 390, h: 844 });
+    const got = await samplePoints(field, [[100, 232.75], [100, 240]]);
     expect(got.space).toBe('srgb');
     expect(got.values[0].map(v => Math.round(v * 255))).toEqual([200, 40, 20, 255]);
     expect(got.values[1].map(v => Math.round(v * 255))).toEqual([255, 255, 255, 255]);
-    // Points below the shrunk viewport (under the soft keyboard) are still outside the viewport.
-    await expect(samplePoints(session({ x: 0, y: 36, w: 390, h: 844 }), [[100, 520]]))
+    await expect(samplePoints(field, [[100, 520]]))
       .rejects.toThrow('outside the 390×509 viewport');
-    // Without capture metadata, the distorted 780×1688-for-390×509 aspect ratio is refused instead of reading off-box.
     await expect(samplePoints(session(null), [[100, 232.75]]))
       .rejects.toThrow('the window changed size under the capture');
 
-    // compareBox crops the same shifted box out of the full screencap.
     const refPath = join(dir, 'ref.png');
-    const refData = Buffer.alloc(40 * 20 * 4);
-    for (let i = 0; i < 40 * 20; i++) refData.set([255, 255, 255, 255], i * 4);
-    writeFileSync(refPath, encodePng({ width: 40, height: 20, data: refData }));
-    expect(await compareBox(session({ x: 0, y: 36, w: 390, h: 844 }), { x: 80, y: 240, w: 40, h: 20 }, refPath)).toBeNull();
+    for (const [w, width, height] of [[40, 40, 20], [40.4, 81, 40]]) {
+      writeFileSync(refPath, encodePng({ width, height, data: Buffer.alloc(width * height * 4, 255) }));
+      expect(await compareBox(field, { x: 80, y: 240, w, h: 20 }, refPath)).toBeNull();
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

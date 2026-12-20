@@ -543,7 +543,8 @@ export async function compareBox(s, box, path) {
   const cols = Math.round(box.w), rows = Math.round(box.h);
   if (cols < 1 || rows < 1 || width < cols || height < rows) throw new Error('the capture needs at least one pixel per point of the target');
   const ref = decodePng(readFileSync(path));
-  referenceScale(ref, cols, rows);
+  // Rounding the box to points can change its shape. A reference the exact size of the pixel crop already fits.
+  if (ref.width !== width || ref.height !== height) referenceScale(ref, cols, rows);
   const result = compareGrids(grid(ref, cols, rows), grid(crop(png, x, y, width, height), cols, rows));
   if (result.match === 1) return null;
   const first = result.mask.indexOf(1);
