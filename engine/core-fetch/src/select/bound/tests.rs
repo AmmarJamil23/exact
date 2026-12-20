@@ -540,7 +540,8 @@ fn mapped_field_pointers_extract_nested_objects_and_arrays_in_one_pass() {
         .map(String::from)
         .collect();
     let body = br#"{"data":[{"items":[{"id":1,"author":{"name":"author-1","ignored":1},"labels":["bug","p1"],"metrics":{"a/b~c":9007199254740993}},{"id":2,"author":{"name":"author-overwritten"},"author":{"name":"author-2"},"labels":[],"metrics":null}]}]}"#;
-    let (value, counts) = crate::decode_bound_mapped(&plan, row, ty, &ptrs, body);
+    let decode = |data: &[u8]| crate::decode_bound_mapped(&plan, row, ty, &ptrs, data);
+    let (value, counts) = decode(body);
     assert_eq!(counts.bytes, body.len() as u64);
     assert_eq!(counts.converted, 1); // only ignored:1 converted, selected numbers stay lexemes
     let Some(Ok(Value::List(rows))) = value else {
@@ -568,51 +569,32 @@ fn mapped_field_pointers_extract_nested_objects_and_arrays_in_one_pass() {
     // Duplicate key clears prior nested values so nothing leaks from the overwritten object.
     let cleared =
         br#"{"data":[{"items":[{"id":3,"author":{"name":"author-overwritten"},"author":{}}]}]}"#;
-    assert_eq!(
-        crate::decode_bound_mapped(&plan, row, ty, &ptrs, cleared)
-            .0
-            .unwrap()
-            .unwrap_err()
-            .actual,
-        "missing"
-    );
+    let refused = |data: &[u8]| decode(data).0.unwrap().unwrap_err().actual;
+    assert_eq!(refused(cleared), "missing");
     // Wrong type at leaf refuses the reply even when the field is optional.
     let bad_leaf = br#"{"data":[{"items":[{"id":4,"author":{"name":"author-1"},"labels":[42]}]}]}"#;
-    assert_eq!(
-        crate::decode_bound_mapped(&plan, row, ty, &ptrs, bad_leaf)
-            .0
-            .unwrap()
-            .unwrap_err()
-            .actual,
-        "number"
-    );
-    // W10 single-pass count law vs repeat seed.
-    let shape = Shape::from_plan(&plan, ty).unwrap();
-    let pointer = vec!["data".into(), "0".into(), "items".into()];
-    let (_, once) = select_mapped(
-        body,
-        &Selection {
-            pointer: &pointer,
-            shape: &shape,
-            errors: false,
-            held: None,
-            repeat: false,
-        },
-        &ptrs,
-    );
-    let (_, twice) = select_mapped(
-        body,
-        &Selection {
-            pointer: &pointer,
-            shape: &shape,
-            errors: false,
-            held: None,
+    assert_eq!(refused(bad_leaf), "number");
+
+    // Repeating the projection must violate the single-pass bound above.
+    let (_, twice) = crate::with_selection(&plan, row, ty, None, |selection| {
+        let seeded = Selection {
             repeat: true,
-        },
-        &ptrs,
-    );
-    assert_eq!(once.bytes, body.len() as u64);
-    assert_eq!(twice.bytes, 2 * body.len() as u64);
+            ..*selection
+        };
+        select_mapped(body, &seeded, &ptrs)
+    });
+    assert_eq!(twice.bytes, 2 * counts.bytes);
+}
+
+#[test]
+fn only_the_last_selected_list_supplies_a_field_error() {
+    let p = source("type Item = { pin: bool? = false }", "Item[]", "/data");
+    let body = br#"{"data":[false],"data":[{},{"pin":1},false]}"#;
+    let got =
+        crate::decode_bound_mapped(&p, &p.fetches[0], p.resources[0].ty, &[String::new()], body);
+    let failure = got.0.unwrap().unwrap_err();
+    assert_eq!((failure.row, failure.slot), (1, Some(0)));
+    assert_eq!((failure.expected, failure.actual), ("boolean", "number"));
 }
 
 #[test]
@@ -649,4 +631,34 @@ fn mapped_array_tokens_are_unsigned_ascii_without_leading_zeroes() {
         decode("/labels/+1", br#"[{"labels":{"+1":"second"}}]"#),
         second
     );
+}
+
+#[test]
+fn both_collection_paths_spell_an_omitted_number_but_reject_explicit_null() {
+    let p = source("type Row = { n: number = 3, k: number? = -2 }", "Row[]", "");
+    let (row, ty) = (&p.fetches[0], p.resources[0].ty);
+    let flat = |body: &[u8]| decode_bound(&p, row, ty, body).0;
+    let mapped = |body: &[u8]| {
+        crate::decode_bound_mapped(&p, row, ty, &["/v/n".into(), "/v/k".into()], body).0
+    };
+    let expected = flat(br#"[{"n":3,"k":-2}]"#).unwrap();
+    assert_eq!(flat(b"[{}]"), Some(expected.clone()));
+    assert_eq!(mapped(b"[{}]"), Some(Ok(expected)));
+    let present = flat(br#"[{"n":1.0,"k":null}]"#).unwrap();
+    assert_eq!(mapped(br#"[{"v":{"n":1.0,"k":null}}]"#), Some(Ok(present)));
+    assert!(flat(br#"[{"n":null}]"#).is_none());
+    let null = mapped(br#"[{"v":{"n":null}}]"#).unwrap();
+    assert_eq!(null.unwrap_err().actual, "null");
+}
+
+#[test]
+fn a_page_counts_omitted_text_against_the_same_limit() {
+    let p = source(r#"type Row = { tag: string = "é" }"#, "Row", "");
+    let page = |body: &[u8], bytes| {
+        crate::page::<true>(&p, &p.fetches[0], p.resources[0].ty, body, (2, bytes))
+    };
+    for body in ["{}", r#"{"tag":"é"}"#] {
+        assert!(page(body.as_bytes(), 2).is_ok());
+        assert!(page(body.as_bytes(), 1).is_err());
+    }
 }

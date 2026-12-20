@@ -82,9 +82,7 @@ pub(crate) fn check(
                     component: sc.component.clone(),
                     prop: arg.name.clone(),
                 };
-                if let Some(r) = checker.by_target.get(&key).copied() {
-                    checker.verify_expr(&arg.value, r, &empty, &scope);
-                }
+                checker.verify(key, &arg.value, &empty, &scope);
             }
             if let Some(comp) = file.components.iter().find(|c| c.name == sc.component) {
                 for step in &sc.steps {
@@ -97,16 +95,16 @@ pub(crate) fn check(
                 }
             }
         }
-        // Check prop defaults against `RefinementTarget::Prop`.
+        for ((shape, field), value) in &vn.field_defaults {
+            checker.verify(field_target(shape, field), value, &empty, &scope);
+        }
         for ((comp, prop), def_expr) in &vn.prop_defaults {
             let key = RefinementTarget::Prop {
                 component: comp.clone(),
                 prop: prop.clone(),
             };
             checker.check_expr(def_expr, &empty, &scope, None);
-            if let Some(r) = checker.by_target.get(&key).copied() {
-                checker.verify_expr(def_expr, r, &empty, &scope);
-            }
+            checker.verify(key, def_expr, &empty, &scope);
         }
     }
 
@@ -118,6 +116,13 @@ pub(crate) fn check(
             types.component_scope(c, &types.components[ci])
         };
         checker.check_component(ci, c, &scope);
+    }
+}
+
+fn field_target(shape: &str, field: &str) -> RefinementTarget {
+    RefinementTarget::ShapeField {
+        shape: shape.into(),
+        field: field.into(),
     }
 }
 
@@ -357,9 +362,7 @@ impl<'a> Checker<'a, '_> {
             let ret_target = RefinementTarget::FnRet {
                 func: f.name.clone(),
             };
-            if let Some(r) = self.by_target.get(&ret_target).copied() {
-                self.verify_expr(&f.body, r, &env, &scope);
-            }
+            self.verify(ret_target, &f.body, &env, &scope);
         }
     }
 
@@ -542,9 +545,7 @@ impl<'a> Checker<'a, '_> {
                         component: c.name.clone(),
                         state: target.clone(),
                     };
-                    if let Some(r) = self.by_target.get(&key).copied() {
-                        self.verify_expr(expr, r, env, &scope);
-                    }
+                    self.verify(key, expr, env, &scope);
                     // Flow-sensitive update: replace any pre-assignment narrowed fact on `target`
                     // with the RHS's sound post-assignment fact, and invalidate unshadowed derives
                     // that may depend on `target`.
@@ -673,9 +674,7 @@ impl<'a> Checker<'a, '_> {
                             component: name.clone(),
                             prop: a.name.clone(),
                         };
-                        if let Some(r) = self.by_target.get(&key).copied() {
-                            self.verify_expr(&a.value, r, env, scope);
-                        }
+                        self.verify(key, &a.value, env, scope);
                     }
                     self.check_nodes(children, env, scope, c);
                 }
@@ -885,24 +884,12 @@ impl<'a> Checker<'a, '_> {
                     if has_named {
                         for a in args {
                             if let Expr::NamedArg(fname, val, _) = a {
-                                let key = RefinementTarget::ShapeField {
-                                    shape: name.clone(),
-                                    field: fname.clone(),
-                                };
-                                if let Some(r) = self.by_target.get(&key).copied() {
-                                    self.verify_expr(val, r, env, scope);
-                                }
+                                self.verify(field_target(name, fname), val, env, scope);
                             }
                         }
                     } else {
                         for (val, (fname, _)) in args.iter().zip(fields.iter()) {
-                            let key = RefinementTarget::ShapeField {
-                                shape: name.clone(),
-                                field: fname.clone(),
-                            };
-                            if let Some(r) = self.by_target.get(&key).copied() {
-                                self.verify_expr(val, r, env, scope);
-                            }
+                            self.verify(field_target(name, fname), val, env, scope);
                         }
                     }
                     return;
@@ -914,9 +901,7 @@ impl<'a> Checker<'a, '_> {
                             func: name.clone(),
                             param: p.name.clone(),
                         };
-                        if let Some(r) = self.by_target.get(&key).copied() {
-                            self.verify_expr(val, r, env, scope);
-                        }
+                        self.verify(key, val, env, scope);
                     }
                     return;
                 }
@@ -954,13 +939,7 @@ impl<'a> Checker<'a, '_> {
                 };
                 for f in fields {
                     if let Expr::NamedArg(fname, val, _) = f {
-                        let key = RefinementTarget::ShapeField {
-                            shape: shape.clone(),
-                            field: fname.clone(),
-                        };
-                        if let Some(r) = self.by_target.get(&key).copied() {
-                            self.verify_expr(val, r, env, scope);
-                        }
+                        self.verify(field_target(&shape, fname), val, env, scope);
                     }
                 }
             }
@@ -988,10 +967,14 @@ impl<'a> Checker<'a, '_> {
                     action: act.name.clone(),
                     param: p.name.clone(),
                 };
-                if let Some(r) = self.by_target.get(&key).copied() {
-                    self.verify_expr(val, r, env, scope);
-                }
+                self.verify(key, val, env, scope);
             }
+        }
+    }
+
+    fn verify(&mut self, key: RefinementTarget, expr: &Expr, env: &FactEnv, scope: &Scope) {
+        if let Some(r) = self.by_target.get(&key).copied() {
+            self.verify_expr(expr, r, env, scope);
         }
     }
 

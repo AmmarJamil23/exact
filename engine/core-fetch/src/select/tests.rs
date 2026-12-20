@@ -79,9 +79,12 @@ fn a_reply_is_read_converted_and_projected_once() {
 /// without the held list and builds every record again, which the same bound refuses.
 #[test]
 fn a_reply_decoded_against_the_held_list_builds_only_what_changed() {
+    let unread = exact_js_value::DefaultValue::from_value(&Value::some(Value::str("unread")));
+    let tag = Shape::default(Shape::option(Shape::String), unread);
     let shape = Shape::list(Shape::record(vec![
         ("name".into(), Shape::String),
         ("n".into(), Shape::Number),
+        ("tag".into(), tag),
     ]));
     let pointer = vec!["items".to_owned()];
     let decode = |bytes: &[u8], held: Option<&Value>| {
@@ -120,13 +123,8 @@ fn a_reply_decoded_against_the_held_list_builds_only_what_changed() {
             }
         }
         let (equal, counts) = decode(&bytes, Some(&held));
-        assert!(
-            identical(equal.as_ref().unwrap(), &held),
-            "the held list itself"
-        );
-        assert_eq!(counts.built, 0);
-        // Nothing is copied to find it equal: no list of the held records, no titles.
-        assert_eq!(counts.copied, 0, "{counts:?}");
+        assert!(identical(equal.as_ref().unwrap(), &held));
+        assert_eq!((counts.built, counts.copied), (0, 0), "{counts:?}");
     }
 }
 

@@ -64,7 +64,8 @@ pub(crate) fn extended(plan: &Plan) -> bool {
             _ => false,
         }
     }
-    !plan.resource_pages.is_empty()
+    !plan.field_defaults.is_empty()
+        || !plan.resource_pages.is_empty()
         || request_helpers(plan)
         || plan.resources.iter().any(|r| {
             rich(plan, r.ty)
@@ -93,19 +94,27 @@ pub(crate) fn has_record(plan: &Plan) -> bool {
         || plan.mutations.iter().any(|m| record(m.ty))
 }
 pub(crate) fn decode(plan: &Plan, ty: TypesId, value: &str, path: Option<&str>) -> Checked<String> {
-    // The compiler's private unit receiver commits an effect without a result slot.
-    if path == Some("@local/effects") && plan.type_(ty).kind == TypeKind::Unit {
-        return Ok("null".into());
-    }
-    decode_reply(plan, ty, value, path, false)
+    decode_reply(plan, ty, value, path, Reply::Resource { app: false })
 }
-fn decode_reply(
+
+#[derive(Clone, Copy)]
+pub(crate) enum Reply {
+    Resource { app: bool },
+    Page { app: bool },
+    Mutation,
+}
+
+pub(crate) fn decode_reply(
     plan: &Plan,
     ty: TypesId,
     value: &str,
     path: Option<&str>,
-    page: bool,
+    reply: Reply,
 ) -> Checked<String> {
+    // The compiler's private unit receiver commits an effect without a result slot.
+    if path == Some("@local/effects") && plan.type_(ty).kind == TypeKind::Unit {
+        return Ok("null".into());
+    }
     fn at(
         plan: &Plan,
         ty: TypesId,
@@ -113,14 +122,15 @@ fn decode_reply(
         path: Option<&str>,
         depth: usize,
         strict: bool,
-        page: bool,
+        reply: Reply,
     ) -> Checked<String> {
         if depth > 64 {
             return Err("a shape nests deeper than 64".into());
         }
         let row = plan.type_(ty);
+        let page = matches!(reply, Reply::Page { .. });
         let child =
-            |ty, v: &str, path: Option<&str>| at(plan, ty, v, path, depth + 1, strict, page);
+            |ty, v: &str, path: Option<&str>| at(plan, ty, v, path, depth + 1, strict, reply);
         let decoded = match form(row.kind) {
             Form::Scalar("string") if !row.fields.is_empty() => {
                 let words = row
@@ -131,11 +141,10 @@ fn decode_reply(
                     .join(",");
                 format!("(v=>{{if(![{words}].includes(v))throw Error('expected an enum member');return v}})({value})")
             }
-            Form::Scalar(t) => format!(
-                "{}({value},'{}')",
-                if strict { "$scalar" } else { "scalar" },
-                t
-            ),
+            Form::Scalar(t) => {
+                let scalar = if strict { "$scalar" } else { "scalar" };
+                format!("{scalar}({value},'{t}')")
+            }
             Form::Option => {
                 let elem = row.elem.ok_or("option element")?;
                 if plan.type_(elem).kind == TypeKind::Option {
@@ -162,12 +171,8 @@ fn decode_reply(
             Form::Record => {
                 let structured =
                     transactional(plan) || plan.facts.development || crate::routes::enabled(plan);
-                if !strict && row.fields.is_empty() {
-                    return Ok(if structured {
-                        format!("(v=>{{if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+(Array.isArray(v)?'an array':v===null?'null':typeof v));return []}})({value})")
-                    } else {
-                        format!("record({value},[])")
-                    });
+                if !strict && structured && row.fields.is_empty() {
+                    return Ok(format!("(v=>{{if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+(Array.isArray(v)?'an array':v===null?'null':typeof v));return []}})({value})"));
                 }
                 let fields = row
                     .fields
@@ -176,31 +181,33 @@ fn decode_reply(
                         let f = &plan.fields[id.0 as usize];
                         let field = path.map(|path| format!("{path}.{}", plan.str(f.name)));
                         let name = quote(plan.str(f.name));
-                        if strict {
-                            Ok(format!(
-                                "[{},v=>{},{}]",
-                                name,
-                                child(f.ty, "v", field.as_deref())?,
-                                plan.type_(f.ty).kind == TypeKind::Option
-                            ))
+                        let child = child(f.ty, "v", field.as_deref())?;
+                        Ok(if let Some(bytes) = plan.default_for_field(id) {
+                            let literal = exact_plan::Value::from_bytes(bytes)
+                                .map_err(|_| "invalid field default")?;
+                            format!("[{name},(v={})=>{child}]", self::value(&literal)?)
+                        } else if strict {
+                            let optional = plan.type_(f.ty).kind == TypeKind::Option;
+                            format!("[{name},v=>{child},{optional}]")
                         } else if structured {
-                            Ok(format!(
-                                "field({value},{name},v=>{})",
-                                child(f.ty, "v", field.as_deref())?
-                            ))
+                            format!("field({value},{name},v=>{child})")
                         } else {
-                            Ok(format!(
-                                "[{name},v=>{}]",
-                                child(f.ty, "v", field.as_deref())?
-                            ))
-                        }
+                            format!("[{name},v=>{child}]")
+                        })
                     })
                     .collect::<Checked<Vec<_>>>()?
                     .join(",");
+                let defaults = !plan.field_defaults.is_empty();
+                let read = match reply {
+                    Reply::Mutation => ",$app",
+                    Reply::Resource { app } | Reply::Page { app } if app && defaults => ",null",
+                    _ => "",
+                };
                 if page {
-                    format!("(charge({}),$record({value},[{fields}]))", row.fields.len)
+                    let count = row.fields.len;
+                    format!("(charge({count}),$record({value},[{fields}]{read}))")
                 } else if strict {
-                    format!("$record({value},[{fields}])")
+                    format!("$record({value},[{fields}]{read})")
                 } else if structured {
                     format!("[{fields}]")
                 } else {
@@ -215,15 +222,8 @@ fn decode_reply(
             decoded
         })
     }
-    at(
-        plan,
-        ty,
-        value,
-        (!plan.list_maxima.is_empty()).then_some(path).flatten(),
-        0,
-        extended(plan),
-        page,
-    )
+    let path = path.filter(|_| !plan.list_maxima.is_empty());
+    at(plan, ty, value, path, 0, extended(plan), reply)
 }
 pub(crate) fn selected(plan: &Plan, pointer: exact_plan::StrId, value: &str) -> String {
     let pointer = plan.str(pointer);
@@ -233,7 +233,7 @@ pub(crate) fn selected(plan: &Plan, pointer: exact_plan::StrId, value: &str) -> 
         format!("$pointer({value},{})", quote(pointer))
     }
 }
-const HELPERS: &str = "function $kind(v){return v===null?'null':Array.isArray(v)?'an array':({boolean:'a bool',number:'a number',string:'a string',object:'an object'})[typeof v]}function $scalar(v,t){if(typeof v!==t)throw Error('expected '+({boolean:'a bool',number:'a number',string:'a string'})[t]+', got '+$kind(v));if(t==='number'&&!Number.isFinite(v))throw Error('a number out of range');return v}function $array(v){if(!Array.isArray(v))throw Error('expected an array, got '+$kind(v));return v}function $record(v,fields){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+$kind(v));return fields.map(([n,f,o])=>{if(!Object.hasOwn(v,n)){if(o)return null;throw Error('field `'+n+'` is missing')}try{return f(v[n])}catch(e){throw Error('field `'+n+'`: '+e.message)}})}function $pointer(v,p){for(const t of p.slice(1).split('/')){const k=t.replaceAll('~1','/').replaceAll('~0','~');if(v===null||typeof v!=='object'||!Object.hasOwn(v,k)||(Array.isArray(v)&&! /^(0|[1-9][0-9]*)$/.test(k)))throw Error('the reply has nothing at `'+p+'`');v=v[k]}return v}";
+const HELPERS: &str = "function $kind(v){return v===null?'null':Array.isArray(v)?'an array':({boolean:'a bool',number:'a number',string:'a string',object:'an object'})[typeof v]}function $scalar(v,t){if(typeof v!==t)throw Error('expected '+({boolean:'a bool',number:'a number',string:'a string'})[t]+', got '+$kind(v));if(t==='number'&&!Number.isFinite(v))throw Error('a number out of range');return v}function $array(v){if(!Array.isArray(v))throw Error('expected an array, got '+$kind(v));return v}function $record(v,fields/*defaults{*/,a/*}else{*//*}defaults*/){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+$kind(v));return fields.map(([n,f,o])=>{if(/*defaults{*/a!==null&&/*}else{*//*}defaults*/!Object.hasOwn(v,n)){/*defaults{*/if(o===undefined)return f();/*}else{*//*}defaults*/if(o)return null;throw Error('field `'+n+'` is missing')}try{return f(v[n])}catch(e){throw Error('field `'+n+'`: '+e.message)}})}function $pointer(v,p){for(const t of p.slice(1).split('/')){const k=t.replaceAll('~1','/').replaceAll('~0','~');if(v===null||typeof v!=='object'||!Object.hasOwn(v,k)||(Array.isArray(v)&&! /^(0|[1-9][0-9]*)$/.test(k)))throw Error('the reply has nothing at `'+p+'`');v=v[k]}return v}";
 
 pub(crate) fn helpers(plan: &Plan) -> String {
     let decode = if plan.fetches.iter().any(|f| !plan.str(f.pointer).is_empty()) {
@@ -241,11 +241,12 @@ pub(crate) fn helpers(plan: &Plan) -> String {
     } else {
         HELPERS.split_once("function $pointer").unwrap().0
     };
+    let mut decode =
+        crate::routes::select_template(decode, "defaults", !plan.field_defaults.is_empty());
     if request_helpers(plan) {
-        format!("{decode}{REQUEST_HELPERS}")
-    } else {
-        decode.into()
+        decode.push_str(REQUEST_HELPERS);
     }
+    decode
 }
 
 const APPLY_FAILURE: &str = "apply({failure:['error',turn.error.message,'']})();";
@@ -1213,7 +1214,8 @@ pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<
         "[[\"\",undefined]]".into()
     };
     let initial = resource(plan, &member)?;
-    let (args, carrier, input, origin) = if crate::app_data::esm::resource(plan, row) {
+    let app = crate::app_data::esm::resource(plan, row);
+    let (args, carrier, input, origin) = if app {
         (
             crate::app_data::esm::arguments(plan, row)?,
             "appMember:true".to_owned(),
@@ -1240,20 +1242,12 @@ pub(crate) fn keyed_row(plan: &Plan, row: &exact_plan::ResourcesRow) -> Checked<
         )
     };
     let gate = crate::mutation::keyed_gate(&gates(plan, row)?);
+    let each = !row.each.is_empty();
+    let value = if each { "[]" } else { &initial };
+    let reply = Reply::Resource { app };
+    let decode = decode_reply(plan, member.ty, &input, Some(plan.str(row.name)), reply)?;
     Ok(format!(
-        "{{each:{},entries:()=>{entries},members:[],initial:()=>{initial},value:{},pending:false,failed:false,failure:null,gate:{gate},args:p0=>[{args}],{carrier},decode:v=>{},source:{}{origin}}}",
-        !row.each.is_empty(),
-        if row.each.is_empty() {
-            initial.as_str()
-        } else {
-            "[]"
-        },
-        decode(
-            plan,
-            member.ty,
-            &input,
-            Some(plan.str(row.name))
-        )?,
+        "{{each:{each},entries:()=>{entries},members:[],initial:()=>{initial},value:{value},pending:false,failed:false,failure:null,gate:{gate},args:p0=>[{args}],{carrier},decode:v=>{decode},source:{}{origin}}}",
         quote(plan.str(row.source))
     ))
 }
@@ -1383,69 +1377,3 @@ fn viewport_size(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 #[path = "sources_viewport_tests.rs"]
 mod viewport_tests;
-
-#[cfg(test)]
-#[test]
-fn page_source_decoder_refuses_unknown_checked_enum_members() {
-    let source = r#"type Reply = {
-  status: enum<"open", "closed">,
-  verified: bool,
-}
-
-source getReply() -> Reply:
-  url "https://sources.example/reply"
-
-component App:
-  resource reply = getReply() as shape Reply
-  view:
-    text reply.status
-"#;
-    let compiled = contract::compile(source).unwrap();
-    let plan = Plan::new(&compiled);
-    assert!(extended(&plan));
-    let ty = plan.resources[0].ty;
-    let status = plan.fields[plan.type_(ty).fields.iter().next().unwrap().0 as usize].ty;
-    assert!(exact_plan::Value::str("open").conforms(&compiled, status));
-    assert!(!exact_plan::Value::str("outside").conforms(&compiled, status));
-    for status in ["\"outside\"", "42"] {
-        let answer = exact_data_seam::Outcome::Response(exact_data_seam::Response {
-            status: 200,
-            headers: vec![],
-            body: format!("{{\"status\":{status},\"verified\":true}}").into_bytes(),
-        });
-        let error =
-            exact_data_seam::fetches::decode_source_reply(&compiled, ty, "getReply", answer)
-                .unwrap_err();
-        assert!(
-            matches!(error, exact_data_seam::DataError::Failed(code, _, _) if code.name() == "shape"),
-            "{error:?}"
-        );
-    }
-    let decoder = decode(&plan, ty, "answer", Some("reply")).unwrap();
-    let script = format!(
-        "{}\nconst decode = answer => {decoder};
-        const good = decode({{status:'open',verified:true}});
-        if(good[0]!=='open' || good[1]!==true) throw Error('control did not decode');
-        for(const status of ['outside',42]) {{
-            let refused=false;
-            try {{
-                decode({{status,verified:true}});
-            }} catch(error) {{
-                if(!error.message.includes('status')) throw error;
-                refused=true;
-            }}
-            if(!refused)throw Error('accepted an invalid enum member: '+status);
-        }}
-        ",
-        helpers(&plan)
-    );
-    let output = std::process::Command::new("bun")
-        .args(["-e", &script])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}

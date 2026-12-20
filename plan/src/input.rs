@@ -157,6 +157,8 @@ pub struct Tables {
     pub failures: bool,
     /// Expressions read when gated or keyed one-shots arm.
     pub timer_delays: bool,
+    /// Literal defaults for fields omitted by a source.
+    pub field_defaults: bool,
 }
 
 /// Validate a view with the selected table groups and resource page policy.
@@ -185,6 +187,9 @@ impl Tables {
         if self.failures {
             mask |= crate::table_id::FAILURE_MASK;
         }
+        if self.field_defaults {
+            mask |= crate::table_id::DEFAULT_MASK;
+        }
         if self.timer_delays {
             mask |= crate::table_id::TIMER_MASK;
         }
@@ -208,11 +213,20 @@ impl Tables {
                 }
             }};
         }
+        macro_rules! defaults {
+            ($mask:expr) => {
+                if self.field_defaults {
+                    select!($mask | crate::table_id::DEFAULT_MASK)
+                } else {
+                    select!($mask)
+                }
+            };
+        }
         match (self.timer_delays && TIMER_MASK != 0, self.failures) {
-            (false, false) => select!(0),
-            (true, false) => select!(TIMER_MASK),
-            (false, true) => select!(FAILURE_MASK),
-            (true, true) => select!(TIMER_MASK | FAILURE_MASK),
+            (false, false) => defaults!(0),
+            (true, false) => defaults!(TIMER_MASK),
+            (false, true) => defaults!(FAILURE_MASK),
+            (true, true) => defaults!(TIMER_MASK | FAILURE_MASK),
         }
     }
 

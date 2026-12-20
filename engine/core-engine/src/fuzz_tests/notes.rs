@@ -5,6 +5,7 @@
 //! live session's committed state by its committed turns alone, in order, with no
 //! publication until the end: every turn the live session accepted or refused at commit,
 //! each with the verdict the live session gave it.
+use super::body as list_body;
 use super::*;
 
 /// One generated Notes step. A step naming something the engine no longer holds does
@@ -378,7 +379,7 @@ impl<'p> Notes<'p> {
             return 0;
         };
         (list.iter().filter_map(note_of))
-            .filter(|(id, _)| session.target(&format!("row-{id}")).is_some())
+            .filter(|(id, ..)| session.target(&format!("row-{id}")).is_some())
             .count()
     }
 
@@ -531,22 +532,21 @@ fn offline() -> Reply {
     }
 }
 
-/// A note record's id and title, as a reply carries them.
-fn note_of(v: &exact_plan::Value) -> Option<(String, String)> {
-    let exact_plan::Value::Record(fields) = v else {
+/// The decoded note includes the pin even when an older reply omitted it.
+fn note_of(v: &exact_plan::Value) -> Option<(f64, &str, bool)> {
+    use exact_plan::Value::{Bool, Number, Record};
+    let Record(fields) = v else {
         return None;
     };
-    let [exact_plan::Value::Number(id), title] = &fields[..] else {
+    let [Number(id), title, Bool(pinned)] = &fields[..] else {
         return None;
     };
-    Some((format!("{id}"), title.as_str()?.to_string()))
+    Some((*id, title.as_str()?, *pinned))
 }
 
-fn json_body(id: &str, title: &str) -> String {
-    format!(
-        "{{\"id\":{id},\"title\":{}}}",
-        serde_json::to_string(title).unwrap()
-    )
+fn json_body((id, title, pinned): (f64, &str, bool)) -> String {
+    let title = serde_json::to_string(title).unwrap();
+    format!(r#"{{"id":{id},"title":{title},"pinned":{pinned}}}"#)
 }
 
 /// A fresh session built from `state`'s committed values rather than its history: opened,
@@ -597,7 +597,7 @@ fn canonical(plan: &Plan, state: &mut Host) -> Result<Option<Host>, String> {
         return Err("the list is not a list".into());
     };
     let rows: Vec<String> = (rows.iter())
-        .map(|r| note_of(r).map(|(id, title)| json_body(&id, &title)))
+        .map(|r| note_of(r).map(json_body))
         .collect::<Option<_>>()
         .ok_or("a listed note is not a note")?;
     let body = format!("[{}]", rows.join(",")).into_bytes();
@@ -639,12 +639,12 @@ fn canonical(plan: &Plan, state: &mut Host) -> Result<Option<Host>, String> {
             v => Err(format!("{test_id}: {v:?}")),
         }
     };
-    if let Some((id, title)) = &note {
+    if let Some(note) = note {
         let path = format!("/notes/{open}");
         let get = (work.iter())
             .position(|w| w.method == "GET" && w.url.ends_with(&path))
             .ok_or("no request for the open note")?;
-        let body = json_body(id, title).into_bytes();
+        let body = json_body(note).into_bytes();
         let v = h
             .engine
             .deliver(&work.remove(get).capability, response(body));
@@ -711,10 +711,6 @@ fn kind(w: &Work<Capability>) -> &'static str {
         ("GET", false) => "note",
         _ => "save",
     }
-}
-
-fn list_body(rows: &[Row]) -> Vec<u8> {
-    body(rows)
 }
 
 fn note_body(id: &str, title: &str) -> Vec<u8> {
@@ -883,11 +879,13 @@ fn a_fresh_notes_session_keeps_failed_reads_and_their_retry_controls() {
     use NotesStep::*;
     let plan = plan();
     let mut notes = Notes::new(&plan, &Config::default());
+    let rows = br#"[{"id":1,"title":"Hello","pinned":true},{"id":2,"title":"Older"}]"#;
     for step in [
         Fail(0),
         Settle,
         Press("retry-list".into()),
-        Reply(0, "list", list_body(&[(1, "Hello".into())]), "fresh"),
+        Reply(0, "list", rows.to_vec(), "fresh"),
+        Settle,
         Press("row-1".into()),
         Fail(0),
         Settle,

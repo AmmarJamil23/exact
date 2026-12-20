@@ -37,11 +37,39 @@ impl Parser<'_> {
         self.newline()
     }
 
+    // Keep constructor and plan defaults identical, even for unused shapes.
+    fn field_default(&mut self, ty: &TypeExpr) -> R<Expr> {
+        let span = self.peek().span;
+        let invalid = || SyntaxError {
+            id: "syntax-field-default",
+            message: "expected a bool, finite number or string literal matching the field type"
+                .into(),
+            span,
+        };
+        let (value, kind) = match self.expr()? {
+            v @ Expr::Bool(..) => (v, "bool"),
+            v @ Expr::Str(..) => (v, "string"),
+            v @ Expr::Number(..) => (v, "number"),
+            Expr::Unary(UnOp::Neg, inner, at) => match *inner {
+                Expr::Number(n, _) => (Expr::Number(-n, at), "number"),
+                _ => return Err(invalid()),
+            },
+            _ => return Err(invalid()),
+        };
+        let (ty, value) = match ty {
+            TypeExpr::Option(inner, _) => (inner.as_ref(), Expr::Some(Box::new(value), span)),
+            _ => (ty, value),
+        };
+        match ty {
+            TypeExpr::Named(name, _) if name == kind => Ok(value),
+            _ => Err(invalid()),
+        }
+    }
+
     /// Parse Slate `type Name = { field: T [where ...], ... }` into `ShapeDecl` (`LLP 1248` D1).
     pub(super) fn slate_type_decl(&mut self) -> R<ShapeDecl> {
         let span = self.expect_word("type")?;
         let name = self.named_ident(span)?;
-        let shape_name = name.clone();
         self.expect_punct("=")?;
         let bm = self.mark();
         self.expect_punct("{")?;
@@ -59,33 +87,11 @@ impl Parser<'_> {
             if self.at_slashdash() {
                 let sm = self.mark();
                 self.next();
-                let _ = self.discarding(|p| {
-                    let _ = p.field_name()?;
-                    p.expect_punct(":")?;
-                    let _ = p.type_expr()?;
-                    let _ = p.parse_optional_refinement(
-                        crate::ast::vnext::RefinementTarget::ShapeField {
-                            shape: shape_name.clone(),
-                            field: String::new(),
-                        },
-                    )?;
-                    Ok(())
-                })?;
+                self.discarding(|p| p.slate_field(&name))?;
                 self.finish(sm, crate::cst::SyntaxKind::SlashdashItem);
                 continue;
             }
-            let (fname, fspan) = self.field_name()?;
-            self.expect_punct(":")?;
-            let ty = self.type_expr()?;
-            self.parse_optional_refinement(crate::ast::vnext::RefinementTarget::ShapeField {
-                shape: shape_name.clone(),
-                field: fname.clone(),
-            })?;
-            fields.push(Field {
-                name: fname,
-                ty,
-                span: fspan,
-            });
+            fields.push(self.slate_field(&name)?);
             if !self.eat_punct(",")
                 && !self.eat_punct(";")
                 && !matches!(self.peek_kind(), TokenKind::Newline | TokenKind::Punct("}"))
@@ -93,7 +99,7 @@ impl Parser<'_> {
                 return self.err(
                     "syntax-expected",
                     format!(
-                        "expected `,`, newline, or `}}` after field in `type {shape_name}`, found {}",
+                        "expected `,`, newline, or `}}` after field in `type {name}`, found {}",
                         describe(self.peek_kind())
                     ),
                 );
@@ -111,6 +117,24 @@ impl Parser<'_> {
             }
         }
         Ok(ShapeDecl { name, fields, span })
+    }
+
+    fn slate_field(&mut self, shape: &str) -> R<Field> {
+        let (name, span) = self.field_name()?;
+        self.expect_punct(":")?;
+        let ty = self.type_expr()?;
+        self.parse_optional_refinement(crate::ast::vnext::RefinementTarget::ShapeField {
+            shape: shape.into(),
+            field: name.clone(),
+        })?;
+        if self.eat_punct("=") {
+            let value = self.field_default(&ty)?;
+            self.names
+                .vnext_mut()
+                .field_defaults
+                .insert((shape.into(), name.clone()), value);
+        }
+        Ok(Field { name, ty, span })
     }
 
     /// Whether `enum Name = ...` ahead is a Slate payload/unit enum (`Variant | ...`)

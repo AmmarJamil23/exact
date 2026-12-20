@@ -17,7 +17,7 @@ function appMutationReply(entry, reply) {
   const source = entry.request.appSource;
   if (reply.kind) return {failure: [reply.code || 'error', source + ': ' + reply.message, '']};
   try {
-    return {value: mutations[entry.mutation].decode(reply.value)};
+    return {value: mutations[entry.mutation].decode(reply.value/*defaults{*/, null/*}else{*//*}defaults*/)};
   } catch (error) {
     return {failure: ['shape', source + ': ' + error.message, '']};
   }

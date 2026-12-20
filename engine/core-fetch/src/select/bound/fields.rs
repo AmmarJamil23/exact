@@ -1,6 +1,6 @@
 //! Single-pass per-field JSON Pointer extraction for bound collection replies.
-use super::super::{array_index, json_kind, scalar_kind, Counts, Got, Reader, Selection};
-use super::{spelled_number, Checked, Numbers};
+use super::super::{array_index, json_kind, scalar, scalar_kind, Counts, Got, Reader, Selection};
+use super::{Checked, Numbers};
 use exact_core::CoreFault::{self, MalformedRecord as Bad};
 use exact_js_value::Shape;
 use exact_plan::Value;
@@ -35,20 +35,10 @@ struct Mapped<'a> {
     failure: &'a Cell<Option<MappedFieldFailure>>,
 }
 
-fn scalar(shape: &Shape) -> &Shape {
-    match shape {
-        Shape::Option(inner) => inner,
-        shape => shape,
-    }
-}
-
 impl Numbers for Mapped<'_> {
     type Errors = Checked;
 
-    #[inline(always)]
-    fn number(r: &mut Reader<'_, Self>, shape: &Shape) -> Result<Got, CoreFault> {
-        spelled_number(r, shape)
-    }
+    const AS_TEXT: bool = true;
 
     fn leaf(r: &mut Reader<'_, Self>, _: &Selection<'_>, depth: usize) -> Result<Got, CoreFault> {
         let Mapped {
@@ -65,23 +55,24 @@ impl Numbers for Mapped<'_> {
         // The diagnostic is this projection's: a later duplicate source member wins.
         failure.set(None);
         let mut list = Vec::new();
-        let mut failed = false;
         r.elements(|r, row| {
-            if failed {
+            if failure.get().is_some() {
                 return r.skip(depth + 1);
             }
+            let reject = |slot, expected, actual| {
+                failure.set(Some(MappedFieldFailure {
+                    row,
+                    slot,
+                    expected,
+                    actual,
+                }));
+                Ok(())
+            };
             r.json.space();
             let byte = r.json.peek().ok_or(Bad)?;
             if !matches!(byte, b'{' | b'[') {
                 r.skip(depth + 1)?;
-                failed = true;
-                failure.set(Some(MappedFieldFailure {
-                    row,
-                    slot: None,
-                    expected: "object",
-                    actual: json_kind(byte),
-                }));
-                return Ok(());
+                return reject(None, "object", json_kind(byte));
             }
             let mut found = vec![None; fields.len()];
             walk(r, depth + 1, paths, 0, &mut found)?;
@@ -89,21 +80,14 @@ impl Numbers for Mapped<'_> {
             values.try_reserve(fields.len())?;
             for (slot, (value, (_, shape))) in found.into_iter().zip(fields).enumerate() {
                 let (value, actual) = value.unwrap_or((None, "missing"));
-                match (value, shape, actual) {
+                match (value, shape.without_default(), actual) {
                     (Some(v), Shape::Option(_), _) => values.push(Value::some(v)),
                     (Some(v), _, _) => values.push(v),
-                    (None, Shape::Option(_), "missing" | "null") => values.push(Value::NONE),
-                    _ => {
-                        let expected = scalar_kind(shape);
-                        failure.set(Some(MappedFieldFailure {
-                            row,
-                            slot: Some(slot),
-                            expected,
-                            actual,
-                        }));
-                        failed = true;
-                        return Ok(());
+                    (None, _, "missing") if shape.has_default() => {
+                        values.push(r.numbers.literal(shape.default_value().unwrap())?);
                     }
+                    (None, Shape::Option(_), "missing" | "null") => values.push(Value::NONE),
+                    _ => return reject(Some(slot), scalar_kind(shape), actual),
                 }
             }
             list.try_reserve(1)?;
@@ -112,7 +96,7 @@ impl Numbers for Mapped<'_> {
         })?;
         // Carry the winning projection's diagnostic through duplicate source members
         // and the GraphQL errors check. A selected list cannot otherwise return Unit.
-        Ok(Some(if failed {
+        Ok(Some(if failure.get().is_some() {
             Value::Unit
         } else {
             r.built(Value::list(list))
