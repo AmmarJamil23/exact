@@ -187,7 +187,7 @@ fn seeded_muted_projection_leaves_mounted_references_untouched() {
 
 #[test]
 fn svg_references_publish_ids_that_css_escapes() {
-    let html = crate::expr_tests::build(
+    let html = release_html(
         r#"component References:
   view:
     column:
@@ -195,8 +195,7 @@ fn svg_references_publish_ids_that_css_escapes() {
         path d="M0 0L20 10" fill="url('#soft shade')" stroke="url('#edge(ink') currentcolor"
           marker-end="url('#arrow head')" mask="url('#soft mask')"
 "#,
-    )
-    .unwrap();
+    );
     for css in [
         r"fill:url(#soft\20 shade)",
         r"stroke:url(#edge\(ink) currentcolor",
@@ -211,7 +210,7 @@ fn svg_references_publish_ids_that_css_escapes() {
 fn mutable_background_resolves_forma_tokens_in_the_snapshot_and_script() {
     use crate::component_factories::component_dom;
 
-    let html = crate::expr_tests::build(
+    let html = release_html(
         r##"theme:
   ocean="#123456"
   sky="#abcdef"
@@ -226,8 +225,7 @@ component App:
       button "Change" press=change
       view background-color=fill
 "##,
-    )
-    .unwrap();
+    );
     let (snapshot, _) = html.rsplit_once("<script>").unwrap();
     assert!(snapshot.contains("background-color:#123456"));
     assert!(!html.contains("#fedcba"));
@@ -249,8 +247,11 @@ expectColor('#abcdef');
 #[test]
 fn conditional_badge_tints_publish_the_payload_of_each_present_arm() {
     let source = include_str!("../tests/fixtures/viewport/tints.contract");
-    let html = crate::expr_tests::build(source).unwrap();
+    let html = release_html(source);
     assert!(html.contains(">Token<") && html.contains(">Hex<"));
+    let open = source.replace(r#"ink = active ? "sky" : "ocean""#, r#"ink = ink + "x""#);
+    let (_dir, request) = fixture(&open);
+    refused(&request, "finite constant alternatives");
 }
 
 #[test]
@@ -260,7 +261,7 @@ component App:
   view:
     Badge(label="Full", tint=some("-exact-system-orange"))
 "#;
-    let html = crate::expr_tests::build(badge).unwrap();
+    let html = release_html(badge);
     assert!(html.contains(">Full<"));
     assert!(html.contains("(prefers-contrast: custom)"));
     assert!(!html.contains("(prefers-contrast: more)"));
@@ -272,7 +273,7 @@ component App:
     refused(&request, "declare viewport.prefersContrast as string");
 
     let motion = include_str!("../tests/fixtures/viewport/motion.contract");
-    let html = crate::expr_tests::build(motion).unwrap();
+    let html = release_html(motion);
     assert!(html.contains("prefers-reduced-motion"));
     assert!(!html.contains("prefers-contrast"));
 }
@@ -1191,6 +1192,34 @@ fn seeded_lowering_with_fresh_facts_is_refused() {
     }));
 }
 
+fn release_html(source: &str) -> String {
+    crate::expr_tests::build(source).unwrap()
+}
+
+#[test]
+fn platform_ink_selects_the_scheme_of_its_web_colour() {
+    for (colour, paired) in [
+        ("#8a5800", false),
+        ("web #8a5800, light-dark(#000, #fff)", false),
+        ("light-dark(#8a5800, #ffd551)", true),
+        ("web light-dark(#8a5800, #ffd551), #000", true),
+        ("web color-mix(in srgb, #8a5800 80%, #000), #000", false),
+        (
+            "web color-mix(in srgb,LIGHT-DARK(red,blue),white), #000",
+            true,
+        ),
+    ] {
+        let html = release_html(&format!(
+            "component App:\n  view:\n    text \"Requested\" color=\"-exact-platform-color(ios named:Ink, {colour})\"\n"
+        ));
+        assert_eq!(
+            html.contains("html{color-scheme:light dark}"),
+            paired,
+            "{colour}"
+        );
+    }
+}
+
 #[test]
 fn keyboard_dismiss_mode_is_inert_on_static_and_live_web() {
     use exact_kernel_style::{PropId, PropValue};
@@ -1211,13 +1240,9 @@ fn keyboard_dismiss_mode_is_inert_on_static_and_live_web() {
         ""
     );
 
-    let (_base_dir, mut base_req) = fixture(
-        "component App:\n  state mode = \"interactive\"\n  view:\n    column height=300:\n      scroll flex=1:\n        text \"Body\"\n      list listStyle=\"none\" height=120:\n        text \"Row\"\n",
-    );
-    base_req.development = false;
-    let base_res = build(&base_req);
-    assert_eq!(base_res.verdict, Verdict::Pass, "{:?}", base_res.findings);
-    let base_html = std::fs::read_to_string(base_req.out.join("index.html")).unwrap();
+    let base = "component App:\n  state mode = \"interactive\"\n  view:\n    column height=300:\n      scroll flex=1:\n        text \"Body\"\n      list listStyle=\"none\" height=120:\n        text \"Row\"\n";
+    let (_base_dir, base_req) = fixture(base);
+    let base_html = release_html(base);
     assert!(!base_html.contains("<script"), "{base_html}");
 
     for mode in [
@@ -1234,11 +1259,7 @@ fn keyboard_dismiss_mode_is_inert_on_static_and_live_web() {
         let findings = check_source(&base_req.app.join("app.contract"), &source);
         assert!(findings.is_empty(), "{mode}: {findings:?}");
 
-        let (_dir, mut req) = fixture(&source);
-        req.development = false;
-        let res = build(&req);
-        assert_eq!(res.verdict, Verdict::Pass, "{mode}: {:?}", res.findings);
-        let html = std::fs::read_to_string(req.out.join("index.html")).unwrap();
+        let html = release_html(&source);
         assert_eq!(html, base_html, "{mode} must emit no web bytes");
         assert!(!html.contains("keyboardDismissMode"), "{mode}: {html}");
         assert!(!html.contains("keyboard-dismiss-mode"), "{mode}: {html}");
@@ -1269,19 +1290,9 @@ fn keyboard_dismiss_mode_is_inert_on_static_and_live_web() {
         "scroll height=60:",
         r#"scroll height=60 keyboardDismissMode=(compact ? "on-drag" : "interactive"):"#,
     );
-    let (_ab_dir, mut ab_req) = fixture(active_base_src);
-    ab_req.development = false;
-    let ab_res = build(&ab_req);
-    assert_eq!(ab_res.verdict, Verdict::Pass, "{:?}", ab_res.findings);
-    let ab_html = std::fs::read_to_string(ab_req.out.join("index.html")).unwrap();
-
-    let (_am_dir, mut am_req) = fixture(&active_mode_src);
-    am_req.development = false;
-    let am_res = build(&am_req);
-    assert_eq!(am_res.verdict, Verdict::Pass, "{:?}", am_res.findings);
-    let am_html = std::fs::read_to_string(am_req.out.join("index.html")).unwrap();
     assert_eq!(
-        am_html, ab_html,
+        release_html(&active_mode_src),
+        release_html(active_base_src),
         "dynamic keyboardDismissMode on active app must emit no web bytes"
     );
 
@@ -1311,18 +1322,10 @@ fn keyboard_dismiss_mode_is_inert_on_static_and_live_web() {
             r#"list listStyle="none" height=120:"#,
             r#"list listStyle="none" height=120 keyboardDismissMode="interactive":"#,
         );
-    let (_lb_dir, mut lb_req) = fixture(live_base_src);
-    lb_req.development = false;
-    let lb_res = build(&lb_req);
-    assert_eq!(lb_res.verdict, Verdict::Pass, "{:?}", lb_res.findings);
-    let lb_html = std::fs::read_to_string(lb_req.out.join("index.html")).unwrap();
+    let lb_html = release_html(live_base_src);
     assert!(lb_html.contains("<script>"), "{lb_html}");
 
-    let (_lm_dir, mut lm_req) = fixture(&live_mode_src);
-    lm_req.development = false;
-    let lm_res = build(&lm_req);
-    assert_eq!(lm_res.verdict, Verdict::Pass, "{:?}", lm_res.findings);
-    let lm_html = std::fs::read_to_string(lm_req.out.join("index.html")).unwrap();
+    let lm_html = release_html(&live_mode_src);
     assert_eq!(
         lm_html, lb_html,
         "live VDOM with keyboardDismissMode must emit identical bytes"
@@ -1382,11 +1385,7 @@ component App:
       text (match port.scroll { case some(x) => "Measured", case none => "No measurement" })
       text (match owner.entries { case some(x) => "Mounted", case none => "No controller" })
 "#;
-    let (_dir, mut req) = fixture(source);
-    req.development = false;
-    let result = build(&req);
-    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
-    let published = std::fs::read_to_string(req.out.join("index.html")).unwrap();
+    let published = release_html(source);
     assert!(published.contains("No measurement") && published.contains("No controller"));
     let (_dir, bad) = fixture(&source.replace("top: number", "top: string"));
     assert_ne!(build(&bad).verdict, Verdict::Pass);
@@ -1394,14 +1393,13 @@ component App:
 
 #[test]
 fn translate_and_filter_transitions_print_as_css() {
-    let html = crate::expr_tests::build(
+    let html = release_html(
         r#"component App:
   view:
     column translate="10px 0px" transition="translate 200ms ease":
       text "Hi" filter="blur(4px)" transition="filter 200ms ease"
 "#,
-    )
-    .unwrap();
+    );
     for css in [
         "translate:10px 0px;",
         "transition:translate 0.2s ease 0s;",
