@@ -255,33 +255,30 @@ export function createFileStore(appId, timers = ownTimers) {
     }
     return value;
   }
-  let opening;
-  let closed = false;
+  let opening, closed = false;
   function open() {
     if (closed) return Promise.reject(failure('storage was unloaded'));
-    if (!opening) {
-      opening = new Promise((resolve, reject) => {
-        let request;
-        try { request = indexedDB.open(`exact-storage:${encodeURIComponent(appId)}`, 1); }
-        catch (error) { reject(failure(error.message)); return; }
-        request.onupgradeneeded = () => {
-          const store = request.result.createObjectStore('files', { keyPath: 'path' });
-          for (const path of rootPaths) store.put({ path, kind: 'directory', modifiedMs: now() });
-        };
-        request.onerror = () => reject(failure(request.error?.message || 'IndexedDB open failed'));
-        request.onblocked = () => reject(failure('IndexedDB upgrade blocked'));
-        request.onsuccess = () => {
-          const db = request.result;
-          if (closed) { db.close(); reject(failure('storage was unloaded')); return; }
-          db.onversionchange = () => db.close();
-          // Retry a pool removal interrupted after the namespace transaction committed.
-          const scan = db.transaction('files').objectStore('files').getAllKeys(IDBKeyRange.bound(trashPrefix, 'sqlite-trash;'));
-          scan.onsuccess = () => { void reclaim(db, scan.result).catch(() => {}); };
-          resolve(db);
-        };
-      });
-    }
-    return opening;
+    return opening ??= new Promise((resolve, reject) => {
+      const request = indexedDB.open(`exact-storage:${encodeURIComponent(appId)}`, 1);
+      request.onupgradeneeded = () => {
+        const store = request.result.createObjectStore('files', { keyPath: 'path' });
+        for (const path of rootPaths) store.put({ path, kind: 'directory', modifiedMs: now() });
+      };
+      request.onerror = () => reject(request.error);
+      request.onblocked = () => {
+        request.onsuccess = () => request.result.close();
+        reject(new Error('IndexedDB upgrade blocked'));
+      };
+      request.onsuccess = () => {
+        const db = request.result;
+        if (closed) { db.close(); reject(new Error('storage was unloaded')); return; }
+        db.onversionchange = () => db.close();
+        // Retry a pool removal interrupted after the namespace transaction committed.
+        const scan = db.transaction('files').objectStore('files').getAllKeys(IDBKeyRange.bound(trashPrefix, 'sqlite-trash;'));
+        scan.onsuccess = () => { void reclaim(db, scan.result).catch(() => {}); };
+        resolve(db);
+      };
+    }).catch(error => { opening = undefined; throw failure(error?.message || 'IndexedDB open failed'); });
   }
   async function run(write, operation, path, list, subtree, database = false, discard = []) {
     const db = await open();

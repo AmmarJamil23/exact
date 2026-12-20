@@ -83,7 +83,7 @@ test('a stored Blob with no type is shown with the type asked for, as bytes are'
   expect(types).toEqual(['application/pdf', 'application/pdf', 'application/x-picked']);
 }, 60_000);
 
-test('a request body bounds only a file the app wrote, which IndexedDB reads whole', async () => {
+test('after an interrupted open the request body still bounds only app-written files', async () => {
   // `requestBody` passes `bytesOnly`: a picked file, a recorded video or an `exactBodyTo` reply is a Blob
   // the browser streams as it sends (LLP 1133.008.000 D4). Eight bytes stands in for 64 MiB.
   const result = await inPage(async () => {
@@ -91,16 +91,18 @@ test('a request body bounds only a file the app wrote, which IndexedDB reads who
     const store = createFileStore('body-bound');
     const nine = new Uint8Array(9).fill(7);
     try {
+      indexedDB.open = () => { delete indexedDB.open; throw new DOMException('Interrupted', 'AbortError'); };
+      const failed = await store.stat('app:/data').catch(error => error.kind);
       await store.writeFile('app:/data/written', nine);
       await store.putBlob('app:/data/recorded.mp4', new File([nine], 'clip.mp4', { type: 'video/mp4' }));
       const written = await store.blob('app:/data/written', '', 8, 'exactBodyFrom', true).catch(e => e.code);
       const recorded = (await store.blob('app:/data/recorded.mp4', '', 8, 'exactBodyFrom', true)).blob.size;
       const image = await store.blob('app:/data/recorded.mp4', '', 8).catch(e => e.code);
       IDBObjectStore.prototype.get = IDBObjectStore.prototype.getKey = () => { throw new Error('realpath read the whole file'); };
-      return { written, recorded, image, path: await store.realpath('app:/data//written') };
+      return { failed, written, recorded, image, path: await store.realpath('app:/data//written') };
     } finally { store.close(); }
   });
-  expect(result).toEqual({ written: 'too-large', recorded: 9, image: 'too-large', path: 'app:/data/written' });
+  expect(result).toEqual({ failed: 'Unavailable', written: 'too-large', recorded: 9, image: 'too-large', path: 'app:/data/written' });
 }, 60_000);
 
 test('a rename onto the other kind of entry is EISDIR or ENOTDIR, as rename(2) answers natively', async () => {
