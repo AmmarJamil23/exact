@@ -297,6 +297,9 @@ fn view_delivery_checks_the_links_selected_for_each_archive() {
         boot.linked_capabilities.insert(format!("{id}0"));
         assert!(ios_links(&boot, &bytes).is_err());
         fs::write(app.path().join("delivery.json"), json).unwrap();
-        assert!(read(app.path()).is_err());
+        assert!(read(app.path())
+            .unwrap_err()
+            .to_string()
+            .contains("Remove generated entries"));
     }
 }

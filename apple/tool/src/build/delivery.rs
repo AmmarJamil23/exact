@@ -104,7 +104,7 @@ fn read(app_dir: &Path) -> Result<Option<exact_delivery::DeliveryBootstrap>> {
         .iter()
         .any(|item| item.starts_with(Release::CAPABILITY_PREFIX) || item.starts_with(UIKIT_LINKS))
     {
-        return Err("delivery.json cannot grant native module capabilities or UIKit links. Use the bootstrap from the built app".into());
+        return Err("delivery.json cannot grant native module capabilities or UIKit links. Remove generated entries before building.".into());
     }
     Ok(Some(cfg))
 }
