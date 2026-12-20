@@ -60,7 +60,7 @@ extension ExactWindow {
 
 @main
 final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
-  private var window: ExactWindow?
+  private(set) var window: ExactWindow?
   private var sessionView: SessionView?
   private(set) var started = false
   private var launchParts = MacLaunchParts()
@@ -158,10 +158,6 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
       win.makeKeyAndOrderFront(nil)
       NSApp.activate(ignoringOtherApps: true)
     }
-  }
-
-  @MainActor var sessionWindowCount: Int {
-    registeredMacWindowCount(self) ?? (window == nil ? 0 : 1)
   }
 
   func releasePrimaryWindow(_ closed: NSWindow) {
