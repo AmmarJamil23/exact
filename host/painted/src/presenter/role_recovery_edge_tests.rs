@@ -1001,7 +1001,7 @@ fn top_layer_dialog_under_hidden_ancestor_recovers_focus() {
     column width=480 height=400
       button "Open" id="open" testId="open" commandfor="dlg" command="show-modal" width=100 height=40
       column testId="outer" visibility="hidden" inert=true
-        dialog id="dlg" testId="dlg" visibility="visible" aria-label="Tabs" width=300 height=160
+        dialog id="dlg" testId="dlg" popover="auto" visibility="visible" aria-label="Tabs" width=300 height=160
           row role="tablist" aria-label="Dlg tabs"
             for t in tabs key=t
               button t id=t role="tab" testId=t press=dropB width=80 height=40

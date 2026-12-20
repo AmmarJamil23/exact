@@ -504,12 +504,13 @@ impl Navigation {
         self.visibility_with(kernel, id, true, &[], shown).0
     }
 
-    /// Whether navigation root `id` is active in the tree: not hidden or
+    /// Whether `root` is active in the tree: not hidden or
     /// inactivated by an enclosing route, closed popover, lifted bar,
     /// arriving route, or `display: none`. Authored `inert` on the root or an
     /// ancestor does not drop Back/navigation delivery (only pressing controls).
-    pub(crate) fn root_active(&self, kernel: &Kernel, id: ViewId) -> bool {
-        let mut at = Some(id);
+    /// Opening a modal ignores only its own closed popover state.
+    pub(crate) fn root_active(&self, kernel: &Kernel, root: ViewId, opening_modal: bool) -> bool {
+        let mut at = Some(root);
         let mut in_shown = false;
         while let Some(id) = at {
             let Some(node) = kernel.node(id) else {
@@ -522,10 +523,9 @@ impl Navigation {
                 .split
                 .visibility(id)
                 .unwrap_or_else(|| self.routes.get(&id).copied().unwrap_or_default());
-            let popover = self.popovers && node.props.str(PropId::Popover).is_some();
-            let open = self.shown_popovers.contains(&id);
-            let closed = popover && !open && !in_shown;
-            in_shown |= popover && open;
+            let (popover, _) = self.layer(kernel, &node);
+            let closed = popover == Some(false) && !in_shown && !(opening_modal && id == root);
+            in_shown |= popover == Some(true);
             let gone = closed || self.lifted.contains(&id);
             if hidden || route_inert || gone || Some(id) == self.arriving {
                 return false;
@@ -562,8 +562,13 @@ impl Navigation {
                 break;
             }
             let Some(node) = kernel.node(id) else { break };
-            let (own, popover) = self.own_hidden(&node, id, true, shown);
-            passed.push((id, own, popover));
+            let own = self
+                .split
+                .visibility(id)
+                .unwrap_or_else(|| self.routes.get(&id).copied().unwrap_or_default())
+                .0;
+            let hidden = own && !shown.contains(&id) || self.lifted.contains(&id);
+            passed.push((id, hidden, self.layer(kernel, &node).0));
             at = node.parent;
         }
         #[cfg(test)]
@@ -591,24 +596,15 @@ impl Navigation {
             && !kernel.has_prop(PropId::Inert)
     }
 
-    /// `id`'s own non-popover hidden state (route or lifted) and, when `id` is
-    /// a popover, whether it is open (`Some(true)`) or closed (`Some(false)`).
-    fn own_hidden(
-        &self,
-        node: &NodeRef<'_>,
-        id: ViewId,
-        lifted: bool,
-        shown: &[ViewId],
-    ) -> (bool, Option<bool>) {
-        let (mut hidden, _) = self
-            .split
-            .visibility(id)
-            .unwrap_or_else(|| self.routes.get(&id).copied().unwrap_or_default());
-        hidden &= !shown.contains(&id);
-        let own = hidden || lifted && self.lifted.contains(&id);
-        let popover = (self.popovers && node.props.str(PropId::Popover).is_some())
-            .then(|| self.shown_popovers.contains(&id));
-        (own, popover)
+    /// A dialog can open as a modal even when it also declares a popover.
+    fn layer(&self, kernel: &Kernel, node: &NodeRef<'_>) -> (Option<bool>, bool) {
+        let open = self.shown_popovers.contains(&node.id);
+        let modal = !open
+            && node.props.str(PropId::SemanticTag) == Some("dialog")
+            && node.props.get(PropId::NavigationKey).is_none()
+            && !kernel.is_closed_dialog(node.id);
+        let popover = self.popovers && node.props.str(PropId::Popover).is_some();
+        (popover.then_some(open || modal), modal)
     }
 
     fn visibility_with(
@@ -637,18 +633,15 @@ impl Navigation {
                 .unwrap_or_else(|| self.routes.get(&id).copied().unwrap_or_default());
             hidden &= !shown.contains(&id);
             // Closed popovers retain their tree but neither paint nor take input.
-            let popover = self.popovers && node.props.str(PropId::Popover).is_some();
-            let open = self.shown_popovers.contains(&id);
-            let closed = popover && !open && !in_shown;
-            in_shown |= popover && open;
+            let (popover, dialog) = self.layer(kernel, &node);
+            let closed = popover == Some(false) && !in_shown;
+            in_shown |= popover == Some(true);
             // What a shell's bar stands for shows in the bar, not the page.
             let gone = closed || lifted && self.lifted.contains(&id);
             result.0 |= hidden || gone;
             result.1 |= inert || gone || !modal && node.props.bool(PropId::Inert) == Some(true);
             // A modal escapes authored inert ancestors. Covered routes still block input.
-            modal |= !popover
-                && node.props.str(PropId::SemanticTag) == Some("dialog")
-                && !kernel.is_closed_dialog(id);
+            modal |= dialog;
             result.2 |= Some(id) == self.arriving;
             if roots.contains(&id) {
                 break;

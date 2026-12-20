@@ -228,7 +228,7 @@ impl<D: DataSource> Presenter<D> {
         let k = self.host.kernel();
         let n = k.node(id)?;
         if n.props.bool(PropId::Inert) == Some(true)
-            || self.parent_inert(id) && (!modal || !self.host.navigation_root_active(id))
+            || self.parent_inert(id) && (!modal || !self.host.navigation.root_active(k, id, true))
         {
             return None;
         }

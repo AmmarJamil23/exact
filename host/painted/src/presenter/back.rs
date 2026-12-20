@@ -125,7 +125,7 @@ impl<D: DataSource> Presenter<D> {
                 props.str(PropId::NavigationBack).is_some()
             })
             .into_iter()
-            .find(|id| self.host.navigation_root_active(*id))
+            .find(|id| self.host.navigation.root_active(kernel, *id, false))
     }
 
     /// How Back goes from the selected route now, resolved at use.
