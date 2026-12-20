@@ -645,7 +645,7 @@ struct RowRasterHostSimTests {
     view.scrollViewDidEndDragging(scroll, willDecelerate: true)
     view.flushReports()
     check(test_scroll_ends() == before, "layout and liftoff before deceleration cannot settle")
-    let retired = UIScrollView()
+    let retired = TestScroll()
     retired.tag = scroll.tag
     view.scrollViewDidEndDecelerating(retired)
     check(RowRasterHost.attached(to: view)?.shelf.isScrolling == true, "an old callback cannot stop the live scroller")
@@ -654,6 +654,9 @@ struct RowRasterHostSimTests {
     view.scrollViewDidEndDecelerating(scroll)
     view.flushReports()
     check(test_scroll_ends() == before + 1, "one completion after momentum")
+    retired.simulatedDrag = true
+    view.scrollViewDidScroll(retired)
+    check(RowRasterHost.attached(to: view)?.shelf.isScrolling == false, "an old drag cannot restart the idle shelf")
     view.scrollViewWillBeginDragging(scroll)
     view.scrollViewDidEndDragging(scroll, willDecelerate: false)
     view.flushReports()
