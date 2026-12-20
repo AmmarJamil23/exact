@@ -19,7 +19,7 @@ component Links:
           text "Configure"
         link href="/preferences" target="_blank" width=160 height=40 testId="fresh":
           text "New window"
-        link href="/preferences" target="compose" width=160 height=40 testId="compose":
+        link href="/preferences" target="\u{301}compose" width=160 height=40 testId="compose":
           text "Compose"
         link href="/privacy" target="settings" width=160 height=40 testId="privacy":
           text "Edit privacy"
