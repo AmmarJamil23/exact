@@ -135,20 +135,18 @@ pub(super) fn select_collection(
         .map_err(|why| refusal(source, collection_declaration_range(&compiled.map), why))?;
     let (plan, mut origin) =
         Origin::select(source, target, compiled, collection_declaration_range)?;
-    origin.account = account.map(|account| account.record);
-    if qualify || origin.account.is_some() {
-        if origin.account.is_some() {
-            origin.account_images = crate::selection::native(&plan.0, "Image");
-            origin.account_sources = !exact_core_plan::app_sources(&plan.0).is_empty()
-                && plan.1.compiled_app_root().join("app.ts").is_file();
-        }
-        if !origin.account_sources {
-            super::app_bytecode::admit_origin(&plan.0, &plan.1)?;
-        }
-        Ok((plan, origin))
-    } else {
-        Err(origin.window_refusal(source))
+    if let Some(account) = account {
+        origin.account = Some(account.record);
+        origin.account_images = crate::selection::native(&plan.0, "Image");
+        origin.account_sources = !exact_core_plan::app_sources(&plan.0).is_empty()
+            && plan.1.compiled_app_root().join("app.ts").is_file();
+    } else if !qualify {
+        return Err(origin.window_refusal(source));
     }
+    if !origin.account_sources {
+        super::app_bytecode::admit_origin(&plan.0, &plan.1)?;
+    }
+    Ok((plan, origin))
 }
 
 impl Origin {
@@ -224,11 +222,18 @@ impl Origin {
     }
 
     pub(super) fn window_refusal(self, source: &Path) -> Failure {
-        refusal(
-            source,
-            self.range,
-            "Ordinary Apple builds do not yet carry origin collections. Notebook is the only product supported by the Apple qualification build.".into(),
-        )
+        let repair = "Add `partition account keep-sealed` after `order`, read `exactAccount()` in the root component \
+            and configure `oauth2-pkce` under `auth` in `app.json`. For local files without sign-in, replace the collection \
+            with a TypeScript source, run `exact module install storage` and grant `storage.files` in `app.json`.";
+        let message = format!("In an iOS app, origin collections require sign-in. {repair}");
+        let check = Fix::command(
+            "Check the app after choosing how to store records",
+            Applicability::None,
+            ["exact", "check", "ios", &source.to_string_lossy()],
+        );
+        Failure::Findings(vec![diagnostic(source, self.range, message)
+            .expected(repair)
+            .fix(check)])
     }
 }
 
@@ -246,21 +251,20 @@ pub fn collection_declaration_range(map: &SourceMap) -> Option<Range> {
     })
 }
 
+fn diagnostic(source: &Path, range: Option<Range>, message: String) -> Diagnostic {
+    let mut finding = Diagnostic::new(crate::failure::CHECK_FAILED, message);
+    if range.is_none() {
+        finding.message = format!("{}: {}", source.display(), finding.message);
+    }
+    finding.range = range;
+    finding.lost("No Apple app was built.")
+}
+
 fn refusal(source: &Path, range: Option<Range>, message: String) -> Failure {
-    let message = if range.is_some() {
-        message
-    } else {
-        format!("{}: {message}", source.display())
-    };
-    let diagnostic = Diagnostic::new(crate::failure::CHECK_FAILED, message)
-        .lost("No Apple app was built.")
-        .fix(Fix::command(
-            "Use an Apple toolchain that carries this collection on the selected product",
-            Applicability::None,
-            std::env::args(),
-        ));
-    Failure::Findings(vec![match range {
-        Some(range) => diagnostic.range(range),
-        None => diagnostic,
-    }])
+    let fix = Fix::command(
+        "Use an Apple toolchain that carries this collection on the selected product",
+        Applicability::None,
+        std::env::args(),
+    );
+    Failure::Findings(vec![diagnostic(source, range, message).fix(fix)])
 }

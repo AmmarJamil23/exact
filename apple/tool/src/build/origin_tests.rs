@@ -8,7 +8,7 @@ const OPTIONS: Options = Options {
 };
 
 const STORE_LINK: &str =
-    "Ordinary Apple builds do not yet carry origin collections. Notebook is the only product supported by the Apple qualification build.";
+    "In an iOS app, origin collections require sign-in. Add `partition account keep-sealed` after `order`, read `exactAccount()` in the root component and configure `oauth2-pkce` under `auth` in `app.json`. For local files without sign-in, replace the collection with a TypeScript source, run `exact module install storage` and grant `storage.files` in `app.json`.";
 
 const ORIGIN: &str = r#"type Note = {
   id: string,
@@ -134,7 +134,7 @@ fn notebook_admits_its_origin_envelope_for_apple_selection() {
 }
 
 #[test]
-fn another_origin_declaration_names_the_one_qualified_product() {
+fn a_local_origin_gets_both_ios_storage_options() {
     let app = App::new("other-origin", &ORIGIN.replace("notes", "journal"));
     let source = app.source();
     refuse_publication(&source, &source, (5, 1), STORE_LINK);
