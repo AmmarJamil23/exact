@@ -120,7 +120,7 @@ component Panel:
   action bump:
     count = count + 1
   view:
-    column role="group":
+    column role="tabpanel":
       Control(label=label, go=bump)
       text `${count}`
 

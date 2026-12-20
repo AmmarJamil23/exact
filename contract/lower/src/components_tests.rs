@@ -296,8 +296,9 @@ component Counter
   action inc
     count = count + 1
   view
-    button appearance="none" press=inc
-      text `${label}:${count}`
+    column role="group"
+      text `${label}:${count}` role="status"
+      button "Add" press=inc
 
 component CondIcon
   props
@@ -350,6 +351,18 @@ component Solo
     assert_eq!(counter.final_defs, vec!["Counter"]);
     assert_eq!(counter.remaining_inline_uses, 0);
     assert_eq!(counter.context_counts.get("default"), Some(&2));
+
+    // A panel or a button in a menu or custom button still needs its caller.
+    let root = |tag: &str| src.replacen("column", tag, 1);
+    for (inline, icon) in [
+        (src.replace("group", "tabpanel"), "ShellIcon"),
+        (root(r#"button appearance="none""#), "ShellIcon"),
+        (root(r#"column popover="auto""#), "ShellIcon$pop"),
+    ] {
+        let (_, census) =
+            lower_with_census(&inline, Some(design), crate::ComponentTier::Frames, true);
+        assert_eq!(census.unwrap().final_defs, [icon]);
+    }
 
     let cond = by_name("CondIcon");
     assert_eq!(cond.stage, crate::FramingStage::Fallback);
