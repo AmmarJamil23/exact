@@ -385,6 +385,12 @@ fn an_inline_svg_reports_its_cost_limit_once_per_node_lifetime() {
     assert!(warnings(&host)[1].starts_with(&format!("svg #{chart}: ")));
 }
 
+fn boot_svg(source: &str, width: f32, height: f32) -> (Host<NoData>, String) {
+    let plan = contract::compile(source).unwrap().encode();
+    let measurer = Box::new(MonospaceMeasurer::default());
+    Host::boot(&plan, NoData, measurer, width, height).unwrap()
+}
+
 #[test]
 fn svg_filter_colors_follow_session_and_view_appearance() {
     use exact_kernel::svg::filter::{Filter, Op};
@@ -396,14 +402,7 @@ fn svg_filter_colors_follow_session_and_view_appearance() {
       rect width=20 height=10 filter="drop-shadow(8px 8px 0px light-dark(#00aa00, #ff00ff))"
       rect x=40 width=20 height=10 filter="url(#f)"
 "##;
-    let (mut host, batch) = Host::boot(
-        &contract::compile(app).unwrap().encode(),
-        NoData,
-        Box::new(MonospaceMeasurer::default()),
-        100.0,
-        100.0,
-    )
-    .unwrap();
+    let (mut host, batch) = boot_svg(app, 100.0, 100.0);
     let check = |batch: &str, expected: [f32; 4]| {
         let s = scene(batch);
         assert_eq!(s["els"].as_array().unwrap().len(), 2);
@@ -442,26 +441,18 @@ fn svg_filter_colors_follow_session_and_view_appearance() {
 fn set_view_scheme_rebuilds_only_svgs_in_that_views_subtree() {
     let source = r#"component App
   view
-    column width=390 height=844
+    column testId="table" width=390 height=844
       box testId="sibling" width=40 height=40 background-color="light-dark(#111, #eee)"
       box testId="holder" width=100 height=100
         svg viewBox="0 0 20 20" width=20 height=20 testId="chart"
           rect x=0 y=0 width=20 height=20 fill="light-dark(#111, #eee)"
 "#;
-    let plan = contract::compile(source).unwrap().encode();
-    let (mut host, _) = Host::boot(
-        &plan,
-        NoData,
-        Box::new(MonospaceMeasurer::default()),
-        390.0,
-        844.0,
-    )
-    .unwrap();
+    let (mut host, _) = boot_svg(source, 390.0, 844.0);
     let id = |test_id: &str| {
         let k = host.runner.kernel();
         k.node_by_key(k.find_by_test_id(test_id)[0]).unwrap().id
     };
-    let (sibling, holder, chart) = (id("sibling"), id("holder"), id("chart"));
+    let (table, sibling, holder, chart) = (id("table"), id("sibling"), id("holder"), id("chart"));
     let builds = host.svg.scene_builds;
     let _ = host.set_view_scheme(sibling, true);
     assert_eq!(
@@ -472,19 +463,15 @@ fn set_view_scheme_rebuilds_only_svgs_in_that_views_subtree() {
     assert_eq!(host.svg.scene_builds, builds + 1);
     let _ = host.set_view_scheme(chart, false);
     assert_eq!(host.svg.scene_builds, builds + 2);
+    assert_eq!(host.svg.scheme_scans, 0, "a row must not scan all icons");
+    let _ = host.set_view_scheme(table, true);
+    assert_eq!(host.svg.scene_builds, builds + 3);
+    assert_eq!(host.svg.scheme_scans, 1);
 }
 
 #[test]
 fn an_svg_is_one_scene_with_lowered_animations() {
-    let plan = contract::compile(APP).unwrap().encode();
-    let (host, batch) = Host::boot(
-        &plan,
-        NoData,
-        Box::new(MonospaceMeasurer::default()),
-        390.0,
-        844.0,
-    )
-    .unwrap();
+    let (host, batch) = boot_svg(APP, 390.0, 844.0);
     let v: serde_json::Value = serde_json::from_str(&batch).unwrap();
     let creates: Vec<&str> = v["ops"]
         .as_array()

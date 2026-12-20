@@ -348,11 +348,10 @@ pub(crate) fn container_readers(arena: &NodeArena, top: u32) -> Vec<u32> {
 /// The members of `set` in `top`'s subtree: walking down, past no more than
 /// two nodes for each member, else checking each member's ancestors.
 fn below(arena: &NodeArena, top: u32, set: &SlotSet) -> Vec<u32> {
-    let budget = 2 * set.len() + 1;
-    match walk_down(arena, top, budget, |_| true) {
+    match arena.small_subtree(top, set.len()) {
         Some(nodes) => nodes.into_iter().filter(|&s| set.contains(s)).collect(),
         None => (set.iter())
-            .filter(|&s| in_subtree(arena, top, s))
+            .filter(|&s| s == top || arena.is_ancestor(top, s))
             .collect(),
     }
 }
@@ -382,16 +381,13 @@ pub(crate) fn walk_down(
     Some(out)
 }
 
-/// Whether `slot` is in `top`'s subtree.
-fn in_subtree(arena: &NodeArena, top: u32, slot: u32) -> bool {
-    let mut at = Some(slot);
-    while let Some(s) = at {
-        if s == top {
-            return true;
-        }
-        at = arena.parent(s);
+impl NodeArena {
+    /// Return the slots below and including `top` if a walk visits at most
+    /// two descendants per candidate. Otherwise check the candidates' ancestors.
+    pub fn small_subtree(&self, top: u32, candidates: usize) -> Option<Vec<u32>> {
+        let budget = candidates.saturating_mul(2).saturating_add(1);
+        walk_down(self, top, budget, |_| true)
     }
-    false
 }
 
 /// The property readers in `slot`'s subtree whose values change when the
