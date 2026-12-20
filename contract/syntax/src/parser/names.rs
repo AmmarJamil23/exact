@@ -142,12 +142,10 @@ impl Parser<'_> {
                 ("state", false) => "its initializer and the writes to it".to_string(),
                 _ => "its expression".to_string(),
             };
+            let ty = self.written_type();
             return self.err(
                 "syntax-expected-newline",
-                format!(
-                    "drop `as {}`; a {w}'s type is inferred from {from}",
-                    self.written_type()
-                ),
+                format!("drop `as {ty}`; a {w}'s type is inferred from {from}"),
             );
         }
         if !self.at_ident("persist") {
@@ -166,7 +164,9 @@ impl Parser<'_> {
         if self.at_ident("window") {
             return self.err(
                 "syntax-expected-newline",
-                "remove `persist window` to reset on reload. Plain `persist` shares the value across windows on Mac and web. Use a route to restore a selection.",
+                "replace `persist window` with `persist` and set `\"scope\": \"window\"` in the slot's \
+                 `web_settings.slots` entry on web. Plain `persist` shares the value across windows by default. \
+                 On Mac use a route to restore a selection.",
             );
         }
         Ok(Some(Persist {

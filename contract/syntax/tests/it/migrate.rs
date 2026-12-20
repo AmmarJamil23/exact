@@ -630,6 +630,7 @@ fn migration_warns_that_plain_persist_shares_a_setting_across_windows() {
     assert_eq!(error.id, "syntax-expected-newline");
     assert_eq!((error.span.line, error.span.col), (2, 27));
     assert!(error.message.contains("across windows"), "{error}");
+    assert!(error.message.contains("web_settings.slots"), "{error}");
 }
 
 #[test]
