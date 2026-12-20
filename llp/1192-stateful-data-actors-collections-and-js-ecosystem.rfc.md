@@ -90,7 +90,7 @@ Fix the shared actor contract in **`data/actor-api/`** (W3) and add a separate g
 1. **Dedicated JS/TS static admission crate (`js/admit/`, amending `LLP 1172.005 E17`):**
    - Separate JS/TS bundle analysis from `contract/analyze/` (`.ct` ASTs only). Pre-bundle module-graph provenance tags every module as **app-authored (`app.ts`/project source)** or **third-party (`node_modules`)**.
    - Borrow unchanged token text from the source. A colon in a complete JavaScript module needs no type annotation lookup. Resolve bindings when a rule needs them.
-   - In JavaScript and TypeScript, a method name such as `process` or `with` declares a property. Check computed keys, parameter defaults and method bodies as expressions.
+   - In JavaScript and TypeScript, a method name such as `process` or `with` declares a property, including in interface signatures. Check computed keys, parameter defaults and method bodies as expressions.
    - A browser name is local only at a declaration or reference resolved to that binding in a fully parsed origin segment. Keep checking unresolved references, including uses of that name in another scope.
    - A class method, a plain parameter and a direct call to a local binding can be named `constructor`. Check those positions in the parsed module. Refuse property reads, destructuring and free calls.
    - Resolve `crypto` in the complete emitted module because a dependency can declare the binding and the app can read it. Only declarations, resolved references and export names pass as local data. Apply the grant table to each free reference at its own origin.

@@ -9,7 +9,7 @@ use oxc_ast::{
 };
 use oxc_parser::{Parser, ParserReturn};
 use oxc_semantic::{NodeId, ReferenceId, Semantic, SemanticBuilder};
-use oxc_span::{GetSpan, SourceType};
+use oxc_span::{GetSpan, SourceType, Span};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
@@ -96,11 +96,13 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
     let nodes = built.semantic.nodes();
     let scoping = built.semantic.scoping();
     let mut numbers = None;
+    let bounds = |s: Span| (s.start as usize, s.end as usize);
     let checked_name = |name: &str| name == "crypto" || super::is_foreign_global(name);
     for node in nodes.iter() {
         let parent = || nodes.parent_kind(node.id());
         let span = match node.kind() {
             AstKind::MethodDefinition(m) if !m.computed => m.key.span(),
+            AstKind::TSMethodSignature(m) if !m.computed => m.key.span(),
             AstKind::ObjectProperty(p)
                 if !p.computed
                     && !p.key.is_specific_id("constructor")
@@ -111,9 +113,7 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
             AstKind::UnaryExpression(op) if op.operator.is_typeof() => {
                 let span = op.argument.without_parentheses().span();
                 if span != op.argument.span() {
-                    locals
-                        .grouped_probes
-                        .insert((span.start as usize, span.end as usize));
+                    locals.grouped_probes.insert(bounds(span));
                 }
                 continue;
             }
@@ -162,9 +162,7 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
             }
             _ => continue,
         };
-        locals
-            .names
-            .insert((span.start as usize, span.end as usize));
+        locals.names.insert(bounds(span));
     }
     locals.erased.sort_unstable();
     locals
