@@ -234,6 +234,8 @@ component App:
     let scope = Scope::default();
     let code = plan.derives[1].body;
     let deps = inputs(&plan, code, &scope).unwrap();
+    let binding = crate::bindings::inputs(&plan, vec![code], &scope).unwrap();
+    assert_eq!(binding, deps);
     let body = crate::expr::lower(&plan, code, &scope).unwrap();
     let script = format!(
         r#"

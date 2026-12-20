@@ -486,34 +486,27 @@ pub(crate) fn evaluate(
 // A pattern document knows its route name even when its parameters and query
 // are supplied by the URL that opens it.
 pub(crate) fn only_route_names(plan: &Plan, code: Code, router: u64) -> bool {
-    let is_top = |op: exact_plan::bytecode::Instruction| {
-        op.op == Opcode::Call && op.args[0] == Stdlib::Top as u64
-    };
-    let is_router =
-        |op: exact_plan::bytecode::Instruction| op.op == Opcode::LoadSlot && op.args[0] == router;
-    let is_name = |op: exact_plan::bytecode::Instruction| op.op == Opcode::Field && op.args[0] == 1;
-    let instructions =
-        |code| exact_plan::bytecode::instructions(plan.code(code)).map(Result::unwrap);
+    use Opcode::{Call, Field, LoadDerive, LoadSlot};
+    let top = (Call, Stdlib::Top as u64);
+    let name = (Field, 1);
     let mut pending = vec![code];
     let mut seen = BTreeSet::new();
     while let Some(body) = pending.pop() {
         if !seen.insert((body.offset, body.len)) {
             continue;
         }
-        let mut ops = instructions(body).peekable();
+        let mut ops = exact_plan::bytecode::instructions(plan.code(body))
+            .map(|op| op.map(|i| (i.op, i.args[0])).unwrap())
+            .peekable();
         while let Some(op) = ops.next() {
-            if is_router(op) && !(ops.next().is_some_and(is_top) && ops.next().is_some_and(is_name))
-            {
+            if op == (LoadSlot, router) && !(ops.next() == Some(top) && ops.next() == Some(name)) {
                 return false;
             }
-            if op.op == Opcode::LoadDerive {
-                let body = plan.derives[op.args[0] as usize].body;
-                let mut derive = instructions(body);
-                let projects_name = ops.peek().copied().is_some_and(is_name)
-                    && derive.next().is_some_and(is_router)
-                    && derive.next().is_some_and(is_top)
-                    && derive.next().is_some_and(|op| op.op == Opcode::Return);
-                if !projects_name {
+            if let (LoadDerive, id) = op {
+                let body = plan.derives[id as usize].body;
+                if ops.peek() != Some(&name)
+                    || !crate::route_scroll::router_projection(plan, body, top.0, top.1)
+                {
                     pending.push(body);
                 }
             }
@@ -750,17 +743,12 @@ fn node_codes(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Cod
 
 pub(crate) fn has_multi_route_guards(plan: &Plan) -> bool {
     let guards = name_guards(plan);
-    guards.by_name.len() >= 2 || guards.indexed.len() + guards.other.len() >= 2
+    guards.names.len() + guards.other.len() >= 2
 }
 
 pub(crate) fn route_guard_regions(plan: &Plan) -> Vec<u32> {
     let guards = name_guards(plan);
-    guards
-        .indexed
-        .iter()
-        .copied()
-        .chain(guards.other.iter().copied())
-        .collect()
+    guards.names.keys().chain(&guards.other).copied().collect()
 }
 
 pub(crate) fn sri_of(path: &str) -> String {

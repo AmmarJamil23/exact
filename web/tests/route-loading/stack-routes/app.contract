@@ -1,6 +1,4 @@
-// A stack view of three routes with no `notfound` of its own, so the compiler writes one and
-// draws each entry's authored branches in the `else` of its screen. The item route reads its
-// resource and draws in two separate branches.
+// The generated notfound screen nests each stack entry’s views in its else arm.
 routes nav:
   home "/":
     about "/about"
@@ -14,7 +12,13 @@ type Item = {
 source read(id: string) -> Item:
   url "https://routes.example/items/{id}"
 
+type Access = { signedIn: bool, offline: bool }
+
 component Stack:
+  state mode = "full"
+  state access = Access(signedIn=true, offline=false)
+  action toggle:
+    mode = mode == "full" ? "compact" : "full"
   derive identity = top(nav).name == "item" ? top(nav).params.id : ""
   resource item = read(identity) when identity != "" as shape Item else empty()
   action open(url: string):
@@ -42,15 +46,16 @@ component Stack:
             text "First stack item view" testId="item-first"
             text "It is drawn by the first branch on the item route" testId="item-first-1"
             text "The compiler's screen wraps it one frame inside" testId="item-first-2"
-            text "So its test reads the entry one frame out" testId="item-first-3"
+            button "Details" press=toggle testId="toggle-details"
             text "The item module draws it" testId="item-first-4"
             text "No cold entry of home fetches it" testId="item-first-5"
             button press=back testId="back":
               text "Back"
-        if e.name == "item":
+        if mode == "full" && "item" == e.name && access.signedIn:
           column testId="item-second-view":
             text "Second stack item view" testId="item-second"
             text `Second stack view of ${e.params.id}` testId="item-second-id"
             text "It is drawn by the second branch on the item route" testId="item-second-1"
             text "It moves with the first into the item module" testId="item-second-2"
-            text "A cold home entry draws neither" testId="item-second-3"
+        if !access.offline && (e.name == "item" && "full" != mode):
+          text "Details hidden" testId="summary"

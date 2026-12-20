@@ -47,19 +47,22 @@ pub(crate) fn parse_exact_paths(manifest: &serde_json::Value) -> Result<bool, Bo
     }
 }
 
-/// True when `plan` has only literal / `pages="@static"` routes plus root scalar
-/// state (no resources, mutations, timers, or owned visit slots), so live routes
-/// can use the scalar route session even when `routes` has multiple root rows (`LLP 1235` D3).
+fn writes_router(plan: &Plan) -> bool {
+    plan.router
+        .is_some_and(|slot| crate::active::writable(plan).contains(&slot.0))
+}
+
+/// A live router write or interactive static pages need a session even with multiple roots.
 pub(crate) fn is_scalar_session(plan: &Plan) -> bool {
     plan.router.is_some()
-        && has_static_pages(plan)
         && !plan.handlers.is_empty()
         && plan.resources.is_empty()
         && plan.mutations.is_empty()
         && plan.timers.is_empty()
         && !plan.slots.iter().any(|s| s.owner.is_some() || s.persist)
         && !crate::admission::clock::enabled(plan)
-        && !crate::resource::slots(plan).is_empty()
+        && (writes_router(plan)
+            || has_static_pages(plan) && !crate::resource::slots(plan).is_empty())
 }
 
 /// On a mixed site with static `pages="@static"` routes and no client-side router writes,
@@ -73,12 +76,9 @@ pub(crate) fn live_route_arms(
     live_page: bool,
     development: bool,
 ) -> Option<std::collections::BTreeMap<u32, usize>> {
-    let writes_router = plan
-        .router
-        .is_some_and(|slot| crate::active::writable(plan).contains(&slot.0));
     if !(live_page
         && !development
-        && !writes_router
+        && !writes_router(plan)
         && !plan
             .handlers
             .iter()

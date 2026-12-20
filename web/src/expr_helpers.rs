@@ -75,16 +75,16 @@ helpers! {
     Parsed => include_str!("number-rows.js"),
     Fixed => "const $fixed=(n,d)=>isFinite(n)?n.toFixed(d):'';",
     Decimal => concat!(
-        "const $group=Intl.NumberFormat('en-US').format;",
-        "const $decimal=n=>Number.isFinite(n)?$group(n):'';",
+        "let $group;",
+        "const $decimal=n=>Number.isFinite(n)?($group??=Intl.NumberFormat('en-US').format)(n):'';",
     ),
     // Style and currency or digit count are literals, so each page bounds its own cache.
     Styled => concat!(
-        "const $formats=Object.create(null);",
+        "const $formats={__proto__:null};",
         "const $styled=(n,s,c)=>Number.isFinite(n)?($formats[s+c]??=Intl.NumberFormat('en-US',",
         "s==='compact'?{notation:s,roundingMode:'trunc',signDisplay:'negative'}:",
         "s==='decimal'?{minimumFractionDigits:c,maximumFractionDigits:c}:",
-        "{style:s,currency:c||undefined}).format)(n):'';",
+        "{style:s,currency:c||undefined}).format)(s==='compact'?String(n):n):'';",
     ),
     Range => range_source(false, false),
     RangeLimit => range_source(false, true),
