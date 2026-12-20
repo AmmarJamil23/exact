@@ -807,8 +807,9 @@ fn a_save_wakes_a_resting_world_to_release_held_controls_as_a_cold_restore_does(
     let index = settle(&mut live, 1);
     let held = live.session().sim().unwrap().holding();
     live.capture(WallTime(11)).unwrap();
+    let index = settle(&mut live, index);
     assert_eq!(live.session().sim().unwrap().holding(), held);
-    assert!(!live.session().sim().unwrap().holding().is_empty());
+    assert!(!held.is_empty());
     let saved = live.save(WallTime(10)).unwrap();
 
     let Made::Ready {
