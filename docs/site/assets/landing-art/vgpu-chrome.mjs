@@ -108,9 +108,9 @@ export const chromeShading = `
     rg.xy = orbit * rg.xy;
     rb.xy = orbit * rb.xy;
     // The broad reflections share dispersion with the environment.
-    vec3 keyDirection = normalize(vec3(-0.35, 0.65, -0.68));
+    vec3 keyDirection = normalize(vec3(-0.58, 0.72, 0.0));
     vec3 keyAlignment = vec3(dot(rr, keyDirection), dot(rg, keyDirection), dot(rb, keyDirection));
-    vec3 key = pow(max(keyAlignment, vec3(0.0)), vec3(9.0));
+    vec3 key = 0.5 + atan(keyAlignment * 4.0) / (2.0 * atan(4.0));
     vec3 softboxDirection = normalize(vec3(-0.22, 0.3, -0.93));
     vec3 softboxAlignment = vec3(dot(rr, softboxDirection), dot(rg, softboxDirection), dot(rb, softboxDirection));
     vec3 softbox = pow(max(softboxAlignment, vec3(0.0)), vec3(8.0));
@@ -120,8 +120,8 @@ export const chromeShading = `
     vec3 fringe = mix(vec3(0.16, 0.35, 0.72), vec3(0.48, 0.24, 0.64), colorFlow);
     float grazing = pow(1.0 - clamp(abs(dot(n, view)), 0.0, 1.0), 2.0);
     float gold = pow(max(dot(rg, normalize(vec3(0.3, -0.68, -0.67))), 0.0), 48.0);
-    color += vec3(0.96, 0.98, 1.0) * key * 1.1
-      + vec3(0.98, 0.99, 1.0) * softbox * 0.8
+    color = color * 0.3 + vec3(0.96, 0.98, 1.0) * key * 1.2
+      + vec3(0.98, 0.99, 1.0) * softbox * 0.7
       + edgeProgress * (fringe * transition * 0.28
         + vec3(1.0, 0.61, 0.24) * gold * grazing * 0.8);
     return color * mix(1.08, 0.82, smoothstep(0.6, 1.0, abs(dot(n, view))));
