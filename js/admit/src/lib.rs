@@ -17,6 +17,8 @@ use analysis::{
 use lex::{import_meta_at, is_member_op, tokenize, Tok, TokKind};
 use std::{borrow::Cow, cell::OnceCell, ops::Range};
 
+const RESTRICTED: &[&str] = &["constructor", "eval", "Function", "require"];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModuleOrigin {
     AppAuthored,
@@ -347,46 +349,47 @@ fn inspect(
         let in_prop_key_pos =
             i > 0 && matches!(tokens[i - 1].kind, TokKind::LBrace | TokKind::Other(','));
 
-        // Dynamic code / require via computed property `[<const-str>]`, overly nested
-        // constant expressions, or unresolved non-numeric computed member/property keys
-        // (`Math.abs[k]`, `f[k]`, `function(){}[k]`, `/a/[k]`, `{[k]: make}`) — build-refused!
+        let property = |end: usize| {
+            in_prop_key_pos
+                && tokens
+                    .get(end + 1)
+                    .is_some_and(|t| t.kind == TokKind::Other(':'))
+        };
+        let mut refuse = |byte_start, byte_end, symbol, reason| {
+            report.findings.push(Finding {
+                symbol,
+                line: tok.line,
+                byte_start,
+                byte_end,
+                in_function: in_fn,
+                shorthand_key: false,
+                disposition: Disposition::Refused,
+                reason,
+            });
+        };
+        // Even a proven key can contain a forbidden operation.
         if matches!(tok.kind, TokKind::LBracket) {
             if let Some((eval, close)) = inspect_bracket_key(&tokens, i) {
-                let is_computed_prop_key = in_prop_key_pos
-                    && matches!(
-                        tokens.get(close + 1).map(|t| &t.kind),
-                        Some(TokKind::Other(':'))
-                    );
+                let end = tokens[close].end;
                 match eval {
                     ConstStrEval::TooDeep => {
-                        report.findings.push(Finding {
-                            symbol: "[<deep>]".into(),
-                            line: tok.line,
-                            byte_start: tok.start,
-                            byte_end: tokens[close].end,
-                            in_function: in_fn,
-                            shorthand_key: false,
-                            disposition: Disposition::Refused,
-                            reason: "computed property expression nesting exceeds limit",
-                        });
+                        refuse(
+                            tok.start,
+                            end,
+                            "[<deep>]".into(),
+                            "computed property expression nesting exceeds limit",
+                        );
                         i = close + 1;
                         continue;
                     }
                     ConstStrEval::Value(key) => {
-                        if matches!(
-                            key.as_ref(),
-                            "eval" | "Function" | "constructor" | "require"
-                        ) {
-                            report.findings.push(Finding {
-                                symbol: format!("[\"{key}\"]"),
-                                line: tok.line,
-                                byte_start: tok.start,
-                                byte_end: tokens[close].end,
-                                in_function: in_fn,
-                                shorthand_key: false,
-                                disposition: Disposition::Refused,
-                                reason: "computed dynamic code/require property access is build-refused",
-                            });
+                        if RESTRICTED.contains(&key.as_ref()) {
+                            refuse(
+                                tok.start,
+                                end,
+                                format!("[\"{key}\"]"),
+                                "computed dynamic code/require property access is build-refused",
+                            );
                             i = close + 1;
                             continue;
                         }
@@ -407,73 +410,44 @@ fn inspect(
                             in_for_of_lhs,
                             in_async_context,
                             last_rbrace_was_expr,
-                        ) || is_computed_prop_key)
+                        ) || property(close))
                             && !is_provably_numeric_bracket(&tokens, i, close)
-                            && !locals().numeric_members.contains(&tokens[close].end)
+                            && !locals().proven_members.contains(&end)
                         {
-                            report.findings.push(Finding {
-                                symbol: "[<dynamic>]".into(),
-                                line: tok.line,
-                                byte_start: tok.start,
-                                byte_end: tokens[close].end,
-                                in_function: in_fn,
-                                shorthand_key: false,
-                                disposition: Disposition::Refused,
-                                reason:
-                                    "unresolved dynamic computed member/property key is build-refused",
-                            });
+                            refuse(
+                                tok.start,
+                                end,
+                                "[<dynamic>]".into(),
+                                "unresolved dynamic computed member/property key is build-refused",
+                            );
                         }
                     }
                 }
             }
         }
 
-        // Quoted destructuring / object property key naming dynamic code or require
-        // (e.g. `const {"constructor": make} = Math.abs`) — ALWAYS build-refused!
         if let TokKind::Str(key) = &tok.kind {
-            if in_prop_key_pos
-                && matches!(
-                    key.as_ref(),
-                    "constructor" | "eval" | "Function" | "require"
-                )
-                && matches!(
-                    tokens.get(i + 1).map(|t| &t.kind),
-                    Some(TokKind::Other(':'))
-                )
-            {
-                report.findings.push(Finding {
-                    symbol: format!("\"{key}\":"),
-                    line: tok.line,
-                    byte_start: tok.start,
-                    byte_end: tokens[i + 1].end,
-                    in_function: in_fn,
-                    shorthand_key: false,
-                    disposition: Disposition::Refused,
-                    reason: "quoted dynamic code/require property key is build-refused",
-                });
+            if property(i) && RESTRICTED.contains(&key.as_ref()) {
+                refuse(
+                    tok.start,
+                    tokens[i + 1].end,
+                    format!("\"{key}\":"),
+                    "quoted dynamic code/require property key is build-refused",
+                );
                 i += 2;
                 continue;
             }
         }
 
-        // Member `.constructor` / `.eval` / `.Function` / `.require` (and optional `?.`)
-        // — ALWAYS build-refused across all origins!
         if prev_is_member {
             if let TokKind::Ident(prop) = &tok.kind {
-                if matches!(
-                    prop.as_ref(),
-                    "constructor" | "eval" | "Function" | "require"
-                ) {
-                    report.findings.push(Finding {
-                        symbol: format!(".{prop}"),
-                        line: tok.line,
-                        byte_start: tokens[i - 1].start,
-                        byte_end: tok.end,
-                        in_function: in_fn,
-                        shorthand_key: false,
-                        disposition: Disposition::Refused,
-                        reason: "member dynamic code/require access (.constructor/.eval/.Function/.require) is build-refused",
-                    });
+                if RESTRICTED.contains(&prop.as_ref()) {
+                    refuse(
+                        tokens[i - 1].start,
+                        tok.end,
+                        format!(".{prop}"),
+                        "member dynamic code/require access (.constructor/.eval/.Function/.require) is build-refused",
+                    );
                 }
             }
             i += 1;
@@ -504,46 +478,34 @@ fn inspect(
 
         // Dynamic code identifiers — ALWAYS build-refused across all origins!
         if matches!(&tok.kind, TokKind::Ident(id) if id == "eval") {
-            report.findings.push(Finding {
-                symbol: "eval".into(),
-                line: tok.line,
-                byte_start: tok.start,
-                byte_end: tok.end,
-                in_function: in_fn,
-                shorthand_key: false,
-                disposition: Disposition::Refused,
-                reason: "eval is build-refused across all origins",
-            });
+            refuse(
+                tok.start,
+                tok.end,
+                "eval".into(),
+                "eval is build-refused across all origins",
+            );
             i += 1;
             continue;
         }
         if matches!(&tok.kind, TokKind::Ident(id) if id == "new")
             && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::Ident(f)) if f == "Function")
         {
-            report.findings.push(Finding {
-                symbol: "new Function".into(),
-                line: tok.line,
-                byte_start: tok.start,
-                byte_end: tokens[i + 1].end,
-                in_function: in_fn,
-                shorthand_key: false,
-                disposition: Disposition::Refused,
-                reason: "dynamic Function constructor is build-refused",
-            });
+            refuse(
+                tok.start,
+                tokens[i + 1].end,
+                "new Function".into(),
+                "dynamic Function constructor is build-refused",
+            );
             i += 2;
             continue;
         }
         if matches!(&tok.kind, TokKind::Ident(id) if id == "Function") {
-            report.findings.push(Finding {
-                symbol: "Function".into(),
-                line: tok.line,
-                byte_start: tok.start,
-                byte_end: tok.end,
-                in_function: in_fn,
-                shorthand_key: false,
-                disposition: Disposition::Refused,
-                reason: "dynamic Function invocation is build-refused",
-            });
+            refuse(
+                tok.start,
+                tok.end,
+                "Function".into(),
+                "dynamic Function invocation is build-refused",
+            );
             i += 1;
             continue;
         }
@@ -564,16 +526,7 @@ fn inspect(
             None
         };
         if let Some((symbol, last, reason)) = import_refusal {
-            report.findings.push(Finding {
-                symbol: symbol.into(),
-                line: tok.line,
-                byte_start: tok.start,
-                byte_end: tokens[last].end,
-                in_function: in_fn,
-                shorthand_key: false,
-                disposition: Disposition::Refused,
-                reason,
-            });
+            refuse(tok.start, tokens[last].end, symbol.into(), reason);
             i = last + 1;
             continue;
         }

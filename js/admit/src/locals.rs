@@ -17,7 +17,7 @@ pub(crate) struct Locals {
     pub native_intl: Option<super::Finding>,
     pub names: HashSet<(usize, usize)>,
     // Each computed member ends at its own closing bracket.
-    pub numeric_members: HashSet<usize>,
+    pub proven_members: HashSet<usize>,
     /// Sorted `(start, end)` spans of TypeScript type annotations.
     pub annotations: Vec<(usize, usize)>,
 }
@@ -110,8 +110,8 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
         let span = match node.kind() {
             AstKind::ComputedMemberExpression(member) => {
                 let nums = numbers.get_or_insert_with(|| numeric_references(&built.semantic));
-                if numeric(&member.expression, Some(nums), 0) {
-                    locals.numeric_members.insert(member.span.end as usize);
+                if numeric(&member.expression, Some(nums), 0) || safe_template(&member.expression) {
+                    locals.proven_members.insert(member.span.end as usize);
                 }
                 continue;
             }
@@ -135,6 +135,33 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
             .insert((span.start as usize, span.end as usize));
     }
     locals
+}
+
+const LOCALE_CALLS: &[&str] = &["toLocaleString", "toLocaleDateString", "toLocaleTimeString"];
+const LOCALE_METHODS: &[&str] = &[
+    "localeCompare",
+    "toLocaleLowerCase",
+    "toLocaleUpperCase",
+    "formatToParts",
+    "formatRangeToParts",
+];
+
+// No interpolation can remove the final cooked text of an untagged template.
+fn safe_template(expr: &Expression<'_>) -> bool {
+    let Expression::TemplateLiteral(t) = expr.without_parentheses() else {
+        return false;
+    };
+    t.quasis
+        .last()
+        .and_then(|q| q.value.cooked?.as_str())
+        .is_some_and(|suffix| {
+            !super::RESTRICTED
+                .iter()
+                .chain(LOCALE_CALLS)
+                .chain(LOCALE_METHODS)
+                .chain(&["__proto__", "prototype", "Intl"])
+                .any(|name| name.ends_with(suffix))
+        })
 }
 
 /// The manifest records possible uses. Only a runtime dependency on the
@@ -181,28 +208,20 @@ fn intl_usage(src: &str, semantic: &Semantic<'_>, locals: &mut Locals) {
                 else {
                     continue;
                 };
-                match name {
-                    "toLocaleString" | "toLocaleDateString" | "toLocaleTimeString" => {
-                        locals.uses_intl = true;
-                        let Some(AstKind::CallExpression(call)) = parent() else {
-                            continue;
-                        };
-                        if call.callee.get_inner_expression().span() != node.span() {
-                            continue;
-                        }
-                        name.to_owned()
-                    }
-                    "Intl" if member.object().is_specific_id("globalThis") => {
-                        locals.uses_intl = true;
-                        continue;
-                    }
-                    "localeCompare" | "toLocaleLowerCase" | "toLocaleUpperCase"
-                    | "formatToParts" | "formatRangeToParts" => {
-                        locals.uses_intl = true;
-                        continue;
-                    }
-                    _ => continue,
+                let call = LOCALE_CALLS.contains(&name);
+                if call
+                    || LOCALE_METHODS.contains(&name)
+                    || (name == "Intl" && member.object().is_specific_id("globalThis"))
+                {
+                    locals.uses_intl = true;
                 }
+                if !call
+                    || !matches!(parent(), Some(AstKind::CallExpression(c))
+                    if c.callee.get_inner_expression().span() == node.span())
+                {
+                    continue;
+                }
+                name.to_owned()
             }
         };
         let start = node.span().start as usize;
