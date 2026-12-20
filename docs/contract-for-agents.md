@@ -2850,11 +2850,11 @@ export const signOut = (store: Store, now: number, user: string) => exclusive(st
 export const signInWithApple = (store: Store, idToken: string, nonce: string, now: number, user: string, switching = false) =>
   exclusive(store, async () => {
     let s = kept(store, user);
-    if (due(s, now) && (switching || s.user.is_anonymous)) s = await refresh(store, s, now);
+    if (due(s, now) && (switching || s.user.is_anonymous === true)) s = await refresh(store, s, now);
     if (s?.user.id !== user) throw new AuthError(401, 'signed_out', 'Signed out');
     const body = { provider: 'apple', id_token: idToken, nonce };
     if (switching) return auth(store, now, 'token?grant_type=id_token', body);
-    if (!s.user.is_anonymous) throw new AuthError(409, 'already_linked', 'Account already linked');
+    if (s.user.is_anonymous !== true) throw new AuthError(409, 'already_linked', 'Account already linked');
     return auth(store, now, 'token?grant_type=id_token', { ...body, link_identity: true }, user, s.access_token);
   });
 

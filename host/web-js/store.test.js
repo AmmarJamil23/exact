@@ -912,7 +912,10 @@ test('the Supabase recipe reads the current session and retries only a lost refr
   expect((await session(store)).access_token).toBe('rotated');
   await expect(supabase(store, 3600000, 'b')).rejects.toMatchObject({ code: 'signed_out' });
   const apple = (now, switching = false) => signInWithApple(store, 'apple', 'nonce', now, 'a', switching);
-  for (const now of [0, 3600000]) await expect(apple(now)).rejects.toMatchObject({ code: 'already_linked' });
+  for (const flag of ['false', false]) {
+    shared = kept('rotated', flag);
+    for (const now of [0, 3600000]) await expect(apple(now)).rejects.toMatchObject({ code: 'already_linked' });
+  }
   expect(requests).toHaveLength(0);
   await expect(apple(0, true)).rejects.toThrow('sent');
   expect(requests).toEqual([{ provider: 'apple', id_token: 'apple', nonce: 'nonce' }]);
