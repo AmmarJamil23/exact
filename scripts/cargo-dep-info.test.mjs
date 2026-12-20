@@ -41,7 +41,7 @@ test('unitDepInfo keeps crate names starting with lib intact for non-lib-prefixe
       makeCase(root => {
         const profile = resolve(root, 'target/release');
         const executable = mode === 'out-unhashed';
-        const src = resolve(root, executable ? 'src/main.rs' : 'src/lib.rs');
+        const src = resolve(root, executable ? 'src/Team\\Tools #1/main.rs' : 'src/lib.rs');
         const out = resolve(profile, 'build/libfoo/a11ce00000000000/out');
         const hash = mode === 'out-hashed' || mode === 'out-direct' ? '-a11ce00000000000' : '';
         const unitFile = `${stem}${hash}${ext}`;
@@ -52,7 +52,7 @@ test('unitDepInfo keeps crate names starting with lib intact for non-lib-prefixe
         writeFileSync(reported, 'selected-bytes');
         writeFileSync(resolve(out, unitFile), 'selected-bytes');
         const expected = resolve(out, depFile);
-        writeFileSync(expected, `${expected}: ${src}\n`);
+        writeFileSync(expected, `${expected}: ${src.replaceAll(' ', '\\ ')}\n`);
         // Non-lib-prefixed products retain `lib` in the crate name.
         if (!prefix) {
           const decoy = resolve(out, depFile.replace(/^lib/, ''));
