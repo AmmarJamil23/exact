@@ -70,7 +70,7 @@ fn macos_release_exports_only_compiled_app_and_provider_hooks() {
     let app = dir.join("App.swift");
     fs::write(
         &app,
-        r#"import Darwin
+        r#"import Foundation
 @_cdecl(/* callback */ "app_hook")
 public func appHook() -> Int32 { 42 }
 @_cdecl("exact_mac_bundled_plan")
@@ -84,8 +84,18 @@ public func inactive() -> Int32 { 23 }
 
 struct Entry { let price: Int }
 
+private final class Pane: NSObject {
+  @objc dynamic var inset = 0
+}
+
 @main struct App {
   static func main() {
+    let pane = Pane()
+    print(NSClassFromString(NSStringFromClass(type(of: pane))) === Pane.self)
+    let watch = pane.observe(\.inset, options: .new) { _, change in
+      print(change.newValue ?? -1)
+    }
+    withExtendedLifetime(watch) { pane.inset = 34 }
     let fields = Mirror(reflecting: Entry(price: 13)).children
     print(fields.first?.label ?? "missing")
     for name in ["app_hook", "_provider_hook"] {
@@ -155,7 +165,7 @@ public func deadModuleHelper() -> Int32 { 88 }
         exports.lines().collect::<Vec<_>>(),
         ["__provider_hook", "_app_hook", "_main"]
     );
-    assert_eq!(run(path, &[]).unwrap(), "price\n42\n77");
+    assert_eq!(run(path, &[]).unwrap(), "true\n34\nprice\n42\n77");
 }
 
 #[test]
@@ -931,6 +941,27 @@ fn navigation_observers_follow_module_selection_without_pulling_in_views() {
 }
 
 #[test]
+fn abandoned_simulator_build_preserves_the_previous_icon_catalog_and_executable() {
+    use super::publication::{Output, ProductNames};
+
+    let dir = tempfile::tempdir().unwrap();
+    let out = Output::claim(dir.path()).unwrap();
+    let app = dir.path().join("Hello.app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::write(app.join("Assets.car"), b"icons").unwrap();
+    std::fs::write(app.join("Hello"), b"signed").unwrap();
+    let manifest = contract::Manifest::default();
+    let (_, staged, executable, stage) =
+        ProductNames::prepare(dir.path(), &manifest, false, Some(&out)).unwrap();
+    assert!(!staged.join("Assets.car").exists());
+    std::fs::write(executable, b"incomplete").unwrap();
+    drop(stage);
+    assert_eq!(std::fs::read(app.join("Hello")).unwrap(), b"signed");
+    assert_eq!(std::fs::read(app.join("Assets.car")).unwrap(), b"icons");
+    assert!(!staged.exists());
+}
+
+#[test]
 fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
     use super::publication::ProductNames;
 
@@ -975,7 +1006,7 @@ fn product_names_derive_from_manifest_and_keep_shared_hosts_fixed() {
     bad_manifest.json["short_name"] = "N\u{0001}otes".into();
     let bad_dir = tempfile::tempdir().unwrap();
     let bad_out = bad_dir.path().join("never-created");
-    let failure = ProductNames::prepare(&bad_out, &bad_manifest, false)
+    let failure = ProductNames::prepare(&bad_out, &bad_manifest, false, None)
         .err()
         .expect("illegal XML scalar in short_name must fail");
     assert_eq!(failure.class(), exact_diag::Class::Finding);

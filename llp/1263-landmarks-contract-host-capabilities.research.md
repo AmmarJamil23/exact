@@ -830,6 +830,12 @@ On the SE simulator from R108, scroll to the last row. The badge toggle kept its
 
 Order the existing automation entries using the window hit (LLP 1172.015). With the same app plan and bytecode, XCTest found one hittable toggle at launch, at the last row, after opening badges and after closing them. Check the button by identifier at each stop. This measures automation. The container test checks the accessibility list separately.
 
+### R110. Can AppKit observe the map in a release build?
+
+Search for Fuji in Landmarks and select Map. In a stripped release with conditional Swift runtime records, AppKit started tracking the scroll separator as the map entered the window. Objective-C could not find the class for the map subclass's metaclass and aborted. The development build opened the map.
+
+With LLP 1258.002 D3, the signed release opened both the main map and the map in Mount Fuji's Info pane. At 900 by 700, scroll the gallery by 435 points, resize to 390 by 550 and return. The gallery captures before and after matched byte for byte. Repeat the resize with Activities selected in Info. Those captures matched too. These checks cover settled content. They do not measure the animation between sizes.
+
 ## Confidence and exit criteria
 
 Confidence is high for the reported diagnostics and the measured frames. Other applications and host versions need independent checks. Track each original scenario as unchanged, migrated with a stated equivalence test, or pending. A native screen can serve as an oracle while a declaration is being implemented. Remove that screen only after the same inputs drive the same observable results through Contract. Keep compiler acceptance, emitted host behavior and device evidence separate.

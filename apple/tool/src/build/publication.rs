@@ -328,13 +328,19 @@ impl ProductNames {
         out: &Path,
         manifest: &contract::Manifest,
         shared_host: bool,
-    ) -> Result<(Self, PathBuf, PathBuf)> {
+        output: Option<&Output<'_>>,
+    ) -> Result<(Self, PathBuf, PathBuf, Option<tempfile::TempDir>)> {
         let names = Self::for_build(manifest, shared_host)?;
-        fs::create_dir_all(out).map_err(|e| e.to_string())?;
-        let bundle = out.join(names.bundle_dir());
+        let stage = output
+            .map(|o| exact_native_cache::swift::stage(o.path))
+            .transpose()?;
+        let bundle = stage
+            .as_ref()
+            .map_or(out, |s| s.path())
+            .join(names.bundle_dir());
         prepare_bundle(&bundle)?;
         let executable = bundle.join(&names.product);
-        Ok((names, bundle, executable))
+        Ok((names, bundle, executable, stage))
     }
 }
 
@@ -431,6 +437,9 @@ pub(super) fn record_product(
             ledger.values().sum::<u64>()
         )));
     }
+    let record = bundle.with_file_name("product.json");
+    let bundle = out.join(bundle.file_name().ok_or("missing bundle name")?);
+    let executable = bundle.join(executable.file_name().ok_or("missing executable name")?);
     let product = Product {
         bundle_bytes,
         bundle,
@@ -439,11 +448,7 @@ pub(super) fn record_product(
         executable_bytes,
         ledger,
     };
-    fs::write(
-        out.join("product.json"),
-        serde_json::to_vec_pretty(&product).unwrap(),
-    )
-    .map_err(|e| e.to_string())?;
+    fs::write(record, serde_json::to_vec_pretty(&product).unwrap()).map_err(|e| e.to_string())?;
     Ok(product)
 }
 

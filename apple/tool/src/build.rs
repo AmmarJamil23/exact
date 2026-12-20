@@ -374,13 +374,13 @@ fn build_at(
         _ => out,
     };
     let simulator_dev = simulator && development && !compile_only && resident.is_none();
-    let _output = simulator_dev
+    let output = simulator_dev
         .then(|| publication::Output::claim(&out))
         .transpose()?;
     let (mut cache, mut jobs) = (matrix, None);
     let shared_host = resident.is_some() || reference || own.is_shared_host();
-    let (names, bundle, executable) =
-        publication::ProductNames::prepare(&out, &manifest, shared_host)?;
+    let (names, bundle, executable, stage) =
+        publication::ProductNames::prepare(&out, &manifest, shared_host, output.as_ref())?;
     let app_target = (resident.is_none() && !reference).then_some(&manifest);
     let (triple, minimum_os) = swift_link::deployment_target(simulator, app_target)?;
     let sdk = sdk_tool("xcrun", &strings(&["--sdk", sdk_name, "--show-sdk-path"]))?;
@@ -1364,7 +1364,7 @@ fn build_at(
         }
     };
     publication::add_launch_sources(&mut sources, &out, options, launch_marks, audit_launch)?;
-    swift_link::compile_and_link(
+    let result = swift_link::compile_and_link(
         &swift_link::SwiftLinkInputs {
             clipboard_writer: own.clipboard_writer,
             shared_host,
@@ -1430,7 +1430,12 @@ fn build_at(
         },
         sources,
         action,
-    )
+    )?;
+    if let (Some(stage), Some(_)) = (stage, &result) {
+        let record = stage.path().join("product.json");
+        exact_native_cache::publish(stage, &[(&bundle, &out), (&record, &out)], |_| Ok(()))?;
+    }
+    Ok(result)
 }
 
 #[path = "../../transport/build.rs"]

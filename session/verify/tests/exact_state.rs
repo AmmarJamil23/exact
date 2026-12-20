@@ -188,6 +188,135 @@ fn seeded_dropped_stamp_relation_detected_after_forget_input_stamp() {
 }
 
 #[test]
+fn an_after_property_is_read_at_an_input_that_leads_back_to_a_known_state() {
+    let _case = hostless_case();
+    // The first press turns it on. The second turns it off, as the app opened.
+    let app = TempApp::new(
+        "after-merged",
+        r#"component Toggle:
+  state on = false
+  after "flip" "a flip turns it on":
+    expect on
+  after "flip" "a flip starts off":
+    expect !old(on)
+  action flip:
+    on = !on
+  view:
+    column:
+      text (on ? "on" : "off")
+      button "Flip" press=flip testId="flip"
+"#,
+    );
+    for merge in [Merge::Path, Merge::Key, Merge::ExactState] {
+        let options = Options { merge, depth: 2, ..Options::default() };
+        let r = verify(app.path(), &options, exact_session::built_carrier(), None)
+            .expect("verify toggle");
+        assert_eq!(r.properties().len(), 2);
+        for property in r.properties() {
+            assert_eq!(property.verdict(), "false", "{merge:?}: {property}");
+            let claim = serde_json::to_value(property).unwrap();
+            assert_eq!(
+                claim["counterexample"]["inputs"],
+                serde_json::json!(["open /", "press flip", "press flip"]),
+                "{merge:?}: {property}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_timer_can_reach_the_same_state_as_a_press() {
+    let _case = hostless_case();
+    let app = TempApp::new(
+        "clock-merged",
+        r#"component Ticker:
+  state on = false
+  action enable:
+    on = true
+  task timeout when !on:
+    after(10, enable)
+  view:
+    button "On" press=enable
+"#,
+    );
+    std::fs::write(
+        app.path().join("app.test.contract"),
+        "after clock \"still off\":\n  expect !on\n",
+    )
+    .unwrap();
+    let options = Options { merge: Merge::Key, depth: 1, ..Options::default() };
+    let r = verify(app.path(), &options, exact_session::built_carrier(), None).unwrap();
+    let claim = serde_json::to_value(&r.properties()[0]).unwrap();
+    assert_eq!(claim["verdict"], "false", "{claim}");
+    assert_eq!(claim["counterexample"]["inputs"], serde_json::json!(["open /", "clock +10"]));
+}
+
+#[test]
+fn a_refused_timer_does_not_trigger_after_clock_even_when_it_advances_time() {
+    let _case = hostless_case();
+    let app = TempApp::new(
+        "clock-refused",
+        r#"routes nav:
+  home "/"
+component Ticker:
+  state on = false
+  after clock "turned on":
+    expect on
+  action refused:
+    nav = push(nav, "/?unread=1")
+  task timeout mount:
+    after(10, refused)
+  view:
+    text "Waiting"
+"#,
+    );
+    let options = Options { depth: 1, ..exact_options(None) };
+    let r = verify(app.path(), &options, exact_session::built_carrier(), None).unwrap();
+    assert!(r.claim(Fact::NoRuntimeError).detail().contains("CommitRefused"));
+    assert_eq!(walk_of(&r, Fact::Controls).states, 2);
+    assert!(matches!(r.properties()[0].outcome(), Outcome::Unknown { obligation }
+        if obligation.contains("triggering transition")));
+}
+
+#[test]
+fn a_second_input_triggers_after_only_if_the_budget_kept_its_destination() {
+    let _case = hostless_case();
+    let app = TempApp::new(
+        "cut",
+        r#"component Toggle:
+  state on = false
+  after "second" "still off":
+    expect !on
+  action first:
+    on = !on
+  action second:
+    on = !on
+  view:
+    column:
+      button "First" press=first testId="first"
+      button "Second" press=second testId="second"
+"#,
+    );
+    for merge in [Merge::Key, Merge::ExactState] {
+        let options = Options { merge, budget: 1, depth: 1, ..Options::default() };
+        let r = verify(app.path(), &options, exact_session::built_carrier(), None).unwrap();
+        let w = walk_of(&r, Fact::Controls);
+        assert_eq!((w.states, w.cut), (1, 1));
+        assert_eq!(r.properties()[0].verdict(), "unknown");
+
+        let options = Options { budget: 2, ..options };
+        let r = verify(app.path(), &options, exact_session::built_carrier(), None).unwrap();
+        let w = walk_of(&r, Fact::Controls);
+        assert_eq!((w.states, w.cut), (2, 0));
+        let claim = serde_json::to_value(&r.properties()[0]).unwrap();
+        assert_eq!(
+            claim["counterexample"]["inputs"],
+            serde_json::json!(["open /", "press second"])
+        );
+    }
+}
+
+#[test]
 fn seeded_lossy_projection_triggers_merge_falsification_backstop() {
     let _case = hostless_case();
     let app = TempApp::new(

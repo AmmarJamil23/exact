@@ -6,6 +6,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Hold the product directory lock until publication. A stable output path
+/// keeps Swift's dependency graph valid across builds.
+pub fn stage(out: &Path) -> Result<tempfile::TempDir, String> {
+    let name = ".simulator-staging";
+    let path = out.join(name);
+    tempfile::Builder::new()
+        .prefix(name)
+        .rand_bytes(0)
+        .tempdir_in(out)
+        .map_err(|e| format!("stage {}: {e}", path.display()))
+}
+
 // Swift drops the graph when a source or link argument moves. Give the driver
 // stable paths while the workspace is leased. Report errors at the real paths.
 pub struct SimulatorJobs {

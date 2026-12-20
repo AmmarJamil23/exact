@@ -9,6 +9,8 @@ use std::{
     time::SystemTime,
 };
 
+mod publish;
+pub use publish::publish;
 pub mod swift;
 mod workspace;
 pub use workspace::{workspace, workspace_with_index};

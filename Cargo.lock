@@ -2876,6 +2876,7 @@ dependencies = [
  "exact-js-ibex",
  "exact-js-ibex-compile",
  "exact-js-ts-build",
+ "exact-native-cache",
  "exact-origin-start",
  "exact-pkg-webview",
  "exact-plan",
@@ -2991,6 +2992,7 @@ dependencies = [
 name = "exact-native-cache"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -4125,6 +4127,7 @@ dependencies = [
  "exact-windows",
  "exact-windows-editor",
  "exact-windows-password",
+ "tempfile",
  "windows",
  "windows-core",
 ]
