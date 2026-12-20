@@ -122,30 +122,24 @@ impl Plan {
             let mut reader = crate::bytes::Reader::new(&bytes);
             while !reader.is_empty() {
                 let op = Opcode::from_wire(reader.u8()?).expect("validated opcode");
-                for operand in op.operands() {
-                    match operand {
-                        Operand::U8 | Operand::Enum(_) => {
-                            reader.u8()?;
-                        }
-                        Operand::U16 => {
-                            reader.u16()?;
-                        }
-                        Operand::U32 | Operand::Str | Operand::Idx(_) => {
-                            let n = reader.u32()?;
-                            if op == Opcode::LoadDerive
-                                && self.unsettled_body(n).is_some()
-                                && n as usize >= i
-                            {
-                                return Err(PlanError::DeriveOrder {
-                                    row: i as u32,
-                                    dependency: n,
-                                });
-                            }
-                        }
-                        Operand::F64 => {
-                            reader.f64()?;
-                        }
+                if op == Opcode::LoadDerive {
+                    let n = reader.u32()?;
+                    if self.unsettled_body(n).is_some() && n as usize >= i {
+                        return Err(PlanError::DeriveOrder {
+                            row: i as u32,
+                            dependency: n,
+                        });
                     }
+                    continue;
+                }
+                for operand in op.operands() {
+                    let width = match operand {
+                        Operand::U8 | Operand::Enum(_) => 1,
+                        Operand::U16 => 2,
+                        Operand::U32 | Operand::Str | Operand::Idx(_) => 4,
+                        Operand::F64 => 8,
+                    };
+                    reader.bytes(width)?;
                 }
             }
         }
@@ -153,85 +147,79 @@ impl Plan {
     }
 }
 
+#[inline]
+fn literal_width(op: Opcode) -> Option<usize> {
+    Some(match op {
+        Opcode::Number => 8,
+        Opcode::Bool => 1,
+        Opcode::Str => 4,
+        Opcode::None | Opcode::Unit | Opcode::Some | Opcode::Return => 0,
+        _ => return None,
+    })
+}
+
 /// Whether `code` is a literal — pushes of values and `Return`, nothing
 /// read — so a binding can be told from an expression without running it
 /// (LLP 1035.002 D5: a row bound by an expression is `dynamic`). Malformed
 /// code is not a literal.
+#[inline]
 pub fn is_literal(plan: &Plan, code: &[u8]) -> bool {
-    const INLINE_CAP: usize = 8;
-    let mut inline_bodies = [crate::Code::default(); INLINE_CAP];
-    let mut inline_bodies_len = 0usize;
-    let mut heap_bodies = alloc::vec::Vec::new();
-    let mut inline_seen = [0u32; INLINE_CAP];
-    let mut inline_seen_len = 0usize;
-    let mut heap_seen = alloc::collections::BTreeSet::new();
-    let mut current = Some(crate::CodeSlice::borrowed(code));
-    while let Some(body) = current.take().or_else(|| {
-        if let Some(c) = heap_bodies.pop() {
-            Some(plan.code_at(c))
-        } else if inline_bodies_len > 0 {
-            inline_bodies_len -= 1;
-            Some(plan.code_at(inline_bodies[inline_bodies_len]))
-        } else {
-            None
+    let mut pos = 0;
+    while pos < code.len() {
+        let Some(op) = Opcode::from_wire(code[pos]) else {
+            return false;
+        };
+        if op == Opcode::LoadDerive {
+            return is_literal_with_derives(plan, &code[pos..]);
         }
-    }) {
-        let mut r = crate::bytes::Reader::new(&body);
-        while !r.is_empty() {
-            let Some(op) = r.u8().ok().and_then(Opcode::from_wire) else {
+        let Some(width) = literal_width(op) else {
+            return false;
+        };
+        pos += 1;
+        if code.len() - pos < width {
+            return false;
+        }
+        pos += width;
+    }
+    true
+}
+
+#[cold]
+fn is_literal_with_derives(plan: &Plan, first: &[u8]) -> bool {
+    let mut bodies = crate::bytes::SmallStack::<crate::Code, 8>::default();
+    let mut seen = crate::bytes::SmallSet::<u32, 8>::default();
+    let mut current = Some(crate::CodeSlice::borrowed(first));
+    while let Some(body) = current
+        .take()
+        .or_else(|| bodies.pop().map(|c| plan.code_at(c)))
+    {
+        let slice: &[u8] = &body;
+        let mut pos = 0;
+        while pos < slice.len() {
+            let Some(op) = Opcode::from_wire(slice[pos]) else {
                 return false;
             };
-            let mut first = 0u64;
-            for (i, operand) in op.operands().iter().enumerate() {
-                let value = match operand {
-                    Operand::U8 | Operand::Enum(_) => r.u8().ok().map(u64::from),
-                    Operand::U16 => r.u16().ok().map(u64::from),
-                    Operand::U32 | Operand::Str | Operand::Idx(_) => r.u32().ok().map(u64::from),
-                    Operand::F64 => r.f64().ok().map(|_| 0),
-                };
-                let Some(value) = value else {
+            pos += 1;
+            if op == Opcode::LoadDerive {
+                let Some(b) = slice.get(pos..pos + 4) else {
                     return false;
                 };
-                if i == 0 {
-                    first = value;
-                }
-            }
-            if op == Opcode::LoadDerive {
-                let id = first as u32;
+                pos += 4;
+                let id = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
                 let Some(row) = plan.unsettled_body(id) else {
                     return false;
                 };
-                let inserted = if !heap_seen.is_empty() {
-                    heap_seen.insert(id)
-                } else if inline_seen[..inline_seen_len].contains(&id) {
-                    false
-                } else if inline_seen_len < INLINE_CAP {
-                    inline_seen[inline_seen_len] = id;
-                    inline_seen_len += 1;
-                    true
-                } else {
-                    heap_seen.extend(inline_seen);
-                    heap_seen.insert(id)
-                };
-                if inserted {
-                    if inline_bodies_len < INLINE_CAP {
-                        inline_bodies[inline_bodies_len] = row.body;
-                        inline_bodies_len += 1;
-                    } else {
-                        heap_bodies.push(row.body);
-                    }
+                if seen.insert(id) {
+                    bodies.push(row.body);
                 }
-            } else if !matches!(
-                op,
-                Opcode::Number
-                    | Opcode::Bool
-                    | Opcode::Str
-                    | Opcode::None
-                    | Opcode::Unit
-                    | Opcode::Some
-                    | Opcode::Return
-            ) {
-                return false;
+            } else {
+                let Some(width) = literal_width(op) else {
+                    return false;
+                };
+                if slice.len() - pos < width {
+                    return false;
+                }
+                pos += width;
             }
         }
     }
