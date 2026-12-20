@@ -192,12 +192,8 @@ fn import_unbounded(
                 .find(|o| !matches!(**o, "default" | "static"));
             // `@theme` emits `:root` declarations (specificity (1, 0)); `@theme default`
             // yields to any explicit `:root` or non-default `@theme` declaration.
-            let weight = if options.contains(&"default") {
-                (0, 0)
-            } else {
-                (1, 0)
-            };
-            for (name, value) in block.decls {
+            let default = options.contains(&"default");
+            for (name, mut value) in block.decls {
                 source += 1;
                 if nested {
                     let why = format!(
@@ -214,6 +210,7 @@ fn import_unbounded(
                     );
                     report(&mut unmapped, &label, &name, &value, why, None);
                 } else {
+                    let weight = (super::take_important(&mut value), u16::from(!default), 0);
                     decls.push((label.clone(), name, value, vec![((None, false), weight)]));
                 }
             }
@@ -240,7 +237,7 @@ fn import_unbounded(
             .iter()
             .find(|p| !p.starts_with("@layer") && !dark(p));
         let label = block.context.join(" ");
-        for (name, value) in block.decls {
+        for (name, mut value) in block.decls {
             source += 1;
             if let Some(cond) = other {
                 let why = format!("inside `{cond}`, which no theme block is");
@@ -248,7 +245,14 @@ fn import_unbounded(
                 continue;
             }
             match targets(&selectors, dark_media) {
-                Ok(t) => decls.push((label.clone(), name, value, t)),
+                Ok(mut targets) => {
+                    if super::take_important(&mut value) {
+                        for (_, weight) in &mut targets {
+                            weight.0 = true;
+                        }
+                    }
+                    decls.push((label.clone(), name, value, targets));
+                }
                 Err(why) => report(&mut unmapped, &label, &name, &value, why, None),
             }
         }
@@ -376,7 +380,8 @@ fn import_unbounded(
                 None,
             ),
             Fate::Outweighed => (
-                "overridden by a more specific selector for the same theme block".to_string(),
+                "overridden by priority or a more specific selector for the same theme block"
+                    .to_string(),
                 None,
             ),
             Fate::Deep => ("an alias chain longer than 256".to_string(), None),
@@ -488,7 +493,7 @@ impl<'a> Kinds<'a> {
     fn of(decls: &'a [Decl]) -> Kinds<'a> {
         let mut best: HashMap<&'a str, (usize, Weight)> = HashMap::new();
         for (k, (_, v, _, targets)) in decls.iter().enumerate() {
-            let weight = targets.iter().map(|(_, w)| *w).max().unwrap_or((0, 0));
+            let weight = targets.iter().map(|(_, w)| *w).max().unwrap_or_default();
             if best.get(v.as_str()).is_none_or(|(_, prev)| weight >= *prev) {
                 best.insert(v.as_str(), (k, weight));
             }
@@ -604,7 +609,7 @@ fn other_kinds(
     for &var in &vars {
         let own: &[(usize, &'static str)] = &own_of[var];
         let kind = own[0].1;
-        // Each block's winner: highest specificity, then last in source order.
+        // Each block's winner: highest weight, then last in source order.
         let mut winner: std::collections::BTreeMap<&Target, (Weight, &str)> = Default::default();
         for (i, _) in own {
             for (t, w) in &decls[*i].3 {

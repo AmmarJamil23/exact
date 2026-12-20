@@ -1,5 +1,5 @@
 //! What the CSS importers share once each declaration has its blocks: the
-//! winner of each block (by CSS specificity, then source order), each block's
+//! winner of each block (by importance, specificity and order), each block's
 //! colour (a literal, or a reference resolved where the block reads it), and
 //! the tokens: a `light-dark()` of each theme's sides, `when` lines for themes.
 
@@ -10,11 +10,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 /// it is the dark side.
 pub type Target = (Option<String>, bool);
 
-/// Selector specificity for theme selectors (no ID selectors):
-/// `(classes + attributes + pseudo-classes, type selectors)`.
-pub type Weight = (u16, u16);
+/// Importance, then selector specificity (classes and types).
+pub type Weight = (bool, u16, u16);
+pub const ROOT: Weight = (false, 1, 0);
 
-/// A target paired with the CSS specificity of the selector that matched it.
 pub type WeightedTarget = (Target, Weight);
 
 /// One declaration as read: its block (as the report names it), variable,
@@ -34,7 +33,7 @@ pub fn specificity(selector: &str) -> Weight {
             }
         }
     }
-    (b, c)
+    (false, b, c)
 }
 
 /// What became of a declaration.
@@ -46,7 +45,7 @@ pub enum Fate {
     Collided(String),
     /// A later declaration wins every block it sets.
     Superseded,
-    /// An earlier, more specific selector wins every block it sets.
+    /// An earlier, higher priority declaration wins every block it sets.
     Outweighed,
     /// It wins a block but is a colour in none.
     NotColour,
@@ -581,7 +580,7 @@ mod tests {
                     "@theme".into(),
                     format!("--color-c{k}"),
                     value,
-                    vec![((None, false), (1, 0)), ((None, true), (1, 0))],
+                    vec![((None, false), ROOT), ((None, true), ROOT)],
                 )
             })
             .collect();

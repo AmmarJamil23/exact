@@ -24,7 +24,7 @@
 //! declaration is refused by scope, one fixed sentence after the refusals names
 //! the scoped-theme importers.
 
-use exact_forma::import::css_read;
+use exact_forma::import::{css_read, take_important};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -328,28 +328,17 @@ fn checked(
     Ok((said.collect(), folding.tokens))
 }
 
-/// One custom property declaration read: its name, its value, whether only
-/// the dark scheme applies it, and what decides between two for one name
-/// (CSS Cascade 4 §6: importance, then specificity, then order of
-/// appearance).
-struct Decl {
-    name: String,
-    value: String,
-    dark: bool,
-    rank: (bool, u8, usize),
-}
-
 /// The stylesheet's tokens in the order it first declares them, each custom
 /// property refused with why, and whether any declaration was refused by scope.
 fn read(css: &str) -> (Vec<Token>, Vec<(String, String)>, bool) {
-    let (blocks, deep) = css_read(css);
+    let (mut blocks, deep) = css_read(css);
     let mut refused: Vec<(String, String)> = deep
         .into_iter()
         .map(|d| (d.prelude, format!("line {}: {}, not read", d.line, d.why)))
         .collect();
     let mut decls: Vec<Decl> = Vec::new();
     let mut scope_refused = false;
-    for block in &blocks {
+    for block in blocks {
         let (dark, specificity) = match scope(&block.context) {
             Ok(scope) => scope,
             Err(why) => {
@@ -362,33 +351,25 @@ fn read(css: &str) -> (Vec<Token>, Vec<(String, String)>, bool) {
                 continue;
             }
         };
-        for (name, raw) in &block.decls {
-            let (value, important) = importance(raw);
-            let rank = (important, specificity, decls.len());
-            let name = name.clone();
-            decls.push(Decl {
-                name,
-                value,
-                dark,
-                rank,
+        for (name, value) in &mut block.decls {
+            let var = name.as_str();
+            let group = decls.entry(var).or_insert_with(|| {
+                names.push(var);
+                Vec::new()
             });
+            let rank = (take_important(value), specificity);
+            group.push((dark, rank, value.as_str()));
         }
     }
-    let mut names: Vec<&str> = Vec::new();
-    for d in &decls {
-        if !names.contains(&d.name.as_str()) {
-            names.push(&d.name);
-        }
-    }
-    // The declaration that wins `name` in a scheme: the light one reads
-    // `:root` alone, the dark one `:root` and the dark query's.
-    let winner = |name: &str, dark: bool| {
-        (decls.iter())
-            .filter(|d| d.name == name && (dark || !d.dark))
-            .max_by_key(|d| d.rank)
-    };
     let mut tokens = Vec::new();
     for var in names {
+        // CSS Cascade 4 §6. max_by_key takes the last declaration on a tie.
+        let winner = |dark| {
+            decls[var]
+                .iter()
+                .filter(|(only_dark, ..)| dark || !only_dark)
+                .max_by_key(|(_, rank, _)| rank)
+        };
         let Some(name) = var.strip_prefix("--").filter(|n| exact_forma::is_name(n)) else {
             refused.push((
                 var.to_string(),
@@ -396,7 +377,7 @@ fn read(css: &str) -> (Vec<Token>, Vec<(String, String)>, bool) {
             ));
             continue;
         };
-        let Some(light) = winner(var, false) else {
+        let Some((_, _, light)) = winner(false) else {
             refused.push((
                 var.to_string(),
                 "declared only under `prefers-color-scheme: dark`: `:root` gives it no light side"
@@ -404,17 +385,17 @@ fn read(css: &str) -> (Vec<Token>, Vec<(String, String)>, bool) {
             ));
             continue;
         };
-        let (light_value, mut note) = match value(&light.value) {
+        let (light_value, mut note) = match value(light) {
             Ok(v) => v,
             Err(why) => {
                 refused.push((var.to_string(), why));
                 continue;
             }
         };
-        let dark = winner(var, true).filter(|d| d.rank != light.rank);
-        let own = !light.value.to_ascii_lowercase().contains("var(");
+        let dark = winner(true).filter(|(only_dark, ..)| *only_dark);
+        let own = !light.to_ascii_lowercase().contains("var(");
         let mut fixed = own && !light_value.to_ascii_lowercase().contains("light-dark(");
-        let value = match dark.map(|d| value(&d.value)) {
+        let value = match dark.map(|(_, _, raw)| value(raw)) {
             None => light_value,
             Some(Err(why)) => {
                 refused.push((var.to_string(), format!("its dark value: {why}")));
@@ -458,20 +439,6 @@ fn scope_hint() -> String {
     format!(
         "`forma import css` reads only `:root` (or `html`) declarations outside other selectors, layers, and at-rules (with optional `@media (prefers-color-scheme: dark)`); for scoped themes, see {list} (`contract vocab css`, docs/contract-for-agents.md#importing-a-shadcn-or-tailwind-theme)."
     )
-}
-
-/// A declaration's value without its `!important`, and whether it had one.
-fn importance(raw: &str) -> (String, bool) {
-    let v = raw.trim();
-    let lower = v.to_ascii_lowercase();
-    let bang = lower
-        .strip_suffix("important")
-        .map(str::trim_end)
-        .and_then(|rest| rest.strip_suffix('!'));
-    match bang {
-        Some(rest) => (v[..rest.len()].trim_end().to_string(), true),
-        None => (v.to_string(), false),
-    }
 }
 
 /// Whether a block's context applies in the dark scheme only (`true`) or in

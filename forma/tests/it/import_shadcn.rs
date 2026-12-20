@@ -122,7 +122,7 @@ fn css_selector_specificity_beats_source_order_in_shadcn_and_tailwind() {
         assert_eq!(import.unmapped.len(), 1);
         assert_eq!(
             import.unmapped[0].why,
-            "overridden by a more specific selector for the same theme block"
+            "overridden by priority or a more specific selector for the same theme block"
         );
         let text = accepted(EMPTY, &import);
         assert_eq!(
@@ -236,4 +236,20 @@ theme
     let again = shadcn::import(css, "shadcn", &parse(&applied.text).unwrap(), &vocab()).unwrap();
     assert_eq!(again.ops, []);
     assert_eq!(again.offers, []);
+}
+
+#[test]
+fn shadcn_priority_precedes_specificity_for_colors_and_lengths() {
+    let css = "html { --primary: #123456 !important; --radius: 4px ! IMPORTANT }
+               .dark { --primary: #eeeeee!important }
+               :root { --primary: #ffffff; --radius: 12px }
+               :root.dark { --primary: #000000 }";
+    let import = shadcn::import(css, "shadcn", &parse(EMPTY).unwrap(), &vocab()).unwrap();
+    let text = accepted(EMPTY, &import);
+    assert_eq!(
+        token_value(&text, "shadcn.primary"),
+        "light-dark(#123456, #eeeeee)"
+    );
+    assert!(text.contains("shadcn.radius: length = 4px\n"), "{text}");
+    assert_eq!((import.counted.mapped, import.counted.reported), (3, 3));
 }

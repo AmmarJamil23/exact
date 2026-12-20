@@ -365,7 +365,7 @@ fn import_with_unbounded(
                     value,
                     dark: false,
                     // `@theme` emits `:root` declarations (specificity (1, 0)).
-                    weight: (1, 0),
+                    weight: engine::ROOT,
                     default: options.contains(&"default"),
                     inline: options.contains(&"inline"),
                 });
@@ -391,7 +391,7 @@ fn import_with_unbounded(
         let side = if !rules.is_empty() && selectors.is_empty() {
             Err("a selector list too long to read".to_string())
         } else if selectors.iter().all(|s| s.trim().is_empty()) {
-            Ok((false, (1, 0)))
+            Ok((false, engine::ROOT))
         } else {
             selectors
                 .iter()
@@ -400,7 +400,7 @@ fn import_with_unbounded(
                 .and_then(|sides| match sides.iter().all(|(d, _)| *d == sides[0].0) {
                     true => Ok((
                         sides[0].0,
-                        sides.iter().map(|(_, w)| *w).max().unwrap_or((1, 0)),
+                        sides.iter().map(|(_, w)| *w).max().unwrap_or(engine::ROOT),
                     )),
                     false => Err("a selector list of both the root and its dark side".to_string()),
                 })
