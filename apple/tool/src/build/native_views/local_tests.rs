@@ -1469,3 +1469,77 @@ component App:
             .contains("notifications.push"));
     }
 }
+
+#[test]
+fn notes_links_static_device_info_only_on_ios() {
+    use exact_pkg_device::PACKAGE_ID;
+    let app = tempfile::tempdir().unwrap();
+    let root = app.path();
+    let entry = root.join("app.contract");
+    fs::write(
+        root.join("app.json"),
+        serde_json::json!({"app":{"id":"dev.exact.notes","name":"Notes"},"packages":[PACKAGE_ID]})
+            .to_string(),
+    )
+    .unwrap();
+    let compile = |host, source: &str| {
+        fs::write(&entry, source).unwrap();
+        let contract::PortCompiled::Ordinary(plan, _) =
+            contract::compile_path_ported_for_target(&entry, host).unwrap()
+        else {
+            panic!("expected an ordinary app")
+        };
+        plan
+    };
+    let read = &format!(
+        r#"use getInfo, DeviceInfo from "{PACKAGE_ID}"
+
+component App:
+  state summary = "Not read"
+  mutation info as shape DeviceInfo then show
+  action read:
+    send info = getInfo()
+  action show:
+    match info:
+      some(value):
+        summary = value.os + " on " + value.arch
+      none:
+        summary = "No reply"
+  view:
+    column:
+      button "Read device" press=read
+      text (failed(info) ? "Read failed" : summary)
+"#
+    );
+    let notes = compile("ios", read);
+    crate::admit_ios_plan(&notes, root, false).unwrap();
+    let pkg = ios(&notes, root).unwrap();
+    assert!(pkg.calls && !pkg.background_calls && !pkg.temporary_files);
+    assert_eq!(pkg.operations.len(), 1);
+    assert_eq!(pkg.operations[0].key, format!("local/{PACKAGE_ID}.getInfo"));
+    let provider = &pkg.providers[0];
+    assert!(provider.bindings.contains("extension DeviceInfo: Codable"));
+    assert!(!provider.bindings.contains("NetworkState"));
+    assert!(provider.sources.iter().all(|source| source.is_file()));
+
+    let network = &format!(
+        r#"use getNetwork, NetworkState from "{PACKAGE_ID}"
+component App:
+  mutation network as shape NetworkState
+  action read:
+    send network = getNetwork()
+  view:
+    button "Read network" press=read
+"#
+    );
+    assert!(crate::admit_ios_plan(&compile("ios", network), root, false).is_err());
+    let mac = compile("macos", read);
+    assert!(!macos(&mac, root).unwrap().selected());
+    fs::write(
+        root.join("app.json"),
+        r#"{"app":{"id":"dev.exact.hello","name":"Hello"}}"#,
+    )
+    .unwrap();
+    let hello = compile("ios", "component App:\n  view:\n    text \"Hello\"\n");
+    assert!(!ios(&hello, root).unwrap().selected());
+}

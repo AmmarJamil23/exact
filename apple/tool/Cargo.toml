@@ -14,6 +14,7 @@ exact-static-web = { path = "../../web" }
 exact-js-ts-build = { path = "../../js/ts-build" }
 exact-js-ibex = { path = "../../js/ibex" }
 exact-pkg-notifications = { path = "../../modules/packages/notifications" }
+exact-pkg-device = { path = "../../modules/packages/device" }
 exact-pkg-media = { path = "../../modules/packages/media" }
 exact-pkg-clipboard = { path = "../../modules/packages/clipboard" }
 exact-pkg-background = { path = "../../modules/packages/background" }

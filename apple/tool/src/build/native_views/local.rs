@@ -227,7 +227,11 @@ fn resolve_packages(
         .into_values()
         .filter(|id| id.starts_with("local/"))
     {
-        let schemas = (exact_pkg_media::schema, exact_pkg_notifications::schema);
+        let schemas = (
+            exact_pkg_media::schema,
+            exact_pkg_notifications::schema,
+            exact_pkg_device::schema,
+        );
         let mut provider = local::apple_provider(app, target, plan, id, &root(), schemas)?;
         let schema = provider.schema;
         if cfg!(test)
@@ -246,12 +250,7 @@ fn resolve_packages(
         result.purposes.extend(access.purposes);
         result.background_modes.extend(access.background_modes);
         result.callbacks.extend(access.schemes);
-        let grants = access
-            .names
-            .iter()
-            .map(|name| format!("{name:?}"))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let grants = format!("{:?}", access.names);
         let mut bindings = String::new();
         for slice in &schema.slices {
             bindings

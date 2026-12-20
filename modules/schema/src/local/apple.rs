@@ -2,16 +2,30 @@
 use super::*;
 
 const NOTIFICATIONS: &str = "@exact/notifications";
+const DEVICE: &str = "@exact/device";
 const SCHEDULE: &str = "scheduleLocal";
 const SUBSCRIBE: &str = "subscribePush";
 const UNSUBSCRIBE: &str = "unsubscribePush";
+
+type LinkedSlice = (&'static str, &'static [&'static str]);
+
+/// The compiler and the stored-plan reader admit the same operations.
+fn linked(package: &str, ios: bool) -> &'static [LinkedSlice] {
+    match package {
+        media::PACKAGE_ID if ios => &[(media::AUDIO, &[media::START, media::STOP])],
+        DEVICE if ios => &[("core", &["getInfo"])],
+        NOTIFICATIONS if ios => &[("local", &[SCHEDULE]), ("push", &[SUBSCRIBE, UNSUBSCRIBE])],
+        NOTIFICATIONS => &[("local", &[SCHEDULE])],
+        _ => &[],
+    }
+}
 
 /// A scoped name after `local/` is reserved for a linked Swift provider.
 /// It cannot collide with an app-owned slug. Keep the declaration identity
 /// for target checks and exclude the provider from app source discovery.
 pub fn provider_interface(id: &str) -> &str {
     match id.strip_prefix("local/") {
-        Some(name @ (media::PACKAGE_ID | NOTIFICATIONS)) => name,
+        Some(name) if !linked(name, true).is_empty() => name,
         _ => id,
     }
 }
@@ -25,13 +39,10 @@ pub fn bind_apple_calls(file: &mut contract_syntax::File, ios: bool) {
         else {
             continue;
         };
-        let linked = match (m.package.as_str(), slice, m.declared.as_str()) {
-            (media::PACKAGE_ID, media::AUDIO, media::START | media::STOP) => ios,
-            (NOTIFICATIONS, "local", SCHEDULE) => true,
-            (NOTIFICATIONS, "push", SUBSCRIBE | UNSUBSCRIBE) => ios,
-            _ => false,
-        };
-        if linked {
+        if linked(&m.package, ios)
+            .iter()
+            .any(|&(key, names)| key == slice && names.contains(&m.declared.as_str()))
+        {
             m.package.insert_str(0, "local/");
         }
     }
@@ -232,51 +243,18 @@ pub fn apple_provider(
     plan: &exact_plan::Plan,
     id: &str,
     root: &Path,
-    (media_schema, notification_schema): (
+    (media, notifications, device): (
+        impl FnOnce() -> ModuleSchema,
         impl FnOnce() -> ModuleSchema,
         impl FnOnce() -> ModuleSchema,
     ),
 ) -> Result<AppleProvider, AppleAccessError> {
-    let recording = target == Target::Ios && provider_interface(id) == media::PACKAGE_ID;
-    let (schema, folder, sources) = if recording {
-        let schema = linked_slice(
-            plan,
-            id,
-            media_schema(),
-            &[(media::AUDIO, &[media::START, media::STOP])],
-            include_bytes!("../../../registry/declarations/media.json"),
-        )?;
-        let folder = root.join("modules/packages/media/swift");
-        let sources = ["ExactMedia.swift", "RecordingProvider.swift"].map(|name| folder.join(name));
-        (schema, folder, sources.into())
-    } else if matches!(target, Target::Ios | Target::Macos)
-        && provider_interface(id) == NOTIFICATIONS
-    {
-        let mut allowed: Vec<(&str, &[&str])> = vec![("local", &[SCHEDULE])];
-        if target == Target::Ios {
-            allowed.push(("push", &[SUBSCRIBE, UNSUBSCRIBE]));
-        }
-        let schema = linked_slice(
-            plan,
-            id,
-            notification_schema(),
-            &allowed,
-            include_bytes!("../../../registry/declarations/notifications.json"),
-        )?;
-        let folder = root.join("modules/packages/notifications/swift");
-        let mut sources = if schema.operations.iter().any(|op| op.name == SCHEDULE) {
-            vec![
-                folder.join("ExactNotifications.swift"),
-                folder.join("NotificationProvider.swift"),
-            ]
-        } else {
-            vec![folder.join("PushOnly.swift")]
-        };
-        if schema.operations.iter().any(|op| op.name == SUBSCRIBE) {
-            sources.push(folder.join("PushProvider.swift"));
-        }
-        (schema, folder, sources)
-    } else {
+    let package = provider_interface(id);
+    let allowed = match target {
+        Target::Ios | Target::Macos => linked(package, target == Target::Ios),
+        _ => &[],
+    };
+    let (schema, folder, sources) = if allowed.is_empty() {
         let schema = load(app, id, target)?;
         let folder = app.join("modules").join(slug(id)?);
         let sources = schema.slices[0]
@@ -286,6 +264,40 @@ pub fn apple_provider(
             .map(|path| folder.join(path))
             .collect();
         (schema, folder, sources)
+    } else {
+        let (schema, declaration, files): (_, &[u8], &[&str]) = match package {
+            media::PACKAGE_ID => (
+                media(),
+                include_bytes!("../../../registry/declarations/media.json"),
+                &["ExactMedia.swift", "RecordingProvider.swift"],
+            ),
+            DEVICE => (
+                device(),
+                include_bytes!("../../../registry/declarations/device.json"),
+                &["DeviceInfo.swift", "DeviceProvider.swift"],
+            ),
+            NOTIFICATIONS => (
+                notifications(),
+                include_bytes!("../../../registry/declarations/notifications.json"),
+                &["ExactNotifications.swift", "NotificationProvider.swift"],
+            ),
+            _ => unreachable!(),
+        };
+        let schema = linked_slice(plan, id, schema, allowed, declaration)?;
+        let folder = root
+            .join("modules/packages")
+            .join(package.trim_start_matches("@exact/"))
+            .join("swift");
+        let has = |name: &str| schema.operations.iter().any(|op| op.name == name);
+        let mut sources: Vec<_> = if package == NOTIFICATIONS && !has(SCHEDULE) {
+            vec![folder.join("PushOnly.swift")]
+        } else {
+            files.iter().map(|name| folder.join(name)).collect()
+        };
+        if package == NOTIFICATIONS && has(SUBSCRIBE) {
+            sources.push(folder.join("PushProvider.swift"));
+        }
+        (schema, folder, sources)
     };
     let grants: Vec<_> = schema
         .slices
@@ -293,7 +305,7 @@ pub fn apple_provider(
         .flat_map(|s| s.grants.iter().cloned())
         .collect();
     let access = apple_access(app, &schema.package_id, target, &grants)?;
-    let temporary_files = recording
+    let temporary_files = package == media::PACKAGE_ID
         || (target == Target::Ios
             && access
                 .names
@@ -314,7 +326,7 @@ fn linked_slice(
     plan: &exact_plan::Plan,
     id: &str,
     mut schema: ModuleSchema,
-    allowed: &[(&str, &[&str])],
+    allowed: &[LinkedSlice],
     declaration: &[u8],
 ) -> Result<ModuleSchema, String> {
     use sha2::{Digest, Sha256};
@@ -342,7 +354,7 @@ fn linked_slice(
                 .iter()
                 .any(|(slice, names)| *slice == op.slice && names.contains(&op.name.as_str()))
     });
-    if schema.slices.is_empty() {
+    if schema.package_id != provider_interface(id) || schema.slices.is_empty() {
         return Err(format!("No linked operations in {id}"));
     }
     schema.streams.clear();
