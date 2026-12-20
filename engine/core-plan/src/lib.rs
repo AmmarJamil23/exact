@@ -529,7 +529,8 @@ impl Links {
                         && (appkit || host == AdmissionHost::Gtk || !matches!(rule, Lower::Paint(id) if *id == crate::vocab::StyleId::CaretColor as u16))
                 })
                 .or_else(|| {
-                    (host.supports_clipboard()
+                    ((host.supports_clipboard()
+                        || host == AdmissionHost::Portable && self.clipboard.is_some())
                         && key == "command.copyText"
                         && self.property_mask & CLIPBOARD_WRITER != 0)
                         .then_some(Lower::Metadata)

@@ -3695,6 +3695,7 @@ grow = [
   [393, "Open and save a single Markdown document on the Windows form worker, preserving edits across file conflicts and close (LLP 1197 D6)."],
   [45, "Dispatch Windows Markdown shortcuts and context menu actions through the ordered field input queue (LLP 1197 D2)."],
   [161, "Find text in a Windows document with the native dialog and repeat a search in either direction (LLP 1197 D2)."],
+  [-110, "Move bounded Unicode transfer to the shared Windows host and keep selection edits in the form (LLP 1197 D2)."],
 ]
 
 [[piece]]
@@ -3809,6 +3810,7 @@ grow = [
   [2, "Expose the shared TypeScript worker to packaged Windows apps only when selected (LLP 1197 D1)."],
   [3, "Let a Contract keyboard handler cancel a display default through the shared host (LLP 1197 D1)."],
   [114, "Build checked TypeScript with the Sheet plan and open a bounded local table through the Windows host (LLP 1197 D1)."],
+  [112, "Share the form's Unicode transfer with packaged apps and select paste separately from copy (LLP 1197 D2)."],
 ]
 
 [[piece]]

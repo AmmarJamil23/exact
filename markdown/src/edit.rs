@@ -743,21 +743,13 @@ fn newline(source: &str, mut sel: B, paragraph: bool) -> Draft {
             if !split && !emphasis {
                 continue;
             }
-            let opening = c.outer.start..c.inner.start;
-            let closing = c.inner.end..c.outer.end;
-            let outside = |at| {
-                if at == c.inner.start || (emphasis && opening.contains(&at)) {
-                    c.outer.start
-                } else if at == c.inner.end || (emphasis && closing.contains(&at)) {
-                    c.outer.end
-                } else {
-                    at
+            for edge in [&mut sel.start, &mut sel.end] {
+                if c.outer.start < *edge && *edge <= c.inner.start {
+                    *edge = c.outer.start;
+                } else if c.inner.end <= *edge && *edge < c.outer.end {
+                    *edge = c.outer.end;
                 }
-            };
-            // Moving a partial delimiter can take one endpoint past the other.
-            let start = outside(sel.start);
-            let end = outside(sel.end.max(start));
-            sel = start.min(end)..end;
+            }
 
             // A soft break within the same emphasis needs no new delimiters.
             let inside = |at| c.inner.start < at && at < c.inner.end;

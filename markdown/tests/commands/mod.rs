@@ -189,6 +189,13 @@ fn return_replaces_a_selection_through_an_inline_edge() {
             "\n[|cs](https://example.com)",
         ),
         ("|- **bo|ld**", "\n**|ld**"),
+        ("- *|*|bold**", "- \n- |**bold**"),
+        ("- **bold|*|*", "- **bold**\n- |"),
+        ("- **bol|d*|*", "- **bol**\n- |"),
+        ("- *|*b|old**", "- \n- **|old**"),
+        ("- 🎵 [*|*|bold**](u)", "- 🎵 \n- |[**bold**](u)"),
+        ("- [word](ex|amp|le)", "- [word](example)\n- |"),
+        ("# [Bay](tide|) *|*today**", "# [Bay](tide)\n|**today**"),
     ] {
         assert_eq!(run(before, Command::Newline), after, "{before}");
     }
@@ -198,6 +205,8 @@ fn return_replaces_a_selection_through_an_inline_edge() {
 fn return_keeps_a_partially_selected_delimiter_with_its_text() {
     for (before, command, after) in [
         ("[a|]|(url)", Command::Paragraph, "[a](url)\n\n|"),
+        ("|`|`x``", Command::Paragraph, "\n\n|``x``"),
+        ("- ``x`|`|", Command::Newline, "- ``x``\n- |"),
         ("*|*|a**", Command::Paragraph, "\n\n|**a**"),
         ("- [🌱|](|url)", Command::Newline, "- [🌱](url)\n- |"),
         ("> **a|*|*", Command::Newline, "> **a**\n> |"),

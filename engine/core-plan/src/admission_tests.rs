@@ -489,3 +489,33 @@ fn orientationlock_requires_its_own_consumer_and_a_wired_host() {
         }
     }
 }
+
+#[test]
+fn seeded_portable_copy_needs_both_the_command_link_and_the_writer() {
+    let plan = contract::compile(
+        r#"component App:
+  action copy:
+    copyText("tea")
+  view:
+    button "Copy" press=copy
+"#,
+    )
+    .unwrap();
+    for linked in [false, true] {
+        for command in [None, DYNAMIC.clipboard] {
+            let links = Links {
+                clipboard: command,
+                ..DYNAMIC.with_clipboard_writer(linked)
+            };
+            let checked = links
+                .admit_on(AdmissionHost::Portable, &plan, |_, _| {})
+                .unwrap();
+            assert_eq!(
+                checked.missing.contains_key("command.copyText"),
+                !(linked && command.is_some()),
+                "linked={linked}, command={}",
+                command.is_some()
+            );
+        }
+    }
+}

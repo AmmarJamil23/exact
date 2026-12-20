@@ -689,7 +689,9 @@ extension ExactMacAppDelegate {
     snap("pages", 250, 240)
     pages.scrollerInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 6)
     pages.layoutSubtreeIfNeeded()
+    let pixel = 1 / window.backingScaleFactor
     snap("pages", 180, 192)
+    snap("pages", 192 - pixel, 192)
     snap("pages", 270, 246)
     pages.scrollerInsets = NSEdgeInsets()
     pages.contentInsets = NSEdgeInsets()
@@ -722,6 +724,7 @@ extension ExactMacAppDelegate {
     else { fatalError("expected one translucent red fill over blue, got \(blend)") }
     checkAxis(true)
     snap("chapters", 150, 125)
+    snap("chapters", 125 + pixel, 125)
     press("advance")
     expect("stage", "1")
     let paint: ExactScenePaint? = host.snapshot?.row(rail.nodeId, .paint)

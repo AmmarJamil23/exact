@@ -148,6 +148,20 @@ MainActor.assumeIsolated {
         "zoom \(factor) moved \(start) to \(clip.scrollPosition), expected \(expected)")
     }
 
+    // The snap target is (0, 100) in resting coordinates.
+    pane.host = host
+    pane.snapAxis = 3
+    for point in [CGPoint(x: pixel, y: 100), CGPoint(x: 0, y: 100 - pixel)] {
+      clip.scrollToPosition(point)
+      let start = clip.scrollPosition
+      precondition(abs(start.x - point.x) < 1e-6 && abs(start.y - point.y) < 1e-6)
+      pane.finishScrollSettle()
+      let settled = clip.scrollPosition
+      precondition(
+        abs(settled.x) < pixel / 2 && abs(settled.y - 100) < pixel / 2,
+        "zoom \(factor) left \(point) at \(settled) instead of (0, 100)")
+    }
+
     // Explicit end following allows one full pixel (LLP 1172.002.001).
     let end = clip.scrollRange.height
     for steps in [1, 2] {

@@ -24,6 +24,9 @@ pub(crate) mod styles;
 mod styles_tests;
 pub(crate) use crate::sanitize::escape;
 
+// The form owns submission. Its input keeps the authored position in the parent layout.
+pub(crate) const SUBMIT_FORM_STYLE: &str = "display:contents";
+
 #[derive(Default)]
 pub(crate) struct Page {
     pub html: String,
@@ -934,14 +937,14 @@ fn emit_checked(
         page.cold.discrete |= kind == 1;
     }
     let mut row_id = String::new();
-    let mut attrs = if *live {
-        if census.split_regions {
-            page.region_site(site);
-        }
-        format!(" data-k=\"n{}\"", site.0)
-    } else {
-        String::new()
-    } + if pressable { " type=\"button\"" } else { "" };
+    if *live && census.split_regions {
+        page.region_site(site);
+    }
+    let live_key = |prefix: char| {
+        live.then(|| format!(" data-k=\"{prefix}{}\"", site.0))
+            .unwrap_or_default()
+    };
+    let mut attrs = live_key('n') + if pressable { " type=\"button\"" } else { "" };
     if tag == "pattern" {
         for id in node
             .style
@@ -1291,12 +1294,8 @@ fn emit_checked(
             attrs.push_str(" data-submit");
         }
         page.html.push_str(&format!(
-            "<form novalidate{}>",
-            if *live {
-                format!(" data-k=\"f{}\"", site.0)
-            } else {
-                String::new()
-            }
+            "<form novalidate style=\"{SUBMIT_FORM_STYLE}\"{}>",
+            live_key('f')
         ));
     }
     if census.development {

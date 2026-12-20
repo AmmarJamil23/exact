@@ -29,6 +29,8 @@ required-features = ["sheet"]
 bench = false
 
 [features]
+clipboard-write = ["windows/Win32_System_DataExchange", "windows/Win32_System_Memory", "windows/Win32_System_Ole"]
+clipboard-paste = ["clipboard-write"]
 script = ["display/script-worker"]
 sheet = [
     "script",

@@ -8,12 +8,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub(super) fn checked_snapshot(
+pub(super) fn check_snapshot(
     tools: &Tools,
     req: &BuildRequest<'_>,
-    probes: Option<&mut BTreeSet<PathBuf>>,
-) -> Result<snapshot::Snapshot, BuildError> {
-    let mut snapshot = snapshot::stage(req.app_dir, req.entry_file, req.dep_root, None, probes)?;
+    snapshot: &mut snapshot::Snapshot,
+    roots: Option<&snapshot::PackageRoots>,
+) -> Result<PathBuf, BuildError> {
     snapshot.work.allow_ts_extensions = true;
     let stage = snapshot.path().canonicalize()?;
     let source = fs::read_to_string(snapshot::input(&stage, req.entry_file)?)?;
@@ -24,10 +24,10 @@ pub(super) fn checked_snapshot(
         req,
         &source,
         &|c| c.output(),
-        None,
+        roots,
         &snapshot.work,
     )?;
-    Ok(snapshot)
+    Ok(stage)
 }
 
 /// Bundle the source methods the web host calls, with a separate chunk for lazy imports.
@@ -58,15 +58,22 @@ pub fn bundle_app_sources(
         mode: BuildMode::Release,
     };
     let mut probes = BTreeSet::new();
-    let staged = checked_snapshot(&tools, &req, Some(&mut probes));
+    let mut roots = snapshot::PackageRoots::default();
+    let staged = snapshot::stage(
+        app,
+        req.entry_file,
+        None,
+        Some(&mut roots),
+        Some(&mut probes),
+    );
     if !settings.is_empty() {
         probes.extend([".env.local", ".env"].map(|name| app.join(name)));
     }
     for path in probes {
         observe(&path);
     }
-    let snapshot = staged?;
-    let stage = snapshot.path().canonicalize()?;
+    let mut snapshot = staged?;
+    let stage = check_snapshot(&tools, &req, &mut snapshot, Some(&roots))?;
     if crate::local::enabled(&stage) {
         return Err(bundle_error(
             "Use the plain app.ts path for local package calls",
