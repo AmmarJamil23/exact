@@ -6794,16 +6794,15 @@ See the [capture recipe](recipes/screen-capture.md) for setup and fixtures.
 
 ### Pick a file of any type
 
-An `input type="file"` with no `accept` (or `accept="*/*"`) offers any file;
-`multiple` allows more than one. Tap a visible input or call `showPicker(id)`
-from an action to open it. `change` receives `Picked[]` with each file's name, type, size and
-`app:/tmp/picked/` path. The host names the copy `<id>.<ext>` from the launch
-and a counter. Show `name`. Native hosts empty all of `app:/tmp/picked/` at launch.
-The web empties it at the first pick after a page load. A web copy survives reloads
-and restarts while site storage lasts. Private browsing clears it at session end.
-Editing the original leaves the copy unchanged. If the store or folder is unavailable,
-the console warns `picked files are not stored`. The page can still display the pick,
-but the data module cannot read it and a reload loses it.
+An `input type="file"` accepts any file by default or with `accept="*/*"`. Use `multiple` for
+several. Tap the visible input or call `showPicker(id)` from an action. `change` delivers `Picked[]`
+with name, type, size and path. Show `name`. Each copy gets `<id>.<ext>` from the launch and a counter.
+Native hosts clear `app:/tmp/picked/` at launch. The web clears it on the first pick after each page load.
+Web picks survive reloads and restarts while site storage lasts. Private browsing clears it at session end.
+In private Chromium, editing the original can change a copy’s bytes or make it unreadable, even in
+`app:/data`. Pick again if needed. Verify each part against the original bytes before resuming.
+If storage or folder creation fails, the console warns `picked files are not stored`. The page can
+display the pick until reload, but the data module cannot read it.
 
 For resumable uploads, keep the pick and checkpoint in `app:/data`. Use
 `storage.fs.copyFile` since `rename` can fail across file systems on Linux.
