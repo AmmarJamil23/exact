@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { decodePng } from '../../../tools/browser/png.mjs';
 
 export function registerLandingArtTests({ visit, withPage }) {
-  test('the landing pearl traces its grid, scales from black into chrome within 2.5 seconds and supports deliberate input with reduced motion', () => withPage({ reducedMotion: 'no-preference', colorScheme: 'light' }, async page => {
+  test('the landing pearl traces its grid, scales from black into chrome with a moving chromatic edge and supports deliberate input with reduced motion', () => withPage({ reducedMotion: 'no-preference', colorScheme: 'light' }, async page => {
     const errors = [], artRequests = [];
     const cdp = await page.context().newCDPSession(page);
     const setMedia = (gamut, motion) => cdp.send('Emulation.setEmulatedMedia', { features: [
@@ -48,7 +48,7 @@ export function registerLandingArtTests({ visit, withPage }) {
     let background = await isolatedScreenshot(backgroundOnly);
     const pixels = async (style = artOnly) => {
       const png = await isolatedScreenshot(style);
-      const coverage = await page.evaluate(async ({ imageBytes, backgroundBytes }) => {
+      const { edgeSamples, edgeChroma, ...coverage } = await page.evaluate(async ({ imageBytes, backgroundBytes }) => {
         const image = new Image(), grid = new Image();
         image.src = `data:image/png;base64,${imageBytes}`;
         grid.src = `data:image/png;base64,${backgroundBytes}`;
@@ -63,7 +63,7 @@ export function registerLandingArtTests({ visit, withPage }) {
         context.drawImage(grid, 0, 0);
         const base = context.getImageData(0, 0, canvas.width, canvas.height).data;
         let painted = 0, vivid = 0, detailed = 0;
-        const tones = [], centerTones = [], outerTones = [];
+        const tones = [], centerTones = [], outerTones = [], edgeTones = [], edgeSamples = [];
         const innerRadius = Math.min(canvas.width, canvas.height) * 0.14;
         const luminance = offset => data[offset] * 0.2126 + data[offset + 1] * 0.7152 + data[offset + 2] * 0.0722;
         let minX = canvas.width, minY = canvas.height, maxX = 0, maxY = 0;
@@ -73,6 +73,10 @@ export function registerLandingArtTests({ visit, withPage }) {
           const radius = Math.hypot(x - canvas.width / 2, y - canvas.height / 2) / Math.min(canvas.width, canvas.height);
           if (radius < 0.08) centerTones.push(luminance(i));
           if (radius > 0.15 && radius < 0.175) outerTones.push(luminance(i));
+          if (radius > 0.17 && radius < 0.185) {
+            edgeTones.push(Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]));
+            edgeSamples.push(data[i] - data[i + 1], data[i + 2] - data[i + 1]);
+          }
           if ((x - canvas.width / 2) ** 2 + (y - canvas.height / 2) ** 2 < innerRadius ** 2) {
             tones.push(luminance(i));
             if (Math.max(Math.abs(luminance(i) - luminance(i + 4)), Math.abs(luminance(i) - luminance(i + canvas.width * 4))) > 25) detailed++;
@@ -94,9 +98,10 @@ export function registerLandingArtTests({ visit, withPage }) {
           }
           return contrast > 10;
         });
-        for (const sample of [tones, centerTones, outerTones]) sample.sort((a, b) => a - b);
+        for (const sample of [tones, centerTones, outerTones, edgeTones]) sample.sort((a, b) => a - b);
         return {
           painted, vivid, detailed, interior: tones.length,
+          edgeSamples, edgeChroma: edgeTones[Math.floor(edgeTones.length * 0.95)],
           highlight: tones[Math.floor(tones.length * 0.95)], shadow: tones[Math.floor(tones.length * 0.1)],
           centerHighlight: centerTones[Math.floor(centerTones.length * 0.95)],
           outerHighlight: outerTones[Math.floor(outerTones.length * 0.95)],
@@ -104,23 +109,32 @@ export function registerLandingArtTests({ visit, withPage }) {
           centerX: (minX + maxX) / 2, centerY: (minY + maxY) / 2,
         };
       }, { imageBytes: png.toString('base64'), backgroundBytes: background.toString('base64') });
-      return { hash: createHash('sha256').update(png).digest('hex'), ...coverage, ...(style === gridOnly ? { rgba: decodePng(png).data } : {}) };
+      return {
+        hash: createHash('sha256').update(png).digest('hex'), ...coverage,
+        ...(style === artOnly ? { edgeChroma, edgeHash: createHash('sha256').update(new Int16Array(edgeSamples)).digest('hex') } : {}),
+        ...(style === gridOnly ? { rgba: decodePng(png).data } : {}),
+      };
     };
     const control = page.locator('#landing-art');
-    const label = 'Pearlescent sphere. Drag or use arrow keys to rotate.';
+    const label = 'Pearlescent sphere. Move your pointer or use arrow keys to tilt.';
     expect(await control.getAttribute('aria-label')).toBe(label);
     expect(await page.locator('#landing-style-cycle, #landing-style-name').count()).toBe(0);
     const initialGrid = await pixels(gridOnly);
     expect((await pixels()).painted).toBe(0);
-    await page.clock.runFor(280);
+    await page.clock.runFor(180);
     expect((await pixels(gridOnly)).gridMarks).toEqual([true, false, false, false, false, false]);
     expect((await pixels()).painted).toBe(0);
-    await page.clock.runFor(370);
+    await page.clock.runFor(270);
     const earlyGrid = await pixels(gridOnly);
     expect(earlyGrid.painted).toBeGreaterThan(initialGrid.painted + 20);
-    expect(earlyGrid.gridMarks).toEqual([true, true, true, true, true, true]);
+    expect(earlyGrid.gridMarks).toEqual([true, true, true, false, false, false]);
     expect((await pixels()).painted).toBe(0);
-    await page.clock.runFor(330);
+    await page.clock.runFor(350);
+    const curvedGrid = await pixels(gridOnly);
+    expect(curvedGrid.gridMarks).toEqual([true, true, true, true, true, true]);
+    expect(curvedGrid.painted).toBeGreaterThan(earlyGrid.painted + 20);
+    expect((await pixels()).painted).toBe(0);
+    await page.clock.runFor(180);
     expect((await pixels()).painted).toBe(0);
     await page.clock.runFor(80);
     const appearing = await pixels();
@@ -137,13 +151,13 @@ export function registerLandingArtTests({ visit, withPage }) {
     expect(flat.width).toBeGreaterThan(appearing.width + 4);
     expect(flat.highlight).toBeLessThan(10);
     expect(flat.highlight - flat.shadow).toBeLessThan(4);
-    await page.clock.runFor(640);
+    await page.clock.runFor(360);
     const radial = await pixels();
     expect(radial.hash).not.toBe(flat.hash);
     expect(radial.centerHighlight).toBeGreaterThan(100);
     expect(radial.outerHighlight).toBeLessThan(10);
     expect(radial.detailed).toBeLessThan(radial.interior * 0.025);
-    await page.clock.runFor(616);
+    await page.clock.runFor(296);
     const complete = await pixels();
     expect(complete.hash).not.toBe(radial.hash);
     expect(complete.outerHighlight).toBeGreaterThan(100);
@@ -165,7 +179,11 @@ export function registerLandingArtTests({ visit, withPage }) {
     expectSphere(flat);
     expectSphere(radial);
     expectPearl(complete);
-    const rotations = new Set([complete.hash]);
+    await page.clock.runFor(600);
+    const chromatic = await pixels();
+    expectPearl(chromatic);
+    expect(chromatic.edgeChroma).toBeGreaterThan(complete.edgeChroma + 4);
+    const rotations = new Set([chromatic.hash]);
     for (const advance of [4000, 4000, 4000]) {
       await page.clock.runFor(advance);
       const rotated = await pixels();
@@ -176,13 +194,12 @@ export function registerLandingArtTests({ visit, withPage }) {
     }
     expect(rotations.size).toBe(4);
     await page.mouse.move(stageBox.x + stageBox.width / 2, stageBox.y + stageBox.height / 2);
-    await page.mouse.down();
-    const held = await pixels();
+    const stationary = await pixels();
     await page.clock.runFor(1200);
     const flowing = await pixels();
     expectSphere(flowing);
-    expect(flowing.hash).not.toBe(held.hash);
-    await page.mouse.up();
+    expect(flowing.hash).not.toBe(stationary.hash);
+    expect(flowing.edgeHash).not.toBe(stationary.edgeHash);
 
     await setMedia('srgb', 'reduce');
     await visit(page, '/');
@@ -218,43 +235,51 @@ export function registerLandingArtTests({ visit, withPage }) {
     await page.clock.runFor(600);
     expect(await pixels()).toEqual(dark);
 
-    const beforeDrag = await pixels();
     const box = await control.boundingBox();
+    await page.mouse.move(0, 0);
+    const neutral = await pixels();
+    await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.4);
+    const hovered = await pixels();
+    expect(hovered.hash).not.toBe(neutral.hash);
+    await page.clock.runFor(600);
+    expect(await pixels()).toEqual(hovered);
     const nextPointer = () => control.evaluateHandle(element => ({
-      event: new Promise(resolve => element.addEventListener('pointerdown', event => resolve(event.pointerId), { once: true })),
+      event: new Promise(resolve => element.addEventListener('pointerdown', event => resolve({
+        id: event.pointerId, prevented: event.defaultPrevented,
+      }), { once: true })),
     }));
     const pointer = await nextPointer();
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
-    const pointerId = await pointer.evaluate(value => value.event);
+    const mouseDown = await pointer.evaluate(value => value.event);
     await pointer.dispose();
-    expect(await control.evaluate((element, id) => element.hasPointerCapture(id), pointerId)).toBe(true);
-    await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.6, { steps: 4 });
+    expect(mouseDown.prevented).toBe(false);
+    expect(await control.evaluate((element, id) => element.hasPointerCapture(id), mouseDown.id)).toBe(false);
+    expect(await control.evaluate(element => ({
+      focusOutline: element.matches(':focus-visible'), cursor: getComputedStyle(element).cursor,
+      touchAction: getComputedStyle(element).touchAction,
+    }))).toEqual({ focusOutline: false, cursor: 'default', touchAction: 'auto' });
+    expect(await pixels()).toEqual(hovered);
     await page.mouse.up();
-    expect(await control.evaluate((element, id) => element.hasPointerCapture(id), pointerId)).toBe(false);
-    const dragged = await pixels();
-    expect(dragged.hash).not.toBe(beforeDrag.hash);
-    await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.3);
-    await page.clock.runFor(600);
-    expect(await pixels()).toEqual(dragged);
+    await page.mouse.move(0, 0);
+    expect(await pixels()).toEqual(neutral);
     await control.press('ArrowRight');
-    expect((await pixels()).hash).not.toBe(dragged.hash);
+    expect((await pixels()).hash).not.toBe(neutral.hash);
+    await control.evaluate(element => element.blur());
 
     await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
     try {
       const beforeTouch = await pixels();
       const touchPointer = await nextPointer();
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2, id: 0 }] });
-      const touchId = await touchPointer.evaluate(value => value.event);
+      const touchDown = await touchPointer.evaluate(value => value.event);
       await touchPointer.dispose();
-      expect(await control.evaluate((element, id) => element.hasPointerCapture(id), touchId)).toBe(true);
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: box.x + box.width * 0.35, y: box.y + box.height * 0.4, id: 0 }] });
-      const touched = await pixels();
-      expect(touched.hash).not.toBe(beforeTouch.hash);
+      expect(touchDown.prevented).toBe(false);
+      // Keep this move below the browser's pan threshold; the full swipe is checked below.
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: box.x + box.width / 2 - 3, y: box.y + box.height / 2 - 2, id: 0 }] });
+      expect(await pixels()).toEqual(beforeTouch);
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
-      expect(await control.evaluate((element, id) => element.hasPointerCapture(id), touchId)).toBe(false);
       await page.clock.runFor(600);
-      expect(await pixels()).toEqual(touched);
+      expect(await pixels()).toEqual(beforeTouch);
     } finally {
       await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     }
@@ -268,6 +293,23 @@ export function registerLandingArtTests({ visit, withPage }) {
       expectPearl(wide);
       await page.clock.runFor(600);
       expect(await pixels()).toEqual(wide);
+      await page.setViewportSize({ width: 390, height: 300 });
+      await stage.scrollIntoViewIfNeeded();
+      const touchBox = await control.boundingBox();
+      const scrollBefore = await page.evaluate(() => scrollY);
+      const x = touchBox.x + touchBox.width / 2, y = touchBox.y + touchBox.height / 2;
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+      try {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 0 }] });
+        for (const distance of [20, 40, 80]) {
+          await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: y - distance, id: 0 }] });
+        }
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await page.clock.runFor(32);
+        expect(await page.evaluate(() => scrollY)).toBeGreaterThan(scrollBefore);
+      } finally {
+        await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+      }
     } finally {
       await cdp.send('Emulation.setEmulatedMedia', { features: [] });
       await cdp.detach();

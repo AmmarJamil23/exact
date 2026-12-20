@@ -1,4 +1,4 @@
-import { ACESFilmicToneMapping, PerspectiveCamera, Quaternion, Scene, Vector3, WebGLRenderer } from 'three';
+import { ACESFilmicToneMapping, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three';
 import { pearl } from './pearl.mjs';
 import { gridTrace, gridRevealDuration } from './grid-trace.mjs';
 
@@ -17,10 +17,8 @@ class LandingArt {
     this.reducedMotion = this.motion.matches;
     this.colorScheme = this.window.matchMedia('(prefers-color-scheme: dark)');
     this.rotation = { x: 0, y: 0 };
-    this.dragRotation = new Quaternion();
-    this.dragDelta = new Quaternion();
     this.target = { x: 0, y: 0 };
-    this.element.setAttribute('aria-label', 'Pearlescent sphere. Drag or use arrow keys to rotate.');
+    this.element.setAttribute('aria-label', 'Pearlescent sphere. Move your pointer or use arrow keys to tilt.');
     this.setInteractive(false);
     this.elapsed = 0;
     this.idleAngle = 0;
@@ -40,42 +38,33 @@ class LandingArt {
     this.themeObserver = new MutationObserver(() => this.update());
     this.themeObserver.observe(this.document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     this.document.addEventListener('visibilitychange', () => {
-      if (this.document.hidden) this.endDrag();
       this.update();
     }, options);
-    this.window.addEventListener('blur', () => this.endDrag(), options);
     this.window.addEventListener('resize', () => { this.resize(); this.update(); }, options);
-    this.element.addEventListener('pointerdown', event => {
-      if (!this.interactive || this.drag || event.button !== 0) return;
-      this.element.setPointerCapture(event.pointerId);
-      const box = this.element.getBoundingClientRect();
-      this.drag = { id: event.pointerId, box, start: this.trackball(event, box),
-        rotation: this.dragRotation.clone() };
-      this.element.classList.add('pointer-rotation');
-      this.element.style.cursor = 'grabbing';
-      this.element.focus({ preventScroll: true });
-      event.preventDefault();
-    }, options);
     this.element.addEventListener('pointermove', event => {
-      const drag = this.drag;
-      if (!drag || event.pointerId !== drag.id) return;
-      this.dragDelta.setFromUnitVectors(drag.start, this.trackball(event, drag.box));
-      this.dragRotation.multiplyQuaternions(this.dragDelta, drag.rotation).normalize();
+      if (!this.interactive || event.pointerType !== 'mouse') return;
+      const box = this.element.getBoundingClientRect();
+      this.target.x = ((event.clientY - box.top) / box.height - 0.5) * 0.44;
+      this.target.y = ((event.clientX - box.left) / box.width - 0.5) * 0.44;
       if (this.reducedMotion) this.update();
-      event.preventDefault();
     }, options);
-    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-      this.element.addEventListener(type, event => this.endDrag(event.pointerId), options);
-    }
+    this.element.addEventListener('pointerleave', event => {
+      if (event.pointerType !== 'mouse') return;
+      this.target.x = this.target.y = 0;
+      if (this.reducedMotion) this.update();
+    }, options);
     this.element.addEventListener('keydown', event => {
-      this.element.classList.remove('pointer-rotation');
       if (!this.interactive || event.altKey || event.ctrlKey || event.metaKey) return;
-      if (event.key === 'Escape') { this.endDrag(); return; }
+      if (event.key === 'Escape') {
+        this.target.x = this.target.y = 0;
+        this.update();
+        return;
+      }
       const directions = { ArrowLeft: [0, -0.15], ArrowRight: [0, 0.15], ArrowUp: [-0.15, 0], ArrowDown: [0.15, 0] };
       const direction = directions[event.key];
       if (!direction) return;
-      this.target.x = Math.max(-1.2, Math.min(1.2, this.target.x + direction[0]));
-      this.target.y += direction[1];
+      this.target.x = Math.max(-0.45, Math.min(0.45, this.target.x + direction[0]));
+      this.target.y = Math.max(-0.45, Math.min(0.45, this.target.y + direction[1]));
       this.update();
       event.preventDefault();
     }, options);
@@ -112,29 +101,9 @@ class LandingArt {
     this.update();
   }
 
-  trackball(event, box) {
-    const radius = box.width * 97.854 / 522;
-    const x = (event.clientX - box.left - box.width * 261.554 / 522) / radius;
-    const y = (box.top + box.height * 262.759 / 524.411 - event.clientY) / radius;
-    const distance = x * x + y * y;
-    const z = distance <= 0.5 ? Math.sqrt(1 - distance) : 0.5 / Math.sqrt(distance);
-    return new Vector3(x, y, z).normalize();
-  }
-
   setInteractive(enabled) {
-    if (this.interactive === enabled) return;
     this.interactive = enabled;
-    if (!enabled) this.endDrag();
-    this.element.style.touchAction = enabled ? 'pinch-zoom' : 'auto';
-    this.element.style.cursor = enabled ? 'grab' : 'default';
-  }
-
-  endDrag(pointerId) {
-    const drag = this.drag;
-    if (!drag || pointerId !== undefined && pointerId !== drag.id) return;
-    this.drag = null;
-    if (this.element.hasPointerCapture(drag.id)) this.element.releasePointerCapture(drag.id);
-    this.element.style.cursor = this.interactive ? 'grab' : 'default';
+    if (!enabled) this.target.x = this.target.y = 0;
   }
 
   update() {
@@ -197,7 +166,6 @@ class LandingArt {
     this.rotation.y += (this.target.y - this.rotation.y) * follow;
     group.rotation.set(this.rotation.x, this.rotation.y, 0);
     group.rotateOnWorldAxis(this.idleAxis, still ? 0 : this.idleAngle);
-    group.quaternion.premultiply(this.dragRotation);
     this.renderer.render(this.scene, this.camera);
     this.canvas.hidden = false;
     this.canvas.style.display = 'block';
@@ -212,7 +180,7 @@ class LandingArt {
     this.elapsed += delta / 1000;
     const entrance = Math.max(0, Math.min((this.elapsed - gridRevealDuration - this.pearl.rotationStartsAt) / this.pearl.rotationDuration, 1));
     const spin = entrance * entrance * (3 - 2 * entrance);
-    if (!this.drag) this.idleAngle += delta / 1000 * 0.22 * spin;
+    this.idleAngle += delta / 1000 * 0.22 * spin;
     this.render();
     this.frame = this.window.requestAnimationFrame(this.tick);
   }

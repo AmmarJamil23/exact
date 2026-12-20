@@ -165,5 +165,3 @@ html[data-theme="dark"] #landing [data-testid="agent-prompt-copy"] img { filter:
   #landing-thumb { transition: transform 180ms ease; }
   #landing-actions a, #landing-actions button { transition: background-color 150ms ease; }
 }
-
-#landing #landing-art.pointer-rotation:focus { outline: none; }

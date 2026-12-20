@@ -1,5 +1,5 @@
 export const gridRevealDuration = 1;
-const outlineDuration = 0.3;
+const outlineDuration = 0.2, linesEnd = 0.6;
 
 export async function gridTrace(image, signal) {
   signal.throwIfAborted();
@@ -43,8 +43,9 @@ export async function gridTrace(image, signal) {
   const box = svg.viewBox.baseVal;
   for (const [index, stroke] of strokes.entries()) {
     const phase = Number(stroke.element.closest('[data-trace-phase]')?.getAttribute('data-trace-phase') ?? 0);
-    stroke.start = phase === 0 ? 0 : outlineDuration;
-    stroke.duration = phase === 0 ? outlineDuration : gridRevealDuration - outlineDuration;
+    stroke.start = phase === 0 ? 0 : phase < 3 ? outlineDuration : linesEnd;
+    const end = phase === 0 ? outlineDuration : phase < 3 ? linesEnd : gridRevealDuration;
+    stroke.duration = end - stroke.start;
     const mask = document.createElementNS(svg.namespaceURI, 'mask');
     mask.id = `landing-grid-reveal-${index}`;
     mask.setAttribute('maskUnits', 'userSpaceOnUse');

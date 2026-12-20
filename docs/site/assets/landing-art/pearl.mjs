@@ -44,7 +44,7 @@ function studioReflection(renderer, lightMode) {
 
 export function pearl(renderer) {
   const duration = 1.5, rotationDuration = 0.3;
-  const appearanceDuration = 0.22, revealStart = 0.35;
+  const appearanceDuration = 0.22, revealStart = 0.35, revealEnd = 0.9;
   const darkEnvironment = studioReflection(renderer, false);
   const lightEnvironment = studioReflection(renderer, true);
   // Its perspective silhouette spans the inner guides, 195.708 of the grid's 522 units.
@@ -60,6 +60,7 @@ export function pearl(renderer) {
   const uniforms = {
     flowTime: { value: 0 },
     revealProgress: { value: 0 },
+    edgeProgress: { value: 0 },
     revealResolution: { value: new Vector2(1, 1) },
   };
   material.onBeforeCompile = shader => {
@@ -82,6 +83,8 @@ export function pearl(renderer) {
       varying vec3 vLiquidFlow;
       varying float vFilmThickness;
       uniform float revealProgress;
+      uniform float edgeProgress;
+      uniform float flowTime;
       uniform vec2 revealResolution;
     ` + shader.fragmentShader;
     // Flow steers the metal's environment lookup, leaving the shell's normal and clearcoat smooth.
@@ -108,7 +111,13 @@ export function pearl(renderer) {
       #include <lights_physical_fragment>
       material.iridescenceThickness = vFilmThickness;
     `);
-    shader.fragmentShader = shader.fragmentShader.replace('#include <colorspace_fragment>', `
+    shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
+      float rim = pow(1.0 - clamp(dot(nonPerturbedNormal, geometryViewDir), 0.0, 1.0), 3.0);
+      float film = vFilmThickness + 100.0 * sin(vFilmThickness * 0.025 - flowTime * 0.6);
+      vec3 spectrum = evalIridescence(1.0, 1.35, 0.55, film, vec3(0.22));
+      outgoingLight += spectrum * rim * edgeProgress * 0.9;
+      #include <opaque_fragment>
+    `).replace('#include <colorspace_fragment>', `
       #include <colorspace_fragment>
       if (revealProgress < 1.0) {
         vec2 radialPosition = (gl_FragCoord.xy - revealResolution * 0.5)
@@ -123,7 +132,7 @@ export function pearl(renderer) {
   const group = new Group();
   group.add(sphere);
   return {
-    group, duration, rotationDuration, rotationStartsAt: duration - rotationDuration,
+    group, duration, rotationDuration, rotationStartsAt: revealEnd,
     resize() {
       renderer.getDrawingBufferSize(uniforms.revealResolution.value);
     },
@@ -134,8 +143,10 @@ export function pearl(renderer) {
       sphere.scale.setScalar(0.88 + appeared * 0.12);
       material.opacity = appeared;
       uniforms.flowTime.value = Math.max(0, reveal - duration);
-      const progress = Math.max(0, Math.min(1, (reveal - revealStart) / (duration - revealStart)));
+      const progress = Math.max(0, Math.min(1, (reveal - revealStart) / (revealEnd - revealStart)));
       uniforms.revealProgress.value = progress * progress * (3 - 2 * progress);
+      const edge = Math.max(0, Math.min(1, (reveal - revealEnd) / (duration - revealEnd)));
+      uniforms.edgeProgress.value = edge * edge * (3 - 2 * edge);
     },
     dispose() {
       geometry.dispose(); material.dispose();

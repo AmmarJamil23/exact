@@ -50,7 +50,7 @@ component Landing:
       view id="landing-showcase":
         view id="landing-icon-stage" data-markdown-ignore="true":
           image "/assets/landing/icon-grid.svg" id="landing-grid" aria-hidden=true
-          view id="landing-art" tabindex=0 role="img" aria-label="Pearlescent sphere. Drag or use arrow keys to rotate."
+          view id="landing-art" tabindex=0 role="img" aria-label="Pearlescent sphere. Move your pointer or use arrow keys to tilt."
         footer id="landing-footer":
           text:
             text "See a bug? "
