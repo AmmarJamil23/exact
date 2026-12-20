@@ -1,14 +1,12 @@
 //! GC-safe bidirectional `exact_plan::Value` <-> `ibex_value::Value` marshaling
-//! guided by the compiled Format 6 `Plan` type table (`ibex3` LLP 0016.001 §3.3).
+//! guided by the compiled plan (LLP 1211.001 §2).
 
 use exact_plan::{Plan, TypeKind, TypesId, Value as PlanValue};
 use ibex_value::Value as JsValue;
 use ibex_vm::Vm;
 use ibex_vm::array::{alloc_array, array_get, array_len, array_push};
-use ibex_vm::coerce::to_string_val;
-use ibex_vm::object::{alloc_object_with_proto, get_prop_by_atom, put_own_prop_unchecked};
+use ibex_vm::object::{alloc_object_with_proto, get_prop_result, put_own_prop_unchecked};
 use ibex_vm::string::heap_string_to_rust;
-use std::rc::Rc;
 
 const MAX_DEPTH: usize = 64;
 
@@ -166,10 +164,7 @@ pub fn encode_js_result_to_plan_bytes(
     val: JsValue,
     ty: TypesId,
 ) -> Result<Vec<u8>, String> {
-    let pv = js_to_plan(vm, plan, val, ty, 0)?;
-    let mut writer = exact_plan::bytes::Writer::default();
-    pv.encode(&mut writer);
-    Ok(writer.into_vec())
+    Ok(js_to_plan(vm, plan, val, ty, 0)?.to_bytes())
 }
 
 fn js_to_plan(
@@ -205,23 +200,17 @@ fn js_to_plan(
                 Err(format!("expected number, got {}", vm.format_value(val)))
             }
         }
-        TypeKind::String => {
-            if val.is_string() {
-                let s = unsafe { heap_string_to_rust(&vm.heap, val.as_ptr().unwrap()) };
-                Ok(PlanValue::str(&s))
-            } else if let Ok(s) = to_string_val(vm, val) {
-                Ok(PlanValue::str(&s))
-            } else {
-                Err(format!("expected string, got {}", vm.format_value(val)))
-            }
+        TypeKind::String if val.is_string() => {
+            let s = unsafe { heap_string_to_rust(&vm.heap, val.as_ptr().unwrap()) };
+            Ok(PlanValue::str(&s))
         }
+        TypeKind::String => Err(format!("expected string, got {}", vm.format_value(val))),
         TypeKind::Option => {
             if val.is_null() || val.is_undefined() {
-                Ok(PlanValue::Option(None))
+                Ok(PlanValue::NONE)
             } else {
                 let elem = row.elem.ok_or("option type missing elem")?;
-                let inner = js_to_plan(vm, plan, val, elem, depth + 1)?;
-                Ok(PlanValue::Option(Some(Rc::new(inner))))
+                js_to_plan(vm, plan, val, elem, depth + 1).map(PlanValue::some)
             }
         }
         TypeKind::List => {
@@ -251,26 +240,29 @@ fn js_to_plan(
             if !val.is_object() {
                 return Err(format!("expected object, got {}", vm.format_value(val)));
             }
-            let r_obj = vm.push_root(val);
-            let f_start = row.fields.start as usize;
-            let f_end = f_start + row.fields.len as usize;
-            let schema_fields = &plan.fields[f_start..f_end];
-            let mut fields = Vec::with_capacity(schema_fields.len());
-            for field_def in schema_fields {
-                let name = plan.str(field_def.name);
-                let atom = vm.roots.atoms.intern(name);
-                let obj_val = vm.root_at(r_obj);
-                let prop = get_prop_by_atom(vm, obj_val, atom);
-                match js_to_plan(vm, plan, prop, field_def.ty, depth + 1) {
-                    Ok(pv) => fields.push(pv),
-                    Err(e) => {
-                        vm.pop_roots(r_obj);
-                        return Err(format!(".{name}: {e}"));
+            let root = vm.push_root(val);
+            let fields = row
+                .fields
+                .iter()
+                .map(|id| {
+                    let field = plan.field(id);
+                    let name = plan.str(field.name);
+                    let atom = vm.roots.atoms.intern(name);
+                    let object = vm.root_at(root);
+                    let prop = get_prop_result(vm, object, atom, None)
+                        .map_err(|e| format!(".{name}: {}", vm.format_value(e)))?;
+                    if prop.is_undefined()
+                        && let Some(bytes) = plan.default_for_field(id)
+                    {
+                        return PlanValue::from_bytes(bytes)
+                            .map_err(|_| format!(".{name}: invalid field default"));
                     }
-                }
-            }
-            vm.pop_roots(r_obj);
-            Ok(PlanValue::record(fields))
+                    js_to_plan(vm, plan, prop, field.ty, depth + 1)
+                        .map_err(|e| format!(".{name}: {e}"))
+                })
+                .collect::<Result<_, _>>();
+            vm.pop_roots(root);
+            fields.map(PlanValue::record)
         }
     }
 }
