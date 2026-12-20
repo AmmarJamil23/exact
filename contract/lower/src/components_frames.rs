@@ -313,16 +313,8 @@ pub(crate) fn prune_nested_dag(file: &contract_syntax::File, keep: &mut BTreeSet
 pub(crate) fn drop_uncovered_nested_parents(
     file: &contract_syntax::File,
     next_keep: &mut BTreeSet<String>,
-    body_sites: &BTreeMap<(&str, Span), BTreeSet<&str>>,
-    site_contexts: &BTreeMap<(String, Span), crate::components::ContextKey>,
+    bad_parents: BTreeSet<&str>,
 ) -> Vec<(String, &'static str)> {
-    let mut bad_parents = BTreeSet::new();
-    for (&(name, span), owners) in body_sites {
-        if !next_keep.contains(name) || site_contexts.contains_key(&(name.to_owned(), span)) {
-            continue;
-        }
-        bad_parents.extend(owners.iter().copied());
-    }
     if bad_parents.is_empty() {
         return Vec::new();
     }

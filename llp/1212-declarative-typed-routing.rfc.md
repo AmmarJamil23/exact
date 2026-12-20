@@ -98,7 +98,7 @@ routes nav shell=ShopShell
   notfound NotFound
 ```
 
-When a mounted UIKit tab controller changes tabs, it moves the outlet’s navigation stack into the destination before selecting the tab without animation. A route that hides the tab bar keeps it hidden when the stack enters the controller.
+The destination tab must own its navigation stack before UIKit selects it. On iOS 26 and later, when the bar stays visible and Reduce Motion is off, enable animations for the committed selection and restore the renderer’s setting immediately afterward (LLP 1172.012 E1). Mount the first tab and adopt a stack from outside the tabs without animation. A route that hides the bar keeps it hidden.
 
 Lowering and sequencing rules:
 

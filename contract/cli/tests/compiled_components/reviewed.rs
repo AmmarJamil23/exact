@@ -300,6 +300,39 @@ component Card
 "#,
     ),
     (
+        "one-use-in-a-helper-under-two-contexts",
+        r#"component App:
+  state on = false
+  action flip:
+    on = !on
+  view:
+    column:
+      button "flip" press=flip testId="flip"
+      Pair(on=on, id="a")
+      Pair(on=!on, id="b")
+      column popover="manual":
+        Pair(on=on, id="c")
+        Pair(on=!on, id="d")
+component Pair:
+  props:
+    on: bool
+    id: string
+  view:
+    if on:
+      Badge(value=id)
+    else:
+      strong "off"
+component Badge:
+  props:
+    value: string
+  view:
+    text value testId=value
+test "flip":
+  tap "flip"
+  tap "flip"
+"#,
+    ),
+    (
         "native-button-under-popover-child",
         r#"component App
   view
@@ -522,6 +555,72 @@ component Editor(key: string, submit: action()):
         let (compiled, inline) = accepted(src);
         assert!(!compiled.component_defs.is_empty() && inline.component_defs.is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn one_use_met_under_two_contexts_keeps_both_variants() {
+        fn targets(plan: &Plan) -> Vec<&str> {
+            plan.component_uses
+                .iter()
+                .map(|u| plan.str(plan.component_def(u.def).name))
+                .collect()
+        }
+
+        let src = program("one-use-in-a-helper-under-two-contexts");
+        let plan = contract::compile_at_tier(src, contract::ComponentTier::Frames).unwrap();
+        assert_eq!(plan.component_defs.len(), 2);
+        assert_eq!(targets(&plan), ["Badge", "Badge", "Badge$pop", "Badge$pop"]);
+
+        let singleton = src.replace("        Pair(on=!on, id=\"d\")\n", "");
+        let plan = contract::compile_at_tier(&singleton, contract::ComponentTier::Defs).unwrap();
+        assert_eq!(plan.component_defs.len(), 1);
+        assert_eq!(targets(&plan), ["Badge", "Badge"]);
+
+        for parent in ["column a11y-merge=true", "button"] {
+            let mixed = src.replace("column popover=\"manual\"", parent);
+            let plan = contract::compile_at_tier(&mixed, contract::ComponentTier::Frames).unwrap();
+            assert!(plan.component_uses.is_empty(), "{parent}");
+        }
+    }
+
+    #[test]
+    fn a_stateful_slot_fill_uses_its_nearest_element_for_retention() {
+        let src = r#"component App:
+  view:
+    column:
+      column popover="manual":
+        Shell():
+          column:
+            Counter()
+        Shell():
+          column:
+            Counter()
+      button:
+        Counter()
+component Shell:
+  slot
+  view:
+    column:
+      children
+component Counter:
+  state n = 0
+  view:
+    text `${n}`
+"#;
+        let (plan, inline) = accepted(src);
+        let defs: Vec<_> = plan
+            .component_defs
+            .iter()
+            .map(|d| plan.str(d.name))
+            .collect();
+        assert_eq!(defs, ["Counter", "Shell$pop"]);
+        assert_eq!(plan.component_uses.len(), 4);
+        compare(
+            "stateful slot fill",
+            (Outcome::Accepted(plan), Outcome::Accepted(inline)),
+            &[],
+        )
+        .unwrap();
     }
 
     #[test]
