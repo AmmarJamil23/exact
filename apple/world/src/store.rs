@@ -38,7 +38,10 @@ impl SaveStore {
     /// blocking, refusing when another session of this world already holds it.
     pub fn open(dir: &Path, surface: &str) -> Result<Self, Refusal> {
         let refuse = |what: &str, why: io::Error| failure(dir, what, why);
-        fs::create_dir_all(dir).map_err(|why| refuse("be made", why))?;
+        // Resolve links once so the lock and every write use the same directory.
+        let dir = fs::create_dir_all(dir)
+            .and_then(|_| dir.canonicalize())
+            .map_err(|why| refuse("be prepared", why))?;
         let stem = stem(surface);
         let lock = OpenOptions::new()
             .create(true)
@@ -46,21 +49,18 @@ impl SaveStore {
             .write(true)
             .open(dir.join(format!("{stem}.lock")))
             .map_err(|why| refuse("open its lock", why))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                return Err(Refusal(format!(
-                    "the world's save directory {} is already locked by another session for {surface}; fix: close the existing session before mounting {surface} again",
-                    dir.display()
-                )));
-            }
-            Err(TryLockError::Error(why)) => return Err(refuse("take its lock", why)),
-        }
+        lock.try_lock().map_err(|why| match why {
+            TryLockError::WouldBlock => Refusal(format!(
+                "the world's save directory {} is already locked by another session for {surface}; fix: close the existing session before mounting {surface} again",
+                dir.display()
+            )),
+            TryLockError::Error(why) => refuse("take its lock", why),
+        })?;
         Ok(Self {
-            dir: dir.to_path_buf(),
             save: dir.join(format!("{stem}.save")),
             inhibit_save: Mutex::new(false),
             _lock: lock,
+            dir,
         })
     }
 
@@ -207,6 +207,25 @@ mod tests {
         );
         drop(store);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saves_stay_with_the_directory_locked_at_mount() {
+        use std::os::unix::fs::symlink;
+
+        let root = scratch("alias");
+        let link = root.join("current");
+        let other = SaveStore::open(&root.join("other"), "world").unwrap();
+        symlink(".", &link).unwrap();
+        let first = SaveStore::open(&link, "world").unwrap();
+        fs::remove_file(&link).unwrap();
+        symlink("other", &link).unwrap();
+        other.keep(b"two").unwrap();
+        first.keep(b"one").unwrap();
+        assert_eq!(other.load().unwrap().unwrap(), b"two");
+        assert_eq!(fs::read(root.join("world.save")).unwrap(), b"one");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
