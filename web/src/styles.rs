@@ -1083,7 +1083,7 @@ pub(crate) fn font_faces(plan: &crate::plan::Plan) -> Result<String, String> {
                 )
             };
             let style = if face.italic { "italic" } else { "normal" };
-            write!(css, "@font-face{{font-family:{name};src:url({source});font-weight:{weight};font-stretch:{stretch};font-style:{style};font-display:swap}}").unwrap();
+            write!(css, "@font-face{{font-family:{name};src:url({source}) format(\"woff2\");font-weight:{weight};font-stretch:{stretch};font-style:{style};font-display:swap}}").unwrap();
         }
     }
     Ok(css)

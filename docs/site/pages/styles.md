@@ -182,7 +182,7 @@ This app passes `exact check` on the web, iOS, Android, macOS and Linux.
 
 `exact check` refuses a path that is absolute, uses `..` or is outside `assets/` (`lower-font-path`), a file that is not TTF or OTF, such as WOFF2 (`lower-font-format`), a missing file (`lower-font-unreadable`), a family that repeats a generic or declared family (`lower-font-duplicate`), and a weight outside 1 to 1000 or a range that runs backwards (`syntax-font-weight`).
 
-The web loads each face with `@font-face` and `font-display: swap`. iOS and macOS register the files with Core Text. Keep font files in `assets/fonts/` so macOS (`ATSApplicationFontsPath`) and Android bundle them; Android takes up to 8 MiB a face and 24 MiB in all. Linux accepts the declaration, but does not load bundled font files yet.
+Declare the TTF or OTF file even if you have a WOFF2 copy. The web build encodes each face as WOFF2 and loads it with `@font-face` and `font-display: swap`. iOS and macOS register the files with Core Text. Keep font files in `assets/fonts/` so macOS (`ATSApplicationFontsPath`) and Android bundle them. Android takes up to 8 MiB a face and 24 MiB in all. Linux accepts the declaration, but does not load bundled font files yet.
 
 ## Icons and symbols
 

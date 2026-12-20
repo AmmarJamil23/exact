@@ -237,7 +237,7 @@ pub(crate) fn selected(plan: &Plan, pointer: exact_plan::StrId, value: &str) -> 
 const HELPERS: &str = "function $kind(v){return v===null?'null':Array.isArray(v)?'an array':({boolean:'a bool',number:'a number',string:'a string',object:'an object'})[typeof v]}function $scalar(v,t){if(typeof v!==t)throw Error('expected '+({boolean:'a bool',number:'a number',string:'a string'})[t]+', got '+$kind(v));if(t==='number'&&!Number.isFinite(v))throw Error('a number out of range');return v}function $array(v){if(!Array.isArray(v))throw Error('expected an array, got '+$kind(v));return v}function $record(v,fields){if(!v||typeof v!=='object'||Array.isArray(v))throw Error('expected an object, got '+$kind(v));return fields.map(([n,f,o])=>{if(!Object.hasOwn(v,n)){if(o)return null;throw Error('field `'+n+'` is missing')}try{return f(v[n])}catch(e){throw Error('field `'+n+'`: '+e.message)}})}function $pointer(v,p){for(const t of p.slice(1).split('/')){const k=t.replaceAll('~1','/').replaceAll('~0','~');if(v===null||typeof v!=='object'||!Object.hasOwn(v,k)||(Array.isArray(v)&&! /^(0|[1-9][0-9]*)$/.test(k)))throw Error('the reply has nothing at `'+p+'`');v=v[k]}return v}";
 
 pub(crate) fn helpers(plan: &Plan) -> String {
-    let decode = if plan.fetches.iter().any(|f| !plan.str(f.pointer).is_empty()) {
+    let decode = if has_pointers(plan) {
         HELPERS
     } else {
         HELPERS.split_once("function $pointer").unwrap().0
@@ -631,18 +631,30 @@ pub(crate) fn wire(
         return Ok(runtime);
     }
     replace_section(&mut runtime, "function scalar(", "function snapshot(", "")?;
-    if plan.fetches.iter().any(|f| !plan.str(f.pointer).is_empty()) {
+    if has_pointers(plan) {
+        runtime = replace_once(
+            &runtime,
+            "row.decode(parsed)",
+            "row.decode(entry.mutation===undefined||!sourcePointers[entry.source]?parsed:$pointer(parsed,sourcePointers[entry.source]))",
+        )?;
+    }
+    Ok(runtime)
+}
+
+fn has_pointers(plan: &Plan) -> bool {
+    plan.fetches.iter().any(|f| !plan.str(f.pointer).is_empty())
+}
+
+pub(crate) fn attach_pointers(plan: &Plan, runtime: &mut String) {
+    if has_pointers(plan) {
         let pointers = plan
             .fetches
             .iter()
             .map(|f| quote(plan.str(f.pointer)))
             .collect::<Vec<_>>()
             .join(",");
-        runtime = format!("const sourcePointers=[{pointers}];{runtime}");
-        let from = "row.decode(parsed)";
-        runtime=replace_once(&runtime,from,"row.decode(entry.mutation===undefined||!sourcePointers[entry.source]?parsed:$pointer(parsed,sourcePointers[entry.source]))")?;
+        runtime.insert_str(0, &format!("const sourcePointers=[{pointers}];"));
     }
-    Ok(runtime)
 }
 
 /// Head and tail failures have independent observers.
@@ -957,8 +969,14 @@ pub(crate) fn constant(plan: &Plan, slot: &exact_plan::SlotsRow) -> bool {
 pub(crate) fn delayed(plan: &Plan, slot: &exact_plan::SlotsRow) -> bool {
     (slot.owner.is_some() || slot.late) && !constant(plan, slot)
 }
-pub(crate) fn state(plan: &Plan, slot: &exact_plan::SlotsRow) -> Checked<()> {
+fn state<'a>(plan: &'a Plan, index: u32) -> Checked<&'a exact_plan::SlotsRow> {
     use exact_plan::Opcode::*;
+    #[cfg(test)]
+    crate::census::record_visit(&plan.facts.publication_work.initializer_visits);
+    let slot = plan
+        .slots
+        .get(index as usize)
+        .ok_or("initializer slot is absent")?;
     if slot.persist && slot.owner.is_some() {
         return Err(crate::list_maximum::without_carrier(
             plan,
@@ -967,11 +985,6 @@ pub(crate) fn state(plan: &Plan, slot: &exact_plan::SlotsRow) -> Checked<()> {
             "source persisted state needs a session persistence carrier; remove persist",
         ));
     }
-    let index = plan
-        .slots
-        .iter()
-        .position(|s| s.name == slot.name)
-        .ok_or("initializer slot is absent")?;
     for instruction in exact_plan::bytecode::instructions(plan.code(slot.init)) {
         let i = instruction.map_err(|e| format!("source state initializer instruction: {e:?}"))?;
         let allowed = match i.op {
@@ -1012,18 +1025,17 @@ pub(crate) fn state(plan: &Plan, slot: &exact_plan::SlotsRow) -> Checked<()> {
             return Err(format!("source state initializer `{}` {read} before its input is available; read earlier state, route inputs, or a resource in an activated component", plan.str(slot.name)));
         }
     }
-    Ok(())
+    Ok(slot)
 }
 pub(crate) fn initial(plan: &Plan, id: u32, census: &mut crate::census::Census) -> String {
-    let slot = &plan.slots[id as usize];
     let site = format!("slot:{id}");
-    match state(plan, slot) {
+    match state(plan, id) {
         Err(why) => {
             census.refuse(site, why);
             "null".into()
         }
-        Ok(()) if delayed(plan, slot) => "null".into(),
-        Ok(()) => crate::list_maximum::admit(
+        Ok(slot) if delayed(plan, slot) => "null".into(),
+        Ok(slot) => crate::list_maximum::admit(
             plan,
             slot.ty,
             census.expression(plan, slot.init, &crate::expr::Scope::default(), &site),

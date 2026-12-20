@@ -37,7 +37,10 @@ else if(changed)routeBlur.restore=null;
     if(!enabled){row.pending=false;row.failed=false;row.failure=null;row.active=null;}
     else if(identity!==row.identity/*refresh{*/||row.force/*}else{*//*}refresh*/){
       row.pending=true;row.failed=false;row.failure=null;
-      row.active={resource:index,request:row.request(),forced:/*refresh{*/!!row.force||/*}else{*//*}refresh*/row.enabled===false};
+      /*hydrate{*/const req=row.request();
+      row.active={resource:index,request:req,forced:!!row.force||row.enabled===false};
+      keptHydrate(index,row,req);
+      /*}else{*/row.active={resource:index,request:row.request(),forced:/*refresh{*/!!row.force||/*}else{*//*}refresh*/row.enabled===false};/*}hydrate*/
       /*refresh{*/row.force=false;/*}else{*//*}refresh*/
     }
     row.identity=identity;row.enabled=enabled;

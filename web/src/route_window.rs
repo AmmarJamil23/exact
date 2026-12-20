@@ -20,18 +20,25 @@ pub(crate) fn app_id_hash(plan: &Plan, app_id: Option<&str>) -> String {
     if let Some(id) = app_id.filter(|s| !s.is_empty()) {
         hasher.update(b"app:");
         hasher.update(id.as_bytes());
-    } else {
-        hasher.update(b"routes:");
-        for r in &plan.routes {
-            hasher.update(plan.str(r.name).as_bytes());
-            hasher.update(b"\0");
-            hasher.update(plan.str(r.pattern).as_bytes());
-            hasher.update(b"\0");
-            hasher.update(r.parent.map_or(u32::MAX, |p| p.0).to_le_bytes());
-        }
+        return format!("{:x}", hasher.finalize())[..16].to_owned();
     }
-    let hex = format!("{:x}", hasher.finalize());
-    hex[..16].to_owned()
+    plan.facts
+        .view
+        .route_hash
+        .get_or_init(|| {
+            hasher.update(b"routes:");
+            for r in &plan.routes {
+                #[cfg(test)]
+                crate::census::record_visit(&plan.facts.publication_work.route_hash_rows);
+                hasher.update(plan.str(r.name).as_bytes());
+                hasher.update(b"\0");
+                hasher.update(plan.str(r.pattern).as_bytes());
+                hasher.update(b"\0");
+                hasher.update(r.parent.map_or(u32::MAX, |p| p.0).to_le_bytes());
+            }
+            format!("{:x}", hasher.finalize())[..16].to_owned()
+        })
+        .clone()
 }
 
 /// Returns `true` when any link carries a lowered `link window=` sentinel on `PropId::Target`.

@@ -840,3 +840,145 @@ fn seeded_css_slots_in_manifest_text_preserve_shared_styles() {
         plain.replace("Title", &crate::sanitize::escape(title))
     );
 }
+
+#[test]
+fn seeded_sdui_preserves_attribute_writer_text() {
+    let writer = "if(node.getAttribute(name)!==String(value))node.setAttribute(name,value);";
+    let (_dir, mut request) = crate::regressions_tests::fixture(&format!(
+        r#"routes nav:
+  home "/" render=build
+component App:
+  state label = "{writer}"
+  action clear:
+    label = ""
+  view:
+    column width=(label == "" ? 80 : 120):
+      text label
+      button "Clear" press=clear
+      remote-surface:
+        text "Slot"
+"#
+    ));
+    for development in [false, true] {
+        request.development = development;
+        let site = crate::prepare(&request).unwrap();
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        assert!(html.contains(&format!(">{writer}<")));
+        assert!(html.contains(&format!(r#""{writer}""#)));
+        assert_eq!(html.matches("node.style.setProperty(k,val)").count(), 1);
+    }
+}
+
+#[test]
+fn seeded_sdui_style_updates_cover_initial_and_continuation_scripts() {
+    let source = r#"routes nav:
+  home "/" render=build:
+    other "/other" render=request
+component App:
+  state wide = false
+  action toggle:
+    wide = !wide
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=`${top(nav).id}` navigate=follow:
+      if top(nav).name == "home":
+        column width=(wide ? 240 : 120):
+          text "Home"
+        button("Toggle", press=toggle)
+        remote-surface testId="slot":
+          text "Slot"
+        link href="/other":
+          text "Other"
+      else:
+        text "Other"
+        link href="/":
+          text "Home"
+"#;
+    fn check_script(script: &str) -> bool {
+        for guard in [
+            "if(fresh||node.getAttribute(name)",
+            "if(node.getAttribute(name)",
+        ] {
+            for (offset, _) in script.match_indices(guard) {
+                assert!(script[..offset].ends_with("}else "), "unguarded {guard}");
+            }
+        }
+        script.contains("node.style.setProperty(k,val)")
+    }
+    for render in ["request", "build"] {
+        let (_dir, mut req) = crate::regressions_tests::fixture(
+            &source.replace("render=request", &format!("render={render}")),
+        );
+        req.development = false;
+        let site = crate::prepare(&req).unwrap();
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        assert!(check_script(html), "{render} initial activation");
+        let mut continuation = false;
+        for (path, bytes) in &site.files {
+            if path.starts_with("regions/") && path.ends_with(".js") {
+                continuation |= check_script(std::str::from_utf8(bytes).unwrap());
+            }
+        }
+        if render == "request" {
+            assert!(continuation, "missing continuation writer");
+        }
+    }
+}
+
+#[test]
+fn seeded_kept_resource_preserves_initializer_and_timer_text() {
+    let request = "row.active={resource:index,request:row.request(),forced:!!row.force||row.enabled===false};";
+    let reply = "if(success)row.value=answer.value;";
+    let pointer = format!("/{reply}");
+    let (_dir, mut build) = crate::regressions_tests::fixture(&format!(
+        r#"routes nav:
+  home "/" render=build
+  catalog "/catalog" render=build
+source fetchCart() as shape string:
+  url "https://shop.example/cart"
+  pointer "{pointer}"
+component App:
+  state note = "{request}"
+  resource cart = fetchCart() as shape string else empty() keep
+  action show:
+    note = "{reply}"
+  task reveal when true:
+    after(40, show)
+  action clear:
+    note = ""
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    column navigationKey=`${{top(nav).id}}` navigate=follow:
+      text `${{note}} ${{top(nav).name}}`
+      text cart
+      link href="/catalog":
+        text "Catalog"
+      button "Clear" press=clear
+"#
+    ));
+    std::fs::write(
+        build.app.join("app.json"),
+        r#"{"app":{"id":"test.shop","name":"Shop"},"grants":["net.fetch https://shop.example"]}"#,
+    )
+    .unwrap();
+    for development in [false, true] {
+        build.development = development;
+        let site = crate::prepare(&build).unwrap();
+        let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+        for text in [request, reply, &pointer] {
+            assert!(html.contains(&crate::resource::quote(text)), "{text}");
+        }
+        for hook in [
+            "keptHydrate(index,row,req);",
+            "keptPersist(row.family??entry.resource,entry.request,reply);",
+        ] {
+            assert_eq!(
+                html.matches(hook).count(),
+                usize::from(!development),
+                "{hook}"
+            );
+        }
+    }
+}

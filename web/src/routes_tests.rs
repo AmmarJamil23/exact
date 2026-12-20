@@ -138,7 +138,7 @@ fn routed_helpers_hold_their_raw_and_brotli_ceilings() {
         ("navigate_input", navigate_script),
         (
             "navigate_attachment",
-            crate::active::events::runtime(&navigate, false),
+            crate::active::events::runtime_for_plan(&navigate, navigate.multiple_handlers(), false),
         ),
         ("routed_href", include_str!("route-href.js").into()),
         (
@@ -244,11 +244,12 @@ fn seeded_fragment_href_hook_refuses_missing_and_duplicate_names() {
 }
 
 #[test]
-fn seeded_route_frame_requires_one_node() {
-    let source = "key:'n7'+k,attrs:{";
-    assert!(route_frame(source.into(), 7).is_ok());
-    assert!(route_frame(String::new(), 7).is_err());
-    assert!(route_frame(source.repeat(2), 7).is_err());
+fn visit_mount_emits_one_route_frame() {
+    let source = include_str!("../tests/routes/history.contract");
+    let (_temp, request) = crate::regressions_tests::fixture(source);
+    let site = crate::prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    assert_eq!(html.matches("'data-route-frame':k").count(), 1);
 }
 
 #[test]
@@ -551,3 +552,6 @@ fn route_ancestor_and_modal_arrival_guards_are_present_in_templates() {
 fn seeded_workspace_tables_agree_on_canonical_paths() {
     codec::tests::check_workspace_tables(false);
 }
+
+#[path = "publication_work_tests.rs"]
+mod publication_work;

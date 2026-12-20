@@ -141,7 +141,7 @@ impl ColdControls {
         } else {
             "'click'"
         };
-        let mut callback = if crate::active::events::multiple(plan) {
+        let mut callback = if plan.multiple_handlers() {
             format!("row.events?row.events.find(h=>h.event[0]==={event})?.press:!row.event||row.event[0]==={event}?row.press:null")
         } else if plan
             .handlers

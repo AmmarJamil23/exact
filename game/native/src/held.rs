@@ -304,7 +304,6 @@ pub(crate) fn run_on_by<G: Game>(
         .map(read_script)
         .transpose()?
         .unwrap_or_default();
-    let mut lines = lines.into_iter().peekable();
     #[cfg(debug_assertions)]
     if !command.capture_at.is_empty() && options.start.keeps_saves() {
         return Err("a persistent game can start each shot from a different save; fix: omit --grouped or use an inspect example without a store".into());
@@ -359,6 +358,16 @@ pub(crate) fn run_on_by<G: Game>(
     }
     let now = |world: &World| world.sim().tick().0;
     let (start, end) = (now(&world), now(&world) + command.ticks);
+    // Refuse an event after the latest shot before any shot is written.
+    #[cfg(debug_assertions)]
+    if let Some((at, _)) = lines.iter().find(|(at, _)| *at > end) {
+        if !command.capture_at.is_empty() {
+            return Err(format!(
+                "script tick {at} is past the latest shot at {end}; fix: move the latest shot to the last script event or remove the later events"
+            ));
+        }
+    }
+    let mut lines = lines.into_iter().peekable();
     if let Some((at, _)) = lines.next_if(|(at, _)| *at < start) {
         return Err(format!(
             "script tick {at} has run; fix: start the script at tick {start}"
@@ -405,7 +414,7 @@ pub(crate) fn run_on_by<G: Game>(
         }
         Err("the frame was not shown in a held run (one cause is a locked screen, which no public interface reports); fix: run it again in the console session, unlocked".to_string())
     };
-    let mut capture = |end: u64, frames: &mut Vec<_>| -> Result<Drawn, String> {
+    let mut capture = |stop: u64, frames: &mut Vec<_>| -> Result<Drawn, String> {
         loop {
             while let Some((at, line)) = lines.next_if(|(at, _)| *at == now(&world)) {
                 match line {
@@ -425,8 +434,8 @@ pub(crate) fn run_on_by<G: Game>(
                 }
             }
             let at = now(&world);
-            let next = lines.peek().map_or(end, |(at, _)| (*at).min(end));
-            if at >= end {
+            let next = lines.peek().map_or(stop, |(at, _)| (*at).min(stop));
+            if at >= stop {
                 break;
             }
             // A consumer is served each tick, as a live loop serves it each turn.
@@ -436,19 +445,14 @@ pub(crate) fn run_on_by<G: Game>(
             if now(&world) == at && !world.is(Seed::PausedEndsQuietly) {
                 let args = data::encode(options.start.args());
                 let args: String = args.iter().map(|b| format!("{b:02x}")).collect();
-                return Err(format!("the world is paused at tick {at}, so the {} ticks asked for cannot run; fix: resume it in the script with a line `{at} args <hex>` whose arguments clear the game's pause (the run started with `{args}`)", end - at));
+                return Err(format!("the world is paused at tick {at}, so the {} ticks asked for cannot run; fix: resume it in the script with a line `{at} args <hex>` whose arguments clear the game's pause (the run started with `{args}`)", stop - at));
             }
             if now(&world) == at {
                 break;
             }
         }
-        if let Some((at, _)) = lines.next() {
-            #[cfg(debug_assertions)]
-            if !command.capture_at.is_empty() {
-                return Err(format!(
-                    "script tick {at} is past the earliest shot at {end}; fix: move the earliest shot to the last script event or give later shots their own script"
-                ));
-            }
+        // An earlier shot leaves the remaining events for the shots after it.
+        if let Some((at, _)) = lines.next_if(|_| stop == end) {
             return Err(format!(
                 "script tick {at} is past the run's end at {end}; fix: raise --ticks"
             ));
@@ -470,7 +474,7 @@ pub(crate) fn run_on_by<G: Game>(
         if tick == command.ticks {
             break;
         }
-        // Each stop is a run end for the script, including its refusal of later input.
+        // Each stop draws as a run's end does, after the script's events through its tick.
         let drawn = capture(start + tick, &mut frames)?;
         let suffix = |path: &Path| path.with_added_extension(tick.to_string());
         write_capture(
