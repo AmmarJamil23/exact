@@ -17,7 +17,7 @@ const index = (p, id) => p.evaluate(`${node(id)}.getAttribute('tabindex')`);
 const selectionWithin = (p,id) => p.evaluate(`Array.from(${node(id)}.closest('[role=tablist]').querySelectorAll('[role=tab]'),
   tab=>[tab.dataset.testid,tab.getAttribute('aria-selected')])`);
 const selected = p => p.evaluate("document.querySelector('[role=tab][aria-selected=true]')?.dataset.testid");
-const codes = {Tab:9, Enter:13, ArrowLeft:37, ArrowUp:38, ArrowRight:39, ArrowDown:40, Home:36, End:35, KeyA:65};
+const codes = {Tab:9, Enter:13, ArrowLeft:37, ArrowUp:38, ArrowRight:39, ArrowDown:40, Home:36, End:35, Delete:46, KeyA:65};
 
 async function key(p, name, expected, modifiers = 0) {
   for (const type of ['keyDown', 'keyUp']) {
@@ -43,6 +43,13 @@ async function stop(p, role, expected) {
     .filter(n=>n.tabIndex===0).map(n=>n.dataset.testid)`), [expected], role+' entry');
 }
 
+const cutMiddle = action => async p => {
+  await focus(p,'Bold');
+  await key(p,'ArrowRight','Italic');
+  await key(p,action,'Underline');
+  await stop(p,'toolbar','Underline');
+};
+
 const recovery = {
   async 'toolbar loses its last button'(p) {
     await focus(p,'before');
@@ -53,12 +60,8 @@ const recovery = {
     await key(p,'Tab','one');
     await key(p,'Tab','Underline',8);
   },
-  async 'toolbar loses its middle button'(p) {
-    await focus(p,'Bold');
-    await key(p,'ArrowRight','Italic');
-    await key(p,'Enter','Underline');
-    await stop(p,'toolbar','Underline');
-  },
+  'toolbar loses its middle button': cutMiddle('Enter'),
+  'toolbar loses its focused button and its predecessor': cutMiddle('Delete'),
   async 'tab removed then neighbour disabled'(p) {
     await focus(p,'one');
     await key(p,'ArrowRight','two');

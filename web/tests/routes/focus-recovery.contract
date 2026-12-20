@@ -5,6 +5,8 @@ component App:
   state blocked = false
   state choice = "red"
   action move(key: string):
+    if key == "Delete":
+      tools = tools.filter((_, i) => i > active)
     if key == "End" || key == "ArrowRight":
       preventDefault()
       let next = key == "End" ? tools.length - 1 : min(active + 1, tools.length - 1)
