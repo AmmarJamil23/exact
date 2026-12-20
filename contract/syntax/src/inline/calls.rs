@@ -966,12 +966,16 @@ pub fn shown(name: &str) -> &str {
 
 #[test]
 fn expand_a_full_chain_on_a_small_stack() {
-    for guard in [
-        "",
-        "if true\n      ",
-        "match \"go\"\n      case _\n        ",
+    let nested = (1..=32)
+        .map(|i| format!("match \"go\"\n{0}  case _\n{0}    ", " ".repeat(4 * i)))
+        .collect::<String>();
+    for (guard, cost, stack_kib) in [
+        ("", 1, 1664),
+        ("if true\n      ", 2, 1664),
+        ("match \"go\"\n      case _\n        ", 2, 1664),
+        (nested.as_str(), 33, 1728),
     ] {
-        let count = if guard.is_empty() { LIMIT } else { LIMIT / 2 };
+        let count = LIMIT / cost;
         let mut src = String::from("component App\n  state n = 0\n");
         for i in 1..count {
             src += &format!("  action a{i}\n    {guard}a{}()\n", i + 1);
@@ -979,19 +983,19 @@ fn expand_a_full_chain_on_a_small_stack() {
         src += &format!("  action a{count}\n    {guard}n = 1\n  view\n    text n.toString()\n");
         let file = crate::parse(&src).unwrap();
         std::thread::Builder::new()
-            .stack_size(1664 << 10)
+            .stack_size(stack_kib << 10)
             .spawn(move || {
                 let actions = &file.components[0].actions;
                 let records = super::record_constructors(&file);
                 let mut cx = Cx::checked(actions, true, &file, &records).unwrap();
                 let (_, body) = cx.expand().next().unwrap();
-                assert_eq!(size(&body), LIMIT);
+                assert_eq!(size(&body), count * cost);
                 let mut owner = actions[0].clone();
                 owner.body = body;
                 let owners = std::slice::from_ref(&owner);
                 let mut lifted = Cx::checked(owners, false, &file, &records).unwrap();
                 let copy = lifted.body(Some(&owner), &owner.name, &[], owner.span);
-                assert_eq!(size(&copy), LIMIT);
+                assert_eq!(size(&copy), count * cost);
             })
             .unwrap()
             .join()

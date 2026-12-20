@@ -600,7 +600,12 @@ pub(super) fn subst_stmts<T: SubstitutionValue>(
                 outcome,
                 arms,
                 span,
-            } => subst_arms(subject, outcome.as_deref(), arms, *span, s, names),
+            } => Stmt::MatchArms {
+                arms: subst_arms(arms, s, names),
+                subject: subst_expr(subject, s),
+                outcome: outcome.as_deref().map(|o| subst_outcome_subject(o, s)),
+                span: *span,
+            },
             _ => subst_local(st, &stmts[i + 1..], s, names),
         });
     }
@@ -649,13 +654,10 @@ fn subst_body<T: SubstitutionValue>(
 
 // Keep iterator frames out of nested match arms.
 fn subst_arms<T: SubstitutionValue>(
-    subject: &Expr,
-    outcome: Option<&OutcomeSubject>,
     arms: &[StmtMatchArm],
-    span: crate::Span,
     s: &mut Subst<'_, T>,
     names: &BTreeMap<String, String>,
-) -> Stmt {
+) -> Vec<StmtMatchArm> {
     let mut lifted = Vec::with_capacity(arms.len());
     for arm in arms {
         let depth = s.binders.len();
@@ -671,12 +673,7 @@ fn subst_arms<T: SubstitutionValue>(
             span: arm.span,
         });
     }
-    Stmt::MatchArms {
-        subject: subst_expr(subject, s),
-        outcome: outcome.map(|o| subst_outcome_subject(o, s)),
-        arms: lifted,
-        span,
-    }
+    lifted
 }
 
 // Keep the temporary expressions for other statements off the recursive call path.
