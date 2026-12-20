@@ -137,7 +137,7 @@ async function readBytes(response, limit, message, controller, quiet) {
   };
   const flush = () => {
     clearTimeout(timer); timer = null;
-    if (!size) return pending;
+    if (!size) return;
     const data = new Uint8Array(size);
     let at = 0;
     for (const p of parts) { data.set(p, at); at += p.length; }
@@ -145,7 +145,6 @@ async function readBytes(response, limit, message, controller, quiet) {
     parts = []; size = 0;
     pending = Promise.resolve(message(m));
     pending.catch(() => {}); // The read loop observes a delivery failure.
-    return pending;
   };
   try {
     for (;;) {
@@ -169,11 +168,11 @@ async function readBytes(response, limit, message, controller, quiet) {
       timer ??= setTimeout(flush, 0);
     }
   } catch (error) {
-    // What it had accepted is delivered before the timeout ends it.
-    if (quiet?.passed) flush();
     clearTimeout(timer);
     await reader.cancel().catch(() => {});
     if (controller.signal.aborted) return failed(4, 'request aborted');
+    // Only caller cancellation discards bytes accepted before the failed read.
+    flush(); await wait();
     return failed(1, String(error?.message ?? error));
   } finally {
     controller.signal.removeEventListener('abort', abort);

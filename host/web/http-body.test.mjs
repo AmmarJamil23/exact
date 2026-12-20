@@ -475,13 +475,13 @@ test('a TypeScript stream reads a body that is not events as joined bytes, then 
   assert.deepEqual([whole, answer.status, [...answer.body]], [[], 200, [9]]);
 });
 
-test('four MiB through a slow byte drain stays bounded and in order', async () => {
-  for (const bound of [1048576, 32768]) {
+test('a slow byte drain preserves all four MiB before EOF or a network error', async () => {
+  for (const [bound, reset] of [[1048576, false], [32768, false], [32768, true]]) {
     const expected = Uint8Array.from({ length: 4 << 20 }, (_, i) => i % 251), got = [];
     let at = 0, waiting = 0, peak = 0, pulls = 0;
     const body = new ReadableStream({ pull(c) {
       pulls++;
-      if (at === expected.length) return c.close();
+      if (at === expected.length) return reset ? c.error(Error('connection reset')) : c.close();
       // Include a read larger than the bound, which only browsers can return.
       const end = Math.min(at + 1500000, expected.length);
       c.enqueue(expected.subarray(at, end)); at = end;
@@ -498,12 +498,12 @@ test('four MiB through a slow byte drain stays bounded and in order', async () =
         got.push(new Uint8Array(m.data)); waiting -= m.data.byteLength;
       },
     });
-    const actual = new Uint8Array(got.reduce((n, p) => n + p.length, 0));
-    let offset = 0;
-    for (const p of got) { actual.set(p, offset); offset += p.length; }
-    assert.deepEqual(actual, expected);
+    const actual = Buffer.concat(got);
+    assert.equal(actual.length, expected.length);
+    assert.deepEqual(actual, Buffer.from(expected));
     assert.ok(peak <= bound);
     assert.equal(end.kind, 1);
+    assert.equal(new TextDecoder().decode(end.body), reset ? 'connection reset' : 'the byte stream ended');
   }
 });
 
