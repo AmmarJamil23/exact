@@ -149,9 +149,15 @@ impl Path2d {
 
     /// `new Path2D(d)`: SVG path data, up to its first error.
     pub fn new_with_path_string(d: &str) -> Path2d {
-        let p = Path2d::new();
-        svg(d, &mut p.d());
-        p
+        let mut data = PathData::default();
+        let hint = (d.trim_ascii().len() / 8).min(64);
+        if hint > 0 {
+            data.segs.reserve(hint);
+        }
+        svg(d, &mut data);
+        Path2d {
+            data: Mutex::new(data),
+        }
     }
 
     #[cfg(test)]
@@ -179,6 +185,24 @@ impl Path2d {
         if !m.operands().iter().all(|v| v.is_finite()) {
             return throw("TypeError", "The matrix has non-finite entries.");
         }
+        let is_id = *m == Matrix::IDENTITY;
+        let push_seg = |d: &mut PathData, s: PathSeg| {
+            let t = if is_id {
+                transform_identity(s)
+            } else {
+                transform(s, *m)
+            };
+            match t {
+                PathSeg::Move(x, y) => d.move_to(x, y),
+                PathSeg::Close => d.close(),
+                PathSeg::Line(x, y)
+                | PathSeg::Quad(_, _, x, y)
+                | PathSeg::Cubic(_, _, _, _, x, y) => {
+                    d.segs.push(t);
+                    d.last((x, y))
+                }
+            }
+        };
         let apply = |d: &mut PathData, src_segs: &[PathSeg], mut added: Outline| {
             // An empty path takes the added one's points through the matrix,
             // in single precision as the browser maps them.
@@ -189,27 +213,25 @@ impl Path2d {
             };
             d.segs.reserve(src_segs.len());
             for &s in src_segs {
-                let t = transform(s, *m);
-                match t {
-                    PathSeg::Move(x, y) => d.move_to(x, y),
-                    PathSeg::Close => d.close(),
-                    PathSeg::Line(x, y) => {
-                        d.segs.push(t);
-                        d.last((x, y))
-                    }
-                    PathSeg::Quad(_, _, x, y) | PathSeg::Cubic(_, _, _, _, x, y) => {
-                        d.segs.push(t);
-                        d.last((x, y))
-                    }
-                }
+                push_seg(d, s);
             }
             d.outline = outline;
         };
         if std::ptr::eq(self, path) {
             let mut d = self.d();
-            let segs = d.segs.clone();
-            let added = d.outline;
-            apply(&mut d, &segs, added);
+            let mut added = d.outline;
+            added.through(*m);
+            let outline = match d.outline {
+                Outline::Empty => added,
+                _ => Outline::Other,
+            };
+            let n = d.segs.len();
+            d.segs.reserve(n);
+            for i in 0..n {
+                let s = d.segs[i];
+                push_seg(&mut d, s);
+            }
+            d.outline = outline;
         } else if (self as *const Path2d as usize) < (path as *const Path2d as usize) {
             let mut d = self.d();
             let src = path.d();
@@ -262,6 +284,7 @@ impl Path2d {
         }
         let mut d = self.d();
         let before = d.outline;
+        d.segs.reserve(6);
         d.move_to(x, y);
         d.line_to(x + w, y);
         d.line_to(x + w, y + h);
@@ -299,6 +322,7 @@ impl Path2d {
         }
         let (start, segs) = geom::round_rect_stack(x, y, w, h, radii);
         let mut d = self.d();
+        d.segs.reserve(11);
         d.move_to(start.0, start.1);
         d.segments(&segs);
         d.close();
@@ -381,6 +405,20 @@ impl Path2d {
     }
 }
 
+#[inline]
+fn transform_identity(s: PathSeg) -> PathSeg {
+    match s {
+        PathSeg::Move(x, y) => PathSeg::Move(x + 0.0, y + 0.0),
+        PathSeg::Line(x, y) => PathSeg::Line(x + 0.0, y + 0.0),
+        PathSeg::Quad(cx, cy, x, y) => PathSeg::Quad(cx + 0.0, cy + 0.0, x + 0.0, y + 0.0),
+        PathSeg::Cubic(a, b, c, d, x, y) => {
+            PathSeg::Cubic(a + 0.0, b + 0.0, c + 0.0, d + 0.0, x + 0.0, y + 0.0)
+        }
+        PathSeg::Close => PathSeg::Close,
+    }
+}
+
+#[inline]
 fn transform(s: PathSeg, m: Matrix) -> PathSeg {
     let p = |x, y| m.apply(x, y);
     match s {
@@ -411,9 +449,15 @@ impl Context2d {
             return;
         }
         let m = g.state.transform;
+        let is_id = m == Matrix::IDENTITY;
         let data = path.d();
         for &s in &data.segs {
-            match transform(s, m) {
+            let seg = if is_id {
+                transform_identity(s)
+            } else {
+                transform(s, m)
+            };
+            match seg {
                 PathSeg::Move(x, y) => g.op(Op::PathMoveTo, &[x, y]),
                 PathSeg::Line(x, y) => g.op(Op::PathLineTo, &[x, y]),
                 PathSeg::Quad(a, b, x, y) => g.op(Op::PathQuadTo, &[a, b, x, y]),
@@ -474,39 +518,61 @@ impl Scan<'_> {
     }
 
     fn number(&mut self) -> Option<f64> {
+        const POW10: [f64; 16] = [
+            1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+        ];
         self.skip(true);
         let start = self.at;
         let mut i = self.at;
         let s = self.s;
+        let neg = s.get(i) == Some(&b'-');
         if matches!(s.get(i), Some(b'+' | b'-')) {
             i += 1;
         }
-        let digits = |i: &mut usize| {
+        let mut mantissa = 0u64;
+        let mut digits = |i: &mut usize, acc: bool| {
             let from = *i;
-            while s.get(*i).is_some_and(u8::is_ascii_digit) {
+            while *i < s.len() && s[*i].is_ascii_digit() {
+                if acc {
+                    mantissa = mantissa
+                        .wrapping_mul(10)
+                        .wrapping_add((s[*i] - b'0') as u64);
+                }
                 *i += 1;
             }
-            *i > from
+            *i - from
         };
-        let int = digits(&mut i);
-        let mut frac = false;
-        if s.get(i) == Some(&b'.') {
+        let int = digits(&mut i, true);
+        let frac = if s.get(i) == Some(&b'.') {
             i += 1;
-            frac = digits(&mut i);
-        }
-        if !int && !frac {
+            digits(&mut i, true)
+        } else {
+            0
+        };
+        if int + frac == 0 {
             return None;
         }
+        let mut has_exp = false;
         if matches!(s.get(i), Some(b'e' | b'E')) {
             let mut j = i + 1;
             if matches!(s.get(j), Some(b'+' | b'-')) {
                 j += 1;
             }
-            if digits(&mut j) {
+            if digits(&mut j, false) > 0 {
                 i = j;
+                has_exp = true;
             }
         }
-        let v = exact_num::parse_f64(std::str::from_utf8(&s[start..i]).ok()?).ok()?;
+        let v = if !has_exp && int + frac <= 15 {
+            let f = mantissa as f64 / POW10[frac];
+            if neg {
+                -f
+            } else {
+                f
+            }
+        } else {
+            exact_num::parse_f64(std::str::from_utf8(&s[start..i]).ok()?).ok()?
+        };
         self.at = i;
         v.is_finite().then_some(v)
     }
@@ -565,7 +631,11 @@ fn svg_arc(
         return true;
     }
     let phi = phi_deg.to_radians();
-    let (sin, cos) = phi.sin_cos();
+    let (sin, cos) = if phi == 0.0 {
+        (0.0, 1.0)
+    } else {
+        phi.sin_cos()
+    };
     let (hx, hy) = (p0.0 / 2.0 - p.0 / 2.0, p0.1 / 2.0 - p.1 / 2.0);
     let x1 = cos * hx + sin * hy;
     let y1 = -sin * hx + cos * hy;

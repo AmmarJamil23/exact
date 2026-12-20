@@ -33,7 +33,7 @@ import UIKit
 
 // Simulator acceptance calls the handlers below URL delivery and touch dispatch.
 extension FrameObserver {
-  func navigationWalk(_ controller: ScreenController) -> Bool {
+  @MainActor func navigationWalk(_ controller: ScreenController) -> Bool {
     guard let file = argument("--navigation-walk"), let name = argument("--tree"),
       let h = controller.sessions.first
     else { return false }
@@ -42,7 +42,9 @@ extension FrameObserver {
       guard let steps = try JSONSerialization.jsonObject(with: bytes) as? [[String: String]] else {
         throw NSError(domain: "navigation walk needs steps with string values", code: 1)
       }
-      guard let window = h.window else { return true }
+      // A full-screen presentation can detach its presenter from the window.
+      guard let window = h.window ?? h.modals.presentedWindow
+      else { return true }
       #if REPORTS
         if walk.isEmpty, steps.contains(where: { $0["rotate"] != nil }),
           h.viewport.width > h.viewport.height
@@ -268,6 +270,9 @@ extension FrameObserver {
         {
           reading["sheetContentFrame"] = rect(
             page.convert(page.safeAreaLayoutGuide.layoutFrame, to: window))
+          if let port = stack.topViewController?.contentScrollView(for: .top) {
+            reading["sheetScrollFrame"] = rect(port.convert(port.bounds, to: window))
+          }
         }
       }
       reading["url"] = h.session.map { session in stringBytes { exact_session_url(session, $0) } }

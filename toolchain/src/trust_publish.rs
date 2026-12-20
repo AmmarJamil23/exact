@@ -279,13 +279,13 @@ fn format_root_payload(
 }
 
 fn trust_state_for_root(
-    root: &exact_trust::RootMetadata,
+    root: exact_trust::RootMetadata,
     root_bytes: &[u8],
     time_floor: u64,
 ) -> TrustState {
     TrustState {
-        domain: root.domain.clone(),
-        channel: root.channel.clone(),
+        domain: root.domain,
+        channel: root.channel,
         root_version: root.version,
         root_bytes: root_bytes.to_vec(),
         timestamp_seq_floor: 0,
@@ -431,7 +431,8 @@ pub fn rotate_root(
     combined.extend_from_slice(old_root_signers);
     combined.extend_from_slice(new_root_signers);
     let next_envelope = sign_envelope(&payload, &combined)?;
-    let prior_state = trust_state_for_root(&prev, prev_root_bytes, prev.issued_at.min(issued_at));
+    let time_floor = prev.issued_at.min(issued_at);
+    let prior_state = trust_state_for_root(prev, prev_root_bytes, time_floor);
     verify_root_chain(
         &prior_state,
         Some(issued_at),
@@ -541,7 +542,8 @@ pub fn sign_targets_and_timestamp_with_options(
         }
         FreshnessPolicy::SignedHead { .. } => None,
     };
-    let state = trust_state_for_root(&root, root_bytes, root.issued_at.min(now));
+    let time_floor = root.issued_at.min(now);
+    let state = trust_state_for_root(root, root_bytes, time_floor);
     let vr = verify_root_chain(
         &state,
         Some(now),

@@ -181,10 +181,11 @@ pub(crate) fn with_text_styles(
     launch::launch_identity(root, checked.file, &mut out);
     // @ref LLP 1240.002 D4 — gating a `keep` resource on `!pending(r)` / `r is Ok` hides commit 0.
     launch::keep_gated_by_pending(root, &mut out);
-    width::width_padding(&root.view, &checked.file.styles, &mut out);
+    let styles = width::StyleIndex::new(&checked.file.styles);
+    width::width_padding(&root.view, &styles, &mut out);
     scroll_bound::scroll_grows(&root.view, &checked.file.styles, &mut out);
     container::flex_on_block(&root.view, &checked.file.styles, &mut out);
-    width::text_px_width(&root.view, &checked.file.styles, lowered, &mut out);
+    width::text_px_width(&root.view, &styles, lowered, &mut out);
     svg::use_foreign_object(&root.view, &mut out);
     out.extend(
         contract_analyze::warnings(checked)

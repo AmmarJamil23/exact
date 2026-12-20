@@ -107,15 +107,6 @@ enum Admission {
 type WheelRun = ();
 type Motion = (Observation, WheelRun);
 
-#[cfg(all(exact_native, exact_host_appkit))]
-fn swipe_end(event: &Event) -> bool {
-    use exact_scene::wheel_payload::HistorySwipePayload;
-    let Event::Shown { input, .. } = event else {
-        return false;
-    };
-    matches!(&**input, Event::Native { kind: NativeEvent::HistorySwipe, value, .. }
-        if HistorySwipePayload::parse(value).is_some_and(|p| matches!(p.phase, "ended" | "cancelled")))
-}
 impl<C> Call<C> {
     fn scroll(&self) -> Option<&Observation> {
         let (Self::Post(Event::Observed { record, .. }, _)
@@ -481,7 +472,7 @@ impl<C> Mailbox<C> {
         #[cfg(test)]
         tests::after_drain(&mut s);
         mem::swap(target, &mut s.published);
-        if s.pending_revision && !matches!(target.revision, Ok(None)) && s.can_take_revision() {
+        if s.pending_revision && !matches!(target.revision, Ok(None)) {
             self.shared.signal(s);
         }
     }
@@ -499,7 +490,7 @@ impl<C> Mailbox<C> {
     pub fn take_revision(&self) -> Result<Option<Revision>, String> {
         let mut s = self.shared.state.lock().unwrap();
         let revision = mem::replace(&mut s.published.revision, Ok(None));
-        if s.pending_revision && !matches!(revision, Ok(None)) && s.can_take_revision() {
+        if s.pending_revision && !matches!(revision, Ok(None)) {
             self.shared.signal(s);
         }
         revision
@@ -638,7 +629,6 @@ where
                         publish(&thread, e, notes, motion, read_url, &wake, &output)
                     };
                     let mut held = publish(&mut e, &mut completed, None, true);
-                    #[cfg(exact_host_appkit)]
                     let mut active_scroll: Option<Motion> = None;
                     loop {
                         let mut s = held.take().unwrap_or_else(|| thread.state.lock().unwrap());
@@ -678,9 +668,8 @@ where
                                 (r, run)
                             });
                         }
-                        #[cfg(not(exact_host_appkit))]
-                        let mut active_scroll: Option<Motion> = None;
-                        let is_ack = matches!(call, Call::Acknowledge(_) | Call::Refuse(_));
+                        // Even a refused resize can drain a navigation.
+                        let read_url = !matches!(call, Call::Acknowledge(_) | Call::Refuse(_));
                         let verdict = match call {
                             Call::Post(event, arrival) | Call::ReservedEnd(event, arrival) => {
                                 let posted = e.post_worker(event, arrival);
@@ -734,7 +723,6 @@ where
                                 continue;
                             }
                         };
-                        let read_url = !is_ack && matches!(verdict, Verdict::Accepted);
                         completed.push(Notification::Verdict { sequence, verdict });
                         held = publish(&mut e, &mut completed, active_scroll.as_mut(), read_url);
                         #[cfg(exact_host_appkit)]
@@ -807,40 +795,44 @@ where
         {
             return Err(Verdict::Dropped);
         }
-        let replaced = call.replacement(&admission, &mut s.queue);
-        if !synchronous && replaced.is_none() && s.full(reserve) {
+        let replace = call.replacement(&admission, &mut s.queue);
+        if !synchronous && replace.is_none() && s.full(reserve) {
             // An accepted swipe owes one terminal even when scroll completions
             // fill their reserve. Both remain bounded and keep their FIFO order.
-            call = match call {
+            let end = match &call {
                 #[cfg(all(exact_native, exact_host_appkit))]
-                Call::Post(event, arrival)
-                    if reserve && s.reserved_swipes < s.capacity && swipe_end(&event) =>
-                {
-                    Call::ReservedEnd(event, arrival)
-                }
-                Call::Post(event @ Event::Observed { record, .. }, arrival)
-                    if reserve
-                        && s.reserved_ends < s.capacity
-                        && record.kind == Observed::Scroll as u32
-                        && record.phase == Phase::Completed as u32 =>
-                {
-                    Call::ReservedEnd(event, arrival)
+                Call::Post(Event::Shown { input, .. }, _) => {
+                    use exact_scene::wheel_payload::HistorySwipePayload;
+                    use NativeEvent::HistorySwipe;
+                    s.reserved_swipes < s.capacity
+                        && matches!(&**input, Event::Native { kind: HistorySwipe, value, .. }
+                            if HistorySwipePayload::parse(value)
+                                .is_some_and(|p| matches!(p.phase, "ended" | "cancelled")))
                 }
                 _ => {
-                    s.waiting_to_deliver |= admission == Admission::ReserveOrWake && s.capacity > 1;
-                    return Err(Verdict::QueueFull);
+                    s.reserved_ends < s.capacity
+                        && call
+                            .scroll()
+                            .is_some_and(|r| r.phase == Phase::Completed as u32)
                 }
             };
+            if !reserve || !end {
+                s.waiting_to_deliver |= admission == Admission::ReserveOrWake && s.capacity > 1;
+                return Err(Verdict::QueueFull);
+            }
+            if let Call::Post(event, arrival) = call {
+                call = Call::ReservedEnd(event, arrival);
+            }
         }
         if let Call::Post(_, arrival) | Call::ReservedEnd(_, arrival) = &mut call {
             if let Some(sample) = &self.sample {
                 *arrival = Some(Arrival::try_from(sample()).map_err(|_| Verdict::AppRefused)?);
             }
         }
-        if let Some(index) = replaced {
+        if let Some(i) = replace {
             // Only replace after validating the clock. The queued call already has a wake.
-            let (seq, slot) = &mut s.queue[index];
-            *slot = call;
+            let (seq, tail) = &mut s.queue[i];
+            *tail = call;
             return Ok((*seq, true));
         }
         #[cfg(test)]
@@ -1060,25 +1052,22 @@ fn publish<'a, E: Engine>(
     shared: &'a Shared<E::Capability>,
     e: &mut E,
     notifications: &mut Vec<Notification>,
-    motion: Option<&mut Motion>,
+    _motion: Option<&mut Motion>,
     read_url: bool,
     wake: &impl Fn(),
     output: &impl Fn(&mut E) -> bool,
 ) -> Option<Guard<'a, E::Capability>> {
     // Queued calls coalesce before a take; an unread handover keeps its slot and
     // marks pending_revision so draining the occupied slot wakes a deferred take.
-    let (take, need_url) = {
+    let take = {
         let mut s = shared.state.lock().unwrap();
         // A continuous stream of samples can keep the queue nonempty.
         // Only the call that finished belongs to this frame.
         #[cfg(exact_host_appkit)]
         let continuous =
-            !s.queue.is_empty() && motion.is_some_and(|m| Call::motion_tail(&mut s.queue, m));
+            !s.queue.is_empty() && _motion.is_some_and(|m| Call::motion_tail(&mut s.queue, m));
         #[cfg(not(exact_host_appkit))]
-        let continuous = {
-            let _ = motion;
-            false
-        };
+        let continuous = false;
         let through = match (s.queue.is_empty(), continuous) {
             (true, _) => Some(s.next),
             (false, true) => s.active,
@@ -1091,13 +1080,13 @@ fn publish<'a, E: Engine>(
         if take.is_some() {
             s.activity = Activity::Taking;
         }
-        (take, read_url || s.url.is_none())
+        take
     };
     let revision = take.map_or(Ok(None), |_| e.take_revision());
     let work = e.take_work();
     let cancelled = e.take_cancelled();
     let host_output = output(e);
-    let url = need_url.then(|| e.url());
+    let url = read_url.then(|| e.url());
     let mut s = shared.state.lock().unwrap();
     let actionable = notifications.iter().any(|note| {
         use Verdict::{Accepted, Dropped, Idle, Queued};
@@ -1120,13 +1109,7 @@ fn publish<'a, E: Engine>(
         || !cancelled.is_empty()
         || actionable
         || host_output;
-    let old_url = url.and_then(|u| {
-        if s.url.as_deref() == Some(u.as_str()) {
-            Some(u)
-        } else {
-            s.url.replace(u)
-        }
-    });
+    let old_url = url.and_then(|u| s.url.replace(u));
     if !matches!(revision, Ok(None)) {
         s.published.revision = revision;
         s.published.revision_through = take.expect("only a take publishes a revision");
@@ -1143,14 +1126,15 @@ fn publish<'a, E: Engine>(
     #[cfg(test)]
     let notify = notify || (available && s.seed == tests::Seed::PerItem);
     s.notified |= available;
-    if notify {
-        drop(s);
-        drop(old_url);
-        wake();
-        None
-    } else {
-        Some(s)
+    if !notify && old_url.is_none() {
+        return Some(s);
     }
+    drop(s);
+    drop(old_url);
+    if notify {
+        wake();
+    }
+    None
 }
 #[cfg(test)]
 mod tests;

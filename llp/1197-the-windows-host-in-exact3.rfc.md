@@ -59,7 +59,7 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
 - **Active cell.** Allow the four-argument element form of
   `scrollIntoView` on the shared display. Reveal the mounted element
   vertically at the nearest edge. The preview ignores alignment
-  and animation options and refuses the keyed list command. Accept
+  and animation options for an element. Accept
   `focus(id)` for a mounted target in the same display. Leave the
   other commands closed. [Sheet](../apps/sheet/app.contract) keeps
   one grid tab stop on the current address so pressing Enter after
@@ -67,6 +67,28 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   neighbor for an arrow and native scrolling for Home and End.
   Verify that the [last cell and the first cell](../host/windows/tests/sheet/app.rs)
   become visible when their original rows are no longer mounted.
+- **Row geometry.** A display can [look up](../engine/core-engine/src/input_scroll.rs)
+  a virtualized row by list ID, key and optional enclosing key. Use
+  the list index, including estimates for unmeasured rows. Return the
+  displayed list node, row top and height. A query cannot move the
+  [addressed window or its siblings](../engine/core-plan/src/state/list/revealed_tests.rs).
+  The presenter owns the actual scroll offset.
+  - Select `list-seek` for the seven-argument keyed form of
+    `scrollIntoView`. Keep the request in action order on both button
+    presses and key events. Resolve its key after applying the revision
+    that changes the rows. Use the vertical start, center, end, nearest
+    or explicit offset. The preview moves immediately and ignores
+    inline alignment. Check fixed-height rows. A variable-height list
+    may need a second adjustment after measurement.
+- **Conversation history.** [Chat](../apps/chat/app.contract) and
+  Sheet share a [verified document binding](../host/windows/script_file.rs).
+  Load one explicitly selected local conversation of at most 1 MiB.
+  [Parse](../apps/chat/app.ts) up to 4,096 text messages in TypeScript.
+  Reject unsupported content before displaying the thread. Keep
+  selection and reply filtering in Contract. Grant only clipboard
+  writing. Opening history cannot issue a network request.
+  [Filter at the end of the list](../host/windows/tests/chat/app.rs)
+  and verify the first reply is fully visible and the next can be copied.
 - **Copy a value.** A packaged display can link `copy-text`. Require
   the embedding's `clipboard.write` grant before admitting the
   one-argument `copyText` command. Keep the loose display closed.
@@ -78,6 +100,27 @@ The optional D3D11 and DirectComposition tally measures presentation. W1 still r
   writing Unicode text. Grant no read access. Verify [admission and
   order](../host/windows/tests/window.rs) and [copying values and
   formulas](../host/windows/tests/sheet/app.rs).
+- **Audio.** A packaged display can select `desktop-audio` for the
+  built-in audio element. [Admit](../engine/core-plan/src/admission_tests.rs)
+  only a source, pause state, identifiers and end or error handlers.
+  Publish a paused track unless playback is explicit. Deliver source
+  and pause changes even when [no pixels change](../engine/core-engine/src/terminal_companion/tests/carried.rs).
+  Check the mounted node, generation and source before dispatch.
+  The presenter also checks the load identity so a late event cannot
+  finish a second play of the same track. Keep video, native controls
+  and loose plans outside this selection.
+  - [Player](../apps/player/app.contract) opens up to 32 local WAV
+    or MP3 files totaling at most 64 MiB. Read bounded snapshots from
+    the selected files. Only the window's map resolves a track ID.
+    Pass the bytes to [MediaSource.CreateFromStream](https://learn.microsoft.com/en-us/uwp/api/windows.media.core.mediasource.createfromstream).
+    Never interpret a Contract source as a path or URL.
+  - Keep one [MediaPlayer](https://learn.microsoft.com/en-us/uwp/api/windows.media.playback.mediaplayer)
+    on a worker for the window. Give the worker the latest committed
+    track and a single pending wake. Preserve a load across pause and
+    resume. Retire it on replacement, removal or replay after completion.
+    Deliver the first completion to the window even while minimized.
+    [Check](../host/windows/tests/player/turn.rs) replacement followed by
+    replay of the original track and a duplicate completion.
 - **Tabular input.** [Open](../host/windows/sheet/main.rs) one regular
   UTF-8 table of at most 64 KiB at launch. Answer `tableText` from that
   snapshot. Keep the path out of the plan. Compile and check
@@ -3909,7 +3952,18 @@ before publishing the frame or its targets.
 
 Keep up to 32 recent DirectWrite layouts per window for labels of at most
 256 UTF-8 bytes each. A scroll can reuse a label when the source text,
-style, logical width and height, horizontal and vertical alignment all match.
+style, logical width and height, alignment and trimming all match.
+For hidden overflow publish the padding clip even on a text node
+without children. The desktop painter clips the label itself to that
+edge and its ancestors. With visible overflow keep the ancestor clip
+so glyphs can extend past the label.
+
+For `text-overflow="ellipsis"` with `nowrap` or `pre`, set
+[character trimming](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritetextformat-settrimming)
+with a [DirectWrite ellipsis](https://learn.microsoft.com/en-us/windows/win32/api/dwrite/nf-dwrite-idwritefactory-createellipsistrimmingsign)
+on the drawing layout. Leave intrinsic measurements unchanged. Compare
+three copies of the same label at 100% and 200%. Only the middle
+label requests an ellipsis. The first and last must match exactly.
 Set alignment only on creation because a displayed frame can still hold
 that layout. Recompute ink bounds, scale, placement, clip and color for
 each draw. Compare repeated titles against a fresh paint after changing

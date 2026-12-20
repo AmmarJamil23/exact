@@ -5,6 +5,7 @@
 //! differently, keeps its own match.
 
 use crate::ast::{Attr, EnumMatchArm, Expr, Node, TemplatePart, ViewMatchArm};
+use crate::stack::Stack;
 
 /// The names a node or an expression binds over one list or operand under
 /// it: a `for`'s item and position over its body, a `match`'s `some(x)` or
@@ -315,17 +316,8 @@ impl Node {
     /// Every node in `nodes` and under them, each before the nodes under it
     /// and in source order otherwise.
     pub fn walk(nodes: &[Node]) -> Walk<'_> {
-        let mut inline = [&[][..]; NODE_WALK_INLINE];
-        let inline_len = if nodes.is_empty() {
-            0
-        } else {
-            inline[0] = nodes;
-            1
-        };
         Walk {
-            inline,
-            inline_len,
-            overflow: Vec::new(),
+            stack: Stack::new(nodes),
         }
     }
 }
@@ -335,53 +327,7 @@ const EXPR_WALK_INLINE: usize = 6;
 
 /// The iterator [`Node::walk`] returns.
 pub struct Walk<'a> {
-    inline: [&'a [Node]; NODE_WALK_INLINE],
-    inline_len: u8,
-    overflow: Vec<&'a [Node]>,
-}
-
-impl<'a> Walk<'a> {
-    #[inline]
-    fn push_slice(&mut self, slice: &'a [Node]) {
-        if slice.is_empty() {
-            return;
-        }
-        if (self.inline_len as usize) < NODE_WALK_INLINE {
-            let idx = self.inline_len as usize;
-            self.inline[idx] = slice;
-            self.inline_len += 1;
-        } else {
-            self.overflow.push(slice);
-        }
-    }
-
-    #[inline]
-    fn push_children(&mut self, node: &'a Node) {
-        match node {
-            Node::Element { children, .. }
-            | Node::Use { children, .. }
-            | Node::WithStyle { body: children, .. }
-            | Node::Section { body: children, .. }
-            | Node::Each { body: children, .. }
-            | Node::Let { body: children, .. } => self.push_slice(children),
-            Node::Children { .. } | Node::Empty(_) | Node::Hole(_) | Node::Slot { .. } => {}
-            Node::When {
-                then, otherwise, ..
-            } => {
-                self.push_slice(otherwise);
-                self.push_slice(then);
-            }
-            Node::Match { some, none, .. } => {
-                self.push_slice(none);
-                self.push_slice(&some.1);
-            }
-            Node::MatchArms { arms, .. } => {
-                for arm in arms.iter().rev() {
-                    self.push_slice(&arm.body);
-                }
-            }
-        }
-    }
+    stack: Stack<&'a [Node], NODE_WALK_INLINE>,
 }
 
 impl<'a> Iterator for Walk<'a> {
@@ -389,34 +335,15 @@ impl<'a> Iterator for Walk<'a> {
 
     #[inline]
     fn next(&mut self) -> Option<&'a Node> {
-        let (node, exhausted, from_overflow) = if let Some(top) = self.overflow.last_mut() {
-            let (node, rest) = top.split_first()?;
-            if rest.is_empty() {
-                (node, true, true)
-            } else {
-                *top = rest;
-                (node, false, true)
-            }
-        } else if self.inline_len > 0 {
-            let top = &mut self.inline[self.inline_len as usize - 1];
-            let (node, rest) = top.split_first()?;
-            if rest.is_empty() {
-                (node, true, false)
-            } else {
-                *top = rest;
-                (node, false, false)
-            }
-        } else {
-            return None;
-        };
-        if exhausted {
-            if from_overflow {
-                self.overflow.pop();
-            } else {
-                self.inline_len -= 1;
+        let (node, rest) = self.stack.pop()?.split_first()?;
+        if !rest.is_empty() {
+            self.stack.push(rest);
+        }
+        for list in node.child_lists().rev() {
+            if !list.is_empty() {
+                self.stack.push(list);
             }
         }
-        self.push_children(node);
         Some(node)
     }
 }
@@ -635,125 +562,17 @@ impl Expr {
     /// This expression and every one under it, each before its operands
     /// and in source order otherwise.
     pub fn walk(&self) -> impl Iterator<Item = &Expr> {
-        ExprWalk {
-            inline: [self; EXPR_WALK_INLINE],
-            inline_len: 1,
-            overflow: Vec::new(),
-        }
-    }
-}
-
-struct ExprWalk<'a> {
-    inline: [&'a Expr; EXPR_WALK_INLINE],
-    inline_len: u8,
-    overflow: Vec<&'a Expr>,
-}
-
-impl<'a> ExprWalk<'a> {
-    #[inline]
-    fn push(&mut self, expr: &'a Expr) {
-        if (self.inline_len as usize) < EXPR_WALK_INLINE {
-            let idx = self.inline_len as usize;
-            self.inline[idx] = expr;
-            self.inline_len += 1;
-        } else {
-            self.overflow.push(expr);
-        }
-    }
-
-    #[inline]
-    fn push_operands(&mut self, expr: &'a Expr) {
-        match expr {
-            Expr::Number(..)
-            | Expr::Str(..)
-            | Expr::Bool(..)
-            | Expr::None(_)
-            | Expr::Hole(_)
-            | Expr::Ident(..) => {}
-            Expr::Template(parts, _) => {
-                for part in parts.iter().rev() {
-                    if let TemplatePart::Expr(e) = part {
-                        self.push(e);
-                    }
+        let mut parents = Stack::<_, EXPR_WALK_INLINE>::new((self, 0));
+        std::iter::once(self).chain(std::iter::from_fn(move || {
+            while let Some((parent, at)) = parents.last_mut() {
+                if let Some((child, _)) = parent.next_operand(at) {
+                    parents.push((child, 0));
+                    return Some(child);
                 }
+                parents.pop();
             }
-            Expr::List(items, _)
-            | Expr::Call(_, items, _)
-            | Expr::EnumVariant { args: items, .. } => {
-                for item in items.iter().rev() {
-                    self.push(item);
-                }
-            }
-            Expr::RecordUpdate { base, fields, .. } => {
-                for field in fields.iter().rev() {
-                    self.push(field);
-                }
-                self.push(base);
-            }
-            Expr::Some(a, _)
-            | Expr::Member(a, _, _)
-            | Expr::NamedArg(_, a, _)
-            | Expr::Unary(_, a, _)
-            | Expr::Typed(a, _, _)
-            | Expr::OutcomeIs { subject: a, .. }
-            | Expr::ParseId { expr: a, .. } => self.push(a),
-            Expr::Binary(_, a, b, _) => {
-                self.push(b);
-                self.push(a);
-            }
-            Expr::Ternary(a, b, c, _) => {
-                self.push(c);
-                self.push(b);
-                self.push(a);
-            }
-            Expr::Match {
-                subject,
-                some,
-                none,
-                ..
-            } => {
-                self.push(none);
-                self.push(some);
-                self.push(subject);
-            }
-            Expr::EnumMatch {
-                subject,
-                outcome,
-                arms,
-                ..
-            } => {
-                for arm in arms.iter().rev() {
-                    self.push(&arm.body);
-                }
-                if let Some(gate) = outcome.as_ref().and_then(|o| o.gate.as_deref()) {
-                    self.push(gate);
-                }
-                self.push(subject);
-            }
-            Expr::Arrow { body, .. } => self.push(body),
-            Expr::Let { value, body, .. } => {
-                self.push(body);
-                self.push(value);
-            }
-        }
-    }
-}
-
-impl<'a> Iterator for ExprWalk<'a> {
-    type Item = &'a Expr;
-
-    #[inline]
-    fn next(&mut self) -> Option<&'a Expr> {
-        let expr = if let Some(expr) = self.overflow.pop() {
-            expr
-        } else if self.inline_len > 0 {
-            self.inline_len -= 1;
-            self.inline[self.inline_len as usize]
-        } else {
-            return None;
-        };
-        self.push_operands(expr);
-        Some(expr)
+            None
+        }))
     }
 }
 

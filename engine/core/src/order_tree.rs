@@ -95,7 +95,7 @@ enum Small {
     One((SlotId, u32)),
     Slice(Box<[(SlotId, u32)]>, u32),
     #[cfg(debug_assertions)]
-    Empty(u32, u32),
+    Empty(u64, u64),
 }
 impl Small {
     fn entries(&self) -> &[(SlotId, u32)] {
@@ -205,8 +205,8 @@ impl CountedOrderTree {
             Repr::Tree(t) => t[0].counters(),
             #[cfg(debug_assertions)]
             Repr::Small(Small::Empty(steps, splits), _) => OrderCounters {
-                tree_steps: u64::from(*steps),
-                nodes_split_or_merged: u64::from(*splits),
+                tree_steps: *steps,
+                nodes_split_or_merged: *splits,
                 ..OrderCounters::default()
             },
             Repr::Small(..) => OrderCounters::default(),
@@ -373,7 +373,7 @@ impl CountedOrderTree {
             #[cfg(debug_assertions)]
             let small = {
                 let c = t[0].counters();
-                Small::Empty(c.tree_steps as u32, c.nodes_split_or_merged as u32)
+                Small::Empty(c.tree_steps, c.nodes_split_or_merged)
             };
             #[cfg(not(debug_assertions))]
             let small = Small::Slice(Box::default(), 0);

@@ -262,11 +262,30 @@ impl Pass<'_> {
         target: usize,
         state: State,
     ) -> Option<()> {
-        if let Some(pos) = targets.iter().position(|(pc, _)| *pc == target) {
-            let previous = std::mem::take(&mut targets[pos].1);
-            targets[pos].1 = self.merge(previous, state)?;
-        } else {
-            targets.push((target, state));
+        // The next forward jump is last, so ordinary instructions only
+        // inspect that target even inside nested branches.
+        match targets.binary_search_by(|(pc, _)| target.cmp(pc)) {
+            Ok(pos) => {
+                let previous = std::mem::take(&mut targets[pos].1);
+                targets[pos].1 = self.merge(previous, state)?;
+            }
+            Err(pos) => targets.insert(pos, (target, state)),
+        }
+        Some(())
+    }
+
+    fn join_at(
+        &mut self,
+        targets: &mut Vec<(usize, State)>,
+        pc: usize,
+        state: &mut Option<State>,
+    ) -> Option<()> {
+        if targets.last().is_some_and(|(target, _)| *target == pc) {
+            let (_, arrived) = targets.pop()?;
+            *state = Some(match state.take() {
+                Some(previous) => self.merge(previous, arrived)?,
+                None => arrived,
+            });
         }
         Some(())
     }
@@ -286,15 +305,7 @@ impl Pass<'_> {
         let mut returned_steps = ZERO;
         while reader.position() < end {
             let pc = reader.position();
-            if !targets.is_empty() {
-                if let Some(pos) = targets.iter().position(|(t, _)| *t == pc) {
-                    let (_, arrived) = targets.swap_remove(pos);
-                    state = Some(match state.take() {
-                        Some(previous) => self.merge(previous, arrived)?,
-                        None => arrived,
-                    });
-                }
-            }
+            self.join_at(&mut targets, pc, &mut state)?;
             self.graph.count(1);
             #[cfg(test)]
             if matches!(self.seed, super::tests::Seed::Rescan) {
@@ -532,15 +543,7 @@ impl Pass<'_> {
         if reader.position() != end {
             return None;
         }
-        if !targets.is_empty() {
-            if let Some(pos) = targets.iter().position(|(t, _)| *t == end) {
-                let (_, arrived) = targets.swap_remove(pos);
-                state = Some(match state {
-                    Some(work) => self.merge(work, arrived)?,
-                    None => arrived,
-                });
-            }
-        }
+        self.join_at(&mut targets, end, &mut state)?;
         let completed = state.as_ref().map_or(ZERO, |work| work.steps);
         let steps = self.graph.pair(Op::Maximum, returned_steps, completed);
         let value = match (returned, state) {

@@ -42,6 +42,61 @@ as the last argument and handle those names yourself. Keep application
 state in Contract. A call can start in a fresh interpreter. Closing a
 window retires pending replies.
 
+## Play local audio
+
+Build [Player](../../apps/player/app.contract) on Windows.
+
+```powershell
+cargo build --release -p exact-windows --features player --bin exact-player
+.\target\release\exact-player.exe
+```
+
+Select one or more WAV or MP3 files in the dialog, or pass the paths
+on the command line. Player reads up to 32 files totaling at most
+64 MiB at launch. Later edits take effect the next time you open them.
+
+Press Space to play or pause. Ctrl+Left and Ctrl+Right move through the
+queue. Select a row to play it. Playback continues while minimized
+and stops at the end of the queue. If Windows cannot decode a track,
+choose another row or press Play to retry.
+
+To add playback to a packaged app, implement [Sources::audio](src/lib.rs)
+with a map of private IDs to audio bytes. Bind one audio element's source
+to an ID and set `paused` explicitly. Handle `ended` and `error` in Contract.
+The preview has no video, seek bar or system media controls.
+
+## Read a conversation offline
+
+Build [Chat history](../../apps/chat/app.contract) with the same TypeScript
+tools as [Sheet](#calculate-a-table).
+
+```powershell
+cargo build --release -p exact-windows --features chat --bin exact-chat
+.\target\release\exact-chat.exe
+```
+
+Choose one local JSON file or pass its path at launch. The reader uses
+the text subset of the [chat request format](https://docs.ollama.com/api/chat).
+For example, save this conversation as UTF-8.
+
+```json
+{"messages":[{"role":"user","content":"What is 6 × 7?"},{"role":"assistant","content":"42"}]}
+```
+
+Use system, user and assistant messages. The file can hold up to 4,096
+messages in 1 MiB, with up to 16,384 UTF-16 units per message. Images,
+tool calls and separate reasoning fields are unsupported.
+
+Use Up and Down to move between messages. Home and End jump to the
+first and last message. F5 switches between all messages and assistant
+replies. Ctrl+C copies the full selected text. This preview cannot send
+messages or contact a service.
+
+The list keeps stable message numbers across filters. Enable
+`list-seek` and call `scrollIntoView("timeline", key, block="nearest")`
+to bring an offscreen row into view. Use a fixed row height for exact
+placement. The host uses estimates until it measures other rows.
+
 ## Calculate a table
 
 [Sheet](../../apps/sheet/app.contract) displays a local tab-separated

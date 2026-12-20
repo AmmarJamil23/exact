@@ -50,7 +50,13 @@ fn new_session() -> (CoreSession, SlotId, Vec<SlotId>) {
 }
 
 fn mount_burst(session: &mut CoreSession, root: SlotId, count: usize, cycle: usize) -> Vec<SlotId> {
-    let nodes = session
+    let nodes = mount_rows(session, root, count, cycle);
+    publish_and_release(session);
+    nodes
+}
+
+fn mount_rows(session: &mut CoreSession, root: SlotId, count: usize, cycle: usize) -> Vec<SlotId> {
+    session
         .turn(|turn| {
             let container = turn.layout_node(
                 "",
@@ -78,12 +84,15 @@ fn mount_burst(session: &mut CoreSession, root: SlotId, count: usize, cycle: usi
             }
             Ok(ids)
         })
-        .unwrap();
-    publish_and_release(session);
-    nodes
+        .unwrap()
 }
 
 fn unmount_burst(session: &mut CoreSession, ids: Vec<SlotId>) {
+    remove_rows(session, ids);
+    publish_and_release(session);
+}
+
+fn remove_rows(session: &mut CoreSession, ids: Vec<SlotId>) {
     session
         .turn(|turn| {
             for id in ids.into_iter().rev() {
@@ -92,7 +101,6 @@ fn unmount_burst(session: &mut CoreSession, ids: Vec<SlotId>) {
             Ok(())
         })
         .unwrap();
-    publish_and_release(session);
 }
 
 #[test]
@@ -299,56 +307,21 @@ fn small_post_burst_scroll_reuses_low_slots_and_bounds_retention() {
 fn ack_before_release_records_reclaims_empty_node_and_layout_pages() {
     let (mut session, root, _chrome) = new_session();
     let (cold_bytes, cold_allocs) = live_stats();
-    let burst = session
-        .turn(|turn| {
-            let container = turn.layout_node(
-                "",
-                Some(root),
-                LayoutKind::Container,
-                Constraints::default(),
-                Default::default(),
-            )?;
-            let mut ids = Vec::with_capacity(1_501);
-            ids.push(container);
-            for i in 0..1_500 {
-                let id = turn.layout_node(
-                    &format!("post-ack-row-{i}"),
-                    Some(container),
-                    LayoutKind::Text,
-                    Constraints::default(),
-                    Default::default(),
-                )?;
-                turn.set_string_property(id, StringProperty::Label, &format!("lbl-{i}"))?;
-                ids.push(id);
-            }
-            Ok(ids)
-        })
-        .unwrap();
-    if let Some(rev) = session.take_revision() {
-        let ep = rev.epoch;
-        drop(rev);
-        session.acknowledge(ep).unwrap();
+    let acknowledge_first = |session: &mut CoreSession| {
+        let epoch = session.take_revision().unwrap().epoch;
+        session.acknowledge(epoch).unwrap();
         session.release_records();
-    }
+    };
+    let burst = mount_rows(&mut session, root, 1_500, 0);
+    acknowledge_first(&mut session);
     let (peak_bytes, _) = live_stats();
-    session
-        .turn(|turn| {
-            for id in burst.into_iter().rev() {
-                turn.remove(id)?;
-            }
-            Ok(())
-        })
-        .unwrap();
-    if let Some(rev) = session.take_revision() {
-        let ep = rev.epoch;
-        drop(rev);
-        session.acknowledge(ep).unwrap();
-        session.release_records();
-    }
+    remove_rows(&mut session, burst);
+    acknowledge_first(&mut session);
     let (post_bytes, post_allocs) = live_stats();
     let peak_growth = peak_bytes - cold_bytes;
     let retained_bytes = post_bytes - cold_bytes;
     let retained_allocs = post_allocs - cold_allocs;
+    eprintln!("After acknowledgement, {retained_bytes} B in {retained_allocs} allocations above idle, peak {peak_growth} B");
     assert!(
         retained_bytes * 4 < peak_growth,
         "ack-before-release retained {retained_bytes} B above cold idle (peak {peak_growth} B)"
@@ -377,7 +350,6 @@ fn counted_order_tree_demotes_and_releases_storage_when_emptied() {
     let (after_bytes, after_allocs) = live_stats();
     assert_eq!(after_bytes - before_bytes, 0);
     assert_eq!(after_allocs - before_allocs, 0);
-    // Remounting into demoted trees works cleanly.
     for tree in &mut trees {
         tree.insert_at(0, SlotId::initial(7), 1).unwrap();
         assert_eq!(tree.select_logical(0).unwrap(), SlotId::initial(7));

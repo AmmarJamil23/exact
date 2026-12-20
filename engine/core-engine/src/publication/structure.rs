@@ -152,35 +152,31 @@ fn install_splices(
     mut splices: &[Splice],
 ) -> (Vec<SlotId>, impl Iterator<Item = usize>) {
     let mut placed = Vec::with_capacity(fresh.len());
-    let visits = |one: Option<core::ops::Range<usize>>, many: Vec<core::ops::Range<usize>>| {
-        one.into_iter().flatten().chain(many.into_iter().flatten())
+    use core::ops::Range;
+    let visits = |one: Option<Range<usize>>, many: Vec<(Range<usize>, Vec<Item>)>| {
+        one.into_iter()
+            .flatten()
+            .chain(many.into_iter().flat_map(|(range, _)| range))
     };
-    if let [s0, s1] = splices {
-        if s0.held.is_empty() && s1.held.is_empty() {
-            let (window, dst, src) = match (s0.parts.as_slice(), s1.parts.as_slice()) {
-                ([], [Part::Fresh(r)])
-                    if s1.at == s1.end && s0.end <= s1.at && r.len() == s0.end - s0.at =>
-                {
-                    let len = s0.end - s0.at;
-                    items[s0.at..s1.at].rotate_left(len);
-                    (s0.at..s1.at, s1.at - len..s1.at, Some(r.clone()))
-                }
-                ([Part::Fresh(r)], [])
-                    if s0.at == s0.end && s0.at <= s1.at && r.len() == s1.end - s1.at =>
-                {
-                    let len = s1.end - s1.at;
-                    items[s0.at..s1.end].rotate_right(len);
-                    (s0.at..s1.end, s0.at..s0.at + len, Some(r.clone()))
-                }
-                _ => (0..0, 0..0, None),
-            };
-            if let Some(r) = src {
-                for (slot, f) in items[dst].iter_mut().zip(&mut fresh[r]) {
-                    placed.push(f.id);
-                    *slot = core::mem::take(&mut f.item);
-                }
-                return (placed, visits(Some(window), Vec::new()));
+    if let [first, last] = splices {
+        let window = first.at..last.end;
+        let shift = match (first.parts.as_slice(), last.parts.as_slice()) {
+            ([], [Part::Fresh(r)]) if last.at == last.end && r.len() == first.end - first.at => {
+                items[window.clone()].rotate_left(r.len());
+                Some((last.end - r.len(), r))
             }
+            ([Part::Fresh(r)], []) if first.at == first.end && r.len() == last.end - last.at => {
+                items[window.clone()].rotate_right(r.len());
+                Some((first.at, r))
+            }
+            _ => None,
+        };
+        if let Some((at, range)) = shift {
+            for (slot, f) in items[at..].iter_mut().zip(&mut fresh[range.clone()]) {
+                placed.push(f.id);
+                *slot = core::mem::take(&mut f.item);
+            }
+            return (placed, visits(Some(window), Vec::new()));
         }
     }
     let mut regions = Vec::with_capacity(splices.len());
@@ -195,7 +191,6 @@ fn install_splices(
                 break;
             }
         }
-        let resized = len != end - start;
         let mut run = Vec::with_capacity(len);
         let mut cursor = start;
         for s in &splices[..count] {
@@ -213,14 +208,13 @@ fn install_splices(
             }
             cursor = s.end;
         }
-        run.extend(items[cursor..end].iter_mut().map(core::mem::take));
-        regions.push((start..end, run, resized));
+        regions.push((start..end, run));
         splices = &splices[count..];
     }
     // A moved child can come from another region. Take all sources before
     // writing any destination, then reuse each range to index its new rows.
-    for (range, run, resized) in &mut regions {
-        if *resized {
+    for (range, run) in &mut regions {
+        if range.len() != run.len() {
             items.splice(range.clone(), core::mem::take(run));
             range.end = items.len();
         } else {
@@ -230,12 +224,7 @@ fn install_splices(
     if items.capacity() > 64 && items.len() * 2 + 32 < items.capacity() {
         items.shrink_to(items.len() + (items.len() / 4).max(16));
     }
-    let iter = if regions.len() <= 1 {
-        visits(regions.into_iter().next().map(|(r, ..)| r), Vec::new())
-    } else {
-        visits(None, regions.into_iter().map(|(r, ..)| r).collect())
-    };
-    (placed, iter)
+    (placed, visits(None, regions))
 }
 
 impl Built {
@@ -288,7 +277,9 @@ impl Built {
     /// Only the rebuilt items can be out of order. Merge them at run
     /// boundaries because a fresh run contains no held item.
     fn ordered_items(&self) -> Vec<&Item> {
-        let mut held: Vec<_> = (self.items.iter())
+        let mut held: Vec<_> = self
+            .items
+            .iter()
             .map(|(i, item)| (self.place(*i), item))
             .collect();
         held.sort_unstable_by_key(|entry| entry.0);
@@ -408,7 +399,7 @@ impl Built {
             let created = core::mem::take(fresh);
             #[cfg(not(exact_native))]
             let created = fresh.clone();
-            crate::carried::merge_sides(&mut rows, created);
+            rows.merge(created);
         }
         let mut sides = core::mem::take(&mut self.removals);
         sides.extend(self.rebuilt_removals.iter().copied());
@@ -442,11 +433,13 @@ impl Built {
             }
         }
         for r in self.rebuilt_removals {
-            crate::carried::remove_table_key(&mut tables.sides, r.table, r.key);
+            tables.sides.remove(r);
         }
         match self.removed.as_slice() {
             [] => {}
-            [(_, node, _)] => remove_rows(&mut tables.sides, *node),
+            [(_, node, _)] => tables
+                .sides
+                .remove(Removal::new((*node).into(), Table::Node as u32)),
             removed => {
                 tables
                     .sides
@@ -472,9 +465,9 @@ impl Built {
                 last.keyed.backs.remove(&node);
             }
         }
-        crate::carried::merge_sides(&mut tables.sides, self.rows);
+        tables.sides.merge(self.rows);
         if let Some(rows) = self.fresh_rows {
-            crate::carried::merge_sides(&mut tables.sides, *rows);
+            tables.sides.merge(*rows);
         }
         tables.sides.entries = self.entries;
         let (placed, visits) = install_splices(&mut tables.items, &mut self.fresh, &self.splices);
@@ -1145,10 +1138,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                 },
             ));
         }
-        let compared = crate::carried::diff_node_sides(
+        let compared = last.tables.sides.diff_node(
             u64::from(node),
             self.stacking,
-            &last.tables.sides,
             fresh,
             true,
             &mut built.rows,
@@ -1291,40 +1283,41 @@ fn entry_back_guarded(
     node: u32,
     outlet: u32,
 ) -> bool {
-    let Some(outlet_row) = (node != 0 && outlet != 0)
-        .then(|| slot_of(outlet).and_then(|s| reader.get(s)))
-        .flatten()
-    else {
+    if node == 0 || outlet == 0 {
+        return false;
+    }
+    let Some(outlet_row) = slot_of(outlet).and_then(|s| reader.get(s)) else {
         return false;
     };
     let Some(back_id) = outlet_row.properties.string(StringProperty::NavigationBack) else {
         return false;
     };
-    back_id.with_str(|back_id| {
-        let Some(entry_slot) = (!back_id.is_empty()).then(|| slot_of(node)).flatten() else {
-            return false;
+    if back_id == "" {
+        return false;
+    }
+    let Some(entry_slot) = slot_of(node) else {
+        return false;
+    };
+    let mut stack = alloc::vec![entry_slot];
+    while let Some(slot) = stack.pop() {
+        let Some(row) = reader.get(slot) else {
+            continue;
         };
-        let mut stack = alloc::vec![entry_slot];
-        while let Some(slot) = stack.pop() {
-            let Some(row) = reader.get(slot) else {
-                continue;
-            };
-            if row
-                .properties
-                .string(StringProperty::Id)
-                .is_some_and(|id| id == back_id)
-                && guards(
-                    slot,
-                    row.properties.flag(PropId::Disabled as u16) == Some(true),
-                )
-            {
-                return true;
-            }
-            let order = reader.child_order(slot);
-            stack.extend((0..order.len()).filter_map(|i| order.get(i)));
+        if row
+            .properties
+            .string(StringProperty::Id)
+            .is_some_and(|id| id == back_id)
+            && guards(
+                slot,
+                row.properties.flag(PropId::Disabled as u16) == Some(true),
+            )
+        {
+            return true;
         }
-        false
-    })
+        let order = reader.child_order(slot);
+        stack.extend((0..order.len()).filter_map(|i| order.get(i)));
+    }
+    false
 }
 
 /// Update `Entry::back_guarded` on every entry when `back_guards` is enabled.

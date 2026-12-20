@@ -132,6 +132,8 @@ impl Sole for Sites<'_> {
         if budget.outer > budget.remaining_for_outer() {
             return false;
         }
+        // The usual single port needs no allocation before all charges succeed.
+        let mut last = None;
         let mut matched = Vec::new();
         for (key, &id) in self.windows.registry.paths.range_from(path) {
             if !key.starts_with(path) {
@@ -144,10 +146,14 @@ impl Sole for Sites<'_> {
             if self.wanted.contains(&id) || budget.charge(list.bytes, list.site.region).is_err() {
                 return false;
             }
-            matched.push(id);
+            if let Some(previous) = last.replace(id) {
+                matched.push(previous);
+            }
         }
         self.landing.budget = budget;
-        self.landing.retained.extend(matched);
+        self.landing
+            .retained
+            .extend(matched.into_iter().chain(last));
         true
     }
 

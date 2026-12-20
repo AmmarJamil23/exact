@@ -8,7 +8,6 @@ const EMPTY_SLOT: u32 = u32::MAX;
 #[derive(Debug, Clone)]
 struct NameIndex {
     slots: Box<[u32]>,
-    count: usize,
 }
 
 #[inline]
@@ -23,78 +22,35 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 
 impl NameIndex {
     fn build(names: &[(String, Ref, Ty)]) -> Self {
-        let cap = names
-            .len()
-            .saturating_mul(2)
-            .next_power_of_two()
-            .max(Frame::INDEXED * 2);
+        let capacity = (names.len() * 2).next_power_of_two();
         let mut index = Self {
-            slots: vec![EMPTY_SLOT; cap].into_boxed_slice(),
-            count: 0,
+            slots: vec![EMPTY_SLOT; capacity].into_boxed_slice(),
         };
-        let mask = cap - 1;
-        for (pos, (name, _, _)) in names.iter().enumerate() {
-            let mut slot = (fnv1a(name.as_bytes()) as usize) & mask;
-            loop {
-                let entry = index.slots[slot];
-                if entry == EMPTY_SLOT {
-                    index.slots[slot] = pos as u32;
-                    index.count += 1;
-                    break;
-                }
-                if names[entry as usize].0 == *name {
-                    break;
-                }
-                slot = (slot + 1) & mask;
-            }
+        for pos in 0..names.len() {
+            index.insert_if_absent(names, pos);
         }
         index
     }
 
+    /// Return the first binding or the empty slot where it belongs.
     #[inline]
-    fn find(&self, names: &[(String, Ref, Ty)], name: &str) -> Option<usize> {
+    fn slot(&self, names: &[(String, Ref, Ty)], name: &str) -> usize {
         let mask = self.slots.len() - 1;
         let mut slot = (fnv1a(name.as_bytes()) as usize) & mask;
         loop {
             let entry = self.slots[slot];
-            if entry == EMPTY_SLOT {
-                return None;
-            }
-            if names[entry as usize].0 == name {
-                return Some(entry as usize);
+            if entry == EMPTY_SLOT || names[entry as usize].0 == name {
+                return slot;
             }
             slot = (slot + 1) & mask;
         }
     }
 
     fn insert_if_absent(&mut self, names: &[(String, Ref, Ty)], pos: usize) {
-        let name = names[pos].0.as_str();
-        if self.find(names, name).is_some() {
-            return;
+        let slot = self.slot(names, &names[pos].0);
+        if self.slots[slot] == EMPTY_SLOT {
+            self.slots[slot] = pos as u32;
         }
-        if (self.count + 1) * 2 > self.slots.len() {
-            let new_cap = self.slots.len() * 2;
-            let new_mask = new_cap - 1;
-            let mut new_slots = vec![EMPTY_SLOT; new_cap].into_boxed_slice();
-            for &entry in self.slots.iter() {
-                if entry == EMPTY_SLOT {
-                    continue;
-                }
-                let mut slot = (fnv1a(names[entry as usize].0.as_bytes()) as usize) & new_mask;
-                while new_slots[slot] != EMPTY_SLOT {
-                    slot = (slot + 1) & new_mask;
-                }
-                new_slots[slot] = entry;
-            }
-            self.slots = new_slots;
-        }
-        let mask = self.slots.len() - 1;
-        let mut slot = (fnv1a(name.as_bytes()) as usize) & mask;
-        while self.slots[slot] != EMPTY_SLOT {
-            slot = (slot + 1) & mask;
-        }
-        self.slots[slot] = pos as u32;
-        self.count += 1;
     }
 }
 
@@ -127,7 +83,8 @@ impl Frame {
             return self.names.iter().position(|(n, _, _)| n == name);
         }
         let index = self.index.get_or_init(|| NameIndex::build(&self.names));
-        index.find(&self.names, name)
+        let entry = index.slots[index.slot(&self.names, name)];
+        (entry != EMPTY_SLOT).then_some(entry as usize)
     }
 
     /// Add a name at the end. Every later entry goes through here, so a
@@ -136,7 +93,11 @@ impl Frame {
         let pos = self.names.len();
         self.names.push(entry);
         if let Some(index) = self.index.get_mut() {
-            index.insert_if_absent(&self.names, pos);
+            if self.names.len() > index.slots.len() / 2 {
+                *index = NameIndex::build(&self.names);
+            } else {
+                index.insert_if_absent(&self.names, pos);
+            }
         }
     }
 }

@@ -1,6 +1,12 @@
 //! Presentation and retired frame storage for one session (LLP 1231).
 use super::*;
 
+pub(super) enum Aim {
+    Element(Aimed, String),
+    #[cfg(feature = "list-seek")]
+    Row(Vec<Value>),
+}
+
 impl<
         C: Calls,
         H: Http,
@@ -12,6 +18,64 @@ impl<
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
+    pub(super) fn apply_aims(&mut self) {
+        for aim in std::mem::take(&mut self.aimed) {
+            let (name, target) = match aim {
+                Aim::Element(name, target) => (name, target),
+                #[cfg(feature = "list-seek")]
+                Aim::Row(args) => {
+                    self.seek_row(&args);
+                    continue;
+                }
+            };
+            let node = match name {
+                #[cfg(feature = "commands")]
+                Aimed::Edit(_) => editor_node(&self.companion, &target),
+                _ => self.find(&target),
+            };
+            let Some(node) = node else { continue };
+            if let Some(requests) = &mut self.native_aim {
+                requests.push((node, name));
+                self.stale = true;
+                continue;
+            }
+            match name {
+                Aimed::Focus => {
+                    self.focus = Some(node);
+                    self.stale = true;
+                }
+                Aimed::Reveal => self.reveal(node),
+                #[cfg(feature = "commands")]
+                Aimed::Edit(_) => (),
+            }
+        }
+    }
+
+    #[cfg(feature = "list-seek")]
+    fn seek_row(&mut self, args: &[Value]) {
+        let [list, key, block, _, _, outer, offset] = args else {
+            return;
+        };
+        let Some(list) = list.as_str() else { return };
+        let outer = (!matches!(outer, Value::Option(None))).then_some(outer);
+        let Some((node, top, height)) = self.engine.display_row(list, key, outer) else {
+            return;
+        };
+        let Some((clip, most)) = self.port(node) else {
+            return;
+        };
+        let end = top + height - f64::from(clip.height);
+        let wanted = match block.as_str() {
+            Some("end") => end,
+            Some("center") => (top + end) / 2.,
+            Some("nearest") => f64::from(self.offset(node)).clamp(top.min(end), top.max(end)),
+            _ => top + offset.as_number().unwrap_or(0.),
+        };
+        if wanted.is_finite() {
+            self.scroll_to(node, wanted as f32, most);
+        }
+    }
+
     /// Register this session with the app before opening its URL.
     pub fn boot_window(
         app: &Arc<ExactApp>,
@@ -45,6 +109,8 @@ where
         let mut host = Self::start_measured(
             app.plan(),
             (id, url, |engine| {
+                #[cfg(feature = "list-seek")]
+                engine.deliver_list_seeks();
                 engine.attach_app(app.clone(), id == 1, wake)
             }),
             backends.0,
@@ -55,6 +121,16 @@ where
         )?;
         host.settle()?;
         Ok(host)
+    }
+
+    #[cfg(feature = "desktop-audio")]
+    pub fn audio_event(
+        &mut self,
+        track: &crate::AudioTrack,
+        event: crate::AudioEvent,
+    ) -> Result<(), String> {
+        self.engine.audio_event(track, event)?;
+        self.settle()
     }
 
     /// Receive committed writes from the first turn of a press.

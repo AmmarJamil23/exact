@@ -217,42 +217,15 @@ fn main() -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn choose() -> windows::core::Result<Option<std::path::PathBuf>> {
-    use std::os::windows::ffi::OsStringExt;
-    use windows::core::w;
-    use windows::Win32::{Foundation::ERROR_CANCELLED, System::Com::*, UI::Shell::*};
-    unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-        let result = (|| {
-            let dialog: IFileOpenDialog =
-                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-            dialog.SetTitle(w!("Choose a folder to browse"))?;
-            dialog.SetOptions(
-                dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT,
-            )?;
-            if let Err(e) = dialog.Show(None) {
-                if e.code() == ERROR_CANCELLED.to_hresult() {
-                    return Ok(None);
-                }
-                return Err(e);
-            }
-            let text = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
-            let path = std::ffi::OsString::from_wide(text.as_wide());
-            CoTaskMemFree(Some(text.0.cast()));
-            Ok(Some(path.into()))
-        })();
-        CoUninitialize();
-        result
-    }
-}
-
-#[cfg(windows)]
 fn launch() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let root = match args.next() {
         Some(path) if args.len() == 0 => path.into(),
         Some(_) => return Err("Choose one folder at a time.".into()),
-        None => match choose().map_err(|e| e.to_string())? {
+        None => match exact_windows::choose("Choose a folder to browse", None)
+            .map_err(|e| e.to_string())?
+            .pop()
+        {
             Some(path) => path,
             None => return Ok(()),
         },

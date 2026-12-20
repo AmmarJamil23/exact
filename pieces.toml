@@ -2238,6 +2238,10 @@ grow = [
   [43, "Reconcile engine headroom shared with main for opt-in UIKit Hatch side-table projection in carried.rs and publication.rs (LLP 1075.003.000)."],
   [68, "Share the remaining controller margins across each inset list’s cards and section labels (LLP 1263.004 D6)."],
   [-281, "Share allocation imports and the development build condition. Keep 200 of the 481 lines saved (LLP 1177.010 W5)."],
+  [101, "Publish hidden audio changes for selected desktop players and reject completions for a retired source or mount (LLP 1197 D1)."],
+  [13, "Resolve the extent of an unmounted keyed row without replacing its list window (LLP 1197 D1)."],
+  [11, "Leave keyed reveals for a display that owns list offsets, including actions from button presses (LLP 1197 D1)."],
+  [2, "Publish the padding clip for text even when it has no children (LLP 1197 D3)."],
 ]
 
 [[piece]]
@@ -3813,6 +3817,9 @@ grow = [
   [114, "Build checked TypeScript with the Sheet plan and open a bounded local table through the Windows host (LLP 1197 D1)."],
   [112, "Share the form's Unicode transfer with packaged apps and select paste separately from copy (LLP 1197 D2)."],
   [118, "Deliver granted text copies from one foreground press to the owning Windows UI thread (LLP 1197 D1)."],
+  [348, "Play a queue of selected audio snapshots on one window worker and discard events from retired loads (LLP 1197 D1)."],
+  [66, "Open local conversations with the same verified TypeScript file binding as Sheet and select keyed list scrolling (LLP 1197 D1)."],
+  [10, "Trim nonwrapping DirectWrite labels with an ellipsis without reusing clipped layouts (LLP 1197 D3)."],
 ]
 
 [[piece]]
@@ -4037,6 +4044,9 @@ grow = [
   [15, "Skip theme row measurements for single windows containing only views and scroll views (LLP 1231.000 D3)."],
   [4, "Keep a prepared reduction through a temporary allocation within the original image budget (LLP 1231.000 D3)."],
   [13, "Let a packaged display receive committed clipboard writes on the first turn of a press (LLP 1197 D1)."],
+  [11, "Settle end and error handlers from the desktop audio presenter (LLP 1197 D1)."],
+  [50, "Align a virtualized row after applying the revision that changes its list (LLP 1197 D1)."],
+  [3, "Apply the same overflow clip to a label and its children in the desktop painter (LLP 1197 D3)."],
 ]
 
 [[piece]]

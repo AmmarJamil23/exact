@@ -71,3 +71,21 @@ fn space_interner_shrinks_after_burst_above_256_persistent_entries() {
         assert!(interner.release(id));
     }
 }
+
+#[test]
+fn tail_reuse_waits_for_the_last_reference_and_forgets_the_old_lookup() {
+    let mut spaces = SpaceInterner::default();
+    let base = ConstraintSpace::default();
+    let first = spaces.intern_hashed(base, 7);
+    let mut changed = base;
+    changed.available[0] = Available::Definite(LayoutUnit::from_raw(32));
+    let tail = spaces.intern_hashed(changed, 7);
+    spaces.retain(tail);
+    assert!(!spaces.release(tail));
+    assert_eq!(spaces.lookup_hashed(&changed, 7), Some(tail));
+    spaces.release_edges(tail);
+    changed.available[0] = Available::Definite(LayoutUnit::from_raw(64));
+    assert_eq!(spaces.intern_hashed(changed, 7), tail);
+    assert_eq!(spaces.lookup_hashed(&base, 7), Some(first));
+    assert_eq!(spaces.get(tail), Some(&changed));
+}

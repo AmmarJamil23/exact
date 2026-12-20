@@ -19,13 +19,13 @@ use std::collections::{BTreeSet, HashMap};
 
 /// Style lookup table built once per view walk when a file declares enough styles
 /// that linear scanning would dominate.
-enum StyleIndex<'a> {
+pub(super) enum StyleIndex<'a> {
     Slice(&'a [StyleDecl]),
     Map(HashMap<&'a str, &'a [Attr]>),
 }
 
 impl<'a> StyleIndex<'a> {
-    fn new(styles: &'a [StyleDecl]) -> Self {
+    pub(super) fn new(styles: &'a [StyleDecl]) -> Self {
         if styles.len() < 8 {
             return Self::Slice(styles);
         }
@@ -53,35 +53,27 @@ impl<'a> StyleIndex<'a> {
 /// allocations when an element writes no `class` attribute.
 #[derive(Clone, Copy)]
 enum AttrSlice<'a> {
-    Owned(&'a [Attr]),
+    Direct(&'a [Attr]),
     Refs(&'a [&'a Attr]),
 }
 
 impl<'a> AttrSlice<'a> {
     #[inline]
-    fn last(self, name: &str) -> Option<&'a Attr> {
+    fn find_last(self, matches: impl Fn(&Attr) -> bool) -> Option<&'a Attr> {
         match self {
-            Self::Owned(slice) => slice.iter().rev().find(|a| a.name == name),
-            Self::Refs(refs) => refs.iter().rev().find(|a| a.name == name).copied(),
+            Self::Direct(slice) => slice.iter().rev().find(|a| matches(a)),
+            Self::Refs(refs) => refs.iter().rev().copied().find(|a| matches(a)),
         }
     }
 
-    #[inline]
-    fn last_written(self, name: &str) -> Option<&'a Attr> {
-        match self {
-            Self::Owned(slice) => slice.iter().rev().find(|a| a.written && a.name == name),
-            Self::Refs(refs) => refs
-                .iter()
-                .rev()
-                .find(|a| a.written && a.name == name)
-                .copied(),
-        }
+    fn last(self, name: &str) -> Option<&'a Attr> {
+        self.find_last(|a| a.name == name)
     }
 
     #[inline]
     fn for_each(self, f: impl FnMut(&'a Attr)) {
         match self {
-            Self::Owned(slice) => slice.iter().for_each(f),
+            Self::Direct(slice) => slice.iter().for_each(f),
             Self::Refs(refs) => refs.iter().copied().for_each(f),
         }
     }
@@ -97,7 +89,7 @@ impl<'a> ResolvedAttrs<'a> {
     #[inline]
     fn as_slice(&self) -> AttrSlice<'_> {
         match self {
-            Self::Plain(slice) => AttrSlice::Owned(slice),
+            Self::Plain(slice) => AttrSlice::Direct(slice),
             Self::Merged(refs) => AttrSlice::Refs(refs),
         }
     }
@@ -138,15 +130,10 @@ fn container(tag: &str) -> bool {
 /// which win by coming last. `None` when the class is a choice or names no
 /// style the file declares, which the walk cannot see through.
 pub(super) fn rows<'a>(attrs: &'a [Attr], styles: &'a [StyleDecl]) -> Option<Vec<&'a Attr>> {
-    let mut all: Vec<&Attr> = Vec::new();
-    for class in attrs.iter().filter(|a| a.name == "class") {
-        let Expr::Ident(name, _) = &class.value else {
-            return None;
-        };
-        all.extend(&styles.iter().find(|s| &s.name == name)?.attrs);
+    match resolve_attrs(attrs, &StyleIndex::Slice(styles))? {
+        ResolvedAttrs::Plain(attrs) => Some(attrs.iter().collect()),
+        ResolvedAttrs::Merged(rows) => Some(rows),
     }
-    all.extend(attrs.iter().filter(|a| a.name != "class"));
-    Some(all)
 }
 
 /// The last row named `name` among `rows`.
@@ -338,10 +325,9 @@ fn inset_written(rows: AttrSlice<'_>) -> bool {
 }
 
 /// `lower-width-padding` over the whole view.
-pub(super) fn width_padding(view: &[Node], styles: &[StyleDecl], out: &mut Vec<LowerError>) {
-    let index = StyleIndex::new(styles);
+pub(super) fn width_padding(view: &[Node], styles: &StyleIndex<'_>, out: &mut Vec<LowerError>) {
     let mut seen = BTreeSet::new();
-    walk(view, Parent::Fills, false, &index, &mut seen, out);
+    walk(view, Parent::Fills, false, styles, &mut seen, out);
 }
 
 fn walk(
@@ -394,7 +380,7 @@ fn walk(
 /// width and the insets.
 fn wide(rows: AttrSlice<'_>) -> bool {
     let full = matches!(
-        rows.last_written("width"),
+        rows.find_last(|a| a.written && a.name == "width"),
         Some(Attr { value: Expr::Str(v, _), .. }) if v.trim().strip_suffix('%').and_then(|n| n.trim().parse::<f64>().ok()) == Some(100.0)
     );
     if !full || rows.last("box-sizing").is_some() {
@@ -436,16 +422,15 @@ fn flag(span: Span, seen: &mut BTreeSet<(u32, u32, u32, u32)>, out: &mut Vec<Low
 /// @ref LLP 1116.011 D2.4 — role text grows with accessibility sizes; px widths do not.
 pub(super) fn text_px_width(
     view: &[Node],
-    styles: &[StyleDecl],
+    styles: &StyleIndex<'_>,
     lowered: &super::TextStyles,
     out: &mut Vec<LowerError>,
 ) {
-    let index = StyleIndex::new(styles);
     text_widths(
         view,
         Some(true),
         TextContext::default(),
-        &index,
+        styles,
         lowered,
         &mut BTreeSet::new(),
         out,
@@ -499,26 +484,17 @@ fn absolute_length(value: &Expr) -> Option<f64> {
     match value {
         Expr::Number(n, _) if n.is_finite() => Some(*n),
         Expr::Str(s, _) => {
-            let trimmed = s.trim();
-            if let Some(num) = trimmed
+            let token = s.trim_matches([' ', '\t', '\n', '\r', '\x0c']);
+            if let Some(n) = token
                 .strip_suffix("px")
-                .or_else(|| trimmed.strip_suffix("PX"))
+                .or_else(|| token.strip_suffix("PX"))
+                .and_then(exact_num::css_f64)
             {
-                if !num
-                    .bytes()
-                    .any(|b| matches!(b, b' ' | b'\t' | b'(' | b')' | b'*' | b'/'))
-                {
-                    if let Ok(n) = num.parse::<f32>() {
-                        if n.is_finite() {
-                            return Some(f64::from(n));
-                        }
-                    }
-                }
+                return Some(f64::from(exact_kernel_style::style::calc::narrow(n)));
             }
-            if trimmed.ends_with('%')
-                && !trimmed
-                    .bytes()
-                    .any(|b| matches!(b, b' ' | b'\t' | b'(' | b')' | b'+' | b'*' | b'/'))
+            if token
+                .strip_suffix('%')
+                .is_some_and(exact_num::is_css_number)
             {
                 return None;
             }
@@ -733,7 +709,7 @@ fn text_widths(
                 };
                 let effective = lowered.get(&(*span, *instance, tag.clone()));
                 let layout = match effective {
-                    Some(Some(style)) => AttrSlice::Owned(&style.layout),
+                    Some(Some(style)) => AttrSlice::Direct(&style.layout),
                     _ => all,
                 };
                 if matches!(effective, Some(None))
@@ -765,17 +741,7 @@ fn text_widths(
                 };
                 let font_row = match effective {
                     Some(Some(style)) => style.font.as_ref(),
-                    _ => match all {
-                        AttrSlice::Owned(slice) => slice
-                            .iter()
-                            .rev()
-                            .find(|a| matches!(a.name.as_str(), "font" | "font-size")),
-                        AttrSlice::Refs(refs) => refs
-                            .iter()
-                            .rev()
-                            .find(|a| matches!(a.name.as_str(), "font" | "font-size"))
-                            .copied(),
-                    },
+                    _ => all.find_last(|a| matches!(a.name.as_str(), "font" | "font-size")),
                 };
                 let font = if matches!(effective, Some(None)) {
                     None

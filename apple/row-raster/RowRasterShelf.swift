@@ -19,20 +19,16 @@ public enum RowRasterNodeKind: UInt8, Sendable {
 /// Fail-closed eligibility input captured from one committed scene node.
 public struct RowRasterEligibilityInput: Sendable {
   public let kind: RowRasterNodeKind
-  public let hasDisqualifyingFlag: Bool
-  public let hasDisqualifyingSideTable: Bool
-  public let hasUnsupportedPaintOrTypography: Bool
+  public let hasDisqualifyingFlag, hasDisqualifyingSideTable, hasUnsupportedPaintOrTypography: Bool
 
   public init(
-    kind: RowRasterNodeKind,
-    hasDisqualifyingFlag: Bool = false,
-    hasDisqualifyingSideTable: Bool = false,
-    hasUnsupportedPaintOrTypography: Bool = false
+    kind: RowRasterNodeKind, hasDisqualifyingFlag: Bool = false,
+    hasDisqualifyingSideTable: Bool = false, hasUnsupportedPaintOrTypography: Bool = false
   ) {
-    self.kind = kind
-    self.hasDisqualifyingFlag = hasDisqualifyingFlag
-    self.hasDisqualifyingSideTable = hasDisqualifyingSideTable
-    self.hasUnsupportedPaintOrTypography = hasUnsupportedPaintOrTypography
+    (
+      self.kind, self.hasDisqualifyingFlag, self.hasDisqualifyingSideTable,
+      self.hasUnsupportedPaintOrTypography
+    ) = (kind, hasDisqualifyingFlag, hasDisqualifyingSideTable, hasUnsupportedPaintOrTypography)
   }
 }
 
@@ -77,27 +73,17 @@ public struct RowRasterKey: Hashable, Sendable {
 
 /// Host-local presentation stamp validating off-main completions (zero runner capability minting).
 public struct RowRasterStamp: Equatable, Sendable {
-  public let sessionId: UInt64
-  public let ownerEpoch: UInt64
-  public let jobId: UInt64
-  public let node: UInt32
-  public let nodeGeneration: UInt32
+  public let sessionId, ownerEpoch, jobId: UInt64
+  public let node, nodeGeneration: UInt32
   public let key: RowRasterKey
 
   public init(
-    sessionId: UInt64,
-    ownerEpoch: UInt64,
-    jobId: UInt64,
-    node: UInt32,
-    nodeGeneration: UInt32,
+    sessionId: UInt64, ownerEpoch: UInt64, jobId: UInt64, node: UInt32, nodeGeneration: UInt32,
     key: RowRasterKey
   ) {
-    self.sessionId = sessionId
-    self.ownerEpoch = ownerEpoch
-    self.jobId = jobId
-    self.node = node
-    self.nodeGeneration = nodeGeneration
-    self.key = key
+    (self.sessionId, self.ownerEpoch, self.jobId, self.node, self.nodeGeneration, self.key) = (
+      sessionId, ownerEpoch, jobId, node, nodeGeneration, key
+    )
   }
 }
 
@@ -137,14 +123,15 @@ public final class RowRasterShelf {
   }
 
   private var nextJobId: UInt64 = 0
-  private var slots: [Slot] = []
+  private var slots = ContiguousArray<Slot>()
   private var freeSlots: [Int] = []
   private var keyToSlot: [RowRasterKey: Int] = [:]
   private var lruHead: Int = -1
   private var lruTail: Int = -1
   private var inFlight: [UInt64: InFlightEntry] = [:]
   private var activeInFlightKeys: [RowRasterKey: UInt64] = [:]
-  private var pinnedKeys: [RowRasterKey: Int] = [:]
+  // A row can mount before its tile reaches the shelf. Transfer these pins on insertion.
+  private var pendingPins: [RowRasterKey: Int] = [:]
 
   public init(sessionId: UInt64, maxBytes: Int = 16 * 1024 * 1024) {
     self.sessionId = sessionId
@@ -162,20 +149,23 @@ public final class RowRasterShelf {
   }
 
   public func pin(_ key: RowRasterKey) {
-    let next = (pinnedKeys[key] ?? 0) + 1
-    pinnedKeys[key] = next
-    if let idx = keyToSlot[key] { slots[idx].pinCount = next }
+    if let idx = keyToSlot[key] {
+      slots[idx].pinCount += 1
+    } else {
+      pendingPins[key, default: 0] += 1
+    }
   }
 
   public func unpin(_ key: RowRasterKey) {
-    guard let count = pinnedKeys[key] else { return }
-    let next = count - 1
-    if next <= 0 {
-      pinnedKeys.removeValue(forKey: key)
-    } else {
-      pinnedKeys[key] = next
+    if let idx = keyToSlot[key] {
+      if slots[idx].pinCount > 0 { slots[idx].pinCount -= 1 }
+    } else if let count = pendingPins[key] {
+      if count == 1 {
+        pendingPins.removeValue(forKey: key)
+      } else {
+        pendingPins[key] = count - 1
+      }
     }
-    if let idx = keyToSlot[key] { slots[idx].pinCount = max(0, next) }
   }
 
   public func advanceEnvironmentEpoch() {
@@ -246,7 +236,13 @@ public final class RowRasterShelf {
     else {
       return false
     }
-    insertResident(key: stamp.key, image: image, bytes: entry.bytes)
+    // The visible row may have rendered synchronously while this worker ran.
+    if let existing = keyToSlot[stamp.key] {
+      slots[existing].image = image
+      moveToTail(existing)
+    } else {
+      insertResident(key: stamp.key, image: image, bytes: entry.bytes)
+    }
     return true
   }
 
@@ -254,7 +250,7 @@ public final class RowRasterShelf {
   public func handleMemoryWarning() {
     evictUnpinned { false }
     guard !keyToSlot.isEmpty, !freeSlots.isEmpty else { return }
-    var kept: [Slot] = []
+    var kept = ContiguousArray<Slot>()
     kept.reserveCapacity(keyToSlot.count)
     var keptMap = [RowRasterKey: Int](minimumCapacity: keyToSlot.count)
     var idx = lruHead
@@ -304,7 +300,7 @@ public final class RowRasterShelf {
     ownerEpoch &+= 1
     cancelAllInFlight()
     clearResident()
-    pinnedKeys.removeAll(keepingCapacity: false)
+    pendingPins.removeAll()
   }
 
   private func cancelAllInFlight() {
@@ -323,20 +319,23 @@ public final class RowRasterShelf {
     residentBytes = 0
   }
 
+  // Borrow the slots once per link edit so each neighbor write shares the same uniqueness check.
   private func unlink(_ idx: Int) {
-    let p = slots[idx].prev
-    let n = slots[idx].next
-    if p != -1 { slots[p].next = n } else { lruHead = n }
-    if n != -1 { slots[n].prev = p } else { lruTail = p }
-    slots[idx].prev = -1
-    slots[idx].next = -1
+    slots.withUnsafeMutableBufferPointer { entries in
+      let p = entries[idx].prev
+      let n = entries[idx].next
+      if p != -1 { entries[p].next = n } else { lruHead = n }
+      if n != -1 { entries[n].prev = p } else { lruTail = p }
+    }
   }
 
   private func appendToTail(_ idx: Int) {
-    slots[idx].prev = lruTail
-    slots[idx].next = -1
-    if lruTail != -1 { slots[lruTail].next = idx } else { lruHead = idx }
-    lruTail = idx
+    slots.withUnsafeMutableBufferPointer { entries in
+      entries[idx].prev = lruTail
+      entries[idx].next = -1
+      if lruTail != -1 { entries[lruTail].next = idx } else { lruHead = idx }
+      lruTail = idx
+    }
   }
 
   private func moveToTail(_ idx: Int) {
@@ -346,15 +345,7 @@ public final class RowRasterShelf {
   }
 
   private func insertResident(key: RowRasterKey, image: CGImage, bytes: Int) {
-    if let existing = keyToSlot[key] {
-      residentBytes -= slots[existing].bytes
-      slots[existing].image = image
-      slots[existing].bytes = bytes
-      residentBytes += bytes
-      moveToTail(existing)
-      return
-    }
-    let pins = pinnedKeys[key] ?? 0
+    let pins = pendingPins.isEmpty ? 0 : pendingPins.removeValue(forKey: key) ?? 0
     let entry = Slot(key: key, image: image, bytes: bytes, prev: -1, next: -1, pinCount: pins)
     let idx: Int
     if let reused = freeSlots.popLast() {

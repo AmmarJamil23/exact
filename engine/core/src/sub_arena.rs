@@ -413,7 +413,10 @@ impl SubArenaTable {
         if self.live_slots == 0 {
             self.slot_usage = PagedColumn::default();
         } else if check_pages && self.slot_usage.rows.pages.len() > 2 {
-            self.slot_usage.reclaim_empty_pages();
+            for page in 0..self.slot_usage.rows.pages.len() {
+                self.slot_usage.drop_empty_page(page);
+            }
+            self.slot_usage.rows.trim();
         }
     }
 

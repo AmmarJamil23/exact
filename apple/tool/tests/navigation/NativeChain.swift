@@ -90,6 +90,51 @@ extension FoldHostProbeMain {
     }
   }
 
+  private static func verifySheetReadings() {
+    // A second read exposes a change between the two uses of the same view.
+    final class MovingEdge: UIView {
+      var top: CGFloat = 0
+      override var safeAreaInsets: UIEdgeInsets {
+        top += 1
+        return UIEdgeInsets(top: top, left: 2, bottom: 3, right: 4)
+      }
+    }
+    final class Sheet: UIViewController {
+      weak var presenter: UIViewController?
+      override var presentingViewController: UIViewController? { presenter }
+    }
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let root = UIViewController()
+    let page = MovingEdge(frame: window.bounds)
+    root.view = page
+    window.rootViewController = root
+    window.isHidden = false
+    defer { window.isHidden = true }
+    let host = SessionView(frame: page.bounds)
+    page.addSubview(host)
+    let sheet = Sheet()
+    sheet.presenter = root
+    let pane = MovingEdge(frame: CGRect(x: 0, y: 400, width: 390, height: 444))
+    sheet.view = pane
+    page.addSubview(pane)
+    page.top = 50
+    pane.top = 10
+    func report(_ rect: CGRect) {
+      host.reportContentOwner(pane, rect: rect, node: 7, generation: 2, session: host.session!)
+    }
+    report(pane.bounds)
+    let owner = probe_band(0).insets.top
+    check(owner == probe_owner().safe_area.top, "sheet read its allocation twice")
+    check(
+      probe_band(1).relation == 1 && probe_band(3).relation == 3
+        && probe_band(1).insets.top == probe_band(3).insets.top
+        && probe_band(1).insets.top != owner, "presenter and root disagree")
+    report(pane.bounds.insetBy(dx: 0, dy: 80))
+    check(
+      probe_owner().safe_area.top == 80 && probe_band(0).insets.top != 80
+        && probe_band(0).insets.top != owner, "guide replaced the live safe area")
+  }
+
   static func verifyNativeChain(_ host: SessionView, _ content: UIView) {
     let owner = probe_band(0)
     let raw = content.safeAreaInsets
@@ -102,6 +147,7 @@ extension FoldHostProbeMain {
       probe_band(1).relation == 2 && probe_band(1).frame.width == Float(host.bounds.width)
         && probe_band(2).relation == 4, "missing session or window")
 
+    verifySheetReadings()
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let child = UIViewController()
     let navigation = UINavigationController(rootViewController: child)
@@ -270,6 +316,24 @@ extension FoldHostProbeMain {
       "session translation did not move the raw frame")
     report()
     check(probe_sample_calls() == calls + 2, "duplicate document report")
+
+    // Supply four distinct edges at the viewport boundary. A second read of
+    // the live view here would describe a different instant.
+    let captured = ExactSafeAreaInsets(top: 7, right: 11, bottom: 13, left: 17)
+    _ = FoldHost.ensure(on: host).sendSample(
+      session: host.session!, view: host, size: host.viewport, font: host.font,
+      insets: captured, changed: true)
+    for i in [0, 1] {
+      let safe = probe_band(i).insets
+      check(
+        safe.top == 7 && safe.right == 11 && safe.bottom == 13 && safe.left == 17,
+        "session hierarchy resampled the viewport")
+    }
+    check(
+      probe_band(2).insets.top == Float(root.view.safeAreaInsets.top),
+      "viewport insets replaced the root")
+    report()
+    check(probe_band(0).insets.top == first.insets.top, "stale session safe area")
   }
 }
 

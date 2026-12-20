@@ -731,47 +731,25 @@ enum Nest {
 
 fn template_end(text: &str, mut pos: usize, outer: Nest) -> Option<usize> {
     let bytes = text.as_bytes();
-    let mut inline = [outer; 8];
-    let mut inline_len = 1usize;
-    let mut overflow: Vec<Nest> = Vec::new();
+    let mut stack = crate::stack::Stack::<_, 8>::new(outer);
     while pos < bytes.len() {
-        let top = if let Some(last) = overflow.last_mut() {
-            last
-        } else if inline_len > 0 {
-            &mut inline[inline_len - 1]
-        } else {
-            return None;
-        };
+        let top = stack.last_mut()?;
         match (*top, bytes[pos]) {
             (_, b'\\') => pos = skip_escaped(text, pos),
             (Nest::Template, b'`') | (Nest::Expr(0), b'}') => {
-                if !overflow.is_empty() {
-                    overflow.pop();
-                } else {
-                    inline_len -= 1;
-                    if inline_len == 0 {
-                        return Some(pos);
-                    }
+                stack.pop();
+                if stack.last_mut().is_none() {
+                    return Some(pos);
                 }
                 pos += 1;
             }
             (Nest::Template, b'$') if bytes.get(pos + 1) == Some(&b'{') => {
-                if overflow.is_empty() && inline_len < inline.len() {
-                    inline[inline_len] = Nest::Expr(0);
-                    inline_len += 1;
-                } else {
-                    overflow.push(Nest::Expr(0));
-                }
+                stack.push(Nest::Expr(0));
                 pos += 2;
             }
             (Nest::Expr(_), b'"') => pos = quoted_end(text, pos, b'"')?,
             (Nest::Expr(_), b'`') => {
-                if overflow.is_empty() && inline_len < inline.len() {
-                    inline[inline_len] = Nest::Template;
-                    inline_len += 1;
-                } else {
-                    overflow.push(Nest::Template);
-                }
+                stack.push(Nest::Template);
                 pos += 1;
             }
             (Nest::Expr(depth), b'{') => {
@@ -818,4 +796,15 @@ fn skip_escaped(text: &str, slash: usize) -> usize {
 
 fn char_len(text: &str, pos: usize) -> usize {
     text[pos..].chars().next().map(char::len_utf8).unwrap_or(1)
+}
+
+#[test]
+fn nested_templates_return_to_the_outer_delimiter() {
+    let mut text = String::from(r#""}""#);
+    for _ in 0..10 {
+        text = format!("`é}}${{{text}}}`");
+    }
+    assert_eq!(template_literal_end(&text, 0), Some(text.len() - 1));
+    text.pop();
+    assert_eq!(template_literal_end(&text, 0), None);
 }

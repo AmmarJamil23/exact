@@ -1,6 +1,7 @@
 use super::*;
 use crate::template::Template;
 use exact_core::{layout_seam::LayoutKind, scene_delta::Field};
+use exact_core_eval::run;
 use exact_plan::{builder::PlanBuilder, ArmsId, BindingKind, BindingsRow};
 
 fn conditional() -> (PlanBuilder, [ArmsId; 2]) {
@@ -301,7 +302,7 @@ fn direct_ops_match_evaluator_values_return_offsets_and_traps() {
     for code in cases {
         let steps = exact_core_eval::lower(p.code(code)).unwrap();
         let id = arena.intern(&p, code).unwrap();
-        assert!(matches!(arena.entry(id), Some(ExecBody::Direct(_))));
+        assert!(matches!(arena.entry(id), Some(ExecBody::Direct(..))));
         let body = arena.exec(id, code);
         assert_eq!(body.return_pc(), steps.last().unwrap().pc);
         assert_eq!(body.run(&p, &mut scope), run(&steps, &p, &mut scope));
@@ -321,7 +322,7 @@ fn direct_ops_match_evaluator_values_return_offsets_and_traps() {
 
     // Nested depth check on owned local slot refuses when region cut is absent.
     let local_id = arena.intern(&p, local_slot_code).unwrap();
-    let ExecBody::Direct(op) = arena.exec(local_id, local_slot_code) else {
+    let ExecBody::Direct(op, None) = arena.exec(local_id, local_slot_code) else {
         panic!("expected direct op");
     };
     assert_eq!(
@@ -419,10 +420,7 @@ fn direct_field_and_resource_ops_match_evaluator_without_growing_exec_body() {
             assert_eq!(index, 0);
             Ok(match part {
                 ResourcePart::Value => self.record.clone(),
-                ResourcePart::Pending => Value::Bool(true),
-                ResourcePart::Failed => Value::Bool(false),
-                ResourcePart::Current => Value::Bool(true),
-                _ => Value::Bool(false),
+                status => Value::Number(status as u8 as f64),
             })
         }
         fn executable(&self, _: u32) -> Option<Rc<[Step]>> {
@@ -469,6 +467,24 @@ fn direct_field_and_resource_ops_match_evaluator_without_growing_exec_body() {
         emit(&|a| {
             a.current_resource(res);
         }),
+        emit(&|a| {
+            a.op(Opcode::HasMoreResource, &[exact_plan::asm::Arg::Idx(res.0)]);
+        }),
+        emit(&|a| {
+            a.op(Opcode::CappedResource, &[exact_plan::asm::Arg::Idx(res.0)]);
+        }),
+        emit(&|a| {
+            a.op(
+                Opcode::PendingMoreResource,
+                &[exact_plan::asm::Arg::Idx(res.0)],
+            );
+        }),
+        emit(&|a| {
+            a.op(
+                Opcode::FailedMoreResource,
+                &[exact_plan::asm::Arg::Idx(res.0)],
+            );
+        }),
     ];
     let p = b.finish().unwrap();
     let mut arena = StepArena::new(exact_core_eval::lower);
@@ -478,7 +494,7 @@ fn direct_field_and_resource_ops_match_evaluator_without_growing_exec_body() {
     for code in cases {
         let steps = exact_core_eval::lower(p.code(code)).unwrap();
         let id = arena.intern(&p, code).unwrap();
-        assert!(matches!(arena.entry(id), Some(ExecBody::Direct(_))));
+        assert!(matches!(arena.entry(id), Some(ExecBody::Direct(..))));
         let body = arena.exec(id, code);
         assert_eq!(body.return_pc(), steps.last().unwrap().pc);
         assert_eq!(body.run(&p, &mut scope), run(&steps, &p, &mut scope));

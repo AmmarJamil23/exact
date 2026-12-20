@@ -33,39 +33,64 @@ fn failed_handle_preserves_existing_error_without_mutation() {
         reply: Vec::new(),
         error: "existing open failure".to_string(),
     };
-    let raw: *mut c_void = std::ptr::from_mut(&mut host).cast();
-    let mut ptr: *const u8 = std::ptr::dangling();
-    let mut len = 1usize;
+    let original = host.error.as_ptr();
+    let raw = std::ptr::from_mut(&mut host).cast();
     let name = b"app.plan";
-    // SAFETY: `raw` is live and exclusive, `name`, `ptr`, and `len` are valid for the call.
-    assert!(!unsafe {
-        exact_delivery_open_asset(raw, name.as_ptr(), name.len(), &mut ptr, &mut len)
-    });
-    assert!(ptr.is_null());
-    assert_eq!(len, 0);
-    let mut out_ptr: *const u8 = std::ptr::dangling();
-    let mut out_len = 1usize;
-    // SAFETY: `raw` is live and exclusive, output pointers are valid for the call.
-    assert!(!unsafe {
-        exact_delivery_stage_metadata(
-            raw,
-            name.as_ptr(),
-            name.len(),
-            0,
-            &mut out_ptr,
-            &mut out_len,
-        )
-    });
-    assert!(out_ptr.is_null());
-    assert_eq!(out_len, 0);
+    for operation in 0..4 {
+        let mut ptr = std::ptr::dangling();
+        let mut len = 1;
+        // SAFETY: The host is exclusive, the input is live and the outputs are writable.
+        let ok = unsafe {
+            match operation {
+                0 => exact_delivery_status(raw, &mut ptr, &mut len),
+                1 => exact_delivery_open_asset(raw, name.as_ptr(), name.len(), &mut ptr, &mut len),
+                2 => exact_delivery_report_unhealthy(
+                    raw,
+                    name.as_ptr(),
+                    name.len(),
+                    0,
+                    &mut ptr,
+                    &mut len,
+                ),
+                _ => exact_delivery_stage_metadata(
+                    raw,
+                    name.as_ptr(),
+                    name.len(),
+                    0,
+                    &mut ptr,
+                    &mut len,
+                ),
+            }
+        };
+        assert!(!ok);
+        assert!(ptr.is_null());
+        assert_eq!(len, 0);
+        assert_eq!(host.error.as_ptr(), original);
+        assert_eq!(host.error, "existing open failure");
+    }
     let manifest_hex = [b'0'; 64];
     // SAFETY: `raw` is live and exclusive, `manifest_hex` is valid 64-byte hex for the call.
     assert!(!unsafe { exact_delivery_activate(raw, 0, manifest_hex.as_ptr(), manifest_hex.len()) });
+    // SAFETY: The handle is exclusive and an empty bundle needs no readable bytes.
+    assert!(!unsafe { exact_delivery_apply_update(raw, std::ptr::null(), 0, 0) });
+    assert_eq!(host.error, "existing open failure");
+    // SAFETY: Both digests borrow the same readable bytes. The path is empty.
+    assert!(!unsafe {
+        exact_delivery_stage_blob_file(
+            raw,
+            0,
+            manifest_hex.as_ptr(),
+            manifest_hex.len(),
+            manifest_hex.as_ptr(),
+            manifest_hex.len(),
+            std::ptr::null(),
+            0,
+        )
+    });
     let mut err_len = 0usize;
     // SAFETY: `raw` is live and exclusive, `err_len` is writable.
     let err_ptr = unsafe { exact_delivery_error(raw, &mut err_len) };
-    // SAFETY: `err_ptr` points to `err_len` valid UTF-8 bytes owned by `host.error`.
-    let err =
-        unsafe { std::str::from_utf8_unchecked(std::slice::from_raw_parts(err_ptr, err_len)) };
-    assert_eq!(err, "existing open failure");
+    assert_eq!(err_ptr, original);
+    assert_eq!(err_len, host.error.len());
+    assert_eq!(host.error, "existing open failure");
 }

@@ -257,51 +257,37 @@ extension AppleKeyframeTracks {
     resting: T,
     extract: (MotionStopSpec) -> T?
   ) -> ResolvedTrack<T>? {
-    var matchCount = 0
-    var firstOffset = 0.0
-    var lastOffset = 0.0
-    for stop in spec.stops where extract(stop) != nil {
-      let offset = Double(stop.offset)
-      if matchCount == 0 { firstOffset = offset }
-      lastOffset = offset
-      matchCount += 1
-    }
-    guard matchCount > 0 else { return nil }
-    let needsStart = firstOffset > 0
-    let needsEnd = lastOffset < 1
-    let total = matchCount + (needsStart ? 1 : 0) + (needsEnd ? 1 : 0)
     var times: [NSNumber] = []
     var values: [T] = []
     var timings: [CAMediaTimingFunction] = []
-    times.reserveCapacity(total)
-    values.reserveCapacity(total)
-    if total > 1 { timings.reserveCapacity(total - 1) }
-
-    if !reverse {
-      var prevEasing: MotionEasingSpec?
-      func emit(_ offset: Double, _ easing: MotionEasingSpec, _ value: T) {
-        if let pe = prevEasing { timings.append(pe.timingFunction()) }
-        times.append(keyTimeNumber(offset))
-        values.append(value)
-        prevEasing = easing
+    var previous = spec.easing
+    var needsEnd = false
+    func emit(_ time: Double, _ easing: MotionEasingSpec, _ value: T) {
+      // The easing belongs to the lower offset in the original direction.
+      if !times.isEmpty {
+        timings.append((reverse ? easing.reversed() : previous).timingFunction())
       }
-      if needsStart { emit(0.0, spec.easing, resting) }
-      for stop in spec.stops {
-        if let v = extract(stop) { emit(Double(stop.offset), stop.easing ?? spec.easing, v) }
-      }
-      if needsEnd { emit(1.0, spec.easing, resting) }
-    } else {
-      func emitRev(_ offset: Double, _ easing: MotionEasingSpec, _ value: T) {
-        if !times.isEmpty { timings.append(easing.reversed().timingFunction()) }
-        times.append(keyTimeNumber(1.0 - offset))
-        values.append(value)
-      }
-      if needsEnd { emitRev(1.0, spec.easing, resting) }
-      for stop in spec.stops.reversed() {
-        if let v = extract(stop) { emitRev(Double(stop.offset), stop.easing ?? spec.easing, v) }
-      }
-      if needsStart { emitRev(0.0, spec.easing, resting) }
+      times.append(keyTimeNumber(time))
+      values.append(value)
+      previous = easing
     }
+    let stops = spec.stops
+    for i in stops.indices {
+      let stop = stops[reverse ? stops.count - 1 - i : i]
+      guard let value = extract(stop) else { continue }
+      if times.isEmpty {
+        let capacity = stops.count + 2
+        times.reserveCapacity(capacity)
+        values.reserveCapacity(capacity)
+        timings.reserveCapacity(capacity - 1)
+        if reverse ? stop.offset < 1 : stop.offset > 0 { emit(0, spec.easing, resting) }
+      }
+      let offset = Double(stop.offset)
+      emit(reverse ? 1 - offset : offset, stop.easing ?? spec.easing, value)
+      needsEnd = reverse ? offset > 0 : offset < 1
+    }
+    guard !times.isEmpty else { return nil }
+    if needsEnd { emit(1, spec.easing, resting) }
     return ResolvedTrack(times: times, values: values, timings: timings)
   }
 

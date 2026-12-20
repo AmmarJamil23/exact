@@ -425,20 +425,18 @@ impl KeptImage {
         if bytes.len() < 8 || bytes.len() > KEPT_IMAGE_BYTES || &bytes[0..4] != MAGIC {
             return None;
         }
-        let read_str = |pos: &mut usize| -> Option<&str> {
-            let len = u16::from_le_bytes(bytes.get(*pos..*pos + 2)?.try_into().ok()?) as usize;
-            *pos += 2;
-            let s = core::str::from_utf8(bytes.get(*pos..*pos + len)?).ok()?;
-            *pos += len;
-            Some(s)
-        };
-        let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-        let mut pos = 6usize;
+        use exact_plan::bytes::Reader;
+        fn read_str<'a>(input: &mut Reader<'a>) -> Option<&'a str> {
+            let len = input.u16().ok()?;
+            core::str::from_utf8(input.bytes(len as usize).ok()?).ok()
+        }
+        let mut input = Reader::new(&bytes[4..]);
+        let version = input.u16().ok()?;
         let (account_key, has_validators) = match (version, expected_account) {
             (VERSION, None) => (None, false),
             (VERSION_VALIDATORS, None) => (None, true),
             (VERSION_SCOPED | VERSION_SCOPED_VALIDATORS, Some(expected))
-                if !expected.is_empty() && read_str(&mut pos)? == expected =>
+                if !expected.is_empty() && read_str(&mut input)? == expected =>
             {
                 (
                     Some(expected.to_owned()),
@@ -447,58 +445,54 @@ impl KeptImage {
             }
             _ => return None,
         };
-        let count = u16::from_le_bytes(bytes.get(pos..pos + 2)?.try_into().ok()?) as usize;
-        pos += 2;
-        if count == 0 {
-            return (pos == bytes.len()).then_some(Self {
-                account_key,
-                entries: BTreeMap::new(),
-            });
-        }
-        let kept_by_name = (count > 4).then(|| {
-            plan.resources
+        let count = input.u16().ok()?;
+        let resources = plan
+            .resources
+            .iter()
+            .filter(|r| eligible(r))
+            .map(|r| (plan.str(r.name), r));
+        // Bound linear scans to a few entries. Larger images index both sides of the join.
+        let indexes = (count > 4).then(|| {
+            let rows: FastMap<_, _> = resources.clone().rev().collect();
+            let fetches: FastMap<_, _> = plan
+                .fetches
                 .iter()
-                .enumerate()
                 .rev()
-                .filter(|(_, r)| eligible(r))
-                .filter_map(|(i, r)| {
-                    Some((plan.str(r.name), (i, plan.fetch_named(plan.str(r.source))?)))
-                })
-                .collect::<crate::FastMap<&str, _>>()
+                .map(|f| (plan.str(plan.sources[f.source.0 as usize].name), f))
+                .collect();
+            (rows, fetches)
         });
         let mut entries = BTreeMap::new();
         for _ in 0..count {
-            let name = read_str(&mut pos)?;
-            let key: [u8; 32] = bytes.get(pos..pos + 32)?.try_into().ok()?;
-            pos += 32;
-            let (etag, last_modified) = if has_validators {
-                let next_val = |pos: &mut usize| -> Option<Option<String>> {
-                    let s = read_str(pos)?;
-                    if s.is_empty() {
-                        Some(None)
-                    } else {
-                        valid_validator(s).map(Some)
-                    }
+            let name = read_str(&mut input)?;
+            let key = input.bytes(32).ok()?.try_into().ok()?;
+            let mut validator = || {
+                let s = if has_validators {
+                    read_str(&mut input)?
+                } else {
+                    ""
                 };
-                (next_val(&mut pos)?, next_val(&mut pos)?)
-            } else {
-                (None, None)
+                if s.is_empty() {
+                    Some(None)
+                } else {
+                    valid_validator(s).map(Some)
+                }
             };
-            let vlen = u32::from_le_bytes(bytes.get(pos..pos + 4)?.try_into().ok()?) as usize;
-            pos += 4;
-            let vbytes = (vlen <= KEPT_ENTRY_BYTES)
-                .then(|| bytes.get(pos..pos + vlen))
-                .flatten()?;
-            pos += vlen;
-            let (res_idx, fetch) = match &kept_by_name {
-                Some(map) => *map.get(name)?,
+            let etag = validator()?;
+            let last_modified = validator()?;
+            let len = input.u32().ok()? as usize;
+            if len > KEPT_ENTRY_BYTES {
+                return None;
+            }
+            let vbytes = input.bytes(len).ok()?;
+            let (row, fetch) = match &indexes {
+                Some((rows, fetches)) => {
+                    let row = *rows.get(name)?;
+                    (row, *fetches.get(plan.str(row.source))?)
+                }
                 None => {
-                    let (i, r) = plan
-                        .resources
-                        .iter()
-                        .enumerate()
-                        .find(|(_, r)| eligible(r) && plan.str(r.name) == name)?;
-                    (i, plan.fetch_named(plan.str(r.source))?)
+                    let (_, row) = resources.clone().find(|(n, _)| *n == name)?;
+                    (row, plan.fetch_named(plan.str(row.source))?)
                 }
             };
             if account_key.is_none() && fetch_row_uses_secret(plan, fetch) {
@@ -506,23 +500,18 @@ impl KeptImage {
             }
             let value = Value::from_bytes(vbytes)
                 .ok()
-                .filter(|v| v.conforms(plan, plan.resources[res_idx].ty))?;
-            if entries
-                .insert(
-                    name.to_owned(),
-                    KeptEntry {
-                        key,
-                        value,
-                        etag,
-                        last_modified,
-                    },
-                )
-                .is_some()
-            {
+                .filter(|v| v.conforms(plan, row.ty))?;
+            let entry = KeptEntry {
+                key,
+                value,
+                etag,
+                last_modified,
+            };
+            if entries.insert(name.to_owned(), entry).is_some() {
                 return None;
             }
         }
-        (pos == bytes.len()).then_some(Self {
+        input.is_empty().then_some(Self {
             account_key,
             entries,
         })

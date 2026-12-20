@@ -39,7 +39,6 @@ final class ButtonSnapshot {
   }
 
   private struct Metrics {
-    let font: CTFont
     let minimum: CGSize
     let attributes: [NSAttributedString.Key: Any]
     let lineHeight, leading: CGFloat
@@ -167,7 +166,7 @@ final class ButtonSnapshot {
     }
     let copiedParagraph = paragraph.copy() as! NSParagraphStyle
     return Metrics(
-      font: font, minimum: minimum,
+      minimum: minimum,
       attributes: [.font: font, .paragraphStyle: copiedParagraph],
       lineHeight: lineHeight, leading: CTFontGetLeading(font),
       captions: captions, images: images)

@@ -1005,12 +1005,7 @@ impl<
         }
         #[cfg(not(exact_core_no_std))]
         if self.live.capacity() > 32 && self.live.len().saturating_mul(4) < self.live.capacity() {
-            let cap = if self.live.is_empty() {
-                0
-            } else {
-                (self.live.len() * 2).max(16)
-            };
-            self.live.shrink_to(cap);
+            self.live.shrink_to(self.live.len() * 2);
         }
         if self.pending_failures.is_empty() && self.pending_failures.capacity() > 16 {
             self.pending_failures = Vec::new();

@@ -11,7 +11,8 @@ use exact_store_api::Refusal;
 #[cfg(feature = "startup-probe")]
 use std::sync::Arc;
 use std::{
-    ffi::{c_char, c_void, CStr, CString},
+    borrow::Cow,
+    ffi::{c_char, c_void, CStr, CString, OsStr},
     path::PathBuf,
     ptr,
     time::{Duration, Instant},
@@ -84,17 +85,26 @@ impl From<StartRefused> for Phase {
     }
 }
 
-unsafe fn cstr_os<'a>(ptr: *const c_char) -> std::borrow::Cow<'a, std::ffi::OsStr> {
+#[cfg(all(test, unix))]
+#[test]
+fn origin_paths_borrow_the_exact_unix_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let source = c"notes/\xff/origin.plan";
+    let path = os_path(source);
+    assert_eq!(path.as_bytes(), source.to_bytes());
+    assert_eq!(path.as_bytes().as_ptr(), source.to_bytes().as_ptr());
+}
+
+fn os_path(path: &CStr) -> Cow<'_, OsStr> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
-        std::borrow::Cow::Borrowed(std::ffi::OsStr::from_bytes(CStr::from_ptr(ptr).to_bytes()))
+        Cow::Borrowed(OsStr::from_bytes(path.to_bytes()))
     }
     #[cfg(not(unix))]
     {
-        std::borrow::Cow::Owned(std::ffi::OsString::from(
-            CStr::from_ptr(ptr).to_string_lossy().into_owned(),
-        ))
+        Cow::Owned(path.to_string_lossy().into_owned().into())
     }
 }
 
@@ -138,8 +148,8 @@ pub unsafe extern "C" fn exact_origin_begin(
         let wake = probe_wake.clone();
         move || wake()
     };
-    let path = PathBuf::from(cstr_os(path).into_owned());
-    let result = match std::fs::read(&*cstr_os(envelope_path)) {
+    let path = PathBuf::from(os_path(CStr::from_ptr(path)).into_owned());
+    let result = match std::fs::read(os_path(CStr::from_ptr(envelope_path))) {
         Ok(envelope) => exact_apple_origin_start(
             envelope,
             path,

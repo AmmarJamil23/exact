@@ -102,6 +102,8 @@ serde_json = "1"
 
 # Only Linux desktop builds link GTK (LLP 1231.000).
 [features]
+list-seek = ["exact-core-engine/display-list-seek"]
+desktop-audio = ["exact-core-engine/desktop-audio"]
 signed-updates = ["desktop", "exact-linux-api/signed-updates", "facts", "dep:exact-delivery", "dep:serde_json", "rustix/process", "dep:sha2"]
 signed-network = ["signed-updates", "dep:ureq"]
 signed-live = ["signed-updates", "exact-linux-api/signed-live"]

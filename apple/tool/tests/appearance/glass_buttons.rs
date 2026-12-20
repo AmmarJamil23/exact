@@ -160,8 +160,14 @@ final class SessionView: UIView {
   var layers: [UInt32: CALayer] = [:]
   func platformFont(_ id: UInt32) -> UIFont { .preferredFont(forTextStyle: .body) }
   func clip(_ id: UInt32, _ view: UIView) {}
-  func mount(_ id: UInt32, ordering: Bool, framing: Bool) {}
+  func paintChildren(_ id: UInt32, in snapshot: Snapshot) -> [UInt32] { snapshot.children(id) }
+  func mount(
+    _ id: UInt32, ordering: Bool, tail: Bool, framing: Bool,
+    lastView: inout [ObjectIdentifier: UIView], lastLayer: inout [ObjectIdentifier: CALayer]
+  ) {}
 }
+
+func refreshGradient(_ view: UIView) {}
 @main @MainActor struct ClearStyleProbe {
   static func main() {
     let host = SessionView(frame: CGRect(x: 0, y: 0, width: 200, height: 80))

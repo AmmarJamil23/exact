@@ -233,23 +233,11 @@ pub(crate) struct EntryIndex(CompactKeys);
 /// Whether two versions of the same visit produce identical index keys and coverage effects.
 #[inline]
 fn same_index_fields(a: Entry, b: Entry) -> bool {
-    a.visit == b.visit
+    order(a) == order(b)
         && a.node == b.node
-        && a.outlet == b.outlet
-        && (a.column & 3) == (b.column & 3)
-        && a.stack_order() == b.stack_order()
+        && outlet(a) == outlet(b)
         && a.modal_group == b.modal_group
         && is_modal(a) == is_modal(b)
-        && {
-            #[cfg(exact_native)]
-            {
-                a.stack().is_some() == b.stack().is_some()
-            }
-            #[cfg(not(exact_native))]
-            {
-                true
-            }
-        }
 }
 
 /// An entry's order in its outlet: stack order, then visit.

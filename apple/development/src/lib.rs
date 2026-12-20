@@ -53,12 +53,10 @@ pub const PLAN_FLAG_FIELD_SUBMIT: u32 = 1 << 5;
 pub fn plan_flags(plan: &exact_plan::Plan) -> u32 {
     use exact_plan::{BindingKind, EventKind};
     use exact_schema::{NodeType, PropId::*};
-    let has_dialog_cmd = plan
-        .strings
-        .iter()
-        .any(|s| matches!(s, "showModal" | "showPopover" | "hidePopover" | "close"))
-        && exact_core_engine::dialog_commands_required(plan);
-    let mut flags = u32::from(has_dialog_cmd) * PLAN_FLAG_DIALOG_COMMANDS;
+    let mut flags = 0;
+    if exact_core_engine::dialog_commands_required(plan) {
+        flags |= PLAN_FLAG_DIALOG_COMMANDS;
+    }
 
     const BINDING_BITS: u32 =
         PLAN_FLAG_NATIVE_DIALOG_INVOKERS | PLAN_FLAG_AUTHORED_INERT | PLAN_FLAG_TEST_IDENTIFIERS;
@@ -84,17 +82,19 @@ pub fn plan_flags(plan: &exact_plan::Plan) -> u32 {
             break;
         }
     }
-    let has_back = saw_nav_back && exact_core_engine::back_guards_required(plan);
-    let has_submit = plan.handlers.iter().any(|h| h.event == EventKind::Submit)
+    if saw_nav_back && exact_core_engine::back_guards_required(plan) {
+        flags |= PLAN_FLAG_BACK_GUARDS;
+    }
+    let submits = |h: &exact_plan::HandlersRow| h.event == EventKind::Submit;
+    if plan.handlers.iter().any(submits)
         && plan.nodes.iter().any(|n| {
             n.node_type == NodeType::TextInput as u8
-                && n.handlers
-                    .iter()
-                    .any(|h| plan.handler(h).event == EventKind::Submit)
-        });
+                && n.handlers.iter().any(|id| submits(plan.handler(id)))
+        })
+    {
+        flags |= PLAN_FLAG_FIELD_SUBMIT;
+    }
     flags
-        | (u32::from(has_back) * PLAN_FLAG_BACK_GUARDS)
-        | (u32::from(has_submit) * PLAN_FLAG_FIELD_SUBMIT)
 }
 
 fn code_names_role(plan: &exact_plan::Plan, code: exact_plan::Code, role: &str) -> bool {
@@ -402,7 +402,8 @@ impl Listener {
     }
     fn output(&mut self, value: Value, count: *mut usize) -> *const u8 {
         self.output.clear();
-        let _ = serde_json::to_writer(&mut self.output, &value);
+        serde_json::to_writer(&mut self.output, &value)
+            .expect("a JSON value serializes into a vector");
         unsafe { *count = self.output.len() };
         self.output.as_ptr()
     }
@@ -428,36 +429,30 @@ unsafe fn host_begin<const SKIP_DRAIN: bool>(
     count: *mut usize,
 ) -> *const u8 {
     let l = &mut *raw.cast::<Listener>();
+    let s = session.cast::<Session>();
     let result = (|| -> Result<Value, String> {
         let raw_bytes = slice::from_raw_parts(bytes, len);
         let record: Record = serde_json::from_slice(raw_bytes).map_err(|e| e.to_string())?;
         l.kept = false;
         if matches!(record, Record::SetToken { .. }) {
-            let wire: Value = serde_json::from_slice(raw_bytes).map_err(|e| e.to_string())?;
-            if let Some(pub_val) = wire
-                .pointer("/set_token/publication")
-                .filter(|v| !v.is_null())
-            {
+            let mut wire: Value = serde_json::from_slice(raw_bytes).map_err(|e| e.to_string())?;
+            let publication = wire.pointer_mut("/set_token/publication");
+            if let Some(value) = publication.filter(|v| !v.is_null()) {
                 let bytes: Vec<u8> =
-                    serde_json::from_value(pub_val.clone()).map_err(|e| e.to_string())?;
-                let old = (&mut *session.cast::<Session>())
-                    .engine()?
-                    .engine
-                    .read_development(|plan, _| Ok(plan.encode()))?;
+                    serde_json::from_value(value.take()).map_err(|e| e.to_string())?;
+                let engine = &(*s).engine()?.engine;
+                let old = engine.read_development(|plan, _| Ok(plan.encode()))?;
                 let (table, _) = l.bound_selections(&old, &bytes, false)?;
                 #[cfg(not(exact_apple_canvas))]
                 if !cfg!(test) || !SKIP_DRAIN {
                     exact_apple_images::drain_input(session)?;
                 }
-                (&mut *session.cast::<Session>())
-                    .engine()?
-                    .engine
-                    .replace_design_plan(&bytes)?;
+                (*s).engine()?.engine.replace_design_plan(&bytes)?;
                 l.selections = Some(table);
                 l.kept = true;
             }
         }
-        let s = &mut *session.cast::<Session>();
+        let s = &mut *s;
         let action = match &record {
             Record::Press(id) => json!({"press":Listener::node(s,id.clone())?, "inputTarget":id}),
             Record::Type { test_id, text } => {

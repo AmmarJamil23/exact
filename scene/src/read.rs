@@ -426,7 +426,9 @@ impl Snapshot {
             let descend = if inert { !self.modals.is_empty() } else { enter(item) };
             if descend {
                 next = item.children.first().map(|&child| (child, inert));
-                for &child in item.children.iter().skip(1).rev() {
+                let siblings = item.children.iter().skip(1).rev();
+                stack.reserve(siblings.len().saturating_sub(inline.len() - len));
+                for &child in siblings {
                     if let Some(slot) = inline.get_mut(len) {
                         *slot = (child, inert);
                         len += 1;

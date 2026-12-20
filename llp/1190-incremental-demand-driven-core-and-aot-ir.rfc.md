@@ -224,12 +224,15 @@ The first edit copies the shared directory and the affected page.
 Further edits to a private page use it in place. Orders with one or
 two children fit in the reader entry.
 
-When a bulk revision releases its pending records, trim each empty
-scratch list to at most 2 KiB. Shrink the layout preimage directory
-when at most a quarter of its capacity is in use. Release bulk mark and
-staged text pages. A single edit at a high slot keeps its scratch pages for reuse.
-Once the journal is empty, check the node and layout pages touched by
-the frozen removals and discard those with no live rows.
+When a revision releases its pending records with an empty journal,
+trim each empty scratch list to at most 2 KiB. Shrink the layout preimage
+directory when at most a quarter of its capacity is in use. Release bulk
+mark and staged text pages. A single edit at a high slot keeps its scratch
+pages for reuse. The first removal reserves one bit per page, 128 bytes
+per session. Mark the pages touched by removals independently of the
+acknowledgement queue. At release, check only the marked node and layout
+pages and discard those with no live rows. This works in either order of
+acknowledgement and release. A refused turn can leave a mark on a live page.
 
 Freezing a revision links its removed slots in the delta's ascending
 slot order. A replacement for a refused revision keeps the earlier
@@ -240,10 +243,10 @@ within the first 64 slots and add at most 32 KiB after five replacements
 (`small_post_burst_scroll_reuses_low_slots_and_bounds_retention`).
 
 At each release, skip borrowed pools and pools without empty pages.
-A pool with at most 16 KiB in live entries and empty pages can keep
-one empty page while active or all its pages while idle. Other pools
-drop empty pages. Refill gaps from the lowest page up after all resident
-pages fill. A refused allocation leaves the next slot available for retry.
+A pool with one empty page can keep it if live entries and that page
+together take at most 16 KiB. Other pools drop all empty pages. Refill
+gaps from the lowest page up after all resident pages fill. A refused
+allocation leaves the next slot available for retry.
 In `unmount_reclamation`, removing 1,500 rows must leave less than a
 quarter of the additional bytes live across each of three cycles,
 including the turn that reuses the slots.
@@ -418,6 +421,8 @@ marker can each take a snapshot without allocating. Adding a second
 entry reserves a slice before changing the order. Removing either
 entry stores the survivor inline
 (`a_single_row_keeps_its_handle_and_width_without_allocating`).
+Removing the last entry releases the order arena and the keyed row
+directory. A snapshot keeps its own rows and order until it drops.
 
 Check the requested index against the corresponding logical or rendered
 count before descending. Selection returns the handle and offset from
@@ -1097,6 +1102,13 @@ selection. The 1,024-arm fixture in `forest_storage` retains at most eight
 allocations before render, excluding the plan. The 2,000 repeated rows in
 `template_bodies` require ten validation calls. Giving each additional row
 a distinct label costs at most one extra allocation per row during lowering.
+
+The mounted argument cache holds at most 256 spans and 4,096 lowered
+steps. Evict the oldest spans first. A body larger than the step limit
+runs without displacing cached bodies. A direct load can select a record
+field using the evaluator’s field check and byte offset. Compare resource
+loads and their status reads with the evaluator in
+`direct_field_and_resource_ops_match_evaluator_without_growing_exec_body`.
 
 A hostless region mounts a keyed collection at its container and at each repeated node with children. Template lowering finds the lowest common container of the outer regions and retains the contiguous child interval that covers them. A dialog is a layout container, so a conditional row can switch between a button and text directly under the dialog. Admission rejects leaf boxes and metadata as region parents.
 

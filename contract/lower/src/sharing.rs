@@ -168,95 +168,66 @@ impl Lowerer<'_> {
         self.sharing.arm = arm;
         // Expansion has substituted each instance's arguments. Flatten only
         // SVG conditions the compiler can decide, before assigning sibling order.
-        if self.svg_depth > 0 {
-            let selected =
+        let (folded, plain) = if self.svg_depth > 0 {
+            let folded =
                 self.sharing
                     .svg_fold
                     .children(nodes, &self.fns, &self.sharing.svg_arm_owners);
-            for (n, svg_limit) in selected {
-                if !self.lower_ordered_node(
-                    n, svg_limit, outer.1, parent, arm, next_order, scope, locals, parent_tag,
-                ) {
-                    break;
-                }
-            }
+            (folded, &[][..])
         } else {
-            for n in nodes {
-                if !self.lower_ordered_node(
-                    n, None, outer.1, parent, arm, next_order, scope, locals, parent_tag,
+            (Vec::new(), nodes)
+        };
+        for (n, svg_limit) in folded.into_iter().chain(plain.iter().map(|n| (n, None))) {
+            if self.cx.stops_at_refusal() && !self.errors.is_empty() {
+                break;
+            }
+            if let Node::Let {
+                name,
+                value,
+                body,
+                span,
+            } = n
+            {
+                if let Err(e) = self.lower_let_node(
+                    name, value, body, *span, parent, arm, next_order, scope, locals, parent_tag,
                 ) {
+                    self.errors.push(e);
+                }
+                continue;
+            }
+            if let Node::WithStyle { attrs, body, .. } = n {
+                if let Err(e) = self.lower_with_style_node(
+                    attrs, body, parent, arm, next_order, scope, locals, parent_tag,
+                ) {
+                    self.errors.push(e);
+                }
+                continue;
+            }
+            self.sharing.instance = match n {
+                Node::Element { instance, .. } => *instance,
+                Node::When { tag, .. }
+                | Node::Each { tag, .. }
+                | Node::Match { tag, .. }
+                | Node::MatchArms { tag, .. } => {
+                    self.sharing.regions.get(tag).copied().unwrap_or(outer.1)
+                }
+                _ => outer.1,
+            };
+            let order_idx = *next_order;
+            *next_order += 1;
+            let order = match crate::expr::members(order_idx, n.span()) {
+                Ok(order) => order,
+                Err(e) => {
+                    self.errors.push(e);
                     break;
                 }
+            };
+            if let Err(e) = self.node(n, parent, arm, order, scope, locals, parent_tag, svg_limit) {
+                self.errors.push(e);
             }
         }
         (self.sharing.arm, self.sharing.instance) = outer;
         Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn lower_ordered_node(
-        &mut self,
-        n: &Node,
-        svg_limit: Option<crate::keyframes::Limit>,
-        outer_instance: u32,
-        parent: Option<NodesId>,
-        arm: Option<ArmsId>,
-        next_order: &mut usize,
-        scope: &Scope,
-        locals: u16,
-        parent_tag: Option<&str>,
-    ) -> bool {
-        if self.cx.stops_at_refusal() && !self.errors.is_empty() {
-            return false;
-        }
-        if let Node::Let {
-            name,
-            value,
-            body,
-            span,
-        } = n
-        {
-            if let Err(e) = self.lower_let_node(
-                name, value, body, *span, parent, arm, next_order, scope, locals, parent_tag,
-            ) {
-                self.errors.push(e);
-            }
-            return true;
-        }
-        if let Node::WithStyle { attrs, body, .. } = n {
-            if let Err(e) = self.lower_with_style_node(
-                attrs, body, parent, arm, next_order, scope, locals, parent_tag,
-            ) {
-                self.errors.push(e);
-            }
-            return true;
-        }
-        self.sharing.instance = match n {
-            Node::Element { instance, .. } => *instance,
-            Node::When { tag, .. }
-            | Node::Each { tag, .. }
-            | Node::Match { tag, .. }
-            | Node::MatchArms { tag, .. } => self
-                .sharing
-                .regions
-                .get(tag)
-                .copied()
-                .unwrap_or(outer_instance),
-            _ => outer_instance,
-        };
-        let order_idx = *next_order;
-        *next_order += 1;
-        let order = match crate::expr::members(order_idx, n.span()) {
-            Ok(order) => order,
-            Err(e) => {
-                self.errors.push(e);
-                return false;
-            }
-        };
-        if let Err(e) = self.node(n, parent, arm, order, scope, locals, parent_tag, svg_limit) {
-            self.errors.push(e);
-        }
-        true
     }
 
     #[inline(never)]

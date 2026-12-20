@@ -330,13 +330,11 @@ fn material_source(dir: &Path) -> PathBuf {
         &glass[glass.find(from).unwrap()..glass.find(to).unwrap()]
     };
     let effect = section("private final class GlassEffectView", "/// Opt-in UIKit");
-    let install = section(
-        "let ev = GlassEffectView(effect: nil)",
-        "entry = Entry(effectView: ev",
-    );
+    let install = section("let ev = GlassEffectView(effect: nil)", "effect = ev");
     let material = dir.join("Material.swift");
     let source = format!(
         r#"import UIKit
+private typealias GlassPress = UIGestureRecognizer
 {effect}
 @MainActor func installMaterial(_ hostView: UIView) -> UIVisualEffectView {{
     let isGroup = false

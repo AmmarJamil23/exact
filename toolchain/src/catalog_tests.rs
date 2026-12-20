@@ -661,32 +661,31 @@ fn verified_catalog_text_handles_short_and_non_ascii_hashes_without_panicking() 
 }
 
 #[test]
-fn derive_rows_linear_withdrawal_matches_multiple_rollbacks() {
-    let mut records = std::collections::BTreeMap::new();
+fn overlapping_rollbacks_withdraw_each_intervening_release() {
+    use CatalogReleaseStatus::{Active, Withdrawn};
+    let target = "aarch64-apple-darwin";
+    let core = "0".repeat(64);
     let mut heads = Vec::new();
-    for (idx, tag) in ["a", "b", "c", "a", "d", "e", "d", "f"].iter().enumerate() {
-        let (commit, core_sha) = (tag.repeat(40), format!("{:064x}", idx + 1));
-        let rec = serde_json::json!({
-            "commit": commit, "target": "aarch64-apple-darwin",
-            "version": format!("1.0.{idx}"), "hash": core_sha,
-            "archive_bytes": 1024 + idx as u64, "parts": {}
-        })
-        .to_string()
-        .into_bytes();
-        let record_sha256 = crate::digest(&rec);
-        records.insert(idx as u64 + 1, rec);
-        heads.push(crate::release::ReleaseHead {
-            sequence: idx as u64 + 1,
-            signed_at: 1_700_000_000 + idx as u64,
-            target: "aarch64-apple-darwin".into(),
+    let mut records = Vec::new();
+    for tag in ["a", "b", "c", "a", "b", "b", "d", "e", "d"] {
+        let commit = tag.repeat(40);
+        let record = make_commit_record(&commit, target, &core, None);
+        let sequence = heads.len() as u64 + 1;
+        heads.push(ReleaseHead {
+            sequence,
+            signed_at: 1_700_000_000 + sequence,
+            target: target.into(),
             commit,
-            record_sha256,
-            core_sha256: core_sha,
-            signature: "0".repeat(128),
+            record_sha256: digest(&record),
+            core_sha256: core.clone(),
+            signature: String::new(),
         });
+        records.push(record);
     }
-    let rows = derive_rows(&heads, |h| Ok(records[&h.sequence].clone())).unwrap();
-    let got: Vec<_> = rows.iter().map(|r| r.status).collect();
-    use CatalogReleaseStatus::{Active as A, Withdrawn as W};
-    assert_eq!(got, vec![A, W, W, A, A, W, A, A]);
+    let rows = derive_rows(&heads, |h| Ok(records[h.sequence as usize - 1].clone())).unwrap();
+    let statuses: Vec<_> = rows.iter().map(|r| r.status).collect();
+    assert_eq!(
+        statuses,
+        [Active, Withdrawn, Withdrawn, Withdrawn, Active, Active, Active, Withdrawn, Active,]
+    );
 }

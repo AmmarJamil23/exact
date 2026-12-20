@@ -251,7 +251,7 @@ impl<'a> Iterator for ChildIter<'a> {
 
 impl FromIterator<PlacedChild> for ChildList {
     fn from_iter<T: IntoIterator<Item = PlacedChild>>(items: T) -> Self {
-        let mut iter = items.into_iter().peekable();
+        let mut iter = items.into_iter().fuse().peekable();
         if iter.peek().is_none() {
             return Self::default();
         }
@@ -348,23 +348,7 @@ impl ChildList {
     }
     #[inline]
     pub fn get(&self, idx: usize) -> Option<&PlacedChild> {
-        match &self.0 {
-            Chunks::Empty { .. } => None,
-            Chunks::Inline { len, buf, .. } => {
-                if idx < *len as usize {
-                    Some(&buf[idx])
-                } else {
-                    None
-                }
-            }
-            Chunks::One { chunk, .. } => chunk.get(idx),
-            Chunks::Many { len, chunks, .. } => {
-                if idx >= *len as usize {
-                    return None;
-                }
-                chunks.get(idx / CHUNK_SIZE)?.get(idx % CHUNK_SIZE)
-            }
-        }
+        self.chunk_slice(idx / CHUNK_SIZE).get(idx % CHUNK_SIZE)
     }
     #[inline]
     pub(crate) fn inline_slice(&self) -> Option<&[PlacedChild]> {
@@ -377,22 +361,9 @@ impl ChildList {
     #[inline]
     pub(crate) fn chunk_slice(&self, chunk_idx: usize) -> &[PlacedChild] {
         match &self.0 {
-            Chunks::Empty { .. } => &[],
-            Chunks::Inline { len, buf, .. } => {
-                if chunk_idx == 0 {
-                    &buf[..*len as usize]
-                } else {
-                    &[]
-                }
-            }
-            Chunks::One { chunk, .. } => {
-                if chunk_idx == 0 {
-                    chunk.as_ref()
-                } else {
-                    &[]
-                }
-            }
             Chunks::Many { chunks, .. } => chunks.get(chunk_idx).map_or(&[], |c| c.as_ref()),
+            _ if chunk_idx == 0 => self.single_slice().unwrap(),
+            _ => &[],
         }
     }
     #[inline]
@@ -894,3 +865,7 @@ impl Released {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "child_list_tests.rs"]
+mod tests;

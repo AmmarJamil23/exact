@@ -72,6 +72,8 @@ pub struct Fonts {
     bundled_families: FastHashMap<String, Vec<BundledFaceSpec>>,
     /// Lazily loaded bundled font files keyed by relative resource path.
     bundled_face_ids: FastHashMap<String, Option<u32>>,
+    /// Instances of a bundled source by its catalogue index and clamped weight.
+    variations: FastHashMap<(u32, u16), u32>,
     /// Lazily resolved `(stack_idx, italic, weight)` face indices for custom stacks.
     custom_resolved: FastHashMap<(u16, bool, u16), u32>,
     sized: FastHashMap<FontId, CtFont>,
@@ -102,6 +104,7 @@ impl Fonts {
             custom_stacks: FastHashMap::default(),
             bundled_families: FastHashMap::default(),
             bundled_face_ids: FastHashMap::default(),
+            variations: FastHashMap::default(),
             custom_resolved: FastHashMap::default(),
             sized: FastHashMap::default(),
             attrs_cache: FastHashMap::default(),
@@ -155,33 +158,37 @@ impl Fonts {
 
     fn resolve_bundled_family(&mut self, alias: &str, weight: u16, italic: bool) -> Option<FontId> {
         let specs = self.bundled_families.get(alias)?;
-        let want_w = if weight == 0 { 400 } else { weight };
-        let best = specs.iter().min_by_key(|f| {
-            let slant_penalty: u32 = if f.italic == italic { 0 } else { 1000 };
-            let dist: u32 = if want_w >= f.weight && want_w <= f.weight_max {
-                0
-            } else if want_w < f.weight {
-                u32::from(f.weight - want_w)
-            } else {
-                u32::from(want_w - f.weight_max)
-            };
-            slant_penalty + dist
-        })?;
-        let source = best.source.clone();
-        if let Some(cached) = self.bundled_face_ids.get(&source) {
-            return cached.map(FontId);
+        let axis = |f: &BundledFaceSpec| weight.clamp(f.weight, f.weight_max.max(f.weight));
+        let best = specs
+            .iter()
+            .min_by_key(|f| (f.italic != italic, weight.abs_diff(axis(f))))?;
+        let weight = axis(best);
+        let base = if let Some(cached) = self.bundled_face_ids.get(&best.source) {
+            (*cached)?
+        } else {
+            let source = best.source.clone();
+            let loaded = CtFont::main_bundle_resources_dir().and_then(|res| {
+                let rel = source.trim_start_matches("./").trim_start_matches('/');
+                let bytes = std::fs::read(res.join(rel)).ok()?;
+                let font = CtFont::from_bytes(&bytes, 16.)?;
+                let ps = font.postscript_name();
+                let name = if ps.is_empty() { source.clone() } else { ps };
+                Some(self.push(name, font).0)
+            });
+            self.bundled_face_ids.insert(source, loaded);
+            loaded?
+        };
+        if let Some(&id) = self.variations.get(&(base, weight)) {
+            return Some(FontId(id));
         }
-        let loaded = CtFont::main_bundle_resources_dir().and_then(|res| {
-            let rel = source.trim_start_matches("./").trim_start_matches('/');
-            let full = res.join(rel);
-            let bytes = std::fs::read(&full).ok()?;
-            let font = CtFont::from_bytes(&bytes, 16.)?;
-            let ps = font.postscript_name();
-            let id = self.push(if ps.is_empty() { source.clone() } else { ps }, font);
-            Some(id.0)
-        });
-        self.bundled_face_ids.insert(source, loaded);
-        loaded.map(FontId)
+        let font = &self.faces[base as usize].font;
+        if !font.has_table(*b"fvar") {
+            return Some(FontId(base));
+        }
+        let font = font.with_weight(FontWeight::Axis(weight));
+        let id = self.push(font.postscript_name(), font);
+        self.variations.insert((base, weight), id.0);
+        Some(id)
     }
 
     /// Match a font by PostScript or family name via Core Text, returning its catalogue `FontId`
@@ -258,7 +265,9 @@ impl Fonts {
         if let Some(&index) = self.system_faces.get(&(weight, italic)) {
             return FontId(index);
         }
-        let font = self.faces[0].font.with_traits(weight_trait(weight), italic);
+        let font = self.faces[0]
+            .font
+            .with_weight(FontWeight::System(weight_trait(weight), italic));
         let id = self.intern(&font);
         self.system_faces.insert((weight, italic), id.0);
         id
@@ -277,28 +286,17 @@ impl Fonts {
                 return FontId(idx).at_size(size);
             }
             let members = self.custom_stacks.get(&stack).cloned().unwrap_or_default();
-            let mut resolved_idx: Option<u32> = None;
-            for member in &members {
-                match member {
-                    StackMember::Family(name) => {
-                        if let Some(id) = self
-                            .resolve_bundled_family(name, weight, italic)
-                            .or_else(|| self.named_or_family(name, bold, italic))
-                        {
-                            resolved_idx = Some(id.0);
-                            break;
-                        }
-                    }
-                    StackMember::Generic(fam) => {
-                        let id = self.resolve_font(FontId::generic(*fam, italic), size, weight);
-                        resolved_idx = Some(id.0);
-                        break;
-                    }
+            let face = members.iter().find_map(|member| match member {
+                StackMember::Family(name) => self
+                    .resolve_bundled_family(name, weight, italic)
+                    .or_else(|| self.named_or_family(name, bold, italic)),
+                StackMember::Generic(fam) => {
+                    Some(self.resolve_font(FontId::generic(*fam, italic), size, weight))
                 }
-            }
-            let idx = resolved_idx.unwrap_or_else(|| self.system_face(weight, italic).0);
-            self.custom_resolved.insert(key, idx);
-            return FontId(idx).at_size(size);
+            });
+            let id = face.unwrap_or_else(|| self.system_face(weight, italic));
+            self.custom_resolved.insert(key, id.0);
+            return id.at_size(size);
         }
         if let Some((family, italic)) = base.generic_spec() {
             if family == 0 {
@@ -342,7 +340,7 @@ impl Fonts {
         self.custom_resolved = FastHashMap::default();
         let sys = CtFont::system(16.);
         for (&(weight, italic), &idx) in &self.system_faces {
-            let font = sys.with_traits(weight_trait(weight), italic);
+            let font = sys.with_weight(FontWeight::System(weight_trait(weight), italic));
             self.faces[idx as usize] = Face::new(font.postscript_name(), font);
         }
         self.faces[0] = Face::new(sys.postscript_name(), sys);
@@ -468,3 +466,7 @@ impl Fonts {
         metrics
     }
 }
+
+#[cfg(test)]
+#[path = "fonts_tests.rs"]
+mod tests;

@@ -861,12 +861,29 @@ fn seeded_null_and_corrupt_plan_return_zero_flags() {
 }
 
 #[test]
-fn plan_flags_matches_reference_across_feature_combinations() {
+fn plan_flags_distinguish_commands_from_text_and_bindings() {
     let dir = std::env::temp_dir().join(format!("exact-plan-flags-parity-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let cases = [
-        ("minimal.contract", "component Min\n  view\n    text \"Hello\"\n", 0),
+        ("literal.contract", "component Min:\n  view:\n    text \"showModal\"\n", 0),
+        (
+            "routed.contract",
+            r#"routes nav:
+  home "/"
+  other "/other"
+component App:
+  action show:
+    showModal("confirm")
+  view:
+    main navigationBack="back":
+      button press=show:
+        text "Show"
+      dialog id="confirm":
+        text "Confirm"
+"#,
+            PLAN_FLAG_BACK_GUARDS | PLAN_FLAG_DIALOG_COMMANDS | PLAN_FLAG_NATIVE_DIALOG_INVOKERS,
+        ),
         (
             "popover.contract",
             "component Pop\n  view\n    column\n      button popovertarget=\"menu\" testId=\"open\"\n        text \"Open\"\n      box id=\"menu\" popover=\"auto\"\n        text \"Menu\"\n",

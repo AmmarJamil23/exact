@@ -694,35 +694,22 @@ fn too_deep(span: Span) -> SyntaxError {
 
 /// How deeply `ty` nests: one for each option, list or action around a
 /// type. Iterative, so it takes no frame for each level.
-fn type_nesting(mut ty: &TypeExpr) -> usize {
-    let mut depth = 0;
-    loop {
+fn type_nesting(ty: &TypeExpr) -> usize {
+    let mut deepest = 0;
+    let mut open = crate::stack::Stack::<_, 4>::new((ty, 0));
+    while let Some((ty, depth)) = open.pop() {
+        deepest = deepest.max(depth);
         match ty {
             TypeExpr::Option(inner, _)
             | TypeExpr::List(inner, _)
-            | TypeExpr::BoundedList(inner, _, _) => {
-                depth += 1;
-                ty = inner;
-            }
+            | TypeExpr::BoundedList(inner, _, _) => open.push((inner, depth + 1)),
             TypeExpr::Action(Some(params), _) => {
-                let mut deepest = depth;
-                let mut open: Vec<(&TypeExpr, usize)> =
-                    params.iter().map(|p| (p, depth + 1)).collect();
-                while let Some((cur, d)) = open.pop() {
-                    deepest = deepest.max(d);
-                    match cur {
-                        TypeExpr::Option(inner, _)
-                        | TypeExpr::List(inner, _)
-                        | TypeExpr::BoundedList(inner, _, _) => open.push((inner, d + 1)),
-                        TypeExpr::Action(Some(ps), _) => {
-                            open.extend(ps.iter().map(|p| (p, d + 1)));
-                        }
-                        _ => {}
-                    }
+                for param in params {
+                    open.push((param, depth + 1));
                 }
-                return deepest;
             }
-            _ => return depth,
+            _ => {}
         }
     }
+    deepest
 }

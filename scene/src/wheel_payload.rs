@@ -186,13 +186,7 @@ pub fn accumulate_wheel(previous: &str, incoming: &mut String) -> bool {
         return false;
     }
     let (x, y, mode, flags, momentum) = (b.x, b.y, b.mode, b.flags, u8::from(b.momentum));
-    let phase = match b.phase {
-        "none" => "none",
-        "began" => "began",
-        "changed" => "changed",
-        "ended" => "ended",
-        _ => "cancelled",
-    };
+    let phase = if kind.discrete { "none" } else { "changed" };
     // Debug formatting round-trips binary64 and bounds the length of tiny fractions.
     incoming.clear();
     let _ = write!(incoming, "{x:?},{y:?},{dx:?},{dy:?},{mode},{flags},{phase},{momentum}");

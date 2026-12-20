@@ -149,18 +149,17 @@ pub fn derive_rows(
     mut record_of: impl FnMut(&ReleaseHead) -> Result<Vec<u8>>,
 ) -> Result<Vec<CatalogReleasePin>> {
     let mut rows = Vec::with_capacity(heads.len());
-    let mut statuses = vec![CatalogReleaseStatus::Active; heads.len()];
-    let mut last_seen: HashMap<&str, usize> = HashMap::with_capacity(heads.len());
-    for j in 0..heads.len() {
-        let commit = heads[j].commit.as_str();
-        if let Some(k) = last_seen.insert(commit, j) {
-            for s in (k + 1)..j {
-                if heads[s].commit.as_str() != commit {
-                    statuses[s] = CatalogReleaseStatus::Withdrawn;
-                }
-            }
+    // Each pair of consecutive occurrences withdraws the open interval between
+    // them. Keep its end so overlapping intervals never rescan earlier rows.
+    let mut next = vec![0; heads.len()];
+    let mut last_seen = HashMap::with_capacity(heads.len());
+    for (i, head) in heads.iter().enumerate() {
+        if let Some(previous) = last_seen.insert(head.commit.as_str(), i) {
+            next[previous] = i;
         }
     }
+    drop(last_seen);
+    let mut withdrawn_until = 0;
     for (idx, head) in heads.iter().enumerate() {
         let expected_seq = idx as u64 + 1;
         if head.sequence != expected_seq {
@@ -207,12 +206,17 @@ pub fn derive_rows(
             signed_at: head.signed_at,
             commit: head.commit.clone(),
             version: parsed.version().map(str::to_owned),
-            status: statuses[idx],
+            status: if idx < withdrawn_until {
+                CatalogReleaseStatus::Withdrawn
+            } else {
+                CatalogReleaseStatus::Active
+            },
             record_sha256: head.record_sha256.clone(),
             core_sha256: head.core_sha256.clone(),
             core_bytes: parsed.core_bytes(),
             parts,
         });
+        withdrawn_until = withdrawn_until.max(next[idx]);
     }
     Ok(rows)
 }

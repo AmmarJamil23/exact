@@ -404,14 +404,6 @@ mod host_session {
                 Ok(_) => panic!("the chain must be refused"),
             }
         };
-        // Root 4 is genuine, behind an earlier step the embedded root did not sign.
-        assert!(matches!(
-            refuse(3, vec![forged, roots[1].clone(), roots[2].clone()], NOW),
-            TrustError::InsufficientSignatures {
-                role: "root-prev",
-                ..
-            }
-        ));
         assert!(matches!(
             refuse(3, [history, &[seized]].concat(), NOW),
             TrustError::InsufficientSignatures {
@@ -447,8 +439,11 @@ mod host_session {
             TrustError::TimestampRollback { seq: 1, floor: 2 }
         ));
 
+        // Root 4 is genuine, behind a root 2 the embedded root did not sign: entries before the
+        // held root are skipped unverified.
+        let behind = [forged, roots[1].clone(), roots[2].clone()];
         let (id, _) = session
-            .stage_metadata_json(&document(3, &roots[..3]), NOW)
+            .stage_metadata_json(&document(3, &behind), NOW)
             .expect("a successor the held root signed must install");
         assert_eq!(id.sequence, 3);
         assert!(fixture.trust() != held, "the store must save root 4");

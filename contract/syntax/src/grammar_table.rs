@@ -133,76 +133,28 @@ pub const OPERATORS: &[&str] = &[
     "!", "&", "|", "@",
 ];
 
-/// Longest matching operator or punctuation token at the start of `rest`.
+/// Index the grammar by first byte. The lowest set bit names the longest
+/// remaining candidate, since the table puts longer spellings first.
 #[inline]
 pub(crate) fn match_operator(rest: &str) -> Option<&'static str> {
-    let b = rest.as_bytes();
-    let first = *b.first()?;
-    let second = b.get(1).copied();
-    let third = b.get(2).copied();
-    Some(match first {
-        b'=' => match second {
-            Some(b'=') if third == Some(b'=') => "===",
-            Some(b'=') => "==",
-            Some(b'>') => "=>",
-            _ => "=",
-        },
-        b'!' => match second {
-            Some(b'=') if third == Some(b'=') => "!==",
-            Some(b'=') => "!=",
-            _ => "!",
-        },
-        b'/' => match second {
-            Some(b'-') => "/-",
-            _ => "/",
-        },
-        b'?' => match second {
-            Some(b'?') => "??",
-            Some(b'.') => "?.",
-            _ => "?",
-        },
-        b':' => match second {
-            Some(b':') => "::",
-            _ => ":",
-        },
-        b'<' => match second {
-            Some(b'=') => "<=",
-            _ => "<",
-        },
-        b'>' => match second {
-            Some(b'=') => ">=",
-            _ => ">",
-        },
-        b'&' => match second {
-            Some(b'&') => "&&",
-            _ => "&",
-        },
-        b'|' => match second {
-            Some(b'|') => "||",
-            _ => "|",
-        },
-        b'-' => match second {
-            Some(b'>') => "->",
-            _ => "-",
-        },
-        b'.' => match second {
-            Some(b'.') => "..",
-            _ => ".",
-        },
-        b'(' => "(",
-        b')' => ")",
-        b'{' => "{",
-        b'}' => "}",
-        b'[' => "[",
-        b']' => "]",
-        b',' => ",",
-        b';' => ";",
-        b'+' => "+",
-        b'*' => "*",
-        b'%' => "%",
-        b'@' => "@",
-        _ => return None,
-    })
+    const BY_FIRST: [u64; 128] = {
+        let mut masks = [0; 128];
+        let mut i = 0;
+        while i < OPERATORS.len() {
+            masks[OPERATORS[i].as_bytes()[0] as usize] |= 1u64 << i;
+            i += 1;
+        }
+        masks
+    };
+    let mut candidates = *BY_FIRST.get(*rest.as_bytes().first()? as usize)?;
+    while candidates != 0 {
+        let op = OPERATORS[candidates.trailing_zeros() as usize];
+        if rest.starts_with(op) {
+            return Some(op);
+        }
+        candidates &= candidates - 1;
+    }
+    None
 }
 
 /// Infix operators that continue an expression across a newline at the end of a line (`LLP 1254.000` D2).

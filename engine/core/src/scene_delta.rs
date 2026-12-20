@@ -1210,17 +1210,23 @@ impl crate::CoreSession {
         }
         let reader = &self.scene.reader;
         reader.nodes.give_back();
-        let _ = reader.directed.as_ref().map(|d| d.give_back());
+        if let Some(directed) = &reader.directed {
+            directed.give_back();
+        }
         self.texts.give_back();
         self.keyed.orders.give_back();
-        let _ = self.properties.pool.as_ref().map(Pool::give_back);
+        if let Some(pool) = &self.properties.pool {
+            pool.give_back();
+        }
         self.layout.reclaim_pool();
         if self.scratch.journal.records_len() == 0 {
             self.scratch.release_idle();
-            if core::mem::take(&mut self.arena.reclaim_pages) {
-                self.nodes.reclaim_empty_pages();
-                self.layout.rows.reclaim_empty_pages();
-            }
+            self.arena.drain_removed_pages(|page| {
+                self.nodes.drop_empty_page(page);
+                self.layout.rows.drop_empty_page(page);
+            });
+            self.nodes.rows.trim();
+            self.layout.rows.rows.trim();
         }
     }
     /// Read one frame from the committed scene without retaining the row or its fields.

@@ -324,48 +324,30 @@ impl Family {
         };
         let key_pc = self.key.last().map_or(0, |step| step.pc);
         let mut same_order = prior.is_none() && items.len() == self.live.order.len();
-        // Fast unmount: avoid cloning keys/by_id or allocating positions when clearing the family.
-        if items.is_empty() && !same_order {
-            let reads = self
-                .join_reads(scope)
-                .filter(|r| *self.live.join_reads != **r);
-            if self.live.order.is_empty() && reads.is_none() {
-                return Ok(None);
-            }
-            let cancel = self
-                .live
-                .by_id
-                .iter()
-                .enumerate()
-                .filter(|(id, _)| prior.is_none_or(|p| !p.updates.contains_key(id)))
-                .filter_map(|(_, slot)| slot.as_deref()?.asked.active)
-                .collect();
-            let join_reads =
-                reads.map_or_else(|| Rc::clone(&self.live.join_reads), |r| Rc::new(r.clone()));
-            let live = Live {
-                join_reads,
-                ordinals: Rc::clone(&self.live.ordinals),
-                #[cfg(test)]
-                visited: self.live.visited.clone(),
-                #[cfg(any(test, debug_assertions))]
-                writes: self.live.writes.clone(),
-                #[cfg(debug_assertions)]
-                reads: self.live.reads.clone(),
-                ..Live::default()
-            };
-            return Ok(Some(Question::Family(ListChange {
-                pending: false,
-                failed: false,
-                current: true,
-                changed: prior.is_some_and(|l| l.changed) || !self.live.order.is_empty(),
-                payload: Box::new(Edit {
-                    live,
-                    issue: Vec::new(),
-                    cancel,
-                }),
-            })));
-        }
+        let mut cancel = Vec::new();
         let mut live = (!same_order).then(|| {
+            if items.is_empty() {
+                // A settled reply no longer needs cancellation. Preserve ordinals across remounts.
+                cancel.extend(
+                    self.live
+                        .by_id
+                        .iter()
+                        .enumerate()
+                        .filter(|(id, _)| prior.is_none_or(|p| !p.updates.contains_key(id)))
+                        .filter_map(|(_, slot)| slot.as_deref()?.asked.active),
+                );
+                return Live {
+                    join_reads: Rc::clone(&self.live.join_reads),
+                    ordinals: Rc::clone(&self.live.ordinals),
+                    #[cfg(test)]
+                    visited: self.live.visited.clone(),
+                    #[cfg(any(test, debug_assertions))]
+                    writes: self.live.writes.clone(),
+                    #[cfg(debug_assertions)]
+                    reads: self.live.reads.clone(),
+                    ..Live::default()
+                };
+            }
             let mut draft = self.live.clone_draft();
             if let Some(reply) = prior {
                 draft.install_reply(reply.clone());
@@ -375,11 +357,11 @@ impl Family {
         // Only holes from the previous turn can be reused, in ascending order.
         let mut free = (0..self.live.by_id.len()).filter(|&i| self.live.by_id[i].is_none());
         let (mut positions, mut order) = (Vec::new(), Vec::new());
-        if !same_order {
-            positions.resize(self.live.by_id.len(), Positions::Empty);
+        if let Some(draft) = &live {
+            positions.resize(draft.by_id.len(), Positions::Empty);
             order.reserve(items.len());
         }
-        let (mut calls, mut cancel, mut changed) = (BTreeMap::new(), Vec::new(), false);
+        let (mut calls, mut changed) = (BTreeMap::new(), false);
         let (mut argument_reads, mut unique_seen) = (BTreeSet::new(), 0usize);
         for (i, item) in items.iter().enumerate() {
             let keyed = run(
@@ -505,31 +487,27 @@ impl Family {
             }
             if unique_seen < live.keys.len() {
                 let mut dropped = Vec::new();
-                let mut drop_id = |id: usize| {
+                let mut keep = |id: usize| {
+                    if !positions[id].as_slice().is_empty() {
+                        return true;
+                    }
                     if let Some(cap) = live.by_id[id].take().and_then(|m| m.asked.active) {
                         dropped.push((id, cap));
                     }
+                    false
                 };
-                if unique_seen.saturating_mul(2) < live.keys.len() {
+                if unique_seen < live.keys.len() - unique_seen {
                     let mut compact = FastMap::default();
                     #[cfg(not(exact_core_no_std))]
                     compact.reserve(unique_seen);
-                    for (k, &id) in live.keys.iter() {
-                        if positions[id].as_slice().is_empty() {
-                            drop_id(id);
-                        } else {
-                            compact.insert(k.clone(), id);
-                        }
-                    }
+                    compact.extend(
+                        live.keys
+                            .iter()
+                            .filter_map(|(k, &id)| keep(id).then(|| (k.clone(), id))),
+                    );
                     live.keys = Rc::new(compact);
                 } else {
-                    Rc::make_mut(&mut live.keys).retain(|_, &mut id| {
-                        let keep = !positions[id].as_slice().is_empty();
-                        if !keep {
-                            drop_id(id);
-                        }
-                        keep
-                    });
+                    Rc::make_mut(&mut live.keys).retain(|_, &mut id| keep(id));
                 }
                 dropped.sort_unstable_by_key(|(id, _)| *id);
                 cancel.extend(dropped.into_iter().map(|(_, cap)| cap));

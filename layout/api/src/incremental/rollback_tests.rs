@@ -567,6 +567,7 @@ fn bulk_removal_releases_empty_buffers_on_commit_and_rollback() {
         }
         assert_eq!(job.tree.removed.as_ref().unwrap().len(), burst.len());
         // Model the spare capacity left after the last retirement walk.
+        job.writes.reserve(128);
         job.state.txn.retiring.reserve(128);
         job.state.txn.retired.reserve(128);
         if rollback {
@@ -577,6 +578,7 @@ fn bulk_removal_releases_empty_buffers_on_commit_and_rollback() {
         }
         assert_eq!(job.tree.children(root), [keep]);
         let capacities = [
+            job.writes.capacity(),
             job.tree.removed.as_ref().unwrap().capacity(),
             job.state.txn.retired.capacity(),
             job.state.txn.retiring.capacity(),

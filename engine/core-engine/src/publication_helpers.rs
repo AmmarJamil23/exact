@@ -199,31 +199,9 @@ pub(crate) fn fault(e: exact_core::CoreFault) -> String {
     format!("published scene: {e:?}")
 }
 
-/// Stack-backed side-table rank map in the order every revision builder visits them.
-struct Order([u8; 64], u8);
-impl exact_scene::Visit for Order {
-    fn side<R: exact_scene::Side>(&mut self) {
-        self.0[R::TABLE as usize] = self.1;
-        self.1 += 1;
-    }
-}
-
 pub(super) fn sort_removals(removals: &mut [exact_scene::Removal]) {
-    if removals.len() <= 1 {
-        return;
-    }
-    let mut order = Order([u8::MAX; 64], 0);
-    exact_scene::each_side(&mut order);
-    removals.sort_unstable_by_key(|r| {
-        (
-            order
-                .0
-                .get(r.table as usize)
-                .copied()
-                .filter(|&v| v != u8::MAX),
-            r.key,
-        )
-    });
+    // The catalogue assigns table numbers in visitor order.
+    removals.sort_unstable_by_key(|r| (r.table, r.key));
 }
 
 impl<const SELECT: u32> Sites<SELECT> {
@@ -298,8 +276,8 @@ impl Staged {
             last.tables.items[at].node = item.node;
         }
         for r in removals {
-            crate::carried::remove_table_key(&mut last.tables.sides, r.table, r.key);
+            last.tables.sides.remove(*r);
         }
-        crate::carried::merge_sides(&mut last.tables.sides, rows);
+        last.tables.sides.merge(rows);
     }
 }

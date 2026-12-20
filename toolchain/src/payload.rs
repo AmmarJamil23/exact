@@ -266,20 +266,10 @@ fn swift_metadata_matches(name: &str, bytes: &[u8], simulator: bool) -> bool {
         return false;
     };
     let argument = |flag: &str| {
-        let (mut found, mut count, mut take_next) = (None, 0usize, false);
-        for word in flags.split_ascii_whitespace() {
-            if std::mem::take(&mut take_next) {
-                found = Some(word);
-            }
-            if word == flag {
-                count += 1;
-                if count > 1 {
-                    return None;
-                }
-                take_next = true;
-            }
-        }
-        (count == 1 && !take_next).then_some(found?)
+        let mut words = flags.split_ascii_whitespace();
+        words.find(|&word| word == flag)?;
+        let value = words.next()?;
+        (value != flag && !words.any(|word| word == flag)).then_some(value)
     };
     text.starts_with("// swift-interface-format-version: ")
         && argument("-module-name") == Some(module)

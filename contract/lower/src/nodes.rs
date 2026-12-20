@@ -730,7 +730,7 @@ impl Lowerer<'_> {
                 continue;
             }
             if (is_module && native::leftover(tag, a))
-                || (!refused.is_empty() && refused.contains(&a.name.as_str()))
+                || refused.contains(&a.name.as_str())
                 || a.name == "gesture"
                 || dataset::paint_part(&a.name)
                 || dataset::word(&a.name).is_some()

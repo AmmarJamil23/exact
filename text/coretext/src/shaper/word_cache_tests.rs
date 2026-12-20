@@ -405,7 +405,7 @@ fn rejected_words_share_the_session_limit_with_cached_runs() {
         },
     );
     assert_eq!(cache.len(), 1);
-    assert!(cache.uncertifiable.is_empty());
+    assert_eq!(cache.uncertifiable.capacity(), 0);
 }
 
 #[test]
@@ -469,13 +469,25 @@ fn clear_releases_oversized_word_cache_tables() {
         safe_interior_clusters: Box::default(),
         concat_safe: false,
     };
+    let cache = &mut shaper.word_cache;
     for i in 0..512 {
-        shaper.word_cache.insert(key, &i.to_string(), word.clone());
+        let face = WordCacheKey {
+            font: FontId(i),
+            ..key
+        };
+        cache.insert(face, "a", word.clone());
+        cache.mark_uncertifiable(face, "j");
     }
-    assert!(shaper.word_cache.len() > 0);
-    shaper.word_cache.clear();
-    assert_eq!(shaper.word_cache.len(), 0);
-    assert_eq!(shaper.word_cache.buckets[0].capacity(), 0);
-    assert_eq!(shaper.word_cache.buckets[1].capacity(), 0);
-    assert_eq!(shaper.word_cache.uncertifiable.capacity(), 0);
+    cache.rotate();
+    assert_eq!(cache.buckets[1].len(), 512);
+    cache.insert(key, "b", word.clone());
+    cache.rotate();
+    assert_eq!(cache.buckets[0].capacity(), 0);
+    cache.insert(key, "c", word);
+    assert!(cache.buckets.iter().all(|g| !g.is_empty()));
+    assert_eq!(cache.uncertifiable.len(), 512);
+    cache.clear();
+    assert_eq!(cache.len(), 0);
+    assert!(cache.buckets.iter().all(|g| g.capacity() == 0));
+    assert_eq!(cache.uncertifiable.capacity(), 0);
 }

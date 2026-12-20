@@ -293,14 +293,8 @@ impl<const N: usize> SmallU32Set<N> {
             }
             SmallU32SetInner::Heap(s) => s.insert(id),
         };
-        if inserted {
-            if id < self.min {
-                self.min = id;
-            }
-            if id > self.max {
-                self.max = id;
-            }
-        }
+        self.min = self.min.min(id);
+        self.max = self.max.max(id);
         inserted
     }
 
@@ -325,41 +319,24 @@ impl<const N: usize> SmallU32Set<N> {
 
 enum RevNodes<'a> {
     Sorted { nodes: &'a [Node], min: u32, max: u32 },
-    Inline { nodes: &'a [Node], buf: [(u32, usize); 8], len: usize },
+    Inline(&'a [Node]),
     Heap(FastMap<u32, &'a Node>),
 }
 
 impl<'a> RevNodes<'a> {
     fn build(nodes: &'a [Node]) -> Option<Self> {
-        let Some(first) = nodes.first() else {
-            return Some(Self::Sorted { nodes, min: u32::MAX, max: 0 });
-        };
-        let mut prev = first.node;
-        let mut sorted = true;
-        for n in &nodes[1..] {
-            if n.node <= prev {
-                if n.node == prev {
-                    return None;
-                }
-                sorted = false;
-                break;
-            }
-            prev = n.node;
-        }
-        if sorted {
-            return Some(Self::Sorted { nodes, min: first.node, max: prev });
+        if nodes.windows(2).all(|pair| pair[0].node < pair[1].node) {
+            let min = nodes.first().map_or(u32::MAX, |n| n.node);
+            let max = nodes.last().map_or(0, |n| n.node);
+            return Some(Self::Sorted { nodes, min, max });
         }
         if nodes.len() <= 8 {
-            let mut buf = [(0u32, 0usize); 8];
-            let mut len = 0usize;
-            for (idx, n) in nodes.iter().enumerate() {
-                if buf[..len].iter().any(|&(id, _)| id == n.node) {
+            for (i, n) in nodes.iter().enumerate() {
+                if nodes[..i].iter().any(|prev| prev.node == n.node) {
                     return None;
                 }
-                buf[len] = (n.node, idx);
-                len += 1;
             }
-            Some(Self::Inline { nodes, buf, len })
+            Some(Self::Inline(nodes))
         } else {
             let mut map = fast_map_with_capacity(nodes.len());
             for n in nodes {
@@ -381,9 +358,7 @@ impl<'a> RevNodes<'a> {
                 }
                 nodes.binary_search_by_key(&v, |n| n.node).ok().map(|i| &nodes[i])
             }
-            Self::Inline { nodes, buf, len } => {
-                buf[..*len].iter().find(|&&(nid, _)| nid == *id).map(|&(_, idx)| &nodes[idx])
-            }
+            Self::Inline(nodes) => nodes.iter().find(|n| n.node == *id),
             Self::Heap(m) => m.get(id).copied(),
         }
     }
