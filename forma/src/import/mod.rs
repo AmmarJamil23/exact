@@ -436,6 +436,17 @@ pub struct Block {
     pub decls: Vec<(String, String)>,
 }
 
+/// Separate a custom property's priority from the value its token reads.
+pub fn take_important(value: &mut String) -> bool {
+    match value.rsplit_once('!') {
+        Some((body, flag)) if flag.trim().eq_ignore_ascii_case("important") => {
+            value.truncate(body.trim_end().len());
+            true
+        }
+        _ => false,
+    }
+}
+
 /// A stylesheet's custom properties by block, read with CSS's own rules:
 /// comments, strings (with escapes) and parentheses hide braces and
 /// semicolons; a block's own declarations count beside its nested rules.

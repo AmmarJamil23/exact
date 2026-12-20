@@ -207,7 +207,7 @@ fn import_unbounded(
             .find(|p| !p.starts_with("@layer") && !dark(p));
         let label = block.context.join(" ");
         let matched = targets(&selectors, dark_media);
-        for (name, value) in block.decls {
+        for (name, mut value) in block.decls {
             source += 1;
             if let Some(cond) = other {
                 let why = format!("inside `{cond}`, which no theme block is");
@@ -216,9 +216,11 @@ fn import_unbounded(
             }
             match &matched {
                 Ok(matches) => {
+                    let important = super::take_important(&mut value);
                     let index = decls.len();
                     outweighed.push(false);
-                    for (target, rank) in matches.iter().cloned() {
+                    for (target, specificity) in matches.iter().cloned() {
+                        let rank = (important, specificity);
                         let entry = winners
                             .entry((name.clone(), target))
                             .or_insert((rank, index));
@@ -363,7 +365,8 @@ fn import_unbounded(
             Fate::Collided(first) => (format!("its name is `{first}`'s ({})", names[first]), None),
             Fate::Superseded => (
                 if outweighed[i] {
-                    "a more specific selector sets this variable for the same theme".to_string()
+                    "another declaration wins by importance or specificity for the same theme"
+                        .to_string()
                 } else {
                     "declared again later for the same theme block, which wins".to_string()
                 },

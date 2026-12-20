@@ -75,3 +75,19 @@ fn function_case_preserves_custom_property_names() {
     let text = accepted(EMPTY, &imported);
     assert!(text.contains("shadcn.copy = shadcn."), "{text}");
 }
+
+#[test]
+fn shadcn_priority_precedes_specificity_for_colors_and_lengths() {
+    let css = "html { --primary: #123456 !important; --radius: 4px ! IMPORTANT }
+               .dark { --primary: #eeeeee!important }
+               :root { --primary: #ffffff; --radius: 12px }
+               :root.dark { --primary: #000000 }";
+    let import = proposal(EMPTY, css);
+    let text = accepted(EMPTY, &import);
+    assert_eq!(
+        token_value(&text, "shadcn.primary"),
+        "light-dark(#123456, #eeeeee)"
+    );
+    assert!(text.contains("shadcn.radius: length = 4px\n"), "{text}");
+    assert_eq!((import.counted.mapped, import.counted.reported), (3, 3));
+}
