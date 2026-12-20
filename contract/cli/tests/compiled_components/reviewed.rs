@@ -1047,6 +1047,20 @@ component Badge
     ));
 
     let source = std::fs::read_to_string(&entry).unwrap();
+    for attr in ["font-weight=700", "font-style=\"italic\""] {
+        let rows =
+            format!("text \"first\" {attr}\n      text \"second\" font-family=\"Bundled\" {attr}");
+        std::fs::write(
+            &entry,
+            source.replace("Badge(weight=400)\n      Badge(weight=700)", &rows),
+        )
+        .unwrap();
+        assert_eq!(
+            contract::compile_path(&entry).unwrap_err().id,
+            "lower-font-face",
+            "{attr}"
+        );
+    }
     std::fs::write(
         &entry,
         source.replace("font-family=\"Bundled\"", "font-family=\"serif\""),

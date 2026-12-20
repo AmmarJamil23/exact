@@ -776,3 +776,24 @@ fn a_staged_refusal_pair_beside_the_journal_fails_the_layout_bound() {
     assert_eq!(size_of::<Staged>(), size_of::<Unstamped>());
     assert!(size_of::<Seeded>() > size_of::<Unstamped>());
 }
+
+#[test]
+fn window_diff_reuses_only_equal_rows_with_the_same_key() {
+    let state = admitted_over(
+        shape(8),
+        vec![row("a", "a"), row("b", "b"), row("c", "c")],
+        &[],
+    );
+    let incoming = [row("b", "b"), row("c", "edited"), row("d", "new")];
+    let diffed = state.based(head(1), &incoming);
+    assert_eq!(diffed.rows, incoming);
+    assert!(same(&diffed.rows[0], &state.base.rows[1]));
+    assert!(same(&diffed.rows[1], &incoming[1]));
+    assert!(same(&diffed.rows[2], &incoming[2]));
+
+    let numbered = |id| Value::record(vec![Value::Number(id), Value::str("title")]);
+    let state = admitted_over(shape(8), vec![numbered(1.), numbered(2.)], &[]);
+    let diffed = state.based(head(1), &[numbered(2.), numbered(3.)]);
+    assert!(same(&diffed.rows[0], &state.base.rows[1]));
+    assert_eq!(diffed.rows[1], numbered(3.));
+}

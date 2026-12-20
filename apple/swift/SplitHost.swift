@@ -161,15 +161,29 @@ final class SplitHost {
 
   func layoutColumns(_ view: SessionView, outlet: UInt32) {
     let secondary = nav(outlet: outlet, column: 1)
-    if activeColumns[outlet] == nil
-      || (activeColumns[outlet] == [0, 1]
-        && (secondary?.topViewController is EmptyDetail
-          || searchDetailBase(secondary?.topViewController) == 0))
+    let empty =
+      activeColumns[outlet] == [0, 1]
+      && (secondary?.topViewController is EmptyDetail
+        || searchDetailBase(secondary?.topViewController) == 0)
+    // With no selected visit the primary owns search in both sizes. A compact
+    // detail controller would displace that primary when UIKit collapses.
+    var searching = false
+    if let secondary, let primary = view.navigation[outlet],
+      let split = primary.splitViewController, split.viewController(for: .secondary) === secondary
     {
+      searching =
+        empty && primary.viewControllers.count == 1
+        && primary.topViewController?.navigationItem.searchController?.isActive == true
+      let compact = searching ? nil : secondary
+      if !split.isCollapsed && split.viewController(for: .compact) !== compact {
+        split.setViewController(compact, for: .compact)
+      }
+    }
+    if activeColumns[outlet] == nil || empty {
       // A projected detail needs a native stack, even before its first visit.
       guard
         let frames = emptyDetailFrames(
-          view, outlet: outlet,
+          view, outlet: outlet, searching: searching,
           projected: {
             engineSplitColumnFrames(view, activeCols: [0, 1], height: view.bounds.height)
           })
@@ -177,6 +191,7 @@ final class SplitHost {
         if secondary != nil { teardownSecondaryColumns(outlet: outlet) }
         return
       }
+      if frames.isEmpty { return }
       if secondary == nil {
         activeColumns[outlet] = [0, 1]
         let navigation = makeNav(
@@ -281,7 +296,7 @@ final class SplitHost {
 }
 
 private func emptyDetailFrames<T: UIView>(
-  _ host: T, outlet: UInt32, projected: () -> [CGRect]
+  _ host: T, outlet: UInt32, searching: Bool, projected: () -> [CGRect]
 ) -> [CGRect]? { nil }
 
 private func shareSplitColumns<T: UIViewController>(

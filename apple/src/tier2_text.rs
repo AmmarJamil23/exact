@@ -177,7 +177,7 @@ pub(crate) fn install(engine: &mut crate::CoreEngine, plan: &exact_plan::Plan) {
 #[cfg(exact_host_appkit)]
 pub mod appkit {
     use super::*;
-    use std::{collections::BTreeMap, sync::Arc};
+    use std::sync::Arc;
 
     #[derive(Clone)]
     struct DrawFont(exact_text_coretext::ffi::CtFont);
@@ -190,13 +190,10 @@ pub mod appkit {
     /// An AppKit publication can reuse all previous bindings until a new
     /// face or size occurs. The session catalogue assigns stable face indices.
     #[derive(Clone, Default)]
-    pub struct DrawFonts(Arc<BTreeMap<(u32, u32), DrawFont>>);
+    pub struct DrawFonts(Arc<Vec<((u32, u32), DrawFont)>>);
 
     impl DrawFonts {
         pub fn project(&mut self, engine: &crate::CoreEngine, revision: &exact_scene::Revision) {
-            if revision.glyph_lines.is_empty() {
-                return;
-            }
             let mut shaper = None;
             for row in &revision.glyph_lines {
                 let start = row.wire_offset as usize;
@@ -207,7 +204,7 @@ pub mod appkit {
                 }
                 exact_scene::exgl::visit_run_fonts_base64(wire, |face_index, size_bits| {
                     let key = (face_index, size_bits);
-                    if !self.0.contains_key(&key) {
+                    if let Err(pos) = self.0.binary_search_by_key(&key, |&(k, _)| k) {
                         let shaper = shaper.get_or_insert_with(|| {
                             engine
                                 .tier2_host_handle()
@@ -218,7 +215,7 @@ pub mod appkit {
                         });
                         let id = FontId(key.0).at_size(f32::from_bits(key.1));
                         let font = shaper.fonts.font(id).clone();
-                        Arc::make_mut(&mut self.0).insert(key, DrawFont(font));
+                        Arc::make_mut(&mut self.0).insert(pos, (key, DrawFont(font)));
                     }
                 })
                 .expect("published glyph lines");
@@ -226,8 +223,17 @@ pub mod appkit {
         }
 
         /// Borrowed until the presenter releases the frame.
+        #[inline]
         pub fn get(&self, face: u32, size: u32) -> *const c_void {
-            self.0.get(&(face, size)).map_or(ptr::null(), |font| {
+            let key = (face, size);
+            let slice = self.0.as_slice();
+            let index = if slice.len() <= 16 {
+                slice.iter().position(|&(k, _)| k == key)
+            } else {
+                slice.binary_search_by_key(&key, |&(k, _)| k).ok()
+            };
+            index.map_or(ptr::null(), |i| {
+                let (_, font) = &slice[i];
                 // SAFETY: the frame owns the retained CTFont for the borrow.
                 unsafe { font.0.as_ptr() }
             })

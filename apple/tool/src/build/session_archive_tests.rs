@@ -3,12 +3,12 @@ use super::SessionArchive;
 #[test]
 fn a_select_alone_needs_intrinsic_sizing_without_a_javascript_carrier() {
     let text = contract::compile("component App:\n  view:\n    text \"Dark\"\n").unwrap();
-    assert!(SessionArchive::for_plan(&text, false).is_none());
+    assert!(SessionArchive::for_plan(&text, false, None).is_none());
     let menu = contract::compile(
         "component App:\n  view:\n    select value=\"dark\" aria-label=\"Theme\":\n      option \"Dark\" value=\"dark\"\n",
     ).unwrap();
     for carrier in [false, true] {
-        let archive = SessionArchive::for_plan(&menu, carrier).unwrap();
+        let archive = SessionArchive::for_plan(&menu, carrier, None).unwrap();
         assert!(archive.select_control);
         assert_eq!(archive.ibex_carrier, carrier);
         assert!(!archive.gestures);
@@ -21,7 +21,7 @@ fn a_switch_alone_selects_native_measurement() {
         "component App:\n  view:\n    input type=\"checkbox\" switch aria-label=\"On\"\n",
     )
     .unwrap();
-    let archive = SessionArchive::for_plan(&plan, false).unwrap();
+    let archive = SessionArchive::for_plan(&plan, false, None).unwrap();
     let (_, _, args) = archive.recipe("aarch64-apple-ios", "rust-native", "inputs");
     assert!(args.iter().any(|arg| arg.contains("exact_switch_control")));
 }
@@ -39,6 +39,7 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
     let mut directories = std::collections::BTreeSet::new();
     for mask in 1..128 {
         let selected = SessionArchive {
+            development: mask & 64 != 0,
             gestures: mask & 1 != 0,
             ibex_carrier: mask & 2 != 0,
             select_control: mask & 4 != 0,
@@ -65,6 +66,7 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             .iter()
             .find(|arg| arg.starts_with("build.rustflags="))
             .unwrap();
+        assert!(flags.contains("exact_literal_timers"), "{flags}");
         for flag in [
             "exact_vectors",
             "exact_typography",
@@ -74,6 +76,10 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
         ] {
             assert!(flags.contains(flag), "{flags}");
         }
+        assert_eq!(
+            flags.contains("exact_ios_development"),
+            selected.development
+        );
         assert_eq!(
             flags.contains("exact_switch_control"),
             selected.switch_control
@@ -142,8 +148,9 @@ fn resident_rust_flags_match_the_uikit_host() {
         ResidentKind::CanvasCalls,
     ] {
         let recipe = Recipe::new(kind);
-        for measure in [false, true] {
-            let flags = recipe.rust_flags(measure);
+        for development in [false, true] {
+            let flags = recipe.rust_flags(development);
+            assert_eq!(flags.contains("exact_ios_development"), development);
             assert_eq!(flags.contains("'exact_app_calls'"), kind.calls());
             assert_eq!(
                 flags.contains("'exact_wall_clock'"),
@@ -152,7 +159,7 @@ fn resident_rust_flags_match_the_uikit_host() {
             );
             assert_eq!(
                 flags.contains("'exact_canvas_measure'"),
-                measure && kind.draws()
+                development && kind.draws()
             );
             assert_eq!(flags.contains("'exact_switch_control'"), !kind.draws());
             assert_eq!(flags.contains("'exact_grouped_rows'"), !kind.draws());
@@ -162,5 +169,77 @@ fn resident_rust_flags_match_the_uikit_host() {
                 "resident select sizing must match the host: {flags}"
             );
         }
+    }
+}
+
+const DELIVERY: &str = r#"type Delivery = { production: bool }
+component App:
+  resource d = exactDelivery() as shape Delivery
+  view:
+    text (d.production ? "Release" : "Development")
+"#;
+
+#[test]
+fn a_development_archive_covers_reads_in_the_embedded_plan_or_an_update() {
+    let plan = contract::compile(DELIVERY).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let development_app = Some(dir.path());
+    assert!(SessionArchive::for_plan(&plan, false, None).is_none());
+    assert!(SessionArchive::for_plan(&plan, false, development_app)
+        .is_some_and(|archive| archive.development));
+    let staged = contract::compile(&DELIVERY.replace("production", "staged")).unwrap();
+    assert!(SessionArchive::for_plan(&staged, false, development_app).is_none());
+    std::fs::write(dir.path().join("delivery.json"), "{}").unwrap();
+    assert!(SessionArchive::for_plan(&staged, false, development_app)
+        .is_some_and(|archive| archive.development));
+    assert!(SessionArchive::for_plan(&staged, false, None).is_none());
+}
+
+#[test]
+fn ios_delivery_production_requires_a_boolean_and_an_installed_build() {
+    use exact_core_plan::AdmissionHost;
+    let plan = contract::compile(DELIVERY).unwrap();
+    exact_core_link::admit_ios(&plan, false).unwrap();
+    let product = exact_core_link::emit_uikit(&plan, false, false, false, false).unwrap();
+    assert!(product.contains(".with_host_facts()"));
+    for host in [
+        AdmissionHost::AppKit,
+        AdmissionHost::AndroidCanvas,
+        AdmissionHost::Gtk,
+    ] {
+        let admission = exact_core_link::DYNAMIC
+            .admit_on(host, &plan, |_, _| {})
+            .unwrap();
+        assert!(admission.missing.contains_key("resources.host-fact-fields"));
+    }
+    for field in ["production: string", "production: bool, unknown: bool"] {
+        let source = format!(
+            r#"type Delivery = {{ {field} }}
+component App:
+  resource d = exactDelivery() as shape Delivery
+  view:
+    text "Status"
+"#
+        );
+        let invalid = contract::compile(&source).unwrap();
+        let error = exact_core_link::admit_ios(&invalid, false).unwrap_err();
+        assert!(error.contains("resources.host-fact-fields"), "{error}");
+    }
+}
+
+#[test]
+fn delivery_production_is_available_at_bake_and_projects_both_flavors() {
+    use exact_core_plan::host_facts::{project, HostFacts};
+    use exact_plan::Value;
+    let plan = contract::compile(DELIVERY).unwrap();
+    contract::check(&plan).unwrap();
+    for production in [true, false] {
+        let mut facts = HostFacts::default();
+        facts.delivery.production = Some(production);
+        facts.delivery.staged = !production;
+        assert_eq!(
+            project(&plan, &plan.resources[0], &facts),
+            Some(Value::record(vec![Value::Bool(production)]))
+        );
     }
 }

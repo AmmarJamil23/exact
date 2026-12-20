@@ -1,8 +1,5 @@
 //! Unmounting a box a bounded part a call: its children stay, each a root.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 
 /// The children made roots in one call.
 const ORPHANS_A_CALL: usize = 8;
@@ -157,17 +154,21 @@ impl CoreLayoutDriver {
                 self.captions_mut(p)?.retain(|&c| c != id);
             }
         }
-        self.clear_intrinsic(id);
-        self.clear_reservation(id);
         self.clear_text_runs(id);
-        if !self.covered.is_empty() && self.covered.contains(&id) {
-            if self.txn_active && self.covered_before.is_none() {
-                self.covered_before = Some(self.covered.clone());
-            }
-            self.covered.remove(&id);
-        }
+        let intrinsic = self.intrinsic.remove(&id);
+        let reservation = self.reservations.remove(&id);
+        let covered = self.covered.remove(&id);
         let captions = old.captions.clone();
         if self.txn_active {
+            if intrinsic.is_some() {
+                self.undo.push(DriverUndo::Intrinsic(id, intrinsic));
+            }
+            if reservation.is_some() {
+                self.undo.push(DriverUndo::Reservation(id, reservation));
+            }
+            if covered {
+                self.undo.push(DriverUndo::Covered(id, true));
+            }
             self.undo.push(DriverUndo::Remove {
                 slot: id,
                 old,

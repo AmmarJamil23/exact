@@ -28,7 +28,13 @@ fn seeded_canvas_display_tracks_the_published_revision() {
     let mut engine = CoreDrawing::new(core, DrawSession::new(1).advance(), &["chart"], 1.).unwrap();
     let mut display = TerminalCompanion::default();
     engine.open("/").unwrap();
-    let initial = take(&mut engine, &mut display);
+    let mut bindings = Vec::new();
+    let initial = engine
+        .take_canvas_with_bindings(&mut display, &Default::default(), &mut bindings)
+        .unwrap()
+        .expect("canvas revision without host providers");
+    assert!(bindings.is_empty());
+    assert_eq!(display.revision, initial.scene.header.revision);
     let (&node, _) = display
         .nodes
         .iter()

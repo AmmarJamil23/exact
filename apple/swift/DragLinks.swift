@@ -35,20 +35,16 @@ private final class LinkDrag: UIDragInteraction {
 func bindDragLink(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {
   guard view is UIControl else { return }
   let current = view.interactions.first { $0 is LinkDrag } as? LinkDrag
-  guard let node, let scene = host.snapshot,
-    scene.row(node.node, .dragoffer) as ExactSceneDragOffer? != nil
-  else {
-    if let current { view.removeInteraction(current) }
-    return
-  }
+  let binding: ExactSceneDragOffer? = node.flatMap { host.snapshot?.row($0.node, .dragoffer) }
   if let current {
-    if current.id == node.node && current.generation == node.generation && current.delegate === host
+    if binding != nil, current.id == node?.node, current.generation == node?.generation,
+      current.delegate === host
     {
       return
     }
     view.removeInteraction(current)
   }
-  view.addInteraction(LinkDrag(host, node))
+  if let node, binding != nil { view.addInteraction(LinkDrag(host, node)) }
 }
 
 extension SessionView: UIDragInteractionDelegate {
@@ -86,25 +82,9 @@ extension SessionView: UIDragInteractionDelegate {
   func linkPreview(_ interaction: UIDragInteraction, _ item: UIDragItem) -> UITargetedDragPreview? {
     guard let drag = interaction as? LinkDrag, let scene = snapshot, drag.carries(item, scene),
       let view = drag.view, views[drag.id] === view, let window = view.window,
-      !view.bounds.isEmpty, !view.isHidden, let parent = view.superview,
+      let target = linkPreviewTarget(view),
       let offer: ExactSceneDragOffer = scene.row(drag.id, .dragoffer)
     else { return nil }
-    // Anchor above the scrolling strip, inside its own sheet or route.
-    // UIKit can ask again after scrolling, so convert the live center and axes.
-    var container = parent
-    while !(container.next is UIViewController), let next = container.superview {
-      if next === window { break }
-      container = next
-    }
-    let middle = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
-    let center = view.convert(middle, to: container)
-    let x = view.convert(CGPoint(x: middle.x + 1, y: middle.y), to: container)
-    let y = view.convert(CGPoint(x: middle.x, y: middle.y + 1), to: container)
-    let transform = CGAffineTransform(
-      a: x.x - center.x, b: x.y - center.y, c: y.x - center.x, d: y.y - center.y, tx: 0, ty: 0)
-    let determinant = transform.a * transform.d - transform.b * transform.c
-    guard determinant.isFinite, determinant != 0 else { return nil }
-    let target = UIDragPreviewTarget(container: container, center: center, transform: transform)
     let parameters = UIDragPreviewParameters()
     let style = LinkLiftStyle(offer)
     let (rect, radius) =

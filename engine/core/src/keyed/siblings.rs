@@ -56,17 +56,18 @@ pub struct Siblings<V> {
     changed: BTreeSet<usize>,
     writes: Vec<String>,
     disabled: bool,
-    reused: bool,
+    reused: usize,
 }
 
 struct Frame<V> {
     parents: Vec<Part<V>>,
     earlier: BTreeSet<usize>,
+    prior_reuse: usize,
     start: (usize, usize, usize),
     volatile: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct Part<V> {
     item: Option<V>,
     first_else: bool,
@@ -78,33 +79,16 @@ pub(super) struct Part<V> {
     pub(super) rows: usize,
     old_rows: usize,
     pub(super) reuse: bool,
+    partial: bool,
     volatile: bool,
 }
 
 impl<V> Part<V> {
-    fn with_path(path: &str) -> Self {
-        Self {
-            item: None,
-            first_else: false,
-            path: Rc::from(path),
-            reads: None,
-            children: None,
-            bytes: 0,
-            outer: 0,
-            rows: 0,
-            old_rows: 0,
-            reuse: false,
-            volatile: false,
-        }
-    }
-
     fn merge_reads(&self, reads: &mut BTreeSet<usize>) {
-        if let Some(own) = &self.reads {
-            if reads.is_empty() {
-                reads.clone_from(own);
-            } else {
-                reads.extend(own.iter().copied());
-            }
+        match &self.reads {
+            Some(own) if reads.is_empty() => reads.clone_from(own),
+            Some(own) if !reads.is_superset(own) => reads.extend(own.iter().copied()),
+            _ => {}
         }
     }
 
@@ -137,6 +121,13 @@ fn has_write_under(writes: &[String], path: &str) -> bool {
 }
 
 impl<V: Clone + Default> Siblings<V> {
+    fn part(path: &str) -> Part<V> {
+        Part {
+            path: Rc::from(path),
+            ..Part::default()
+        }
+    }
+
     /// A non-cell input or journal entry must be replayed on the next render.
     pub fn invalidate(&mut self) {
         if let Some(frame) = self.stack.last_mut() {
@@ -149,7 +140,7 @@ impl<V: Clone + Default> Siblings<V> {
     pub fn require_complete(&mut self) -> bool {
         self.parts.clear();
         self.disabled = true;
-        core::mem::take(&mut self.reused)
+        core::mem::take(&mut self.reused) != 0
     }
 
     /// Reuse a row at its current index only when the complete key order
@@ -159,19 +150,26 @@ impl<V: Clone + Default> Siblings<V> {
         if self.disabled {
             return;
         }
-        if self
-            .parts
-            .iter()
-            .map(|part| &*part.path)
-            .ne(paths.iter().map(String::as_str))
-        {
-            self.parts = paths.iter().map(|path| Part::with_path(path)).collect();
+        let prior = self.parts.iter().map(|part| &*part.path);
+        if prior.ne(paths.iter().map(String::as_str)) {
+            self.parts = paths.iter().map(|path| Self::part(path)).collect();
         }
         for (part, item) in self.parts.iter_mut().zip(items) {
             if !part.item.as_ref().is_some_and(|old| same(old, item)) {
+                // Descendants can capture this binding without reading a cell.
+                // Keep the row span, but rebuild everything below it.
+                part.children = None;
                 part.item = Some(item.clone());
                 part.volatile = true;
             }
+        }
+    }
+
+    /// A different arm has its own container and sibling list.
+    pub fn enter_choice(&mut self, prefix: &str) {
+        let suffix = self.parts.first().and_then(|p| p.path.strip_prefix(prefix));
+        if !suffix.is_some_and(|s| s.starts_with('/')) {
+            self.parts.clear();
         }
     }
 
@@ -196,7 +194,7 @@ impl<V: Clone + Default> Siblings<V> {
         }
         let fresh = index == self.parts.len();
         if fresh {
-            self.parts.push(Part::with_path(path));
+            self.parts.push(Self::part(path));
         }
         let part = &mut self.parts[index];
         part.old_rows = part.rows;
@@ -213,14 +211,20 @@ impl<V: Clone + Default> Siblings<V> {
             && !has_write_under(&self.writes, path)
             && retain(part.outer);
         if part.reuse {
-            self.reused = true;
+            self.reused += 1;
             part.merge_reads(reads);
             return Some(part.bytes);
         }
-        let children = part.child_slice().to_vec();
+        // Even an enclosing local may be captured by a child's event handler.
+        let children = if part.item.is_some() && !self.writes.is_empty() {
+            Vec::with_capacity(part.child_slice().len())
+        } else {
+            part.child_slice().to_vec()
+        };
         self.stack.push(Frame {
             parents: core::mem::replace(&mut self.parts, children),
             earlier: core::mem::take(reads),
+            prior_reuse: self.reused,
             start,
             volatile: false,
         });
@@ -238,11 +242,24 @@ impl<V: Clone + Default> Siblings<V> {
             return;
         };
         let children = core::mem::replace(&mut self.parts, frame.parents);
+        let own_reads = core::mem::replace(reads, frame.earlier);
+        let shared = (!own_reads.is_empty()).then(|| {
+            let prior = self.parts[index].reads.as_ref();
+            let prev = index
+                .checked_sub(1)
+                .and_then(|p| self.parts[p].reads.as_ref());
+            prior
+                .into_iter()
+                .chain(prev)
+                .find(|r| r.as_ref() == &own_reads)
+                .cloned()
+                .unwrap_or_else(|| Rc::new(own_reads))
+        });
         let part = &mut self.parts[index];
         part.first_else = first_else;
+        part.partial = self.reused > frame.prior_reuse;
         part.children = (!children.is_empty()).then(|| children.into());
-        let own_reads = core::mem::replace(reads, frame.earlier);
-        part.reads = (!own_reads.is_empty()).then(|| Rc::new(own_reads));
+        part.reads = shared;
         part.merge_reads(reads);
         part.rows = if part.is_loop() {
             part.child_slice().iter().map(|row| row.rows).sum()
@@ -260,7 +277,7 @@ impl<V: Clone + Default> Siblings<V> {
 
 impl<V> Siblings<V> {
     pub(super) fn retained(&self) -> &[Part<V>] {
-        if self.reused {
+        if self.reused != 0 {
             &self.parts
         } else {
             &[]
@@ -276,7 +293,7 @@ impl<V> Part<V> {
     }
 
     pub(super) fn below(&self) -> &[Self] {
-        if self.is_loop() {
+        if self.is_loop() || (self.item.is_some() && !self.partial) {
             &[]
         } else {
             self.child_slice()
@@ -289,7 +306,7 @@ impl<V> Part<V> {
 pub(super) fn spans<V>(parts: &[Part<V>]) -> impl Iterator<Item = &Part<V>> {
     parts.iter().flat_map(|part| {
         let children = part.child_slice();
-        if !part.reuse && part.is_loop() && children.iter().any(|row| row.reuse) {
+        if !part.reuse && part.is_loop() && part.partial {
             children
         } else {
             core::slice::from_ref(part)
@@ -366,3 +383,7 @@ impl Replaced {
             .collect()
     }
 }
+
+#[cfg(test)]
+#[path = "siblings_tests.rs"]
+mod tests;

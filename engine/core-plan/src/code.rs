@@ -1,6 +1,4 @@
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
+use alloc::{vec, vec::Vec};
 use exact_plan::{bytecode::Instruction, bytes::Reader, BindingsRow, Opcode, Plan, Stdlib, StrId};
 
 #[derive(Default)]
@@ -29,6 +27,11 @@ fn action_command(
     Scan::instructions(&plan.read_code_at(plan.action(id).body).0)
         .any(|ins| ins.op == Opcode::Command && matches(plan.str(StrId(ins.args[0] as u32))))
 }
+
+#[path = "code_wheel.rs"]
+mod wheel;
+pub(crate) use wheel::conditional_wheel_veto;
+pub use wheel::wheel_consumption;
 
 pub(crate) fn non_key_stop(plan: &exact_plan::Plan) -> bool {
     use exact_plan::EventKind::{Key, Keycapture};
@@ -337,10 +340,8 @@ const MAX_CHOICE_DEPTH: usize = 32;
 mod domain {
     use super::Scan;
     use crate::direct;
-    #[cfg(exact_core_no_std)]
-    #[allow(unused_imports)]
-    use crate::vocab::no_std_prelude::*;
     use alloc::collections::BTreeSet;
+    use alloc::vec::Vec;
     use exact_plan::{BindingsRow, Opcode, Plan, SlotsId, Value};
     fn literal(p: &Plan, op: Opcode, arg: u64) -> Option<Value> {
         match op {

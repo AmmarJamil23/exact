@@ -124,3 +124,84 @@ pub(super) fn rust_catalogue<'a>(
     }
     w!(rust, "];\n");
 }
+
+/// The native mask occupies the spare bits above the last edge tag.
+pub(super) fn pattern_check(native: bool) -> String {
+    let (patterns, rule) = if native {
+        (
+            "(self.styles & ((1 << Self::ACCENT_SHIFT) - 1))",
+            "requires a pattern or accent and only valid edge tags",
+        )
+    } else {
+        ("self.styles", "must contain a dash or dot and no other patterns")
+    };
+    format!(
+        "if self.styles == 0 || {patterns}.to_le_bytes().into_iter().any(|byte| \
+         byte != 0 && !matches!(KernelBorderStyle::of(byte.into()), \
+         Some(KernelBorderStyle::Dashed | KernelBorderStyle::Dotted))) {{ \
+         return Err(\"BorderPattern.styles {rule}\".into()); }}\n"
+    )
+}
+
+// The core and image catalogues have distinct Rust types. Expand the transfer
+// only in the companion, where both catalogues are linked. A missing field or
+// variant then fails at compile time, including in nested records.
+pub(super) fn image_projection(rust: &mut String, table: &Value, layouts: &[Layout<'_>]) {
+    fn convert(layouts: &[Layout<'_>], ty: &str, source: &str) -> String {
+        match ty {
+            "u32" | "u64" | "i64" | "f32" => return source.into(),
+            "ColourRole" => return format!("$images::ColourRole::of({source} as u32).unwrap()"),
+            _ => {}
+        }
+        let record = layouts.iter().find(|layout| layout.name == ty).unwrap();
+        let mut fields = String::new();
+        for Field { name, ty, count, .. } in &record.fields {
+            let field = format!("{source}.{name}");
+            let value = if *count == 1 {
+                convert(layouts, ty, &field)
+            } else {
+                format!("{field}.map(|v| {})", convert(layouts, ty, "v"))
+            };
+            w!(fields, "{name}: {value},\n");
+        }
+        format!("$images::{ty} {{ {fields} }}")
+    }
+
+    let node = convert(layouts, "Node", "item.node");
+    let kinds = super::lines(list(&table["kinds"]), |kind| {
+        let kind = super::camel(s(kind));
+        format!("Some($crate::Kind::{kind}) => $images::Kind::{kind} as u32,")
+    });
+    let mut sides = String::new();
+    for row in list(&table["tables"]).iter().filter(|row| s(row) != "Node") {
+        let field = s(&row["rows"]);
+        let record = convert(layouts, s(row), "row");
+        w!(
+            sides,
+            "for (key, (row, text)) in core.sides.{field} {{
+            sides.{field}.insert(key, ({record}, text));
+        }}\n"
+        );
+    }
+    w!(
+        rust,
+        "#[doc(hidden)]
+        #[macro_export]
+        macro_rules! project_image_tables {{
+            ($source:expr, $images:ident) => {{{{
+                let core: $crate::Tables = $source;
+                let mut sides = $images::Sides::default();
+                {sides}
+                let items = core.items.into_iter().map(|item| {{
+                    let mut node = {node};
+                    node.kind = match $crate::Kind::of(node.kind) {{
+                        {kinds}
+                        None => node.kind,
+                    }};
+                    $images::Item {{ node, children: item.children }}
+                }}).collect();
+                $images::Tables {{ roots: core.roots, items, sides }}
+            }}}};
+        }}\n"
+    );
+}

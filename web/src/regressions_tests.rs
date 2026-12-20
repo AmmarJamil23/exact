@@ -31,6 +31,39 @@ fn refused(request: &Build, feature: &str) -> Diagnostic {
 }
 
 #[test]
+fn web_admits_the_photo_picker_and_refuses_library_access_at_the_call() {
+    let picker = include_str!("../../modules/packages/photos/tests/picker.contract");
+    let (_temp, request) = fixture(picker);
+    let entry = request.app.join("app.contract");
+    let plan = contract::compile_path(&entry).unwrap();
+    let packages: Vec<_> = plan.package_extensions().into_values().collect();
+    let manifest = |grants: &[&str]| {
+        let value = json!({
+            "app": {"id": "dev.exact.test", "name": "Test"},
+            "packages": packages,
+            "grants": grants
+        });
+        std::fs::write(request.app.join("app.json"), value.to_string()).unwrap();
+    };
+    manifest(&[]);
+    assert!(check_source(&entry, picker).is_empty());
+
+    manifest(&["photos.library"]);
+    let query = picker
+        .replace("pickMedia,", "queryLibrary as browse,")
+        .replace("pickMedia()", "browse()");
+    let findings = check_source(&entry, &query);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let error = &findings[0];
+    assert_eq!(error.id, "contract-module-target-unsupported");
+    assert!(error.message.contains("queryLibrary") && error.message.contains("pickMedia"));
+    let at = error.range.as_ref().unwrap();
+    assert_eq!(at.file, "app.contract");
+    assert_eq!(at.start, query.find("browse()").unwrap());
+    assert_eq!(&query[at.start..at.end], "browse");
+}
+
+#[test]
 fn routed_share_target_reaches_the_linked_web_manifest() {
     let (_temp, mut request) = fixture(
         r#"routes nav:
@@ -117,6 +150,28 @@ component App:
     refused(&manifest, "share_target.params");
     manifest["share_target"]["params"] = json!({"title": "data", "text": "data"});
     refused(&manifest, "distinct names");
+}
+
+#[test]
+fn svg_references_publish_ids_that_css_escapes() {
+    let html = crate::expr_tests::build(
+        r#"component References:
+  view:
+    column:
+      svg width=40 height=20:
+        path d="M0 0L20 10" fill="url('#soft shade')" stroke="url('#edge(ink') currentcolor"
+          marker-end="url('#arrow head')" mask="url('#soft mask')"
+"#,
+    )
+    .unwrap();
+    for css in [
+        r"fill:url(#soft\20 shade)",
+        r"stroke:url(#edge\(ink) currentcolor",
+        r"marker-end:url(#arrow\20 head)",
+        r"mask:url(#soft\20 mask)",
+    ] {
+        assert!(html.contains(css), "{css} in {html}");
+    }
 }
 
 #[test]
@@ -417,6 +472,151 @@ component App:
     }
 }
 
+mod native_route {
+    use crate::native_route::{prove, Proof, Reason, SlotReason};
+    use crate::plan::Plan;
+    use std::path::Path;
+
+    #[test]
+    fn prove_computes_route_invariants_once_per_plan() {
+        let source = r#"routes nav:
+  a "/" render=build
+  b "/b" render=build
+  c "/c" render=build
+  notfound render=build
+component Routes:
+  state prefs = 0 persist
+  state count = 0
+  action bump:
+    count = count + 1
+  view:
+    column:
+      if top(nav).name == "a":
+        text "A"
+      if top(nav).name == "b":
+        button "Add" press=bump
+      if top(nav).name == "c":
+        text `${prefs}`
+"#;
+        let app = Path::new(".");
+        let (raw, map) =
+            contract::compile_path_source_mapped(&app.join("app.contract"), source).unwrap();
+        let plan = Plan::new(&raw);
+        assert_eq!(prove(&plan, &map, app, "/", None), Proof::Static);
+        assert!(matches!(
+            prove(&plan, &map, app, "/b", None),
+            Proof::Refused(Reason::Handler { .. })
+        ));
+        assert_eq!(
+            prove(&plan, &map, app, "/c", None),
+            Proof::Refused(Reason::Slot {
+                slot: "prefs".into(),
+                why: SlotReason::Persist,
+            })
+        );
+        assert_eq!(plan.facts.publication_work.native_route_invariants.get(), 1);
+    }
+
+    #[test]
+    fn only_visible_handlers_extend_post_boot_writes() {
+        let source = r#"source save() -> bool:
+  url "https://example.test/save"
+  method "POST"
+routes nav:
+  home "/" render=build
+  edit "/edit" render=build
+component App:
+  state armed = false
+  state wide = false
+  mutation saved as shape bool then arm
+  action submit:
+    send saved = save()
+  action arm:
+    armed = true
+  action widen:
+    wide = true
+  task reveal when armed:
+    after(20, widen)
+  view:
+    column width=(wide ? 240 : 120):
+      text "Details"
+      if top(nav).name == "edit":
+        button "Save" press=submit
+        button "Retry" press=submit
+"#;
+        let app = Path::new(".");
+        let (raw, map) =
+            contract::compile_path_source_mapped(&app.join("app.contract"), source).unwrap();
+        let plan = Plan::new(&raw);
+        let work = &plan.facts.publication_work;
+        assert!(matches!(
+            prove(&plan, &map, app, "/edit", None),
+            Proof::Refused(Reason::StateBinding { slot, .. }) if slot == "wide"
+        ));
+        // Both buttons reach the same chain. Its writes stay local to the editor.
+        assert_eq!(prove(&plan, &map, app, "/", None), Proof::Static);
+        assert_eq!(work.native_route_actions.get(), 3);
+        assert_eq!(work.native_route_timer_checks.get(), 2);
+    }
+}
+
+#[test]
+fn static_route_refuses_persisted_resource_and_timer_inputs() {
+    use crate::native_route::{prove, Proof, Reason, SlotReason};
+    for input in [
+        "resource item = readItem() when prefs > 0 as shape Item else empty()",
+        "task later when prefs > 0:\n    after(300, tick)",
+        "task later when true key=prefs:\n    after(300, tick)",
+        "task later when true:\n    after(prefs, tick)",
+    ] {
+        let source = format!(
+            r#"type Item = {{
+  title: string,
+}}
+source readItem() -> Item:
+  url "https://example.test/item"
+routes nav:
+  home "/" render=build
+  notfound render=build
+component App:
+  state prefs = 300 persist
+  action tick:
+    let done = true
+  {input}
+  view:
+    text "Home"
+"#
+        );
+        let (_temp, request) = fixture(&source);
+        let entry = request.app.join("app.contract");
+        let (raw, map) = contract::compile_path_mapped(&entry).unwrap();
+        let plan = crate::plan::Plan::new(&raw);
+        assert_eq!(
+            prove(&plan, &map, &request.app, "/", None),
+            Proof::Refused(Reason::Slot {
+                slot: "prefs".into(),
+                why: SlotReason::Persist,
+            }),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn only_computed_delays_publish_the_interval_check() {
+    let source = include_str!("../../semantics/corpus/timers/reconnect.contract");
+    for (app, computed) in [
+        (source.to_owned(), true),
+        (source.replace("delayMs / divisor", "250"), false),
+    ] {
+        let (_temp, request) = fixture(&app);
+        let result = build(&request);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let page = std::fs::read_to_string(request.out.join("index.html")).unwrap();
+        assert_eq!(page.contains("TaskInterval"), computed);
+    }
+}
+
 #[test]
 fn timer_without_handlers_does_not_borrow_a_text_range() {
     let source = "component App\n  action tick\n    let done = true\n  task clock mount\n    after(1000, tick, wait=frame)\n  view\n    text \"Static\"\n";
@@ -424,6 +624,53 @@ fn timer_without_handlers_does_not_borrow_a_text_range() {
     let d = refused(&request, "timer");
     assert!(!d.message.contains("Node 0"), "{d:?}");
     assert!(d.range.is_none(), "{d:?}");
+}
+
+#[test]
+fn route_depth_reads_the_stack_length() {
+    let source = r#"routes nav:
+  home "/" render=build
+component App:
+  view:
+    text `${depth(nav)}` testId="depth"
+"#;
+    for development in [false, true] {
+        let (_dir, mut req) = fixture(source);
+        req.development = development;
+        let result = build(&req);
+        assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+        let html = std::fs::read_to_string(req.out.join("index.html")).unwrap();
+        assert!(html.contains(r#"data-testid="depth">1<"#), "{html}");
+        if development {
+            assert!(html.contains("String(nav.stack.length)"), "{html}");
+        } else {
+            assert!(!html.contains("<script"), "{html}");
+        }
+    }
+}
+
+#[test]
+fn route_depth_uses_the_result_of_a_move() {
+    let (_dir, mut req) = fixture(
+        r#"routes nav:
+  home "/" render=build:
+    item "/items/:id"
+component App:
+  view:
+    text `${depth(push(nav, "/items/1"))}` testId="depth"
+"#,
+    );
+    req.development = false;
+    let result = build(&req);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+    let html = std::fs::read_to_string(req.out.join("index.html")).unwrap();
+    assert!(html.contains(r#"data-testid="depth">2<"#), "{html}");
+    let shell = std::fs::read_to_string(req.out.join("routes/1.html")).unwrap();
+    assert!(shell.contains("function routeMove("), "{shell}");
+    assert!(
+        shell.contains(r#"routeMove("push", nav, "/items/1").stack.length"#),
+        "{shell}"
+    );
 }
 
 #[test]
@@ -1014,4 +1261,66 @@ component App:
     assert!(published.contains("No measurement") && published.contains("No controller"));
     let (_dir, bad) = fixture(&source.replace("top: number", "top: string"));
     assert_ne!(build(&bad).verdict, Verdict::Pass);
+}
+
+#[test]
+fn translate_transition_prints_as_css() {
+    let (_dir, mut req) = fixture(
+        r#"component App:
+  view:
+    column translate="10px 0px" transition="translate 200ms ease":
+      text "Hi"
+"#,
+    );
+    req.development = false;
+    let result = build(&req);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+    let html = std::fs::read_to_string(req.out.join("index.html")).unwrap();
+    assert!(html.contains("translate:10px 0px;"), "{html}");
+    assert!(
+        html.contains("transition:translate 0.2s ease 0s;"),
+        "{html}"
+    );
+    assert!(!html.contains("<script"), "{html}");
+}
+
+#[test]
+fn retain_focus_on_a_container_marks_the_container_and_installs_the_listener() {
+    let (_dir, req) = fixture(
+        r#"component App:
+  state n = 0
+  action go:
+    n = n + 1
+  view:
+    column retainFocus=true:
+      button press=go:
+        text "Go"
+"#,
+    );
+    let result = build(&req);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+    let html = std::fs::read_to_string(req.out.join("index.html")).unwrap();
+    assert!(html.contains(r#"<div data-k="n0" data-exact-retain-focus"#));
+    assert!(html.contains("'[data-exact-retain-focus]'"), "{html}");
+}
+
+#[test]
+fn text_shadow_and_font_settings_print_as_css() {
+    let (_dir, req) = fixture(
+        r#"component App:
+  view:
+    text "Hi" text-shadow="1px 2px 3px light-dark(#555555, #aaaaaa)" font-variation-settings="'wght' 500" font-feature-settings="'liga' 0"
+"#,
+    );
+    let result = build(&req);
+    assert_eq!(result.verdict, Verdict::Pass, "{:?}", result.findings);
+    let html = std::fs::read_to_string(req.out.join("index.html")).unwrap();
+    for css in [
+        "html{color-scheme:light dark}",
+        "text-shadow:1px 2px 3px light-dark(#555555ff, #aaaaaaff);",
+        "font-variation-settings:&quot;wght&quot; 500;",
+        "font-feature-settings:&quot;liga&quot; 0;",
+    ] {
+        assert!(html.contains(css), "{css}");
+    }
 }

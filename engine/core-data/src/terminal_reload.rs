@@ -4,9 +4,7 @@
 //! carries zero reload methods so mobile and web builds pay zero bytes (P9).
 
 use super::{terminal_surface, Book, Data};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::{string::String, vec::Vec};
 use core::any::Any;
 use exact_plan::Value;
 

@@ -46,32 +46,33 @@ pub(crate) async fn collapsed(
     work: &mut crate::work::Work,
 ) -> Flow {
     // Plain text without collapsible runs or line endings needs no scratch cells.
-    {
-        let mut iter = items.iter();
-        if let (Some(first), None) = (iter.next(), iter.next()) {
-            if first.kind == ItemKind::Text
-                && first.style == 0
-                && first.source == first.bytes
-                && first.bytes.start == 0
-            {
-                let s = &items.text()[first.bytes.clone()];
-                let collapse = collapses(styles[0].white_space);
-                let mut prev_space = false;
-                let mut needs_collapse = false;
-                for chunk in s.as_bytes().chunks(256) {
-                    charge_chunk!(work, chunk.len());
-                    if chunk.iter().any(|&b| {
-                        let repeated = collapse && prev_space && b == b' ';
-                        prev_space = b == b' ';
-                        repeated || matches!(b, b'\r' | b'\n' | b'\t')
-                    }) {
-                        needs_collapse = true;
-                        break;
+    let mut iter = items.iter();
+    if let (Some(first), None) = (iter.next(), iter.next()) {
+        if first.kind == ItemKind::Text
+            && first.style == 0
+            && first.source == first.bytes
+            && first.bytes.start == 0
+        {
+            let s = &items.text()[first.bytes.clone()];
+            let collapse = collapses(styles[0].white_space);
+            let (mut prev_space, mut has_control, mut dropped) = (false, false, 0usize);
+            'scan: for chunk in s.as_bytes().chunks(256) {
+                charge_chunk!(work, chunk.len());
+                for &b in chunk {
+                    if matches!(b, b'\r' | b'\n' | b'\t') {
+                        has_control = true;
+                        break 'scan;
                     }
+                    dropped += usize::from(collapse && prev_space && b == b' ');
+                    prev_space = b == b' ';
                 }
-                if !needs_collapse {
-                    return Flow::from_plain_text_steps(s, work).await;
-                }
+            }
+            if !has_control {
+                return if dropped == 0 {
+                    Flow::from_plain_text_steps(s, work).await
+                } else {
+                    Flow::from_collapsed_spaces_steps(s, s.len() - dropped, work).await
+                };
             }
         }
     }
@@ -84,6 +85,9 @@ pub(crate) async fn collapsed(
     let mut open = None;
     let mut decorated_root = None;
     let empty = [false, true].map(|decorated| ItemKind::EmptyInline { decorated });
+    let skipped = |k: &ItemKind| {
+        places && k.place() || matches!(k, ItemKind::EmptyInline { .. } | ItemKind::BidiControl(_))
+    };
     for item in items.iter() {
         charge!(work);
         if item.bytes.is_empty() {
@@ -130,12 +134,7 @@ pub(crate) async fn collapsed(
             } else {
                 item.source.clone()
             };
-            if !(places && item.kind.place()
-                || matches!(
-                    item.kind,
-                    ItemKind::EmptyInline { .. } | ItemKind::BidiControl(_)
-                ))
-            {
+            if !skipped(&item.kind) {
                 last_text = Some(raw.len());
             }
             raw.push(RawCell {
@@ -225,13 +224,7 @@ pub(crate) async fn collapsed(
                             !(places && v.is_place() || v.is_empty_inline() || v.is_bidi_control())
                         })
                         .map(|v| v.ch());
-                    let next = raw[i..].iter().find(|v| {
-                        !(places && v.kind.place()
-                            || matches!(
-                                v.kind,
-                                ItemKind::EmptyInline { .. } | ItemKind::BidiControl(_)
-                            ))
-                    });
+                    let next = raw[i..].iter().find(|v| !skipped(v.kind));
                     let before_break = next.is_some_and(|v| {
                         matches!(v.ch, '\n' | '\r')
                             && styles[v.style].white_space == WhiteSpace::PreLine
@@ -263,11 +256,7 @@ pub(crate) async fn collapsed(
         if emit {
             if matches!(c.kind, ItemKind::EmptyInline { .. }) && !c.source.is_empty() {
                 adjacent_space = Some(flow.cells.len());
-            } else if !matches!(
-                c.kind,
-                ItemKind::EmptyInline { .. } | ItemKind::BidiControl(_)
-            ) && !(places && c.kind.place())
-            {
+            } else if !skipped(c.kind) {
                 if c.ch != ' ' {
                     leading = matches!(c.kind, ItemKind::ForcedBreak);
                 }

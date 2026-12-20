@@ -2,21 +2,7 @@
 #![cfg_attr(exact_core_no_std, no_std)]
 #![forbid(unsafe_code)]
 extern crate alloc;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-pub(crate) mod no_std_prelude {
-    pub use alloc::{
-        borrow::ToOwned,
-        boxed::Box,
-        format,
-        string::{String, ToString},
-        vec,
-        vec::Vec,
-    };
-}
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use no_std_prelude::*;
+use alloc::{borrow::ToOwned, boxed::Box, format, string::String, vec::Vec};
 mod bounds;
 pub use bounds::Size as ValueSize;
 mod callback;
@@ -273,6 +259,7 @@ impl Trap {
                     None => detail,
                 }
             }
+            Self::IterationLimit { .. } => format!("{self:?}{}", self.bound()),
             Self::RangeCount { pc, .. } => {
                 format!("range requires a finite, nonnegative whole count at byte {pc}")
             }

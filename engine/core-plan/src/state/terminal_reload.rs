@@ -5,9 +5,6 @@
 //! of reload code (P9).
 
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use alloc::collections::BTreeSet;
 use exact_core_data::{terminal_reload as data_reload, terminal_surface};
 use exact_core_eval::{equivalent, ResourcePart};

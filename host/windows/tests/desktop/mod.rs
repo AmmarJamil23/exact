@@ -15,6 +15,31 @@ use windows_sys::{
     },
 };
 
+#[cfg(feature = "shortcut-menu")]
+#[path = "../../src/win32/menu.rs"]
+mod menu;
+
+#[cfg(feature = "shortcut-menu")]
+#[test]
+fn seeded_native_menu_preserves_literal_names_and_disabled_commands() {
+    let rows = [("A & B".to_owned(), false), ("お茶".to_owned(), true)];
+    let menu = menu::Popup::build(&rows).unwrap();
+    unsafe {
+        let raw = menu.0;
+        assert_eq!(GetMenuItemCount(raw), 2);
+        assert_eq!(GetMenuItemID(raw, 0), 1);
+        assert_ne!(GetMenuState(raw, 0, MF_BYPOSITION) & MF_GRAYED, 0);
+        assert_eq!(GetMenuState(raw, 1, MF_BYPOSITION) & MF_GRAYED, 0);
+        for (index, expected) in ["A && B", "お茶"].iter().enumerate() {
+            let mut buf = [0u16; 32];
+            let len = GetMenuStringW(raw, index as u32, buf.as_mut_ptr(), 32, MF_BYPOSITION);
+            assert_eq!(&String::from_utf16(&buf[..len as usize]).unwrap(), expected);
+        }
+        drop(menu);
+        assert_eq!(IsMenu(raw), 0);
+    }
+}
+
 struct App {
     process: Child,
     plan: PathBuf,

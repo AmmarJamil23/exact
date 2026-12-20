@@ -24,7 +24,12 @@ fn image_decode_scheduler_and_keyframe_tracks_parity() {
         .expect("ImageDecodeScheduler must precede ImageLoader.Flight")
         .0;
     let sched_path = dir.join("ImageDecodeSchedulerCore.swift");
-    fs::write(&sched_path, sched_core).unwrap();
+    let inspection = r#"
+extension ImageDecodeScheduler {
+  var queuedSlots: Int { lock.withLock { buckets.reduce(0) { $0 + $1.count } } }
+}
+"#;
+    fs::write(&sched_path, sched_core.to_owned() + inspection).unwrap();
 
     let main_src = r#"
 import Foundation
@@ -165,6 +170,40 @@ struct ParityMain {
       }
     }
 
+    // Missing endpoints use the resting value. In reverse each interval uses
+    // the mirrored easing of its original starting stop.
+    let sparse = MotionAnimSpec(
+      name: "sparse", durationMs: 300, delayMs: 0, iterations: 1, infinite: false,
+      direction: 0, fillMode: 0, easing: .linear, stops: [
+        MotionStopSpec(offset: 0, easing: nil, opacity: nil),
+        MotionStopSpec(offset: 0.25, easing: .easeIn, opacity: 0.2),
+        MotionStopSpec(offset: 0.25, easing: .linear, opacity: 0.3),
+        MotionStopSpec(offset: 0.5, easing: .easeOut, opacity: 0.4),
+        MotionStopSpec(offset: 1, easing: nil, opacity: nil),
+      ])
+    for reverse in [false, true] {
+      var visits = 0
+      let track = host.buildTrack(spec: sparse, reverse: reverse, resting: Float(1)) { stop in
+        visits += 1
+        return stop.opacity
+      }!
+      let times: [Double] = reverse ? [0, 0.5, 0.75, 0.75, 1] : [0, 0.25, 0.25, 0.5, 1]
+      let values: [Float] = reverse ? [1, 0.4, 0.3, 0.2, 1] : [1, 0.2, 0.3, 0.4, 1]
+      let curves: [MotionEasingSpec] = reverse
+        ? [.easeIn, .linear, .easeOut, .linear] : [.linear, .easeIn, .linear, .easeOut]
+      precondition(track.times.map(\.doubleValue) == times && track.values == values)
+      precondition(track.timings.count == curves.count)
+      func point(_ timing: CAMediaTimingFunction, _ index: Int) -> [Float] {
+        var pair: [Float] = [0, 0]
+        timing.getControlPoint(at: index, values: &pair)
+        return pair
+      }
+      for (timing, curve) in zip(track.timings, curves) {
+        for i in 1...2 { precondition(point(timing, i) == point(curve.timingFunction(), i)) }
+      }
+      if visits != sparse.stops.count { fatalError("Extracted \(visits) values for five stops") }
+    }
+
     // Cancellation leaves a hole before a tied pair. The newest visible request wins.
     var pending: [(Int, ImagePriority?)] = [
       (1, .nearby), (2, nil), (3, .visible), (4, .visible), (5, nil), (6, .prefetch),
@@ -196,9 +235,14 @@ struct ParityMain {
     done.enter()
     let low1 = sched.enqueue(priority: .prefetch) { record("prefetch1"); done.leave() }
     done.enter()
-    sched.enqueue(priority: .visible) { record("vis1"); done.leave() }
+    let vis1 = sched.enqueue(priority: .visible) { record("vis1"); done.leave() }
     done.enter()
-    sched.enqueue(priority: .visible) { record("vis2"); done.leave() }
+    let vis2 = sched.enqueue(priority: .visible) { record("vis2"); done.leave() }
+    for _ in 0..<500 {
+      sched.updatePriority(vis1, to: .visible)
+      sched.updatePriority(vis2, to: .visible)
+    }
+    precondition(sched.queuedSlots < 100, "repeated priority changes grew the queue")
     let cancelled = sched.enqueue(priority: .visible) { preconditionFailure("cancelled job ran") }
     var dynamicCancel = false
     sched.enqueue(priority: .nearby, isCancelled: { dynamicCancel }) {

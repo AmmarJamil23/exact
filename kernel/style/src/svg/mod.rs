@@ -22,6 +22,15 @@ pub use path::{parse_d, parse_d_motion, parse_d_whole, parse_points, Path, Seg};
 pub use shape::{circle, dash_scale, ellipse, geometry, view_box, view_box_transform, ViewBox};
 pub use transform::{Affine, TransformList, TransformOrigin};
 
+/// CSS needs a single URL token. The wire reader takes the fragment literally.
+fn url_text(id: &str, mode: ColorText) -> String {
+    use cssparser::ToCss;
+    match mode {
+        ColorText::Css => cssparser::Token::UnquotedUrl(format!("#{id}").into()).to_css_string(),
+        ColorText::Wire => format!("url(#{id})"),
+    }
+}
+
 /// SVG paint (`fill`, `stroke`, `stop-color`): `none`, `currentcolor`, a
 /// colour, or a paint server `url(#id)` with an optional fallback (LLP
 /// 1055.000 D3, D7). Only same-document references: an external URL is
@@ -119,13 +128,17 @@ impl Paint {
                 out
             }
             Paint::Url(id, fallback) => {
-                let tail = match fallback {
-                    PaintFallback::Default => String::new(),
-                    PaintFallback::None => " none".into(),
-                    PaintFallback::CurrentColor => " currentcolor".into(),
-                    PaintFallback::Color(c) => format!(" {}", Paint::Color(*c).text(mode)),
-                };
-                format!("url(#{id}){tail}")
+                let mut out = url_text(id, mode);
+                match fallback {
+                    PaintFallback::Default => {}
+                    PaintFallback::None => out.push_str(" none"),
+                    PaintFallback::CurrentColor => out.push_str(" currentcolor"),
+                    PaintFallback::Color(c) => {
+                        out.push(' ');
+                        crate::gradient::color_text(&mut out, *c, mode);
+                    }
+                }
+                out
             }
         }
     }
@@ -228,10 +241,19 @@ impl MarkerRef {
         Some(MarkerRef(Some(id.into())))
     }
 
-    /// The value as CSS reads it.
+    /// The generated codec calls this method and reads the id back literally.
     pub fn css(&self) -> String {
+        self.text(ColorText::Wire)
+    }
+
+    /// The escaped value for stylesheets and style inspection.
+    pub fn browser_css(&self) -> String {
+        self.text(ColorText::Css)
+    }
+
+    fn text(&self, mode: ColorText) -> String {
         match &self.0 {
-            Some(id) => format!("url(#{id})"),
+            Some(id) => url_text(id, mode),
             None => "none".into(),
         }
     }
@@ -299,5 +321,47 @@ impl DashArray {
             out.extend_from_within(..);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_paint_server_fragment_stays_one_css_url() {
+        for id in ["paint", "soft shade", "a(b", "it's"] {
+            let paint = Paint::parse(&format!("url(\"#{id}\") none")).unwrap();
+            let css = paint.css();
+            let mut input = cssparser::ParserInput::new(&css);
+            let mut parser = cssparser::Parser::new(&mut input);
+            let url = parser.expect_url().unwrap();
+            assert_eq!(&*url, format!("#{id}"));
+            parser.expect_ident_matching("none").unwrap();
+            assert!(parser.is_exhausted());
+            assert_eq!(paint.wire(), format!("url(#{id}) none"));
+        }
+    }
+
+    #[test]
+    fn marker_css_escapes_the_id_only_for_the_browser() {
+        use crate::wire::codec::{Reader, Writer};
+        use crate::{StyleId, StyleProps, StyleValue};
+
+        let mut style = StyleProps::default();
+        style
+            .set_dynamic(
+                StyleId::MarkerEnd,
+                &StyleValue::Text("url('#arrow head')".into()),
+            )
+            .unwrap();
+        let mut bytes = Writer::new();
+        style.encode_patch(&mut bytes);
+        let decoded = StyleProps::decode_patch(&mut Reader::new(bytes.as_slice())).unwrap();
+        assert_eq!(decoded.marker_end.url(), Some("arrow head"));
+        let mut json = String::new();
+        let row = StyleId::MarkerEnd;
+        crate::row_json::row_json(row, decoded.get(row), &mut json);
+        assert_eq!(json, r#""url(#arrow\\20 head)""#);
     }
 }

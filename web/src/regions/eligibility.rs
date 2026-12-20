@@ -29,7 +29,7 @@ pub(crate) fn own_selection(
     let mut selected = plan.selection();
     selected.facts.route_arms = Some(arms.clone());
     let views = stack_views(&selected);
-    let timers: Vec<_> = (0..plan.timers.iter().count()).collect();
+    let timers: Vec<_> = plan.timers.indices().collect();
     (views.is_empty() && !needs_router(&selected, &timers, &views)).then_some(arms)
 }
 
@@ -241,11 +241,7 @@ pub(super) fn reads_entry_fragment(plan: &Plan, codes: Vec<Code>) -> bool {
 // A cold entry has the current route projection only.
 pub(super) fn needs_router(plan: &Plan, timers: &[usize], stack_views: &BTreeSet<usize>) -> bool {
     let mut codes = node_codes(plan, true, stack_views);
-    codes.extend(
-        timers
-            .iter()
-            .flat_map(|&i| timer_codes(plan, &plan.timers[i])),
-    );
+    codes.extend(timers.iter().flat_map(|&i| plan.timer_codes(i)));
     if !stack_views.is_empty()
         && codes
             .iter()
@@ -284,24 +280,18 @@ pub(super) fn uses_router_value(plan: &Plan, ops: &[exact_plan::bytecode::Instru
 }
 
 fn router_operation(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool {
-    changes_router(plan, op) || op.op == Opcode::Call && op.args[0] == Stdlib::Stack as u64
+    changes_router(plan, op)
+        || op.op == Opcode::Call
+            && matches!(
+                Stdlib::from_wire(op.args[0] as u8),
+                Some(Stdlib::Stack | Stdlib::Depth)
+            )
 }
 
 pub(crate) fn changes_router(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool {
     writes_router(plan, op)
         || op.op == Opcode::Call
-            && matches!(
-                Stdlib::from_wire(op.args[0] as u8),
-                Some(
-                    Stdlib::Push
-                        | Stdlib::Replace
-                        | Stdlib::Go
-                        | Stdlib::Open
-                        | Stdlib::Select
-                        | Stdlib::Back
-                        | Stdlib::Reset
-                )
-            )
+            && Stdlib::from_wire(op.args[0] as u8).is_some_and(crate::routes::moves_router)
 }
 
 pub(super) fn writes_router(plan: &Plan, op: &exact_plan::bytecode::Instruction) -> bool {

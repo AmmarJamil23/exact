@@ -390,7 +390,7 @@ fn raises(table: &Value, rust: &mut String, swift: &mut String) {
 }
 
 /// The side tables' generic access.
-fn side(t: &Value) -> String {
+fn side(t: &Value, native: bool) -> String {
     let (name, plural, key) = (s(t), s(&t["rows"]), s(&list(&t["key"])[0]));
     let mut strs = list(&t["fields"]).iter().filter(|f| f[1] == "str").map(|f| s(&f[0]));
     let text = strs.next();
@@ -406,12 +406,7 @@ fn side(t: &Value) -> String {
                 let (low, high) = (&f[2][0], &f[2][1]);
                 Some(format!("if !({low}..={high}).contains(&self.{field}) {{ return Err(\"{name}.{field} outside {low}..={high}; publish a valid value\".into()); }}\n"))
             } else if f[2].as_str() == Some("border_patterns") {
-                Some(format!(
-                    "if self.{field} == 0 || self.{field}.to_le_bytes().into_iter().any(|byte| \
-                     byte != 0 && !matches!(KernelBorderStyle::of(byte.into()), \
-                     Some(KernelBorderStyle::Dashed | KernelBorderStyle::Dotted))) {{ \
-                     return Err(\"{name}.{field} must contain a dash or dot and no other patterns\".into()); }}\n"
-                ))
+                Some(codegen_layout::pattern_check(native))
             } else if f[2].as_str() == Some("finite") {
                 Some(format!("if !self.{field}.is_finite() {{ return Err(\"{name}.{field} must be finite; publish a valid value\".into()); }}\n"))
             } else if f[2].as_str() == Some("finite_nonneg") {
@@ -490,7 +485,7 @@ fn revision_arrays(table: &Value) -> Vec<RevisionArray<'_>> {
         .collect()
 }
 
-fn revision(table: &Value, rust: &mut String, swift: &mut String) {
+fn revision(table: &Value, native: bool, rust: &mut String, swift: &mut String) {
     let sides = list(&table["tables"]).iter().filter(|t| s(t) != "Node").collect::<Vec<_>>();
     let extended = sides.iter().any(|t| t["sparse_extension"] == true);
     let arrays = revision_arrays(table);
@@ -539,7 +534,7 @@ fn revision(table: &Value, rust: &mut String, swift: &mut String) {
          crate::apply_work::count_clone(self);\nself.clone_rows()\n}}\n}}\n\
          #[cfg(test)] impl Sides {{\npub(crate) fn clone_rows(&self) -> Self {{\nSelf {{\n{clone_rows}}}\n}}\n}}\n\
          /// Visit every side table.\npub fn each_side<V: Visit>(v: &mut V) {{\n{each}}}\n{}",
-        lines(&sides, |t| side(t))
+        lines(&sides, |t| side(t, native))
     );
     codegen_swift::node_ids(table, swift);
     let typed = lines(&arrays, |a| {
@@ -654,6 +649,7 @@ fn access(table: &Value, rust: &mut String) -> String {
     swift
 }
 
+mod codegen_entry;
 mod codegen_exgl;
 mod codegen_kotlin;
 mod codegen_layout;
@@ -676,6 +672,7 @@ fn main() {
         "scene_admission",
         "scene_colours",
         "no_scene_colours",
+        "text_root",
         "vectors",
         "vector_images",
         "sdui",
@@ -702,6 +699,7 @@ fn main() {
     }
     let prefix = if images { "../" } else { "" };
     for path in [
+        "codegen_entry.rs",
         "codegen_exgl.rs",
         "codegen_kotlin.rs",
         "codegen_layout.rs",
@@ -1329,6 +1327,9 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
     let native = list(&table["tables"]).iter().any(|r| r["feature"] == "native");
     let rows = || list(&table["records"]).iter().chain(list(&table["tables"]));
     let layouts = codegen_layout::records(rows(), native);
+    if env!("CARGO_PKG_NAME") == "exact-scene" {
+        codegen_layout::image_projection(&mut rust, table, &layouts);
+    }
     let mut layout_code = String::new();
     for (r, layout) in rows().zip(layouts) {
         let extra = r["native_fields"].as_array().filter(|_| native);
@@ -1350,39 +1351,14 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
             w!(c, "#endif\n");
         }
         layout.rust(&mut layout_code);
-        if let Some(flags) = r["order_flags"].as_object() {
-            let name = s(r);
-            let bit = flags["backGuarded"].as_u64().expect("Entry order flag");
-            w!(
-                rust,
-                "impl {name} {{
-    const BACK_GUARDED: u32 = 1 << {bit};
-    pub fn back_guarded(&self) -> bool {{ self.order & Self::BACK_GUARDED != 0 }}
-    pub fn stack_order(&self) -> u32 {{ self.order & !Self::BACK_GUARDED }}
-    pub fn with_back_guarded(mut self, guarded: bool) -> Self {{
-        self.order = self.stack_order() | (u32::from(guarded) << {bit});
-        self
-    }}
-}}
-"
-            );
-            w!(
-                swift,
-                "extension ExactScene{name} {{
-    var backGuarded: Bool {{ order & (1 << {bit}) != 0 }}
-    var stackOrder: UInt32 {{ order & ~(1 << {bit}) }}
-}}
-"
-            );
-            w!(
-                c,
-                "#define EXACT_SCENE_ENTRY_BACK_GUARDED ((uint32_t)1 << {bit})
-"
-            );
+        if let Some(bit) = r["accent_shift"].as_u64() {
+            w!(rust, "impl BorderPattern {{ pub const ACCENT_SHIFT: u32 = {bit}; }}\n");
+            w!(swift, "extension ExactSceneBorderPattern {{\n    var accentMask: UInt32 {{ styles >> {bit} }}\n    var patterns: UInt32 {{ styles & ((1 << {bit}) - 1) }}\n}}\n");
         }
+        codegen_entry::order(r, &mut rust, &mut swift, &mut c);
     }
     let access = access(table, &mut rust);
-    revision(table, &mut rust, &mut swift);
+    revision(table, native, &mut rust, &mut swift);
     raises(table, &mut rust, &mut swift);
     let hidden = list(&table["states"]).iter().position(|st| s(st) == "hidden").unwrap();
     w!(swift, "private let sceneHidden: UInt32 = 1 << {hidden}\n");

@@ -23,6 +23,8 @@ const NON_APPLIER: &[&str] = &[
     "ScrollTouch.swift",
     "ScrollButton.swift",
     "DeleteDismissal.swift",
+    // Input callbacks read the current scene. TextArea.swift applies the field revision.
+    "TextAreaSelection.swift",
     "LinkOffer.swift",
     // Selection commands post edits through UITextView. They never apply scene revisions.
     "MarkdownMenu.swift",

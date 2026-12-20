@@ -1,8 +1,8 @@
 //! Hostless unit and W1 seeded failure tests for `hybrid_verify` (`LLP 1224.000` D3).
 
 use crate::hybrid_verify::{
-    check_cleartext, check_platform_needed, no_naga_symbols, no_wgsl_payload, normalize_package,
-    resolve_expectations, verify_hybrid_with, HybridExpectation, HybridTools, HybridVerifyOptions,
+    check_cleartext, check_platform_needed, no_naga_symbols, no_wgsl_payload, resolve_expectations,
+    verify_hybrid_with, HybridExpectation, HybridTools, HybridVerifyOptions,
 };
 use crate::tests::elf;
 use crate::world_table::WorldPackage;
@@ -321,34 +321,42 @@ fn hybrid_verify_accepts_plain_and_asset_backed_world_apks() {
 #[test]
 fn hybrid_verify_app_json_normalizes_hyphens_and_respects_package_override() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("app.json"),
-        r#"{"app":{"id":"org.exact3.plant-life","name":"Plant Life"},"worlds":{"world":"exact-game-plant-life"}}"#,
-    )
-    .unwrap();
-    let exp = resolve_expectations(&HybridVerifyOptions {
-        app_dir: Some(dir.path().to_path_buf()),
-        ..Default::default()
-    })
-    .unwrap();
+    let mut manifest = serde_json::json!({
+        "app": {"id":"org.exact3.plant-life", "name":"Plant Life"},
+        "worlds": {"world":"exact-game-plant-life"}
+    });
+    let resolve = |json: &serde_json::Value, package_override| {
+        std::fs::write(dir.path().join("app.json"), json.to_string()).unwrap();
+        resolve_expectations(&HybridVerifyOptions {
+            app_dir: Some(dir.path().to_owned()),
+            package_override,
+            ..Default::default()
+        })
+    };
+    let exp = resolve(&manifest, None).unwrap();
     assert_eq!(exp.package, "org.exact3.plant_life");
     assert_eq!(exp.world.as_ref().unwrap().spec.stem, "plant-life");
     assert_eq!(exp.min_sdk, 33);
 
+    manifest["host"]["android"]["applicationId"] = "org.example.play_app".into();
+    let store = resolve(&manifest, None).unwrap();
+    assert_eq!(store.package, "org.example.play_app");
+    assert_eq!(store.world, exp.world);
+
     // Explicit --package overrides package only, preserving app.json world detection.
-    let exp_override = resolve_expectations(&HybridVerifyOptions {
-        app_dir: Some(dir.path().to_path_buf()),
-        package_override: Some("com.custom.plant-demo".into()),
-        ..Default::default()
-    })
-    .unwrap();
+    let exp_override = resolve(&manifest, Some("com.custom.plant-demo".into())).unwrap();
     assert_eq!(exp_override.package, "com.custom.plant_demo");
     assert_eq!(exp_override.world, exp.world);
 
-    assert_eq!(
-        normalize_package("org.exact3.plant-life").unwrap(),
-        "org.exact3.plant_life"
-    );
+    for bad in [
+        serde_json::json!({"id":"org.bad"}),
+        serde_json::json!({"applicationId":"org.bad-id"}),
+    ] {
+        manifest["host"]["android"] = bad;
+        assert!(resolve(&manifest, None)
+            .unwrap_err()
+            .contains("host.android.applicationId"));
+    }
 }
 
 #[test]

@@ -175,14 +175,8 @@ impl WidgetImpl for PressableData {
     #[allow(deprecated)]
     fn snapshot(&self, snapshot: &gtk4::Snapshot) {
         let w = self.obj();
-        let rgba = self.fill.get();
-        if rgba & 255 != 0 {
-            let [r, g, b, a] = rgba.to_be_bytes().map(|v| f32::from(v) / 255.);
-            snapshot.append_color(
-                &gdk::RGBA::new(r, g, b, a),
-                &graphene::Rect::new(0., 0., w.width() as f32, w.height() as f32),
-            );
-        }
+        let rect = crate::Rect::new(0, 0, w.width(), w.height());
+        raster::fill(snapshot, rect, self.fill.get());
         self.parent_snapshot(snapshot);
         // Rows can leave the list before GTK draws them. Shape text only here.
         let caption = self.caption.borrow();
@@ -192,33 +186,44 @@ impl WidgetImpl for PressableData {
         let layout = w.create_pango_layout(Some(text));
         layout.set_attributes(Some(attrs));
         layout.set_ellipsize(pango::EllipsizeMode::End);
-        layout.set_width(w.width().saturating_mul(pango::SCALE));
-        let (_, logical) = layout.pixel_extents();
-        // A right-to-left line already has an offset inside its layout.
-        let x = (w.width() - logical.width()).div_euclid(2) - logical.x();
-        let y = (w.height() - logical.height()).div_euclid(2) - logical.y();
-        snapshot.save();
-        snapshot.translate(&graphene::Point::new(x as f32, y as f32));
-        snapshot.append_layout(&layout, &w.style_context().color());
-        snapshot.restore();
+        text::draw_caption(snapshot, rect, &layout, &w.style_context().color());
     }
+}
+
+// Keep a label when its words add to the accessible name.
+pub(super) fn plain_caption(c: &Control) -> bool {
+    c.symbol.is_none()
+        && c.graphic.is_none()
+        && c.photo.is_none()
+        && !c.title.is_empty()
+        && !c.title.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
+        && (c.name.is_empty()
+            || c.name == c.title
+            || c.name
+                .split_ascii_whitespace()
+                .eq(c.title.split_ascii_whitespace()))
+}
+
+pub(super) fn solid(c: &Control) -> Option<u32> {
+    c.background
+        .filter(|p| {
+            c.material.is_none()
+                && c.sticky.is_none()
+                && [p.top, p.right, p.bottom, p.left] == [0.; 4]
+                && [
+                    (p.top_left_x, p.top_left_y),
+                    (p.top_right_x, p.top_right_y),
+                    (p.bottom_left_x, p.bottom_left_y),
+                    (p.bottom_right_x, p.bottom_right_y),
+                ] == [(0., 0.); 4]
+        })
+        .map(|p| p.background_light)
 }
 
 impl Pressable {
     fn update_caption(&self, c: &Control, sources: &mut raster::Sources) -> bool {
         let caption = &self.imp().caption;
-        // Keep a label when its words add to the accessible name.
-        if c.symbol.is_some()
-            || c.graphic.is_some()
-            || c.photo.is_some()
-            || c.title.is_empty()
-            || c.title.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
-            || (!c.name.is_empty()
-                && c.name != c.title
-                && c.name
-                    .split_ascii_whitespace()
-                    .ne(c.title.split_ascii_whitespace()))
-        {
+        if !plain_caption(c) {
             if caption.take().is_some() {
                 self.queue_draw();
             }
@@ -240,18 +245,8 @@ impl Pressable {
 
     // A solid face needs only a paint invalidation. Keep shaped faces in CSS.
     fn update_face(&self, c: &Control) -> bool {
-        let fill = c.background.filter(|p| {
-            c.material.is_none()
-                && c.sticky.is_none()
-                && [p.top, p.right, p.bottom, p.left] == [0.; 4]
-                && [
-                    (p.top_left_x, p.top_left_y),
-                    (p.top_right_x, p.top_right_y),
-                    (p.bottom_left_x, p.bottom_left_y),
-                    (p.bottom_right_x, p.bottom_right_y),
-                ] == [(0., 0.); 4]
-        });
-        let rgba = fill.map_or(0, |p| p.background_light);
+        let fill = solid(c);
+        let rgba = fill.unwrap_or(0);
         if self.imp().fill.replace(rgba) != rgba {
             self.queue_draw();
         }
@@ -743,7 +738,7 @@ mod hints;
 mod rows;
 use content::replace_entry;
 pub(super) use content::replace_text;
-pub(super) use rows::Mounts;
+pub(super) use rows::{plain as plain_row, Mounts};
 #[cfg(feature = "commands")]
 pub(super) mod history;
 

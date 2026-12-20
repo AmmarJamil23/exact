@@ -1,3 +1,16 @@
+private final class ResizingStrip: ViewportScroll {
+  enum Motion: CaseIterable { case idle, returnedToStart, moved, tracking, dragging, decelerating }
+  var requestedX: [CGFloat] = []
+  var originWrites: Int { requestedX.count }
+  override var contentOffset: CGPoint {
+    willSet { requestedX.append(newValue.x) }
+  }
+  var motion = Motion.idle
+  override var isTracking: Bool { motion == .tracking || super.isTracking }
+  override var isDragging: Bool { motion == .dragging || super.isDragging }
+  override var isDecelerating: Bool { motion == .decelerating || super.isDecelerating }
+}
+
 extension FoldHostProbeMain {
   static func checkEditorReveal() {
     let port = ViewportScroll(frame: CGRect(x: 0, y: 0, width: 466, height: 374))
@@ -64,5 +77,21 @@ extension FoldHostProbeMain {
     strip.contentOffset.x = 283
     resize(350, 308)
     resize(375, 283)
+
+    // One display pixel is enough to leave the end or replace a clamped offset.
+    let pixel = 1 / strip.traitCollection.displayScale
+    let inside = 283 - pixel
+    strip.contentOffset.x = inside
+    resize(667, 0)
+    resize(350, inside)
+    resize(375, inside)
+    for report in [false, true] {
+      strip.contentOffset.x = 54
+      resize(648, 10)
+      strip.contentOffset.x = 10 - pixel
+      if report { host.applyReportedInsets() }
+      resize(667, 0)
+      resize(375, 10 - pixel)
+    }
   }
 }

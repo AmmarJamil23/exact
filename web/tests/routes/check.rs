@@ -488,7 +488,6 @@ fn routes_check_stays_under_its_line_ceiling() {
         "web/tests/routes/scroll-ownership/fallback-back.contract",
         "web/tests/routes/scroll-ownership/jump-before-restore.contract",
         "web/tests/routes/scroll-ownership/keyboard-before-reset.contract",
-        "web/tests/routes/scroll-ownership/link-before-reset.contract",
         "web/tests/routes/scroll-ownership/literal-link.contract",
         "web/tests/routes/scroll-ownership/literal-store.contract",
         "web/tests/routes/scroll-ownership/manual-window-back.contract",

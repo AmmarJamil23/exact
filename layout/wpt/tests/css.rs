@@ -39,7 +39,7 @@ impl Selectors {
     /// The first check can append a classless div with ID "log". Each
     /// selector must end in a class or a different ID so later checks
     /// visit the same elements. The reading also adds classes for ::before.
-    pub fn grid_check(source: &str) -> Option<Self> {
+    pub fn stable_check(source: &str) -> Option<Self> {
         static TARGET: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(&format!(r"[.#]{IDENT}$")).unwrap());
         let selectors = Self::parse(source).ok()?;
@@ -146,6 +146,15 @@ impl Selectors {
 
     pub fn reads_attributes(&self) -> bool {
         self.reads_attributes
+    }
+
+    pub fn class_list(&self) -> bool {
+        use scraper::selector::ToCss;
+        static CLASS: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(&format!(r"^\.{IDENT}$")).unwrap());
+        self.parts
+            .iter()
+            .all(|(_, selector, _)| CLASS.is_match(&selector.to_css_string()))
     }
 
     // In quirks mode Chrome folds ASCII case in ID and class selectors.
@@ -296,11 +305,11 @@ impl Rule {
             .any(|(subject, _, _)| matches!(subject, Subject::FirstLine | Subject::FirstLetter))
     }
 
-    pub fn unchanged_except_width(
+    pub fn unchanged_except(
         &self,
         old: ElementRef<'_>,
         new: ElementRef<'_>,
-        target: bool,
+        property: Option<&str>,
     ) -> bool {
         if self.0.specificity(old, Subject::Before) != self.0.specificity(new, Subject::Before) {
             return false;
@@ -308,12 +317,13 @@ impl Rule {
         if self.0.specificity(old, Subject::Element) == self.0.specificity(new, Subject::Element) {
             return true;
         }
-        target
-            && self.1.as_ref().is_ok_and(|declarations| {
+        property.is_some_and(|property| {
+            self.1.as_ref().is_ok_and(|declarations| {
                 declarations
                     .iter()
-                    .all(|d| !d.important && d.expanded.iter().all(|(name, _)| name == "width"))
+                    .all(|d| !d.important && d.expanded.iter().all(|(name, _)| name == property))
             })
+        })
     }
 
     pub fn reads_id(&self) -> bool {

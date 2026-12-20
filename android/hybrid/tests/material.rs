@@ -128,10 +128,14 @@ component App
                 skip_str(delta, &mut at); // test_id
                 skip_str(delta, &mut at); // image
                 skip_str(delta, &mut at); // placeholder
-                let has_hints = u8_at(delta, &mut at);
-                if has_hints != 0 {
-                    at += 8;
-                }
+                at += match u8_at(delta, &mut at) {
+                    0 => 0,
+                    1 | 2 => 8,
+                    3 => 24,
+                    4 | 5 => 16,
+                    6 => 32,
+                    tag => panic!("unexpected field_hints tag {tag}"),
+                };
             }
         }
         out

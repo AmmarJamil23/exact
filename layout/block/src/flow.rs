@@ -663,25 +663,22 @@ impl Child {
         }
         f.place(ctx, id, visual);
         let parent_padding = f.metrics.padding;
-        if !parent_writing.mode.is_vertical() {
-            if let Some(scroll) = f.scroll_content_mut() {
-                let margin = if frag_self_collapsing && !self.float {
-                    LayoutSides {
-                        top: Z,
-                        bottom: Z,
-                        ..self.m
-                    }
-                } else {
-                    self.m
-                };
-                scroll.include_flow(
-                    p,
-                    frag_size,
-                    margin,
-                    parent_padding,
-                    parent_writing.reversed_physical_axes(),
-                );
+        if let Some(scroll) = f.scroll_content_mut() {
+            let mut margin = logical::flow_sides(parent_writing, self.m);
+            if frag_self_collapsing && !self.float {
+                margin.top = Z;
+                margin.bottom = Z;
             }
+            scroll.include_flow(
+                p,
+                LayoutSize {
+                    width: child_inline,
+                    height: child_block,
+                },
+                margin,
+                logical::flow_sides(parent_writing, parent_padding),
+                logical::flow_reverse(parent_writing),
+            );
         }
         f.width = f
             .width

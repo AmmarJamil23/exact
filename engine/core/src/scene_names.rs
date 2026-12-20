@@ -225,6 +225,10 @@ impl<T: Copy> NumberIndex<T> {
         };
         if entries.len() == 1 {
             self.0.remove(page);
+            if self.0.is_empty() || (self.0.capacity() > 8 && self.0.len() * 4 <= self.0.capacity())
+            {
+                self.0.shrink_to_fit();
+            }
         } else {
             let entries = Arc::make_mut(entries);
             entries.remove(i);
@@ -337,7 +341,7 @@ impl NodeNumbers {
         let (held, number) = self.rebound(id.slot)?;
         (held == id).then_some(number)
     }
-    /// The identity a host number was issued to, mounted or not.
+    /// The original slot for an initial number, or the recorded slot for a reused number.
     pub fn id(&self, number: u32) -> Option<SlotId> {
         if number <= crate::slot::SLOT_LIMIT {
             return Some(SlotId {
@@ -382,6 +386,20 @@ impl NodeNumbers {
             debug_assert_eq!(Some(&recorded), staged.by_id.get(&id));
         }
         Ok(())
+    }
+    /// Retire both number mappings and the scroll offset when a removal is installed.
+    pub fn retire(&mut self, number: u32) -> Result<SlotId, crate::CoreFault> {
+        let id = self.id(number).ok_or(crate::CoreFault::StaleSlot)?;
+        self.remember_offset(id, 0.);
+        if id.generation != 0 {
+            let reused = Arc::make_mut(self.reused.as_mut().expect("recorded host number"));
+            reused.rebound.remove(id.slot);
+            reused.by_number.remove(number);
+            if reused.rebound.0.is_empty() {
+                self.reused = None;
+            }
+        }
+        Ok(id)
     }
     pub fn resolve(
         &self,
@@ -463,6 +481,36 @@ impl NodeNumbers {
         }
         Ok(out)
     }
+    fn prune_unmounted(&mut self, reader: &crate::scene_delta::ReaderProjection) {
+        let live = |id: SlotId| reader.current(id.slot) == Some(id);
+        if let Some(reused) = &self.reused {
+            let any_dead = reused
+                .rebound
+                .0
+                .iter()
+                .flat_map(|p| p.iter())
+                .any(|&(_, (id, _))| !live(id));
+            if any_dead {
+                let mut next = ReusedNumbers::default();
+                for &(slot, (id, number)) in reused.rebound.0.iter().flat_map(|p| p.iter()) {
+                    if live(id) {
+                        next.rebound.insert(slot, (id, number));
+                        next.by_number.insert(number, id);
+                    }
+                }
+                self.reused = (!next.rebound.0.is_empty()).then(|| Arc::new(next));
+            }
+        }
+        if let Some(offsets) = &mut self.scroll_offsets {
+            if offsets.keys().any(|&id| !live(id)) {
+                let map = Arc::make_mut(offsets);
+                map.retain(|&id, _| live(id));
+                if map.is_empty() {
+                    self.scroll_offsets = None;
+                }
+            }
+        }
+    }
     pub fn walk<'a>(
         &'a mut self,
         reader: &'a crate::scene_delta::ReaderProjection,
@@ -470,6 +518,7 @@ impl NodeNumbers {
         navigation: bool,
     ) -> impl Iterator<Item = Result<HostRow, crate::CoreFault>> + 'a {
         use crate::scene_delta::StringProperty;
+        self.prune_unmounted(reader);
         let mut outlets = BTreeMap::new();
         let mut last_parent: Option<(SlotId, u32)> = None;
         reader.preorder(roots).map(move |mounted| {
@@ -623,6 +672,15 @@ impl PublishedRows {
             page[i] = PUBLISHED_EMPTY;
             if page.iter().all(|&v| v == PUBLISHED_EMPTY) {
                 self.initial[p] = None;
+                while self.initial.last().is_some_and(Option::is_none) {
+                    self.initial.pop();
+                }
+                if self.initial.is_empty()
+                    || (self.initial.capacity() > 8
+                        && self.initial.len() * 4 <= self.initial.capacity())
+                {
+                    self.initial.shrink_to_fit();
+                }
             }
         } else {
             self.reused.remove(id.bits());
@@ -638,3 +696,7 @@ impl PublishedRows {
             .collect()
     }
 }
+
+#[cfg(test)]
+#[path = "scene_names_tests.rs"]
+mod tests;

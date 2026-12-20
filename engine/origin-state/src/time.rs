@@ -389,11 +389,13 @@ impl Place {
     }
 }
 
-/// Whether a plan's resource table reads the wall clock.
+/// The same host sample supplies the display locale for `t` and the fields of `exactTime`.
 pub fn reads_wall_clock(plan: &exact_plan::Plan) -> bool {
-    plan.resources
-        .iter()
-        .any(|row| plan.str(row.source) == SOURCE)
+    !plan.texts.is_empty()
+        || plan
+            .resources
+            .iter()
+            .any(|row| plan.str(row.source) == SOURCE)
 }
 
 /// Add host facts to the current launch without discarding facts already supplied to it.

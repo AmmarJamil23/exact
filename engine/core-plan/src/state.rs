@@ -1,9 +1,7 @@
 //! The graph selects one of two typed value locations per root slot. New
 //! payloads travel with the turn until its graph and scene have committed.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::{support, translate};
+use alloc::{borrow::ToOwned, boxed::Box, format, string::String, vec, vec::Vec};
 use exact_core::demand::bindings::{Binding, Bindings, Candidate, Source};
 use exact_core::keyed::instances::{Context, Instances, LocalWrites};
 use exact_core::keyed::text::named_except;
@@ -107,9 +105,7 @@ struct State {
     /// Opt-in multi-region anchor map (`parent SlotId -> SubArenaId`) for inline `<widget>`
     /// and `<remote>` regions (`LLP 1210.000` D2.1). Empty when unused (`P9`).
     anchored_sub_arenas: BTreeMap<SlotId, u32>,
-    routes: Option<exact_core_eval::routes::Routes>,
-    /// The route link, for its checks of a written router value; present with `routes`.
-    router: Option<crate::RouteLinks>,
+    routes: Option<(MountedRoutes, crate::RouteLinks)>,
     /// The evaluator the product linked; boot refuses a stateful plan without one.
     run: Option<crate::RunLink>,
     theme: Option<crate::ThemeLink>,
@@ -154,7 +150,14 @@ struct State {
     #[cfg(not(exact_core_no_std))]
     last_write_pcs: core::cell::RefCell<Vec<(SlotsId, u64)>>,
 }
+/// The route link installs the table and its destructor together.
+type MountedRoutes = Box<dyn core::borrow::Borrow<exact_core_eval::routes::Routes>>;
+
 impl State {
+    fn routing(&self) -> Option<(&exact_core_eval::routes::Routes, crate::RouteLinks)> {
+        let (routes, link) = self.routes.as_ref()?;
+        Some((routes.as_ref().borrow(), *link))
+    }
     fn columns<const SELECT: u32>(&self) -> Option<&'static crate::ColumnLink> {
         if SELECT & crate::CARRIED != 0 {
             self.columns
@@ -201,6 +204,8 @@ pub struct Session<const DATA: bool = true, const SELECT: u32 = { u32::MAX }> {
 pub type ActionError = exact_core::vm::action::ActionFault<ActionsId, EventError, Trap>;
 
 mod actions;
+#[cfg(exact_host_appkit)]
+pub use actions::HistoryStep;
 mod columns;
 mod data;
 pub(crate) mod geometry;
@@ -260,7 +265,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// Read the admitted router through Contract's settled router slot.
     pub fn route(&self) -> Option<(&exact_core_eval::routes::Routes, &Value)> {
         Some((
-            self.state.as_ref()?.routes.as_ref()?,
+            self.state.as_ref()?.routing()?.0,
             self.slot(self.plan.router?)?,
         ))
     }
@@ -526,7 +531,9 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         }
         if let Some(region) = self.position() {
             let skip = self.unnamed_windows();
-            let omit = |id| skip.is_some_and(|w| w.total_count(id).is_some());
+            let omit = |id| {
+                SELECT & crate::WINDOWS != 0 && skip.is_some_and(|w| w.total_count(id).is_some())
+            };
             for (id, name, _) in named_except(&self.core, region.parent, omit) {
                 f(id, name);
             }
@@ -587,40 +594,19 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     ) -> Result<Vec<SlotsId>, ActionError> {
         let missing = ActionError::Event(EventError::UnknownTarget(target));
         self.sampled(now, missing, |s| {
-            // A component can bind more arguments on the way to its caller.
             // Only the resolved action determines whether it takes a trailing record.
-            let (bound, mouse) = if kind == EventKind::Press {
-                (None, payload)
+            let input = payload.is_some() && matches!(kind, EventKind::Input | EventKind::Change);
+            let (action, mut args, context) = if kind == EventKind::Press {
+                s.press_invocation(target, payload)?
             } else {
-                (payload, None)
+                s.invocation(target, kind, payload)?
             };
-            let input = bound.is_some() && matches!(kind, EventKind::Input | EventKind::Change);
-            let (action, mut args, context) = s.invocation(target, kind, bound)?;
-            if kind == EventKind::Press && args.len() < s.plan.action(action).params.len as usize {
-                args.push(mouse.unwrap_or_else(|| mouse_record(0, 0., 0., 0.)));
-            } else if input && args.len() + 1 == s.plan.action(action).params.len as usize {
+            if input && args.len() + 1 == s.plan.action(action).params.len as usize {
                 if let Some(value) = args.last().filter(|v| v.is_str()) {
                     // A full value alone supplies neither a caret nor an insertion.
                     args.push(crate::input_record(value, false, [0, 0], "none", "", None));
                 }
             }
-            s.invoke(action, &args, context, |_, _| Ok(()))
-        })
-    }
-
-    /// Sample live time for a multi-argument event delivery (`LLP 1215.003` D3).
-    pub fn dispatch_at_args(
-        &mut self,
-        target: SlotId,
-        kind: EventKind,
-        extra_args: &[Value],
-        now: Option<f64>,
-    ) -> Result<Vec<SlotsId>, ActionError> {
-        let missing = ActionError::Event(EventError::UnknownTarget(target));
-        self.sampled(now, missing, |s| {
-            let (action, mut args, context) = s.invocation(target, kind, None)?;
-            let remaining = (s.plan.action(action).params.len as usize).saturating_sub(args.len());
-            args.extend_from_slice(selection::event_args(kind, extra_args, remaining));
             s.invoke(action, &args, context, |_, _| Ok(()))
         })
     }
@@ -1265,7 +1251,7 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         Some(self.state.now_ms)
     }
     fn routes(&self) -> Option<&exact_core_eval::routes::Routes> {
-        self.state.routes.as_ref()
+        Some(self.state.routing()?.0)
     }
     fn slot(&mut self, id: SlotsId, pc: usize) -> Result<Value, Trap> {
         let graph = &self.state.graph;

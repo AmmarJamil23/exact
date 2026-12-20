@@ -1060,11 +1060,7 @@ pub(crate) fn reached(plan: &Plan) -> Vec<u32> {
             .iter()
             .flat_map(|t| access(plan, plan.action(t.action).body, Opcode::StoreSlot)),
     );
-    codes.extend(
-        plan.timers
-            .iter()
-            .flat_map(|t| [t.gate, t.key, plan.action(t.action).body]),
-    );
+    codes.extend(plan.all_timer_codes());
     codes.extend(plan.route_guards.iter().map(|g| g.predicate));
     // Follow initializers only for reached slots. A slot already seeded by a
     // write, mutation or component frame still needs its initializer visited.

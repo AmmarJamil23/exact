@@ -15,7 +15,7 @@ mod index;
 mod snapshot_tests;
 use super::*;
 use builder::{Builder, SharedFrames, SharedToken};
-use exact_core_eval::{run, ResourcePart, Scope, Scratch, Step, Trap};
+use exact_core_eval::{ResourcePart, Scope, Scratch, Step, Trap};
 use exact_core_route::Routes;
 use exact_kernel_style::style_tree::{StyleNodeRef, StyleOp as Op, StyleTree};
 use exact_kernel_style::{NodeType, StyleId, StyleProps};
@@ -71,7 +71,7 @@ pub struct SsrEvalOutcome {
 #[derive(Debug)]
 pub(crate) struct DevFrame {
     pub(super) kind: FrameKind,
-    pub(super) slots: HashMap<u32, Value>,
+    pub(super) slots: Vec<(u32, Value)>,
 }
 
 #[derive(Debug)]
@@ -94,8 +94,7 @@ pub(super) enum FrameKind {
     },
     ComponentUse {
         carrier_region: u32,
-        args: HashMap<u32, Code>,
-        values: HashMap<u32, Value>,
+        props: Box<[(u32, Code, Option<Value>)]>,
     },
 }
 
@@ -103,9 +102,43 @@ impl DevFrame {
     pub(super) fn new(kind: FrameKind) -> Self {
         Self {
             kind,
-            slots: HashMap::new(),
+            slots: Vec::new(),
         }
     }
+}
+
+#[inline]
+fn frame_prop(frames: &[Rc<DevFrame>], derive_id: u32) -> Option<(Code, Option<&Value>)> {
+    frames.iter().rev().find_map(|f| match &f.kind {
+        FrameKind::ComponentUse { props, .. } => props
+            .iter()
+            .find_map(|(id, code, val)| (*id == derive_id).then_some((*code, val.as_ref()))),
+        _ => None,
+    })
+}
+
+#[inline]
+fn frame_slot_val(frames: &[Rc<DevFrame>], slot_id: u32) -> Option<&Value> {
+    frames.iter().rev().find_map(|f| {
+        f.slots
+            .iter()
+            .find_map(|(id, val)| (*id == slot_id).then_some(val))
+    })
+}
+
+#[inline]
+fn row_or_bound_frame_at(frames: &[Rc<DevFrame>], depth: u16) -> Option<&FrameKind> {
+    frames
+        .iter()
+        .rev()
+        .map(|f| &f.kind)
+        .filter(|k| {
+            matches!(
+                k,
+                FrameKind::Row { .. } | FrameKind::Bound { .. } | FrameKind::When { .. }
+            )
+        })
+        .nth(depth as usize)
 }
 
 /// Snapshot of committed session values used by [`DevScope`] during projection and `eval_at`.
@@ -123,7 +156,7 @@ pub(super) struct EvalState {
     pub(super) now_ms: f64,
     pub(super) index: Rc<PlanIndex>,
     pub(super) cached_derives: RefCell<Vec<Option<Value>>>,
-    scratch: RefCell<Scratch>,
+    scratch: RefCell<Vec<Scratch>>,
 }
 
 impl EvalState {
@@ -144,7 +177,7 @@ impl EvalState {
             now_ms,
             index: Rc::clone(index),
             cached_derives: RefCell::new(vec![None; plan.derives.len()]),
-            scratch: RefCell::new(Scratch::default()),
+            scratch: RefCell::new(Vec::new()),
         }
     }
 
@@ -190,11 +223,8 @@ impl EvalState {
         code: Code,
         frames: &[Rc<DevFrame>],
     ) -> Result<Value, String> {
-        if let Some(value) = index::eval_literal(plan, code) {
-            return Ok(value);
-        }
-        if let Some(value) = self.eval_lookup(plan, code, frames) {
-            return Ok(value);
+        if let Some(v) = index::eval_literal(plan, code) {
+            return Ok(v);
         }
         self.eval_program(plan, code, frames, None)
     }
@@ -205,10 +235,12 @@ impl EvalState {
         plan: &Plan,
         scope: &mut DevScope<'_>,
     ) -> Result<Value, Trap> {
-        match self.scratch.try_borrow_mut() {
-            Ok(mut vm) => vm.run(steps, plan, scope),
-            Err(_) => run(steps, plan, scope),
+        let mut vm = self.scratch.borrow_mut().pop().unwrap_or_default();
+        let res = vm.run(steps, plan, scope);
+        if self.scratch.borrow().len() < 8 {
+            self.scratch.borrow_mut().push(vm);
         }
+        res
     }
 
     fn eval_program(
@@ -218,11 +250,6 @@ impl EvalState {
         frames: &[Rc<DevFrame>],
         tracked_reads: Option<&mut Vec<(Opcode, u64)>>,
     ) -> Result<Value, String> {
-        let steps: Rc<[Step]> = if std::ptr::eq(plan, self.index.plan.as_ref()) {
-            self.index.steps(code)?
-        } else {
-            exact_core_eval::lower(&plan.code_at(code))?.into()
-        };
         let mut extra_derives = HashMap::new();
         let mut scope = DevScope {
             plan,
@@ -231,29 +258,18 @@ impl EvalState {
             extra_derives: &mut extra_derives,
             tracked_reads,
         };
+        if scope.tracked_reads.is_none() {
+            if let Some(value) = scope.direct(code).or_else(|| scope.lookup(code)) {
+                return Ok(value);
+            }
+        }
+        let steps: Rc<[Step]> = if std::ptr::eq(plan, self.index.plan.as_ref()) {
+            self.index.steps(code)?
+        } else {
+            exact_core_eval::lower(&plan.code_at(code))?.into()
+        };
         self.run_steps(&steps, plan, &mut scope)
             .map_err(|e| format!("{e:?}"))
-    }
-
-    fn eval_lookup(&self, plan: &Plan, code: Code, frames: &[Rc<DevFrame>]) -> Option<Value> {
-        if self.index.lookups.is_empty() || !std::ptr::eq(plan, self.index.plan.as_ref()) {
-            return None;
-        }
-        let query = self.index.lookups.get(&(code.offset, code.len))?;
-        let mut extra = HashMap::new();
-        let mut scope = DevScope {
-            plan,
-            state: self,
-            frames,
-            extra_derives: &mut extra,
-            tracked_reads: None,
-        };
-        if scope.component_arg_val(query.list_derive_id).is_some() {
-            return None;
-        }
-        let key_val = self.run_steps(&query.key_steps, plan, &mut scope).ok()?;
-        let list_val = scope.derive(query.list_derive_id, 0).ok()?;
-        self.index.lookup(query, &list_val, key_val.as_str()?)
     }
 }
 
@@ -266,40 +282,44 @@ struct DevScope<'a> {
 }
 
 impl DevScope<'_> {
-    fn frames(&self) -> impl Iterator<Item = &DevFrame> {
-        self.frames.iter().rev().map(Rc::as_ref)
+    fn direct(&mut self, code: Code) -> Option<Value> {
+        let raw = matches!(code.len, 4 | 6).then(|| self.plan.code_at(code))?;
+        let mut ops = exact_plan::bytecode::instructions(&raw);
+        let load = ops.next()?.ok()?;
+        if ops.next()?.ok()?.op != Opcode::Return || ops.next().is_some() {
+            return None;
+        }
+        let id = load.args[0] as u32;
+        match load.op {
+            Opcode::LoadItem => self.item(id as u16, 0),
+            Opcode::LoadIndex => self.index(id as u16, 0),
+            Opcode::LoadBound => self.bound(id as u16, 0),
+            Opcode::LoadSlot if (id as usize) < self.plan.slots.len() => self.slot(SlotsId(id), 0),
+            Opcode::LoadDerive => exact_core_eval::op::direct_derive(self.plan, self, id, 0),
+            _ => return None,
+        }
+        .ok()
     }
 
-    fn row_or_bound_frames(&self) -> impl Iterator<Item = &FrameKind> {
-        self.frames().map(|f| &f.kind).filter(|k| {
-            matches!(
-                k,
-                FrameKind::Row { .. } | FrameKind::Bound { .. } | FrameKind::When { .. }
-            )
-        })
-    }
-
-    fn component_arg(&self, derive_id: u32) -> Option<&exact_plan::Code> {
-        self.frames().find_map(|frame| match &frame.kind {
-            FrameKind::ComponentUse { args, .. } => args.get(&derive_id),
-            _ => None,
-        })
-    }
-
-    fn component_arg_val(&self, derive_id: u32) -> Option<&Value> {
-        self.frames().find_map(|frame| match &frame.kind {
-            FrameKind::ComponentUse { values, .. } => values.get(&derive_id),
-            _ => None,
-        })
-    }
-    fn frame_slot_val(&self, slot_id: u32) -> Option<&Value> {
-        self.frames().find_map(|f| f.slots.get(&slot_id))
+    fn lookup(&mut self, code: Code) -> Option<Value> {
+        let index = &self.state.index;
+        if index.lookups.is_empty() || !std::ptr::eq(self.plan, index.plan.as_ref()) {
+            return None;
+        }
+        let query = index.lookups.get(&(code.offset, code.len))?;
+        if frame_prop(self.frames, query.list_derive_id).is_some_and(|(_, v)| v.is_some()) {
+            return None;
+        }
+        let key = self
+            .state
+            .run_steps(&query.key_steps, self.plan, self)
+            .ok()?;
+        let list = self.derive(query.list_derive_id, 0).ok()?;
+        index.lookup(query, &list, key.as_str()?)
     }
 
     fn frame_at(&self, depth: u16, pc: usize) -> Result<&FrameKind, Trap> {
-        self.row_or_bound_frames()
-            .nth(depth as usize)
-            .ok_or(Trap::BadScope { pc, depth })
+        row_or_bound_frame_at(self.frames, depth).ok_or(Trap::BadScope { pc, depth })
     }
 }
 
@@ -311,7 +331,7 @@ impl Scope for DevScope<'_> {
         _pc: usize,
         _depth: usize,
     ) -> Result<Option<Value>, Trap> {
-        Ok(self.component_arg_val(derive).cloned())
+        Ok(frame_prop(self.frames, derive).and_then(|(_, v)| v.cloned()))
     }
 
     fn routes(&self) -> Option<&Routes> {
@@ -326,12 +346,8 @@ impl Scope for DevScope<'_> {
         if let Some(reads) = &mut self.tracked_reads {
             reads.push((Opcode::LoadSlot, u64::from(slot.0)));
         }
-        if let Some(v) = self.frame_slot_val(slot.0) {
-            return Ok(v.clone());
-        }
-        self.state
-            .slots
-            .get(slot.0 as usize)
+        frame_slot_val(self.frames, slot.0)
+            .or_else(|| self.state.slots.get(slot.0 as usize))
             .cloned()
             .ok_or(Trap::Malformed { pc })
     }
@@ -340,21 +356,13 @@ impl Scope for DevScope<'_> {
         if let Some(reads) = &mut self.tracked_reads {
             reads.push((Opcode::LoadDerive, u64::from(index)));
         }
-        if let Some(v) = self.component_arg_val(index) {
+        if let Some((_, Some(v))) = frame_prop(self.frames, index) {
             return Ok(v.clone());
         }
         let idx = index as usize;
-        let same_plan = std::ptr::eq(self.plan, self.state.index.plan.as_ref());
         let d_row = self.plan.derives.get(idx).ok_or(Trap::Malformed { pc })?;
-        let cache = if same_plan
-            && self
-                .state
-                .index
-                .is_const_derive
-                .get(idx)
-                .copied()
-                .unwrap_or(false)
-        {
+        let same_plan = std::ptr::eq(self.plan, self.state.index.plan.as_ref());
+        let cache = if same_plan && self.state.index.is_const_derive.get(idx) == Some(&true) {
             Some(&self.state.index.const_derives)
         } else if same_plan && d_row.owner.is_none() {
             Some(&self.state.cached_derives)
@@ -364,8 +372,13 @@ impl Scope for DevScope<'_> {
         if let Some(Some(v)) = cache.and_then(|c| c.borrow().get(idx).cloned()) {
             return Ok(v);
         }
-        let value = if let Some(found) = self.state.eval_lookup(self.plan, d_row.body, self.frames)
-        {
+        // Track the derive as a single dependency of the caller.
+        let mut inner = DevScope {
+            tracked_reads: None,
+            extra_derives: self.extra_derives,
+            ..*self
+        };
+        let value = if let Some(found) = inner.lookup(d_row.body) {
             found
         } else {
             let steps = if let Some(s) = same_plan
@@ -373,24 +386,16 @@ impl Scope for DevScope<'_> {
                 .flatten()
             {
                 s
-            } else if let Some(s) = self.extra_derives.get(&index) {
+            } else if let Some(s) = inner.extra_derives.get(&index) {
                 s.clone()
             } else {
                 let s: Rc<[Step]> = exact_core_eval::lower(&self.plan.code_at(d_row.body))
                     .map_err(|_| Trap::Malformed { pc })?
                     .into();
-                self.extra_derives.insert(index, s.clone());
+                inner.extra_derives.insert(index, s.clone());
                 s
             };
-            // Track the derive as a single dependency of the caller.
-            let mut inner = DevScope {
-                plan: self.plan,
-                state: self.state,
-                frames: self.frames,
-                extra_derives: self.extra_derives,
-                tracked_reads: None,
-            };
-            run(&steps, self.plan, &mut inner)?
+            self.state.run_steps(&steps, self.plan, &mut inner)?
         };
         if let Some(c) = cache {
             if let Some(slot) = c.borrow_mut().get_mut(idx) {
@@ -446,11 +451,11 @@ impl Scope for DevScope<'_> {
                 .get(index)
                 .and_then(|v| v.as_deref())
             {
-                Some(msg) => Value::some(Value::record(vec![
+                Some(msg) => Value::some(Value::Record(exact_plan::Items::from([
                     Value::str("error"),
                     Value::str(msg),
                     Value::str(""),
-                ])),
+                ]))),
                 None => Value::NONE,
             },
         )
@@ -483,8 +488,8 @@ impl Scope for DevScope<'_> {
 
     fn executable(&self, id: u32) -> Option<Rc<[Step]>> {
         let index = &self.state.index;
-        if let Some(code) = self.component_arg(id) {
-            return index.steps(*code).ok();
+        if let Some((code, _)) = frame_prop(self.frames, id) {
+            return index.steps(code).ok();
         }
         if std::ptr::eq(self.plan, index.plan.as_ref()) {
             return index.derive_steps(id as usize);
@@ -498,7 +503,7 @@ impl Scope for DevScope<'_> {
 
     fn cut(&self, region: Option<u32>) -> Option<u16> {
         let mut depth = 0u16;
-        for f in self.frames() {
+        for f in self.frames.iter().rev() {
             match &f.kind {
                 FrameKind::ComponentUse { carrier_region, .. } => {
                     if region == Some(*carrier_region) {
@@ -958,13 +963,13 @@ fn decode_tuple_modes(plan: &Plan, mut tuple: u32) -> Vec<(String, String)> {
         .iter()
         .rev()
         .map(|axis| {
-            let vals: Vec<&str> = plan.str(axis.values).split('|').collect();
-            let count = (vals.len() as u32).max(1);
+            let raw = plan.str(axis.values);
+            let count = (raw.bytes().filter(|&b| b == b'|').count() as u32) + 1;
             let idx = (tuple % count) as usize;
             tuple /= count;
             (
                 plan.str(axis.name).to_owned(),
-                vals.get(idx).copied().unwrap_or_default().to_owned(),
+                raw.split('|').nth(idx).unwrap_or_default().to_owned(),
             )
         })
         .collect();
@@ -1113,7 +1118,8 @@ where
         let mut core_to_kernel = HashMap::with_capacity(view_count);
         let mut kernel_to_core = vec![None; view_count];
         let mut live_overrides = Vec::new();
-        let mut last_addr: Option<(String, Rc<[String]>)> = None;
+        let mut last_addr_buf = String::new();
+        let mut last_addr_keys: Option<Rc<[String]>> = None;
         let mut stack: Vec<_> = self.view.sites.roots.iter().rev().copied().collect();
         while let Some(slot_id) = stack.pop() {
             let pair = self
@@ -1131,11 +1137,13 @@ where
                 });
             if let Some((decl, c)) = pair {
                 let keys = with_row_address(core, slot_id, |addr| {
-                    if let Some((_, k)) = last_addr.as_ref().filter(|(p, _)| p == addr) {
+                    if let Some(k) = last_addr_keys.as_ref().filter(|_| last_addr_buf == addr) {
                         return Rc::clone(k);
                     }
                     let rc = to_rc(parse_core_row_keys(addr).unwrap_or_default());
-                    last_addr = Some((addr.to_owned(), Rc::clone(&rc)));
+                    last_addr_buf.clear();
+                    last_addr_buf.push_str(addr);
+                    last_addr_keys = Some(Rc::clone(&rc));
                     rc
                 })
                 .unwrap_or_else(|| Rc::clone(&empty_keys));
@@ -1193,6 +1201,7 @@ where
                 }
             }
             let order = reader.child_order(slot_id);
+            stack.reserve(order.len() as usize);
             stack.extend((0..order.len()).rev().filter_map(|i| order.get(i)));
         }
         if !live_overrides.is_empty() {

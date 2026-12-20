@@ -6,10 +6,8 @@
 //! `layout.flush()`—so split columns, modal sheet routes, and active `empty=` placeholders
 //! lay out at exact container bounds with zero second layout turn. Returns immediately in
 //! O(1) with no splits, presentation requests, modal bounds or mounted owners.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 use exact_core::style_ir::{Display, StyleOperand, StylePropId, StyleValue};
 use exact_core::{CoreFault, SlotId, Turn};
 use exact_core_eval::routes::{
@@ -589,7 +587,7 @@ pub(super) fn apply_column_styles(
     turn: &mut Turn<'_>,
     geom: ViewportGeometry,
 ) -> Result<(), CoreFault> {
-    let Some(link) = state.router else {
+    let Some((_, link)) = state.routing() else {
         return Ok(());
     };
     (link.operations.columns)(plan, state, router_override, turn, geom)
@@ -626,9 +624,10 @@ pub(super) fn route_columns(
     {
         return Ok(());
     }
-    let Some(routes) = state.routes.as_ref() else {
+    let Some((table, _)) = &state.routes else {
         return Ok(());
     };
+    let routes = table.as_ref().borrow();
     let Some(router_value) = router_override.or_else(|| {
         plan.router
             .and_then(|slot| state.graph.slots.get(slot.0 as usize).map(|s| &s.value))
@@ -649,13 +648,14 @@ pub(super) fn route_columns(
         map.clear();
         for &(slot, visit) in &sites.keyed {
             if let Some(text) = sites.presentations.get(&slot) {
-                let request = match text.try_string()?.as_str() {
-                    "modal" => StackPresentation::Sheet,
-                    "push" => StackPresentation::Push,
-                    "fullscreen" => StackPresentation::FullScreen,
-                    _ => continue,
-                };
-                map.insert(visit, request);
+                if let Some(request) = text.with_str(|s| match s {
+                    "modal" => Some(StackPresentation::Sheet),
+                    "push" => Some(StackPresentation::Push),
+                    "fullscreen" => Some(StackPresentation::FullScreen),
+                    _ => None,
+                }) {
+                    map.insert(visit, request);
+                }
             }
         }
     }
@@ -667,57 +667,53 @@ pub(super) fn route_columns(
         geom,
         |visit| requests.as_ref()?.get(&visit).copied(),
     );
-    // Drop stale modal_bounds entries whose modal_group is no longer projected on the router,
-    // even if the outlet is temporarily unmounted.
-    let active_groups: alloc::collections::BTreeSet<u32> = projected
-        .iter()
-        .filter_map(|item| {
-            item.modal_group
-                .map(|g| u32::try_from(g.saturating_add(1)).unwrap_or(u32::MAX))
-        })
-        .collect();
-    state
-        .split_saved_styles
-        .modal_bounds
-        .retain(|group, _| active_groups.contains(group));
+    // An outlet can unmount while its modal group is still on the stack.
+    let modal_bounds = &mut state.split_saved_styles.modal_bounds;
+    let wire_group = |group: u64| u32::try_from(group.saturating_add(1)).unwrap_or(u32::MAX);
+    let groups = || {
+        projected
+            .iter()
+            .filter_map(|item| item.modal_group.map(wire_group))
+    };
+    if modal_bounds.len() > 1 {
+        let mut active: Vec<_> = groups().collect();
+        active.sort_unstable();
+        modal_bounds.retain(|group, _| active.binary_search(group).is_ok());
+    } else {
+        modal_bounds.retain(|&group, _| groups().any(|g| g == group));
+    }
 
     if sites.outlets.is_empty() || (sites.keyed.is_empty() && sites.placeholders.is_empty()) {
         return Ok(());
     }
     // Only panes strictly nested inside an outlet (`NavigationBack`) participate in column/modal bounds layout.
-    let mut outlet_keyed: Vec<(SlotId, u64, SlotId)> = Vec::new();
-    for &(slot, visit) in &sites.keyed {
-        if let Some(outlet) = enclosing_outlet(turn, slot, &sites.outlets) {
-            outlet_keyed.push((slot, visit, outlet));
-        }
-    }
-    let mut outlet_placeholders: Vec<(SlotId, SlotId)> = Vec::new();
-    for &slot in &sites.placeholders {
-        if let Some(outlet) = enclosing_outlet(turn, slot, &sites.outlets) {
-            outlet_placeholders.push((slot, outlet));
-        }
-    }
+    let outlet_keyed: Vec<_> = sites
+        .keyed
+        .iter()
+        .filter_map(|&(s, v)| Some((s, v, enclosing_outlet(turn, s, &sites.outlets)?)))
+        .collect();
+    let outlet_placeholders: Vec<_> = sites
+        .placeholders
+        .iter()
+        .filter_map(|&s| Some((s, enclosing_outlet(turn, s, &sites.outlets)?)))
+        .collect();
     if outlet_keyed.is_empty() && outlet_placeholders.is_empty() {
         return Ok(());
     }
 
-    let mut visit_bounds = BTreeMap::<u64, Option<PaneBounds>>::new();
+    let mut visit_bounds: Vec<(u64, Option<PaneBounds>)> = Vec::new();
     for item in &projected {
         if let Some(group) = item.modal_group {
-            let wire_group = u32::try_from(group.saturating_add(1)).unwrap_or(u32::MAX);
             let fit_content = item.presentation == StackPresentation::Sheet
                 && route_uses_fit_content_detent(plan, item.route);
-            let modal_size =
-                state
-                    .split_saved_styles
-                    .modal_bounds
-                    .get(&wire_group)
-                    .map(|&(w, h)| PaneBounds {
-                        left: 0,
-                        width: w,
-                        height: (!fit_content).then_some(h),
-                    });
-            visit_bounds.insert(item.visit_id, modal_size);
+            let modal_size = modal_bounds
+                .get(&wire_group(group))
+                .map(|&(w, h)| PaneBounds {
+                    left: 0,
+                    width: w,
+                    height: (!fit_content).then_some(h),
+                });
+            visit_bounds.push((item.visit_id, modal_size));
         }
     }
 
@@ -776,36 +772,38 @@ pub(super) fn route_columns(
             // units need the width of a constrained navigation outlet.
             compact = outlet_units.map(|w| (primary_outlet, w));
         } else if active.columns.len() > 1 {
-            for item in &projected[active.active_start..active.active_end] {
-                if item.modal_group.is_none() {
-                    let bounds = active
-                        .columns
-                        .get(usize::from(item.column))
-                        .and_then(projected_bounds);
-                    visit_bounds.insert(item.visit_id, bounds);
-                }
-            }
-            placeholder_bounds = active.placeholder.and_then(|(_, col)| {
+            let col_bounds = |c: u8| {
                 active
                     .columns
-                    .get(usize::from(col))
+                    .get(usize::from(c))
                     .and_then(projected_bounds)
-            });
+            };
+            for item in &projected[active.active_start..active.active_end] {
+                if item.modal_group.is_none() {
+                    visit_bounds.push((item.visit_id, col_bounds(item.column)));
+                }
+            }
+            placeholder_bounds = active.placeholder.and_then(|(_, col)| col_bounds(col));
         }
     }
 
     let saved = &mut state.split_saved_styles.saved;
+    visit_bounds.sort_unstable_by_key(|&(visit, _)| visit);
     for &(slot, visit, outlet) in &outlet_keyed {
-        let bounds = visit_bounds.get(&visit).copied().flatten();
+        let entry = visit_bounds.binary_search_by_key(&visit, |&(v, _)| v).ok();
         let width = compact
-            .filter(|(id, _)| *id == outlet && !visit_bounds.contains_key(&visit))
+            .filter(|(id, _)| *id == outlet && entry.is_none())
             .map(|(_, w)| w);
-        set_pane_bounds(turn, saved, slot, bounds, width)?;
+        set_pane_bounds(
+            turn,
+            saved,
+            slot,
+            entry.and_then(|i| visit_bounds[i].1),
+            width,
+        )?;
     }
-    if has_splits || !outlet_placeholders.is_empty() {
-        for &(slot, _) in &outlet_placeholders {
-            set_placeholder_bounds(turn, saved, slot, placeholder_bounds)?;
-        }
+    for &(slot, _) in &outlet_placeholders {
+        set_placeholder_bounds(turn, saved, slot, placeholder_bounds)?;
     }
     Ok(())
 }

@@ -20,7 +20,8 @@ fn reached(plan: &Plan) -> impl Iterator<Item = (&str, &str, &str, &str)> {
         let schema = plan.str(row.request).strip_prefix("schema:")?;
         let (slice, digest) = schema.split_once(':')?;
         let name = plan.sources[row.source.0 as usize].name;
-        Some((plan.str(row.package), plan.str(name), slice, digest))
+        let package = exact_module_schema::local::provider_interface(plan.str(row.package));
+        Some((package, plan.str(name), slice, digest))
     })
 }
 
@@ -632,7 +633,11 @@ pub fn admit_saved_web_plan(
                 .map(|requirements| crate::preflight::PackageUse {
                     name: &package.name,
                     metadata: Some(requirements),
-                    operations: package.operations.iter().map(String::as_str).collect(),
+                    operations: package
+                        .operations
+                        .iter()
+                        .map(|op| (op.as_str(), None))
+                        .collect(),
                 })
         })
         .collect();

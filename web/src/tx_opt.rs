@@ -1029,9 +1029,7 @@ pub(crate) fn prune_constant_record_fields(
     for r in &plan.resources {
         queue.extend(active::resource_inputs(plan, r));
     }
-    for t in &plan.timers {
-        queue.extend([t.gate, t.key, plan.action(t.action).body]);
-    }
+    queue.extend(plan.all_timer_codes());
     for d in &plan.derives {
         if d.owner.is_none() && crate::derive::validation_candidate(plan, d.body) {
             queue.push(d.body);
@@ -1131,12 +1129,6 @@ struct RouteRequests {
     fetches: BTreeSet<usize>,
 }
 
-fn fetch_index(plan: &Plan, name: &str) -> Option<usize> {
-    plan.fetches
-        .iter()
-        .position(|f| plan.str(plan.sources[f.source.0 as usize].name) == name)
-}
-
 /// Include sends reached transitively through mutation handlers.
 fn route_requests(plan: &Plan) -> RouteRequests {
     let mut queue = crate::regions::codes_with_timer_actions(plan);
@@ -1148,7 +1140,7 @@ fn route_requests(plan: &Plan) -> RouteRequests {
             }
             let m = ins.args[0] as usize;
             let name = plan.str(exact_plan::StrId(ins.args[1] as u32));
-            if let Some(index) = fetch_index(plan, name) {
+            if let Some(index) = crate::resource::sources::fetch_index(plan, name) {
                 reached.fetches.insert(index);
             }
             if reached.mutations.insert(m) {
@@ -1198,6 +1190,7 @@ pub(crate) fn emit_source_tables(
     page: &crate::projection::Page,
     census: &mut crate::census::Census,
     js: &mut String,
+    direct: bool,
 ) -> Result<bool, String> {
     let route = hoist_mutations_eligible(plan, development).then(|| route_requests(plan));
     let mut reply_source = false;
@@ -1245,33 +1238,16 @@ pub(crate) fn emit_source_tables(
             census.record(format!("resource {i}"), "script");
             continue;
         }
-        let initial = crate::resource::sources::resource(plan, row)?;
-        let source = fetch_index(plan, plan.str(row.source))
-            .ok_or("mutation refresh needs a declared source")?;
-        let args = crate::resource::sources::arguments(plan, row)?;
-        let request = if !plan.resource_pages.is_empty() {
-            format!("inputs:()=>[{args}],request:args=>pageRequest({source},args)")
-        } else {
-            format!("request:()=>requestFor({source},[{args}])")
-        };
-        let gates = crate::resource::sources::gates(plan, row)?;
-        js.push_str(&format!(
-            "{{value:{},pending:false,failed:false,failure:null,active:null,gate:{},{request},decode:v=>{},source:{},origin:{}}},",
-            initial,
-            crate::mutation::resource_gate(&gates, &initial),
-            crate::resource::decode(
-                plan,
-                row.ty,
-                &crate::resource::sources::selected(plan, plan.fetches[source].pointer, "v"),
-                Some(plan.str(row.name)),
-            )?,
-            crate::resource::quote(plan.str(row.source)),
-            crate::resource::quote(plan.str(plan.fetches[source].origin))
-        ));
+        js.push_str(&crate::resource::sources::scalar_row(plan, row, direct)?);
+        js.push(',');
         let key = format!("resource {i}");
         if !census.drops(&key) {
             census.record(key, "script");
         }
+    }
+    // Account changes reset every mutation, including on a read-only account page.
+    if crate::resource::sources::read_only(plan) && !crate::admission::auth::declared(plan) {
+        return Ok(reply_source);
     }
     js.push_str("],mutations=[");
     for (mutation_id, row) in plan.mutations.iter().enumerate() {

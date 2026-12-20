@@ -404,6 +404,10 @@ pub fn check_ios_plan(
             }
             Err(errors) => refusals.extend(errors.into_iter().map(IosAdmissionRefusal::from)),
         }
+    } else if let Err(message) =
+        exact_module_schema::local::check_ios_location(&manifest.json, false)
+    {
+        refusals.push(app_error(None, message, None));
     }
     if is_origin {
         return refusals.is_empty().then_some(omitted).ok_or(refusals);

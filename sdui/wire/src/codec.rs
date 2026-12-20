@@ -269,7 +269,22 @@ pub(crate) fn estimated_frame_bytes(profile: Profile, frame: &Frame) -> usize {
                 + table_bytes
                 + calcs.len() * 24
                 + series.len() * 48
-                + nodes.iter().map(|n| 12 + n.attrs.len() * 24).sum::<usize>()
+                + nodes
+                    .iter()
+                    .map(|n| {
+                        let attr_bytes: usize = n
+                            .attrs
+                            .iter()
+                            .map(|a| match a {
+                                NodeAttr::MathAst(b)
+                                | NodeAttr::DiagramSpec(b)
+                                | NodeAttr::VectorScene(b) => 5 + b.len(),
+                                _ => 24,
+                            })
+                            .sum();
+                        12 + attr_bytes
+                    })
+                    .sum::<usize>()
                 + style_ir.len()
         }
         Frame::SlotDelta { patches, .. } => 24 + patches.len() * 16,
@@ -539,11 +554,19 @@ fn decode_with_profile(
                 .charge_items(node_count, rem)
                 .map_err(|_| WireError::BudgetExceeded)?;
             let mut nodes = Vec::with_capacity(node_count);
-            let mut depths = Vec::with_capacity(node_count);
+            let mut stack_depths = [0u8; 512];
+            let mut heap_depths;
+            let depths = if node_count <= stack_depths.len() {
+                &mut stack_depths[..node_count]
+            } else {
+                heap_depths = alloc::vec![0u8; node_count];
+                &mut heap_depths
+            };
+            let max_depth = profile.max_depth() as u8;
             for i in 0..node_count {
                 let node = r.node()?;
                 let depth = if node.parent == u16::MAX {
-                    0usize
+                    0u8
                 } else {
                     let p = usize::from(node.parent);
                     if p >= i {
@@ -551,10 +574,10 @@ fn decode_with_profile(
                     }
                     depths[p] + 1
                 };
-                if depth > profile.max_depth() {
+                if depth > max_depth {
                     return Err(WireError::DepthExceeded);
                 }
-                depths.push(depth);
+                depths[i] = depth;
                 validate_node(
                     &node,
                     profile,
@@ -573,7 +596,7 @@ fn decode_with_profile(
             let spt1_count = if style_ir.is_empty() {
                 0usize
             } else if style_ir.starts_with(&SPT1_MAGIC) {
-                StylePresetTable::decode(&style_ir)?.len()
+                StylePresetTable::validate_count(&style_ir)?
             } else if profile == Profile::Sandboxed {
                 // LLP 1219.000 D1: ban raw SIR1 in X3WD (prevents POSITION/OVERFLOW escape).
                 return Err(WireError::ProfileMismatch);

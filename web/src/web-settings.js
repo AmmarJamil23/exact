@@ -3,8 +3,9 @@ const persistedValues = [];
 function persistSnapshot(value) {
   return Array.isArray(value) ? JSON.stringify(value) : value;
 }
-/*settings{*/function fitsSetting(text) {
-  return text.length <= 16384 && new TextEncoder().encode(text).length <= 16384;
+/*settings{*/const SETTING_BYTES = 16384;
+function fitsSetting(text) {
+  return text.length <= SETTING_BYTES && new TextEncoder().encode(text).length <= SETTING_BYTES;
 }/*}else{*//*}settings*/
 function persistHydrate(index, initial) {
   const row = PERSIST_SLOTS.find(r => r[0] === index);
@@ -63,8 +64,12 @@ function persistSave() {
       const value = values[index];
       const next = persistSnapshot(value);
       if (next === undefined || persistedValues[index] === next) continue;
+      /*settings{*/const stable = key.startsWith('exact:settings:');/*}else{*//*}settings*/
+      const limit = /*settings{*/stable ? SETTING_BYTES : /*}else{*//*}settings*/65536;
+      // Even without escapes, JSON adds two quotes. UTF-8 needs at least one byte per code unit.
+      if (typeof value === 'string' && value.length + 2 > limit) continue;
       const json = Array.isArray(value) ? next : JSON.stringify(value);
-      if (/*settings{*/key.startsWith('exact:settings:') ? !fitsSetting(json) : /*}else{*//*}settings*/json.length > 65536) continue;
+      if (/*settings{*/stable ? !fitsSetting(json) : /*}else{*//*}settings*/json.length > limit) continue;
       /*window{*/(perWindow ? globalThis.sessionStorage : globalThis.localStorage)/*}else{*/globalThis.localStorage/*}window*/.setItem(key, json);
       // A refused write must still be eligible on the next accepted turn.
       persistedValues[index] = next;

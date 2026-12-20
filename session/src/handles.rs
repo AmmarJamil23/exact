@@ -255,7 +255,8 @@ impl Handles {
     pub fn deadline(&self) -> Option<Instant> {
         self.waiting.iter().map(|w| w.by).min()
     }
-    pub fn wake(&mut self, checkpoint: &str) {
+    pub fn wake(&mut self, checkpoint: impl FnOnce() -> String) {
+        let checkpoint = std::cell::LazyCell::new(checkpoint);
         let work = &self.work;
         self.waiting.retain(|wait| {
             let w = &work[&wait.handle];
@@ -296,7 +297,7 @@ impl Handles {
                 .verdict
                 .as_ref()
                 .and_then(|v| v.result["checkpoint"].as_str())
-                .unwrap_or(checkpoint)
+                .unwrap_or_else(|| checkpoint.as_str())
                 .into();
             let _ = wait.tell.send(Reply {
                 seq: wait.seq,

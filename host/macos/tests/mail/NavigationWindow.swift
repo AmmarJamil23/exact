@@ -1158,6 +1158,9 @@ extension ExactMacAppDelegate {
       find("editor") == nil && !list.isHiddenOrHasHiddenAncestor && paneWindow.sheetParent == nil
         && macInputWindow(host) === window
     }
+    guard let closed = paneWindow as? MacRouteSheet, closed.route == nil,
+      closed.toolbarStorage == nil
+    else { fatalError("dismissed sheet retained its page or toolbar") }
     precondition(
       window.toolbar === documentToolbar && window.toolbar?.items.map(\.label) == documentItems)
     precondition(window.firstResponder === invoker, "Lost focus on sheet return")

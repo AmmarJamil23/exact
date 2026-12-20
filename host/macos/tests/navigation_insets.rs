@@ -80,11 +80,17 @@ fn vector_sources(full_text: bool) -> String {
 fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
     let recycle = include_str!("../swift/RowRecycle.swift");
     let cache = &recycle[recycle.find("struct MacTextImageKey").unwrap()..];
+    let plan = contract::compile(include_str!("mail/positions.contract")).unwrap();
+    let selected = select_for_plan(&plan, &MacosAppConfig::defaults_for("rows"), true);
+    assert!(selected.worker_engine);
+    let (_, links) = emit_links(&selected);
+    let base = &links[links.find("typealias MacTextBase =").unwrap()..];
     let source = [
         &vector_sources(true),
         include_str!("../swift/DeferredDisplays.swift"),
         include_str!("../swift/BitmapCache.swift"),
         cache,
+        &base[..base.find("\n}").unwrap() + 2],
         exact_scene::EXGL_SWIFT,
         include_str!("../../../apple/selection/GlyphLayout.swift"),
         include_str!("../swift/GlyphText.swift"),
@@ -94,6 +100,24 @@ fn appkit_reuses_unchanged_row_drawing_at_both_scales() {
     .join("\n");
     let (header, _) = exact_apple_tool::build::scene_headers(false, true, true, true, false, true);
     run_swift(&source, Some(header));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn appkit_idle_layer_memory_and_pixel_parity() {
+    run_appkit(&[
+        include_str!("../swift/ActualSize.swift"),
+        include_str!("../swift/IdentifiedView.swift"),
+        include_str!("../swift/Borders.swift"),
+        include_str!("../swift/Controls.swift"),
+        include_str!("../swift/Text.swift"),
+        include_str!("../../../apple/vectors/swift/VectorRecord.swift"),
+        include_str!("../swift/Vectors.swift"),
+        exact_scene::EXGL_SWIFT,
+        include_str!("../../../apple/selection/GlyphLayout.swift"),
+        include_str!("../swift/GlyphText.swift"),
+        include_str!("IdleLayerParity.swift"),
+    ]);
 }
 
 #[cfg(target_os = "macos")]
@@ -125,9 +149,11 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         &format!("enum Plain {{\n{stub}\n}}"),
         include_str!("../swift/PageZoom.swift"),
         include_str!("../swift/MacDeferredWrites.swift"),
-        include_str!("../swift/ZoomScroll.swift"),
+        include_str!("../swift/Borders.swift").split_once("func macPaintMatches").unwrap().0,
+        "enum MacBoxBorder { static func suppress(_ layer: CAShapeLayer) -> CAShapeLayer { layer } }",
         &scroll,
         include_str!("../swift/InspectorReader.swift"),
+        include_str!("../swift/IdentifiedView.swift"),
         include_str!("../swift/ScrollReports.swift"),
         include_str!("../swift/StripReader.swift"),
         include_str!("../swift/DeferredDisplays.swift"),
@@ -222,7 +248,7 @@ fn navigation_scroll_insets_link_only_for_native_viewport_sessions() {
     let cfg = MacosAppConfig::defaults_for("apple-navigation");
     let selected = select_for_plan(&NAVIGATION, &cfg, true);
     let (_, swift) = emit_links(&selected);
-    assert!(!swift.contains(include_str!("../swift/ZoomScroll.swift")));
+    assert!(!swift.contains(include_str!("../swift/PageZoom.swift")));
     assert!(swift.contains("exact_session_navigation_clearance("));
     assert!(swift.contains("row.scroll != 0"));
     assert!(selected.scroll_indicators);

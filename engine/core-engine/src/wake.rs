@@ -17,9 +17,6 @@
 //! after that. An edit elsewhere judges no holder and copies none. A revision that is
 //! published whole, or the first of a session, reads every row into a fresh set that
 //! replaces the holders only when the read succeeds.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 pub(crate) use crate::screen::Shown;
 use alloc::collections::BTreeMap;
 use alloc::string::String;

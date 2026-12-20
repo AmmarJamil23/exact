@@ -1003,3 +1003,34 @@ fn closing_press_checks_the_live_button_and_publishes_the_edits() {
         assert!(session.take_and_acknowledge_delta().is_none());
     }
 }
+
+#[cfg(exact_typography)]
+#[test]
+fn pre_text_remeasures_when_android_wraps_at_a_narrower_width() {
+    let plan = compile_plan(
+        r#"component App:
+  view:
+    column width="100%":
+      text "Several words" font-size=16 line-height="24px" white-space="pre" testId="pre"
+"#,
+    );
+    let viewport = |width| Viewport {
+        width,
+        height: 844.0,
+        font: 16.0,
+    };
+    let insets = SafeAreaInsets::default();
+    let mut session = Session::boot(&plan, 1, viewport(160.0), insets, FixedMeasure).unwrap();
+    let mut mirror = wire::Mirror::default();
+    for (step, (width, height)) in [(160.0, 24.0), (48.0, 72.0), (160.0, 24.0)]
+        .into_iter()
+        .enumerate()
+    {
+        if step != 0 {
+            assert!(session.resize(viewport(width), insets, step as u64));
+        }
+        mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        let node = &mirror.nodes[&mirror.by_test_id("pre").unwrap()];
+        assert_eq!(&node.frame[2..], &[width, height]);
+    }
+}

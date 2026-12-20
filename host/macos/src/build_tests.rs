@@ -167,6 +167,21 @@ fn image_events_links_typecheck_with_host_sources() {
     .unwrap();
     let selected = super::select_for_plan(&plan, &config, true);
     assert!(selected.image_events.load && selected.image_events.error);
+    typecheck_host(&config, selected);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn router_without_native_header_typechecks_with_minimal_scene() {
+    let config = super::MacosAppConfig::defaults_for("Home");
+    let plan = contract::compile(include_str!("../tests/package/routed/app.contract")).unwrap();
+    let selected = super::select_for_plan(&plan, &config, true);
+    assert!(selected.router && !selected.native_hints);
+    typecheck_host(&config, selected);
+}
+
+#[cfg(target_os = "macos")]
+fn typecheck_host(config: &super::MacosAppConfig, selected: super::SelectedPlan) {
     let tmp = tempfile::tempdir().unwrap();
     let work = compiler_work_dir(tmp.path()).unwrap();
     super::write_host_headers(&work, &selected, super::emit_links(&selected), false).unwrap();
@@ -580,6 +595,11 @@ fn page_zoom_template_provides_the_command_and_popover_transform() {
 #[test]
 fn missing_native_features_prevent_reuse() {
     let host = dynamic_dev_selection("14.0");
+    assert!(host.video);
+    assert!(host.dialog_commands);
+    assert!(host.field_selection);
+    assert!(!host.archive_plan.delivery_check);
+    assert!(host.archive_plan.appkit_host);
     assert!(host.capabilities().contains("core.bound_path"));
     assert!(host.capabilities().contains("vector_metrics"));
     let mut app = host.clone();
@@ -597,11 +617,14 @@ fn missing_native_features_prevent_reuse() {
 
 #[test]
 fn native_snapshot_tracks_rust_and_manifest_changes_even_at_restored_mtime() {
-    use super::compatibility::{archive_path, prepare_archive, rust_inputs};
+    use super::compatibility::{prepare_archive, rust_inputs};
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let file = root.join("lib.rs");
-    let archive = archive_path(root);
+    let path = "rust-core-dynamic/custom/host.a";
+    let archive = root.join(path);
+    let record = serde_json::json!({"manifest": {"archive_path": path}});
+    fs::write(root.join(".host-key"), record.to_string()).unwrap();
     fs::create_dir_all(archive.parent().unwrap()).unwrap();
     let deps = archive.with_extension("d");
     use sha2::Digest;
@@ -618,7 +641,7 @@ fn native_snapshot_tracks_rust_and_manifest_changes_even_at_restored_mtime() {
     let second = read().unwrap();
     assert_ne!(first, second);
     fs::write(&archive, b"old").unwrap();
-    prepare_archive(root, root).unwrap();
+    prepare_archive(root, root, root).unwrap();
     assert!(archive.exists());
     let replacement = root.join("replacement");
     fs::write(&replacement, "two").unwrap();
@@ -633,8 +656,16 @@ fn native_snapshot_tracks_rust_and_manifest_changes_even_at_restored_mtime() {
         .unwrap()
         .set_modified(stamp + std::time::Duration::from_secs(1))
         .unwrap();
-    prepare_archive(root, root).unwrap();
+    prepare_archive(root, root, root).unwrap();
     assert!(!archive.exists(), "Cargo can reuse an older replacement");
+    fs::create_dir_all(archive.parent().unwrap()).unwrap();
+    fs::write(&archive, b"unknown").unwrap();
+    fs::write(root.join(".host-key"), "{}").unwrap();
+    prepare_archive(root, root, root).unwrap();
+    assert!(
+        !archive.exists(),
+        "a legacy record cannot identify the archive"
+    );
     fs::create_dir_all(archive.parent().unwrap()).unwrap();
     fs::write(&deps, format!("host.a: {}\n", file.display())).unwrap();
     fs::remove_file(file).unwrap();

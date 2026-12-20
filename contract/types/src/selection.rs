@@ -20,12 +20,14 @@ pub(super) fn range_text_args(
         .iter()
         .map(|a| infer(a, scope, shapes))
         .collect::<Result<_, _>>()?;
-    if matches!(
-        types.as_slice(),
-        [Ty::String, Ty::String]
-            | [Ty::String, Ty::String, Ty::Number, Ty::Number]
-            | [Ty::String, Ty::String, Ty::Number, Ty::Number, Ty::String]
-    ) {
+    let fits = match types.as_slice() {
+        [id, text] | [id, text, Ty::Number, Ty::Number] => id.is_string() && text.is_string(),
+        [id, text, Ty::Number, Ty::Number, mode] => {
+            id.is_string() && text.is_string() && mode.is_string()
+        }
+        _ => false,
+    };
+    if fits {
         return Ok(());
     }
     err(
@@ -387,6 +389,7 @@ pub(super) fn declare(shapes: &mut Shapes) {
             .map(|f| (f.into(), Ty::Number))
             .into_iter()
             .chain(modifiers.clone())
+            .chain([("phase".into(), Ty::String), ("momentum".into(), Ty::Bool)])
             .collect(),
     );
     shapes.map.insert(
@@ -534,9 +537,9 @@ pub(super) fn popover_args(
     span: Span,
 ) -> Result<(), TypeError> {
     let valid = match args {
-        [id] => infer(id, scope, shapes)? == Ty::String,
+        [id] => infer(id, scope, shapes)?.is_string(),
         [id, Expr::NamedArg(option, source, _)] if name != "hidePopover" && option == "source" => {
-            infer(id, scope, shapes)? == Ty::String && infer(source, scope, shapes)? == Ty::String
+            infer(id, scope, shapes)?.is_string() && infer(source, scope, shapes)?.is_string()
         }
         _ => false,
     };

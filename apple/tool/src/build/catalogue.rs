@@ -114,6 +114,18 @@ impl Catalogue {
         recipes: Vec<Vec<String>>,
         read: impl Fn(&Path) -> std::io::Result<Vec<u8>>,
     ) -> Result<Self> {
+        // Cargo replaces build.rustflags even for empty global overrides.
+        // Check before lookup so a cached archive cannot change the session ABI.
+        let triple = target(simulator).replace('-', "_").to_ascii_uppercase();
+        let target_flags = format!("CARGO_TARGET_{triple}_RUSTFLAGS");
+        for name in ["CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS", &target_flags] {
+            if std::env::var_os(name).is_some_and(|value| name != target_flags || !value.is_empty())
+            {
+                return Err(Failure::environment(format!(
+                    "unset {name} before building the Apple catalogue. It overrides the flags that select the session calling convention."
+                )));
+            }
+        }
         let packages = recipes
             .iter()
             .map(|args| package(args))

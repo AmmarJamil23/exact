@@ -24,6 +24,57 @@ fn literal_values_match_the_evaluator_byte_for_byte() {
 }
 
 #[test]
+fn standalone_loads_match_tracked_evaluation_in_nested_frames() {
+    use exact_plan::asm::Asm;
+    let plan = contract::compile("component App:\n  view:\n    text \"literal\"\n").unwrap();
+    let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);
+    let number = builder.primitive(exact_plan::TypeKind::Number);
+    let constant = builder.constant(&Value::Number(5.0));
+    let slot = builder.slot("count", number, constant);
+    let derive = builder.derive("total", number, constant);
+    let mut codes = [(); 5].map(|_| Asm::new());
+    codes[0].load_item(1);
+    codes[1].load_index(1);
+    codes[2].load_bound(0);
+    codes[3].load_slot(slot);
+    codes[4].load_derive(derive);
+    let codes = codes.map(|asm| builder.code(asm));
+    let plan = builder.finish().unwrap();
+    let snapshot = project_static_snapshot(&plan, &[]).unwrap();
+    let plan = snapshot.plan();
+    let row = DevFrame::new(FrameKind::Row {
+        region: 0,
+        item: Value::str("item"),
+        index: 9,
+        key: "row".into(),
+        key_value: Value::str("row"),
+    });
+    let mut bound = DevFrame::new(FrameKind::Bound {
+        region: 1,
+        arm: 0,
+        value: Value::str("nested"),
+    });
+    bound.slots.push((slot.0, Value::Number(7.0)));
+    let frames = [Rc::new(row), Rc::new(bound)];
+    let mut reads = Vec::new();
+    for code in codes {
+        let direct = snapshot.eval.eval_in(plan, code, &frames).unwrap();
+        let tracked = snapshot
+            .eval
+            .eval_program(plan, code, &frames, Some(&mut reads))
+            .unwrap();
+        assert_eq!(direct, tracked);
+    }
+    assert_eq!(
+        reads,
+        [
+            (Opcode::LoadSlot, slot.0.into()),
+            (Opcode::LoadDerive, derive.0.into())
+        ]
+    );
+}
+
+#[test]
 fn views_in_one_row_share_a_frame() {
     let plan = contract::compile(
         r#"component App:
@@ -77,4 +128,52 @@ component App:
     assert!(!index.groups.borrow().is_empty());
     let tickets = ["ticket-0", "ticket-2"].map(|id| view.find_views_by_test_id(id)[0]);
     assert_eq!(view.view_node(view.roots()[0]).unwrap().children(), tickets);
+}
+
+#[test]
+fn packed_plan_index_keeps_compact_child_layout_and_list_parity() {
+    let source = r#"component App:
+  state shown = true
+  derive items = ["alpha", "beta", "gamma"]
+  view:
+    Wrapper():
+      if shown:
+        list listStyle="none" virtualized=true estimated-item-height=24 height=120 width=200 testId="list":
+          for item in items key=item:
+            Row(label=item)
+
+component Wrapper:
+  slot
+  view:
+    column testId="root":
+      children
+
+component Row:
+  props:
+    label: string
+  view:
+    text label testId=`item-${label}`
+"#;
+    let plan = contract::compile_at_tier(source, contract::ComponentTier::Frames).unwrap();
+    let index = Rc::new(PlanIndex::new(Arc::new(plan)));
+    assert_eq!(std::mem::size_of_val(&index.root_children[0]), 4);
+    assert_eq!(index.each_by_parent.len(), 1);
+    let view = project_static_snapshot_indexed(&index, "/", None, &[]).unwrap();
+    let unique = |name: &str| {
+        let ids = view.find_views_by_test_id(name);
+        assert_eq!(ids.len(), 1, "{name}");
+        ids[0]
+    };
+    let root = unique("root");
+    let list = unique("list");
+    let rows = ["item-alpha", "item-beta", "item-gamma"].map(unique);
+    assert_eq!(view.roots(), [root]);
+    assert_eq!(view.view_node(root).unwrap().children(), [list]);
+    assert_eq!(view.view_node(list).unwrap().children(), rows);
+    let collection = view.collection(list).unwrap();
+    assert_eq!(collection.count, rows.len());
+    assert_eq!(collection.rows.len(), rows.len());
+    for (index, root) in rows.into_iter().enumerate() {
+        assert_eq!(collection.rows[index], SsrCollectionRow { index, root });
+    }
 }

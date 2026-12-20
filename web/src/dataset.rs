@@ -409,8 +409,8 @@ pub(crate) fn guard_resource_turn(
             settle.as_str(),
         ),
         (
-            "if(resource.enabled)ask(index,before[index]===false);else cancel(resource);",
-            "effects.push(()=>{if(resource.enabled)ask(index,before[index]===false);else cancel(resource);});",
+            "if(resource.enabled)ask(index,before===false);else cancel(resource);",
+            "effects.push(()=>{if(resource.enabled)ask(index,before===false);else cancel(resource);});",
         ),
         ("gates();render();", "turn(()=>{});"),
     ] {

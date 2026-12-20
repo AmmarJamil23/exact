@@ -1090,4 +1090,19 @@ mod tests {
             assert_eq!(restored.text, before);
         }
     }
+
+    #[test]
+    fn reverting_a_deleted_token_writes_its_metadata_as_it_was() {
+        let after = "forma t\n\ntheme\n  edge = #101010\n";
+        for label in [r#""a\nb""#, r#""a\tb""#, r#""""#, r#""a\\nb""#] {
+            let before =
+                after.replace("  edge", &format!("  ink = #112233  label={label}\n  edge"));
+            let now = d(after);
+            let inverse = revert(&d(&before), &now, &now);
+            assert!(inverse.conflicts.is_empty(), "{label}");
+            let restored = apply_all(after, &inverse.ops, &Vocab::default())
+                .unwrap_or_else(|e| panic!("{label}: {e:?}"));
+            assert_eq!(restored.text, before);
+        }
+    }
 }

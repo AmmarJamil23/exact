@@ -11,9 +11,6 @@
 //! coverage through ordinary row edits. Their scroll and target checks share a snapshot
 //! only for the same reader epoch and router state.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use alloc::collections::BTreeSet;
 use exact_core::scene_delta::{PendingItem, StringProperty as Sp, TextNode};
 use exact_core::SlotId;
@@ -112,26 +109,33 @@ fn covered<'a>(
     selected: Option<&core::ops::Range<u32>>,
 ) -> Vec<u32> {
     let mut entries: Vec<_> = entries.map(|(entry, _)| entry).collect();
-    entries.sort_by_key(|entry| entry.order);
-    let on = |entry: &&&exact_scene::Entry| selected.is_none_or(|s| s.contains(&entry.order));
-    let has_modal = entries.iter().filter(on).any(|e| e.modal_group != 0);
+    entries.sort_by_key(|entry| entry.stack_order());
+    let on =
+        |entry: &&&exact_scene::Entry| selected.is_none_or(|s| s.contains(&entry.stack_order()));
+    let partition = |entry: &exact_scene::Entry, outlet| {
+        if entry.presenter_live() {
+            (entry.modal_group, u32::MAX)
+        } else {
+            (outlet, entry.column)
+        }
+    };
     let (mut top, mut outlet) = (alloc::collections::BTreeMap::new(), 0);
     let mut modal_top = None;
     for entry in entries.iter().filter(on) {
         if entry.node != 0 {
             outlet = entry.outlet;
         }
-        if entry.modal_group != 0 {
-            modal_top = Some(entry.order);
+        if entry.modal_group != 0 && !entry.presenter_live() {
+            modal_top = Some((entry.modal_group, entry.stack_order()));
         } else {
-            top.insert((outlet, entry.column), entry.order);
+            top.insert(partition(entry, outlet), entry.stack_order());
         }
     }
     let takes = |entry: &&&exact_scene::Entry| {
-        if has_modal {
-            entry.modal_group != 0 && modal_top == Some(entry.order)
+        if let Some((group, order)) = modal_top.filter(|(g, _)| entry.modal_group <= *g) {
+            (entry.modal_group, entry.stack_order()) == (group, order)
         } else {
-            top.get(&(entry.outlet, entry.column)) == Some(&entry.order)
+            top.get(&partition(entry, entry.outlet)) == Some(&entry.stack_order())
         }
     };
     let shown = entries.iter().filter(|entry| entry.node != 0);

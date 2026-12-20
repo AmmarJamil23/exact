@@ -9,6 +9,266 @@ for the build, tests and file transfers. Wait on Windows. Interactive
 tests need the signed-in desktop and run one at a time. Record
 [private desktop and foreground results separately](../../llp/1197-the-windows-host-in-exact3.rfc.md#d7-native-windows-msvc-ci-by-capability-class-and-m3-platform-order).
 
+## Answer a Contract resource in a packaged app
+
+Embed the trusted plan in the product. Give each window an implementation
+of [Calls](../linux/src/host.rs) and declare the function names it answers
+in [Sources](src/lib.rs). Pass both the plan and the provider to
+`exact_windows::run_with_calls`. The loose-plan runner has no provider.
+
+Copy the arguments a worker needs before returning from `call`.
+Move the `Answer` to the worker and call `give` once with the result
+or an error. The window wakes when the answer arrives. The provider
+owns any permission to access files. A string in a plan cannot grant
+that permission. Keep the provider separate from any plan loader.
+
+[Test without a window](tests/window.rs) with `Display::with_calls`.
+Deliver `Input::Tick` when the wake callback fires.
+
+## Use a TypeScript function
+
+Enable `script` for a trusted product with bundled TypeScript. Compile
+and type-check `app.ts` at build time against the Contract declarations
+(LLP 1208). On Windows, put LLVM's `clang-cl` on the build path. The
+interpreter needs Clang. The installed product needs no compiler.
+
+Make one `Script::verified(&plan, bytecode, &[])` per window. Keep it
+in the window's provider. List the function names in `Sources::NAMES`
+and forward the call, arguments and answer to `script.call`. Verification
+rejects a missing export before launch. See the [typed example](tests/window.rs).
+
+If your product also has native bindings, pass their exact source names
+as the last argument and handle those names yourself. Keep application
+state in Contract. A call can start in a fresh interpreter. Closing a
+window retires pending replies.
+
+## Play local audio
+
+Build [Player](../../apps/player/app.contract) on Windows.
+
+```powershell
+cargo build --release -p exact-windows --features player --bin exact-player
+.\target\release\exact-player.exe
+```
+
+Select one or more WAV or MP3 files in the dialog, or pass the paths
+on the command line. Player reads up to 32 files totaling at most
+64 MiB at launch. Later edits take effect the next time you open them.
+
+Press Space to play or pause. Ctrl+Left and Ctrl+Right move through the
+queue. Select a row to play it. Playback continues while minimized
+and stops at the end of the queue. If Windows cannot decode a track,
+choose another row or press Play to retry.
+
+With Player active, try the play, pause, previous and next keys on your
+keyboard. Player responds when Windows sends the command to its window.
+Changing tracks brings the selected row into view.
+
+To add playback to a packaged app, implement [Sources::audio](src/lib.rs)
+with a map of private IDs to audio bytes. Bind one audio element's source
+to an ID and set `paused` explicitly. Handle `ended` and `error` in Contract.
+Set `Sources::MEDIA_KEYS` to accept Windows media commands. Add
+`MediaPlayPause`, `MediaTrackPrevious` or `MediaTrackNext` to a button's
+space-separated `aria-keyshortcuts`. Handle `MediaPlay` and `MediaPause`
+in a `keydown` action to set the state directly. Player does not register
+with the system transport panel. Video and seeking remain unsupported.
+
+## Read a conversation offline
+
+Build [Chat history](../../apps/chat/app.contract) with the same TypeScript
+tools as [Sheet](#calculate-a-table).
+
+```powershell
+cargo build --release -p exact-windows --features chat --bin exact-chat
+.\target\release\exact-chat.exe
+```
+
+Choose one local JSON file or pass its path at launch. The reader uses
+the text subset of the [chat request format](https://docs.ollama.com/api/chat).
+For example, save this conversation as UTF-8.
+
+```json
+{"messages":[{"role":"user","content":"What is 6 × 7?"},{"role":"assistant","content":"42"}]}
+```
+
+Use system, user and assistant messages. The file can hold up to 4,096
+messages in 1 MiB, with up to 16,384 UTF-16 units per message. Images,
+tool calls and separate reasoning fields are unsupported.
+
+Press Ctrl+F and type part of a message. The search covers the
+whole conversation, including text beyond the previews. It ignores
+case. Press Ctrl+A and Backspace to clear the field. Tab returns to
+the conversation.
+
+Use Up and Down to move between matches. Home and End jump to the
+first and last match. F5 switches between all messages and assistant
+replies within the results. Ctrl+C copies the full selected message.
+This preview cannot send messages or contact a service.
+
+The list keeps stable message numbers across filters. Enable
+`list-seek` and call `scrollIntoView("timeline", key, block="nearest")`
+to bring an offscreen row into view. Use a fixed row height for exact
+placement. The host uses estimates until it measures other rows.
+
+## Calculate a table
+
+[Sheet](../../apps/sheet/app.contract) displays a local tab-separated
+table. [TypeScript](../../apps/sheet/app.ts) calculates numeric cells,
+references such as `=B2*C2`, and sums such as `=SUM(D2:D7)`. Arithmetic
+supports parentheses, addition, subtraction, multiplication and division.
+Formulas use floating-point numbers and show up to 12 significant digits.
+
+Use the [pinned TypeScript tools](../../llp/1252-native-macos-appkit-host.rfc.md)
+for this build. In PowerShell on Windows x64, prepare a local tools
+directory with the following commands.
+
+```powershell
+$env:EXACT_TS_TOOLS_DIR = Join-Path $PWD "target/ts-tools"
+$tools = $env:EXACT_TS_TOOLS_DIR
+npm.cmd install --prefix $tools --ignore-scripts --no-audit --no-fund --save-exact "@esbuild/win32-x64@0.28.2" "@typescript/typescript-win32-x64@7.0.2"
+New-Item -ItemType Directory -Force "$tools/bin" | Out-Null
+Copy-Item "$tools/node_modules/@esbuild/win32-x64/esbuild.exe" "$tools/bin/"
+$env:CC_x86_64_pc_windows_msvc = "clang-cl"
+cargo build --release -p exact-windows --features sheet --bin exact-sheet
+.\target\release\exact-sheet.exe
+```
+
+Open the [market sample](../../apps/sheet/Market.tsv) with no arguments.
+Select B2 and enter `=20+20` in **New value or formula**. Press Tab
+and Enter or click **Apply to B2**. D2 becomes 140. Press End to see
+426.5 after fees. The input keeps the last replacement. Select its
+contents to type another. An empty input offers to clear the cell.
+
+Sheet keeps up to 128 changes in this window. Ctrl+Z and Ctrl+Y undo
+and redo a cell change in the grid. Inside the input, they edit the
+draft. A new change after Undo drops the redo history. Closing the
+window discards the changes. To keep them, show formulas with F5,
+press Ctrl+A and Ctrl+C in the grid and paste into a new TSV file.
+
+Use the arrows, Home and End to move.
+Hold Shift while moving to select a rectangle. Press Ctrl+A or choose
+**All** to select the table. Escape returns to the active cell.
+F5 switches between values and formulas. Press Ctrl+C or choose
+**Copy cell** or **Copy range** to copy the displayed text. Sheet
+preserves empty cells and separates columns with tabs. If the text
+exceeds 64 KiB, select a smaller range.
+
+Drop a UTF-8 `.tsv` file onto
+the executable to open your own table. Each tab starts a cell and each
+line break starts a row. The preview opens up to 64 KiB, 512 rows and
+six columns. Omit null characters. A replacement can contain up to
+256 UTF-16 units and no tabs or line breaks. The original file stays
+unchanged. Sheet recalculates after each applied change.
+
+For a packaged app that needs to copy text, enable `copy-text` and
+embed [app.json](../../apps/sheet/app.json) in `Sources::MANIFEST`.
+List `clipboard.write` in its grants. Use `copyText(text)` in a
+button's press action. A result that arrives later cannot copy text.
+The window must keep focus until the write completes. The display
+accepts plain text up to 64 KiB of UTF-8 without embedded nulls.
+It cannot read the clipboard.
+
+## Browse a folder
+
+Build [Files](../../apps/files/app.contract) on Windows.
+
+```powershell
+cargo build --release -p exact-windows --features files --bin exact-files
+.\target\release\exact-files.exe
+```
+
+Choose a local folder at launch or pass its path as the only argument.
+Press Ctrl+F or click **Filter this page** and type part of a name. The
+filter applies to the current page of up to 128 items. It stays active
+as you change folders and pages. Press Ctrl+A and Backspace in the
+field to clear it. Press Tab to return to the folder controls.
+
+Click a folder to enter it or a file to see its byte count.
+Right-click a row for **Open folder**, **Copy name** and **Refresh**.
+Only folders allow **Open folder**. Files cannot change the directory
+or open file contents.
+
+Use Up and Down to select a row. Home and End jump to the first and
+last rows on the page. Enter opens the selected folder or clears a
+file selection. Ctrl+C copies the display name. Press Shift+F10 or
+the Menu key for the shortcut menu. Escape dismisses it.
+Alt+Up opens the parent folder. Ctrl+Home returns to the starting folder.
+F5 refreshes the listing. Ctrl+Page Down and Ctrl+Page Up change pages.
+
+The [host](files/main.rs) embeds the Contract and holds the chosen
+directory open. A worker reads and sorts the names for each request,
+then requests metadata for at most 128 entries. The Contract renders
+the visible rows and handles selection and paging.
+
+To offer a shortcut menu, enable `shortcut-menu` and set
+`contextPopover` on the trigger to the id of a `popover="auto"`
+column with `role="menu"`. Put one to 32 text buttons directly
+inside it. Give each a press action, the same id as its
+`popovertarget` and `popovertargetaction="hide"`. Use plain labels
+of at most 256 UTF-8 bytes. The trigger's optional `contextmenu`
+action can update selection before Windows reads the labels and
+disabled states. See [Files](../../apps/files/app.contract).
+
+## Filter a list with a native text input
+
+Enable `fields` and set `const SINGLE_INPUT: bool = true;` in the
+packaged app's [Sources](files/main.rs) implementation. Put one
+permanent, single-line input above the list. Give it a label and a
+maximum length of 1 to 4,096 UTF-16 units. Bind its value to a local
+string. The input action alone writes that string.
+
+```text
+  state query = ""
+  action filterPage(value: string):
+    query = value
+  view:
+    column:
+      input value=query input=filterPage inputmode="search" aria-label="Filter this page" maxlength=128 height=34
+```
+
+Derive the matching rows in Contract. Track selection with a stable
+row key to keep the same item across filters. To start at the first
+match instead, follow `query = value` with `cursor = 0` in the same
+action. After assigning the input, you can set other local states to
+number, boolean or string literals. Keep those states transient.
+[Chat](../../apps/chat/app.contract) keys the results pane by query
+so its scroll position resets with the cursor.
+
+The window keeps the editor mounted across frames. While the field has
+focus, Windows handles text and editing shortcuts. Tab and Shift+Tab
+use the display's reading order.
+
+## Open a Markdown note
+
+Build the [Notes document](../../apps/notes/document/app.contract) on Windows.
+
+```powershell
+cargo build --release -p exact-windows-form --features documents
+Copy-Item target/release/exact-windows-form.exe target/release/Notes.exe
+cargo run -p contract --bin contract -- build apps/notes/document/app.contract --target windows -o target/release/Notes.plan
+.\target\release\Notes.exe
+```
+
+Keep the executable and plan together. Choose a local `.md` file or
+type a new name. You can also drop a file onto the executable. Use
+test copies. The editor saves automatically, including on close.
+A dot before the file name means a save is pending. Closing another
+window lets you reopen the same file. The empty `.exact-lock` file
+can stay beside the note.
+
+Select text and press Ctrl+B or Ctrl+I to toggle bold or italic.
+Right-click for inline code and strikethrough. Markdown markers stay
+visible. Ctrl+Z undoes the formatting in one step.
+
+Press Ctrl+F to find text in the active note. Select a short phrase
+first to put it in the Find box. F3 repeats the search and Shift+F3
+searches backward. Both wrap at the end of the note.
+
+If another program changes your file, copy the draft before closing.
+The editor retries on close and asks before discarding unsaved text.
+An interruption can lose changes since the last save. The document
+preview works offline and independently of the Notes account.
+
 ## Open a form and a routed app with one executable
 
 Build the private preview with `apps` to open both kinds of plan.
@@ -52,8 +312,8 @@ The preview shows an error if it cannot open a plan.
 In a signed-in Windows session, [check the launcher](form/tests/desktop/runner.rs)
 alone on a private desktop. The test edits fields through UI Automation
 from another process and checks the heading after Back. With `markdown`
-it also finds italic text at each end of a long draft. It sends no
-system input.
+it also finds italic, bold and struck-through text at each end of a
+long draft. It sends no system input.
 
 ```powershell
 cargo test -p exact-windows-form --features apps,markdown,exact-windows/directwrite --test mixed runner::seeded_launch -- --ignored
@@ -285,6 +545,12 @@ while the first is still wrapping. The editor can [reuse the first
 layout](editor/src/tsf/prepare.rs) across several keystrokes. Narrow
 the window and check that both paragraphs wrap to the new width.
 
+Paste several paragraphs into Notes. End the last one with a long
+run of English and Hebrew words ending in `parcel`. While the text
+wraps, press Ctrl+Left and Enter. The last word should start a new
+paragraph. Press Ctrl+Z to rejoin it. Check the earlier paragraphs
+for changes.
+
 When a key needs the positions of wrapped lines, the field queues
 the key and following text while Windows measures the paragraph.
 The caret hides until the field paints. A drag can pause for layout.
@@ -314,6 +580,13 @@ Typing X should give “Xcole”. Undo should restore the letter with
 its accent. Try the first letter of “סֵפֶר” or “كُتب” with Left
 and Shift+Right. Check that replacing or restoring the letter also
 replaces or restores its vowel mark.
+
+Paste a paragraph ending in “किताब” or “বিকেল”. Press Ctrl+Left,
+then Right. The vowel sign appears to the left of the consonant.
+Right moves over both. Press Shift+Left, type X and check for
+“Xताब” or “Xকেল”. Ctrl+Z should restore the word with “कि” or
+“বি” selected. With “বাংলা” at the end, press Shift+Left alone
+to select “লা”. Type X to get “বাংX”.
 
 Try a paragraph ending in “2048”. Press Ctrl+Left, Right and
 Shift+Left, then type X. Check for “X048”. Undo should restore
@@ -404,7 +677,10 @@ The field draws the new text before moving the system caret. If the
 copy fails, the field clears the caret. Try typing while switching focus
 or resizing the window. Check that the caret stays with the focused text.
 
-The fields support clicking, dragging, **Shift** with the arrows and **Ctrl+A**.
+Click to place the caret. Hold **Shift** and click elsewhere to select
+from that point. Shift-click on the other side of the starting point
+to reverse the selection. You can also select with **Shift** and the
+arrow keys or select everything with **Ctrl+A**.
 **Left** and **Right** follow the visible text through Hebrew and Arabic
 runs. Use **Ctrl+Left** or **Ctrl+Right** to move by word.
 Hold **Shift** as well to select. Double-click a word and keep the second
@@ -412,6 +688,12 @@ click held to drag by whole words. Drag back across the starting word to
 select in the other direction. **Ctrl+Backspace** and **Ctrl+Delete** remove
 text up to the previous or next word boundary. These commands treat the
 code as a single unit.
+
+In Notes, type `red green blue`. Click between the **r** and the first
+**e** in **green**. Hold **Shift** and double-click **blue**. You should
+see `een blue` selected. Try again and hold the second click as you drag
+back to **red**. The selection should include **red**, **green** and the
+space after **green**.
 
 In Notes, type enough words to wrap onto a second line. Double-click
 the empty space after the first line. The last word on that line
@@ -521,10 +803,12 @@ forward search returns the first spelling and backward search returns
 the second. Replace the first match and search again. Both directions
 should now find the second match. Undo should restore both spellings.
 
-In a Markdown draft, type `*Sunday* by the river`. Ask UI Automation
-for the italic text in Message. It should find *Sunday* without the
-stars. The full line has mixed formatting. Remove the final star.
-The same word should now report upright text. Undo to restore italics.
+In a Markdown draft, type `*Sunday* at ~~noon~~ **three**`. Ask UI
+Automation for italic text, single strikethrough and font weight 700
+in Message. The matches should be “Sunday”, “noon” and “three” without
+the punctuation. The whole line should report a mixed value for each
+attribute. Remove the star after “Sunday”. The same word should now
+report upright text. Undo to restore italics.
 
 On a wrapped line, compare the text from the caret to the start of the line with
 the selection after **Shift+Home**. Outside the paragraphs DirectWrite
@@ -628,8 +912,11 @@ cargo run -p exact-windows-form --features apps,markdown,exact-windows/directwri
 In **Message**, type `*future*` on the third line. Enter three backticks
 on the first line. The word changes from italics to code. Press Ctrl+Z
 to restore italics. All the punctuation stays visible and editable.
-Links are text and never open a browser. Markdown uses software drawing
-even with `gpu-fields`.
+Links are text and never open a browser. To try hardware drawing, add
+`gpu-fields` to the feature list in the second command. Strike out a word
+by typing `~~old~~`. Select the word and switch on a Windows contrast
+theme. The line through the word should match the text before and
+after you clear the selection.
 
 Paste a long paragraph ending in `**Monday**`. Type two letters
 immediately. Windows can accept the letters while DirectWrite wraps
@@ -642,6 +929,16 @@ lines need a style check. Three consecutive backticks or tildes can
 close the block and change the meaning of everything below it. In
 ordinary text, keep blank lines between paragraphs to limit how far
 the editor looks for a missing link bracket or emphasis marker.
+
+Try `*Report* for order_id: count * price ~20` on many consecutive
+lines. Only “Report” should be italic. Change `order_id` to `_id` on
+one line and to `order_` several lines below. The words between the
+underscores become italic. Undo the second edit to remove that span.
+
+Try `*Report* at C:\reports\order_id if 0 < count && price > 2`.
+The path and comparisons should stay plain as you edit them. Change
+`Report` to `Update` and undo. Both words should appear in italics.
+A `>` at the start of a line can still introduce a quote.
 
 In a long checklist, try two consecutive tasks. Type `- [ ] *Visit`
 on one line and `the museum*` on the next. The words on both lines
@@ -680,19 +977,28 @@ paragraph, at the end of a note and above a line that crosses the
 edited columns. The tests also check each row of the highlight as
 the selection grows over color emoji and right-to-left text, shrinks,
 crosses the anchor and switches ends of the paragraph.
-The third compares software and hardware pixels, selection and
-accessibility geometry. The fourth times local editing through the
-window copy in a single line and a five-line note. The fifth sends
-display and session messages to the form and checks that a selection
-and Undo survive a switch to software and back. All except the first
-require hardware rendering.
+
+To check a replacement, select the digit in `Plan 0` above several
+lines of emoji. Type `1`. The digit should change without leaving a
+highlight on the text below. Press Ctrl+Z to restore the digit and
+its selection. The repaint tests also change the selection just
+before typing, while the old highlight is still on screen.
+
+Compare software and hardware pixels, selection and accessibility
+geometry in plain and Markdown fields. Time local editing through the
+window copy in a single line, a five-line note and an italic phrase.
+The last two tests send display and session messages to the form and
+check that selection and Undo survive a switch to software and back.
+All except the first require hardware rendering.
 
 ```powershell
 cargo test --profile host-dev -p exact-windows-form --test mixed device::seeded_tail_repaint_matches_a_fresh_field -- --ignored --nocapture
 cargo test --profile host-dev -p exact-windows-form --features gpu-fields --test mixed device::seeded_hardware_repaint_matches_a_fresh_field -- --ignored --nocapture
 cargo test -p exact-windows-form --features gpu-fields --test mixed device::seeded_device_field -- --ignored --nocapture
-cargo test --profile host-dev -p exact-windows-form --features gpu-fields --test mixed device::paired_field_copy_cost -- --ignored --nocapture
+cargo test --profile host-dev -p exact-windows-form --features markdown,gpu-fields --test mixed device::seeded_markdown_field_keeps_ink_on_the_device -- --ignored --nocapture
+cargo test --profile host-dev -p exact-windows-form --features markdown,gpu-fields --test mixed device::paired_field_copy_cost -- --ignored --nocapture
 cargo test --profile host-dev -p exact-windows-form --features gpu-fields --bin exact-windows-form seeded_display_change_recovers -- --ignored
+cargo test --profile host-dev -p exact-windows-form --features markdown,gpu-fields --bin exact-windows-form seeded_markdown_restores_the_field_device -- --ignored
 ```
 
 For [wrapped color text](form/tests/desktop/device.rs), scroll down two
@@ -1160,11 +1466,18 @@ cargo test --release -p exact-windows-editor --test shaping -- --include-ignored
 
 Use trusted local plans. The preview checks the plan before creating a
 window, including controls behind conditions and unopened routes.
-`exact-windows` omits the editor. The default `exact-windows-form` build
-opens fixed forms. Enable `apps` for routes, conditional fields and
-the general display.
-Images, application functions, HTTP, host commands, native modules and
-explicit link targets remain outside the preview.
+The loose display rejects text inputs. The default `exact-windows-form`
+build opens fixed forms. Enable `apps` for routes, conditional fields
+and the general display. Loose plans cannot supply native providers
+or call `copyText`. A user can still copy selected text from a form.
+
+The form links the carrier's `fields` feature. Its
+[field control](src/field/control.rs) owns the live text and handles
+text services, keyboard input, clipboard transfer and UI Automation.
+The [window](form/src/desktop.rs) implements `FieldHost` to deliver
+edits in order, move focus and reveal the caret. Keep the control
+while its mount survives. Recreating it on a new frame discards
+the user's selection, composition and undo history.
 
 DirectWrite, text services, UI Automation, GPU composition and signed
 app delivery still need qualification under

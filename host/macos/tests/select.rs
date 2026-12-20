@@ -469,14 +469,53 @@ fn linear_background_uses_native_paint_and_refuses_unrepresented_stops() {
 }
 
 #[test]
+fn textarea_selection_links_only_for_an_observed_editor() {
+    let config = MacosAppConfig::defaults_for("Draft");
+    for (handler, observed) in [("", false), ("selectionchange=moved", true)] {
+        let plan = contract::compile(&format!(
+            r#"component App:
+  state report = ""
+  action moved(e: InputEvent):
+    report = e.value
+  view:
+    textarea aria-label="Draft" {handler}
+"#
+        ))
+        .unwrap();
+        exact_core_link::admit_ios(&plan, false).unwrap();
+        let selected = select_for_plan(&plan, &config, true);
+        assert_eq!(selected.field_selection, observed);
+        if observed {
+            assert!(selected.native_hints && selected.captured.is_some_and(|c| c.shown));
+        }
+    }
+}
+
+#[test]
 fn selectable_paragraph_only_links_the_native_reader_when_needed() {
     let config = MacosAppConfig::defaults_for("Reader");
-    for (view, on) in [
-        ("text \"Read\" user-select=\"none\"", false),
-        ("text \"Read\" user-select=\"text\"", true),
-        ("text \"Read\" tabindex=0 user-select=\"none\"", false),
+    for (view, on, linked) in [
+        (
+            r#"text "Read" markup="markdown" user-select="text" data-markdown-links="true""#,
+            true,
+            true,
+        ),
+        (
+            r#"text "Read" markup="markdown" user-select="text" data-markdown-links="false""#,
+            true,
+            false,
+        ),
+        (
+            r#"text "Read" markup="markdown" user-select="text" data-topic="map""#,
+            true,
+            false,
+        ),
+        (r#"text "Read" user-select="none""#, false, false),
+        (r#"text "Read" user-select="text""#, true, false),
+        (r#"text "Read" tabindex=0 user-select="none""#, false, false),
         (
             "column user-select=\"none\":\n      button:\n        text \"Go\"",
+            false,
             false,
         ),
     ] {
@@ -493,6 +532,13 @@ fn selectable_paragraph_only_links_the_native_reader_when_needed() {
                 "{view}"
             );
             assert_eq!(links.contains("text.enabledTextCheckingTypes = 0"), on);
+            assert_eq!(links.contains("func replaceParagraph("), on, "{view}");
+            assert_eq!(links.contains("struct ParagraphLinks:"), on, "{view}");
+            assert_eq!(
+                links.contains("SceneTable.paragraphlinks"),
+                linked,
+                "{view}"
+            );
             assert_eq!(links.contains("content.textStorage = NSTextStorage("), on);
             if on {
                 assert!(features.native_hints);
@@ -590,12 +636,21 @@ fn image_results_link_only_the_events_the_image_reads() {
 fn seeded_bound_vector_shapes_select_bound_path_only_when_used() {
     let vectors = include_str!("../swift/Vectors.swift");
     assert!(vectors.contains("guard key != drawing else { return }"));
+    let outline = vectors
+        .split_once("func setOutline(")
+        .unwrap()
+        .1
+        .split("func setPath(")
+        .next()
+        .unwrap();
+    assert!(outline.contains("bindings[node, default: BoundShape()].path = path"));
+    assert!(outline.contains("(shapeLayers[node] as? CAShapeLayer)?.path = path"));
     let path = vectors.split_once("func setPath(").unwrap().1;
     assert!(path
         .split("func setRadius(")
         .next()
         .unwrap()
-        .contains("layer.path = CGMutablePath()"));
+        .contains("setOutline(node, CGMutablePath())"));
     let cfg = MacosAppConfig::defaults_for("Icons");
     let dir = tempfile::tempdir().unwrap();
 

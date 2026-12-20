@@ -1,6 +1,6 @@
 //! Session-scoped [`GestureRuntime`] driving [`GestureProgram`] bindings over [`Engine`] (`LLP 1215.001`).
 
-use crate::engine::{Change, Engine, HoldEnd, HoldToken, TransformHold};
+use crate::engine::{Change, Engine, HoldEnd, HoldStart, HoldToken, TransformHold};
 use crate::gesture::arena::GestureArena;
 use crate::gesture::commit::{GestureCommit, GestureCommitKind};
 use crate::gesture::dsl::{add_relations, parse_gesture_dsl, GestureClause, GestureDsl};
@@ -154,7 +154,7 @@ enum RegisteredProgram {
         id: ProgramId,
         gesture_id: GestureId,
         node: u64,
-        active: Option<HoldToken>,
+        active: Option<HoldStart>,
     },
 }
 
@@ -479,8 +479,8 @@ impl GestureRuntime {
             } => {
                 self.by_gesture.remove(&gesture_id);
                 let _ = self.arena.unregister(gesture_id, now_s);
-                if let Some(tok) = active {
-                    let _ = engine.end_hold(tok, now_s, HoldEnd::Cancel);
+                if let Some(start) = active {
+                    let _ = engine.end_hold(start.token, now_s, HoldEnd::Cancel);
                     out.push(GestureProgramEvent::Lifecycle {
                         program_id: id,
                         node,

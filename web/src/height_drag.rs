@@ -348,7 +348,8 @@ fn css_property(property: TransitionProperty) -> Result<&'static str, String> {
         }
         TransitionProperty::Property(Property::Layout | Property::ShadowColor)
         | TransitionProperty::All => false,
-        TransitionProperty::BorderColor => true,
+        // Translate prints through its own declaration, not the table.
+        TransitionProperty::Property(Property::Translate) | TransitionProperty::BorderColor => true,
         TransitionProperty::Property(_) => STYLES.iter().any(|&(_, css, _)| css == name),
     };
     if printed {

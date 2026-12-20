@@ -1,45 +1,44 @@
 //! A session creates each pool before opening its first turn. New shared values
 //! use fallible page allocation; cloning an existing handle only retains it.
 use crate::{slot::Pages, CoreFault};
-use alloc::rc::Rc;
+use alloc::{rc::Rc, vec::Vec};
 use core::cell::{Cell, RefCell};
 
 const WIDTH: usize = 16;
-// Both lists end one past the highest slot. An inactive visit has no list.
+// The deferred release list ends one past the highest slot.
 const END: u32 = crate::slot::SLOT_LIMIT;
 const INACTIVE: u32 = u32::MAX;
 
+#[derive(Default)]
 enum Entry<T> {
-    Free(u32),
-    Live { count: Cell<u32>, value: T },
-}
-impl<T> Default for Entry<T> {
-    fn default() -> Self {
-        Self::Free(END)
-    }
+    #[default]
+    Free,
+    Live(Cell<u32>, T),
 }
 pub(crate) struct Storage<T> {
     #[cfg(debug_assertions)]
     reclaims: u64,
-    // A small scene holds only a few directory nodes in each pool. A
-    // shared node can hold sixteen links, so its first page dominates.
     pages: Pages<Entry<T>, WIDTH>,
+    /// A full or absent page has every bit set.
+    used: Vec<u16>,
     /// Next unissued slot, starting at the first missing page after reclamation.
     next: u32,
-    free: u32,
-    // A slot with no owners can use its count to link to the next deferred
-    // slot. Both list heads fit in the space of one Option<u32>.
+    first_free: usize,
+    empty_pages: u32,
     deferred: Cell<u32>,
     /// The entries that hold a value.
     live: u32,
 }
 impl<T> Storage<T> {
     fn remove(&mut self, slot: u32) -> T {
+        let (p, i) = (slot as usize / WIDTH, slot as usize % WIDTH);
         let entry = self.pages.get_mut(slot).expect("owned pool entry");
-        let Entry::Live { value, .. } = core::mem::replace(entry, Entry::Free(self.free)) else {
+        let Entry::Live(_, value) = core::mem::replace(entry, Entry::Free) else {
             unreachable!("live pool entry")
         };
-        self.free = slot;
+        self.used[p] &= !(1u16 << i);
+        self.empty_pages += u32::from(self.used[p] == 0);
+        self.first_free = self.first_free.min(p);
         self.live -= 1;
         #[cfg(debug_assertions)]
         {
@@ -49,7 +48,7 @@ impl<T> Storage<T> {
     }
     #[inline(always)]
     fn held(&self, slot: u32) -> (&Cell<u32>, &T) {
-        let Some(Entry::Live { count, value }) = self.pages.get(slot) else {
+        let Some(Entry::Live(count, value)) = self.pages.get(slot) else {
             unreachable!("owned pool entry")
         };
         (count, value)
@@ -73,8 +72,10 @@ impl<T> Default for Pool<T> {
             #[cfg(debug_assertions)]
             reclaims: 0,
             pages: Pages::default(),
+            used: Vec::new(),
             next: 0,
-            free: END,
+            first_free: 0,
+            empty_pages: 0,
             deferred: Cell::new(INACTIVE),
             live: 0,
         })))
@@ -116,39 +117,36 @@ impl<T> Pool<T> {
     pub(crate) fn refuse_page(&self) {
         self.0.borrow_mut().pages.refuse_page = true;
     }
-    /// Leave live handles in place. Link free slots in ascending order to keep
-    /// new allocations together on the lowest pages.
+    /// A borrowed pool can be inside a text read. Retry on the next release.
     pub fn give_back(&self) -> bool {
-        // A reader can still be inside Text::with_str when a revision is released.
         let Ok(mut pool) = self.0.try_borrow_mut() else {
             return false;
         };
-        let storage = &mut *pool;
-        let slots = storage.pages.pages.len() * WIDTH;
-        if slots <= storage.live as usize * 2 + 32
-            || slots * core::mem::size_of::<Entry<T>>() <= RETAINED
-        {
+        let s = &mut *pool;
+        if s.empty_pages == 0 {
             return false;
         }
-        if storage.live == 0 {
-            storage.pages.pages = alloc::vec::Vec::new();
-        } else if !storage.pages.drop_empty(|e| matches!(e, Entry::Free(_))) {
+        let bytes =
+            (s.live as usize + s.empty_pages as usize * WIDTH) * core::mem::size_of::<Entry<T>>();
+        if s.empty_pages == 1 && bytes <= RETAINED {
             return false;
         }
-        storage.next = (storage.pages.pages.len() * WIDTH) as u32;
-        storage.free = END;
-        for (p, page) in storage.pages.pages.iter_mut().enumerate().rev() {
-            let Some(rows) = page else {
-                storage.next = (p * WIDTH) as u32;
-                continue;
-            };
-            for (i, entry) in rows.iter_mut().enumerate().rev() {
-                if matches!(entry, Entry::Free(_)) {
-                    *entry = Entry::Free(storage.free);
-                    storage.free = (p * WIDTH + i) as u32;
-                }
+        for (p, mask) in s.used.iter_mut().enumerate() {
+            if *mask == 0 {
+                s.pages.pages[p] = None;
+                *mask = u16::MAX;
             }
         }
+        let shrank = s.pages.trim();
+        let len = s.pages.pages.len();
+        s.used.truncate(len);
+        if shrank {
+            s.used.shrink_to_fit();
+        }
+        let hole = s.pages.pages.iter().position(Option::is_none);
+        s.next = (hole.unwrap_or(len) * WIDTH) as u32;
+        s.empty_pages = 0;
+        s.first_free = s.used.iter().position(|&m| m != u16::MAX).unwrap_or(len);
         true
     }
     #[inline(always)]
@@ -156,31 +154,37 @@ impl<T> Pool<T> {
         f(&self.0.borrow())
     }
     pub fn put(&self, value: T) -> Result<Handle<T>, CoreFault> {
-        let mut storage = self.0.borrow_mut();
-        let slot = if storage.free != END {
-            storage.free
-        } else {
-            let slot = storage.next;
-            storage.pages.ensure(slot)?;
-            storage.next += 1;
-            // At a page boundary skip pages already threaded onto the free list.
-            if storage.next % WIDTH as u32 == 0 {
-                while storage.pages.get(storage.next).is_some() {
-                    storage.next += WIDTH as u32;
-                }
+        let mut s = self.0.borrow_mut();
+        let p = match s.used[s.first_free..].iter().position(|&m| m != u16::MAX) {
+            Some(off) => {
+                let p = s.first_free + off;
+                s.empty_pages -= u32::from(s.used[p] == 0);
+                p
             }
-            slot
+            None => {
+                let (slot, len) = (s.next, s.used.len());
+                let p = slot as usize / WIDTH;
+                if p >= len && slot < END {
+                    s.used.try_reserve(p + 1 - len)?;
+                }
+                s.pages.ensure(slot)?;
+                s.used.resize(len.max(p + 1), u16::MAX);
+                s.used[p] = 0;
+                p
+            }
         };
-        let entry = storage.pages.get_mut(slot).expect("reserved pool entry");
-        let Entry::Free(next) = *entry else {
-            unreachable!("free pool entry")
-        };
-        *entry = Entry::Live {
-            count: Cell::new(1),
-            value,
-        };
-        storage.free = next;
-        storage.live += 1;
+        let i = (!s.used[p]).trailing_zeros() as usize;
+        let slot = (p * WIDTH + i) as u32;
+        *s.pages.get_mut(slot).expect("reserved pool entry") = Entry::Live(Cell::new(1), value);
+        s.used[p] |= 1u16 << i;
+        s.first_free = p + usize::from(s.used[p] == u16::MAX);
+        if slot == s.next {
+            s.next += 1;
+            while s.next % WIDTH as u32 == 0 && s.pages.get(s.next).is_some() {
+                s.next += WIDTH as u32;
+            }
+        }
+        s.live += 1;
         Ok(Handle {
             pool: self.clone(),
             slot,
@@ -216,6 +220,9 @@ impl<T> Handle<T> {
         let (count, value) = storage.held(self.slot);
         f(count, value)
     }
+    pub(crate) fn shared_pool(&self) -> Option<Pool<T>> {
+        (Rc::strong_count(&self.pool.0) > 1).then(|| self.pool.clone())
+    }
     pub fn read<R>(&self, f: impl FnOnce(&T) -> R) -> R {
         self.held(|_, value| f(value))
     }
@@ -239,7 +246,7 @@ impl<T> Handle<T> {
     /// their private paths while snapshots still hold other paths.
     pub(crate) fn borrow_mut(&self) -> core::cell::RefMut<'_, T> {
         core::cell::RefMut::map(self.pool.0.borrow_mut(), |storage| {
-            let Some(Entry::Live { value, .. }) = storage.pages.get_mut(self.slot) else {
+            let Some(Entry::Live(_, value)) = storage.pages.get_mut(self.slot) else {
                 unreachable!("owned pool entry")
             };
             value
@@ -263,8 +270,7 @@ impl<T> Drop for Handle<T> {
     fn drop(&mut self) {
         let storage = self.pool.0.borrow();
         // A successful take already freed the consumed handle's slot.
-        let Entry::Live { count, .. } = storage.pages.get(self.slot).expect("owned pool entry")
-        else {
+        let Entry::Live(count, _) = storage.pages.get(self.slot).expect("owned pool entry") else {
             return;
         };
         match count.get() {

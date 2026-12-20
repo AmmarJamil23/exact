@@ -1,6 +1,4 @@
-//! A product on the incremental core (LLP 1190 C8): the links generated for its plan and
-//! the Apple session's archive built for them, in place of a catalogue archive. The
-//! current engine stays every product's default; this is a second, explicit build.
+//! Select a catalogue session or compile the links for a dedicated product (LLP 1190 C8).
 use super::*;
 
 const FIX: [&str; 7] = [
@@ -48,6 +46,7 @@ pub(super) struct Selected {
     pub(super) module_host: bool,
     pub(super) packages: super::native_views::local::Packages,
     development: bool,
+    text_root: bool,
     own: Option<Own>,
     observed: bool,
     stress_lab: bool,
@@ -69,6 +68,7 @@ pub(super) struct Selected {
     pub(super) bar_menus: bool,
     pub(super) arrangement: bool,
     pub(super) key_routes: bool,
+    pub(super) selection_events: bool,
     pub(super) file_picker: bool,
     pub(super) bound_path: bool,
     pub(super) date_picker: bool,
@@ -78,6 +78,7 @@ pub(super) struct Selected {
     wall_clock: bool,
     pub(super) button_metrics: bool,
     root_settings: bool,
+    timer_delays: bool,
     links: Option<String>,
 }
 
@@ -153,7 +154,12 @@ pub fn build_app_core_from(options: Options, app: &str, source: &Path) -> Result
     product_for(options, app, source, Own::Core, false)
 }
 
-/// Link a standalone Simulator app under the identity declared in its manifest.
+/// Link an app selected by source path, preserving the identity declared in app.json.
+pub fn build_path(options: Options, app: &str, source: &Path, core: bool) -> Result<Product> {
+    options.link_standalone(app, source, BuildAction::LinkPath { core })
+}
+
+/// Require an explicit identity for a standalone Simulator app.
 pub fn build_simulator_app(app: &str, source: &Path) -> Result<Product> {
     Options::release(true).link_standalone(app, source, BuildAction::LinkSimulatorApp)
 }
@@ -202,7 +208,9 @@ impl Selected {
     pub(super) fn of(action: &BuildAction<'_>) -> Self {
         let (own, observed) = match action {
             BuildAction::ModuleHost(_) => (Some(Own::DynamicCore), false),
-            BuildAction::LinkSimulatorApp => (Some(Own::Core), false),
+            BuildAction::LinkPath { core: true } | BuildAction::LinkSimulatorApp => {
+                (Some(Own::Core), false)
+            }
             BuildAction::LinkOwn(own) => (Some(*own), false),
             BuildAction::LinkObserved(own) => (Some(*own), true),
             _ => (None, false),
@@ -232,6 +240,10 @@ impl Selected {
         manifest: &serde_json::Value,
         standalone: bool,
     ) -> std::result::Result<(), String> {
+        self.timer_delays = plan.has_timer_delays();
+        if standalone && self.timer_delays && self.own.is_none() {
+            self.own = Some(Own::Core);
+        }
         self.button_metrics = super::button_metrics::sized(plan);
         let per_app = standalone && !matches!(self.own, Some(Own::Seed | Own::DynamicCore));
         self.audio = crate::admit::audio(plan, manifest, per_app)?;
@@ -325,11 +337,12 @@ impl Selected {
         plan: Option<&exact_plan::Plan>,
         dedicated_base: bool,
         ibex_carrier: bool,
-    ) -> (bool, Option<super::session_archive::SessionArchive>) {
+        development_app: Option<&Path>,
+    ) -> (bool, Option<SessionArchive>) {
         let dedicated = self.is_some() || dedicated_base;
         let archive = plan
             .filter(|_| !dedicated)
-            .and_then(|plan| super::session_archive::SessionArchive::for_plan(plan, ibex_carrier));
+            .and_then(|plan| SessionArchive::for_plan(plan, ibex_carrier, development_app));
         (dedicated, archive)
     }
 
@@ -439,6 +452,21 @@ impl Selected {
         self.module_host || self.is_dynamic_core()
     }
 
+    pub(super) fn base_session(&mut self, plan: &exact_plan::Plan) -> &'static str {
+        self.text_root = !self.development
+            && !self.packages.selected()
+            && !self.delivery_check
+            && exact_core_plan::plain_text_root(plan)
+            && plan.populated_tables_mask() & !exact_plan::input::TEXT_ROOT_TABLES == 0;
+        if self.text_root {
+            "session"
+        } else {
+            // Transport exports the general session. Without a request entry
+            // the linker strips the carrier.
+            "transport"
+        }
+    }
+
     pub(super) fn select_plan_updates(&mut self, updates: bool) {
         if let (true, Some(links)) = (updates, &mut self.links) {
             exact_core_link::enable_plan_updates(links);
@@ -482,7 +510,7 @@ impl Selected {
     ) -> Result<()> {
         self.switch_control = exact_core_plan::needs_switch(plan);
         self.grouped_rows = exact_core_plan::presentation::has_grouped_rows(plan);
-        if !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
+        if !self.text_root && !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
             return Ok(());
         }
         if matches!(self.own, Some(Own::Core | Own::Tier2)) {
@@ -559,6 +587,11 @@ impl Selected {
         };
         let image_shims = if images { CORE_IMAGE_SHIMS } else { "" };
         *registry = format!("import UIKit\n{OPENS}\n{entries}{image_shims}");
+        if self.text_root {
+            registry.push_str(
+                "@inline(__always) func fixedTextRoot(_: SessionView) -> Bool { true }\n",
+            );
+        }
         Ok(())
     }
 
@@ -632,6 +665,7 @@ impl Selected {
             arrangement: self.arrangement,
             hatches: self.packages.has_hatches(),
             key_routes: self.key_routes,
+            selection_events: self.selection_events,
             file_picker: self.file_picker,
             bound_path: self.bound_path,
             date_picker: self.date_picker,
@@ -641,6 +675,7 @@ impl Selected {
             wall_clock: self.wall_clock,
             button_metrics: self.button_metrics,
             root_settings: self.root_settings,
+            timer_delays: self.timer_delays,
             ..Default::default()
         }
     }
@@ -742,7 +777,7 @@ pub fn link_wall_clock(header: &mut String, swift: &mut String, worker: bool, or
 }
 
 /// The directory, under a product's own, that its session archive is built in, and the
-/// cfg that selects the core in it. No catalogue recipe has either.
+/// cfg that selects the core in it. The catalogue shares the cfg for fixed text.
 const DIRECTORY: &str = "rust-core";
 const DIRECTORY_TIER2: &str = "rust-core-tier2";
 const DYNAMIC_DIRECTORY: &str = "rust-core-dynamic";
@@ -753,24 +788,14 @@ const TIER2_TEXT: &str = "exact_tier2_text";
 
 fn core_archive_args(directory: &str, target: &str, piece: &str) -> Vec<String> {
     let (package, _) = package_for(piece).expect("admitted core product piece");
-    strings(&[
+    let mut args = strings(&[
         "rustc",
         "--locked",
         "--offline",
         "--message-format=json-render-diagnostics",
-        "-p",
-        package,
-        "--release",
-        "--lib",
-        "--target",
-        target,
-        "--crate-type",
-        "staticlib",
-        "--target-dir",
-        directory,
-        "--config",
-        catalogue::RELEASE_CONFIG,
-    ])
+    ]);
+    args.extend(staticlib_args(target, directory, package));
+    args
 }
 
 fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>) -> Vec<String> {
@@ -840,6 +865,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
         flags.extend(["--cfg", SELECTS]);
         for (enabled, flag) in [
             (plan.delivery_check, "exact_delivery_check"),
+            (!plan.timer_delays, "exact_literal_timers"),
             (plan.button_metrics, "exact_button_metrics"),
             (plan.select_control, "exact_select_control"),
             (plan.key_routes, "exact_key_routes"),
@@ -866,14 +892,7 @@ fn recipe_for_plan(directory: &str, plan: &CoreArchivePlan, links: Option<&str>)
     for cfg in host_cfgs(plan, links) {
         flags.extend(["--cfg", cfg]);
     }
-    if !plan.development && plan.target.ends_with("-darwin") {
-        // Keep the speed profile for engine, layout and UTF-8 validation.
-        flags.extend([
-            "-Cpasses=mergefunc",
-            "-Cllvm-args=-mergefunc-use-aliases",
-            "-Cllvm-args=-tail-merge-size=2",
-        ]);
-    }
+    flags.extend_from_slice(macos_release_flags(target, plan.development));
     push_rustflags(&mut args, &flags);
     args
 }
@@ -897,6 +916,7 @@ fn dynamic_recipe(
     for cfg in [
         SELECTS,
         DYNAMIC,
+        "exact_selection_events",
         "exact_bar_menus",
         "exact_arrangement",
         "exact_date_input",
@@ -908,7 +928,7 @@ fn dynamic_recipe(
         flags.extend(["--cfg", "exact_bound_path"]);
     }
     if !extra_cfgs.contains(&"exact_host_appkit") {
-        flags.extend(["--cfg", "exact_key_routes"]);
+        flags.extend(["--cfg", IOS_DEVELOPMENT, "--cfg", "exact_key_routes"]);
         flags.extend(["--cfg", "exact_file_input"]);
         flags.extend(["--cfg", "exact_switch_control"]);
         flags.extend(["--cfg", "exact_grouped_rows"]);
@@ -1002,7 +1022,7 @@ pub struct CoreArchivePlan {
     pub appkit_host: bool,
     /// A virtualized AppKit list presents a local WebKit document on the worker.
     pub mac_reader: bool,
-    pub mac_selection: bool,
+    pub selection_events: bool,
     pub mac_replacements: bool,
     pub mac_markdown: bool,
     pub geometry_observers: bool,
@@ -1030,6 +1050,7 @@ pub struct CoreArchivePlan {
     pub wall_clock: bool,
     pub button_metrics: bool,
     pub root_settings: bool,
+    pub timer_delays: bool,
     pub mac_store: Option<PathBuf>,
     pub mac_store_package: Option<mac_store::Package>,
     /// Names of app calls routed to the native store.
@@ -1088,6 +1109,7 @@ fn host_cfgs(plan: &CoreArchivePlan, links_path: Option<&str>) -> Vec<&'static s
     let calls = inputs && (plan.ibex_carrier || plan.mac_store.is_some());
     let mac = plan.appkit_host;
     [
+        (!mac && plan.development, IOS_DEVELOPMENT),
         (plan.mac_store.is_some(), "exact_mac_store"),
         (plan.literal_colours, "exact_no_scene_colours"),
         (mac, "exact_host_appkit"),
@@ -1095,7 +1117,8 @@ fn host_cfgs(plan: &CoreArchivePlan, links_path: Option<&str>) -> Vec<&'static s
         (mac && dynamic, DYNAMIC),
         (mac && plan.geometry_observers, "exact_geometry_observers"),
         (mac && plan.mac_markdown, "exact_mac_markdown"),
-        (mac && plan.mac_selection, "exact_mac_selection"),
+        (plan.selection_events, "exact_selection_events"),
+        (mac && plan.selection_events, "exact_mac_selection"),
         (mac && plan.mac_replacements, "exact_mac_replacements"),
         (mac && plan.mac_reader, "exact_mac_reader"),
         (mac && inputs && plan.app_modules, "exact_mac_modules"),

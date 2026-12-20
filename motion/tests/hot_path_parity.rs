@@ -1,6 +1,9 @@
 //! Parity and edge-case regression tests for CSS transition, animation, and
 //! `@keyframes` parsing and serialization hot paths.
 
+#[path = "../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
 use exact_motion::animation::{easing_css, value_css, Animations, Keyframes};
 use exact_motion::easing::{Easing, StepPosition};
 use exact_motion::parse::ParseError;
@@ -128,4 +131,58 @@ fn animations_and_keyframes_roundtrip_and_css_serialization_parity() {
         }),
         "cubic-bezier(0.4, 0, 0.2, 1)"
     );
+}
+
+#[test]
+fn steady_animation_allocates_only_the_returned_frame() {
+    let frames = Keyframes::parse("from { opacity: 0 } to { opacity: 1 }").unwrap();
+    let mut plays = Animations::parse("fade 1s linear both").unwrap();
+    plays.resolve(|_| Some(&frames));
+    let mut engine = exact_motion::Engine::new();
+    for node in 0..512 {
+        engine.set_animations(node, &plays).unwrap();
+    }
+    assert_eq!(engine.frame().len(), 512);
+    let (frame, count, _, _) = allocations::measure(|| {
+        engine.advance(0.5).unwrap();
+        engine.frame()
+    });
+    assert_eq!(frame.len(), 512);
+    for (node, p) in frame.iter().enumerate() {
+        assert_eq!(
+            (p.node, p.property, p.value.x),
+            (node as u64, Property::Opacity, 0.5)
+        );
+    }
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn steady_pan_allocates_only_the_returned_event_list() {
+    use exact_motion::gesture::*;
+    let mut arena = GestureArena::new();
+    arena
+        .register(1, GestureSpec::pan(PanAxes::Any), ScrollPolicy::BlockScroll)
+        .unwrap();
+    arena
+        .step_down(PointerSample::new(1, PointerPhase::Down, 0., 0., 0.), &[1])
+        .unwrap();
+    let mut drag = |i| {
+        arena
+            .step(PointerSample::new(
+                1,
+                PointerPhase::Move,
+                i * 8.,
+                0.,
+                i / 120.,
+            ))
+            .unwrap()
+    };
+    for i in 1..=16 {
+        drag(f64::from(i));
+    }
+    let (events, count, _, _) = allocations::measure(|| drag(17.));
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, GestureEventKind::Changed);
+    assert_eq!(count, 1);
 }

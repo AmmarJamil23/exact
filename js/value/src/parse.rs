@@ -96,6 +96,7 @@ pub fn parse(bytes: &[u8]) -> Result<Json, Error> {
 /// What a caller makes of each kind of value, as the parser reaches it.
 pub(crate) trait Visit: Sized {
     type Out;
+    const READ_FLOAT: fn(&str) -> Option<f64> = |text| exact_num::parse_f64(text).ok();
     fn null(self) -> Self::Out;
     fn bool(self, value: bool) -> Self::Out;
     fn number(self, value: Number) -> Self::Out;
@@ -143,7 +144,9 @@ impl Visit for Tree {
 // Small siblings share scratch space. Give a large outer container its
 // buffer directly so finishing it never needs a second full-size allocation.
 fn take_tail<T>(scratch: &mut Vec<T>, base: usize) -> Vec<T> {
-    if base == 0 && scratch.len() >= 64 {
+    if base == scratch.len() {
+        Vec::new()
+    } else if base == 0 && scratch.len() >= 64 {
         let mut out = std::mem::take(scratch);
         out.shrink_to_fit();
         out
@@ -161,22 +164,15 @@ impl KeyInterner {
     const MASK: usize = 127;
 
     #[inline]
-    fn intern(&mut self, key: &str, enable: bool) -> Arc<String> {
-        if !enable {
-            return Arc::new(key.to_owned());
-        }
-        if self.slots.is_empty() {
-            self.slots.resize_with(Self::MASK + 1, || (0, None));
-        }
-        let h = hash_key(key.as_bytes());
+    fn probe(&self, bytes: &[u8], h: u64) -> Result<Arc<String>, usize> {
         let base = (h as usize) & Self::MASK;
         let mut empty = None;
         for step in 0..4 {
             let idx = (base + step) & Self::MASK;
             let (slot_hash, slot_key) = &self.slots[idx];
             match slot_key {
-                Some(existing) if *slot_hash == h && existing.as_str() == key => {
-                    return Arc::clone(existing);
+                Some(existing) if *slot_hash == h && existing.as_bytes() == bytes => {
+                    return Ok(Arc::clone(existing));
                 }
                 Some(_) => {}
                 None => {
@@ -185,10 +181,27 @@ impl KeyInterner {
                 }
             }
         }
+        Err(empty.unwrap_or(base))
+    }
+
+    #[inline]
+    fn insert_at(&mut self, idx: usize, h: u64, key: &str) -> Arc<String> {
         let arc = Arc::new(key.to_owned());
-        let idx = empty.unwrap_or(base);
         self.slots[idx] = (h, Some(Arc::clone(&arc)));
         arc
+    }
+
+    /// Look up raw unescaped key bytes before UTF-8 validation: any cached `Arc<String>`
+    /// is valid UTF-8, so a byte match proves validity without rescanning.
+    #[inline]
+    fn lookup_raw(&mut self, bytes: &[u8]) -> Result<Arc<String>, (u64, usize)> {
+        if self.slots.is_empty() {
+            self.slots.resize_with(Self::MASK + 1, || (0, None));
+            let h = hash_key(bytes);
+            return Err((h, (h as usize) & Self::MASK));
+        }
+        let h = hash_key(bytes);
+        self.probe(bytes, h).map_err(|idx| (h, idx))
     }
 }
 
@@ -296,6 +309,12 @@ impl<'a> Parser<'a> {
     fn whitespace(&mut self) -> Option<u8> {
         let bytes = self.bytes;
         let mut at = self.at;
+        if at < bytes.len() {
+            let b = bytes[at];
+            if b > b' ' {
+                return Some(b);
+            }
+        }
         while at < bytes.len() {
             let b = bytes[at];
             if b > b' ' || !matches!(b, b' ' | b'\n' | b'\t' | b'\r') {
@@ -339,11 +358,11 @@ impl<'a> Parser<'a> {
             b'-' => {
                 let start = self.at;
                 self.at += 1;
-                Ok(visit.number(self.number(start, false)?))
+                Ok(visit.number(self.number(start, false, V::READ_FLOAT)?))
             }
             b'0'..=b'9' => {
                 let start = self.at;
-                Ok(visit.number(self.number(start, true)?))
+                Ok(visit.number(self.number(start, true, V::READ_FLOAT)?))
             }
             b'"' => {
                 self.at += 1;
@@ -433,9 +452,13 @@ impl<'a> Parser<'a> {
     }
 
     /// A number whose text began at `start` (its `-`, if negative, already
-    /// consumed). An integer that fits 64 bits stays an integer; anything
-    /// else is a correctly rounded float.
-    fn number(&mut self, start: usize, positive: bool) -> Result<Number, Error> {
+    /// consumed). The visitor selects the conversion for floats beyond the exact fast path.
+    fn number(
+        &mut self,
+        start: usize,
+        positive: bool,
+        read_float: fn(&str) -> Option<f64>,
+    ) -> Result<Number, Error> {
         let bytes = self.bytes;
         let len = bytes.len();
         let mut significand = 0u64;
@@ -444,7 +467,7 @@ impl<'a> Parser<'a> {
         match self.next() {
             None => return Err(self.error(Code::EofWhileParsingValue)),
             Some(b'0') => {
-                if self.at < len && bytes[self.at].is_ascii_digit() {
+                if self.peek().is_some_and(|b| b.is_ascii_digit()) {
                     return Err(self.peek_error(Code::InvalidNumber));
                 }
             }
@@ -462,28 +485,39 @@ impl<'a> Parser<'a> {
                     significand = significand * 10 + u64::from(d);
                     at += 1;
                 }
-                while at < len {
-                    let d = bytes[at].wrapping_sub(b'0');
-                    if d >= 10 {
-                        break;
-                    }
-                    at += 1;
-                    match significand
-                        .checked_mul(10)
-                        .and_then(|n| n.checked_add(u64::from(d)))
-                    {
-                        Some(n) if !overflowed => significand = n,
-                        _ => overflowed = true,
+                if at == safe_end {
+                    while at < len {
+                        let d = bytes[at].wrapping_sub(b'0');
+                        if d >= 10 {
+                            break;
+                        }
+                        at += 1;
+                        match significand
+                            .checked_mul(10)
+                            .and_then(|n| n.checked_add(u64::from(d)))
+                        {
+                            Some(n) if !overflowed => significand = n,
+                            _ => overflowed = true,
+                        }
                     }
                 }
                 self.at = at;
             }
             Some(_) => return Err(self.error(Code::InvalidNumber)),
         }
-        let mut float = overflowed;
+        if !overflowed && !matches!(self.peek(), Some(b'.' | b'e' | b'E')) {
+            return Ok(if positive {
+                Number::PosInt(significand)
+            } else if zero {
+                Number::Float(-0.0)
+            } else if significand <= 1 << 63 {
+                Number::NegInt((significand as i64).wrapping_neg())
+            } else {
+                Number::Float(-(significand as f64))
+            });
+        }
         let mut frac_digits = 0;
         if self.at < len && bytes[self.at] == b'.' {
-            float = true;
             let mut at = self.at + 1;
             let frac_start = at;
             while at < len {
@@ -514,7 +548,6 @@ impl<'a> Parser<'a> {
         }
         let mut signed_exponent = 0i32;
         if self.at < len && matches!(bytes[self.at], b'e' | b'E') {
-            float = true;
             self.at += 1;
             let positive_exponent = match self.peek() {
                 Some(b'+') => {
@@ -555,22 +588,10 @@ impl<'a> Parser<'a> {
                 -exponent
             };
         }
-        if !float {
-            return Ok(if positive {
-                Number::PosInt(significand)
-            } else if significand == 0 {
-                Number::Float(-0.0)
-            } else if significand <= 1 << 63 {
-                Number::NegInt((significand as i64).wrapping_neg())
-            } else {
-                Number::Float(-(significand as f64))
-            });
-        }
         if zero {
             return Ok(Number::Float(if positive { 0.0 } else { -0.0 }));
         }
-        // Both operands are exact in this range. Leave larger written exponents
-        // to exact_num, which saturates them before subtracting fractional digits.
+        // Both operands are exact in this range. Let the visitor handle larger exponents.
         let exp10 = i64::from(signed_exponent) - frac_digits;
         if !overflowed && significand <= (1u64 << 53) && signed_exponent <= 22 && exp10 >= -22 {
             let mut value = significand as f64;
@@ -584,10 +605,36 @@ impl<'a> Parser<'a> {
         // The text is JSON number syntax, which is ASCII and which the
         // decimal reader accepts.
         let text = std::str::from_utf8(&self.bytes[start..self.at]).unwrap_or_default();
-        match exact_num::parse_f64(text) {
-            Ok(value) if value.is_finite() => Ok(Number::Float(value)),
+        match read_float(text) {
+            Some(value) if value.is_finite() => Ok(Number::Float(value)),
             _ => Err(self.error(Code::NumberOutOfRange)),
         }
+    }
+
+    /// Intern an object key after its opening quote, skipping UTF-8 revalidation on cache hits.
+    fn interned_key(&mut self) -> Result<Arc<String>, Error> {
+        let start = self.at;
+        let end = scan_plain_json_bytes(self.bytes, start);
+        if self.bytes.get(end) == Some(&b'"') {
+            let raw = &self.bytes[start..end];
+            self.at = end + 1;
+            return match self.keys.lookup_raw(raw) {
+                Ok(arc) => Ok(arc),
+                Err((h, idx)) => {
+                    let text = std::str::from_utf8(raw).map_err(|err| {
+                        let mut error = self.error_at(self.at, Code::InvalidUnicodeCodePoint);
+                        error.column = error.column.saturating_sub(raw.len() - err.valid_up_to());
+                        error
+                    })?;
+                    Ok(self.keys.insert_at(idx, h, text))
+                }
+            };
+        }
+        let (text, keys) = self.string()?;
+        Ok(match keys.lookup_raw(text.as_bytes()) {
+            Ok(arc) => arc,
+            Err((h, idx)) => keys.insert_at(idx, h, text),
+        })
     }
 
     /// A string after its opening quote: borrowed from the input when it has
@@ -810,28 +857,60 @@ impl Members<'_, '_> {
     }
 
     pub(crate) fn finish_object(&mut self, base: usize) -> Object {
-        Object::of(take_tail(&mut self.parser.member_scratch, base))
+        let scratch = &mut self.parser.member_scratch;
+        let len = scratch.len() - base;
+        if len == 0 {
+            return Object::new();
+        }
+        // Deduplicate small objects before allocating their final buffer.
+        if len > 1 && len <= 16 {
+            let slice = &mut scratch[base..];
+            if !slice.is_sorted_by(|a, b| a.0 < b.0) {
+                slice.sort_by(|a, b| a.0.cmp(&b.0));
+                let mut write = 0usize;
+                for read in 1..len {
+                    if slice[read].0 == slice[write].0 {
+                        slice.swap(read, write);
+                    } else {
+                        write += 1;
+                        if write != read {
+                            slice.swap(write, read);
+                        }
+                    }
+                }
+                scratch.truncate(base + write + 1);
+            }
+        }
+        Object::of(take_tail(scratch, base))
     }
 
     fn key_shared(&mut self) -> Result<Option<Arc<String>>, Error> {
-        let enable = self.parser.bytes.len() >= 128;
-        Ok(self
-            .key_parts()?
-            .map(|(key, keys)| keys.intern(key, enable)))
+        if !self.next_key_quote()? {
+            return Ok(None);
+        }
+        if self.parser.bytes.len() >= 128 {
+            self.parser.interned_key().map(Some)
+        } else {
+            let (key, _) = self.parser.string()?;
+            Ok(Some(Arc::new(key.to_owned())))
+        }
     }
 
     /// The next member's key, or `None` at the closing brace.
     pub(crate) fn key(&mut self) -> Result<Option<&str>, Error> {
-        Ok(self.key_parts()?.map(|(key, _)| key))
+        if !self.next_key_quote()? {
+            return Ok(None);
+        }
+        Ok(Some(self.parser.string()?.0))
     }
 
-    fn key_parts(&mut self) -> Result<Option<(&str, &mut KeyInterner)>, Error> {
+    fn next_key_quote(&mut self) -> Result<bool, Error> {
         let parser = &mut *self.parser;
         let Some(peek) = parser.whitespace() else {
             return Err(parser.peek_error(Code::EofWhileParsingObject));
         };
         if peek == b'}' {
-            return Ok(None);
+            return Ok(false);
         }
         if self.first {
             self.first = false;
@@ -850,7 +929,7 @@ impl Members<'_, '_> {
             return Err(parser.peek_error(Code::ExpectedObjectCommaOrEnd));
         }
         parser.at += 1;
-        parser.string().map(Some)
+        Ok(true)
     }
 
     /// The value of the key just read, visited.
@@ -862,5 +941,56 @@ impl Members<'_, '_> {
             None => return Err(parser.peek_error(Code::EofWhileParsingObject)),
         }
         parser.value(visit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse;
+    use crate::json::Json;
+
+    #[test]
+    fn number_fast_paths_and_small_object_dedup_match_semantics() {
+        let parsed = parse(
+            br#"{"z":0,"a":-0,"b":12345678901234567890,"c":-9223372036854775808,"d":1.5e2,"a":42,"z":-1}"#,
+        )
+        .unwrap();
+        let obj = parsed.as_object().unwrap();
+        assert_eq!(obj.len(), 5);
+        assert_eq!(obj.get("a").and_then(Json::as_f64), Some(42.0));
+        assert_eq!(
+            obj.get("b").and_then(Json::as_f64),
+            Some(12345678901234567890.0)
+        );
+        assert_eq!(
+            obj.get("c").and_then(Json::as_f64),
+            Some(-9223372036854775808.0)
+        );
+        assert_eq!(obj.get("d").and_then(Json::as_f64), Some(150.0));
+        assert_eq!(obj.get("z").and_then(Json::as_f64), Some(-1.0));
+
+        let neg_zero = parse(b"-0").unwrap();
+        assert!(neg_zero.as_f64().unwrap().is_sign_negative());
+        assert_eq!(neg_zero.as_f64().unwrap(), 0.0);
+
+        let mut rows = br#"[{"k":1,"v":"x"},{"k":2,"v":"y"}]"#.to_vec();
+        rows.resize(128, b' ');
+        let repeated = parse(&rows).unwrap();
+        let arr = repeated.as_array().unwrap();
+        assert_eq!(
+            arr[0].as_object().unwrap().get("k").and_then(Json::as_f64),
+            Some(1.0)
+        );
+        assert_eq!(
+            arr[1].as_object().unwrap().get("v").and_then(Json::as_str),
+            Some("y")
+        );
+
+        let mut invalid = b"{\"bad\xff\":1}".to_vec();
+        let err = parse(&invalid).unwrap_err();
+        invalid.resize(128, b' ');
+        assert_eq!(parse(&invalid).unwrap_err(), err);
+        assert!(parse(b"01").is_err());
+        assert!(parse(b"-").is_err());
     }
 }

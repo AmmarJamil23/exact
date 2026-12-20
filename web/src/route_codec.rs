@@ -28,6 +28,7 @@ pub(crate) struct RouteSpec {
     pub name: String,
     pattern: String,
     parent: Option<u32>,
+    stack_parent: Option<u32>,
     tab: bool,
     notfound: bool,
     presentation: exact_plan::RoutePresentation,
@@ -103,6 +104,7 @@ impl CodecSpec {
             .iter()
             .map(|q| plan.str(q.name).to_owned())
             .collect();
+        let stack_parent = super::stack_parent(plan);
         let mut routes: Vec<_> = plan
             .routes
             .iter()
@@ -110,6 +112,7 @@ impl CodecSpec {
                 name: plan.str(r.name).to_owned(),
                 pattern: plan.str(r.pattern).to_owned(),
                 parent: r.parent.map(|p| p.0),
+                stack_parent: stack_parent(r),
                 tab: r.tab,
                 notfound: r.notfound,
                 presentation: r.presentation,
@@ -226,18 +229,17 @@ impl CodecSpec {
 }
 
 pub(crate) fn prelude_encodes(plan: &Plan) -> bool {
+    let mut routes = plan.routes.iter();
     !plan.query_params.is_empty()
         || plan.route_params.iter().any(|p| p.is_query)
         || !plan.redirects.is_empty()
         || crate::route_window::enabled(plan)
         || plan.routes.iter().filter(|r| !r.notfound && r.tab).count() >= 2
-        || plan.routes.iter().any(|route| {
-            route.notfound
-                || plan
-                    .str(route.pattern)
-                    .split('/')
-                    .any(|p| p.starts_with(':'))
-        })
+        || routes.any(|r| r.notfound || parameterized(plan.str(r.pattern)))
+}
+
+pub(super) fn parameterized(pattern: &str) -> bool {
+    pattern.split('/').any(|p| p.starts_with(':'))
 }
 
 pub(crate) fn split_parts(pattern: &str, notfound: bool) -> Vec<&str> {
@@ -383,8 +385,7 @@ if(cloned)nav=routeShape({{tabs,tab:nav.tab,next:nav.next}});\
 
 /// Emit the complete per-app compiled URL prelude directly from `plan`.
 pub(crate) fn emit_for_plan(plan: &Plan) -> String {
-    let spec = CodecSpec::from_plan(plan);
-    emit_codec(&spec)
+    emit_codec(&CodecSpec::from_plan(plan))
 }
 
 /// Compile a [`CodecSpec`] directly into a compact JavaScript route codec module.
@@ -450,7 +451,7 @@ fn emit(spec: &CodecSpec, opening: bool) -> String {
                 "parts": parts,
             });
             if !opening {
-                row["parent"] = json!(r.parent);
+                row["parent"] = json!(r.stack_parent);
             }
             if r.notfound {
                 row["notfound"] = json!(r.notfound);

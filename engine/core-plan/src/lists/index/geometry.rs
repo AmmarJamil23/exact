@@ -1,16 +1,14 @@
 #[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
-#[cfg(exact_core_no_std)]
 use alloc::collections::BTreeMap as HashMap;
 use alloc::rc::Rc;
+use alloc::{boxed::Box, vec, vec::Vec};
 use core::ops::Range;
 #[cfg(not(exact_core_no_std))]
 use std::collections::HashMap;
 
 #[cfg(test)]
 pub(crate) mod work {
-    include!("work.rs");
+    include!("work_tests.rs");
 }
 #[cfg(test)]
 use work::{Entries, Positions};
@@ -49,7 +47,8 @@ pub struct MeasurementToken {
 struct RowHeight {
     height: f64,
     generation: u64,
-    measured_epoch: Option<u64>,
+    /// Layout epochs start at one. Zero marks an unmeasured row.
+    measured_epoch: u64,
 }
 
 impl RowHeight {
@@ -58,7 +57,7 @@ impl RowHeight {
         Ok(Self {
             height,
             generation: *generation,
-            measured_epoch: None,
+            measured_epoch: 0,
         })
     }
 }
@@ -170,7 +169,7 @@ impl SizeIndex {
         let estimate = valid_height(estimated_height)?;
         Ok(Self {
             members: Membership::new(Vec::new(), Default::default()),
-            tree: SumTree::new(&[])?,
+            tree: SumTree::new(&[], 0)?,
             estimate,
             epoch: 1,
             next_generation: 0,
@@ -210,22 +209,23 @@ impl SizeIndex {
                     .find(|&i| self.key(i).is_some_and(|key| positions.contains_key(key)))
             });
         }
+        let had_rows = self.len() > 0;
         let mut rows = Vec::with_capacity(keys.len());
         let mut generation = self.next_generation;
         #[cfg(test)]
         work::count(keys.len());
         for key in keys {
-            let size = match self.position(&key) {
+            let size = match had_rows.then(|| self.position(&key)).flatten() {
                 Some(i) => self.members.get(i).unwrap().size,
                 None => RowHeight::estimated(self.estimate, &mut generation)?,
             };
             rows.push(Row { key, size });
         }
-        let tree = SumTree::new(&rows)?;
+        let tree = SumTree::new(&rows, self.tree.epoch_base)?;
         let members = Membership::new(rows, positions.into());
         let old = core::mem::replace(&mut self.members, members);
         let old_tree = core::mem::replace(&mut self.tree, tree);
-        if let Some(journal) = &mut self.journal {
+        if let Some(journal) = active_journal(&mut self.journal) {
             journal
                 .undo
                 .push(Undo::Membership(Box::new((old, old_tree))));
@@ -258,7 +258,7 @@ impl SizeIndex {
     fn insert(&mut self, row: Row, front: bool) -> Result<(), IndexError> {
         let len = self.len();
         self.tree
-            .push(row.size, front, self.journal.as_deref_mut())?;
+            .push(row.size, front, active_journal(&mut self.journal))?;
         let m = &mut self.members;
         if front {
             m.origin = m.origin.wrapping_sub(1);
@@ -269,7 +269,7 @@ impl SizeIndex {
                 .insert(row.key.clone(), m.origin.wrapping_add(len));
             m.suffix.push(row);
         }
-        if let Some(journal) = &mut self.journal {
+        if let Some(journal) = active_journal(&mut self.journal) {
             journal.undo.push(Undo::Push(front));
         }
         Ok(())
@@ -287,27 +287,9 @@ impl SizeIndex {
         }
         m.positions.remove(&row.key);
         self.tree.pop(front);
-        if let Some(journal) = &mut self.journal {
+        if let Some(journal) = active_journal(&mut self.journal) {
             journal.undo.push(Undo::Pop(front, row));
         }
-    }
-
-    /// Everything a membership change decides, for comparing two paths.
-    #[cfg(test)]
-    pub(crate) fn fingerprint(&self) -> String {
-        let rows: Vec<_> = (0..self.len())
-            .map(|i| self.members.get(i).unwrap())
-            .collect();
-        let positions: std::collections::BTreeMap<_, _> = self
-            .members
-            .positions
-            .iter()
-            .map(|(k, &v)| (k, v.wrapping_sub(self.members.origin)))
-            .collect();
-        format!(
-            "{rows:?} {positions:?} {} {} {:?} {:?}",
-            self.next_generation, self.epoch, self.tree.sums, self.tree.measured
-        )
     }
 
     /// Number of logical rows, including unmounted rows.
@@ -374,13 +356,6 @@ impl SizeIndex {
         })
     }
 
-    #[cfg(test)]
-    pub fn is_measured_at(&self, index: usize) -> bool {
-        self.members
-            .get(index)
-            .is_some_and(|row| row.size.measured_epoch == Some(self.epoch))
-    }
-
     /// Current measurements for a nonempty geometric band, in O(log N).
     pub fn range_measured(&self, range: Range<usize>) -> bool {
         !range.is_empty() && self.tree.min_epoch(range) >= self.epoch
@@ -390,6 +365,10 @@ impl SizeIndex {
     /// or height reset: existing heights remain estimates until measured again.
     pub fn invalidate_all(&mut self) -> Result<(), IndexError> {
         self.epoch = next_generation(self.epoch)?;
+        if self.epoch - self.tree.epoch_base >= u64::from(u32::MAX) {
+            self.tree
+                .rebase(self.epoch - 1, active_journal(&mut self.journal));
+        }
         Ok(())
     }
 
@@ -401,7 +380,7 @@ impl SizeIndex {
         self.note_row(i);
         let row = self.members.size_mut(i);
         row.generation = generation;
-        row.measured_epoch = None;
+        row.measured_epoch = 0;
         self.tree.set_epoch(i, 0);
         Ok(MeasurementToken {
             epoch: self.epoch,
@@ -422,7 +401,7 @@ impl SizeIndex {
         }
         let previous = self.members.get(i).unwrap().size;
         let same = previous.height.to_bits() == height.to_bits();
-        if same && previous.measured_epoch == Some(self.epoch) {
+        if same && previous.measured_epoch == self.epoch {
             return Ok(true);
         }
         self.note_row(i);
@@ -432,19 +411,9 @@ impl SizeIndex {
         let epoch = self.epoch;
         let row = self.members.size_mut(i);
         row.height = height;
-        row.measured_epoch = Some(epoch);
+        row.measured_epoch = epoch;
         self.tree.set_epoch(i, epoch);
         Ok(true)
-    }
-
-    #[cfg(test)]
-    pub fn window(
-        &self,
-        offset: f64,
-        viewport: f64,
-        pins: [Option<&str>; 2],
-    ) -> Result<Window, IndexError> {
-        self.window_led(offset, viewport, [viewport, viewport], pins)
     }
 
     /// Clamp overscroll and extend the viewport by the requested lead on each side.
@@ -462,20 +431,23 @@ impl SizeIndex {
             (offset - lead[0]).max(0.0),
             (end + lead[1]).min(self.total_height()),
         );
-        let mut segments = self.tree.positive_ranges(&overscan);
+        let extra = pins.into_iter().flatten().count();
+        let mut segments = self.tree.positive_ranges(&overscan, extra);
         for key in pins.into_iter().flatten() {
             if let Some(i) = self.position(key) {
                 segments.push(i..i + 1);
             }
         }
-        segments.sort_unstable_by_key(|range| range.start);
-        segments.dedup_by(|next, last| {
-            if next.start > last.end {
-                return false;
-            }
-            last.end = last.end.max(next.end);
-            true
-        });
+        if segments.len() > 1 {
+            segments.sort_unstable_by_key(|range| range.start);
+            segments.dedup_by(|next, last| {
+                if next.start > last.end {
+                    return false;
+                }
+                last.end = last.end.max(next.end);
+                true
+            });
+        }
         Ok(Window { overscan, segments })
     }
 
@@ -604,9 +576,9 @@ fn valid_geometry(value: f64) -> Result<(), IndexError> {
 }
 
 /// A turn's changes to an index, oldest first, after its scalars as armed.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Journal {
-    scalars: (u64, u64, [f64; 2]),
+    scalars: Option<(u64, u64, [f64; 2])>,
     undo: Vec<Undo>,
 }
 
@@ -619,67 +591,61 @@ enum Undo {
     Membership(Box<(Membership, SumTree)>),
 }
 
+fn active_journal(journal: &mut Option<Box<Journal>>) -> Option<&mut Journal> {
+    journal.as_deref_mut().filter(|j| j.scalars.is_some())
+}
+
 impl SizeIndex {
     /// Record changes from the first call until the turn commits or rolls back.
     pub fn arm(&mut self) {
-        if self.journal.is_none() {
-            self.journal = Some(Box::new(Journal {
-                scalars: (self.epoch, self.next_generation, self.padding),
-                undo: Vec::new(),
-            }));
-        }
+        let journal = self.journal.get_or_insert_with(Default::default);
+        journal
+            .scalars
+            .get_or_insert((self.epoch, self.next_generation, self.padding));
     }
 
     /// The turn stood: nothing more is recorded.
     pub fn disarm(&mut self) {
-        self.journal = None;
+        if let Some(journal) = &mut self.journal {
+            journal.scalars = None;
+            journal.undo.clear();
+            journal.undo.shrink_to(64);
+        }
     }
 
     /// The turn was refused: the index as it was armed.
     pub fn rollback(&mut self) {
-        let Some(journal) = self.journal.take() else {
+        let Some(mut journal) = self.journal.take() else {
             return;
         };
-        for undo in journal.undo.into_iter().rev() {
-            match undo {
-                Undo::Row(i, row) => {
-                    self.tree
-                        .set(i, row.height)
-                        .expect("a recorded height fits");
-                    self.tree.set_epoch(i, row.measured_epoch.unwrap_or(0));
-                    *self.members.size_mut(i) = row;
+        if let Some(scalars) = journal.scalars.take() {
+            for undo in journal.undo.drain(..).rev() {
+                match undo {
+                    Undo::Row(i, row) => {
+                        self.tree
+                            .set(i, row.height)
+                            .expect("a recorded height fits");
+                        self.tree.set_epoch(i, row.measured_epoch);
+                        *self.members.size_mut(i) = row;
+                    }
+                    Undo::Push(front) => self.pop(front),
+                    Undo::Pop(front, row) => self.insert(row, front).expect("restored row fits"),
+                    Undo::Tree(tree) => self.tree = *tree,
+                    Undo::Membership(old) => (self.members, self.tree) = *old,
                 }
-                Undo::Push(front) => self.pop(front),
-                Undo::Pop(front, row) => self.insert(row, front).expect("restored row fits"),
-                Undo::Tree(tree) => self.tree = *tree,
-                Undo::Membership(old) => (self.members, self.tree) = *old,
             }
+            (self.epoch, self.next_generation, self.padding) = scalars;
         }
-        (self.epoch, self.next_generation, self.padding) = journal.scalars;
+        journal.undo.shrink_to(64);
+        self.journal = Some(journal);
     }
 
     fn note_row(&mut self, i: usize) {
-        let row = self.members.get(i).unwrap().size;
-        if let Some(journal) = &mut self.journal {
+        if let Some(journal) = active_journal(&mut self.journal) {
+            let row = self.members.get(i).unwrap().size;
             journal.undo.push(Undo::Row(i, row));
         }
     }
 }
 
 include!("sum_tree.rs");
-
-#[test]
-fn growing_either_end_keeps_the_membership_in_place() {
-    let mut index = SizeIndex::new(44.).unwrap();
-    let key = Rc::from("old");
-    index.replace_keys(vec![Rc::clone(&key)], None).unwrap();
-    let before = index.fingerprint();
-    let owners = Rc::strong_count(&key);
-    for push in [SizeIndex::push_back, SizeIndex::push_front] {
-        index.arm();
-        push(&mut index, Rc::from("new")).unwrap();
-        assert_eq!(Rc::strong_count(&key), owners);
-        index.rollback();
-        assert_eq!(index.fingerprint(), before);
-    }
-}

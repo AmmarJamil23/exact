@@ -1,9 +1,7 @@
 //! Layout supplied by a view's semantic tag. The descriptor carries the kernel's
 //! fixed defaults as implied rules, below the plan's style bindings.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::vocab::{NodeType, PropId, StyleId};
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use exact_core::style_ir::{
     StyleIr, StyleOperand, StylePropId as P, StyleRule, StyleSite, StyleValue as V,
 };
@@ -192,31 +190,28 @@ pub(super) fn mount(
     turn.set_layout_style(node, StyleSite::new(StyleIr::compile(&rules)?))
 }
 
+pub(super) fn implied(rules: &mut Vec<StyleRule>, property: P, value: V) {
+    rules.push(StyleRule {
+        order: rules.len() as u32,
+        property,
+        operand: StyleOperand::Implied(value),
+        ..StyleRule::initial_content_box()
+    });
+}
+
 pub(super) fn defaults<const REGIONAL: bool>(p: &Plan, n: &NodesRow, rules: &mut Vec<StyleRule>) {
     if n.node_type != NodeType::View as u8 {
         return;
     }
-    let Some(b) = tags(p, n).last() else {
-        return;
-    };
-    let mut implied = |property, value| {
-        rules.push(StyleRule {
-            selector: Default::default(),
-            specificity: 0,
-            order: rules.len() as u32,
-            property,
-            operand: StyleOperand::Implied(value),
-        })
-    };
-    match literal(p, &b) {
+    match tags(p, n).last().and_then(|b| literal(p, &b)) {
         Some("dl") => {
             for side in [P::MARGIN_TOP, P::MARGIN_BOTTOM] {
-                implied(side, V::Em(1f32.to_bits()));
+                implied(rules, side, V::Em(1f32.to_bits()));
             }
         }
         Some("dd") => {
             if let Some(side) = inline_start::<REGIONAL>(p, n) {
-                implied(side, V::Length(40 * 64));
+                implied(rules, side, V::Length(40 * 64));
             }
         }
         _ => {}
@@ -225,7 +220,7 @@ pub(super) fn defaults<const REGIONAL: bool>(p: &Plan, n: &NodesRow, rules: &mut
 
 /// Only a lone heading at the top of a sheet gets the platform layout. A
 /// branch or component beside the heading can introduce another child later.
-pub(crate) fn sheet_headers(p: &Plan) -> alloc::collections::BTreeSet<u32> {
+pub(crate) fn sheet_headers(p: &Plan) -> Vec<u32> {
     use crate::sites::literal_prop;
     let word = |node: &NodesRow, prop| literal_prop(p, node, prop).map(|id| p.str(id));
     let plain = |node: &NodesRow| {
@@ -236,13 +231,10 @@ pub(crate) fn sheet_headers(p: &Plan) -> alloc::collections::BTreeSet<u32> {
                     || b.kind == BindingKind::Prop && b.id == PropId::FontShorthand as u16)
         })
     };
-    let mut headers = alloc::collections::BTreeSet::new();
+    let mut headers = Vec::new();
     for title in p.nodes.iter() {
         let Some(id) = title.parent else { continue };
-        if title.order != 0
-            || title.node_type != NodeType::Text as u8
-            || word(&title, PropId::AccessibilityRole) != Some("heading")
-        {
+        if title.order != 0 || title.node_type != NodeType::Text as u8 {
             continue;
         }
         let header = p.node(id);
@@ -250,27 +242,32 @@ pub(crate) fn sheet_headers(p: &Plan) -> alloc::collections::BTreeSet<u32> {
             continue;
         };
         if header.order != 0
+            || word(&title, PropId::AccessibilityRole) != Some("heading")
             || word(&header, PropId::SemanticTag) != Some("header")
             || !plain(&header)
             || !plain(&title)
+            || !crate::native_tables::sheet_dialog(p, &p.node(parent))
         {
             continue;
         }
-        if crate::native_tables::sheet_dialog(p, &p.node(parent)) {
-            headers.insert(id.0);
-        }
+        headers.push(id.0);
     }
     if !headers.is_empty() {
+        headers.sort_unstable();
+        headers.dedup();
         for parent in p
             .nodes
             .iter()
             .filter(|n| n.order != 0)
             .filter_map(|n| n.parent)
-            .chain(p.regions.iter().filter_map(|r| r.parent))
-            .chain(p.component_uses.iter().filter_map(|u| u.parent))
-            .chain(p.component_slots.iter().filter_map(|s| s.parent))
+            .chain(crate::sites::mount_parents(p))
         {
-            headers.remove(&parent.0);
+            if let Ok(at) = headers.binary_search(&parent.0) {
+                headers.remove(at);
+                if headers.is_empty() {
+                    break;
+                }
+            }
         }
     }
     headers
@@ -281,7 +278,7 @@ pub(crate) type PrepareHeaders = fn(&Plan) -> Option<Box<SheetHeaders>>;
 
 pub(crate) fn prepare_headers(p: &Plan) -> Option<Box<SheetHeaders>> {
     use exact_core::style_ir::{Align, Display};
-    let declarations = sheet_headers(p);
+    let declarations = sheet_headers(p).into_boxed_slice();
     if declarations.is_empty() {
         return None;
     }
@@ -309,6 +306,9 @@ pub(crate) fn prepare_headers(p: &Plan) -> Option<Box<SheetHeaders>> {
     });
     let style = StyleSite::new(StyleIr::compile(&rules).expect("sheet header defaults"));
     Some(Box::new(move |id| {
-        declarations.contains(&id).then(|| style.clone())
+        declarations
+            .binary_search(&id)
+            .is_ok()
+            .then(|| style.clone())
     }))
 }

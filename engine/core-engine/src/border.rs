@@ -1,9 +1,9 @@
 //! A painted side is the width and colours the core's published row resolved, unless the
 //! side has a selected colour pair; the background, corners and the roles a scene row
 //! cannot carry as colours are the selected paint's.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::string::String;
+#[cfg(feature = "development")]
+use alloc::{borrow::ToOwned, vec::Vec};
 use exact_core::style_ir::{BorderPaint, ComputedStyle};
 use exact_core_plan::paint::PaintInputs;
 use exact_scene::KernelBorderStyle;
@@ -124,6 +124,11 @@ pub(super) fn paint<const BORDERS: bool>(
     }
     let mut colours = [[0; 2]; 4];
     let mut patterns = [0; 4];
+    // A pair that stands for the accent keeps that fact where the pair itself is painted.
+    #[cfg(all(exact_native, not(any(exact_host_appkit, target_os = "android"))))]
+    let selected = paint.map_or(0, |p| u32::from(p.accent));
+    #[cfg(all(exact_native, not(any(exact_host_appkit, target_os = "android"))))]
+    let mut accent = selected & 1;
     #[cfg(not(any(target_os = "ios", exact_no_scene_colours)))]
     let mut inset = 0;
     for (i, out) in colours.iter_mut().enumerate() {
@@ -156,6 +161,10 @@ pub(super) fn paint<const BORDERS: bool>(
             [0; 2]
         } else {
             if let Some(pair) = color {
+                #[cfg(all(exact_native, not(any(exact_host_appkit, target_os = "android"))))]
+                {
+                    accent |= selected & (2 << i);
+                }
                 pair
             } else {
                 #[cfg(any(target_os = "ios", exact_no_scene_colours))]
@@ -196,6 +205,8 @@ pub(super) fn paint<const BORDERS: bool>(
     let [[tl, td], [rl, rd], [bl, bd], [ll, ld]] = colours;
     let [[tlx, tly], [trx, try_], [brx, bry], [blx, bly]] = corners;
     let styles = u32::from_le_bytes(patterns);
+    #[cfg(all(exact_native, not(any(exact_host_appkit, target_os = "android"))))]
+    let styles = styles | (accent << exact_scene::BorderPattern::ACCENT_SHIFT);
     if styles != 0 {
         super::publication::side(sides, exact_scene::BorderPattern::new(node, styles));
     }
@@ -379,7 +390,7 @@ pub(super) fn image_tint(
         row.tint = ColourRole::of(role.into()).ok_or("unknown raster tint role")?;
     }
     #[cfg(any(target_os = "ios", exact_no_scene_colours))]
-    return Err(format!("raster tint requires colour role {role}"));
+    return Err(alloc::format!("raster tint requires colour role {role}"));
     #[cfg(not(any(target_os = "ios", exact_no_scene_colours)))]
     Ok([0; 2])
 }

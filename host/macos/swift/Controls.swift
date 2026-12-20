@@ -25,10 +25,11 @@ class SceneBoxView: SceneLayerNode {
   private var borderLayers: [CALayer] = []
   private(set) var fillLayer: CALayer? {
     willSet {
-      if let fillLayer, fillLayer !== newValue {
-        backgroundTransition.detach()
-        fillLayer.removeFromSuperlayer()
-      }
+      guard newValue !== fillLayer else { return }
+      if fillLayer != nil { backgroundTransition.detach() }
+      fillLayer?.removeFromSuperlayer()
+      // A fill layer is a sibling of the children and needs the same depth as NativeGradient.
+      newValue?.zPosition = -CGFloat(1 << 34)
     }
   }
   private typealias BoxPaint = (
@@ -195,7 +196,7 @@ class SceneBoxView: SceneLayerNode {
       MacBoxBorder.clear(&borderLayers)
       let clampedR = min(border.maxRadius, min(bounds.width, bounds.height) * 0.5)
       let bColor = t > 0 ? packedCGColor(border.colors[0]) : nil
-      if clampedR > 0 && !clips {
+      if clampedR > 0 && !clips && (bgColor != nil || bColor != nil || hasLayerExtras) {
         MacBoxBorder.paintUniform(layer)
         MacBoxBorder.paintUniform(
           plainFill(in: layer, scale: scale), bg: bgColor, radius: clampedR, width: t,
@@ -405,18 +406,12 @@ final class MacButtonBezels {
 
 /// AppKit owns caption layout and highlighting. The enclosing control stays
 /// the only hit target, responder and accessibility element.
-final class MacButtonFace: NSView {
+final class MacButtonFace: SceneBitmapView {
   let cell = NSButtonCell(textCell: "")
   var reported: (UInt32, UInt32, String, NSSize)?
   var selectedBezel = false
   var titleInk: ExactSceneTextColour?
-  private var cached: (size: CGSize, scale: CGFloat, appearance: NSAppearance)?
-
-  override var wantsUpdateLayer: Bool { true }
-  func invalidateCell() {
-    cached = nil
-    needsDisplay = true
-  }
+  override var isFlipped: Bool { false }
 
   // The push bezel has a fixed height even when the button has ample space.
   // Use the cell's own metrics so a later smaller caption can restore it.
@@ -434,30 +429,13 @@ final class MacButtonFace: NSView {
     }
   }
 
-  override func viewDidChangeEffectiveAppearance() {
-    super.viewDidChangeEffectiveAppearance()
-    needsDisplay = true
-  }
-
-  override func viewDidChangeBackingProperties() {
-    super.viewDidChangeBackingProperties()
-    needsDisplay = true
-  }
-
   override func updateLayer() {
-    guard let layer else { return }
     let appearance = macViewAppearance(self)
-    let scale = macRasterScale(
-      self, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
-    let key = (bounds.size, scale, appearance)
-    if let cached, cached == key, layer.contents != nil { return }
-    layer.contentsScale = scale
-    layer.contents = macDrawBitmap(bounds.size, scale) { _ in
-      appearance.performAsCurrentDrawingAppearance {
-        self.cell.draw(withFrame: self.bounds, in: self)
+    paintBitmap(appearance, space: macDeviceRGB) { scale, space in
+      macDrawBitmap(bounds.size, scale, space) { _ in
+        appearance.performAsCurrentDrawingAppearance { self.draw(self.bounds) }
       }
     }
-    cached = key
   }
 
   override func draw(_ dirtyRect: NSRect) { cell.draw(withFrame: bounds, in: self) }
@@ -514,9 +492,6 @@ class SceneControlView: MacChoiceBox {
     }
     let view = face ?? MacButtonFace(frame: bounds)
     if face == nil {
-      view.wantsLayer = true
-      view.layerContentsRedrawPolicy = .onSetNeedsDisplay
-      view.translatesAutoresizingMaskIntoConstraints = false
       addSubview(view)
       face = view
     }
@@ -547,7 +522,7 @@ class SceneControlView: MacChoiceBox {
         }
       }
     }
-    view.invalidateCell()
+    view.invalidateDisplay()
     return view
   }
 
@@ -571,7 +546,7 @@ class SceneControlView: MacChoiceBox {
     guard let face else { return }
     if face.cell.isHighlighted != pressed {
       face.cell.isHighlighted = pressed
-      face.invalidateCell()
+      face.invalidateDisplay()
     }
     if face.selectedBezel, !hasAuthoredPaint, let layer {
       invalidateLayer()

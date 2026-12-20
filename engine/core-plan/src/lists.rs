@@ -1,7 +1,5 @@
 //! List constructs selected by the product mask.
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
+use alloc::{format, string::String, vec, vec::Vec};
 pub(crate) mod cells;
 use super::support::{Lower, LIST_SUPPORT};
 

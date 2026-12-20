@@ -2,9 +2,6 @@ use super::*;
 #[cfg(all(feature = "app-modules", not(exact_core_no_std)))]
 mod subscriptions;
 use crate::input::WindowCommit;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
 use exact_core::door::DoorVerdict;
 use exact_core::CoreVerdict;
 use exact_core_plan::{host_facts::HostFacts, ActionError, Due, TicketState, WorkCapability};
@@ -249,6 +246,38 @@ where
         })
     }
 
+    /// Publish a change to the place, host resources or live time elements in one turn.
+    pub fn update_host_facts(&mut self, update: impl FnOnce(&mut HostFacts)) -> Verdict {
+        match self.try_update_host_facts(|facts| {
+            update(facts);
+            Ok(())
+        }) {
+            Ok(()) => Verdict::Accepted,
+            Err(_) => Verdict::CommitRefused,
+        }
+    }
+
+    /// Update locale, time zone, and launch seed for `t` and `exactTime`.
+    pub fn set_place(
+        &mut self,
+        locale: &str,
+        format_locale: &str,
+        time_zone: &str,
+        seed: f64,
+    ) -> Verdict {
+        let whole_seed = exact_core_plan::vocab::f64_fract_is_zero(seed);
+        if !(seed.is_finite() && seed >= 0.0 && whole_seed) {
+            return Verdict::AppRefused;
+        }
+        self.update_host_facts(|facts| {
+            facts.locale = locale.into();
+            facts.format_locale = format_locale.into();
+            facts.resolved_locale = locale.into();
+            facts.time_zone = time_zone.into();
+            facts.seed = seed;
+        })
+    }
+
     fn try_update_host_facts(
         &mut self,
         update: impl FnOnce(&mut HostFacts) -> Result<(), &'static str>,
@@ -288,15 +317,11 @@ where
         if !DATA {
             return Verdict::Accepted;
         }
-        match self.try_update_host_facts(|facts| {
+        self.update_host_facts(|facts| {
             facts.delivery.check_status = status;
             facts.delivery.seq = seq;
             facts.delivery.staged = staged;
-            Ok(())
-        }) {
-            Ok(()) => Verdict::Accepted,
-            Err(_) => Verdict::CommitRefused,
-        }
+        })
     }
 
     /// Deliver each committed clipboard argument in action order.
@@ -503,11 +528,7 @@ where
                     refresh_frames = false;
                     engine.sync_geometry_frames();
                 }
-                #[cfg(all(
-                    feature = "development",
-                    not(exact_core_no_std),
-                    not(exact_core_product)
-                ))]
+                #[cfg(exact_engine_development)]
                 let details = engine.dev_snapshot_slots().map(|old| {
                     let handler = engine
                         .due_action(due)
@@ -559,11 +580,7 @@ where
                     *through = at;
                     halted = true;
                 }
-                #[cfg(all(
-                    feature = "development",
-                    not(exact_core_no_std),
-                    not(exact_core_product)
-                ))]
+                #[cfg(exact_engine_development)]
                 if let Some((old, handler)) = details {
                     engine.describe_last_turn(None, handler, old, false);
                     refresh_frames = engine.authored_test();
@@ -788,7 +805,7 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         {
             let verdict =
                 self.record_with_arrival(Cause::Deliver(ticket), verdict, writes, arrival);
-            #[cfg(all(feature = "development", not(exact_core_product)))]
+            #[cfg(exact_engine_development)]
             if let Some(old_slots) = old_slots {
                 self.describe_last_turn(None, None, old_slots, false);
             }
@@ -826,14 +843,14 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
             }
             session.set_change_key(arrival.map(|a| a.ms()));
         }
-        #[cfg(all(feature = "development", not(exact_core_product)))]
+        #[cfg(exact_engine_development)]
         let old_slots = self.dev_snapshot_slots();
         let (verdict, writes) = self.land_reply(cap, reply, target);
         if let Some(session) = self.session.as_mut() {
             session.set_change_key(None);
         }
         let verdict = self.record_with_arrival(Cause::Deliver(ticket), verdict, writes, arrival);
-        #[cfg(all(feature = "development", not(exact_core_product)))]
+        #[cfg(exact_engine_development)]
         if let Some(old_slots) = old_slots {
             self.describe_last_turn(None, None, old_slots, false);
         }
@@ -1271,19 +1288,6 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         Verdict::Accepted
     }
 
-    /// Transactionally update host-owned facts (`exactTime`, `exactDelivery`,
-    /// `exactActivities`, `exactSurface`, and `<time datetime=...>` context) and
-    /// re-settle any observing resources or live time elements.
-    pub fn update_host_facts(&mut self, update: impl FnOnce(&mut HostFacts)) -> Verdict {
-        match self.try_update_host_facts(|facts| {
-            update(facts);
-            Ok(())
-        }) {
-            Ok(()) => Verdict::Accepted,
-            Err(_) => Verdict::CommitRefused,
-        }
-    }
-
     /// Update or clear one `exactSurface(name)` JSON record.
     ///
     /// Security invariants (LLP 1183.011 / LLP 1230 D8):
@@ -1329,27 +1333,6 @@ impl<const EDITS: bool, const ROUTES: bool, const SELECT: u32>
         self.update_host_facts(|facts| {
             facts.epoch_at_zero = epoch_at_zero;
             facts.utc_offset = utc_offset;
-        })
-    }
-
-    /// Update locale, time zone, and launch seed (`exactTime`).
-    pub fn set_place(
-        &mut self,
-        locale: &str,
-        format_locale: &str,
-        time_zone: &str,
-        seed: f64,
-    ) -> Verdict {
-        let whole_seed = exact_core_plan::vocab::f64_fract_is_zero(seed);
-        if !(seed.is_finite() && seed >= 0.0 && whole_seed) {
-            return Verdict::AppRefused;
-        }
-        self.update_host_facts(|facts| {
-            facts.locale = locale.into();
-            facts.format_locale = format_locale.into();
-            facts.resolved_locale = locale.into();
-            facts.time_zone = time_zone.into();
-            facts.seed = seed;
         })
     }
 

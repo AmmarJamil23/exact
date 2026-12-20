@@ -105,6 +105,49 @@ fn hello_passes_with_its_receipt() {
     assert_eq!(listed(&hello.0), before);
 }
 
+#[test]
+fn verify_walks_past_clipboard_url_and_video_controls() {
+    let app = Copy::of("tests/apps/unnamed", "video-controls");
+    std::fs::write(
+        app.0.join("app.json"),
+        r#"{"app":{"id":"org.example.clip","name":"Clip"},"grants":["clipboard.write"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.0.join("app.contract"),
+        r#"component Clip:
+  state ready = true
+  action visit:
+    copyText("Clip")
+    openURL("https://example.org/clip")
+    ready = false
+  view:
+    column:
+      video src="https://example.org/clip.mp4" controls=ready width=240 height=120
+      if ready:
+        button "Visit" press=visit testId="visit"
+      else:
+        text "Done" testId="status"
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app.0.join("app.test.contract"),
+        r#"test "visit the clip":
+  tap "visit"
+  expect text "status" == "Done"
+"#,
+    )
+    .unwrap();
+    let receipt = run(&app.0, &["verify"]);
+    let walked = fact(&receipt, "no-runtime-error");
+    assert_eq!(walked["verdict"], "held", "{walked}");
+    assert_eq!(walked["evidence"]["walk"]["states"], 2, "{walked}");
+    assert_eq!(receipt["result"]["properties"][0]["verdict"], "held", "{receipt}");
+    let preview = run(&app.0, &["check", "--strict"]);
+    assert_eq!(preview["exit_code"], 0, "{preview}");
+}
+
 /// The routed fixture's press that pushes a URL the location table refuses is a refused turn:
 /// its receipt says no input panicked, and the session the walk ran in stands where it was.
 #[test]
@@ -667,7 +710,8 @@ fn termination_names_each_input_even_when_the_runtime_meter_trips() {
     let within_receipt = run(&within.0, &["verify", "--depth", "1"]);
     let over_receipt = run(&over.0, &["verify", "--depth", "1"]);
     let witness = fact(&over_receipt, "no-runtime-error")["detail"].as_str().unwrap();
-    assert!(witness.contains("IterationLimit"), "{witness}");
+    assert!(witness.contains("IterationLimit { pc: "), "{witness}");
+    assert!(witness.contains("65,536 list steps"), "{witness}");
     assert!(!fact(&within_receipt, "no-runtime-error")["detail"]
         .as_str()
         .unwrap()

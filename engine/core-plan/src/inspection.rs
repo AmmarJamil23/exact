@@ -22,9 +22,13 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     #[cfg(exact_native)]
     let native_tables = links.native.map_or(0, |unit| unit.mask());
     let host = target.presenter();
+    let preview = links.preview(host);
     let controls = || SELECT & links.property_mask & CONTROLS != 0;
     let (styles, clips) = (links.styles, links.clips);
     let uikit = native_tables::uikit_scene(host, links.style_column);
+    let apple = uikit || host == AdmissionHost::AppKit;
+    let commands = SELECT & HOST_COMMANDS != 0;
+    let one_way_url = commands && url_opener(host, apple, preview);
     let mut a = Admission::default();
     if links.property_mask & TEXT_ROOT != 0 && !plain_text_root(p) {
         a.count_str("layout.text-root", 1, false);
@@ -36,7 +40,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         record("resources.unlinked", 1);
     }
     let mutation_slots: BTreeSet<_> = if DATA {
-        resources::inspect::<SELECT>(p, &links, &mut site, &mut record);
+        resources::inspect::<SELECT>(p, &links, host, &mut site, &mut record);
         p.mutations.iter().map(|m| m.slot).collect()
     } else {
         Default::default()
@@ -75,7 +79,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let writer = links.property_mask & CLIPBOARD_WRITER != 0;
     let mut required = None;
     let mut admits_clipboard = |site| {
-        host.supports_clipboard()
+        (preview || host.supports_clipboard())
             && links
                 .clipboard
                 .is_some_and(|check| check(p, site, writer, &mut required))
@@ -133,22 +137,17 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             }
             if i.op == Opcode::Command {
                 let name = p.str(StrId(i.args[0] as u32));
-                // Named actions without a native host entry point contribute no host commands.
                 let copy = i.args[1] == 1 && admits_clipboard(ClipboardSite::Command(name));
-                let dormant_copy = copy && !writer;
-                let name = if copy && writer { "copyText" } else { name };
-                if !dormant_copy && (!controls() || name == support::ROOT_FONT_COMMAND) {
-                    // The native openers cannot yet send `opened`
-                    // or `failed` back to a named element.
-                    if SELECT & HOST_COMMANDS != 0
-                        && name == "openURL"
-                        && i.args[1] == 2
-                        && (host == AdmissionHost::AppKit || uikit || android_opener(host))
-                    {
-                        record("command.openURL.reply", count);
-                    } else {
-                        record(&format!("command.{name}"), count);
+                match (name, i.args[1]) {
+                    // An unreachable write needs no host command.
+                    _ if copy && (!writer || controls()) => {}
+                    _ if copy => record("command.copyText", count),
+                    _ if controls() && name != support::ROOT_FONT_COMMAND => {}
+                    ("openURL", 2) if one_way_url => record("command.openURL.reply", count),
+                    ("setSelectionRange", 4) if commands && uikit => {
+                        record("command.setSelectionRange.direction", count)
                     }
+                    _ => record(&format!("command.{name}"), count),
                 }
             }
             if DATA
@@ -353,7 +352,6 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         inputs: None,
     };
     let grid_guard = styles.and_then(|unit| unit.grid?.guard_in_scope);
-    let apple = uikit || host == AdmissionHost::AppKit;
     #[cfg(not(exact_core_no_std))]
     let rotations = styles.and_then(|unit| unit.paint?.rotation);
     let binding_gap = |paint: bool, closed: bool| {
@@ -789,15 +787,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             children[parent.0 as usize] += 1;
         }
     }
-    // Region arms, component bodies and slot fills mount children outside the direct node table.
-    let mount_parents = core::cell::LazyCell::new(|| {
-        p.regions
-            .iter()
-            .filter_map(|r| r.parent)
-            .chain(p.component_uses.iter().filter_map(|u| u.parent))
-            .chain(p.component_slots.iter().filter_map(|s| s.parent))
-            .collect::<BTreeSet<_>>()
-    });
+    let mount_parents =
+        core::cell::LazyCell::new(|| crate::sites::mount_parents(p).collect::<BTreeSet<_>>());
     let fixed_children =
         |i: usize, count| children[i] == count && !mount_parents.contains(&NodesId(i as u32));
     let is_leaf = |i| fixed_children(i, 0);
@@ -820,6 +811,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let has_refreshing = has_prop(PropId::Refreshing);
     let has_submit = lookup("handlers.event.submit").is_some();
     let has_error = lookup("handlers.event.error").is_some();
+    #[cfg(feature = "desktop-audio")]
+    let audio = host == AdmissionHost::Portable && links.native.is_some_and(|t| t.desktop_audio);
     let has_drag_start = lookup("handlers.event.scrolldragstart").is_some();
     let has_refresh = lookup("handlers.event.refresh").is_some();
     #[cfg(not(exact_core_no_std))]
@@ -922,14 +915,21 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         node_counts[n.node_type as usize] += 1;
         arm_nodes += usize::from(n.arm.is_some());
         surface_nodes += usize::from(n.surface.is_some());
-        if name == Some("Video") {
+        #[cfg(feature = "desktop-audio")]
+        let listening = audio && name == Some("Video") && native_tables::desktop_audio(p, &n);
+        #[cfg(not(feature = "desktop-audio"))]
+        let listening = false;
+        if name == Some("Video") && !listening {
             use AdmissionHost::{AndroidCanvas, AppKit, UIKit};
-            if native_tables::is_audio(p, &n)
-                && (host != UIKit || !native_tables::foreground_audio(p, &n))
-            {
+            let sound = native_tables::is_audio(p, &n);
+            #[cfg(feature = "desktop-audio")]
+            if audio && !sound {
+                a.count_str("node.UnsupportedVideo", 1, true);
+            }
+            if sound && (host != UIKit || !native_tables::foreground_audio(p, &n)) {
                 a.count_str("node.Audio", 1, true);
             }
-            if !matches!(host, UIKit | AppKit | AndroidCanvas) {
+            if !preview && !matches!(host, UIKit | AppKit | AndroidCanvas) {
                 for id in n.bindings.iter() {
                     if native_tables::requests_playback_controls(p, &p.binding(id)) {
                         a.count_str("value.prop.controls", 1, true);
@@ -981,6 +981,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 {
                     Some("handlers.drop-target")
                 }
+                E::Selectionchange if uikit && !native_tables::is_textarea(p, &n) => {
+                    Some("handlers.selectionchange-target")
+                }
                 E::Submit
                     if has_submit
                         && name != Some("NativeView")
@@ -994,7 +997,15 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 {
                     Some("handlers.submit-target")
                 }
-                E::Error if has_error && name != Some("Image") => Some("handlers.error-target"),
+                #[cfg(feature = "desktop-audio")]
+                E::Ended if audio && !listening => Some("handlers.ended-target"),
+                #[cfg(feature = "desktop-audio")]
+                E::Error if audio && !listening && links.property_mask & IMAGE_ERRORS == 0 => {
+                    Some("handlers.error-target")
+                }
+                E::Error if has_error && name != Some("Image") && !listening => {
+                    Some("handlers.error-target")
+                }
                 E::Scrolldragstart if has_drag_start && !is_refresh_owner(n.node_type) => {
                     Some("handlers.scrolldragstart-target")
                 }
@@ -1332,6 +1343,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     for (key, &n) in &a.used {
         if (duplicate_layout && key == "style-binding.duplicate-computed")
             || (apple && key == "command.stopPropagation" && code::non_key_stop(p))
+            || code::conditional_wheel_veto(p, host, key)
             || !links.supports::<DATA, SELECT>(key, &lookup, p.router.is_some(), control_host)
         {
             a.missing.insert(key.clone(), n);

@@ -302,7 +302,9 @@ final class Snapshot {
       case SceneTable.node.rawValue:
         nodes.removeValue(forKey: id)
         kids.removeValue(forKey: id)
-        parents.removeValue(forKey: id)
+        if let parent = parents.removeValue(forKey: id), parent >= 0 {
+          kids[UInt32(parent)]?.removeAll { $0 == id }
+        }
         chromeItems.removeValue(forKey: id)
         authoredRows.removeValue(forKey: id)
       case SceneTable.entry.rawValue:
@@ -852,8 +854,7 @@ struct ReadoutApplierProbeMain {
     let r7b = SceneRevision()
     r7b.header = ExactSceneHeader(revision: 9, whole: 0, roots: 1)
     r7b.children = [20]
-    r7b.nodes = [ExactSceneNode(node: 21, kind: SceneKind.box.rawValue, width: 390, height: 44)]
-    r7b.nodeChildren = [21: [27, 23]]
+    // A header reorder refreshes the same route and masks a missed node removal.
     r7b.removals = [ExactSceneRemoval(table: SceneTable.node.rawValue, key: 28)]
     // Check before reordering the header, which can independently rebuild the item list.
     check(
@@ -923,6 +924,7 @@ struct ReadoutApplierProbeMain {
         node: 27, route: 20, header: 21, ordinal: 0, flags: 1 | chromeReadoutFlag)
     ]
     _ = try! host.apply(r8b1)
+    checkPresentedInBar(progressView, "controller 2 progress")
     check(
       vc2.navigationItem.rightBarButtonItems?.contains(where: { $0.customView === progressView })
         == true,
@@ -938,9 +940,10 @@ struct ReadoutApplierProbeMain {
     r8b2.entries = [ExactSceneEntry(visit: 3, node: 20, outlet: 1)]
     _ = try! host.apply(r8b2)
     check(previous?.customView == nil, "previous controller still owns the transferred view")
+    checkPresentedInBar(progressView, "controller 3 progress")
     check(
       vc3.navigationItem.rightBarButtonItems?.contains(where: { $0.customView === progressView })
-        == true && progressView.superview !== headerView,
+        == true && chromeOwnsReadoutView(host, 27, progressView),
       "replacement controller claiming surviving readout must keep it in the bar")
 
     if failures.isEmpty {

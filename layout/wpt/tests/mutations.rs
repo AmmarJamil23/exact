@@ -3,13 +3,19 @@
 
 use crate::{
     css::{Rule, Selectors},
-    document::{js_space, skip_comments, Child, Document},
+    document::{hyphenated_name, js_space, skip_comments, Child, Document},
 };
 use regex::Regex;
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 
+pub(crate) mod flex;
 mod grid;
+mod scroll;
 pub(crate) use grid::resize::grid_load;
+pub(crate) use scroll::measured_sizes;
 
 const MAX_ACTIONS: usize = 256;
 
@@ -18,6 +24,7 @@ pub const STYLE_CHANGE_HELPER_SUFFIX: &str = "support/style-change.js";
 
 /// A single bounded action in a WPT script sequence.
 pub enum ScriptAction {
+    Flex(flex::Edit),
     /// Set inline CSS property `prop` (kebab-case) to `value` on element `target`.
     SetStyle {
         target: ElementRef,
@@ -42,14 +49,31 @@ pub enum ScriptAction {
         axis: usize,
         deduction: Option<(String, u8)>,
     },
+    /// Set size expectations from a single pair of width reads before load.
+    SetMeasuredSizes {
+        probe: usize,
+        base: u32,
+        targets: Vec<MeasuredSize>,
+    },
     /// Force a synchronous layout flush (e.g. `document.body.offsetTop;`), which
     /// commits the pending transaction and runs a real incremental relayout step.
     ForceLayout,
     /// `checkLayout(selector, done)` call.
-    Check { selectors: Selectors, done: bool },
+    Check {
+        selectors: Selectors,
+        done: bool,
+    },
     /// A selector whose matches are known by element identity after a rename
     /// or a phase change in the style-change helper.
-    CheckTargets { targets: Vec<ElementRef> },
+    CheckTargets {
+        targets: Vec<ElementRef>,
+    },
+}
+
+pub struct MeasuredSize {
+    pub index: usize,
+    pub axis: usize,
+    pub add_gap: bool,
 }
 
 /// A statically resolved reference to a DOM element inside a script.
@@ -94,7 +118,7 @@ pub struct GridResize {
 pub struct ParsedScript {
     pub actions: Vec<ScriptAction>,
     pub has_done_call: bool,
-    pub guard: Option<String>,
+    pub guards: Vec<String>,
     pub grid_resize: Option<GridResize>,
 }
 
@@ -180,6 +204,19 @@ fn global_function_name(name: &str) -> bool {
         add_start_callback add_test_state_callback add_result_callback add_completion_callback \
         start_callback test_state_callback result_callback completion_callback";
     binding_name(name) && !GLOBALS.split_ascii_whitespace().any(|word| word == name)
+}
+
+// A top-level var writes a Window property. Read-only attributes silently
+// discard assignments and some setters coerce the value.
+fn global_variable_name(name: &str) -> bool {
+    const WINDOW: &str = "length name status frames closed history screen customElements \
+        frameElement styleMedia isSecureContext crossOriginIsolated trustedTypes crypto \
+        indexedDB localStorage sessionStorage crashReport cookieStore caches \
+        documentPictureInPicture originAgentCluster credentialless fence launchQueue \
+        speechSynthesis TEMPORARY PERSISTENT";
+    global_function_name(name)
+        && !name.starts_with("on")
+        && !WINDOW.split_ascii_whitespace().any(|key| key == name)
 }
 
 // Read a single immutable width difference before the expectation assignment.
@@ -367,9 +404,74 @@ fn parse_multi_object(s: &str) -> Option<(MultiObj, &str)> {
     }
 }
 
+// The cascade precedes both the helper's writes and the harness log.
+// An authored class must not pick up another element's ::before rule
+// or change the first class match in the reading.
+fn stable_targets(doc: &Document<'_>) -> bool {
+    !doc.rules
+        .iter()
+        .any(|rule| rule.reads_attributes() || rule.reads_later_siblings())
+        && !doc
+            .elements
+            .iter()
+            .filter_map(|node| node.attrs.get("class"))
+            .flat_map(|names| names.split(crate::css::space))
+            .any(|class| class.starts_with(crate::reading::BEFORE_CLASS))
+}
+
+// A classic script's global counter must be writable. A read-only Window
+// property can keep a loop from advancing.
+fn global_counter(name: &str) -> bool {
+    name.len() == 1 && name.starts_with(|c: char| c.is_ascii_alphabetic())
+}
+
+fn css_name(value: &str) -> bool {
+    value.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
 struct Input<'a>(&'a str);
 
 impl<'a> Input<'a> {
+    fn name(&mut self) -> Option<&'a str> {
+        let name = self.word()?;
+        binding_name(name).then_some(name)
+    }
+
+    fn literal(&mut self) -> Option<&'a str> {
+        let (text, tail) = parse_string_lit(skip_comments(self.0).ok()?)?;
+        self.0 = tail;
+        Some(text)
+    }
+
+    fn fresh_name(&mut self, names: &mut BTreeSet<&'a str>) -> Option<&'a str> {
+        let name = self.name()?;
+        names.insert(name).then_some(name)
+    }
+
+    fn exact_word(&mut self, word: &str) -> Option<()> {
+        (self.word()? == word).then_some(())
+    }
+
+    fn exact_literal(&mut self, text: &str) -> Option<()> {
+        (self.literal()? == text).then_some(())
+    }
+
+    fn expectation(&mut self) -> Option<&'a str> {
+        self.expect(".setAttribute(")?;
+        let attr = self.literal()?;
+        if !matches!(
+            attr,
+            "data-expected-width" | "data-expected-height" | "data-offset-x" | "data-offset-y"
+        ) {
+            return None;
+        }
+        self.expect(",")?;
+        Some(attr)
+    }
+
     fn eat(&mut self, token: &str) -> bool {
         let Ok(rest) = skip_comments(self.0) else {
             return false;
@@ -428,7 +530,7 @@ pub fn parse_script(
     } else if entry.is_none() && Input(source).word() != Some("function") {
         return parse_mutation_body(source, allow_style_change, doc);
     }
-    if allow_style_change || !grid::stable_targets(doc) {
+    if allow_style_change || !stable_targets(doc) {
         return Err("script".into());
     }
     grid::parse(source, entry, doc).ok_or_else(|| "script".into())
@@ -560,13 +662,10 @@ fn class_loop<'a>(
 
 /// An inert marker on a div, read only by a literal attribute-presence test.
 pub fn guard_name(name: &str) -> bool {
-    name.contains('-')
-        && !name.starts_with("aria-")
+    !name.starts_with("aria-")
         && !name.starts_with("on")
         && !name.starts_with("data-")
-        && name
-            .split('-')
-            .all(|word| !word.is_empty() && word.bytes().all(|c| c.is_ascii_lowercase()))
+        && hyphenated_name(name)
 }
 
 fn guarded_assignment<'a>(body: &'a str, binding: &str) -> Option<(Option<&'a str>, &'a str)> {
@@ -671,7 +770,7 @@ fn box_sizing_recheck(source: &str, doc: &Document<'_>) -> Option<ParsedScript> 
     Some(ParsedScript {
         actions,
         has_done_call: false,
-        guard: guard.map(str::to_owned),
+        guards: guard.into_iter().map(str::to_owned).collect(),
         grid_resize: None,
     })
 }
@@ -811,7 +910,7 @@ pub fn resize_test(source: &str, doc: &Document<'_>) -> Option<ParsedScript> {
             },
         ],
         has_done_call: false,
-        guard: None,
+        guards: vec![],
         grid_resize: None,
     })
 }
@@ -891,7 +990,7 @@ fn parse_mutation_body(
                 },
             ],
             has_done_call: false,
-            guard: None,
+            guards: vec![],
             grid_resize: None,
         });
     }
@@ -1172,7 +1271,7 @@ fn parse_mutation_body(
     Ok(ParsedScript {
         actions,
         has_done_call,
-        guard: None,
+        guards: vec![],
         grid_resize: None,
     })
 }

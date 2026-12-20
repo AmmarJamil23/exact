@@ -30,10 +30,11 @@ pub const COMMAND: &str = "command";
 
 impl CommandLine {
     pub fn new(args: &[String]) -> CommandLine {
-        let mut argv = vec!["exact".to_string()];
+        let mut argv = Vec::with_capacity(args.len() + 1);
+        argv.push("exact".to_string());
         argv.extend(args.iter().cloned());
-        let mut text = String::new();
-        let mut starts = Vec::new();
+        let cap: usize = argv.iter().map(|a| a.len() + 1).sum();
+        let (mut text, mut starts) = (String::with_capacity(cap), Vec::with_capacity(argv.len()));
         for (i, arg) in argv.iter().enumerate() {
             if i > 0 {
                 text.push(' ');
@@ -99,27 +100,43 @@ pub fn help_fix(verb: Option<&str>) -> Fix {
 /// The word in `candidates` nearest to `word`, if it is near enough to be a
 /// likely slip.
 pub fn nearest<'a>(word: &str, candidates: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
-    let limit = (word.chars().count() / 3).max(1);
+    let len = word.chars().count();
+    let limit = (len / 3).max(1);
     candidates
         .into_iter()
-        .map(|c| (distance(word, c), c))
-        .filter(|&(d, _)| d <= limit)
+        .filter(|c| len.abs_diff(c.chars().count()) <= limit)
+        .filter_map(|c| {
+            let d = if len == word.len() && c.is_ascii() {
+                edit_distance(word.bytes(), c.as_bytes())
+            } else {
+                edit_distance(word.chars(), &c.chars().collect::<Vec<_>>())
+            };
+            (d <= limit).then_some((d, c))
+        })
         .min_by_key(|&(d, _)| d)
         .map(|(_, c)| c)
 }
 
-fn distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut diagonal = row[0];
+fn edit_distance<T: Copy + Eq>(a: impl Iterator<Item = T>, b: &[T]) -> usize {
+    let (mut stack, mut heap) = ([0usize; 65], Vec::new());
+    let row: &mut [usize] = if b.len() < stack.len() {
+        &mut stack[..=b.len()]
+    } else {
+        heap.resize(b.len() + 1, 0);
+        &mut heap
+    };
+    for (j, slot) in row.iter_mut().enumerate() {
+        *slot = j;
+    }
+    for (i, ca) in a.enumerate() {
+        let mut diag = row[0];
         row[0] = i + 1;
         for (j, &cb) in b.iter().enumerate() {
             let above = row[j + 1];
             row[j + 1] = (above + 1)
                 .min(row[j] + 1)
-                .min(diagonal + usize::from(ca != cb));
-            diagonal = above;
+                .min(diag + usize::from(ca != cb));
+            diag = above;
         }
     }
     row[b.len()]
@@ -164,7 +181,7 @@ enum Token<'a> {
     Word(usize),
     Flag(usize, &'a str),
     /// A named argument: its first and last word, and its value unless it had none.
-    Value(usize, usize, &'static ArgSpec, Option<String>),
+    Value(usize, usize, &'static ArgSpec, Option<&'a str>),
 }
 
 type Args = BTreeMap<&'static str, Option<Arg>>;
@@ -176,7 +193,7 @@ fn tokens<'a>(grammar: &Grammar, line: &'a CommandLine) -> Vec<Token<'a>> {
     let dashed = |a: &str| a.starts_with('-') && a.len() > 1;
     let verb_at = (1..line.argv.len()).find(|&i| !dashed(&line.argv[i]));
     let op = verb_at.and_then(|v| operation(grammar, line, v));
-    let (mut out, mut i) = (Vec::new(), 1);
+    let (mut out, mut i) = (Vec::with_capacity(line.argv.len()), 1);
     while i < line.argv.len() {
         let a = line.argv[i].as_str();
         let named = match (op, a.strip_prefix("--")) {
@@ -184,7 +201,7 @@ fn tokens<'a>(grammar: &Grammar, line: &'a CommandLine) -> Vec<Token<'a>> {
                 let (name, inline) = body
                     .split_once('=')
                     .map_or((body, None), |(n, v)| (n, Some(v)));
-                (op.args.iter().find(|s| s.name == name)).map(|s| (s, inline.map(String::from)))
+                (op.args.iter().find(|s| s.name == name)).map(|s| (s, inline))
             }
             _ => None,
         };
@@ -194,7 +211,7 @@ fn tokens<'a>(grammar: &Grammar, line: &'a CommandLine) -> Vec<Token<'a>> {
                 if i + 1 < line.argv.len() && !declared(grammar, op, &line.argv[i + 1]) =>
             {
                 i += 1;
-                Token::Value(i - 1, i, spec, Some(line.argv[i].clone()))
+                Token::Value(i - 1, i, spec, Some(line.argv[i].as_str()))
             }
             Some((spec, None)) => Token::Value(i, i, spec, None),
             None if a == "-h" => Token::Flag(i, "help"),
@@ -301,26 +318,14 @@ pub fn parse(
 ) -> Result<(&'static OpSpec, Request), Vec<Diagnostic>> {
     let line = CommandLine::new(args);
     let mut tokens = tokens(grammar, &line);
-    let words: Vec<usize> = tokens
-        .iter()
-        .filter_map(|t| {
-            if let Token::Word(i) = t {
-                Some(*i)
-            } else {
-                None
-            }
-        })
-        .collect();
-    let flags: Vec<(usize, &str)> = tokens
-        .iter()
-        .filter_map(|t| {
-            if let Token::Flag(i, f) = t {
-                Some((*i, *f))
-            } else {
-                None
-            }
-        })
-        .collect();
+    let (mut words, mut flags) = (Vec::new(), Vec::new());
+    for t in &tokens {
+        match *t {
+            Token::Word(i) => words.push(i),
+            Token::Flag(i, f) => flags.push((i, f)),
+            Token::Value(..) => {}
+        }
+    }
     let asked_help = flags.iter().any(|&(_, f)| f == "help");
     let help_op = grammar
         .ops
@@ -329,42 +334,31 @@ pub fn parse(
         .expect("the build requires a help row");
 
     let Some(&verb_at) = words.first() else {
-        if asked_help {
-            let errors: Vec<Diagnostic> = flags
+        let flag_only = |op: &'static OpSpec, fs: &[(usize, &str)]| {
+            let errors: Vec<Diagnostic> = fs
                 .iter()
-                .filter(|&&(_, name)| !takes_flag(grammar, help_op, name))
-                .map(|&(at, _)| unknown_flag(grammar, help_op, &line, at))
+                .filter(|&&(_, name)| !takes_flag(grammar, op, name))
+                .map(|&(at, _)| unknown_flag(grammar, op, &line, at))
                 .collect();
             if !errors.is_empty() {
                 return Err(errors);
             }
-            let args = Args::new();
-            return Ok((
-                help_op,
-                request(grammar, help_op, &line, (None, None), &flags, args, cwd),
-            ));
+            Ok((
+                op,
+                request(grammar, op, &line, (None, None), fs, Args::new(), cwd),
+            ))
+        };
+        if asked_help {
+            return flag_only(help_op, &flags);
         }
-        let asked_version = flags.iter().any(|&(_, f)| f == "version");
-        if asked_version {
-            if let Some(version_op) = grammar.ops.iter().find(|o| o.verb == "version") {
-                let rest: Vec<(usize, &str)> = flags
+        if flags.iter().any(|&(_, f)| f == "version") {
+            if let Some(op) = grammar.ops.iter().find(|o| o.verb == "version") {
+                let rest: Vec<_> = flags
                     .iter()
                     .copied()
-                    .filter(|&(_, name)| name != "version")
+                    .filter(|&(_, n)| n != "version")
                     .collect();
-                let errors: Vec<Diagnostic> = rest
-                    .iter()
-                    .filter(|&&(_, name)| !takes_flag(grammar, version_op, name))
-                    .map(|&(at, _)| unknown_flag(grammar, version_op, &line, at))
-                    .collect();
-                if !errors.is_empty() {
-                    return Err(errors);
-                }
-                let args = Args::new();
-                return Ok((
-                    version_op,
-                    request(grammar, version_op, &line, (None, None), &rest, args, cwd),
-                ));
+                return flag_only(op, &rest);
             }
         }
         let d = refusal(
@@ -427,7 +421,7 @@ pub fn parse(
     }
     for spec in op.args.iter().filter(|a| a.positional) {
         if let Some((&at, more)) = rest.split_first() {
-            tokens.push(Token::Value(at, at, spec, Some(line.argv[at].clone())));
+            tokens.push(Token::Value(at, at, spec, Some(line.argv[at].as_str())));
             rest = more;
         }
     }
@@ -745,5 +739,8 @@ mod tests {
     fn nearest_finds_a_slip_and_nothing_else() {
         assert_eq!(nearest("verison", ["help", "version"]), Some("version"));
         assert_eq!(nearest("deploy", ["help", "version"]), None);
+        assert_eq!(nearest("h字lp", ["help"]), Some("help"));
+        let long = "a".repeat(65);
+        assert_eq!(nearest(&long[1..], [long.as_str()]), Some(long.as_str()));
     }
 }

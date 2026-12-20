@@ -59,12 +59,20 @@ impl<'a, Fragment> SelectionPayload<'a, Fragment> {
             (false, "measure") => false,
             _ => return None,
         };
-        let len = text.encode_utf16().count();
-        if end < start
-            || secure && !replacing && !text.is_empty()
-            || field && (!secure || replacing) && end as usize > len
-            || !field && (end - start) as usize != len
-        {
+        let length = end.checked_sub(start)?;
+        if secure && !replacing {
+            if !text.is_empty() {
+                return None;
+            }
+        } else if field {
+            // Walk the prefix and range once. A cut through a surrogate pair underflows.
+            let mut chars = text.chars();
+            for mut units in [start, length] {
+                while units > 0 {
+                    units = units.checked_sub(chars.next()?.len_utf16() as u32)?;
+                }
+            }
+        } else if text.encode_utf16().count() != length as usize {
             return None;
         }
         let mut bounds: Option<[f64; 4]> = None;
@@ -104,6 +112,22 @@ impl<'a, Fragment> SelectionPayload<'a, Fragment> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn field_selection_requires_ordered_utf16_boundaries() {
+        let selection = |a: u32, b: u32| {
+            let raw = format!("{a} {b} none change\nA🌊Z");
+            SelectionPayload::decode(&raw, false, true, false, |r| r).map(|v| v.offsets)
+        };
+        for (a, b) in [(0, 0), (1, 3), (3, 4), (0, 4), (4, 4)] {
+            assert!(selection(a, b).is_some(), "{a}..{b}");
+        }
+        for (a, b) in [(0, 2), (2, 2), (2, 4), (3, 1), (0, 5), (4, u32::MAX)] {
+            assert!(selection(a, b).is_none(), "{a}..{b}");
+        }
+        assert!(SelectionPayload::decode("0 0 none change\n", false, true, false, |r| r).is_some());
+        assert!(SelectionPayload::decode("0 1 none change\n", false, true, false, |r| r).is_none());
+    }
 
     #[test]
     fn selection_rectangles_are_bounded_and_keep_document_order() {

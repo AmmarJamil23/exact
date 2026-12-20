@@ -7,18 +7,7 @@
 #![cfg_attr(exact_core_no_std, no_std)]
 #![forbid(unsafe_code)]
 extern crate alloc;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-pub(crate) mod no_std_prelude {
-    pub use alloc::{
-        borrow::ToOwned,
-        boxed::Box,
-        format,
-        string::{String, ToString},
-        vec,
-        vec::Vec,
-    };
-}
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
@@ -34,9 +23,6 @@ use exact_core::{
 };
 use exact_layout::no_std_collections::HashMap;
 use exact_layout::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use no_std_prelude::*;
 
 mod convert;
 mod drivers;
@@ -66,6 +52,14 @@ pub use terminal::driver_terminal;
 use text_edit::{DriverText, TextEdit};
 pub use text_root::driver_text_root;
 use undo::{DriverUndo, UndoLog};
+
+fn set_member(set: &mut BTreeSet<SlotId>, slot: SlotId, present: bool) -> bool {
+    if present {
+        set.insert(slot)
+    } else {
+        set.remove(&slot)
+    }
+}
 
 fn captions_children(kind: LayoutKind) -> bool {
     matches!(
@@ -164,14 +158,10 @@ pub struct CoreLayoutDriver {
     default_viewport: Option<Rc<BoxStyle>>,
     /// Host-reported natural sizes of replaced image boxes, in points.
     intrinsic: BTreeMap<SlotId, (f32, f32)>,
-    /// Those natural sizes as the turn found them, once it first changed them.
-    intrinsic_before: Option<BTreeMap<SlotId, (f32, f32)>>,
     /// Measurement candidates for live times and fallback titles for native pop-ups.
     reservations: BTreeMap<SlotId, Rc<str>>,
-    reservations_before: Option<BTreeMap<SlotId, Rc<str>>>,
     /// Optional multi-run styled spans attached to Tier-1 text leaves (LLP 1186.005 D1).
     text_runs: BTreeMap<SlotId, Rc<[OwnedTextRun]>>,
-    text_runs_before: Option<BTreeMap<SlotId, Rc<[OwnedTextRun]>>>,
     /// The document root viewport, mirrored into out-of-flow modal dialog blocks.
     viewport_space: Constraints,
     viewport_space_before: Option<Constraints>,
@@ -180,7 +170,6 @@ pub struct CoreLayoutDriver {
     env: Option<Box<exact_core::layout_seam::LayoutEnv>>,
     env_before: Option<Option<Box<exact_core::layout_seam::LayoutEnv>>>,
     covered: BTreeSet<SlotId>,
-    covered_before: Option<BTreeSet<SlotId>>,
     math: Option<Box<math::BoxMath>>,
     math_slot: Option<(SlotId, bool)>,
     observations: Option<Rc<observations::Observations>>,
@@ -194,7 +183,6 @@ pub struct CoreLayoutDriver {
     /// Button owners whose caption subtree or style changed and need one coalesced leaf rebuild
     /// inside `flush_at` after `TextSource` is installed.
     dirty_buttons: BTreeSet<SlotId>,
-    dirty_buttons_before: Option<BTreeSet<SlotId>>,
     /// An unmount some of whose box's children are still to be made roots.
     unmounting: Option<unmount::Unmounting>,
     columns: Option<templates::Columns>,
@@ -283,17 +271,15 @@ impl CoreLayoutDriver {
         if self.styled.capacity() > KEPT_STYLES * 2 {
             self.styled.shrink_to(KEPT_STYLES);
         }
+        if self.roots.capacity() > 64 && self.roots.len() * 4 <= self.roots.capacity() {
+            self.roots.shrink_to(self.roots.len().max(16));
+        }
         self.observations_before = None;
         self.styled_before = None;
-        self.intrinsic_before = None;
-        self.reservations_before = None;
-        self.text_runs_before = None;
         self.viewport_space_before = None;
         self.safe_area_before = None;
         self.env_before = None;
-        self.covered_before = None;
         self.tables_before = None;
-        self.dirty_buttons_before = None;
         self.commit_math();
         self.meta_saved.reclaim(self.job.arena());
         self.text_saved.reclaim(self.job.arena());
@@ -330,15 +316,10 @@ impl CoreLayoutDriver {
         }
         restore!(
             styled <- styled_before,
-            intrinsic <- intrinsic_before,
-            reservations <- reservations_before,
-            text_runs <- text_runs_before,
             viewport_space <- viewport_space_before,
             safe_area <- safe_area_before,
             env <- env_before,
-            covered <- covered_before,
             tables <- tables_before,
-            dirty_buttons <- dirty_buttons_before,
         );
         self.rollback_math();
         self.undo.settle();
@@ -407,25 +388,26 @@ impl CoreLayoutDriver {
                 self.roots.insert(at.min(self.roots.len()), slot);
             }
             DriverUndo::RootRemoved { .. } => {}
-            DriverUndo::AbsAdded(slot) => {
-                self.abs_nodes.remove(&slot);
-            }
-            DriverUndo::AbsRemoved(slot) => {
-                self.abs_nodes.insert(slot);
+            DriverUndo::Absolute(slot, was) => {
+                set_member(&mut self.abs_nodes, slot, was);
             }
             DriverUndo::MathReader(slot, present) => {
-                let nodes = &mut self.math.as_mut().unwrap().nodes;
-                if present {
-                    nodes.insert(slot);
-                } else {
-                    nodes.remove(&slot);
-                }
+                set_member(&mut self.math.as_mut().unwrap().nodes, slot, present);
             }
             DriverUndo::InlineLines(slot, old) => {
                 restore(&mut self.inline.as_mut().unwrap().lines, slot, old);
             }
             DriverUndo::RunChildren(slot, old) => {
                 restore(&mut self.inline.as_mut().unwrap().run_children, slot, old);
+            }
+            DriverUndo::Intrinsic(slot, old) => restore(&mut self.intrinsic, slot, old),
+            DriverUndo::Reservation(slot, old) => restore(&mut self.reservations, slot, old),
+            DriverUndo::TextRuns(slot, old) => restore(&mut self.text_runs, slot, old),
+            DriverUndo::Covered(slot, was) => {
+                set_member(&mut self.covered, slot, was);
+            }
+            DriverUndo::DirtyButton(slot, was) => {
+                set_member(&mut self.dirty_buttons, slot, was);
             }
             DriverUndo::Keyed(key) => {
                 self.key_to_slot.remove(&key);
@@ -475,11 +457,8 @@ impl CoreLayoutDriver {
             styled_before: None,
             default_viewport: None,
             intrinsic: BTreeMap::new(),
-            intrinsic_before: None,
             reservations: BTreeMap::new(),
-            reservations_before: None,
             text_runs: BTreeMap::new(),
-            text_runs_before: None,
             viewport_space: Constraints::default(),
             viewport_space_before: None,
             safe_area: [0; 4],
@@ -487,7 +466,6 @@ impl CoreLayoutDriver {
             env: None,
             env_before: None,
             covered: BTreeSet::new(),
-            covered_before: None,
             math: None,
             math_slot: None,
             observations: None,
@@ -497,7 +475,6 @@ impl CoreLayoutDriver {
             terminal_tables: false,
             native_button_sizing: false,
             dirty_buttons: BTreeSet::new(),
-            dirty_buttons_before: None,
             unmounting: None,
             columns: None,
             typography: None,
@@ -526,10 +503,9 @@ impl CoreLayoutDriver {
         let Some(button) = self.owning_button_slot(slot) else {
             return;
         };
-        if self.txn_active && self.dirty_buttons_before.is_none() {
-            self.dirty_buttons_before = Some(self.dirty_buttons.clone());
+        if self.dirty_buttons.insert(button) && self.txn_active {
+            self.undo.push(DriverUndo::DirtyButton(button, false));
         }
-        self.dirty_buttons.insert(button);
     }
 
     fn collect_button_caption(
@@ -679,20 +655,8 @@ impl CoreLayoutDriver {
     }
 
     fn set_abs(&mut self, slot: SlotId, is_abs: bool) {
-        if !is_abs && self.abs_nodes.is_empty() {
-            return;
-        }
-        let changed = if is_abs {
-            self.abs_nodes.insert(slot)
-        } else {
-            self.abs_nodes.remove(&slot)
-        };
-        if changed && self.txn_active {
-            self.undo.push(if is_abs {
-                DriverUndo::AbsAdded(slot)
-            } else {
-                DriverUndo::AbsRemoved(slot)
-            });
+        if set_member(&mut self.abs_nodes, slot, is_abs) && self.txn_active {
+            self.undo.push(DriverUndo::Absolute(slot, !is_abs));
         }
     }
 

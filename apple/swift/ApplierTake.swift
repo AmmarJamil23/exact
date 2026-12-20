@@ -31,11 +31,8 @@ extension SessionView {
   #endif
 
   func take() {
-    #if FIELD
-      // A trait change can synchronously resize the keyboard during apply.
-      // The acknowledgement will take that resize after the field value is current.
-      guard !applyingFieldRevision else { return }
-    #endif
+    // A field's acknowledgement takes a keyboard resize after the edit is current.
+    guard !applyingFieldRevision else { return }
     #if VIEWPORT && DEVELOPMENT
       operationWork["viewport-takes", default: 0] += 1
     #endif
@@ -212,8 +209,8 @@ extension SessionView {
     renewNearbyImagesHook(self)
     captureViewportFrame(revision.header.revision)
     // The acknowledgement is after this turn's layout and before another input turn.
-    // A push can receive data and field commands while its bar moves. Back waits for the
-    // outgoing bar items to disappear, which can happen after didShow.
+    // A push can receive data and field commands while its bar moves. Acknowledge Back
+    // once the outgoing bar items disappear, which can happen after didShow.
     acknowledgement = CFRunLoopObserverCreateWithHandler(
       nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 1_500_000
     ) { [weak self] observer, _ in

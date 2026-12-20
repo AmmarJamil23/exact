@@ -6,9 +6,7 @@
 //! names.
 
 use super::{compact_parts, day_index, Decimal, CURRENCIES};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::string::String;
 use core::fmt::Write as _;
 use exact_num::date::civil;
 use exact_plan::{Stdlib, Value};

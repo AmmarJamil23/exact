@@ -255,6 +255,10 @@ component App
         sync_snapshot(&mut engine, &mut scene);
         assert_eq!(node_text(&mut engine, &scene, "answer"), answer);
         assert_eq!(
+            engine.next_acknowledged_scroll_geometry(&mut 0),
+            Some((port, 31, value))
+        );
+        assert_eq!(
             engine.next_projected_scroll_geometry(&mut 0),
             Some((port, 31, value))
         );
@@ -648,6 +652,7 @@ fn geometry_resource_rejects_unguarded_or_unknown_measurements() {
     for fields in [
         "frame: Rect",
         "size: number?",
+        "ownerSize: number?",
         "other: number?",
         "keyboard: Rect?",
         "scroll: Rect?",
@@ -1444,4 +1449,50 @@ component App:
         );
         assert!(engine.take_revision().unwrap().is_none());
     }
+}
+
+#[test]
+fn geometry_owner_size_precedes_sheet_clearance_and_window_scaling() {
+    let plan = compile(
+        r#"
+type Size = { width: number, height: number }
+type Box = { ownerSize: Size? }
+component App
+  resource box = exactGeometry("target") as shape Box
+  view
+    main width="100%" height="100%"
+      column position="absolute" inset=0 testId="owner" navigationKey="sheet"
+        column id="target" height=12 width=20
+        text (match box.ownerSize { case some(s) => `${s.width} ${s.height}`, case none => "absent" }) testId="answer"
+"#,
+    );
+    let mut engine = CoreEngine::new(&plan, 1, host(sample_at(402., 874.).viewport())).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    sync_snapshot(&mut engine, &mut scene);
+    let owner = mounted(&mut engine, &scene, "owner");
+    let geometry = exact_engine_api::SheetGeometry {
+        pane: exact_engine_api::SegmentRect::new(12., 28., 288., 360.),
+        ..Default::default()
+    };
+    for width in [320., 351.5] {
+        let sample = OwnerSample {
+            width,
+            height: 400.,
+            cover: 0,
+            safe_area: insets(31.),
+        };
+        assert_eq!(
+            engine.update_sheet(owner, sample, geometry),
+            Verdict::Accepted
+        );
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(
+            node_text(&mut engine, &scene, "answer"),
+            format!("{width} 400")
+        );
+    }
+    assert_eq!(engine.update_owner(owner, None), Verdict::Accepted);
+    sync_snapshot(&mut engine, &mut scene);
+    assert_eq!(node_text(&mut engine, &scene, "answer"), "402 874");
 }

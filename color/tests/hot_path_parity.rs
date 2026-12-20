@@ -174,3 +174,154 @@ fn interpolation_parse_wide_css_and_polar_mix_preserve_exact_semantics() {
         ))
     );
 }
+
+#[test]
+fn srgb_lut_and_encode_steps_match_reference_transfer() {
+    fn ref_srgb_to_linear(v: f64) -> f64 {
+        let a = v.abs();
+        let l = if a <= 0.04045 {
+            a / 12.92
+        } else {
+            libm::pow((a + 0.055) / 1.055, 2.4)
+        };
+        l.copysign(v)
+    }
+    fn ref_linear_to_srgb8(v: f64) -> u8 {
+        let a = v.abs();
+        let s = if a > 0.0031308 {
+            1.055 * libm::pow(a, 1.0 / 2.4) - 0.055
+        } else {
+            12.92 * a
+        };
+        let encoded = s.copysign(v).clamp(0.0, 1.0);
+        libm::round(encoded * 255.0) as u8
+    }
+
+    for byte in 0u8..=255 {
+        let c = byte as f64 / 255.0;
+        let expected_lin = ref_srgb_to_linear(c);
+        let gray = Rgba8 {
+            r: byte,
+            g: byte,
+            b: byte,
+            a: 1.0,
+        };
+        let p3 = exact_color::srgb8_to_p3(gray);
+        let back = exact_color::p3_8_to_srgb(p3);
+        let wide = Wide::new(Space::Srgb, [c, c, c], 1.0);
+        let lin = wide.linear_srgb();
+        assert!((lin[0] - expected_lin).abs() < 1e-15, "byte {byte}");
+        let encoded = Wide::new(
+            Space::SrgbLinear,
+            [expected_lin, expected_lin, expected_lin],
+            1.0,
+        )
+        .srgb8();
+        assert_eq!(encoded.r, byte, "roundtrip byte {byte}");
+        assert_eq!(ref_linear_to_srgb8(expected_lin), byte);
+        assert_eq!(p3, gray, "neutral gray {byte} must be invariant in P3");
+        assert_eq!(back, gray, "neutral gray {byte} must roundtrip from P3");
+    }
+
+    // Probe linear values directly around every 0.5/255 sRGB step boundary.
+    for step in 0u16..255 {
+        let mid_srgb = (step as f64 + 0.5) / 255.0;
+        let mid_lin = ref_srgb_to_linear(mid_srgb);
+        for delta in [-1e-9, -1e-14, 0.0, 1e-14, 1e-9] {
+            let x = mid_lin + delta;
+            let got = Wide::new(Space::SrgbLinear, [x, x, x], 1.0).srgb8().r;
+            let want = ref_linear_to_srgb8(x);
+            assert_eq!(got, want, "step {step} delta {delta:e} x={x:e}");
+        }
+    }
+    for edge in [-1.0, -0.0, 0.0, 1.0, 2.0, f64::NAN] {
+        let got = Wide::new(Space::SrgbLinear, [edge, edge, edge], 1.0)
+            .srgb8()
+            .r;
+        let want = if edge.is_nan() {
+            0
+        } else {
+            ref_linear_to_srgb8(edge)
+        };
+        assert_eq!(got, want, "edge {edge:?}");
+    }
+}
+
+#[test]
+fn fast_number_parser_and_composed_matrices_preserve_exact_semantics() {
+    for valid in [
+        "rgb(0 128 255 / 0.5)",
+        "rgb(-0 +255 127.5 / .25)",
+        "rgb(1e2 5e-1 2.5E+1 / 1e0)",
+        "color(srgb 0.123456789012345 0.1234567890123456 0.9999999999999999)",
+        "color(display-p3 0.8 0.3 0.1)",
+        "color(display-p3-linear 0.5 0.2 0.1)",
+        "color(a98-rgb 0.7 0.4 0.2)",
+        "color(prophoto-rgb 0.6 0.5 0.3)",
+        "color(rec2020 0.75 0.45 0.25)",
+        "color(xyz-d50 0.3 0.4 0.2)",
+        "color(xyz-d65 0.3 0.4 0.2)",
+        "color(rec2100-hlg 0.5 0.6 0.4)",
+        "color(rec2100-pq 0.5 0.5 0.5)",
+        "color(rec2100-linear 0.4 0.5 0.6)",
+    ] {
+        let Some(Parsed::Wide(w) | Parsed::Legacy(_, w)) = parse(valid) else {
+            panic!("failed to parse {valid:?}");
+        };
+        let lin = w.linear_srgb();
+        assert!(
+            lin.iter().all(|v| v.is_finite()),
+            "non-finite {valid}: {lin:?}"
+        );
+    }
+    for bad in [
+        "rgb(5. 0 0)",
+        "rgb(. 0 0)",
+        "rgb(1.2.3 0 0)",
+        "color(--dci-p3)",
+        "color(--dci-p3 1 2 3 4 5)",
+        "color(--dci-p3 1, 2, 3)",
+    ] {
+        assert_eq!(parse(bad), None, "expected None for {bad:?}");
+        assert_eq!(
+            parse_profiled(bad),
+            None,
+            "expected None profiled for {bad:?}"
+        );
+    }
+    assert_eq!(exact_color::refusal("not-a-function"), None);
+    assert_eq!(exact_color::refusal("#112233"), None);
+    assert!(exact_color::refusal("oklch(0.5 0.1 120 / )").is_none());
+    assert_eq!(
+        Interpolation {
+            space: MixSpace::Oklch,
+            hue: HueMethod::Longer,
+        }
+        .css(),
+        "in oklch longer hue"
+    );
+    assert_eq!(
+        Interpolation {
+            space: MixSpace::Srgb,
+            hue: HueMethod::Shorter,
+        }
+        .css(),
+        "in srgb"
+    );
+}
+
+#[test]
+fn tiny_positive_alpha_keeps_finite_premultiplied_components() {
+    let color = Wide::new(Space::SrgbLinear, [1.0, 0.0, 0.5], f64::MIN_POSITIVE / 8.0);
+    let (rgb, alpha) = mix(
+        &color,
+        &color,
+        0.5,
+        Interpolation {
+            space: MixSpace::SrgbLinear,
+            hue: HueMethod::Shorter,
+        },
+    );
+    assert_eq!(rgb, color.c);
+    assert_eq!(alpha, color.alpha);
+}

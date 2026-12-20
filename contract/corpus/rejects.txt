@@ -304,6 +304,26 @@ component A:
   view:
     text "a"
 ---
+== lower-timer-computed
+component App:
+  state delay = 250
+  action retry:
+    delay = delay * 2
+  task backoff mount:
+    after(delay, retry)
+  view:
+    text delay.toString()
+---
+== analyze-task-delay-clock
+component App:
+  state count = 0
+  action retry:
+    count = count + 1
+  task backoff key=count:
+    after(performanceNow(), retry)
+  view:
+    text count.toString()
+---
 == lower-timer-interval
 component A:
   state n = 1
@@ -535,6 +555,21 @@ component A:
   view:
     column class=Card:
       text "a"
+---
+== type-class-limit
+style A:
+  opacity=0.5
+component App:
+  state on = false
+  view:
+    text "x" class=(on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : on ? A : none)
+---
+== type-condition
+style A:
+  opacity=0.5
+component App:
+  view:
+    text "x" class=(true ? A : 1 ? A : none)
 ---
 == type-class-name
 component A:

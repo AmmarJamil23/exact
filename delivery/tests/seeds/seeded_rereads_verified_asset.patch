@@ -8,7 +8,7 @@
 +use std::io::{self, Read, Seek, SeekFrom, Write};
  use std::path::{Path, PathBuf};
  use std::sync::Arc;
-@@ -178,7 +178,7 @@
+@@ -180,7 +180,7 @@
 
  /// A reader with an independent cursor bounded by the verified byte length.
  pub struct Asset {
@@ -17,7 +17,7 @@
  }
 
  impl Generation {
-@@ -212,7 +212,8 @@
+@@ -214,7 +214,8 @@
          if asset.bytes > crate::host::METADATA_JSON_LIMIT as u64 {
              return Err(Error::Schema("live evolution evidence is too large"));
          }
@@ -27,7 +27,7 @@
          let state: crate::EvolutionManifest = serde_json::from_slice(&bytes)?;
          crate::check_beta_ota_evolution(&state, &state)
              .map_err(|_| Error::Schema("invalid live evolution evidence"))?;
-@@ -225,7 +226,7 @@
+@@ -227,7 +228,7 @@
              .assets
              .get(name)
              .ok_or_else(|| Error::MissingAsset(name.into()))?;
@@ -36,7 +36,7 @@
              Source::Embedded(directory) => {
                  check_asset_path(name)?;
                  record::open(&directory.join(name))?
-@@ -233,8 +234,8 @@
+@@ -235,8 +236,8 @@
              Source::Installed { root, .. } => open_blob(root, blob.sha256)?,
          }
          .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "delivery asset file is missing"))?;
@@ -48,7 +48,7 @@
 +        Ok(Asset { reader: file.take(blob.bytes) })
      }
  }
-@@ -247,6 +248,6 @@
+@@ -249,6 +250,6 @@
 
  impl Seek for Asset {
      fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {

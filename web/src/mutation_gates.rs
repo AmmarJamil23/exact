@@ -21,9 +21,7 @@ fn arithmetic(plan: &Plan) -> bool {
         for a in plan.mutations.iter().filter_map(|m| m.then) {
             roots.push(plan.action(a).body);
         }
-        for t in plan.timers.iter() {
-            roots.extend([t.gate, t.key, plan.action(t.action).body]);
-        }
+        roots.extend(plan.all_timer_codes());
         for r in &plan.resources {
             roots.extend(crate::active::resource_inputs(plan, r));
         }
@@ -46,6 +44,70 @@ pub(crate) fn can_cycle_gates(plan: &Plan) -> bool {
             i.op.operands()
                 .contains(&exact_plan::Operand::Idx("resources"))
         })
+}
+
+fn dependent_gates(plan: &Plan) -> bool {
+    !crate::resource::sources::keyed(plan) && can_cycle_gates(plan)
+}
+
+fn page_inputs(plan: &Plan) -> bool {
+    !plan.resource_pages.is_empty() || plan.facts.app_module.has_owned_sources()
+}
+
+pub(crate) fn repeat_page_gates(plan: &Plan) -> bool {
+    page_inputs(plan) && dependent_gates(plan)
+}
+
+fn gate_order(plan: &Plan) -> Result<Option<Vec<usize>>, &'static str> {
+    let order = crate::derive::reply_order(plan, true)?;
+    Ok((!order.iter().copied().eq(0..order.len())).then_some(order))
+}
+
+// Read pending dependencies first. Keep the slots in declaration order for dispatch.
+fn order_rows(source: &str, row: &str, order: &[usize]) -> Checked<String> {
+    crate::active::events::replace_once(
+        source,
+        &format!("for(const [index,{row}]of resources.entries()){{"),
+        &format!("for(const index of {order:?}){{const {row}=resources[index];"),
+    )
+}
+
+// Return whether the routed loop must repeat until its gates settle.
+pub(crate) fn order_route_gates(plan: &Plan, source: &mut String) -> Checked<bool> {
+    if !dependent_gates(plan) {
+        return Ok(false);
+    }
+    if page_inputs(plan) {
+        return Ok(true);
+    }
+    // Acyclic scalar gates settle in one pass, including alongside a viewport or mutation.
+    match gate_order(plan) {
+        Ok(Some(order)) => *source = order_rows(source, "row", &order)?,
+        Ok(None) => {}
+        Err("derives.cycle") => return Ok(true),
+        Err(error) => return Err(error.into()),
+    }
+    Ok(false)
+}
+
+// A transient gate closure would discard a committed prefix even if a later
+// pass reopened it. Settle the inputs first, keeping the request slots fixed.
+pub(super) fn order_page_gates(plan: &Plan, head: &mut String, runtime: String) -> Checked<String> {
+    use crate::active::events::replace_once;
+    let Some(order) = gate_order(plan)? else {
+        return Ok(runtime);
+    };
+    if crate::resource::sources::keyed(plan) {
+        return replace_once(
+            &runtime,
+            "resources.forEach((f,family)=>{",
+            &format!("{order:?}.forEach(family=>{{const f=resources[family];"),
+        );
+    }
+    if head.contains("function routeGates(){") {
+        *head = order_rows(head, "row", &order)?;
+    }
+    order_rows(&runtime, "r", &order)
 }
 
 pub(crate) fn guard_gates(plan: &Plan, runtime: String, keyed: bool) -> Checked<String> {
@@ -241,7 +303,7 @@ if(error!=='resource gate cycle')throw Error('unbounded gates');
         .unwrap();
         let runtime = crate::app_data::esm::wire(&plan, runtime, true).unwrap();
         let mut routed = crate::app_data::esm::wire_route_gates(dependent.clone(), true);
-        let runtime = crate::resource::sources::order_gates(&plan, &mut routed, runtime).unwrap();
+        let runtime = super::order_page_gates(&plan, &mut routed, runtime).unwrap();
         let begin = runtime.find("function gates(){").unwrap();
         let end = runtime[begin..].find("function commitView(").unwrap();
         let plain_gates = format!("{app}{}", &runtime[begin..begin + end]);

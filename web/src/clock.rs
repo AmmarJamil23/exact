@@ -71,7 +71,7 @@ pub(crate) fn handoff(indices: &[usize]) -> String {
 pub(crate) fn wire(
     plan: &Plan,
     runtime: String,
-    delivery: bool,
+    writes: bool,
     handoff: bool,
     after_history: bool,
 ) -> Result<String, String> {
@@ -83,7 +83,7 @@ pub(crate) fn wire(
             .replace(HOOKS[2], "")
             .replace(HOOKS[3], ""));
     }
-    for &anchor in &HOOKS[usize::from(!delivery)..] {
+    for &anchor in &HOOKS[usize::from(!writes)..] {
         let count = runtime.matches(anchor).count();
         if count != 1 {
             return Err(format!(
@@ -95,7 +95,7 @@ pub(crate) fn wire(
     let mut keys = Vec::new();
     let mut reads_clock = false;
     let frames = plan.timers.iter().any(|t| t.frame);
-    for t in &plan.timers {
+    for t in plan.timers.iter() {
         let body = plan.action(t.action).body;
         let timer_clock = reads(plan, body);
         reads_clock |= timer_clock;
@@ -132,33 +132,60 @@ pub(crate) fn wire(
             format!("({gate})||null")
         });
     }
-    let runtime = if delivery {
+    let runtime = if writes {
         runtime.replace(HOOKS[0], "c.now")
     } else {
         runtime
     };
     let keys = format!("[{}]", keys.join(","));
     let timing = if handoff { "clockKeys()" } else { &keys };
-    let arm = if reads_clock {
+    // Prepare from candidate state. Do not change a live timer until the turn accepts.
+    let mut prepare = format!("const timing={timing};");
+    let mut release = String::new();
+    for i in plan.timers.indices() {
+        let Some(code) = plan.delay_code(i) else {
+            continue;
+        };
+        let previous = if reads_clock {
+            format!("(prerenderTiming?prerenderTiming[{i}]:T[{i}].k)")
+        } else {
+            format!("T[{i}].k")
+        };
+        let delay = resource::expr(plan, code)?;
+        // A departing field can replace the enclosing turn's timing array before release.
+        let (declaration, slot) = if plan.facts.route_blur.get() {
+            ("", format!("timing.d{i}"))
+        } else {
+            ("const ", format!("delay{i}"))
+        };
+        prepare.push_str(&format!(
+            "{declaration}{slot}=timing[{i}]!==null&&timing[{i}]!=={previous}?clockDelay({delay}):null;"
+        ));
+        release.push_str(&format!("if({slot}!==null)T[{i}].d={slot};"));
+    }
+    let computed = !release.is_empty();
+    release.push_str(if reads_clock {
         "armClock(timing);"
     } else {
         "tick(timing);"
-    };
+    });
     // A field can put back the same router after the browser has already moved.
-    let (before, release) = if after_history {
-        ("const beforeRoute=routeRevision;", format!("try{{{arm}}}catch(error){{if(beforeRoute===routeRevision)throw error;console.error(error);}}"))
-    } else {
-        ("", arm.to_owned())
-    };
+    if after_history {
+        prepare.insert_str(0, "const beforeRoute=routeRevision;");
+        release = format!("try{{{release}}}catch(error){{if(beforeRoute===routeRevision)throw error;console.error(error);}}");
+    }
     let runtime = runtime
         .replace(HOOKS[2], &release)
         .replace(HOOKS[3], retire(frames))
-        .replace(HOOKS[1], &format!("{before}const timing={timing};"));
+        .replace(HOOKS[1], &prepare);
     let mut helper = if plan.timers.iter().any(|t| !t.once && !t.change && !t.frame) {
         interval(include_str!("clock.js"))?
     } else {
         include_str!("clock.js").into()
     };
+    if computed {
+        helper.push_str(include_str!("clock-delay.js"));
+    }
     if frames {
         let replace = crate::active::events::replace_once;
         helper = replace(&helper, "t.k=k;", "if(t.frame)t.epoch++;t.k=k;")?;

@@ -63,7 +63,7 @@ pub fn css_breaks(
     config: CssLineBreakConfig,
     shaper: &mut dyn Shaper,
 ) -> Vec<CssBreak> {
-    let words = if text.chars().any(|c| line_break_class(c) == SA) {
+    let words = if !text.is_ascii() && text.chars().any(|c| line_break_class(c) == SA) {
         shaper.word_boundaries(text, config.lang)
     } else {
         None
@@ -71,7 +71,7 @@ pub fn css_breaks(
     tailored(text, config, words.as_ref().map_or(&[], |w| &w.boundaries))
 }
 pub(crate) async fn for_flow(
-    (flow, clusters): (&Flow, &[usize]),
+    (flow, clusters): (&Flow, &grapheme::GraphemeBounds),
     styles: &[TextStyle],
     shaper: &mut dyn Shaper,
     state: BreakState,
@@ -85,7 +85,13 @@ pub(crate) async fn for_flow(
 
     let input = project_break_input(flow, styles, newline, work).await;
     let visible = &input.visible;
-    let clusters = grapheme::boundary_steps(&visible.text, visible.cells.len(), work).await;
+    let clusters = grapheme::boundary_steps_compact(
+        &visible.text,
+        visible.cells.len(),
+        Some(visible.is_ascii()),
+        work,
+    )
+    .await;
     // Restore the original offsets before publishing any projected breaks.
     let mut found = crate::work::Parts::default();
     let mut words = breaks_in_flow(
@@ -411,7 +417,7 @@ async fn breaks_in_flow(
     (source, projected): (&Flow, Option<&BreakInput>),
     styles: &[TextStyle],
     shaper: &mut dyn Shaper,
-    clusters: &[usize],
+    clusters: &grapheme::GraphemeBounds,
     state: BreakState,
     work: &mut crate::work::Work,
     emit: &mut dyn FnMut(CssBreak),
@@ -507,17 +513,21 @@ async fn breaks_in_flow(
     recorded
 }
 pub fn tailored(text: &str, config: CssLineBreakConfig, words: &[usize]) -> Vec<CssBreak> {
-    let clusters = grapheme::boundaries(text);
-    let mut breaks = Vec::with_capacity(clusters.len() / 4 + 2);
-    crate::work::finish(tailored_from(
-        text,
-        (|_| config, |_, _, _| None),
-        &clusters,
-        words,
-        BreakState::default(),
-        &mut Default::default(),
-        &mut |b| breaks.push(b),
-    ));
+    let mut breaks = Vec::with_capacity(text.len() / 6 + 2);
+    crate::work::finish(async {
+        let mut work = crate::work::Work::default();
+        let clusters = grapheme::boundary_steps_compact(text, 0, None, &mut work).await;
+        tailored_from(
+            text,
+            (|_| config, |_, _, _| None),
+            &clusters,
+            words,
+            BreakState::default(),
+            &mut work,
+            &mut |b| breaks.push(b),
+        )
+        .await;
+    });
     breaks
 }
 async fn tailored_from(
@@ -526,30 +536,20 @@ async fn tailored_from(
         impl Fn(usize) -> CssLineBreakConfig,
         impl Fn(usize, char, CssLineBreakConfig) -> Option<BreakKind>,
     ),
-    clusters: &[usize],
+    clusters: &grapheme::GraphemeBounds,
     words: &[usize],
     mut state: BreakState,
     work: &mut crate::work::Work,
     emit: &mut dyn FnMut(CssBreak),
 ) {
-    let tokens = tokens(
-        text,
-        |i| matches!(at(i).line_break, LineBreak::Strict | LineBreak::Normal),
-        work,
-    )
-    .await;
-    let mut i = 0;
-    for byte in clusters.iter().copied().filter(|&b| b != 0) {
-        charge!(work);
-        while tokens.get(i).is_some_and(|p| p.0 < byte) {
-            charge!(work);
-            state.push(tokens[i].1);
-            i += 1
-        }
-        let before = text[..byte].chars().next_back().unwrap();
+    let mut emit_at = |byte: usize,
+                       before: char,
+                       a: C,
+                       state: BreakState,
+                       next: [Option<Token>; 3],
+                       ascii: bool| {
         let config = at(byte - before.len_utf8());
-        let a = raw_class(before);
-        let right = tokens.get(i).filter(|&&(pos, _)| pos == byte).map(|p| p.1);
+        let right = next[0];
         let kind = if mandatory(a) {
             BreakKind::Forced
         } else if byte == text.len() {
@@ -557,10 +557,15 @@ async fn tailored_from(
         } else if let Some(kind) = before_space(byte, before, config) {
             kind
         } else if !wraps(config.white_space) {
-            continue;
+            return;
         } else {
-            let after = text[byte..].chars().next().unwrap();
-            let b = raw_class(after);
+            let (after, b) = if ascii {
+                let nb = text.as_bytes()[byte];
+                (nb as char, ASCII_LINE_BREAK[nb as usize])
+            } else {
+                let ch = text[byte..].chars().next().unwrap();
+                (ch, raw_class(ch))
+            };
             let word = |c| matches!(c, AL | AI | HL | NU | ID | CJ | JL | JV | JT | H2 | H3 | SA);
             let soft = if mandatory(b) {
                 false
@@ -584,7 +589,10 @@ async fn tailored_from(
                 && right.is_some_and(|t| matches!(t.class, AL | HL))
             {
                 false
-            } else if let Some(allow) = css_line_break_override(config, before, after, a, b, word) {
+            } else if let Some(allow) = (!ascii)
+                .then(|| css_line_break_override(config, before, after, a, b, word))
+                .flatten()
+            {
                 allow
             } else if before == '/' && after.is_ascii_alphanumeric()
                 || before.is_ascii_punctuation() && after == '>'
@@ -592,25 +600,16 @@ async fn tailored_from(
             {
                 false
             } else if before == '-' && after.is_ascii_digit() {
-                text[..byte - 1]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_ascii_alphanumeric())
+                byte >= 2 && text.as_bytes()[byte - 2].is_ascii_alphanumeric()
             } else {
-                right.is_some_and(|t| {
-                    state.allows(
-                        t,
-                        tokens.get(i + 1).map(|p| p.1),
-                        tokens.get(i + 2).map(|p| p.1),
-                    )
-                })
+                right.is_some_and(|t| state.allows(t, next[1], next[2]))
             };
             if soft {
                 BreakKind::Soft
             } else if config.emergency() && !mandatory(b) {
                 BreakKind::Emergency
             } else {
-                continue;
+                return;
             }
         };
         let mut after_lookahead = state;
@@ -623,6 +622,53 @@ async fn tailored_from(
             state,
             after_lookahead,
         });
+    };
+    let bytes = text.as_bytes();
+    if matches!(clusters, grapheme::GraphemeBounds::EveryByte(n) if *n == bytes.len())
+        && is_plain_ascii_tokens(bytes, work).await
+    {
+        let mut byte = 1usize;
+        while byte <= bytes.len() {
+            let chunk_end = (byte + 255).min(bytes.len());
+            charge_chunk!(work, chunk_end - byte + 1);
+            while byte <= chunk_end {
+                let prev = ascii_token(bytes[byte - 1]);
+                state.push(prev);
+                let tok = |idx: usize| bytes.get(idx).copied().map(ascii_token);
+                emit_at(
+                    byte,
+                    prev.ch,
+                    prev.class,
+                    state,
+                    [tok(byte), tok(byte + 1), tok(byte + 2)],
+                    true,
+                );
+                byte += 1;
+            }
+        }
+        return;
+    }
+    let tokens = tokens(
+        text,
+        |i| matches!(at(i).line_break, LineBreak::Strict | LineBreak::Normal),
+        work,
+    )
+    .await;
+    let mut i = 0;
+    for byte in clusters.iter().skip(1) {
+        charge!(work);
+        while tokens.get(i).is_some_and(|p| p.0 < byte) {
+            charge!(work);
+            state.push(tokens[i].1);
+            i += 1
+        }
+        let before = text[..byte].chars().next_back().unwrap();
+        let next = [
+            tokens.get(i).filter(|&&(pos, _)| pos == byte).map(|p| p.1),
+            tokens.get(i + 1).map(|p| p.1),
+            tokens.get(i + 2).map(|p| p.1),
+        ];
+        emit_at(byte, before, raw_class(before), state, next, false);
     }
 }
 

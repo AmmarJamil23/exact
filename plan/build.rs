@@ -43,6 +43,8 @@ struct Schema {
 
 #[derive(Deserialize)]
 struct Table {
+    #[serde(skip)]
+    wire_id: usize,
     name: String,
     #[serde(default)]
     omit_empty_tail: bool,
@@ -56,6 +58,8 @@ struct Table {
     paginated_extension: bool,
     #[serde(default)]
     failure_extension: bool,
+    #[serde(default)]
+    timer_extension: bool,
     fields: Vec<Field>,
 }
 
@@ -288,7 +292,8 @@ fn validate(schema: &Schema) {
         assert_eq!(
             usize::from(t.component_extension)
                 + usize::from(t.paginated_extension)
-                + usize::from(t.failure_extension),
+                + usize::from(t.failure_extension)
+                + usize::from(t.timer_extension),
             usize::from(i > base_len),
             "list_maxima is the only extension in the base decoder"
         );
@@ -466,7 +471,9 @@ fn flat_code() -> bool {
 }
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(exact_literal_timers)");
     println!("cargo:rustc-check-cfg=cfg(exact_flat_code)");
+    println!("cargo:rustc-check-cfg=cfg(exact_text_root)");
     if flat_code() {
         println!("cargo:rustc-cfg=exact_flat_code");
     }
@@ -477,7 +484,14 @@ fn main() {
     println!("cargo:rerun-if-changed=build/rows.rs");
     let text = std::fs::read_to_string(SCHEMA_PATH).expect("read tables/format.json");
     let value: serde_json::Value = serde_json::from_str(&text).expect("format.json parses");
-    let schema: Schema = serde_json::from_value(value.clone()).expect("format.json shape");
+    let mut schema: Schema = serde_json::from_value(value.clone()).expect("format.json shape");
+    // Pruning a decoder must leave every later table at its original wire ID.
+    for (i, t) in schema.tables.iter_mut().enumerate() {
+        t.wire_id = i;
+    }
+    if std::env::var_os("CARGO_CFG_EXACT_LITERAL_TIMERS").is_some() {
+        schema.tables.retain(|t| !t.timer_extension);
+    }
     validate(&schema);
     collection::generate(&schema);
     // Only format declarations define compatibility: discard keys beginning

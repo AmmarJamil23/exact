@@ -262,7 +262,8 @@ for(const [variant,path,visible] of [['control','/order','menu-card'],['redir','
     get('first').focus();
     click('nav-order');
    }`);
-   await ready("blurs&&!navigation.transition");
+   // A blur redirect can still be loading its page after the link transition ends.
+   await ready("blurs&&!navigation.transition&&!!navigation.currentEntry.getState()?.router");
    return evaluate(`[location.pathname,get('route').textContent,navigation.currentEntry.getState()?.router?.stack.at(-1)[2],
     !!get('${visible}')?.getClientRects().length,blurs,pageErrors]`);
   },undefined,"!!document.querySelector('[data-testid=vip-input]')");
@@ -402,7 +403,7 @@ function rejectTimer(focus=true){
  exactClock.set=()=>{exactClock.set=set;throw refused};
  if(focus)get('modal-blur').focus();
 }
-for(const name of ['blur-timer','blur-timer-release']){
+for(const name of ['blur-timer','blur-timer-release','blur-delay','blur-delay-release']){
  test(name+' keeps an accepted redirect when the clock refuses its first deadline',async()=>{
   const run=mutate=>page(name,async e=>{
    await e(`click('push');(${rejectTimer})();navigation.back().finished.catch(e=>{if(e.name!=='AbortError')throw e})`);

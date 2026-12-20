@@ -316,10 +316,11 @@ commands run in source order in the accepted turn's task. Native focus and
 blur handlers run in browser order. Commands queued by a refused turn have
 no effect.
 
-A button with `retainFocus=true` cancels the pointer-down default on the
-button and its noneditable content. Mouse and touch can press it while the
-editor keeps focus and its selection. The button remains in its authored
-Tab order and responds to Enter and Space when focused.
+Set `retainFocus=true` on a button or on a container such as a toolbar.
+A mouse or touch press on the element or any descendant keeps the editor's
+focus and selection. Inputs, textareas, selects and editable text inside
+the container still take focus. Buttons keep their Tab order and respond
+to Enter and Space when focused.
 
 A plain `textarea` bakes its initial value as text and uses the text
 control's value, input, focus and blur paths. While a composition is open,

@@ -91,4 +91,18 @@ MainActor.assumeIsolated {
   _ = view.viewport.resize(view, view.raw)
   precondition(view.bounds.size == size)
   precondition(view.textScale == 1.25, "unchanged logical size skipped the new text scale")
+
+  // A change at fixed size reaches AppKit children and the engine in page points.
+  view.ready = true
+  let child = NSView(frame: view.bounds)
+  view.addSubview(child)
+  view.layoutSubtreeIfNeeded()
+  let count = view.samples.count
+  view.additionalSafeAreaInsets = NSEdgeInsets(top: 25, left: 10, bottom: 5, right: 15)
+  view.verify(count + 1)
+  let expected = NSEdgeInsets(top: 20, left: 8, bottom: 4, right: 12)
+  precondition(NSEdgeInsetsEqual(child.safeAreaInsets, expected))
+  precondition(NSEdgeInsetsEqual(view.safeAreaInsets, expected))
+  view.needsLayout = true
+  view.verify(count + 1)
 }

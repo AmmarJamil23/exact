@@ -1,0 +1,216 @@
+use super::*;
+use exact_windows::{Display, Held, Input};
+use std::{sync::mpsc, time::Duration};
+
+fn open(input: &str) -> Display<History> {
+    let plan = plan().unwrap();
+    let history = History::new(&plan, input.to_owned()).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut window = Display::with_calls(plan, history, (640, 480), 96, move || {
+        let _ = tx.send(());
+    })
+    .unwrap();
+    window.dispatch(Input::Expose, |f, _| Ok(f)).unwrap();
+    while window.host.unanswered() != 0 {
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        window.dispatch(Input::Tick, |f, _| Ok(f)).unwrap();
+    }
+    assert!(
+        window.host.find("failed").is_none(),
+        "history failed to load"
+    );
+    window
+}
+
+#[test]
+fn seeded_contract_history_preserves_messages_and_keyboard_selection() {
+    let entries = (0..1200)
+        .map(|i| {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            serde_json::json!({"role": role, "content": format!("海 {i}\n🥭")})
+        })
+        .collect::<Vec<_>>();
+    let mut app = open(&serde_json::json!({"messages": entries}).to_string());
+    assert_eq!(app.host.text("body").as_deref(), Some("海 0\n🥭"));
+    assert!(app.host.presented().unwrap().controls.len() < 40);
+    for (key, index) in [
+        ("ArrowDown", 1),
+        ("End", 1199),
+        ("ArrowUp", 1198),
+        ("Home", 0),
+    ] {
+        app.dispatch(Input::Stroke(key, Held::default(), false), |f, _| Ok(f))
+            .unwrap();
+        assert_eq!(app.host.text("body"), Some(format!("海 {index}\n🥭")));
+        assert_eq!(
+            app.host.text("author").as_deref(),
+            Some(if index % 2 == 0 { "You" } else { "Assistant" })
+        );
+        visible(&app, index);
+    }
+    app.dispatch(Input::Stroke("End", Held::default(), false), |f, _| Ok(f))
+        .unwrap();
+    app.dispatch(Input::Stroke("F5", Held::default(), false), |f, _| Ok(f))
+        .unwrap();
+    assert_eq!(app.host.text("body").as_deref(), Some("海 1\n🥭"));
+    visible(&app, 0);
+    app.dispatch(
+        Input::Stroke("ArrowDown", Held::default(), false),
+        |f, _| Ok(f),
+    )
+    .unwrap();
+    assert_eq!(app.host.text("body").as_deref(), Some("海 3\n🥭"));
+    visible(&app, 1);
+    let (tx, rx) = mpsc::channel();
+    app.host
+        .on_copy(move |text| tx.send(text.to_owned()).unwrap());
+    let ctrl = Held {
+        control: true,
+        ..Held::default()
+    };
+    app.dispatch(Input::Stroke("c", ctrl, false), |f, _| Ok(f))
+        .unwrap();
+    assert_eq!(rx.try_recv().unwrap(), "海 3\n🥭");
+}
+
+#[test]
+fn seeded_history_bounds_the_conversation_and_keeps_text_intact() {
+    let item = serde_json::json!({"role":"user","content":"Open"});
+    let mut rows = vec![item; 4096];
+    let document = |rows: &[serde_json::Value]| serde_json::json!({"messages": rows}).to_string();
+    let mut app = open(&document(&rows));
+    app.dispatch(Input::Stroke("End", Held::default(), false), |f, _| Ok(f))
+        .unwrap();
+    visible(&app, 4095);
+    let (face, shown) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let edit = draft.replace(0..0, "PEN").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    assert_eq!(app.host.text("matches").as_deref(), Some("4096 matches"));
+    assert!(app.host.presented().unwrap().controls.len() < 40);
+    visible(&app, 0);
+    rows.push(rows[0].clone());
+    assert!(open(&document(&rows)).host.find("error").is_some());
+    for text in ["x".repeat(16385), "bad\0text".into()] {
+        let oversized = serde_json::json!({"messages":[{"role":"user","content":text}]});
+        assert!(open(&oversized.to_string()).host.find("error").is_some());
+    }
+}
+
+fn visible(app: &Display<History>, index: usize) {
+    let node = app
+        .host
+        .find(&format!("choose-{index}"))
+        .unwrap_or_else(|| {
+            panic!(
+                "active message {index} missing at {:?}",
+                app.host.text("position")
+            )
+        });
+    assert!(
+        app.host
+            .presented()
+            .unwrap()
+            .controls
+            .iter()
+            .any(|c| c.node == node
+                && c.rect.y >= c.clip.y
+                && c.rect.y + c.rect.h <= c.clip.y + c.clip.h),
+        "hidden message {index}"
+    );
+}
+
+#[test]
+fn seeded_refuse_incomplete_or_non_text_conversations() {
+    for input in [
+        "invalid",
+        "{}",
+        r#"{"messages":[]}"#,
+        r#"{"messages":[{"role":"user","content":"ok"},{"role":"agent","content":"unknown"}]}"#,
+        r#"{"messages":[{"role":"user","content":"ok","images":["photo"]}]}"#,
+        r#"{"messages":[{"role":"assistant","content":[{"type":"image_url"}]}]}"#,
+    ] {
+        assert!(open(input).host.find("error").is_some(), "{input}");
+    }
+}
+
+#[test]
+fn seeded_search_uses_whole_messages_and_intersects_the_reply_filter() {
+    let body = format!("{}\nMango 海 🥭", "x".repeat(120));
+    let mut messages = vec![serde_json::json!({"role":"user","content":"Mango tea"}); 96];
+    messages[4] = serde_json::json!({"role":"assistant","content":body});
+    messages[95] = serde_json::json!({"role":"assistant","content":"Coffee"});
+    let mut app = open(&serde_json::json!({"messages":messages}).to_string());
+    let key = |app: &mut Display<History>, name| {
+        app.dispatch(Input::Stroke(name, Held::default(), false), |f, _| Ok(f))
+            .unwrap();
+    };
+    key(&mut app, "End");
+    let (face, shown) = app.input_face().expect("search the conversation");
+    assert_eq!(face.label, "Search messages");
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let targets = app.targets();
+    let mut search = |app: &mut Display<History>, text: &str| {
+        let edit = draft.replace(0..draft.units(), text).unwrap().unwrap();
+        app.deliver(targets.edit(edit), |f, _| Ok(f)).unwrap();
+        assert_eq!(app.host.unanswered(), 0);
+    };
+    search(&mut app, "mAnGo");
+    assert_eq!(app.host.text("position").as_deref(), Some("1 of 96"));
+    assert_eq!(app.host.text("matches").as_deref(), Some("95 matches"));
+    visible(&app, 0);
+    search(&mut app, "");
+    assert_eq!(app.host.text("position").as_deref(), Some("1 of 96"));
+    visible(&app, 0);
+    search(&mut app, "mAnGo");
+    key(&mut app, "F5");
+    assert_eq!(app.host.text("position").as_deref(), Some("5 of 96"));
+    assert_eq!(app.host.text("matches").as_deref(), Some("1 match"));
+    assert_eq!(app.host.text("body").as_ref(), Some(&body));
+    search(&mut app, "tea");
+    assert!(app.host.find("empty-search").is_some());
+    assert!(app.host.find("copy").is_none());
+    search(&mut app, "海 🥭");
+    let (tx, rx) = mpsc::channel();
+    app.host
+        .on_copy(move |text| tx.send(text.to_owned()).unwrap());
+    app.dispatch(
+        Input::Stroke(
+            "c",
+            Held {
+                control: true,
+                ..Held::default()
+            },
+            false,
+        ),
+        |f, _| Ok(f),
+    )
+    .unwrap();
+    assert_eq!(rx.try_recv().unwrap(), body);
+    search(&mut app, "");
+    key(&mut app, "End");
+    assert_eq!(app.host.text("body").as_deref(), Some("Coffee"));
+}
+
+#[test]
+fn seeded_keyboard_search_keeps_the_count_clear_of_the_field() {
+    let mut app = open(
+        r#"{"messages":[{"role":"user","content":"Tea"},{"role":"assistant","content":"Coffee"}]}"#,
+    );
+    let (face, frame) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, frame, "").unwrap();
+    for (text, label) in [("ee", "1 match"), ("x", "0 matches"), ("e", "2 matches")] {
+        let edit = draft.replace(0..draft.units(), text).unwrap().unwrap();
+        app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+        assert_eq!(app.host.text("matches").as_deref(), Some(label));
+        assert_eq!(app.input_face().unwrap().0.area, face.area);
+    }
+    let ctrl = Held {
+        control: true,
+        ..Held::default()
+    };
+    app.dispatch(Input::Stroke("f", ctrl, false), |f, _| Ok(f))
+        .unwrap();
+    assert_eq!(app.host.focus(), Some(face.field.node));
+    assert_eq!(app.host.field_text(face.field.node), "e");
+}

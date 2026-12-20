@@ -90,6 +90,51 @@ extension FoldHostProbeMain {
     }
   }
 
+  private static func verifySheetReadings() {
+    // A second read exposes a change between the two uses of the same view.
+    final class MovingEdge: UIView {
+      var top: CGFloat = 0
+      override var safeAreaInsets: UIEdgeInsets {
+        top += 1
+        return UIEdgeInsets(top: top, left: 2, bottom: 3, right: 4)
+      }
+    }
+    final class Sheet: UIViewController {
+      weak var presenter: UIViewController?
+      override var presentingViewController: UIViewController? { presenter }
+    }
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    let root = UIViewController()
+    let page = MovingEdge(frame: window.bounds)
+    root.view = page
+    window.rootViewController = root
+    window.isHidden = false
+    defer { window.isHidden = true }
+    let host = SessionView(frame: page.bounds)
+    page.addSubview(host)
+    let sheet = Sheet()
+    sheet.presenter = root
+    let pane = MovingEdge(frame: CGRect(x: 0, y: 400, width: 390, height: 444))
+    sheet.view = pane
+    page.addSubview(pane)
+    page.top = 50
+    pane.top = 10
+    func report(_ rect: CGRect) {
+      host.reportContentOwner(pane, rect: rect, node: 7, generation: 2, session: host.session!)
+    }
+    report(pane.bounds)
+    let owner = probe_band(0).insets.top
+    check(owner == probe_owner().safe_area.top, "sheet read its allocation twice")
+    check(
+      probe_band(1).relation == 1 && probe_band(3).relation == 3
+        && probe_band(1).insets.top == probe_band(3).insets.top
+        && probe_band(1).insets.top != owner, "presenter and root disagree")
+    report(pane.bounds.insetBy(dx: 0, dy: 80))
+    check(
+      probe_owner().safe_area.top == 80 && probe_band(0).insets.top != 80
+        && probe_band(0).insets.top != owner, "guide replaced the live safe area")
+  }
+
   static func verifyNativeChain(_ host: SessionView, _ content: UIView) {
     let owner = probe_band(0)
     let raw = content.safeAreaInsets
@@ -102,6 +147,7 @@ extension FoldHostProbeMain {
       probe_band(1).relation == 2 && probe_band(1).frame.width == Float(host.bounds.width)
         && probe_band(2).relation == 4, "missing session or window")
 
+    verifySheetReadings()
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
     let child = UIViewController()
     let navigation = UINavigationController(rootViewController: child)
@@ -270,6 +316,24 @@ extension FoldHostProbeMain {
       "session translation did not move the raw frame")
     report()
     check(probe_sample_calls() == calls + 2, "duplicate document report")
+
+    // Supply four distinct edges at the viewport boundary. A second read of
+    // the live view here would describe a different instant.
+    let captured = ExactSafeAreaInsets(top: 7, right: 11, bottom: 13, left: 17)
+    _ = FoldHost.ensure(on: host).sendSample(
+      session: host.session!, view: host, size: host.viewport, font: host.font,
+      insets: captured, changed: true)
+    for i in [0, 1] {
+      let safe = probe_band(i).insets
+      check(
+        safe.top == 7 && safe.right == 11 && safe.bottom == 13 && safe.left == 17,
+        "session hierarchy resampled the viewport")
+    }
+    check(
+      probe_band(2).insets.top == Float(root.view.safeAreaInsets.top),
+      "viewport insets replaced the root")
+    report()
+    check(probe_band(0).insets.top == first.insets.top, "stale session safe area")
   }
 }
 
@@ -338,7 +402,65 @@ extension FoldHostProbeMain {
     }
   }
 
+  private static func windowPadding() {
+    func update(
+      _ mode: UIScrollView.ContentInsetAdjustmentBehavior,
+      motion: ResizingStrip.Motion = .idle, left: Float = 172, top: Float = 278
+    ) -> CGPoint {
+      let host = SessionView(frame: CGRect(x: 0, y: 0, width: 375, height: 667))
+      host.snapshot?.header.revision = 9
+      let list = ResizingStrip(frame: host.bounds)
+      list.contentSize = CGSize(width: 900, height: 1600)
+      host.addSubview(list)
+      host.views[11] = list
+      host.locateScrollInset(11, under: host)
+      host.policy = .init(mode: mode)
+      host.used = ExactSafeAreaInsets(top: 140, right: 0, bottom: 90, left: 100)
+      host.terms.overlap.top = 86
+      host.terms.overlap.left = 84
+      host.padding.top = 28
+      host.padding.left = 32
+      host.applyReportedInsets()
+      let requests = Snapshot()
+      requests.publish(host, left: 172, top: 278)
+      check(list.contentOffset == CGPoint(x: 120, y: 220), "wrong initial padded position")
+
+      // UIKit can move both axes before the window report. A gesture
+      // can finish or a new request can arrive in that interval.
+      list.motion = motion
+      host.viewportInsets.top = 28
+      host.viewportInsets.left = 32
+      host.scheduleViewportUpdate()
+      list.contentOffset = CGPoint(x: 124, y: 224)
+      list.motion = .idle
+      requests.publish(host, left: left, top: top)
+      host.terms.overlap.top = 82
+      host.terms.overlap.left = 80
+      host.padding.top = 0
+      host.padding.left = 0
+      host.applyReportedInsets()
+      drainOwnerReports()
+      return list.contentOffset
+    }
+    let start = CGPoint(x: 120, y: 220)
+    let moved = CGPoint(x: 124, y: 224)
+    for mode in [UIScrollView.ContentInsetAdjustmentBehavior.automatic, .always, .scrollableAxes] {
+      check(update(mode) == start, "window padding moved an adjusted reader")
+    }
+    check(update(.never) == moved, "window padding undid a manual scroll")
+    for motion in [ResizingStrip.Motion.tracking, .dragging, .decelerating] {
+      check(update(.always, motion: motion) == moved, "window padding replayed live motion")
+    }
+    check(update(.always, left: 300) == CGPoint(x: 248, y: 220), "window padding lost scrollLeft")
+    check(update(.always, top: 400) == CGPoint(x: 120, y: 342), "window padding lost scrollTop")
+    check(update(.always, left: 176, top: 282) == moved, "window padding lost a matching request")
+    check(
+      update(.always, left: 0) == CGPoint(x: -80, y: 220), "window padding lost the first column")
+    check(update(.always, top: 0) == CGPoint(x: 120, y: -82), "window padding lost the first row")
+  }
+
   static func unchangedPlacement() {
+    windowPadding()
     let old = CGSize(width: 466, height: 678)
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 951, height: 669))
     let host = SessionView(frame: window.bounds)
@@ -533,8 +655,48 @@ extension FoldHostProbeMain {
     check(
       guide.layoutFrame.height == 620 && probe_scroll().content.height == 620,
       "missed native content guide change")
+    let unchanged = probe_scroll_calls()
+    host.snapshot?.header.revision += 1
+    sampleScrollGeometry(host)
+    check(probe_scroll_calls() == unchanged, "unchanged guides reported on the next scene")
+    scroll.adjustedContentInsetDidChange()
+    settle()
+    check(probe_scroll_calls() == unchanged, "unchanged adjustment reported twice")
+    scroll.contentInset.top = 13.5
+    scroll.adjustedContentInsetDidChange()
+    settle()
+    check(probe_scroll().adjusted.top == 13.5, "missed a fractional inset change")
+    let active = probe_scroll_calls()
+    scroll.adjustedContentInsetDidChange()
+    host.snapshot?.header.revision += 1
+    probe_scroll_fields(0)
+    sampleScrollGeometry(host)
+    settle()
+    check(probe_scroll_calls() == active, "queued adjustment reached a retired reader")
+    scroll.contentOffset.y = 110
+    settle()
+    check(probe_scroll_calls() == active, "retired reader followed scrolling")
+    host.snapshot?.header.revision += 1
+    probe_scroll_fields(31)
+    sampleScrollGeometry(host)
+    check(probe_scroll().frame.y == 110, "returning reader missed current position")
+    let restored = probe_scroll_calls()
+    probe_scroll_fields(0)
+    host.snapshot?.header.revision += 1
+    sampleScrollGeometry(host)
+    probe_scroll_fields(31)
+    host.snapshot?.header.revision += 1
+    sampleScrollGeometry(host)
+    check(probe_scroll_calls() == restored + 1, "lost a fresh reader at an unchanged offset")
     scroll.removeFromSuperview()
     settle()
     check(probe_scroll().frame.height == 0, "kept detached scroll measurement")
+    let detached = probe_scroll_calls()
+    host.snapshot?.header.revision += 1
+    sampleScrollGeometry(host)
+    check(probe_scroll_calls() == detached, "detachment reported twice")
+    parent.addSubview(scroll)
+    settle()
+    check(probe_scroll().frame.height == 120, "reattachment lost scroll measurement")
   }
 }

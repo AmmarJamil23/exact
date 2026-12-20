@@ -229,6 +229,7 @@ fn prepare_for(
             "The navigation bindings emitted no cold activation".into()
         };
         census.asset_cache = previous.asset_cache;
+        census.app_bundle = previous.app_bundle;
         census.agent_manifest = previous.agent_manifest;
         census.compile_session = previous.compile_session;
         #[cfg(test)]
@@ -331,9 +332,9 @@ fn prepare_inner(
     } else {
         let compiling = timed();
         let (compiled, map, lw) = compile_publication_warned(&entry, census).map_err(|errors| {
-            let mut diagnostics = errors
-                .into_iter()
-                .map(|error| admission::compile_refusal(error, &entry, &app));
+            let mut diagnostics = errors.into_iter().map(|error| {
+                diagnostic::compiler_refusal(error, &entry, &app, census.compile_session.as_ref())
+            });
             census.additional_refusals.extend(&mut diagnostics);
             Box::new(
                 census

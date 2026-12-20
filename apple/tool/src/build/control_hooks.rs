@@ -1,7 +1,7 @@
 use super::SwiftHooks;
 use std::fmt::Write;
 
-pub(super) const TEXT_INPUT_HINTS: &str = r#"  func applyTextInputHints(_ id: UInt32, _ input: TextInputView) -> Bool {
+pub const TEXT_INPUT_HINTS: &str = r#"  func applyTextInputHints(_ id: UInt32, _ input: TextInputView) -> Bool {
     guard let snapshot, let r: ExactSceneFieldHints = snapshot.row(id, .fieldhints) else { return false }
     let value = stringBytes { count in exact_snapshot_side_text(snapshot.raw, SceneTable.fieldhints.rawValue, UInt64(id), count) }
     let colour = r.coloured != 0 ? packedControlColour(r.light, r.dark) : nil
@@ -108,13 +108,15 @@ impl SwiftHooks {
         }
         if self.field {
             types.push_str("  case SceneKind.field.rawValue:\n");
+            let base = super::swift(self.growing_textarea, "GrowingTextArea", "SceneTextArea");
+            let area = if self.textarea && self.markdown {
+                let _ = writeln!(out, "typealias MarkdownTextAreaBase = {base}");
+                "MarkdownTextArea"
+            } else {
+                base
+            };
             out.push_str("@MainActor func installEditor(_ view: SessionView, _ child: UIView) {\n  if let field = child as? UITextField { view.installField(field) }\n");
             if self.textarea {
-                let area = if self.growing_textarea {
-                    "GrowingTextArea"
-                } else {
-                    "SceneTextArea"
-                };
                 let _ = writeln!(
                     types,
                     "    if node.flags & SceneFlag.fieldMultiline != 0 {{ return {area}.self }}"

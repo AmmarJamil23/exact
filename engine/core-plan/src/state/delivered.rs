@@ -5,9 +5,6 @@
 //! holds; a source of the session keeps them with the two lists until a turn commits, and the
 //! turn that delivers the list shows them to its region.
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::{KeptLinks, RegionLinks, RegionOccurrences};
 use exact_core_data::{Answer, Capability, Target};
 use exact_core_regions::template::{delivered, Kept, Occurrences};

@@ -160,12 +160,7 @@ pub(crate) fn open_document(
     };
     let mode = crate::window_mode::attribute(&page.root_mode);
     let title = page.head.title.as_deref().unwrap_or(title);
-    let description = if let Some(text) = &page.head.description {
-        let text = escape(text);
-        format!(r#"<meta name="description" content="{text}">"#)
-    } else {
-        String::new()
-    };
+    let metadata = crate::head::tags(&page.head);
     let launch = &page.request_head.html;
     let (markup, scripts) = if launch.is_empty() {
         (page.html.as_str(), "")
@@ -207,7 +202,7 @@ pub(crate) fn open_document(
     } else {
         r#"<link rel="icon" href="data:,">"#
     };
-    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1{viewport}\">{icon}{preconnect}{preloads}{order}<style{editable}>{css}{DOCUMENT_BASE_CSS}</style>{sizes}{description}{}{app_head}</head><body{mode}{root}>{markup}{launch}{scripts}", escape(lang), escape(title), page.host_head)
+    format!("<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><title>{}</title><meta name=\"viewport\" content=\"width=device-width,initial-scale=1{viewport}\">{icon}{preconnect}{preloads}{order}<style{editable}>{css}{DOCUMENT_BASE_CSS}</style>{sizes}{metadata}{}{app_head}</head><body{mode}{root}>{markup}{launch}{scripts}", escape(lang), escape(title), page.host_head)
 }
 
 #[cfg(test)]

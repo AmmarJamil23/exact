@@ -290,19 +290,29 @@ pub enum Phase {
     After,
 }
 
+pub(crate) fn properties_in_mask(mut mask: u32) -> impl ExactSizeIterator<Item = Property> {
+    (0..mask.count_ones()).map(move |_| {
+        let property = Property::from_slot(mask.trailing_zeros());
+        mask &= mask - 1;
+        property
+    })
+}
+
 impl Keyframes {
-    /// Every property some keyframe declares, in wire order.
-    pub fn properties(&self) -> Vec<Property> {
-        let mut out: Vec<Property> = Vec::new();
+    /// Bitmask of every property some keyframe declares (`1 << (p as u32)`).
+    pub(crate) fn property_mask(&self) -> u32 {
+        let mut mask = 0u32;
         for frame in self.0.iter() {
-            for (p, _) in &frame.values {
-                if !out.contains(p) {
-                    out.push(*p);
-                }
+            for &(p, _) in &frame.values {
+                mask |= 1u32 << (p as u32);
             }
         }
-        out.sort();
-        out
+        mask
+    }
+
+    /// Every property some keyframe declares, in wire order.
+    pub fn properties(&self) -> Vec<Property> {
+        properties_in_mask(self.property_mask()).collect()
     }
 
     /// Check the rule's shape.
@@ -358,12 +368,18 @@ impl Keyframes {
             }
             // Axes interpolate one by one (CSS Fonts 4 §7.2), so every
             // keyframe that sets them names the same ones.
-            let tags = frame.axis_tags();
-            if !tags.is_empty() {
-                match &axes {
-                    Some(first) if *first != tags => return Err(AnimationError::AxesDiffer),
-                    Some(_) => {}
-                    None => axes = Some(tags),
+            if frame
+                .values
+                .iter()
+                .any(|(p, _)| *p == Property::FontVariationSettings)
+            {
+                let tags = frame.axis_tags();
+                if !tags.is_empty() {
+                    match &axes {
+                        Some(first) if *first != tags => return Err(AnimationError::AxesDiffer),
+                        Some(_) => {}
+                        None => axes = Some(tags),
+                    }
                 }
             }
             for (i, (p, v)) in frame.dark.iter().enumerate() {
@@ -398,24 +414,48 @@ impl Keyframes {
         dark: bool,
         easing: &'a Easing,
     ) -> Vec<(f64, &'a Easing, Value)> {
-        let mut out: Vec<(f64, &Easing, Value)> = Vec::new();
+        let mut track = vec![(0.0, easing, underlying); self.0.len() + 2];
+        let len = self.fill_track(property, underlying, dark, easing, &mut track);
+        track.truncate(len);
+        track
+    }
+
+    // Leave room for both implicit endpoints in the caller's buffer.
+    fn fill_track<'a>(
+        &'a self,
+        property: Property,
+        underlying: Value,
+        dark: bool,
+        easing: &'a Easing,
+        track: &mut [(f64, &'a Easing, Value)],
+    ) -> usize {
+        let mut len = 0;
         for f in self.0.iter() {
             let Some(v) = f.get(property, dark) else {
                 continue;
             };
             let e = f.easing.as_ref().unwrap_or(easing);
-            match out.iter_mut().find(|k| k.0 == f.offset && k.1 == e) {
+            match track[..len]
+                .iter_mut()
+                .find(|k| k.0 == f.offset && k.1 == e)
+            {
                 Some(same) => same.2 = v,
-                None => out.push((f.offset, e, v)),
+                None => {
+                    track[len] = (f.offset, e, v);
+                    len += 1;
+                }
             }
         }
-        if out.first().is_none_or(|f| f.0 > 0.0) {
-            out.insert(0, (0.0, easing, underlying));
+        if len == 0 || track[0].0 > 0.0 {
+            track.copy_within(..len, 1);
+            track[0] = (0.0, easing, underlying);
+            len += 1;
         }
-        if out.last().is_none_or(|f| f.0 < 1.0) {
-            out.push((1.0, easing, underlying));
+        if track[len - 1].0 < 1.0 {
+            track[len] = (1.0, easing, underlying);
+            len += 1;
         }
-        out
+        len
     }
 }
 
@@ -596,35 +636,47 @@ impl Animation {
         underlying: Value,
         dark: bool,
     ) -> Value {
+        const INLINE: usize = 8;
+        if self.keyframes.0.len() <= INLINE {
+            let mut track = [(0.0, &self.easing, underlying); INLINE + 2];
+            let len =
+                self.keyframes
+                    .fill_track(property, underlying, dark, &self.easing, &mut track);
+            return sample_track(&track[..len], p, before);
+        }
         let track = self
             .keyframes
             .track(property, underlying, dark, &self.easing);
-        // The interval: the last keyframe at or before p (the last of equal
-        // offsets), and the next one after it; at p = 1 the final interval,
-        // or, when more than one keyframe is at 1, the last of them (Web
-        // Animations 1, "the effect value of a keyframe effect").
-        let mut start = 0;
-        for (i, frame) in track.iter().enumerate() {
-            if frame.0 <= p && i + 1 < track.len() {
-                start = i;
-            }
-        }
-        if p >= 1.0 {
-            let n = track.len();
-            if n >= 2 && track[n - 2].0 >= 1.0 {
-                return track[n - 1].2;
-            }
-            start = n.saturating_sub(2);
-        }
-        let (a, b) = (&track[start], &track[(start + 1).min(track.len() - 1)]);
-        let span = b.0 - a.0;
-        if span <= 0.0 {
-            return if p >= b.0 { b.2 } else { a.2 };
-        }
-        let local = (p - a.0) / span;
-        let eased = a.1.progress_from(local, before);
-        a.2.lerp(b.2, eased)
+        sample_track(&track, p, before)
     }
+}
+
+fn sample_track(track: &[(f64, &Easing, Value)], p: f64, before: bool) -> Value {
+    // The interval: the last keyframe at or before p (the last of equal
+    // offsets), and the next one after it; at p = 1 the final interval,
+    // or, when more than one keyframe is at 1, the last of them (Web
+    // Animations 1, "the effect value of a keyframe effect").
+    let mut start = 0;
+    for (i, frame) in track.iter().enumerate() {
+        if frame.0 <= p && i + 1 < track.len() {
+            start = i;
+        }
+    }
+    if p >= 1.0 {
+        let n = track.len();
+        if n >= 2 && track[n - 2].0 >= 1.0 {
+            return track[n - 1].2;
+        }
+        start = n.saturating_sub(2);
+    }
+    let (a, b) = (&track[start], &track[(start + 1).min(track.len() - 1)]);
+    let span = b.0 - a.0;
+    if span <= 0.0 {
+        return if p >= b.0 { b.2 } else { a.2 };
+    }
+    let local = (p - a.0) / span;
+    let eased = a.1.progress_from(local, before);
+    a.2.lerp(b.2, eased)
 }
 
 impl Animations {
@@ -662,16 +714,11 @@ impl Animations {
 
     /// Every property some entry animates, in wire order.
     pub fn properties(&self) -> Vec<Property> {
-        let mut out: Vec<Property> = Vec::new();
+        let mut mask = 0u32;
         for a in &self.0 {
-            for p in a.keyframes.properties() {
-                if !out.contains(&p) {
-                    out.push(p);
-                }
-            }
+            mask |= a.keyframes.property_mask();
         }
-        out.sort();
-        out
+        properties_in_mask(mask).collect()
     }
 }
 

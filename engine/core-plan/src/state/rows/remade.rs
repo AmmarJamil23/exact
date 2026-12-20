@@ -1,9 +1,6 @@
 //! What the tab panels' link reads of kept rows and renders again in them (LLP 1190 C4).
 
 use super::*;
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 
 /// The tab panels' link reads and extends kept rows through these (LLP 1190 C4). They read
 /// and write fields and call public entries alone, so a product without the link compiles
@@ -102,7 +99,20 @@ impl Rows {
     /// The frame address of the occurrence `identity`, under which its rows' sites are.
     #[inline]
     pub(crate) fn address(&self, identity: &str) -> String {
-        format!("{}:{}:{identity}", self.path, identity.len())
+        prefix(&self.path, identity)
+    }
+
+    fn patched_position(&self, patch: &Patch, id: &str) -> Option<usize> {
+        match (&patch.runs, &patch.order) {
+            (Some(runs), _) => runs.index_of(id, &self.at),
+            (_, Some(order)) => order.iter().position(|key| &**key == id),
+            _ => self.at.get(id).copied(),
+        }
+    }
+
+    pub(super) fn panel_owner<'a>(&self, patch: &Patch, site: &'a str) -> Option<&'a str> {
+        let (id, tail) = owner(&self.path, site)?;
+        (!tail.is_empty() && self.patched_position(patch, id).is_some()).then_some(id)
     }
 
     /// Render the occurrences `ids` again after `patch`, each where the patch leaves it,
@@ -127,14 +137,7 @@ impl Rows {
         let (mut edits, mut fresh, mut gone, mut done) =
             (Vec::new(), Instances::default(), Vec::new(), Vec::new());
         for id in ids {
-            let index = if let Some(run_patch) = &patch.runs {
-                run_patch.index_of(id, &self.at)
-            } else {
-                match &patch.order {
-                    Some(order) => order.iter().position(|o| &**o == id),
-                    None => self.at.get(id.as_str()).copied(),
-                }
-            };
+            let index = self.patched_position(patch, id);
             let at_patch = patch.kept.iter().position(|(i, _)| &**i == id);
             let kept = match at_patch {
                 Some(at) => patch.kept[at].1.as_ref(),
@@ -252,29 +255,20 @@ impl Rows {
         writes: &LocalWrites<Value>,
         sites: &[String],
     ) -> Result<bool, Failure> {
-        let under = |address: String, site: &String| {
-            let tail = site.strip_prefix(address.as_str());
-            tail.is_some_and(|t| t.starts_with('/'))
-        };
         let mut own: Vec<String> = Vec::new();
         let mut inner: Vec<(String, usize, Vec<String>)> = Vec::new();
         for site in sites {
-            let ids = self.identities(Some(patch));
-            let Some(id) = ids.into_iter().find(|id| under(self.address(id), site)) else {
+            let Some(id) = self.panel_owner(patch, site) else {
                 return Ok(false);
             };
             let stays = !patch.kept.iter().any(|(k, _)| &**k == id);
             let kept = self.get(id).filter(|_| stays);
-            let mut held = None;
-            for (k, n) in kept.iter().flat_map(|kept| kept.nested.iter().enumerate()) {
-                let under_nested = site
-                    .strip_prefix(n.rows.path.as_str())
-                    .is_some_and(|t| t.starts_with(':'));
-                if under_nested {
-                    held = Some(k);
-                    break;
-                }
-            }
+            let held = kept.and_then(|kept| {
+                kept.nested.iter().position(|n| {
+                    site.strip_prefix(n.rows.path.as_str())
+                        .is_some_and(|t| t.starts_with(':'))
+                })
+            });
             match held {
                 Some(k) => match inner.iter_mut().find(|(o, at, _)| o == id && *at == k) {
                     Some((_, _, sub)) => sub.push(site.clone()),

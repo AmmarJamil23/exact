@@ -143,6 +143,12 @@ pub struct ConstraintSpace {
 }
 
 impl ConstraintSpace {
+    /// A parallel block can carry the root block offer to an orthogonal
+    /// descendant without making intermediate percentage heights definite.
+    pub fn needs_orthogonal_fallback(&self, deps: &SubtreeDeps) -> bool {
+        deps.viewport != 0 || (self.writing.mode.is_vertical() && deps.reads_basis(0, false))
+    }
+
     pub fn intrinsic_input(&self, epoch: Epoch) -> crate::IntrinsicInput {
         crate::IntrinsicInput {
             writing: self.writing,
@@ -267,7 +273,10 @@ impl ConstraintSpace {
         {
             key.available[0] = Available::MaxContent;
         }
-        if deps.available_block == 0 && self.block_measurement_target().is_none() {
+        if deps.available_block == 0
+            && !self.needs_orthogonal_fallback(deps)
+            && self.block_measurement_target().is_none()
+        {
             key.available[1] = Available::MaxContent;
         }
         if key.exclusions.is_none() && key.clearance_floor.is_none() && deps.clearance == 0 {
@@ -384,12 +393,21 @@ pub struct ExclusionSpace {
 fn remove_interned<K: Eq + Hash>(
     index: &mut HashMap<K, u32, BuildHasherDefault<IdentityHasher>>,
     key: &K,
+    next: &mut u32,
+    id: u32,
 ) {
     index.remove(key);
-    // Bound the number of keys moved during a release.
     let live = index.len();
-    if live <= 256 && index.capacity() > 64 && live * 4 < index.capacity() {
-        index.shrink_to(live.max(32));
+    if live == 0 {
+        *next = 0;
+        index.shrink_to(0);
+    } else {
+        if id + 1 == *next {
+            *next = id;
+        }
+        if live <= 4096 && index.capacity() > 64 && live * 4 < index.capacity() {
+            index.shrink_to(live.max(32));
+        }
     }
 }
 
@@ -515,7 +533,7 @@ impl<T: Eq + Hash> Interner<T> {
             return false;
         }
         let (key, _) = self.values.remove(&id).unwrap();
-        remove_interned(&mut self.by_value, &key);
+        remove_interned(&mut self.by_value, &key, &mut self.next, id);
         true
     }
 }
@@ -644,7 +662,7 @@ impl SpaceInterner {
         if self.recent[slot].1 == id {
             self.recent[slot] = (0, EMPTY_SPACE_SLOT);
         }
-        remove_interned(&mut self.by_value, &key);
+        remove_interned(&mut self.by_value, &key, &mut self.next, id.0);
     }
     #[inline]
     pub fn release(&mut self, id: SpaceId) -> bool {
@@ -689,40 +707,6 @@ impl ExclusionSpaceInterner {
     }
 }
 
-#[test]
-fn space_interner_shrinks_after_post_burst_release() {
-    use crate::{Available, ConstraintSpace, LayoutUnit, SpaceInterner, SubtreeDeps};
-    let mut interner = SpaceInterner::default();
-    let ids: Vec<_> = (0..256)
-        .map(|i| {
-            let space = ConstraintSpace {
-                available: [
-                    Available::Definite(LayoutUnit::from_raw(i * 64)),
-                    Available::MaxContent,
-                ],
-                ..Default::default()
-            };
-            interner.intern(&space, &SubtreeDeps::default())
-        })
-        .collect();
-    let peak = interner.by_value.capacity();
-    assert!(peak >= 256);
-    for id in ids {
-        assert!(interner.release(id));
-    }
-    assert!(
-        interner.by_value.capacity() <= 64,
-        "retained {} slots",
-        interner.by_value.capacity()
-    );
-    let space = ConstraintSpace {
-        available: [
-            Available::Definite(LayoutUnit::from_raw(640)),
-            Available::MaxContent,
-        ],
-        ..Default::default()
-    };
-    let reused = interner.intern(&space, &SubtreeDeps::default());
-    assert_eq!(interner.get(reused), Some(&space));
-    assert!(interner.release(reused));
-}
+#[cfg(test)]
+#[path = "space_tests.rs"]
+mod tests;

@@ -14,10 +14,10 @@ pub const WINDOW: f64 = 0.1;
 
 const CAPACITY: usize = 16;
 
-/// Recent `(time, value)` samples and the slope through them.
+/// Recent `(time, x, y)` samples and the slope through them.
 #[derive(Debug, Clone, Default)]
 pub struct VelocityTracker {
-    samples: Vec<(f64, Value)>,
+    samples: Vec<(f64, f64, f64)>,
 }
 
 impl VelocityTracker {
@@ -37,47 +37,59 @@ impl VelocityTracker {
         if !time.is_finite() || !value.is_finite() {
             return;
         }
-        if self.samples.last().is_some_and(|(t, _)| time < *t) {
+        if self.samples.last().is_some_and(|&(t, _, _)| time < t) {
             return;
         }
-        if let Some(last) = self.samples.last_mut().filter(|(t, _)| *t == time) {
-            last.1 = value;
+        if let Some(last) = self.samples.last_mut().filter(|&&mut (t, _, _)| t == time) {
+            last.1 = value.x;
+            last.2 = value.y;
             return;
         }
         if self.samples.len() == CAPACITY {
             self.samples.remove(0);
         }
-        self.samples.push((time, value));
+        self.samples.push((time, value.x, value.y));
+    }
+
+    /// Move every sample by `offset` when the origin they are measured from
+    /// changes, so the next one continues them.
+    pub(crate) fn shift(&mut self, offset: Value) {
+        for (_, x, y) in &mut self.samples {
+            *x += offset.x;
+            *y += offset.y;
+        }
     }
 
     /// Velocity at `now` in value units per second; zero with fewer than two
     /// samples inside the window.
     pub fn estimate(&self, now: f64) -> Value {
-        let recent: Vec<&(f64, Value)> = self
+        if now.is_nan() {
+            return Value::ZERO;
+        }
+        let start = self
             .samples
-            .iter()
-            .filter(|(t, _)| now - *t <= WINDOW)
-            .collect();
+            .partition_point(|&(t, _, _)| !(now - t <= WINDOW));
+        let recent = &self.samples[start..];
         if recent.len() < 2 {
             return Value::ZERO;
         }
         // Weighted least-squares slope; weight decays linearly with age.
         let (mut sw, mut st, mut sx, mut sy) = (0.0, 0.0, 0.0, 0.0);
-        for (t, v) in &recent {
-            let w = 1.0 - (now - *t) / WINDOW;
+        for &(t, vx, vy) in recent {
+            let w = 1.0 - (now - t) / WINDOW;
             sw += w;
             st += w * t;
-            sx += w * v.x;
-            sy += w * v.y;
+            sx += w * vx;
+            sy += w * vy;
         }
         let (mt, mx, my) = (st / sw, sx / sw, sy / sw);
         let (mut stt, mut stx, mut sty) = (0.0, 0.0, 0.0);
-        for (t, v) in &recent {
-            let w = 1.0 - (now - *t) / WINDOW;
+        for &(t, vx, vy) in recent {
+            let w = 1.0 - (now - t) / WINDOW;
             let dt = t - mt;
             stt += w * dt * dt;
-            stx += w * dt * (v.x - mx);
-            sty += w * dt * (v.y - my);
+            stx += w * dt * (vx - mx);
+            sty += w * dt * (vy - my);
         }
         if stt <= 0.0 {
             return Value::ZERO;

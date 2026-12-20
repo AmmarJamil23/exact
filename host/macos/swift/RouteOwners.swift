@@ -6,14 +6,12 @@ struct AppRouteOwners {
   private struct Allocation: Equatable {
     let size: CGSize
     let safe: NSEdgeInsets
-    let nativeTop: CGFloat
     let cover: Bool
     let hierarchy: SheetSource.Sample
 
     static func == (lhs: Self, rhs: Self) -> Bool {
       lhs.size == rhs.size && NSEdgeInsetsEqual(lhs.safe, rhs.safe)
-        && lhs.nativeTop == rhs.nativeTop && lhs.cover == rhs.cover
-        && lhs.hierarchy == rhs.hierarchy
+        && lhs.cover == rhs.cover && lhs.hierarchy == rhs.hierarchy
     }
 
     var sample: ExactOwnerSample {
@@ -50,7 +48,7 @@ struct AppRouteOwners {
 
   func topInsetChanged(_ id: UInt32) -> Bool {
     guard let report = admitted[id], let pane = pane(id, report.id.generation) else { return false }
-    return pane.safeAreaInsets.top != report.allocation.nativeTop
+    return pane.safeAreaInsets.top != report.allocation.safe.top
   }
 
   // Before the first sheet sample the scene still carries document coordinates.
@@ -91,16 +89,15 @@ struct AppRouteOwners {
     if let content {
       guard let window = host.window, content.belongs(to: window, owner: id) else { return nil }
       let size = content.bounds.size
-      let native = content.safeAreaInsets
-      let safe = host.pageZoom.localInsets(content, in: host) ?? native
+      let safe = content.safeAreaInsets
       guard size.width > safe.left + safe.right, size.height > safe.top + safe.bottom else {
         return nil
       }
       let cover =
         (content.dialog ? content.window : window)?.styleMask.contains(.fullSizeContentView) == true
-      guard let hierarchy = content.source.sample(content, host, safe: native) else { return nil }
+      guard let hierarchy = content.source.sample(content, host, safe: safe) else { return nil }
       allocation = Allocation(
-        size: size, safe: safe, nativeTop: native.top, cover: cover, hierarchy: hierarchy)
+        size: size, safe: safe, cover: cover, hierarchy: hierarchy)
     }
     let previous = admitted[id.node]
     let last = previous?.id.generation == id.generation ? previous?.allocation : nil

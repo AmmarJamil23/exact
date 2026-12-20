@@ -53,6 +53,7 @@ pub const HATCH_HOOKS: &str = "\
 @MainActor @inline(__always) func hasActiveHatch(_ v: SessionView, _ child: UIView) -> Bool { HatchHost.attached(to: v)?.isActive(child) ?? false }\n\
 @MainActor @inline(__always) func hatchBindingLost(_ v: SessionView, _ id: UInt32, _ child: UIView) -> Bool { HatchHost.attached(to: v)?.isLost(v, id, child) ?? false }\n\
 @MainActor @inline(__always) func hatchFace(_ v: SessionView, _ id: UInt32, replacing: UIView? = nil) { HatchHost.of(v).face(v, id, replacing: replacing) }\n\
+@MainActor @inline(__always) func invalidateHatchFace(_ v: SessionView, _ id: UInt32) { HatchHost.attached(to: v)?.invalidateFace(v, id) }\n\
 @MainActor @inline(__always) func retireHatch(_ v: SessionView, _ child: UIView) { HatchHost.attached(to: v)?.retire(v, child) }\n\
 @MainActor @inline(__always) func withHatchFrame(_ v: SessionView, _ id: UInt32, _ child: UIView, _ resolved: CGRect, _ body: @escaping () -> Void) { HatchHost.of(v).place(v, id, child, resolved, body) }\n\
 @MainActor @inline(__always) func hatchFrameChanged(_ v: SessionView, _ child: UIView, _ resolved: CGRect) -> Bool { HatchHost.attached(to: v)?.frameDiffers(child, resolved) ?? false }\n\

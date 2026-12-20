@@ -20,7 +20,7 @@
 //! ```
 
 use super::captured_inputs::{self, CapturedInputs, LinkSelection};
-use super::swift_hooks::{self, SwiftHooks};
+use super::swift_hooks::{self, swift as link_or, SwiftHooks, GESTURE_BRIDGE_C_HEADER};
 use super::{haptics, sharing};
 use crate::{selection, Failure, Result};
 use exact_plan::Plan;
@@ -115,47 +115,35 @@ impl Host {
     /// also needs the commit receiver. Editors that select or replace text
     /// need native fields and a command drain.
     pub fn emit(mut self, plan: &Plan) -> Result<Bindings> {
+        let missing = |reason| Err(Failure::check(reason));
         let hooks = &mut self.hooks;
         if !hooks.gestures && (hooks.gesture_commits || swift_hooks::needs_gesture_bridge(plan)) {
-            return Err(Failure::check(
-                "Link GestureBridge.swift and declare gestures() to receive gestures.",
-            ));
+            return missing("Link GestureBridge.swift and declare gestures() to receive gestures.");
         }
         if hooks.gestures && !hooks.native_hints {
-            return Err(Failure::check(
-                "The gesture bridge requires NATIVE_HINTS. Declare native_hints().",
-            ));
+            return missing("The gesture bridge requires NATIVE_HINTS. Declare native_hints().");
         }
         if !hooks.gesture_commits && swift_hooks::plan_uses_gesture_commits(plan) {
-            return Err(Failure::check(
+            return missing(
                 "The plan handles gesture commits. Declare gesture_commits() to deliver them.",
-            ));
+            );
         }
         let files = sharing::select(plan, false, false, false)
             .map_err(|(_, reason)| Failure::check(reason))?
             .editor_sources;
         if !files.is_empty() && !(hooks.field && self.command_drain) {
-            return Err(Failure::check(
-                "Editor commands require field() and command_drain().",
-            ));
+            return missing("Editor commands require field() and command_drain().");
         }
 
         let mut bindings = Bindings {
             header: String::new(),
             swift: String::from("import UIKit\n"),
             required_sources: files.into_iter().map(|p| crate::root().join(p)).collect(),
-            gesture_header: if hooks.gestures {
-                swift_hooks::GESTURE_BRIDGE_C_HEADER
-            } else {
-                ""
-            },
+            gesture_header: link_or(hooks.gestures, GESTURE_BRIDGE_C_HEADER, ""),
         };
-        let Bindings {
-            header,
-            swift,
-            required_sources: files,
-            ..
-        } = &mut bindings;
+        let header = &mut bindings.header;
+        let swift = &mut bindings.swift;
+        let files = &mut bindings.required_sources;
         let carrier = CapturedInputs::CLOCK_SHOWN;
         hooks.captured_shown = carrier.shown;
         hooks.captured_clock = hooks.clock;
@@ -164,20 +152,15 @@ impl Host {
 
         let submit = selection::field_submit(plan);
         let keys = selection::window_keys(plan) || selection::separator_keys(plan);
-        let receivers = [
-            selection::field_policy(plan),
-            submit,
-            keys,
-            hooks.hover,
-            hooks.gesture_commits,
-        ];
+        let policy = selection::field_policy(plan);
+        let receivers = [policy, submit, keys, hooks.hover, hooks.gesture_commits];
         captured_inputs::emit_installers(header, swift, false, false, receivers);
         if hooks.test_identifiers {
             carrier.emit_identifiers(header, swift, false);
         }
         *swift += &swift_hooks::create_app_session(
             "exact_clock_shown_create_styled_inputs_dialogs",
-            "measureStyledText",
+            swift_hooks::measurement(true).1,
             false,
         );
         hooks.emit(swift);

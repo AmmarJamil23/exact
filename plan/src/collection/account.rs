@@ -255,11 +255,13 @@ impl Plan {
         // Each region is one node: its subject, read where an item, a binding
         // or a position of its frame is read.
         let regions = actions + self.actions.len();
-        let mut dependents = vec![Vec::new(); regions + self.regions.len()];
-        let mut scoped_nodes = vec![false; dependents.len() - derives];
+        let total_nodes = regions + self.regions.len();
+        let mut scoped_nodes = vec![false; total_nodes - derives];
+        let mut send_edges: Vec<(usize, usize)> = Vec::new();
+        let mut code_reader = self.code.reader();
         let reply = |m: u32| slots + self.mutation(MutationsId(m)).slot.0 as usize;
         for (i, row) in self.actions.iter().enumerate() {
-            let bytes = self.code_at(row.body);
+            let bytes = code_reader.get(row.body).expect("validated code range");
             let mut reader = Reader::new(&bytes);
             let mut visits = 0;
             while !reader.is_empty() {
@@ -271,7 +273,7 @@ impl Plan {
                     continue;
                 }
                 let slot = reply(word(&bytes, pc + 1));
-                dependents[actions + i].push(slot);
+                send_edges.push((actions + i, slot));
                 // The host's reply is account data whatever the arguments read.
                 let name = self.str(StrId(word(&bytes, pc + 5)));
                 if (crate::is_account_source(name) || credentialed.contains(name))
@@ -284,11 +286,15 @@ impl Plan {
         if scoped.is_empty() {
             return Vec::new();
         }
+        let mut dependents = vec![Vec::new(); total_nodes];
+        for (action_node, slot) in send_edges {
+            dependents[action_node].push(slot);
+        }
         // A code unit owned by an arm reads the frames of the regions around
         // it: an item, a binding or a position `depth` frames out is a read of
         // that region's node. Each unit is scanned once.
         let mut edges = |dependent, code, owner: Option<crate::ArmsId>| {
-            let bytes = self.code_at(code);
+            let bytes = code_reader.get(code).expect("validated code range");
             let mut reader = Reader::new(&bytes);
             let mut visits = 0;
             while !reader.is_empty() {
@@ -368,6 +374,14 @@ impl Plan {
                 edges(action, row.key, None);
             }
         }
+        #[cfg(not(exact_literal_timers))]
+        for row in &self.timer_delays {
+            edges(
+                actions + self.timer(row.timer).action.0 as usize,
+                row.delay,
+                None,
+            );
+        }
         for row in self.sequences.iter() {
             let Some(ended) = row.ended else {
                 continue;
@@ -439,11 +453,12 @@ impl Plan {
             && !self.mutations.is_empty()
             && self.strings.iter().any(crate::is_account_source)
         {
+            let mut code_reader = self.code.reader();
             self.each_code(&mut |code| {
                 if found.is_some() {
                     return;
                 }
-                let bytes = self.code_at(code);
+                let bytes = code_reader.get(code).expect("validated code range");
                 let mut reader = Reader::new(&bytes);
                 let mut visits = 0;
                 while !reader.is_empty() {

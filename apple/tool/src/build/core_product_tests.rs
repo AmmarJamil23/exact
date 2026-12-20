@@ -6,31 +6,46 @@ use recipes::{recipe, recipe_with_options};
 
 #[test]
 fn seeded_manifest_id_survives_directory_changes_and_rejects_invalid_names() {
-    let action = BuildAction::LinkSimulatorApp;
-    assert!(Selected::of(&action).is_core());
+    use publication::{identifier, manifest_id};
+    let sim = Options::release(true);
+    let action = BuildAction::LinkPath { core: true };
+    let strict = BuildAction::LinkSimulatorApp;
+    let core = BuildAction::LinkOwn(Own::Core);
     let manifest = |id: &str| contract::Manifest {
         id: id.into(),
         json: serde_json::json!({"app":{"id":id}}),
         ..Default::default()
     };
-    for id in ["notes", "org.example_bad", "org..notes"] {
-        assert!(
-            publication::manifest_id(&action, &manifest(id)).is_err(),
-            "{id}"
-        );
+    for path in [&action, &strict] {
+        assert!(Selected::of(path).is_core());
+        for id in ["notes", "org.example_bad", "org..notes"] {
+            assert!(manifest_id(path, &manifest(id), sim).is_err(), "{id}");
+        }
     }
-    let app = manifest("org.example.notes");
+    let mut app = manifest("org.example.notes");
+    let empty = contract::Manifest::default();
+    assert_eq!(manifest_id(&action, &empty, sim).unwrap(), None);
+    assert!(manifest_id(&strict, &empty, sim).is_err());
+    let mut dev = sim;
+    dev.development = true;
+    let id = manifest_id(&action, &app, dev).unwrap();
+    assert_eq!(id.as_ref(), Some(&app.id));
     for directory in ["checkout", "copy"] {
         let recipe = (directory, "-core", "release");
-        let id = publication::manifest_id(&action, &app).unwrap();
-        let name = publication::identifier(id, recipe, None, None);
-        assert_eq!(name, "org.example.notes");
-        let isolated = publication::manifest_id(&BuildAction::LinkOwn(Own::Core), &app).unwrap();
+        let id = manifest_id(&action, &app, sim).unwrap();
+        assert_eq!(identifier(id, recipe, None, None), "org.example.notes");
+        let isolated = manifest_id(&core, &app, sim).unwrap();
         assert_eq!(
-            publication::identifier(isolated, recipe, None, None),
+            identifier(isolated, recipe, None, None),
             format!("org.exact.skeleton.{directory}-core.release")
         );
     }
+    app.json["host"]["ios"]["bundleId"] = "org.example.2048-ios".into();
+    let device = manifest_id(&core, &app, Options::release(false)).unwrap();
+    assert_eq!(device.as_deref(), Some("org.example.2048-ios"));
+    assert_eq!(manifest_id(&action, &app, sim).unwrap(), device);
+    assert_eq!(manifest_id(&strict, &app, sim).unwrap(), device);
+    assert_eq!(manifest_id(&core, &app, sim).unwrap(), None);
 }
 
 #[test]
@@ -270,31 +285,29 @@ fn core_image_shims_wire_real_image_sizes_entry_for_plain_and_captured_sessions(
 
 #[test]
 fn dynamic_recipe_is_isolated_from_per_app_core_products() {
-    let hello = recipe(
-        "out",
-        "aarch64-apple-ios",
-        false,
-        "rust",
-        "session",
-        false,
-        false,
-        Some("links.rs"),
-    );
-    let notes = recipe(
-        "out",
-        "aarch64-apple-ios",
-        false,
-        "rust",
-        "shown",
-        false,
-        false,
-        Some("links.rs"),
-    );
-    assert!(!hello.iter().any(|a| a.contains(DYNAMIC)), "{hello:?}");
-    assert!(!notes.iter().any(|a| a.contains(DYNAMIC)), "{notes:?}");
+    for development in [false, true] {
+        for piece in ["session", "shown"] {
+            let args = recipe(
+                "out",
+                "aarch64-apple-ios",
+                development,
+                "rust",
+                piece,
+                false,
+                false,
+                Some("links.rs"),
+            );
+            assert!(!args.iter().any(|a| a.contains(DYNAMIC)), "{args:?}");
+            assert_eq!(
+                args.iter().any(|a| a.contains("exact_ios_development")),
+                development
+            );
+        }
+    }
     let dev = dynamic_recipe("out", "aarch64-apple-ios", "rust-typography", "inputs", &[]);
     assert!(dev.iter().any(|a| a.contains(SELECTS)), "{dev:?}");
     assert!(dev.iter().any(|a| a.contains(DYNAMIC)), "{dev:?}");
+    assert!(dev.iter().any(|a| a.contains("exact_ios_development")));
     assert!(
         dev.iter().any(|a| a.contains("exact_typography")),
         "{dev:?}"
@@ -406,7 +419,7 @@ fn the_archive_is_the_one_cargo_reports_for_the_session() {
 }
 
 #[test]
-fn only_a_core_product_trades_its_registry_for_generated_links() {
+fn only_a_dedicated_core_product_generates_plan_specific_links() {
     let source = root().join("apps/hello/app.contract");
     let plan = contract::compile_path_mapped(&source).unwrap().0;
     for own in [None, Some(Own::Seed), Some(Own::Core)] {
@@ -428,10 +441,7 @@ fn only_a_core_product_trades_its_registry_for_generated_links() {
     }
 }
 
-/// The core product's archive is its product's alone (LLP 1190 C8): neither publisher
-/// of prebuilt archives has a recipe with its cfg or its directory, so its flag
-/// multiplies nothing they build. The two SDK catalogues declare fifty archives each
-/// and the resident host four, as before. The seed is the product's own recipe.
+/// Only the fixed text profile shares the core cfg. No catalogue depends on app source.
 #[test]
 fn neither_publisher_of_prebuilt_archives_builds_the_core_product() {
     let names = |recipe: &[String]| {
@@ -440,30 +450,27 @@ fn neither_publisher_of_prebuilt_archives_builds_the_core_product() {
             .any(|arg| arg.contains(SELECTS) || arg.contains(NO_STD) || arg.contains(DIRECTORY))
     };
     let own = "target/skelios/device-hello-core-release/rust-core";
-    assert!(names(&recipe(
-        own,
-        "aarch64-apple-ios",
-        false,
-        "rust",
-        "session",
-        false,
-        false,
-        Some("links.rs")
-    )));
-    assert!(names(&recipe(
-        own,
-        "aarch64-apple-ios",
-        false,
-        "rust",
-        "session",
-        false,
-        false,
-        None
-    )));
+    for links in [Some("links.rs"), None] {
+        assert!(names(&recipe(
+            own,
+            "aarch64-apple-ios",
+            false,
+            "rust",
+            "session",
+            false,
+            false,
+            links
+        )));
+    }
     for simulator in [true, false] {
         let catalogue = archive_recipes(simulator);
         assert_eq!(catalogue.len(), 50);
-        assert_eq!(catalogue.iter().find(|recipe| names(recipe)), None);
+        let mut fixed = catalogue.iter().filter(|recipe| names(recipe));
+        let text = fixed.next().unwrap();
+        assert!(text.iter().any(|arg| arg == "exact-apple-session"));
+        assert!(text.iter().any(|arg| arg == "target/skelios/rust"));
+        assert!(text.iter().any(|arg| arg.contains("exact_text_root")));
+        assert!(fixed.next().is_none());
     }
     let resident = [
         ResidentKind::Core,
@@ -473,22 +480,20 @@ fn neither_publisher_of_prebuilt_archives_builds_the_core_product() {
     ];
     for kind in resident {
         let recipe = prebuilt::Recipe::new(kind);
-        for measure in [false, true] {
-            let flags = [recipe.rust_flags(measure), recipe.archive().to_owned()];
+        for development in [false, true] {
+            let flags = [recipe.rust_flags(development), recipe.archive().to_owned()];
             assert!(!names(&flags), "{flags:?}");
         }
     }
 }
 
-/// A product without an archive of its own links the catalogue's, where it always was.
 #[test]
 fn every_other_product_links_the_catalogue_archive() {
     let selected = Selected::of(&BuildAction::Link);
     assert_eq!((selected.is_some(), selected.suffix()), (false, ""));
     let options = Options {
-        simulator: false,
         development: true,
-        reference: false,
+        ..Options::release(false)
     };
     let archive = selected
         .archive(
@@ -917,7 +922,7 @@ fn a_window_listener_selects_a_shown_key_session_without_fields() {
         assert_eq!(hints, expect);
         assert_eq!(shown.is_some_and(|inputs| inputs.shown), expect);
         assert_eq!(
-            crate::build::session_archive::SessionArchive::for_plan(&app, false)
+            crate::build::session_archive::SessionArchive::for_plan(&app, false, None)
                 .is_some_and(|archive| archive.key_routes),
             expect
         );
@@ -938,7 +943,8 @@ fn a_separator_that_stops_a_key_selects_the_route_at_runtime() {
     )
     .unwrap();
     assert!(crate::selection::separator_keys(&plan));
-    let archive = crate::build::session_archive::SessionArchive::for_plan(&plan, false).unwrap();
+    let archive =
+        crate::build::session_archive::SessionArchive::for_plan(&plan, false, None).unwrap();
     assert!(archive.key_routes);
 }
 
@@ -1044,7 +1050,7 @@ component App:
         (&wall, true),
         (&place, true),
     ] {
-        let ordinary = SessionArchive::for_plan(app, false);
+        let ordinary = SessionArchive::for_plan(app, false, None);
         assert_eq!(ordinary.is_some(), selected);
         assert_eq!(ordinary.is_some_and(|archive| archive.wall_clock), selected);
         let own = registered_product(app, Own::Core, false, false);
@@ -1461,25 +1467,31 @@ fn inline_control_geometry_is_selected_only_for_interactive_paragraphs() {
 #[test]
 fn only_macos_release_archives_merge_functions_and_tails() {
     let own = Selected::of(&BuildAction::LinkOwn(Own::Core));
-    for (target, development, debug_info, merge) in [
-        ("aarch64-apple-darwin", false, true, true),
-        ("aarch64-apple-darwin", false, false, true),
-        ("aarch64-apple-darwin", true, false, false),
-        ("aarch64-apple-ios", false, false, false),
+    for (target, development, debug_info, merge, outline) in [
+        ("aarch64-apple-darwin", false, true, true, true),
+        ("aarch64-apple-darwin", false, false, true, true),
+        ("x86_64-apple-darwin", false, true, true, false),
+        ("aarch64-apple-darwin", true, false, false, false),
+        ("aarch64-apple-ios", false, false, false, false),
+        ("aarch64-apple-ios-sim", false, false, false, false),
     ] {
         let mut plan = own.ios_plan(development, ("rust-native", target, "inputs"), true);
         plan.appkit_host = target.ends_with("-darwin");
         plan.debug_info = debug_info;
         let args = core_archive_recipe("out", &plan, Some("links.rs")).unwrap();
-        for flag in [
-            "-Cpasses=mergefunc",
-            "-Cllvm-args=-mergefunc-use-aliases",
-            "-Cllvm-args=-tail-merge-size=2",
+        for (flag, expected) in [
+            ("-Cpasses=mergefunc", merge),
+            ("-Cllvm-args=-mergefunc-use-aliases", merge),
+            ("-Cllvm-args=-tail-merge-size=2", merge),
+            ("-Cllvm-args=-enable-machine-outliner=always", outline),
+            ("-Cllvm-args=-machine-outliner-reruns=2", outline),
         ] {
-            let found = args.iter().any(|arg| {
-                arg.starts_with("build.rustflags=") && arg.contains(&format!("'{flag}'"))
-            });
-            assert_eq!(found, merge, "{flag} in {args:?}");
+            let count = args
+                .iter()
+                .filter(|arg| arg.starts_with("build.rustflags="))
+                .map(|arg| arg.matches(&format!("'{flag}'")).count())
+                .sum::<usize>();
+            assert_eq!(count, usize::from(expected), "{flag} in {args:?}");
         }
     }
 }

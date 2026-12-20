@@ -149,22 +149,33 @@ pub fn served_graphql_pointer(path: &str) -> bool {
 /// Unescaped RFC 6901 tokens of a non-empty pointer starting with `/`, or `None` if invalid.
 #[inline]
 pub fn parse_field_pointer(p: &str) -> Option<Vec<String>> {
-    p.strip_prefix('/')?
-        .split('/')
-        .enumerate()
-        .map(|(i, token)| {
-            (i < FIELD_POINTER_DEPTH
-                && token
-                    .match_indices('~')
-                    .all(|(at, _)| matches!(token.as_bytes().get(at + 1), Some(b'0' | b'1'))))
-            .then(|| token.replace("~1", "/").replace("~0", "~"))
-        })
-        .collect()
+    let rest = p.strip_prefix('/')?;
+    let segments = rest.split('/');
+    let count = segments.clone().take(FIELD_POINTER_DEPTH + 1).count();
+    if count > FIELD_POINTER_DEPTH {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count);
+    for token in segments {
+        let mut parts = token.split('~');
+        let mut unescaped = String::with_capacity(token.len());
+        unescaped.push_str(parts.next().unwrap());
+        for part in parts {
+            unescaped.push(match part.as_bytes().first()? {
+                b'0' => '~',
+                b'1' => '/',
+                _ => return None,
+            });
+            unescaped.push_str(&part[1..]);
+        }
+        out.push(unescaped);
+    }
+    Some(out)
 }
 
 /// The first invalid explicit field pointer or conflict, by field place.
 pub fn invalid_field_pointer(plan: &Plan, shape: TypesId, pointers: &[String]) -> Option<usize> {
-    let mut paths = Vec::new();
+    let mut paths = Vec::with_capacity(pointers.len());
     for (slot, (id, ptr)) in plan.type_(shape).fields.iter().zip(pointers).enumerate() {
         let field = plan.field(id);
         let tokens = if ptr.is_empty() {
@@ -822,8 +833,12 @@ impl Declaration {
 
         let fields_start = plan.type_(self.shape).fields.start;
         let key_index = u16::try_from(self.key.0 - fields_start).map_err(|_| region())?;
-        let mut key = crate::asm::Asm::new();
-        if let Some(second) = self
+        const EMPTY_LIST_SUBJECT: [u8; 6] = [Opcode::List as u8, 0, 0, 0, 0, Opcode::Return as u8];
+        if plan.code_at(repeat.subject) != EMPTY_LIST_SUBJECT {
+            return Err(region());
+        }
+        let repeat_key = plan.code_at(repeat.key);
+        let key_matches = if let Some(second) = self
             .served
             .as_ref()
             .and_then(|part| part.second_key)
@@ -836,6 +851,7 @@ impl Declaration {
                     .position(|s| s == ":")
                     .ok_or_else(region)? as u32,
             );
+            let mut key = crate::asm::Asm::new();
             let parts = [(self.key, key_index), (second, second_index)];
             composite_key::<()>(&mut key, colon, |asm, part| {
                 let (id, index) = parts[part];
@@ -843,14 +859,21 @@ impl Declaration {
                 Ok(plan.type_(plan.field(id).ty).kind == TypeKind::String)
             })
             .map_err(|()| region())?;
+            repeat_key == key.finish()
         } else {
-            key.load_item(0).field(key_index);
-        }
-        let mut subject = crate::asm::Asm::new();
-        subject.list(0);
-        if plan.code_at(repeat.subject) != subject.finish()
-            || plan.code_at(repeat.key) != key.finish()
-        {
+            let [lo, hi] = key_index.to_le_bytes();
+            let expected = [
+                Opcode::LoadItem as u8,
+                0,
+                0,
+                Opcode::Field as u8,
+                lo,
+                hi,
+                Opcode::Return as u8,
+            ];
+            repeat_key == expected
+        };
+        if !key_matches {
             return Err(region());
         }
 

@@ -442,7 +442,10 @@ impl JsonlCompiler {
                             "max",
                             "TYPE_MISMATCH",
                             "series 'max' must be a positive integer",
-                            Some("set \"max\" to an integer between 1 and 256".into()),
+                            Some(format!(
+                                "set \"max\" to an integer between 1 and {}",
+                                exact_sdui_wire::MAX_SERIES_POINTS_PER
+                            )),
                         )
                     })?,
                 };

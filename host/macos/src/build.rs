@@ -20,7 +20,7 @@ use exact_apple_tool::{
     build::{
         build_target_core_archive, build_target_dynamic_core_archive,
         build_target_origin_archive_with_options, build_target_world_archive_with_options,
-        core_archive_recipe, delivery, link_swift_product,
+        compile_macos_release, core_archive_recipe, delivery, link_swift_product,
         native_views::{local, reuse, sign_frameworks},
         prebuilt::compile_clock_object,
         scene_headers,
@@ -163,9 +163,8 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
     // canImport(AppKit) in Scene.swift or a package.
     sources.extend([work.join("Links.swift"), work.join("Scene.swift")]);
     let chrome = s.nav_chrome || s.material || s.router || s.multi_window || s.workspace;
-    let menus = s.dialogs || s.menus || s.shortcuts || s.context_menus;
     let shadow = s.box_shadow && s.native_hints;
-    let rules = chrome || menus || s.field || s.field_keys;
+    let rules = chrome || s.has_menu_host() || s.field || s.field_keys;
     for (enabled, name) in [
         (rules, "WorkspaceRules"),
         (s.workspace, "Workspace"),
@@ -176,7 +175,7 @@ fn host_sources(s: &SelectedPlan, work: &Path, calls: bool) -> Vec<PathBuf> {
         (s.scroll, "RowRecycle"),
         (s.router, "Router"),
         (s.dialogs, "Dialogs"),
-        (menus, "Menus"),
+        (s.has_menu_host(), "Menus"),
         (s.segmented_controls(), "TabStrip"),
         (s.form_controls && s.native_hints, "FormControls"),
         (shadow, "BoxShadow"),
@@ -703,7 +702,7 @@ fn build_compiled(
     let ws = root();
     let update_archive = delivery_json
         .as_ref()
-        .map(|_| delivery::target_archive(macos_target_triple()))
+        .map(|_| delivery::target_archive(&selected.archive_plan))
         .transpose()
         .map_err(|e| format!("build Mac update archive: {e:?}"))?;
     write_host_headers(&work_dir, &selected, (links_h, links_swift), false)?;
@@ -796,24 +795,22 @@ fn build_compiled(
     }
     if options.release {
         // The separate object build must resolve each provider's imported SDKs.
-        swift_args.extend(
-            package_links
-                .windows(2)
-                .filter(|pair| matches!(pair[0].as_str(), "-I" | "-F"))
-                .flatten()
-                .cloned(),
-        );
-        // Keep Swift DWARF available to dsymutil until the linked app is stripped.
-        let obj_dir = work_dir.join("obj");
-        let _ = fs::remove_dir_all(&obj_dir);
-        fs::create_dir_all(&obj_dir).map_err(|e| e.to_string())?;
-        let swift_obj = obj_dir.join("host_swift.o");
-        swift_args.extend(strings(&["-o", swift_obj.to_str().unwrap()]));
-        run_swift(&swift_args, &work_dir)
-            .map_err(|e| format!("compile macOS Swift release object: {e:?}"))?;
+        for pair in package_links.windows(2) {
+            if matches!(pair[0].as_str(), "-I" | "-F") {
+                swift_args.extend_from_slice(pair);
+            }
+        }
+        let link = compile_macos_release(
+            packages,
+            !config.launch.is_empty(),
+            options.unsigned,
+            &work_dir,
+            swift_args,
+        )
+        .map_err(|e| format!("compile macOS Swift release object: {e:?}"))?;
         swift_args = driver;
         swift_args.extend(clipboard_args);
-        swift_args.push(swift_obj.display().to_string());
+        swift_args.extend(link);
     }
     swift_args.extend(frameworks(&selected));
     swift_args.extend(strings(&["-Xlinker", "-dead_strip"]));
@@ -1121,9 +1118,13 @@ pub fn build_dev_generation_observing(
     };
     // The candidate is private until both validation and signing pass.
     // Discard it if the template needs replacement.
+    #[cfg(target_os = "macos")]
     let started = std::time::SystemTime::now();
+    #[cfg(target_os = "macos")]
     let snapshot =
         |key: &str| compatibility::snapshot(&work_dir, &template_exec, &current, key, started);
+    #[cfg(not(target_os = "macos"))]
+    let snapshot = |_: &str| None::<(String, serde_json::Value)>;
     let valid = fs::read_to_string(current.join(".validated")).ok();
     let (host_key, cached, provisional) = std::thread::scope(|scope| {
         let pending = valid
@@ -1146,7 +1147,7 @@ pub fn build_dev_generation_observing(
         let (archive, manifest) = std::thread::scope(|scope| {
             let native = scope.spawn(|| compatibility::manifest(&host_key, &report));
             #[cfg(target_os = "macos")]
-            compatibility::prepare_archive(&work_dir, &ws)?;
+            compatibility::prepare_archive(&work_dir, &current, &ws)?;
             let archive = build_target_dynamic_core_archive(
                 &work_dir,
                 macos_target_triple(),
@@ -1156,6 +1157,8 @@ pub fn build_dev_generation_observing(
             let mut manifest = native
                 .join()
                 .map_err(|_| "macOS toolchain check panicked")??;
+            let path = archive.strip_prefix(&work_dir).map_err(|e| e.to_string())?;
+            manifest["archive_path"] = serde_json::json!(path);
             manifest["archive"] = prebuilt::digest(&archive)?.into();
             Ok::<_, String>((archive, manifest))
         })?;

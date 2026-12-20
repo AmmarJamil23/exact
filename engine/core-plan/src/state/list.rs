@@ -38,9 +38,8 @@ enum Child {
 struct Mounted {
     child: Child,
     slot: Option<SlotId>,
-    facts: RowFacts,
+    facts: Rc<RowFacts>,
 }
-#[derive(Clone)]
 struct RowFacts {
     reads: BTreeSet<usize>,
     style: Option<(usize, Rc<RowStyle>)>,
@@ -49,7 +48,7 @@ struct RowFacts {
 }
 #[derive(Clone)]
 pub(crate) struct List {
-    site: SoleSite,
+    site: Rc<SoleSite>,
     options: Options,
     #[cfg(not(exact_core_product))]
     keep_initial_page: bool,
@@ -72,11 +71,11 @@ pub(crate) struct List {
     /// Whether any kept row carries a numbered duplicate identity (`d<n>:...`).
     duplicates: bool,
     index: Rc<RefCell<SizeIndex>>,
-    subject: BTreeSet<usize>,
-    subject_props: BTreeSet<u32>,
+    subject: Rc<BTreeSet<usize>>,
+    subject_props: Rc<BTreeSet<u32>>,
     subject_enclosing: bool,
     row_enclosing: Cell<bool>,
-    body_reads: BTreeSet<usize>,
+    body_reads: Rc<BTreeSet<usize>>,
     measured_reads: MeasuredReads,
     bytes: usize,
     zeroes: Rc<RefCell<Zeroes>>,
@@ -374,7 +373,16 @@ const FNS: rows::Fns = rows::Fns {
             context: Context::default(),
             call: None,
         };
-        let (nodes, list) = List::new(site, program, p, scope, previous, writes, live, MAX_STRING)?;
+        let (nodes, list) = List::new(
+            Rc::new(site),
+            program,
+            p,
+            scope,
+            previous,
+            writes,
+            live,
+            MAX_STRING,
+        )?;
         Ok((nodes, Box::new(list)))
     },
     placed: |stored, turn, parent| list_mut(stored).prime(turn, parent),
@@ -469,7 +477,7 @@ impl List {
     }
 
     fn new(
-        site: SoleSite,
+        site: Rc<SoleSite>,
         program: &rows::Program<'_>,
         p: &Plan,
         scope: &mut dyn Scope,
@@ -550,13 +558,13 @@ impl List {
                 live,
                 limit.saturating_sub(list.bytes),
             )?;
-            list.body_reads.extend(rendered.facts.reads());
+            Rc::make_mut(&mut list.body_reads).extend(rendered.facts.reads());
             list.bytes = list.charge_row(list.bytes, rendered.facts.bytes, limit)?;
             nodes.push(rendered.node);
             mounted.push(Mounted {
                 child,
                 slot: None,
-                facts: rendered.facts,
+                facts: Rc::new(rendered.facts),
             });
         }
         list.mounted = Rc::new(mounted);
@@ -603,7 +611,7 @@ impl List {
 
     fn prepare(
         &self,
-        site: Option<SoleSite>,
+        site: Option<Rc<SoleSite>>,
         program: &rows::Program<'_>,
         p: &Plan,
         scope: &mut dyn Scope,
@@ -612,7 +620,7 @@ impl List {
     ) -> Result<PreparedList, Trap> {
         let mut next = self.clone();
         let change = site
-            .as_ref()
+            .as_deref()
             .map_or(EnclosingChange::Same, |site| self.enclosing_change(p, site));
         let enclosing_changed = change.refreshes_rows();
         if let Some(site) = site {
@@ -675,9 +683,10 @@ impl List {
         previous: &Instances<Value>,
         writes: &LocalWrites<Value>,
     ) -> Result<Patch, rows::Failure> {
-        let frames = site.as_ref().unwrap_or(&self.site).frames.clone();
-        within(&frames, scope, |scope| {
-            let prepared = self.prepare(site, program, p, scope, changed, writes)?;
+        let site = site.map(Rc::new);
+        let active = site.as_ref().unwrap_or(&self.site);
+        within(&active.frames, scope, |scope| {
+            let prepared = self.prepare(site.clone(), program, p, scope, changed, writes)?;
             let realized = prepared.next.realize(
                 prepared.next.children()?,
                 self,
@@ -802,12 +811,17 @@ impl List {
                 |scope| program.occurrences(p, self.site.region, scope, &kept),
             )?;
             let visits = kept.2.get();
-            self.subject_props = props.into_inner();
+            let props = props.into_inner();
+            if *self.subject_props != props {
+                self.subject_props = Rc::new(props);
+            }
             self.subject_enclosing = enclosing.get();
             (found, visits)
         };
         if let Some(reads) = scope.reads() {
-            self.subject = reads.clone();
+            if *self.subject != *reads {
+                self.subject = Rc::new(reads.clone());
+            }
             if let Some(earlier) = earlier {
                 reads.extend(earlier)
             }
@@ -1111,14 +1125,19 @@ impl List {
     fn prior_mounts<'a>(&'a self, old: &'a List) -> impl FnMut(Child) -> Option<usize> + 'a {
         // Rows and spacers each arrive in increasing order. A change in
         // gap size preserves its ordinal even when the adjacent rows change.
-        let stable = Rc::ptr_eq(&self.items, &old.items)
+        // End-only additions or trims shift surviving row indices by a constant.
+        let shifted = Rc::ptr_eq(&self.items, &old.items)
             && Rc::ptr_eq(&self.prefix, &old.prefix)
             && Rc::ptr_eq(&self.suffix, &old.suffix)
-            && self.staged_prefix.is_empty()
-            && self.staged_suffix.is_empty()
-            && self.staged_pop_front == 0
-            && self.staged_pop_back == 0;
-        let kept = (!stable).then(|| {
+            && old.staged_prefix.is_empty()
+            && old.staged_suffix.is_empty()
+            && old.staged_pop_front + old.staged_pop_back == 0
+            && (self.staged_prefix.is_empty() && self.staged_suffix.is_empty()
+                || self.staged_pop_front + self.staged_pop_back == 0);
+        let new_start = self.staged_prefix.len();
+        let new_end = self.len() - self.staged_suffix.len();
+        let old_start = self.staged_pop_front;
+        let kept = (!shifted).then(|| {
             old.mounted
                 .iter()
                 .enumerate()
@@ -1143,7 +1162,8 @@ impl List {
                 return kept.get(&self.mount_key(child)).copied();
             }
             let (cursor, index) = match child {
-                Child::Row(i) => (&mut rows, i),
+                Child::Row(i) if i < new_start || i >= new_end => return None,
+                Child::Row(i) => (&mut rows, i - new_start + old_start),
                 Child::Space(i, _) => (&mut spaces, i),
             };
             while let Some((i, at)) = cursor.next_if(|(i, _)| *i <= index) {
@@ -1252,27 +1272,42 @@ impl List {
         turn.table_work()
             .count(|count| count.window_item_comparisons += item_comparisons);
         self.bytes = bytes;
-        let mut retained = vec![false; old.mounted.len()];
         let mut survivors = 0;
         let mut rendered_rows = 0;
+        let mut in_order = true;
+        let mut last_prior = None;
         for (_, prior, fresh) in &children {
-            if let Some(at) = prior {
-                retained[*at] = true;
+            if let Some(at) = *prior {
+                in_order &= last_prior.is_none_or(|prev| prev < at);
+                last_prior = Some(at);
                 survivors += 1;
             }
             rendered_rows += usize::from(fresh.is_some());
         }
+        let retained = (!in_order).then(|| {
+            let mut flags = vec![false; old.mounted.len()];
+            for (_, prior, _) in &children {
+                if let Some(at) = *prior {
+                    flags[at] = true;
+                }
+            }
+            flags
+        });
         let departed = old.mounted.len() - survivors;
-        let mut order = Vec::with_capacity(survivors);
+        let mut order = Vec::with_capacity(if in_order { 0 } else { survivors });
         let mut removed = Vec::with_capacity(departed);
-        let mut dropped = Vec::with_capacity(departed);
+        let mut dropped = Vec::with_capacity(departed * 8);
         // Every departure and rendered child needs an edit. Moves can add more.
         let mut edits = Vec::with_capacity(departed + rendered_rows);
         let mut walk = generations::Walk::default();
         let mut updated = Vec::new();
+        let mut kept = children.iter().filter_map(|(_, p, _)| *p).peekable();
         for (at, m) in old.mounted.iter().enumerate() {
             let id = m.slot.unwrap();
-            if retained[at] {
+            if in_order && kept.next_if_eq(&at).is_some() {
+                continue;
+            }
+            if retained.as_ref().is_some_and(|flags| flags[at]) {
                 order.push(id);
                 continue;
             }
@@ -1283,13 +1318,14 @@ impl List {
             }
         }
         let mut mounted = Vec::with_capacity(children.len());
-        self.body_reads.clear();
+        let mut saw_same_as_old = false;
+        let mut next_reads: Option<BTreeSet<usize>> = None;
         // Newly inserted rows affect the edit destination, but never the order of survivors.
         let mut rank = 0;
         for (i, (child, prior, fresh)) in children.into_iter().enumerate() {
             let held = prior.map(|at| &old.mounted[at]);
             let slot = held.and_then(|m| m.slot);
-            if let Some(id) = slot {
+            if let Some(id) = slot.filter(|_| !in_order) {
                 if order[rank] != id {
                     let offset = order[rank..].iter().position(|v| *v == id).unwrap();
                     order[rank..=rank + offset].rotate_right(1);
@@ -1313,7 +1349,7 @@ impl List {
                 });
                 turn.table_work()
                     .count(|c| c.rows_rendered += u64::from(matches!(child, Child::Row(_))));
-                facts
+                Rc::new(facts)
             } else {
                 if let (Some(Child::Row(a)), Child::Row(b)) = (held.map(|m| m.child), child) {
                     if a != b || self.len() != old.len() {
@@ -1328,10 +1364,31 @@ impl List {
                         )?;
                     }
                 }
-                held.unwrap().facts.clone()
+                Rc::clone(&held.unwrap().facts)
             };
-            self.body_reads.extend(facts.reads());
+            let reads = facts.reads();
+            if !reads.is_empty() {
+                if next_reads.is_none() && *reads == *self.body_reads {
+                    saw_same_as_old = true;
+                } else {
+                    next_reads
+                        .get_or_insert_with(|| {
+                            if saw_same_as_old {
+                                (*self.body_reads).clone()
+                            } else {
+                                BTreeSet::new()
+                            }
+                        })
+                        .extend(reads);
+                }
+            }
             mounted.push(Mounted { child, slot, facts });
+        }
+        match next_reads {
+            None if saw_same_as_old || self.body_reads.is_empty() => {}
+            None => self.body_reads = Default::default(),
+            Some(reads) if reads == *self.body_reads => {}
+            Some(reads) => self.body_reads = Rc::new(reads),
         }
         let inserted = tree::place_prepared(
             turn,

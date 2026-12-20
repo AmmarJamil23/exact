@@ -104,6 +104,45 @@ fn seeded_syllable_steps_require_one_precomposed_character() {
     }
 }
 
+#[test]
+fn seeded_indic_steps_stay_on_one_side_of_the_caret() {
+    for text in [
+        "क",
+        "कि",
+        "रि",
+        "का",
+        "हिं",
+        "क्षि",
+        "ব",
+        "বি",
+        "বা",
+        "শু",
+        "ক্ত",
+        "কো",
+        "লা",
+    ] {
+        assert_eq!(edge::step_rtl(text.chars()), Some(false), "{text}");
+        assert!(edge::outer_grapheme(text.chars()), "{text}");
+        assert!(!edge::base_letter(text.chars().next().unwrap()));
+    }
+    for text in [
+        "\u{93f}",
+        "\u{9bf}",
+        "क्",
+        "क्\u{200d}ष",
+        "ক্\u{200c}",
+        "ক\u{301}",
+        "क\u{9be}",
+        "क्ক",
+        "स्त्र",
+        "কিি",
+        "हिंं",
+    ] {
+        assert_eq!(edge::step_rtl(text.chars()), None, "{text:?}");
+        assert!(!edge::outer_grapheme(text.chars()), "{text:?}");
+    }
+}
+
 fn field() -> Document {
     Document::new(
         Field {
@@ -115,6 +154,35 @@ fn field() -> Document {
         "ab",
     )
     .unwrap()
+}
+
+#[cfg(feature = "markdown")]
+#[test]
+fn seeded_formatting_is_one_edit_or_leaves_the_field_alone() -> Result<()> {
+    use exact_windows_editor::Format;
+    for doc in [field(), field().with_limit(3).with_markdown()] {
+        let store = Store::multiline(HWND::default(), doc);
+        store.enable_history();
+        store.select_span(0..2)?;
+        assert!(!store.format(Format::Bold)?);
+        assert_eq!(store.value()?, "ab");
+        assert_eq!(store.selection(), 0..2);
+        assert_eq!(store.history_steps(), (false, false));
+        assert!(store.take_edits().is_empty());
+    }
+    for (style, marked) in [(Format::Code, "`ab`"), (Format::Strike, "~~ab~~")] {
+        let store = Store::multiline(HWND::default(), field().with_markdown());
+        store.enable_history();
+        store.select_span(0..2)?;
+        assert!(store.format(style)?);
+        assert_eq!(store.value()?, marked);
+        assert_eq!(store.take_edits().len(), 1);
+        assert_eq!(store.selected_text()?, "ab");
+        assert!(store.undo()?);
+        assert_eq!(store.value()?, "ab");
+        assert_eq!(store.selection(), 0..2);
+    }
+    Ok(())
 }
 
 #[test]
@@ -453,6 +521,12 @@ fn seeded_service_can_redirect_a_split_character_without_moving_the_range() -> R
         assert_eq!(store.selection(), 0..2);
         assert_eq!(decode(0xdd8a), expected);
     }
+    // A client moves to the end, then the service selects the original range again.
+    assert_eq!(decode(0xd83e), None);
+    store.select_span(2..2)?;
+    unsafe { text.RequestLock(TS_LF_READWRITE.0)?.ok()? };
+    assert_eq!(store.selection(), 0..2);
+    assert_eq!(decode(0xdd8a), None, "joined across a selection change");
     unsafe { text.UnadviseSink(&sink.to_interface::<ITextStoreACPSink>()) }
 }
 

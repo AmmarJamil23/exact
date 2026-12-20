@@ -15,6 +15,7 @@
 //! executor — but the same engine under a virtual clock is the oracle a web
 //! host's output is compared against.
 
+use crate::animation::properties_in_mask;
 use crate::property::{Property, Value};
 use crate::transition::{Curve, Running, Transition, TransitionError, Transitions};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -333,7 +334,7 @@ impl Engine {
     /// churns.
     pub fn trim(&mut self) {
         self.slots.trim();
-        if self.dirty.capacity() > 2 * self.dirty.len().max(256) {
+        if self.dirty.is_empty() || self.dirty.capacity() > 2 * self.dirty.len().max(256) {
             self.dirty.shrink_to_fit();
         }
     }
@@ -425,16 +426,11 @@ impl Engine {
                 .next()
                 .is_none_or(|key| key.0 != node)
         };
-        let mut held = self.slots.held(node);
-        let mut settled = true;
-        while held != 0 && settled {
-            let property = Property::from_slot(held.trailing_zeros());
-            held &= held - 1;
-            settled = self
-                .slots
+        let settled = properties_in_mask(self.slots.held(node)).all(|property| {
+            self.slots
                 .get(&(node, property))
-                .is_none_or(|slot| slot.live.is_none());
-        }
+                .is_none_or(|slot| slot.live.is_none())
+        });
         settled
             && self.transitions.get(&node).is_none_or(|t| t.0.is_empty())
             && !self.layout.contains_key(&node)
@@ -469,13 +465,29 @@ impl Engine {
         // (`dirty`) present nothing once its slots and animations are gone
         // (`frame` finds neither), so the next frame's drain takes them.
         for keys in [&mut self.running, &mut self.pending, &mut self.played] {
-            let of_node: Vec<(u64, Property)> = keys
+            if keys.is_empty() {
+                continue;
+            }
+            let mut props = [Property::Translate; Property::SLOTS];
+            let mut count = 0usize;
+            for &(_, prop) in keys
                 .range((node, Property::Translate)..)
                 .take_while(|key| key.0 == node)
-                .copied()
-                .collect();
-            for key in of_node {
-                keys.remove(&key);
+            {
+                props[count] = prop;
+                count += 1;
+            }
+            for &prop in &props[..count] {
+                keys.remove(&(node, prop));
+            }
+        }
+        if !self.held.is_empty() {
+            for prop in properties_in_mask(self.slots.held(node)) {
+                if let Some(Owner::Held(serial)) =
+                    self.slots.get(&(node, prop)).and_then(Slot::owner)
+                {
+                    self.held.remove(&serial);
+                }
             }
         }
         self.slots.remove_node(node);
@@ -493,7 +505,11 @@ impl Engine {
         self.running.remove(&(node, property));
         self.pending.remove(&(node, property));
         self.played.remove(&(node, property));
-        self.slots.remove(&(node, property)).is_some()
+        let removed = self.slots.remove(&(node, property));
+        if let Some(Owner::Held(serial)) = removed.as_ref().and_then(Slot::owner) {
+            self.held.remove(&serial);
+        }
+        removed.is_some()
     }
 
     /// Whether this property is held or has a running curve, including delay.
@@ -851,26 +867,32 @@ impl Engine {
         self.validate_time(now)?;
         self.now = now;
         let now = self.sample_time();
-        self.running.retain(|key| {
-            let slot = self.slots.get_mut(key).expect("running slot");
-            let sample = slot.running().expect("indexed curve").sample(now);
-            // Done presents the target in its own encoding: the curve may
-            // have run in Oklab (LLP 1100 D2).
-            slot.set_presented(if sample.done {
-                slot.target
-            } else {
-                sample.value
+        if !self.running.is_empty() {
+            self.running.retain(|key| {
+                let slot = self.slots.get_mut(key).expect("running slot");
+                let sample = slot.running().expect("indexed curve").sample(now);
+                // Done presents the target in its own encoding: the curve may
+                // have run in Oklab (LLP 1100 D2).
+                slot.set_presented(if sample.done {
+                    slot.target
+                } else {
+                    sample.value
+                });
+                if sample.done {
+                    slot.set_running(None);
+                    slot.set_owner(None);
+                    self.pending.remove(key);
+                }
+                self.dirty.insert(*key);
+                !sample.done
             });
-            if sample.done {
-                slot.set_running(None);
-                slot.set_owner(None);
-                self.pending.remove(key);
-            }
-            self.dirty.insert(*key);
-            !sample.done
-        });
-        self.retire_played(now);
-        self.advance_animations();
+        }
+        if !self.played.is_empty() {
+            self.retire_played(now);
+        }
+        if !self.animating.is_empty() {
+            self.advance_animations();
+        }
         Ok(())
     }
 
@@ -889,31 +911,43 @@ impl Engine {
     pub fn frame(&mut self) -> Vec<Presentation> {
         // A timeline's consumers are held where its source now is, so this
         // frame carries both (LLP 1057.003 D2).
-        self.seek_timelines();
-        let mut dirty: Vec<_> = std::mem::take(&mut self.dirty).into_iter().collect();
-        dirty.sort_unstable();
-        dirty
-            .into_iter()
-            .filter_map(|key| {
-                let slot = self.slots.get(&key);
-                let underlying = slot.map(Slot::presented);
-                // A sampling host paints an animation over the property's own
-                // value; a running transition is above animations in the CSS
-                // cascade, so it wins while it runs (LLP 1055 D5).
-                let transitioning = slot.is_some_and(|s| s.running().is_some());
-                let animated = (!self.lowered_for(key.0, key.1) && !transitioning)
-                    .then(|| {
-                        let base = underlying.or_else(|| base(key.1))?;
-                        self.animated(key.0, key.1, base)
-                    })
-                    .flatten();
-                animated.or(underlying).map(|value| Presentation {
+        if !self.timelines.is_empty() {
+            self.seek_timelines();
+        }
+        if self.dirty.is_empty() {
+            return Vec::new();
+        }
+        let mut dirty = std::mem::take(&mut self.dirty);
+        let mut out = Vec::with_capacity(dirty.len());
+        for key in dirty.drain() {
+            let slot = self.slots.get(&key);
+            let underlying = slot.map(Slot::presented);
+            // A sampling host paints an animation over the property's own
+            // value; a running transition is above animations in the CSS
+            // cascade, so it wins while it runs (LLP 1055 D5).
+            let transitioning = slot.is_some_and(|s| s.running().is_some());
+            let animated = (!self.lowered_for(key.0, key.1) && !transitioning)
+                .then(|| {
+                    let base = underlying.or_else(|| base(key.1))?;
+                    self.animated(key.0, key.1, base)
+                })
+                .flatten();
+            if let Some(value) = animated.or(underlying) {
+                out.push(Presentation {
                     node: key.0,
                     property: key.1,
                     value,
-                })
-            })
-            .collect()
+                });
+            }
+        }
+        if dirty.capacity() > 512 && self.quiescent() {
+            dirty.shrink_to(64);
+        }
+        self.dirty = dirty;
+        if out.len() > 1 {
+            out.sort_unstable_by_key(|p| (p.node, p.property));
+        }
+        out
     }
 
     /// The running spring's identity, without allocating, sampling, or computing
@@ -1013,7 +1047,7 @@ impl Engine {
                 .filter(|p| {
                     p.hold.is_none() && p.local(self.sample_time()) <= p.animation.end_time()
                 })
-                .any(|p| p.animation.keyframes.properties().into_iter().any(spatial))
+                .any(|p| properties_in_mask(p.animation.keyframes.property_mask()).any(spatial))
     }
 
     /// The clock time at which the last running or played transition or

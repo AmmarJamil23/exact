@@ -250,7 +250,7 @@ fn exercise_scroll_actions(worker: bool) {
   action paged(x: number, y: number, e: ScrollEvent)
     page = `${x}:${y}:${e.scrollLeft}:${e.scrollWidth}:${e.clientWidth}`
   view
-    column width="100%" height="100%" keydown=step
+    column width="100%" height="100%" keydown=step background-color="blue"
       text `${starts}:${count}:${moves}:${position}` testId="status"
       list id="inbox" virtualized=true listStyle="none" width=320 height=200 flex-shrink=0 box-sizing="border-box" padding-top=inset padding-bottom=(inset == 0 ? 0 : 72 - inset) scroll-padding-top=12 scroll-padding-bottom=28 estimated-item-height=40 testId="rows" reach-margin="40px" reachstart=started reachend=more(10) scroll=moved("row")
         for i in range(count + older) key=`r${i - older}`
@@ -267,6 +267,7 @@ fn exercise_scroll_actions(worker: bool) {
         text position testId="reading"
       text page testId="page"
       scroll id="strip" width=240 height=60 border-radius=12 overflow-x="auto" overflow-y="hidden" scroll=paged testId="strip" scroll-padding-right=20
+        background-color=(page == "-" ? "light-dark(#ff0000, #00ff00)" : "transparent")
         row width=720 height=40 flex-shrink=0
           text "Pages" width=540
           column id="page-end" scroll-margin-right=8 width=40 height=40
@@ -282,6 +283,7 @@ fn exercise_scroll_actions(worker: bool) {
         button "Reveal" press=reveal testId="reveal"
         button "Nudge" press=nudge testId="nudge"
       scroll width=240 height=40 flex-shrink=0 display="flex" overflow-x="auto" overflow-y="auto" flex-direction=(stage == 1 ? "column" : "row") scroll=paged testId="inset-strip"
+        background-color=(stage == 0 ? "rgba(255, 0, 0, 0.5)" : "transparent") border-radius=(stage == 0 ? 8 : 0)
         -exact-scroll-content-inset="10px 84px 10px 16px"
         column width=220 height=40 flex-shrink=0
       button "Change targets" press=advance testId="advance"
@@ -839,6 +841,7 @@ fn exercise_list_fixture(
     fs::write(
         dir.join("app.json"),
         serde_json::json!({
+            "data": if case == "Collection" { vec!["markdown-links"] } else { vec![] },
             "app":{"name":name,"id":format!("org.example.{}",name.to_lowercase())},
             "host":{"macos":{"workerEngine":worker,"window":{"keepRunning":case == "Windows", "compactToolbar":compact_toolbar}}}
         })
@@ -1251,7 +1254,9 @@ component Cards:
       view width=80 height=40 background-color="red" testId="slide" scale=(step == 1 ? 1 : 0.5) translate=(step == 1 ? "60px 0px" : "0px 0px") transition=(still ? "none" : "scale 350ms ease, translate 700ms linear")
       view width=60 height=40 testId="color" background-color=(step == 1 ? "blue" : "red") transition=(still ? "none" : "background-color 350ms linear")
       view width=64 height=80 testId="shade" background-color="white" background-image=(step == 1 ? "none" : "linear-gradient(to top, rgba(0,0,0,0.8) 0%, transparent 50%)")
-      text (step == 1 ? "Two lakes" : "One mountain") width=140 height=48 user-select="text" white-space="pre-line" line-height=1.294 testId="reader"
+      text (step == 1 ? "Two lakes" : visible ? "One [mountain](https://example.org/cafe\u0301)" : "One [mountain](https://example.org/caf\u00e9)")
+        markup="markdown" data-markdown-links=(swapped ? "false" : "true")
+        width=140 height=48 user-select="text" white-space="pre-line" line-height=1.294 testId="reader"
       text "A long line followed by several more words" width=80 height=64 user-select="text" line-clamp=1 text-overflow="ellipsis" pointer-events="none" testId="clamped-reader"
       button "Stop" press=stop testId="stop"
       button "Resize" press=resize testId="resize"

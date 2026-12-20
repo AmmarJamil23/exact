@@ -25,6 +25,8 @@
 
   private var states: [UInt32: State] = [:]
 
+  func compact(floor: Int) { compactMacDict(&states, floor: floor) }
+
   func retire(
     _ host: SessionView, _ snapshot: Snapshot, _ removed: [UInt32], _ whole: Bool,
     _ recycled: (UInt32) -> Bool
@@ -50,6 +52,7 @@
   }
 
   func apply(_ host: SessionView, _ snapshot: Snapshot, _ updates: [UInt32]) {
+    guard !states.isEmpty || snapshot.hasTable(.keyframeanim) else { return }
     for id in updates {
       guard let view = host.views[id], let layer = view.layer,
         let node = snapshot.node(id),

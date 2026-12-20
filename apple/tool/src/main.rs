@@ -234,9 +234,6 @@ fn operation(args: &[String]) -> Result<Outcome> {
                 (true, false, false, Some(AppTarget::Named(name))) => {
                     build::build_app_core(options, &name)?
                 }
-                (true, false, false, Some(AppTarget::Path(name, path))) => {
-                    build::build_app_core_from(options, &name, &path)?
-                }
                 (false, true, false, Some(AppTarget::Named(name))) => {
                     build::build_app_core_seed(options, &name)?
                 }
@@ -249,8 +246,8 @@ fn operation(args: &[String]) -> Result<Outcome> {
                 (false, false, false, Some(AppTarget::Named(name))) => {
                     build::build_app(options, &name)?
                 }
-                (false, false, false, Some(AppTarget::Path(name, path))) => {
-                    build::build_app_from(options, &name, &path)?
+                (core, false, false, Some(AppTarget::Path(name, path))) => {
+                    build::build_path(options, &name, &path, core)?
                 }
             };
             build::outcome(&product)

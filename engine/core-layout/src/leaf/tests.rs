@@ -536,6 +536,82 @@ fn webview_leaf_accepts_intrinsic_size_and_updates_auto_height() {
 }
 
 #[test]
+fn leaf_edits_leave_other_slots_alone_and_roll_back_across_flushes() {
+    let mut driver = crate::inspectable_driver();
+    driver.set_native_button_sizing(true);
+    let [root, image, label, other, button, caption] = [0, 1, 2, 3, 4, 5].map(SlotId::initial);
+    let style = ComputedStyle::default();
+    let source = TextSource::default();
+    let run = |size| {
+        Some(
+            vec![OwnedTextRun {
+                text: "A".into(),
+                size,
+                ..Default::default()
+            }]
+            .into_boxed_slice(),
+        )
+    };
+    driver.begin();
+    driver
+        .mount(
+            root,
+            None,
+            LayoutKind::Container,
+            &style,
+            "",
+            Some(Constraints::new(6400, 6400)),
+        )
+        .unwrap();
+    for (id, parent, kind) in [
+        (image, root, LayoutKind::Image),
+        (label, root, LayoutKind::Text),
+        (other, root, LayoutKind::Text),
+        (button, root, LayoutKind::Button),
+        (caption, button, LayoutKind::Text),
+    ] {
+        driver
+            .mount(id, Some(parent), kind, &style, "A", None)
+            .unwrap();
+    }
+    driver.set_intrinsic_size(image, Some((10., 20.))).unwrap();
+    for id in [label, other] {
+        driver.set_text_reservation(id, Some("ABC")).unwrap();
+        driver.set_text_runs(id, run(12.)).unwrap();
+    }
+    driver.set_covered(label, true).unwrap();
+    driver.flush_sync(&source, &mut |_| Ok(())).unwrap();
+    while !driver.commit() {}
+    let before = driver.state_text();
+    let references = |d: &crate::CoreLayoutDriver| {
+        (
+            Rc::strong_count(&d.reservations[&other]),
+            Rc::strong_count(&d.text_runs[&other]),
+        )
+    };
+    let kept = references(&driver);
+    driver.begin();
+    driver.set_covered(label, false).unwrap();
+    driver.set_text(caption, "B").unwrap();
+    driver.set_intrinsic_size(image, Some((30., 40.))).unwrap();
+    driver.set_text_reservation(label, Some("DEF")).unwrap();
+    driver.set_text_runs(label, run(16.)).unwrap();
+    assert_eq!(references(&driver), kept);
+    assert!(driver.dirty_buttons.contains(&button));
+    driver.flush_sync(&source, &mut |_| Ok(())).unwrap();
+    assert!(driver.dirty_buttons.is_empty());
+    for id in [image, label] {
+        while !driver.unmount(id).unwrap() {}
+    }
+    driver.flush_sync(&source, &mut |_| Ok(())).unwrap();
+    while driver.rollback().is_none() {}
+    assert!(driver.dirty_buttons.is_empty());
+    assert!(driver.covered.contains(&label));
+    assert_eq!(driver.text_runs[&label][0].size, 12.);
+    assert_eq!(driver.state_text(), before);
+}
+
+#[test]
 fn text_replacements_save_only_the_old_label_until_another_property_changes() {
     let mut registry = SolverRegistry::new(exact_layout_block::block_factory_with_measured_leaves);
     registry.register_measured_leaves();

@@ -4,9 +4,7 @@
 //! for terminal surface projection (P9).
 
 use super::{Plan, TypeKind, TypesId, Value};
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::no_std_prelude::*;
+use alloc::{string::String, vec::Vec};
 
 /// Host-supplied terminal surface snapshot observed synchronously by
 /// `resource terminal = exactSurface("terminal") as shape Terminal`.

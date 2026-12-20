@@ -1,12 +1,10 @@
-#[cfg(exact_core_no_std)]
-#[allow(unused_imports)]
-use crate::vocab::no_std_prelude::*;
 use crate::{
     binding_name, catalog,
     code::{self, Value},
     inspect,
     support::{Field, Lower},
 };
+use alloc::{format, string::String, vec, vec::Vec};
 use exact_core::style_ir::literal as styles;
 use exact_core::{
     layout_seam::{Constraints, LayoutKind},
@@ -14,6 +12,10 @@ use exact_core::{
     vm::LayoutProgram,
 };
 use exact_plan::{NodesId, Plan, StrId};
+
+/// Fallback in points for linking a grouped row before UIKit supplies
+/// its inset (LLP 1263.004 D5).
+pub const UIKIT_GROUPED_ROW_INSET: i32 = 20;
 
 #[derive(PartialEq)]
 pub(super) enum Binding {
@@ -252,8 +254,7 @@ fn binding_in<const SELECT: u32>(
                             StyleValue::ControllerPadding(outer, inner)
                         }
                         _ => {
-                            let fixed = value.length(0).ok()??
-                                - crate::presentation::UIKIT_GROUPED_ROW_INSET * 64;
+                            let fixed = value.length(0).ok()?? - UIKIT_GROUPED_ROW_INSET * 64;
                             StyleValue::Length(fixed.checked_add(inner)?)
                         }
                     })

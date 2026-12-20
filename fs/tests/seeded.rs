@@ -9,6 +9,20 @@ use exact_grants::GrantSet;
 use std::fs::File;
 use std::sync::Arc;
 
+#[cfg(not(windows))]
+#[test]
+fn seeded_deep_path_returns_to_root_once() {
+    let root = format!("/{}{}", "dir/".repeat(17), "../".repeat(17));
+    assert_eq!(
+        exact_fs::normalize(&root).unwrap(),
+        std::path::Path::new("/")
+    );
+    assert!(matches!(
+        exact_fs::normalize(&format!("{root}..")),
+        Err(FsError::OutsideRoot(_))
+    ));
+}
+
 fn make_app_dirs() -> (tempfile::TempDir, AppDirectories) {
     let dir = tempfile::tempdir().unwrap();
     for sub in ["data", "cache", "tmp"] {
