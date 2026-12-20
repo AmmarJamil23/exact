@@ -109,7 +109,10 @@ for (const storage of ['available', 'absent', 'refused', 'unopened', 'unprepared
             await store.writeFile(other, new TextEncoder().encode('stored'));
             await picker.answer(8, [{ name: 'retry.txt', bytes: btoa('retry') }]);
             await store.copyFile(dir + '/retry.txt', kept);
-            return { ...result, refused, otherFile: await readURL(await picker.appURL(other)),
+            const otherFile = await readURL(await picker.appURL(other));
+            await store.rm(dir);
+            await picker.answer(9, [{ name: 'next.txt', bytes: btoa('next') }]);
+            return { ...result, refused, otherFile, next: await readURL(await picker.appURL(dir + '/next.txt')),
               kept: new TextDecoder().decode(await store.readFile(kept)) };
           }
           const before = await store.stat(path);
@@ -144,10 +147,11 @@ for (const storage of ['available', 'absent', 'refused', 'unopened', 'unprepared
       const retired = { held: true, revoked: true };
       expect(result).toEqual({
         sent: [[7, 26, 'app:/tmp/picked/notes.txt\tnotes.txt\ttext/plain\t8\t\t\t'],
-          ...(retry ? [[8, 26, 'app:/tmp/picked/retry.txt\tretry.txt\ttext/plain\t5\t\t\t']] : [])],
+          ...(retry ? [[8, 26, 'app:/tmp/picked/retry.txt\tretry.txt\ttext/plain\t5\t\t\t'],
+            [9, 26, 'app:/tmp/picked/next.txt\tnext.txt\ttext/plain\t4\t\t\t']] : [])],
         original: 'original', cached: true, missing: '', fallback: storage !== 'available',
         readers: { direct: 'original', page: 'original', shared: 'original', gpu: 'original', share: 'share: shared' },
-        ...(retry ? { refused: true, otherFile: 'stored', kept: 'retry' } : {}),
+        ...(retry ? { refused: true, otherFile: 'stored', kept: 'retry', next: 'next' } : {}),
         ...(storage === 'available' ? { sameMetadata: true, stored: 'replaced', updated: 'replaced', cachedUpdate: true,
           originalRetired: retired, recreated: 'recreate', updatedRetired: retired, deleted: '', recreatedRetired: retired,
           updatedReaders: { direct: 'replaced', page: 'replaced', shared: 'replaced', gpu: 'replaced', share: 'share: shared' },
