@@ -569,8 +569,9 @@ const comparisons = page => page.evaluate(() => {
   const host = [...document.querySelectorAll('*')].find(node => node.turnWork);
   return host.turnWork.maxima ?? 0;
 });
-const settled = (page, id, value) =>
-  fixtureReady(page, id, `document.querySelector('[data-testid=${id}]')?.textContent===${JSON.stringify(value)}`);
+function settled(page, id, value) {
+  return fixtureReady(page, id, `document.querySelector('[data-testid=${id}]')?.textContent===${JSON.stringify(value)}`);
+}
 
 test('keyboard records work on capture without commands and preserve scalar keyup', async () => {
   const html = publish('key-capture', `component App:
@@ -982,11 +983,10 @@ test('captured pointers stay on the pressed row and finish once', async () => {
     await node.evaluate(n => n.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 })));
     await page.mouse.up();
     expect(await read(page, 'counts')).toBe('4/4/2');
+    const remove = await page.getByText('Remove').elementHandle();
     for (const target of [row, page.getByRole('button', { name: 'Hold' })]) {
-      await target.hover();
-      await page.mouse.down();
-      await page.getByText('Remove').evaluate(n => n.click());
-      await page.mouse.up();
+      await target.evaluate((n, button) => n.addEventListener('mousedown', () => button.click(), { once: true }), remove);
+      await target.click();
     }
     expect(await node.evaluate(n => n.isConnected)).toBe(false);
     await row.click();
@@ -1004,7 +1004,7 @@ test('captured pointers stay on the pressed row and finish once', async () => {
       for (const dx of moves)
         await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: point.x + dx, y: point.y }] });
       await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: [] });
-      expect(await read(page, 'counts')).toBe(counts);
+      await settled(page, 'counts', counts);
     }
   });
 });
