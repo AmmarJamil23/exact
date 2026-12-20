@@ -470,7 +470,7 @@ component App
 More: docs/recipes/dates-and-days.md, docs/recipes/timers.md
 
 ## persist: keep a setting across launches
-names: persisted, remember, localStorage, AsyncStorage, UserDefaults
+names: stored, persisted, remember, localStorage, AsyncStorage, UserDefaults
 
 A root `state` that ends in `persist` is read before the first frame and saved after every
 change (the page's `localStorage`, `UserDefaults` on Apple): no data module, grant or JSON.
@@ -488,10 +488,10 @@ component App
         text "Set 2,500"
 ```
 
-- Only a number, string or bool, or an option or list of one, up to 16 KB; records are app
-  data, kept by a source (docs/recipes/files-and-grants.md). Only the root's state
-  persists, keyed by its name. A test's `reload` relaunches on the same store; a drive
-  keeps it across runs with the same `--storage s1` (on the web, with `--keep-storage` too).
+- Keep a number, string or bool, or an option or list of one. Use a source for records.
+- In a hostless test without an origin collection, start with `stored goal 1800` to set
+  the goal before initialization. Each test gets its own store. A `reload`
+  keeps later edits. Each setting can hold 256 KiB of JSON in the test.
 
 More: docs/recipes/persisted-setting.md
 

@@ -138,7 +138,7 @@ action step:
 text(`${now}`)
 ```
 ### keeping a value
-Root `state` ≤16 KB (number/string/bool or option/list thereof). Store records in a source (`files-and-grants`).
+`persist` keeps a root number, string, bool or option/list of one. Use a source for records.
 ```contract
 state units = "C" persist
 ```
@@ -184,7 +184,7 @@ action log:
   days = days.concat([formatDate(at, time.utcOffset, "iso")])
 ```
 ### a test, and verify
-Tests start empty. `clock data`/`settle` land replies/transitions; `reload` keeps storage. `exact test` runs them; `exact verify` walks screens, URLs and replies (`--depth`, `--states`).
+`exact test` starts each case fresh. `clock data`/`settle` land replies/transitions. `reload` keeps edits. `exact verify` walks screens, URLs and replies (`--depth`, `--states`).
 ```contract-test
 test "a pick survives a relaunch":
   tap "pick"

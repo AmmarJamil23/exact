@@ -4,7 +4,7 @@ Exact checks an app without a device or a browser. `exact test` runs the tests y
 
 ## Write a test
 
-Put tests in `app.test.contract`, next to `app.contract`. Each `test` block starts a fresh session with empty storage at the app's launch URL. Its steps are indented two spaces under its name.
+Put `app.test.contract` next to `app.contract`. Each `test` starts a fresh session at the app's launch URL with its own empty store unless you supply settings. Indent steps two spaces.
 
 This counter keeps its count when the app reloads.
 
@@ -34,11 +34,11 @@ test "Add one raises the count":
   expect text "count" == "2"
   expect enabled "reset"
 
-test "The count survives a reload":
-  tap "increment"
+test "A reload keeps the edit to a saved count":
+  stored count 9
   tap "increment"
   reload
-  expect text "count" == "3"
+  expect text "count" == "10"
 ```
 
 A step finds a node by its `testId`. Give each control and each value you check its own test ID.
@@ -50,6 +50,7 @@ Put `prefer` lines first to set preferences before the app opens, or between ste
 | Step | What it does |
 | --- | --- |
 | `at "/notes/1"`, `before data` | Sets the launch URL or skips the wait for initial data. Put these lines at the start of the test. |
+| `stored count 9` | Supply a JSON value that matches the root `persist` setting's type before any action or assertion. A reload keeps later changes. Apps with an origin collection cannot use this step. |
 | `prefer prefers-reduced-motion reduce` | Requests reduced motion. Use `no-preference` to clear the setting. |
 | `prefer prefers-color-scheme dark` | Sets the color scheme to `dark` or `light`. |
 | `prefer root-font-size "24px"` | Sets the size of `1rem`. Quote a positive number with or without `px`. |

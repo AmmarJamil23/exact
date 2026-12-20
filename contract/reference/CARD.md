@@ -99,6 +99,7 @@ parts: use X from "exact:content"; an option is none or some(…)
   AnswerTile(label="Paris", status="idle", press=pick("Paris"), testId="answer-paris")
 
 test steps (app.test.contract; every other form: contract/reference/docs/contract-grammar.md)
+  stored draft "Tea"
   expect refusal "saved"
   tap "id" (… contextmenu)
   type "id" "text", type "id" key "Enter"
@@ -160,7 +161,7 @@ a timer: `every(ms, act)` repeats. `after(ms, act)` runs once. See `vocab timers
   action step:
     now = performanceNow()
   text(`${now}`)
-keeping a value: Root `state` ≤16 KB (number/string/bool or option/list thereof). Store records in a source (`files-and-grants`).
+keeping a value: `persist` keeps a root number, string, bool or option/list of one. Use a source for records.
   state units = "C" persist
 colour: Keep default accents and controls. Use roles like `label`, `secondary-label`, `secondary-background`, `secondary-fill`, `system-red`. Avoid hex.
   main:
@@ -194,7 +195,7 @@ a dated record: Read the clock on write (`performanceNow()` restarts at 0); `"is
   action log:
     let at = time.epochAtZero + performanceNow()
     days = days.concat([formatDate(at, time.utcOffset, "iso")])
-a test, and verify: Tests start empty. `clock data`/`settle` land replies/transitions; `reload` keeps storage. `exact test` runs them; `exact verify` walks screens, URLs and replies (`--depth`, `--states`).
+a test, and verify: `exact test` starts each case fresh. `clock data`/`settle` land replies/transitions. `reload` keeps edits. `exact verify` walks screens, URLs and replies (`--depth`, `--states`).
   test "a pick survives a relaunch":
     tap "pick"
     clock data

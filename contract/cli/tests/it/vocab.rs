@@ -873,6 +873,7 @@ fn no_name_prints_the_card_and_all_prints_every_table() {
         "parts: use X from \"exact:content\"",
         "EmptyState(symbol=\"symbol:sparkles\"",
         "test steps",
+        "stored ",
         "expect text \"id\"",
         "ops: exact <verb> [web|ios] drives the app's session",
         "press <target>",
@@ -1055,12 +1056,16 @@ fn concepts_answer_together_after_the_tags_of_their_name() {
 fn the_grammars_words_each_answer_in_under_a_kilobyte() {
     for word in [
         "task", "every", "after", "send", "match", "for", "if", "let", "fn", "shape", "persist",
-        "props", "derive", "action", "resource", "mutation", "stepper", "notfound", "members",
+        "stored", "props", "derive", "action", "resource", "mutation", "stepper", "notfound",
+        "members",
     ] {
         let one: Value = serde_json::from_str(&stdout(&vocab(&["--json", word]))).unwrap();
         let concept = &one["concept"];
         assert!(concept.is_object(), "`{word}` has no answer: {one}");
         let answer = concept["answer"].as_str().unwrap();
+        if word == "stored" {
+            assert!(answer.contains("stored goal 1800") && answer.contains("reload"));
+        }
         assert!(
             answer.len() < 1024,
             "`{word}` answers in {} bytes",

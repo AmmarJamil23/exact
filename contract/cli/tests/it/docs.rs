@@ -150,6 +150,7 @@ fn testing_guide_covers_hostless_steps_and_each_example_parses() {
         .flat_map(|cell| cell.split('`').skip(1).step_by(2))
         .collect();
     for step in [
+        "stored",
         "prefer prefers-reduced-motion",
         "prefer prefers-color-scheme",
         "prefer root-font-size",

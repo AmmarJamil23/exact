@@ -1,9 +1,7 @@
 # Recipe: tests
 
-`app.test.contract` drives `testId`s in fresh hostless sessions (`exact test`,
-`exact verify`). Each test starts with empty storage after its
-first data lands. Against
-[Start here](../start-here.md)'s Groceries:
+`exact test` and `exact verify` run each test in `app.test.contract` in a fresh hostless session.
+This test drives [Groceries](../start-here.md) by `testId` after its first data arrives.
 
 ```contract-test
 test "a repeat is refused and keeps its text; the list survives a relaunch"
@@ -21,6 +19,7 @@ test "a repeat is refused and keeps its text; the list survives a relaunch"
 
 | Step | What it does |
 | --- | --- |
+| `stored draft "Tea"` | Seeds a root `persist` setting before launch. Put it first in the test or above all tests. A test can override the file's value by name. Apps with an origin collection cannot use it. |
 | `expect refusal "saved"` | Checks that a send to the mutation `saved` failed since launch or the last check for that name. A successful retry leaves the failure available to this check. |
 | `tap "id"` (`… contextmenu`) | Presses (long-presses) it; `tap "Milk"`: by text or label. A refused or disabled tap fails unless `expect refusal` follows. |
 | `type "id" "text"`, `type "id" key "Enter"` | Sets a value (a `select`'s, a date `"2026-10-10"`, a checkbox `"true"`; add `expect refusal` when it must be refused or dropped); presses a key. |
