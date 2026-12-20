@@ -500,12 +500,12 @@ component App:
     fs::write(&entry, source).unwrap();
     declare(r#""TEST_API_BASE""#);
     let mut session = CompileSession::new();
-    for (file, origin) in [
-        (".env", "https://stage.example"),
-        (".env.local", "https://api.example"),
+    for (file, mark, origin) in [
+        (&tmp.path().join(".env"), "", "https://api.example"),
+        (&local, "\u{feff}", "https://stage.example"),
     ] {
         let base = format!("{origin}/v1/");
-        fs::write(tmp.path().join(file), format!("TEST_API_BASE='{base}'")).unwrap();
+        fs::write(file, format!("{mark}TEST_API_BASE='{base}'\r\n")).unwrap();
         let (compiled, paths) = session.observe_source_paths(|s| s.compile_path(&entry));
         let plan = compiled.unwrap();
         for file in [".env", ".env.local"] {
