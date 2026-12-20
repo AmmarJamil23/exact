@@ -160,20 +160,18 @@ export async function sdkSource(checkout, app, lookup) {
   if (!changed) return { commit, patch: null };
   if (!sdk) throw new Error('this Exact checkout has changes of its own, and the build service takes no SDK patch: share from an unchanged checkout');
   if (typeof sdk.upstream !== 'string' || !COMMIT.test(sdk.upstream)) throw new Error(`Exact Build returned an invalid SDK snapshot commit: ${String(sdk.upstream)}`);
-  if (git(root, ['cat-file', '-e', `${sdk.upstream}^{commit}`]).status !== 0) {
-    const fetched = git(root, ['fetch', '-q', remote ?? 'origin', sdk.upstream]);
-    if (fetched.status !== 0) refuseGit(`fetch of the SDK snapshot's commit ${sdk.upstream}`, fetched);
-  }
-  // The working tree, untracked files too (.gitignore kept), through an index of its own: the checkout's is untouched.
-  // It lives in the checkout's own Git directory, which a linked worktree's `.git` file only names.
-  const gitDir = out(git(root, ['rev-parse', '--absolute-git-dir'])) || refuseGit('rev-parse --absolute-git-dir', git(root, ['rev-parse', '--absolute-git-dir']));
-  const index = resolve(gitDir, `exact-build-index-${process.pid}`), env = { GIT_INDEX_FILE: index };
-  const step = (args) => { const result = git(root, args, env); if (result.status !== 0) refuseGit(args.slice(0, 2).join(' '), result); };
+  const step = (args, env, what = args.slice(0, 2).join(' ')) => {
+    const result = git(root, args, env);
+    return result.status === 0 ? result : refuseGit(what, result);
+  };
+  if (git(root, ['cat-file', '-e', `${sdk.upstream}^{commit}`]).status !== 0)
+    step(['fetch', '-q', remote ?? 'origin', sdk.upstream], {}, `fetch of the SDK snapshot's commit ${sdk.upstream}`);
+  // Start from the user's tracked paths so add -A honors both git add -f and git rm --cached.
+  const index = resolve(out(step(['rev-parse', '--absolute-git-dir'])), `exact-build-index-${process.pid}`), env = { GIT_INDEX_FILE: index };
   try {
-    step(['read-tree', head]);
-    step(['add', '-A', '--', '.', ...exclude]);
-    const diff = git(root, ['diff', '--cached', '--full-index', '--binary', '--no-renames', '--no-ext-diff', '--no-textconv', sdk.upstream, '--', '.', ...exclude], env);
-    if (diff.status !== 0) throw new Error(`git diff against the SDK snapshot failed: ${diff.stderr.toString().trim()}`);
+    step(['read-tree', out(step(['write-tree']))], env);
+    step(['add', '-A', '--', '.', ...exclude], env);
+    const diff = step(['diff', '--cached', '--full-index', '--binary', '--no-renames', '--no-ext-diff', '--no-textconv', sdk.upstream, '--', '.', ...exclude], env);
     if (diff.stdout.length > MAX_PATCH) throw new Error(`this checkout's changes come to ${diff.stdout.length >> 10} KiB; the service takes ${MAX_PATCH >> 20} MiB at most`);
     return { commit, patch: diff.stdout.length ? diff.stdout : null };
   } finally { rmSync(index, { force: true }); }

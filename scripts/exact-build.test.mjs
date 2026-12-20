@@ -158,17 +158,25 @@ test('the SDK patch is made in a linked worktree, and a failed Git step refuses'
   const git = (cwd, ...args) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-C', cwd, ...args], { encoding: 'utf8' }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
   try {
     const main = resolve(dir, 'main'), linked = resolve(dir, 'linked');
-    mkdirSync(main);
-    git(main, 'init', '-q');
-    writeFileSync(resolve(main, 'sdk.txt'), 'one\n');
+    git(dir, 'init', '-q', main);
+    writeFileSync(resolve(main, '.gitignore'), '*.local\n');
+    writeFileSync(resolve(main, 'old.local'), 'one\n');
+    git(main, 'add', '-f', 'old.local');
     git(main, 'add', '.'); git(main, 'commit', '-qm', 'one');
     const head = git(main, 'rev-parse', 'HEAD');
     git(main, 'worktree', 'add', '-q', linked);
     expect(statSync(resolve(linked, '.git')).isFile()).toBe(true);
-    writeFileSync(resolve(linked, 'sdk.txt'), 'two\n');
+    git(linked, 'rm', '--cached', 'old.local');
+    writeFileSync(resolve(linked, 'old.local'), 'private\n');
+    writeFileSync(resolve(linked, 'new.local'), 'draft\n');
+    git(linked, 'add', '-f', 'new.local');
+    writeFileSync(resolve(linked, 'new.local'), 'two\n');
     const { commit, patch } = await sdkSource(linked, resolve(dir, 'app'), async () => ({ upstream: head }));
     expect(commit).toBe(head);
+    expect(git(linked, 'show', ':new.local')).toBe('draft');
     expect(patch.toString()).toContain('+two');
+    expect(patch.toString()).toContain('-one');
+    expect(patch.toString()).not.toContain('private');
     // A snapshot commit this checkout lacks and cannot fetch (no remote) refuses by name.
     await expect(sdkSource(linked, resolve(dir, 'app'), async () => ({ upstream: 'f'.repeat(40) }))).rejects.toThrow(/git fetch of the SDK snapshot's commit/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
