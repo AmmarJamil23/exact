@@ -129,14 +129,7 @@ impl<'a> TestApp<'a> {
         if let Some(reason) = host_requirement(test) {
             return Err(reason);
         }
-        run_case(
-            (self.path, self.fixtures),
-            self.carrying.clone(),
-            test,
-            mode,
-            self.suite,
-            read,
-        )
+        run_case(self, test, mode, read)
     }
 
     /// Keep the input record across reloads, including replies served by fixtures.
@@ -147,15 +140,6 @@ impl<'a> TestApp<'a> {
             Ok(result)
         })
     }
-}
-
-pub fn start_replay(
-    dir: &Path,
-    app: &Path,
-    carrying: Carrying,
-    mode: CompileMode,
-) -> Result<Started, String> {
-    TestApp::new(app, &carrying).start_replay(dir, mode)
 }
 
 pub fn parse(app: &Path, source: &str, mode: CompileMode) -> Result<Vec<TestDecl>, String> {
@@ -339,16 +323,15 @@ fn recorded(client: &Client, range: Range) -> Result<Vec<Recorded>, String> {
     }
 }
 
-pub(crate) fn run_case<T>(
-    roots: (&Path, &Path),
-    carrying: Carrying,
+fn run_case<T>(
+    case_app: TestApp,
     test: &TestDecl,
     mode: CompileMode,
-    suite: Option<&crate::startup::SuitePlan>,
     read: impl FnOnce(&mut Client, TestResult) -> Result<T, String>,
 ) -> Result<(T, Vec<String>), String> {
     let lines @ (initial, _) = Step::split_launch(&test.steps);
-    let (app, _) = roots;
+    let (app, carrying) = (case_app.path, case_app.carrying);
+    let roots = (app, case_app.fixtures);
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let case = Case {
         faults: Faults::watching(&test.steps),
@@ -368,7 +351,7 @@ pub(crate) fn run_case<T>(
             close(previous)?;
         }
         let opening = Some((case.clone(), setup));
-        let options = (Hosts::default(), suite, opening, None, mode);
+        let options = (Hosts::default(), case_app.suite, opening, None, mode);
         let started =
             crate::start_chosen(dir.path(), app, options, carrying.clone(), crate::app_calls)?;
         let Started::New(session) = started else {
