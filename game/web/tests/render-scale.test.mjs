@@ -214,7 +214,7 @@ for (const dpr of [1, 2]) test(`layout follows the accepted scale at DPR ${dpr}`
 for (const [name, from, to] of [
   ['ignores maxPixelRatio/renderScale in size()', 'Math.min(devicePixelRatio, s.max) * s.factor', 'devicePixelRatio'],
   ['leaks maxPixelRatio/renderScale into workerOptions', 'maxPixelRatio, renderScale, ', ''],
-  ['accepts renderScale > 4', '|| factor > 4', ''],
+  ['accepts renderScale > 4', '&& factor <= 4', ''],
   ['commits scale before worker accepts resize', 'resizing = true;', 'resizing = true; Object.assign(scaled, chosen);'],
   ['omits live resize on renderScale()', "await request('resize', { facts: nextFacts });", 'await Promise.resolve();'],
 ]) {

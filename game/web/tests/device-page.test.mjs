@@ -211,7 +211,7 @@ const seeds = {
   touchTap: ["if ((e.pointerType || pressedBy) === 'mouse') grab();", 'grab();'],
   mouseCapture: ["if (!phase) absolute = !owns() && (!playing() || event.pointerType !== 'mouse');", 'if (!phase) absolute = !owns();'],
   emptyPointerType: ["listen(canvas, 'pointerdown', e => { pressedBy = e.pointerType || ''; });", "listen(canvas, 'pointerdown', e => { pressedBy = e.pointerType || 'mouse'; });"],
-  oneContact: ['resting() || (contacts.size && !contacts.has(e.pointerId))', 'resting()'],
+  oneContact: ['resting() || (heldPointer && owner !== e.pointerId)', 'resting()'],
   keyTarget: ['keyTarget, ...workerOptions', '...workerOptions'],
   typing: ['if (BRIDGE && outside(event))', 'if (false)'],
   editor: ["'focusin'", "'ignored'"],
@@ -339,11 +339,11 @@ async function unlockedModules(game) {
 const lockCode = /pointerLock|grabPointer|pointerWanted|wantsPointer|devices_(lock|motion|wheel|wants)/i;
 for (const [page, game, expected] of [
   ['Drift', await readPage('game/web/fixture'), {
-    host: '722dcf8286d0383956319250f28006d57533dc70500104f06498134053c63b44',
+    host: 'a7cbd2374c921ba55b7558f34f13784ff0d45ac394df7767201a914b2a8befc1',
     worker: 'c939ee6c5a968c8b45496b6be2f5def3aaeb50716a8f00958586442946e48880',
   }],
   ['device page', { devices: true, startText: '{}' }, {
-    host: '28907c7a6f2cec0011b75b5ff987eeef889967198d3994ed8ef4a397fd778e43',
+    host: '149205e289cfd6530146b394d75bbb631148b1428514cb04f5344120f525f780',
     worker: 'a4531fdc0bb9a39b79b6958ccc7e5d7a3ca3f0125e9464775e992b388f89e384',
   }],
 ]) {
@@ -351,8 +351,7 @@ for (const [page, game, expected] of [
     ['host', 'canvas.focus();', 'canvas.requestPointerLock();'],
     ['worker', "case 'input':", "invoke('devices_lock', 1);"],
   ]) test(`pages without a lock keep the ${page} ${side} bundle byte for byte and reject a seeded leak`, async () => {
-    const { modules, sound } = await unlockedModules(game);
-    const entry = `./${side}.mjs`;
+    const { modules, sound } = await unlockedModules(game), entry = `./${side}.mjs`;
     const bundle = async source => {
       const { chunks } = await bundleJs(entry, { ...modules, [entry]: source });
       assert.deepEqual(chunks.map(c => c.file), [`${side}.mjs`]);
@@ -361,6 +360,7 @@ for (const [page, game, expected] of [
     const noLock = code => assert.doesNotMatch(code, lockCode, `${side} ships pointer lock`);
     const code = await bundle(modules[entry]);
     noLock(code);
+    if (side === 'host') assert.doesNotMatch(code, /Promise\.allSettled/, 'a silent host waits for the worker alone');
     assert.equal(await bundle(sound[entry][1]), code, 'a silent page ships no sound code');
     assert.equal(createHash('sha256').update(code).digest('hex'), expected[side], `${side} bundle changed`);
 

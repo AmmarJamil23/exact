@@ -4,13 +4,13 @@ import { record } from './record.mjs';
 export async function open(canvas, options = {}) {
   MARKS && performance.mark('start.open');
   const fail = text => { throw Error(text); };
-  if (options === null || typeof options !== 'object' || Array.isArray(options)) fail('invalid options; fix: pass an options object');
-  const checkScale = (max, factor) => { if (typeof max !== 'number' || typeof factor !== 'number' || !(max > 0) || !Number.isFinite(factor) || !(factor > 0) || factor > 4 || !(max * factor > 0)) fail(`invalid renderScale (${factor}, max ${max}); fix: pass renderScale in (0, 4] and maxPixelRatio > 0`); return { max, factor }; };
-  const scaled = checkScale(options.maxPixelRatio === undefined ? Infinity : options.maxPixelRatio, options.renderScale === undefined ? 1 : options.renderScale);
+  const validate = value => { if (!value || typeof value !== 'object' || Array.isArray(value)) fail('invalid options; fix: pass an object'); }; validate(options);
+  const checkScale = (current, { maxPixelRatio: max = current.max, renderScale: factor = current.factor }) => { if (typeof max !== 'number' || typeof factor !== 'number' || !(max > 0 && factor > 0 && factor <= 4 && max * factor > 0)) fail(`invalid renderScale (${factor}, max ${max}); fix: pass renderScale in (0, 4] and maxPixelRatio > 0`); return { max, factor }; };
+  const scaled = checkScale({ max: Infinity, factor: 1 }, options);
   const url = new URL('./worker.mjs', import.meta.url).href, early = document.querySelector('script[data-worker]');
   let worker = early?.worker; if (early) { early.end?.(); delete early.worker; }
   if (worker?.url !== url) { worker?.terminate(); worker = new Worker(url, { type: 'module' }); }
-  const pending = new Map(), held = new Set(), contacts = new Map(), abort = new AbortController();
+  const pending = new Map(), held = new Set(), abort = new AbortController();
   const buttons = BRIDGE && new Set();
   const sends = BRIDGE && new Map();
   let capacity;
@@ -22,7 +22,7 @@ export async function open(canvas, options = {}) {
   let sequence = 0, failed = false, suspended = false, facts, media, closing, onFrame;
   const mountClose = EMBED && { ready: false };
   const report = reason => options.onError ? options.onError(reason) : console.error(reason);
-  const request = (type, data = {}, transfer = []) => new Promise((resolve, reject) => {
+  const request = (type, data = {}, transfer) => new Promise((resolve, reject) => {
     if (closing && type !== 'stop') return reject(Error('session closed; fix: open a new game'));
     if (EMBED && (mountClose.retired || (options.signal?.aborted && !['stop', 'publishedAck'].includes(type)))) return reject(Error('mount cancelled; fix: mount a world before posting'));
     const id = ++sequence, message = record(type, { id, ...data });
@@ -91,7 +91,7 @@ export async function open(canvas, options = {}) {
   }
   const listen = (target, name, fn, capture = false) => target.addEventListener(name, fn, { signal: abort.signal, capture });
   const onDetach = (cancel, locked) => {
-    const check = e => { if (!canvas.hasPointerCapture(e.pointerId)) cancel(e); };
+    const check = e => canvas.hasPointerCapture(e.pointerId) || cancel(e);
     for (const name of ['lostpointercapture', 'pointerup', 'pointercancel']) listen(document, name, check, true);
     listen(canvas, 'pointermove', e => { if (e.pointerType === 'touch' && !locked?.()) check(e); }, true);
   };
@@ -100,29 +100,28 @@ export async function open(canvas, options = {}) {
   PAGE_KEYS_SETUP
   /* PAGE_KEYS */
   const postInput = (kind, e) => request('input', { kind, at: Number.isFinite(e?.timeStamp) ? e.timeStamp : performance.now() }).catch(failure);
-  const cancel = (id, e) => { const pointer = contacts.get(id); if (!pointer) return; contacts.delete(id); postInput({ name: 'Pointer', 0: { ...pointer, phase: { name: 'Cancel' } } }, e); };
-  const release = e => { for (const id of contacts.keys()) cancel(id, e); for (const action of new Set(BRIDGE ? [...held].map(code => keys[code]).concat([...buttons]) : [...held].map(code => keys[code]))) postInput({ name: 'Released', 0: action }, e); held.clear(); BRIDGE && buttons.clear(); };
+  let heldPointer, owner;
+  const cancel = e => { if (!heldPointer || (e?.pointerId !== undefined && owner !== e.pointerId)) return; const pointer = heldPointer; heldPointer = null; postInput({ name: 'Pointer', 0: { ...pointer, phase: { name: 'Cancel' } } }, e); };
+  const release = e => { cancel(e); for (const action of new Set(BRIDGE ? [...held].map(code => keys[code]).concat([...buttons]) : [...held].map(code => keys[code]))) postInput({ name: 'Released', 0: action }, e); held.clear(); BRIDGE && buttons.clear(); };
   listen(BRIDGE ? options.keyTarget ?? canvas : canvas, 'keydown', event => {
     if (BRIDGE && outside(event)) return;
     const action = keys[event.code]; if (!action) return; event.preventDefault();
-    if (!event.repeat && !held.has(event.code)) { const already = [...held].some(code => keys[code] === action); held.add(event.code); if (BRIDGE) { if (buttons.has(action)) return; } if (!already) postInput({ name: 'Pressed', 0: action }, event); }
+    if (!event.repeat) { const already = [...held].some(code => keys[code] === action); held.add(event.code); if (BRIDGE) { if (buttons.has(action)) return; } if (!already) postInput({ name: 'Pressed', 0: action }, event); }
   });
-  const releaseKey = (code, e, action = keys[code]) =>
-    held.delete(code) && ![...held].some(c => keys[c] === action) && (!BRIDGE || !buttons.has(action)) && postInput({ name: 'Released', 0: action }, e);
+  const releaseKey = (code, e, action = keys[code]) => held.delete(code) && ![...held].some(c => keys[c] === action) && (!BRIDGE || !buttons.has(action)) && postInput({ name: 'Released', 0: action }, e);
   listen(BRIDGE ? options.keyTarget ?? canvas : canvas, 'keyup', e => { if (held.has(e.code)) { e.preventDefault(); releaseKey(e.code, e); } });
   if (BRIDGE) listen(options.keyTarget ?? canvas, 'focusin', e => { if (editing(e.target)) for (const code of held) releaseKey(code, e); });
   if (BRIDGE) listen(options.keyTarget ?? canvas, 'focusout', event => { if (!(options.keyTarget ?? canvas).contains(event.relatedTarget)) release(event); }); else listen(canvas, 'blur', release); listen(window, 'blur', release);
-  for (const name of ['pointercancel', 'lostpointercapture']) listen(canvas, name, e => cancel(e.pointerId, e));
-  onDetach(e => cancel(e.pointerId, e));
+  for (const name of ['pointercancel', 'lostpointercapture']) listen(canvas, name, cancel); onDetach(cancel);
   for (const [event, phase] of [['pointerdown', 'Down'], ['pointermove', 'Move'], ['pointerup', 'Up']]) listen(canvas, event, e => {
-    if (resting() || (contacts.size && !contacts.has(e.pointerId))) return;
+    if (resting() || (heldPointer && owner !== e.pointerId)) return;
     if (phase === 'Down') { canvas.focus(); canvas.setPointerCapture(e.pointerId); }
-    else if (!contacts.size && (phase !== 'Move' || e.pointerType === 'touch')) return;
-    const box = canvas.getBoundingClientRect();
-    const pointer = { position: [Math.round((e.clientX - box.left) * 64), Math.round((e.clientY - box.top) * 64)],
-      view_size: [Math.round(box.width * 64), Math.round(box.height * 64)], view: 0, phase: { name: phase }, ray: null };
-    if (phase === 'Up') contacts.delete(e.pointerId);
-    else if (phase === 'Down' || contacts.size) contacts.set(e.pointerId, pointer);
+    else if (!heldPointer && (phase === 'Up' || e.pointerType === 'touch')) return;
+    const box = canvas.getBoundingClientRect(), units = n => Math.round(n * 64);
+    const pointer = { position: [units(e.clientX - box.left), units(e.clientY - box.top)],
+      view_size: [units(box.width), units(box.height)], view: 0, phase: { name: phase }, ray: null };
+    if (phase === 'Up') heldPointer = null;
+    else if (phase === 'Down' || heldPointer) { owner = e.pointerId; heldPointer = pointer; }
     postInput({ name: 'Pointer', 0: pointer }, e);
   });
   /* PAGE_KEYS_END */
@@ -151,23 +150,23 @@ export async function open(canvas, options = {}) {
   const rescale = (next = {}) => {
     const run = async () => {
       if (closing || (EMBED && options.signal?.aborted)) fail('session closed; fix: open a new game');
-      if (next === null || typeof next !== 'object' || Array.isArray(next)) fail('invalid options; fix: pass { maxPixelRatio, renderScale }');
-      if (!Object.keys(next).length) return { maxPixelRatio: scaled.max, renderScale: scaled.factor, ratio: facts.ratio };
-      const chosen = checkScale(next.maxPixelRatio === undefined ? scaled.max : next.maxPixelRatio, next.renderScale === undefined ? scaled.factor : next.renderScale), nextFacts = size(chosen);
-      if (!nextFacts.width || !nextFacts.height) fail('zero canvas size; fix: size canvas before renderScale');
-      // Remeasure layout at the accepted density even when the worker refuses a change.
-      resizing = true;
-      try {
-        if (JSON.stringify(nextFacts) !== JSON.stringify(facts)) await request('resize', { facts: nextFacts });
-        facts = nextFacts;
-        Object.assign(scaled, chosen);
-      } finally {
-        resizing = false;
-        resized();
+      validate(next);
+      if (Object.keys(next).length) {
+        const chosen = checkScale(scaled, next), nextFacts = size(chosen);
+        if (!nextFacts.width || !nextFacts.height) fail('zero canvas size; fix: size canvas before renderScale');
+        // Remeasure layout at the accepted density even when the worker refuses a change.
+        resizing = true;
+        try {
+          if (JSON.stringify(nextFacts) !== JSON.stringify(facts)) await request('resize', { facts: nextFacts });
+          facts = nextFacts; Object.assign(scaled, chosen);
+        } finally {
+          resizing = false;
+          resized();
+        }
       }
       return { maxPixelRatio: scaled.max, renderScale: scaled.factor, ratio: facts.ratio };
     };
-    const pendingScale = scaling.then(run, run); scaling = pendingScale.catch(() => {}); return pendingScale;
+    return scaling = scaling.then(run, run);
   };
   const observer = new ResizeObserver(resized); observer.observe(canvas);
   const ratioChanged = () => {
@@ -225,11 +224,11 @@ export async function open(canvas, options = {}) {
     close: () => {
       if (closing) return closing;
       SOUND && (gate.closed = true); abort.abort(); observer.disconnect(); media.removeEventListener('change', ratioChanged);
-      return closing = Promise.resolve().then(async () => {
-        const ending = [request('stop')];
-        SOUND && ending.push(gate.heard?.close());
-        const failed = (await Promise.allSettled(ending)).find(r => r.status === 'rejected');
-        if (failed) throw failed.reason;
+      return closing = Promise.resolve().then(() => {
+        const stop = request('stop');
+        const finish = results => { const failed = results.find(r => r.status === 'rejected'); if (failed) throw failed.reason; };
+        if (SOUND) return Promise.allSettled([stop, gate.heard?.close()]).then(finish);
+        return stop;
       }).finally(() => { worker.terminate(); for (const p of pending.values()) p.reject(Error('session closed; fix: open a new game')); pending.clear(); /* PAGE_STORE_CLOSE */ });
     },
   };
