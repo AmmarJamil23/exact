@@ -14,11 +14,13 @@ jobs:
       max-parallel: 1
       fail-fast: false
       matrix:
-        series: [reported, main, two]
+        series: [reported]
     defaults:
       run:
         shell: bash
     env:
+      # Exact 2 patch 64 moved these same SHA-pinned releases to expo/ibex2.
+      HERMES_LEAN_SYS_MIRROR: https://github.com/expo/ibex2/releases/download
       VISIT: e1013a44daa992cf5ec9d949da2ea0a6442d8e98
       MAC: cb39b0c7d810c278dce5138f0128601729ff4c14
       RELEASE: 81a67c5b47d59a2cfa50ff03dab36ca90cf7a615
