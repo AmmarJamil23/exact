@@ -826,6 +826,12 @@ impl PaintRows {
         if !self.dynamic {
             return None;
         }
+        // A drag can produce a new angle at every sample. Its mounted
+        // word holds the degrees directly so the cache stays bounded.
+        if rotates(binding) {
+            let angle = value.as_number()? as f32;
+            return angle.is_finite().then_some(angle.to_bits());
+        }
         let (id, written) = (binding.id, binding.written);
         let parse = || {
             let decl = match value {
@@ -1115,6 +1121,12 @@ fn read<'a, const BOUND: bool>(
                     continue;
                 };
                 rows.ops.get(index)?
+            }
+            Source::Dynamic(o) if BOUND && o == crate::vocab::StyleId::Rotate as u16 => {
+                out.rotation = props
+                    .style_choice(o)
+                    .map(|bits| Rotation::Axis(IDENTITY_ROTATION.0, f32::from_bits(bits)));
+                continue;
             }
             Source::Dynamic(o) if BOUND => {
                 let Some(op) = props.style_choice(o).and_then(|i| rows.dynamic_ops.get(i)) else {

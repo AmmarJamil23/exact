@@ -4,7 +4,7 @@ pub use crate::paint::rotates;
 pub use crate::translate::UIKIT_GROUPED_ROW_INSET;
 
 pub mod literals;
-use crate::sites::{enclosing, literal_prop, node_bindings, BindingKey};
+use crate::sites::{enclosing, handles, literal_prop, node_bindings, BindingKey};
 use crate::{AdmissionHost, Declaration, StyleLink};
 use exact_motion::{Easing, Property, TimingFunction, Transition, TransitionProperty, Transitions};
 use exact_plan::{
@@ -66,10 +66,14 @@ impl crate::paint::PaintUnit {
                         rotation_choices::<CHOICES>(p, b, host == AdmissionHost::AppKit).is_some()
                     },
                     node: |p, node, host, parse| match host {
-                        AdmissionHost::AppKit => paired_rotations::<false>(p, node, |_| true),
-                        AdmissionHost::AndroidCanvas => paired_rotations::<CHOICES>(p, node, |b| {
-                            rotation_choices::<CHOICES>(p, b, true).is_some()
-                        }),
+                        AdmissionHost::AppKit => {
+                            paired_rotations::<false, false>(p, node, |_| true)
+                        }
+                        AdmissionHost::AndroidCanvas => {
+                            paired_rotations::<CHOICES, false>(p, node, |b| {
+                                rotation_choices::<CHOICES>(p, b, true).is_some()
+                            })
+                        }
                         _ => rotation_on_node_with::<CHOICES>(p, node, parse),
                     },
                     photo: if PHOTO {
@@ -90,8 +94,8 @@ impl crate::paint::PaintUnit {
 }
 
 /// Literals pair in declaration order. A computed rotation needs the
-/// mount's sole choice index and a valid guard in that mount's scope.
-fn paired_rotations<const CHOICES: bool>(
+/// mount's only rotation slot. A live angle stores degrees there directly.
+fn paired_rotations<const CHOICES: bool, const LIVE: bool>(
     p: &Plan,
     node: &NodesRow,
     accepts: impl Fn(&BindingsRow) -> bool,
@@ -101,10 +105,12 @@ fn paired_rotations<const CHOICES: bool>(
     let mut computed = false;
     fields(StyleId::Rotate).enumerate().all(|(index, angle)| {
         computed |= CHOICES && crate::literal_value(p, &angle).is_none();
+        let scaled = computed && LIVE && crate::code::scaled_angle(p, &angle);
         axes.next()
             .is_some_and(|axis| p.code_at(axis.expr) == p.code_at(angle.expr))
-            && (!computed || (index == 0 && crate::code::scalar_choice(p, node.arm, &angle)))
-            && accepts(&angle)
+            && (!computed
+                || (index == 0 && (scaled || crate::code::scalar_choice(p, node.arm, &angle))))
+            && (scaled || accepts(&angle))
     }) && axes.next().is_none()
 }
 
@@ -125,7 +131,7 @@ fn rotation_on_node_with<const CHOICES: bool>(p: &Plan, node: &NodesRow, parse: 
             let mut policy = Presentation::default();
             policy.css(p, &b, parse, true).is_some() && policy.transitions & 128 != 0
         });
-    paired_rotations::<CHOICES>(p, node, |angle| {
+    paired_rotations::<CHOICES, true>(p, node, |angle| {
         !planar || rotation_choices::<CHOICES>(p, angle, true).is_some()
     })
 }
@@ -414,6 +420,9 @@ fn rotation_choices<const CHOICES: bool>(
         if crate::direct(&plan.code_at(expr), Opcode::LoadSlot).is_some() {
             return None;
         }
+        if !planar && crate::code::scaled_angle(plan, b) {
+            return Some(true);
+        }
         crate::code::guarded_values::<0>(plan, b, check)?;
     } else {
         return None;
@@ -525,12 +534,13 @@ fn drag(plan: &Plan, handle: NodesId, photo: bool) -> Option<(NodesId, u32)> {
         PropId::HeightDragFor
     };
     let name = literal_prop(plan, &node, prop)?;
-    let hears = |kind| node.handlers.iter().any(|h| plan.handler(h).event == kind);
-    if !(if photo {
-        hears(EventKind::Transformrelease) && hears(EventKind::Transformgeometry)
+    let valid = if photo {
+        handles(plan, &node, EventKind::Transformrelease)
+            && handles(plan, &node, EventKind::Transformgeometry)
     } else {
-        hears(EventKind::Heightrelease)
-    }) {
+        handles(plan, &node, EventKind::Heightrelease)
+    };
+    if !valid {
         return None;
     }
     let mut parent = handle;
@@ -578,10 +588,7 @@ pub fn invalid_handles(plan: &Plan) -> impl Iterator<Item = (u32, &'static str)>
         let prop = |id: PropId| node_bindings(plan, &node).any(|b| b.is_prop(id));
         let photo = prop(PropId::TransformDragFor);
         let sheet = prop(PropId::HeightDragFor);
-        let geometry = node
-            .handlers
-            .iter()
-            .any(|h| plan.handler(h).event == EventKind::Transformgeometry);
+        let geometry = handles(plan, &node, EventKind::Transformgeometry);
         if !photo && !sheet && !geometry {
             return None;
         }
@@ -705,17 +712,12 @@ pub(crate) fn resolve_with(plan: &Plan, parse: Option<StyleLink>) -> Policies {
                 }
             }
         }
-        let hears = |event| {
-            node.handlers
-                .iter()
-                .any(|id| plan.handler(id).event == event)
-        };
-        if hears(EventKind::Pan) {
+        if handles(plan, &node, EventKind::Pan) {
             row.touch |= 4;
-            if hears(EventKind::Panrelease) {
+            if handles(plan, &node, EventKind::Panrelease) {
                 row.touch |= 8;
             }
-            if hears(EventKind::Pancancel) {
+            if handles(plan, &node, EventKind::Pancancel) {
                 row.touch |= 16;
             }
         }

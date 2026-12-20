@@ -411,7 +411,7 @@ pub(super) fn press_handler(p: &Plan, node: &exact_plan::NodesRow) -> bool {
     handles(p, node, EventKind::Press)
 }
 
-fn handles(p: &Plan, node: &exact_plan::NodesRow, event: EventKind) -> bool {
+pub(super) fn handles(p: &Plan, node: &exact_plan::NodesRow, event: EventKind) -> bool {
     node.handlers.iter().any(|id| p.handler(id).event == event)
 }
 

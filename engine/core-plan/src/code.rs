@@ -775,6 +775,26 @@ mod domain {
 pub use domain::{display_toggles, literal_numbers, optional_displays};
 pub(crate) use domain::{external_slot, local_display_guard, value_expr, values as binding_values};
 
+/// A live angle uses a fixed scale and a numeric state slot. A saved
+/// value can change the angle but never its type or its axis.
+#[cfg(not(exact_core_no_std))]
+pub(crate) fn scaled_angle(p: &Plan, b: &BindingsRow) -> bool {
+    use Opcode::{LoadSlot, Mul, Neg, Number};
+    let Some((steps, _)) = domain::decode(&p.code_at(b.expr)) else {
+        return false;
+    };
+    let (slot, scale) = match *steps {
+        [(_, LoadSlot, id), (_, Number, n), (_, Mul, _)]
+        | [(_, Number, n), (_, LoadSlot, id), (_, Mul, _)]
+        | [(_, LoadSlot, id), (_, Number, n), (_, Neg, _), (_, Mul, _)]
+        | [(_, Number, n), (_, Neg, _), (_, LoadSlot, id), (_, Mul, _)] => (id, n),
+        _ => return false,
+    };
+    (f64::from_bits(scale) as f32).is_finite()
+        && guard_slot::<true>(p, None, exact_plan::SlotsId(slot as u32))
+            .is_some_and(|ty| p.type_(ty).kind == exact_plan::TypeKind::Number)
+}
+
 /// A slot can belong to an enclosing instance. Late slots and the route
 /// hold do not supply an ordinary state value when a guard first runs.
 pub(crate) fn guard_slot<const COMPONENTS: bool>(

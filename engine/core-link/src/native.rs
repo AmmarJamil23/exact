@@ -336,6 +336,7 @@ pub(super) fn supports_open_paint(
 ) -> bool {
     use exact_core_plan::paint::PaintField as F;
     field.is_some_and(F::supports_open_scalar)
+        || host == AdmissionHost::UIKit && field == Some(F::Rotate)
         || host == AdmissionHost::AppKit
             && (id == exact_kernel_style::StyleId::PlaceholderColor
                 || matches!(

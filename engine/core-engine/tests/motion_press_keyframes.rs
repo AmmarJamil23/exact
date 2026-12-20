@@ -217,7 +217,7 @@ mod native_projection {
     use super::compile;
     use exact_core_engine::{CoreEngine, HostInputs};
     use exact_core_plan::StyleColumn;
-    use exact_engine_api::{Answered, Engine, Event, Question, StyledPlatform, Verdict, Viewport};
+    use exact_engine_api::{Answered, Engine, Event, Question, StyledPlatform, Verdict};
     use exact_scene::{
         motion::{anim_flag, press_flag},
         Acknowledgement, KeyframeAnim, Metrics, PressFeedback, Snapshot,
@@ -246,6 +246,28 @@ mod native_projection {
         );
     }
 
+    fn host(column: StyleColumn) -> HostInputs {
+        HostInputs {
+            viewport: exact_engine_api::DEFAULT_VIEWPORT,
+            platform: Box::new(FixedMeasure),
+            column,
+        }
+    }
+
+    fn open_plan(plan: impl exact_core_plan::IntoPlan, host: HostInputs) -> (CoreEngine, Snapshot) {
+        let mut engine = CoreEngine::new(plan, 1, host).unwrap();
+        let mut scene = Snapshot::default();
+        engine.open("/").unwrap();
+        apply_next(&mut engine, &mut scene);
+        (engine, scene)
+    }
+
+    fn dispatch(engine: &mut CoreEngine, scene: &mut Snapshot, event: Event) {
+        assert_eq!(engine.post(event), Verdict::Queued);
+        assert_eq!(engine.run(), Verdict::Accepted);
+        apply_next(engine, scene);
+    }
+
     fn find_by_test_id(engine: &mut CoreEngine, id: &str) -> u32 {
         match engine.sync(Question::Find { test_id: id.into() }) {
             Ok(Answered::Node(Some(node))) => node,
@@ -266,15 +288,7 @@ mod native_projection {
       text "Still" testId="still" rotate="none"
 "#,
         );
-        let host = HostInputs {
-            viewport: exact_engine_api::DEFAULT_VIEWPORT,
-            platform: Box::new(FixedMeasure),
-            column: StyleColumn::Web,
-        };
-        let mut engine = CoreEngine::new(plan, 1, host).unwrap();
-        let mut scene = Snapshot::default();
-        engine.open("/").unwrap();
-        apply_next(&mut engine, &mut scene);
+        let (mut engine, scene) = open_plan(plan, host(StyleColumn::Web));
         for label in ["First", "Second", "shared"] {
             let node = find_by_test_id(&mut engine, label);
             let (row, _) = scene
@@ -304,24 +318,14 @@ mod native_projection {
       text "Chevron" testId="chevron" rotate=(step == 1 ? "0 0 -1 0.25turn" : step == 2 ? "none" : "0deg")
 "#,
         );
-        let host = HostInputs {
-            viewport: exact_engine_api::DEFAULT_VIEWPORT,
-            platform: Box::new(FixedMeasure),
-            column: StyleColumn::Web,
-        };
-        let mut engine = CoreEngine::new(plan, 1, host).unwrap();
-        let mut scene = Snapshot::default();
-        engine.open("/").unwrap();
-        apply_next(&mut engine, &mut scene);
+        let (mut engine, mut scene) = open_plan(plan, host(StyleColumn::Web));
         let [next, chevron] = ["next", "chevron"].map(|id| find_by_test_id(&mut engine, id));
         let mut poses = Vec::new();
         for press in 0..3 {
             let row = scene.row::<exact_scene::Transform>(chevron);
             poses.push(row.map(|(r, _)| [r.axis_x, r.axis_y, r.axis_z, r.angle]));
             if press < 2 {
-                assert_eq!(engine.post(Event::Press { node: next }), Verdict::Queued);
-                assert_eq!(engine.run(), Verdict::Accepted);
-                apply_next(&mut engine, &mut scene);
+                dispatch(&mut engine, &mut scene, Event::Press { node: next });
             }
         }
         assert_eq!(poses[1], Some([0., 0., -1., 90.]));
@@ -335,24 +339,11 @@ mod native_projection {
         use super::*;
 
         fn build(source: &str, column: StyleColumn) -> Result<CoreEngine, String> {
-            build_plan(compile(source), column)
-        }
-
-        fn build_plan(plan: exact_plan::Plan, column: StyleColumn) -> Result<CoreEngine, String> {
-            let host = HostInputs {
-                viewport: exact_engine_api::DEFAULT_VIEWPORT,
-                platform: Box::new(FixedMeasure),
-                column,
-            };
-            CoreEngine::new(plan, 1, host)
+            CoreEngine::new(compile(source), 1, host(column))
         }
 
         fn open_ios(source: &str) -> (CoreEngine, Snapshot) {
-            let mut engine = build(source, StyleColumn::Ios).unwrap();
-            let mut scene = Snapshot::default();
-            engine.open("/").unwrap();
-            apply_next(&mut engine, &mut scene);
-            (engine, scene)
+            open_plan(compile(source), host(StyleColumn::Ios))
         }
 
         fn rotation(scene: &Snapshot, node: u32) -> Option<([f32; 3], f32)> {
@@ -418,15 +409,10 @@ mod native_projection {
                 .unwrap()
                 .expr = expr;
             let wire = exact_plan::Plan::decode(&plan.encode()).unwrap();
-            let mut engine = build_plan(wire, StyleColumn::Ios).unwrap();
-            let mut scene = Snapshot::default();
-            engine.open("/").unwrap();
-            apply_next(&mut engine, &mut scene);
+            let (mut engine, mut scene) = open_plan(wire, host(StyleColumn::Ios));
             let [turn, target] = ["turn", "target"].map(|id| find_by_test_id(&mut engine, id));
             assert_eq!(rotation(&scene, target), None);
-            assert_eq!(engine.post(Event::Press { node: turn }), Verdict::Queued);
-            assert_eq!(engine.run(), Verdict::Accepted);
-            apply_next(&mut engine, &mut scene);
+            dispatch(&mut engine, &mut scene, Event::Press { node: turn });
             assert_eq!(rotation(&scene, target), Some(([1., 0., 0.], 40.)));
             assert!(scene.row::<exact_scene::Gesture>(target).is_none());
         }
@@ -452,10 +438,7 @@ component Panel:
             )
             .unwrap();
             assert_eq!(plan.component_use_frames.len(), 2);
-            let mut engine = build_plan(plan, StyleColumn::Ios).unwrap();
-            let mut scene = Snapshot::default();
-            engine.open("/").unwrap();
-            apply_next(&mut engine, &mut scene);
+            let (mut engine, scene) = open_plan(plan, host(StyleColumn::Ios));
             let poses =
                 ["Left", "Right"].map(|id| rotation(&scene, find_by_test_id(&mut engine, id)));
             assert_eq!(poses, [Some(([0., 0., 1.], 90.)), None]);
@@ -485,17 +468,12 @@ component Panel:
             )
             .unwrap();
             assert_eq!(plan.component_use_frames.len(), 2);
-            let mut engine = build_plan(plan, StyleColumn::Ios).unwrap();
-            let mut scene = Snapshot::default();
-            engine.open("/").unwrap();
-            apply_next(&mut engine, &mut scene);
+            let (mut engine, mut scene) = open_plan(plan, host(StyleColumn::Ios));
             let [turn, left, right] =
                 ["Left-turn", "Left", "Right"].map(|s| find_by_test_id(&mut engine, s));
             let pose = Some(([0., 0., 1.], 90.));
             assert_eq!([left, right].map(|n| rotation(&scene, n)), [None, pose]);
-            assert_eq!(engine.post(Event::Press { node: turn }), Verdict::Queued);
-            assert_eq!(engine.run(), Verdict::Accepted);
-            apply_next(&mut engine, &mut scene);
+            dispatch(&mut engine, &mut scene, Event::Press { node: turn });
             assert_eq!([left, right].map(|n| rotation(&scene, n)), [pose, None]);
         }
 
@@ -557,9 +535,7 @@ component Panel:
                 (enable, false, true),
                 (turn, true, true),
             ] {
-                assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-                assert_eq!(engine.run(), Verdict::Accepted);
-                apply_next(&mut engine, &mut scene);
+                dispatch(&mut engine, &mut scene, Event::Press { node });
                 assert_eq!(rotation(&scene, both), and.then_some(([0., 0., 1.], 90.)));
                 assert_eq!(rotation(&scene, either), or.then_some(([0., 0., 1.], 30.)));
                 assert_eq!(rotation(&scene, pair), rotation(&scene, both));
@@ -605,10 +581,39 @@ component Panel:
             let fixed = find_by_test_id(&mut engine, "fixed");
             let expected = Some(([0., 0., 1.], 30.));
             assert_eq!(rotation(&scene, fixed), expected);
-            assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-            assert_eq!(engine.run(), Verdict::Accepted);
-            apply_next(&mut engine, &mut scene);
+            dispatch(&mut engine, &mut scene, Event::Press { node });
             assert_eq!(rotation(&scene, fixed), expected);
+        }
+
+        #[test]
+        fn uikit_rotation_scales_the_same_pan_in_both_directions() {
+            let source = r#"component App:
+  state distance = 0
+  action move(x: number, y: number):
+    distance = distance + x
+  view:
+    column:
+      view testId="card" pan=move width=100 height=50 translate=`${distance}px 0px` rotate=(distance * 5)
+      text "Mirror" testId="mirror" rotate=(-5 * distance)
+"#;
+            let plan = compile(source);
+            exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
+            let (mut engine, mut scene) = open_plan(plan, host(StyleColumn::Ios));
+            let [card, mirror] = ["card", "mirror"].map(|id| find_by_test_id(&mut engine, id));
+            for x in [-2.5, -1.25, 0., 1.25, 2.5] {
+                let generation = scene.item(card).unwrap().node.generation;
+                let pan = Event::Native {
+                    target: exact_scene::Target::new(scene.header.revision, card, generation),
+                    kind: exact_scene::NativeEvent::named("pan").unwrap(),
+                    request: 0,
+                    value: if x == -2.5 { "-2.5,0" } else { "1.25,0" }.into(),
+                };
+                dispatch(&mut engine, &mut scene, pan);
+                let (r, _) = scene.row::<exact_scene::Transform>(card).unwrap();
+                assert_eq!((r.tx, r.axis_z, r.angle), (x, 1., 5. * x));
+                let reflected = rotation(&scene, mirror).map_or(0., |(_, angle)| angle);
+                assert_eq!(reflected, -5. * x);
+            }
         }
 
         #[test]
@@ -632,9 +637,7 @@ component Panel:
                 ["first", "second", "arrow"].map(|id| find_by_test_id(&mut engine, id));
             assert_eq!(rotation(&scene, arrow), Some(([0., 0., 1.], -30.)));
             for (node, degrees) in [(first, None), (second, Some(30.)), (first, Some(-30.))] {
-                assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-                assert_eq!(engine.run(), Verdict::Accepted);
-                apply_next(&mut engine, &mut scene);
+                dispatch(&mut engine, &mut scene, Event::Press { node });
                 assert_eq!(rotation(&scene, arrow), degrees.map(|d| ([0., 0., 1.], d)));
             }
         }
@@ -681,9 +684,7 @@ component Panel:
                 .enumerate()
             {
                 if i != 0 {
-                    assert_eq!(engine.post(Event::Press { node: turn }), Verdict::Queued);
-                    assert_eq!(engine.run(), Verdict::Accepted);
-                    apply_next(&mut engine, &mut scene);
+                    dispatch(&mut engine, &mut scene, Event::Press { node: turn });
                 }
                 assert_eq!(rotation(&scene, arrow), Some(([0., 0., 1.], degrees)));
                 assert_eq!(rotation(&scene, pan), None);
@@ -715,9 +716,7 @@ component Disclosure(label: string, expanded: bool):
             let poses = |scene: &Snapshot| [a, b].map(|node| rotation(scene, node));
             assert_eq!(poses(&scene), [None, None]);
             for expected in [Some(([0., 0., 1.], 90.)), None] {
-                assert_eq!(engine.post(Event::Press { node: toggle }), Verdict::Queued);
-                assert_eq!(engine.run(), Verdict::Accepted);
-                apply_next(&mut engine, &mut scene);
+                dispatch(&mut engine, &mut scene, Event::Press { node: toggle });
                 assert_eq!(poses(&scene), [None, expected]);
             }
         }
@@ -741,9 +740,7 @@ component Disclosure(label: string, expanded: bool):
                 ["turn", "arrow", "left", "right"].map(|id| find_by_test_id(&mut engine, id));
             for (step, turned) in [false, true, false].into_iter().enumerate() {
                 if step > 0 {
-                    assert_eq!(engine.post(Event::Press { node: turn }), Verdict::Queued);
-                    assert_eq!(engine.run(), Verdict::Accepted);
-                    apply_next(&mut engine, &mut scene);
+                    dispatch(&mut engine, &mut scene, Event::Press { node: turn });
                 }
                 let expected = if turned {
                     ([1., 2., 3.], 90.)
@@ -783,9 +780,7 @@ component Disclosure(label: string, expanded: bool):
                 ["dial", "dot", "bump"].map(|id| find_by_test_id(&mut engine, id));
             for r in [4., 5., 6.] {
                 if r != 4. {
-                    assert_eq!(engine.post(Event::Press { node: bump }), Verdict::Queued);
-                    assert_eq!(engine.run(), Verdict::Accepted);
-                    apply_next(&mut engine, &mut scene);
+                    dispatch(&mut engine, &mut scene, Event::Press { node: bump });
                 }
                 let (circle, _) = scene.row::<exact_scene::VectorPaint>(dot).unwrap();
                 assert_eq!(circle.radius, r);
@@ -816,9 +811,7 @@ component Disclosure(label: string, expanded: bool):
             let label = find_by_test_id(&mut engine, "label");
             for (step, rank) in [None, Some(1), None].into_iter().enumerate() {
                 if step > 0 {
-                    assert_eq!(engine.post(Event::Press { node: turn }), Verdict::Queued);
-                    assert_eq!(engine.run(), Verdict::Accepted);
-                    apply_next(&mut engine, &mut scene);
+                    dispatch(&mut engine, &mut scene, Event::Press { node: turn });
                 }
                 assert_eq!(rotation(&scene, label), None);
                 assert_eq!(
@@ -849,22 +842,12 @@ component Disclosure(label: string, expanded: bool):
             let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);
             let token = builder.theme_token("box.height", "", "17px", 1, &[]);
             let mut plan = builder.finish().unwrap();
-            let host = HostInputs {
-                viewport: exact_engine_api::DEFAULT_VIEWPORT,
-                platform: Box::new(FixedMeasure),
-                column: StyleColumn::Ios,
-            };
-            let mut engine = CoreEngine::new(&plan, 1, host).unwrap();
-            let mut scene = Snapshot::default();
-            engine.open("/").unwrap();
-            apply_next(&mut engine, &mut scene);
+            let (mut engine, mut scene) = open_plan(&plan, host(StyleColumn::Ios));
             let marker = find_by_test_id(&mut engine, "marker");
             assert_eq!(scene.item(marker).unwrap().node.height, 17.);
             let turn = find_by_test_id(&mut engine, "turn");
             let label = find_by_test_id(&mut engine, "label");
-            assert_eq!(engine.post(Event::Press { node: turn }), Verdict::Queued);
-            assert_eq!(engine.run(), Verdict::Accepted);
-            apply_next(&mut engine, &mut scene);
+            dispatch(&mut engine, &mut scene, Event::Press { node: turn });
             assert_eq!(rotation(&scene, label), Some(([0., 0., 1.], 90.)));
             plan.strings
                 .set(plan.theme[token.0 as usize].value.0 as usize, "29px");
@@ -873,9 +856,7 @@ component Disclosure(label: string, expanded: bool):
             assert_eq!(scene.item(marker).unwrap().node.height, 29.);
             assert_eq!(find_by_test_id(&mut engine, "label"), label);
             assert_eq!(rotation(&scene, label), Some(([0., 0., 1.], 90.)));
-            assert_eq!(engine.post(Event::Press { node: turn }), Verdict::Queued);
-            assert_eq!(engine.run(), Verdict::Accepted);
-            apply_next(&mut engine, &mut scene);
+            dispatch(&mut engine, &mut scene, Event::Press { node: turn });
             assert_eq!(rotation(&scene, label), None);
         }
 
@@ -900,9 +881,7 @@ component Disclosure(label: string, expanded: bool):
                 ["turn", "pan", "tap", "opt-0", "opt-1"].map(|s| find_by_test_id(&mut engine, s));
             for angle in [30., -15.] {
                 if angle < 0. {
-                    assert_eq!(engine.post(Event::Press { node: turn }), Verdict::Queued);
-                    assert_eq!(engine.run(), Verdict::Accepted);
-                    apply_next(&mut engine, &mut scene);
+                    dispatch(&mut engine, &mut scene, Event::Press { node: turn });
                 }
                 for node in [pan, tap, active] {
                     assert_eq!(
@@ -936,9 +915,7 @@ component Disclosure(label: string, expanded: bool):
             for id in [None, Some("attach"), Some("detach")] {
                 if let Some(id) = id {
                     let node = find_by_test_id(&mut engine, id);
-                    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-                    assert_eq!(engine.run(), Verdict::Accepted);
-                    apply_next(&mut engine, &mut scene);
+                    dispatch(&mut engine, &mut scene, Event::Press { node });
                 }
                 let active = id == Some("attach");
                 assert_eq!(
@@ -995,9 +972,7 @@ component Disclosure(label: string, expanded: bool):
             let [turn, show, edit, label] =
                 ["turn", "show", "edit", "label"].map(|id| find_by_test_id(&mut engine, id));
             for node in [turn, show] {
-                assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
-                assert_eq!(engine.run(), Verdict::Accepted);
-                apply_next(&mut engine, &mut scene);
+                dispatch(&mut engine, &mut scene, Event::Press { node });
             }
             let arrow = find_by_test_id(&mut engine, "arrow");
             assert_eq!(rotation(&scene, arrow), Some(([1., 0., 0.], 45.)));
@@ -1055,19 +1030,9 @@ component App
         text "Plain"
 "##;
         let plan = compile(src);
-        let host = HostInputs {
-            viewport: Viewport {
-                width: 390.0,
-                height: 844.0,
-                font: 16.0,
-            },
-            platform: Box::new(FixedMeasure),
-            column: StyleColumn::Ios,
-        };
-        let mut engine = CoreEngine::new(plan, 1, host).unwrap();
-        let mut snapshot = Snapshot::default();
-        engine.open("/").unwrap();
-        apply_next(&mut engine, &mut snapshot);
+        let mut phone = host(StyleColumn::Ios);
+        phone.viewport.font = 16.;
+        let (mut engine, mut snapshot) = open_plan(plan, phone);
 
         let animated = find_by_test_id(&mut engine, "animated");
         let exiting = find_by_test_id(&mut engine, "exiting");
@@ -1155,19 +1120,9 @@ component App
 "##;
         let plan = compile(src);
         assert!(!exact_core_link::plan_uses_press_feedback(&plan));
-        let host = HostInputs {
-            viewport: Viewport {
-                width: 390.0,
-                height: 844.0,
-                font: 16.0,
-            },
-            platform: Box::new(FixedMeasure),
-            column: StyleColumn::Ios,
-        };
-        let mut engine = CoreEngine::new(plan, 1, host).unwrap();
-        let mut snapshot = Snapshot::default();
-        engine.open("/").unwrap();
-        apply_next(&mut engine, &mut snapshot);
+        let mut phone = host(StyleColumn::Ios);
+        phone.viewport.font = 16.;
+        let (mut engine, mut snapshot) = open_plan(plan, phone);
 
         let near_one = find_by_test_id(&mut engine, "nearOne");
         let inline_none = find_by_test_id(&mut engine, "inlineNone");
