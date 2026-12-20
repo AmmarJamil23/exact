@@ -65,13 +65,18 @@ fn window_event(step: Step) -> Event {
         Step::Device(D::Button(button, down)) => Event::Button(button, down),
         Step::Device(D::Focus(focused)) => Event::Focus(focused),
         Step::Device(D::Pad(index, pad)) => Event::Pad(index, pad),
-        // A window has no control of its own, so the script holds none of their events.
-        Step::Device(D::Action(..)) => unreachable!("a window has no control of its own"),
         Step::Device(D::Pointer(at)) => {
             let pixels = |i: usize| (at.at[i] - at.origin[i]) / at.ratio * f64::from(SCALE);
             Event::Pointer([pixels(0), pixels(1)], at.phase)
         }
+        Step::Device(other) => panic!("window script cannot send {other:?}"),
     }
+}
+
+#[test]
+#[should_panic(expected = "window script cannot send Action")]
+fn seeded_window_script_refuses_a_host_control() {
+    window_event(Step::Device(D::Action("gust".into(), true)));
 }
 
 /// What the script admits through the window host's event path.
@@ -88,21 +93,14 @@ fn window(seed: Option<Seed>) -> Result<Vec<InputEvent>, String> {
 
 fn same(seed: Option<Seed>) -> Check {
     let (direct, window) = (direct()?, window(seed)?);
-    if direct != script::expected() {
-        return Err(format!("the session admitted {direct:?}"));
-    }
-    for (at, want) in direct.iter().enumerate() {
-        let got = window.get(at);
-        if got != Some(want) {
-            return Err(format!(
-                "input {at} through the window was {got:?}, and directly {want:?}"
-            ));
+    assert_eq!(direct, script::expected());
+    for at in 0..direct.len().max(window.len()) {
+        let (want, got) = (direct.get(at), window.get(at));
+        if got != want {
+            return Err(format!("input {at} through the window {got:?} != {want:?}"));
         }
     }
-    match window.len() == direct.len() {
-        true => Ok(()),
-        false => Err(format!("the window admitted {window:?}")),
-    }
+    Ok(())
 }
 
 #[test]
