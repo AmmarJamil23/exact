@@ -493,35 +493,36 @@ component App:
 "#;
     contract::compile(good_submit).unwrap_or_else(|e| panic!("0-arg submit must compile: {e}"));
 
-    // 3. `Bare` URL, undeclared origin, normalized `:443` match, dynamic-host URL, and relative URL.
-    let bare_url_undeclared = r#"
-app App uses [http("https://allowed.example")]
-
-type Item = { id: string }
+    // 3. Only the request can include a path, query or fragment.
+    let source = |origin: &str, url: &str| {
+        contract::compile(&format!(
+            r#"app App uses [http("{origin}")]
+type Item = {{ id: string }}
 source load() -> Item:
-  url endpoint
+  url {url}
 component App:
   resource items = load()
   view:
     text("ok")
-"#;
-    let err =
-        contract::compile(bare_url_undeclared).expect_err("undeclared Bare URL must be refused");
-    assert_eq!(err.id, "analyze-undeclared-capability", "{err}");
-
-    let normalized_port_ok = r#"
-app App uses [http("https://allowed.example")]
-
-type Item = { id: string }
-source load() -> Item:
-  url "HTTPS://ALLOWED.EXAMPLE:443/items"
-component App:
-  resource items = load()
-  view:
-    text("ok")
-"#;
-    contract::compile(normalized_port_ok)
-        .unwrap_or_else(|e| panic!("normalized :443 HTTPS origin must be admitted: {e}"));
+"#
+        ))
+    };
+    let request = r#""HTTPS://ALLOWED.EXAMPLE:443/items""#;
+    for suffix in ["", "/", "/only-v1", "/./", "?q=1", "#frag"] {
+        let origin = format!("https://allowed.example{suffix}");
+        let grant = exact_grants::GrantSet::parse(&format!("net.fetch {origin}"));
+        let result = source(&origin, request);
+        assert_eq!(result.is_ok(), grant.is_ok(), "{origin}");
+        if let Err(err) = result {
+            assert_eq!(err.id, "analyze-undeclared-capability", "{err}");
+            assert_eq!(err.span.line, 1);
+            assert!(err.message.contains("write only the origin"), "{err}");
+        }
+    }
+    for url in ["endpoint", r#""/items""#] {
+        let err = source("https://allowed.example", url).unwrap_err();
+        assert_eq!(err.id, "analyze-undeclared-capability", "{err}");
+    }
 
     let dynamic_host = r#"
 app App uses [http("https://allowed.example")]
@@ -535,20 +536,6 @@ component App:
     text("ok")
 "#;
     let err = contract::compile(dynamic_host).expect_err("dynamic host URL must be refused");
-    assert_eq!(err.id, "analyze-undeclared-capability", "{err}");
-
-    let relative_url = r#"
-app App uses [http("https://allowed.example")]
-
-type Item = { id: string }
-source load() -> Item:
-  url "/items"
-component App:
-  resource items = load()
-  view:
-    text("ok")
-"#;
-    let err = contract::compile(relative_url).expect_err("relative URL must be refused");
     assert_eq!(err.id, "analyze-undeclared-capability", "{err}");
 
     // 4. `AppCapability::Named`: capability-bearing command requires grant, unknown cap rejected,
