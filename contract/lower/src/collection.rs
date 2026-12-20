@@ -280,7 +280,10 @@ fn reorder_section(file: &contract_syntax::File, span: Span) -> Option<&Expr> {
     let (attrs, sections) = part(list, "list", &["id", "height", "listStyle", "reorderdrop"])?;
     let id = literal(attrs, "id").and_then(string)?;
     let style = literal(attrs, "listStyle").and_then(string)?;
-    let length = |attrs: &[Attr], name| numeric_literal(&literal(attrs, name)?.value);
+    let length = |attrs: &[Attr], name| match literal(attrs, name)?.value {
+        Expr::Number(n, _) => Some(n),
+        _ => None,
+    };
     if list.span() != span
         || id.trim().is_empty()
         || length(attrs, "height")? < 44.
@@ -391,7 +394,7 @@ impl Lowerer<'_> {
                 "Use one grouped list with a literal `id`, alone or beside text in a plain column. \
                  In one section use `for item in strings key=item`. Give its row a 44 by 44 box \
                  with `touch-action=\"none\"` and `reorderFor` naming the list, then text. \
-                 Set row and list heights to at least 44. Keep other sections fixed. \
+                 Write sizes as number literals, with row and list heights of at least 44. Keep other sections fixed. \
                  To disable reordering, remove `reorderdrop` and `reorderFor`.",
                 drop,
             );
