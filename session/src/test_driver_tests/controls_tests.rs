@@ -202,6 +202,7 @@ fn seeded_expect_name_reads_only_the_target_controls_current_name() {
         text "›" aria-hidden=true
       input aria-label="View" testId="field"
       text "Caption" testId="caption"
+      text "View" href=(opened ? "" : "/photo") aria-label="Original" testId="original"
       column display="none":
         button "Hidden" press=toggle testId="hidden"
       column aria-hidden=true:
@@ -215,6 +216,7 @@ fn seeded_expect_name_reads_only_the_target_controls_current_name() {
   expect name "photo" == "Open photo"
   expect name "save" == "Save"
   expect name "field" == "View"
+  expect name "original" == "Original"
   expect state opened == false
   expect name "photo" == "View"
   expect name "Open photo" == "Open photo"
@@ -224,6 +226,7 @@ fn seeded_expect_name_reads_only_the_target_controls_current_name() {
   expect name "blank" == "Title"
   tap "photo"
   expect name "photo" == "Close photo"
+  expect name "original" == "Original"
 "#;
     let mode = CompileMode::Authored;
     let tests = parse(&dir.0, script, mode).unwrap();
@@ -243,6 +246,7 @@ fn seeded_expect_name_reads_only_the_target_controls_current_name() {
                     r#"no accessible control has test ID "hidden""#,
                     r#"no accessible control has test ID "private""#,
                     r#"expected name "blank" to be "Title", got "  ""#,
+                    r#"no accessible control has test ID "original""#,
                 ]
             );
             let before = client.checkpoint();
