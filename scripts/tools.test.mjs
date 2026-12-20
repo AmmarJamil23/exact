@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { digest, lockClosure, workspaceManifest } from './kept.mjs';
 import { depInfoOf } from './cargo-dep-info.mjs';
 import { cargoOnPath } from './cargo-check.mjs';
-import { ROOT, RustMissing, WEB_CRATES, builtContract, compilerFrom, fetchToolSet, freshCompiler, fromSet, fromSets, hostTriple, keep, publishToolSet, publishWatchedTip, readToolManifest, rustMissing } from './tools.mjs';
+import { ROOT, RustMissing, WEB_CRATES, builtContract, compilerFrom, fetchToolSet, freshCompiler, fromSet, fromSets, hostTriple, keep, publishToolSet, publishWatchedTip, readToolManifest, rustMissing, setMetadata } from './tools.mjs';
 import { DirectoryOrigin, HttpsOrigin, blobPath } from './origin.mjs';
 import { offlineMiss } from './filesystem.mjs';
 import { EXE } from './paths.mjs';
@@ -661,7 +661,8 @@ test('web setup accepts a complete matching tool set for a Contract app and keep
       writeFileSync(resolve(dir, file), '', { mode: 0o755 });
       manifest.products[file] = { ...manifest.products.contract, file };
     }
-    manifest.metadata = { record: { packages: [], resolve: { nodes: [] } }, inputs: ours };
+    const record = { packages: WEB_CRATES.map(name => ({ id: name, name, manifest_path: '<root>/Cargo.toml' })), resolve: { nodes: [] } };
+    manifest.metadata = { record, inputs: ours };
     writeFileSync(receipt, JSON.stringify(manifest));
     const app = resolve(m.env.HOME, 'starter'), script = resolve(app, 'web/build.rs');
     mkdirSync(resolve(app, 'web'), { recursive: true });
@@ -688,6 +689,12 @@ test('web setup accepts a complete matching tool set for a Contract app and keep
     rmSync(resolve(dir, 'motion.wasm'));
     needsRust();
     writeFileSync(resolve(dir, 'motion.wasm'), '');
+    for (const inputs of [[], [null], [[...ours[0], 1]], [[ours[0][0], { toString: 'x' }]]])
+      assert.equal(setMetadata({ manifest: { metadata: { record, inputs } } }), null);
+    for (const entry of [null, { ...record, packages: record.packages.slice(1) },
+      { ...record, packages: WEB_CRATES.map(name => ({ id: name, name })) },
+      { ...record, packages: [...record.packages, null] }, { ...record, resolve: { nodes: [null] } }])
+      assert.equal(setMetadata({ manifest: { metadata: { record: entry, inputs: ours } } }), null);
     manifest.metadata.inputs = [[ours[0][0], '0'.repeat(64)]];
     writeFileSync(receipt, JSON.stringify(manifest));
     needsRust();
