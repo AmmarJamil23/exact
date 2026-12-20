@@ -33,6 +33,18 @@ final class SceneButton: SceneButtonBase {
     }
     (plainFace, plainDisabled) = (nil, (false, nil))
   }
+  override var frame: CGRect {
+    didSet {
+      // During a launch rotation iOS 26 can lay out the glass inside the setter
+      // but leave its image and title centered at the previous width.
+      if #available(iOS 27, *) { return }
+      if #available(iOS 26, *), oldValue.width > 0, frame.width != oldValue.width,
+        configuration?.image != nil
+      {
+        setNeedsLayout()
+      }
+    }
+  }
   override func tintColorDidChange() {
     super.tintColorDidChange()
     if configurationUpdateHandler != nil { setNeedsUpdateConfiguration() }
