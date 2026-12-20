@@ -239,13 +239,13 @@ const cases = [
     await settle(p);
     await key(p, 'x');
   }],
-  ['A4.1 a source range over visible text after a leading pill', '@ada hi', 'x', async p => {
-    // Matches origin/main with the face from mount (domSelection skips .exact-atom; queued in QUEUE.md).
-    await select(p, 4, 7);
-    await redraw(p);
-    await settle(p);
-    await key(p, 'x');
-  }],
+  ...[['@ada hi', 4, ada, '@adax'], [`hi ${cite}`, 0, quote, `x${cite}`]].map(([source, at, face, expected]) =>
+    [`A4.1 a range beside a new pill in ${source}`, source, expected, async p => {
+      await select(p, at, at + 3);
+      await redraw(p, face);
+      await settle(p);
+      await key(p, 'x');
+    }]),
   ['A4.2 one end is the next line element', 'hi @ada\n# Head', 'hX# Head', async p => {
     await p.evaluate(face => {
       getSelection().setBaseAndExtent(field.firstChild.firstChild, 1, field.lastChild, 0);

@@ -587,17 +587,14 @@ function installMarkupEditor(textarea, host) {
     if (!points) return null;
     const a = toSource(points[0], points[1]), f = toSource(points[2], points[3]);
     const from = Math.min(a, f), to = Math.max(a, f), way = f < a ? 'backward' : 'forward';
-    // The browser's Edit menu and mobile Select All may select only visible
-    // text. A selection spanning that whole document owns hidden syntax too.
+    // Browser Select All can omit hidden syntax. Count a pill by its source span, not its label.
     if (!plainAtoms && from !== to) {
-      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-      const visible = t => t.data.length && !t.parentElement.closest('.md-hide, .md-collapsed, .exact-atom');
-      let first = walker.nextNode();
-      while (first && !visible(first)) first = walker.nextNode();
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, t =>
+        t.parentElement.exactIsland || visible(t) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP);
+      const first = walker.firstChild();
       walker.currentNode = el;
-      let last = walker.lastChild();
-      while (last && !visible(last)) last = walker.previousNode();
-      if (first && from <= toSource(first, 0) && to >= toSource(last, last.data.length)) return [0, source.length, way];
+      const last = walker.lastChild();
+      if (first && from <= toSource(first, first.length) - first.length && to >= toSource(last, last.length)) return [0, source.length, way];
     }
     return [from, to, way];
   }

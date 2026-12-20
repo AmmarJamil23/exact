@@ -28,15 +28,15 @@ function modelSpans(source, active) {
 }
 
 function visibleBounds(source, active) {
-  const { atoms, hidden } = modelSpans(source, active);
-  const covered = i => source[i] === '\n' || atoms.some(([a, b]) => a <= i && i < b) || hidden.some(([a, b]) => a <= i && i < b);
+  const { hidden } = modelSpans(source, active);
+  const covered = i => source[i] === '\n' || hidden.some(([a, b]) => a <= i && i < b);
   let first = -1, last = -1;
   for (let i = 0; i < source.length; i++) if (!covered(i)) { if (first < 0) first = i; last = i + 1; }
   return first < 0 ? null : [first, last];
 }
 
 // Mirrors domSelection's visible Select All rule: a non-collapsed DOM selection covering every
-// visible non-atom text character owns hidden syntax too.
+// visible character, including pills, owns hidden syntax too.
 function applyVisibleSelectAll(from, to, source, active) {
   if (from === to) return [from, to];
   const bounds = visibleBounds(source, active);
