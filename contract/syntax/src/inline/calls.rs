@@ -924,7 +924,7 @@ impl<'a> Cx<'a> {
             return Vec::new();
         }
         self.fresh += 1;
-        if callee.params.is_empty() && name_counts(&callee.body).0 == 0 {
+        if self.local && callee.params.is_empty() && name_counts(&callee.body).0 == 0 {
             return callee.body.clone();
         }
         let (tag, k) = (self.tags.0, self.fresh);
@@ -986,7 +986,12 @@ fn expand_a_full_chain_on_a_small_stack() {
                 let mut cx = Cx::checked(actions, true, &file, &records).unwrap();
                 let (_, body) = cx.expand().next().unwrap();
                 assert_eq!(size(&body), LIMIT);
-                assert_eq!(size(&super::subst::copy_lifted(&body)), LIMIT);
+                let mut owner = actions[0].clone();
+                owner.body = body;
+                let owners = std::slice::from_ref(&owner);
+                let mut lifted = Cx::checked(owners, false, &file, &records).unwrap();
+                let copy = lifted.body(Some(&owner), &owner.name, &[], owner.span);
+                assert_eq!(size(&copy), LIMIT);
             })
             .unwrap()
             .join()
