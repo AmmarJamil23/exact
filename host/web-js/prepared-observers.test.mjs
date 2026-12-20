@@ -1275,15 +1275,16 @@ test('v7 regressions: same-flush GPU order, immediate mount poison, dynamic ghos
     });
     symbols({});
     const styleMap = new Map([['--exact-tint', 'red']]), attrs = new Map(), listeners = { load: [], error: [] };
+    const painted = Promise.withResolvers();
     const imgCors = {
       localName: 'img', isConnected: true, currentSrc: 'https://other.example/keep.png', classList: [],
       style: { getPropertyValue: k => styleMap.get(k) ?? '', setProperty: (k, v) => styleMap.set(k, v), removeProperty: k => styleMap.delete(k) },
-      getAttribute: k => attrs.get(k) ?? null, setAttribute: (k, v) => attrs.set(k, String(v)),
-      removeAttribute: k => attrs.delete(k), hasAttribute: k => attrs.has(k),
+      getAttribute: k => attrs.get(k) ?? null, hasAttribute: k => attrs.has(k), removeAttribute: k => attrs.delete(k),
+      setAttribute(k, v) { attrs.set(k, String(v)); if (k === 'src' && v === 'blob:photo') painted.resolve(); },
       addEventListener: (k, fn) => { (listeners[k] ??= []).push(fn); },
     };
-    let resolveApp;
-    globalThis.__mockAppURL = () => new Promise(r => { resolveApp = r; });
+    const preview = 'app:/data/preview.png', photo = 'app:/data/photo.png', held = Promise.withResolvers();
+    globalThis.exact.appURL = globalThis.__mockAppURL = v => v === photo ? 'blob:photo' : held.promise;
     const urlSig = sig('https://other.example/keep.png'), bumpSig = sig(0);
     let corsLoads = 0, corsErrors = 0;
     const sCors = scope(() => {
@@ -1297,20 +1298,24 @@ test('v7 regressions: same-flush GPU order, immediate mount poison, dynamic ghos
     commit(() => W(bumpSig, 1), 'same-url');
     probes[0].onload();
     await new Promise(r => setTimeout(r, 0));
-    expect(corsLoads).toBe(1);
-    expect(corsErrors).toBe(0);
+    expect([corsLoads, corsErrors]).toEqual([1, 0]);
     commit(() => W(urlSig, 'app:/data/pic.png'), 'to-app-src');
-    expect(imgCors.getAttribute('src')).toBeNull();
-    expect(imgCors.$template).toBe(false);
+    expect([imgCors.getAttribute('src'), imgCors.$template]).toEqual([null, false]);
     // Catch-up timer firing after src was cleared for app:/ must not report false load failure.
     imgCors.complete = true;
     imgCors.naturalWidth = 0;
     for (const fn of listeners.load) fn();
     await new Promise(r => setTimeout(r, 10));
-    expect(probes.length).toBe(1);
-    expect(corsErrors).toBe(0);
-    resolveApp?.('');
-    await new Promise(r => setTimeout(r, 0));
+    expect([probes.length, corsErrors]).toEqual([1, 0]);
+    // An unconfirmed cached preview must not silence the next photo's error.
+    globalThis.exact.appURLCached = v => v === preview ? 'blob:preview' : null;
+    commit(() => W(urlSig, preview), 'cached');
+    expect(attrs.get('src')).toBe('blob:preview');
+    commit(() => W(urlSig, photo), 'uncached');
+    held.resolve('');
+    await painted.promise;
+    listeners.error.forEach(fn => fn()); await Promise.resolve();
+    expect([corsLoads, corsErrors]).toEqual([1, 1]);
     end(sCors);
 
     // 5. Real media-glue.js: fastSeek(-1) error handler switching src drops queued load(),

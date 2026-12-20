@@ -143,8 +143,8 @@ function appSource(e, v) {
     unwatch();
     e.removeAttribute("src");
     template(e, null);
-    e.$settled = null;
-    e.$why = null;
+    e.$appPending = 0;
+    e.$settled = e.$why = null;
   }
   onEnd?.(() => { if (e.$appSeq === seq) unwatch(); });
   onMount(() => {
@@ -153,13 +153,16 @@ function appSource(e, v) {
     const key = `${appId ?? ""}\0${v}`;
     const cached = globalThis.exact?.appURLCached ? globalThis.exact.appURLCached(v) : AppURLs.get(key);
     if (cached && e.getAttribute("src") !== cached) {
-      e.$appPending = seq;
+      e.$appPending = 1;
       e.setAttribute("src", cached);
       template(e, cached);
     }
-    const apply = url => {
+    const remember = url => {
       if (url) AppURLs.set(key, url);
       else AppURLs.delete(key);
+    };
+    const apply = url => {
+      remember(url);
       const next = url || null;
       if (e.getAttribute("src") !== next) {
         if (next) e.setAttribute("src", next); else e.removeAttribute("src");
@@ -172,21 +175,11 @@ function appSource(e, v) {
       .then(appURL => appURL(v, appId))
       .then(url => {
         const current = globalThis.exact?.watchAppURL ? (globalThis.exact.appURLCached?.(v) ?? "") : url;
-        const next = current || null;
-        if (e.$appSeq !== seq || e.$app !== v) {
-          if (current) AppURLs.set(key, current);
-          else AppURLs.delete(key);
-          return;
-        }
-        const confirmed = e.$appPending === seq && next && e.getAttribute("src") === next;
-        if (e.$appPending === seq) e.$appPending = 0;
-        if (e.getAttribute("src") !== next) {
-          apply(current);
-        } else {
-          if (current) AppURLs.set(key, current);
-          else AppURLs.delete(key);
-          if (confirmed && e.$appReady) for (const fn of e.$appReady) fn();
-        }
+        if (e.$appSeq !== seq || e.$app !== v) return remember(current);
+        const confirmed = e.$appPending && current && e.getAttribute("src") === current;
+        e.$appPending = 0;
+        apply(current);
+        if (confirmed) e.$appReady?.forEach(ready => ready());
         unwatch();
         if (globalThis.exact?.watchAppURL && e.isConnected) {
           const stop = globalThis.exact.watchAppURL(v, updated => {
@@ -200,7 +193,7 @@ function appSource(e, v) {
           e.$appUnwatch = stop;
         }
       })
-      .catch(() => { if (e.$appPending === seq) e.$appPending = 0; })
+      .catch(() => { if (e.$appSeq === seq) e.$appPending = 0; })
       .finally(() => inflight.n--);
   }, (e.$appMountKey ??= {}));
 }
