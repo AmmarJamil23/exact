@@ -17,6 +17,12 @@ use analysis::{
 use lex::{import_meta_at, is_member_op, tokenize, Tok, TokKind};
 use std::{borrow::Cow, cell::OnceCell, ops::Range};
 
+const RESTRICTED: &[&str] = &["constructor", "eval", "Function", "require"];
+
+fn restricted_member(name: &str) -> bool {
+    RESTRICTED.contains(&name)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModuleOrigin {
     AppAuthored,
@@ -176,28 +182,23 @@ fn inspect(
         }
     };
 
-    if src.len() == bundle.src.len() && may_have_ts_type_annotation(&tokens) {
+    if src.len() == bundle.src.len() && may_have_erased_tokens(&tokens) {
         if bundle.locals.get().is_none() {
-            if let Some(ts_locals) = locals::parses_as_js_or_analyze_ts(src) {
-                let _ = bundle.locals.set(ts_locals);
+            if let Some(ts) = locals::parses_as_js_or_analyze_ts(src) {
+                let _ = bundle.locals.set(ts);
             }
         }
-        if let Some(locals) = bundle.locals.get() {
-            let annotations = &locals.annotations;
-            if !annotations.is_empty() {
-                let mut cursor = 0usize;
-                let mut end = 0usize;
-                tokens.retain(|tok| {
-                    while cursor < annotations.len() && annotations[cursor].0 < tok.start {
-                        cursor += 1;
+        if let Some(info) = bundle.locals.get().filter(|info| !info.erased.is_empty()) {
+            let mut spans = info.erased.iter().peekable();
+            let mut end = 0;
+            tokens.retain(|tok| {
+                while let Some(&(start, stop)) = spans.next_if(|&&(start, _)| start <= tok.start) {
+                    if start == tok.start {
+                        end = end.max(stop);
                     }
-                    while cursor < annotations.len() && annotations[cursor].0 == tok.start {
-                        end = end.max(annotations[cursor].1);
-                        cursor += 1;
-                    }
-                    tok.start >= end
-                });
-            }
+                }
+                tok.start >= end
+            });
         }
     }
 
@@ -205,7 +206,6 @@ fn inspect(
     const BRACE_ASYNC: u8 = 1 << 1;
     const BRACE_OBJ: u8 = 1 << 2;
     const BRACE_EXPR: u8 = 1 << 3;
-    const BRACE_CLASS: u8 = 1 << 4;
     let mut brace_flags: Vec<u8> = Vec::with_capacity(16);
     let mut paren_for_state: Vec<Option<bool>> = Vec::with_capacity(8); // Some(saw_semi) when `for (...)`
     let mut fn_depth = 0usize;
@@ -313,9 +313,6 @@ fn inspect(
                 if is_expr {
                     flags |= BRACE_EXPR;
                 }
-                if is_class {
-                    flags |= BRACE_CLASS;
-                }
                 brace_flags.push(flags);
             }
             TokKind::RBrace => {
@@ -340,56 +337,52 @@ fn inspect(
         let in_fn = fn_depth > 0;
         let top_brace = brace_flags.last().copied().unwrap_or(0);
         let in_obj_literal = top_brace & BRACE_OBJ != 0;
-        let in_class_body = top_brace & BRACE_CLASS != 0;
         let prev_is_member = i > 0 && is_member_op(&tokens[i - 1].kind);
-        let prev_is_typeof =
-            i > 0 && matches!(&tokens[i - 1].kind, TokKind::Ident(id) if id == "typeof");
         let in_prop_key_pos =
             i > 0 && matches!(tokens[i - 1].kind, TokKind::LBrace | TokKind::Other(','));
 
-        // Dynamic code / require via computed property `[<const-str>]`, overly nested
-        // constant expressions, or unresolved non-numeric computed member/property keys
-        // (`Math.abs[k]`, `f[k]`, `function(){}[k]`, `/a/[k]`, `{[k]: make}`) — build-refused!
+        let property_key = |last: usize| {
+            in_prop_key_pos
+                && tokens
+                    .get(last + 1)
+                    .is_some_and(|t| t.kind == TokKind::Other(':'))
+        };
+        let mut refuse = |byte_start, byte_end, symbol, reason| {
+            report.findings.push(Finding {
+                symbol,
+                line: tok.line,
+                byte_start,
+                byte_end,
+                in_function: in_fn,
+                shorthand_key: false,
+                disposition: Disposition::Refused,
+                reason,
+            });
+        };
+        // Keep scanning inside a dynamic bracket, even when its result is proven.
         if matches!(tok.kind, TokKind::LBracket) {
             if let Some((eval, close)) = inspect_bracket_key(&tokens, i) {
-                let is_computed_prop_key = in_prop_key_pos
-                    && matches!(
-                        tokens.get(close + 1).map(|t| &t.kind),
-                        Some(TokKind::Other(':'))
-                    );
                 match eval {
                     ConstStrEval::TooDeep => {
-                        report.findings.push(Finding {
-                            symbol: "[<deep>]".into(),
-                            line: tok.line,
-                            byte_start: tok.start,
-                            byte_end: tokens[close].end,
-                            in_function: in_fn,
-                            shorthand_key: false,
-                            disposition: Disposition::Refused,
-                            reason: "computed property expression nesting exceeds limit",
-                        });
+                        refuse(
+                            tok.start,
+                            tokens[close].end,
+                            "[<deep>]".into(),
+                            "computed property expression nesting exceeds limit",
+                        );
                         i = close + 1;
                         continue;
                     }
+                    ConstStrEval::Value(key) if !restricted_member(&key) => {}
                     ConstStrEval::Value(key) => {
-                        if matches!(
-                            key.as_ref(),
-                            "eval" | "Function" | "constructor" | "require"
-                        ) {
-                            report.findings.push(Finding {
-                                symbol: format!("[\"{key}\"]"),
-                                line: tok.line,
-                                byte_start: tok.start,
-                                byte_end: tokens[close].end,
-                                in_function: in_fn,
-                                shorthand_key: false,
-                                disposition: Disposition::Refused,
-                                reason: "computed dynamic code/require property access is build-refused",
-                            });
-                            i = close + 1;
-                            continue;
-                        }
+                        refuse(
+                            tok.start,
+                            tokens[close].end,
+                            format!("[\"{key}\"]"),
+                            "computed dynamic code/require property access is build-refused",
+                        );
+                        i = close + 1;
+                        continue;
                     }
                     ConstStrEval::Dynamic => {
                         let in_for_of_lhs =
@@ -401,79 +394,47 @@ fn inspect(
                                 .rev()
                                 .find(|&&f| f & BRACE_FN != 0)
                                 .is_some_and(|&f| f & BRACE_ASYNC != 0);
+                        let end = base + tokens[close].end;
                         if (is_computed_member_bracket(
                             &tokens,
                             i,
                             in_for_of_lhs,
                             in_async_context,
                             last_rbrace_was_expr,
-                        ) || is_computed_prop_key)
+                        ) || property_key(close))
                             && !is_provably_numeric_bracket(&tokens, i, close)
-                            && !locals().numeric_members.contains(&tokens[close].end)
+                            && !bundle.locals().proven_brackets.contains(&end)
                         {
-                            report.findings.push(Finding {
-                                symbol: "[<dynamic>]".into(),
-                                line: tok.line,
-                                byte_start: tok.start,
-                                byte_end: tokens[close].end,
-                                in_function: in_fn,
-                                shorthand_key: false,
-                                disposition: Disposition::Refused,
-                                reason:
-                                    "unresolved dynamic computed member/property key is build-refused",
-                            });
+                            refuse(
+                                tok.start,
+                                tokens[close].end,
+                                "[<dynamic>]".into(),
+                                "unresolved dynamic computed member/property key is build-refused",
+                            );
                         }
                     }
                 }
             }
         }
 
-        // Quoted destructuring / object property key naming dynamic code or require
-        // (e.g. `const {"constructor": make} = Math.abs`) — ALWAYS build-refused!
+        // A quoted key can extract a restricted property through destructuring.
         if let TokKind::Str(key) = &tok.kind {
-            if in_prop_key_pos
-                && matches!(
-                    key.as_ref(),
-                    "constructor" | "eval" | "Function" | "require"
-                )
-                && matches!(
-                    tokens.get(i + 1).map(|t| &t.kind),
-                    Some(TokKind::Other(':'))
-                )
-            {
-                report.findings.push(Finding {
-                    symbol: format!("\"{key}\":"),
-                    line: tok.line,
-                    byte_start: tok.start,
-                    byte_end: tokens[i + 1].end,
-                    in_function: in_fn,
-                    shorthand_key: false,
-                    disposition: Disposition::Refused,
-                    reason: "quoted dynamic code/require property key is build-refused",
-                });
+            if property_key(i) && restricted_member(key) {
+                refuse(
+                    tok.start,
+                    tokens[i + 1].end,
+                    format!("\"{key}\":"),
+                    "quoted dynamic code/require property key is build-refused",
+                );
                 i += 2;
                 continue;
             }
         }
 
-        // Member `.constructor` / `.eval` / `.Function` / `.require` (and optional `?.`)
-        // — ALWAYS build-refused across all origins!
         if prev_is_member {
             if let TokKind::Ident(prop) = &tok.kind {
-                if matches!(
-                    prop.as_ref(),
-                    "constructor" | "eval" | "Function" | "require"
-                ) {
-                    report.findings.push(Finding {
-                        symbol: format!(".{prop}"),
-                        line: tok.line,
-                        byte_start: tokens[i - 1].start,
-                        byte_end: tok.end,
-                        in_function: in_fn,
-                        shorthand_key: false,
-                        disposition: Disposition::Refused,
-                        reason: "member dynamic code/require access (.constructor/.eval/.Function/.require) is build-refused",
-                    });
+                if restricted_member(prop) {
+                    refuse(tokens[i - 1].start, tok.end, format!(".{prop}"), "member dynamic code/require access (.constructor/.eval/.Function/.require) is build-refused");
                 }
             }
             i += 1;
@@ -502,193 +463,121 @@ fn inspect(
             }
         }
 
-        // Dynamic code identifiers — ALWAYS build-refused across all origins!
-        if matches!(&tok.kind, TokKind::Ident(id) if id == "eval") {
-            report.findings.push(Finding {
-                symbol: "eval".into(),
-                line: tok.line,
-                byte_start: tok.start,
-                byte_end: tok.end,
-                in_function: in_fn,
-                shorthand_key: false,
-                disposition: Disposition::Refused,
-                reason: "eval is build-refused across all origins",
-            });
-            i += 1;
-            continue;
-        }
-        if matches!(&tok.kind, TokKind::Ident(id) if id == "new")
-            && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::Ident(f)) if f == "Function")
-        {
-            report.findings.push(Finding {
-                symbol: "new Function".into(),
-                line: tok.line,
-                byte_start: tok.start,
-                byte_end: tokens[i + 1].end,
-                in_function: in_fn,
-                shorthand_key: false,
-                disposition: Disposition::Refused,
-                reason: "dynamic Function constructor is build-refused",
-            });
-            i += 2;
-            continue;
-        }
-        if matches!(&tok.kind, TokKind::Ident(id) if id == "Function") {
-            report.findings.push(Finding {
-                symbol: "Function".into(),
-                line: tok.line,
-                byte_start: tok.start,
-                byte_end: tok.end,
-                in_function: in_fn,
-                shorthand_key: false,
-                disposition: Disposition::Refused,
-                reason: "dynamic Function invocation is build-refused",
-            });
-            i += 1;
-            continue;
-        }
-        let import_refusal = if import_meta_at(&tokens, i) {
-            let reason = if static_member_after(&tokens, i + 2)
-                .is_some_and(|(key, _, _)| key == "env")
+        let next = tokens.get(i + 1).map(|t| &t.kind);
+        let refusal = match &tok.kind {
+            TokKind::Ident(id) if id == "eval" => {
+                Some(("eval", i, "eval is build-refused across all origins"))
+            }
+            TokKind::Ident(id)
+                if id == "new" && matches!(next, Some(TokKind::Ident(f)) if f == "Function") =>
             {
-                "Declare the public setting in app.json env and bundle the read as import.meta.env.NAME."
-            } else {
-                "App logic has no module URL. Pass the URL as an argument or use an explicit configured URL."
-            };
-            Some(("import.meta", i + 2, reason))
-        } else if matches!(&tok.kind, TokKind::Ident(id) if id == "import")
-            && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen))
-        {
-            Some(("import(...)", i + 1, "dynamic import() is build-refused"))
-        } else {
-            None
+                Some((
+                    "new Function",
+                    i + 1,
+                    "dynamic Function constructor is build-refused",
+                ))
+            }
+            TokKind::Ident(id) if id == "Function" => {
+                let reason = if matches!(static_member_after(&tokens, i), Some((name, _, _)) if name == "prototype")
+                {
+                    "Function.prototype is build-refused. For own-property checks use Object.hasOwn(object, key)."
+                } else {
+                    "Function is build-refused. Use an ordinary function instead of generating code."
+                };
+                Some(("Function", i, reason))
+            }
+            TokKind::Ident(id) if id == "import" && import_meta_at(&tokens, i) => {
+                let reason = if static_member_after(&tokens, i + 2)
+                    .is_some_and(|(key, _, _)| key == "env")
+                {
+                    "Declare the public setting in app.json env and bundle the read as import.meta.env.NAME."
+                } else {
+                    "App logic has no module URL. Pass the URL as an argument or use an explicit configured URL."
+                };
+                Some(("import.meta", i + 2, reason))
+            }
+            TokKind::Ident(id) if id == "import" && next == Some(&TokKind::LParen) => {
+                Some(("import(...)", i + 1, "dynamic import() is build-refused"))
+            }
+            TokKind::Ident(id)
+                if id == "with"
+                    && next == Some(&TokKind::LParen)
+                    && !locals().names.contains(&(tok.start, tok.end)) =>
+            {
+                Some((
+                    "with",
+                    i,
+                    "with statement creates dynamic object scope and is build-refused",
+                ))
+            }
+            _ => None,
         };
-        if let Some((symbol, last, reason)) = import_refusal {
-            report.findings.push(Finding {
-                symbol: symbol.into(),
-                line: tok.line,
-                byte_start: tok.start,
-                byte_end: tokens[last].end,
-                in_function: in_fn,
-                shorthand_key: false,
-                disposition: Disposition::Refused,
-                reason,
-            });
+        if let Some((symbol, last, reason)) = refusal {
+            refuse(tok.start, tokens[last].end, symbol.into(), reason);
             i = last + 1;
             continue;
         }
-        // `with (...)` creates dynamic object environments and is forbidden in ES modules.
-        if matches!(&tok.kind, TokKind::Ident(id) if id == "with")
-            && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen))
+        if matches!(&tok.kind, TokKind::Ident(id) if id == "constructor")
+            && !bundle
+                .locals()
+                .names
+                .contains(&(base + tok.start, base + tok.end))
         {
-            report.findings.push(Finding {
-                symbol: "with".into(),
-                line: tok.line,
-                byte_start: tok.start,
-                byte_end: tok.end,
-                in_function: in_fn,
-                shorthand_key: false,
-                disposition: Disposition::Refused,
-                reason: "with statement creates dynamic object scope and is build-refused",
-            });
+            refuse(
+                tok.start,
+                tok.end,
+                "constructor".into(),
+                "constructor identifier/destructuring access is build-refused",
+            );
             i += 1;
             continue;
         }
-        // Destructured or bare `constructor` identifier is build-refused everywhere except
-        // a class-element `constructor(...)` method definition (including ASI-separated elements
-        // and `static`/`async`, while refusing `=`, `(`, `,`, `:`, `.`, `?.` expression positions).
-        if matches!(&tok.kind, TokKind::Ident(id) if id == "constructor") {
-            let prev_is_expr_op = i > 0
-                && matches!(
-                    &tokens[i - 1].kind,
-                    TokKind::LParen
-                        | TokKind::LBracket
-                        | TokKind::Dot
-                        | TokKind::OptDot
-                        | TokKind::Other(
-                            '=' | ',' | ':' | '?' | '!' | '+' | '-' | '*' | '/' | '&' | '|' | '^'
-                        )
-                );
-            let is_class_ctor = in_class_body
-                && !prev_is_expr_op
-                && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen));
-            if !is_class_ctor {
-                report.findings.push(Finding {
-                    symbol: "constructor".into(),
-                    line: tok.line,
-                    byte_start: tok.start,
-                    byte_end: tok.end,
-                    in_function: in_fn,
-                    shorthand_key: false,
-                    disposition: Disposition::Refused,
-                    reason: "constructor identifier/destructuring access is build-refused",
-                });
-                i += 1;
-                continue;
-            }
-        }
         if matches!(&tok.kind, TokKind::Ident(id) if id == "require") {
-            if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen)) {
+            if next == Some(&TokKind::LParen) {
                 if let Some(close) = find_matching_rparen(&tokens, i + 1) {
                     let mut at = i + 2;
                     match eval_const_string_expr(&tokens, &mut at, 0) {
                         ConstStrEval::TooDeep => {
-                            report.findings.push(Finding {
-                                symbol: "require(<deep>)".into(),
-                                line: tok.line,
-                                byte_start: tok.start,
-                                byte_end: tokens[close].end,
-                                in_function: in_fn,
-                                shorthand_key: false,
-                                disposition: Disposition::Refused,
-                                reason: "require() specifier nesting exceeds limit",
-                            });
+                            refuse(
+                                tok.start,
+                                tokens[close].end,
+                                "require(<deep>)".into(),
+                                "require() specifier nesting exceeds limit",
+                            );
                             i = close + 1;
                             continue;
                         }
                         ConstStrEval::Value(spec) if at == close => {
                             if is_forbidden_builtin_specifier(&spec) {
-                                report.findings.push(Finding {
-                                    symbol: spec.into_owned(),
-                                    line: tok.line,
-                                    byte_start: tok.start,
-                                    byte_end: tokens[close].end,
-                                    in_function: in_fn,
-                                    shorthand_key: false,
-                                    disposition: Disposition::Refused,
-                                    reason: "builtin host module require() is build-refused",
-                                });
+                                refuse(
+                                    tok.start,
+                                    tokens[close].end,
+                                    spec.into_owned(),
+                                    "builtin host module require() is build-refused",
+                                );
                             }
                             i = close + 1;
                             continue;
                         }
                         _ => {
-                            report.findings.push(Finding {
-                                symbol: "require(<dynamic>)".into(),
-                                line: tok.line,
-                                byte_start: tok.start,
-                                byte_end: tokens[close].end,
-                                in_function: in_fn,
-                                shorthand_key: false,
-                                disposition: Disposition::Refused,
-                                reason: "dynamic require() specifier is build-refused",
-                            });
+                            refuse(
+                                tok.start,
+                                tokens[close].end,
+                                "require(<dynamic>)".into(),
+                                "dynamic require() specifier is build-refused",
+                            );
                         }
                     }
                 }
             } else {
                 // Any non-direct `require` reference (`const load = require`, `(require)(...)`,
                 // `require?.(...)`) escapes static specifier validation and is build-refused.
-                report.findings.push(Finding {
-                    symbol: "require".into(),
-                    line: tok.line,
-                    byte_start: tok.start,
-                    byte_end: tok.end,
-                    in_function: in_fn,
-                    shorthand_key: false,
-                    disposition: Disposition::Refused,
-                    reason: "aliased or indirect require reference is build-refused",
-                });
+                refuse(
+                    tok.start,
+                    tok.end,
+                    "require".into(),
+                    "aliased or indirect require reference is build-refused",
+                );
                 i += 1;
                 continue;
             }
@@ -696,16 +585,12 @@ fn inspect(
         if matches!(&tok.kind, TokKind::Ident(id) if id == "from" || id == "import") {
             if let Some(TokKind::Str(spec)) = tokens.get(i + 1).map(|t| &t.kind) {
                 if is_forbidden_builtin_specifier(spec) {
-                    report.findings.push(Finding {
-                        symbol: spec.as_ref().to_owned(),
-                        line: tok.line,
-                        byte_start: tok.start,
-                        byte_end: tokens[i + 1].end,
-                        in_function: in_fn,
-                        shorthand_key: false,
-                        disposition: Disposition::Refused,
-                        reason: "builtin host module import is build-refused",
-                    });
+                    refuse(
+                        tok.start,
+                        tokens[i + 1].end,
+                        spec.as_ref().to_owned(),
+                        "builtin host module import is build-refused",
+                    );
                     i += 2;
                     continue;
                 }
@@ -724,36 +609,31 @@ fn inspect(
                 continue;
             }
 
-            // Guarded probe 2: ONLY non-evaluating `typeof <ident>` or `typeof <ident>.<prop>`
-            // (must NOT be followed by `.`, `?.`, `(`, `[`, or `` ` ``).
-            if prev_is_typeof {
-                let dot_member = if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::Dot))
-                {
-                    match tokens.get(i + 2) {
-                        Some(Tok {
-                            kind: TokKind::Ident(m),
-                            end,
-                            ..
-                        }) => Some((m.as_ref(), i + 3, *end)),
-                        _ => None,
+            // Grouping must enclose the entire operand. A method called `typeof`
+            // and a call such as `typeof (crypto.randomUUID)()` both read a value.
+            let prefix = tokens[..i].iter().rfind(|t| t.kind != TokKind::LParen);
+            if matches!(prefix.map(|t| &t.kind), Some(TokKind::Ident(id)) if id == "typeof") {
+                let member = tokens
+                    .get(i + 1)
+                    .filter(|t| t.kind == TokKind::Dot)
+                    .and_then(|_| static_member_after(&tokens, i));
+                let (symbol, after_idx, end) = match member {
+                    Some((ref m, next, end)) if !restricted_member(m) => {
+                        (format!("typeof {name}.{m}"), next, end)
                     }
-                } else {
-                    None
+                    _ => (format!("typeof {name}"), i + 1, tok.end),
                 };
-                let (sym, after_idx, end) = match dot_member {
-                    Some((m, next_i, e)) if !matches!(m, "constructor" | "eval" | "Function") => {
-                        (format!("typeof {name}.{m}"), next_i, e)
-                    }
-                    Some(_) => (String::new(), 0, 0),
-                    None => (format!("typeof {name}"), i + 1, tok.end),
-                };
-                if !sym.is_empty()
-                    && tokens
-                        .get(after_idx)
-                        .is_none_or(|t| !is_continuation(&t.kind))
+                if tokens
+                    .get(after_idx)
+                    .is_none_or(|t| !is_continuation(&t.kind))
+                    && (tokens[i - 1].kind != TokKind::LParen
+                        || bundle
+                            .locals()
+                            .grouped_probes
+                            .contains(&(base + tok.start, base + end)))
                 {
                     report.guarded_probes.push(Finding {
-                        symbol: sym,
+                        symbol,
                         line: tok.line,
                         byte_start: tok.start,
                         byte_end: end,
@@ -763,7 +643,7 @@ fn inspect(
                         reason: "recognized non-evaluating typeof feature-detection probe",
                     });
                     i = after_idx;
-                    if dot_member.is_none() && is_foreign_global(name) {
+                    if member.is_none() && is_foreign_global(name) {
                         if let Some(read) = guarded_read(&tokens, after_idx, name) {
                             report.guarded_probes.push(Finding {
                                 symbol: format!("{name}.{}", read.0),
@@ -1061,7 +941,7 @@ fn rewrite<'a>(src: &'a str, report: &AdmissionReport) -> Cow<'a, str> {
         return Cow::Borrowed(src);
     }
     let traps = &report.admitted_traps;
-    let mut rewritten = String::with_capacity(src.len() + traps.len() * 64);
+    let mut rewritten = String::with_capacity(src.len() + traps.len() * 88);
     let mut cursor = 0usize;
     // Inspection consumes each trap's tokens before it records the next site.
     for trap in traps {
@@ -1070,15 +950,10 @@ fn rewrite<'a>(src: &'a str, report: &AdmissionReport) -> Cow<'a, str> {
             rewritten.push_str(&src[trap.byte_start..trap.byte_end]);
             rewritten.push_str(": ");
         }
-        rewritten.push_str("(()=>{throw new ExactForbiddenGlobalError(\"");
-        for ch in trap.symbol.chars() {
-            match ch {
-                '\\' => rewritten.push_str("\\\\"),
-                '"' => rewritten.push_str("\\\""),
-                _ => rewritten.push(ch),
-            }
-        }
-        rewritten.push_str("\");})()");
+        // A dependency can shadow Error. No host installs a custom constructor.
+        rewritten.push_str("(()=>{const e=new globalThis.Error(\"");
+        rewritten.extend(trap.symbol.escape_default());
+        rewritten.push_str("\");e.name=\"ExactForbiddenGlobalError\";throw e})()");
         cursor = trap.byte_end;
     }
     rewritten.push_str(&src[cursor..]);
@@ -1087,13 +962,20 @@ fn rewrite<'a>(src: &'a str, report: &AdmissionReport) -> Cow<'a, str> {
 
 /// Skip the TypeScript parse only for colons that look like object properties.
 /// A preceding `<` can turn an object into a type argument or assertion.
-fn may_have_ts_type_annotation(tokens: &[Tok<'_>]) -> bool {
+fn may_have_erased_tokens(tokens: &[Tok<'_>]) -> bool {
     #[derive(Clone, Copy, Default)]
     struct Context {
         object: bool,
         saw_lt: bool,
     }
 
+    // A non-null assertion can precede a lookup even without a type annotation.
+    if tokens
+        .windows(2)
+        .any(|pair| pair[0].kind == TokKind::Other('!') && pair[1].kind == TokKind::LBracket)
+    {
+        return true;
+    }
     if !tokens.iter().any(|t| t.kind == TokKind::Other(':')) {
         return false;
     }
@@ -1226,10 +1108,8 @@ fn guarded_read<'a>(
         return None;
     }
     let (prop, next, end) = static_member_after(tokens, i)?;
-    if matches!(
-        prop.as_ref(),
-        "constructor" | "eval" | "Function" | "require"
-    ) || is_assignment_target(tokens, i, next)
+    if restricted_member(&prop)
+        || is_assignment_target(tokens, i, next)
         || tokens.get(next).is_some_and(|t| is_continuation(&t.kind))
     {
         return None;

@@ -112,24 +112,25 @@ fn seeded_unmapped_code_between_dependency_lines_stays_strict() {
 fn seeded_generated_helper_diagnostic() {
     let helper =
         "var __export = (target, all) => {\n  for (var name in all) target.add(all[name]);\n};\n";
-    let inputs = ["app.ts"];
+    let inputs = ["app.ts", "node_modules/pkg/index.js"];
     let admit = |source| {
         let map = simple_sourcemap(&inputs, &[source; 3]);
         admit_bundle_with_origins(helper, &map, &inputs, Default::default()).unwrap_err()
     };
     let err = admit(None);
     assert!(err.location.is_none());
-    assert!(!err.message.contains("Map.get"), "{err}");
-    assert!(
-        err.message
-            .contains("generated helper `__export` at bundle line 2"),
-        "{err}"
-    );
-    let authored = admit(Some(0));
-    assert!(
-        authored.message.contains("in app at app.ts:1:1"),
-        "{authored}"
-    );
+    assert!(err
+        .message
+        .contains("generated helper `__export` at bundle line 2"));
+    let dep = admit(Some(1));
+    assert!(dep.message.contains("node_modules/pkg/index.js:1:1"));
+    for refusal in [err, dep] {
+        assert!(refusal.message.contains("entry point"), "{refusal}");
+        assert!(!refusal.message.contains("Map.get"), "{refusal}");
+    }
+    let app = admit(Some(0));
+    assert!(app.message.contains("in app at app.ts:1:1"), "{app}");
+    assert!(app.message.contains("nonnegative integer reads"), "{app}");
 }
 
 #[test]
@@ -152,7 +153,7 @@ fn seeded_crypto_binding_across_origins() {
     assert!(err.message.contains("`crypto` in app"), "{err}");
     let trapped = bundle("function id() { return crypto.randomUUID(); }", "{}");
     let (rewritten, _, _) = admit(&trapped).unwrap();
-    assert!(rewritten.contains("ExactForbiddenGlobalError(\"crypto.randomUUID\")"));
+    assert!(rewritten.contains("globalThis.Error(\"crypto.randomUUID\")"));
     let err = admit(&bundle("var id = crypto.randomUUID();", "{}")).unwrap_err();
     assert!(
         err.message.contains("`crypto.randomUUID` in package `pkg`"),
@@ -223,7 +224,7 @@ fn seeded_cross_origin_exports_preserve_only_resolved_browser_names() {
         assert!(err.message.contains("bundle line 4"), "{err}");
         let dep = bundle.replace("return 1;", &format!("return {name};"));
         let (rewritten, _, _) = admit(&dep).unwrap();
-        assert!(rewritten.contains(&format!("ExactForbiddenGlobalError(\"{name}\")")));
+        assert!(rewritten.contains(&format!("globalThis.Error(\"{name}\")")));
     }
 }
 
@@ -250,7 +251,7 @@ fn seeded_origin_attribution_separates_app_and_node_modules() {
     )
     .expect("node_modules in-function window rewrites to lazy trap");
     assert!(!uses_intl);
-    assert!(admitted.contains("ExactForbiddenGlobalError(\"window\")"));
+    assert!(admitted.contains("globalThis.Error(\"window\")"));
     assert!(check_forbidden_globals(&admitted).is_ok());
 
     // Seeded mutation 1: top-level window in node_modules is still build-refused (LLP 1192 D3).
