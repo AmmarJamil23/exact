@@ -98,11 +98,8 @@ pub(super) fn rewrite_component_outcomes(c: &mut Component, shapes: &[ShapeDecl]
         }
     }
     for t in &mut c.tasks {
-        if let Some(g) = &mut t.gate {
-            rewrite_outcome_expr(g, &mut ctx);
-        }
-        if let Some(k) = &mut t.key {
-            rewrite_outcome_expr(k, &mut ctx);
+        for e in t.gate.iter_mut().chain(&mut t.key).chain([&mut t.timer.0]) {
+            rewrite_outcome_expr(e, &mut ctx);
         }
     }
     for q in &mut c.sequences {

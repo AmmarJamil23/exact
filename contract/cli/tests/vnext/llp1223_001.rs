@@ -1126,10 +1126,8 @@ component App:
     );
 }
 
-/// Outcome tests in the gate, key, tracks and tempo compile to the same plan
-/// as explicit calls to `pending` and `failed`.
 #[test]
-fn a_sequence_reads_an_outcome() {
+fn retry_delay_and_sequence_outcomes_match_status_calls() {
     let app = |ok: &str, pending: &str, failed: &str| {
         format!(
             r#"
@@ -1159,6 +1157,10 @@ source load() -> Song:
   url "https://songs.example/song"
 component App:
   resource song = load() as shape Song else empty()
+  action reload:
+    refresh song
+  task retry when !({pending}):
+    after(({failed} ? 500 : 250), reload)
   sequence groove when {ok} key=({pending}):
     play(({ok} ? song.tracks : []), bpm=({failed} ? 60 : 120))
   view:
@@ -1173,7 +1175,7 @@ component App:
     ))
     .unwrap();
     let outcome = contract::compile(&app("song is Ok", "song is Pending", "song is Failed"))
-        .expect("a sequence reads an outcome");
+        .expect("both schedules read the resource outcome");
     assert_eq!(outcome.encode(), calls.encode());
 }
 
