@@ -471,6 +471,13 @@ where
         {
             verdict
         } else if let Some(id) = handler {
+            #[cfg(exact_engine_development)]
+            if let (Some(dev), Some(session)) = (&mut self.inspect.dev, &self.session) {
+                let turn = dev.details.entry(self.log.next_index()).or_default();
+                turn.handler = session
+                    .handler(id, kind)
+                    .map(|action| self.plan.str(self.plan.action(action).name).to_string());
+            }
             self.deliver_action(id, kind, Some(exact_plan::Value::str(value)), writes)
         } else {
             self.go(value, writes)

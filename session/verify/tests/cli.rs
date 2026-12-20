@@ -566,40 +566,37 @@ fn url_context_mismatch(claim: &Value) -> Result<(), String> {
 #[test]
 fn verify_checks_the_post_body_even_after_a_fixture_answers() {
     let app = Copy::of("tests/apps/unnamed", "answered-post");
-    std::fs::write(
-        app.0.join("app.contract"),
-        r#"type Note = { title: string }
+    let source = r#"type Note = { title: string }
 source save(title: string) -> Note:
   url "https://notes.example/notes"
   method "POST"
   body json
 
+routes nav:
+  home "/"
 component App:
   mutation saved as shape Note
-  action submit:
+  action submit(path: string):
     send saved = save("Draft")
   view:
-    main:
-      button "Save" press=submit testId="save"
+    main navigationKey=`${top(nav).id}` navigate=submit:
+      link "Save" href="/" testId="save"
       if failed(saved):
         text "Save failed" testId="failure"
-"#,
-    )
-    .unwrap();
-    std::fs::write(
-        app.0.join("app.test.contract"),
-        r#"answer fetch "https://notes.example/notes" method POST with 200 {"title":"Saved"}
+"#;
+    let tests = r#"answer fetch "https://notes.example/notes" method POST with 200 {"title":"Saved"}
 test "request body"
   before data
   tap "save"
+  expect fetch "https://notes.example/notes" has header "Content-Type"
   expect request POST "https://notes.example/notes" {"title":"Draft"}
 test "response body"
   before data
   tap "save"
   expect request POST "https://notes.example/notes" {"title":"Saved"}
-"#,
-    )
-    .unwrap();
+"#;
+    std::fs::write(app.0.join("app.contract"), source).unwrap();
+    std::fs::write(app.0.join("app.test.contract"), tests).unwrap();
 
     let receipt = run(&app.0, &["verify"]);
     let cases = &receipt["result"]["properties"];
