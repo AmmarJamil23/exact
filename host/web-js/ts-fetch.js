@@ -181,8 +181,8 @@ function armed(lease, input, options) {
 }
 // What `fetch` reads of its options, read now (inherited ones too), with
 // the headers and a body that can change copied. `kept`: `keepaliveOf`'s answer, whose reads are not made again.
-const OPTIONS = ['method', 'headers', 'body', 'redirect', 'signal', 'mode', 'credentials', 'cache', 'referrer',
-  'referrerPolicy', 'integrity', 'keepalive', 'priority', 'exactTimeout', 'exactIndependentHttp'];
+const POLICY = ['mode', 'credentials', 'cache', 'referrer', 'referrerPolicy', 'integrity'];
+const OPTIONS = ['method', 'headers', 'body', 'redirect', 'signal', ...POLICY, 'keepalive', 'priority', 'exactTimeout', 'exactIndependentHttp'];
 const STREAM = ['method', 'headers', 'body', 'signal', 'mode', 'credentials', 'cache', 'exactTimeout', 'exactIndependentHttp',
   'exactStream', 'exactUploadProgress', 'exactBodyFrom', 'exactLongPoll', 'exactIdleTimeout', 'exactStreamOpen'];
 function snapshotHeaders(init, input, headers) {
@@ -206,18 +206,17 @@ function captured(options, kept, streamInput) {
   else if (typeof FormData === 'function' && body instanceof FormData) { init.body = new FormData(); for (const [k, v] of body) init.body.append(k, v); }
   return init;
 }
-// What a file's fetch reads of its options when it is called (`fetchOf`), read now: its own fields stay own and
-// the inherited ones inherited, as the check of a file's request tells them apart.
-const INHERITED = ['exactBodyFrom', 'exactBodyTo', 'exactIndependentHttp', 'method', 'body', 'exactStream', 'signal', 'exactTimeout', 'cache', 'keepalive'];
+const INHERITED = ['exactBodyFrom', 'exactBodyTo', 'exactIndependentHttp', 'method', 'body', 'exactStream', 'signal', 'exactTimeout'];
 function fileOptions(input, options, kept, waiting = false) {
-  const skip = waiting ? ['headers'] : ['headers', 'redirect', 'exactPreload', 'exactPrefetch'];
-  if (kept !== undefined) skip.push('keepalive');
+  const skip = waiting ? ['headers', 'keepalive'] : ['headers', 'keepalive', 'redirect', 'exactPreload', 'exactPrefetch'];
   const own = ownWithout(options, skip), inherited = {};
   snapshotHeaders(own, input, options.headers);
-  for (const key of waiting ? [...INHERITED, 'redirect'] : INHERITED) {
-    if (key === 'keepalive' && kept !== undefined) { if (kept !== null) inherited.keepalive = !!kept; continue; }
+  // Fetch reads policy by name. Keep inherited bodies separate for the file checks above.
+  for (const key of POLICY) if (!Object.hasOwn(own, key)) own[key] = options[key];
+  const keepalive = kept === undefined ? options.keepalive : kept;
+  if (keepalive != null) own.keepalive = !!keepalive;
+  for (const key of waiting ? [...INHERITED, 'redirect'] : INHERITED)
     if (!Object.hasOwn(own, key)) inherited[key] = options[key];
-  }
   return Object.assign(Object.create(inherited), own);
 }
 // The origin a fetch carries (LLP 1133.036 D6, LLP 1133.002 D12): on the full runtime, the least privileged cause

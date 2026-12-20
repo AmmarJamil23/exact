@@ -13,7 +13,7 @@ const realHelpers = `export { fetchTarget, ownWithout, redirectOf, signalDeadlin
 test('an exactBodyFrom fetch captures its options before loading the file-body module', async () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-ts-fetch-options-'));
   for (const name of ['ts-fetch.js', 'ts-body-from.js']) writeFileSync(resolve(dir, name), runtimeSource(name));
-  writeFileSync(resolve(dir, 'admission.js'), `${realHelpers}export class FetchError extends Error { constructor(kind, message) { super(message); this.kind = kind; } } export const coversPath = () => true; export const fetchWith = async (set, input, init, expires, redirect, read, origin, decided) => { globalThis.uploads.push({ method: init.method, part: init.headers?.get('x-part'), path: await init.body.text(), timeout: init.exactTimeout, signal: init.signal, decided }); return new Response(); }; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n`);
+  writeFileSync(resolve(dir, 'admission.js'), `${realHelpers}export class FetchError extends Error { constructor(kind, message) { super(message); this.kind = kind; } } export const coversPath = () => true; export const fetchWith = async (set, input, init, expires, redirect, read, origin, decided) => { globalThis.uploads.push({ method: init.method, credentials: init.credentials, policy: init.referrerPolicy, part: init.headers?.get('x-part'), path: await init.body.text(), timeout: init.exactTimeout, signal: init.signal, decided }); return new Response(); }; export const overlaying = { on: false }; export const inOverlay = api => new Error(api);\n`);
   writeFileSync(resolve(dir, 'admission-data.js'), 'export const tsGrantSet = {};\n'); writeFileSync(resolve(dir, 'storage-fs.js'), 'export const requestBody = async (app, grants, path) => new Blob([path]); export const bodyTarget = async () => ({ close() {} });\n');
   globalThis.uploads = [];
   try {
@@ -31,7 +31,7 @@ test('an exactBodyFrom fetch captures its options before loading the file-body m
     answering.call = null;
     const third = appFetch('https://x.test/up', { method: 'POST', exactBodyFrom: 'app:/data/c', exactTimeout: 5000, signal });
     let reads = 0;
-    const inherited = { method: 'PUT', signal, get headers() { reads++; return headers; }, exactBodyFrom: 'app:/data/d', exactTimeout: 5000 };
+    const inherited = { method: 'PUT', credentials: 'omit', referrerPolicy: 'no-referrer', signal, get headers() { reads++; return headers; }, exactBodyFrom: 'app:/data/d', exactTimeout: 5000 };
     const fourth = appFetch(new Request('https://x.test/up', { method: 'POST' }), Object.create(inherited));
     headers.set('x-part', '3');
     const fifth = appFetch('https://x.test/up', { method: 'POST', exactBodyFrom: 'app:/data/e', exactBodyTo: 'app:/data/f' });
@@ -41,7 +41,7 @@ test('an exactBodyFrom fetch captures its options before loading the file-body m
     expect(uploads['app:/data/a'].timeout).toBeGreaterThan(uploads['app:/data/b'].timeout);
     expect(uploads['app:/data/c'].timeout).toBeUndefined();
     const sent = uploads['app:/data/d'];
-    expect([sent.method, sent.timeout, sent.signal === signal, sent.part, reads]).toEqual(['PUT', undefined, true, '2', 1]);
+    expect([sent.method, sent.credentials, sent.policy, sent.timeout, sent.signal === signal, sent.part, reads]).toEqual(['PUT', 'omit', 'no-referrer', undefined, true, '2', 1]);
     // Every upload's deadline was decided before its file work, so `fetchWith` does not weigh it again
     expect(globalThis.uploads.length === 5 && globalThis.uploads.every(u => u.decided === true)).toBe(true);
   } finally { delete globalThis.uploads; rmSync(dir, { recursive: true, force: true }); }
