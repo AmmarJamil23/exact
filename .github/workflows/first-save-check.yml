@@ -1,0 +1,66 @@
+# First-launch check for #4213. Keep this recipe out of the product branch.
+name: Sign the glass button comparisons
+on:
+  push:
+    branches: [review/glass-launch-check]
+    paths: ['.github/launch-glass/**', .github/workflows/first-save-check.yml]
+permissions: {}
+jobs:
+  pair:
+    if: github.repository == 'expo/exact'
+    runs-on: xcode-27
+    timeout-minutes: 155
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        series: [reported, main, two]
+    defaults:
+      run:
+        shell: bash
+    env:
+      VISIT: e1013a44daa992cf5ec9d949da2ea0a6442d8e98
+      MAC: cb39b0c7d810c278dce5138f0128601729ff4c14
+      RELEASE: 81a67c5b47d59a2cfa50ff03dab36ca90cf7a615
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_BUILD_JOBS: '3'
+      RAYON_NUM_THREADS: '3'
+    steps:
+      - name: Read the pinned build tools
+        run: |
+          git clone -q --no-checkout --filter=blob:none --single-branch --no-tags https://github.com/expo/exact.git .
+          for pin in "$GITHUB_SHA" "$VISIT" "$MAC" "$RELEASE"; do
+            git fetch -q origin "$pin"
+            test "$(git rev-parse FETCH_HEAD)" = "$pin"
+          done
+          git checkout -q --detach "$GITHUB_SHA"
+          d="$RUNNER_TEMP/glass"
+          cp -R .github/launch-glass "$d"
+          git archive "$VISIT:.github/first-row" bundle.py native-tools.sh inputs/app.ts | tar -xf - -C "$d"
+          mv "$d/inputs/app.ts" "$d/app.ts"
+          git archive "$MAC:.github/window-checks" appkit.py ts-tools.sh phone | tar -xf - -C "$d"
+          git show "$RELEASE:.github/page-lift/build.py" >"$d/phone/build.py"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: ${{ matrix.series == 'main' && '1.4.5' || '1.4.2' }}
+          no-cache: true
+      - name: Prepare the compiler
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt \
+            --component clippy --component llvm-tools --target wasm32-unknown-unknown --target aarch64-apple-ios-sim
+          { sw_vers && uname -m && xcodebuild -version && xcrun --sdk iphonesimulator --show-sdk-version && \
+            bun --version && rustc -Vv && shasum -a 256 "$RUNNER_TEMP"/glass/{app.ts,bundle.py,phone/build.py}; } \
+            >"$RUNNER_TEMP/host.txt"
+      - name: Sign both apps on this host
+        run: bash "$RUNNER_TEMP/glass/build.sh" "${{ matrix.series }}"
+      - name: Keep the signed apps and receipts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: glass-${{ matrix.series }}
+          path: ${{ runner.temp }}/results
+          retention-days: 5
+          if-no-files-found: error
