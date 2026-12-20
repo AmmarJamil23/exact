@@ -1244,7 +1244,13 @@ fn notes_release_edits_survive_relaunch_in_the_right_account() {
             host.signal.after(seen, deadline);
         }
     }
-    let world = World::new();
+    fn visible(host: &mut Host, id: &str) -> bool {
+        matches!(
+            host.engine().sync(Question::Find { test_id: id.into() }),
+            Ok(Answered::Node(Some(_)))
+        )
+    }
+    let mut world = World::new();
     let mut host = signed_out_cold(&world);
     host.carrier.hold.store(true, SeqCst);
     host.sign_in("acct-a");
@@ -1267,31 +1273,16 @@ fn notes_release_edits_survive_relaunch_in_the_right_account() {
     );
     // Observe the editor before the origin delivers the write result.
     post(host.engine(), "save", None);
-    {
-        let mut visible = |id: &str| {
-            matches!(
-                host.engine().sync(Question::Find { test_id: id.into() }),
-                Ok(Answered::Node(Some(_)))
-            )
-        };
-        assert!(visible("saving"));
-        assert!(!visible("done"));
-        assert!(!visible("title"));
-        assert!(visible("sign-out"));
-    }
+    assert!(visible(&mut host, "saving"));
+    assert!(!visible(&mut host, "done"));
+    assert!(!visible(&mut host, "title"));
+    assert!(visible(&mut host, "sign-out"));
     post(host.engine(), &open, None);
     assert_eq!(
         host.engine().slot("title").unwrap().as_str(),
         Some("edited")
     );
-    wait_for(&mut host, |host| {
-        matches!(
-            host.engine().sync(Question::Find {
-                test_id: "done".into()
-            }),
-            Ok(Answered::Node(Some(_)))
-        )
-    });
+    wait_for(&mut host, |host| visible(host, "done"));
     host.press("done");
     assert_eq!(host.notes(), ["edited"]);
     host.press(&open);
@@ -1332,7 +1323,22 @@ fn notes_release_edits_survive_relaunch_in_the_right_account() {
     drop(host);
     world.let_go();
     world.stop_idp();
+
+    // Open the saved book with a build that renamed one of its fields.
+    let renamed = source(world.port, false).replace("updated", "modified");
+    let reader = compiled_app(world.port, &renamed);
+    let writer = std::mem::replace(&mut world.app, reader);
+    let mut host = world.launch(Startup::Active);
+    let reason = host.origin.refusal().expect("the store opened");
+    let first = &host.first_presented().unwrap().frame;
+    assert!(first.contains(&reason), "{first:?} omits {reason:?}");
+    assert!(visible(&mut host, "account-error"));
+    drop(host);
+
+    world.let_go();
+    world.app = writer;
     let mut offline = world.launch(Startup::Active);
+    assert!(!visible(&mut offline, "account-error"));
     assert_eq!(offline.notes(), ["edited"]);
     offline.press(&open);
     post(offline.engine(), "title", Some("offline edit"));
@@ -1346,17 +1352,10 @@ fn notes_release_edits_survive_relaunch_in_the_right_account() {
 fn app_source_globals_are_local_to_the_login() {
     use exact_plan::Value;
     let mut world = World::local();
-    let dir = tempfile::tempdir().unwrap();
-    let manifest = std::fs::read_to_string(root().join("apps/notes/release/app.json"))
-        .unwrap()
-        .replace("127.0.0.1:8787", &format!("127.0.0.1:{}", world.port));
-    std::fs::write(dir.path().join("app.json"), manifest).unwrap();
     let source = source(world.port, true)
         .replace("  resource account =", "  resource greeting = welcome() as shape number else empty()\n  resource account =")
         .replace("    column gap=8:", "    column gap=8:\n      text greeting.toString()\n      image \"symbol:sf/star.fill\" width=40 height=40 aria-label=\"Star\"");
-    let path = dir.path().join("app.contract");
-    std::fs::write(&path, source).unwrap();
-    world.app = contract::compile_path_collection_mapped(&path).unwrap();
+    world.app = compiled_app(world.port, &source);
     let ibc = exact_js_ibex_compile::compile_module(
         "app.ts",
         "let count = 0; export function welcome() { count += 1; return count; }",

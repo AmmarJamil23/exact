@@ -45,18 +45,13 @@ pub fn source(port: u16, local: bool) -> String {
     }
 }
 
-pub fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-/// The fixture compiled as a device build bakes it, with its provider at `port`.
-fn compiled_app(port: u16, local: bool) -> contract::CompiledCollection {
+/// Compile a version of the Notes app with the device manifest and the test provider.
+pub fn compiled_app(port: u16, source: &str) -> contract::CompiledCollection {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = root().join("apps/notes/release/app.json");
-    let manifest = std::fs::read_to_string(manifest).unwrap();
-    let manifest = manifest.replace("127.0.0.1:8787", &format!("127.0.0.1:{port}"));
+    let manifest = include_str!("../../../../apps/notes/release/app.json")
+        .replace("127.0.0.1:8787", &format!("127.0.0.1:{port}"));
     std::fs::write(dir.path().join("app.json"), manifest).unwrap();
-    std::fs::write(dir.path().join("app.contract"), source(port, local)).unwrap();
+    std::fs::write(dir.path().join("app.contract"), source).unwrap();
     contract::compile_path_collection_mapped(&dir.path().join("app.contract")).unwrap()
 }
 
@@ -108,7 +103,7 @@ impl World {
             keychain: Double::default(),
             credentials: tempfile::tempdir().unwrap(),
             support: tempfile::tempdir().unwrap(),
-            app: compiled_app(port, local),
+            app: compiled_app(port, &source(port, local)),
         }
     }
 
