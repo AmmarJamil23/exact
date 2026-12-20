@@ -877,13 +877,17 @@ export const gpuView = (app, module = null) => {
 };
 
 /** Cargo's workspace inputs and the checkout's injected profiles are absent from rustc's dep-info. */
-export function gpuWorkspaceInputs(app) {
-  const result = lockedMetadata(app.workspace);
-  if (result.status !== 0) throw new Error(`GPU workspace ${app.workspace}: ${result.stderr || result.error?.message}`);
-  const metadata = JSON.parse(result.stdout);
-  return [resolve(ROOT, 'Cargo.toml'),
-    ...['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml'].map(file => resolve(app.workspace, file)).filter(existsSync),
-    ...metadata.packages.filter(p => p.source === null).map(p => p.manifest_path)];
+export function gpuWorkspaceInputs(app, modules) {
+  const inputs = [resolve(ROOT, 'Cargo.toml')];
+  for (const module of modules) {
+    const { workspace } = gpuView(app, module);
+    const result = lockedMetadata(workspace);
+    if (result.status !== 0) throw new Error(`GPU workspace ${workspace}: ${result.stderr || result.error?.message}`);
+    inputs.push(...['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml'].map(file => resolve(workspace, file)).filter(existsSync),
+      ...JSON.parse(result.stdout).packages.filter(p => p.source === null).map(p => p.manifest_path));
+    if (module?.package) inputs.push(module.declaration, resolve(module.root, module.crate, 'Cargo.lock'));
+  }
+  return inputs;
 }
 
 const packageModules = Symbol('package GPU modules'), packageDeclarations = Symbol('package exact.json files');

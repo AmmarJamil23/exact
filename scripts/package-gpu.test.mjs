@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
-import { appCrateName, ensurePackageGpu, findLinuxBin, gpuModules, gpuVersionMatches, gpuView, gpuWorkspaceInputs, joinMetadata, joinsGpu, lockBlocks, mergeLockBlocks, outsideExact2, packageGpuLock, packageGpuManifest, SDK_CRATES, settlePackageGpu, settlePackageGpuLock, unregisteredSurfaces } from './app-shells.mjs';
+import { appCrateName, ensurePackageGpu, findLinuxBin, gpuModules, gpuVersionMatches, gpuWorkspaceInputs, joinMetadata, joinsGpu, lockBlocks, mergeLockBlocks, outsideExact2, packageGpuDir, packageGpuLock, packageGpuManifest, SDK_CRATES, settlePackageGpu, settlePackageGpuLock, unregisteredSurfaces } from './app-shells.mjs';
 import { fresh } from '../host/web-js/module.mjs';
 import { withoutExtensions } from '../host/apple/extensions.mjs';
 import { bakeTarget, carriesWebView, HOST_DEV, linuxBinary, linuxBuild, linuxWebArgs, linuxWebProduct, patchLines, resolveApp } from './app.mjs';
@@ -287,16 +287,14 @@ test('the web GPU cache watches package features and resolved workspace inputs',
     put(resolve(pkg, 'helper/Cargo.toml'), '[package]\nname="helper"\nversion="0.1.0"\nedition="2021"\n[features]\ndefault=[]\nred=[]\n');
     put(resolve(pkg, 'helper/src/lib.rs'), 'pub const RED: bool = cfg!(feature = "red");');
     const app = { dir, crate: kind => `fixture-${kind}` }, module = gpuModules(packageGpuManifest({}, dir))[0];
-    const workspace = ensurePackageGpu(app, module), source = readFileSync(resolve(import.meta.dir, '../host/web-js/build.mjs'), 'utf8');
-    const body = source.slice(source.indexOf('const gpuInputs ='), source.indexOf('    const roster ='));
-    const inputs = new Function('target', 'declaredGpu', 'gpuLib', 'existsSync', 'shaderWatchRoots', 'gpuView', 'gpuWorkspaceInputs', 'resolve',
-      `${body} return gpuInputs; } catch (error) { throw error; }`)(app, [module], resolve(dir, 'gpu/src/lib.rs'), existsSync, () => [], gpuView, gpuWorkspaceInputs, resolve);
+    const inputs = gpuWorkspaceInputs(app, [module]), workspace = packageGpuDir(app, module);
     assert.ok(inputs.includes(resolve(import.meta.dir, '../Cargo.toml')), 'the checkout supplies Cargo profiles');
     const product = resolve(dir, 'gpu.wasm'), dep = `${product}.d`, built = Date.now() / 1000 + 10;
     put(product, 'cached wasm'); put(dep, `${product}: ${resolve(pkg, 'rust/src/lib.rs')}\n`);
     utimesSync(product, built, built);
     assert.equal(fresh(product, dep, inputs), true);
-    for (const file of [manifest, resolve(pkg, 'helper/Cargo.toml'), ...['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml'].map(f => resolve(workspace, f))]) {
+    for (const file of [manifest, resolve(pkg, 'helper/Cargo.toml'), resolve(pkg, 'exact.json'), resolve(pkg, 'rust/Cargo.lock'),
+      ...['Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml'].map(f => resolve(workspace, f))]) {
       const before = statSync(file);
       try {
         utimesSync(file, built + 1, built + 1);

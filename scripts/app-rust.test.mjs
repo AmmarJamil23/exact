@@ -501,7 +501,7 @@ test('rust.data.type accepts re-exported and aliased paths and refuses mismatche
 // LLP 1153.003 D5.1: a GPU module links nothing of the host's, so its crates resolve in a generated workspace of their
 // own, with a lock of their own captured by the host's rule.
 test('a GPU crate builds in .exact/gpu, apart from the host\'s graph, and captures Cargo.gpu.lock only when it leaves exact2\'s', async () => {
-  const { GPU_LOCK, ensureGpuShells, lockShells } = await import('./app-shells.mjs');
+  const { GPU_LOCK, ensureGpuShells, gpuWorkspaceInputs, lockShells } = await import('./app-shells.mjs');
   const scratch = realpathSync(mkdtempSync(resolve(tmpdir(), 'exact-gpu-workspace-'))), dir = resolve(scratch, 'field-log'), was = process.env.EXACT_APP_DIR, target = process.env.CARGO_TARGET_DIR;
   const sdk = readFileSync(resolve(import.meta.dir, '../Cargo.lock'), 'utf8');
   const held = /name = "itoa"\nversion = "([^"]+)"/.exec(sdk)[1];
@@ -524,6 +524,7 @@ test('a GPU crate builds in .exact/gpu, apart from the host\'s graph, and captur
     app = resolveApp();
     const workspace = app.workspace, own = resolve(dir, '.exact/gpu');
     assert.equal(app.gpuWorkspace, own);
+    assert.ok(gpuWorkspaceInputs(app, [null]).includes(resolve(dir, 'gpu/Cargo.toml')));
     assert.equal(app.hasGpu, true);
     const manifest = readFileSync(resolve(own, 'Cargo.toml'), 'utf8');
     assert.match(manifest, /^members = \["\.\.\/\.\.\/gpu"\]$/m);

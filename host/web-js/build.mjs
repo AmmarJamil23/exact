@@ -171,7 +171,7 @@ const containerHatches = pageExports.exports.some(n => ['navigation', 'route', '
   || /\bexport\s*\*\s*from\b/.test(pageSource);
 // Package registries declare their surfaces; the primary's are read from its compiled module.
 const { gpuModules, webGpuArtifacts, copyShaders, shaderWatchRoots } = await import('../../scripts/app.mjs');
-const { gpuView, gpuWorkspaceInputs, unregisteredSurfaces } = await import('../../scripts/app-shells.mjs');
+const { gpuWorkspaceInputs, unregisteredSurfaces } = await import('../../scripts/app-shells.mjs');
 const declaredGpu = gpuModules(manifest, 'web');
 let gpuTarget = null;
 const appTarget = () => gpuTarget ??= resolveApp(app);
@@ -182,15 +182,12 @@ let gpuSurfaces = hasOwnGpu ? null : [];
 if (hasGpuArtifacts && prerequisitesOnly) webGpuArtifacts(appTarget(), null, { check: true });
 if (hasGpuArtifacts && !checkOnly && !prerequisitesOnly) {
   const target = appTarget(), cache = resolve(target.target, 'web-js-gpu', target.name);
-  const crates = [...(hasOwnGpu ? [['gpu', target.crate('gpu')]] : []),
-    ...declaredGpu.map(({ name }) => [`gpu/${name}`, target.crate(`gpu-${name}`)])];
+  const modules = hasOwnGpu ? [null, ...declaredGpu] : declaredGpu;
+  const crates = modules.map(m => m ? [`gpu/${m.name}`, target.crate(`gpu-${m.name}`)] : ['gpu', target.crate('gpu')]);
   if (servedFrame) frameGpuCrates.push(...crates.map(([, crate]) => crate));
   const gpuInputs = shaderWatchRoots(target).filter(existsSync);
   try {
-    for (const module of [...(hasOwnGpu ? [null] : []), ...declaredGpu]) {
-      gpuInputs.push(...gpuWorkspaceInputs(gpuView(target, module)));
-      if (module?.package) gpuInputs.push(module.declaration, resolve(module.root, module.crate, 'Cargo.lock'));
-    }
+    gpuInputs.push(...gpuWorkspaceInputs(target, modules));
     const roster = JSON.stringify(crates);
     copyGpuCache(cache, out, {
       fresh: dir => existsSync(resolve(dir, '.modules.json')) && readFileSync(resolve(dir, '.modules.json'), 'utf8') === roster && crates.every(([stem, crate]) => fresh(resolve(dir, `${stem}_bg.wasm`), resolve(target.target, 'wasm32-unknown-unknown/web', `${crate.replace(/-/g, '_')}.d`), gpuInputs)),
