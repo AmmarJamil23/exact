@@ -189,11 +189,12 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
   function resized() {
     const view = active;
     if (!view) return;
-    const { width, height, x, y } = authorCanvas.getBoundingClientRect();
-    const frame = wrapper.getBoundingClientRect();
-    view.canvas.style.inset = `${y - frame.y}px auto auto ${x - frame.x}px`;
-    view.canvas.style.width = width + 'px';
-    view.canvas.style.height = height + 'px';
+    // Layout coordinates stay local even if the page scales the entire game.
+    const { offsetTop, offsetLeft, offsetWidth, offsetHeight } = authorCanvas;
+    view.canvas.style.inset = `${offsetTop}px auto auto ${offsetLeft}px`;
+    view.canvas.style.width = offsetWidth + 'px';
+    view.canvas.style.height = offsetHeight + 'px';
+    const { width, height } = authorCanvas.getBoundingClientRect();
     const size = { width, height, scale: scale() };
     if (hold || view.resizing || !width || !height || JSON.stringify(size) === JSON.stringify(view.size)) return;
     view.size = size;
@@ -353,7 +354,7 @@ export function mountReloadShell(authorCanvas, options, { keyMap, defaultArgs },
     // working page alone and reports only in the editor.
     const report = old ? setStatus : failure;
     const { gen } = genInfo;
-    if (command === 'reload' && genInfo.digest && old?.genInfo.digest === genInfo.digest) {
+    if (command === 'reload' && !refresh && genInfo.digest && old?.genInfo.digest === genInfo.digest) {
       setStatus(`gen ${old.gen} kept (inputs unchanged)`);
       return { ok: true, gen: old.gen, outcome: 'unchanged' };
     }

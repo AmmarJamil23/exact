@@ -638,7 +638,7 @@ try {
   };
   await move();
   const swapped = await hud.evaluate(async info => {
-    const result = await window.__exactReload.applyGeneration({ ...info, gen: 8 });
+    const result = await window.__exactReload.applyGeneration({ ...info, gen: 8, digest: 'same-source' });
     return { ok: result.ok, count: window.moves.length };
   }, info);
   assert(swapped.ok);
@@ -681,7 +681,7 @@ try {
     }
     await route.fallback();
   });
-  server.broadcast('generation', { ...info, gen: 10, digest: 'hud-edit', pageDigest: 'hud' });
+  server.broadcast('generation', { ...info, gen: 10, digest: 'same-source', pageDigest: 'hud' });
   await hud.waitForFunction(() =>
     !window.outgoing && window.__exactReload?.activeGen() === 11 && window.moves.length);
   assert.equal(requests, 1);
@@ -735,16 +735,18 @@ try {
     const { open } = await import('./host.mjs');
     await open(canvas);
   });
-  for (const width of [960, 480, 820]) {
+  for (const [width, scale] of [[960, 1], [480, 1], [820, 1], [960, 0.5]]) {
+    await hud.evaluate(k => { document.body.style.transform = 'scale(' + k + ')'; }, scale);
     await hud.evaluate(w => { document.body.style.width = w + 'px'; }, width);
     await hud.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
     const [input, picture] = await hud.evaluate(() =>
       [...document.querySelectorAll('canvas')].map(c => c.getBoundingClientRect().toJSON()));
-    assert.equal(input.width, Math.min(width, 640));
+    assert.equal(input.width, Math.min(width, 640) * scale);
     assert.deepEqual(picture, input);
   }
   await hud.evaluate(() => {
     window.__exactReload.close();
+    document.body.style.transform = '';
     document.querySelector('canvas').removeAttribute('style');
   });
   // A bare canvas can also fill its parent initially. Its intrinsic size must stay fixed.
