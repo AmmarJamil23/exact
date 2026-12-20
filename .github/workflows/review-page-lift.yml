@@ -1,5 +1,5 @@
 # Bench trial for #6819. Keep this and build.py out of the merge.
-name: See what the live menu fixes on its own
+name: Check preview order and the cost in apps without menus
 
 on:
   push:
@@ -12,7 +12,7 @@ jobs:
   iphone:
     if: github.repository == 'expo/exact'
     runs-on: xcode-27
-    timeout-minutes: 175
+    timeout-minutes: 210
     defaults:
       run:
         shell: bash
@@ -36,7 +36,7 @@ jobs:
           mkdir "$RUNNER_TEMP/checks"
           git archive "$PRIOR_CHECKS:.github/window-checks" appkit.py ts-tools.sh phone |
             tar -xf - -C "$RUNNER_TEMP/checks"
-          cp .github/page-lift/{build,delegate}.py "$RUNNER_TEMP/checks/phone/"
+          cp .github/page-lift/{build,delegate,seeds}.py "$RUNNER_TEMP/checks/phone/"
           git log -1 --format='%H %T %s'
       - name: Check which view UIKit lifts
         id: order
@@ -71,27 +71,34 @@ jobs:
           bun-version: 1.4.5
           no-cache: true
       - name: Prepare Exact’s TypeScript tools
+        id: ready
         run: bash "$RUNNER_TEMP/checks/ts-tools.sh"
-      - name: Compile trial
-        id: trial
-        run: python3 "$RUNNER_TEMP/checks/phone/build.py" trial
-      - name: Save trial
-        if: ${{ !cancelled() && steps.trial.outcome != 'skipped' }}
+      - name: Sign each app with and without the lift fix
+        id: builds
+        run: |
+          failed=0
+          for arm in base wmo menu-only split owned; do
+            python3 "$RUNNER_TEMP/checks/phone/build.py" "$arm" || failed=1
+          done
+          exit "$failed"
+      - name: Save the release apps and costs
+        if: ${{ !cancelled() && steps.builds.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: live-row-trial
-          path: ${{ runner.temp }}/results/trial
+          name: signed-apps
+          path: ${{ runner.temp }}/results
           if-no-files-found: error
           retention-days: 3
-      - name: Compile base
-        id: base
-        run: python3 "$RUNNER_TEMP/checks/phone/build.py" base
-      - name: Save base
-        if: ${{ !cancelled() && steps.base.outcome != 'skipped' }}
+      - name: Run the original suite on each revision with the same phone
+        id: faults
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: python3 "$RUNNER_TEMP/checks/phone/seeds.py"
+      - name: Save each fault and its result
+        if: ${{ !cancelled() && steps.faults.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: live-row-base
-          path: ${{ runner.temp }}/results/base
+          name: menu-seeds
+          path: ${{ runner.temp }}/results/seeds
           if-no-files-found: error
           retention-days: 3
       - name: Report a failed delegate check after saving the builds

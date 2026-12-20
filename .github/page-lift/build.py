@@ -14,12 +14,24 @@ from check import RESULTS, archive, cases, checkout, run, verify, write
 
 PINS = {
     "base": [
-        "5e712c4fd6ce2c32e5fa7b9981c59532a8ac39fb",
-        "d68ede2d5a58e80c1618d5d3e74d5eb4932d1b5a"
-    ],
-    "trial": [
         "454d46e2ef212eac76b6e52fce51b9e2500af755",
         "36f50b836f295c7525324b29d93731bcf6108631"
+    ],
+    "wmo": [
+        "af17374f0a79729cbcd76fac3f7425165f270faf",
+        "f431cbb6c288db0cf415ce56be504936c130239d"
+    ],
+    "split": [
+        "280f59d530283aed964b2f4b7842f3835180a0d0",
+        "3748d135d021291e825c47f4c5a2f2da3971d329"
+    ],
+    "menu-only": [
+        "8138fa0cf23f59d441fdf314f23563dbe1aff83a",
+        "5e0fc6ccae7830c61145ec59a4cff78d433a0bed"
+    ],
+    "owned": [
+        "7e999844b40f61f0260c314670ebd59cff2e1a84",
+        "febc454d97a855aa71fd568f916b5983819019d4"
     ]
 }
 HELLO = Path("apps/hello")
@@ -49,7 +61,11 @@ def inputs():
               button popovertarget="row-menu" aria-label="More":
                 image "symbol:ellipsis.circle"''')
     at = bars.index('        if e.name == "detail"')
-    bars = bars[:at] + rows[start:end] + bars[at:]
+    menu = '''            column id="row-menu" popover="auto" role="menu":
+              button press=mark popovertarget="row-menu" popovertargetaction="hide":
+                text "Mark"
+'''
+    bars = bars[:at] + menu + bars[at:]
     assert "contextmenu" not in bars and bars.count('role="menu"') == 1
     for name, title, source in [("rows", "Meals", rows), ("bars", "Bars", bars),
                                 ("drag", "Takeaway", drag), ("buttons", "Buttons", buttons)]:
