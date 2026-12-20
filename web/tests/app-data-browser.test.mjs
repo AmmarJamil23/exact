@@ -753,7 +753,7 @@ component App:
   }
 }, 30000);
 
-test('a hidden file picker sends typed metadata and saves via its app host', async () => {
+test.each(['chromium', 'webkit'])('a hidden file picker sends typed metadata and saves via its app host in %s', async engine => {
   const app = mkdtempSync(join(tmpdir(), 'exact-files-'));
   const site = join(app, 'site');
   let browser;
@@ -785,15 +785,14 @@ test('a hidden file picker sends typed metadata and saves via its app host', asy
       button "Attach" press=pick
       button "Toggle picker" press=toggle
       if shown:
-        input id="files" aria-label="Files" type="file" multiple=true display="none" change=receive
+        input id="files" aria-label="Files" type="file" multiple=true display="none" change=receive press=toggle
       text result
 `);
-    browser = await suiteBrowser();
+    browser = await suiteBrowser(engine);
     const page = await publishedPage(app, site, browser);
     async function pick(name) {
-      const chooser = page.waitForEvent('filechooser');
-      await page.getByRole('button', { name: 'Attach' }).click();
-      await (await chooser).setFiles({ name, mimeType: 'text/plain', buffer: Buffer.from('memo') });
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.getByRole('button', { name: 'Attach' }).click()]);
+      await chooser.setFiles({ name, mimeType: 'text/plain', buffer: Buffer.from('memo') });
     }
     await pick('retired.txt');
     const toggle = page.getByRole('button', { name: 'Toggle picker' });

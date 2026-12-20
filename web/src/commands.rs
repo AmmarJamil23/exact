@@ -738,7 +738,7 @@ pub(crate) fn wire(
             script.push_str(include_str!("field-command.js"));
         }
         if selection.element_command {
-            script.push_str("function elementCommand([method,id,...args],key){focusById(id,key,node=>{if(method==='showPicker'){if(node.type==='file')node.value='';node.showPicker?.()}else if(method==='scrollBy'||node.selectionStart!=null)node[method](...args)})}");
+            script.push_str("function elementCommand([method,id,...args],key){focusById(id,key,n=>{if(method==='showPicker')return n.type==='file'?openFilePicker(n):n.showPicker?.();if(method==='scrollBy'||n.selectionStart!=null)n[method](...args)})}");
         }
     }
     if popovers
