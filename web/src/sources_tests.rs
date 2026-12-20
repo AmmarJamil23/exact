@@ -42,3 +42,15 @@ fn seeded_source_runtime_hooks_refuse_missing_text() {
         assert!(wire(runtime.replace(hook, "missing")).is_err(), "{hook}");
     }
 }
+
+#[test]
+fn an_empty_record_keeps_its_object_check_in_both_readers() {
+    let mut builder = exact_plan::builder::PlanBuilder::new(0, 0);
+    let ty = builder.record("Empty", &[]);
+    let compiled = builder.finish().unwrap();
+    let mut plan = crate::plan::Plan::new(&compiled);
+    let decode = |plan: &crate::plan::Plan| super::decode(plan, ty, "input", None).unwrap();
+    assert_eq!(decode(&plan), "record(input,[])");
+    plan.facts.development = true;
+    assert!(decode(&plan).contains("expected an object"));
+}
