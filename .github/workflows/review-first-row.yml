@@ -13,12 +13,18 @@ jobs:
     if: github.repository == 'expo/exact'
     runs-on: xcode-27
     timeout-minutes: 120
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        segment: [primary, diagnostics, pairs-a, pairs-b]
     permissions:
       actions: read
     defaults:
       run:
         shell: bash
     env:
+      TRAIN_SEGMENT: ${{ matrix.segment }}
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -55,7 +61,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: matched-train-visits
+          name: matched-train-${{ matrix.segment }}
           path: ${{ runner.temp }}/results
           if-no-files-found: error
           retention-days: 3

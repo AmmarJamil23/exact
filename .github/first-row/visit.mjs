@@ -38,7 +38,10 @@ async function visit(touches, udid, out, tmp, days, kind, count, mode) {
   mkdirSync(dir);
   const tracePath = dir + '/trace.jsonl';
   const log = o => appendFileSync(dir + '/steps.jsonl', JSON.stringify({ wall: Date.now(), ...o }) + '\n');
-  const shot = name => sim(['io', udid, 'screenshot', dir + '/' + name + '.png']);
+  // Screen captures can stall the simulator. Take them only on diagnostic visits.
+  const shot = name => {
+    if (mode !== 'marks') sim(['io', udid, 'screenshot', dir + '/' + name + '.png']);
+  };
   let tree;
   async function locate(label) {
     for (const until = Date.now() + 20000; ; await sleep(200)) {
@@ -126,7 +129,7 @@ async function visit(touches, udid, out, tmp, days, kind, count, mode) {
     return { mode, link, pid, ...metrics };
   } catch (e) {
     log({ error: String(e), tree });
-    shot('failure');
+    try { shot('failure'); } catch (capture) { log({ captureError: String(capture) }); }
     throw e;
   } finally {
     try { await stop?.(); } finally { sim(['terminate', udid, appId]); }
@@ -134,7 +137,12 @@ async function visit(touches, udid, out, tmp, days, kind, count, mode) {
   }
 }
 
-export function schedule() {
+function primary([days, , count]) {
+  return days === 'fortnight' && count === 80;
+}
+
+export function schedule(segment) {
+  assert(['primary', 'pairs-a', 'pairs-b', 'diagnostics'].includes(segment));
   const plain = [];
   for (const days of ['today', 'fortnight'])
     for (const kind of ['icons', 'boxes'])
@@ -146,10 +154,18 @@ export function schedule() {
 
   const blocks = [];
   for (let pair = 0; pair < 10; pair++) {
-    // Each plain case lands in each pair of positions once over the eight rounds.
-    const cases = pair < 8
-      ? plain.map((_, i) => plain[(5 * i + 2 * pair) % plain.length])
-      : pair === 8 ? diagnostics : [...diagnostics].reverse();
+    let cases;
+    if (pair >= 8) {
+      if (segment !== 'diagnostics') continue;
+      cases = pair === 8 ? diagnostics : [...diagnostics].reverse();
+    } else if (segment === 'primary') {
+      // Balance which page comes first independently of which build goes first.
+      cases = plain.filter(primary);
+      if (pair % 4 >= 2) cases.reverse();
+    } else {
+      if (segment !== (pair < 4 ? 'pairs-a' : 'pairs-b')) continue;
+      cases = plain.map((_, i) => plain[(5 * i + 2 * pair) % plain.length]).filter(row => !primary(row));
+    }
     for (const arm of pair % 2 ? ['lookup', 'stock'] : ['stock', 'lookup'])
       blocks.push({ pair, arm, cases });
   }
@@ -180,7 +196,8 @@ async function block(udid, root, session, { pair, arm, cases }) {
 
 if (import.meta.main) {
   const [udid, out] = process.argv.slice(2);
-  const plan = { primary: ['fortnight', 'icons', 80, 'marks', 'interactive_ms'], blocks: schedule() };
+  const segment = process.env.TRAIN_SEGMENT;
+  const plan = { segment, primary: ['fortnight', 'icons', 80, 'marks', 'interactive_ms'], blocks: schedule(segment) };
   writeFileSync(out + '/plan.json', JSON.stringify(plan), { flag: 'wx' });
   let touches;
   async function session() {
