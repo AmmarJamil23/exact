@@ -250,12 +250,7 @@ fn resolve_packages(
         result.purposes.extend(access.purposes);
         result.background_modes.extend(access.background_modes);
         result.callbacks.extend(access.schemes);
-        let grants = access
-            .names
-            .iter()
-            .map(|name| format!("{name:?}"))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let grants = format!("{:?}", access.names);
         let mut bindings =
             codegen::generate_swift6(&schema, &schema.slices[0].name, "ExactModules")?.content;
         bindings.push_str("import Foundation\nimport ExactAppModules\n");
