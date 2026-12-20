@@ -57,13 +57,11 @@ pub fn documents(
             continue;
         };
         if let Some((header, _)) = src.split_once(',') {
-            if matches!(
-                header.to_ascii_lowercase().as_str(),
-                "data:text/html"
-                    | "data:text/html;charset=utf-8"
-                    | "data:text/html;base64"
-                    | "data:text/html;charset=utf-8;base64"
-            ) {
+            if header.eq_ignore_ascii_case("data:text/html")
+                || header.eq_ignore_ascii_case("data:text/html;charset=utf-8")
+                || header.eq_ignore_ascii_case("data:text/html;base64")
+                || header.eq_ignore_ascii_case("data:text/html;charset=utf-8;base64")
+            {
                 continue;
             }
         }
@@ -186,17 +184,13 @@ fn bundled_source(plan: &Plan, node: exact_plan::NodesRow) -> Result<&str, Strin
     let page = frame(plan, node, true, |reason| {
         format!("Bundled iframe {reason}.")
     })?;
-    let tokens = page
-        .sandbox
-        .unwrap_or_default()
-        .split_ascii_whitespace()
-        .collect::<Vec<_>>();
-    if !page.messages
-        || page.closes
-        || tokens.len() != 2
-        || !tokens.contains(&"allow-scripts")
-        || !tokens.contains(&"allow-same-origin")
-    {
+    let mut tokens = page.sandbox.unwrap_or_default().split_ascii_whitespace();
+    let ok_sandbox = matches!(
+        (tokens.next(), tokens.next(), tokens.next()),
+        (Some("allow-scripts"), Some("allow-same-origin"), None)
+            | (Some("allow-same-origin"), Some("allow-scripts"), None)
+    );
+    if !page.messages || page.closes || !ok_sandbox {
         return Err(r#"A bundled page needs sandbox="allow-scripts allow-same-origin", a message handler and no close handler."#.into());
     }
     page.src
