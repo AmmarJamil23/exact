@@ -534,6 +534,21 @@ On Apple, `media.microphone` needs a nonblank purpose in
 `apple.permissions.NSMicrophoneUsageDescription`, and `photos.library`
 needs one in `apple.permissions.NSPhotoLibraryUsageDescription`.
 
+For these local iOS providers, use the bare grant in both `module.contract`
+and `app.json`. Put the purpose text in `apple.permissions`.
+
+| Grant | Purpose key |
+|---|---|
+| `device.photos-add` | `NSPhotoLibraryAddUsageDescription` |
+| `device.health-read` | `NSHealthShareUsageDescription` |
+| `device.health-write` | `NSHealthUpdateUsageDescription` |
+
+Use `device.photos-add` alone to save photos without requesting library
+read access. For HealthKit, the builder writes the selected descriptions
+to `Info.plist`. The app also needs the
+[HealthKit entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.healthkit),
+which the builder does not generate.
+
 Changing a selected purpose requires a new native release.
 
 Run `exact check ios` to see which keys in `apple.permissions` the selected
