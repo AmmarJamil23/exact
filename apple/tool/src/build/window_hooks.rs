@@ -1160,8 +1160,11 @@ pub(crate) fn select_menus(
                 else "return nil\n";
         }
         out.push_str("}\n");
-    } else if chrome {
-        out.push_str("@MainActor @inline(__always) func barMenu(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) -> UIMenu? { nil }\n");
+    } else {
+        if chrome {
+            out.push_str("@MainActor @inline(__always) func barMenu(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) -> UIMenu? { nil }\n");
+        }
+        out.push_str("@inline(__always) func bindButtonMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n");
     }
     if menus && contexts {
         sources.push(crate::root().join("apple/swift/LinkMenu.swift"));

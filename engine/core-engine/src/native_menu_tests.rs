@@ -322,3 +322,70 @@ fn button_invocations_open_and_dismiss_an_ordinary_uikit_popover() {
         assert_eq!(row.command, exact_scene::native_command(command).unwrap());
     }
 }
+
+#[test]
+fn page_button_opens_the_menu_beside_it_and_routes_the_choice() {
+    use crate::failure_tests::{Host, Op};
+    let source = r#"component App:
+  state picked = "First"
+  action pick(value: string):
+    picked = value
+  view:
+    main:
+      row:
+        button popovertarget="picker" testId="open":
+          text "Choose"
+        column id="picker" popover="auto" role="menu" testId="menu":
+          for a in ["First", "Second"] key=a:
+            button press=pick(a) popovertarget="picker" popovertargetaction="hide" role="menuitemradio" aria-checked=(a == picked) testId=a:
+              text a
+      text picked testId="picked"
+"#;
+    for invalid in [
+        source.replace("        column id=", "      row:\n        column id="),
+        source.replace("action=\"hide\"", "action=\"show\""),
+    ] {
+        let plan = contract::compile(&invalid).unwrap();
+        let mut h = Host::new(&plan);
+        h.apply(&Op::Open("/"));
+        assert!(
+            h.apply(&Op::Present).contains("UIKit requires"),
+            "{invalid}"
+        );
+    }
+    let plan = contract::compile(source).unwrap();
+    let mut h = Host::new(&plan);
+    let opened = h.apply(&Op::Open("/"));
+    let taken = h.apply(&Op::Present);
+    assert!(taken.starts_with("taken"), "{opened}, {taken}");
+    let (open, menu, second) = (h.node("open"), h.node("menu"), h.node("Second"));
+    assert_eq!(
+        h.scene
+            .row::<exact_scene::Invocation>(open)
+            .unwrap()
+            .0
+            .target,
+        menu
+    );
+    assert_eq!(
+        h.scene
+            .row::<exact_scene::DialogPart>(second)
+            .unwrap()
+            .0
+            .owner,
+        menu
+    );
+    for checked in [false, true] {
+        let state = h
+            .scene
+            .row::<exact_scene::Authored>(second)
+            .unwrap()
+            .0
+            .state;
+        assert_eq!(state & exact_scene::state::CHECKED != 0, checked);
+        if !checked {
+            h.apply(&Op::Press("Second"));
+            assert!(h.apply(&Op::Present).starts_with("taken"));
+        }
+    }
+}

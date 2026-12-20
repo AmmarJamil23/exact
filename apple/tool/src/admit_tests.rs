@@ -1192,3 +1192,46 @@ component App:
         }
     }
 }
+
+#[test]
+fn page_button_opens_the_menu_beside_it() {
+    let source = r#"component App:
+  state picked = "First"
+  action pick(value: string):
+    picked = value
+  view:
+    main:
+      row:
+        button popovertarget="picker" aria-haspopup="menu" testId="choose":
+          text "Choose"
+        column id="picker" popover="auto" role="menu":
+          for a in ["First", "Second"] key=a:
+            button press=pick(a) popovertarget="picker" popovertargetaction="hide" role="menuitemradio" aria-checked=(a == picked) testId=a:
+              text a
+      text picked
+"#;
+    let (dir, plan) = compile_ios_plan(source);
+    admit_ios_plan(&plan, dir.path(), false).unwrap();
+    for (from, to) in [
+        ("press=pick(a) ", ""),
+        ("action=\"hide\"", "action=\"show\""),
+        ("aria-checked=(a == picked) ", ""),
+        ("popover=\"auto\"", "popover=\"manual\""),
+        (
+            "button popovertarget=",
+            "button press=pick(\"x\") popovertarget=",
+        ),
+        ("text a", "text a\n              text a"),
+        (
+            "      text picked",
+            "      column id=\"picker\" popover=\"auto\" role=\"menu\":\n        text \"x\"",
+        ),
+        ("        column id=", "      row:\n        column id="),
+    ] {
+        let (dir, plan) = compile_ios_plan(&source.replace(from, to));
+        assert!(
+            admit_ios_plan(&plan, dir.path(), false).is_err(),
+            "{from} -> {to}"
+        );
+    }
+}

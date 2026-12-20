@@ -28,6 +28,10 @@ fn route(reader: &ReaderProjection, node: u32) -> Option<u32> {
     }
 }
 
+fn parent(reader: &ReaderProjection, node: u32) -> Option<exact_core::SlotId> {
+    reader.get(reader.resolve(node)?)?.layout?.parent
+}
+
 pub(super) fn context_id(props: &Properties) -> Option<Text> {
     let columns = props.carried()?;
     let Value::Str(name) = columns.get(PropId::ContextPopover as u16)? else {
@@ -176,6 +180,27 @@ impl Dialogs {
                 }) && item_at(item.route)?.children.contains(&node)
                 {
                     if result.openers.insert(item.node, node).is_some() {
+                        return Err(POPOVER_ERR.into());
+                    }
+                    found = true;
+                }
+            }
+            // A page button beside the menu opens it as its own menu.
+            let beside = parent(reader, node);
+            for (&id, (p, pressed)) in &self.parts {
+                if !pressed
+                    && points_to(p, name)
+                    && p.carried()
+                        .is_some_and(|c| c.get(PropId::Popovertargetaction as u16).is_none())
+                    && beside.is_some()
+                    && parent(reader, id) == beside
+                    && item_at(id)?.node.kind == Kind::Button as u32
+                {
+                    if result
+                        .openers
+                        .insert(id, node)
+                        .is_some_and(|menu| menu != node)
+                    {
                         return Err(POPOVER_ERR.into());
                     }
                     found = true;

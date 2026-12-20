@@ -72,6 +72,38 @@ func barMenuElements(_ host: SessionView?, _ id: UInt32, _ item: UIBarButtonItem
   }
 }
 
+// A page button opens the menu beside it as its own pull-down. Read the button's
+// current node when UIKit opens it, so a recycled view never shows an old menu.
+@MainActor
+func bindButtonMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {
+  guard let button = view as? UIButton else { return }
+  guard let node, menuTarget(host.snapshot, node.node) != nil else {
+    if button.showsMenuAsPrimaryAction {
+      (button.menu, button.showsMenuAsPrimaryAction) = (nil, false)
+    }
+    return
+  }
+  if button.showsMenuAsPrimaryAction { return }
+  let deferred = UIDeferredMenuElement.uncached { [weak host, weak button] complete in
+    guard let host, let button, let id = UInt32(exactly: button.tag), host.views[id] === button,
+      let snapshot = host.snapshot,
+      let parent = snapshot.node(id), let target = menuTarget(snapshot, id),
+      let menu = snapshot.node(target)
+    else { return complete([]) }
+    let session = snapshot.header.session
+    complete(
+      menuElements(host, snapshot, menu, allowsGroup: false) { [weak host, weak button] live in
+        guard let host, let button, button.isEnabled, host.views[id] === button else {
+          return false
+        }
+        return live.header.session == session
+          && live.acceptsTarget(id, generation: parent.generation)
+          && menuTarget(live, id) == target
+      })
+  }
+  (button.menu, button.showsMenuAsPrimaryAction) = (UIMenu(children: [deferred]), true)
+}
+
 @MainActor
 func menuElements(
   _ host: SessionView, _ snapshot: Snapshot, _ menu: ExactSceneNode,
