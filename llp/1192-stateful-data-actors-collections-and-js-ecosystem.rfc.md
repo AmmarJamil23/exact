@@ -96,6 +96,7 @@ Fix the shared actor contract in **`data/actor-api/`** (W3) and add a separate g
    - For standalone TypeScript, skip parsed type annotations before checking runtime expressions. An array type such as `unknown[]` performs no lookup. A `number` annotation cannot prove a key is numeric at runtime.
    - Admit numeric member keys in both origins when the emitted JavaScript proves the key is a number (LLP 1192.000).
    - Refuse `import.meta` before web or native publication. App logic has no module URL. Pass the URL as an argument or use an explicit configured URL.
+   - Refuse `Function` even when a validator only reads its prototype. For an own-property check, point to `Object.hasOwn(object, key)`.
    - Enforce a **total classification table** aligned with `LLP 1172.005 E14` (`crypto.getRandomValues`/`randomUUID` and declared host grants work in both app and dependency code under host read-marking, `data/src/crypto.rs:156,183`):
 
 | Origin | Position | Recognized guarded probe (`typeof x`, `"k" in globalThis`, false platform branch) | Granted `E14` deterministic global (`crypto.getRandomValues`/`randomUUID`/`subtle.digest(...)`, granted clock/timers) | Ungranted nondeterminism (`Date.now` without grant, `Math.random`, `setInterval`) or foreign host global (`window`, `document`, `process`) | Residual / dynamic (`globalThis[expr]`, indirect `eval`, builtin import, unknown syntax) |

@@ -42,6 +42,20 @@ fn only_cooked_fetch_grant_lines_reach_the_app_check() {
 }
 
 #[test]
+fn function_prototype_refusal_points_to_an_own_property_check() {
+    let source = "const hasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);";
+    for origin in [ModuleOrigin::AppAuthored, ModuleOrigin::NodeModules] {
+        let report = admit_source(source, origin, Default::default());
+        assert_eq!(report.findings.len(), 1);
+        let finding = &report.findings[0];
+        assert_eq!(&source[finding.byte_start..finding.byte_end], "Function");
+        assert!(finding.reason.contains("Object.hasOwn"), "{finding:?}");
+        let fixed = "const hasOwn = Object.hasOwn;";
+        assert!(admit_source(fixed, origin, Default::default()).passed());
+    }
+}
+
+#[test]
 fn seeded_sqlite_open_is_refused_only_as_a_grant() {
     let parse = |text: &str| entry_source("app.ts".as_ref(), text, Default::default());
     let control = r#"

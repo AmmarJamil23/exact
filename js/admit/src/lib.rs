@@ -487,62 +487,39 @@ fn inspect(
             }
         }
 
-        // Dynamic code identifiers — ALWAYS build-refused across all origins!
-        if matches!(&tok.kind, TokKind::Ident(id) if id == "eval") {
-            report.findings.push(Finding {
-                symbol: "eval".into(),
-                line: tok.line,
-                byte_start: tok.start,
-                byte_end: tok.end,
-                in_function: in_fn,
-                shorthand_key: false,
-                disposition: Disposition::Refused,
-                reason: "eval is build-refused across all origins",
-            });
-            i += 1;
-            continue;
-        }
-        if matches!(&tok.kind, TokKind::Ident(id) if id == "new")
-            && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::Ident(f)) if f == "Function")
-        {
-            report.findings.push(Finding {
-                symbol: "new Function".into(),
-                line: tok.line,
-                byte_start: tok.start,
-                byte_end: tokens[i + 1].end,
-                in_function: in_fn,
-                shorthand_key: false,
-                disposition: Disposition::Refused,
-                reason: "dynamic Function constructor is build-refused",
-            });
-            i += 2;
-            continue;
-        }
-        if matches!(&tok.kind, TokKind::Ident(id) if id == "Function") {
-            report.findings.push(Finding {
-                symbol: "Function".into(),
-                line: tok.line,
-                byte_start: tok.start,
-                byte_end: tok.end,
-                in_function: in_fn,
-                shorthand_key: false,
-                disposition: Disposition::Refused,
-                reason: "dynamic Function invocation is build-refused",
-            });
-            i += 1;
-            continue;
-        }
-        let import_refusal = if import_meta_at(&tokens, i) {
-            let reason = "App logic has no module URL. Pass the URL as an argument or use an explicit configured URL.";
-            Some(("import.meta", i + 2, reason))
-        } else if matches!(&tok.kind, TokKind::Ident(id) if id == "import")
-            && matches!(tokens.get(i + 1).map(|t| &t.kind), Some(TokKind::LParen))
-        {
-            Some(("import(...)", i + 1, "dynamic import() is build-refused"))
-        } else {
-            None
+        let next = tokens.get(i + 1).map(|t| &t.kind);
+        let refusal = match &tok.kind {
+            TokKind::Ident(id) if id == "eval" => {
+                Some(("eval", i, "eval is build-refused across all origins"))
+            }
+            TokKind::Ident(id)
+                if id == "new" && matches!(next, Some(TokKind::Ident(f)) if f == "Function") =>
+            {
+                Some((
+                    "new Function",
+                    i + 1,
+                    "dynamic Function constructor is build-refused",
+                ))
+            }
+            TokKind::Ident(id) if id == "Function" => {
+                let reason = if matches!(static_member_after(&tokens, i), Some((name, _, _)) if name == "prototype")
+                {
+                    "Function.prototype is build-refused. For own-property checks use Object.hasOwn(object, key)."
+                } else {
+                    "Function is build-refused. Use an ordinary function instead of generating code."
+                };
+                Some(("Function", i, reason))
+            }
+            TokKind::Ident(id) if id == "import" && import_meta_at(&tokens, i) => {
+                let reason = "App logic has no module URL. Pass the URL as an argument or use an explicit configured URL.";
+                Some(("import.meta", i + 2, reason))
+            }
+            TokKind::Ident(id) if id == "import" && next == Some(&TokKind::LParen) => {
+                Some(("import(...)", i + 1, "dynamic import() is build-refused"))
+            }
+            _ => None,
         };
-        if let Some((symbol, last, reason)) = import_refusal {
+        if let Some((symbol, last, reason)) = refusal {
             report.findings.push(Finding {
                 symbol: symbol.into(),
                 line: tok.line,
