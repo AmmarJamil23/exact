@@ -133,6 +133,8 @@ impl CrashMarkerSlot {
     }
 }
 
+pub(crate) type PlanCheck = dyn Fn(&Path, &BundleManifest) -> Result<bool> + Send + Sync;
+
 /// Session-owned OTA delivery and boot-health lifecycle controller (zero process-global state).
 pub struct HostSession {
     store: Delivery,
@@ -144,6 +146,7 @@ pub struct HostSession {
     first_pixel_ms: Option<u64>,
     healthy: bool,
     live_attempt: Option<BootId>,
+    plan_check: Option<Box<PlanCheck>>,
 }
 
 fn require_clock(now_secs: Option<u64>) -> Result<u64> {
@@ -225,6 +228,7 @@ impl HostSession {
             first_pixel_ms: None,
             healthy: false,
             live_attempt: None,
+            plan_check: None,
         })
     }
 
@@ -592,6 +596,26 @@ impl HostSession {
         Ok((std::mem::replace(mounted, replacement), pin))
     }
 
+    /// Check a verified plan against the installed session before selection.
+    /// A definite refusal quarantines this release. A read error leaves it retryable.
+    pub fn check_plan_before_activation(
+        &mut self,
+        name: &'static str,
+        accepts: impl Fn(&[u8]) -> bool + Send + Sync + 'static,
+    ) {
+        self.plan_check = Some(Box::new(move |root, manifest| {
+            let blob = *manifest
+                .assets
+                .get(name)
+                .ok_or_else(|| Error::MissingAsset(name.into()))?;
+            let dir = crate::directory::Directory::open(root)?
+                .child("blobs")?
+                .ok_or(Error::MissingBlobs)?;
+            let bytes = crate::assets::read_receipt(&dir, &encode_hex(blob.sha256), blob)?;
+            Ok(accepts(&bytes))
+        }));
+    }
+
     /// Phase 3 of streaming staging: promotes the fully staged release for the next launch.
     /// The store samples `now_secs` after it has verified the candidate and its recovery, and
     /// re-verifies the signed metadata at that instant; a missing or zero clock refuses.
@@ -600,9 +624,13 @@ impl HostSession {
         id: ReleaseId,
         now_secs: impl FnOnce() -> Option<u64>,
     ) -> Result<()> {
-        self.store.activate_at(id, self.schema_version, || {
-            now_secs().filter(|&secs| secs > 0)
-        })
+        self.store.activate_checked(
+            id,
+            self.schema_version,
+            None,
+            self.plan_check.as_deref(),
+            || now_secs().filter(|&secs| secs > 0),
+        )
     }
 
     /// Verifies, stages missing blobs, and activates a signed update for the next launch.

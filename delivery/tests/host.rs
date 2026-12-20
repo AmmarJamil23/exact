@@ -482,6 +482,55 @@ mod host_session {
     }
 
     #[test]
+    fn refused_plan_never_replaces_the_running_release() {
+        let fixture = Fixture::new();
+        let mut session = launch(&fixture);
+        session.check_plan_before_activation("main.plan", |bytes| bytes == b"linked");
+        let good = stage(&mut session, &fixture, 1, b"linked");
+        session.activate(good, || Some(NOW)).unwrap();
+        drop(session);
+
+        let mut session = launch(&fixture);
+        session.check_plan_before_activation("main.plan", |bytes| bytes == b"linked");
+        let bad = stage(&mut session, &fixture, 2, b"unlinked");
+        assert!(matches!(
+            session.activate(bad, || None),
+            Err(Error::Trust(_))
+        ));
+        assert!(fixture.open().quarantined().unwrap().is_empty());
+        for _ in 0..2 {
+            assert!(matches!(
+                session.activate(bad, || Some(NOW)),
+                Err(Error::Quarantined)
+            ));
+        }
+        let refused = fixture.open().quarantined().unwrap();
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].release, bad);
+        session.mark_first_pixel(1).unwrap();
+        session.mark_healthy(30_001).unwrap();
+        drop(session);
+        assert_eq!(asset(&launch(&fixture)), b"linked");
+    }
+
+    #[test]
+    fn a_superseded_plan_cannot_quarantine_its_replacement() {
+        let fixture = std::sync::Arc::new(Fixture::new());
+        let mut session = launch(&fixture);
+        let stale = stage(&mut session, &fixture, 1, b"stale");
+        let writer = fixture.clone();
+        session.check_plan_before_activation("main.plan", move |_| {
+            stage(&mut launch(&writer), &writer, 2, b"new");
+            false
+        });
+        assert!(matches!(
+            session.activate(stale, || Some(NOW)),
+            Err(Error::StaleRelease)
+        ));
+        assert!(fixture.open().quarantined().unwrap().is_empty());
+    }
+
+    #[test]
     fn session_refusal_recovers_before_first_pixel_and_quarantines_the_revision() {
         let fixture = Fixture::new();
         let mut session = launch(&fixture);

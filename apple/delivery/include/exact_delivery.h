@@ -24,6 +24,7 @@ bool exact_delivery_suspend(void *);
 bool exact_delivery_resume(void *);
 bool exact_delivery_abandon(void *);
 bool exact_delivery_reject_launch(void *);
+void exact_delivery_set_view_check(void *, bool (*)(const uint8_t *, size_t));
 uint64_t exact_delivery_launch_sequence(const void *);
 bool exact_delivery_is_staged(const void *);
 bool exact_delivery_has_boot_attempt(const void *);

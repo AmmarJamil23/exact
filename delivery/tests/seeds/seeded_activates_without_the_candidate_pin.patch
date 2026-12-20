@@ -1,6 +1,6 @@
 --- a/delivery/src/store.rs
 +++ b/delivery/src/store.rs
-@@ -570,7 +570,6 @@
+@@ -571,7 +571,6 @@
              }
          };
          let directory = self.release_directory(id.manifest_sha256)?;

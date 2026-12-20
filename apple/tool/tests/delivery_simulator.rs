@@ -4,8 +4,8 @@
 //! tree, the boot record, the origin's requests and the app's log.
 //!
 //! Sequence 2 replaces the embedded release and survives a forged signature and a
-//! signed rollback. When sequence 3 fails to decode, that same launch must show
-//! sequence 2 and refuse another offer of sequence 3 without fetching its bytes.
+//! signed rollback. When sequence 3 fails to decode, the store must keep sequence 2
+//! selected and refuse another offer of sequence 3 without fetching its bytes.
 //! The bundle and link map checks keep delivery out of plain Hello.
 #[allow(dead_code)]
 #[path = "account_origin/link.rs"]
@@ -602,7 +602,7 @@ fn seeded_simulator_journeys_are_refused() {
             "dead-origin",
             "the embedded release checks for an update after first pixel",
         ),
-        ("valid-plan", "the first launch recovers sequence 2"),
+        ("valid-plan", "sequence 3 must never become active"),
     ] {
         let out = Command::new(std::env::current_exe().unwrap())
             .args([
@@ -841,23 +841,27 @@ fn simulator_hello_stages_refuses_and_rolls_back_signed_releases() {
     assert_eq!(sequence(&journey.record()["a"]), Some(2));
     journey.stop(&third);
 
-    eprintln!("5. sequence 3 is staged and activated");
+    eprintln!("5. the session refuses sequence 3 before activation");
     origin.serve(v3.json());
     let fourth = journey.launch();
     assert_eq!(fourth.texts(), ["Hello sequence 2"], "{}", fourth.tree);
-    journey.until("sequence 3 activated", 30, |r| sequence(&r["a"]) == Some(3));
-    let activated = journey.written_ms(origin.checked_at());
-    eprintln!("reading: sequence 3 fetched, staged and activated in {activated} ms");
+    let record = journey.until("sequence 3 decision", 30, |r| {
+        r["q"] == 1 || sequence(&r["a"]) == Some(3)
+    });
+    assert_eq!(
+        sequence(&record["a"]),
+        Some(2),
+        "sequence 3 must never become active"
+    );
     journey.stop(&fourth);
 
-    eprintln!("6. the first launch recovers sequence 2 and refuses sequence 3 on its next check");
-    // Sequence 3 stays on offer, so the recovered launch's check offers it again.
+    eprintln!("6. the next launch keeps sequence 2 and refuses the same offer");
     origin.serve(v3.json());
     let recovered = journey.launch();
     assert_eq!(
         recovered.texts(),
         ["Hello sequence 2"],
-        "the first launch recovers sequence 2, refusal {:?}, tree {}",
+        "the next launch keeps sequence 2, refusal {:?}, tree {}",
         recovered.refusal(),
         recovered.tree
     );

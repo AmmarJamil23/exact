@@ -526,7 +526,7 @@ impl Delivery {
         expected: Selection,
         now: impl FnOnce() -> Option<u64>,
     ) -> Result<()> {
-        self.activate_checked(id, schema_version, Some(expected), now)
+        self.activate_checked(id, schema_version, Some(expected), None, now)
     }
 
     /// Samples Unix time after verifying the candidate and its recovery.
@@ -536,14 +536,15 @@ impl Delivery {
         schema_version: u32,
         now: impl FnOnce() -> Option<u64>,
     ) -> Result<()> {
-        self.activate_checked(id, schema_version, None, now)
+        self.activate_checked(id, schema_version, None, None, now)
     }
 
-    fn activate_checked(
+    pub(crate) fn activate_checked(
         &mut self,
         id: ReleaseId,
         schema_version: u32,
         expected: Option<Selection>,
+        check: Option<&crate::host::PlanCheck>,
         now: impl FnOnce() -> Option<u64>,
     ) -> Result<()> {
         let count = self.quarantine_count()?;
@@ -586,6 +587,11 @@ impl Delivery {
         } else {
             self.check_migration(&before, manifest.schema, schema_version)?
         };
+        // Run the installed constructor outside the transaction, with the candidate pinned.
+        let refused = match check {
+            Some(check) if !repair => !check(&self.root, &manifest)?,
+            _ => false,
+        };
         let (_lock, mut boot, _) = self.lock_boot(Some(schema_version))?;
         if boot.quarantine != count || !boot.same_recovery(&before) {
             return Err(Error::StaleRelease);
@@ -625,6 +631,16 @@ impl Delivery {
             return Err(Error::StaleTrust);
         }
         boot.installed_stage = stage.epoch;
+        if refused {
+            boot.quarantine = count.checked_add(1).ok_or(Error::LaunchRecord)?;
+            let entry = QuarantinedRelease {
+                release: id,
+                reason: "session-creation".into(),
+            };
+            record::write(&self.quarantine_path(boot.quarantine), &entry)?;
+            self.write_boot(&boot)?;
+            return Err(Error::Quarantined);
+        }
         if repair {
             return self.write_boot(&boot);
         }

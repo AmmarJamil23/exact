@@ -388,6 +388,25 @@ pub unsafe extern "C" fn exact_delivery_reject_launch(raw: *mut c_void) -> bool 
 }
 
 /// # Safety
+/// `raw` is live and exclusive or null. The check must outlive the host and
+/// may neither retain the borrowed plan nor reenter the host.
+#[no_mangle]
+pub unsafe extern "C" fn exact_delivery_set_view_check(
+    raw: *mut c_void,
+    accepts: unsafe extern "C" fn(*const u8, usize) -> bool,
+) {
+    if let Some(session) = raw
+        .cast::<AppleDeliveryHost>()
+        .as_mut()
+        .and_then(AppleDeliveryHost::session_mut)
+    {
+        session.check_plan_before_activation("hello.plan", move |bytes| {
+            accepts(bytes.as_ptr(), bytes.len())
+        });
+    }
+}
+
+/// # Safety
 /// `raw` is live and exclusive (or null).
 #[no_mangle]
 pub unsafe extern "C" fn exact_delivery_abandon(raw: *mut c_void) -> bool {

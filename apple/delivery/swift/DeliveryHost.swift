@@ -3,6 +3,7 @@ import Foundation
 
 // Products with a synchronous session constructor supply the concrete hook in Links.swift.
 @inline(__always) private func deliverySessionRefusal<T>(_ plan: T) -> String? { nil }
+@inline(__always) private func checkDeliveryViews<T>(_ host: T) {}
 
 /// Coordinates cancellation from `DeliveryHost.close()` into any active `BoundedDeliveryFetcher`.
 private final class DeliveryCancelGate: @unchecked Sendable {
@@ -326,6 +327,7 @@ public final class DeliveryHost: @unchecked Sendable {
     }
     self.origin = origin
     (raw, marker) = try Self.opened(h)
+    if let raw { checkDeliveryViews(raw) }
   }
 
   /// Checks a freshly opened handle and retains its crash marker; closes it on refusal.
