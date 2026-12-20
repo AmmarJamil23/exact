@@ -326,7 +326,7 @@ export function watchedDigest(paths, outputs, options) {
 
 // Reuse the resolved output roots within this scan. A later validation
 // (including the scans on both sides of Cargo) resolves them again.
-function digestWatches(paths, roots, { inventory = false, since = Infinity, snapshots, hashes } = {}) {
+function digestWatches(paths, roots, { inventory = false, since = Infinity, snapshots, hashes, parents } = {}) {
   const hash = createHash('sha256');
   const ancestors = new Set();
   let stable = true;
@@ -337,7 +337,10 @@ function digestWatches(paths, roots, { inventory = false, since = Infinity, snap
     try {
       info = lstatSync(path);
       if (top || info.isSymbolicLink()) {
-        const via = watchLinkTrace(path);
+        // lstat already tells us whether the last component is a link.
+        const parent = parents && !info.isSymbolicLink() ? dirname(path) : null;
+        if (parent && !parents.has(parent)) parents.set(parent, watchLinkTrace(parent));
+        const via = parent ? parents.get(parent) : watchLinkTrace(path);
         if (via) { entry.via = via; row(path, 'links', via); }
       }
       if (info.isSymbolicLink()) {
@@ -457,8 +460,9 @@ export function inputDigest(path, hashes, info = statSync(path, { bigint: !!hash
 }
 
 export function pendingSourceInputs(record, hashes) {
-  const roots = outputRoots(record.outputs);
-  const changed = record.inputs.filter(({path, sha256}) => digestWatches([path], roots, { hashes }) !== sha256).map(({path}) => path);
+  // Resolve links again on every launch, even when the file digests survive.
+  const roots = outputRoots(record.outputs), parents = hashes && new Map();
+  const changed = record.inputs.filter(({path, sha256}) => digestWatches([path], roots, { hashes, parents }) !== sha256).map(({path}) => path);
   const inventory = record.inventory;
   if (watchedDigest(inventory.paths, inventory.outputs, {inventory:true}) !== inventory.sha256) changed.push('app source inventory');
   return changed;
