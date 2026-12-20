@@ -3,7 +3,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, delimiter, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { refuse } from './deploy-signing.mjs';
 import {
@@ -12,7 +12,7 @@ import {
   lstatOrNull, normalizeRelPath, packageLocalSpecs, readBunInstallConfig, realpathOrNull,
   selectedLockPackages, unixPath, unrelocatableContractDependency, validateInstallRootDependencies,
 } from './deploy-packages.mjs';
-import { checkoutOf, dependencyTables, parseManifest } from './paths.mjs';
+import { checkoutGit, checkoutGitEnv, checkoutOf, dependencyTables, parseManifest } from './paths.mjs';
 import { assertOwnTarget, cargoReproducibilityFlags, readManifest, shaderWatchRoots } from './app.mjs';
 import { BESIDE_APP_MARKER, gpuModules, packageGpuDir, packageGpuRoot } from './app-shells.mjs';
 import { gpuShellsDir, shellsDir } from './cargo-check.mjs';
@@ -172,8 +172,8 @@ export function sourcePaths(repo, app, exactRoot, commit) {
   return { pathspec, excluded, agentState, tracked, head, untrackedPathspec: [...pathspec, ...excludeRoots(agentState)] };
 }
 
-function gitResult(repo, args, what, options = {}) {
-  const result = spawnSync('git', args, { cwd: repo, maxBuffer: SOURCE_MAX_BUFFER, ...options });
+function gitResult(repo, args, what, { env: extraEnv, ...options } = {}) {
+  const result = checkoutGit(repo, args, { encoding: null, maxBuffer: SOURCE_MAX_BUFFER, extraEnv, ...options });
   if (result.status !== 0) refuse(`${repo}: ${what}: ${String(result.stderr ?? result.error?.message ?? '').trim()}`);
   return result;
 }
@@ -483,7 +483,7 @@ function contractPackageRoots(app, exactRoot, compiler, excludedFor = () => () =
     if (!existsSync(target)) return;
     const canon = canonicalPath(target);
     if (!statSync(canon).isDirectory()) return;
-    const probed = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: canon, encoding: 'utf8' });
+    const probed = checkoutGit(canon, ['rev-parse', '--show-toplevel']);
     if (probed.status !== 0 || !probed.stdout.trim()) return;
     const repo = canonicalPath(probed.stdout.trim());
     if (!owned.has(repo)) repos.add(repo);
@@ -631,11 +631,8 @@ function captureRepository(source, sources, captureRoot, stagedRoot, common, pat
   mkdirSync(objects);
   const originalObjects = canonicalPath(resolve(source.repo,
     gitText(source.repo, ['rev-parse', '--git-path', 'objects'], 'could not locate Git objects').trim()));
-  const env = { ...process.env };
-  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY']) delete env[name];
-  env.GIT_INDEX_FILE = resolve(scratch, 'index');
-  env.GIT_OBJECT_DIRECTORY = objects;
-  env.GIT_ALTERNATE_OBJECT_DIRECTORIES = [originalObjects, process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES].filter(Boolean).join(delimiter);
+  const env = { GIT_INDEX_FILE: resolve(scratch, 'index'), GIT_OBJECT_DIRECTORY: objects,
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: originalObjects };
   try {
     const { pathspec, excluded, untrackedPathspec, tracked, head } = paths;
     const isOutput = (path) => hasPathAncestor(excluded, path);
@@ -752,7 +749,7 @@ export function snapshotOf(app, opts, exactRoot) {
     if (!repo) {
       if (!existsSync(canon)) return () => false;
       const probe = statSync(canon).isDirectory() ? canon : dirname(canon);
-      const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: probe, encoding: 'utf8' });
+      const top = checkoutGit(probe, ['rev-parse', '--show-toplevel']);
       if (top.status !== 0 || !top.stdout.trim()) return () => false;
       repo = canonicalPath(top.stdout.trim());
     }
@@ -980,11 +977,9 @@ function savePriorMtimes(captureRoot, scopes) {
 /** Keep Git discovery and compiler paths inside the private snapshot boundary;
  * shipping bakes ignore a proof profile inherited from the caller's shell. */
 export function sealedSourceEnv(sourceRoot, extra = {}) {
-  const env = { ...process.env, ...extra, EXACT_GAME_PROOF_PROFILE: 'release', EXACT_SOURCE_ROOT: sourceRoot };
+  const env = checkoutGitEnv({ ...process.env, ...extra, EXACT_GAME_PROOF_PROFILE: 'release', EXACT_SOURCE_ROOT: sourceRoot });
   // A selected variant names the live app's directory; the captured process resolves the captured one.
   delete env.EXACT_VARIANT_APP;
-  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE',
-    'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) delete env[name];
   env.GIT_CEILING_DIRECTORIES = sourceRoot;
   env.GIT_DISCOVERY_ACROSS_FILESYSTEM = '0';
   return env;

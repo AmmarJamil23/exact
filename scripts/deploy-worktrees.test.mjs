@@ -156,7 +156,11 @@ test('deploy captures app.contract.d.ts when the index or HEAD tracks it', () =>
   const original = 'export type Id = string;\n';
   write(types, original);
   git(root, 'add', '--force', 'app/app.contract.d.ts');
-  expect(capture).toThrow('A  app/app.contract.d.ts');
+  const key = 'GIT_INDEX_FILE', previous = process.env[key];
+  try {
+    process.env[key] = join(root, '.git/other-index');
+    expect(capture).toThrow('A  app/app.contract.d.ts');
+  } finally { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; }
   commit(root);
   const snapshot = capture();
   try {
