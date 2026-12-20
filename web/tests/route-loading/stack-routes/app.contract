@@ -15,10 +15,10 @@ source read(id: string) -> Item:
   url "https://routes.example/items/{id}"
 
 component Stack:
-  state details = true
+  state mode = "full"
   state offline = false
   action toggle:
-    details = !details
+    mode = mode == "full" ? "compact" : "full"
   derive identity = top(nav).name == "item" ? top(nav).params.id : ""
   resource item = read(identity) when identity != "" as shape Item else empty()
   action open(url: string):
@@ -51,11 +51,11 @@ component Stack:
             text "No cold entry of home fetches it" testId="item-first-5"
             button press=back testId="back":
               text "Back"
-        if details && "item" == e.name && !offline:
+        if mode == "full" && "item" == e.name && !offline:
           column testId="item-second-view":
             text "Second stack item view" testId="item-second"
             text `Second stack view of ${e.params.id}` testId="item-second-id"
             text "It is drawn by the second branch on the item route" testId="item-second-1"
             text "It moves with the first into the item module" testId="item-second-2"
-        if !offline && (e.name == "item" && !details):
+        if !offline && (e.name == "item" && "full" != mode):
           text "Details hidden" testId="summary"
