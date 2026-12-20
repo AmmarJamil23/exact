@@ -26,6 +26,7 @@ function update(host) {
   }
   const previous = frames.get(host);
   if (previous?.url === source.href && previous.sandbox === sandbox) {
+    previous.authored = host.getAttribute('src');
     previous.element.title = host.title;
     return;
   }

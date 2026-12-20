@@ -159,9 +159,10 @@ test('two sandboxed previews deliver readiness only from their current documents
               e.data !== 'exact-preview-connect' || !e.ports[0]) return;
           const port = e.ports[0];
           port.postMessage(${JSON.stringify(path)});
+          document.querySelector('button').onclick = () => port.postMessage('reply');
           addEventListener('pagehide', () => port.postMessage('retired'));
         });
-      </script>`, {headers:{'content-type':'text/html'}});
+      </script><button>Reply</button>`, {headers:{'content-type':'text/html'}});
     }});
     [preview, secondPreview, unlisted] = Array.from({length:3}, servePreview);
     const origin = preview.url.origin;
@@ -182,6 +183,7 @@ test('two sandboxed previews deliver readiness only from their current documents
     second = value
   action next:
     url = "${secondOrigin}/next"
+    secondUrl = "${secondOrigin}/./two"
   action leave:
     url = "${unlisted.url.origin}/wrong"
   view:
@@ -224,10 +226,13 @@ test('two sandboxed previews deliver readiness only from their current documents
       await state('first','[/one][/next]');
       expect(await page.getByTestId('loads').textContent()).toBe('2');
       expect(await page.getByTestId('second').textContent()).toBe('/two');
+      expect(await page.locator('exact-preview').last().getAttribute('src')).toBe(secondOrigin + '/./two');
+      await page.frameLocator('iframe[title="Second"]').getByRole('button').click();
+      await state('second','reply');
       await page.getByRole('button',{name:'Leave'}).click();
       await page.locator('exact-preview').first().locator('iframe').waitFor({state:'detached'});
       expect(await page.getByTestId('first').textContent()).toBe('[/one][/next]');
-      expect(await page.getByTestId('second').textContent()).toBe('/two');
+      expect(await page.getByTestId('second').textContent()).toBe('reply');
 
       await page.goto('about:blank');
       site = resolve(app, 'scalar');
