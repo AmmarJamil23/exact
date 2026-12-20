@@ -17,7 +17,8 @@ pub(crate) fn live_choice(plan: &Plan, b: &BindingsRow) -> bool {
                 crate::expr::constant(plan, b.expr, &Scope::default()).is_none()
             }
             Some(
-                StyleId::Filter
+                StyleId::Display
+                | StyleId::Filter
                 | StyleId::BackgroundColor
                 | StyleId::AnimationTimeline
                 | StyleId::AnimationRange
@@ -333,7 +334,13 @@ impl Site<'_> {
             if themed {
                 tokens.insert(style.name(), value.text().to_string());
             }
-            let css = if style == StyleId::TextColor {
+            let css = if style == StyleId::Display
+                && tag == "exact-preview"
+                && css.text == "display:block;"
+                && census.content_height_frames.contains(&node_site)
+            {
+                crate::preview::BLOCK.into()
+            } else if style == StyleId::TextColor {
                 demand.color(plan, ink, css.text, themed.then_some((b, value)))?
             } else {
                 css.text
