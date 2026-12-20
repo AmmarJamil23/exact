@@ -889,20 +889,28 @@ test('the render fetch boundary defers effective credentials before the cache or
   } finally { page?.dispose(); globalThis.fetch = saved; }
 });
 
-test('the Supabase recipe sees a sign-out or token rotation before the storage event', async () => {
+test('the Supabase recipe sees sign-out, rotation and Apple linking before the storage event', async () => {
   const { runInNewContext } = await import('node:vm');
   const { transformSync } = await import('rolldown/utils');
   const guide = await Bun.file(new URL('../../docs/contract-for-agents.md', import.meta.url)).text();
-  const source = guide.split('### Supabase session\n')[1].split('```ts\n')[1].split('\n```')[0]
-    .replace(/^import .*$/gm, '').replace(/^export /gm, '');
+  const source = guide.split('### Supabase session\n')[1].split('```ts\n').slice(1, 3)
+    .map(block => block.split('\n```')[0]).join('\n').replace(/^import .*$/gm, '').replace(/^export /gm, '');
   const code = transformSync('supabase.ts', source, { define: { 'import.meta.env': '{}' } }).code;
-  const { session, PROJECT } = runInNewContext(code + '\n({ session, PROJECT })');
+  const requests = [];
+  const fetch = async (_, init) => { requests.push(JSON.parse(init.body)); throw Error('sent'); };
+  const { session, signInWithApple, PROJECT } = runInNewContext(code + '\n({ session, signInWithApple, PROJECT })', { fetch });
   const kept = token => JSON.stringify({ project: PROJECT, access_token: token, expires_at: 3600, expires_in: 3600 });
   let local = kept('old'), shared = null;
   const store = { get: () => local, exclusive: (_, work) => { local = shared; return work(); } };
   expect(await session(store, 0)).toBeNull();
   shared = kept('rotated');
   expect((await session(store)).access_token).toBe('rotated');
+  shared = JSON.stringify({ ...JSON.parse(shared), user: { id: 'a', is_anonymous: false } });
+  const apple = switching => signInWithApple(store, 'apple', 'nonce', 0, 'a', switching);
+  await expect(apple()).rejects.toMatchObject({ code: 'already_linked' });
+  expect(requests).toHaveLength(0);
+  await expect(apple(true)).rejects.toThrow('sent');
+  expect(requests).toEqual([{ provider: 'apple', id_token: 'apple', nonce: 'nonce' }]);
 });
 
 test('the web-session recipe selects cookies or native storage at run time', async () => {

@@ -2847,18 +2847,15 @@ export const signOut = (store: Store, now: number) => exclusive(store, async () 
     headers: { apikey: KEY, Authorization: `Bearer ${s.access_token}` } }).catch(() => undefined);
 });
 
-/** Sign in with Apple's ID token, linked to `user`, the anonymous user the sheet
- * opened for. An Apple ID that already has an account throws `identity_already_exists`
- * and keeps the anonymous session: switching leaves its data behind, so it is the
- * app's choice (`true`). */
+// Link only while the user who opened the sheet is still anonymous.
 export const signInWithApple = (store: Store, idToken: string, nonce: string, now: number, user: string, switching = false) =>
   exclusive(store, async () => {
     let s = kept(store);
+    if (s?.user.id === user && due(s, now)) s = await refresh(store, s, now);
     if (s?.user.id !== user) throw new AuthError(401, 'signed_out', 'Signed out');
-    if (due(s, now)) s = await refresh(store, s, now);
-    if (s === null) throw new AuthError(401, 'signed_out', 'Signed out');
     const body = { provider: 'apple', id_token: idToken, nonce };
-    if (!s.user.is_anonymous || switching) return auth(store, now, 'token?grant_type=id_token', body);
+    if (switching) return auth(store, now, 'token?grant_type=id_token', body);
+    if (!s.user.is_anonymous) throw new AuthError(409, 'already_linked', 'Account already linked');
     return auth(store, now, 'token?grant_type=id_token', { ...body, link_identity: true }, s.access_token);
   });
 
@@ -2903,9 +2900,10 @@ export async function sha256(text: string) {
   ([sign-in recipe](recipes/sign-in.md)), whose token's audience is the
   Services ID, which the Apple provider then lists too; that server makes the
   exchange, with the anonymous session to link, and hands back the session.
-  An Apple ID with an account of its own throws `identity_already_exists`
-  (`failure(x).code`, from `AuthError`'s `reason`) and keeps the anonymous
-  user; switching (`signInWithApple(…, true)`) leaves that user's rows behind.
+  Check `failure(x).code`. If the user is no longer anonymous, the recipe
+  returns `already_linked`. If another account owns the Apple ID, Auth returns
+  `identity_already_exists` and keeps the anonymous session. Only pass `true`
+  for `switching` to leave that user's rows behind and change accounts.
 - **The tokens:** on the web `secret.keep` is the page's `localStorage`, where
   supabase-js keeps them in a browser, readable by any script on the origin;
   on Linux an unencrypted file. A web refresh token out of scripts' reach needs
