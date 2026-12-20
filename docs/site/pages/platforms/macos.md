@@ -20,7 +20,7 @@ The development copy keeps its data where the built app does, in `$HOME/Library/
 
 ## Window and system version
 
-In `app.json`, set `width` and `height` under `host.macos.window` to choose the main window's opening content size in points. The main window and windows opened by name share `minWidth` and `minHeight`. In this example, each window leaves at least 320 by 420 points for content below the title bar.
+In `app.json`, set `width` and `height` under `host.macos.window` to choose the main window's opening content size in points. Windows opened by name share the main window’s `minWidth` and `minHeight` unless you set all four dimensions for that name under `host.macos.window.named`. In this example, each window leaves at least 320 by 420 points for content below the title bar.
 
 Set the oldest macOS the app supports in `host.macos.minimumOS`. The default is macOS 14.0.
 
