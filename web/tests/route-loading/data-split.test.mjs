@@ -684,6 +684,10 @@ for (const engine of Object.keys(engines)) {
       await page.waitForURL(`${origin}items/a`);
       await texted(page, 'item-first', 'First stack item view');
       await texted(page, 'item-second-id', 'Second stack view of a');
+      await page.getByTestId('toggle-details').click();
+      await page.getByTestId('item-second-id').waitFor({state: 'detached'});
+      await page.getByTestId('toggle-details').click();
+      await texted(page, 'item-second-id', 'Second stack view of a');
       await page.waitForFunction(() => [...document.querySelectorAll('[data-testid=heading]')].some(n => n.textContent === 'Item a'));
       assert.deepEqual(modules.filter(path => path === templates.item), [templates.item], 'the item module is fetched once');
       await noViolations(page, 'the stack journey');

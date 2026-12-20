@@ -63,7 +63,7 @@ pub(super) fn name_guards<'a>(plan: &'a Plan<'_>) -> &'a NameGuards {
                 continue;
             }
             let id = id as u32;
-            if let Some(name) = direct_name_guard(plan, region.subject) {
+            if let Some(name) = direct_name_guard(plan, region, false) {
                 guards.indexed.insert(id);
                 guards.by_name.entry(name.into()).or_default().push(id);
                 guards.names.insert(id, name.into());
@@ -96,23 +96,69 @@ pub(super) fn name_guards<'a>(plan: &'a Plan<'_>) -> &'a NameGuards {
     })
 }
 
-pub(super) fn direct_name_guard<'a>(plan: &'a Plan<'_>, code: Code) -> Option<&'a str> {
-    use Opcode::{Call, Eq, Field, LoadSlot, Return, Str};
-    let ops = exact_plan::bytecode::instructions(plan.code(code))
-        .map(|op| op.map(|op| (op.op, op.args[0])))
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    let name = match ops.as_slice() {
-        [(LoadSlot, slot), (Call, top), (Field, 1), (Str, name), (Eq, _), (Return, _)]
-        | [(Str, name), (LoadSlot, slot), (Call, top), (Field, 1), (Eq, _), (Return, _)]
-            if *top == Stdlib::Top as u64
-                && plan.router.is_some_and(|id| u64::from(id.0) == *slot) =>
+/// A split needs only a necessary condition. Cold selection must prove the whole guard.
+pub(super) fn direct_name_guard<'a>(
+    plan: &'a Plan,
+    region: &exact_plan::RegionsRow,
+    split: bool,
+) -> Option<&'a str> {
+    use Opcode as O;
+    let router = u64::from(plan.router?.0);
+    let ops = exact_plan::bytecode::instructions(plan.code(region.subject))
+        .map(|op| op.ok().map(|i| (i.op, i.args[0])))
+        .collect::<Option<Vec<_>>>()?;
+    // A flag in flag && test stays live. Only the right side can select a route.
+    let test = match ops.as_slice() {
+        [(O::LoadSlot | O::LoadDerive, _), tail @ .., (O::Jump, _), (O::LoadLocal, 0), (O::DropLocal, _), (O::Return, _)]
+            if split =>
         {
-            *name as usize
+            let [(O::BindLocal, _), (O::LoadLocal, 0), (O::JumpIfFalse, _), (O::DropLocal, _), test @ ..] =
+                tail.strip_prefix(&[(O::Not, 0)]).unwrap_or(tail)
+            else {
+                return None;
+            };
+            test
+        }
+        [test @ .., (O::Return, _)] => test,
+        _ => return None,
+    };
+    let (entry, index) = match test {
+        [entry @ .., (O::Str, n), (O::Eq, _)] | [(O::Str, n), entry @ .., (O::Eq, _)] => {
+            (entry, *n as usize)
         }
         _ => return None,
     };
-    plan.strings.get(name)
+    let name = plan.strings.get(index)?;
+    if let [(O::LoadSlot, slot), (O::Call, top), (O::Field, 1)] = entry {
+        return (*slot == router && *top == Stdlib::Top as u64).then_some(name);
+    }
+    if !split {
+        return None;
+    }
+    #[cfg(test)]
+    if plan.facts.publication_work.any_route_test {
+        return Some(name);
+    }
+    let router =
+        |code, f: Stdlib| crate::route_scroll::router_projection(plan, code, O::Call, f as u64);
+    if let [(O::LoadDerive, id), (O::Field, 1)] = entry {
+        let d = &plan.derives[*id as usize];
+        return (d.owner.is_none() && router(d.body, Stdlib::Top)).then_some(name);
+    }
+    let [(O::LoadItem, depth), (O::Field, 1)] = entry else {
+        return None;
+    };
+    #[cfg(test)]
+    if plan.facts.publication_work.item_frame_zero && *depth != 0 {
+        return None;
+    }
+    let arm = crate::projection::enclosing_region_arm(plan, region)?;
+    let each = crate::expr::Scope::at_arm(plan, arm).frame_region(*depth)?;
+    let row = plan.region(each);
+    (row.kind == RegionKind::Each
+        && (router(row.subject, Stdlib::Stack)
+            || crate::route_scroll::entry_tabs(plan, each).is_some()))
+    .then_some(name)
 }
 
 pub(crate) fn unmatched_name_guard(plan: &Plan, id: u32) -> bool {
