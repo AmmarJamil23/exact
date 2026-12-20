@@ -95,7 +95,7 @@ pub(super) fn direct_name_guard<'a>(
     region: &exact_plan::RegionsRow,
     split: bool,
 ) -> Option<&'a str> {
-    use Opcode as O;
+    use Opcode::{self as O, Filter, Jump, JumpIfFalse, JumpIfNone, Map};
     let router = u64::from(plan.router?.0);
     let ops = exact_plan::bytecode::instructions(plan.code(region.subject))
         .map(|op| op.ok().map(|i| (i.op, i.args[0])))
@@ -103,26 +103,25 @@ pub(super) fn direct_name_guard<'a>(
     // In a conjunction, every operand must hold. Each && saves its left
     // value and jumps over the right one on false. An || has an extra Not.
     let body = ops.strip_suffix(&[(O::Return, 0)])?;
+    let jumps = |op| matches!(op, Jump | JumpIfFalse | JumpIfNone | Map | Filter);
     let mut test = None;
     for (i, part) in body.split(|op| split && op.0 == O::BindLocal).enumerate() {
         let mut term = match (i, part) {
             (0, first) => first,
-            (_, [(O::LoadLocal, 0), (O::JumpIfFalse, _), (O::DropLocal, _), right @ ..]) => right,
+            (_, [(O::LoadLocal, 0), (JumpIfFalse, _), (O::DropLocal, _), right @ ..]) => right,
             _ => return None,
         };
-        while let [rest @ .., (O::Jump, _), (O::LoadLocal, 0), (O::DropLocal, _)] = term {
+        while let [rest @ .., (Jump, _), (O::LoadLocal, 0), (O::DropLocal, _)] = term {
             term = rest;
         }
-        match term {
-            [(O::LoadSlot | O::LoadDerive, _)] | [_, (O::Not | O::Field, _)] => {}
-            [_, (O::Field, _), (O::Not, _)] => {}
-            [_, _, (O::Eq | O::Ne, _)] if term.len() < body.len() => {}
-            [entry @ .., (O::Str, n), (O::Eq, _)] | [(O::Str, n), entry @ .., (O::Eq, _)]
-                if test.is_none() =>
-            {
+        if term.iter().any(|i| jumps(i.0)) {
+            return None;
+        }
+        if let [entry @ .., (O::Str, n), (O::Eq, _)] | [(O::Str, n), entry @ .., (O::Eq, _)] = term
+        {
+            if term.len() == body.len() || entry.ends_with(&[(O::Field, 1)]) {
                 test = Some((entry, plan.strings.get(*n as usize)?));
             }
-            _ => return None,
         }
     }
     let (entry, name) = test?;
