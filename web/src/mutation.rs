@@ -326,7 +326,7 @@ pub(crate) fn script(
         if defer_nav {
             page.boot.nav = Some(
                 session
-                    .find(crate::tx_opt::TX_COLD_NAV_MARK)
+                    .find(crate::region_tx::TX_COLD_NAV_MARK)
                     .ok_or("Missing cold navigation initializer")?,
             );
         }

@@ -8,8 +8,11 @@ use exact_core_engine::DevStyleSnapshot;
 use exact_plan::{EventKind, Opcode, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) const TX_BOOT_MARK: &str = "/*tx.region.boot*/";
-pub(crate) const TX_VAL_MARK: &str = "/*tx.region.val*/";
+// Inline script data escapes '<' and JSON escapes the quotes, even for a
+// fallback title read directly from the manifest.
+pub(crate) const TX_BOOT_MARK: &str = r#"/*<tx="boot">*/"#;
+pub(crate) const TX_VAL_MARK: &str = r#"/*<tx="validate">*/"#;
+pub(crate) const TX_COLD_NAV_MARK: &str = r#"/*<tx="nav">*/"#;
 
 #[derive(Clone)]
 pub(crate) struct TxDoc {
@@ -233,11 +236,6 @@ pub(crate) fn eligible(
         || !plan.route_guards.is_empty()
         || !plan.redirects.is_empty()
         || plan.slots.iter().any(|s| s.owner.is_some())
-        || plan.strings.iter().any(|s| {
-            s.contains(TX_BOOT_MARK)
-                || s.contains(TX_VAL_MARK)
-                || s.contains(crate::tx_opt::TX_COLD_NAV_MARK)
-        })
         || !routes::stateful(plan)
         || !routes::input(plan)
         || regions::guarded_frames(plan)
@@ -498,14 +496,14 @@ pub(crate) fn split_tx(
         }
         let html = std::str::from_utf8(files.get(&doc.file).ok_or("Missing tx document")?)
             .map_err(|e| e.to_string())?;
-        let script = extract_tx_script(html)?;
+        let script = &html[tx_body(html)?];
         let probe = script
             .replacen(
                 TX_BOOT_MARK,
                 "let regionViews,regionLoads,regionNavSeq,regionLoad,regionContext,regionEnsureCss,regionValidators,regionRegisterValidators,regionRegisterMutations,regionUrlMap,regionNavPath,loadNav;",
                 1,
             )
-            .replacen(crate::tx_opt::TX_COLD_NAV_MARK, "{}", 1);
+            .replacen(TX_COLD_NAV_MARK, "{}", 1);
         let wrapped = format!("function _s(){{{probe}}}");
         let (bound, written) = chunk_api::session_names(&wrapped)?;
         any_written.extend(written);
@@ -776,31 +774,31 @@ function regionEnsureCss(rows){{let a='';for(const[k,v]of rows)if(!regionCss.has
         let init_expr = defer_nav
             .then(|| crate::tx_opt::cold_nav_init(plan, &doc.route_name, &doc.url, boot))
             .transpose()?;
-        if html
-            .find(TX_BOOT_MARK)
-            .is_some_and(|p| html[p + TX_BOOT_MARK.len()..].contains(TX_BOOT_MARK))
-        {
-            return Err(format!("Duplicate tx boot marker in {}", doc.file));
+        let body = tx_body(html)?;
+        let script = &html[body.clone()];
+        if script.matches(TX_BOOT_MARK).count() != 1 {
+            return Err(format!("Expected one tx boot marker in {}", doc.file));
         }
         if let Some(expr) = &init_expr {
             boot.nav_len = expr.len();
-            boot.session_len += expr.len() - crate::tx_opt::TX_COLD_NAV_MARK.len();
+            boot.session_len += expr.len() - TX_COLD_NAV_MARK.len();
         }
         boot.extend_tail_removal(boot_shim.len() - TX_BOOT_MARK.len());
         let pairs = [
             (TX_BOOT_MARK, boot_shim.as_str()),
             (TX_VAL_MARK, val_repl),
-            (
-                crate::tx_opt::TX_COLD_NAV_MARK,
-                init_expr.as_deref().unwrap_or(""),
-            ),
+            (TX_COLD_NAV_MARK, init_expr.as_deref().unwrap_or("")),
         ];
-        let mut patched = crate::mutation::replace_many(
-            html,
+        let script = crate::mutation::replace_many(
+            script,
             &pairs[..2 + usize::from(init_expr.is_some())],
             false,
         )
-        .unwrap_or_else(|| html.to_owned());
+        .ok_or("Missing region boot")?;
+        let mut patched = String::with_capacity(html.len() - body.len() + script.len());
+        patched.push_str(&html[..body.start]);
+        patched.push_str(&script);
+        patched.push_str(&html[body.end..]);
         let (mut boot_module, mut deferred_map) = (None, None);
         if let Some(deferred) =
             crate::tx_wake::maybe_defer_boot(plan, boot, doc, &patched, base_integrity, files)?
@@ -855,19 +853,10 @@ function regionEnsureCss(rows){{let a='';for(const[k,v]of rows)if(!regionCss.has
     Ok(outcome)
 }
 
-fn extract_tx_script(html: &str) -> Result<&str, String> {
-    let mark = html
-        .find(TX_BOOT_MARK)
-        .ok_or("Missing tx boot marker in cold document")?;
-    let start = html[..mark]
-        .rfind("<script>(()=>{")
-        .ok_or("Missing inline script opener before tx boot marker")?
-        + "<script>(()=>{".len();
-    let end = mark
-        + html[mark..]
-            .find("})();</script>")
-            .ok_or("Missing inline script closer after tx boot marker")?;
-    Ok(&html[start..end])
+fn tx_body(html: &str) -> Result<std::ops::Range<usize>, String> {
+    let (_, start, end, _) = crate::tx_lazy::find_main_iife_span(html)
+        .ok_or("Missing inline activation for split document")?;
+    Ok(start..end)
 }
 
 fn build_canonical_session(bound: &BTreeSet<String>, written: &BTreeSet<String>) -> String {

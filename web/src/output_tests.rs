@@ -570,3 +570,56 @@ fn seeded_captions_do_not_select_startup_or_navigation_handlers() {
     }
     assert!(failed.is_empty(), "{failed:?}");
 }
+
+#[test]
+fn seeded_split_preserves_manifest_title_in_markup_and_script() {
+    let extra = "          text \"A static section with enough content to split\"\n".repeat(30);
+    let (_dir, mut build) = crate::regressions_tests::fixture(&format!(
+        r#"routes nav:
+  home "/" render=build
+  pricing "/pricing" render=build
+  notfound render=build
+component App:
+  state annual = false
+  action follow(url: string):
+    nav = go(nav, url)
+  action toggle:
+    annual = !annual
+  view:
+    column navigationKey=`${{top(nav).id}}` navigate=follow:
+      link href="/pricing":
+        text (annual ? "Annual" : "Pricing")
+      if top(nav).name == "home":
+        column:
+          head title="Home"
+{extra}      elif top(nav).name == "pricing":
+        button press=toggle:
+          text (annual ? "$39/mo" : "$49/mo")
+      else:
+        text "404"
+"#
+    ));
+    build.development = false;
+    let marker = format!(
+        "/*tx.region.val*/ /*tx.cold.nav*/ /*tx.region.boot*/ ,keep:1}} {} {} {}",
+        crate::region_tx::TX_BOOT_MARK,
+        crate::region_tx::TX_VAL_MARK,
+        crate::region_tx::TX_COLD_NAV_MARK
+    );
+    let manifest = serde_json::json!({
+        "name": marker, "app": {"id": "test.pricing", "name": "Store"}
+    });
+    std::fs::write(build.app.join("app.json"), manifest.to_string()).unwrap();
+    let site = crate::prepare(&build).unwrap();
+    let html = std::str::from_utf8(&site.files["pricing/index.html"]).unwrap();
+    assert!(html.contains("const regionViews=new Map("));
+    assert!(!html.contains("const coldRoute="));
+    assert!(
+        html.contains(&format!(
+            "<title>{}</title>",
+            crate::sanitize::escape(&marker)
+        )),
+        "{marker}"
+    );
+    assert!(html.contains(&crate::resource::quote(&marker)));
+}

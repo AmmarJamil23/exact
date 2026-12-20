@@ -553,8 +553,6 @@ fn subtree_static_pure(plan: &Plan, id: usize, allow_local_item: bool) -> bool {
     true
 }
 
-pub(crate) const TX_COLD_NAV_MARK: &str = "/*tx.cold.nav*/";
-
 fn needs_boot_url_parse(plan: &Plan) -> bool {
     if crate::url_inputs::first_read(plan, true).is_some() {
         return true;
@@ -615,6 +613,7 @@ fn extract_scope_key(full_session: &str) -> Result<&str, String> {
 /// startup history restoration, `routeScope`, `routeTop()`, and cold `routeCommit()` while
 /// deferring `routeURL`, `routeMove`, `route-scroll`, and `route-focus` to `regions/nav-<hash>.js`.
 pub(crate) fn cold_nav_core(plan: &Plan, full_session: &str) -> Result<String, String> {
+    use crate::region_tx::TX_COLD_NAV_MARK;
     let scope_key = extract_scope_key(full_session)?;
     let external = crate::routes::external_return(plan).unwrap_or_default();
     // Timers read this binding before navigation loads. The module increments it
