@@ -78,7 +78,7 @@
     const copy = document.getElementById('landing-copy');
     const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     const listeners = new AbortController();
-    const lineStagger = 180;
+    const lineStagger = 200;
     const fallback = copy.getAnimations().find(animation => animation.animationName === 'landing-copy-reveal');
     const controls = landingEntrance.getAnimations({ subtree: true }).filter(animation => animation.animationName === 'landing-control-reveal');
     let settled = false, observer;
@@ -157,7 +157,7 @@
           const frames = keyframes.map(frame => ({
             ...frame,
             maskSize: `${2.5 * width}px 100%`,
-            maskPosition: `${-offset - 1.5 * width * (1 - frame.computedOffset)}px 0px`,
+            maskPosition: `${-offset - width * (1.5 - 1.25 * frame.computedOffset)}px 0px`,
           }));
           const animation = span.animate(frames, { duration: timing.duration, delay: lines[index] * lineStagger, fill: 'backwards' });
           animation.id = 'landing-line-reveal';
@@ -165,8 +165,9 @@
           return animation;
         });
         const controlStart = controls[0].effect.getTiming().delay;
+        const headlineEnd = Number(timing.duration) + (rows.length - 1) * lineStagger;
         for (const animation of controls) {
-          animation.effect.updateTiming({ delay: Number(timing.duration) + (rows.length - 1) * lineStagger + animation.effect.getTiming().delay - controlStart });
+          animation.effect.updateTiming({ delay: headlineEnd + animation.effect.getTiming().delay - controlStart });
           animation.startTime = start;
         }
         Promise.all(words.map(animation => animation.finished)).then(unwrap, finish);

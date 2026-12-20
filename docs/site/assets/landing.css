@@ -188,18 +188,18 @@ html[data-theme="dark"] #landing [data-testid="agent-prompt-copy"] img { filter:
 @media (prefers-reduced-motion: no-preference) {
   #landing-thumb { transition: transform 180ms ease; }
   #landing-actions a, #landing-actions button { transition: background-color 150ms ease; }
-  #landing-copy { animation: landing-copy-reveal 650ms cubic-bezier(.16, 1, .3, 1) 180ms backwards; }
+  #landing-copy { animation: landing-copy-reveal 900ms cubic-bezier(.22, .61, .36, 1) 180ms backwards; }
   #landing-copy .landing-copy-word { display: inline-block; }
   #landing [data-testid="placeholder-start-link"],
   #landing [data-testid="agent-prompt-copy"],
   #landing-platforms > img { animation: landing-control-reveal 160ms ease-out backwards; }
-  #landing [data-testid="placeholder-start-link"] { animation-delay: 830ms; }
-  #landing [data-testid="agent-prompt-copy"] { animation-delay: 900ms; }
-  #landing-platforms > img:nth-of-type(1) { animation-delay: 970ms; }
-  #landing-platforms > img:nth-of-type(2) { animation-delay: 1020ms; }
-  #landing-platforms > img:nth-of-type(3) { animation-delay: 1070ms; }
-  #landing-platforms > img:nth-of-type(4) { animation-delay: 1120ms; }
-  #landing-platforms > img:nth-of-type(5) { animation-delay: 1170ms; }
+  #landing [data-testid="placeholder-start-link"] { animation-delay: 1080ms; }
+  #landing [data-testid="agent-prompt-copy"] { animation-delay: 1150ms; }
+  #landing-platforms > img:nth-of-type(1) { animation-delay: 1220ms; }
+  #landing-platforms > img:nth-of-type(2) { animation-delay: 1270ms; }
+  #landing-platforms > img:nth-of-type(3) { animation-delay: 1320ms; }
+  #landing-platforms > img:nth-of-type(4) { animation-delay: 1370ms; }
+  #landing-platforms > img:nth-of-type(5) { animation-delay: 1420ms; }
   #landing:focus-within #landing-copy,
   #landing:focus-within [data-testid="placeholder-start-link"],
   #landing:focus-within [data-testid="agent-prompt-copy"],
@@ -213,7 +213,7 @@ html[data-theme="dark"] #landing [data-testid="agent-prompt-copy"] img { filter:
       mask-repeat: no-repeat;
     }
     from { opacity: 0; filter: blur(3px); mask-position: 100% 0; }
-    to { opacity: 1; filter: blur(0); mask-position: 0 0; }
+    to { opacity: 1; filter: blur(0); mask-position: 16.666667% 0; }
   }
   @keyframes landing-control-reveal {
     from { opacity: 0; }
