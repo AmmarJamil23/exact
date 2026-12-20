@@ -23,13 +23,6 @@ async function suspendedTouch(page) {
   page.canvas.dispatch('pointerup', touch(3, 0));
 }
 
-// A canvas can return elsewhere before the lift. The body gets it without a capture loss.
-function detach(page, id, end) {
-  page.canvas.isConnected = true;
-  page.canvas.hasPointerCapture = () => false;
-  page.doc.dispatch(end, { ...pointer(id, 0), target: element('body') });
-}
-
 function tap(page, pointerType, id = 1) {
   for (const [type, buttons] of [['pointerdown', 1], ['pointerup', 0]])
     page.canvas.dispatch(type, { ...pointer(id, buttons), pointerType });
@@ -47,14 +40,16 @@ const cases = {
   async cancel(mutate) {
     const page = await devicePage({ mutate });
     const box = page.canvas.getBoundingClientRect();
-    for (const [target, end] of [[page.canvas, 'pointercancel'], [page.canvas, 'lostpointercapture'], [page.doc, 'lostpointercapture'], [page.doc, 'pointerup']]) {
+    // A canvas restored before capture can be under the finger again when it lifts.
+    page.canvas.hasPointerCapture = () => false;
+    for (const [target, end] of [[page.canvas, 'pointercancel'], [page.canvas, 'lostpointercapture'], [page.doc, 'lostpointercapture'], [element('body'), 'pointerup'], [page.canvas, 'pointerup'], [page.canvas, 'pointermove']]) {
       page.clear();
       page.canvas.getBoundingClientRect = () => box;
-      page.canvas.dispatch('pointerdown', pointer(1, 1));
+      page.canvas.dispatch('pointerdown', touch(1, 1));
       page.canvas.getBoundingClientRect = () => ({ ...box, left: 60 });
-      if (end === 'pointerup') detach(page, 1, end);
-      else target.dispatch(end, pointer(1, 0));
-      assert.deepEqual(page.events(), [contact(0), button(0, true), contact(3), button(0, false)]);
+      if (end === 'pointerup') page.doc.deliver(end, { ...touch(1, 0), target }, true);
+      target.dispatch(end, touch(1, 0));
+      assert.deepEqual(page.events(), [contact(0), { ...button(0, true), touch:true }, contact(3), { ...button(0, false), touch:true }]);
     }
   },
   // A second button pressed and released while the first is held arrives as moves whose `buttons` change.
@@ -130,7 +125,7 @@ const cases = {
     page.canvas.getBoundingClientRect = () => ({ ...box, left: 60 });
     send('pointercancel', 2, 300);
     send('pointerdown', 3, 100);
-    detach(page, 3, 'pointercancel');
+    page.doc.dispatch('pointercancel', { ...touch(3, 0), target: element('body') });
     send('pointerdown', 4, 100);
     page.doc.dispatch('lostpointercapture', touch(4, 0));
     await turns();
@@ -344,11 +339,11 @@ async function unlockedModules(game) {
 const lockCode = /pointerLock|grabPointer|pointerWanted|wantsPointer|devices_(lock|motion|wheel|wants)/i;
 for (const [page, game, expected] of [
   ['Drift', await readPage('game/web/fixture'), {
-    host: 'fd2711509265b8f84091520a627c8e1d750a204ae7391db469ebc35054ae8069',
+    host: 'a56cf6bf9b5ea73bef3f0d50ed9fecc2743d8d9a394e6cbdbdabdf2d131a430a',
     worker: 'c939ee6c5a968c8b45496b6be2f5def3aaeb50716a8f00958586442946e48880',
   }],
   ['device page', { devices: true, startText: '{}' }, {
-    host: 'b429ba383563e4bf2422be7bf796ab7117bf857fba00005c1b1252dd9001a63f',
+    host: 'fa81271548b72ad8f8fbb81dacbeb5bb302530473da7663f63e65e90afca2954',
     worker: 'a4531fdc0bb9a39b79b6958ccc7e5d7a3ca3f0125e9464775e992b388f89e384',
   }],
 ]) {

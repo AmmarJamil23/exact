@@ -36,7 +36,7 @@ ${game.touch ? TOUCH_PAGE : ''}${game.pointerLock ? pointerPage(game.wheel, game
       for (let bit = 0; bit < 5; bit++) if ((now ^ pressed) >> bit & 1) device({ name: 'Button', 0: BUTTONS[bit], 1: !!(now >> bit & 1), ...(touch ? {touch:true} : {}) }, event);
       pressed = now; if (phase > 1) owner = null;
     };
-    if (name === 'lostpointercapture') onDetach(handle);
+    if (name === 'lostpointercapture') onDetach(handle${game.pointerLock ? ', owns' : ''});
     listen(canvas, name, handle);${game.pointerLock ? `
     if (${game.touch ? 'phase' : 'phase === 1 || phase === 2'}) window.addEventListener(name, event => {
       if (event.target !== canvas && (${game.touch ? 'contacts.has(event.pointerId) || phase <= 2 && ' : ''}event.pointerId === owner && !absolute && !touch)) handle(event);

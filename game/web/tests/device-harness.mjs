@@ -24,7 +24,8 @@ function target(extra = {}) {
     contains(other) { return other === this || other?.parent === this; },
     dispatch(type, fields = {}) {
       const event = { target: this, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...fields };
-      for (const fn of [...(map.get(type) ?? [])]) fn(event);
+      this.deliver(type, event, true);
+      this.deliver(type, event, false);
       return event;
     },
   }, extra);
@@ -53,7 +54,7 @@ export async function devicePage({ keys, touch, virtual = false, now, actions = 
   const canvas = element('canvas');
   doc.activeElement = canvas;
   doc.hasFocus = () => !!doc.activeElement;
-  Object.assign(canvas, { focus() {}, setPointerCapture() {}, dataset: {}, getBoundingClientRect: () => ({ left: 10, top: 20, width: 800, height: 600 }), transferControlToOffscreen: () => ({}) });
+  Object.assign(canvas, { focus() {}, setPointerCapture() {}, hasPointerCapture: () => true, dataset: {}, getBoundingClientRect: () => ({ left: 10, top: 20, width: 800, height: 600 }), transferControlToOffscreen: () => ({}) });
   let pauses = 0, grants = 0, worker, reason;
   canvas.requestPointerLock = () => { grants++; doc.pointerLockElement = canvas; doc.dispatch('pointerlockchange'); };
   doc.exitPointerLock = () => { doc.pointerLockElement = null; doc.dispatch('pointerlockchange'); };
