@@ -64,7 +64,7 @@ fn render_into(out: &mut String, d: &Diagnostic, depth: usize) {
     }
     if let Some(e) = &d.expected {
         let before = d.message.strip_suffix(e.as_str());
-        if !before.is_some_and(|b| b.ends_with(". ")) {
+        if !before.is_some_and(|b| b.ends_with(". ") || b.ends_with("; fix: ")) {
             let _ = writeln!(out, "{p:w$}  expected  {e}");
         }
     }

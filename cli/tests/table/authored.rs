@@ -298,6 +298,7 @@ component App:
                 repair.contains(hint) && diagnostic.message.contains(repair),
                 "{host} {key} {diagnostic:?}"
             );
+            assert_eq!(exact_diag::render(diagnostic).matches(repair).count(), 1);
         }
     }
 }
