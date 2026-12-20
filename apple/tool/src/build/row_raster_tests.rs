@@ -32,6 +32,7 @@ fn row_raster_hooks_are_absent_unless_opted_in() {
     );
     assert!(opted_in
         .contains("RowRasterHost.setScrollerActive(view, scrollId: scrollId, active: active)"));
+    assert!(opted_in.contains("RowRasterHost.attached(to: view)?.retireScroller(id)"));
     assert!(opted_in.contains("RowRasterHost.prepareApply("));
     assert!(opted_in.contains("RowRasterHost.detach(from: view)"));
     assert!(opted_in.contains("coordinateImageDecodedBudget"));

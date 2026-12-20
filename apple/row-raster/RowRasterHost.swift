@@ -148,6 +148,12 @@ final class RowRasterHost {
     }
   }
 
+  // Recycling can stop motion while the delegate is disconnected.
+  func retireScroller(_ id: UInt32) {
+    lastScrollSample[id] = nil
+    if activeScrollers.remove(id) != nil { shelf.isScrolling = !activeScrollers.isEmpty }
+  }
+
   /// Fail-closed visibility proximity guard (`LLP 1250.002` D2): tracks instantaneous scroll
   /// velocity and synchronously materializes approaching off-screen rows before they enter the
   /// visible rect (zero blank frames guaranteed).

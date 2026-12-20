@@ -139,7 +139,11 @@ extension SessionView: UIScrollViewDelegate {
     scroll.setContentOffset(.zero, animated: false)
     scroll.panGestureRecognizer.isEnabled = true
     scroll.delegate = delegate
+    retireScroll(id)
+  }
+  func retireScroll(_ id: UInt32) {
     reports.retire(id)
+    retireRowRasterScroller(self, id)
   }
   func scrollViewWillBeginDragging(_ scroll: UIScrollView) {
     let id = UInt32(clamping: scroll.tag)
@@ -417,6 +421,7 @@ extension SessionView: UIScrollViewDelegate {
     #endif
   }
 }
+private func retireRowRasterScroller(_: some UIView, _: UInt32) {}
 private func setRowRasterScrollerActive(_: some UIView, _: UInt32, _: Bool) {}
 private func checkRowRasterPendingScroll(_: some UIView, _: UIScrollView) {}
 private func startNearbyImagesHook(_: some UIView, _: UIScrollView, _: Double) {}

@@ -682,7 +682,11 @@ struct RowRasterHostSimTests {
     check(test_scroll_ends() == before + 4, "an animation ends on the delegate callback")
     scroll.simulatedDrag = true
     move(500)
+    RowRasterHost.setScrollerActive(view, scrollId: 9, active: true)
     view.resetRecycledScroll(2, scroll)
+    check(RowRasterHost.attached(to: view)?.shelf.isScrolling == true, "a second scroll is still active")
+    RowRasterHost.setScrollerActive(view, scrollId: 9, active: false)
+    check(RowRasterHost.attached(to: view)?.shelf.isScrolling == false, "recycling needs no end callback")
     scroll.simulatedDrag = false
     view.scrollViewDidEndDecelerating(scroll)
     view.flushReports()
