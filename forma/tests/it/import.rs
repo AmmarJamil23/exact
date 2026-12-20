@@ -117,7 +117,7 @@ fn shadcn_default_theme_imports_counted_and_again_proposes_nothing() {
 
 #[test]
 fn a_shadcn_colour_theme_in_hsl_channels_imports_counted() {
-    let css = fixture("shadcn-blue.css");
+    let css = format!("\u{feff}{}", fixture("shadcn-blue.css"));
     let import = shadcn::import(&css, "shadcn", &parse(EMPTY).unwrap(), &vocab()).unwrap();
     // 20 in :root (19 colours, an empty --radius) and 19 in .dark.
     assert_eq!(
