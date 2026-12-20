@@ -19,11 +19,19 @@ pub struct SeamReply {
 }
 
 struct Cursor<'a> {
+    src: &'a str,
     s: &'a [u8],
     at: usize,
 }
 
 impl<'a> Cursor<'a> {
+    fn slice_lossy(&self, start: usize, end: usize) -> Cow<'a, str> {
+        if self.src.is_char_boundary(start) && self.src.is_char_boundary(end) {
+            Cow::Borrowed(&self.src[start..end])
+        } else {
+            String::from_utf8_lossy(&self.s[start..end])
+        }
+    }
     fn ws(&mut self) {
         while self.at < self.s.len() && self.s[self.at].is_ascii_whitespace() {
             self.at += 1;
@@ -64,16 +72,17 @@ impl<'a> Cursor<'a> {
             };
             match c {
                 b'"' => {
-                    let chunk = &self.s[plain_start..self.at];
+                    let end = self.at;
                     self.at += 1;
+                    let chunk = self.slice_lossy(plain_start, end);
                     if out.is_empty() {
-                        return Ok(String::from_utf8_lossy(chunk));
+                        return Ok(chunk);
                     }
-                    out.push_str(&String::from_utf8_lossy(chunk));
+                    out.push_str(&chunk);
                     return Ok(Cow::Owned(out));
                 }
                 b'\\' => {
-                    out.push_str(&String::from_utf8_lossy(&self.s[plain_start..self.at]));
+                    out.push_str(&self.slice_lossy(plain_start, self.at));
                     self.at += 1;
                     let e = *self.s.get(self.at).ok_or("seam reply: bad escape")?;
                     self.at += 1;
@@ -125,11 +134,21 @@ impl<'a> Cursor<'a> {
         read: impl Fn(Cow<'a, str>) -> Result<T, String>,
     ) -> Result<Vec<T>, String> {
         self.eat(b'[')?;
-        let mut out = Vec::new();
         if self.peek() == Some(b']') {
             self.at += 1;
-            return Ok(out);
+            return Ok(Vec::new());
         }
+        let first = read(self.string()?)?;
+        match self.peek() {
+            Some(b']') => {
+                self.at += 1;
+                return Ok(vec![first]);
+            }
+            Some(b',') => self.at += 1,
+            _ => return Err("seam reply: bad array".into()),
+        }
+        let mut out = Vec::with_capacity(4);
+        out.push(first);
         loop {
             out.push(read(self.string()?)?);
             match self.peek() {
@@ -170,16 +189,48 @@ pub fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
         .strip_suffix(b"==")
         .or_else(|| raw.strip_suffix(b"="))
         .unwrap_or(raw);
-    if !trimmed.contains(&b'=') {
-        let mut out = Vec::with_capacity(trimmed.len() * 3 / 4);
-        let mut chunks = trimmed.chunks_exact(4);
-        for chunk in &mut chunks {
+    let mut out = Vec::with_capacity(trimmed.len() * 3 / 4 + usize::from(trimmed.len() % 4 == 1));
+    let mut chunks = trimmed.chunks_exact(16);
+    let mut buf = [0u8; 12];
+    'fast: {
+        for block in &mut chunks {
+            let mut bad = 0u8;
+            for q in 0..4 {
+                let s = q * 4;
+                let a = B64_TABLE[block[s] as usize];
+                let b = B64_TABLE[block[s + 1] as usize];
+                let c = B64_TABLE[block[s + 2] as usize];
+                let d = B64_TABLE[block[s + 3] as usize];
+                bad |= a | b | c | d;
+                let n = ((a as u32) << 18) | ((b as u32) << 12) | ((c as u32) << 6) | (d as u32);
+                let o = q * 3;
+                buf[o] = (n >> 16) as u8;
+                buf[o + 1] = (n >> 8) as u8;
+                buf[o + 2] = n as u8;
+            }
+            if bad == B64_INVALID {
+                for &byte in block {
+                    if byte == b'=' {
+                        break 'fast;
+                    }
+                    if B64_TABLE[byte as usize] == B64_INVALID {
+                        return Err(format!("base64: `{}`", byte as char));
+                    }
+                }
+            }
+            out.extend_from_slice(&buf);
+        }
+        let mut tail = chunks.remainder().chunks_exact(4);
+        for chunk in &mut tail {
             let a = B64_TABLE[chunk[0] as usize];
             let b = B64_TABLE[chunk[1] as usize];
             let c = B64_TABLE[chunk[2] as usize];
             let d = B64_TABLE[chunk[3] as usize];
             if (a | b | c | d) == B64_INVALID {
                 for &byte in chunk {
+                    if byte == b'=' {
+                        break 'fast;
+                    }
                     if B64_TABLE[byte as usize] == B64_INVALID {
                         return Err(format!("base64: `{}`", byte as char));
                     }
@@ -188,10 +239,13 @@ pub fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
             let n = ((a as u32) << 18) | ((b as u32) << 12) | ((c as u32) << 6) | (d as u32);
             out.extend_from_slice(&[(n >> 16) as u8, (n >> 8) as u8, n as u8]);
         }
-        let rem = chunks.remainder();
+        let rem = tail.remainder();
         if !rem.is_empty() {
             let mut n = 0u32;
             for (i, &byte) in rem.iter().enumerate() {
+                if byte == b'=' {
+                    break 'fast;
+                }
                 let v = B64_TABLE[byte as usize];
                 if v == B64_INVALID {
                     return Err(format!("base64: `{}`", byte as char));
@@ -206,8 +260,8 @@ pub fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
         return Ok(out);
     }
     // Fallback when `=` appears before the end.
-    let mut out = Vec::with_capacity(raw.len() * 3 / 4);
-    let mut buf = [0u32; 4];
+    out.clear();
+    let mut quad = [0u32; 4];
     let mut len = 0usize;
     for &byte in raw {
         if byte == b'=' {
@@ -217,17 +271,17 @@ pub fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
         if v == B64_INVALID {
             return Err(format!("base64: `{}`", byte as char));
         }
-        buf[len] = v as u32;
+        quad[len] = v as u32;
         len += 1;
         if len == 4 {
-            let n = (buf[0] << 18) | (buf[1] << 12) | (buf[2] << 6) | buf[3];
+            let n = (quad[0] << 18) | (quad[1] << 12) | (quad[2] << 6) | quad[3];
             out.extend_from_slice(&[(n >> 16) as u8, (n >> 8) as u8, n as u8]);
             len = 0;
         }
     }
     if len > 0 {
         let mut n = 0u32;
-        for (i, &v) in buf[..len].iter().enumerate() {
+        for (i, &v) in quad[..len].iter().enumerate() {
             n |= v << (18 - 6 * i);
         }
         out.push((n >> 16) as u8);
@@ -241,6 +295,7 @@ pub fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
 /// Read a seam reply.
 pub fn reply(json: &str) -> Result<SeamReply, String> {
     let mut c = Cursor {
+        src: json,
         s: json.as_bytes(),
         at: 0,
     };

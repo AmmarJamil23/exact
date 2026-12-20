@@ -14,7 +14,6 @@
 //! the web; the replayer draws with the same engine, so what was measured is
 //! what is drawn.
 
-use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::str::Chars;
 
@@ -174,6 +173,18 @@ pub(crate) fn push_number(out: &mut String, value: f64) {
 }
 
 impl Font {
+    pub(crate) fn is_default(&self) -> bool {
+        self.style == 0
+            && self.weight == 400
+            && !self.fractional_weight
+            && self.stretch == 100.0
+            && self.caps == 0
+            && self.size == BASE_SIZE
+            && self.quoted_generics.is_empty()
+            && self.families.len() == 1
+            && self.families[0] == "sans-serif"
+    }
+
     fn with_families(families: Vec<String>) -> Self {
         Font {
             style: 0,
@@ -191,7 +202,8 @@ impl Font {
     /// <families>`, `bold` for 700, nothing for the defaults and for
     /// `fontStretch` (Chrome omits it).
     pub fn serialize(&self) -> String {
-        let mut s = String::new();
+        let cap = 24 + self.families.iter().map(|f| f.len() + 4).sum::<usize>();
+        let mut s = String::with_capacity(cap);
         if self.style == 1 {
             s.push_str("italic ");
         }
@@ -289,8 +301,33 @@ fn escape(chars: &mut Chars<'_>) -> char {
 
 /// Append a CSS string or one identifier of an unquoted name.
 fn push_word(out: &mut String, word: &str) -> Option<()> {
+    let bytes = word.as_bytes();
+    let &first = bytes.first()?;
+    if first == b'"' || first == b'\'' {
+        if bytes.len() >= 2 && bytes[bytes.len() - 1] == first {
+            let inner = &word[1..bytes.len() - 1];
+            if !inner.as_bytes().iter().any(|&b| b == b'\\' || b == first) {
+                out.push_str(inner);
+                return Some(());
+            }
+        }
+    } else if bytes
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        let start = if first == b'-' {
+            bytes.get(1)
+        } else {
+            Some(&first)
+        };
+        if start.is_some_and(|b| !b.is_ascii_digit()) {
+            out.push_str(word);
+            return Some(());
+        }
+        return None;
+    }
     let mut chars = word.chars();
-    let quote = if word.starts_with(['"', '\'']) {
+    let quote = if first == b'"' || first == b'\'' {
         chars.next()
     } else if ident_start(word) {
         None
@@ -313,57 +350,204 @@ fn push_word(out: &mut String, word: &str) -> Option<()> {
     Some(())
 }
 
-fn tokens(mut s: &str) -> Option<Vec<&str>> {
-    let mut out = Vec::with_capacity(8);
+enum Tokens<'a> {
+    Inline { buf: [&'a str; 16], len: usize },
+    Heap(Vec<&'a str>),
+}
+
+impl<'a> Tokens<'a> {
+    fn new() -> Self {
+        Self::Inline {
+            buf: [""; 16],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, t: &'a str) {
+        match self {
+            Self::Inline { buf, len } if *len < buf.len() => {
+                buf[*len] = t;
+                *len += 1;
+            }
+            Self::Inline { buf, len } => {
+                let mut v = Vec::with_capacity(32);
+                v.extend_from_slice(&buf[..*len]);
+                v.push(t);
+                *self = Self::Heap(v);
+            }
+            Self::Heap(v) => v.push(t),
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[&'a str] {
+        match self {
+            Self::Inline { buf, len } => &buf[..*len],
+            Self::Heap(v) => v,
+        }
+    }
+}
+
+fn tokens(mut s: &str) -> Option<Tokens<'_>> {
+    let mut out = Tokens::new();
     while !s.is_empty() {
-        if let Some(comment) = s.strip_prefix("/*") {
-            s = comment.split_once("*/").map_or("", |(_, tail)| tail);
+        let bytes = s.as_bytes();
+        if matches!(bytes[0], b' ' | b'\n' | b'\t') {
+            let mut i = 1;
+            while i < bytes.len() && matches!(bytes[i], b' ' | b'\n' | b'\t') {
+                i += 1;
+            }
+            s = &s[i..];
             continue;
         }
-        let mut chars = s.chars();
-        match chars.next()? {
-            c if css_space(c) => {
-                s = chars.as_str().trim_start_matches(css_space);
-                continue;
-            }
-            '/' | ',' => {}
-            quote @ ('"' | '\'') => {
+        if bytes.starts_with(b"/*") {
+            s = s[2..].split_once("*/").map_or("", |(_, tail)| tail);
+            continue;
+        }
+        let end = match bytes[0] {
+            b'/' | b',' => 1,
+            quote @ (b'"' | b'\'') => {
                 // A string can also end at EOF (CSS Syntax 3 §4.3.5).
-                while let Some(c) = chars.next() {
-                    match c {
-                        '\n' => return None,
-                        '\\' => {
+                let mut i = 1;
+                let mut end = bytes.len();
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b'\n' => return None,
+                        b'\\' => {
+                            let mut chars = s[i + 1..].chars();
                             escape(&mut chars);
+                            while let Some(c) = chars.next() {
+                                match c {
+                                    '\n' => return None,
+                                    '\\' => {
+                                        escape(&mut chars);
+                                    }
+                                    _ if c as u32 == quote as u32 => break,
+                                    _ => {}
+                                }
+                            }
+                            end = s.len() - chars.as_str().len();
+                            break;
                         }
-                        _ if c == quote => break,
-                        _ => {}
+                        b if b == quote => {
+                            end = i + 1;
+                            break;
+                        }
+                        _ => i += 1,
                     }
                 }
+                end
             }
-            mut c => loop {
-                if c == '\\' {
-                    escape(&mut chars);
+            _ => {
+                let mut i = 0;
+                let mut end = bytes.len();
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b' ' | b'\n' | b'\t' | b'/' | b',' | b'"' | b'\'' => {
+                            end = i;
+                            break;
+                        }
+                        b'\\' => {
+                            let mut chars = s[i..].chars();
+                            let mut c = chars.next()?;
+                            loop {
+                                if c == '\\' {
+                                    escape(&mut chars);
+                                }
+                                let Some(next) = chars.clone().next() else {
+                                    break;
+                                };
+                                if css_space(next) || matches!(next, '/' | ',' | '"' | '\'') {
+                                    break;
+                                }
+                                c = next;
+                                chars.next();
+                            }
+                            end = s.len() - chars.as_str().len();
+                            break;
+                        }
+                        _ => i += 1,
+                    }
                 }
-                let Some(next) = chars.clone().next() else {
-                    break;
-                };
-                if css_space(next) || matches!(next, '/' | ',' | '"' | '\'') {
-                    break;
-                }
-                c = next;
-                chars.next();
-            },
-        }
-        let rest = chars.as_str();
-        out.push(&s[..s.len() - rest.len()]);
-        s = rest;
+                end
+            }
+        };
+        out.push(&s[..end]);
+        s = &s[end..];
     }
     Some(out)
 }
 
+const POW10: [f64; 16] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+];
+
 /// Chrome bounds CSS numbers to the float range before applying units.
 /// Keep the precision of ordinary lengths for measurement and drawing.
 pub(crate) fn num(t: &str) -> Option<f64> {
+    let b = t.as_bytes();
+    if b.is_empty() {
+        return None;
+    }
+    let mut i = 0;
+    let neg = if b[0] == b'-' {
+        i = 1;
+        true
+    } else if b[0] == b'+' {
+        i = 1;
+        false
+    } else {
+        false
+    };
+    let mut acc: u64 = 0;
+    let mut int_digits = 0usize;
+    let mut sig_digits = 0usize;
+    while i < b.len() && b[i].is_ascii_digit() {
+        let d = (b[i] - b'0') as u64;
+        int_digits += 1;
+        if acc != 0 || d != 0 {
+            sig_digits += 1;
+            if sig_digits <= 15 {
+                acc = acc * 10 + d;
+            }
+        }
+        i += 1;
+    }
+    let mut frac_digits = 0usize;
+    if i < b.len() && b[i] == b'.' {
+        i += 1;
+        while i < b.len() && b[i].is_ascii_digit() {
+            let d = (b[i] - b'0') as u64;
+            frac_digits += 1;
+            if acc != 0 || d != 0 {
+                sig_digits += 1;
+                if sig_digits <= 15 {
+                    acc = acc * 10 + d;
+                }
+            }
+            i += 1;
+        }
+        if frac_digits == 0 {
+            return None;
+        }
+    }
+    if int_digits == 0 && frac_digits == 0 {
+        return None;
+    }
+    if i == b.len() && sig_digits <= 15 && frac_digits <= 15 {
+        let mut v = acc as f64;
+        if frac_digits > 0 {
+            v /= POW10[frac_digits];
+        }
+        if neg {
+            v = -v;
+        }
+        return Some(v.clamp(f64::from(f32::MIN), f64::from(f32::MAX)));
+    }
+    if i < b.len() && !matches!(b[i], b'e' | b'E') {
+        return None;
+    }
     if !exact_num::is_css_number(t) {
         return None;
     }
@@ -379,31 +563,44 @@ fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
 
 /// A CSS length in px, with relative units against [`BASE_SIZE`].
 pub fn length_px(t: &str, allow_percent: bool) -> Option<f64> {
-    let units: [(&str, f64); 11] = [
-        ("px", 1.0),
-        ("pt", 4.0 / 3.0),
-        ("pc", 16.0),
-        ("in", 96.0),
-        ("cm", 96.0 / 2.54),
-        ("mm", 96.0 / 25.4),
-        ("q", 96.0 / 101.6),
-        ("rem", BASE_SIZE),
-        ("em", BASE_SIZE),
-        ("ex", BASE_SIZE / 2.0),
-        ("ch", BASE_SIZE / 2.0),
-    ];
     if allow_percent {
         if let Some(n) = t.strip_suffix('%') {
             return num(n).map(|v| v * BASE_SIZE / 100.0);
         }
     }
-    for (u, per) in units {
-        if let Some(n) = strip_suffix_ci(t, u) {
-            // `rem` before `em`: the order above.
-            return num(n).map(|v| v * per);
-        }
+    let b = t.as_bytes();
+    let mut end = b.len();
+    while end > 0 && b[end - 1].is_ascii_alphabetic() {
+        end -= 1;
     }
-    None
+    let unit = &t[end..];
+    let per = match unit.len() {
+        1 if unit.eq_ignore_ascii_case("q") => 96.0 / 101.6,
+        2 => {
+            if unit.eq_ignore_ascii_case("px") {
+                1.0
+            } else if unit.eq_ignore_ascii_case("pt") {
+                4.0 / 3.0
+            } else if unit.eq_ignore_ascii_case("pc") {
+                16.0
+            } else if unit.eq_ignore_ascii_case("in") {
+                96.0
+            } else if unit.eq_ignore_ascii_case("cm") {
+                96.0 / 2.54
+            } else if unit.eq_ignore_ascii_case("mm") {
+                96.0 / 25.4
+            } else if unit.eq_ignore_ascii_case("em") {
+                BASE_SIZE
+            } else if unit.eq_ignore_ascii_case("ex") || unit.eq_ignore_ascii_case("ch") {
+                BASE_SIZE / 2.0
+            } else {
+                return None;
+            }
+        }
+        3 if unit.eq_ignore_ascii_case("rem") => BASE_SIZE,
+        _ => return None,
+    };
+    num(&t[..end]).map(|v| v * per)
 }
 
 fn font_size(t: &str) -> Option<f64> {
@@ -420,7 +617,7 @@ fn font_size(t: &str) -> Option<f64> {
         ("smaller", BASE_SIZE / 1.2),
     ];
     // A zero needs no unit.
-    if num(t) == Some(0.0) {
+    if t.as_bytes().last().is_some_and(u8::is_ascii_digit) && num(t) == Some(0.0) {
         return Some(0.0);
     }
     let keyword = if t.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) {
@@ -436,6 +633,8 @@ fn font_size(t: &str) -> Option<f64> {
 }
 
 fn families(toks: &[&str], font: &mut Font) -> Option<()> {
+    let count = 1 + toks.iter().filter(|&&t| t == ",").count();
+    font.families.reserve(count);
     for words in toks.split(|&t| t == ",") {
         let (first, rest) = words.split_first()?;
         let len = first.len() + rest.iter().map(|w| 1 + w.len()).sum::<usize>();
@@ -486,8 +685,9 @@ pub fn parse(input: &str) -> Option<Font> {
     } else {
         input
     };
-    let toks = tokens(input)?;
-    let mut font = Font::with_families(Vec::with_capacity(2));
+    let toks_storage = tokens(input)?;
+    let toks = toks_storage.as_slice();
+    let mut font = Font::with_families(Vec::new());
     let (mut style, mut variant, mut weight, mut stretch) = (false, false, false, false);
     let mut i = 0;
     // Up to four optional properties, in any order, each at most once.
@@ -660,8 +860,19 @@ pub struct Estimate;
 impl TextEngine for Estimate {
     fn measure(&self, run: &TextRun<'_>) -> RawMetrics {
         let size = run.font.size;
-        let n = run.text.chars().count() as f64;
-        let spaces = run.text.chars().filter(|c| *c == ' ').count() as f64;
+        let (n, spaces) = if run.text.is_ascii() {
+            let spaces = run.text.bytes().filter(|&b| b == b' ').count();
+            (run.text.len() as f64, spaces as f64)
+        } else {
+            let (mut n, mut spaces) = (0usize, 0usize);
+            for c in run.text.chars() {
+                n += 1;
+                if c == ' ' {
+                    spaces += 1;
+                }
+            }
+            (n as f64, spaces as f64)
+        };
         let width = n * size * 0.5 + n * run.letter_spacing + spaces * run.word_spacing;
         RawMetrics {
             width,
@@ -752,28 +963,58 @@ pub fn metrics(raw: &RawMetrics, align: u8, baseline: u8, rtl: bool) -> TextMetr
     }
 }
 
-/// The spec's text preparation, borrowing when no ASCII whitespace needs rewriting.
-pub(crate) fn prepare_cow(text: &str) -> Cow<'_, str> {
-    if !text
-        .bytes()
-        .any(|b| matches!(b, b'\t' | b'\n' | 0x0c | b'\r'))
-    {
-        return Cow::Borrowed(text);
+pub(crate) enum PreparedText<'a> {
+    Borrowed(&'a str),
+    Inline([u8; 256], usize),
+    Owned(String),
+}
+
+impl PreparedText<'_> {
+    #[inline]
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            Self::Borrowed(s) => s,
+            Self::Inline(buf, len) => std::str::from_utf8(&buf[..*len]).unwrap(),
+            Self::Owned(s) => s,
+        }
     }
-    Cow::Owned(prepare(text))
+}
+
+/// The spec's text preparation, borrowing or using a stack buffer when possible.
+pub(crate) fn prepare_inline(text: &str) -> PreparedText<'_> {
+    let bytes = text.as_bytes();
+    let Some(first) = bytes
+        .iter()
+        .position(|&b| matches!(b, b'\t' | b'\n' | 0x0c | b'\r'))
+    else {
+        return PreparedText::Borrowed(text);
+    };
+    if bytes.len() <= 256 {
+        let mut buf = [0u8; 256];
+        buf[..bytes.len()].copy_from_slice(bytes);
+        for b in &mut buf[first..bytes.len()] {
+            if matches!(*b, b'\t' | b'\n' | 0x0c | b'\r') {
+                *b = b' ';
+            }
+        }
+        return PreparedText::Inline(buf, bytes.len());
+    }
+    PreparedText::Owned(prepare(text))
 }
 
 /// The spec's text preparation: every ASCII whitespace character becomes a
 /// space, and nothing collapses.
 pub fn prepare(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        out.push(if matches!(c, '\t' | '\n' | '\u{c}' | '\r') {
-            ' '
-        } else {
-            c
-        });
+    let mut start = 0;
+    for (i, &b) in text.as_bytes().iter().enumerate() {
+        if matches!(b, b'\t' | b'\n' | 0x0c | b'\r') {
+            out.push_str(&text[start..i]);
+            out.push(' ');
+            start = i + 1;
+        }
     }
+    out.push_str(&text[start..]);
     out
 }
 
