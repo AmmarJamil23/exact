@@ -432,9 +432,11 @@ fn checked_buttons_use_accessibility_without_linking_the_native_switch() {
     on = v
   view:
     main:
-      input type="checkbox" switch checked=on change=toggle aria-label="Wi-Fi"
+      input type="checkbox" switch appearance="auto" checked=on change=toggle aria-label="Wi-Fi"
 "#;
     let (dir, plan) = compile_ios_plan(switch);
+    let mac = exact_core_link::emit_appkit(&plan, false, false, true, false).unwrap_err();
+    assert!(mac.contains("layout.native-control-size"), "{mac}");
     admit_ios_plan(&plan, dir.path(), false).unwrap();
     check_ios_plan(&plan, dir.path(), false, false).unwrap();
     assert!(inspect_scene(&plan, false, false).refusals.is_empty());
