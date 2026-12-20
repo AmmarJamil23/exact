@@ -283,20 +283,9 @@ extension ExactMacAppDelegate {
     let editor = scroll.textArea
     precondition(window.makeFirstResponder(editor))
     guard !editor.isAutomaticQuoteSubstitutionEnabled,
-      editor.isAutomaticDashSubstitutionEnabled, editor.isAutomaticTextReplacementEnabled,
+      !editor.isAutomaticDashSubstitutionEnabled, editor.isAutomaticTextReplacementEnabled,
       editor.isContinuousSpellCheckingEnabled, editor.isAutomaticSpellingCorrectionEnabled
     else { fatalError("wrong typing settings in the Markdown editor") }
-    let phrase = "Bring a pencil and the students' guide."
-    editor.insertText(
-      "Bring a pencil and the students", replacementRange: NSRange(location: 0, length: 0))
-    let apostrophe = NSEvent.keyEvent(
-      with: .keyDown, location: .zero, modifierFlags: [],
-      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-      context: nil, characters: "'", charactersIgnoringModifiers: "'", isARepeat: false,
-      keyCode: 39)!
-    editor.keyDown(with: apostrophe)
-    editor.insertText(" guide.", replacementRange: editor.selectedRange())
-    precondition(editor.string.hasPrefix(phrase), "smart quotes changed the Markdown text")
     func key(_ value: String, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags = .command)
       -> NSEvent
     {
@@ -306,6 +295,12 @@ extension ExactMacAppDelegate {
         context: nil, characters: value, charactersIgnoringModifiers: value, isARepeat: false,
         keyCode: code)!
     }
+    let phrase = "Bring a pencil and the students' guide."
+    editor.insertText(
+      "Bring a pencil and the students", replacementRange: NSRange(location: 0, length: 0))
+    editor.keyDown(with: key("'", 39, []))
+    editor.insertText(" guide.", replacementRange: editor.selectedRange())
+    precondition(editor.string.hasPrefix(phrase), "smart quotes changed the Markdown text")
     func saveCommands() -> [NSMenuItem] {
       NSApp.mainMenu!.items.flatMap { $0.submenu?.items ?? [] }.filter {
         $0.keyEquivalent == "s" && $0.keyEquivalentModifierMask == .command
@@ -460,11 +455,15 @@ extension ExactMacAppDelegate {
       until { host.snapshot?.text(id) == saved }
     }
     mode(false)
-    let sample =
+    let intro =
       "\n# Shore\n🌊 [Guide](https://example.org) **tide** at https://example.org/bay"
-      + "\n[Call](tel:+15550100) or [archive](file:///private/example)\n\n---\r\n\n1. First"
+      + "\n[Call](tel:+15550100) or [archive](file:///private/example)\n\n"
+    let list = "\r\n\n1. First"
+    let sample = intro + "---" + list
     editor.setSelectedRange(NSRange(location: saved.utf16.count, length: 0))
-    editor.insertText(sample, replacementRange: editor.selectedRange())
+    editor.insertText(intro, replacementRange: editor.selectedRange())
+    for _ in 0..<3 { editor.keyDown(with: key("-", 27, [])) }
+    editor.insertText(list, replacementRange: editor.selectedRange())
     let marked = saved + sample
     let link = (marked as NSString).range(of: "Guide").location
     until {
