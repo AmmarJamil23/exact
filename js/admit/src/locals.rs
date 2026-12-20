@@ -356,7 +356,7 @@ fn converted_at(semantic: &Semantic<'_>, id: NodeId) -> Option<u32> {
             CallExpression(call) if !call.optional => {}
             ComputedMemberExpression(m) if !m.optional => {}
             StaticMemberExpression(m) if !m.optional => {}
-            AssignmentExpression(a) if end <= a.left.span().end => {}
+            AssignmentExpression(a) if !a.operator.is_logical() || end <= a.left.span().end => {}
             ExpressionStatement(_) | ReturnStatement(_) | VariableDeclaration(_) => break,
             _ => return None,
         }
