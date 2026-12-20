@@ -1,6 +1,6 @@
 //! The platform owns live offsets. Only a listener or a list window needs a report.
 use super::*;
-mod surface;
+pub(super) mod surface;
 use exact_engine_api::ScrollPosition;
 use gtk4::{Adjustment, Overlay, ScrolledWindow, Viewport};
 

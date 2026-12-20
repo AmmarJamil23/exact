@@ -48,7 +48,7 @@ mod containment;
 mod control_roles;
 pub mod controls;
 pub mod cx;
-pub use cx::{LowerCapture, LowerOptions, StopMode};
+pub use cx::{LowerCapture, LowerOptions, LowerReads, StopMode};
 pub mod dataset;
 mod decorations;
 mod disabled_look;

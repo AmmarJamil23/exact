@@ -33,6 +33,8 @@ exact-scene = { path = "../../scene" }
 exact-schema = { path = "../../kernel/schema" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+accesskit = { version = "=0.25.2", optional = true }
+accesskit_unix = { version = "=0.24.1", optional = true }
 exact-delivery = { path = "../../delivery", optional = true }
 exact-canvas = { path = "../../canvas", optional = true }
 exact-canvas-painter = { path = "../../canvas-painter", optional = true }
@@ -150,6 +152,7 @@ script = ["commands", "exact-linux-api/script", "script-worker"]
 documents = ["script", "dep:sha2"]
 account = ["exact-linux-api/account", "exact-secrets/linux-service", "dep:url", "origin", "reads", "dep:exact-auth-door", "dep:exact-auth-oauth", "dep:exact-secrets"]
 origin = ["desktop", "dep:exact-store-api", "dep:exact-engine-origin", "dep:exact-origin-start", "dep:exact-origin-state", "dep:exact-partition-writer", "dep:exact-store-file-host", "dep:exact-collection-door", "dep:getrandom"]
+wayland-desktop = ["desktop", "dep:accesskit", "dep:accesskit_unix"]
 desktop = ["dep:memmap2", "dep:exact-image-api", "dep:exact-vector", "gtk4", "gtk4/v4_14", "dep:pangocairo", "dep:exact-linux-api"]
 http-tls = ["dep:ureq", "ureq/rustls", "ureq/platform-verifier"]
 loopback = ["dep:ureq"]

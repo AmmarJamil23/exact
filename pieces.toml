@@ -4119,6 +4119,7 @@ grow = [
   [89, "Reuse the desktop queue for one loopback GET per press and interrupt it on window close (LLP 1197 D1)."],
   [49, "Check the requesting source and serialize one bounded local exchange per window (LLP 1197 D1)."],
   [-4, "Share the desktop cancellation key with packaged application workers (LLP 1197 D1)."],
+  [1968, "Present ordinary Linux lists and local collections on a direct Wayland surface with keyboard input, accessible controls and a compiled opening frame (LLP 1231.000 D3)."],
 ]
 
 [[piece]]

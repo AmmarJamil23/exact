@@ -174,11 +174,15 @@ for replacement. Editing cancels an open review.
 
 For a follow-up, write a new message and choose **Review**, then
 **Include previous exchange**. Check the three messages in order.
-Choose **Remove previous exchange** to send only the draft. Sending
-replaces the exchange. The next review starts with the draft alone.
-Changing models or getting an incomplete reply removes the follow-up
-option. It also requires the three messages together to fit within
-10,000 UTF-16 units. Closing the window discards the exchange.
+Choose **Remove previous exchange** to send only the draft. Only
+the latest exchange is eligible. It needs a complete reply and all
+three messages together must fit within 10,000 UTF-16 units.
+
+Use **Older**, **Newer** and **Latest** to read earlier replies
+without losing your draft. The window keeps up to eight earlier
+complete exchanges of at most 10,000 UTF-16 units each. Starting
+a review leaves history and shows just the draft. Choosing **Models**
+or closing the window clears the history.
 
 A slow model can exceed the 15-second request limit. If the app
 cannot confirm a complete reply, the service may have received

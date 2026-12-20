@@ -13,7 +13,9 @@ use crate::var_tokens::Noted as NotedDesign;
 use contract_syntax::Span;
 use exact_forma as forma;
 use exact_kernel_style::{StyleId, StyleProps, StyleValue, StyleValueError};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 /// Early-stop mode for the design server's retention and write-check builds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,13 +45,15 @@ pub struct LowerOptions {
     pub observe_icon_paths: bool,
     /// Capture the per-component framing admission census (`LLP 1191` S4a, `LLP 1243.002` D4).
     pub capture_framing_census: bool,
+    /// Record target selection and asset reads ([`LowerCapture::reads`]).
+    pub record_reads: bool,
 }
 
 /// Lowering outputs requested by design tools and live previews.
 #[derive(Clone, Default)]
 pub struct LowerCapture {
     /// Authored SVG paths, before following links.
-    pub icon_paths: Vec<std::path::PathBuf>,
+    pub icon_paths: Vec<PathBuf>,
     /// The last design's view retention and native-param roots (D7).
     pub retention: Option<forma::Retention>,
     /// Synthetic token expressions before dropping those that do not fold.
@@ -62,6 +66,63 @@ pub struct LowerCapture {
     pub design_scan: Option<DesignScan>,
     /// Opt-in framing admission census when requested via [`LowerOptions::capture_framing_census`].
     pub framing_census: Option<crate::FramingCensus>,
+    /// Files and targets consulted by this run, when requested.
+    pub reads: Option<LowerReads>,
+}
+
+/// Inputs read during lowering, after source and manifest loading.
+#[derive(Clone, Default)]
+pub struct LowerReads {
+    pub(crate) targets: Vec<IconTarget>,
+    pub(crate) assets: Vec<AssetRead>,
+}
+
+#[derive(Clone)]
+pub(crate) enum AssetRead {
+    /// An app SVG can be missing when the host supplies it at run time.
+    Svg(PathBuf, Option<[u8; 32]>),
+    PackageIcon {
+        path: PathBuf,
+        root: PathBuf,
+        digest: [u8; 32],
+    },
+    /// Fonts and sounds must still resolve to the file admitted under the app root.
+    Local {
+        path: PathBuf,
+        resolved: PathBuf,
+        digest: [u8; 32],
+    },
+}
+
+pub(crate) fn digest(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+impl LowerReads {
+    /// A framing census needs a fresh lowering pass for each report.
+    pub fn reusable(&self, root: Option<&Path>, manifest: Option<&serde_json::Value>) -> bool {
+        !crate::components_census::env_enabled()
+            && self.targets == crate::icons::targets(root, manifest)
+            && self.assets.iter().all(|asset| match asset {
+                AssetRead::Svg(path, expected) => {
+                    std::fs::read(path).ok().as_deref().map(digest) == *expected
+                }
+                AssetRead::PackageIcon {
+                    path,
+                    root,
+                    digest: expected,
+                } => crate::icons::read_confined(path, root)
+                    .is_ok_and(|bytes| digest(&bytes) == *expected),
+                AssetRead::Local {
+                    path,
+                    resolved,
+                    digest: expected,
+                } => {
+                    path.canonicalize().is_ok_and(|now| now == *resolved)
+                        && std::fs::read(resolved).is_ok_and(|bytes| digest(&bytes) == *expected)
+                }
+            })
+    }
 }
 
 /// Per-compilation design/theme/icon/view state threaded explicitly through lowering and checks.
@@ -71,7 +132,9 @@ pub(crate) struct LowerCx {
     pub style_cache: std::cell::RefCell<StyleValidationCache>,
     /// Resolved icons for this design, and the targets the app ships.
     pub icons: Vec<ResolvedIcon>,
-    pub icon_paths: Option<Vec<std::path::PathBuf>>,
+    pub icon_paths: Option<Vec<PathBuf>>,
+    /// The files lowering read ([`LowerCapture::reads`]), when recorded.
+    pub reads: Option<LowerReads>,
     /// Shipped targets for the app being lowered.
     pub targets: Vec<IconTarget>,
     /// Icons named by literal sources, and whether any `symbol:` source was computed.
@@ -129,6 +192,7 @@ impl LowerCx {
         Self {
             reserve_literals: options.reserve_literals,
             icon_paths: options.observe_icon_paths.then(Vec::new),
+            reads: options.record_reads.then(LowerReads::default),
             declared_views: options.declared_views,
             stop: options.stop,
             keep_design_scan: options.keep_design_scan,
@@ -160,6 +224,7 @@ impl LowerCx {
     pub(crate) fn take_capture(&mut self) -> LowerCapture {
         LowerCapture {
             icon_paths: self.icon_paths.take().unwrap_or_default(),
+            reads: self.reads.take(),
             retention: self.retention.take(),
             synthetic_candidates: std::mem::take(&mut self.candidates),
             rows: std::mem::take(&mut self.rows),

@@ -322,7 +322,15 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         peer,
         r#"{"done":true,"message":{"role":"assistant","content":"Green tea"}}"#,
     );
+    press(&mut app, "older");
+    assert_eq!(app.host.text("question").as_deref(), Some(question));
+    assert_eq!(app.host.text("reply").as_deref(), Some("Ocha"));
+    assert_eq!(app.host.field_text(face.field.node), "Third");
+    press(&mut app, "latest");
+    assert_eq!(app.host.text("reply").as_deref(), Some("Green tea"));
+    press(&mut app, "older");
     press(&mut app, "review");
+    assert!(app.host.find("older").is_none());
     assert_eq!(app.host.text("outgoing").as_deref(), Some("Third"));
     assert!(app.host.find("previous").is_none());
     press(&mut app, "include");
@@ -330,6 +338,7 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
     assert_eq!(app.host.text("context").as_deref(), Some("Green tea"));
     press(&mut app, "back");
     press(&mut app, "model-1");
+    assert!(app.host.find("older").is_none());
     press(&mut app, "review");
     assert!(app.host.find("include").is_none());
     press(&mut app, "send");
@@ -345,6 +354,7 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         peer,
         &format!(r#"{{"done":true,"message":{{"role":"assistant","content":"{long}"}}}}"#),
     );
+    assert!(app.host.find("history-limit").is_some());
     press(&mut app, "review");
     assert!(app.host.find("context-limit").is_some());
     assert!(app.host.find("include").is_none());
@@ -364,7 +374,54 @@ fn seeded_send_posts_one_confirmed_draft_and_keeps_the_next_edit() {
         let (peer, _) = request(&listener, "POST /api/chat HTTP/1.1");
         reply(&mut app, peer, invalid);
         assert!(app.host.find("uncertain").is_some());
+        assert!(app.host.find("older").is_none());
         assert!(app.host.find("reply").is_none());
         assert!(app.host.find("send").is_none());
     }
+
+    // Fill the history, then lose the reply that displaces its oldest pair.
+    for i in 1..=9 {
+        press(&mut app, "review");
+        press(&mut app, "send");
+        let (peer, _) = request(&listener, "POST /api/chat HTTP/1.1");
+        reply(
+            &mut app,
+            peer,
+            &format!(r#"{{"done":true,"message":{{"role":"assistant","content":"reply {i}"}}}}"#),
+        );
+    }
+    press(&mut app, "review");
+    press(&mut app, "send");
+    let (peer, _) = request(&listener, "POST /api/chat HTTP/1.1");
+    assert!(app.host.find("older").is_none());
+    reply(&mut app, peer, "not JSON");
+    for i in (2..=9).rev() {
+        press(&mut app, "older");
+        assert_eq!(app.host.text("reply").unwrap(), format!("reply {i}"));
+    }
+    assert_eq!(
+        app.host.text("position").as_deref(),
+        Some("Earlier · 8 of 8")
+    );
+    press(&mut app, "newer");
+    assert_eq!(app.host.text("reply").as_deref(), Some("reply 3"));
+    let edit = draft.replace(0..draft.units(), "Fresh").unwrap().unwrap();
+    app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+    assert_eq!(app.host.text("reply").as_deref(), Some("reply 3"));
+    assert!(app.host.find("uncertain").is_some());
+    press(&mut app, "review");
+    assert!(app.host.find("uncertain").is_some());
+    assert!(app.host.find("include").is_none());
+    assert_eq!(app.host.text("outgoing").as_deref(), Some("Fresh"));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    press(&mut app, "send");
+    let (_, body) = request(&listener, "POST /api/chat HTTP/1.1");
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        json["messages"],
+        serde_json::json!([{"role":"user","content":"Fresh"}])
+    );
 }

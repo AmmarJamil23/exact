@@ -364,6 +364,9 @@ fn lower_for_port_tier(
     };
     let full_ex = transformed_ex.as_ref().unwrap_or(&checked.expanded);
     let targets = crate::icons::targets(asset_root, manifest);
+    if let Some(reads) = &mut cx.reads {
+        reads.targets = targets.clone();
+    }
     let (asset_errors, asset_warnings) = asset_root
         .filter(|_| !cx.stops_at_retention())
         .map(|root| {
@@ -371,6 +374,7 @@ fn lower_for_port_tier(
                 &full_ex.root.view,
                 root,
                 targets.iter().any(|target| target.name != "web"),
+                cx.reads.as_mut(),
             )
         })
         .unwrap_or_default();

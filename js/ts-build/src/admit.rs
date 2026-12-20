@@ -333,14 +333,17 @@ fn admit(
         } else {
             None
         };
-        let tag = helper.as_deref().unwrap_or(match origin {
-            ModuleOrigin::NodeModules => "node_modules",
-            ModuleOrigin::AppAuthored => "app",
-        });
         let hint = if f.symbol == "[<dynamic>]" && helper.is_none() {
             "; use `switch`/`if` or `Map.get(...)` instead of dynamic object key indexing (`obj[key]`), or `.at(i)` for array lookup"
         } else {
             ""
+        };
+        let tag = match origin {
+            ModuleOrigin::NodeModules => loc
+                .as_ref()
+                .and_then(|src| node_module_pkg(src.file.to_str()?))
+                .map_or_else(|| "node_modules".into(), |pkg| format!("package `{pkg}`")),
+            ModuleOrigin::AppAuthored => helper.unwrap_or_else(|| "app".into()),
         };
         let msg = format!(
             "JS admission refused `{}` in {tag} at {where_str}: {}{hint}",
@@ -467,11 +470,7 @@ fn read_export(bundle: &str) -> Result<Option<ExportClause>, BuildError> {
     Ok(export.map(describe_export))
 }
 
-fn format_exports(mut bundle: String) -> Result<BundleSource, BuildError> {
-    let Some(export) = read_export(&bundle)? else {
-        return BundleSource::from_parsed(bundle, None);
-    };
-    let original = &bundle[export.range.clone()];
+fn format_clause(original: &str) -> String {
     let mut clause = String::with_capacity(original.len());
     for (idx, word) in original.split_whitespace().enumerate() {
         if idx > 0 {
@@ -479,6 +478,23 @@ fn format_exports(mut bundle: String) -> Result<BundleSource, BuildError> {
         }
         clause.push_str(word);
     }
+    clause
+}
+
+pub(super) fn formatted_len(raw: &str) -> Result<usize, BuildError> {
+    let Some(export) = read_export(raw)? else {
+        return Ok(raw.len());
+    };
+    let original = &raw[export.range];
+    Ok(raw.len() - original.len() + format_clause(original).len())
+}
+
+fn format_exports(mut bundle: String) -> Result<BundleSource, BuildError> {
+    let Some(export) = read_export(&bundle)? else {
+        return BundleSource::from_parsed(bundle, None);
+    };
+    let original = &bundle[export.range.clone()];
+    let clause = format_clause(original);
     if clause == original {
         return BundleSource::from_parsed(bundle, Some(export));
     }

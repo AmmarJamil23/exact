@@ -131,6 +131,15 @@ fn plain(c: &Control) -> bool {
         && !c.meta.role_log
 }
 
+#[cfg(all(feature = "wayland-desktop", not(feature = "commands")))]
+pub(in crate::desktop) fn matches_template(
+    owner: Target,
+    program: &Snapshot,
+    controls: &[Control],
+) -> bool {
+    eligible(owner, controls) && consistent(program, controls)
+}
+
 fn eligible(owner: Target, controls: &[Control]) -> bool {
     let Some(first) = controls.first() else {
         return false;

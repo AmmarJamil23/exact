@@ -804,11 +804,39 @@ fn compile_file_lowered_with_holes<'a>(
         cap_diagnostics(all)
     };
     contract_analyze::check_routes_root(file, true).map_err(CompileError::from)?;
-    // The design server's retention build reuses the last types and
-    // expansion when the program is what they were checked from
-    // (`retained`); any other build checks them.
     let held = strings.clone();
     let verification = capture == CaptureSites::Verification;
+    // Only ordinary plans can skip lowering. Other calls collect additional outputs
+    // or finalize an account while lowering the collection port.
+    let cache_key = (cx.cache.is_some()
+        && !verification
+        && holes_out.is_none()
+        && !port
+        && warned.is_none()
+        && cx.retention.is_none())
+    .then(|| crate::cache::LoweredKey {
+        strings: held.clone(),
+        asset_root: asset_root.map(Path::to_path_buf),
+        manifest: manifest.cloned(),
+        capture,
+        profile,
+        tier,
+        declared_views: declared_views.clone(),
+    });
+    if let Some(key) = &cache_key {
+        if let Some(last) = cx
+            .cache
+            .as_deref_mut()
+            .and_then(|c| c.reuse_lowered(file, key))
+        {
+            let (plan, sites) = (last.plan.clone(), last.sites.clone());
+            if let Some(paths) = &mut cx.observed_paths {
+                paths.extend(last.icon_paths.iter().cloned());
+            }
+            return Ok((LoweredPlan::Ordinary(plan), sites));
+        }
+    }
+    // The design server can reuse checked types while rebuilding the plan.
     let reused = if verification {
         None
     } else {
@@ -871,10 +899,11 @@ fn compile_file_lowered_with_holes<'a>(
         stop: cx.retention.as_ref().map(|r| r.stop),
         keep_design_scan: cx.retention.is_some(),
         offered_design_scan: cx.retention.as_mut().and_then(|r| r.offered_scan.take()),
-        observe_icon_paths: cx.observed_paths.is_some(),
+        observe_icon_paths: cx.observed_paths.is_some() || cache_key.is_some(),
         capture_framing_census: false,
+        record_reads: cache_key.is_some(),
     };
-    let mut capture_slot = (cx.retention.is_some() || cx.observed_paths.is_some())
+    let mut capture_slot = (cx.retention.is_some() || lower_options.observe_icon_paths)
         .then(contract_lower::LowerCapture::default);
     let result = match analysis {
         Ok(analysis) => {
@@ -971,6 +1000,20 @@ fn compile_file_lowered_with_holes<'a>(
     };
     if let Some(warned) = warned {
         warned.extend(lower_warnings.into_iter().map(CompileError::warning));
+    }
+    if let (Some(key), Some(cap), Ok((LoweredPlan::Ordinary(plan), sites))) =
+        (cache_key, &mut capture_slot, &result)
+    {
+        if let (Some(cache), Some(reads)) = (cx.cache.as_deref_mut(), cap.reads.take()) {
+            cache.lowered = Some(Box::new(crate::cache::Lowered {
+                file: file.clone(),
+                key,
+                reads,
+                plan: plan.clone(),
+                sites: sites.clone(),
+                icon_paths: cap.icon_paths.clone(),
+            }));
+        }
     }
     if let (Some(paths), Some(cap)) = (&mut cx.observed_paths, &mut capture_slot) {
         paths.append(&mut cap.icon_paths);

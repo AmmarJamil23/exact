@@ -20,6 +20,11 @@ type Answer = {
   done: bool,
 }
 
+type Exchange = {
+  question: string,
+  reply: string,
+}
+
 source ask(model: string, messages: Message[], stream: bool) -> Answer:
   url "http://127.0.0.1:11434/api/chat"
   method "POST"
@@ -38,6 +43,8 @@ component LocalChat:
   state includePrevious = false
   state question = ""
   state sent = false
+  state history: Exchange[] = []
+  state age = 0
   derive busy = pending(response)
   derive answer = match response { case some(a) => a.done && a.message.role == "assistant" ? a.message.content : "", case none => "" }
   derive editable = !busy && model != ""
@@ -45,6 +52,12 @@ component LocalChat:
   derive complete = sent && !busy && !failed(response) && answer.trim() != ""
   derive previousLength = question.length + answer.length
   derive fits = previousLength + draft.length <= 10000
+  derive browsing = sent && !busy && !reviewing && history.length > 0
+  derive current = Exchange(question=question, reply=answer)
+  derive shown = age == 0 ? current : match history.at(age - 1) { case some(pair) => pair, case none => current }
+  action show(index: number):
+    if browsing && index >= 0 && index <= history.length:
+      age = index
   action edit(value: string):
     draft = value
     reviewing = false
@@ -56,8 +69,11 @@ component LocalChat:
       includePrevious = false
       question = ""
       sent = false
+      history = []
+      age = 0
   action review:
     if canReview:
+      age = 0
       includePrevious = false
       reviewing = true
   action changeContext:
@@ -71,6 +87,8 @@ component LocalChat:
     if reviewing && canReview && (!includePrevious || (complete && fits)):
       let message = Message(role="user", content=draft)
       let messages = includePrevious ? [Message(role="user", content=question), Message(role="assistant", content=answer), message] : [message]
+      if complete && previousLength <= 10000:
+        history = [current].concat(history.slice(0, 7))
       question = draft
       reviewing = false
       includePrevious = false
@@ -125,8 +143,18 @@ component LocalChat:
       else:
         row gap=10 align-items="center" flex-shrink=0:
           text model flex=1 min-width=0 font-size=17 font-weight=700 testId="selected" color="light-dark(#202342, #eeedff)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
-          text "127.0.0.1:11434" font-size=14 color="light-dark(#545870, #c4c6dc)"
+          if browsing:
+            text (age == 0 ? "Latest" : `Earlier · ${age} of ${history.length}`) testId="position" font-size=14 font-weight=600 color="light-dark(#545870, #c4c6dc)"
+            button "Older" press=show(age + 1) disabled=(age == history.length) testId="older" width=68 height=30 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color=(age == history.length ? "light-dark(#ececf1, #292a36)" : "light-dark(#e4e3fb, #37345f)") color=(age == history.length ? "light-dark(#626475, #b6b8c5)" : "light-dark(#35308a, #e9e7ff)") border-radius=6
+            if age > 1:
+              button "Newer" press=show(age - 1) testId="newer" width=68 height=30 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#e4e3fb, #37345f)" color="light-dark(#35308a, #e9e7ff)" border-radius=6
+            if age > 0:
+              button "Latest" press=show(0) testId="latest" width=72 height=30 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#e4e3fb, #37345f)" color="light-dark(#35308a, #e9e7ff)" border-radius=6
+          else:
+            text "127.0.0.1:11434" font-size=14 color="light-dark(#545870, #c4c6dc)"
         column flex=1 width="100%" min-height=0 padding=14 gap=(reviewing ? 6 : 10) box-sizing="border-box" background-color="light-dark(#ffffff, #242633)" border-radius=8:
+          if sent && !busy && !complete:
+            text "No complete reply to the last message. The service may have received it." testId="uncertain" font-size=14 flex-shrink=0 color="light-dark(#922c19, #ffb7ac)"
           if reviewing:
             row align-items="center" gap=10 flex-shrink=0:
               text (includePrevious ? "Send all three messages?" : "Send only this message?") flex=1 font-weight=600 color="light-dark(#202342, #eeedff)"
@@ -148,22 +176,26 @@ component LocalChat:
                 text draft font-size=16 white-space="pre-wrap" testId="outgoing" color="light-dark(#252942, #efeff5)"
           else:
             if sent:
-              scroll flex=1 min-height=0 width="100%":
-                column width="100%" gap=8:
-                  text "You" font-weight=700 font-size=14 color="light-dark(#913f26, #ffbdad)"
-                  text question font-size=16 white-space="pre-wrap" testId="question" color="light-dark(#252942, #efeff5)"
-                  if busy:
-                    text "Waiting for a reply…" testId="waiting" color="light-dark(#454960, #c5c9df)"
-                  else:
-                    if !complete:
-                      text "No complete reply. The service may have received your message." testId="uncertain" color="light-dark(#922c19, #ffb7ac)"
+              if age > 0:
+                text "Read only · Review starts with your draft alone" testId="earlier" font-size=14 flex-shrink=0 color="light-dark(#545870, #c4c6dc)"
+              else:
+                if complete && previousLength > 10000:
+                  text "Too long to keep in history after you send again." testId="history-limit" font-size=14 flex-shrink=0 color="light-dark(#545870, #c4c6dc)"
+              for page in [age] key=page:
+                scroll flex=1 min-height=0 width="100%":
+                  column width="100%" gap=8:
+                    text "You" font-weight=700 font-size=14 color="light-dark(#913f26, #ffbdad)"
+                    text shown.question font-size=16 white-space="pre-wrap" testId="question" color="light-dark(#252942, #efeff5)"
+                    if busy:
+                      text "Waiting for a reply…" testId="waiting" color="light-dark(#454960, #c5c9df)"
                     else:
-                      text "Assistant" font-weight=700 font-size=14 color="light-dark(#4741a9, #cec7ff)"
-                      text answer font-size=16 white-space="pre-wrap" testId="reply" color="light-dark(#252942, #efeff5)"
+                      if age > 0 || complete:
+                        text "Assistant" font-weight=700 font-size=14 color="light-dark(#4741a9, #cec7ff)"
+                        text shown.reply font-size=16 white-space="pre-wrap" testId="reply" color="light-dark(#252942, #efeff5)"
             else:
               text "Ask a question" font-size=18 font-weight=700 color="light-dark(#202342, #eeedff)"
               text "Any program listening on this port can receive and keep your messages and model choice." color="light-dark(#454960, #c5c9df)"
-              text "Each review starts with your draft alone. You can include the last exchange. Sending replaces it." color="light-dark(#454960, #c5c9df)"
+              text "Review starts with your draft alone. Keep up to eight earlier exchanges here until you choose Models or close the window." color="light-dark(#454960, #c5c9df)"
       if model == "" && (!ready || models.length == 0):
         column flex=1 min-height=0
       row height=62 gap=10 align-items="center" flex-shrink=0:

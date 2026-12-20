@@ -389,6 +389,47 @@ struct Output {
     inputs: BTreeMap<String, Contribution>,
 }
 
+impl Output {
+    fn read_source(&self, stage: &Path, limit: usize) -> Result<String, BuildError> {
+        let file = fs::File::open(stage.join(BUNDLE_FILENAME))?;
+        let bytes = file.metadata()?.len();
+        // esbuild indents each export by two spaces. Only read an oversized
+        // file if removing that indentation could bring it within the limit.
+        if bytes > (limit + 2 * self.exports.len()) as u64 {
+            return Err(self.too_large(bytes, limit));
+        }
+        let raw = std::io::read_to_string(file)?;
+        if raw.len() > limit && admit::formatted_len(&raw)? > limit {
+            return Err(self.too_large(raw.len() as u64, limit));
+        }
+        Ok(raw)
+    }
+
+    fn too_large(&self, bytes: u64, limit: usize) -> BuildError {
+        let mut inputs: Vec<_> = self
+            .inputs
+            .iter()
+            .filter(|(_, input)| input.bytes_in_output > 0)
+            .collect();
+        inputs.sort_by_key(|(_, input)| std::cmp::Reverse(input.bytes_in_output));
+        let largest = inputs
+            .into_iter()
+            .take(3)
+            .map(|(path, input)| format!("{path} ({} bytes)", input.bytes_in_output))
+            .collect::<Vec<_>>();
+        let mut message = format!(
+            "Native {BUNDLE_FILENAME} is {bytes} bytes and exceeds the Ibex max_source_bytes limit of {limit} bytes. \
+             Remove unused imports or choose a smaller package entry point."
+        );
+        if !largest.is_empty() {
+            message.push_str(" Check the largest contributions from ");
+            message.push_str(&largest.join(", "));
+            message.push('.');
+        }
+        BuildError::new("contract-ts-bytecode", message)
+    }
+}
+
 #[derive(Deserialize)]
 struct Import {
     path: String,
@@ -513,11 +554,16 @@ fn bundle(
             ));
         }
     }
-    let raw = fs::read_to_string(stage.join(BUNDLE_FILENAME))?;
+    let limit = exact_js_ibex_compile::max_bundle_source_bytes();
+    let raw = out.read_source(stage, limit)?;
     let map = fs::read_to_string(stage.join(MAP))?;
     let inputs: Vec<_> = meta.inputs.keys().map(String::as_str).collect();
     let (bundle_mjs, uses_intl, counts) =
         admit::admit_and_format(&raw, &map, &inputs, grants, &snapshot.work.mounts)?;
+    // Lazy traps can grow the source after the initial check.
+    if bundle_mjs.len() > limit {
+        return Err(out.too_large(bundle_mjs.len() as u64, limit));
+    }
     let exports: Vec<_> = bundle_mjs
         .export()
         .into_iter()
@@ -533,7 +579,8 @@ fn bundle(
         .iter()
         .map(|(path, contribution)| ModuleRecord {
             path: path.clone(),
-            origin: node_module_pkg(path).unwrap_or_else(|| "app".into()),
+            origin: node_module_pkg(path)
+                .map_or_else(|| "app".into(), |pkg| format!("node_modules/{pkg}")),
             bytes_in_output: contribution.bytes_in_output,
         })
         .collect();
@@ -568,7 +615,7 @@ fn bundle_error(message: impl Into<String>) -> BuildError {
     BuildError::new("contract-ts-bundle", message)
 }
 
-fn node_module_pkg(path: &str) -> Option<String> {
+fn node_module_pkg(path: &str) -> Option<&str> {
     let rest = path
         .rsplit_once("/node_modules/")
         .map(|(_, rest)| rest)
@@ -576,9 +623,9 @@ fn node_module_pkg(path: &str) -> Option<String> {
     let mut parts = rest.split('/');
     let first = parts.next()?;
     if first.starts_with('@') {
-        return Some(format!("node_modules/{first}/{}", parts.next()?));
+        return Some(&rest[..first.len() + 1 + parts.next()?.len()]);
     }
-    Some(format!("node_modules/{first}"))
+    Some(first)
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
