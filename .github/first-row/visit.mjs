@@ -6,7 +6,7 @@ import { appendFileSync, closeSync, copyFileSync, mkdirSync, openSync, readdirSy
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const host = process.env.EXACT + '/host/apple';
-const { openTouches } = await import(host + '/touches.mjs');
+const { openTouches } = await import(process.env.TRAIN_TOUCH_DRIVER || host + '/touches.mjs');
 const { readTree, tapPoint } = await import(host + '/elements.mjs');
 const { recorderEnv, finish, play } = await import(host + '/feel/probe.mjs');
 const appId = 'org.example.rowvisit';

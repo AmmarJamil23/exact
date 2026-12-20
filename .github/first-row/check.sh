@@ -63,5 +63,25 @@ xcrun simctl boot "$sim"
 xcrun simctl bootstatus "$sim"
 xcrun simctl list -j devices | python3 -c 'import json,sys;print(json.dumps({r:d for r,ds in json.load(sys.stdin)["devices"].items() for d in ds if d["udid"]==sys.argv[1]}))' "$sim" >"$out/sim.json"
 test -z "$(git -C "$EXACT" status --porcelain)"
+# Give XCTest up to three minutes to start on a cold host. Keep this change
+# in a copy beside the stock driver so its relative imports stay the same.
+export TRAIN_TOUCH_DRIVER="$EXACT/host/apple/compare-startup.mjs"
+python3 - "$TRAIN_TOUCH_DRIVER" >"$out/startup.diff" <<'PY'
+from pathlib import Path
+import difflib,sys
+dest = Path(sys.argv[1])
+source = dest.with_name("touches.mjs")
+original = longer = source.read_text()
+for needle in ("exited]), 30000, () => 'timeout');", "no hello in 30 s"):
+    if original.count(needle) != 1:
+        raise ValueError("Wrong startup code")
+    longer = longer.replace(needle, needle.replace("30", "180"))
+with dest.open("x") as f:
+    f.write(longer)
+sys.stdout.writelines(difflib.unified_diff(original.splitlines(True), longer.splitlines(True), source.name, dest.name))
+PY
+shasum -a256 "$TRAIN_TOUCH_DRIVER" >"$out/startup.sha256"
 bun "$driver/visit.mjs" "$sim" "$out"
+shasum -a256 -c "$out/startup.sha256"
+unlink "$TRAIN_TOUCH_DRIVER"
 test -z "$(git -C "$EXACT" status --porcelain)"
