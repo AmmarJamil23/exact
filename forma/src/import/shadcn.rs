@@ -29,7 +29,7 @@
 //!   `@theme reference`, and nested rules inside `@theme` are counted and
 //!   reported rather than silently dropped.
 
-use super::engine::{self, Decl, Fate, Target, Weight, WeightedTarget};
+use super::engine::{self, report, Decl, Fate, Target, Weight, WeightedTarget};
 use super::{counted, css_read, forma_name, reconcile, Import, Mapped, Offer, Unmapped};
 use crate::edit::Op;
 use crate::{Design, Diagnostic, Vocab};
@@ -65,37 +65,29 @@ fn targets(selectors: &[String], dark: bool) -> Result<Vec<WeightedTarget>, Stri
 /// `None` for a selector that names neither a root nor a theme.
 fn target(selector: &str, dark: bool) -> Result<Option<WeightedTarget>, String> {
     let (mut theme, mut is_dark, mut rooted) = (None, dark, false);
-    for word in selector.split_whitespace() {
-        for part in engine::split_compound(word) {
-            match part {
-                ".dark" => is_dark = true,
-                ":root" | ".light" | "html" | "body" => rooted = true,
-                p => {
-                    let name = p.strip_prefix(".theme-").map(str::to_string).or_else(|| {
-                        let inner = p.strip_prefix("[data-theme=")?.strip_suffix(']')?;
-                        Some(inner.trim_matches(|c| c == '"' || c == '\'').to_string())
-                    });
-                    match name {
-                        Some(name) => theme = Some(name),
-                        // A component, a state, a combinator: some elements
-                        // only, which no theme block is.
-                        None => {
-                            return Err(format!(
-                                "`{selector}` sets the variables on some elements only, not a theme"
-                            ))
-                        }
-                    }
+    for part in engine::parts(selector) {
+        match part {
+            ".dark" => is_dark = true,
+            ":root" | ".light" | "html" | "body" => rooted = true,
+            _ => {
+                theme = part
+                    .strip_prefix(".theme-")
+                    .or_else(|| engine::theme_attribute(part));
+                if theme.is_none() {
+                    return Err(format!(
+                        "`{selector}` sets the variables on some elements only, not a theme"
+                    ));
                 }
             }
         }
     }
     let theme = match theme {
         // The default theme by its own name.
-        Some(t) if t == "default" => None,
-        Some(t) if !crate::lex::is_ident(&t) => {
+        Some("default") => None,
+        Some(t) if !crate::lex::is_ident(t) => {
             return Err(format!("the theme `{t}` is no axis value (an identifier)"))
         }
-        Some(t) => Some(t),
+        Some(t) => Some(t.to_string()),
         None if rooted || is_dark => None,
         None => return Ok(None),
     };
@@ -148,27 +140,8 @@ fn import_unbounded(
 ) -> Result<Import, Vec<Diagnostic>> {
     let mut source = 0;
     let mut unmapped = Vec::new();
-    let report = |unmapped: &mut Vec<Unmapped>,
-                  block: &str,
-                  name: &str,
-                  value: &str,
-                  why: String,
-                  token: Option<String>| {
-        unmapped.push(Unmapped {
-            block: block.to_string(),
-            name: name.to_string(),
-            value: value.to_string(),
-            why,
-            token,
-        });
-    };
     // Each declaration once, with the targets it sets.
     let mut decls: Vec<Decl> = Vec::new();
-    let squash = |p: &str| {
-        p.split_whitespace()
-            .collect::<String>()
-            .to_ascii_lowercase()
-    };
     let (blocks, deep) = css_read(css);
     super::source_read(&blocks, &deep)?;
     // A rule the reader did not read: one value, reported with its line.
@@ -178,15 +151,11 @@ fn import_unbounded(
         report(&mut unmapped, "(not read)", &d.prelude, "", why, None);
     }
     for block in blocks {
-        if let Some(i) = block
-            .context
-            .iter()
-            .position(|p| p.split_whitespace().next() == Some("@theme"))
-        {
+        if let Some(i) = block.context.iter().position(|p| super::is_theme(p)) {
             let label = block.context.join(" ");
             let options: Vec<&str> = block.context[i].split_whitespace().skip(1).collect();
             let nested = block.context.len() > i + 1;
-            let outer = block.context[..i].iter().find(|p| !p.starts_with("@layer"));
+            let outer = block.context[..i].iter().find(|p| !engine::is_layer(p));
             let unsupported = options
                 .iter()
                 .find(|o| !matches!(**o, "default" | "static"));
@@ -216,26 +185,10 @@ fn import_unbounded(
             }
             continue;
         }
-        // The selectors, every nested rule resolved against its parents;
-        // every at-rule around them is a condition.
-        let rules: Vec<&String> = block
-            .context
-            .iter()
-            .filter(|p| !p.starts_with('@'))
-            .collect();
+        let (conditions, rules) = engine::scope(&block.context);
         let selectors = engine::nested(&rules);
-        let enclosing: Vec<&String> = block
-            .context
-            .iter()
-            .filter(|p| p.starts_with('@'))
-            .collect();
-        // `@layer` changes nothing here; a dark colour scheme is the dark
-        // side; any other condition is no theme block's.
-        let dark = |p: &&String| squash(p) == "@media(prefers-color-scheme:dark)";
-        let dark_media = enclosing.iter().any(dark);
-        let other = enclosing
-            .iter()
-            .find(|p| !p.starts_with("@layer") && !dark(p));
+        let dark_media = conditions.iter().any(|p| engine::dark_media(p));
+        let other = conditions.iter().find(|p| !engine::dark_media(p));
         let label = block.context.join(" ");
         for (name, mut value) in block.decls {
             source += 1;
@@ -763,17 +716,13 @@ fn other_kinds(
 }
 
 fn looks_like_length(v: &str) -> bool {
-    let v = v.trim();
-    // A bare zero is a length (`0px`).
-    if v.parse::<f64>().is_ok_and(|n| n == 0.0) {
-        return true;
+    use crate::css::Item;
+    match crate::css::parse(v).as_deref() {
+        Ok([Item::Number(n)]) => *n == 0.0,
+        Ok([Item::Percent(_)]) => true,
+        Ok(items) => crate::measure::inferred(items, &|_| false).is_some(),
+        Err(_) => false,
     }
-    ["px", "rem", "em", "%"].iter().any(|u| {
-        v.strip_suffix(u)
-            .is_some_and(|n| n.trim().parse::<f64>().is_ok())
-    }) || v
-        .get(..5)
-        .is_some_and(|head| head.eq_ignore_ascii_case("calc("))
 }
 
 /// The role overrides the mapped tokens mean, each offered alone; none

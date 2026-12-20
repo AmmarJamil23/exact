@@ -106,7 +106,11 @@ fn shadcn_reads_plain_at_theme_as_light_root_and_counts_other_at_theme_forms() {
 #[test]
 fn css_selector_specificity_beats_source_order_in_shadcn_and_tailwind() {
     // `:root.dark` (2, 0) and `html.dark` (1, 1) both outrank a later `.dark` (1, 0).
-    for (selector, want_dark) in [(":root.dark", "red"), ("html.dark", "blue")] {
+    for (selector, want_dark) in [
+        (":Root.dark", "red"),
+        ("HTML.dark", "blue"),
+        ("Body.dark", "green"),
+    ] {
         let css =
             format!(":root {{ --ink: white; }} {selector} {{ --ink: {want_dark}; }} .dark {{ --ink: black; }}");
         let import = shadcn::import(&css, "shadcn", &parse(EMPTY).unwrap(), &vocab()).unwrap();
@@ -146,19 +150,20 @@ fn css_selector_specificity_beats_source_order_in_shadcn_and_tailwind() {
 
     // Tailwind shares `engine::assemble` and follows specificity identically.
     let tw = tailwind::import(
-        "@theme { --color-ink: white; } :root.dark { --color-ink: red; } .dark { --color-ink: black; }",
+        "@theme { --color-ink: white; } :ROOT.dark { --color-ink: red; } .dark { --color-ink: black; } :root.DARK { --color-ink: blue; }",
         "tw",
         &parse(EMPTY).unwrap(),
     )
     .unwrap();
     assert_eq!(
         (tw.counted.source, tw.counted.mapped, tw.counted.reported),
-        (3, 2, 1)
+        (4, 2, 2)
     );
-    assert_eq!(
-        tw.unmapped[0].why,
-        "overridden by a more specific selector for the same block"
-    );
+    assert!(tw
+        .unmapped
+        .iter()
+        .any(|m| m.why == "overridden by a more specific selector for the same block"));
+    assert!(tw.unmapped.iter().any(|m| m.block == ":root.DARK"));
     let text = accepted(EMPTY, &tw);
     assert_eq!(token_value(&text, "tw.ink"), "light-dark(white, red)");
 }
@@ -236,6 +241,25 @@ theme
     let again = shadcn::import(css, "shadcn", &parse(&applied.text).unwrap(), &vocab()).unwrap();
     assert_eq!(again.ops, []);
     assert_eq!(again.offers, []);
+}
+
+#[test]
+fn layer_matches_the_whole_keyword_in_any_ascii_case() {
+    let css = "
+        @LaYeR base { :root { --ink: white; } .dark { --ink: black; } }
+        @layered { .dark { --ink: red; } }
+    ";
+    let design = parse(EMPTY).unwrap();
+    let theme = format!("@theme {{ --color-ink: var(--ink); }} {css}");
+    for plan in [
+        shadcn::import(css, "ui", &design, &vocab()),
+        tailwind::import(&theme, "ui", &design),
+    ] {
+        let import = plan.unwrap();
+        let text = accepted(EMPTY, &import);
+        assert_eq!(token_value(&text, "ui.ink"), "light-dark(white, black)");
+        assert!(import.unmapped.iter().any(|u| u.block.contains("@layered")));
+    }
 }
 
 #[test]

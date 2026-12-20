@@ -216,7 +216,8 @@ fn shadcn_reads_css_as_css_and_maps_or_reports_every_declaration() {
 .theme-blue, .theme-red { --primary: #0000ff; }
 .theme-default { --card: #777777; }
 .theme-2 { --card: #888888; }
-html.dark .theme-blue { --primary: #000088; }
+html.dark[ Data-Theme = 'blue' ] { --primary: #000088; }
+.dark .theme-blue { --primary: #000066; }
 "#;
     let import = shadcn::import(css, "shadcn", &parse(EMPTY).unwrap(), &vocab()).unwrap();
     let why = |name: &str| -> Vec<String> {
@@ -231,7 +232,7 @@ html.dark .theme-blue { --primary: #000088; }
         import.counted.mapped + import.counted.reported,
         import.counted.source
     );
-    assert_eq!(import.counted.source, 20);
+    assert_eq!(import.counted.source, 21);
     assert_eq!(
         why("--font"),
         ["not a colour, nor a length, shadow or family by its name and value"]
@@ -663,8 +664,10 @@ fn tailwind_cascades_roots_defaults_inline_dependents_and_custom_variants() {
     use exact_forma::import::tailwind;
     let css = r#"
 @custom-variant dark (@media print);
+@theme-preview {}
 :root { --color-early: blue; }
 @theme { --color-early: red; --color-a: red; --ink: #343434; --color-b: var(--ink); }
+@themes { --color-early: green; }
 :root { --color-a: blue; }
 @theme { --color-c: red; }
 @theme default { --color-c: initial; --color-c: blue; }
@@ -733,7 +736,9 @@ fn importers_drop_what_names_a_dropped_token_and_tailwind_keeps_dark_sides() {
 :root { --color-early: blue; }
 @theme { --color-early: red; --ink: red; --color-a: var(--ink); --color-b: red; }
 .dark { --ink: blue; }
-.dark { --color-b: navy; }
+:root[ DATA-THEME = "dark" ] { --color-b: navy; }
+:root[data-theme=Dark] { --color-b: red; }
+.dark { --color-b: yellow; }
 :root { --color-b: white; }
 @custom-variant  DARK (@media print);
 :root { @variant dark { --color-c: black; } }
