@@ -179,7 +179,7 @@ pub(crate) fn direct_use_targets(c: &Component) -> Vec<&str> {
 /// Filter `keep` to a valid acyclic DAG of depth <= 16.
 ///
 /// A kept component may reference either:
-/// - another component in `keep` (compiled as a nested `component_use`), or
+/// - another component in `keep` with no injects to resolve at the caller, or
 /// - a stateless, pure-display, slot-free component NOT in `keep` (e.g., a conditional `<svg>`
 ///   icon like `Icon`), which `expand_selective_sites` selectively inlines into the kept
 ///   component's body before lowering.
@@ -225,14 +225,17 @@ pub(crate) fn prune_nested_dag(file: &contract_syntax::File, keep: &mut BTreeSet
                 Node::Use {
                     name: target, args, ..
                 } => {
-                    !keep.contains(target)
-                        && (has_children_slot(c)
-                            || !inlineable_pure_child(target)
-                            || by_name.get(target.as_str()).is_some_and(|child| {
-                                crate::components_svg_tint::has_inline_unproved_svg_tint(
-                                    child, args,
-                                )
-                            }))
+                    // Only expansion at the caller can bind the child's nearest provider.
+                    if keep.contains(target) {
+                        return by_name
+                            .get(target.as_str())
+                            .is_some_and(|child| !child.injects.is_empty());
+                    }
+                    has_children_slot(c)
+                        || !inlineable_pure_child(target)
+                        || by_name.get(target.as_str()).is_some_and(|child| {
+                            crate::components_svg_tint::has_inline_unproved_svg_tint(child, args)
+                        })
                 }
                 _ => false,
             });

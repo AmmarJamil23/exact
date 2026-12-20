@@ -2,7 +2,12 @@
 //! identically, or be refused identically, on both paths (LLP 1191 S4a). Their `test`
 //! blocks are replayed step by step.
 
+#[path = "injects.rs"]
+mod injects;
+
 pub const PROGRAMS: &[(&str, &str)] = &[
+    ("uses-read-an-inject", injects::BADGES),
+    ("injected-action-through-wrappers", injects::CHOICES),
     (
         "uses-under-section-containers",
         r#"component App:
