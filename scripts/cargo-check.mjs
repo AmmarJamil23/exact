@@ -1137,8 +1137,14 @@ export function isStockJsBakeBuildScript(source, kind, bakeCrate = 'exact_js_bak
       expected.add(`fn main ( ) { ${bakeCrate} :: build_android ( std :: path :: Path :: new ( ${app} ) ) ${STOCK_BAKE_ERROR_TAIL} }`);
       expected.add(`fn main ( ) { ${bakeCrate} :: build_android ( std :: path :: Path :: new ( ${app} ) ) ${STOCK_BAKE_PANIC_TAIL} }`);
       expected.add(`fn main ( ) { if ${bakeCrate} :: take_android_linked ( ) . unwrap_or_else ( | e | panic ! ( "Android bake: {e}" ) ) { return ; } ${bakeCrate} :: build_android ( std :: path :: Path :: new ( ${app} ) ) ${STOCK_BAKE_PANIC_TAIL} }`);
-    } else if (kind === 'linux') {
-      expected.add(`fn main ( ) { ${bakeCrate} :: build ( std :: path :: Path :: new ( ${app} ) , "linux" ) ${STOCK_BAKE_ERROR_TAIL} }`);
+    } else if (kind === 'linux' || kind === 'web') {
+      const call = `fn main ( ) { ${bakeCrate} :: build ( std :: path :: Path :: new ( ${app} ) , "${kind}" )`;
+      expected.add(`${call} ${STOCK_BAKE_ERROR_TAIL} }`);
+      if (kind === 'web') {
+        expected.add(`${call} . unwrap ( ) ; }`);
+        const message = kept.at(-4)?.text;
+        if (message?.startsWith('"')) expected.add(`${call} . expect ( ${message} ) ; }`);
+      }
     } else if (['apple', 'ios', 'macos'].includes(kind)) {
       expected.add(`fn main ( ) { let platform = match std :: env :: var ( "CARGO_CFG_TARGET_OS" ) . as_deref ( ) { Ok ( "ios" | "tvos" | "watchos" ) => "ios" , _ => "macos" } ; ${bakeCrate} :: build ( std :: path :: Path :: new ( ${app} ) , platform ) ${STOCK_BAKE_ERROR_TAIL} }`);
     }

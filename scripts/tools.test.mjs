@@ -674,7 +674,8 @@ test('web setup accepts a complete matching tool set for a Contract app and keep
       assert.match(result.stdout, /MISSING rustup/);
       assert.doesNotMatch(result.stdout, /Prebuilt web tools/);
     };
-    writeFileSync(script, 'fn main() { exact_js_bake::build(); }');
+    const bake = 'exact_js_bake::build(std::path::Path::new(".."), "web").expect("bake");';
+    writeFileSync(script, `fn main() { /* stock */ ${bake} }`);
     const ready = check();
     assert.equal(ready.status, 0, ready.stderr);
     assert.match(ready.stdout, /Prebuilt web tools/);
@@ -682,7 +683,7 @@ test('web setup accepts a complete matching tool set for a Contract app and keep
     const noBrowser = check(resolve(app, 'absent-chrome'));
     assert.equal(noBrowser.status, 1);
     assert.match(noBrowser.stdout, /MISSING Chrome/);
-    writeFileSync(script, 'fn main() { println!("cargo:rerun-if-changed=data.json"); }');
+    writeFileSync(script, `fn main() { ${bake} println!("cargo:rerun-if-changed=data.json"); }`);
     needsRust();
     rmSync(script);
     rmSync(resolve(dir, 'motion.wasm'));

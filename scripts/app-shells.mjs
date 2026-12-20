@@ -16,7 +16,7 @@ import { cargoCheckout, cargoEnvironment, checkoutPathRefusal, lockedMetadata, p
 import { checkoutHead, dependencyTables, pathWithin, useShellCheckout } from './paths.mjs';
 import { baseManifest } from './variants.mjs';
 import { directDependencies, nativePackages } from './package-libraries.mjs';
-import { MEMBER_OF, appCrates, authoredWorkspace, gpuShellsDir, notAMember, readToml, shellsDir } from './cargo-check.mjs';
+import { MEMBER_OF, appCrates, authoredWorkspace, gpuShellsDir, isStockJsBakeBuildScript, notAMember, readToml, shellsDir } from './cargo-check.mjs';
 import { OFFLINE_MISSING } from './filesystem.mjs';
 import { APPLE_BUILD_SCRIPT, appleBuildScript } from './linked-plan.mjs';
 import { takeLock } from '../host/web/build-lock.mjs';
@@ -909,7 +909,11 @@ export const currentGpuModules = (app, platform = null) => gpuModules(packageGpu
 /** The stock web bake reads the Contract directly. An authored build script must run through Cargo. */
 export function authoredWebBake(dir) {
   const script = resolve(dir, 'build.rs');
-  return existsSync(script) && !/^\s*fn main\(\)\s*\{\s*exact_js_bake::build\w*\(/m.test(readFileSync(script, 'utf8'));
+  if (!existsSync(script)) return false;
+  const source = readFileSync(script, 'utf8');
+  // The JS target composes mixed apps from rust.data itself (LLP 1153.003 D2).
+  return !/^\s*fn main\(\)\s*\{\s*exact_js_bake::build_(?:beside|mixed(?:_with)?)\(/m.test(source)
+    && !isStockJsBakeBuildScript(source, 'web');
 }
 
 export const webRendererHost = (dir, binary) => ['linux', 'web'].find(host => existsSync(resolve(dir, host, 'src/bin', binary + '.rs')));
