@@ -327,11 +327,11 @@ struct TrustBridgeArgs<'a> {
     timestamp_key_path: &'a Path,
 }
 
-type PreparedBridge = (
-    trust_publish::PreparedOriginTrust,
-    exact_trust::RootMetadata,
-    Ed25519KeyPair,
-);
+struct PreparedBridge {
+    trust: trust_publish::PreparedOriginTrust,
+    root: exact_trust::RootMetadata,
+    targets_key: Ed25519KeyPair,
+}
 
 fn sign_head(signer: &Signer, mut head: ReleaseHead) -> Result<(ReleaseHead, Vec<u8>)> {
     head.signature = signature_hex(signer.key.sign(signed_message(&head).as_bytes()).as_ref());
@@ -371,11 +371,12 @@ fn prepare_trust_bridge(
             head,
             record_len,
             now,
+            read_root(bridge.root_path)?,
             None,
             signer_floor,
             allow_behind,
         )?
-        .0)
+        .trust)
 }
 
 impl TrustBridgeArgs<'_> {
@@ -385,14 +386,11 @@ impl TrustBridgeArgs<'_> {
         head: &ReleaseHead,
         record_len: u64,
         now: u64,
-        preflight: Option<(Vec<u8>, Option<trust_publish::OriginFloorState>)>,
+        root_bytes: Vec<u8>,
+        floor: Option<trust_publish::OriginFloorState>,
         signer_floor: Option<&trust_publish::OriginCheckpoint>,
         allow_behind: bool,
     ) -> Result<PreparedBridge> {
-        let (root_bytes, floor) = match preflight {
-            Some(p) => p,
-            None => (read_root(self.root_path)?, None),
-        };
         let floor = match floor {
             Some(f) => f,
             None => trust_publish::origin_floor_state_with_signer(
@@ -449,7 +447,11 @@ impl TrustBridgeArgs<'_> {
             signer_floor,
             allow_behind,
         )?;
-        Ok((trust, root_meta, targets_key))
+        Ok(PreparedBridge {
+            trust,
+            root: root_meta,
+            targets_key,
+        })
     }
 }
 
@@ -583,18 +585,12 @@ fn publish(
                 &head,
                 record.len() as u64,
                 signed_at,
-                Some((root_bytes, Some(floor))),
+                root_bytes,
+                Some(floor),
                 signer.trust_ledger.floor(),
                 false,
             )?;
-            let catalog = prepare_catalog_bridge_with(
-                &signer,
-                Some(&head),
-                &record,
-                &head.record_sha256,
-                &prepped,
-            )?;
-            Ok::<_, Refusal>((prepped.0, catalog))
+            prepped.with_catalog(&signer, &head, &record)
         })
         .transpose()?;
     signer.keep(&head.record_sha256, &record)?;
@@ -668,7 +664,8 @@ fn repair(
                 &head,
                 record.len() as u64,
                 now,
-                Some((root_bytes.clone(), None)),
+                root_bytes.clone(),
+                None,
                 signer.trust_ledger.floor(),
                 true,
             ) {
@@ -714,7 +711,8 @@ fn repair(
                         &next_head,
                         record.len() as u64,
                         signed_at,
-                        Some((root_bytes, Some(floor))),
+                        root_bytes,
+                        Some(floor),
                         signer.trust_ledger.floor(),
                         true,
                     )?;
@@ -727,6 +725,9 @@ fn repair(
         }
         None => None,
     };
+    let prepared_trust = prepared_trust
+        .map(|bridge| bridge.with_catalog(&signer, &head, &record))
+        .transpose()?;
     prepare(&lock, pack.as_ref(), &record, &parsed)?.install()?;
     hold("head");
     places.confirm()?;
@@ -739,38 +740,49 @@ fn repair(
         }
         None => (serde_json::to_vec(&head).map_err(io)?, durable),
     };
-    if let Some(prepped) = prepared_trust {
-        let catalog =
-            prepare_catalog_bridge_with(&signer, None, &record, &head.record_sha256, &prepped)?;
-        commit_and_install_bridge(&mut signer, &lock, &backup, prepped.0, catalog)?;
+    if let Some((trust, catalog)) = prepared_trust {
+        commit_and_install_bridge(&mut signer, &lock, &backup, trust, catalog)?;
     }
     expose(&lock, &bytes, durable)?;
     Ok(head)
 }
 
-fn prepare_catalog_bridge_with(
-    signer: &Signer,
-    pending_head: Option<&ReleaseHead>,
-    current_record: &[u8],
-    current_hash: &str,
-    (trust, root_meta, targets_key): &PreparedBridge,
-) -> Result<PreparedCatalog> {
-    let owned;
-    let heads: &[ReleaseHead] = match pending_head {
-        Some(head) => {
-            owned = [signer.ledger.heads.as_slice(), &[head.clone()]].concat();
-            &owned
-        }
-        None => &signer.ledger.heads,
-    };
-    let rows = catalog::derive_rows(heads, |h| {
-        if h.record_sha256 == current_hash {
-            Ok(current_record.to_vec())
+impl PreparedBridge {
+    fn with_catalog(
+        self,
+        signer: &Signer,
+        head: &ReleaseHead,
+        record: &[u8],
+    ) -> Result<(trust_publish::PreparedOriginTrust, PreparedCatalog)> {
+        // A repair after rotation can sign a successor. Include it before appending the ledger.
+        let history = &signer.ledger.heads;
+        let mut pending;
+        let heads = if history
+            .last()
+            .is_some_and(|last| last.sequence == head.sequence)
+        {
+            history
         } else {
-            signer.record(h)
-        }
-    })?;
-    catalog::build_signed_catalog(&rows, root_meta, trust.targets_bytes(), &[targets_key])
+            pending = Vec::with_capacity(history.len() + 1);
+            pending.extend_from_slice(history);
+            pending.push(head.clone());
+            &pending
+        };
+        let rows = catalog::derive_rows(heads, |h| {
+            if h.record_sha256 == head.record_sha256 {
+                Ok(record.to_vec())
+            } else {
+                signer.record(h)
+            }
+        })?;
+        let catalog = catalog::build_signed_catalog(
+            &rows,
+            &self.root,
+            self.trust.targets_bytes(),
+            &[&self.targets_key],
+        )?;
+        Ok((self.trust, catalog))
+    }
 }
 
 fn load_ed25519_key(path: &Path) -> Result<Ed25519KeyPair> {

@@ -121,7 +121,6 @@ impl<S: Store> Engine<'_, S> {
                         .view
                         .keys
                         .get(key.as_slice())
-                        .and_then(|pos| prior.view.rows.get(&**pos))
                         .map(|row| &row.value.at.position),
                 });
             if let Some(position) = position {

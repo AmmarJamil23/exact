@@ -198,32 +198,11 @@ pub fn value_in(
         };
         return (n >= 0. && (n as f32).is_finite()).then_some(V::Factor((n as f32).to_bits()));
     }
-    if matches!(
-        property,
-        P::LEFT
-            | P::RIGHT
-            | P::TOP
-            | P::BOTTOM
-            | P::MARGIN_TOP
-            | P::MARGIN_RIGHT
-            | P::MARGIN_BOTTOM
-            | P::MARGIN_LEFT
-    ) {
-        let n = match value {
-            Literal::Number(n) => n,
-            Literal::Str("auto") => return Some(V::Auto),
-            Literal::Str(s) if s.ends_with('%') => {
-                return basis_points(s.strip_suffix('%')?).map(V::Percent);
-            }
-            Literal::Str(s) if s.ends_with("rem") => {
-                let n: f32 = s.strip_suffix("rem")?.parse().ok()?;
-                return n.is_finite().then_some(V::Rem(n.to_bits()));
-            }
-            Literal::Str(s) => s.strip_suffix("px")?.parse().ok()?,
-            Literal::Bool(_) => return None,
-        };
-        return length(property, n, true);
-    }
+    let signed = property.margin_side().is_some()
+        || matches!(property, P::LEFT | P::RIGHT | P::TOP | P::BOTTOM);
+    let intrinsic = matches!(property, P::WIDTH | P::HEIGHT | P::FLEX_BASIS);
+    let sizing = intrinsic || property.limit().is_some();
+    let padding = property == P::PADDING || property.padding_side().is_some();
     match (property, value) {
         (P::SHORTHAND, Literal::Bool(value)) => Some(V::Keyword(u16::from(value))),
         (P::WEIGHT, Literal::Str("-exact-heading-title-weight")) => Some(V::HeadingWeight),
@@ -269,58 +248,32 @@ pub fn value_in(
             Some(V::Factor((n as f32).to_bits()))
         }
         (P::LINE_HEIGHT, Literal::Str(s)) => (names?.rem_line_height)(s.strip_suffix("rem")?),
-        (
-            P::WIDTH
-            | P::HEIGHT
-            | P::MIN_WIDTH
-            | P::MIN_HEIGHT
-            | P::MAX_WIDTH
-            | P::MAX_HEIGHT
-            | P::FLEX_BASIS
-            | P::FONT_SIZE
-            | P::PADDING
-            | P::PAD_TOP
-            | P::PAD_RIGHT
-            | P::PAD_BOTTOM
-            | P::PAD_LEFT
-            | P::ROW_GAP
-            | P::COLUMN_GAP
-            | P::GAP
-            | P::BORDER,
-            val,
-        ) => {
-            let intrinsic = matches!(property, P::WIDTH | P::HEIGHT | P::FLEX_BASIS);
-            let sizing = intrinsic || property.limit().is_some();
-            match val {
-                Literal::Number(n) => length(property, n, false),
-                Literal::Str("auto") if sizing => Some(V::Auto),
-                Literal::Str(s) if intrinsic => {
-                    if let Some(k) = ["min-content", "max-content", "fit-content"]
-                        .iter()
-                        .position(|w| s.trim().eq_ignore_ascii_case(w))
-                    {
-                        return Some(V::Keyword(k as u16));
-                    }
-                    if s.ends_with('%') {
-                        return basis_points(s.strip_suffix('%')?).map(V::Percent);
-                    }
-                    if s.ends_with("rem") {
-                        let n: f32 = s.strip_suffix("rem")?.parse().ok()?;
-                        return (n.is_finite() && n >= 0.).then_some(V::Rem(n.to_bits()));
-                    }
-                    length(property, s.strip_suffix("px")?.parse().ok()?, false)
-                }
-                Literal::Str(s)
-                    if (sizing || property == P::PADDING || property.padding_side().is_some())
-                        && s.ends_with('%') =>
-                {
+        (_, value)
+            if signed
+                || sizing
+                || padding
+                || matches!(
+                    property,
+                    P::FONT_SIZE | P::ROW_GAP | P::COLUMN_GAP | P::GAP | P::BORDER
+                ) =>
+        {
+            match value {
+                Literal::Number(n) => length(property, n, signed),
+                Literal::Str("auto") if signed || sizing => Some(V::Auto),
+                Literal::Str(s) if (signed || sizing || padding) && s.ends_with('%') => {
                     basis_points(s.strip_suffix('%')?).map(V::Percent)
                 }
                 Literal::Str(s) if s.ends_with("rem") => {
                     let n: f32 = s.strip_suffix("rem")?.parse().ok()?;
-                    (n.is_finite() && n >= 0.).then_some(V::Rem(n.to_bits()))
+                    (n.is_finite() && (signed || n >= 0.)).then_some(V::Rem(n.to_bits()))
                 }
-                Literal::Str(s) => length(property, s.strip_suffix("px")?.parse().ok()?, false),
+                Literal::Str(s) if intrinsic && !s.ends_with("px") => {
+                    ["min-content", "max-content", "fit-content"]
+                        .iter()
+                        .position(|w| s.trim().eq_ignore_ascii_case(w))
+                        .map(|i| V::Keyword(i as u16))
+                }
+                Literal::Str(s) => length(property, s.strip_suffix("px")?.parse().ok()?, signed),
                 Literal::Bool(_) => None,
             }
         }

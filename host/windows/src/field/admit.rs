@@ -205,19 +205,30 @@ fn inspect(
             };
             actions.insert(handler.action);
             submit = true;
-        } else if !input
-            && handler.event == EventKind::Input
-            && handler.args.is_empty()
-            && action.params.len == 1
-            && (plan.code(action.body) == assign
-                || (matches!(surface, Surface::Display)
-                    && resets(plan, plan.code(action.body), &assign, slot)))
+            continue;
+        }
+        if input
+            || handler.event != EventKind::Input
+            || !handler.args.is_empty()
+            || action.params.len != 1
         {
-            input = true;
-        } else {
-            return Err(
-                "use one input action that assigns its argument to the field's own state".into(),
-            );
+            return Err("use one input action with one string parameter".into());
+        }
+        let body = plan.code(action.body);
+        match surface {
+            Surface::Form(_) if body != assign => {
+                return Err(format!(
+                    "assign the input argument only to the field's own state `{}`",
+                    plan.str(state.name)
+                ));
+            }
+            Surface::Display if !resets(plan, body, &assign, slot) => {
+                return Err(format!(
+                    "first assign the input argument directly to `{}`. Use only literals to reset other local, nonpersistent state",
+                    plan.str(state.name)
+                ));
+            }
+            _ => input = true,
         }
     }
     if !input {
@@ -242,8 +253,11 @@ fn resets(plan: &Plan, body: &[u8], assign: &[u8], field: SlotsId) -> bool {
         let Some(Ok(store)) = ops.next() else {
             return false;
         };
+        if store.op != Opcode::StoreSlot {
+            return false;
+        }
         let target = SlotsId(store.args[0] as u32);
-        if store.op != Opcode::StoreSlot || target == field || plan.slot(target).persist {
+        if target == field || plan.slot(target).persist {
             return false;
         }
     }

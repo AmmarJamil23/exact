@@ -471,8 +471,8 @@ impl<'a, S: Store> Engine<'a, S> {
         let Some(record) = record else {
             return Ok(None);
         };
-        let (gen, _) = coverage::at_row(&self.store, &self.jobs, collection, &record.position)?;
-        Ok((gen == record.generation).then_some(record))
+        let generation = coverage::at_row(&self.store, &self.jobs, collection, &record.position)?;
+        Ok((generation == record.generation).then_some(record))
     }
 
     /// Reads coverage immediately before or from a cut in the committed partition.

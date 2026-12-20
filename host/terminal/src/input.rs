@@ -167,7 +167,7 @@ where
         range: std::ops::Range<usize>,
         replacement: &str,
     ) -> Result<(), String> {
-        let mut value = self.current_field_text(node);
+        let mut value = self.current_field_str(node).to_owned();
         let mut boundaries = value.grapheme_indices(true).map(|(i, _)| i);
         let start = boundaries.nth(range.start).unwrap_or(value.len());
         let end = if range.is_empty() {

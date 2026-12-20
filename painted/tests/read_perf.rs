@@ -204,3 +204,67 @@ fn bench_painted_read_and_text_formatting() {
     );
     assert!(t_allocs <= 6 * iters, "{t_allocs} allocations for text");
 }
+
+#[test]
+fn snapshot_frames_clips_and_control_text_agree_across_paint_orders() {
+    use exact_scene::{ClipRect, PaintOrder, Producer, Side, Sides, Tables};
+    let item = |id, kind: Kind, x, y, children| Item {
+        node: Node::new(id, 1, kind as u32, 0, x, y, 30., 20.),
+        children,
+    };
+    let items = vec![
+        item(1, Kind::Box, 1., 0., vec![2]),
+        item(2, Kind::Box, -1., 0., vec![3]),
+        item(3, Kind::Box, 0.1, 0., vec![4]),
+        item(4, Kind::Button, 0., 0., vec![5, 6]),
+        item(5, Kind::Text, 0., 0., vec![]),
+        item(6, Kind::Text, 0., 0., vec![]),
+    ];
+    let mut sides = Sides::default();
+    sides.texts.insert(5, (Text::new(5), String::new()));
+    sides.texts.insert(6, (Text::new(6), "go".into()));
+    sides
+        .clips
+        .insert(3, (ClipRect::new(3, 0., 0., 30., 20.), String::new()));
+    let tables = Tables {
+        roots: vec![1],
+        items,
+        sides,
+    };
+    let project = |ranked: bool| {
+        let mut tables = tables.clone();
+        if ranked {
+            PaintOrder::of_mut(&mut tables.sides)
+                .insert(4, (PaintOrder::new(4, 2, 0, 0), String::new()));
+        }
+        let mut producer = Producer::new(1, 1).unwrap();
+        let mut snap = Snapshot::default();
+        snap.apply(&producer.walked(tables).unwrap().unwrap())
+            .unwrap();
+        let out = read(&snap).unwrap();
+        (snap, out)
+    };
+    let (snap, plain) = project(false);
+    let (_, ordered) = project(true);
+    let face = &plain.display[3];
+    assert_eq!(plain.display[2].rectangle, snap.window_frame(3).unwrap());
+    assert_eq!(ordered.display[3].text.as_deref(), Some(" go"));
+    assert_eq!(
+        face.clip,
+        exact_painted::Clip::Rectangle(snap.scroll_clip(4).unwrap())
+    );
+    assert_eq!(
+        plain.accessibility,
+        exact_painted::read_accessibility(&snap).unwrap()
+    );
+    assert_eq!(plain, ordered);
+}
+
+#[test]
+fn ordinary_projection_and_text_stay_within_their_allocation_budgets() {
+    let snap = build_scene(150);
+    let (out, _, bytes, _) = measure(|| read(&snap).unwrap());
+    assert!(bytes <= 300_000, "{bytes} projection bytes");
+    let (_, allocs, _, _) = measure(|| (out.accessibility_text(), out.display_text()));
+    assert_eq!(allocs, 2);
+}

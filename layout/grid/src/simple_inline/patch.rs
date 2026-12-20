@@ -13,8 +13,8 @@ use crate::geometry::*;
 #[allow(unused_imports)]
 use crate::no_std_prelude::*;
 use crate::simple_inline::support::{
-    exact_intrinsic_inline, item_min_inline_upper, parse_simple_placement, ColPlace,
-    MAX_MIN_PROBE_DEPTH,
+    auto_col_h_margin, check_auto_min_col, exact_intrinsic_inline, init_simple_cols,
+    parse_simple_placement, signed_h_margin, step_sparse_place, MAX_MIN_PROBE_DEPTH,
 };
 use crate::simple_inline::{MAX_SIMPLE_COLS, MAX_SIMPLE_ITEMS};
 use crate::sizing::finalize_simple_tracks;
@@ -48,151 +48,88 @@ fn place_items_into(
 ) -> Option<(usize, [Option<usize>; MAX_SIMPLE_COLS])> {
     let mut max_row = 0usize;
     let mut clean_col_sample = [None; MAX_SIMPLE_COLS];
-    if !is_dense {
-        let (mut cur_row, mut cur_col) = (0usize, 0usize);
-        for (i, &ch) in kids.iter().enumerate() {
-            let cs = tree.style(ch);
-            if cs.display == Display::None || cs.order != 0 {
-                return None;
-            }
+    let (mut cur_row, mut cur_col, mut first_open) = (0usize, 0usize, 0usize);
+    let mut occ = [0u32; MAX_DENSE_ROWS];
+    let full_mask = u32::MAX >> (32 - ncols);
+    for (i, &ch) in kids.iter().enumerate() {
+        let cs = tree.style(ch);
+        if cs.display == Display::None || cs.order != 0 {
+            return None;
+        }
+        let (r0, r1, c0, c1) = if !is_dense {
             let place = parse_simple_placement(
                 cs.grid_item.placement[0],
                 cs.grid_item.placement[1],
                 ncols,
             )?;
-            let (row, c0, c1) = match place {
-                ColPlace::Auto(span) => {
-                    if cur_col + span > ncols {
-                        cur_row += 1;
-                        cur_col = 0;
-                    }
-                    let (r, s0, s1) = (cur_row, cur_col, cur_col + span);
-                    cur_col = s1;
-                    if cur_col == ncols {
-                        cur_row += 1;
-                        cur_col = 0;
-                    }
-                    (r, s0, s1)
-                }
-                ColPlace::Definite(s0, s1) => {
-                    if s0 < cur_col {
-                        cur_row += 1;
-                    }
-                    let r = cur_row;
-                    cur_col = s1;
-                    if cur_col == ncols {
-                        cur_row += 1;
-                        cur_col = 0;
-                    }
-                    (r, s0, s1)
-                }
-            };
-            max_row = max_row.max(row);
-            if c1 - c0 == 1 && clean_col_sample[c0].is_none() && !dirty.contains(&i) {
-                clean_col_sample[c0] = Some(i);
-            }
-            cells[i] = ItemCell {
-                row_start: row as u16,
-                row_end: (row + 1) as u16,
-                col_start: c0 as u8,
-                col_end: c1 as u8,
-            };
-        }
-    } else {
-        let mut occ = [0u32; MAX_DENSE_ROWS];
-        for (i, &ch) in kids.iter().enumerate() {
-            let cs = tree.style(ch);
-            if cs.display == Display::None || cs.order != 0 {
-                return None;
-            }
+            let (row, c0, c1) = step_sparse_place(place, ncols, &mut cur_row, &mut cur_col);
+            (row, row + 1, c0, c1)
+        } else {
             let cspan = parse_dense_span(cs.grid_item.placement[0], ncols)?;
             let rspan = parse_dense_span(cs.grid_item.placement[1], 8)?;
             let mask = ((1u64 << cspan) - 1) as u32;
+            while first_open < MAX_DENSE_ROWS && occ[first_open] == full_mask {
+                first_open += 1;
+            }
             let mut placed = None;
-            'search: for r in 0..=MAX_DENSE_ROWS.saturating_sub(rspan) {
-                for c in 0..=(ncols - cspan) {
-                    let bits = mask << c;
-                    if (r..r + rspan).all(|rr| (occ[rr] & bits) == 0) {
-                        for rr in r..r + rspan {
-                            occ[rr] |= bits;
+            if cspan == 1 && rspan == 1 {
+                placed = (first_open..MAX_DENSE_ROWS).find_map(|r| {
+                    let c = (!occ[r]).trailing_zeros() as usize;
+                    (c < ncols).then(|| {
+                        occ[r] |= 1u32 << c;
+                        (r, r + 1, c, c + 1)
+                    })
+                });
+            } else {
+                'search: for r in first_open..=MAX_DENSE_ROWS.saturating_sub(rspan) {
+                    if occ[r] == full_mask {
+                        continue;
+                    }
+                    for c in 0..=(ncols - cspan) {
+                        let bits = mask << c;
+                        if (r..r + rspan).all(|rr| (occ[rr] & bits) == 0) {
+                            for rr in r..r + rspan {
+                                occ[rr] |= bits;
+                            }
+                            placed = Some((r, r + rspan, c, c + cspan));
+                            break 'search;
                         }
-                        placed = Some((r, r + rspan, c, c + cspan));
-                        break 'search;
                     }
                 }
             }
-            let (r0, r1, c0, c1) = placed?;
-            max_row = max_row.max(r1 - 1);
-            if c1 - c0 == 1 && clean_col_sample[c0].is_none() && !dirty.contains(&i) {
-                clean_col_sample[c0] = Some(i);
-            }
-            cells[i] = ItemCell {
-                row_start: r0 as u16,
-                row_end: r1 as u16,
-                col_start: c0 as u8,
-                col_end: c1 as u8,
-            };
+            placed?
+        };
+        max_row = max_row.max(r1 - 1);
+        if c1 - c0 == 1 && clean_col_sample[c0].is_none() && !dirty.contains(&i) {
+            clean_col_sample[c0] = Some(i);
         }
+        cells[i] = ItemCell {
+            row_start: r0 as u16,
+            row_end: r1 as u16,
+            col_start: c0 as u8,
+            col_end: c1 as u8,
+        };
     }
     Some((max_row, clean_col_sample))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn check_auto_min_bound(
-    tree: &dyn LayoutTree,
-    ch: NodeKey,
-    cell: ItemCell,
-    cols: &[Track],
-    col_gap: LayoutUnit,
-    env: EnvRevision,
-    memos: &mut Pages<LeafMemo>,
-    slack: i64,
-) -> Option<()> {
-    let mut k_auto = 0i64;
-    let mut min_auto_w = i64::MAX;
-    let mut non_auto_sum = 0i64;
-    let (c0, c1) = (usize::from(cell.col_start), usize::from(cell.col_end));
-    for c in c0..c1 {
-        let w = i64::from(cols[c].base.raw());
-        if cols[c].min == Breadth::Auto && matches!(cols[c].max, Breadth::Flex(_)) {
-            k_auto += 1;
-            min_auto_w = min_auto_w.min(w);
-        } else {
-            non_auto_sum += w;
-        }
-    }
-    if k_auto > 0 {
-        let cinfo = tree.node_info(ch);
-        let span_gaps = i64::from(col_gap.raw()) * (c1 - c0 - 1) as i64;
-        let allowed = min_auto_w * k_auto + non_auto_sum + span_gaps - slack;
-        let min_upper = item_min_inline_upper(tree, ch, &cinfo, env, memos)?;
-        if min_upper > allowed {
-            return None;
-        }
-    }
-    Some(())
-}
-
-#[allow(clippy::too_many_arguments)]
 fn verify_columns(
-    tree: &dyn LayoutTree,
-    arena: &FragmentArena,
+    ctx: &StepContext<'_>,
     s: &BoxStyle,
+    geom: &BoxGeometry,
     kids: &[NodeKey],
     list: &ChildList,
     cells: &[ItemCell],
     dirty: &[usize],
     cols: &mut [Track],
     clean_col_sample: &[Option<usize>; MAX_SIMPLE_COLS],
-    col_gap: LayoutUnit,
-    geom: &BoxGeometry,
-    old_width: LayoutUnit,
-    any_auto_col: bool,
-    any_auto_min_col: bool,
+    (col_gap, old_width): (LayoutUnit, LayoutUnit),
+    (any_auto_col, any_auto_min_col): (bool, bool),
     env: EnvRevision,
     memos: &mut Pages<LeafMemo>,
-    calc: &CalcTable,
 ) -> Option<()> {
+    let (tree, arena, calc) = (ctx.tree, ctx.arena, ctx.tree.calc_table());
     let recover_clean_col_w = |si: usize| -> Option<LayoutUnit> {
         let sp = arena.space(arena.with(list.get(si)?.fragment, |f| f.key.0));
         recover_extent(tree, s, calc, kids[si], &sp, 0, None)
@@ -213,7 +150,18 @@ fn verify_columns(
                 }
             }
             for &di in dirty {
-                check_auto_min_bound(tree, kids[di], cells[di], cols, col_gap, env, memos, 0)?;
+                let cell = cells[di];
+                check_auto_min_col(
+                    tree,
+                    kids[di],
+                    usize::from(cell.col_start),
+                    usize::from(cell.col_end),
+                    cols,
+                    col_gap,
+                    env,
+                    memos,
+                    0,
+                )?;
             }
         }
         return Some(());
@@ -277,24 +225,7 @@ fn verify_columns(
             }
             let c = c0;
             let cs = tree.style(kids[di]);
-            if cs.aspect_ratio.is_some()
-                || cs.size[0].reads_basis(calc)
-                || cs.min_size[0].reads_basis(calc)
-                || cs.max_size[0].reads_basis(calc)
-                || cs.padding.iter().any(|p| p.reads_basis(calc))
-                || cs
-                    .margin
-                    .iter()
-                    .any(|m| *m == LengthValue::Auto || m.reads_basis(calc))
-            {
-                return None;
-            }
-            let m = if all_zero_edges(&cs.margin) {
-                LayoutUnit::ZERO
-            } else {
-                let mv = resolve_signed_edges(&cs.margin, None, calc).ok()?;
-                mv[3] + mv[1]
-            };
+            let m = auto_col_h_margin(cs, calc)?;
             let (min_c, max_c) =
                 exact_intrinsic_inline(tree, kids[di], env, memos, MAX_MIN_PROBE_DEPTH)?;
             let col_w = cols[c].base;
@@ -311,13 +242,7 @@ fn verify_columns(
                     {
                         continue;
                     }
-                    let csj = tree.style(kids[j]);
-                    let mj = if all_zero_edges(&csj.margin) {
-                        LayoutUnit::ZERO
-                    } else {
-                        let mv = resolve_signed_edges(&csj.margin, None, calc).ok()?;
-                        mv[3] + mv[1]
-                    };
+                    let mj = signed_h_margin(tree.style(kids[j]), calc)?;
                     if let Some((_, cmax)) =
                         exact_intrinsic_inline(tree, kids[j], env, memos, MAX_MIN_PROBE_DEPTH)
                     {
@@ -332,10 +257,11 @@ fn verify_columns(
                 }
             }
         } else if any_auto_min_col {
-            check_auto_min_bound(
+            check_auto_min_col(
                 tree,
                 kids[di],
-                cell,
+                c0,
+                c1,
                 cols,
                 col_gap,
                 env,
@@ -388,34 +314,15 @@ fn try_patch_prev_grid_inner(
     let ncols = s.grid.columns.len();
 
     let mut col_tracks: [Track; MAX_SIMPLE_COLS] = core::array::from_fn(|_| Track::collapsed());
-    let (mut any_auto_min_col, mut any_auto_col) = (false, false);
-    for (c, track_spec) in s.grid.columns.iter().enumerate() {
-        let (tr, cyclic) = Track::new(
-            c as i64,
-            (ncols, Some(track_spec)),
-            &[],
-            Some(basis_x),
-            calc,
-        )
-        .ok()?;
-        let ok = !cyclic
-            && ((matches!(tr.min, Breadth::Fixed(_))
-                && matches!(tr.max, Breadth::Fixed(_) | Breadth::Flex(_)))
-                || (tr.min == Breadth::Auto && matches!(tr.max, Breadth::Flex(_) | Breadth::Auto)));
-        if !ok {
-            return None;
-        }
-        any_auto_min_col |= tr.min == Breadth::Auto && matches!(tr.max, Breadth::Flex(_));
-        any_auto_col |= tr.min == Breadth::Auto && tr.max == Breadth::Auto;
-        col_tracks[c] = tr;
-    }
+    let (any_auto_min_col, any_auto_col) =
+        init_simple_cols(&s.grid.columns, basis_x, calc, &mut col_tracks)?;
     if is_dense && any_auto_col {
         return None;
     }
     let [col_gap, row_gap] = geom.simple_gaps(s, calc)?;
 
     let norm = sp.normalize_for(info.deps, info.hints);
-    let (prev_ok, old_size, old_bl, old_proof, list) = ctx.arena.with(pf, |f| {
+    let (prev_ok, old_size, old_bl, old_proof) = ctx.arena.with(pf, |f| {
         let ok = f.node == node
             && info.style_epoch <= f.key.1
             && f.children.len() == kids.len()
@@ -426,17 +333,7 @@ fn try_patch_prev_grid_inner(
             && f.scroll.is_none()
             && f.proof != HeightProof::Unproved
             && f.overflow == border_box(f.size);
-        (
-            ok.then_some(f.key.0),
-            f.size,
-            f.baselines,
-            f.proof,
-            if ok {
-                f.children.clone()
-            } else {
-                ChildList::default()
-            },
-        )
+        (ok.then_some(f.key.0), f.size, f.baselines, f.proof)
     });
     let pf_sp = ctx.arena.space(prev_ok?);
     let mut relaxed_block_fixed = false;
@@ -469,6 +366,7 @@ fn try_patch_prev_grid_inner(
         }
         relaxed_block_fixed = true;
     }
+    let list = ctx.arena.with(pf, |f| f.children.clone());
 
     let mut dirty_buf = [0usize; MAX_DIRTY];
     let mut dirty_len = 0usize;
@@ -510,24 +408,27 @@ fn try_patch_prev_grid_inner(
     let cells: &[ItemCell] = &cells_buf;
     let cols = &mut col_tracks[..ncols];
     verify_columns(
-        tree,
-        ctx.arena,
+        ctx,
         s,
+        &geom,
         kids,
         &list,
         cells,
         dirty,
         cols,
         &clean_col_sample,
-        col_gap,
-        &geom,
-        old_size.width,
-        any_auto_col,
-        any_auto_min_col,
+        (col_gap, old_size.width),
+        (any_auto_col, any_auto_min_col),
         sp.env,
         cold.leaf_memos,
-        calc,
     )?;
+
+    let solvers = super::ItemSolvers::new(cold);
+    let mut dirty_flags = [(false, false); MAX_DIRTY];
+    for (k, &di) in dirty.iter().enumerate() {
+        let cinfo = tree.node_info(kids[di]);
+        dirty_flags[k] = solvers.eligible(tree, s, calc, kids[di], &cinfo)?;
+    }
 
     let env = PatchEnv {
         ctx,
@@ -538,9 +439,20 @@ fn try_patch_prev_grid_inner(
         cols,
         calc,
         pf,
-        solvers: super::ItemSolvers::new(cold),
+        solvers,
         rec_obs,
         prev_serial,
+        kids,
+        cells,
+        dirty,
+        dirty_flags: &dirty_flags[..dirty_len],
+        max_row,
+        row_gap,
+        old_size,
+        old_bl,
+        old_proof,
+        relaxed_block_fixed,
+        required_fixed_h,
     };
 
     if relaxed_block_fixed {
@@ -564,10 +476,7 @@ fn try_patch_prev_grid_inner(
         }
     }
 
-    let mut dirty_flags = [(false, false); MAX_DIRTY];
-    for (k, &di) in dirty.iter().enumerate() {
-        let cinfo = tree.node_info(kids[di]);
-        dirty_flags[k] = env.item_eligible(kids[di], &cinfo)?;
+    for &di in dirty {
         let cell = cells[di];
         let (area_x, col_w) = env.col_area_x(cell);
         let old_p = *list.get(di)?;
@@ -580,7 +489,7 @@ fn try_patch_prev_grid_inner(
             let np = *list.get(next_i)?;
             let (n_sp_id, n_sz) = ctx.arena.with(np.fragment, |f| (f.key.0, f.size));
             let n_sp = ctx.arena.space(n_sp_id);
-            if env.recover_col_w(kids[next_i], &n_sp) != Some(n_cw) {
+            if recover_extent(tree, s, calc, kids[next_i], &n_sp, 0, None) != Some(n_cw) {
                 return None;
             }
             let n_rh = env
@@ -597,7 +506,7 @@ fn try_patch_prev_grid_inner(
                 return None;
             }
         }
-        let cs = cinfo.style;
+        let cs = tree.style(kids[di]);
         if cs.position == Position::Static {
             let ml =
                 resolve_lengths(cs.margin, [Some(col_w); 4], calc).ok()?[3].unwrap_or_default();
@@ -622,66 +531,42 @@ fn try_patch_prev_grid_inner(
     if let Some(target_row) = single_sparse_row {
         return patch_single_sparse_row(
             &env,
-            kids,
-            cells,
-            dirty,
-            &dirty_flags[..dirty_len],
             target_row,
-            max_row,
             row_track_for(target_row)?,
-            row_gap,
-            old_size,
-            old_bl,
-            old_proof,
-            relaxed_block_fixed,
-            required_fixed_h,
             list,
             cold,
             budget,
         );
     }
 
-    patch_in_place_multi(
-        &env,
-        kids,
-        cells,
-        dirty,
-        &dirty_flags[..dirty_len],
-        max_row,
-        row_track_for,
-        old_size,
-        old_bl,
-        old_proof,
-        relaxed_block_fixed,
-        required_fixed_h,
-        list,
-        cold,
-        budget,
-    )
+    patch_in_place_multi(&env, row_track_for, list, cold, budget)
 }
 
-#[allow(clippy::too_many_arguments)]
+struct PrebuiltsGuard<'a, const N: usize> {
+    arena: &'a FragmentArena,
+    slots: [Option<(FragmentId, ConstraintSpace, u64)>; N],
+}
+
+impl<const N: usize> Drop for PrebuiltsGuard<'_, N> {
+    fn drop(&mut self) {
+        for slot in &mut self.slots {
+            if let Some((pid, _, _)) = slot.take() {
+                self.arena.release(pid);
+            }
+        }
+    }
+}
+
 fn patch_single_sparse_row(
     env: &PatchEnv<'_, '_>,
-    kids: &[NodeKey],
-    cells: &[ItemCell],
-    dirty: &[usize],
-    dirty_flags: &[(bool, bool)],
     target_row: usize,
-    max_row: usize,
     tr: Track,
-    row_gap: LayoutUnit,
-    old_size: LayoutSize,
-    old_bl: Baselines,
-    old_proof: HeightProof,
-    relaxed_block_fixed: bool,
-    required_fixed_h: Option<LayoutUnit>,
     mut list: ChildList,
     cold: &mut ColdContext<'_>,
     budget: &mut Budget,
 ) -> Option<FragmentId> {
-    let arena = env.ctx.arena;
-    let tree = env.ctx.tree;
+    let (arena, tree, kids, cells, dirty) =
+        (env.ctx.arena, env.ctx.tree, env.kids, env.cells, env.dirty);
     let row_auto = tr.min == Breadth::Auto || tr.max == Breadth::Auto;
     let mut row_lo = dirty[0];
     while row_lo > 0 && usize::from(cells[row_lo - 1].row_start) == target_row {
@@ -724,7 +609,7 @@ fn patch_single_sparse_row(
             else {
                 return None;
             };
-            row_y_opt = Some(p_ry + i64::from(p_rh.raw()) + i64::from(row_gap.raw()));
+            row_y_opt = Some(p_ry + i64::from(p_rh.raw()) + i64::from(env.row_gap.raw()));
         }
     }
     let row_y = row_y_opt?;
@@ -733,20 +618,20 @@ fn patch_single_sparse_row(
             let ni = row_hi;
             let np = *list.get(ni)?;
             if let Some((_, Some(n_ry))) = env.recover_cell_row(np, kids[ni], cells[ni]) {
-                let h = n_ry - row_y - i64::from(row_gap.raw());
+                let h = n_ry - row_y - i64::from(env.row_gap.raw());
                 if h >= 0 {
                     old_row_h_opt = Some(unit(h));
                 }
             }
-        } else if target_row == max_row
-            && (relaxed_block_fixed
+        } else if target_row == env.max_row
+            && (env.relaxed_block_fixed
                 || (env.geom.basis[1].is_none()
                     && env.geom.limits[1][0] == LayoutUnit::ZERO
                     && env.geom.limits[1][1] == LayoutUnit::MAX))
         {
             let bottom_edge =
                 i64::from(env.geom.edges[1].raw()) - i64::from(env.geom.start[1].raw());
-            let h = i64::from(old_size.height.raw()) - bottom_edge - row_y;
+            let h = i64::from(env.old_size.height.raw()) - bottom_edge - row_y;
             if h >= 0 {
                 old_row_h_opt = Some(unit(h));
             }
@@ -754,37 +639,24 @@ fn patch_single_sparse_row(
     }
     let old_row_h = old_row_h_opt?;
 
-    let mut prebuilts: [Option<(FragmentId, ConstraintSpace, u64)>; MAX_SIMPLE_COLS] =
-        [None; MAX_SIMPLE_COLS];
-    let release_pbs = |pbs: &mut [Option<(FragmentId, ConstraintSpace, u64)>]| {
-        for slot in pbs.iter_mut() {
-            if let Some((pid, _, _)) = slot.take() {
-                arena.release(pid);
-            }
-        }
+    let mut prebuilts = PrebuiltsGuard {
+        arena,
+        slots: [None; MAX_SIMPLE_COLS],
     };
 
     let mut max_dirty_contrib = LayoutUnit::ZERO;
     for (k, &di) in dirty.iter().enumerate() {
         if row_auto {
-            let (hk, il) = dirty_flags[k];
             let cinfo = tree.node_info(kids[di]);
-            let (ax, cw) = env.col_area_x(cells[di]);
-            let Some((contrib_h, pb)) = env.measure_natural_height(
-                kids[di],
+            let (contrib_h, pb) = env.measure_natural_height(
+                di,
                 &cinfo,
-                hk,
-                il,
-                ax,
-                cw,
+                env.dirty_flags[k],
                 list.get(di)?.fragment,
                 cold,
                 budget,
-            ) else {
-                release_pbs(&mut prebuilts);
-                return None;
-            };
-            prebuilts[di - row_lo] = pb;
+            )?;
+            prebuilts.slots[di - row_lo] = pb;
             max_dirty_contrib = max_dirty_contrib.max(contrib_h);
         }
     }
@@ -800,26 +672,10 @@ fn patch_single_sparse_row(
                 continue;
             }
             let cinfo = tree.node_info(kids[j]);
-            let Some((hk, il)) = env.item_eligible(kids[j], &cinfo) else {
-                release_pbs(&mut prebuilts);
-                return None;
-            };
-            let (ax, cw) = env.col_area_x(cells[j]);
-            let Some((contrib_h, pb)) = env.measure_natural_height(
-                kids[j],
-                &cinfo,
-                hk,
-                il,
-                ax,
-                cw,
-                list.get(j)?.fragment,
-                cold,
-                budget,
-            ) else {
-                release_pbs(&mut prebuilts);
-                return None;
-            };
-            prebuilts[j - row_lo] = pb;
+            let flags = env.item_eligible(kids[j], &cinfo)?;
+            let (contrib_h, pb) =
+                env.measure_natural_height(j, &cinfo, flags, list.get(j)?.fragment, cold, budget)?;
+            prebuilts.slots[j - row_lo] = pb;
             row_max = row_max.max(contrib_h);
         }
         row_max
@@ -828,7 +684,7 @@ fn patch_single_sparse_row(
     let dy_raw = i64::from(new_row_h.raw()) - i64::from(old_row_h.raw());
     let dy = LayoutUnit::from_raw(dy_raw as i32);
     if dy != LayoutUnit::ZERO
-        && !relaxed_block_fixed
+        && !env.relaxed_block_fixed
         && (env.geom.basis[1].is_some()
             || env.geom.limits[1][0] != LayoutUnit::ZERO
             || env.geom.limits[1][1] != LayoutUnit::MAX
@@ -837,20 +693,20 @@ fn patch_single_sparse_row(
                 ContentAlign::Start | ContentAlign::Stretch
             ))
     {
-        release_pbs(&mut prebuilts);
         return None;
     }
-    let new_h_raw = i64::from(old_size.height.raw()) + dy_raw;
+    let new_h_raw = i64::from(env.old_size.height.raw()) + dy_raw;
     if new_h_raw < 0 || new_h_raw >= i64::from(LayoutUnit::MAX.raw()) {
-        release_pbs(&mut prebuilts);
         return None;
     }
     let new_size = LayoutSize {
-        width: old_size.width,
+        width: env.old_size.width,
         height: LayoutUnit::from_raw(new_h_raw as i32),
     };
-    if required_fixed_h.is_some_and(|req| req != new_size.height) {
-        release_pbs(&mut prebuilts);
+    if env
+        .required_fixed_h
+        .is_some_and(|req| req != new_size.height)
+    {
         return None;
     }
     if dy < LayoutUnit::ZERO {
@@ -858,7 +714,6 @@ fn patch_single_sparse_row(
             let p = list.get(j)?;
             let ov_y = arena.with(p.fragment, |f| f.overflow.y);
             if i64::from(p.offset.y.raw()) + i64::from(ov_y.raw()) + dy_raw < 0 {
-                release_pbs(&mut prebuilts);
                 return None;
             }
         }
@@ -877,73 +732,54 @@ fn patch_single_sparse_row(
         } else {
             row_lo + step
         };
-        let ch = kids[j];
-        let cinfo = tree.node_info(ch);
-        let Some((hk, il)) = env.item_eligible(ch, &cinfo) else {
-            release_pbs(&mut prebuilts);
-            return None;
-        };
-        let (ax, cw) = env.col_area_x(cells[j]);
+        let cinfo = tree.node_info(kids[j]);
+        let flags = env.item_eligible(kids[j], &cinfo)?;
         let old_p = *list.get(j)?;
         let (old_sz_c, old_bl_c) = arena.with(old_p.fragment, |f| (f.size, f.baselines));
-        let pb = prebuilts[j - row_lo].take();
-        let Some((cid, f_sz, f_ov, f_bls, new_off, child_run, reused_p)) = env.finalize_item(
+        let pb = prebuilts.slots[j - row_lo].take();
+        let (cid, f_sz, f_ov, f_bls, new_off, child_run, reused_p) = env.finalize_item(
             j,
-            ch,
             &cinfo,
-            hk,
-            il,
-            [(ax, cw), (row_y, new_row_h)],
+            flags,
+            (row_y, new_row_h),
             old_p.fragment,
             pb,
             cold,
             budget,
-        ) else {
-            release_pbs(&mut prebuilts);
-            return None;
-        };
+        )?;
         if !rect_fits_in_box(f_ov, new_off, new_size) {
             arena.release(cid);
-            release_pbs(&mut prebuilts);
             return None;
         }
         if f_sz.height != old_sz_c.height || f_bls != old_bl_c || new_off.y != old_p.offset.y {
             bl_changed = true;
         }
-        env.record_child_obs(
-            cold,
-            ch,
+        env.commit_child(
+            &mut list,
+            j,
             cinfo.style.display,
-            cells[j],
             row_auto,
             cid,
+            new_off,
             child_run,
             reused_p,
+            cold,
         );
-        list.replace(
-            arena,
-            j,
-            PlacedChild {
-                offset: new_off,
-                fragment: cid,
-            },
-        );
-        arena.release(cid);
         touched += 1;
     }
-    release_pbs(&mut prebuilts);
+    drop(prebuilts);
 
     if dy != LayoutUnit::ZERO {
         list.shift_y_from(arena, row_hi, dy);
     }
 
-    let mut first_bl = old_bl.first;
-    let mut last_bl = if dy != LayoutUnit::ZERO && target_row < max_row {
-        old_bl.last.map(|v| v + dy)
+    let mut first_bl = env.old_bl.first;
+    let mut last_bl = if dy != LayoutUnit::ZERO && target_row < env.max_row {
+        env.old_bl.last.map(|v| v + dy)
     } else {
-        old_bl.last
+        env.old_bl.last
     };
-    if bl_changed && (target_row == 0 || target_row == max_row) {
+    if bl_changed && (target_row == 0 || target_row == env.max_row) {
         let mut f_best: Option<(usize, LayoutUnit)> = None;
         let mut l_best: Option<(usize, LayoutUnit)> = None;
         for j in row_lo..row_hi {
@@ -970,58 +806,48 @@ fn patch_single_sparse_row(
         if target_row == 0 {
             first_bl = f_best.map(|(_, v)| v);
         }
-        if target_row == max_row {
+        if target_row == env.max_row {
             last_bl = l_best.map(|(_, v)| v);
         }
     }
 
-    let proof = match (
-        relaxed_block_fixed,
-        required_fixed_h,
-        dy != LayoutUnit::ZERO,
-    ) {
-        (true, Some(_), _) => HeightProof::Definite,
-        (true, None, _) | (false, _, true) => HeightProof::Measured,
-        (false, _, false) => old_proof,
-    };
     let bls = Baselines {
         first: first_bl,
         last: last_bl,
     };
-    Some(env.finish_fragment(new_size, list, bls, proof, touched, cold, budget))
+    Some(env.finish_fragment(
+        new_size,
+        list,
+        bls,
+        dy != LayoutUnit::ZERO,
+        touched,
+        cold,
+        budget,
+    ))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn patch_in_place_multi<F: Fn(usize) -> Option<Track>>(
     env: &PatchEnv<'_, '_>,
-    kids: &[NodeKey],
-    cells: &[ItemCell],
-    dirty: &[usize],
-    dirty_flags: &[(bool, bool)],
-    max_row: usize,
     row_track_for: F,
-    old_size: LayoutSize,
-    old_bl: Baselines,
-    old_proof: HeightProof,
-    relaxed_block_fixed: bool,
-    required_fixed_h: Option<LayoutUnit>,
     mut list: ChildList,
     cold: &mut ColdContext<'_>,
     budget: &mut Budget,
 ) -> Option<FragmentId> {
-    if required_fixed_h.is_some_and(|req| req != old_size.height) {
+    if env
+        .required_fixed_h
+        .is_some_and(|req| req != env.old_size.height)
+    {
         return None;
     }
-    let arena = env.ctx.arena;
-    let tree = env.ctx.tree;
+    let (arena, tree, kids, cells, dirty) =
+        (env.ctx.arena, env.ctx.tree, env.kids, env.cells, env.dirty);
     let mut touched = 0u32;
 
     for (k, &di) in dirty.iter().enumerate() {
         let cell = cells[di];
-        let (hk, il) = dirty_flags[k];
         let ch = kids[di];
         let cinfo = tree.node_info(ch);
-        let (ax, cw) = env.col_area_x(cell);
+        let (_, cw) = env.col_area_x(cell);
         let old_p = *list.get(di)?;
         let (old_sp_id, old_sz, old_bl_c) =
             arena.with(old_p.fragment, |f| (f.key.0, f.size, f.baselines));
@@ -1056,24 +882,21 @@ fn patch_in_place_multi<F: Fn(usize) -> Option<Track>>(
             let tr = row_track_for(r)?;
             any_row_auto |= tr.min == Breadth::Auto || tr.max == Breadth::Auto;
         }
-        let mut pb = None;
+        let mut pb = PrebuiltsGuard {
+            arena,
+            slots: [None; 1],
+        };
         if any_row_auto {
             let (contrib_h, measured_pb) = env.measure_natural_height(
-                ch,
+                di,
                 &cinfo,
-                hk,
-                il,
-                ax,
-                cw,
+                env.dirty_flags[k],
                 old_p.fragment,
                 cold,
                 budget,
             )?;
-            pb = measured_pb;
+            pb.slots[0] = measured_pb;
             if contrib_h > old_row_h {
-                if let Some((pid, _, _)) = pb {
-                    arena.release(pid);
-                }
                 return None;
             }
             if contrib_h < old_row_h {
@@ -1093,25 +916,17 @@ fn patch_in_place_multi<F: Fn(usize) -> Option<Track>>(
                         }
                         let jp = *list.get(j)?;
                         let j_sp = arena.space(arena.with(jp.fragment, |f| f.key.0));
-                        let (j_ax, j_cw) = env.col_area_x(*cj);
+                        let (_, j_cw) = env.col_area_x(*cj);
                         let Some(j_rh) = env.recover_row_h(kids[j], &j_sp, j_cw) else {
                             continue;
                         };
                         let jinfo = tree.node_info(kids[j]);
-                        let Some((jhk, jil)) = env.item_eligible(kids[j], &jinfo) else {
+                        let Some(jflags) = env.item_eligible(kids[j], &jinfo) else {
                             continue;
                         };
-                        if let Some((j_contrib, j_pb)) = env.measure_natural_height(
-                            kids[j],
-                            &jinfo,
-                            jhk,
-                            jil,
-                            j_ax,
-                            j_cw,
-                            jp.fragment,
-                            cold,
-                            budget,
-                        ) {
+                        if let Some((j_contrib, j_pb)) =
+                            env.measure_natural_height(j, &jinfo, jflags, jp.fragment, cold, budget)
+                        {
                             if let Some((jpid, _, _)) = j_pb {
                                 arena.release(jpid);
                             }
@@ -1122,9 +937,6 @@ fn patch_in_place_multi<F: Fn(usize) -> Option<Track>>(
                         }
                     }
                     if !r_witnessed {
-                        if let Some((pid, _, _)) = pb {
-                            arena.release(pid);
-                        }
                         return None;
                     }
                 }
@@ -1133,18 +945,16 @@ fn patch_in_place_multi<F: Fn(usize) -> Option<Track>>(
 
         let (cid, f_sz, f_ov, f_bls, new_off, child_run, reused_p) = env.finalize_item(
             di,
-            ch,
             &cinfo,
-            hk,
-            il,
-            [(ax, cw), (area_y, old_row_h)],
+            env.dirty_flags[k],
+            (area_y, old_row_h),
             old_p.fragment,
-            pb,
+            pb.slots[0].take(),
             cold,
             budget,
         )?;
-        if !rect_fits_in_box(f_ov, new_off, old_size)
-            || ((r0 == 0 || r1 > max_row)
+        if !rect_fits_in_box(f_ov, new_off, env.old_size)
+            || ((r0 == 0 || r1 > env.max_row)
                 && (f_sz.height != old_sz.height
                     || f_bls != old_bl_c
                     || new_off.y != old_p.offset.y))
@@ -1152,32 +962,19 @@ fn patch_in_place_multi<F: Fn(usize) -> Option<Track>>(
             arena.release(cid);
             return None;
         }
-        env.record_child_obs(
-            cold,
-            ch,
+        env.commit_child(
+            &mut list,
+            di,
             cinfo.style.display,
-            cell,
             any_row_auto,
             cid,
+            new_off,
             child_run,
             reused_p,
+            cold,
         );
-        list.replace(
-            arena,
-            di,
-            PlacedChild {
-                offset: new_off,
-                fragment: cid,
-            },
-        );
-        arena.release(cid);
         touched += 1;
     }
 
-    let proof = match (relaxed_block_fixed, required_fixed_h) {
-        (true, Some(_)) => HeightProof::Definite,
-        (true, None) => HeightProof::Measured,
-        (false, _) => old_proof,
-    };
-    Some(env.finish_fragment(old_size, list, old_bl, proof, touched, cold, budget))
+    Some(env.finish_fragment(env.old_size, list, env.old_bl, false, touched, cold, budget))
 }

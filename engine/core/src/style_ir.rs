@@ -657,7 +657,7 @@ impl StyleSite {
         }
         Ok(subscribers.iter().any(|&(_, i)| {
             let selector = ir.rules[i].selector;
-            state.matches_with(selector, input, old) != state.matches(selector)
+            state.matches_with(selector, Some((input, old))) != state.matches(selector)
         }))
     }
     pub(crate) fn event(

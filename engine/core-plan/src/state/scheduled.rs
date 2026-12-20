@@ -73,30 +73,33 @@ pub(super) fn deliver<const SELECT: u32>(
             return None;
         };
         let row = &session.plan.mutations[index];
+        let data = session.state.as_ref()?.data.as_ref()?;
+        // Settlement can disarm a timer that precedes a ready continuation.
+        let through = session.now().max(now.unwrap_or_default());
         (row.then.is_some()
-            || session.queued(index) > 0
-            || session.due().is_some_and(|(_, d)| d.is_mutation()))
+            || data.waiting(index) > 0
+            || data.due().is_some_and(|(at, _)| at <= through))
         .then(|| (row.slot, session.slot(row.slot).cloned()))
     });
     let mut receipt = session.sampled(now, ActionError::MissingRouter, |s| {
         s.settle_reply(cap, value, |_, _| Ok(()))
     })?;
-    let mut before: Vec<(SlotsId, Option<Value>)> = Vec::new();
+    let mut before = BTreeMap::new();
     let writes = &mut receipt.writes;
     session.visit_due(session.now(), |session, _, due| {
         if !due.is_mutation() {
             return false;
         }
-        if let Some(entry) = old.take() {
-            before.push(entry);
+        if let Some((slot, value)) = old.take() {
+            before.insert(slot, value);
         }
         let action = due.action(&session.plan);
         if let Some(id) = action {
             for i in session.plan.action(id).writes.iter() {
                 let slot = session.plan.write(i).slot;
-                if !before.iter().any(|(s, _)| *s == slot) {
-                    before.push((slot, session.slot(slot).cloned()));
-                }
+                before
+                    .entry(slot)
+                    .or_insert_with(|| session.slot(slot).cloned());
             }
         }
         match session.run_due() {
@@ -116,9 +119,8 @@ pub(super) fn deliver<const SELECT: u32>(
     if !before.is_empty() {
         writes.retain(|&id| {
             before
-                .iter()
-                .find(|(s, _)| *s == id)
-                .is_none_or(|(_, old)| session.slot(id) != old.as_ref())
+                .get(&id)
+                .is_none_or(|old| session.slot(id) != old.as_ref())
         });
     }
     Ok(receipt)

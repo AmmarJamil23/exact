@@ -52,28 +52,19 @@ impl SelectorState {
     }
 
     pub(super) fn matches(&self, s: Selector) -> bool {
-        (!s.hover || self.flags & FLAG_HOVER != 0)
-            && (!s.focus || self.flags & FLAG_FOCUS != 0)
-            && (!s.last_child || self.flags & FLAG_LAST != 0)
-            && s.attribute
-                .is_none_or(|pair| self.attrs.as_deref().is_some_and(|[a]| a.contains(&pair)))
+        self.matches_with(s, None)
     }
 
-    pub(super) fn matches_with(&self, s: Selector, input: Input, value: Option<u16>) -> bool {
-        let flag = |bit, target| {
-            if input == target {
-                value.is_some()
-            } else {
-                self.flags & bit != 0
-            }
+    pub(super) fn matches_with(&self, s: Selector, prior: Option<(Input, Option<u16>)>) -> bool {
+        let read = |input| match prior {
+            Some((changed, old)) if input == changed => old,
+            _ => self.get(input),
         };
-        (!s.hover || flag(FLAG_HOVER, Input::Hover))
-            && (!s.focus || flag(FLAG_FOCUS, Input::Focus))
-            && (!s.last_child || flag(FLAG_LAST, Input::Last))
-            && s.attribute.is_none_or(|(k, v)| match input {
-                Input::Attribute(ik) if ik == k => value == Some(v),
-                _ => self.attrs.as_deref().is_some_and(|[a]| a.contains(&(k, v))),
-            })
+        (!s.hover || read(Input::Hover).is_some())
+            && (!s.focus || read(Input::Focus).is_some())
+            && (!s.last_child || read(Input::Last).is_some())
+            && s.attribute
+                .is_none_or(|(key, value)| read(Input::Attribute(key)) == Some(value))
     }
 
     pub(super) fn set(&mut self, input: Input, value: Option<u16>) -> Result<bool, CoreFault> {

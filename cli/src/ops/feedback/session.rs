@@ -456,19 +456,19 @@ pub fn append_note(
 ) -> Result<FeedbackNote, String> {
     let dir = session_dir(project_dir, sid);
     with_file_lock(&dir.join(".notes.lock"), || {
-        #[derive(Deserialize)]
-        struct Id {
-            id: String,
-        }
         let path = dir.join("notes.jsonl");
         let (count, max_id) = fs::read_to_string(&path).ok().map_or((0, 0), |t| {
             t.lines()
-                .filter_map(|l| serde_json::from_str::<Id>(l).ok())
+                .filter_map(|l| serde_json::from_str::<FeedbackNote>(l).ok())
                 .fold((0u64, 0u64), |(c, m), n| {
                     (c + 1, m.max(parse_seq_id(&n.id, "n-").unwrap_or(0)))
                 })
         });
-        note.id = format!("n-{:03}", max_id.max(count) + 1);
+        let next = max_id
+            .max(count)
+            .checked_add(1)
+            .ok_or("feedback note sequence exhausted")?;
+        note.id = format!("n-{next:03}");
         append_single_jsonl(&path, &note)?;
         Ok(note)
     })
@@ -683,3 +683,7 @@ pub fn evaluate_session_audit(project_dir: &Path, meta: &SessionMeta) -> AuditEv
         acks,
     }
 }
+
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod tests;

@@ -158,10 +158,12 @@ fn push_encoded_path(
     Ok(path_params)
 }
 
+type Pairs<'a> = BTreeMap<Cow<'a, str>, Cow<'a, str>>;
+
 fn split_query_pairs<'u>(
     url: &'u str,
     keep: impl Fn(Option<&str>) -> bool,
-) -> Result<(&'u str, Vec<(Cow<'u, str>, Cow<'u, str>)>), Refusal> {
+) -> Result<(&'u str, Pairs<'u>), Refusal> {
     if url.contains('#') {
         return Err(refuse(
             Reason::Syntax,
@@ -170,7 +172,7 @@ fn split_query_pairs<'u>(
         ));
     }
     let (path, query) = url.split_once('?').unwrap_or((url, ""));
-    let mut out: Vec<(Cow<'u, str>, Cow<'u, str>)> = Vec::new();
+    let mut out = Pairs::new();
     for pair in query.split('&').filter(|_| !query.is_empty()) {
         let split = pair.split_once('=');
         let key = unescape_cow(split.map_or(pair, |(k, _)| k));
@@ -185,14 +187,14 @@ fn split_query_pairs<'u>(
             )
         })?;
         let (key, val) = (key?, unescape_cow(raw_v)?);
-        if out.iter().any(|(k, _)| *k == key) {
+        if out.contains_key(&key) {
             return Err(refuse(
                 Reason::Duplicate,
                 key.into_owned(),
                 "supply each parameter exactly once",
             ));
         }
-        out.push((key, val));
+        out.insert(key, val);
     }
     Ok((path, out))
 }
@@ -337,49 +339,45 @@ pub(crate) fn parse_kind_borrowed(
     }
 }
 fn decode_destination_cow<'a>(
-    table: &Routes,
-    path: &str,
-    query: impl IntoIterator<Item = (Cow<'a, str>, Cow<'a, str>)>,
+    table: &Routes<'a>,
+    path: &'a str,
+    mut query: Pairs<'a>,
 ) -> Result<Destination, Refusal> {
     if !path.starts_with('/') || path.starts_with("//") || path.contains(['?', '#', '\\']) {
         return Err(bad_path());
     }
-    let mut segs: Vec<Cow<'_, str>> = parts(path).map(unescape_cow).collect::<Result<_, _>>()?;
+    let segs: Vec<Cow<'_, str>> = parts(path).map(unescape_cow).collect::<Result<_, _>>()?;
     let row = table
         .path_row_slices(&segs)
         .ok_or_else(|| refuse(Reason::UnknownRoute, path, "open a URL the app declares"))?;
-    let decode = |name: &str, text: Cow<'_, str>| -> Result<Parameter, Refusal> {
-        let p = row.params.iter().find(|p| p.name == name).ok_or_else(|| {
-            refuse(
-                Reason::UnknownParameter,
-                name,
-                "use a parameter declared on this destination",
-            )
-        })?;
-        match parse_kind_borrowed(p.kind, &text) {
-            Ok(Some(v)) => Ok(v),
-            Ok(None) if p.kind == Kind::Text => Ok(Parameter::Text(text.into_owned())),
-            Ok(None) => Ok(Parameter::Enum(text.into_owned())),
-            Err(fix) => Err(refuse(Reason::Type, name, fix)),
-        }
-    };
-    let mut params = BTreeMap::new();
-    for (k, v) in query {
-        let val = decode(&k, v)?;
-        params.insert(k.into_owned(), val);
-    }
-    for (part, seg) in parts(row.pattern).zip(&mut segs) {
+    // Report collisions before type errors, then validate in decoded key order.
+    for (part, seg) in parts(row.pattern).zip(segs) {
         if let Some(name) = part.strip_prefix(':') {
-            if params.contains_key(name) {
+            if query.insert(Cow::Borrowed(name), seg).is_some() {
                 return Err(refuse(
                     Reason::Duplicate,
                     name,
                     "put a path parameter only in the path",
                 ));
             }
-            let val = decode(name, core::mem::take(seg))?;
-            params.insert(name.to_owned(), val);
         }
+    }
+    let mut params = BTreeMap::new();
+    for (name, text) in query {
+        let Some(p) = row.params.iter().find(|p| p.name == name) else {
+            return Err(refuse(
+                Reason::UnknownParameter,
+                name.into_owned(),
+                "use a parameter declared on this destination",
+            ));
+        };
+        let value = match parse_kind_borrowed(p.kind, &text) {
+            Ok(Some(v)) => v,
+            Ok(None) if p.kind == Kind::Text => Parameter::Text(text.into_owned()),
+            Ok(None) => Parameter::Enum(text.into_owned()),
+            Err(fix) => return Err(refuse(Reason::Type, name.into_owned(), fix)),
+        };
+        params.insert(name.into_owned(), value);
     }
     table.destination(row.name, params)
 }
@@ -393,7 +391,8 @@ pub(crate) fn decode_destination(
         path,
         query
             .into_iter()
-            .map(|(k, v)| (Cow::Owned(k), Cow::Owned(v))),
+            .map(|(k, v)| (Cow::Owned(k), Cow::Owned(v)))
+            .collect(),
     )
 }
 
@@ -412,7 +411,7 @@ pub(crate) fn join_query(path: &str, query: BTreeMap<String, String>) -> String 
     }
     result
 }
-fn own_pairs(pairs: Vec<(Cow<'_, str>, Cow<'_, str>)>) -> BTreeMap<String, String> {
+fn own_pairs(pairs: Pairs<'_>) -> BTreeMap<String, String> {
     pairs
         .into_iter()
         .map(|(k, v)| (k.into_owned(), v.into_owned()))

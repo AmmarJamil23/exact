@@ -4,7 +4,7 @@
 //! their equivalents)
 
 use crate::gradient::ColorText;
-use std::fmt::Write as _;
+use exact_num::push_text;
 
 /// One entry of CSS `filter` on an SVG element (Filter Effects 1 §7,
 /// §12): a reference to a `filter`, or a filter function.
@@ -202,6 +202,7 @@ impl FilterList {
         if self.0.is_empty() {
             return "none".into();
         }
+        let n = |v: &f32| exact_num::Shortest(f64::from(*v));
         let mut out = String::with_capacity(self.0.len() * 20);
         for (i, f) in self.0.iter().enumerate() {
             if i > 0 {
@@ -209,41 +210,17 @@ impl FilterList {
             }
             match f {
                 FilterFn::Url(id) => out.push_str(&super::url_text(id, mode)),
-                FilterFn::Blur(v) => {
-                    let _ = write!(out, "blur({}px)", exact_num::Shortest(f64::from(*v)));
-                }
-                FilterFn::Brightness(v) => {
-                    let _ = write!(out, "brightness({})", exact_num::Shortest(f64::from(*v)));
-                }
-                FilterFn::Contrast(v) => {
-                    let _ = write!(out, "contrast({})", exact_num::Shortest(f64::from(*v)));
-                }
-                FilterFn::Grayscale(v) => {
-                    let _ = write!(out, "grayscale({})", exact_num::Shortest(f64::from(*v)));
-                }
-                FilterFn::HueRotate(v) => {
-                    let _ = write!(out, "hue-rotate({}deg)", exact_num::Shortest(f64::from(*v)));
-                }
-                FilterFn::Invert(v) => {
-                    let _ = write!(out, "invert({})", exact_num::Shortest(f64::from(*v)));
-                }
-                FilterFn::Opacity(v) => {
-                    let _ = write!(out, "opacity({})", exact_num::Shortest(f64::from(*v)));
-                }
-                FilterFn::Saturate(v) => {
-                    let _ = write!(out, "saturate({})", exact_num::Shortest(f64::from(*v)));
-                }
-                FilterFn::Sepia(v) => {
-                    let _ = write!(out, "sepia({})", exact_num::Shortest(f64::from(*v)));
-                }
+                FilterFn::Blur(v) => push_text!(&mut out, "blur({}px)", n(v)),
+                FilterFn::Brightness(v) => push_text!(&mut out, "brightness({})", n(v)),
+                FilterFn::Contrast(v) => push_text!(&mut out, "contrast({})", n(v)),
+                FilterFn::Grayscale(v) => push_text!(&mut out, "grayscale({})", n(v)),
+                FilterFn::HueRotate(v) => push_text!(&mut out, "hue-rotate({}deg)", n(v)),
+                FilterFn::Invert(v) => push_text!(&mut out, "invert({})", n(v)),
+                FilterFn::Opacity(v) => push_text!(&mut out, "opacity({})", n(v)),
+                FilterFn::Saturate(v) => push_text!(&mut out, "saturate({})", n(v)),
+                FilterFn::Sepia(v) => push_text!(&mut out, "sepia({})", n(v)),
                 FilterFn::DropShadow(x, y, b, c) => {
-                    let _ = write!(
-                        out,
-                        "drop-shadow({}px {}px {}px",
-                        exact_num::Shortest(f64::from(*x)),
-                        exact_num::Shortest(f64::from(*y)),
-                        exact_num::Shortest(f64::from(*b))
-                    );
+                    push_text!(&mut out, "drop-shadow({}px {}px {}px", n(x), n(y), n(b));
                     if let Some(c) = c {
                         out.push(' ');
                         crate::gradient::color_text(&mut out, *c, mode);

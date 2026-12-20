@@ -181,9 +181,9 @@ fn parse(text: &str) -> Option<Cargo> {
     Some(Cargo { words, env, args, build_only, run, manifest })
 }
 
-fn has_key(text: &str, ws: Option<&Path>) -> bool {
-    parse(text).is_some_and(|c| {
-        c.manifest.is_some() == ws.is_some() && (ws.is_none() || c.workspace_test())
+fn plan_command(text: &str, workspace: Option<&Path>) -> Option<Cargo> {
+    parse(text).filter(|c| {
+        c.manifest.is_some() == workspace.is_some() && (workspace.is_none() || c.workspace_test())
     })
 }
 
@@ -192,13 +192,14 @@ pub(crate) fn undeclared(unit: &crate::units::Unit) -> bool {
     if unit.warm {
         return false;
     }
-    let ok = !unit.workspaces.mismatched && has_key(&unit.check, unit.workspaces.check.as_deref());
+    let check = plan_command(&unit.check, unit.workspaces.check.as_deref());
+    let opaque = unit.workspaces.mismatched || check.is_none();
     match &unit.builds {
-        Some(reason) => reason.trim().is_empty() || unit.exclusive.is_empty() && !ok,
+        Some(reason) => reason.trim().is_empty() || unit.exclusive.is_empty() && opaque,
         None => {
-            !ok || unit.prepare.is_some() && unit.workspaces.shell_prepare.is_none()
-                || unit.workspaces.check.is_none()
-                    && parse(&unit.check).is_some_and(|c| c.words[1] == "build")
+            opaque
+                || unit.prepare.is_some() && unit.workspaces.shell_prepare.is_none()
+                || unit.workspaces.check.is_none() && check.is_some_and(|c| c.words[1] == "build")
         }
     }
 }
@@ -209,9 +210,9 @@ pub(crate) fn shared_writer(unit: &crate::units::Unit) -> bool {
     unit.builds.is_some()
         && !unit.exclusive.is_empty()
         && (unit.workspaces.mismatched
-            || !has_key(&unit.check, unit.workspaces.check.as_deref())
+            || plan_command(&unit.check, unit.workspaces.check.as_deref()).is_none()
             || unit.prepare.is_some()
-            || unit.build_prepare.as_ref().is_some_and(|p| !has_key(p, None)))
+            || unit.build_prepare.as_ref().is_some_and(|p| plan_command(p, None).is_none()))
 }
 
 pub(crate) fn check_key(unit: &crate::units::Unit) -> Option<String> {
@@ -257,20 +258,24 @@ pub(crate) fn option_values<'a>(words: &[&'a str], flag: &str, short: &str) -> V
         .collect()
 }
 
-fn glob_matches(pattern: &str, text: &str) -> bool {
-    let (p, t, mut pi, mut ti, mut star) = (pattern.as_bytes(), text.as_bytes(), 0, 0, None);
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == b'?' || p[pi] == t[ti]) {
-            (pi, ti) = (pi + 1, ti + 1);
-        } else if pi < p.len() && p[pi] == b'*' {
-            (star, pi) = (Some((pi, ti)), pi + 1);
-        } else if let Some((sp, st)) = star {
-            (star, pi, ti) = (Some((sp, st + 1)), sp + 1, st + 1);
+fn glob_matches(mut pattern: &str, mut text: &str) -> bool {
+    let mut star = None;
+    while let Some(ch) = text.chars().next() {
+        if let Some(rest) = pattern.strip_prefix('*') {
+            pattern = rest;
+            star = Some((pattern, text));
+        } else if let Some(rest) = pattern.strip_prefix('?').or_else(|| pattern.strip_prefix(ch)) {
+            pattern = rest;
+            text = &text[ch.len_utf8()..];
+        } else if let Some((suffix, matched)) = star {
+            pattern = suffix;
+            text = &matched[matched.chars().next().unwrap().len_utf8()..];
+            star = Some((pattern, text));
         } else {
             return false;
         }
     }
-    p[pi..].iter().all(|&b| b == b'*')
+    pattern.trim_matches('*').is_empty()
 }
 
 fn has_target_selector(words: &[String]) -> bool {
@@ -315,12 +320,7 @@ impl Plan {
     }
 
     pub fn key(text: &str, workspace: Option<&Path>) -> Option<String> {
-        let cargo = parse(text)?;
-        if cargo.manifest.is_some() != workspace.is_some()
-            || workspace.is_some() && !cargo.workspace_test()
-        {
-            return None;
-        }
+        let cargo = plan_command(text, workspace)?;
         let docs = cargo.words[1] == "test" && !has_target_selector(&cargo.words);
         let args = if docs || cargo.words[1] == "clippy" { cargo.args } else { vec![] };
         serde_json::to_string(&(workspace, cargo.words, cargo.env, args)).ok()
@@ -453,8 +453,10 @@ impl Plan {
                 (k, std::env::split_paths(&std::env::var_os(k).unwrap_or_default()).collect())
             });
         let mut binaries = Env::new();
-        for line in
-            output.log.lines().filter(|l| l.starts_with('{') && l.contains("\"compiler-artifact\""))
+        for line in output
+            .log
+            .lines()
+            .filter(|l| l.trim_start().starts_with('{') && l.contains("\"compiler-artifact\""))
         {
             let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else { continue };
             if value["reason"] != "compiler-artifact" {
@@ -470,7 +472,8 @@ impl Plan {
                     exe.into(),
                 );
             }
-            if !if cargo.run { is_bin } else { is_test } || cargo.build_only {
+            let selected = if cargo.run { is_bin } else { is_test };
+            if !selected || cargo.build_only {
                 continue;
             }
             let manifest = PathBuf::from(

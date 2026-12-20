@@ -4,6 +4,8 @@ use exact_engine_api::{Measurement, Metrics, StyledPlatform};
 use exact_scene::{MeasureParagraph, MeasureRun};
 use exact_schema::{AxisOffer, Paragraph, TextRun, TextStyle};
 use std::{borrow::Cow, slice};
+#[path = "../../layout/api/tests/support/allocations.rs"]
+mod allocations;
 unsafe extern "C" fn capture(
     runs: *const MeasureRun,
     count: usize,
@@ -153,8 +155,8 @@ fn with_styled_measurement_matches_reference_across_inline_and_overflow_paths() 
     use exact_schema::text::{FontFeatures, FontVariations};
 
     let base = TextStyle::initial();
-    let long_utf8 = "hello-é-🚀-".repeat(64);
-    assert!(long_utf8.len() > 512);
+    let long_utf8 = "hello-é-🚀-".repeat(160);
+    assert!(long_utf8.len() > 2048);
 
     let mut styled_var = base;
     styled_var.font_size = 21.;
@@ -172,7 +174,7 @@ fn with_styled_measurement_matches_reference_across_inline_and_overflow_paths() 
             Paragraph::initial(base),
             AxisOffer::Definite(120.),
         ),
-        // 4 short runs (inline stack boundary)
+        // Short runs
         (
             vec![
                 TextRun::new("a", base),
@@ -183,15 +185,15 @@ fn with_styled_measurement_matches_reference_across_inline_and_overflow_paths() 
             Paragraph::initial(base),
             AxisOffer::MaxContent,
         ),
-        // >512 bytes UTF-8 run (heap fallback)
+        // >2048 bytes UTF-8 run (heap fallback)
         (
             vec![TextRun::new(long_utf8.as_str(), base)],
             Paragraph::initial(base),
             AxisOffer::Definite(320.),
         ),
-        // >4 runs (heap fallback)
+        // >16 runs (heap fallback)
         (
-            (0..7)
+            (0..17)
                 .map(|i| {
                     TextRun::new(
                         Cow::Owned(format!("run-{i}")),
@@ -237,21 +239,46 @@ fn with_styled_measurement_matches_reference_across_inline_and_overflow_paths() 
 #[test]
 fn inline_limit_counts_utf8_bytes_and_both_styles() {
     let base = TextStyle::initial();
-    for text in ["é".repeat(244), "é".repeat(244) + "a"] {
-        let runs = [TextRun::new(text.as_str(), base)];
-        let request = Measurement {
-            runs: &runs,
-            paragraph: Paragraph::initial(base),
-            width: AxisOffer::MaxContent,
-            height: AxisOffer::MaxContent,
-            exclusions: &[],
-            atoms: Default::default(),
-        };
-        exact_apple_session::with_styled_measurement(&request, false, |runs, para, bytes, _| {
-            assert_eq!(runs[0].text_count as usize, text.len());
-            assert_eq!(para.strut.variations_offset as usize, text.len() + 12);
-            assert_eq!(&bytes[..text.len()], text.as_bytes());
-            assert_eq!(&bytes[text.len()..], b"normalnormalnormalnormal");
-        });
+    for count in [1, 16] {
+        let inline = "é".repeat((2048 - 12 * (count + 1)) / 2);
+        for text in [inline.clone(), inline + "a"] {
+            let mut runs = vec![TextRun::new("", base); count];
+            runs[0] = TextRun::new(text.as_str(), base);
+            let request = Measurement {
+                runs: &runs,
+                paragraph: Paragraph::initial(base),
+                width: AxisOffer::MaxContent,
+                height: AxisOffer::MaxContent,
+                exclusions: &[],
+                atoms: Default::default(),
+            };
+            let (expected, paragraph, arena, _) =
+                exact_apple_session::styled_measurement(&request, false);
+            assert_eq!(expected[0].text_count as usize, text.len());
+            assert_eq!(
+                paragraph.strut.variations_offset as usize,
+                text.len() + 12 * count
+            );
+            assert_eq!(&arena[..text.len()], text.as_bytes());
+            assert_eq!(&arena[text.len()..], b"normalnormal".repeat(count + 1));
+            let (_, allocs, bytes, _) = allocations::measure(|| {
+                exact_apple_session::with_styled_measurement(
+                    &request,
+                    false,
+                    |runs, para, bytes, _| {
+                        assert_eq!(runs, expected);
+                        assert_eq!(*para, paragraph);
+                        assert_eq!(bytes, arena);
+                    },
+                );
+            });
+            println!(
+                "{count} runs in {} bytes took {allocs} allocations and {bytes} bytes",
+                arena.len()
+            );
+            if arena.len() == 2048 {
+                assert_eq!(allocs, 0);
+            }
+        }
     }
 }

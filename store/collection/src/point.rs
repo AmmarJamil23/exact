@@ -1,7 +1,10 @@
 use crate::{
     coverage,
     reclaim::Jobs,
-    storage::{marker, named_record_key, order_key, primary_key, read_primary, PrimaryRecord},
+    storage::{
+        marker, named_record_key, order_bytes, order_parts, primary_key, read_primary,
+        PrimaryRecord,
+    },
     store_refusal,
 };
 use exact_collection_api::ordered::Map;
@@ -173,14 +176,7 @@ impl Writes {
                 DeltaEdit::Remove(key) => Point::remove(collection, key)?,
                 DeltaEdit::Replace(_) | DeltaEdit::Mark(_) => return Err(Refusal::WrongShape),
             };
-            point.apply(
-                store,
-                jobs,
-                0,
-                Prior::Cache(&mut rows),
-                self,
-                Some(&mut ignored),
-            )?;
+            point.apply(store, jobs, 0, Prior::Cache(&mut rows, &mut ignored), self)?;
         }
         Ok(())
     }
@@ -258,7 +254,7 @@ impl PutEffect {
 }
 
 pub(crate) enum Prior<'a> {
-    Cache(&'a mut Rows),
+    Cache(&'a mut Rows, &'a mut Counts),
     Page(Option<PrimaryRecord>, Option<u64>),
 }
 
@@ -293,35 +289,39 @@ impl<'schema, 'row> Point<'schema, 'row> {
         seq: u64,
         prior: Prior<'_>,
         writes: &mut Writes,
-        counts: Option<&mut Counts>,
     ) -> Result<Option<(Position, PutEffect)>, Refusal> {
         let Self {
             collection,
             key,
             put,
         } = self;
-        let (slot, old, uniform_gen) = match prior {
-            Prior::Cache(rows) => {
+        let (slot, old, uniform_gen, counts) = match prior {
+            Prior::Cache(rows, counts) => {
                 let s = gather(store, rows, collection, &key)?;
                 let old = s.take();
-                (Some(s), old, None)
+                (Some(s), old, None, Some(counts))
             }
-            Prior::Page(old, uniform) => (None, old, uniform),
+            Prior::Page(old, uniform) => (None, old, uniform, None),
         };
-        let old_order = old
+        let id = collection.id;
+        let generation_at =
+            |(prefix, at): &(Vec<u8>, Vec<u8>)| coverage::generation(store, jobs, id, prefix, at);
+        let previous = old
             .as_ref()
-            .map(|r| {
-                order_key(collection, &r.position, r.generation).map_err(|_| Refusal::DamagedStore)
-            })
-            .transpose()?;
+            .map(|row| order_parts(collection, &row.position))
+            .transpose()
+            .map_err(|_| Refusal::DamagedStore)?;
         let old_gen = counts
             .as_ref()
-            .and(old.as_ref())
-            .map(|r| coverage::at_row(store, jobs, collection, &r.position))
+            .and(previous.as_ref())
+            .map(generation_at)
             .transpose()?;
-        let visible = old
-            .as_ref()
-            .filter(|r| old_gen.as_ref().is_some_and(|(g, _)| r.generation == *g));
+        let old_order = || {
+            old.as_ref()
+                .zip(previous.as_ref())
+                .map(|(row, (prefix, at))| order_bytes(id, prefix, row.generation, at))
+        };
+        let visible = old.as_ref().filter(|r| Some(r.generation) == old_gen);
         let Some((body, position)) = put else {
             if let Some(c) = counts {
                 c.absent += u32::from(visible.is_none());
@@ -334,16 +334,24 @@ impl<'schema, 'row> Point<'schema, 'row> {
                     writes.delete(field)?;
                 }
             }
-            if let Some(order) = old_order {
+            if let Some(order) = old_order() {
                 writes.delete(order)?;
                 writes.delete(key)?;
             }
             return Ok(None);
         };
-        let (generation, order) = match (uniform_gen, &old, old_gen) {
-            (Some(g), _, _) => (g, order_key(collection, &position, g)?),
-            (None, Some(r), Some(og)) if r.position == position => og,
-            _ => coverage::at_row(store, jobs, collection, &position)?,
+        let prior = old.as_ref().filter(|r| r.position == position);
+        let new_parts;
+        let parts = match prior.and(previous.as_ref()) {
+            Some(parts) => parts,
+            None => {
+                new_parts = order_parts(collection, &position)?;
+                &new_parts
+            }
+        };
+        let generation = match uniform_gen.or(prior.and(old_gen)) {
+            Some(g) => g,
+            None => generation_at(parts)?,
         };
         let mark = marker(collection);
         let (stored, apart, same) = match mark {
@@ -364,11 +372,11 @@ impl<'schema, 'row> Point<'schema, 'row> {
             Some(r) if !same.unwrap_or_else(|| r.body == stored) => PutEffect::Edited,
             Some(_) => PutEffect::Identical,
         });
-        if old_order.as_ref() != Some(&order) {
-            if let Some(old) = old_order {
-                writes.delete(old)?;
+        if prior.is_none_or(|row| row.generation != generation) {
+            if let Some(prior) = old_order() {
+                writes.delete(prior)?;
             }
-            writes.put(order, Vec::new())?;
+            writes.put(order_bytes(id, &parts.0, generation, &parts.1), Vec::new())?;
         }
         let identity = old.map(|r| r.identity).unwrap_or_else(|| Identity {
             collection: collection.id,

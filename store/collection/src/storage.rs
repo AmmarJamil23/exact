@@ -121,10 +121,20 @@ pub fn marker<'a>(collection: &'a Collection<'_>) -> Option<&'a Apart> {
 }
 
 pub(crate) fn order_prefix(collection: CollectionId, prefix: &[u8], generation: u64) -> Vec<u8> {
+    order_bytes(collection, prefix, generation, &[])
+}
+
+pub(crate) fn order_bytes(
+    id: CollectionId,
+    prefix: &[u8],
+    generation: u64,
+    position: &[u8],
+) -> Vec<u8> {
     [
-        &ordered_bytes(collection, 2)[..],
+        &ordered_bytes(id, 2)[..],
         prefix,
         &generation.to_be_bytes(),
+        position,
     ]
     .concat()
 }
@@ -135,21 +145,25 @@ pub fn order_key(
     position: &Position,
     generation: u64,
 ) -> Result<Vec<u8>, Refusal> {
-    let p = position
+    let (prefix, at) = order_parts(collection, position)?;
+    Ok(order_bytes(collection.id, &prefix, generation, &at))
+}
+
+pub(crate) fn order_parts(
+    collection: &Collection<'_>,
+    position: &Position,
+) -> Result<(Vec<u8>, Vec<u8>), Refusal> {
+    let fields = position
         .order
         .get(..collection.prefix_len)
         .ok_or(Refusal::WrongKey)?;
-    let prefix = collection.prefix_key(p).map_err(|_| Refusal::WrongKey)?;
-    let pos = collection
+    let prefix = collection
+        .prefix_key(fields)
+        .map_err(|_| Refusal::WrongKey)?;
+    let at = collection
         .position_key(position)
         .map_err(|_| Refusal::WrongKey)?;
-    Ok([
-        &ordered_bytes(collection.id, 2)[..],
-        &prefix,
-        &generation.to_be_bytes(),
-        &pos,
-    ]
-    .concat())
+    Ok((prefix, at))
 }
 
 /// `body` holds null in each slot `apart` summarizes, until a read assembles the row.
@@ -166,7 +180,10 @@ pub struct PrimaryRecord {
 impl PrimaryRecord {
     /// `apart` is the collection's mark, needed only when the record holds a summary.
     pub fn encode(&self, apart: Option<&Apart>) -> Result<Vec<u8>, Invalid> {
+        // The one field apart replaces a null with a 20-byte summary and omits
+        // the four-byte row frame. Both formats add a tag and two u64s.
         let cap = 17
+            + 16 * usize::from(!self.apart.is_empty())
             + self.body.encoded_size()
             + self.identity.encoded_size()
             + self.position.encoded_size();

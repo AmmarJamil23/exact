@@ -4,7 +4,7 @@
 //! linked grammar checks literals, computed values, and wire decoding.
 
 use super::{parse_css_number, parse_pixel_length};
-use std::fmt::Write as _;
+use exact_num::{push_text, Shortest32};
 
 /// The grammar, once linked ([`link`]).
 static LINKED: std::sync::OnceLock<Parse> = std::sync::OnceLock::new();
@@ -55,12 +55,8 @@ impl BackdropFilter {
                 out.push(' ');
             }
             match op {
-                BackdropOp::Blur(n) => {
-                    let _ = write!(out, "blur({}px)", exact_num::Shortest32(*n));
-                }
-                BackdropOp::Saturate(n) => {
-                    let _ = write!(out, "saturate({})", exact_num::Shortest32(*n));
-                }
+                BackdropOp::Blur(n) => push_text!(&mut out, "blur({}px)", Shortest32(*n)),
+                BackdropOp::Saturate(n) => push_text!(&mut out, "saturate({})", Shortest32(*n)),
             }
         }
         out

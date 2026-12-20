@@ -229,16 +229,13 @@ fn read_module(
                     let dir = t.parent().map(Path::to_path_buf);
                     (t, dir)
                 } else {
-                    let mut flat = here.join(name);
-                    flat.set_extension("rs");
-                    (
-                        if flat.is_file() {
-                            flat
-                        } else {
-                            here.join(name).join("mod.rs")
-                        },
-                        None,
-                    )
+                    let flat = here.join(name).with_extension("rs");
+                    let source = if flat.is_file() {
+                        flat
+                    } else {
+                        here.join(name).join("mod.rs")
+                    };
+                    (source, None)
                 };
                 path.push(*name);
                 read_module(&target, &path, dir, out, depth + 1);
@@ -249,15 +246,12 @@ fn read_module(
                     let p = attr_path(a);
                     p == "test" || p.ends_with("::test")
                 }) {
-                    let mut full = path.join("::");
-                    if !full.is_empty() {
-                        full.push_str("::");
-                    }
-                    full.push_str(name);
+                    path.push(name);
                     out.push(Test {
-                        name: full,
+                        name: path.join("::"),
                         ignored: attrs.iter().any(|a| attr_path(a) == "ignore"),
                     });
+                    path.pop();
                 }
             }
             [Token::Ident(_), ..] => continue,
@@ -300,27 +294,10 @@ enum Token<'a> {
     Other,
 }
 
-#[inline]
-fn char_at(text: &str, i: usize) -> (char, usize) {
-    let b = text.as_bytes()[i];
-    if b < 0x80 {
-        (b as char, 1)
-    } else {
-        let c = text[i..].chars().next().unwrap();
-        (c, c.len_utf8())
-    }
-}
-
-fn scan_ident(text: &str, mut i: usize) -> usize {
-    let b = text.as_bytes();
-    while i < b.len() {
-        let (c, len) = char_at(text, i);
-        if !(c.is_alphanumeric() || c == '_') {
-            break;
-        }
-        i += len;
-    }
-    i
+fn scan_ident(text: &str, start: usize) -> usize {
+    text[start..]
+        .find(|c: char| !c.is_alphanumeric() && c != '_')
+        .map_or(text.len(), |end| start + end)
 }
 
 /// The tokens of Rust source that decide modules and tests. Whitespace,
@@ -329,14 +306,11 @@ fn lex(text: &str) -> Vec<Token<'_>> {
     let (b, mut out, mut i) = (text.as_bytes(), Vec::with_capacity(text.len() / 12), 0);
     while i < b.len() {
         let (byte, next) = (b[i], b.get(i + 1).copied());
-        let (ch, ch_len) = char_at(text, i);
+        let ch = text[i..].chars().next().unwrap();
         if ch.is_whitespace() {
-            i += ch_len;
+            i += ch.len_utf8();
         } else if byte == b'/' && next == Some(b'/') {
-            i = b[i + 2..]
-                .iter()
-                .position(|&x| x == b'\n')
-                .map_or(b.len(), |p| i + 2 + p);
+            i = text[i..].find('\n').map_or(b.len(), |end| i + end);
         } else if byte == b'/' && next == Some(b'*') {
             i = skip_block_comment(b, i);
         } else if byte == b'"' {
@@ -349,13 +323,12 @@ fn lex(text: &str) -> Vec<Token<'_>> {
             let open = i + if next == Some(b'[') { 1 } else { 2 };
             i = skip_brackets(text, open);
             if next == Some(b'[') {
-                out.push(Token::Attr(
-                    &text[open + 1..i.saturating_sub(1).max(open + 1)],
-                ));
+                let attr = &text[open + 1..i];
+                out.push(Token::Attr(attr.strip_suffix(']').unwrap_or(attr)));
             }
         } else if ch.is_alphabetic() || ch == '_' {
             let start = i;
-            i = scan_ident(text, i + ch_len);
+            i = scan_ident(text, i + ch.len_utf8());
             let word = &text[start..i];
             if word == "include" && b[i..].starts_with(b"!(\"") {
                 let end = skip_string(text, i + 3);
@@ -372,9 +345,9 @@ fn lex(text: &str) -> Vec<Token<'_>> {
                     continue;
                 }
                 if word == "r" && j - i == 1 && j < b.len() {
-                    let (c, len) = char_at(text, j);
+                    let c = text[j..].chars().next().unwrap();
                     if c.is_alphabetic() || c == '_' {
-                        i = scan_ident(text, j + len);
+                        i = scan_ident(text, j + c.len_utf8());
                         out.push(Token::Ident(&text[j..i]));
                         continue;
                     }
@@ -398,7 +371,7 @@ fn lex(text: &str) -> Vec<Token<'_>> {
                     _ => Token::Other,
                 });
             }
-            i += ch_len;
+            i += ch.len_utf8();
         }
     }
     out
@@ -457,13 +430,15 @@ fn skip_quote(text: &str, i: usize) -> usize {
             .position(|&x| x == b'\'')
             .map_or(b.len(), |p| j + p + 1);
     }
-    let len = (i + 1 < b.len())
-        .then(|| char_at(text, i + 1).1)
-        .unwrap_or(0);
-    if len > 0 && b.get(i + 1 + len) == Some(&b'\'') {
-        i + 2 + len
+    let after = i + 1;
+    let Some(c) = text[after..].chars().next() else {
+        return after;
+    };
+    let end = after + c.len_utf8();
+    if b.get(end) == Some(&b'\'') {
+        end + 1
     } else {
-        i + 1
+        after
     }
 }
 
@@ -616,6 +591,12 @@ edition = "2021"
             .iter()
             .any(|t| t.name == "a::inline::deep" && t.ignored));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unfinished_attributes_keep_utf8_boundaries() {
+        let tokens = lex("mod café; #[é");
+        assert!(tokens.starts_with(&[Token::Ident("mod"), Token::Ident("café"), Token::Semi]));
     }
 
     #[test]

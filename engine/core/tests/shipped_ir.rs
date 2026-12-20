@@ -844,3 +844,35 @@ fn relative_lengths_use_the_final_font_and_keep_inherited_values_on_removal() {
     assert_eq!(st.margin[1], V::Points(25.0f32.to_bits()));
     assert_eq!(st.measurement_typography().unwrap().whitespace, 2);
 }
+
+#[path = "../../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
+#[test]
+fn repeated_selector_and_inline_writes_skip_the_layout_preimage() {
+    let mut s = CoreSession::new(1);
+    s.set_layout_factory(Some(exact_core_layout::driver_all_without_inline));
+    let mut rule = declaration(P::COLOR, V::Color(9));
+    rule.selector.attribute = Some((7, 3));
+    let id = s
+        .turn(|t| {
+            t.layout_node(
+                "",
+                None,
+                LayoutKind::Text,
+                Constraints::new(640, 640),
+                site(&[rule]),
+            )
+        })
+        .unwrap();
+    let write = |t: &mut exact_core::Turn<'_>| {
+        t.selector_state(id, StateChange::Attribute(7, Some(3)))?;
+        t.set_style_value(id, P::WIDTH, Some(StyleOperand::Value(V::Length(400))))
+    };
+    s.turn(write).unwrap();
+    let epoch = s.reader().epoch();
+    let (result, count, _, _) = allocations::measure(|| s.turn(write));
+    result.unwrap();
+    assert_eq!(s.reader().epoch(), epoch);
+    assert_eq!(count, 0);
+}

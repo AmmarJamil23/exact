@@ -225,7 +225,6 @@ struct Journal {
 }
 
 /// One canvas generation's translation state, kept between callbacks.
-#[derive(Default)]
 pub struct Context {
     size: [u32; 2],
     state: State,
@@ -273,6 +272,9 @@ fn fill_rule(r: Record<'_>) -> Result<FillRule, CanvasError> {
     Ok([FillRule::NonZero, FillRule::EvenOdd][choice(r, 2)?])
 }
 
+const UNSUPPORTED_SHADOW: CanvasError =
+    CanvasError::Unsupported("a shadow of a gradient, pattern or image");
+
 impl Context {
     pub fn new(size: [u32; 2]) -> Result<Self, CanvasError> {
         if size.contains(&0) {
@@ -280,7 +282,19 @@ impl Context {
         }
         Ok(Self {
             size,
-            ..Self::default()
+            state: State::default(),
+            stack: vec![],
+            current: Geometry::default(),
+            temporary: Geometry::default(),
+            gradients: HashMap::new(),
+            sources: HashMap::new(),
+            image_bytes: 0,
+            images: HashMap::new(),
+            patterns: HashMap::new(),
+            retained: 0,
+            dashes: None,
+            #[cfg(debug_assertions)]
+            work: Work::default(),
         })
     }
 
@@ -327,9 +341,8 @@ impl Context {
     /// Translate one callback's ordered lists. A refusal leaves the context
     /// exactly as it was before the call.
     pub fn translate(&mut self, lists: &[&[u8]]) -> Result<PaintList, CanvasError> {
-        let est = (lists.iter().map(|b| b.len()).sum::<usize>() / 48).clamp(4, 256);
         let mut pass = Pass {
-            list: PaintList(Vec::with_capacity(est)),
+            list: PaintList::default(),
             left: Allowance(
                 RECORDING_POINTS.saturating_sub(self.retained + self.state.dash_points),
             ),
@@ -349,7 +362,10 @@ impl Context {
         let result = self.reestablish(&mut pass).and_then(|()| {
             for bytes in lists {
                 framed(bytes)?;
-                for r in records(bytes).map_err(|e| CanvasError::Malformed(e.0))? {
+                let decoded = records(bytes).map_err(|e| CanvasError::Malformed(e.0))?;
+                // A single pixel upload can be larger than a whole frame of draw commands.
+                pass.list.0.reserve(decoded.len().min(256));
+                for r in decoded {
                     self.record(&mut pass, r)?;
                 }
             }
@@ -773,8 +789,10 @@ impl Context {
                             .map(|d| (Arc::as_ptr(d).cast::<()>(), [e, f]))
             })
             .map(|(_, _, path)| Arc::clone(path));
-        if shadow.is_none() && held.is_some() {
-            return Ok((held.unwrap(), None));
+        if shadow.is_none()
+            && let Some(shape) = held
+        {
+            return Ok((shape, None));
         }
         let at = |[ox, oy]: [f64; 2]| transform(Matrix::new(a, b, c, d, ox, oy), op);
         let t = at([0.; 2])?;
@@ -956,6 +974,7 @@ impl Context {
             erase(pass, Arc::new(rows.map_err(spent("a clear"))?));
             return Ok(());
         }
+        // A shadow offset is in device pixels, after the matrix.
         let shadow = match self.shadow_offset()? {
             Some([ox, oy]) => {
                 let [a, b, c, d, e, f] = self.state.matrix.operands();
@@ -1110,21 +1129,10 @@ impl Context {
         };
         let op = self.state.composite;
         if self.shadow_offset()?.is_some() {
-            self.shadow(
-                pass,
-                Arc::clone(&path),
-                FillRule::NonZero,
-                Paint::Pattern(0),
-                op,
-            )?;
+            return Err(UNSUPPORTED_SHADOW);
         }
-        emit(
-            pass,
-            path,
-            FillRule::NonZero,
-            Ink::Shaded(Arc::new(shade)),
-            op,
-        );
+        let ink = Ink::Shaded(Arc::new(shade));
+        emit(pass, path, FillRule::NonZero, ink, op);
         Ok(())
     }
 
@@ -1208,13 +1216,8 @@ impl Context {
             width: (x1 - x0) as u32,
             pixels,
         };
-        emit(
-            pass,
-            rect,
-            FillRule::NonZero,
-            Ink::Shaded(Arc::new(data)),
-            CompositeOp::Lighter,
-        );
+        let ink = Ink::Shaded(Arc::new(data));
+        emit(pass, rect, FillRule::NonZero, ink, CompositeOp::Lighter);
         self.reestablish(pass)
     }
 
@@ -1238,12 +1241,11 @@ impl Context {
         op: CompositeOp,
     ) -> Result<(), CanvasError> {
         let s = &self.state;
-        let refuse = |what| Err(CanvasError::Unsupported(what));
         let Paint::Solid([.., a]) = paint else {
-            return refuse("a shadow of a gradient, pattern or image");
+            return Err(UNSUPPORTED_SHADOW);
         };
         if op != CompositeOp::SourceOver {
-            return refuse("a shadow under an operator");
+            return Err(CanvasError::Unsupported("a shadow under an operator"));
         }
         let [r, g, b, alpha] = s.shadow;
         let ink = solid([r, g, b, alpha * a], s.alpha, op);
@@ -1258,16 +1260,14 @@ impl Context {
                     BLUR_SAMPLES,
                 ))?;
             pass.blur_left -= samples;
-        }
-        if sigma == 0. {
-            emit(pass, path, rule, ink, op);
-        } else {
             pass.list.0.push(PainterCommand::Blurred {
                 path,
                 rule,
                 ink,
                 sigma,
             });
+        } else {
+            emit(pass, path, rule, ink, op);
         }
         Ok(())
     }
@@ -1381,7 +1381,9 @@ fn materialized(geometry: &Geometry, m: Matrix, op: Op) -> Result<Path, CanvasEr
                 let ((a, b), (c, d), (x, y)) = (at(a, b)?, at(c, d)?, at(x, y)?);
                 path.cubic_to(a, b, c, d, x, y);
             }
-            Verb::Close => drop(path.close()),
+            Verb::Close => {
+                path.close();
+            }
         }
     }
     Ok(path)

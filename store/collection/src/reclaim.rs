@@ -42,44 +42,42 @@ impl<S: Store> Engine<'_, S> {
         let progress = (!plan.complete)
             .then(|| Ok::<_, Refusal>(Operation::Put(next.key(id, generation), next.encode()?)))
             .transpose()?;
-        let has_overflow = plan.overflow;
+        // Batch sorts by key. Keep the first delete record in traversal order so
+        // a full store can accept it without a second scan or a split row.
+        let count = match &plan.overflow {
+            Some((n, _)) => *n,
+            None if plan.complete => 0,
+            None => plan.deletes.len(),
+        };
+        let fallback = plan.deletes[..count].to_vec();
         let batch = deletions(plan.deletes, progress)?;
         let mut strict = plan.complete || self.reclaim_steps == 9;
         let mut complete = plan.complete;
         let mut drained = false;
-        let dur = |s| {
-            if s {
-                Durability::Strict
-            } else {
-                Durability::Relaxed
-            }
-        };
-        let mut outcome = self.commit(&batch, dur(strict));
+        let mut outcome = self.commit(&batch, durability(strict));
         if outcome == Err(Refusal::Busy) && !next.pressured {
             drained = true;
             outcome = self
                 .drain_store()
-                .and_then(|()| self.commit(&batch, dur(strict)));
+                .and_then(|()| self.commit(&batch, durability(strict)));
         }
         match outcome {
             Ok(()) => next.pressured = false,
             Err(error) if error == Refusal::Full || (error == Refusal::Busy && next.pressured) => {
-                let part = if has_overflow || !complete {
-                    let mut p = self.jobs[&id][&generation].clone();
-                    p.pressured = true;
-                    let pp = self.fence(Slice::plan(&self.store, collection, generation, &p))?;
-                    (next.cursor, complete) = (pp.cursor, pp.complete);
-                    strict = complete || self.reclaim_steps == 9 || pp.deletes.is_empty();
-                    deletions(pp.deletes, None)?
-                } else {
-                    strict =
-                        complete || self.reclaim_steps == 9 || batch.entries().next().is_none();
+                if let Some((_, cursor)) = plan.overflow {
+                    next.cursor = cursor;
+                    complete = false;
+                }
+                strict = complete || self.reclaim_steps == 9 || fallback.is_empty();
+                let part = if complete {
                     batch
+                } else {
+                    deletions(fallback, None)?
                 };
-                let mut outcome = self.commit(&part, dur(strict));
+                let mut outcome = self.commit(&part, durability(strict));
                 if !drained && matches!(outcome, Err(Refusal::Busy | Refusal::Full)) {
                     self.drain_store()?;
-                    outcome = self.commit(&part, dur(strict));
+                    outcome = self.commit(&part, durability(strict));
                 }
                 outcome?;
                 next.pressured = true;
@@ -117,6 +115,14 @@ impl<S: Store> Engine<'_, S> {
     }
 }
 
+fn durability(strict: bool) -> Durability {
+    if strict {
+        Durability::Strict
+    } else {
+        Durability::Relaxed
+    }
+}
+
 struct Slice {
     cursor: Cursor,
     visits: usize,
@@ -124,7 +130,7 @@ struct Slice {
     complete: bool,
     pressured: bool,
     record_bytes: usize,
-    overflow: bool,
+    overflow: Option<(usize, Cursor)>,
 }
 
 impl Slice {
@@ -141,7 +147,7 @@ impl Slice {
             complete: false,
             pressured: job.pressured,
             record_bytes: LOG_RECORD_HEADER,
-            overflow: false,
+            overflow: None,
         };
         let prefix = cut_prefix(collection.id, &job.span.prefix);
         let hi = [prefix.as_slice(), &job.span.hi].concat();
@@ -228,7 +234,7 @@ impl Slice {
         let start = self.deletes.len();
         self.deletes.extend(keys);
         self.deletes.extend(fields);
-        if !self.overflow {
+        if self.overflow.is_none() {
             let next = self.record_bytes
                 + self.deletes[start..]
                     .iter()
@@ -239,7 +245,7 @@ impl Slice {
                     self.deletes.truncate(start);
                     return false;
                 }
-                self.overflow = true;
+                self.overflow = Some((start, self.cursor.clone()));
             }
             self.record_bytes = next;
         }

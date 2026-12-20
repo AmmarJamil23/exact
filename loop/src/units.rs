@@ -611,9 +611,9 @@ impl Units {
                 format!("{path} is in no unit's paths and is not prose; declare its reader")
             })
         };
-        let mut changed_packages: Vec<&str> = owners.values().flatten().copied().collect();
-        changed_packages.sort_unstable();
-        changed_packages.dedup();
+        let mut seen = HashSet::new();
+        let changed_packages: Vec<_> =
+            owners.values().flatten().copied().filter(|p| seen.insert(*p)).collect();
         let mut selection = Selection { gate: Vec::new(), hourly: Vec::new(), widened };
         for (index, unit) in self.units.iter().enumerate() {
             let hit = changed.iter().any(|c| {
@@ -626,7 +626,7 @@ impl Units {
             } else if hit || all {
                 selection.hourly.push((index, "declared gate = false".into()));
             } else if let Some(package) =
-                (!changed_packages.is_empty()).then_some(unit.package.as_deref()).flatten()
+                unit.package.as_ref().filter(|_| !changed_packages.is_empty())
             {
                 let closure = self.closure(package);
                 if let Some(&changed_pkg) = changed_packages
@@ -785,7 +785,7 @@ pub(crate) fn visit(at: &str, value: &toml::Value, rows: &mut Vec<(String, toml:
 fn parse_unit(file: &str, text: &str) -> Result<(Unit, bool), String> {
     let unit: Unit = toml::from_str(text).map_err(|e| table_error(file, e))?;
     let has_requires = !unit.requires.is_empty()
-        || text.contains("requires")
+        || (text.contains("requires") || text.contains('\\'))
             && toml::from_str::<toml::Table>(text)
                 .map_err(|e| table_error(file, e))?
                 .contains_key("requires");
@@ -1072,31 +1072,22 @@ pub(crate) fn control(path: &str) -> bool {
 }
 
 fn parse_inherited_keys(text: &str) -> Result<BTreeSet<String>, toml::de::Error> {
-    #[derive(Deserialize)]
-    struct Manifest {
-        #[serde(default)]
-        dependencies: BTreeMap<String, toml::Value>,
-        #[serde(default, rename = "dev-dependencies")]
-        dev: BTreeMap<String, toml::Value>,
-        #[serde(default, rename = "build-dependencies")]
-        build: BTreeMap<String, toml::Value>,
-        #[serde(default)]
-        target: BTreeMap<String, Manifest>,
+    fn collect(table: &toml::Table, keys: &mut BTreeSet<String>) {
+        for (name, value) in table {
+            let Some(table) = value.as_table() else { continue };
+            if name.ends_with("dependencies") {
+                for (key, dep) in table {
+                    if dep.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+                        keys.insert(key.clone());
+                    }
+                }
+            } else {
+                collect(table, keys);
+            }
+        }
     }
-    fn collect(m: &Manifest, keys: &mut BTreeSet<String>) {
-        keys.extend(
-            m.dependencies
-                .iter()
-                .chain(&m.dev)
-                .chain(&m.build)
-                .filter(|(_, v)| v.get("workspace").and_then(toml::Value::as_bool) == Some(true))
-                .map(|(k, _)| k.clone()),
-        );
-        m.target.values().for_each(|t| collect(t, keys));
-    }
-    let m: Manifest = toml::from_str(text)?;
     let mut keys = BTreeSet::new();
-    collect(&m, &mut keys);
+    collect(&toml::from_str(text)?, &mut keys);
     Ok(keys)
 }
 

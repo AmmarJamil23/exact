@@ -10,7 +10,6 @@
 //! Apple's curve with [`APPLE_ON_THE_WEB`].
 
 use crate::svg::{Path, Seg};
-use std::fmt::Write as _;
 
 #[cfg(target_arch = "wasm32")]
 static LINKED: std::sync::OnceLock<fn(&str) -> Option<CornerShape>> = std::sync::OnceLock::new();
@@ -98,53 +97,42 @@ impl CornerShape {
                 _ => rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len())),
             };
             let parsed = corner(word)?;
-            if len == 4 {
-                return Err("one to four corner shapes");
+            // Validate every word before reporting a count error.
+            if let Some(value) = values.get_mut(len) {
+                *value = parsed;
             }
-            values[len] = parsed;
             len += 1;
             rest = after.trim_start();
         }
-        let [tl, tr, br, bl] = match &values[..len] {
-            &[a] => [a, a, a, a],
-            &[a, b] => [a, b, a, b],
-            &[a, b, c] => [a, b, c, b],
-            &[a, b, c, d] => [a, b, c, d],
+        let [a, b, c, _] = values;
+        Ok(Self(match len {
+            1 => [a; 4],
+            2 => [a, b, a, b],
+            3 => [a, b, c, b],
+            4 => values,
             _ => return Err("one to four corner shapes"),
-        };
-        Ok(Self([tl, tr, br, bl]))
+        }))
     }
 
     /// Canonical CSS, also the wire form: one value when all four agree.
     pub fn css(&self) -> String {
-        let write_one =
-            |out: &mut String, c: Corner| match KEYWORDS.iter().find(|(_, v, _)| *v == c) {
-                Some((name, ..)) => out.push_str(name),
-                None => match c {
-                    Corner::Superellipse(k) => {
-                        let _ = write!(out, "superellipse({})", exact_num::Shortest32(k));
-                    }
-                    Corner::AppleContinuous => unreachable!("a keyword"),
-                },
-            };
-        let [a, b, c, d] = self.0;
-        if a == b && b == c && c == d {
-            if let Some((name, ..)) = KEYWORDS.iter().find(|(_, v, _)| *v == a) {
-                return (*name).to_string();
-            }
-            return match a {
-                Corner::Superellipse(k) => {
-                    exact_num::text!("superellipse({})", exact_num::Shortest32(k))
-                }
-                Corner::AppleContinuous => unreachable!("a keyword"),
-            };
-        }
-        let mut out = String::with_capacity(48);
-        for (i, corner) in [a, b, c, d].into_iter().enumerate() {
+        let uniform = self.0.iter().all(|&c| c == self.0[0]);
+        let corners = if uniform { &self.0[..1] } else { &self.0[..] };
+        let mut out = String::with_capacity(if uniform { 0 } else { 48 });
+        for (i, &corner) in corners.iter().enumerate() {
             if i > 0 {
                 out.push(' ');
             }
-            write_one(&mut out, corner);
+            if let Some((name, ..)) = KEYWORDS.iter().find(|(_, v, _)| *v == corner) {
+                if uniform {
+                    return (*name).to_owned();
+                }
+                out.push_str(name);
+            } else if let Corner::Superellipse(k) = corner {
+                exact_num::push_text!(&mut out, "superellipse({})", exact_num::Shortest32(k));
+            } else {
+                unreachable!("a keyword");
+            }
         }
         out
     }
@@ -194,14 +182,24 @@ fn corner(word: &str) -> Result<Corner, &'static str> {
     Ok(Corner::Superellipse(k))
 }
 
+const MAX_HALF_STEPS: usize = 48;
+
+fn half_steps(ra: f32, rd: f32) -> usize {
+    ((ra.max(rd) * 0.5).ceil() as usize).clamp(6, MAX_HALF_STEPS)
+}
+
+fn apple_steps(ra: f32, rd: f32) -> usize {
+    ((ra.max(rd) * 0.4).ceil() as usize).clamp(4, 24)
+}
+
 fn corner_point_count(corner: Corner, ra: f32, rd: f32) -> usize {
     if ra <= 0.0 || rd <= 0.0 {
         return 1;
     }
     match corner {
-        Corner::AppleContinuous => 1 + 3 * (((ra.max(rd) * 0.4).ceil() as usize).clamp(4, 24)),
+        Corner::AppleContinuous => 1 + 3 * apple_steps(ra, rd),
         Corner::Superellipse(k) if k == f32::INFINITY || k == f32::NEG_INFINITY => 3,
-        Corner::Superellipse(_) => 2 * (((ra.max(rd) * 0.5).ceil() as usize).clamp(6, 48)) + 1,
+        Corner::Superellipse(_) => 2 * half_steps(ra, rd) + 1,
     }
 }
 
@@ -298,10 +296,10 @@ fn corner_points(corner: Corner, ra: f32, rd: f32, mut emit: impl FnMut(f32, f32
             // up to the diagonal, spaced so X^p is even when p < 1 (where
             // the curve meets the edges steeply); the other is its mirror.
             let p = 2f32.powf(k);
-            let n = ((ra.max(rd) * 0.5).ceil() as usize).clamp(6, 48);
+            let n = half_steps(ra, rd);
             let diagonal = 0.5f32.powf(1.0 / p);
             let q = if p < 1.0 { 1.0 / p } else { 1.0 };
-            let mut half = [(0.0f32, 0.0f32); 49];
+            let mut half = [(0.0f32, 0.0f32); MAX_HALF_STEPS + 1];
             for (i, slot) in half[..=n].iter_mut().enumerate() {
                 let x = diagonal * (i as f32 / n as f32).powf(q);
                 let y = (1.0 - x.powf(p)).max(0.0).powf(1.0 / p);
@@ -347,7 +345,7 @@ fn apple_points(ra: f32, rd: f32, mut emit: impl FnMut(f32, f32)) {
             (APPLE_EXTENT, 0.0),
         ],
     ];
-    let steps = ((ra.max(rd) * 0.4).ceil() as usize).clamp(4, 24);
+    let steps = apple_steps(ra, rd);
     emit(0.0, rd * APPLE_EXTENT);
     for [p0, p1, p2, p3] in C {
         for i in 1..=steps {

@@ -2344,7 +2344,7 @@ without_host = "builds for the web"
 flags = [
   { name = "release", help = "Request release packaging." },
   { name = "plan", help = "Show the host and blockers without a build or download." },
-  { name = "unsigned", help = "Emit an unsigned .app and entitlements.plist." },
+  { name = "unsigned", help = "Emit unsigned .app (required on iOS device)." },
   { name = "allow-unpinned-host-pack", help = "Allow an iOS --host-pack whose commit differs from core.commit (ABI and digest checks still apply)." },
   { name = "export-host-pack", help = "Save this macOS Core archive and manifest in MacHostPack." },
   { name = "dmg", help = "Package a macOS --release .app bundle into a UDZO .dmg image." },

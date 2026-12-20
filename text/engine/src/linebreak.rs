@@ -8,7 +8,7 @@ use exact_text_tables::{
 };
 use C::*;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct Token {
+struct Token {
     class: C,
     ch: char,
     zwj_end: bool,
@@ -62,24 +62,13 @@ fn push_token(
     let raw = raw_class(ch);
     let class = match raw {
         AI | SG | XX => AL,
-        SA => {
-            if is_mn_or_mc(ch) {
-                CM
-            } else {
-                AL
-            }
-        }
-        CJ => {
-            if strict(offset) {
-                NS
-            } else {
-                ID
-            }
-        }
+        SA if is_mn_or_mc(ch) => CM,
+        SA => AL,
+        CJ if strict(offset) => NS,
+        CJ => ID,
         c => c,
     };
-    let cm_or_zwj = matches!(class, CM | ZWJ);
-    if cm_or_zwj {
+    if matches!(class, CM | ZWJ) {
         if let Some((_, prev)) = out_last {
             if !mandatory(prev.class) && !matches!(prev.class, SP | ZW) {
                 prev.zwj_end = raw == ZWJ;
@@ -88,16 +77,18 @@ fn push_token(
         }
         ch = 'A';
     }
-    let class = if cm_or_zwj { AL } else { class };
     Some((
         offset,
         Token {
-            class,
+            class: if matches!(class, CM | ZWJ) { AL } else { class },
             ch,
             zwj_end: raw == ZWJ,
         },
     ))
 }
+
+// LB25 needs the next two tokens. A fourth keeps LB9 suffixes from
+// changing any of the three while a break decision reads them.
 const EMPTY_TOK: (usize, Token) = (
     0,
     Token {
@@ -106,31 +97,29 @@ const EMPTY_TOK: (usize, Token) = (
         zwj_end: false,
     },
 );
-pub(super) struct TokenStream<'a, F> {
+struct TokenStream<'a, F> {
     chars: core::str::CharIndices<'a>,
     strict: F,
     buf: [(usize, Token); 4],
     head: usize,
     len: usize,
-    done: bool,
 }
 impl<'a, F: Fn(usize) -> bool> TokenStream<'a, F> {
-    pub(super) fn new(text: &'a str, strict: F) -> Self {
+    fn new(text: &'a str, strict: F) -> Self {
         Self {
             chars: text.char_indices(),
             strict,
             buf: [EMPTY_TOK; 4],
             head: 0,
             len: 0,
-            done: false,
         }
     }
     #[inline]
-    pub(super) fn get(&self, off: usize) -> Option<(usize, Token)> {
+    fn get(&self, off: usize) -> Option<(usize, Token)> {
         (off < self.len).then(|| self.buf[(self.head + off) & 3])
     }
     #[inline]
-    pub(super) fn pop(&mut self) -> (usize, Token) {
+    fn pop(&mut self) -> (usize, Token) {
         let item = self.buf[self.head];
         (self.head, self.len) = ((self.head + 1) & 3, self.len - 1);
         item
@@ -138,7 +127,6 @@ impl<'a, F: Fn(usize) -> bool> TokenStream<'a, F> {
     #[inline]
     fn step(&mut self) -> bool {
         let Some((offset, ch)) = self.chars.next() else {
-            self.done = true;
             return false;
         };
         let last = (self.len > 0).then(|| &mut self.buf[(self.head + self.len - 1) & 3]);
@@ -148,11 +136,9 @@ impl<'a, F: Fn(usize) -> bool> TokenStream<'a, F> {
         }
         true
     }
-    pub(super) async fn fill(&mut self, work: &mut crate::work::Work) {
-        while !self.done && self.len < 4 {
-            if self.step() {
-                charge!(work);
-            }
+    async fn fill(&mut self, work: &mut crate::work::Work) {
+        while self.len < self.buf.len() && self.step() {
+            charge!(work);
         }
     }
 }
@@ -272,29 +258,33 @@ impl BreakState {
             || a == BB
             || (prev == Some(HL) && matches!(a, HY | HH) && b != HL)
             || (a == SY && b == HL)
-            || (matches!(a, AL | HL | NU)
-                && matches!(b, AL | HL | NU)
-                && !matches!((a, b), (NU, NU)))
-            || matches!(
-                (a, b),
-                (PR, ID | EB | EM)
-                    | (ID | EB | EM, PO)
-                    | (PR | PO, AL | HL)
-                    | (AL | HL, PR | PO)
-                    | (JL, JL | JV | H2 | H3)
-                    | (JV | H2, JV | JT)
-                    | (JT | H3, JT)
-                    | (JL | JV | JT | H2 | H3, PO)
-                    | (PR, JL | JV | JT | H2 | H3)
-                    | (IS, AL | HL)
-            )
-            || ((self.numeric || self.numeric_close) && matches!(b, PO | PR))
+        {
+            return false;
+        }
+        if matches!(
+            (a, b),
+            (AL | HL, AL | HL | NU)
+                | (NU, AL | HL)
+                | (PR, ID | EB | EM)
+                | (ID | EB | EM, PO)
+                | (PR | PO, AL | HL)
+                | (AL | HL, PR | PO)
+                | (JL, JL | JV | H2 | H3)
+                | (JV | H2, JV | JT)
+                | (JT | H3, JT)
+                | (JL | JV | JT | H2 | H3, PO)
+                | (PR, JL | JV | JT | H2 | H3)
+                | (IS, AL | HL)
+        ) || ((self.numeric || self.numeric_close) && matches!(b, PO | PR))
             || (self.numeric && b == NU)
             || (matches!(a, HY | IS | PO | PR) && b == NU)
             || (matches!(a, PO | PR)
                 && b == OP
                 && (n == Some(NU) || n == Some(IS) && after_next.is_some_and(|t| t.class == NU)))
-            || (a == AP && right.aksara())
+        {
+            return false;
+        }
+        if (a == AP && right.aksara())
             || (left.aksara() && matches!(b, VF | VI))
             || (a == VI && self.before.is_some_and(Token::aksara) && (b == AK || right.ch == '◌'))
             || (left.aksara() && right.aksara() && n == Some(VF))
@@ -317,7 +307,7 @@ pub struct Opportunity {
 /// Resume before the token at the checkpoint. Offsets in the result are relative to the suffix.
 pub fn opportunities(text: &str, mut state: BreakState) -> Vec<Opportunity> {
     let mut stream = TokenStream::new(text, |_| true);
-    let mut out = Vec::with_capacity(text.len() / 6 + 2);
+    let mut out = Vec::new();
     let push = |out: &mut Vec<Opportunity>, byte, state: BreakState, after_lookahead| {
         let forced = state.last.is_some_and(|v| mandatory(v.class));
         out.push(Opportunity {
@@ -328,13 +318,14 @@ pub fn opportunities(text: &str, mut state: BreakState) -> Vec<Opportunity> {
         });
     };
     loop {
-        while !stream.done && stream.len < 4 {
-            stream.step();
-        }
+        while stream.len < stream.buf.len() && stream.step() {}
         let Some((byte, t)) = stream.get(0) else {
             break;
         };
         if state.allows(t, stream.get(1).map(|p| p.1), stream.get(2).map(|p| p.1)) {
+            if out.is_empty() {
+                out.reserve(((text.len() - byte) / 6 + 2).min(512));
+            }
             let mut after = state;
             after.push(t);
             push(&mut out, byte, state, after);

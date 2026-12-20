@@ -56,12 +56,9 @@ impl<'a, S: Store> Apply<'a, S> {
                 }
                 DeltaEdit::Remove(key) => {
                     let point = Point::remove(collection, key)?;
-                    stage.ticket_edits.record(
-                        tickets,
-                        delta.collection,
-                        point.key.clone(),
-                        input.seq,
-                    );
+                    stage
+                        .ticket_edits
+                        .record(tickets, delta.collection, &point.key, input.seq);
                     stage.point(point, input.seq, writes)?;
                 }
                 DeltaEdit::Mark(mark) => {
@@ -111,9 +108,8 @@ impl<'a, S: Store> Apply<'a, S> {
             self.store,
             self.jobs,
             stamp,
-            Prior::Cache(&mut self.rows),
+            Prior::Cache(&mut self.rows, &mut self.counts),
             writes,
-            Some(&mut self.counts),
         )? {
             self.puts.push((collection, position, effect));
         }
@@ -163,7 +159,7 @@ impl<'a, S: Store> Apply<'a, S> {
             let old = point::gather(self.store, &mut self.rows, collection, &point.key)?;
             let newer_live = match old {
                 Some(row) if row.stamp > capture => {
-                    coverage::at_row(self.store, self.jobs, collection, &row.position)?.0
+                    coverage::at_row(self.store, self.jobs, collection, &row.position)?
                         == row.generation
                 }
                 _ => false,
@@ -202,7 +198,7 @@ impl<'a, S: Store> Apply<'a, S> {
                         .map_err(|_| Refusal::DamagedStore)?;
                     if row.stamp <= capture && order == current {
                         self.ticket_edits
-                            .record(self.tickets, collection.id, key.clone(), capture);
+                            .record(self.tickets, collection.id, &key, capture);
                         let rm = Point {
                             collection,
                             key,

@@ -424,6 +424,8 @@ impl SurfaceStore {
     }
 
     /// Rebind surface `node_id`s after a live Contract `Plan` reload (LLP 1211.003 D3).
+    /// A surviving visible surface keeps its frame and mount generation even
+    /// when the new engine assigns a different node ID. Removed surfaces unmount.
     pub fn rebind_after_reload(
         &self,
         mounted: &[(String, u32, usize, usize)],

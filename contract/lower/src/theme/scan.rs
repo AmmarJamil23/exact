@@ -7,7 +7,7 @@ use super::role_named;
 use contract_syntax::{Attr, Component, Expr, File, Node, Span, Stmt, TemplatePart};
 use exact_forma::Design;
 use exact_kernel_style::{StyleCodec, StyleId};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// CSS's colour functions: an expression over a token is one of them.
 const COLOUR_FNS: &[&str] = &[
@@ -282,50 +282,61 @@ fn prepared(
     crate::svg::check_svg_with(tag, in_svg, parent, expanded, span, &refused).is_ok()
 }
 
-impl Read {
-    /// Lightweight streaming scan+bind used by ordinary builds (outside `with_design_scan`)
-    /// where the design server's row-check map (`rows`/`left`) is never read. Feeds directly
-    /// from borrowed AST slices into [`Said`] without allocating an intermediate literal table.
-    pub(crate) fn bind_lite<'a>(file: &'a File, root: &'a Component, design: &Design) -> Said {
-        let declared: HashSet<&str> = design
-            .tokens
-            .iter()
-            .map(|t| t.name.value.as_str())
-            .collect();
-        let roles: Vec<u8> = declared.iter().filter_map(|n| super::role_id(n)).collect();
+/// Ordinary builds and the design server must keep the same first strict
+/// use of a colour expression, even when an earlier use was optional.
+fn literal_binder<'a>(
+    design: &'a Design,
+    names: &'a mut BTreeSet<String>,
+    synthetic: &'a mut Vec<Synthetic>,
+) -> impl FnMut(&str, Span, bool) + 'a {
+    let declared: HashSet<&str> = design
+        .tokens
+        .iter()
+        .map(|t| t.name.value.as_str())
+        .collect();
+    let roles: Vec<u8> = declared.iter().filter_map(|n| super::role_id(n)).collect();
+    let mut indices = HashMap::<String, usize>::new();
+    move |text, span, strict| {
+        for word in words(text) {
+            if !names.contains(word) {
+                names.insert(word.to_owned());
+            }
+        }
+        if !text.contains('(') {
+            return;
+        }
         let is_token = |w: &str| {
             declared.contains(w)
                 || (!roles.is_empty() && super::role_id(w).is_some_and(|id| roles.contains(&id)))
         };
+        for expr in expressions(text, &is_token) {
+            if let Some(&i) = indices.get(expr) {
+                let entry = &mut synthetic[i];
+                if strict && !entry.strict {
+                    entry.strict = true;
+                    entry.span = span;
+                }
+            } else {
+                indices.insert(expr.to_owned(), synthetic.len());
+                synthetic.push(Synthetic {
+                    expr: expr.to_owned(),
+                    span,
+                    strict,
+                });
+            }
+        }
+    }
+}
+
+impl Read {
+    /// Ordinary builds can bind borrowed literals as they visit them.
+    pub(crate) fn bind_lite<'a>(file: &'a File, root: &'a Component, design: &Design) -> Said {
         let mut said = Said::default();
-        let mut seen: HashSet<(&'a str, bool)> = HashSet::new();
-        let mut synthetic_idx: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::new();
-        let mut record_lit = |text: &str, span: Span, strict: bool| {
-            for w in words(text) {
-                if !said.words.contains(w) {
-                    said.words.insert(w.to_string());
-                }
-            }
-            if !text.contains('(') {
-                return;
-            }
-            for expr in expressions(text, &is_token) {
-                if let Some(&idx) = synthetic_idx.get(expr) {
-                    let s = &mut said.synthetic[idx];
-                    if strict && !s.strict {
-                        s.strict = true;
-                        s.span = span;
-                    }
-                } else {
-                    let owned = expr.to_string();
-                    synthetic_idx.insert(owned.clone(), said.synthetic.len());
-                    said.synthetic.push(Synthetic {
-                        expr: owned,
-                        span,
-                        strict,
-                    });
-                }
+        let mut bind = literal_binder(design, &mut said.words, &mut said.synthetic);
+        let mut seen = HashSet::new();
+        let mut record = |text: &'a str, span, strict| {
+            if seen.insert((text, strict)) {
+                bind(text, span, strict);
             }
         };
         let mut visit_attrs = |attrs: &'a [Attr]| {
@@ -336,17 +347,9 @@ impl Read {
                 said.computed_measure |=
                     measure_attr(&a.name) && !literal(&a.value) && !number(&a.value);
                 if colour {
-                    visit_values(&a.value, &mut |text, span, strict| {
-                        if seen.insert((text, strict)) {
-                            record_lit(text, span, strict);
-                        }
-                    });
+                    visit_values(&a.value, &mut record);
                 }
-                visit_strings(&a.value, false, &mut |text, span, strict| {
-                    if seen.insert((text, strict)) {
-                        record_lit(text, span, strict);
-                    }
-                });
+                visit_strings(&a.value, &mut record);
             }
         };
         for s in &file.styles {
@@ -360,7 +363,6 @@ impl Read {
                 _ => {}
             }
         }
-        let mut kf_seen: HashSet<String> = HashSet::new();
         for a in file
             .keyframes
             .iter()
@@ -374,16 +376,14 @@ impl Read {
                             said.folded.insert(w.to_string());
                         }
                     }
-                    if !seen.contains(&(text.as_str(), true)) && kf_seen.insert(text.clone()) {
-                        record_lit(&text, a.span, true);
-                    }
+                    bind(&text, a.span, true);
                 }
             }
         }
         let mut loose = |e: &'a Expr| {
-            visit_strings(e, false, &mut |text, span, strict| {
+            visit_strings(e, &mut |text, span, strict| {
                 if seen.insert((text, strict)) {
-                    record_lit(text, span, strict);
+                    bind(text, span, strict);
                 }
             })
         };
@@ -399,6 +399,7 @@ impl Read {
         for a in &root.actions {
             stmts(&a.body, &mut loose);
         }
+        drop(bind);
         said
     }
 
@@ -980,47 +981,17 @@ impl Read {
     }
 
     pub(crate) fn bind(&self, design: &Design) -> Said {
-        let declared: HashSet<&str> = design
-            .tokens
-            .iter()
-            .map(|t| t.name.value.as_str())
-            .collect();
-        let roles: Vec<u8> = declared.iter().filter_map(|n| super::role_id(n)).collect();
-        let is_token = |w: &str| {
-            declared.contains(w)
-                || (!roles.is_empty() && super::role_id(w).is_some_and(|id| roles.contains(&id)))
-        };
         let mut said = Said {
             computed: self.computed,
             computed_measure: self.computed_measure,
             folded: self.folded.clone(),
             ..Default::default()
         };
-        let mut synthetic_idx: std::collections::HashMap<&str, usize> =
-            std::collections::HashMap::new();
+        let mut bind = literal_binder(design, &mut said.words, &mut said.synthetic);
         for (text, span, strict) in &self.literals {
-            for w in words(text) {
-                if !said.words.contains(w) {
-                    said.words.insert(w.to_string());
-                }
-            }
-            for expr in expressions(text, &is_token) {
-                if let Some(&idx) = synthetic_idx.get(expr) {
-                    let s = &mut said.synthetic[idx];
-                    if *strict && !s.strict {
-                        s.strict = true;
-                        s.span = *span;
-                    }
-                } else {
-                    synthetic_idx.insert(expr, said.synthetic.len());
-                    said.synthetic.push(Synthetic {
-                        expr: expr.to_string(),
-                        span: *span,
-                        strict: *strict,
-                    });
-                }
-            }
+            bind(text, *span, *strict);
         }
+        drop(bind);
         said
     }
 }
@@ -1101,18 +1072,9 @@ fn literal(e: &Expr) -> bool {
 
 /// The literals a value is, through `?:`, `match` and `let`: strict.
 fn values(e: &Expr, out: &mut Vec<(String, Span, bool)>) {
-    match e {
-        Expr::Ternary(_, yes, no, _) => {
-            values(yes, out);
-            values(no, out);
-        }
-        Expr::Match { some, none, .. } => {
-            values(some, out);
-            values(none, out);
-        }
-        Expr::Let { body, .. } => values(body, out),
-        other => strings(other, true, out),
-    }
+    visit_values(e, &mut |text, span, strict| {
+        out.push((text.to_owned(), span, strict))
+    });
 }
 
 /// The string literals a value is, through `?:`, `match` and `let`.
@@ -1170,70 +1132,21 @@ fn visit_values<'a>(e: &'a Expr, visit: &mut impl FnMut(&'a str, Span, bool)) {
     }
 }
 
-/// Direct recursive string-literal visitor avoiding `Expr::walk()` heap-stack allocations.
-fn visit_strings<'a>(e: &'a Expr, strict: bool, visit: &mut impl FnMut(&'a str, Span, bool)) {
+/// Visit template text and interpolations in source order.
+fn visit_strings<'a>(e: &'a Expr, visit: &mut impl FnMut(&'a str, Span, bool)) {
     match e {
-        Expr::Str(text, span) => visit(text, *span, strict),
+        Expr::Str(text, span) => visit(text, *span, false),
         Expr::Template(parts, span) => {
             for p in parts {
                 match p {
-                    TemplatePart::Text(text) => visit(text, *span, strict),
-                    TemplatePart::Expr(inner) => visit_strings(inner, strict, visit),
+                    TemplatePart::Text(text) => visit(text, *span, false),
+                    TemplatePart::Expr(inner) => visit_strings(inner, visit),
                 }
             }
         }
-        Expr::Number(..) | Expr::Bool(..) | Expr::None(_) | Expr::Hole(_) | Expr::Ident(..) => {}
-        Expr::List(items, _) | Expr::Call(_, items, _) | Expr::EnumVariant { args: items, .. } => {
-            for item in items {
-                visit_strings(item, strict, visit);
-            }
-        }
-        Expr::RecordUpdate { base, fields, .. } => {
-            visit_strings(base, strict, visit);
-            for field in fields {
-                visit_strings(field, strict, visit);
-            }
-        }
-        Expr::Some(a, _)
-        | Expr::Member(a, _, _)
-        | Expr::NamedArg(_, a, _)
-        | Expr::Unary(_, a, _)
-        | Expr::Typed(a, _, _)
-        | Expr::OutcomeIs { subject: a, .. }
-        | Expr::ParseId { expr: a, .. }
-        | Expr::Arrow { body: a, .. } => visit_strings(a, strict, visit),
-        Expr::Binary(_, a, b, _)
-        | Expr::Let {
-            value: a, body: b, ..
-        } => {
-            visit_strings(a, strict, visit);
-            visit_strings(b, strict, visit);
-        }
-        Expr::Ternary(a, b, c, _)
-        | Expr::Match {
-            subject: a,
-            some: b,
-            none: c,
-            ..
-        } => {
-            visit_strings(a, strict, visit);
-            visit_strings(b, strict, visit);
-            visit_strings(c, strict, visit);
-        }
-        Expr::EnumMatch {
-            subject,
-            outcome,
-            arms,
-            ..
-        } => {
-            visit_strings(subject, strict, visit);
-            if let Some(o) = outcome {
-                if let Some(g) = &o.gate {
-                    visit_strings(g, strict, visit);
-                }
-            }
-            for arm in arms {
-                visit_strings(&arm.body, strict, visit);
+        _ => {
+            for child in e.operands() {
+                visit_strings(child, visit);
             }
         }
     }
@@ -1381,6 +1294,24 @@ pub(crate) fn literal_word(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_repeated_colour_points_to_its_first_strict_use() {
+        let design = exact_forma::parse("forma t\n\ntheme\n  ink = #111111\n").unwrap();
+        let source = r#"component App:
+  view:
+    column:
+      text "A" title="light-dark(ink, missing)"
+      text "B" color="light-dark(ink, missing)"
+      text "C" box-shadow="0 1px 2px light-dark(ink, missing)"
+"#;
+        let file = contract_syntax::parse(source).unwrap();
+        let said = super::Read::bind_lite(&file, &file.components[0], &design);
+        assert_eq!(said.synthetic.len(), 1);
+        let colour = &said.synthetic[0];
+        assert!(colour.strict);
+        assert_eq!(colour.span.line, 5);
+    }
+
     /// A multi-byte character just before a colour function is not part of
     /// its name, and the name's start is found on a character boundary.
     #[test]

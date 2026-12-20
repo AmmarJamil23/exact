@@ -141,7 +141,8 @@ impl PixelGrid {
             self.origins.maybe_shrink();
         }
         let stack_limit = self.origins.len().saturating_add(32).min(256);
-        if self.stack.capacity() > stack_limit {
+        // Keep the stack warm while successive frames move the same subtree.
+        if self.stack.capacity() > stack_limit && self.changed.len() < stack_limit {
             self.stack.shrink_to(stack_limit);
         }
         self.trim_changed();

@@ -615,6 +615,8 @@ pub fn attr(name: &str) -> Option<AttrTarget> {
         "navigationPresentation" => Prop(NavigationPresentation),
         "navigationDetent" => Prop(NavigationDetent),
         "navigationInitialDetent" => Prop(NavigationInitialDetent),
+        "navigationDetentRequest" => Prop(NavigationDetentRequest),
+        "navigationSelectedDetent" => Prop(NavigationSelectedDetent),
         "navigationGrabber" => Prop(NavigationGrabber),
         // @ref LLP 1125 D11 — the Screen Wake Lock API's one type, on any element.
         "wakelock" => Prop(Wakelock),

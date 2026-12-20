@@ -136,6 +136,14 @@ struct Staged {
     holes: Spans,
 }
 
+impl Staged {
+    fn put(&mut self, writes: &mut Writes, key: Vec<u8>, cover: Cover) -> Result<(), Refusal> {
+        writes.mark(key.clone(), Some(cover.encode()))?;
+        self.points.insert(key, cover);
+        Ok(())
+    }
+}
+
 impl Marks {
     #[allow(clippy::too_many_arguments)] // Coverage semantics and the write budget share one traversal.
     pub(crate) fn stage(
@@ -161,7 +169,7 @@ impl Marks {
             open,
             staged: Some(staged),
         };
-        let low = left.cover(id, &span.prefix, &span.lo, false)?;
+        let mut low = left.cover(id, &span.prefix, &span.lo, false)?;
         let high = left.cover(id, &span.prefix, &span.hi, false)?;
         let version = if coverage == Coverage::Hole {
             counter.checked_add(1).ok_or(Refusal::GenerationExhausted)?
@@ -176,8 +184,7 @@ impl Marks {
                 generation: version,
                 loaded: false,
             };
-            writes.mark(low_key.clone(), Some(cover.encode()))?;
-            staged.points.insert(low_key, cover);
+            staged.put(writes, low_key, cover)?;
             staged.holes.add(&span);
             let job = Job::new(span, low.generation);
             writes.mark(job.key(id, version), Some(job.encode()?))?;
@@ -188,7 +195,7 @@ impl Marks {
             staged.jobs.insert(version, job);
         } else {
             let LoadedEdits { points, retired } =
-                left.loaded_edits(&prefix, &span, version, writes)?;
+                left.loaded_edits(staged, &prefix, &span, version, writes)?;
             if let Some(runs) = runs {
                 runs.push((span.lo.clone(), low.generation));
                 for (key, cover) in points.iter() {
@@ -211,18 +218,12 @@ impl Marks {
                 }
             }
             for (key, cover) in points {
-                writes.mark(key.clone(), Some(cover.encode()))?;
-                staged.points.insert(key, cover);
+                staged.put(writes, key, cover)?;
             }
-            let loaded = Cover {
-                loaded: true,
-                ..low
-            };
-            writes.mark(low_key.clone(), Some(loaded.encode()))?;
-            staged.points.insert(low_key, loaded);
+            low.loaded = true;
+            staged.put(writes, low_key, low)?;
         }
-        writes.mark(high_key.clone(), Some(high.encode()))?;
-        staged.points.insert(high_key, high);
+        staged.put(writes, high_key, high)?;
         staged.counter = Some(version);
         Ok(())
     }
@@ -308,16 +309,13 @@ impl<S: Store> Query<'_, S> {
         if prefix.len().saturating_add(cut.len()) > MAX_KEY_BYTES - ORDER_KEY_OVERHEAD {
             return Err(Refusal::WrongSpan);
         }
-        let (start_len, at_len) = (11 + prefix.len(), 11 + prefix.len() + cut.len());
-        let (mut stack, mut heap) = ([0u8; 128], Vec::new());
-        let buf: &mut [u8] = if at_len + 8 <= stack.len() {
-            &mut stack[..at_len + 8]
-        } else {
-            heap.resize(at_len + 8, 0);
-            &mut heap
-        };
-        buf[..11].copy_from_slice(&ordered_bytes(id, 3));
-        buf[11..start_len].copy_from_slice(prefix);
+        let family = ordered_bytes(id, 3);
+        let start_len = family.len() + prefix.len();
+        let at_len = start_len + cut.len();
+        let mut key = [0; MAX_KEY_BYTES];
+        let buf = &mut key[..at_len + 8];
+        buf[..family.len()].copy_from_slice(&family);
+        buf[family.len()..start_len].copy_from_slice(prefix);
         buf[start_len..at_len].copy_from_slice(cut);
         buf[at_len..].copy_from_slice(&u64::MAX.to_be_bytes());
         let start = &buf[..start_len];
@@ -356,6 +354,7 @@ impl<S: Store> Query<'_, S> {
 
     fn loaded_edits(
         &self,
+        staged: &Staged,
         prefix: &[u8],
         span: &SpanKeys,
         current: u64,
@@ -367,34 +366,9 @@ impl<S: Store> Query<'_, S> {
             Bound::Included(lo.as_slice()),
             Bound::Included(hi.as_slice()),
         );
-        let (mut by_version, mut invalid) = (Map::new(), None);
-        self.store
-            .range(
-                range(bounds.0, bounds.1, usize::MAX, false),
-                &mut |key, value| match writes.visit().and_then(|()| Cover::decode(value)) {
-                    Ok(cover) => {
-                        by_version.insert(key.to_vec(), (cover, true));
-                        true
-                    }
-                    Err(error) => {
-                        invalid = Some(error);
-                        false
-                    }
-                },
-            )
-            .map_err(store_refusal)?;
-        if let Some(error) = invalid {
-            return Err(error);
-        }
-        if let Some(staged) = self.staged {
-            by_version.retain(|key, _| !staged.retired.contains(key));
-            for (key, &cover) in staged.points.range::<[u8]>(bounds) {
-                writes.visit()?;
-                by_version.get_or_insert(key.clone(), || (cover, false)).0 = cover;
-            }
-        }
-        let (mut points, mut retired) = (Map::new(), Vec::new());
-        for (key, (cover, stored)) in by_version {
+        let mut points = Points::new();
+        let mut retired = Vec::new();
+        let mut add = |key: &[u8], cover, stored| {
             let suffix = key.strip_prefix(prefix).ok_or(Refusal::DamagedStore)?;
             let (cut, version) = split_version(suffix)?;
             let (cover, covered) = self.effective(&span.prefix, cut, false, Some((version, cover)));
@@ -408,8 +382,42 @@ impl<S: Store> Query<'_, S> {
                 );
             }
             if version < current && !covered {
-                retired.push((key, stored));
+                retired.push((key.to_vec(), stored));
             }
+            Ok::<_, Refusal>(())
+        };
+        // Merge both ordered streams as the store visits them. The staged value
+        // wins a tie, but a retired key still owes a delete if it was stored.
+        let mut pending = staged.points.range::<[u8]>(bounds).peekable();
+        let mut result = Ok(());
+        self.store
+            .range(
+                range(bounds.0, bounds.1, usize::MAX, false),
+                &mut |key, value| {
+                    result = (|| {
+                        writes.visit()?;
+                        let cover = Cover::decode(value)?;
+                        let stored = !staged.retired.contains(key);
+                        while let Some((k, &c)) = pending.next_if(|(k, _)| k.as_slice() <= key) {
+                            writes.visit()?;
+                            if k == key {
+                                return add(k, c, stored);
+                            }
+                            add(k, c, false)?;
+                        }
+                        if stored {
+                            add(key, cover, true)?;
+                        }
+                        Ok::<_, Refusal>(())
+                    })();
+                    result.is_ok()
+                },
+            )
+            .map_err(store_refusal)?;
+        result?;
+        for (key, &cover) in pending {
+            writes.visit()?;
+            add(key, cover, false)?;
         }
         Ok(LoadedEdits { points, retired })
     }
@@ -449,30 +457,22 @@ pub(crate) fn at_row(
     jobs: &Jobs,
     collection: &Collection<'_>,
     position: &Position,
-) -> Result<(u64, Vec<u8>), Refusal> {
-    let p = position
-        .order
-        .get(..collection.prefix_len)
-        .ok_or(Refusal::WrongKey)?;
-    let prefix = collection.prefix_key(p).map_err(|_| Refusal::WrongKey)?;
-    let at = collection
-        .position_key(position)
-        .map_err(|_| Refusal::WrongKey)?;
-    let gen = at_encoded(store, jobs, collection.id, &prefix, &at, false)
-        .map(|c| c.generation)
-        .map_err(|e| {
-            if e == Refusal::WrongSpan {
-                Refusal::WrongKey
-            } else {
-                e
-            }
-        })?;
-    let order = [
-        &ordered_bytes(collection.id, 2)[..],
-        &prefix,
-        &gen.to_be_bytes(),
-        &at,
-    ]
-    .concat();
-    Ok((gen, order))
+) -> Result<u64, Refusal> {
+    let (prefix, at) = crate::storage::order_parts(collection, position)?;
+    generation(store, jobs, collection.id, &prefix, &at)
+}
+
+pub(crate) fn generation(
+    store: &impl Store,
+    jobs: &Jobs,
+    id: CollectionId,
+    prefix: &[u8],
+    at: &[u8],
+) -> Result<u64, Refusal> {
+    at_encoded(store, jobs, id, prefix, at, false)
+        .map(|cover| cover.generation)
+        .map_err(|error| match error {
+            Refusal::WrongSpan => Refusal::WrongKey,
+            other => other,
+        })
 }

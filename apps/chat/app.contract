@@ -39,7 +39,10 @@ component Chat:
     focus("selection")
   action copy:
     copyText(chosen.body)
-  action navigate(key: string):
+  action navigate(key: string, event: KeyboardEvent):
+    if key == "f" && event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey:
+      focus("search")
+      preventDefault()
     if key == "Home" || key == "End" || key == "ArrowUp" || key == "ArrowDown":
       focus("selection")
       preventDefault()
@@ -67,8 +70,8 @@ component Chat:
           button (replies ? "All messages" : "Replies only") press=toggle aria-keyshortcuts="F5" testId="toggle" width=120 height=34 appearance="none" display="flex" align-items="center" justify-content="center" font-size=14 font-weight=600 background-color="light-dark(#e4e3fb, #37345f)" color="light-dark(#35308a, #e9e7ff)" border-radius=6
       row height=34 gap=12 align-items="center" flex-shrink=0:
         input value=query input=search inputmode="search" placeholder="Search messages" aria-label="Search messages" maxlength=256 height=34 flex=1 min-width=0 testId="search"
-        if query != "":
-          text (messages.length == 1 ? "1 match" : `${messages.length} matches`) font-size=14 font-weight=600 color="light-dark(#4741a9, #cec7ff)" testId="matches"
+        row width=102 height=34 align-items="center" justify-content="flex-end" flex-shrink=0:
+          text (query == "" ? "Ctrl+F" : messages.length == 1 ? "1 match" : `${messages.length} matches`) font-size=14 font-weight=600 color="light-dark(#4741a9, #cec7ff)" testId="matches"
       if failed(input) || failed(thread):
         text "Could not load this conversation." testId="failed" color="light-dark(#922c19, #ffb7ac)"
       else:

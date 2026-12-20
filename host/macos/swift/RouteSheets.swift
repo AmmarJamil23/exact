@@ -211,9 +211,17 @@ final class MacRouteSheet: NSWindow {
     {
       host.routeOwners.stopMeasuring(top)
     }
-    for id in pages
-    where !next.contains(where: { $0.node == id.node && $0.generation == id.generation }) {
-      releasePage(host, id)
+    let common = min(pages.count, next.count)
+    let firstChange =
+      (0..<common).first {
+        pages[$0].node != next[$0].node || pages[$0].generation != next[$0].generation
+      } ?? common
+    if firstChange < pages.count {
+      let retained = Dictionary(
+        uniqueKeysWithValues: next.dropFirst(firstChange).lazy.map { ($0.node, $0.generation) })
+      for id in pages.dropFirst(firstChange) where retained[id.node] != id.generation {
+        releasePage(host, id)
+      }
     }
     // A fullscreen root shares the pane but starts a new Back history.
     pushed =

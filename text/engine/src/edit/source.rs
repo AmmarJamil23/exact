@@ -16,11 +16,11 @@ pub(super) struct StyledSource {
 }
 fn push_piece(out: &mut Vec<Piece>, p: Piece) {
     if p.marker.is_none() {
-        if let Some(l) = out
+        if let Some(last) = out
             .last_mut()
             .filter(|l| l.marker.is_none() && l.style == p.style && l.source.end == p.source.start)
         {
-            l.source.end = p.source.end;
+            last.source.end = p.source.end;
             return;
         }
     }
@@ -56,7 +56,8 @@ impl StyledSource {
     pub fn apply(&mut self, e: &EditReceipt) {
         let finish = e.range.start + e.new_text.len();
         let delta = finish as isize - e.range.end as isize;
-        let (mut before, mut after) = (Vec::with_capacity(self.pieces.len() + 2), vec![]);
+        let mut before = Vec::with_capacity(self.pieces.len() + 2);
+        let mut after = Vec::new();
         let mut inherited = None;
         let split = self.insertion_split(e);
         for (j, mut p) in self.pieces.drain(..).enumerate() {
@@ -124,7 +125,9 @@ impl StyledSource {
                 },
             );
         }
-        after.into_iter().for_each(|p| push_piece(&mut before, p));
+        for piece in after {
+            push_piece(&mut before, piece);
+        }
         self.pieces = before;
     }
     /// Where an insertion lands among the box edges at its offset: at the

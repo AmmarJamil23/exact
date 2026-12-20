@@ -587,7 +587,7 @@ pub(super) fn apply_column_styles(
     turn: &mut Turn<'_>,
     geom: ViewportGeometry,
 ) -> Result<(), CoreFault> {
-    let Some(link) = state.router else {
+    let Some((_, link)) = state.routing() else {
         return Ok(());
     };
     (link.operations.columns)(plan, state, router_override, turn, geom)
@@ -624,9 +624,10 @@ pub(super) fn route_columns(
     {
         return Ok(());
     }
-    let Some(routes) = state.routes.as_ref() else {
+    let Some((table, _)) = &state.routes else {
         return Ok(());
     };
+    let routes = table.as_ref().borrow();
     let Some(router_value) = router_override.or_else(|| {
         plan.router
             .and_then(|slot| state.graph.slots.get(slot.0 as usize).map(|s| &s.value))

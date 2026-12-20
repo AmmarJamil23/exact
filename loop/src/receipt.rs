@@ -16,7 +16,7 @@ pub(crate) mod history;
 // Bump when a passing receipt could mean something different under the new
 // input projection or execution rules. Revision checks use their own cache.
 const GATE_VERSION: &str = "unit-inputs-v21";
-// Receipt compatibility unit-inputs-v21 7c8d5e9a23f10e14982c09c3a6032f936f4459c5a03b65f85dd584049a3888f3
+// Receipt compatibility unit-inputs-v21 244ba0bd032a593494dc847759f9ec09a35cfbc362efd24a4122ca5b5a524695
 // A v21 receipt records a run in the scrubbed blocking environment, keyed by Cargo's active
 // caller configuration, blocking package-directory ignored files, and tracked/unignored/ignored
 // symlink targets, under the completion rules: shell-wrapped steps, checkout-relative manifests,
@@ -217,16 +217,10 @@ impl Inputs {
                 let slot = if let Some(s) = inputs.entries.get_mut(path) {
                     s
                 } else {
-                    inputs.entries.entry(path.to_string()).or_insert_with(|| {
-                        [
-                            absent.clone(),
-                            absent.clone(),
-                            absent.clone(),
-                            absent.clone(),
-                            absent.clone(),
-                            absent.clone(),
-                        ]
-                    })
+                    inputs
+                        .entries
+                        .entry(path.to_string())
+                        .or_insert_with(|| std::array::from_fn(|_| absent.clone()))
                 };
                 slot[side * 2] =
                     if side > 0 && &*slot[0] == oid { slot[0].clone() } else { Rc::from(oid) };
@@ -344,7 +338,7 @@ impl Inputs {
                 let values = [value, index];
                 if values.iter().any(Option::is_some) {
                     part_buf.clear();
-                    let _ = write!(part_buf, "{path}{values:?}");
+                    write!(part_buf, "{path}{values:?}").unwrap();
                     values[0].is_some()
                 } else {
                     continue;
@@ -370,7 +364,13 @@ impl Inputs {
                     continue;
                 }
                 part_buf.clear();
-                let _ = write!(part_buf, "{path}[Some(\"[\\\"{}\\\", \\\"{}\\\"]\"), Some(\"[\\\"{}\\\", \\\"{}\\\"]\")]", entries[0], entries[1], entries[2], entries[3]);
+                // Git modes and object IDs contain only ASCII digits and hex letters.
+                write!(
+                    part_buf,
+                    r#"{path}[Some("[\"{}\", \"{}\"]"), Some("[\"{}\", \"{}\"]")]"#,
+                    entries[0], entries[1], entries[2], entries[3]
+                )
+                .unwrap();
                 true
             };
             feed(full_hash, part_buf.as_bytes());
@@ -390,7 +390,8 @@ impl Inputs {
             }
             // A command following a link reads the target's full bytes, including for a projected table.
             part_buf.clear();
-            let _ = write!(part_buf, "link target {link:?} {target:?} {}", self.entries[target][0]);
+            write!(part_buf, "link target {link:?} {target:?} {}", self.entries[target][0])
+                .unwrap();
             feed(full_hash, part_buf.as_bytes());
             feed(inputs_hash, part_buf.as_bytes());
         }
@@ -587,8 +588,8 @@ impl Units {
             if let Some(raw) = value.as_str() {
                 return Some(raw.into());
             }
-            let packages = self.command_packages(unit);
             if path == "Cargo.lock" {
+                let packages = self.command_packages(unit);
                 return Some(
                     crate::lock::projection(&toml::to_string(value).unwrap(), &packages)
                         .unwrap_or_else(|| value.to_string()),

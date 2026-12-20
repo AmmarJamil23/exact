@@ -7,7 +7,6 @@ use crate::{Redirect, RedirectTable, Refusal};
 use alloc::{format, string::String};
 
 /// Inbound deep-link / Handoff / `openWindow` window targeting policy (`LLP 1212.000` D3).
-#[repr(u32)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WindowPolicy {
     /// Navigate the active window; explicit `openWindow(...)` spawns a new window.
@@ -100,7 +99,7 @@ fn canonical_entity_key_inner(
     webpage_origin: Option<&str>,
     raw: &str,
 ) -> Result<Option<String>, Refusal> {
-    with_table_typed(rows, params, queries, typed_params, |table, _, _| {
+    with_table_typed(rows, params, queries, typed_params, |table, _| {
         let redirect_table = (!redirects.is_empty())
             .then(|| RedirectTable::new(table, redirects))
             .transpose()?;
@@ -148,8 +147,9 @@ fn canonical_entity_key_inner(
                 opened.fragment = None;
                 let spelled = table.url(&opened)?;
                 let origin = webpage_origin
-                    .map(|s| s.trim().trim_end_matches('/'))
-                    .filter(|s| !s.is_empty());
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.trim_end_matches('/'));
                 Ok(Some(match origin {
                     Some(origin) => format!("{origin}{spelled}"),
                     None => format!("exact:entity:{}:{spelled}", rows[route_idx].name),

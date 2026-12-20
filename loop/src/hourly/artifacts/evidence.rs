@@ -274,7 +274,10 @@ impl<'a> Run<'a> {
             }
         } else if let Some(name) = self.pending {
             match line.trim() {
-                "ok" => (self.passed.push(name), self.pending = None).0,
+                "ok" => {
+                    self.passed.push(name);
+                    self.pending = None;
+                }
                 "FAILED" => self.pending = None,
                 _ => {}
             }

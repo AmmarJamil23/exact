@@ -4,7 +4,7 @@
 use exact_layout::{Budget, Direction, LayoutRefusal, Shaper, TextIndent, TextStyle};
 use exact_text::{
     items::{Flow, Items},
-    lines::{Exclusions, Line, LineJob, Prepared, Settings},
+    lines::{Exclusions, Line, LineJob, PlacedTextRange, Prepared, Settings},
     shaping::hidden,
     whitespace::{collapses, phase_two, Trailing},
 };
@@ -94,11 +94,10 @@ impl<S: Shaper + 'static> Typesetter for EngineTypesetter<S> {
                 _ => Refusal("paragraph preparation"),
             }
         })?;
-        let (job, shaper) = (Ok(prepared.job()), self.0.clone());
         Ok(Box::new(EngineLines {
+            job: Ok(prepared.job()),
             prepared,
-            job,
-            shaper,
+            shaper: self.0.clone(),
         }))
     }
 }
@@ -116,15 +115,19 @@ impl<S: Shaper> ParagraphLines for EngineLines<S> {
     }
     fn rewind(&mut self, settings: &Settings) {
         self.prepared.settings = settings.clone();
-        let props = self
+        if let Some(properties) = self
             .prepared
             .styles
             .first()
-            .and_then(|s| s.properties.as_ref());
-        if let Some(p) = props.filter(|p| p.indent != TextIndent::default()) {
-            match p.resolve_indent(Some(settings.width), None) {
+            .and_then(|style| style.properties.as_ref())
+            .filter(|p| p.indent != TextIndent::default())
+        {
+            match properties.resolve_indent(Some(settings.width), None) {
                 Ok(indent) => self.prepared.settings.indent = indent,
-                Err(_) => return self.job = Err(Refusal("text-indent")),
+                Err(_) => {
+                    self.job = Err(Refusal("text-indent"));
+                    return;
+                }
             }
         }
         self.job = Ok(self.prepared.job());
@@ -141,11 +144,12 @@ fn orders(c: char) -> bool {
 /// before it, in pixels.
 const PEN: f64 = 1. / 32.;
 
-fn check_ranges(
-    line: &Line,
+fn check_ranges<'a>(
+    line: &'a Line,
     flow: &Flow,
     cells: Range<usize>,
     number: usize,
+    ranges: &mut Vec<&'a PlacedTextRange>,
 ) -> Result<(), String> {
     let intervals = &line.text_ranges;
     let mut previous_glyphs = 0;
@@ -181,9 +185,10 @@ fn check_ranges(
     }
     let required = cells
         .filter(|&idx| !flow.source(idx).is_empty() && flow.cells[idx].is_glyphless_interval());
-    let mut ranges: Vec<_> = intervals.iter().collect();
+    ranges.clear();
+    ranges.extend(intervals);
     ranges.sort_unstable_by_key(|item| item.byte);
-    let mut records = ranges.into_iter();
+    let mut records = ranges.iter();
     for idx in required {
         let cell = flow.cells[idx];
         let Some(item) = records.next() else {
@@ -251,7 +256,10 @@ pub fn law(
 ) -> Result<(), String> {
     let one_way =
         direction == Direction::Ltr && (flow.text.is_ascii() || !flow.text.chars().any(orders));
-    let (mut at, mut source_end, mut clusters, mut ended) = (0, 0, Vec::new(), Vec::new());
+    let (mut at, mut source_end) = (0, 0);
+    let mut ranges = Vec::new();
+    let mut clusters = Vec::new();
+    let mut ended = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         let (b, flen) = (&line.bytes, flow.text.len());
         if b.start != at || b.end <= at || b.end > flen {
@@ -289,7 +297,7 @@ pub fn law(
                 "line {i} is forced: {forced}, and its hard breaks say otherwise"
             ));
         }
-        check_ranges(line, flow, range.clone(), i)?;
+        check_ranges(line, flow, range.clone(), i, &mut ranges)?;
         let discretionary = line.discretionary;
         if let Some(byte) = discretionary {
             if line.forced

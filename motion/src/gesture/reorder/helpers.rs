@@ -357,11 +357,11 @@ pub(super) fn resolve_gap<'a>(
     let mut others_len = 0usize;
     let mut cur_pos = None;
     let mut last_key = None;
-    for slot in target
+    let others = target
         .slots
         .iter()
-        .filter(|s| exclude_key != Some(s.key.as_str()))
-    {
+        .filter(|s| exclude_key != Some(s.key.as_str()));
+    for slot in others.clone() {
         if current_before == Some(slot.key.as_str()) && cur_pos.is_none() {
             cur_pos = Some(others_len);
         }
@@ -375,12 +375,7 @@ pub(super) fn resolve_gap<'a>(
         cur_pos = Some(others_len);
     }
 
-    for (i, slot) in target
-        .slots
-        .iter()
-        .filter(|s| exclude_key != Some(s.key.as_str()))
-        .enumerate()
-    {
+    for (i, slot) in others.enumerate() {
         if !slot.height.is_finite() || slot.height <= 0.0 {
             return None;
         }
@@ -604,10 +599,6 @@ pub(super) fn push_velocity_sample(
     y: f64,
 ) {
     let mut n = usize::from(*len);
-    if n >= samples.len() {
-        samples.copy_within(1..n, 0);
-        n -= 1;
-    }
     samples[n] = (t, x, y);
     n += 1;
     let mut drop = 0usize;

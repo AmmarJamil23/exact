@@ -2,7 +2,7 @@
 mod edges;
 mod phases;
 
-use crate::journal::{DedupStamp, Revision, TouchStamp, TxnJournal};
+use crate::journal::{clear_idle, DedupStamp, Revision, TouchStamp, TxnJournal};
 use crate::{CoreFault, SlotId};
 use alloc::vec::Vec;
 pub use phases::ViewQuery;
@@ -297,26 +297,7 @@ pub(crate) struct DemandTurn {
     changes: Vec<DemandChange>,
 }
 
-const TURN_SCRATCH_BYTES: usize = 2 * 1024;
-
-fn reuse_vec<T>(v: &mut Vec<T>) {
-    v.clear();
-    let keep = TURN_SCRATCH_BYTES / core::mem::size_of::<T>().max(1);
-    if v.capacity() > keep {
-        v.shrink_to(keep);
-    }
-}
-
 impl DemandTurn {
-    #[cfg(test)]
-    pub(crate) fn new(revision: Revision, stamp: DedupStamp) -> Self {
-        Self {
-            revision,
-            stamp,
-            ..Default::default()
-        }
-    }
-
     pub(crate) fn begin(&mut self, revision: Revision, stamp: DedupStamp) {
         self.phase = TurnPhase::ActionSnapshot;
         self.revision = revision;
@@ -326,18 +307,14 @@ impl DemandTurn {
     }
 
     pub(crate) fn clear(&mut self) {
-        self.phase = TurnPhase::ActionSnapshot;
-        self.revision = Revision(0);
-        self.traversal = 0;
-        self.stamp = DedupStamp(0);
-        reuse_vec(&mut self.overlay.0);
-        reuse_vec(&mut self.candidates);
-        reuse_vec(&mut self.scoped);
-        reuse_vec(&mut self.new_roots);
-        reuse_vec(&mut self.released);
-        reuse_vec(&mut self.sources);
-        reuse_vec(&mut self.frontier);
-        reuse_vec(&mut self.changes);
+        clear_idle(&mut self.overlay.0);
+        clear_idle(&mut self.candidates);
+        clear_idle(&mut self.scoped);
+        clear_idle(&mut self.new_roots);
+        clear_idle(&mut self.released);
+        clear_idle(&mut self.sources);
+        clear_idle(&mut self.frontier);
+        clear_idle(&mut self.changes);
     }
     fn index(&mut self, graph: &mut DemandGraph, id: CellId) -> Result<usize, CoreFault> {
         let cell = graph.cells.get_mut(id.0).ok_or(CoreFault::OutOfBounds)?;
@@ -487,7 +464,8 @@ mod tests {
     fn failed_pull_is_retryable_with_the_original_cause() {
         let mut s = crate::CoreSession::new(1);
         let id = s.derive(Expr::Read(CellId(300))).unwrap();
-        let mut turn = DemandTurn::new(Revision(1), DedupStamp(1));
+        let mut turn = DemandTurn::default();
+        turn.begin(Revision(1), DedupStamp(1));
         for _ in 0..2 {
             assert_eq!(
                 turn.pull(

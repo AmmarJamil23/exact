@@ -234,7 +234,11 @@ pub(crate) fn eligible(
         || !plan.route_guards.is_empty()
         || !plan.redirects.is_empty()
         || plan.slots.iter().any(|s| s.owner.is_some())
-        || plan.strings.iter().any(|s| s.contains(TX_BOOT_MARK))
+        || plan.strings.iter().any(|s| {
+            s.contains(TX_BOOT_MARK)
+                || s.contains(TX_VAL_MARK)
+                || s.contains(crate::tx_opt::TX_COLD_NAV_MARK)
+        })
         || !routes::stateful(plan)
         || !routes::input(plan)
         || regions::guarded_frames(plan)
@@ -269,8 +273,9 @@ fn worth_splitting(plan: &Plan) -> bool {
     let mut arm_mark = vec![0u32; plan.arms.len()];
     let mut node_mark = vec![0u32; plan.nodes.len()];
     let mut derive_mark = vec![0u32; plan.derives.len()];
-    let (mut guarded_nodes, mut total_w, mut max_w, mut max_c, mut gen) =
-        (Vec::new(), 0usize, 0usize, 0usize, 0u32);
+    let mut guarded_nodes = Vec::new();
+    let (mut total_w, mut max_w, mut max_c) = (0usize, 0usize, 0usize);
+    let mut gen = 0u32;
     let str_bytes = |code: exact_plan::Code| -> usize {
         code.len as usize
             + active::walk(plan, vec![code])
@@ -346,9 +351,11 @@ fn worth_splitting(plan: &Plan) -> bool {
         max_w = max_w.max(weight);
         max_c = max_c.max(code_bytes);
     }
+    // The loader and integrity hashes cost about 500 compressed bytes per cold document.
     (total_w - max_w) >= 80 || max_c >= 1200
 }
 
+/// Fold large literals and computed results that save space over their dependencies.
 pub(crate) fn constant_derives(
     plan: &Plan,
     runner: &DevStyleSnapshot,
@@ -420,7 +427,7 @@ fn push_js_value(v: &Value, out: &mut String) -> bool {
         exact_plan::str_value!() => {
             let s = v.text();
             if s.bytes()
-                .all(|b| (0x20..0x7f).contains(&b) && !matches!(b, b'"' | b'\\' | b'<'))
+                .all(|b| (0x20..0x7f).contains(&b) && !matches!(b, b'"' | b'\\' | b'<' | b'>'))
             {
                 out.push('"');
                 out.push_str(s);
@@ -583,6 +590,7 @@ pub(crate) fn split_tx(
             if !local.refusals.is_empty() {
                 return Err(format!("Route {name} template: {:?}", local.refusals));
             }
+            // Register validators absent from any cold document before allowing a commit.
             let mut reg_vals = Vec::new();
             for vid in crate::derive::route_validators(&selected_plan) {
                 if !common_bound.contains(&format!("d{vid}")) {
@@ -719,6 +727,7 @@ const loadNav=()=>navMod?Promise.resolve(navMod):(navLoad??=loadRegion(regionNav
             .entry((doc.route_name.as_str(), doc_has_keep))
             .or_insert_with(|| {
                 let (mut sibling_paths, mut integrity) = (BTreeMap::new(), BTreeMap::new());
+                // A kept subtree needs its own template on first departure for offline Back.
                 for (route_name, path) in &template_paths {
                     if doc_has_keep || route_name != &doc.route_name {
                         sibling_paths.insert(route_name.as_str(), path.as_str());
@@ -728,11 +737,11 @@ const loadNav=()=>navMod?Promise.resolve(navMod):(navLoad??=loadRegion(regionNav
                 if let Some(np) = &nav_path {
                     integrity.insert(format!("/{np}"), regions::sri_of(np));
                 }
-                let pj = crate::sanitize::escape_inline_script(
+                let paths = crate::sanitize::escape_inline_script(
                     &serde_json::to_string(&sibling_paths).unwrap(),
                 );
                 let map = (!integrity.is_empty()).then(|| regions::import_map_markup(&integrity));
-                (pj, integrity, map)
+                (paths, integrity, map)
             });
         let css_json = serde_json::to_string(&extract_inlined_classes(html)).unwrap();
         let route_lit = resource::quote(&doc.route_name);
@@ -799,6 +808,7 @@ const regionViews=new Map([[{route_lit},coldView]]),regionLoads=new Map();\
         }
         let final_html =
             if let Some((map_markup, map_digest)) = deferred_map.as_ref().or(base_map.as_ref()) {
+                // Keep the import map outside the children that the cold view adopts.
                 let insert_at = patched
                     .rfind("</head>")
                     .or_else(|| patched.rfind("<script>(()=>{"))
@@ -847,7 +857,7 @@ fn extract_tx_script(html: &str) -> Result<&str, String> {
     let start = html[..mark]
         .rfind("<script>(()=>{")
         .ok_or("Missing inline script opener before tx boot marker")?
-        + 14;
+        + "<script>(()=>{".len();
     let end = mark
         + html[mark..]
             .find("})();</script>")

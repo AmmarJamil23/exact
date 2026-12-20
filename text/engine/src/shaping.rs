@@ -47,18 +47,21 @@ pub fn runs_glyph_equal(a: &ShapedRun, b: &ShapedRun) -> bool {
             .all(|(x, y)| key(x) == key(y))
 }
 pub fn joining_run(run: &Run) -> bool {
-    use exact_text_tables::Script as S;
+    use exact_text_tables::Script::*;
     matches!(
         run.script,
-        S::Arabic | S::Syriac | S::Mongolian | S::Nko | S::Mandaic | S::PhagsPa
-    ) || matches!(
-        run.script,
-        S::Manichaean
-            | S::PsalterPahlavi
-            | S::Adlam
-            | S::HanifiRohingya
-            | S::Sogdian
-            | S::OldUyghur
+        Arabic
+            | Syriac
+            | Mongolian
+            | Nko
+            | Mandaic
+            | PhagsPa
+            | Manichaean
+            | PsalterPahlavi
+            | Adlam
+            | HanifiRohingya
+            | Sogdian
+            | OldUyghur
     )
 }
 /// A format character that has no glyph of its own on a line.
@@ -492,18 +495,32 @@ impl SafeBits {
                 w => Self::Inline(w),
             };
         }
-        let (mut words, mut count) = (vec![0u64; n.div_ceil(64)], 0usize);
-        for i in 0..n {
-            if !b[i] && !c[i] {
-                words[i >> 6] |= 1u64 << (i & 63);
-                count += 1;
+        // A long uniform run needs only the tag. Allocate words once we
+        // have seen both kinds of boundary or an incomplete safety map.
+        let safe = |i: usize| !b[i] && !c[i];
+        let first = safe(0);
+        let prefix = (1..n).find(|&i| safe(i) != first).unwrap_or(n);
+        if prefix == n {
+            if !first {
+                return Self::AllUnsafe;
+            }
+            if n == cluster_count {
+                return Self::AllSafe;
             }
         }
-        match count {
-            0 => Self::AllUnsafe,
-            c if c == cluster_count => Self::AllSafe,
-            _ => Self::Heap(words.into_boxed_slice()),
+        let mut words = vec![0u64; n.div_ceil(64)];
+        if first {
+            words[..prefix / 64].fill(u64::MAX);
+            if prefix % 64 != 0 {
+                words[prefix / 64] = (1 << (prefix % 64)) - 1;
+            }
         }
+        for i in prefix..n {
+            if safe(i) {
+                words[i / 64] |= 1 << (i % 64);
+            }
+        }
+        Self::Heap(words.into_boxed_slice())
     }
 
     #[inline]
@@ -576,17 +593,19 @@ impl CachedRun {
             v.push(run.bytes.end as u32);
             Some(v.into_boxed_slice())
         };
-        let cluster_count = clusters.as_ref().map_or(n, |c| c.len().saturating_sub(1));
-        let (utb, utc) = (
+        let cluster_count = match &clusters {
+            None => n,
+            Some(c) => c.len().saturating_sub(1),
+        };
+        let safe = SafeBits::from_run(
             shaped.unsafe_to_break.as_deref(),
             shaped.unsafe_to_concat.as_deref(),
+            cluster_count,
         );
-        let safe = SafeBits::from_run(utb, utc, cluster_count);
-        let (glyphs, font) = (shaped.glyphs, shaped.font);
         Self {
             run,
-            glyphs,
-            font,
+            glyphs: shaped.glyphs,
+            font: shaped.font,
             safe,
             clusters,
         }
@@ -596,18 +615,20 @@ impl CachedRun {
     }
     pub fn cluster_start(&self, byte: usize) -> usize {
         let key = byte as u32;
-        if let Some(c) = &self.clusters {
-            let i = c.partition_point(|&x| x <= key);
-            return i
+        match &self.clusters {
+            None => {
+                if byte >= self.run.bytes.end {
+                    return self.run.bytes.end;
+                }
+                let pos = self.glyphs.partition_point(|g| g.cluster <= key);
+                pos.checked_sub(1)
+                    .map_or(self.run.bytes.start, |i| self.glyphs[i].cluster as usize)
+            }
+            Some(clusters) => clusters
+                .partition_point(|&c| c <= key)
                 .checked_sub(1)
-                .map_or(self.run.bytes.start, |i| c[i] as usize);
+                .map_or(self.run.bytes.start, |i| clusters[i] as usize),
         }
-        if byte >= self.run.bytes.end {
-            return self.run.bytes.end;
-        }
-        let i = self.glyphs.partition_point(|g| g.cluster <= key);
-        i.checked_sub(1)
-            .map_or(self.run.bytes.start, |i| self.glyphs[i].cluster as usize)
     }
     pub fn safe_at(&self, byte: usize) -> bool {
         if byte == self.run.bytes.start || byte == self.run.bytes.end {

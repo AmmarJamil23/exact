@@ -5,7 +5,7 @@ use exact_gpu_painter::CompositeOp;
 
 pub(crate) fn composite_op(r: Record<'_>) -> Result<CompositeOp, CanvasError> {
     use CompositeOp::*;
-    const OPS: [CompositeOp; 26] = [
+    const OPS: [CompositeOp; exact_canvas::COMPOSITE.len()] = [
         SourceOver,
         SourceIn,
         SourceOut,

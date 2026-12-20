@@ -15,7 +15,7 @@
 use super::{err, renamed_locals};
 use crate::ast::{BinOp, Binding, Component, EnumMatchArm, Expr, Node, Stmt, TemplatePart};
 use crate::parser::SyntaxError;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Bounds expanded child-derive expressions to stay within parser-depth and
 /// linear-size budgets across downstream recursive passes.
@@ -185,14 +185,13 @@ fn visit(
     Ok(())
 }
 
-/// Fast check for `share_props`: true when `e` contains no binders that `freshen`
-/// would rename, stays within `MAX_DERIVE_DEPTH` / `MAX_DERIVE_NODES`, and reads no
-/// name in `names` more than once (so `place` would return `e.clone()` verbatim).
+/// Skip placement only when no binder needs freshening, no prop needs a
+/// shared value and the original expression fits both placement budgets.
 fn share_props_trivial(e: &Expr, names: &BTreeSet<String>) -> bool {
     fn walk<'a>(
         e: &'a Expr,
         names: &BTreeSet<String>,
-        seen: &mut Vec<&'a str>,
+        first_read: &mut impl FnMut(&'a str) -> bool,
         depth: usize,
         nodes: &mut usize,
     ) -> bool {
@@ -205,24 +204,51 @@ fn share_props_trivial(e: &Expr, names: &BTreeSet<String>) -> bool {
         }
         match e {
             Expr::Match { .. } | Expr::EnumMatch { .. } | Expr::Arrow { .. } => return false,
-            Expr::Ident(name, _) if names.contains(name.as_str()) => {
-                if seen.contains(&name.as_str()) {
-                    return false;
-                }
-                seen.push(name.as_str());
-            }
+            Expr::Ident(name, _) if names.contains(name.as_str()) => return first_read(name),
             _ => {}
         }
         for child in e.operands() {
-            if !walk(child, names, seen, depth + 1, nodes) {
+            if !walk(child, names, first_read, depth + 1, nodes) {
                 return false;
             }
         }
         true
     }
-    let mut seen = Vec::new();
-    let mut nodes = 0;
-    walk(e, names, &mut seen, 0, &mut nodes)
+    let mut seen = [None; 8];
+    let mut overflow = HashSet::new();
+    let mut first_read = |name| {
+        for slot in &mut seen {
+            match slot {
+                Some(previous) if *previous == name => return false,
+                Some(_) => {}
+                None => {
+                    *slot = Some(name);
+                    return true;
+                }
+            }
+        }
+        overflow.insert(name)
+    };
+    walk(e, names, &mut first_read, 0, &mut 0)
+}
+
+#[test]
+fn repeated_props_share_across_inline_storage_limits() {
+    let span = crate::Span::default();
+    for count in [8, 9, 32, 33] {
+        let names: BTreeSet<_> = (0..count).map(|i| format!("p{i:02}")).collect();
+        let last = names.last().unwrap();
+        let reads = names
+            .iter()
+            .chain([last])
+            .map(|name| Expr::Ident(name.clone(), span));
+        let list = Expr::List(reads.collect(), span);
+        let shared = share_props(&list, &names, "Row").unwrap();
+        assert!(
+            matches!(shared, Expr::Let { name, .. } if name == *last),
+            "{count} props"
+        );
+    }
 }
 
 /// What evaluating an expression does to each derive: how often its value

@@ -504,6 +504,17 @@ fn seeded_account_selection_ignoring_the_archive_is_refused() {
     );
 }
 
+fn account_entitlements(identifier: &str) -> exact_apple_stamp::plist::Entitlements {
+    exact_apple_stamp::plist::Entitlements::new(
+        &Default::default(),
+        identifier,
+        exact_apple_stamp::SdkTarget::Simulator,
+        true,
+        false,
+        true,
+    )
+}
+
 /// An account product's Simulator link puts the Keychain's entitlements, naming the app's own
 /// identifier, in the two sections the Simulator reads, from files beside the bundle.
 #[test]
@@ -516,7 +527,7 @@ fn an_account_products_simulator_link_carries_its_keychain_entitlements() {
     entitle(
         &mut args,
         &out.path().join("Hello.app"),
-        "org.example.notes",
+        &account_entitlements("org.example.notes"),
     )
     .unwrap();
     let xml = out.path().join("Keychain.entitlements");
@@ -567,7 +578,12 @@ fn an_identifier_that_is_not_a_bundle_identifier_is_refused_before_the_entitleme
         "",
     ] {
         let mut args = Vec::new();
-        let why = entitle(&mut args, &out.path().join("Hello.app"), identifier).unwrap_err();
+        let why = entitle(
+            &mut args,
+            &out.path().join("Hello.app"),
+            &account_entitlements(identifier),
+        )
+        .unwrap_err();
         assert!(why.to_string().contains("is not letters, digits"), "{why}");
         assert!(args.is_empty(), "{identifier:?}");
         assert!(

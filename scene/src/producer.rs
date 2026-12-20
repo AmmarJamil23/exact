@@ -460,34 +460,39 @@ fn same_order_field_edits<'a>(
         max_id = max_id.max(id);
         upserts.push(after);
     }
-    let count = upserts.len();
-    if count == 0 {
-        return Some((upserts, Vec::new()));
-    }
-    let span = (max_id - min_id) as usize;
-    if span < 64 * 64 {
-        let mut bits = [0u64; 64];
-        for item in &upserts {
-            let off = (item.node.node - min_id) as usize;
-            let bit = 1u64 << (off & 63);
-            if bits[off >> 6] & bit != 0 {
-                return None;
-            }
-            bits[off >> 6] |= bit;
+    // Check the edited ids against one another and against untouched siblings.
+    // For sparse ids prefer the general diff over a bitmap of the whole span.
+    let words = (max_id - min_id) as usize / 64 + 1;
+    let mut stack = [0u64; 64];
+    let mut heap;
+    let bits = if words <= stack.len() {
+        &mut stack[..words]
+    } else if words <= upserts.len() {
+        heap = vec![0; words];
+        &mut heap[..]
+    } else {
+        return None;
+    };
+    for item in &upserts {
+        let off = (item.node.node - min_id) as usize;
+        let bit = 1u64 << (off % 64);
+        let word = &mut bits[off / 64];
+        if *word & bit != 0 {
+            return None;
         }
-        let mut seen = 0usize;
-        for item in new {
-            let id = item.node.node;
-            if id >= min_id && id <= max_id {
-                let off = (id - min_id) as usize;
-                if bits[off >> 6] & (1u64 << (off & 63)) != 0 {
-                    seen += 1;
-                }
+        *word |= bit;
+    }
+    let mut seen = 0;
+    for item in new {
+        let id = item.node.node;
+        if (min_id..=max_id).contains(&id) {
+            let off = (id - min_id) as usize;
+            if bits[off / 64] & (1u64 << (off % 64)) != 0 {
+                seen += 1;
             }
         }
-        return (seen == count).then_some((upserts, Vec::new()));
     }
-    None
+    (seen == upserts.len()).then_some((upserts, Vec::new()))
 }
 
 /// Avoid both indexes for field edits and a single insertion or deletion in

@@ -278,10 +278,19 @@ mod files {
         Ok(names)
     }
 
-    type Identity = ((u64, u64), (i64, i64), u64);
+    #[derive(PartialEq)]
+    struct Identity {
+        file: (u64, u64),
+        changed: (i64, i64),
+        size: u64,
+    }
 
     fn identity(m: &fs::Metadata) -> Identity {
-        ((m.dev(), m.ino()), (m.ctime(), m.ctime_nsec()), m.len())
+        Identity {
+            file: (m.dev(), m.ino()),
+            changed: (m.ctime(), m.ctime_nsec()),
+            size: m.len(),
+        }
     }
 
     pub(super) struct Tree {
@@ -368,7 +377,7 @@ mod files {
                 if let Some((row, _)) = self
                     .rows
                     .iter()
-                    .find(|(_, tree)| tree.id.0 == (m.dev(), m.ino()))
+                    .find(|(_, tree)| tree.id.file == (m.dev(), m.ino()))
                 {
                     return Err(format!(
                         "choose a build output outside {FIELD} source {:?}",

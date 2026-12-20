@@ -1,11 +1,8 @@
 //! The occurrences that read each cell. The index is persistent: a turn stages the readers
 //! it leaves beside those that stand, copying only the paths it writes, and installing them
 //! is a move, which allocates nothing.
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    rc::Rc,
-    vec::Vec,
-};
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::{rc::Rc, vec::Vec};
 use exact_core::Ordered;
 
 #[derive(Clone, Default)]
@@ -93,12 +90,10 @@ impl Edits {
                     ids.remove(&*id);
                 }
             }
-            if ids.is_empty() {
-                if existed {
-                    readers.0.remove(&cell);
-                }
-            } else {
+            if !ids.is_empty() {
                 readers.0.insert(cell, ids);
+            } else if existed {
+                readers.0.remove(&cell);
             }
         }
     }

@@ -348,7 +348,8 @@ pub(crate) struct TxRouteFacts {
 
 #[derive(Default)]
 pub(crate) struct TxRouteCache {
-    by_arms: Vec<((bool, Option<BTreeMap<u32, usize>>), TxRouteFacts)>,
+    by_arms: [HashMap<BTreeMap<u32, usize>, TxRouteFacts>; 2],
+    without_arms: [Option<TxRouteFacts>; 2],
 }
 
 impl TxRouteCache {
@@ -361,16 +362,16 @@ impl TxRouteCache {
     where
         F: FnOnce() -> TxRouteFacts,
     {
-        if let Some((_, hit)) = self
-            .by_arms
-            .iter()
-            .find(|((s, a), _)| *s == tx_split && a.as_ref() == arms)
-        {
+        let index = usize::from(tx_split);
+        let Some(arms) = arms else {
+            return self.without_arms[index].get_or_insert_with(compute).clone();
+        };
+        let entries = &mut self.by_arms[index];
+        if let Some(hit) = entries.get(arms) {
             return hit.clone();
         }
         let facts = compute();
-        self.by_arms
-            .push(((tx_split, arms.cloned()), facts.clone()));
+        entries.insert(arms.clone(), facts.clone());
         facts
     }
 }

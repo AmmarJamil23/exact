@@ -795,6 +795,23 @@ mod entry {
           text item height=32 testId=item
 "#;
     #[test]
+    fn seeded_input_error_names_the_field_and_assignment_order() {
+        let source = SOURCE
+            .replace("  action update", "  state row = 1\n  action update")
+            .replace("query = value", "row = 0\n    query = value");
+        let plan = contract::compile(&source).unwrap();
+        let error = Display::with_calls(plan, App, (360, 200), 96, || {})
+            .err()
+            .expect("accepted a reset before the input assignment");
+        assert!(
+            error.contains("query") && error.contains("first"),
+            "{error}"
+        );
+        let corrected = source.replace("row = 0\n    query = value", "query = value\n    row = 0");
+        let plan = contract::compile(&corrected).unwrap();
+        Display::with_calls(plan, App, (360, 200), 96, || {}).unwrap();
+    }
+    #[test]
     fn seeded_persistent_input_rejects_other_writers_and_unstable_mounts() {
         let input = SOURCE.lines().find(|s| s.contains("input value")).unwrap();
         for invalid in [

@@ -1,8 +1,7 @@
 //! A hostless projection of the scene (LLP 1172.023.000).
 #![forbid(unsafe_code)]
 use exact_scene::{
-    flag, Authored, BorderPattern, ClipRect, Font, Heading, Kind, Label, Paint, PaintOrder, Role,
-    Snapshot, Text, TextColour,
+    BorderPattern, Font, Heading, Kind, Paint, PaintOrder, Role, Snapshot, Text, TextColour,
 };
 use std::fmt::Write;
 
@@ -66,181 +65,6 @@ pub struct Read {
     pub owned: Vec<(u32, u32)>,
 }
 
-#[derive(Clone, Copy)]
-enum ClipState {
-    None,
-    One(Frame),
-    Deep,
-}
-
-#[derive(Clone, Copy)]
-struct Walk {
-    ox: f32,
-    oy: f32,
-    exact: bool,
-    covered: bool,
-    owner: Option<u32>,
-    clip: ClipState,
-    in_text: bool,
-}
-
-impl Walk {
-    const ROOT: Self = Self {
-        ox: 0.0,
-        oy: 0.0,
-        exact: true,
-        covered: false,
-        owner: None,
-        clip: ClipState::None,
-        in_text: false,
-    };
-}
-
-const AUTHORED: u16 = 1 << 0;
-const LABEL: u16 = 1 << 1;
-const HEADING: u16 = 1 << 2;
-const TEXT: u16 = 1 << 3;
-const PAINT: u16 = 1 << 4;
-const BORDER: u16 = 1 << 5;
-const FONT: u16 = 1 << 6;
-const COLOUR: u16 = 1 << 7;
-const CLIP: u16 = 1 << 8;
-const PAINT_ORDER: u16 = 1 << 9;
-const INERT: u16 = 1 << 10;
-
-struct Ctx<'a> {
-    s: &'a Snapshot,
-    has: u16,
-    cover_roots: Vec<u32>,
-}
-
-impl<'a> Ctx<'a> {
-    fn new(s: &'a Snapshot) -> Self {
-        let on = [
-            !s.rows::<Authored>().is_empty(),
-            !s.rows::<Label>().is_empty(),
-            !s.rows::<Heading>().is_empty(),
-            !s.rows::<Text>().is_empty(),
-            !s.rows::<Paint>().is_empty(),
-            !s.rows::<BorderPattern>().is_empty(),
-            !s.rows::<Font>().is_empty(),
-            !s.rows::<TextColour>().is_empty(),
-            !s.rows::<ClipRect>().is_empty(),
-            !s.rows::<PaintOrder>().is_empty(),
-            s.has_authored_inert(),
-        ];
-        let has = on
-            .into_iter()
-            .enumerate()
-            .fold(0u16, |m, (i, b)| m | ((b as u16) << i));
-        Self {
-            s,
-            has,
-            cover_roots: s.cover_roots().collect(),
-        }
-    }
-
-    #[inline]
-    fn has(&self, flag: u16) -> bool {
-        self.has & flag != 0
-    }
-
-    #[inline]
-    fn row<T: exact_scene::Side + Copy>(&self, flag: u16, node: u32) -> Option<T> {
-        self.has(flag)
-            .then(|| self.s.row::<T>(node).map(|(r, _)| *r))
-            .flatten()
-    }
-
-    #[inline]
-    fn frame(&self, node: u32, n: &exact_scene::Node, st: Walk) -> Option<(Frame, bool)> {
-        let int = |v: f32| v.fract() == 0.0 && v.abs() < 16_777_216.0;
-        if st.exact
-            && ((st.ox == 0.0 && st.oy == 0.0)
-                || (n.x == 0.0 && n.y == 0.0)
-                || (int(st.ox) && int(st.oy) && int(n.x) && int(n.y)))
-        {
-            let (fx, fy) = (st.ox + n.x, st.oy + n.y);
-            Some(((fx, fy, n.width, n.height), int(fx) && int(fy)))
-        } else {
-            Some((self.s.window_frame(node)?, false))
-        }
-    }
-
-    #[inline]
-    fn next_clip(&self, node: u32, f: Frame, st: ClipState) -> ClipState {
-        match self.row::<ClipRect>(CLIP, node) {
-            Some(r) => match st {
-                ClipState::None => ClipState::One((f.0 + r.x, f.1 + r.y, r.width, r.height)),
-                ClipState::One(_) | ClipState::Deep => ClipState::Deep,
-            },
-            None => st,
-        }
-    }
-
-    #[inline]
-    fn content_name(&self, node: u32, role: Role, kids: bool, own: Option<&str>) -> Option<String> {
-        if self.has(LABEL) {
-            if let Some((_, label)) = self.s.row::<Label>(node) {
-                return Some(label.clone());
-            }
-        }
-        if !role.from_content() {
-            return Some(String::new());
-        }
-        if !kids && !self.has(AUTHORED) {
-            return Some(own.map_or_else(String::new, str::to_owned));
-        }
-        self.s.content_name(node)
-    }
-
-    fn drawing(
-        &self,
-        node: u32,
-        rectangle: Frame,
-        kind: Kind,
-        flags: u32,
-        text: Option<String>,
-        heading: Option<Heading>,
-        clip: ClipState,
-    ) -> Drawing {
-        let clip = match clip {
-            ClipState::None => Clip::Unclipped,
-            ClipState::One(r) => Clip::Rectangle(r),
-            ClipState::Deep => self
-                .s
-                .scroll_clip(node)
-                .map_or(Clip::Unclipped, Clip::Rectangle),
-        };
-        Drawing {
-            node,
-            rectangle,
-            paint: self.row::<Paint>(PAINT, node),
-            patterns: self
-                .row::<BorderPattern>(BORDER, node)
-                .map_or(0, |r| r.styles),
-            text,
-            font: self
-                .row::<Font>(FONT, node)
-                .or_else(|| heading.map(|h| Font::new(node, h.size))),
-            heading,
-            colour: self.row::<TextColour>(COLOUR, node),
-            drawn_by_role: kind.drawn_by_role().then_some(RoleDrawing {
-                role: kind.role(),
-                flags,
-            }),
-            clip,
-        }
-    }
-}
-
-#[derive(Default)]
-struct Face {
-    text: String,
-    has_any: bool,
-    ambiguous: bool,
-}
-
 #[derive(Default)]
 struct Accum {
     display: Vec<Drawing>,
@@ -249,119 +73,98 @@ struct Accum {
     empty_text: Option<u32>,
 }
 
+impl Accum {
+    fn draw(
+        &mut self,
+        s: &Snapshot,
+        item: &exact_scene::Item,
+        kind: Kind,
+        rectangle: Frame,
+        heading: Option<Heading>,
+        text: Option<String>,
+    ) {
+        let node = item.node.node;
+        if !kind.drawn_by_role()
+            && text.as_ref().is_some_and(|t| !t.is_empty())
+            && (rectangle.2 <= 0. || rectangle.3 <= 0.)
+        {
+            self.empty_text.get_or_insert(node);
+        }
+        self.display.push(Drawing {
+            node,
+            rectangle,
+            paint: s.row::<Paint>(node).map(|(r, _)| *r),
+            patterns: s.row::<BorderPattern>(node).map_or(0, |(r, _)| r.styles),
+            text,
+            font: s
+                .row::<Font>(node)
+                .map(|(r, _)| *r)
+                .or_else(|| heading.map(|h| Font::new(node, h.size))),
+            heading,
+            colour: s.row::<TextColour>(node).map(|(r, _)| *r),
+            drawn_by_role: kind.drawn_by_role().then_some(RoleDrawing {
+                role: kind.role(),
+                flags: item.node.flags,
+            }),
+            clip: s.scroll_clip(node).map_or(Clip::Unclipped, Clip::Rectangle),
+        });
+    }
+}
+
+// Even an empty text row separates the runs on a control's face.
+fn append_text(s: &Snapshot, node: u32, face: &mut Option<String>) {
+    if let Some((_, text)) = s.row::<Text>(node) {
+        if let Some(out) = face {
+            out.push(' ');
+            out.push_str(text);
+        } else {
+            *face = Some(text.clone());
+        }
+    }
+}
+
 fn walk_node(
-    ctx: &Ctx<'_>,
+    s: &Snapshot,
     node: u32,
-    st: Walk,
-    mut sink: Option<&mut Face>,
     mut out: Option<&mut Accum>,
+    mut owner: Option<usize>,
 ) -> Result<Accessible, String> {
     let missing =
         || format!("node {node} lacks its role, name or frame; publish the missing scene fact");
-    let item = ctx.s.item(node).ok_or_else(missing)?;
-    let kind = Kind::of(item.node.kind);
-    let role = ctx
-        .row::<Authored>(AUTHORED, node)
-        .and_then(|a| Role::of(a.role))
-        .or_else(|| kind.map(Kind::role))
-        .ok_or_else(missing)?;
-    let covered = st.covered || (!ctx.cover_roots.is_empty() && ctx.cover_roots.contains(&node));
-    let inert = covered || (ctx.has(INERT) && ctx.s.inert(node));
-    let (frame, next_exact) = ctx.frame(node, &item.node, st).ok_or_else(missing)?;
-    let heading = ctx.row::<Heading>(HEADING, node);
-    let is_text = item.node.kind == Kind::Text as u32;
-    let own =
-        if ctx.has(TEXT) && (out.is_some() || (item.children.is_empty() && role.from_content())) {
-            ctx.s.row::<Text>(node).map(|(_, t)| t.as_str())
-        } else {
-            None
-        };
-
-    let by_role = kind.is_some_and(Kind::drawn_by_role);
-    let mut local_face: Option<Face> = None;
-    let mut display_idx: Option<usize> = None;
-
-    if let (Some(f), Some(t)) = (sink.as_deref_mut(), own) {
-        if t.is_empty() || (st.in_text && is_text) {
-            f.ambiguous = true;
-        }
-        if f.has_any {
-            f.text.push(' ');
-        }
-        f.text.push_str(t);
-        f.has_any = true;
-    }
+    let item = s.item(node).ok_or_else(missing)?;
+    let role = s.role(node).ok_or_else(missing)?;
+    let name = s.content_name(node).ok_or_else(missing)?;
+    let frame = s.window_frame(node).ok_or_else(missing)?;
+    let heading = s.row::<Heading>(node).map(|(r, _)| *r);
+    let mut control = None;
     if let Some(acc) = out.as_deref_mut() {
-        if covered {
+        let kind = Kind::of(item.node.kind).ok_or_else(missing)?;
+        if let Some(index) = owner {
+            append_text(s, node, &mut acc.display[index].text);
+        }
+        if s.navigation_covered(node) {
             acc.covered.push(node);
-        } else if let Some(control) = st.owner {
-            acc.owned.push((node, control));
-        } else if let Some(k) = kind {
-            let text = if by_role {
-                let mut f = Face::default();
-                if let Some(t) = own {
-                    f.ambiguous |= t.is_empty();
-                    f.text.push_str(t);
-                    f.has_any = true;
-                }
-                local_face = Some(f);
-                display_idx = Some(acc.display.len());
-                None
-            } else {
-                let t = own.map(str::to_owned);
-                if t.as_ref().is_some_and(|s| !s.is_empty()) && (frame.2 <= 0. || frame.3 <= 0.) {
-                    acc.empty_text.get_or_insert(node);
-                }
-                t
-            };
-            acc.display
-                .push(ctx.drawing(node, frame, k, item.node.flags, text, heading, st.clip));
+        } else if let Some(index) = owner {
+            acc.owned.push((node, acc.display[index].node));
+        } else {
+            if kind.drawn_by_role() {
+                control = Some(acc.display.len());
+                owner = control;
+            }
+            let text = s.row::<Text>(node).map(|(_, t)| t.clone());
+            acc.draw(s, item, kind, frame, heading, text);
         }
     }
-
-    let child_st = Walk {
-        ox: frame.0,
-        oy: frame.1,
-        exact: next_exact,
-        covered,
-        owner: st.owner.or_else(|| by_role.then_some(node)),
-        clip: ctx.next_clip(node, frame, st.clip),
-        in_text: is_text,
-    };
-    let children = if item.children.is_empty() {
-        Vec::new()
-    } else {
-        let mut kids = Vec::with_capacity(item.children.len());
-        for &c in &item.children {
-            let sub_sink = local_face.as_mut().or(sink.as_deref_mut());
-            kids.push(walk_node(ctx, c, child_st, sub_sink, out.as_deref_mut())?);
+    let mut children = Vec::with_capacity(item.children.len());
+    for &child in &item.children {
+        children.push(walk_node(s, child, out.as_deref_mut(), owner)?);
+    }
+    if let (Some(index), Some(acc)) = (control, out) {
+        let face = &mut acc.display[index].text;
+        if face.as_deref() == Some("") {
+            *face = None;
         }
-        kids
-    };
-
-    let name = if let Some(f) = local_face {
-        let name = if !ctx.has(LABEL | AUTHORED) && role.from_content() && !f.ambiguous {
-            f.text.clone()
-        } else {
-            ctx.content_name(node, role, !item.children.is_empty(), own)
-                .ok_or_else(missing)?
-        };
-        if let (Some(idx), Some(acc)) = (display_idx, out) {
-            if !f.text.is_empty() {
-                acc.display[idx].text = Some(f.text);
-            }
-        }
-        name
-    } else {
-        ctx.content_name(node, role, !item.children.is_empty(), own)
-            .ok_or_else(missing)?
-    };
-    #[cfg(exact_native)]
-    let takes_input = ctx.s.takes_input(node);
-    #[cfg(not(exact_native))]
-    let takes_input = !inert
-        && item.node.flags & (flag::PRESSABLE | flag::EDITABLE) != 0
-        && item.node.flags & flag::DISABLED == 0;
+    }
     Ok(Accessible {
         node,
         role,
@@ -369,136 +172,106 @@ fn walk_node(
         platform_name: role == Role::Button && name.is_empty(),
         name,
         frame,
-        takes_input,
-        reachable: !inert,
+        takes_input: s.takes_input(node),
+        reachable: !s.inert(node),
         children,
     })
 }
 
-fn walk_roots(ctx: &Ctx<'_>, mut acc: Option<&mut Accum>) -> Result<Vec<Accessible>, String> {
-    let mut out = Vec::with_capacity(ctx.s.roots().len());
-    for &n in ctx.s.roots() {
-        if ctx.s.item(n).is_some() && ctx.s.parent(n).is_none() {
-            out.push(walk_node(ctx, n, Walk::ROOT, None, acc.as_deref_mut())?);
-        }
+fn walk_roots(s: &Snapshot, mut acc: Option<&mut Accum>) -> Result<Vec<Accessible>, String> {
+    if s.header.revision == 0 {
+        return Err("no scene revision applied; apply a whole snapshot before reading it".into());
+    }
+    let mut out = Vec::with_capacity(s.roots().len());
+    for &node in s.roots() {
+        out.push(walk_node(s, node, acc.as_deref_mut(), None)?);
     }
     Ok(out)
 }
 
 /// Accessibility remains readable when drawing needs a fact not yet published.
 pub fn read_accessibility(s: &Snapshot) -> Result<Vec<Accessible>, String> {
-    if s.header.revision == 0 {
-        return Err("no scene revision applied; apply a whole snapshot before reading it".into());
-    }
-    walk_roots(&Ctx::new(s), None)
+    walk_roots(s, None)
 }
 
-fn face_text(s: &Snapshot, node: u32, out: &mut String) {
-    if let Some((_, t)) = s.row::<Text>(node) {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(t);
-    }
-    for &c in &s.item(node).unwrap().children {
-        face_text(s, c, out);
+fn face_text(s: &Snapshot, node: u32, out: &mut Option<String>) {
+    append_text(s, node, out);
+    for &child in &s.item(node).unwrap().children {
+        face_text(s, child, out);
     }
 }
 
-fn read_paint_ordered(ctx: &Ctx<'_>, out: &mut Accum) -> Result<(), String> {
-    let mut owners = std::collections::HashMap::<u32, u32>::new();
-    for node in ctx.s.paint_order() {
-        let item = ctx.s.item(node).ok_or("missing node; publish the node")?;
+fn read_paint_ordered(s: &Snapshot, out: &mut Accum) -> Result<(), String> {
+    let mut owners = std::collections::HashMap::new();
+    for node in s.paint_order() {
+        let item = s.item(node).ok_or("missing node; publish the node")?;
         let kind = Kind::of(item.node.kind).ok_or("missing kind; publish its scene kind")?;
-        if ctx.s.navigation_covered(node) {
+        if s.navigation_covered(node) {
             out.covered.push(node);
             continue;
         }
-        let owner = ctx.s.parent(node).and_then(|p| owners.get(&p).copied());
-        if let Some(c) = owner.or_else(|| kind.drawn_by_role().then_some(node)) {
-            owners.insert(node, c);
+        let owner = s.parent(node).and_then(|p| owners.get(&p).copied());
+        if !item.children.is_empty() {
+            if let Some(control) = owner.or_else(|| kind.drawn_by_role().then_some(node)) {
+                owners.insert(node, control);
+            }
         }
         if let Some(control) = owner {
             out.owned.push((node, control));
             continue;
         }
-        let frame = ctx
-            .s
+        let frame = s
             .window_frame(node)
             .ok_or("missing frame; publish the node")?;
-        let by_role = kind.drawn_by_role();
-        let text = if by_role {
-            let mut b = String::new();
-            face_text(ctx.s, node, &mut b);
-            (!b.is_empty()).then_some(b)
+        let text = if kind.drawn_by_role() {
+            let mut face = None;
+            face_text(s, node, &mut face);
+            face.filter(|text| !text.is_empty())
         } else {
-            ctx.has(TEXT)
-                .then(|| ctx.s.row::<Text>(node).map(|(_, t)| t.clone()))
-                .flatten()
+            s.row::<Text>(node).map(|(_, t)| t.clone())
         };
-        if !by_role
-            && text.as_ref().is_some_and(|t| !t.is_empty())
-            && (frame.2 <= 0. || frame.3 <= 0.)
-        {
-            return Err(format!(
-                "text node {node} has an empty frame; publish text placement before drawing it"
-            ));
-        }
-        let clip = ctx
-            .s
-            .scroll_clip(node)
-            .map_or(ClipState::None, ClipState::One);
-        let heading = ctx.row::<Heading>(HEADING, node);
-        out.display
-            .push(ctx.drawing(node, frame, kind, item.node.flags, text, heading, clip));
+        let heading = s.row::<Heading>(node).map(|(r, _)| *r);
+        out.draw(s, item, kind, frame, heading, text);
     }
     Ok(())
 }
 
-fn count_display(ctx: &Ctx<'_>, node: u32) -> usize {
-    let Some(item) = (!ctx.cover_roots.contains(&node))
-        .then(|| ctx.s.item(node))
-        .flatten()
-    else {
+fn count_display(s: &Snapshot, node: u32) -> usize {
+    if s.navigation_covered(node) {
+        return 0;
+    }
+    let Some(item) = s.item(node) else {
         return 0;
     };
-    let kind = Kind::of(item.node.kind);
-    let kids = if kind.is_some_and(Kind::drawn_by_role) {
-        0
-    } else {
-        item.children.iter().map(|&c| count_display(ctx, c)).sum()
-    };
-    usize::from(kind.is_some()) + kids
+    if Kind::of(item.node.kind).is_some_and(Kind::drawn_by_role) {
+        return 1;
+    }
+    1 + item
+        .children
+        .iter()
+        .map(|&c| count_display(s, c))
+        .sum::<usize>()
 }
 
 /// Read the applied records at scroll offset zero; live offsets await observations.
 pub fn read(s: &Snapshot) -> Result<Read, String> {
     s.require_literal_colours("painted")?;
-    if s.header.revision == 0 {
-        return Err("no scene revision applied; apply a whole snapshot before reading it".into());
-    }
-    let ctx = Ctx::new(s);
     let mut acc = Accum::default();
-    acc.display.reserve_exact(
-        s.roots()
-            .iter()
-            .filter(|&&n| s.parent(n).is_none())
-            .map(|&n| count_display(&ctx, n))
-            .sum(),
-    );
-    let accessibility = if !ctx.has(PAINT_ORDER) {
-        let out = walk_roots(&ctx, Some(&mut acc))?;
-        if let Some(node) = acc.empty_text {
-            return Err(format!(
-                "text node {node} has an empty frame; publish text placement before drawing it"
-            ));
-        }
-        out
+    acc.display
+        .reserve_exact(s.roots().iter().map(|&n| count_display(s, n)).sum());
+    // Without stacking ranks, drawing and accessibility share one structural walk.
+    let accessibility = if s.rows::<PaintOrder>().is_empty() {
+        walk_roots(s, Some(&mut acc))?
     } else {
-        let out = walk_roots(&ctx, None)?;
-        read_paint_ordered(&ctx, &mut acc)?;
+        let out = read_accessibility(s)?;
+        read_paint_ordered(s, &mut acc)?;
         out
     };
+    if let Some(node) = acc.empty_text {
+        return Err(format!(
+            "text node {node} has an empty frame; publish text placement before drawing it"
+        ));
+    }
     Ok(Read {
         revision: s.header.revision,
         accessibility,

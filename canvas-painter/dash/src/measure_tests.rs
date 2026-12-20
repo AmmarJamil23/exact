@@ -280,15 +280,11 @@ fn seeded_a_dash_within_rounding_of_a_corner_takes_no_join() {
     let corner = 31.000_002;
     let path = Measured::polyline(&[[0., 8.], [corner, 8.], [34., -2.]], false);
     let between = |path: &Measured, t: Transform| {
-        let mut run = match path
+        let mut run = path
             .walk([0.; 2])
             .segment(31., 31.25, t, &mut Meter::unlimited())
             .unwrap()
-        {
-            Segment::Empty => vec![],
-            Segment::Dot(p) => vec![p],
-            Segment::Run(points) => points,
-        };
+            .into_vec();
         tidy_with(&mut run, teeny_of(t));
         run
     };
@@ -306,4 +302,22 @@ fn seeded_a_dash_within_rounding_of_a_corner_takes_no_join() {
     let quarter = Transform([0.25, 0., 0., 0.25, 0., 0.]);
     let dropped = between(&long, quarter);
     assert_eq!(dropped.len(), 2, "{dropped:?}");
+}
+
+#[test]
+fn direct_cuts_match_the_painters_points_and_allowance() {
+    for points in CURVES {
+        for scale in [0.5, 1., 4.] {
+            let t = Transform::scale(scale, scale);
+            let mut left = Allowance::unlimited();
+            let expected = cubic(points).user_contours_within(t, &mut left).unwrap();
+            let mut actual = vec![points[0]];
+            let mut budget = Allowance::unlimited();
+            budget.take(1).unwrap();
+            flatten_cubic(&mut actual, t, points, 0, &mut budget).unwrap();
+            assert_eq!(actual.len(), expected[0].points.len());
+            assert_eq!(actual, expected[0].points);
+            assert_eq!(budget, left);
+        }
+    }
 }

@@ -1,8 +1,5 @@
 //! Project the scene's sibling ranks from the same stacking rules the current engine uses.
 use alloc::collections::BTreeMap;
-use alloc::string::String;
-use alloc::vec;
-use alloc::vec::Vec;
 use exact_core::scene_delta::{StringProperty, TextNode};
 use exact_core::style_ir::Display;
 use exact_core_plan::{
@@ -56,7 +53,7 @@ pub(super) fn can_change(plan: &exact_plan::Plan, site: Site) -> bool {
 }
 
 #[derive(Default)]
-pub(super) struct Stacking(Vec<(u32, Own, Potentials)>);
+pub(super) struct Stacking(Vec<(Own, Potentials)>);
 
 /// The row's contribution to its parent's stacking and whether its children are items.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -154,73 +151,45 @@ impl Stacking {
         Self(Vec::with_capacity(cap))
     }
 
-    pub fn visit(&mut self, node: u32, inputs: Inputs) {
-        self.0.push((node, inputs.0, Potentials::default()));
+    pub fn visit(&mut self, inputs: Inputs) {
+        self.0.push((inputs.0, Potentials::default()));
     }
 
     pub fn publish(mut self, tables: &mut Tables, core: &Reader<'_>) {
         let rows = PaintOrder::of_mut(&mut tables.sides);
         rows.clear();
-        if self.0.is_empty() {
-            return;
-        }
-        let (min, max) = self
-            .0
-            .iter()
-            .fold((u32::MAX, 0), |(lo, hi), &(n, ..)| (lo.min(n), hi.max(n)));
-        let span = max.saturating_sub(min) as usize + 1;
-        let dense = span <= self.0.len().saturating_mul(4).saturating_add(64);
-        let mut index = vec![u32::MAX; if dense { span } else { 0 }];
-        let mut sparse = Vec::new();
-        if dense {
-            for (i, &(n, ..)) in self.0.iter().enumerate() {
-                index[(n - min) as usize] = i as u32;
-            }
-        } else {
-            sparse.extend(self.0.iter().enumerate().map(|(i, &(n, ..))| (n, i as u32)));
-            sparse.sort_unstable_by_key(|&(n, _)| n);
-        }
-        let at = |n: u32| -> usize {
-            if dense {
-                index[(n - min) as usize] as usize
-            } else {
-                sparse[sparse.binary_search_by_key(&n, |&(k, _)| k).unwrap()].1 as usize
-            }
-        };
-        let mut children = Vec::new();
-        // Preorder guarantees that a child's potentials have been decided in reverse order.
-        for (idx, item) in tables.items.iter().enumerate().rev() {
+        debug_assert_eq!(self.0.len(), tables.items.len());
+        // In reverse preorder, each finished subtree leaves one record at the
+        // front of the processed suffix. The next parent's children are contiguous
+        // in sibling order, even when their host numbers are sparse or reused.
+        let mut first = self.0.len();
+        for (index, item) in tables.items.iter().enumerate().rev() {
             if item.children.is_empty() {
+                first -= 1;
+                self.0[first] = self.0[index];
                 continue;
             }
-            children.clear();
-            children.extend(item.children.iter().map(|&c| {
-                let (_, own, pot) = self.0[at(c)];
-                (own, pot)
-            }));
+            let end = first + item.children.len();
+            let children = &self.0[first..end];
             let mut pot = Potentials::default();
             for ((&node, &(own, potentials)), isolated) in
-                item.children.iter().zip(&children).zip(decide(&children))
+                item.children.iter().zip(children).zip(decide(children))
             {
                 let rank = rank(&own, isolated);
                 if rank != 0 || isolated || own.policy {
                     let row = PaintOrder::new(node, rank, isolated.into(), own.policy.into());
                     rows.insert(row.key(), (row, String::new()));
                 }
-                let e = contribution(&Child {
+                let exports = contribution(&Child {
                     own,
                     isolated,
                     potentials,
                 });
-                pot.z |= e.z;
-                pot.level0 |= e.level0;
+                pot.z |= exports.z;
+                pot.level0 |= exports.level0;
             }
-            let p = if self.0.get(idx).is_some_and(|e| e.0 == item.node.node) {
-                idx
-            } else {
-                at(item.node.node)
-            };
-            self.0[p].2 = pot;
+            first = end - 1;
+            self.0[first] = (self.0[index].0, pot);
             core.table_work()
                 .count(|c| c.entries_compared += 2 * item.children.len() as u64);
         }

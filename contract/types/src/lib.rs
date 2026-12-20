@@ -522,14 +522,7 @@ impl Types {
     pub fn component_scope(&self, c: &Component, ct: &ComponentTypes) -> Scope {
         #[cfg(test)]
         component::SCOPE_BUILDS.with(|count| count.set(count.get() + 1));
-        let mut names = Vec::with_capacity(
-            c.props.len()
-                + c.injects.len()
-                + c.states.len()
-                + c.derives.len()
-                + c.actions.len()
-                + 2,
-        );
+        let mut names = Vec::with_capacity(component::declaration_count(c));
         for (i, p) in c.props.iter().enumerate() {
             names.push((p.name.clone(), Ref::Prop(i as u32), ct.props[i].clone()));
         }
@@ -683,9 +676,7 @@ pub(crate) fn fits(
 /// options and lists are where an inferred type grows.
 pub fn infer(e: &Expr, scope: &Scope, shapes: &Shapes) -> Result<Ty, TypeError> {
     let t = infer_unbounded(e, scope, shapes)?;
-    if ids::needs_bounds_check(&t) {
-        shapes.bounded(&t, e.span())?;
-    }
+    shapes.bounded(&t, e.span())?;
     Ok(t)
 }
 

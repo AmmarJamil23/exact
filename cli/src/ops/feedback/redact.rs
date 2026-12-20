@@ -130,22 +130,17 @@ fn find_ascii_ci(haystack: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
 fn is_private_pem_label(label: &str) -> bool {
     [b"private key".as_slice(), b"rsa private", b"ec private"]
         .into_iter()
-        .any(|p| {
-            label
-                .as_bytes()
-                .windows(p.len())
-                .any(|w| w.eq_ignore_ascii_case(p))
-        })
+        .any(|p| find_ascii_ci(label.as_bytes(), 0, p).is_some())
 }
 
 fn find_pem_tag<'a>(input: &'a str, from: usize, prefix: &str) -> Option<(usize, &'a str, usize)> {
-    let start = from + input[from..].find(prefix)?;
-    let after = start + prefix.len();
-    let end = input[after..]
-        .find(['\n', '\r'])
-        .map_or(input.len(), |o| after + o);
-    let k = input[after..end].find("-----")?;
-    Some((start, &input[after..after + k], after + k + 5))
+    input[from..].match_indices(prefix).find_map(|(offset, _)| {
+        let start = from + offset;
+        let after = start + prefix.len();
+        let line = input[after..].split(['\n', '\r']).next()?;
+        let (label, _) = line.split_once("-----")?;
+        Some((start, label, after + label.len() + 5))
+    })
 }
 
 fn redact_private_pem_blocks(input: &str) -> (Cow<'_, str>, usize) {
@@ -285,7 +280,7 @@ fn redact_cli_secret_flags(input: &str) -> (Cow<'_, str>, usize) {
                 continue;
             }
         }
-        pos = i + 2;
+        pos = i + 1;
     }
     r.finish()
 }
@@ -347,9 +342,11 @@ fn redact_kv_secrets(input: &str) -> (Cow<'_, str>, usize) {
             while bytes.get(j).is_some_and(|&b| b == b' ' || b == b'\t') {
                 j += 1;
             }
-            let (vs, mut ve) = scan_value(bytes, j, b")]},;\"'", true);
-            if input[vs..].starts_with("[redacted]") && ve < vs + "[redacted]".len() {
-                ve = scan_value(bytes, vs + "[redacted]".len(), b")]},;\"'", true).1;
+            const STOP: &[u8] = b")]},;\"'";
+            let (vs, mut ve) = scan_value(bytes, j, STOP, true);
+            // Only the closing bracket of an existing mask belongs to the value.
+            if &input[vs..ve] == "[redacted" && bytes.get(ve) == Some(&b']') {
+                ve = scan_value_with_quote(bytes, ve + 1, None, STOP, true).1;
             }
             let val = &input[vs..ve];
             if val.len() >= 4 && val != "[redacted]" && !is_ignored_kv_word(val) {

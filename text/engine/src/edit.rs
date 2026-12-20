@@ -50,10 +50,12 @@ struct Restart {
 impl Restart {
     fn compatible(&self, r: &Self) -> bool {
         self.bidi.compatible(&r.bidi)
-            && (&self.breaker, &self.after_lookahead, self.next_script)
-                == (&r.breaker, &r.after_lookahead, r.next_script)
-            && (self.next_level, self.previous_level, &self.boxes)
-                == (r.next_level, r.previous_level, &r.boxes)
+            && self.breaker == r.breaker
+            && self.after_lookahead == r.after_lookahead
+            && self.next_script == r.next_script
+            && self.next_level == r.next_level
+            && self.previous_level == r.previous_level
+            && self.boxes == r.boxes
     }
 }
 /// A strong successor commits the script tail and resolves intervening spaces.
@@ -103,16 +105,22 @@ fn restart(p: &Prepared, byte: usize) -> Option<Restart> {
             v.reverse();
             v
         };
-        let mut sa = chain(Some(a));
+        let mut common = chain(Some(a));
         if a != b {
-            let sb = chain(Some(b));
-            sa.truncate(sa.iter().zip(sb).take_while(|(x, y)| **x == *y).count());
+            let right = chain(Some(b));
+            common.truncate(
+                common
+                    .iter()
+                    .zip(&right)
+                    .take_while(|(x, y)| x == y)
+                    .count(),
+            );
         }
         let row = |j: usize| {
             let b = &p.itemization.boxes[j];
             (b.node, b.direction, b.align, b.style, b.culled)
         };
-        sa.into_iter().map(row).collect()
+        common.into_iter().map(row).collect()
     } else {
         vec![]
     };
@@ -133,7 +141,7 @@ struct EditEdge {
     expanded: Range<u32>,
 }
 enum LineEdges {
-    Dense(u32, u32),
+    Dense(Range<u32>),
     Explicit(Box<[EditEdge]>),
 }
 fn edit_edges(p: &Prepared) -> Option<Vec<EditEdge>> {
@@ -202,7 +210,7 @@ impl CachedLine {
             base: p.flow.source_start(start),
             // An insertion at a wrap also touches the preceding cell.
             edges: match edges {
-                None => LineEdges::Dense(first as u32, (end - first) as u32),
+                None => LineEdges::Dense(first as u32..end as u32),
                 Some(e) => LineEdges::Explicit(e[first..end].into()),
             },
             restart,
@@ -210,9 +218,18 @@ impl CachedLine {
     }
 }
 fn cache_lines(p: &Prepared, lines: &[Line]) -> Vec<CachedLine> {
-    let e = edit_edges(p);
-    let f = |l: &Line| CachedLine::new(p, e.as_deref(), l.bytes.clone(), restart(p, l.bytes.start));
-    lines.iter().map(f).collect()
+    let edges = edit_edges(p);
+    lines
+        .iter()
+        .map(|l| {
+            CachedLine::new(
+                p,
+                edges.as_deref(),
+                l.bytes.clone(),
+                restart(p, l.bytes.start),
+            )
+        })
+        .collect()
 }
 pub struct ParagraphState {
     text: String,
@@ -300,19 +317,17 @@ impl ParagraphState {
         let p = Prepared::new_editable(items, &styles, settings, shaper)?;
         let lines = p.layout(shaper, exclusions);
         let cache = cache_lines(&p, &lines);
-        let (settings, had_exclusions) = (p.settings.clone(), exclusions.is_some());
-        let (styled, environment, balance) = (None, None, None);
         Ok(Self {
             text,
             styles,
-            styled,
-            settings,
+            styled: None,
+            settings: p.settings.clone(),
             epoch,
             lines,
             cache,
-            had_exclusions,
-            environment,
-            balance,
+            had_exclusions: exclusions.is_some(),
+            environment: None,
+            balance: None,
         })
     }
     /// Install the linked selection policy when resolving a balanced paragraph.
@@ -351,21 +366,19 @@ impl ParagraphState {
         &self.lines
     }
     fn expanded_edge(&self, byte: usize, left: bool) -> usize {
-        let line = self.lines.partition_point(|l| l.source.end <= byte);
-        let Some(c) = self.cache.get(line.min(self.lines.len().saturating_sub(1))) else {
+        let line = self
+            .lines
+            .partition_point(|l| l.source.end <= byte)
+            .min(self.lines.len().saturating_sub(1));
+        let Some(c) = self.cache.get(line) else {
             return byte;
         };
-        let l = &self.lines[line.min(self.lines.len().saturating_sub(1))];
+        let l = &self.lines[line];
         let local = byte.saturating_sub(l.source.start) + c.base;
         let offset = match &c.edges {
-            LineEdges::Dense(start, len) => {
-                let lo = *start as usize + usize::from(!left);
-                let v = if left {
-                    local.saturating_sub(1)
-                } else {
-                    local + 1
-                };
-                v.clamp(lo, lo + *len as usize - 1)
+            LineEdges::Dense(bytes) => {
+                let cell = local.saturating_sub(usize::from(left));
+                cell.clamp(bytes.start as usize, bytes.end as usize - 1) + usize::from(!left)
             }
             LineEdges::Explicit(e) => {
                 let after = e.partition_point(|e| e.source.end as usize <= local);
@@ -485,16 +498,9 @@ impl ParagraphState {
             }
             let slice = &text[source..limit];
             locate(shaper, source..limit);
-            let cp = |s: &str| {
-                if s.is_ascii() {
-                    s.len()
-                } else {
-                    s.chars().count()
-                }
-            };
-            metrics.existing_cp_in_windows +=
-                cp(&text[source..edit.range.start]) + cp(&text[new_end..limit]);
-            metrics.new_cp_in_windows += cp(&edit.new_text);
+            metrics.existing_cp_in_windows += text[source..edit.range.start].chars().count()
+                + text[new_end..limit].chars().count();
+            metrics.new_cp_in_windows += edit.new_text.chars().count();
             let mut counted = CountShapes {
                 inner: shaper,
                 calls: 0,

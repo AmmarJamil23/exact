@@ -218,6 +218,7 @@ extension SessionView {
     {
       // The default glass interaction follows the pressable owner's enabled state.
       if box.isPressable && macHasMaterial(snapshot, id) { return false }
+      box.isInert = inert
       box.isDisabled = inert || node.flags & SceneFlag.disabled != 0
       box.syncAccessibilityState(enabled: !box.isDisabled, hidden: hidden)
       return true
@@ -1144,7 +1145,9 @@ extension SessionView {
     }
 
     func configureBoxCommon(_ box: SceneBoxView, paint: ExactScenePaint?) {
-      (box.paint, box.pointerEventsNone, box.isDisabled) = (paint, pointerNone, disabled || inert)
+      (box.paint, box.pointerEventsNone, box.isInert, box.isDisabled) = (
+        paint, pointerNone, inert, disabled || inert
+      )
       (box.isPressable, box.isFocusableNode) = (pressable, focusable || pressable)
       box.listensHover = (node.flags & SceneFlag.nativeHover) != 0
       box.listensKey = (node.flags & SceneFlag.fieldKey) != 0

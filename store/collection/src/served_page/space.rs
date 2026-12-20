@@ -231,6 +231,8 @@ fn extent(collection: CollectionId, space: u32) -> [Vec<u8>; 2] {
     }
 }
 
+/// The count is the prefix of deletes that fits one reserved log record.
+/// In delete-only mode the batch already contains just that prefix.
 pub(super) fn slice(
     store: &impl Store,
     collection: CollectionId,
@@ -261,8 +263,10 @@ pub(super) fn slice(
     {
         return Err(Refusal::DamagedStore);
     }
-    let (mut deletes, mut charged, mut record) = (Vec::new(), 0, LOG_RECORD_HEADER);
-    let (mut part_deletes, mut part_open, mut complete) = (0, true, true);
+    let mut deletes = Vec::new();
+    let mut charged = 0;
+    let mut fitting = 0;
+    let mut complete = true;
     let lo = if cursor.is_empty() {
         Bound::Included(&first[..])
     } else {
@@ -274,46 +278,34 @@ pub(super) fn slice(
             &mut |found, _| {
                 let entry = ENTRY_HEADER_BYTES + found.len();
                 let total = charged + entry + ENTRY_HEADER_BYTES + key.len() + found.len();
-                let held = delete_only && record + entry > DELETE_RECORD_BYTES;
-                if deletes.len() == SLICE_KEYS || total > limit || held {
+                let fits = LOG_RECORD_HEADER + charged + entry <= DELETE_RECORD_BYTES;
+                if deletes.len() == SLICE_KEYS || total > limit || (delete_only && !fits) {
                     complete = false;
                     return false;
                 }
                 charged += entry;
-                record += entry;
-                part_open &= record <= DELETE_RECORD_BYTES;
-                part_deletes += usize::from(part_open);
+                fitting += usize::from(fits);
                 deletes.push(found.to_vec());
                 true
             },
         )
         .map_err(store_refusal)?;
-    let last = match (deletes.last(), complete) {
-        (_, true) => None,
-        (Some(last), false) => Some(last.clone()),
-        (None, false) => {
-            return Err(Refusal::OversizeBatch(Size {
-                actual: (ENTRY_HEADER_BYTES * 2 + key.len() + end.len()) as u64,
-                limit: limit as u64,
-            }))
-        }
-    };
-    let total_ops = deletes.len() + 1;
-    part_deletes += usize::from(
-        complete && part_open && record + ENTRY_HEADER_BYTES + key.len() <= DELETE_RECORD_BYTES,
-    );
-    let part = (part_deletes > 0 && part_deletes < total_ops).then_some(part_deletes);
-    if delete_only {
-        if let Some(n) = part {
-            let ops = deletes.into_iter().take(n).map(Operation::Delete);
-            return Ok(Some((Batch::new(ops).map_err(store_refusal)?, Some(0))));
-        }
+    if !complete && deletes.is_empty() {
+        return Err(Refusal::OversizeBatch(Size {
+            actual: (ENTRY_HEADER_BYTES * 2 + key.len() + end.len()) as u64,
+            limit: limit as u64,
+        }));
     }
-    let tail = match last {
-        Some(last) => Operation::Put(key, last),
-        None => Operation::Delete(key),
+    let record = LOG_RECORD_HEADER + charged + ENTRY_HEADER_BYTES + key.len();
+    let part = (!complete || record > DELETE_RECORD_BYTES).then_some(fitting);
+    let tail = if delete_only && part.is_some() {
+        None
+    } else if complete {
+        Some(Operation::Delete(key))
+    } else {
+        Some(Operation::Put(key, deletes.last().unwrap().clone()))
     };
-    let ops = deletes.into_iter().map(Operation::Delete).chain([tail]);
+    let ops = deletes.into_iter().map(Operation::Delete).chain(tail);
     Ok(Some((Batch::new(ops).map_err(store_refusal)?, part)))
 }
 

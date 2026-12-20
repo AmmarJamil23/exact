@@ -441,7 +441,7 @@ impl<'a> RouteIndex<'a> {
         parts: &[S],
         mut visit: impl FnMut(),
     ) -> Option<usize> {
-        let mut pending = Vec::with_capacity(parts.len() + 2);
+        let mut pending = Vec::new();
         pending.push((0, 0));
         let (mut matched, mut fallback) = (None, None);
         while let Some((id, depth)) = pending.pop() {
@@ -452,6 +452,7 @@ impl<'a> RouteIndex<'a> {
                     let row = &rows[idx];
                     if let Some(pages) = self.pages.get(row.name) {
                         if !pages.accepts(row.pattern, parts) {
+                            // A malformed capture still gets its ordinary decoding diagnostic.
                             if crate::model::parts(row.pattern)
                                 .zip(parts)
                                 .any(|(pat, val)| {
@@ -789,12 +790,7 @@ impl<'a> Routes<'a> {
             }
             if let Some(context) = row.default_context {
                 if !row.contexts.contains(&context)
-                    || !table.check_row_params(
-                        table.row(context)?,
-                        &BTreeMap::new(),
-                        false,
-                        false,
-                    )?
+                    || table.destination(context, BTreeMap::new()).is_err()
                 {
                     return Err(invalid_table(row.name));
                 }
@@ -897,7 +893,7 @@ impl<'a> Routes<'a> {
         })
     }
 
-    pub(crate) fn check_row_params(
+    fn check_row_params(
         &self,
         row: &Route<'a>,
         params: &BTreeMap<String, Parameter>,

@@ -162,3 +162,12 @@ fn bench_canvas_painter_rects_and_put_image_data() {
     );
     assert!(p_allocs <= 10 * 50, "{p_allocs} allocations for pixels");
 }
+
+#[test]
+fn upload_pixels_do_not_reserve_extra_draw_commands() {
+    let mut cx = Context::new([256, 256]).unwrap();
+    let small = cx.translate(&[&put_image_data_list(1, 1)]).unwrap();
+    let large = cx.translate(&[&put_image_data_list(128, 128)]).unwrap();
+    assert_eq!(large.0.len(), small.0.len());
+    assert_eq!(large.0.capacity(), small.0.capacity());
+}

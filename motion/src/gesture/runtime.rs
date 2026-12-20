@@ -12,7 +12,7 @@ use crate::gesture::program::{
 };
 use crate::gesture::types::{
     GestureError, GestureEvent, GestureEventKind, GestureId, GesturePayload, GestureSpec, PanAxes,
-    PlatformFeel, PointerSample, ProgramId, ScrollPolicy, TouchAction,
+    PlatformFeel, PointerSample, ProgramId, ScrollPolicy, TouchAction, MAX_HAPTIC_THRESHOLDS,
 };
 use crate::property::{Property, Value};
 use std::collections::BTreeMap;
@@ -25,51 +25,20 @@ enum HapticSide {
 }
 
 #[derive(Debug, Clone)]
-enum HapticSides {
-    Inline([HapticSide; 8], u8),
-    Heap(Vec<HapticSide>),
-}
-
-impl HapticSides {
-    fn as_mut_slice(&mut self) -> &mut [HapticSide] {
-        match self {
-            Self::Inline(arr, len) => &mut arr[..usize::from(*len)],
-            Self::Heap(v) => v.as_mut_slice(),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
 struct SchmittTracker {
-    sides: HapticSides,
+    sides: [HapticSide; MAX_HAPTIC_THRESHOLDS],
 }
 
 impl SchmittTracker {
-    fn side_for(t: &HapticThreshold, start: f64) -> HapticSide {
-        if start < t.value - t.hysteresis {
-            HapticSide::Below
-        } else if start > t.value + t.hysteresis {
-            HapticSide::Above
-        } else {
-            HapticSide::Neutral
-        }
-    }
-
     fn new(thresholds: &[HapticThreshold], start: f64) -> Self {
-        let sides = if thresholds.len() <= 8 {
-            let mut arr = [HapticSide::Neutral; 8];
-            for (dst, t) in arr.iter_mut().zip(thresholds) {
-                *dst = Self::side_for(t, start);
+        let mut sides = [HapticSide::Neutral; MAX_HAPTIC_THRESHOLDS];
+        for (side, t) in sides.iter_mut().zip(thresholds) {
+            if start < t.value - t.hysteresis {
+                *side = HapticSide::Below;
+            } else if start > t.value + t.hysteresis {
+                *side = HapticSide::Above;
             }
-            HapticSides::Inline(arr, thresholds.len() as u8)
-        } else {
-            HapticSides::Heap(
-                thresholds
-                    .iter()
-                    .map(|t| Self::side_for(t, start))
-                    .collect(),
-            )
-        };
+        }
         Self { sides }
     }
 
@@ -84,20 +53,10 @@ impl SchmittTracker {
         if thresholds.is_empty() {
             return;
         }
-        let mut first: Option<(f64, HapticCue)> = None;
-        let mut overflow: Vec<(f64, HapticCue)> = Vec::new();
-        let mut record = |dist: f64, cue: HapticCue| {
-            if let Some(prev_first) = first {
-                if overflow.is_empty() {
-                    overflow.reserve(4);
-                    overflow.push(prev_first);
-                }
-                overflow.push((dist, cue));
-            } else {
-                first = Some((dist, cue));
-            }
-        };
-        for (t, side) in thresholds.iter().zip(self.sides.as_mut_slice().iter_mut()) {
+        // Registration bounds the threshold count. Sort indices so ties keep declaration order.
+        let mut crossed = [0usize; MAX_HAPTIC_THRESHOLDS];
+        let mut len = 0;
+        for (i, (t, side)) in thresholds.iter().zip(&mut self.sides).enumerate() {
             let h = t.hysteresis;
             match *side {
                 HapticSide::Below => {
@@ -106,7 +65,8 @@ impl SchmittTracker {
                             t.direction,
                             CrossingDirection::Rising | CrossingDirection::Both
                         ) {
-                            record((t.value - prev).abs(), HapticCue { node, kind: t.kind });
+                            crossed[len] = i;
+                            len += 1;
                         }
                         *side = if x > t.value + h {
                             HapticSide::Above
@@ -121,7 +81,8 @@ impl SchmittTracker {
                             t.direction,
                             CrossingDirection::Falling | CrossingDirection::Both
                         ) {
-                            record((t.value - prev).abs(), HapticCue { node, kind: t.kind });
+                            crossed[len] = i;
+                            len += 1;
                         }
                         *side = if x < t.value - h {
                             HapticSide::Below
@@ -139,15 +100,18 @@ impl SchmittTracker {
                 }
             }
         }
-        if !overflow.is_empty() {
-            overflow.sort_by(|a, b| a.0.total_cmp(&b.0));
-            out.extend(
-                overflow
-                    .into_iter()
-                    .map(|(_, cue)| GestureProgramEvent::Haptic(cue)),
-            );
-        } else if let Some((_, cue)) = first {
-            out.push(GestureProgramEvent::Haptic(cue));
+        if len != 0 {
+            let crossed = &mut crossed[..len];
+            let distance = |i: usize| (thresholds[i].value - prev).abs();
+            crossed.sort_by(|&a, &b| distance(a).total_cmp(&distance(b)));
+            // The lifecycle and presentation events follow the haptics.
+            out.reserve(len + 2);
+            for &i in crossed.iter() {
+                out.push(GestureProgramEvent::Haptic(HapticCue {
+                    node,
+                    kind: thresholds[i].kind,
+                }));
+            }
         }
     }
 }

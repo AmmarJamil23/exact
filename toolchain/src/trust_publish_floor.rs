@@ -556,21 +556,21 @@ fn find_bound_targets_snapshot(
     cp: &OriginCheckpoint,
     ts: &exact_trust::TimestampMetadata,
 ) -> Result<Option<Vec<u8>>> {
-    let matches = |snap: &[u8]| {
-        parse_targets(snap).is_ok_and(|(_, snap_t)| {
-            snap_t.sequence <= cp.targets_seq
+    // Both retained snapshots must verify, even if the first one binds the timestamp.
+    for snap in [
+        read_verified_ts_targets(trust_fd, root.version, root)?,
+        read_verified_prev_targets(trust_fd, root.version, root)?,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Ok((_, snap_t)) = parse_targets(&snap) {
+            if snap_t.sequence <= cp.targets_seq
                 && snap_t.issued_at <= cp.time_floor
-                && crate::trust_publish::targets_binds_timestamp(root, snap, ts)
-        })
-    };
-    if let Some(snap) = read_verified_ts_targets(trust_fd, root.version, root)? {
-        if matches(&snap) {
-            return Ok(Some(snap));
-        }
-    }
-    if let Some(snap) = read_verified_prev_targets(trust_fd, root.version, root)? {
-        if matches(&snap) {
-            return Ok(Some(snap));
+                && crate::trust_publish::targets_binds_timestamp(root, &snap, ts)
+            {
+                return Ok(Some(snap));
+            }
         }
     }
     Ok(None)
@@ -1322,10 +1322,10 @@ pub fn origin_has_trust_metadata(origin_fd: &File) -> Result<bool> {
         }
     };
     trust_fd.lock().map_err(io)?;
-    Ok(!list_origin_root_versions(&trust_fd)?.is_empty()
-        || check_replaceable_regular_at(&trust_fd, TARGETS_FILE)?
-        || check_replaceable_regular_at(&trust_fd, TIMESTAMP_FILE)?
-        || trust_dir_has_artifacts(&trust_fd)?)
+    let versions = list_origin_root_versions(&trust_fd)?;
+    let has_targets = check_replaceable_regular_at(&trust_fd, TARGETS_FILE)?;
+    let has_timestamp = check_replaceable_regular_at(&trust_fd, TIMESTAMP_FILE)?;
+    Ok(!versions.is_empty() || has_targets || has_timestamp || trust_dir_has_artifacts(&trust_fd)?)
 }
 
 /// Ensures an origin with existing `trust/` metadata is not left stale,

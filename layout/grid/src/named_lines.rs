@@ -4,12 +4,48 @@ use crate::no_std_prelude::*;
 use alloc::collections::BTreeMap;
 use exact_layout::GridLine;
 
+#[derive(Clone, Debug)]
+enum LineList {
+    One(i32),
+    Many(Vec<i32>),
+}
+
+impl LineList {
+    #[inline]
+    fn as_slice(&self) -> &[i32] {
+        match self {
+            Self::One(n) => core::slice::from_ref(n),
+            Self::Many(v) => v.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn push_dedup(&mut self, line: i32) {
+        match self {
+            Self::One(first) if *first == line => {}
+            Self::One(first) => *self = Self::Many(vec![*first, line]),
+            Self::Many(v) if v.last().copied() != Some(line) => v.push(line),
+            Self::Many(_) => {}
+        }
+    }
+
+    fn as_vec_mut(&mut self) -> &mut Vec<i32> {
+        if let Self::One(first) = *self {
+            *self = Self::Many(vec![first]);
+        }
+        let Self::Many(v) = self else {
+            unreachable!();
+        };
+        v
+    }
+}
+
 /// Named lines in an explicit track list, supporting multi-occurrence names,
 /// negative indices, `span <n> <ident>`, and implicit unknown-line fallback
 /// (CSS Grid 2 §8.3.1).
 #[derive(Clone, Debug, Default)]
 pub struct GridLineNames {
-    lines: BTreeMap<String, Vec<i32>>,
+    lines: BTreeMap<String, LineList>,
     explicit_tracks: i32,
 }
 
@@ -55,10 +91,7 @@ impl GridLineNames {
                     if !valid_name(name) {
                         return Err("grid-line");
                     }
-                    let entry = names.entry_mut(name);
-                    if entry.last().copied() != Some(line) {
-                        entry.push(line);
-                    }
+                    names.push_line(name, line);
                 }
                 rest = tail.trim_start();
                 continue;
@@ -124,14 +157,18 @@ impl GridLineNames {
         Ok((tracks, names))
     }
 
-    fn entry_mut(&mut self, name: &str) -> &mut Vec<i32> {
-        if !self.lines.contains_key(name) {
-            self.lines.insert(name.to_owned(), Vec::new());
+    fn push_line(&mut self, name: &str, line: i32) {
+        if let Some(entry) = self.lines.get_mut(name) {
+            entry.push_dedup(line);
+        } else {
+            self.lines.insert(name.to_owned(), LineList::One(line));
         }
-        self.lines.get_mut(name).expect("inserted")
     }
 
     fn area_edge(&self, name: &str, end: bool) -> Option<GridLine> {
+        if self.lines.is_empty() {
+            return None;
+        }
         let suffix = if end { "-end" } else { "-start" };
         let mut buf = [0; 128];
         let key = if let Some(bytes) = buf.get_mut(..name.len() + suffix.len()) {
@@ -152,11 +189,24 @@ impl GridLineNames {
         }
         let base = self.explicit_tracks;
         for (name, lines) in &group.lines {
-            let entry = self.entry_mut(name);
-            entry.reserve(copies.saturating_mul(lines.len()));
+            let slice = lines.as_slice();
+            let total = copies.saturating_mul(slice.len());
+            if total == 1 {
+                self.push_line(name, base + slice[0]);
+                continue;
+            }
+            let entry = match self.lines.get_mut(name.as_str()) {
+                Some(existing) => existing.as_vec_mut(),
+                None => self
+                    .lines
+                    .entry(name.clone())
+                    .or_insert_with(|| LineList::Many(Vec::with_capacity(total)))
+                    .as_vec_mut(),
+            };
+            entry.reserve(total);
             for i in 0..copies as i32 {
                 let offset = base + i * group.explicit_tracks;
-                for line in lines {
+                for &line in slice {
                     let next = offset + line;
                     if entry.last() != Some(&next) {
                         entry.push(next);
@@ -214,7 +264,7 @@ impl GridLineNames {
                     let line = i32::try_from(at + 1).map_err(|_| "grid-area")?;
                     lines[axis]
                         .lines
-                        .insert([name, suffix].concat(), vec![line]);
+                        .insert([name, suffix].concat(), LineList::One(line));
                 }
             }
         }
@@ -226,10 +276,15 @@ impl GridLineNames {
     pub fn merge(&mut self, other: &Self) {
         self.explicit_tracks = self.explicit_tracks.max(other.explicit_tracks);
         for (name, other_lines) in &other.lines {
-            let entry = self.entry_mut(name);
-            entry.extend_from_slice(other_lines);
-            entry.sort_unstable();
-            entry.dedup();
+            let slice = other_lines.as_slice();
+            if let Some(existing) = self.lines.get_mut(name.as_str()) {
+                let v = existing.as_vec_mut();
+                v.extend_from_slice(slice);
+                v.sort_unstable();
+                v.dedup();
+            } else {
+                self.lines.insert(name.clone(), other_lines.clone());
+            }
         }
     }
 
@@ -244,7 +299,7 @@ impl GridLineNames {
     }
 
     fn named_lines(&self, name: &str) -> &[i32] {
-        self.lines.get(name).map_or(&[], Vec::as_slice)
+        self.lines.get(name).map_or(&[], LineList::as_slice)
     }
 
     /// Resolve `<integer> <custom-ident>` (or bare `<custom-ident>` with `nth = 1`)
@@ -434,33 +489,25 @@ fn parse_raw_line(value: &str) -> Result<RawLine<'_>, &'static str> {
                 Err("grid-line")
             }
         }
-        ["span", a, b] | [a, b, "span"] => {
-            if let (Ok(n), true) = (a.parse::<i32>(), valid_name(b)) {
-                (n > 0)
-                    .then_some(RawLine::SpanNamed(n, b))
-                    .ok_or("grid-line")
-            } else if let (true, Ok(n)) = (valid_name(a), b.parse::<i32>()) {
-                (n > 0)
-                    .then_some(RawLine::SpanNamed(n, a))
-                    .ok_or("grid-line")
-            } else {
-                Err("grid-line")
-            }
-        }
-        [a, b] => {
-            if let (Ok(n), true) = (a.parse::<i32>(), valid_name(b)) {
-                (n != 0)
-                    .then_some(RawLine::NumberIdent(n, b))
-                    .ok_or("grid-line")
-            } else if let (true, Ok(n)) = (valid_name(a), b.parse::<i32>()) {
-                (n != 0)
-                    .then_some(RawLine::NumberIdent(n, a))
-                    .ok_or("grid-line")
-            } else {
-                Err("grid-line")
-            }
-        }
+        ["span", a, b] | [a, b, "span"] => parse_num_ident(a, b)
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, name)| RawLine::SpanNamed(n, name))
+            .ok_or("grid-line"),
+        [a, b] => parse_num_ident(a, b)
+            .filter(|(n, _)| *n != 0)
+            .map(|(n, name)| RawLine::NumberIdent(n, name))
+            .ok_or("grid-line"),
         _ => Err("grid-line"),
+    }
+}
+
+fn parse_num_ident<'a>(a: &'a str, b: &'a str) -> Option<(i32, &'a str)> {
+    if let Ok(n) = a.parse::<i32>() {
+        valid_name(b).then_some((n, b))
+    } else if let Ok(n) = b.parse::<i32>() {
+        valid_name(a).then_some((n, a))
+    } else {
+        None
     }
 }
 
@@ -477,12 +524,17 @@ pub fn valid_name(name: &str) -> bool {
         "revert",
         "revert-layer",
     ];
-    let mut chars = name.strip_prefix('-').unwrap_or(name).chars();
-    chars
-        .next()
-        .is_some_and(|ch| ch.is_ascii_alphabetic() || matches!(ch, '_' | '-'))
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
-        && !RESERVED.iter().any(|key| key.eq_ignore_ascii_case(name))
+    let tail = name
+        .as_bytes()
+        .strip_prefix(b"-")
+        .unwrap_or(name.as_bytes());
+    tail.split_first().is_some_and(|(&first, rest)| {
+        (first.is_ascii_alphabetic() || matches!(first, b'_' | b'-'))
+            && rest
+                .iter()
+                .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    }) && (!matches!(name.len(), 4..=7 | 12)
+        || !RESERVED.iter().any(|key| key.eq_ignore_ascii_case(name)))
 }
 
 #[cfg(test)]

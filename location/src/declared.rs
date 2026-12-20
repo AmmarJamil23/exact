@@ -48,11 +48,11 @@ pub(crate) fn with_table_typed<T>(
     params: &[&str],
     queries: &[&str],
     typed_params: &[DeclaredParam<'_>],
-    f: impl FnOnce(&Routes<'_>, &[Vec<Param<'_>>], &[Route<'_>]) -> Result<T, Refusal>,
+    f: impl FnOnce(&Routes<'_>, &[Vec<Param<'_>>]) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
     let mut param_defs = Vec::with_capacity(rows.len());
     for (row_idx, r) in rows.iter().enumerate() {
-        let mut out: Vec<Param<'_>> = Vec::with_capacity(queries.len() + 2);
+        let mut out: Vec<Param<'_>> = Vec::with_capacity(queries.len());
         let mut add = |name, kind, required| {
             if !out.iter().any(|e| e.name == name) {
                 out.push(Param {
@@ -125,7 +125,7 @@ pub(crate) fn with_table_typed<T>(
         &routes,
         rows.iter().filter_map(|r| Some((r.name, r.pages.clone()?))),
     )?;
-    f(&table, &param_defs, &routes)
+    f(&table, &param_defs)
 }
 
 /// Resolve static redirects and canonicalize `raw` against a declared route table with typed
@@ -139,88 +139,83 @@ pub fn canonical_resolved(
     allow_fragment: bool,
     raw: Option<&str>,
 ) -> Result<String, Refusal> {
-    with_table_typed(
-        rows,
-        params,
-        queries,
-        typed_params,
-        |table, param_defs, routes| {
-            let redirect_table = (!redirects.is_empty())
-                .then(|| RedirectTable::new(table, redirects))
-                .transpose()?;
-            let Some(url) = raw else {
-                return Ok(String::new());
-            };
-            if !allow_fragment && url.contains('#') {
-                return Err(crate::model::refuse(
-                    Reason::Syntax,
-                    "fragment",
-                    "use an origin-relative path without a fragment or backslash",
-                ));
+    with_table_typed(rows, params, queries, typed_params, |table, param_defs| {
+        let redirect_table = (!redirects.is_empty())
+            .then(|| RedirectTable::new(table, redirects))
+            .transpose()?;
+        let Some(url) = raw else {
+            return Ok(String::new());
+        };
+        if !allow_fragment && url.contains('#') {
+            return Err(crate::model::refuse(
+                Reason::Syntax,
+                "fragment",
+                "use an origin-relative path without a fragment or backslash",
+            ));
+        }
+        if let Some(rt) = &redirect_table {
+            match rt.resolve(url) {
+                Ok(resolved) => return Ok(resolved.url),
+                Err(error) if error.reason == Reason::UnknownRoute => {}
+                Err(error) => return Err(error),
             }
-            if let Some(rt) = &redirect_table {
-                match rt.resolve(url) {
-                    Ok(resolved) => return Ok(resolved.url),
-                    Err(error) if error.reason == Reason::UnknownRoute => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            let open = |u: &str| {
-                if allow_fragment {
-                    table.open_with_fragment(u)
-                } else {
-                    table.open(u)
-                }
-            };
-            let spell = |v: &Location| {
-                if allow_fragment {
-                    table.url_with_fragment(v)
-                } else {
-                    table.url(v)
-                }
-            };
-            match open(url) {
-                Ok(value) => spell(&value),
-                Err(error) if error.reason == Reason::UnknownRoute => {
-                    let Some(i) = rows.iter().position(|r| r.notfound) else {
-                        return Err(error);
-                    };
-                    if routes.is_empty() {
-                        return Err(undeclared());
-                    }
-                    let fallback = [Route {
-                        name: "notfound",
-                        pattern: "/",
-                        params: &param_defs[i],
-                        places: MAIN_ONLY,
-                        contexts: &[],
-                        default_context: None,
-                        outlets: &[],
-                        parent: None,
-                        presentation: Presentation::Column,
-                    }];
-                    let (base, frag) = allow_fragment
-                        .then(|| url.split_once('#'))
-                        .flatten()
-                        .map_or((url, None), |(b, f)| (b, Some(f)));
-                    let mut spelled = Routes::new(&fallback)?.unmatched_url(base)?;
-                    if let Some(encoded) = frag
-                        .map(crate::url::encode_fragment)
-                        .filter(|e| !e.is_empty())
-                    {
-                        spelled.push('#');
-                        spelled.push_str(&encoded);
-                    }
-                    match open(&spelled) {
-                        Ok(value) => spell(&value),
-                        Err(error) if error.reason == Reason::UnknownRoute => Ok(spelled),
-                        Err(error) => Err(error),
-                    }
-                }
-                Err(error) => Err(error),
-            }
-        },
-    )
+        }
+        spell_url(table, rows, param_defs, allow_fragment, url)
+    })
+}
+
+fn spell_url(
+    table: &Routes<'_>,
+    rows: &[Declared<'_>],
+    param_defs: &[Vec<Param<'_>>],
+    allow_fragment: bool,
+    url: &str,
+) -> Result<String, Refusal> {
+    let spell = |input: &str| {
+        if allow_fragment {
+            table.url_with_fragment(&table.open_with_fragment(input)?)
+        } else {
+            table.url(&table.open(input)?)
+        }
+    };
+    let error = match spell(url) {
+        Err(error) if error.reason == Reason::UnknownRoute => error,
+        result => return result,
+    };
+    let Some(i) = rows.iter().position(|r| r.notfound) else {
+        return Err(error);
+    };
+    if table.rows().is_empty() {
+        return Err(undeclared());
+    }
+    let fallback = [Route {
+        name: "notfound",
+        pattern: "/",
+        params: &param_defs[i],
+        places: MAIN_ONLY,
+        contexts: &[],
+        default_context: None,
+        outlets: &[],
+        parent: None,
+        presentation: Presentation::Column,
+    }];
+    let (base, frag) = allow_fragment
+        .then(|| url.split_once('#'))
+        .flatten()
+        .map_or((url, None), |(b, f)| (b, Some(f)));
+    let mut spelled = Routes::new(&fallback)?.unmatched_url(base)?;
+    if let Some(encoded) = frag
+        .map(crate::url::encode_fragment)
+        .filter(|e| !e.is_empty())
+    {
+        spelled.push('#');
+        spelled.push_str(&encoded);
+    }
+    // A canonical spelling can reopen on a declared route, whose rules then win.
+    match spell(&spelled) {
+        Err(error) if error.reason == Reason::UnknownRoute => Ok(spelled),
+        result => result,
+    }
 }
 
 /// Canonicalize `raw` against a declared route table supporting typed parameter schemas
@@ -264,7 +259,10 @@ pub fn canonical(
     queries: &[&str],
     raw: Option<&str>,
 ) -> Result<String, Refusal> {
-    canonical_resolved(rows, params, queries, &[], &[], false, raw)
+    with_table_typed(rows, params, queries, &[], |table, param_defs| match raw {
+        Some(url) => spell_url(table, rows, param_defs, false, url),
+        None => Ok(String::new()),
+    })
 }
 
 /// Match a batch of URLs against a declared table built once, returning all matching route names
@@ -275,7 +273,7 @@ pub fn match_route_names(
     queries: &[&str],
     addresses: &BTreeSet<String>,
 ) -> Result<BTreeSet<String>, Refusal> {
-    with_table_typed(rows, params, queries, &[], |table, _, _| {
+    with_table_typed(rows, params, queries, &[], |table, _| {
         let fallback = rows.iter().find(|r| r.notfound).map(|r| r.name);
         Ok(table.match_route_names(addresses, fallback))
     })

@@ -223,7 +223,12 @@ pub(super) fn link(
 /// `unavailable`. An ad-hoc signature cannot carry them, since the host refuses to run such an
 /// executable, so the link puts them in the sections the Simulator reads, as XML and as DER;
 /// the access group is the app's own identifier, which must be letters, digits, `.` and `-`.
-pub(super) fn entitle(args: &mut Vec<String>, bundle: &Path, identifier: &str) -> Result<()> {
+pub(super) fn entitle(
+    args: &mut Vec<String>,
+    bundle: &Path,
+    entitlements: &exact_apple_stamp::plist::Entitlements,
+) -> Result<()> {
+    let identifier = &entitlements.application_identifier;
     if identifier.is_empty()
         || !identifier
             .chars()
@@ -239,10 +244,7 @@ pub(super) fn entitle(args: &mut Vec<String>, bundle: &Path, identifier: &str) -
         .ok_or("the bundle has no product directory")?;
     let xml = out.join("Keychain.entitlements");
     let der = out.join("Keychain.entitlements.der");
-    let plist = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>application-identifier</key>\n\t<string>{identifier}</string>\n\t<key>keychain-access-groups</key>\n\t<array>\n\t\t<string>{identifier}</string>\n\t</array>\n</dict>\n</plist>\n"
-    );
-    fs::write(&xml, plist).map_err(|e| format!("{}: {e}", xml.display()))?;
+    fs::write(&xml, entitlements.plist(true)).map_err(|e| format!("{}: {e}", xml.display()))?;
     let (xml, der) = (xml.display().to_string(), der.display().to_string());
     crate::run_in(
         out,

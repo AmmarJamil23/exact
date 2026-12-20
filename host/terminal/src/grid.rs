@@ -127,25 +127,14 @@ impl Grid {
     }
 
     /// Copy all cells and metadata from `other`, reusing existing allocations.
-    pub fn store_into(slot: &mut Option<Grid>, other: &Grid) {
-        if let Some(dst) = slot.as_mut() {
-            dst.cols = other.cols;
-            dst.rows = other.rows;
-            dst.cells.clone_from(&other.cells);
-            dst.links.clone_from(&other.links);
-            dst.colors = other.colors;
-            dst.cursor = other.cursor;
-        } else {
-            *slot = Some(other.clone());
-        }
-    }
-
-    /// Clear any split wide grapheme overlapping `start..end` on `row`, then return
-    /// a mutable slice for `row`'s cells so bulk blitters can write clipped rows directly.
-    pub(crate) fn row_cells_mut(&mut self, row: usize, start: usize, end: usize) -> &mut [Cell] {
-        self.clear_split_wide(row, start, end);
-        let base = row * self.cols;
-        &mut self.cells[base..base + self.cols]
+    pub(crate) fn store_into(slot: &mut Option<Grid>, other: &Grid) {
+        let dst = slot.get_or_insert_with(|| Grid::new(0, 0));
+        dst.cols = other.cols;
+        dst.rows = other.rows;
+        dst.cells.clone_from(&other.cells);
+        dst.links.clone_from(&other.links);
+        dst.colors = other.colors;
+        dst.cursor = other.cursor;
     }
 
     /// The whole grid as a rectangle.
@@ -195,25 +184,35 @@ impl Grid {
         }
     }
 
-    fn clear_split_wide(&mut self, row: usize, start: usize, end: usize) {
-        if start >= end || row >= self.rows {
+    /// The writer returns the number of columns it replaced. A clipped final
+    /// glyph can leave the last few columns untouched.
+    pub(crate) fn write_row(
+        &mut self,
+        y: usize,
+        start: usize,
+        limit: usize,
+        write: impl FnOnce(&mut [Cell]) -> usize,
+    ) {
+        let row = &mut self.cells[y * self.cols..(y + 1) * self.cols];
+        let split = row[start].text.is_empty();
+        let written = write(&mut row[start..limit]);
+        if written == 0 {
             return;
         }
-        let base = row * self.cols;
-        if start > 0 && self.cells[base + start].text.is_empty() {
-            let mut lead = start - 1;
-            while lead > 0 && self.cells[base + lead].text.is_empty() {
-                lead -= 1;
-            }
-            self.cells[base + lead].text = " ".into();
-            for x in lead + 1..start {
-                self.cells[base + x].text = " ".into();
+        if split {
+            for cell in row[..start].iter_mut().rev() {
+                let lead = !cell.text.is_empty();
+                cell.text = " ".into();
+                if lead {
+                    break;
+                }
             }
         }
-        let mut x = end;
-        while x < self.cols && self.cells[base + x].text.is_empty() {
-            self.cells[base + x].text = " ".into();
-            x += 1;
+        for cell in &mut row[start + written..] {
+            if !cell.text.is_empty() {
+                break;
+            }
+            cell.text = " ".into();
         }
     }
 
@@ -232,15 +231,16 @@ impl Grid {
         }
         let (x0, x1) = (r.x as usize, (r.x + r.w) as usize);
         for y in r.y as usize..(r.y + r.h) as usize {
-            self.clear_split_wide(y, x0, x1);
-            for x in x0..x1 {
-                let c = &mut self.cells[y * self.cols + x];
-                c.text = " ".into();
-                c.style = Style {
-                    bg: Some(bg),
-                    ..Style::default()
-                };
-            }
+            self.write_row(y, x0, x1, |cells| {
+                cells.fill(Cell {
+                    text: " ".into(),
+                    style: Style {
+                        bg: Some(bg),
+                        ..Style::default()
+                    },
+                });
+                cells.len()
+            });
         }
     }
 
@@ -257,15 +257,19 @@ impl Grid {
             return;
         }
         let (row, x0) = (y as usize, x as usize);
-        self.clear_split_wide(row, x0, x0 + cols);
-        let base = row * self.cols;
-        let bg = style.bg.or(self.cells[base + x0].style.bg);
-        self.cells[base + x0].text = text.into();
-        self.cells[base + x0].style = Style { bg, ..style };
-        for i in 1..cols {
-            let c = &mut self.cells[base + x0 + i];
+        self.write_row(row, x0, x0 + cols, |cells| {
+            Self::write_cluster(cells, text, style);
+            cols
+        });
+    }
+
+    pub(crate) fn write_cluster(span: &mut [Cell], text: &str, mut style: Style) {
+        style.bg = style.bg.or(span[0].style.bg);
+        span[0].text = text.into();
+        span[0].style = style;
+        for c in &mut span[1..] {
             c.text = smol_str::SmolStr::default();
-            c.style = Style { bg, ..style };
+            c.style = style;
         }
     }
 
@@ -348,7 +352,7 @@ impl Grid {
         out
     }
 
-    #[inline]
+    #[inline(always)]
     fn emit_cell(&self, out: &mut String, current: &mut Option<Style>, cell: &Cell) {
         if *current != Some(cell.style) {
             self.link_to(out, current.map_or(0, |c| c.link), cell.style.link);
@@ -408,6 +412,27 @@ impl Grid {
     /// with the cursor at the start of the returned row.
     pub fn diff_relative(&self, before: &Grid, out: &mut String) -> usize {
         let mut at_row = 0;
+        self.write_changes(before, out, |out, row, col| {
+            if row > at_row {
+                out.push_str("\x1b[");
+                push_usize(out, row - at_row);
+                out.push('B');
+                at_row = row;
+            }
+            out.push_str("\x1b[");
+            push_usize(out, col + 1);
+            out.push('G');
+        });
+        out.push_str("\x1b[0m\r");
+        at_row
+    }
+
+    fn write_changes(
+        &self,
+        before: &Grid,
+        out: &mut String,
+        mut position: impl FnMut(&mut String, usize, usize),
+    ) {
         let mut current: Option<Style> = None;
         for y in 0..self.rows {
             let mut x = 0;
@@ -420,15 +445,7 @@ impl Grid {
                 while start > 0 && self.cell(start, y).text.is_empty() {
                     start -= 1;
                 }
-                if y > at_row {
-                    out.push_str("\x1b[");
-                    push_usize(out, y - at_row);
-                    out.push('B');
-                    at_row = y;
-                }
-                out.push_str("\x1b[");
-                push_usize(out, start + 1);
-                out.push('G');
+                position(out, y, start);
                 let mut end = start;
                 while end < self.cols {
                     if end > x && !self.cell(end, y).text.is_empty() && self.same(end, y, before) {
@@ -441,8 +458,6 @@ impl Grid {
             }
         }
         self.link_to(out, current.map_or(0, |c| c.link), 0);
-        out.push_str("\x1b[0m\r");
-        at_row
     }
 
     /// The bytes that turn `before` into this grid: every changed run of
@@ -453,51 +468,29 @@ impl Grid {
         let cap = if before.is_none() {
             self.cols * self.rows * 2 + 64
         } else {
-            256
+            64
         };
         let mut out = String::with_capacity(cap);
         out.push_str("\x1b[?2026h\x1b[?25l");
-        let mut current: Option<Style> = None;
-        if let Some(b) = before {
-            for y in 0..self.rows {
-                let mut x = 0;
-                while x < self.cols {
-                    if self.same(x, y, b) {
-                        x += 1;
-                        continue;
-                    }
-                    let mut start = x;
-                    while start > 0 && self.cell(start, y).text.is_empty() {
-                        start -= 1;
-                    }
-                    push_cup(&mut out, y + 1, start + 1);
-                    let mut at = start;
-                    while at < self.cols {
-                        if at > x && !self.cell(at, y).text.is_empty() && self.same(at, y, b) {
-                            break;
-                        }
-                        self.emit_cell(&mut out, &mut current, self.cell(at, y));
-                        at += 1;
-                    }
-                    x = at;
-                }
-            }
+        if let Some(before) = before {
+            self.write_changes(before, &mut out, push_cup);
         } else {
+            let mut current = None;
             out.push_str("\x1b[0m\x1b[2J");
             for y in 0..self.rows {
                 if self.cols == 0 {
                     continue;
                 }
-                push_cup(&mut out, y + 1, 1);
+                push_cup(&mut out, y, 0);
                 for cell in &self.cells[y * self.cols..(y + 1) * self.cols] {
                     self.emit_cell(&mut out, &mut current, cell);
                 }
             }
+            self.link_to(&mut out, current.map_or(0, |c| c.link), 0);
         }
-        self.link_to(&mut out, current.map_or(0, |c| c.link), 0);
         out.push_str("\x1b[0m");
         if let Some((cx, cy)) = self.cursor {
-            push_cup(&mut out, cy + 1, cx + 1);
+            push_cup(&mut out, cy, cx);
             out.push_str("\x1b[5 q\x1b[?25h");
         }
         out.push_str("\x1b[?2026l");
@@ -508,9 +501,9 @@ impl Grid {
 #[inline]
 fn push_cup(out: &mut String, row: usize, col: usize) {
     out.push_str("\x1b[");
-    push_usize(out, row);
+    push_usize(out, row + 1);
     out.push(';');
-    push_usize(out, col);
+    push_usize(out, col + 1);
     out.push('H');
 }
 
@@ -749,37 +742,37 @@ mod tests {
 
     #[test]
     fn a_link_that_changes_target_on_the_same_text_is_redrawn() {
-        let all = Grid::new(3, 1).bounds();
-        let mut before = Grid::new(3, 1);
-        let one = before.link("https://a.example");
-        before.put(
-            0,
-            0,
-            "x",
-            1,
-            Style {
-                link: one,
+        let linked = |url| {
+            let mut grid = Grid::new(3, 1);
+            let style = Style {
+                link: grid.link(url),
                 ..Style::default()
-            },
-            all,
-        );
-        let mut after = Grid::new(3, 1);
-        let two = after.link("https://b.example");
-        after.put(
-            0,
-            0,
-            "x",
-            1,
-            Style {
-                link: two,
-                ..Style::default()
-            },
-            all,
-        );
-        assert_eq!(one, two, "each grid numbers its links from 1");
+            };
+            grid.put(0, 0, "x", 1, style, grid.bounds());
+            grid
+        };
+        let before = linked("https://a.example");
+        let after = linked("https://b.example");
+        assert_eq!(before.cell(0, 0).style.link, after.cell(0, 0).style.link);
         let mut out = String::new();
         after.diff_relative(&before, &mut out);
         assert!(out.contains("b.example"), "{out:?}");
+    }
+
+    #[test]
+    fn presented_grid_reuses_cells_and_replaces_frame_metadata() {
+        let before = Grid::new(20, 3);
+        let cells = before.cells.as_ptr();
+        let mut shown = Some(before);
+        let mut next = Grid::new(10, 6);
+        next.cursor = Some((2, 3));
+        next.limit_colors(ColorDepth::Monochrome);
+        next.link("https://a.example");
+        next.put(2, 3, "界", 2, Style::default(), next.bounds());
+        Grid::store_into(&mut shown, &next);
+        let stored = shown.unwrap();
+        assert_eq!(stored, next);
+        assert_eq!(stored.cells.as_ptr(), cells);
     }
 
     #[test]

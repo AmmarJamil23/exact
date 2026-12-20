@@ -191,3 +191,26 @@ fn seeded_search_uses_whole_messages_and_intersects_the_reply_filter() {
     key(&mut app, "End");
     assert_eq!(app.host.text("body").as_deref(), Some("Coffee"));
 }
+
+#[test]
+fn seeded_keyboard_search_keeps_the_count_clear_of_the_field() {
+    let mut app = open(
+        r#"{"messages":[{"role":"user","content":"Tea"},{"role":"assistant","content":"Coffee"}]}"#,
+    );
+    let (face, frame) = app.input_face().unwrap();
+    let mut draft = exact_windows_editor::Document::new(face.field, frame, "").unwrap();
+    for (text, label) in [("ee", "1 match"), ("x", "0 matches"), ("e", "2 matches")] {
+        let edit = draft.replace(0..draft.units(), text).unwrap().unwrap();
+        app.deliver(app.targets().edit(edit), |f, _| Ok(f)).unwrap();
+        assert_eq!(app.host.text("matches").as_deref(), Some(label));
+        assert_eq!(app.input_face().unwrap().0.area, face.area);
+    }
+    let ctrl = Held {
+        control: true,
+        ..Held::default()
+    };
+    app.dispatch(Input::Stroke("f", ctrl, false), |f, _| Ok(f))
+        .unwrap();
+    assert_eq!(app.host.focus(), Some(face.field.node));
+    assert_eq!(app.host.field_text(face.field.node), "e");
+}

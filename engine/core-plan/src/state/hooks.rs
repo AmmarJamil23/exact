@@ -829,11 +829,13 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     out.extend_from_slice(&(i as u32).to_le_bytes());
                     put_bytes(out, &state.graph.slots[i].value.to_bytes());
                 }
-                if let Some(router) = state
-                    .routes
-                    .as_ref()
-                    .zip(router_slot)
-                    .and_then(|(routes, r_slot)| routes.router(&state.graph.slots[r_slot].value))
+                if let Some(router) =
+                    state
+                        .routing()
+                        .zip(router_slot)
+                        .and_then(|((routes, _), r_slot)| {
+                            routes.router(&state.graph.slots[r_slot].value)
+                        })
                 {
                     out.push(1);
                     put_bytes(out, router.tab.as_bytes());

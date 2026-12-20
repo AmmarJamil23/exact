@@ -260,8 +260,12 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             let mut did_reset = false;
             if let Some(slot) = self.plan.router {
                 if let Some((_, value)) = writes.iter().rev().find(|(id, _)| *id == slot) {
-                    let (routes, link) = admit_router(state, &self.plan, value)
-                        .map_err(|e| refuse(e, CoreFault::InvalidPlan))?;
+                    let (routes, link) = state
+                        .routing()
+                        .filter(|(routes, link)| link.admits(&self.plan, routes, value))
+                        .ok_or_else(|| {
+                            refuse(ActionError::RouterRefused, CoreFault::InvalidPlan)
+                        })?;
                     did_reset = action_did_reset
                         && (link.operations.reset)(
                             routes,
@@ -275,7 +279,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     next_size = font.stage(turn, &mut commands, &mut journal)?;
                 }
             }
-            if let Some((link, routes)) = state.router.zip(state.routes.as_ref()) {
+            if let Some((routes, link)) = state.routing() {
                 (link.operations.windows)(routes, &mut commands)
                     .map_err(|e| refuse(e, CoreFault::InvalidPlan))?;
             }
@@ -582,7 +586,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                 }
                 guarding = false;
                 affected.extend(deferred.drain(..));
-                let link = state.router.ok_or(CoreFault::InvalidPlan)?;
+                let (_, link) = state.routing().ok_or(CoreFault::InvalidPlan)?;
                 let writes = (link.operations.guards)(
                     &self.plan,
                     state,
@@ -826,7 +830,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
                     return Err(CoreFault::InvalidPlan);
                 }
             }
-            if let Some(link) = state.router {
+            if let Some((_, link)) = state.routing() {
                 (link.operations.stage_columns)(
                     &self.plan,
                     state,
@@ -984,17 +988,4 @@ pub(super) fn region_refusal(plan: &Plan, e: Trap) -> ActionError {
         }
         e => ActionError::Trap(e),
     }
-}
-
-fn admit_router<'a>(
-    state: &'a State,
-    plan: &Plan,
-    value: &Value,
-) -> Result<(&'a exact_core_eval::routes::Routes, crate::RouteLinks), ActionError> {
-    state
-        .routes
-        .as_ref()
-        .zip(state.router)
-        .filter(|(routes, link)| link.admits(plan, routes, value))
-        .ok_or(ActionError::RouterRefused)
 }

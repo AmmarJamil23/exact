@@ -125,8 +125,8 @@ impl<'a> RedirectTable<'a> {
         raw: &str,
         pattern: impl FnOnce(&str) -> Result<&'a str, Refusal>,
     ) -> Result<(String, Option<u16>), Refusal> {
-        let (c, s) = Self::rewrite_cow(rules, raw, pattern)?;
-        Ok((c.into_owned(), s))
+        let (candidate, status) = Self::rewrite_cow(rules, raw, pattern)?;
+        Ok((candidate.into_owned(), status))
     }
 
     fn rewrite_cow<'r>(
@@ -135,11 +135,7 @@ impl<'a> RedirectTable<'a> {
         pattern: impl FnOnce(&str) -> Result<&'a str, Refusal>,
     ) -> Result<(Cow<'r, str>, Option<u16>), Refusal> {
         let (path, suffix) = raw.split_at(raw.find(['?', '#']).unwrap_or(raw.len()));
-        if rules.is_empty()
-            || !path.starts_with('/')
-            || path.starts_with("//")
-            || path.contains(['?', '#', '\\'])
-        {
+        if !path.starts_with('/') || path.starts_with("//") || path.contains(['?', '#', '\\']) {
             return Ok((Cow::Borrowed(raw), None));
         }
         let incoming: Vec<Cow<'r, str>> =

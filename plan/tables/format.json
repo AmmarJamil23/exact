@@ -1277,6 +1277,15 @@
         {"name": "route", "codec": "idx:routes"},
         {"name": "form", "codec": "bool"}
       ]
+    },
+    {
+      "name": "route_sheet_options", "format_extension": true, "component_extension": true,
+      "_comment": "LLP 1212 D3. Largest undimmed detent and compact height edge attachment.",
+      "fields": [
+        {"name": "route", "codec": "idx:routes"},
+        {"name": "undimmed", "codec": "str"},
+        {"name": "edge_attached", "codec": "bool"}
+      ]
     }
   ],
   "_enums": "Wire ordinal is the 0-based index. An unknown ordinal is a typed decode rejection.",

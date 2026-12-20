@@ -122,8 +122,8 @@ impl Snapshot {
         (held.children == children).then_some(idx)
     }
 
-    /// Only unchanged edges at held generations can skip tree validation. Keep
-    /// the dense positions until side-table validation has also succeeded.
+    /// Unchanged edges and generations let us reuse the held tree. Increasing
+    /// dense positions also prove uniqueness without a set.
     pub(super) fn in_place_indices(&self, r: &Revision) -> Option<InPlace> {
         if r.nodes.len() <= IN_PLACE_LIMIT {
             let mut indices = [0; IN_PLACE_LIMIT];
@@ -136,38 +136,43 @@ impl Snapshot {
             }
             return Some(InPlace::Inline(indices));
         }
-        let mut prev = None::<u32>;
-        let mut stack_bits = [0u64; 64];
-        let mut heap_bits = Vec::<u64>::new();
-        let mut using_bits = false;
-        let words = self.items.dense.len().div_ceil(64);
-        for (i, node) in r.nodes.iter().enumerate() {
+        let mut previous = None;
+        for node in &r.nodes {
             let idx = self.match_in_place(r, node)?;
-            if !using_bits {
-                if prev.is_none_or(|p| idx > p) {
-                    prev = Some(idx);
-                    continue;
-                }
-                using_bits = true;
-                let bits: &mut [u64] = if words <= stack_bits.len() {
-                    &mut stack_bits[..words]
-                } else {
-                    heap_bits.resize(words, 0);
-                    &mut heap_bits
-                };
-                for prior in &r.nodes[..i] {
-                    let p = *self.items.index.get(&prior.node)? as usize;
-                    bits[p >> 6] |= 1u64 << (p & 63);
-                }
+            if previous.is_some_and(|p| idx <= p) {
+                return self.check_unordered(r);
             }
-            let bits: &mut [u64] =
-                if heap_bits.is_empty() { &mut stack_bits } else { &mut heap_bits };
-            let w = &mut bits[idx as usize >> 6];
-            let bit = 1u64 << (idx as usize & 63);
-            if *w & bit != 0 {
+            previous = Some(idx);
+        }
+        Some(InPlace::Dynamic)
+    }
+
+    fn check_unordered(&self, r: &Revision) -> Option<InPlace> {
+        let words = self.items.len().div_ceil(64);
+        let mut stack = [0u64; 64];
+        let mut heap;
+        let bits = if words <= stack.len() {
+            &mut stack[..words]
+        } else if words <= r.nodes.len() {
+            heap = vec![0; words];
+            &mut heap[..]
+        } else {
+            // A sparse edit must not allocate in proportion to the held tree.
+            let mut indices = Vec::with_capacity(r.nodes.len());
+            for node in &r.nodes {
+                indices.push(self.match_in_place(r, node)?);
+            }
+            indices.sort_unstable();
+            return (!indices.windows(2).any(|w| w[0] == w[1])).then_some(InPlace::Dynamic);
+        };
+        for node in &r.nodes {
+            let idx = self.match_in_place(r, node)? as usize;
+            let word = &mut bits[idx / 64];
+            let bit = 1u64 << (idx % 64);
+            if *word & bit != 0 {
                 return None;
             }
-            *w |= bit;
+            *word |= bit;
         }
         Some(InPlace::Dynamic)
     }

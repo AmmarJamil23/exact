@@ -92,6 +92,7 @@ enum PreparedKind {
 impl PreparedKind {
     fn new(kind: Kind, inverse: Matrix) -> Self {
         match kind {
+            // A zero-length line paints nothing (HTML §4.12.5.1.10).
             Kind::Linear { from, to } if from == to => Self::Linear([f32::NAN; 3]),
             Kind::Linear {
                 from: [a, b],
@@ -136,6 +137,7 @@ impl PreparedKind {
                     let q = -0.5 * (b + (b * b - 4. * a * c).sqrt().copysign(b));
                     if q == 0. { [0., 0.] } else { [q / a, c / q] }
                 };
+                // The latest circle covers earlier ones, including at radius zero.
                 roots
                     .into_iter()
                     .filter(|t| t.is_finite() && r0 + dr * t >= 0.)
@@ -164,14 +166,12 @@ impl Shade for Gradient {
         let [r, g, b, a] = self.color(x, y);
         let d = dither(x, y) / 255.;
         let [r, g, b] = [r, g, b].map(|c| (c + d).clamp(0., a));
-        let step = |c: f32| {
-            if self.layer {
-                (c * 255.).round() / 255.
-            } else {
-                c
-            }
-        };
-        [r, g, b, a].map(step)
+        let rgba = [r, g, b, a];
+        if self.layer {
+            rgba.map(|c| (c * 255.).round() / 255.)
+        } else {
+            rgba
+        }
     }
 }
 
@@ -210,21 +210,14 @@ fn unit_row([x0, y0, x1, y1]: [f32; 4], inverse: Matrix) -> [f32; 3] {
         let (dx, dy) = (x1 - x0, y1 - y0);
         let inv = 1. / dx.hypot(dy);
         let (cos, sin) = (dx * inv, -(dy * inv));
-        [
-            cos * inv,
-            -sin * inv,
-            (sin * y0 + (1. - cos) * x0 - x0) * inv,
-        ]
+        let tx = sin * y0 + (1. - cos) * x0 - x0;
+        [cos * inv, -sin * inv, tx * inv]
     } else {
         let mag = (dx * dx + dy * dy).sqrt();
         let inv = if mag == 0. { 0. } else { 1. / mag };
         let (cos, sin) = (dx * inv, -(dy * inv));
-        [
-            cos * inv,
-            -sin * inv,
-            (sin * y0 + (1. - cos) * x0 - x0) * inv,
-        ]
-        .map(f64::from)
+        let tx = sin * y0 + (1. - cos) * x0 - x0;
+        [cos * inv, -sin * inv, tx * inv].map(f64::from)
     };
     let [a, b, c, d, e, f] = inverse.operands();
     [sx * a + kx * b, sx * c + kx * d, sx * e + kx * f + tx].map(|v| v as f32)

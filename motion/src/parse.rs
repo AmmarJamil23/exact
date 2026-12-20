@@ -175,9 +175,7 @@ impl Transitions {
                 return Ok(Transitions::NONE);
             }
             if !multiple_declarations {
-                let ts = Transitions(vec![t]);
-                ts.validate().map_err(ParseError::Invalid)?;
-                return Ok(ts);
+                return Ok(Transitions(vec![t]));
             }
             out.push(t);
         }

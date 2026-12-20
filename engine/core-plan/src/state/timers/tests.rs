@@ -270,3 +270,32 @@ fn computed_after_delay_is_read_at_arm_and_rearm_and_refuses_a_bad_value() {
         Some((1900.0 + 4294967295.0, crate::Due::Timer(0)))
     );
 }
+
+#[test]
+fn timers_sharing_a_gate_reuse_its_read_set() {
+    let allocations = |count| {
+        let mut source = String::from(
+            "component App\n  state active = false\n  action enable\n    active = true\n",
+        );
+        for i in 0..count {
+            source.push_str(&format!(
+                "  task pulse{i} when active\n    every(100, enable)\n"
+            ));
+        }
+        source.push_str("  view\n    text \"Ready\"\n");
+        let p = contract::compile(&source).unwrap();
+        let s = crate::boot(&p, 1, Constraints::new(320, 240)).unwrap();
+        let state = s.state.as_ref().unwrap();
+        assert_eq!(state.timers.len(), count);
+        crate::state::work_tests::allocations(|| {
+            let updates = gate_step::<true>(&p, state, &BTreeMap::new(), None, 0.).unwrap();
+            assert!(updates.is_empty());
+        })
+    };
+    let one = allocations(1);
+    let many = allocations(32);
+    assert!(
+        many < 32 * one,
+        "{one} allocations for one gate, {many} for 32"
+    );
+}

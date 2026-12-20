@@ -128,6 +128,7 @@ impl CapturedInputs {
             (navigation, session, "set_dual_screen", "void", "void *, bool"),
             (navigation, session, "set_fold_geometry", "void", "void *, bool, uint32_t, uint32_t"),
             (navigation, session, "attach_inspector", "int32_t", "void *, uint64_t, ExactContentOwnerId, bool"),
+            (navigation, session, "set_sheet_interaction", "int32_t", "void *, uint64_t, ExactContentOwnerId, bool"),
             (controller, session, "update_owner", "int32_t", owner),
             (navigation, session, "update_owner_with_keyboard", "int32_t", &format!("{owner}, float")),
             (controller, session, "update_controller", "int32_t", &controller_args),

@@ -967,3 +967,26 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
             .map_or_else(Events::default, |d| d.take_events())
     }
 }
+
+#[test]
+fn equal_resource_writes_leave_the_baked_value_released() {
+    use exact_plan::{builder::PlanBuilder, ResourcesId};
+    let source =
+        "component App\n  resource label = read() as shape string\n  view\n    text \"Ready\"\n";
+    let mut builder = PlanBuilder::from_plan(contract::compile(source).unwrap());
+    let value = Value::str(&"hello".repeat(512));
+    builder.set_resource_initial(ResourcesId(0), &value);
+    builder.set_resource_initial_args(ResourcesId(0), &[]);
+    let mut session = crate::boot(
+        &builder.finish().unwrap(),
+        7,
+        Constraints::new(20480, 40960),
+    )
+    .unwrap();
+    session.visit_baked(|_, _, v| assert_eq!(v, &value));
+    let state = session.state.as_ref().unwrap();
+    let baked = state.released_baked(0).unwrap();
+    assert_eq!(state.resource_write(0, value.clone()), Value::Unit);
+    assert!(baked.decoded.get().is_none());
+    assert_eq!(state.resource_cell(0), &value);
+}

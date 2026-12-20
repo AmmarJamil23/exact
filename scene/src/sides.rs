@@ -49,49 +49,32 @@ impl Runs {
         }
     }
 
-    pub(crate) fn from_sorted(sorted: &[u32]) -> Self {
-        let Some(&first) = sorted.first() else {
+    fn from_sorted(ids: impl IntoIterator<Item = u32>) -> Self {
+        let mut ids = ids.into_iter();
+        let Some(first) = ids.next() else {
             return Self::Empty;
         };
         let mut runs = Self::Empty;
         let (mut start, mut prev) = (first, first);
-        for &id in &sorted[1..] {
-            if prev.checked_add(1) == Some(id) {
-                prev = id;
-            } else if id != prev {
+        for id in ids {
+            if id > prev.saturating_add(1) {
                 runs.push((start, prev));
                 start = id;
-                prev = id;
             }
+            prev = id;
         }
         runs.push((start, prev));
         runs
     }
 
     pub(crate) fn from_removals(removals: &[Removal]) -> Self {
-        let Some(first_rem) = removals.first() else {
-            return Self::Empty;
-        };
-        let first = first_rem.key as u32;
-        let mut runs = Self::Empty;
-        let (mut start, mut prev) = (first, first);
-        for rem in &removals[1..] {
-            let id = rem.key as u32;
-            if id < prev {
-                let mut sorted: Vec<u32> = removals.iter().map(|r| r.key as u32).collect();
-                sorted.sort_unstable();
-                return Self::from_sorted(&sorted);
-            }
-            if prev.checked_add(1) == Some(id) {
-                prev = id;
-            } else if id != prev {
-                runs.push((start, prev));
-                start = id;
-                prev = id;
-            }
+        let ids = removals.iter().map(|r| r.key as u32);
+        if ids.clone().is_sorted() {
+            return Self::from_sorted(ids);
         }
-        runs.push((start, prev));
-        runs
+        let mut sorted: Vec<_> = ids.collect();
+        sorted.sort_unstable();
+        Self::from_sorted(sorted)
     }
 
     fn push(&mut self, run: (u32, u32)) {
@@ -115,7 +98,7 @@ impl GoneSet {
         if sorted.is_empty() {
             return Self { sorted, runs: Runs::Empty, bits: Vec::new() };
         }
-        let runs = Runs::from_sorted(&sorted);
+        let runs = Runs::from_sorted(sorted.iter().copied());
         let slice = runs.as_slice();
         let bits = if slice.len() > 1 {
             let min = slice[0].0;

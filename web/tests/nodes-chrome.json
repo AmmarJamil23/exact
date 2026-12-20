@@ -840,6 +840,14 @@
   {
    "property": "tabBarMinimize",
    "reason": "the browser draws the authored tabs without a native tab bar"
+  },
+  {
+   "property": "navigationSelectedDetent",
+   "reason": "the browser has no native route sheet detents"
+  },
+  {
+   "property": "navigationDetentRequest",
+   "reason": "the browser has no native route sheet detents"
   }
  ],
  "View": {

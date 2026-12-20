@@ -1099,15 +1099,6 @@ impl ReorderSession {
                 1.0,
             )
         };
-        let hidden_row_node = find_mounted_row_node(
-            &self.lists,
-            if drag.settling && drag.hold_deadline_s.is_none() {
-                drag.target_list_node
-            } else {
-                drag.origin_list_node
-            },
-            &drag.origin_key,
-        );
         Some(LiftedVisual {
             origin_row_node: drag.origin_row_node,
             origin_list_node: drag.origin_list_node,
@@ -1118,7 +1109,7 @@ impl ReorderSession {
             scale,
             elevation,
             opacity,
-            hidden_row_node,
+            hidden_row_node: self.hidden_row(drag),
             target_list_node: drag.target_list_node,
             target_before_key: drag.target_before_key.clone(),
             settling: drag.settling || drag.hold_deadline_s.is_some(),
@@ -1142,12 +1133,12 @@ impl ReorderSession {
 
     /// Returns `true` when `row_node` should be hidden (`opacity = 0`) beneath the lifted overlay.
     pub fn is_row_hidden(&self, row_node: u64, _engine: &Engine) -> bool {
-        let Some(drag) = self.active.as_ref() else {
-            return false;
-        };
-        if drag.key_mode {
-            return false;
-        }
+        self.active
+            .as_ref()
+            .is_some_and(|drag| !drag.key_mode && self.hidden_row(drag) == Some(row_node))
+    }
+
+    fn hidden_row(&self, drag: &ActiveDrag) -> Option<u64> {
         find_mounted_row_node(
             &self.lists,
             if drag.settling && drag.hold_deadline_s.is_none() {
@@ -1156,6 +1147,6 @@ impl ReorderSession {
                 drag.origin_list_node
             },
             &drag.origin_key,
-        ) == Some(row_node)
+        )
     }
 }

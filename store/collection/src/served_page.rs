@@ -348,7 +348,7 @@ impl<'a, S: Store> ServedPages<'a, S> {
             return Ok(false);
         };
         match (self.engine.commit(&batch, Durability::Strict), part) {
-            (Err(Refusal::Full), Some(n)) if n > 0 => {
+            (Err(Refusal::Full), Some(n)) if !self.reclaim_full => {
                 let ops = batch
                     .entries()
                     .take(n)
@@ -357,10 +357,9 @@ impl<'a, S: Store> ServedPages<'a, S> {
                     .commit(&Batch::new(ops).map_err(store_refusal)?, Durability::Strict)?;
                 self.reclaim_full = true;
             }
-            (outcome, Some(0)) => outcome?,
             (outcome, _) => {
                 outcome?;
-                self.reclaim_full = false;
+                self.reclaim_full &= part.is_some();
             }
         }
         Ok(true)
@@ -512,10 +511,11 @@ fn write_rows(
             &mut writes,
         )?;
     }
-    let uniform = (!rows.is_empty())
-        .then(|| uniform_generation(store, jobs, collection.id))
-        .transpose()?
-        .flatten();
+    let uniform = if rows.is_empty() || jobs.contains(&collection.id) {
+        None
+    } else {
+        uniform_generation(store, collection.id)?
+    };
     let mut seen = BTreeSet::new();
     for mut row in rows {
         let mut pos = collection.position(&row).map_err(position_error)?;
@@ -537,39 +537,26 @@ fn write_rows(
             key,
             put: Some((Cow::Owned(row), pos)),
         };
-        point.apply(
-            store,
-            jobs,
-            seq,
-            Prior::Page(old, uniform),
-            &mut writes,
-            None,
-        )?;
+        point.apply(store, jobs, seq, Prior::Page(old, uniform), &mut writes)?;
     }
     Ok((marks, writes))
 }
 
-fn uniform_generation(
-    store: &impl Store,
-    jobs: &crate::reclaim::Jobs,
-    id: u32,
-) -> Result<Option<u64>, Refusal> {
-    if jobs.contains(&id) {
-        return Ok(None);
-    }
-    let (lo, hi, mut n, mut gen) = (ordered_bytes(id, 3), family_bytes(id, 4), 0usize, Some(0));
+fn uniform_generation(store: &impl Store, id: u32) -> Result<Option<u64>, Refusal> {
+    // If the last cut before High is Low, it covers every row in this space.
+    let lo = ordered_bytes(id, 3);
+    let hi = [&lo[..], &[2]].concat();
+    let mut generation = Some(0);
     store
-        .range(span_range(&lo, &hi, 3, false), &mut |k, b| {
-            n += 1;
-            gen = match (n < 3, split_version(&k[11..])) {
-                (true, Ok(([0], _))) => Cover::decode(b).ok().map(|c| c.generation),
-                (true, Ok(([2], _))) => gen,
+        .range(span_range(&lo, &hi, 1, true), &mut |key, bytes| {
+            generation = match split_version(&key[lo.len()..]) {
+                Ok(([0], _)) => Cover::decode(bytes).ok().map(|cover| cover.generation),
                 _ => None,
             };
-            gen.is_some()
+            false
         })
         .map_err(store_refusal)?;
-    Ok(gen)
+    Ok(generation)
 }
 
 fn apart_fields<'a>(collection: &'a Collection<'a>) -> impl Iterator<Item = u8> + 'a {

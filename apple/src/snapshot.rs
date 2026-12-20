@@ -78,8 +78,9 @@ pub unsafe extern "C" fn exact_snapshot_pixel_rect(
 }
 
 fn trim_vec<T>(v: &mut Vec<T>, high: usize, keep: usize) {
-    if v.capacity() > high && v.len().saturating_mul(4) <= v.capacity() {
-        v.shrink_to(v.len().max(keep));
+    let live = v.len().max(keep);
+    if v.capacity() > high && live.saturating_mul(4) <= v.capacity() {
+        v.shrink_to(live);
     }
 }
 
@@ -99,22 +100,23 @@ impl Held {
 
     fn sync_applied(&mut self, r: &Revision) {
         self.name = String::new();
-        self.update_modals(r);
-        let has_entry = r.header.tables & Header::table_bit(Table::Entry as u32) != 0;
-        if r.header.whole != 0
-            || !r.entries.is_empty()
-            || (has_entry && r.removals.iter().any(|x| x.table == Table::Entry as u32))
-        {
+        let whole = r.header.whole != 0;
+        if whole {
+            self.modal_nodes.clear();
+        }
+        // A generation replacement can remove and reintroduce the same node.
+        let mut entries_changed = whole || !r.entries.is_empty();
+        for rem in &r.removals {
+            entries_changed |= rem.table == Table::Entry as u32;
+            if rem.table == Table::Node as u32 || rem.table == Table::Authored as u32 {
+                self.modal_nodes.remove(&(rem.key as u32));
+            }
+        }
+        if entries_changed {
             self.entries.clear();
             self.entries
                 .extend(self.scene.entries().iter().map(|(e, _)| *e));
             trim_vec(&mut self.entries, 64, 16);
-        }
-    }
-
-    fn update_modals(&mut self, r: &Revision) {
-        if r.header.whole != 0 {
-            self.modal_nodes.clear();
         }
         for row in Authored::rows(r) {
             if row.role == Role::Alertdialog as u32 {
@@ -123,13 +125,17 @@ impl Held {
                 self.modal_nodes.remove(&row.node);
             }
         }
-        let mask =
-            Header::table_bit(Table::Node as u32) | Header::table_bit(Table::Authored as u32);
-        if !self.modal_nodes.is_empty() && r.header.tables & mask != 0 {
-            for rem in &r.removals {
-                if rem.table == Table::Node as u32 || rem.table == Table::Authored as u32 {
-                    self.modal_nodes.remove(&(rem.key as u32));
-                }
+        if whole || !r.removals.is_empty() {
+            // A scroll can replace as many nodes as it removes. Size the
+            // invalidated traversal buffers against the applied tree.
+            let live = self.scene.node_count();
+            for buf in [
+                self.order.get_mut(),
+                self.all.get_mut(),
+                self.stack.get_mut(),
+            ] {
+                buf.clear();
+                trim_vec(buf, 128, live.max(32));
             }
         }
     }
@@ -170,9 +176,7 @@ impl Held {
             }
         }
         trim_vec(all, 128, 32);
-        if stack.capacity() > 128 && stack.capacity() > all.len() * 4 {
-            stack.shrink_to(32);
-        }
+        trim_vec(stack, 128, all.len().max(32));
         self.all_ready.set(true);
     }
 }
@@ -210,24 +214,6 @@ pub unsafe extern "C" fn exact_snapshot_apply(raw: *mut c_void, revision: *const
             }
             h.order_ready.set(false);
             h.all_ready.set(false);
-            let node_t = Table::Node as u32;
-            let removed = if r.header.whole != 0 {
-                usize::MAX
-            } else if r.header.tables & Header::table_bit(node_t) != 0 {
-                r.removals.iter().filter(|x| x.table == node_t).count()
-            } else {
-                0
-            };
-            if removed > 0 {
-                for buf in [h.order.get_mut(), h.all.get_mut(), h.stack.get_mut()] {
-                    let keep = buf.len().saturating_sub(removed);
-                    buf.truncate(keep);
-                    if buf.capacity() > 128 && keep.saturating_mul(4) <= buf.capacity() {
-                        buf.clear();
-                        buf.shrink_to(keep.max(32));
-                    }
-                }
-            }
             h.sync_applied(r);
             true
         }

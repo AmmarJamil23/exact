@@ -322,7 +322,7 @@ fn parse_document<'a>(
         superseded_by: Vec::new(),
         properties: Vec::new(),
     };
-    let mut seen_mask: u16 = 0;
+    let mut seen = [false; LABELS.len()];
     let mut i = 1;
     while i < lines.len() && !lines[i].starts_with("## ") {
         let line = lines[i];
@@ -353,12 +353,10 @@ fn parse_document<'a>(
             );
             continue;
         };
-        let bit = 1u16 << label_idx;
-        if seen_mask & bit != 0 {
+        if std::mem::replace(&mut seen[label_idx], true) {
             at(problems, i, format!("`**{label}:**` appears twice"));
             continue;
         }
-        seen_mask |= bit;
         let value = value.trim();
         match label {
             "Status" => {
@@ -375,8 +373,8 @@ fn parse_document<'a>(
             _ => {}
         }
     }
-    for (need_idx, need) in [(0usize, "Type"), (1usize, "Status")] {
-        if seen_mask & (1u16 << need_idx) == 0 {
+    for (&need, present) in LABELS.iter().zip(seen) {
+        if matches!(need, "Type" | "Status") && !present {
             at(problems, 2, format!("the header has no `**{need}:**` line"));
         }
     }

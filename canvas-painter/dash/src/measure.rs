@@ -586,10 +586,12 @@ impl Walk<'_> {
             .between(f64::from(t0), f64::from(t1))
             .map(|p| self.moved(p));
         let ok = |p: Point| p[0].is_finite() && p[1].is_finite();
-        let ([t0, t1, t2, t3, t4, t5], c_ok) = (t.0, ok(p1) && ok(p2) && ok(p3));
-        if ok([t0, t1]) && ok([t2, t3]) && ok([t4, t5]) && (ok(p0) || c_ok) {
+        // A path drops non-finite verbs. A cubic without a move starts at its first control.
+        let cubic = ok(p1) && ok(p2) && ok(p3);
+        let [a, b, c, d, e, f] = t.0;
+        if ok([a, b]) && ok([c, d]) && ok([e, f]) && (ok(p0) || cubic) {
             meter.left.take(1)?;
-            if c_ok {
+            if cubic {
                 let a = if ok(p0) { p0 } else { p1 };
                 flatten_cubic(out, t, [a, p1, p2, p3], 0, &mut meter.left)?;
             }

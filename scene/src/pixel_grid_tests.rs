@@ -95,6 +95,13 @@ fn retiring_a_large_window_releases_node_and_pixel_storage() {
     let mut grid = PixelGrid::default();
     producer.walked(window(1024)).unwrap().unwrap();
     grid.update(producer.snapshot(), true, 2., &[], []);
+    let mut moved = producer.snapshot().clone();
+    moved.items.get_mut(&1).unwrap().node.y = 0.125;
+    assert_eq!(grid.update(&moved, false, 2., &[1], []).len(), 1024);
+    assert!(grid.stack.capacity() >= 1023);
+    assert!(grid.update(&moved, false, 2., &[], []).is_empty());
+    assert!(grid.stack.capacity() <= 256);
+    assert!(grid.changed.capacity() <= 64);
     let mut scaled = PixelGrid::default();
     assert_eq!(scaled.update(producer.snapshot(), false, 2., &[], []).len(), 1024);
     producer.acknowledge(&Acknowledgement::new(1, 1, 1)).unwrap();

@@ -326,16 +326,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         let mut rows = exact_core::scene_names::PublishedRows::default();
         let mut keyed = Keyed::default();
         let mut stacking = (const { SELECT & exact_core_plan::PAINT_ORDER != 0 } && self.stacking)
-            .then(|| {
-                #[cfg(not(exact_core_no_std))]
-                {
-                    crate::stacking::Stacking::with_capacity(reader.len() as usize)
-                }
-                #[cfg(exact_core_no_std)]
-                {
-                    crate::stacking::Stacking::default()
-                }
-            });
+            .then(|| crate::stacking::Stacking::with_capacity(reader.len() as usize));
         let mut stacking_inputs = crate::stacking::Retained::new(&self.stacking_written);
         tables.sides.entries.clone_from(&entries.rows);
         #[cfg(exact_native)]
@@ -386,7 +377,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                     if crate::stacking::can_change(&self.plan, site) {
                         stacking_inputs.insert(host.row.id, inputs);
                     }
-                    stacking.visit(host.node, inputs);
+                    stacking.visit(inputs);
                 }
             }
             #[cfg(exact_native)]
@@ -449,7 +440,13 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         if let Some(tree) = &mut navigation {
-            tree.publish(&reader, numbers, &mut tables.sides, &entries.pushed)?;
+            tree.publish(
+                &reader,
+                numbers,
+                &mut tables.sides,
+                &entries.pushed,
+                &self.plan,
+            )?;
             self.publish_tab_bars(&reader, numbers, &mut tables);
         }
         #[cfg(exact_native)]
@@ -503,18 +500,15 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         self.check_stacking_updates(core, None, last, &change.updated)?;
         for &id in &change.removed {
-            if last
+            let eff = last
                 .stacking_inputs
                 .as_ref()
-                .and_then(|inputs| inputs.get(&id))
-                .is_some_and(|inputs| inputs.has_effect())
-            {
-                return None;
-            }
-            if numbers
+                .and_then(|m| m.get(&id))
+                .is_some_and(|i| i.has_effect());
+            let held = numbers
                 .held(id)
-                .is_some_and(|n| last.tables.sides.stacking.contains_key(&u64::from(n)))
-            {
+                .is_some_and(|n| last.tables.sides.stacking.contains_key(&u64::from(n)));
+            if eff || held {
                 return None;
             }
         }
@@ -543,6 +537,11 @@ impl<const SELECT: u32> Sites<SELECT> {
         if removed.is_empty() && created.is_empty() {
             return;
         }
+        if projection.stacking_inputs.is_none() && !created.is_empty() {
+            projection.stacking_inputs = Some(alloc::rc::Rc::new(crate::stacking::Retained::new(
+                &self.stacking_written,
+            )));
+        }
         if let Some(rc) = &mut projection.stacking_inputs {
             let map = alloc::rc::Rc::make_mut(rc);
             for id in removed {
@@ -554,12 +553,6 @@ impl<const SELECT: u32> Sites<SELECT> {
             if map.is_empty() {
                 projection.stacking_inputs = None;
             }
-        } else if !created.is_empty() {
-            let mut map = crate::stacking::Retained::new(&self.stacking_written);
-            for (id, inputs) in created {
-                map.insert(id, inputs);
-            }
-            projection.stacking_inputs = Some(alloc::rc::Rc::new(map));
         }
     }
 
@@ -629,7 +622,13 @@ impl<const SELECT: u32> Sites<SELECT> {
         }
         #[cfg(exact_native)]
         if let Some(nav) = &mut next.nav {
-            nav.publish(&reader, numbers, &mut next.tables.sides, &entries.pushed)?;
+            nav.publish(
+                &reader,
+                numbers,
+                &mut next.tables.sides,
+                &entries.pushed,
+                &self.plan,
+            )?;
             self.publish_tab_bars(&reader, numbers, &mut next.tables);
         }
         #[cfg(exact_native)]
@@ -1088,22 +1087,11 @@ impl<const SELECT: u32> Sites<SELECT> {
             _ => (flags, (0, 0)),
         };
         #[cfg(exact_native)]
-        let mut shortcut_text: Option<String> = None;
-        #[cfg(exact_native)]
-        if let Some(carried) = carried_ref {
+        if SELECT & exact_core_plan::CARRIED != 0 {
             if let Some(fc) =
                 crate::carried::form_control_row(node, kind, &row.properties, &mut state)
             {
                 side(sides, fc);
-            }
-            if let Some(chords) =
-                crate::carried::column_text(carried, PropId::AccessibilityKeyShortcuts)
-                    .and_then(|s| s.try_string().ok())
-            {
-                if !chords.trim().is_empty() {
-                    insert(sides, exact_scene::Shortcut::new(node), chords.clone());
-                }
-                shortcut_text = Some(chords);
             }
         }
         #[cfg(exact_native)]
@@ -1276,7 +1264,10 @@ impl<const SELECT: u32> Sites<SELECT> {
             let menu_placement = crate::carried::column_text(carried, PropId::MenuPlacement)
                 .and_then(|s| s.try_string().ok())
                 .unwrap_or_default();
-            let key_shortcuts = shortcut_text.as_deref().unwrap_or("");
+            let key_shortcuts =
+                crate::carried::column_text(carried, PropId::AccessibilityKeyShortcuts)
+                    .and_then(|s| s.try_string().ok())
+                    .unwrap_or_default();
             if !menu_placement.is_empty() || !key_shortcuts.is_empty() {
                 let title = sides
                     .labels
@@ -1296,6 +1287,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                     title.len(),
                 );
                 insert(sides, exact_scene::MenuCommand::new(node, flags), spec);
+                if !key_shortcuts.trim().is_empty() {
+                    insert(sides, exact_scene::Shortcut::new(node), key_shortcuts);
+                }
             }
         }
         if let Some((level, size, weight)) = fields.heading {

@@ -42,28 +42,32 @@ impl ViewObserver for Lease {
             }
             _ => return,
         };
-        let deltas = commit.into_iter().flat_map(|(input, _)| &input.deltas);
-        let updates = deltas.filter_map(|delta| match &delta.edit {
+        let cut = |cut: &Cut| collection.cut_key(&lease.selection_prefix, cut);
+        let (Ok(low), Ok(high)) = (cut(&lease.view.low.cut), cut(&lease.view.high.cut)) else {
+            return;
+        };
+        let deltas = commit.map_or(&[][..], |(input, _)| input.deltas.as_slice());
+        let updates = deltas.iter().filter_map(|delta| match &delta.edit {
             DeltaEdit::Mark(mark) if delta.collection == id => Some(&mark.span),
             DeltaEdit::Replace(page) if delta.collection == id => Some(&page.ticket.span),
             _ => None,
         });
-        let mut spans = mark.into_iter().chain(updates).peekable();
-        if spans.peek().is_some() {
+        let mut changed = false;
+        for span in mark.into_iter().chain(updates) {
+            changed = true;
+            if span.prefix == lease.selection_prefix
+                && matches!((cut(&span.lo), cut(&span.hi)), (Ok(a), Ok(b)) if a <= high && low <= b)
+            {
+                lease.coverage = true;
+                lease.refresh = true;
+                lease.points.clear();
+                lease.point_bytes = 0;
+                return;
+            }
+        }
+        if changed {
             update_tickets(lease, collection, tickets);
         }
-        let cut = |cut| collection.cut_key(&lease.selection_prefix, cut);
-        let (Ok(low), Ok(high)) = (cut(&lease.view.low.cut), cut(&lease.view.high.cut)) else {
-            return;
-        };
-        if spans.filter(|span| span.prefix == lease.selection_prefix).any(
-        |span| matches!((cut(&span.lo), cut(&span.hi)), (Ok(a), Ok(b)) if a <= high && low <= b),
-    ) {
-        lease.coverage = true;
-        lease.refresh = true;
-        lease.points.clear();
-        lease.point_bytes = 0;
-    }
         if lease.coverage {
             return;
         }
@@ -209,10 +213,10 @@ pub(super) fn diff(old: &View, next: &View) -> Edits {
         }
     }
     for (pos, row) in next.rows.iter() {
-        if let Some(old_position) = old.keys.get(&*row.key) {
-            if old.rows[&**old_position].value.at != row.value.at {
+        if let Some(previous) = old.keys.get(&*row.key) {
+            if previous.value.at != row.value.at {
                 let i = working
-                    .binary_search_by(|(other, _)| other.cmp(&old_position))
+                    .binary_search_by(|(other, _)| (*other).cmp(&previous.position))
                     .expect("retained position");
                 let (_, old) = working.remove(i);
                 let to = working.partition_point(|(other, _)| other < &pos);

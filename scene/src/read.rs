@@ -63,6 +63,12 @@ impl PartialEq for StackEntry<'_> {
 }
 
 impl Snapshot {
+    /// Number of live nodes, including those without a platform view.
+    #[doc(hidden)]
+    pub fn node_count(&self) -> usize {
+        self.items.len()
+    }
+
     pub fn item(&self, node: u32) -> Option<&Item> {
         self.items.get(&node)
     }
@@ -313,6 +319,20 @@ impl Snapshot {
         input_read(facts, || self.covered.contains(&id))
     }
 
+    #[cfg(exact_native)]
+    fn presenter_blocked(&self) -> bool {
+        if self.modals.is_empty() {
+            return false;
+        }
+        #[cfg(not(exact_core_no_std))]
+        if let Some(index) = &self.entry_index {
+            return index.mode().2.is_some();
+        }
+        self.rows::<crate::Entry>()
+            .values()
+            .any(|(row, _)| self.modals.contains(&row.node) && !row.presenter_live())
+    }
+
     /// Whether `node` is an active tab control projected onto a native `UITabBarController`
     /// item (`Table::TabBarItem` under a visible `Table::TabBar`), or an active header bar
     /// button projected onto a native `UINavigationBar` `UIBarButtonItem` (`Table::ChromeItem`
@@ -325,7 +345,7 @@ impl Snapshot {
                 if let Some((bar, _)) = input_read(facts, || self.row::<crate::TabBar>(item.bar)) {
                     let bar_visible = bar.hidden == 0;
                     let enabled = item.flags & (1 << 1) == 0;
-                    let modal_open = !self.modals.is_empty();
+                    let modal_open = self.presenter_blocked();
                     if !bar_visible || !enabled || modal_open {
                         return false;
                     }
@@ -348,7 +368,7 @@ impl Snapshot {
                     if !bar_visible || !enabled || readout {
                         return false;
                     }
-                    if !self.modals.is_empty() && !self.modals.contains(&item.route) {
+                    if self.presenter_blocked() && !self.modals.contains(&item.route) {
                         return false;
                     }
                     return !self.inert_reading_skipping(
@@ -952,10 +972,10 @@ mod authored_inert_tests {
         assert_eq!(scene.document_title(unique), Some("Fallback"));
         use exact_schema::bars::Bar;
         for bar in [Bar::Back, Bar::Hidden, Bar::Header] {
-            scene
-                .sides
-                .chrome
-                .insert(1, (Chrome::new(1, bar as u32, 0, 0, 0, 3, 0, 0, 0, 0), String::new()));
+            scene.sides.chrome.insert(
+                1,
+                (Chrome::new(1, bar as u32, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0), String::new()),
+            );
             if bar != Bar::Header {
                 assert_eq!(scene.document_title(unique), Some("Fallback"));
             }

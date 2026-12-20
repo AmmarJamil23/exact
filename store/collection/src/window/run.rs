@@ -19,6 +19,7 @@ pub(super) type Rows = Map<KeyBytes, Arc<Held>>;
 
 pub(super) struct Held {
     pub key: KeyBytes,
+    pub position: KeyBytes,
     pub generation: u64,
     pub value: Presented,
     /// A later commit that keeps a summary keeps the field's bytes held here.
@@ -27,7 +28,7 @@ pub(super) struct Held {
 }
 
 impl Held {
-    pub fn new(key: KeyBytes, record: PrimaryRecord) -> Result<Self, Refusal> {
+    pub fn new(key: KeyBytes, position: &KeyBytes, record: PrimaryRecord) -> Result<Self, Refusal> {
         let value = Presented {
             at: Located {
                 identity: record.identity,
@@ -39,6 +40,7 @@ impl Held {
         u32::try_from(bytes).map_err(|_| Refusal::DamagedStore)?;
         Ok(Self {
             key,
+            position: position.clone(),
             generation: record.generation,
             value,
             apart: record.apart,
@@ -57,7 +59,7 @@ pub struct View {
     forward: bool,
     limited: bool,
     pub(super) rows: Arc<Rows>,
-    pub(super) keys: Arc<Map<KeyBytes, KeyBytes>>,
+    pub(super) keys: Arc<Rows>,
 }
 
 impl View {
@@ -201,15 +203,12 @@ pub(super) fn read(
             .min(sides[s].positions.len())
             .min(ROW_CAP.max(visible[s]))
     });
-    let slots = |counts: [usize; 2]| {
-        std::iter::once(&center).chain(
-            sides
-                .iter()
-                .zip(counts)
-                .flat_map(|(s, c)| s.positions.iter().take(c)),
-        )
+    let slots = |[before, after]: [usize; 2]| {
+        std::iter::once(&center)
+            .chain(&sides[0].positions[..before])
+            .chain(&sides[1].positions[..after])
     };
-    let mut bodies = reader.gather(slots(lengths).map(|(pos, gen)| (pos, *gen)), held)?;
+    let mut bodies = reader.gather(slots(lengths), held)?;
     let anchor = bodies.get(&*center.0).ok_or(Refusal::DamagedStore)?;
     let origin = (anchor.value.at.clone(), anchor.bytes);
     let sizes = [0, 1].map(|i| {
@@ -234,8 +233,8 @@ pub(super) fn read(
         rows
     };
     let keys = rows
-        .iter()
-        .map(|(p, h)| (h.key.clone(), p.clone()))
+        .values()
+        .map(|row| (row.key.clone(), row.clone()))
         .collect();
     Ok(View {
         head,

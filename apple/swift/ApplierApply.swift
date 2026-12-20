@@ -159,6 +159,7 @@ extension SessionView {
       return parent === self ? -1 : Int64(parent.tag)
     }
     #if NAVIGATION
+      let applyStops = pendingSheetStops(self, revision)
       let removedEntries = Set(
         revision.removals.filter { $0.table == SceneTable.entry.rawValue }.map(\.key))
       #if BACK_GUARDS
@@ -804,6 +805,12 @@ extension SessionView {
       recordMountedScrollOrigins(scrolls)
     #endif
     applySystemBars(self, revision)
+    #if NAVIGATION
+      if let applyStops {
+        UIView.setAnimationsEnabled(prevAnim)
+        applyStops()
+      }
+    #endif
     return autofocus
   }
   #if !APPEARANCE
@@ -1372,6 +1379,7 @@ private func syncTransformHook(_: some UIView, _: UInt32) {}
 private func retireTransformHook(_: some UIView, _: UInt32) {}
 private func scrollEdgeFaceHook(_: some UIView, _: UInt32) {}
 private func noteListPlacementsHook<T: UIView, R>(_: T, _: R) {}
+private func pendingSheetStops(_: some UIView, _: Revision) -> (() -> Void)? { nil }
 private func retireScrollEdgeHook(_: some UIView, _: UInt32, _: UIView?, _: Bool) {}
 @MainActor private func flushPendingBeginRefreshingHook(_: some UIView) {}
 private func refreshFaceHook(_: some UIView, _: UInt32) {}

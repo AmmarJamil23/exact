@@ -116,6 +116,7 @@ fn link_app(input: LinkInput<'_>) -> Result<()> {
         manifest,
         bundle,
         plist,
+        entitlements,
     } = input;
     let simulator = request.sdk == SdkTarget::Simulator;
     let app = request.app_dir;
@@ -181,20 +182,13 @@ fn link_app(input: LinkInput<'_>) -> Result<()> {
     if simulator {
         args.extend(strings(&["-Xlinker", "-objc_stubs_small"]));
     }
-    let entitlements = swift_link::entitle_simulator_app_modules(
-        &mut args,
-        bundle,
-        &plist.bundle_id,
-        simulator,
-        &packages,
-        false,
-    )?;
+    let sections = swift_link::entitle_simulator(&mut args, bundle, simulator, entitlements)?;
     args.extend([
         "-o".into(),
         bundle.join(&plist.executable_name).display().to_string(),
     ]);
     run_in(app, "xcrun", &args)?;
-    entitlements.remove()?;
+    sections.remove()?;
     if !simulator {
         compile_icon(manifest, app, &ctx, plist)?;
     }

@@ -608,8 +608,8 @@ pub(crate) fn script(
         "routeGuardEnforce();".to_owned()
     };
     let split = routed && !plan.route_splits.is_empty();
-    let o = |c, s| if c { s } else { "" };
-    let finite = o(
+    let when = |enabled, body| if enabled { body } else { "" };
+    let finite = when(
         crate::resource::guarded(plan, None),
         include_str!("finite.js"),
     );
@@ -618,19 +618,25 @@ pub(crate) fn script(
         ("/*guard.enforce*/", if guards { &enforce } else { "" }),
         (
             "/*guard.settled*/",
-            o(settled, "routeSettled.add(entry.resource);"),
+            when(settled, "routeSettled.add(entry.resource);"),
         ),
-        ("/*guard.save*/", o(fence, "fence:routeFenceNext,")),
-        ("/*guard.restore*/", o(fence, "routeFenceNext=saved.fence;")),
-        ("/*hold.save*/", o(settled, "holding:routeHolding,")),
+        ("/*guard.save*/", when(fence, "fence:routeFenceNext,")),
+        (
+            "/*guard.restore*/",
+            when(fence, "routeFenceNext=saved.fence;"),
+        ),
+        ("/*hold.save*/", when(settled, "holding:routeHolding,")),
         (
             "/*hold.restore*/",
-            o(settled, "routeHolding=saved.holding;"),
+            when(settled, "routeHolding=saved.holding;"),
         ),
-        ("/*split-push.save*/", o(split, "splitPush:routeSplitPush,")),
+        (
+            "/*split-push.save*/",
+            when(split, "splitPush:routeSplitPush,"),
+        ),
         (
             "/*split-push.restore*/",
-            o(split, "routeSplitPush=saved.splitPush;"),
+            when(split, "routeSplitPush=saved.splitPush;"),
         ),
         ("/*route.prepare*/", ""),
     ];
@@ -768,14 +774,15 @@ pub(crate) fn script(
     crate::live_replies::emit(plan, census, &mut js);
     let has_derives = !plan.facts.derive_functions.borrow().is_empty()
         || (plan.facts.tx_split && !plan.derives.is_empty());
-    let equality = o(
+    // A derive can run before the transaction body. Define its helpers beside it.
+    let equality = when(
         (!cold || has_derives) && crate::expr::Helper::Equal.needed(plan),
         crate::derive::equality(),
     );
     let runtime = if cold {
         runtime
     } else {
-        events::replace_once(&runtime, "/*turn.equality*/", o(!has_derives, equality))?
+        events::replace_once(&runtime, "/*turn.equality*/", when(!has_derives, equality))?
     };
     let mut definitions = String::new();
     if has_derives {
@@ -826,9 +833,9 @@ pub(crate) fn script(
     let drawing = plan.facts.drawings.enabled();
     let remove_tree = format!(
         "{}{}{}{}",
-        o(census.list_windows.enabled(), "windowDropTree(node);"),
-        o(window_pins, "dropPins(node);"),
-        o(retire, "retireEvents(node);"),
+        when(census.list_windows.enabled(), "windowDropTree(node);"),
+        when(window_pins, "dropPins(node);"),
+        when(retire, "retireEvents(node);"),
         crate::media::retire_surface_hooks(plan),
     );
     let conditional = plan.regions.iter().any(|region| {

@@ -48,11 +48,11 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     weak var owner: SceneBoxView?
     var node: UInt32
     var generation: UInt32
-    var start: NSPoint
+    let start: NSPoint
     var last: NSEvent
     var dragged = false
     var ending = false
-    var touch: UInt32
+    let touch: UInt32
     var panning = false
     var delivered: NSPoint
     var velocity: NSPoint = .zero

@@ -48,19 +48,6 @@ pub(crate) fn fmt_ty(ty: &Ty, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Resu
     }
 }
 
-/// Whether a type can hold nested options or exceed `MAX_TYPE_DEPTH`.
-pub(crate) fn needs_bounds_check(ty: &Ty) -> bool {
-    matches!(
-        ty,
-        Ty::Option(_)
-            | Ty::List(_)
-            | Ty::BoundedList(_, _)
-            | Ty::Record(_)
-            | Ty::TaggedEnum(_)
-            | Ty::Action(_)
-    )
-}
-
 /// Whether [`unify_ty`] would succeed, without allocating a merged [`Ty`].
 pub(crate) fn can_unify_symmetric(a: &Ty, b: &Ty) -> bool {
     match (a, b) {
@@ -81,6 +68,39 @@ pub(crate) fn can_unify_symmetric(a: &Ty, b: &Ty) -> bool {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| can_unify_symmetric(x, y))
         }
         (a, b) => a == b,
+    }
+}
+
+#[test]
+fn equality_accepts_exactly_the_pairs_that_unify() {
+    let types = [
+        Ty::Unknown,
+        Ty::Number,
+        Ty::String,
+        Ty::Bool,
+        Ty::Unit,
+        Ty::Enum(vec!["yes".into()]),
+        Ty::Enum(vec!["no".into()]),
+        Ty::Id("Item".into(), IdCarrier::Number),
+        Ty::Id("Item".into(), IdCarrier::String),
+        Ty::Id("Note".into(), IdCarrier::String),
+        Ty::TaggedEnum("Result".into()),
+        Ty::Record("Item".into()),
+        Ty::Option(Box::new(Ty::String)),
+        Ty::Option(Box::new(Ty::Unknown)),
+        Ty::List(Box::new(Ty::Number)),
+        Ty::BoundedList(Box::new(Ty::Number), 2),
+        Ty::BoundedList(Box::new(Ty::Unknown), 4),
+        Ty::BoundedList(Box::new(Ty::String), 2),
+        Ty::Action(None),
+        Ty::Action(Some(vec![])),
+        Ty::Action(Some(vec![Ty::Number])),
+        Ty::Action(Some(vec![Ty::String])),
+    ];
+    for a in &types {
+        for b in &types {
+            assert_eq!(can_unify_symmetric(a, b), a.unify(b).is_some(), "{a}, {b}");
+        }
     }
 }
 

@@ -30,24 +30,26 @@ pub(super) fn mutation_sends(plan: &Plan) -> Checked<(bool, bool)> {
 }
 
 pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> Checked<String> {
-    let (window, blur, modes) = (
-        crate::window_mode::enabled(plan),
-        plan.facts.route_blur.get(),
-        crate::mode::retained(plan),
-    );
+    let window = crate::window_mode::enabled(plan);
+    let blur = plan.facts.route_blur.get();
+    let modes = crate::mode::retained(plan);
     let leaves = modes && crate::leaf_updates::enabled(plan);
-    let (previous, result) = if window {
-        ("hostStamp?.rows", "rows")
+    let previous = if window {
+        "hostStamp?.rows"
     } else {
-        ("hostStamp", "stamp")
+        "hostStamp"
     };
+    let result = if window { "rows" } else { "stamp" };
     let (commit, prepared, finish) = if window {
-        (
-            "  const mode=modeTurn,rowsAtCommit=prepared;hostCommit();\n  const present=(tuple=modeTuple)=>{\n",
-            "rowsAtCommit",
-            if blur { "};if(mode)mode.present??=present;else present();\n" } else { "};if(mode)mode.present=present;else present();\n" },
-        )
+        // A redirect can install the final view's stamp inside hostCommit.
+        let finish = if blur {
+            "};if(mode)mode.present??=present;else present();\n"
+        } else {
+            "};if(mode)mode.present=present;else present();\n"
+        };
+        ("  const mode=modeTurn,rowsAtCommit=prepared;hostCommit();\n  const present=(tuple=modeTuple)=>{\n", "rowsAtCommit", finish)
     } else if blur {
+        // The outer call sees the final rows after history accepts the redirect.
         (
             "  hostCommit();if(routeBlur.field)return;\n",
             "prepared",
@@ -57,33 +59,36 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
         ("  hostCommit();\n", "prepared", "")
     };
     let (mut stamp, selection) = if modes {
-        (
-            if leaves {
-                format!("  const leaves=Array.from(leafPaint,([node,row])=>[node,hostModeEntries.get(node._row),row]);\n{commit}  const changed=hostModeChanged(leaves), next=hostModeStamp({prepared},{previous},true);\n  const {result}=changed&&next==={previous}?{{...next}}:next;\n")
-            } else {
-                format!("  const clean=typeof leafPaint==='undefined'||!leafPaint.size;\n{commit}  const {result}=hostModeStamp({prepared},{previous},clean);\n")
-            },
-            "      const entry=hostSites[n.dataset.site],selection=n._row?.selection?JSON.parse(n._row.selection())[property]:undefined;\n",
-        )
+        (if leaves {
+            format!("  const leaves=Array.from(leafPaint,([node,row])=>[node,hostModeEntries.get(node._row),row]);\n{commit}  const changed=hostModeChanged(leaves), next=hostModeStamp({prepared},{previous},true);\n  const {result}=changed&&next==={previous}?{{...next}}:next;\n")
+        } else {
+            format!("  const clean=typeof leafPaint==='undefined'||!leafPaint.size;\n{commit}  const {result}=hostModeStamp({prepared},{previous},clean);\n")
+        }, "      const entry=hostSites[n.dataset.site],selection=n._row?.selection?JSON.parse(n._row.selection())[property]:undefined;\n")
     } else {
-        let s = if census.list_windows.lazy {
+        // Lazy rows share all source items and keys. Stamp each owner once per commit.
+        let stamp = if census.list_windows.lazy {
             "const owners=new Map(),stamp=JSON.stringify(prepared,(k,v)=>{if(k==='_w'&&typeof v?.emit==='function'){if(owners.has(v))return owners.get(v);owners.set(v,owners.size);}return v;});"
         } else {
             "const stamp=JSON.stringify(prepared);"
         };
-        (
-            if !window && blur { format!("{commit}  {s}\n") } else { format!("  {s}\n{commit}") },
-            "      const entry=hostSites[n.dataset.site],selection=n.dataset.selection?JSON.parse(n.dataset.selection)[property]:undefined;\n",
-        )
+        let stamp = if !window && blur {
+            format!("{commit}  {stamp}\n")
+        } else {
+            format!("  {stamp}\n{commit}")
+        };
+        (stamp,
+         "      const entry=hostSites[n.dataset.site],selection=n.dataset.selection?JSON.parse(n.dataset.selection)[property]:undefined;\n")
     };
     if window {
         stamp.push_str("  const stamp=rows===hostStamp?.rows&&tuple===hostStamp.mode?hostStamp:{rows,mode:tuple};\n");
     }
+    let revision =
+        format!("  if(stamp!==hostStamp){{hostStamp=stamp;hostAdvance();}}\n{finish}}};\n");
     let mut runtime = String::with_capacity(32 * 1024);
     for part in [
         include_str!("host-dev-start.js"),
         &stamp,
-        &format!("  if(stamp!==hostStamp){{hostStamp=stamp;hostAdvance();}}\n{finish}}};\n"),
+        &revision,
         include_str!("host-edit.js"),
         include_str!("host-dev.js"),
         selection,
@@ -195,7 +200,14 @@ fn omitted_style_runtime(base: &str) -> Checked<String> {
 
 pub(super) fn host_reply(template: &str, reply_cause: bool) -> Checked<String> {
     let reply = if reply_cause {
-        "(ticket,reply)=>{let refusal;reply.refused=error=>{refusal=error;};const replied=complete(capabilities.find(c=>c.ticket===ticket),reply);const commit=replied==='CommitRefused';if(!commit&&(replied!=='ReplyRefused'||!refusal))return replied;const error=commit?(refusal??turn.error):refusal;return {[commit?'reply_commit_refused':'reply_refused']:{cause:error.message??JSON.stringify(error)}};}"
+        concat!(
+            "(ticket,reply)=>{let refusal;reply.refused=error=>{refusal=error;};",
+            "const replied=complete(capabilities.find(c=>c.ticket===ticket),reply);",
+            "const commit=replied==='CommitRefused';",
+            "if(!commit&&(replied!=='ReplyRefused'||!refusal))return replied;",
+            "const error=commit?(refusal??turn.error):refusal;",
+            "return {[commit?'reply_commit_refused':'reply_refused']:{cause:error.message??JSON.stringify(error)}};}"
+        )
     } else {
         "(ticket,reply)=>complete(capabilities.find(c=>c.ticket===ticket),reply)"
     };
@@ -247,6 +259,7 @@ pub(super) fn checkpoint(
         ),
         None => ("", ""),
     };
+    // Without the request fields the preceding slot or control already ends in a comma.
     let locals = if local {
         locals.trim_start_matches(',')
     } else {
@@ -264,6 +277,7 @@ pub(super) fn checkpoint(
 }
 
 pub(super) fn page_request_template(plan: &Plan, writes: bool, managed: bool) -> String {
+    // Host-managed pages and writes that can land later need the scheduler.
     let scheduled = managed
         || crate::admission::auth::declared(plan)
         || plan
@@ -282,15 +296,18 @@ pub(super) fn local_request_rows(plan: &Plan) -> Checked<()> {
     let source = plan
         .fetches
         .first()
-        .map(|r| plan.sources[r.source.0 as usize].name)
-        .or_else(|| plan.resources.first().map(|r| r.name))
+        .map(|row| plan.sources[row.source.0 as usize].name)
+        .or_else(|| plan.resources.first().map(|row| row.name))
         .or_else(|| {
             plan.mutations
                 .first()
-                .map(|r| plan.slots[r.slot.0 as usize].name)
+                .map(|row| plan.slots[row.slot.0 as usize].name)
         });
     if let Some(name) = source {
-        return Err(format!("Local continuation omits request delivery for {}; select the request delivery template", plan.str(name)));
+        return Err(format!(
+            "Local continuation omits request delivery for {}; select the request delivery template",
+            plan.str(name)
+        ));
     }
     Ok(())
 }
@@ -355,15 +372,15 @@ pub(super) fn route_turn(
     data_module: bool,
 ) -> Checked<String> {
     let hook = crate::active::events::replace_once;
-    let (prepare_hook, gates) = match (local, crate::resource::sources::keyed(plan)) {
-        (true, _) => ("/*route.prepare*/", ""),
-        (false, true) => ("gates();", "gates();"),
-        (false, false) => ("gates();", "routeGates();"),
+    let (prepare_hook, gates) = if local {
+        ("/*route.prepare*/", "")
+    } else if crate::resource::sources::keyed(plan) {
+        ("gates();", "gates();")
+    } else {
+        ("gates();", "routeGates();")
     };
-    let (commit, blur) = (
-        crate::routes::commit_body(plan, true),
-        plan.facts.route_blur.get(),
-    );
+    let commit = crate::routes::commit_body(plan, true);
+    let blur = plan.facts.route_blur.get();
     let paint = if blur {
         "function routePaint(){patch(r,prepared);}"
     } else {
@@ -372,6 +389,8 @@ pub(super) fn route_turn(
     runtime = hook(&runtime, prepare_hook, gates)?;
     if blur && (!local || !plan.timers.is_empty() || crate::web_persist::has_persisted_slots(plan))
     {
+        // Only the enclosing turn can release requests, timers and persisted writes.
+        // A successful blur supplies the timer keys and delays for the final view.
         let (outer, nested) = if plan.timers.is_empty() {
             ("", "")
         } else {
@@ -398,10 +417,13 @@ pub(super) fn route_turn(
             &format!("}}else{{{nested}{jobs}verdict='Accepted';}}/*mode.accept*/"),
         )?;
     }
+    // History can refuse a write after the new rows are visible. The platform
+    // sampler already repaints on refusal unless a field can join the turn.
     let snapshot = if blur
         || crate::routes::defers_until_stamp(plan, data_module)
             && !crate::resource::sources::platforms(plan)
     {
+        // A refused change must leave the field mounted for the following blur.
         let restore_rows = if blur {
             "if(saved?.rows&&prepared!==saved.rows){prepared=saved.rows;if(!routeBlur.field)patch(r,saved.rows);}"
         } else {
@@ -417,21 +439,27 @@ pub(super) fn route_turn(
         "return {navigation:nav,slots:read(),"
     };
     if !plan.facts.embed_non_doc.get() && crate::regions::redirects(plan) {
+        // The address already changed. Give it a fresh turn while the failed
+        // handler still returns refusal to the queue that owns its commands.
         runtime = hook(
             &runtime,
             "turn.error=error;",
-            "if(traversing==='refused'){traversing='arrived';console.error(error);routeInput(routeAddress()+location.hash,null);verdict='CommitRefused';}turn.error=error;",
+            concat!(
+                "if(traversing==='refused'){",
+                "traversing='arrived';console.error(error);",
+                "routeInput(routeAddress()+location.hash,null);verdict='CommitRefused';}",
+                "turn.error=error;",
+            ),
         )?;
     }
     if runtime.matches("commitView();").count() != 1 {
         return Err("a routed turn must call commitView(); exactly once".into());
     }
-    let commit_fn = format!("{paint}function commitView(){{{commit}}}");
     for (anchor, replacement) in [
         ("return {slots:read(),", snapshot),
         (
             "function commitView(){patch(r,prepared);}",
-            commit_fn.as_str(),
+            &format!("{paint}function commitView(){{{commit}}}"),
         ),
         (
             "restore(saved.slots);",
@@ -455,6 +483,7 @@ pub(super) fn draft(runtime: &str) -> Checked<String> {
     )
 }
 
+/// Match only the original source. At the same position a complete hook wins over its prefix.
 pub(crate) fn replace_many(src: &str, pairs: &[(&str, &str)], once: bool) -> Option<String> {
     let mut spans = Vec::new();
     for &(n, r) in pairs.iter().filter(|(n, _)| !n.is_empty()) {
@@ -470,7 +499,12 @@ pub(crate) fn replace_many(src: &str, pairs: &[(&str, &str)], once: bool) -> Opt
         return None;
     }
     spans.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
-    let (mut out, mut cursor) = (String::with_capacity(src.len()), 0);
+    let growth: usize = spans
+        .iter()
+        .map(|(s, e, r)| r.len().saturating_sub(e - s))
+        .sum();
+    let mut out = String::with_capacity(src.len() + growth);
+    let mut cursor = 0;
     for (s, e, r) in spans {
         if s >= cursor {
             out.push_str(&src[cursor..s]);
@@ -496,7 +530,7 @@ pub(super) fn push_host_style_schema(plan: &Plan, js: &mut String) {
         LocalInsetLeft,
         BackgroundImage,
     ];
-    type Row = (&'static str, String, Option<String>, u16, bool);
+    type Row = (S, String, Option<String>);
     static ENTRIES: std::sync::OnceLock<Vec<Row>> = std::sync::OnceLock::new();
     let entries = ENTRIES.get_or_init(|| {
         let (defaults, mut raw) = (exact_kernel_style::StyleProps::default(), String::new());
@@ -517,46 +551,40 @@ pub(super) fn push_host_style_schema(plan: &Plan, js: &mut String) {
                             quote(c)
                         }
                     });
-                let gate = if GATED.contains(&id) {
-                    id as u16 + 1
-                } else if id == Transition {
-                    u16::MAX
-                } else {
-                    0
-                };
                 (
-                    name,
+                    id,
                     crate::sanitize::escape_inline_script(&val.to_string()),
                     css,
-                    gate,
-                    id.inherited(),
                 )
             })
             .collect();
-        rows.sort_unstable_by_key(|r| r.0);
+        rows.sort_unstable_by_key(|r| r.0.name());
         rows
     });
-    let mut bound = [0u64; 4];
+    let mut bound = exact_kernel_style::StyleMask::EMPTY;
     for b in plan.view_bindings() {
-        if b.kind == exact_plan::BindingKind::Style && (b.id as usize) < 256 {
-            bound[b.id as usize >> 6] |= 1u64 << (b.id & 63);
+        if b.kind == exact_plan::BindingKind::Style {
+            if let Some(id) = S::from_bit(b.id.into()) {
+                bound.set(id);
+            }
         }
     }
-    let transition = plan.facts.transition_css.get();
     js.push_str("const hostStyleSchema={");
-    for (idx, (name, val, css, gate, inherited)) in entries.iter().enumerate() {
+    for (idx, (id, val, css)) in entries.iter().enumerate() {
+        let name = id.name();
         let sep = if idx > 0 { "," } else { "" };
-        let ok = *gate == 0
-            || *gate == u16::MAX && transition
-            || *gate != u16::MAX
-                && (bound[(*gate as usize - 1) >> 6] & (1u64 << ((*gate - 1) & 63))) != 0;
+        let ok = match *id {
+            Transition => plan.facts.transition_css.get(),
+            id if GATED.contains(&id) => bound.has(id),
+            _ => true,
+        };
         let _ = write!(js, "{sep}\"{name}\":[{val}");
         if let Some(c) = css.as_deref().filter(|_| ok) {
             let _ = write!(js, ",{c}");
-        } else if *inherited {
+        } else if id.inherited() {
             js.push_str(",null");
         }
-        js.push_str(if *inherited { ",true]" } else { "]" });
+        js.push_str(if id.inherited() { ",true]" } else { "]" });
     }
     js.push_str("};");
 }

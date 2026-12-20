@@ -30,19 +30,24 @@ component Files:
   state revision = 0
   state query = ""
   state picked = ""
+  state reading = ""
   resource listing = folder(folderId, page, revision) as shape Directory else empty()
+  resource content = fileText(reading) when reading != "" as shape string
   derive needle = query.toLowerCase()
   derive entries = needle == "" ? listing.entries : listing.entries.filter(item => item.name.toLowerCase().includes(needle))
   derive cursor = entries.map(item => item.id).indexOf(picked)
   derive selected = entryAt(entries, cursor)
   action filterPage(value: string):
     query = value
+    reading = ""
   action browse(id: string, number: number):
+    reading = ""
     folderId = id
     page = number
     picked = ""
     revision = revision + 1
   action choose(item: Entry):
+    reading = ""
     if item.folder:
       folderId = item.id
       page = 0
@@ -51,18 +56,30 @@ component Files:
       scrollIntoView("entries", item.id, block="nearest")
       picked = item.id
   action select(item: Entry):
+    reading = ""
     picked = item.id
     focus("selection")
     scrollIntoView("entries", item.id, block="nearest")
   action copyName:
     copyText(selected.name)
+  action preview:
+    reading = reading == "" ? picked : ""
   action enter:
+    reading = ""
     if selected.folder:
       folderId = selected.id
       page = 0
     picked = ""
-  action navigate(key: string):
+  action navigate(key: string, event: KeyboardEvent):
+    if key == "Escape" && reading != "":
+      reading = ""
+      focus("selection")
+      preventDefault()
+    if key == "f" && event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey:
+      focus("filter")
+      preventDefault()
     if entries.length > 0 && (key == "Home" || key == "End" || key == "ArrowUp" || key == "ArrowDown"):
+      reading = ""
       preventDefault()
       focus("selection")
       let item = entryAt(entries, moveTo(key, cursor, entries.length))
@@ -92,7 +109,7 @@ component Files:
             list id="entries" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=42 background-color="light-dark(#ffffff, #202b34)" testId="entries":
               for item in entries key=item.id:
                 button appearance="none" press=choose(item) contextmenu=select(item) contextPopover="file-actions" padding=0 height=42 width="100%" aria-label=item.name testId=`open-${item.index}`:
-                  row width="100%" height=42 align-items="center" gap=12 box-sizing="border-box" padding-left=16 padding-right=18 background-color=(cursor == item.index ? "light-dark(#daeee9, #194b45)" : "light-dark(#ffffff, #202b34)"):
+                  row width="100%" height=42 align-items="center" gap=12 box-sizing="border-box" padding-left=16 padding-right=18 background-color=(picked == item.id ? "light-dark(#daeee9, #194b45)" : "light-dark(#ffffff, #202b34)"):
                     column width=20 height=20 justify-content="center" flex-shrink=0:
                       if item.folder:
                         column width=9 height=3 background-color="light-dark(#d68b12, #f2bf54)"
@@ -104,9 +121,22 @@ component Files:
                     text item.name min-width=0 color="light-dark(#19313e, #e5f4fc)" font-size=15 flex=1 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId=`entry-${item.index}`
                     text (item.folder ? "Folder   ›" : item.file ? `${item.size} B` : "Unavailable") font-size=13 color="light-dark(#49616b, #adc7d3)" white-space="nowrap"
           if cursor >= 0:
+            if reading == selected.id:
+              column height=128 width="100%" flex-shrink=0 gap=8 padding=12 box-sizing="border-box" border-radius=6 background-color="light-dark(#ffffff, #202b34)":
+                text "Text preview" font-weight=600 font-size=14 color="light-dark(#147563, #79d7c0)"
+                if pending(content):
+                  text "Reading…" color="light-dark(#49616b, #adc7d3)"
+                else:
+                  if failed(content):
+                    text "Cannot preview this file. Choose readable UTF-8 text up to 12 KiB." color="light-dark(#88391c, #ffb7a0)" testId="preview-error"
+                  else:
+                    scroll flex=1 min-height=0 width="100%":
+                      text (content == "" ? "This file is empty." : content) font-size=15 white-space="pre-wrap" color="light-dark(#19313e, #e5f4fc)" testId="content"
             row height=32 flex-shrink=0 align-items="center" gap=8:
               text (selected.folder ? `${selected.name}    /    Enter to open` : selected.file ? `${selected.name}    /    ${selected.size} ${selected.size == 1 ? "byte" : "bytes"}` : "This item is unavailable.") color="light-dark(#1a594f, #97e4d9)" flex=1 min-width=0 font-size=14 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="detail"
               button (selected.folder ? "Open" : "Clear") press=enter contextPopover="file-actions" width=72 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)" testId="selection"
+              if selected.file:
+                button (reading == "" ? "Preview" : "Hide") press=preview width=84 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 font-size=14 font-weight=600 background-color="light-dark(#e0eeec, #194b45)" color="light-dark(#1a594f, #97e4d9)" testId="preview"
               button "Copy name" press=copyName aria-keyshortcuts="Control+C" width=100 height=32 appearance="none" display="flex" align-items="center" justify-content="center" border-radius=6 background-color="light-dark(#146657, #8cdeca)" color="light-dark(#ffffff, #173643)" font-size=14 font-weight=600 testId="copy"
           row height=34 align-items="center" gap=8 flex-shrink=0:
             text (needle != "" ? entries.length == 1 ? "1 match on this page" : `${entries.length} matches on this page` : listing.total == 1 ? "1 item" : `${listing.total} items`) color="light-dark(#425765, #c0cdd4)" font-size=14 flex=1 testId="count"

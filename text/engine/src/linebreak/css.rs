@@ -195,8 +195,7 @@ async fn restore_breaks(
                 start += 1;
             }
             let before = flow.byte(start);
-            let (b_start, b_end) = (start, flow.index(b.byte));
-            let places = &flow.cells[b_start..b_end];
+            let places = &flow.cells[start..flow.index(b.byte)];
             #[cfg(test)]
             {
                 restored.cells_read += places.len();
@@ -249,15 +248,17 @@ async fn restore_breaks(
                 // after the empty inline is a break of its own before it.
                 // A place that starts an inline wraps with the following
                 // separator unless that separator resumes the outer text.
-                let ws = styles[visible.style(at - 1)].white_space;
                 let between_spaces = break_spaces
                     && (follows_text || decorated && !empty || !previous_wraps(at - 1))
-                    && boundary.is_none_or(|x| {
-                        !flow.opens_inline_at(x) || flow.resumes_outer_text(x, b.byte)
+                    && boundary.is_none_or(|byte| {
+                        !flow.opens_inline_at(byte) || flow.resumes_outer_text(byte, b.byte)
                     })
                     && visible.cells.get(at).is_some_and(|cell| cell.ch() == ' ')
                     && visible.cells[at - 1].ch() == ' '
-                    && matches!(ws, WhiteSpace::BreakSpaces | WhiteSpace::Pre);
+                    && matches!(
+                        styles[visible.style(at - 1)].white_space,
+                        WhiteSpace::BreakSpaces | WhiteSpace::Pre
+                    );
                 match boundary {
                     Some(byte) if (b.kind == BreakKind::Soft || !end_stays) && !between_spaces => {
                         if split_group {

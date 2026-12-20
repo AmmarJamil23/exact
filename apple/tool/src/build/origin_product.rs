@@ -242,16 +242,8 @@ pub(super) fn archive_directory(
     }
 }
 
-pub(super) fn link(
-    args: &mut Vec<String>,
-    (bundle, identifier, simulator): (&Path, &str, bool),
-    origin: &origin::Origin,
-) -> Result<()> {
+pub(super) fn link(args: &mut Vec<String>, bundle: &Path, origin: &origin::Origin) -> Result<()> {
     let start = match origin.account {
-        Some(_) if simulator => {
-            super::account_origin::entitle(args, bundle, identifier)?;
-            super::account_origin::START
-        }
         Some(_) => super::account_origin::START,
         None => START,
     };

@@ -6,7 +6,7 @@ use super::{
 use crate::{
     coverage::{at_encoded, cut_prefix, split_version, SpanKeys},
     storage::{
-        decode_cut, marker, ordered_bytes, primary_from_position, primary_key, range, read_row,
+        decode_cut, marker, order_bytes, primary_from_position, primary_key, range, read_row,
         span_range, visit_order, PrimaryRecord,
     },
     store_refusal, Engine,
@@ -68,8 +68,9 @@ impl<'a, 'schema, S: Store> Reader<'a, 'schema, S> {
         if !record.position.order.starts_with(self.prefix) || record.identity != at.identity {
             return Ok(None);
         }
-        let position: KeyBytes = self.position(&record.position)?.into();
-        Ok(Some((position, Arc::new(Held::new(key.into(), record)?))))
+        let position = Arc::from(self.position(&record.position)?.as_slice());
+        let row = Held::new(Arc::from(key.as_slice()), &position, record)?;
+        Ok(Some((position, Arc::new(row))))
     }
 
     pub fn position(&self, position: &Position) -> Result<Vec<u8>, Refusal> {
@@ -86,8 +87,7 @@ impl<'a, 'schema, S: Store> Reader<'a, 'schema, S> {
             &self.keys.lo
         };
         let mut stop = Some(end(forward));
-        let order_family = ordered_bytes(self.collection.id, 2);
-        let family_len = order_family.len() + self.keys.prefix.len() + 8;
+        let family_len = ORDER_KEY_OVERHEAD + self.keys.prefix.len();
         while &at != boundary {
             let cover = at_encoded(
                 &self.engine.store,
@@ -103,9 +103,9 @@ impl<'a, 'schema, S: Store> Reader<'a, 'schema, S> {
             }
             let next = self.next_cut(&at, boundary, forward)?;
             let (lo, hi) = if forward { (&at, &next) } else { (&next, &at) };
-            let generation = cover.generation.to_be_bytes();
-            let lo_key = [&order_family[..], &self.keys.prefix, &generation, lo].concat();
-            let hi_key = [&order_family[..], &self.keys.prefix, &generation, hi].concat();
+            let [lo_key, hi_key] = [lo, hi].map(|cut| {
+                order_bytes(self.collection.id, &self.keys.prefix, cover.generation, cut)
+            });
             let r = span_range(&lo_key, &hi_key, limit - positions.len(), !forward);
             visit_order(&self.engine.store, r, |key| {
                 positions.push((Arc::from(&key[family_len..]), cover.generation));
@@ -192,12 +192,12 @@ impl<'a, 'schema, S: Store> Reader<'a, 'schema, S> {
             return Ok(held);
         }
         for (key, _) in lease.points.iter() {
-            if let Some(position) = lease.view.keys.get(key.as_slice()) {
-                held.remove(&**position);
+            if let Some(row) = lease.view.keys.get(key.as_slice()) {
+                held.remove(&*row.position);
             }
         }
         // Each point's completion is computed once; a row that needs a field read is gathered.
-        let mut missing = Vec::with_capacity(lease.points.len());
+        let mut missing = Vec::new();
         let mut ready = Vec::with_capacity(lease.points.len());
         for (key, point) in lease.points.iter() {
             let record = match &point.body {
@@ -225,10 +225,9 @@ impl<'a, 'schema, S: Store> Reader<'a, 'schema, S> {
             if record.position.order.starts_with(self.prefix) {
                 let position = self.position(&record.position)?;
                 if low < position && position < high {
-                    held.insert(
-                        position.into(),
-                        Arc::new(Held::new(Arc::from(key.as_slice()), record)?),
-                    );
+                    let position = Arc::from(position.as_slice());
+                    let row = Held::new(Arc::from(key.as_slice()), &position, record)?;
+                    held.insert(position, Arc::new(row));
                 }
             }
         }
@@ -249,12 +248,11 @@ impl<'a, 'schema, S: Store> Reader<'a, 'schema, S> {
         let Some(mark) = mark else {
             return Ok(Some(record));
         };
-        let held = lease.view.keys.get(key).map(|p| {
-            (
-                &lease.view.rows[&**p].value.row,
-                &lease.view.rows[&**p].apart[..],
-            )
-        });
+        let held = lease
+            .view
+            .keys
+            .get(key)
+            .map(|row| (&row.value.row, &row.apart[..]));
         match (mark.complete)(
             self.collection,
             &mut record.body,
@@ -292,19 +290,19 @@ impl<'a, 'schema, S: Store> Reader<'a, 'schema, S> {
 
     pub fn gather<'b>(
         &self,
-        staged: impl Iterator<Item = (&'b KeyBytes, u64)>,
+        staged: impl Iterator<Item = &'b (KeyBytes, u64)>,
         mut rows: Rows,
     ) -> Result<Rows, Refusal> {
         let mut missing = Vec::new();
         for (position, generation) in staged {
             if rows
                 .get(&**position)
-                .is_some_and(|row| row.generation == generation)
+                .is_some_and(|row| row.generation == *generation)
             {
                 continue;
             }
             let key = primary_from_position(self.collection, position)?;
-            missing.push((position.clone(), generation, key));
+            missing.push((position, *generation, key));
         }
         if missing.is_empty() {
             return Ok(rows);
@@ -314,10 +312,11 @@ impl<'a, 'schema, S: Store> Reader<'a, 'schema, S> {
         for (position, generation, key) in missing {
             let record =
                 read_row(self.collection, &key, &mut values)?.ok_or(Refusal::DamagedStore)?;
-            if record.generation != generation || self.position(&record.position)? != *position {
+            if record.generation != generation || self.position(&record.position)? != **position {
                 return Err(Refusal::DamagedStore);
             }
-            rows.insert(position, Arc::new(Held::new(key.into(), record)?));
+            let row = Held::new(Arc::from(key.as_slice()), position, record)?;
+            rows.insert(position.clone(), Arc::new(row));
         }
         Ok(rows)
     }

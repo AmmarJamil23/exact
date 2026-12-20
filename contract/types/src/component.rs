@@ -202,6 +202,16 @@ pub(crate) fn check_component_with(
     check_component_expanded(c, types, &expansion, inferred, sink)
 }
 
+pub(super) fn declaration_count(c: &Component) -> usize {
+    c.props.len()
+        + c.injects.len()
+        + c.states.len()
+        + c.derives.len()
+        + c.resources.len()
+        + c.mutations.len()
+        + c.actions.len()
+}
+
 pub(crate) fn check_component_expanded(
     c: &Component,
     types: &Types,
@@ -216,14 +226,7 @@ pub(crate) fn check_component_expanded(
         ..ComponentTypes::default()
     };
     // Duplicate names across all declarations.
-    let decl_count = c.props.len()
-        + c.injects.len()
-        + c.states.len()
-        + c.derives.len()
-        + c.resources.len()
-        + c.mutations.len()
-        + c.actions.len();
-    let mut seen = std::collections::HashMap::with_capacity(decl_count);
+    let mut seen = std::collections::HashMap::with_capacity(declaration_count(c));
     for (name, span) in c
         .props
         .iter()
@@ -378,16 +381,17 @@ pub(crate) fn check_component_expanded(
     };
     let mut miscounted = Vec::new();
     let handlers = Handlers::new(c, expansion.expanded);
-    if !c.actions.is_empty() {
-        sink.keep_unit(refine_params_from_view(
-            &c.view,
-            &scope,
-            c,
-            &handlers,
-            &mut ct,
-            shapes,
-            &mut miscounted,
-        ));
+    // A handler supplied by a prop still needs its event checked.
+    sink.keep_unit(refine_params_from_view(
+        &c.view,
+        &scope,
+        c,
+        &handlers,
+        &mut ct,
+        shapes,
+        &mut miscounted,
+    ));
+    if !c.actions.is_empty() || has_owned_states {
         // A mutation runs its completion in the root scope, even when the
         // action takes no captures and needs no wrapper (LLP 1191).
         for (target, _) in c.mutations.iter().flat_map(|m| m.continuations()) {

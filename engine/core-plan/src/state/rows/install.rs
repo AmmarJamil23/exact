@@ -105,11 +105,7 @@ impl Rows {
         let mut inner = readers::Edits::default();
         let empty = BTreeSet::new();
         for (id, new) in &patch.kept {
-            let old = if patch.all_replaced {
-                None
-            } else {
-                self.get(id)
-            };
+            let old = (!patch.all_replaced).then(|| self.get(id)).flatten();
             let new = new.as_ref();
             let before = old.map_or(&empty, |k| k.reads.as_ref());
             let after = new.map_or(&empty, |k| k.reads.as_ref());

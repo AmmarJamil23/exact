@@ -89,7 +89,7 @@ pub struct Host<
     pub(crate) pending_commands: Vec<(String, Vec<Value>)>,
     /// Active presented painting (activated only after flush).
     pub(crate) presented: Option<Painted>,
-    /// Revision at which each node was first shown on screen (typed-ahead arming).
+    /// Last flushed frame containing each visible node (typed-ahead arming).
     pub(crate) shown_at_frame: HashMap<u32, u64>,
     /// Number of flushed frames.
     pub frames: u64,
@@ -449,7 +449,7 @@ where
                 .take_revision_with_terminal(Some(&self.companion))?
             {
                 let rev_num = rev.header.revision;
-                let prev_focus_val = self.focus.map(|f| self.current_field_text(f));
+                let prev_focus_val = self.focus.map(|f| self.current_field_str(f).to_owned());
                 self.snapshot.apply(&rev)?;
                 self.companion = companion;
                 // Clear local field overrides once the engine commits an authoritative `value`
@@ -983,10 +983,6 @@ where
             .row::<exact_scene::Text>(node)
             .map(|(_, t)| t.as_str())
             .unwrap_or("")
-    }
-
-    pub(crate) fn current_field_text(&self, node: u32) -> String {
-        self.current_field_str(node).to_owned()
     }
 
     pub(crate) fn is_editable(&self, node: u32) -> bool {

@@ -152,7 +152,11 @@ impl DemandGraph {
         Ok(edge.input)
     }
 
-    fn retire(&mut self, mut work: Vec<CellId>, journal: &mut TxnJournal) -> Result<(), CoreFault> {
+    fn retire(
+        &mut self,
+        work: &mut Vec<CellId>,
+        journal: &mut TxnJournal,
+    ) -> Result<(), CoreFault> {
         while let Some(id) = work.pop() {
             let cell = self.get(id)?;
             if cell.expr.is_none() || !cell.state.unused() {
@@ -162,7 +166,7 @@ impl DemandGraph {
             self.edit(id, journal)?.committed = None;
             for (index, edge) in inputs.into_iter().enumerate() {
                 if edge.is_some() {
-                    push(&mut work, self.unlink(Port::new(id, index), journal)?)?;
+                    push(work, self.unlink(Port::new(id, index), journal)?)?;
                 }
             }
         }
@@ -326,7 +330,7 @@ impl DemandTurn {
                 }
             }
         }
-        graph.retire(core::mem::take(&mut self.released), journal)
+        graph.retire(&mut self.released, journal)
     }
 }
 
@@ -357,7 +361,8 @@ mod tests {
         let mut s = crate::CoreSession::new(1);
         let a = s.derive(Expr::Read(CellId(1))).unwrap();
         let b = s.derive(Expr::Read(a)).unwrap();
-        let mut turn = DemandTurn::new(Revision(1), DedupStamp(1));
+        let mut turn = DemandTurn::default();
+        turn.begin(Revision(1), DedupStamp(1));
         s.scratch.journal.begin(turn.stamp);
         for (reader, input) in [(a, b), (b, a)] {
             s.demand

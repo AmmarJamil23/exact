@@ -79,25 +79,12 @@ fn manifest_display_name_skips_blank_short_name() {
     manifest.json = serde_json::json!({"app": {"id": "org.example.notes", "name": "Notes"}, "short_name": " ", "name": "N\u{0001}otes"});
     manifest.id = "org.example.notes".into();
     manifest.name = "Notes".into();
-    let err = options_from_manifest(
-        &manifest,
-        crate::Flavor::Development,
-        BundleOverrides::default(),
-        "Hello",
-        None,
-    )
-    .unwrap_err();
+    let err =
+        options_from_manifest(&manifest, BundleOverrides::default(), "Hello", None).unwrap_err();
     assert_eq!(err.code, "stamp.invalid-manifest");
     assert!(err.message.contains("`name`") && err.message.contains("U+0001"));
     manifest.json["name"] = serde_json::json!("R&D");
-    let (opts, _) = options_from_manifest(
-        &manifest,
-        crate::Flavor::Development,
-        BundleOverrides::default(),
-        "Hello",
-        None,
-    )
-    .unwrap();
+    let opts = options_from_manifest(&manifest, BundleOverrides::default(), "Hello", None).unwrap();
     assert!(
         render_info_plist(&opts).contains("<key>CFBundleDisplayName</key><string>R&amp;D</string>")
     );
@@ -107,14 +94,8 @@ fn manifest_display_name_skips_blank_short_name() {
         "short_name": "Notes"
     });
     manifest.name = "N\u{0001}otes".into();
-    let bad_native = options_from_manifest(
-        &manifest,
-        crate::Flavor::Development,
-        BundleOverrides::default(),
-        "Hello",
-        None,
-    )
-    .unwrap_err();
+    let bad_native =
+        options_from_manifest(&manifest, BundleOverrides::default(), "Hello", None).unwrap_err();
     assert_eq!(bad_native.code, "stamp.invalid-manifest");
     assert!(bad_native.message.contains("`app.name`") && bad_native.message.contains("U+0001"));
 }
