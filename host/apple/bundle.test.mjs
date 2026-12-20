@@ -128,8 +128,8 @@ async function staticArchiveFixture(check) {
       if (command === 'swift') manifest = readFileSync(join(opts.cwd, 'Package.swift'), 'utf8');
       return { status: 0, stdout: args.includes('--show-bin-path') ? `${bin}\n` : '', stderr: '' };
     });
-    const place = (destination, packages = []) => packageCompiler({
-      app: { dir, target: dir, manifest: { host: { ios: { swiftPackages } } } }, packages, extensions: {},
+    const place = (destination, packages = [], macos) => packageCompiler({
+      app: { dir, target: dir, manifest: { host: { ios: { swiftPackages }, macos } } }, packages, extensions: {},
       packageDir: destination, packageTargets: new Map([[destination, ['iphonesimulator', ['-target', 'arm64-apple-ios17.0-simulator']]]]),
       packageCopies: packages.map(() => []), seam: join(dir, 'Package.resolved'), packagesRoot: dir, swiftc: 'fixture', ios: true }).place(destination).then(() => scratch);
     await place(join(dir, 'modules'));
@@ -164,6 +164,10 @@ test('a changed SwiftPM product rebuilds only implementations that link it (#161
       jobs.length = 0;
       packages[1].swiftPackagesSource = join(dir, 'installed', 'apple', 'exact.json');
       expect(await place(join(dir, 'moved'), packages)).toBe(cold);
+      const macos = { swiftPackages: [{ ...swiftPackages[0], products: ['Desktop'] }] };
+      expect(await place(join(dir, 'ios'), packages, macos)).toBe(cold);
+      swiftPackages[0] = Object.fromEntries(Object.entries(swiftPackages[0]).reverse());
+      expect(await place(join(dir, 'reordered'), packages)).toBe(cold);
       expect(jobs).toHaveLength(0);
       writeFileSync(product, 'new SDK');
       const warm = join(dir, 'warm');
