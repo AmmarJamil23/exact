@@ -110,9 +110,9 @@ function productFile(set, name, product) {
  * Product `name` from the newest set in this machine's cache that `source` made (`built` here by `keep`, or
  * `fetched`) and whose inputs are this checkout's bytes: `{ path, set, product }`, or null.
  */
-export function fromSet(name, source, env = process.env, { requireVerifiedBuild = false, rehash = false } = {}) {
+export function fromSet(name, source, env = process.env, { requireVerifiedBuild = false, rehash = false, requireMetadata = false } = {}) {
   const stamp = stampOf(name, env);
-  if (!requireVerifiedBuild && !rehash) try {
+  if (!requireVerifiedBuild && !rehash && !requireMetadata) try {
     const last = JSON.parse(readFileSync(stamp, 'utf8'));
     const set = { dir: last.entry, manifest: JSON.parse(readFileSync(resolve(last.entry, 'manifest.json'), 'utf8')) };
     const product = set.manifest.products[name];
@@ -127,11 +127,13 @@ export function fromSet(name, source, env = process.env, { requireVerifiedBuild 
     if (requireVerifiedBuild && set.manifest.verifiedBuild !== true) continue;
     const path = productFile(set, name, product);
     if (!path || differs(product)) continue;
+    const recorded = requireMetadata && setMetadata(set);
+    if (requireMetadata && !recorded) continue;
     try {
       mkdirSync(dirname(stamp), { recursive: true });
       writeFileSync(stamp, JSON.stringify({ entry: set.dir, glance: glance(set.dir, product) }));
     } catch {}
-    return { path, set, product };
+    return requireMetadata ? { path, set, product, recorded } : { path, set, product };
   }
   return null;
 }
@@ -521,13 +523,20 @@ const EXECUTABLES = ['contract', 'exact-web-js', 'exact-filesystem'];
 const LEAVES = ['markdown.wasm', 'motion.wasm', 'markup-editor.wasm', 'textflow.wasm'];
 const TOOL_FILES = [...EXECUTABLES, ...LEAVES];
 
+// Cargo metadata tracks the entire lockfile. After an unrelated dependency changes, the compiler
+// can still match. Prefer a set that also supplies metadata and keep the compiler-only diagnostic.
+export function webToolSet(env = process.env, download = true) {
+  const name = 'exact-web-js', set = fromSets(name, env, download)?.set;
+  const recorded = setMetadata(set);
+  if (!set || recorded) return { set, recorded };
+  const matching = source => fromSet(name, source, env, { requireMetadata: true });
+  return matching('built') ?? (fetchedAllowed(env) ? matching('fetched') : null) ?? { set, recorded };
+}
+
 /** A complete web toolchain for a machine without Rust. A setup check reads only its cache. */
 export function prebuiltWebTools({ download = false, env = process.env } = {}) {
-  if (!rustMissing(env)) return false;
-  return TOOL_FILES.every(name => {
-    const match = fromSets(name, env, download);
-    return !!match && (name !== 'exact-web-js' || !!setMetadata(match.set));
-  });
+  return rustMissing(env) && TOOL_FILES.every(name => name === 'exact-web-js'
+    ? webToolSet(env, download).recorded : fromSets(name, env, download));
 }
 
 function runProducts({ dir, manifest }, root) {
