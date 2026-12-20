@@ -822,10 +822,10 @@ output = '{"type":"object","additionalProperties":false,"required":["checkpoint"
 
 [[operation]]
 verb = "requests"
-summary = "List the work the app released that is not yet answered."
+summary = "List pending requests and hostless app calls."
 description = """
-Each request the session holds for an answer, by ticket. Nothing goes to a
-network; `exact answer` gives each its reply. Then each app call, settled or not."""
+Reply to offline HTTP requests by ticket with `exact answer`. Omit the host to see
+released calls, even settled ones. With `--json`, parse `result.calls[].args` as JSON."""
 handler = "exact_session::cli::requests"
 hosts = ["web", "ios"]
 engine = true
@@ -842,7 +842,7 @@ output = '''
   "properties": {
     "checkpoint": { "type": "string", "description": "`<turns>.<digest>`: what `exact reopen` takes." },
     "outstanding": { "type": "array", "items": { "$ref": "#/$defs/released_request" } },
-    "calls": { "type": "array", "items": { "$ref": "#/$defs/app_call" } }
+    "calls": { "type": "array", "description": "Without a host, one entry per released app call. A queued send appears only on release.", "items": { "$ref": "#/$defs/app_call" } }
   },
   "$defs": {
     "app_call": {
@@ -853,7 +853,7 @@ output = '''
         "ticket": { "type": "integer", "minimum": 0 },
         "target": { "type": "string", "description": "The resource or mutation that asked." },
         "source": { "type": "string", "description": "The app source's name." },
-        "args": { "type": "string", "description": "The arguments, as JSON." },
+        "args": { "type": "string", "description": "The argument list as JSON text. Records are arrays in field order." },
         "settled": { "type": "string", "description": "`outstanding`, `answered`, `failed: <message>`, `refused: <cause>` or `cancelled`." }
       }
     },

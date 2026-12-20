@@ -5,6 +5,7 @@
 //! (`lower-library-control`); and nothing in a library package reads the
 //! host it runs on (`lower-library-platform`).
 
+use crate::a11y_merge::is_hidden_from_a11y;
 use crate::LowerError;
 use contract_syntax::{Attr, Component, Expr, File, Node, Span};
 use exact_kernel_style::StyleId;
@@ -878,15 +879,8 @@ fn texted(nodes: &[Node]) -> bool {
             children,
             ..
         } => {
-            let hidden = matches!(
-                attrs
-                    .iter()
-                    .find(|a| a.name == "aria-hidden")
-                    .map(|a| &a.value),
-                Some(Expr::Bool(true, _))
-            );
             let empty = matches!(positional.first(), Some(Expr::Str(s, _)) if s.trim().is_empty());
-            (tag == "text" && !hidden && !empty) || (!hidden && texted(children))
+            !is_hidden_from_a11y(attrs) && ((tag == "text" && !empty) || texted(children))
         }
         Node::Each { body, .. } => texted(body),
         Node::When {
@@ -920,14 +914,7 @@ fn text_says(nodes: &[Node], cx: &Buttons, state: &str, bound: &mut Vec<String>)
             children,
             ..
         } => {
-            let hidden = matches!(
-                attrs
-                    .iter()
-                    .find(|a| a.name == "aria-hidden")
-                    .map(|a| &a.value),
-                Some(Expr::Bool(true, _))
-            );
-            !hidden
+            !is_hidden_from_a11y(attrs)
                 && ((tag == "text" && positional.iter().any(|e| cx.mentions(e, state, bound)))
                     || text_says(children, cx, state, bound))
         }
