@@ -45,18 +45,13 @@ pub fn source(port: u16, local: bool) -> String {
     }
 }
 
-pub fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-/// The fixture compiled as a device build bakes it, with its provider at `port`.
-fn compiled_app(port: u16, local: bool) -> contract::CompiledCollection {
+/// Compile a version of the Notes app with the device manifest and the test provider.
+pub fn compiled_app(port: u16, source: &str) -> contract::CompiledCollection {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = root().join("apps/notes/release/app.json");
-    let manifest = std::fs::read_to_string(manifest).unwrap();
-    let manifest = manifest.replace("127.0.0.1:8787", &format!("127.0.0.1:{port}"));
+    let manifest = include_str!("../../../../apps/notes/release/app.json")
+        .replace("127.0.0.1:8787", &format!("127.0.0.1:{port}"));
     std::fs::write(dir.path().join("app.json"), manifest).unwrap();
-    std::fs::write(dir.path().join("app.contract"), source(port, local)).unwrap();
+    std::fs::write(dir.path().join("app.contract"), source).unwrap();
     contract::compile_path_collection_mapped(&dir.path().join("app.contract")).unwrap()
 }
 
@@ -108,7 +103,7 @@ impl World {
             keychain: Double::default(),
             credentials: tempfile::tempdir().unwrap(),
             support: tempfile::tempdir().unwrap(),
-            app: compiled_app(port, local),
+            app: compiled_app(port, &source(port, local)),
         }
     }
 
@@ -556,25 +551,38 @@ impl Host {
         self.first.first()
     }
 
-    /// Pump until nothing waits on a writer and every step and request the carrier took has
-    /// answered, but those it holds.
+    /// Present each revision until the test sees the requested state.
+    #[track_caller]
+    pub fn present_until(&mut self, ready: impl Fn(&mut Self) -> bool) {
+        self.drive(|host, _| ready(host));
+    }
+
+    /// Let the host finish every turn except requests the test deliberately holds.
+    #[track_caller]
     pub fn settle(&mut self) {
+        self.drive(|host, seen| {
+            let answered = match host.carrier.held() {
+                0 => host.origin.outstanding() == 0 && host.origin.settled(),
+                held => host.origin.outstanding() <= held,
+            };
+            let shown = host.origin.phase() != Some(Phase::Inside) || host.origin.mount() != 0;
+            answered && shown && host.signal.count() == seen
+        });
+    }
+
+    #[track_caller]
+    fn drive(&mut self, ready: impl Fn(&mut Self, u64) -> bool) {
         let deadline = Instant::now() + BOUND;
-        loop {
+        while Instant::now() < deadline {
             let seen = self.signal.count();
             self.origin.pump();
             self.present();
-            let waiting = self.origin.outstanding() > self.carrier.held();
-            let door = self.origin.outstanding() == 0 && self.origin.settled();
-            // A partition's engine is shown once its first read landed.
-            let shown = self.origin.phase() != Some(Phase::Inside) || self.origin.mount() != 0;
-            let held = self.carrier.held() > 0;
-            if !waiting && shown && (door || held) && self.signal.count() == seen {
+            if ready(self, seen) {
                 return;
             }
-            assert!(Instant::now() < deadline, "the origin never settled");
             // A token request reaches the carrier from a thread of its own, and holding it
             // wakes no one: look again soon while one is owed.
+            let waiting = self.origin.outstanding() > self.carrier.held();
             let soon = waiting.then(|| Instant::now() + Duration::from_millis(5));
             let until = [self.origin.deadline(), soon]
                 .into_iter()
@@ -583,6 +591,7 @@ impl Host {
             self.signal
                 .after(seen, until.max(Instant::now() + Duration::from_millis(1)));
         }
+        panic!("the host did not reach the requested state");
     }
 
     pub fn present(&mut self) {

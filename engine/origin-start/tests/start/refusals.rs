@@ -150,7 +150,7 @@ fn cases() -> Vec<(Why, Retry, String)> {
         (
             Why::Descriptor,
             Retry::Never,
-            "another declaration of its shape".into(),
+            "Try the version that last opened it".into(),
         ),
         (
             Why::OtherApp {
