@@ -1145,6 +1145,7 @@ fn seeded_native_guard_removes_only_dead_dependency_reads() {
         "typeof navigator === 'undefined' ? navigator.userAgent : ''",
         "typeof navigator === 'undefined' ? document.title : navigator.x",
         "typeof navigator === 'object' ? navigator.userAgent : ''",
+        "typeof navigator === 'object' ? '' : navigator.userAgent",
         "navigator === undefined ? '' : navigator.userAgent",
         "typeof globalThis.navigator !== 'undefined' ? navigator.userAgent : ''",
         "typeof window.navigator !== 'undefined' ? navigator.userAgent : ''",
