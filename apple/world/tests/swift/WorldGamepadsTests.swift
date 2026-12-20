@@ -1447,6 +1447,8 @@ struct WorldGamepadsTests {
     precondition(first.calls == calls)
     first.focused = false
     first.refuseFocus = true
+    var focus = WorldFocus()
+    precondition(focus.stamp(first.handle!, 1) == nil)
     b.extendedGamepad!.leftThumbstick.xAxis.setValue(0.75)
     observer!.setActive(true) { [b] }
     precondition(first.calls == calls)
@@ -1457,6 +1459,9 @@ struct WorldGamepadsTests {
     observer!.sample()
     precondition(first.calls == calls)
     first.refuseFocus = false
+    precondition(focus.stamp(first.handle!, 1)! >= first.focusAt && first.focused)
+    focus.set(first.handle!, false)
+    precondition(!first.focused)
     observer!.sample()
     precondition(first.focused && first.buttons.values.contains([3]))
     precondition(first.axes.values.contains { $0[0] == 0.75 })

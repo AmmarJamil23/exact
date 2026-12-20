@@ -7,6 +7,21 @@ protocol WorldGamepadHost: AnyObject {
   var handle: OpaquePointer? { get }
 }
 
+/// Retry a refused focus gain before input. The world's clock must order the gain first.
+@MainActor
+struct WorldFocus {
+  private var began: TimeInterval?
+
+  mutating func set(_ handle: OpaquePointer, _ focused: Bool) {
+    began = exact_world_set_focus(handle, focused) && focused ? CACurrentMediaTime() : nil
+  }
+
+  mutating func stamp(_ handle: OpaquePointer, _ time: TimeInterval) -> TimeInterval? {
+    if began == nil { set(handle, true) }
+    return began.map { time > 0 ? max($0, time) : time }
+  }
+}
+
 /// Resolve the binding decision once, even if the view wakes during construction.
 @MainActor
 struct WorldGamepadMount {
