@@ -5,6 +5,8 @@ import os
 import plistlib
 import subprocess
 import sys
+import tarfile
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 
@@ -47,6 +49,20 @@ def write(path, value):
         json.dump(value, f, indent=2)
 
 
+def archive_id(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def restore(archive, name, tmp, app_id, manifest):
+    with tarfile.open(archive, "r:gz") as tar:
+        tar.extractall(tmp, filter="data")
+    (app,) = Path(tmp).iterdir()
+    require(app.name == name and not app.is_symlink(), "Wrong archive root")
+    require(inventory(app, app_id) == manifest, "Archived app changed")
+    return app
+
+
 def main(verb, folder, app_id, sim):
     out = Path(folder)
     states = json.loads(call("xcrun", "simctl", "list", "-j", "devices"))
@@ -58,26 +74,32 @@ def main(verb, folder, app_id, sim):
     built = json.loads((out / "build.json").read_bytes())
     require((built["target"], built["trust"]) == ("ios-simulator", "production")
             and "installed" not in built, "Unexpected build")
-    app = Path(built["path"]).resolve(strict=True)
-    require(app.suffix == ".app", "Missing app bundle")
-    manifest = inventory(app, app_id)
+    name = Path(built["path"])
+    require(name.suffix == ".app", "Missing app bundle")
+    archive = out / "app.tar.gz"
     saved = out / "bundle.json"
     if verb == "retain":
         require(device["state"] == "Shutdown", "Simulator booted during build")
-        write(saved, manifest)
-        archive = out / "app.zip"
-        require(not archive.exists(), "Duplicate app")
-        call("ditto", "-c", "-k", "--keepParent", app, archive)
+        app = name.resolve(strict=True)
+        manifest = inventory(app, app_id)
+        with tarfile.open(archive, "x:gz", compresslevel=3) as tar:
+            tar.add(app, arcname=name.name)
+        write(saved, dict(bundle=manifest, sha256=archive_id(archive)))
     elif verb == "install":
         require(device["state"] == "Booted", "Simulator not booted")
-        require(manifest == json.loads(saved.read_bytes()), "App changed before install")
-        call("xcrun", "simctl", "install", sim, app)
-        placed = call("xcrun", "simctl", "get_app_container", sim, app_id, "app")
-        installed = inventory(Path(placed).resolve(strict=True), app_id)
-        write(out / "installed.json", installed)
-        require(installed == manifest, "Installed app differs")
     else:
         raise ValueError(verb)
+    data = json.loads(saved.read_bytes())
+    manifest = data["bundle"]
+    require(archive_id(archive) == data["sha256"], "Changed archive")
+    with TemporaryDirectory() as tmp:
+        app = restore(archive, name.name, tmp, app_id, manifest)
+        if verb == "install":
+            call("xcrun", "simctl", "install", sim, app)
+            placed = call("xcrun", "simctl", "get_app_container", sim, app_id, "app")
+            installed = inventory(Path(placed).resolve(strict=True), app_id)
+            write(out / "installed.json", installed)
+            require(installed == manifest, "Installed app differs")
 
 
 if __name__ == "__main__":

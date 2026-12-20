@@ -3,38 +3,34 @@ name: Find the first Add note button on a closed Duo
 
 on:
   push:
-    branches: [review/first-row-timings]
+    branches: [review/first-note-check]
     paths: [.github/workflows/review-vertical-bar.yml, '.github/vertical-bar/**']
 
 permissions: {}
 
+defaults:
+  run:
+    shell: bash
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_BUILD_JOBS: '2'
+  RAYON_NUM_THREADS: '2'
+
 jobs:
-  visit:
+  build:
     if: github.repository == 'expo/exact'
     runs-on: xcode-27
-    timeout-minutes: 80
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       max-parallel: 1
       matrix:
-        include:
-          - product: base
-            commit: 191552e5ac0a9c262d8a56627e4273bc3a3b9b51
-            tree: 007ca66e0df3d11d6dee1fdfcd51dffb28c386a6
-          - product: fix
-            commit: 174e2c7a220699d5814660fe0f16cbe3dad694ef
-            tree: 4b5ac7340a9712cd8eb19358f8f82634ab90f2b7
-    defaults:
-      run:
-        shell: bash
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-      CHECKOUT: ${{ matrix.commit }}
-      TREE: ${{ matrix.tree }}
-      CARGO_INCREMENTAL: '0'
-      CARGO_PROFILE_DEV_DEBUG: '0'
+        product: [base, fix]
     steps:
-      - name: Read the sample app and driver
+      - &driver
+        name: Read the sample app and driver
         run: |
           mkdir "$RUNNER_TEMP/results"
           git clone --quiet --no-checkout --single-branch --filter=blob:none --no-tags \
@@ -43,19 +39,69 @@ jobs:
           git checkout --quiet --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           cp -R .github/vertical-bar "$RUNNER_TEMP/driver"
-          cp .github/first-row/native-tools.sh "$RUNNER_TEMP/driver/"
+          cp .github/first-row/{bundle.py,native-tools.sh} "$RUNNER_TEMP/driver/"
+          cp .github/first-row/inputs/app.ts "$RUNNER_TEMP/driver/"
           git log -1 --format='%H %T %s' >"$RUNNER_TEMP/results/driver.txt"
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+      - &bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: 1.4.2
           no-cache: true
-      - name: Observe Add note before and after the menu opens
-        run: bash "$RUNNER_TEMP/driver/check.sh" "$CHECKOUT" "$TREE"
-      - name: Keep the app, traces and frames
+      - name: Build the disabled case
+        env:
+          PRODUCT: ${{ matrix.product }}
+        run: |
+          cd "$RUNNER_TEMP"
+          python3 driver/watch.py "results/$PRODUCT-disabled/resources.jsonl" bash "$RUNNER_TEMP/driver/check.sh" build "$PRODUCT" disabled
+      - name: Save compiled-${{ matrix.product }}-disabled
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: notebook-${{ matrix.product }}
+          name: compiled-${{ matrix.product }}-disabled
+          path: ${{ runner.temp }}/results/${{ matrix.product }}-disabled
+          if-no-files-found: error
+          retention-days: 3
+      - name: Build the automatic case
+        id: auto
+        env:
+          PRODUCT: ${{ matrix.product }}
+        run: |
+          cd "$RUNNER_TEMP"
+          python3 driver/watch.py "results/$PRODUCT-automatic/resources.jsonl" bash "$RUNNER_TEMP/driver/check.sh" build "$PRODUCT" automatic
+      - name: Save compiled-${{ matrix.product }}-automatic
+        if: ${{ !cancelled() && steps.auto.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: compiled-${{ matrix.product }}-automatic
+          path: ${{ runner.temp }}/results/${{ matrix.product }}-automatic
+          if-no-files-found: error
+          retention-days: 3
+
+  visit:
+    needs: build
+    if: ${{ !cancelled() && github.repository == 'expo/exact' }}
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - *driver
+      - *bun
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: compiled-*
+          path: ${{ runner.temp }}/compiled
+      - name: Cold launch each signed app on a fresh cover display
+        run: |
+          code=0
+          for app in base-disabled fix-disabled fix-automatic base-automatic; do
+            echo "$app"
+            bash "$RUNNER_TEMP/driver/check.sh" visit "${app%-*}" "${app#*-}" || code=1
+          done
+          exit "$code"
+      - name: Save add-note-on-cover
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: add-note-on-cover
           path: ${{ runner.temp }}/results
           if-no-files-found: error
           retention-days: 3
