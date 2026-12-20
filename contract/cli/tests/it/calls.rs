@@ -961,12 +961,14 @@ fn an_action_that_grows_past_the_bound_is_refused_before_it_is_built() {
 }
 
 #[test]
-fn a_failure_handler_cannot_send_itself_even_through_a_call() {
-    for send in ["send saved = save()", "commit()"] {
+fn a_failure_handler_cannot_retry_through_a_call_or_another_failure() {
+    for send in ["send saved = save()", "commit()", "send backup = save()"] {
         let source = format!(
             r#"component App:
   mutation saved as shape string on failed(e):
     {send}
+  mutation backup as shape string on failed(e):
+    commit()
   action commit:
     send saved = save()
   view:
@@ -976,6 +978,9 @@ fn a_failure_handler_cannot_send_itself_even_through_a_call() {
         let error = refused(&source);
         assert_eq!(error.id, "analyze-then-self-send", "{error}");
         assert!(error.message.contains("failure handler for `saved`"));
+        if send.starts_with("send backup") {
+            contract::compile(&source.replace("commit()", "backup = none")).unwrap();
+        }
     }
 }
 
