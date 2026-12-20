@@ -383,6 +383,40 @@ struct Both<'a> {
 }
 
 impl<'a> Both<'a> {
+    fn arms(
+        &mut self,
+        arms: &'a [contract_syntax::ast::vnext::StmtMatchArm],
+        guard: &mut Guard,
+        sent: &mut Made<'a>,
+        assigned: &mut Made<'a>,
+    ) {
+        if arms.is_empty() {
+            return;
+        }
+        let inputs = (std::mem::take(sent), std::mem::take(assigned));
+        let mut common_guard = guard.clone();
+        for (idx, arm) in arms.iter().enumerate() {
+            let mut arm_guard = guard.clone();
+            let (mut arm_sent, mut arm_assigned) = inputs.clone();
+            let bnd = self.binders.len();
+            for b in arm.pattern.bindings().iter().filter(|b| b.as_str() != "_") {
+                self.binders.push((b.as_str(), arm.span));
+            }
+            self.block(&arm.body, &mut arm_guard, &mut arm_sent, &mut arm_assigned);
+            self.binders.truncate(bnd);
+            if idx == 0 {
+                *sent = arm_sent;
+                *assigned = arm_assigned;
+                common_guard = arm_guard;
+            } else {
+                union(sent, arm_sent);
+                union(assigned, arm_assigned);
+                common_guard.retain(|f| arm_guard.contains(f));
+            }
+        }
+        *guard = common_guard;
+    }
+
     fn block(
         &mut self,
         stmts: &'a [Stmt],
@@ -422,40 +456,7 @@ impl<'a> Both<'a> {
                     union(assigned, other_assigned);
                     guard.retain(|f| inner.contains(f) && outer.contains(f));
                 }
-                Stmt::MatchArms { arms, .. } => {
-                    let base_sent = sent.clone();
-                    let base_assigned = assigned.clone();
-                    let mut common_guard = guard.clone();
-                    for (idx, arm) in arms.iter().enumerate() {
-                        let mut arm_guard = guard.clone();
-                        let mut arm_sent = if idx == 0 {
-                            std::mem::take(sent)
-                        } else {
-                            base_sent.clone()
-                        };
-                        let mut arm_assigned = if idx == 0 {
-                            std::mem::take(assigned)
-                        } else {
-                            base_assigned.clone()
-                        };
-                        let bnd = self.binders.len();
-                        for b in arm.pattern.bindings().iter().filter(|b| b.as_str() != "_") {
-                            self.binders.push((b.as_str(), arm.span));
-                        }
-                        self.block(&arm.body, &mut arm_guard, &mut arm_sent, &mut arm_assigned);
-                        self.binders.truncate(bnd);
-                        if idx == 0 {
-                            *sent = arm_sent;
-                            *assigned = arm_assigned;
-                            common_guard = arm_guard;
-                        } else {
-                            union(sent, arm_sent);
-                            union(assigned, arm_assigned);
-                            common_guard.retain(|f| arm_guard.contains(f));
-                        }
-                    }
-                    *guard = common_guard;
-                }
+                Stmt::MatchArms { arms, .. } => self.arms(arms, guard, sent, assigned),
                 Stmt::Let { .. }
                 | Stmt::Command { .. }
                 | Stmt::Refresh { .. }
@@ -569,7 +570,7 @@ pub(super) fn send_assigned(c: &Component) -> Vec<AnalyzeError> {
 
 #[test]
 fn check_sends_through_a_full_chain() {
-    for (depth, guards) in [(1021, 0), (510, 1), (340, 2), (255, 3)] {
+    for (depth, guards) in [(1021, 0), (510, 1), (340, 2), (255, 3), (30, 33)] {
         let src = "component App\n  mutation saved as shape string\n  action save\n    send saved = update()\n    send saved = update()\n    saved = none\n  view\n    text \"ok\"\n";
         let mut file = contract_syntax::parse(src).unwrap();
         let root = &mut file.components[0];
@@ -598,6 +599,14 @@ fn check_sends_through_a_full_chain() {
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].id, "analyze-send-twice");
         assert!(errors[0].message.contains("in `step0`"));
-        assert_eq!(send_assigned(root)[0].id, "analyze-send-assigned");
+        let warnings = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(1536 << 10)
+                .spawn_scoped(scope, || send_assigned(root))
+                .unwrap()
+                .join()
+                .unwrap()
+        });
+        assert_eq!(warnings[0].id, "analyze-send-assigned");
     }
 }
