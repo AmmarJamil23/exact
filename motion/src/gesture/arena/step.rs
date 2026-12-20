@@ -194,33 +194,8 @@ impl GestureArena {
                     if rec.photo_handle && rec.bound.len() == 2 && rec.state == RecState::Possible {
                         newly_qualified.push(id);
                     }
-                    let new_centroid =
-                        centroid_of(&self.contacts, &rec.bound).unwrap_or([sample.x, sample.y]);
-                    if let SpecState::Pan {
-                        down_centroid,
-                        anchor_centroid,
-                        accumulated,
-                        cur_centroid,
-                        tracker,
-                        ..
-                    } = &mut rec.spec_state
-                    {
-                        if rec.state.is_active() {
-                            if let Some(prev) = old_centroid {
-                                accumulated[0] += prev[0] - anchor_centroid[0];
-                                accumulated[1] += prev[1] - anchor_centroid[1];
-                            }
-                            *anchor_centroid = new_centroid;
-                            *cur_centroid = new_centroid;
-                            tracker.push(sample.time_s, Value::new(accumulated[0], accumulated[1]));
-                        } else {
-                            *down_centroid = Some(new_centroid);
-                            *anchor_centroid = new_centroid;
-                            *cur_centroid = new_centroid;
-                            tracker.reset();
-                            tracker.push(sample.time_s, Value::ZERO);
-                        }
-                    }
+                    let previous = old_centroid.filter(|_| rec.state.is_active());
+                    self.reanchor_pan(id, previous, sample.time_s);
                 }
                 GestureSpec::Pinch { .. } => {
                     if rec.bound.len() >= 2 {
@@ -739,18 +714,27 @@ impl GestureArena {
                     }
                 }
                 GestureSpec::Pan { min_pointers, .. } => {
-                    let old_centroid = centroid_of(&self.contacts, &self.recognizers[&id].bound);
-                    let was_active = self.recognizers[&id].state.is_active();
-                    let remaining_len = {
-                        let rec = self.recognizers.get_mut(&id).unwrap();
-                        rec.bound.remove(&key);
-                        rec.bound.len()
-                    };
-                    if was_active {
+                    let old_centroid = centroid_of(&self.contacts, &rec.bound);
+                    // A pinch can start with a stationary midpoint. Start its pan before
+                    // either finger leaves so the survivor keeps the existing hold.
+                    if rec.state == RecState::Possible
+                        && rec.bound.len() == 2
+                        && rec
+                            .photo_pair
+                            .iter()
+                            .flatten()
+                            .any(|g| self.recognizers.get(g).is_some_and(|r| r.state.is_active()))
+                    {
+                        self.reanchor_pan(id, None, sample.time_s);
+                        self.activate_qualified(&[id], sample.time_s, out);
+                    }
+                    let rec = self.recognizers.get_mut(&id).unwrap();
+                    rec.bound.remove(&key);
+                    let remaining_len = rec.bound.len();
+                    if rec.state.is_active() {
                         if remaining_len < usize::from(min_pointers) {
                             // Update velocity estimate with final position before ending.
                             if let Some(c) = old_centroid {
-                                let rec = self.recognizers.get_mut(&id).unwrap();
                                 if let SpecState::Pan {
                                     anchor_centroid,
                                     accumulated,
@@ -768,35 +752,12 @@ impl GestureArena {
                             }
                             self.end_recognizer(id, sample.time_s, out);
                         } else {
-                            // Re-anchor smoothly on surviving pointers (zero jump, zero spike).
-                            let rec = self.recognizers.get_mut(&id).unwrap();
-                            let new_centroid = centroid_of(&self.contacts, &rec.bound);
-                            if let (
-                                Some(prev),
-                                Some(next),
-                                SpecState::Pan {
-                                    anchor_centroid,
-                                    accumulated,
-                                    cur_centroid,
-                                    tracker,
-                                    ..
-                                },
-                            ) = (old_centroid, new_centroid, &mut rec.spec_state)
-                            {
-                                accumulated[0] += prev[0] - anchor_centroid[0];
-                                accumulated[1] += prev[1] - anchor_centroid[1];
-                                *anchor_centroid = next;
-                                *cur_centroid = next;
-                                tracker.push(
-                                    sample.time_s,
-                                    Value::new(accumulated[0], accumulated[1]),
-                                );
-                            }
+                            self.reanchor_pan(id, old_centroid, sample.time_s);
                         }
                     } else if remaining_len == 0 {
                         self.fail_recognizer(id, &mut newly_failed);
                     } else {
-                        self.reanchor_pan(id, sample.time_s);
+                        self.reanchor_pan(id, None, sample.time_s);
                     }
                 }
                 GestureSpec::Pinch { .. } | GestureSpec::Rotate { .. } => {
@@ -982,7 +943,7 @@ impl GestureArena {
                 })
                 .collect();
             for second in to_unlock {
-                self.reanchor_pan(second, now_s);
+                self.reanchor_pan(second, None, now_s);
             }
         }
 
@@ -1163,31 +1124,32 @@ impl GestureArena {
         }
     }
 
-    /// Measures a pan that has not begun from where its contacts are now.
-    fn reanchor_pan(&mut self, id: GestureId, now_s: f64) {
-        let Some(rec) = self.recognizers.get_mut(&id) else {
+    /// Keep the distance already travelled by a live pan. A new pan starts here.
+    fn reanchor_pan(&mut self, id: GestureId, previous: Option<[f64; 2]>, now: f64) {
+        let Some(next) = centroid_of(&self.contacts, &self.recognizers[&id].bound) else {
             return;
         };
-        let centroid = centroid_of(&self.contacts, &rec.bound);
-        if let (
-            Some(c),
-            SpecState::Pan {
-                down_centroid,
-                anchor_centroid,
-                accumulated,
-                cur_centroid,
-                tracker,
-                last_velocity,
-            },
-        ) = (centroid, &mut rec.spec_state)
+        if let SpecState::Pan {
+            down_centroid,
+            anchor_centroid,
+            accumulated,
+            cur_centroid,
+            tracker,
+            last_velocity,
+        } = &mut self.recognizers.get_mut(&id).unwrap().spec_state
         {
-            *down_centroid = Some(c);
-            *anchor_centroid = c;
-            *accumulated = [0.0, 0.0];
-            *cur_centroid = c;
-            tracker.reset();
-            tracker.push(now_s, Value::ZERO);
-            *last_velocity = [0.0, 0.0];
+            if let Some(prev) = previous {
+                accumulated[0] += prev[0] - anchor_centroid[0];
+                accumulated[1] += prev[1] - anchor_centroid[1];
+            } else {
+                *down_centroid = Some(next);
+                *accumulated = [0.; 2];
+                tracker.reset();
+                *last_velocity = [0.; 2];
+            }
+            *anchor_centroid = next;
+            *cur_centroid = next;
+            tracker.push(now, Value::new(accumulated[0], accumulated[1]));
         }
     }
 
