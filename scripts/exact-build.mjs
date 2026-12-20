@@ -75,9 +75,8 @@ async function call(base, path, { token, body, type, say, encoding } = {}) {
         method: read ? 'GET' : 'POST', body, redirect: 'error', signal,
         headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(type ? { 'Content-Type': type } : {}), ...(encoding ? { 'Content-Encoding': encoding } : {}) },
       });
-      // A GET's body is read here, so a connection that drops partway through it is retried as one that drops before the
-      // answer. A POST's answer is read by its caller and never retried.
-      if (read && response.ok) response = new Response(await response.arrayBuffer(), { status: response.status, headers: response.headers });
+      // Keep incomplete GET bodies inside the retry loop. A POST may have started a build.
+      if (response.ok) return read ? new Response(await response.arrayBuffer(), response) : response;
     } catch (error) {
       // Bun puts the system error's code on the error, Node's fetch on its cause. Bun on macOS names a refused
       // connection ConnectionRefused.
@@ -86,24 +85,23 @@ async function call(base, path, { token, body, type, say, encoding } = {}) {
       if ((interrupted || code === 'ECONNREFUSED') && await restarting(signal.aborted ? 'timeout' : code)) continue;
       throw error;
     }
-    const wait = Number(response.headers.get('retry-after'));
-    if (read && (response.status === 502 || (response.status === 503 && !wait) || response.status === 504) && await restarting(response.status)) {
+    const { status } = response, wait = Number(response.headers.get('retry-after'));
+    if (read && ([408, 502, 504].includes(status) || (status === 503 && !wait)) && await restarting(status)) {
       await response.body?.cancel();
       continue;
     }
-    if ([429, 503].includes(response.status) && wait > 0 && Date.now() + wait * 1000 < giveUp) {
+    if ([429, 503].includes(status) && wait > 0 && Date.now() + wait * 1000 < giveUp) {
       const said = await response.json().catch(() => ({}));
       // A spent worker-time budget frees in hours: say when instead of waiting.
       if (said.window) throw Object.assign(new Error(`Exact Build: this account's ${said.window}ly build time is spent; it frees at ${said.available_at}`), { status: 429 });
-      say?.(`share: Exact Build is busy (${response.status}); retrying in ${wait} s`);
+      say?.(`share: Exact Build is busy (${status}); retrying in ${wait} s`);
       await Bun.sleep(Math.min(wait, 60) * 1000);
       continue;
     }
-    if (response.ok) return response;
     const text = await response.text();
     let error = text;
     try { error = JSON.parse(text).error ?? text; } catch {}
-    throw Object.assign(new Error(`Exact Build answered ${response.status} to ${path.split('?')[0]}: ${String(error).slice(0, 4000)}`), { status: response.status });
+    throw Object.assign(new Error(`Exact Build answered ${status} to ${path.split('?')[0]}: ${String(error).slice(0, 4000)}`), { status });
   }
 }
 

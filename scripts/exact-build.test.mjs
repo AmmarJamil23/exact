@@ -219,9 +219,6 @@ test('sdkSource rejects option-like or refspec upstream values and buildIpa reje
   } finally { server?.stop(true); rmSync(dir, { recursive: true, force: true }); }
 });
 
-// A deploy restarts the server: for a few seconds nothing listens, then the old process refuses new builds with
-// Retry-After and its proxy answers 502, or 503 with no Retry-After. A build started then goes through. A POST answered
-// 502, 503 with no Retry-After or 504, or whose connection dropped, may have reached the server: it is never sent twice.
 test('buildIpa rides out a server restart, and never sends a POST again unless it was refused or told when to retry', async () => {
   const dir = mkdtempSync(resolve(tmpdir(), 'exact-build-restart-'));
   const git = (cwd, ...args) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-C', cwd, ...args], { encoding: 'utf8' }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
@@ -240,7 +237,7 @@ test('buildIpa rides out a server restart, and never sends a POST again unless i
     };
 
     // Nothing listens when the build starts; the server comes up once the client says it is retrying.
-    const port = await free(), said = [], seen = [];
+    const port = await free(), said = [], seen = [], failures = [502, 503, 408];
     const built = run(port, said);
     for (const end = Date.now() + 10_000; !said.some((line) => line.includes('unreachable (ECONNREFUSED)')) && Date.now() < end;) await Bun.sleep(50);
     servers.push(Bun.serve({
@@ -249,19 +246,18 @@ test('buildIpa rides out a server restart, and never sends a POST again unless i
         const { pathname } = new URL(request.url), line = `${request.method} ${pathname}`, n = seen.filter((s) => s === line).length + 1;
         seen.push(line);
         if (line === 'POST /build') { await request.arrayBuffer(); return n === 1 ? Response.json({ error: 'shutting down' }, { status: 503, headers: { 'Retry-After': '1' } }) : Response.json({ id: 'b1', missing: [] }); }
-        if (line === 'GET /b1/') return n === 1 ? new Response('bad gateway', { status: 502 }) : n === 2 ? Response.json({ error: 'no instance' }, { status: 503 }) : Response.json({ status: 'succeeded', bytes: ipa.length });
+        if (line === 'GET /b1/') return n <= failures.length ? new Response('proxy', { status: failures[n - 1] }) : Response.json({ status: 'succeeded', bytes: ipa.length });
         if (line === 'GET /b1.ipa') return new Response(ipa);
         return Response.json({ error: 'unexpected' }, { status: 500 });
       },
     }));
     await built;
     expect(new Uint8Array(readFileSync(resolve(dir, 'out.ipa')))).toEqual(ipa);
-    expect(seen).toEqual(['POST /build', 'POST /build', 'GET /b1/', 'GET /b1/', 'GET /b1/', 'GET /b1.ipa']);
+    expect(seen).toEqual(['POST /build', 'POST /build', ...Array(failures.length + 1).fill('GET /b1/'), 'GET /b1.ipa']);
     expect(said.filter((line) => /unreachable|busy/.test(line)).map((line) => line.match(/(unreachable|busy) \((\w+)\)/).slice(1).join(' ')))
-      .toEqual(['unreachable ECONNREFUSED', 'busy 503', 'unreachable 502', 'unreachable 503']);
+      .toEqual(['unreachable ECONNREFUSED', 'busy 503', ...failures.map(code => 'unreachable ' + code)]);
 
-    // A POST answered 502, 503 with no Retry-After or 504: one request, and the error.
-    for (const status of [502, 503, 504]) {
+    for (const status of [...failures, 504]) {
       let posts = 0;
       const proxy = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(request) { if (request.method === 'POST') posts++; await request.arrayBuffer(); return new Response('gateway', { status }); } });
       servers.push(proxy);
