@@ -778,15 +778,10 @@ fn classify_plan(
     if exact_core_link::plan_uses_native_views(plan)
         && !linked("exact/native-views", "native-views")
     {
-        push(
+        contract_reason(
             reasons,
             "native_views_unsupported",
-            format!(
-                "host `{}` cannot stamp app-owned Swift native views; build from source with `modules/apple/*.swift`",
-                template.id
-            ),
-            Some("modules/apple"),
-            None,
+            link_error("native views. Build the app with its Swift provider."),
         );
     }
     if exact_core_plan::needs_button_metrics(plan) {

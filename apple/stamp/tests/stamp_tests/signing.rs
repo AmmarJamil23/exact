@@ -17,18 +17,18 @@ fn seeded_module_link_publishes_signing_inputs_with_the_binary_and_ipa() {
     fs::write(module.join("ios/Barcode.swift"), "// provider").unwrap();
     fs::write(
         module.join("module.contract"),
-        "module:\n  async read() -> string\n",
+        "module:\n  async read() -> string\n  view scan-code:\n    event scanned()\n",
     )
     .unwrap();
     fs::write(
         app.path().join("app.contract"),
-        r#"use read from "local/barcode"
+        r#"use read, scan-code from "local/barcode"
 component App:
   mutation answer as shape string
   action start:
     send answer = read()
   view:
-    button "Start" press=start
+    scan-code scanned=start
 "#,
     )
     .unwrap();
@@ -85,6 +85,10 @@ component App:
         format!("{:x}", Sha256::digest(b"linked"))
     );
     assert!(!result.classification.stampable);
+    let reasons = &result.classification.native_reasons;
+    assert!(reasons.iter().any(|r| {
+        r.kind == "native_views_unsupported" && r.path.as_deref() == Some("app.contract")
+    }));
     let group = "$(AppIdentifierPrefix)org.example.override";
     let xml = fs::read_to_string(result.entitlements_path).unwrap();
     assert!(
