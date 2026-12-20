@@ -242,24 +242,12 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
     }
     let sessionId = nextId
     nextId += 1
-    let sizes = ExactWindow.options["named"] as? [String: [String: Any]]
-    let custom = name.flatMap { sizes?[$0] }
-    let win = ExactWindow(
-      title: title,
-      contentRect: custom.map(ExactWindow.openingBounds) ?? NSRect(origin: .zero, size: size),
-      style: settings
-        ? [.titled, .closable, .resizable] : [.titled, .closable, .miniaturizable, .resizable],
-      bounds: name == nil ? nil : (custom ?? ExactWindow.options))
+    let win = ExactWindow(title: title, size: size, name: name)
     var frame = win.frame
     var startURL = url
-    if settings {
-      win.tabbingMode = .disallowed
-      win.collectionBehavior.insert(.fullScreenNone)
-      win.standardWindowButton(.zoomButton)?.isEnabled = false
-      if let saved = lastSettings, saved.epoch == epoch, saved.root == url {
-        startURL = saved.pane
-        frame = saved.frame
-      }
+    if settings, let saved = lastSettings, saved.epoch == epoch, saved.root == url {
+      startURL = saved.pane
+      frame = saved.frame
     }
     if name != nil {
       // setFrame bypasses AppKit's minimum for an inherited or restored frame.

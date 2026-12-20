@@ -27,24 +27,34 @@ let macLaunchAppearance: NSAppearance? = {
 
 extension ExactWindow {
   static let headless = ProcessInfo.processInfo.arguments.contains("--exact-background")
-  static let options =
+  private static let options =
     Bundle.main.object(forInfoDictionaryKey: "ExactWindow") as? [String: Any] ?? [:]
   static let openingRect = openingBounds(options)
 
-  static func openingBounds(_ size: [String: Any]) -> NSRect {
+  private static let named = options["named"] as? [String: [String: Any]]
+
+  private static func openingBounds(_ size: [String: Any]) -> NSRect {
     NSRect(
       x: 0, y: 0, width: size["width"] as? Double ?? 900, height: size["height"] as? Double ?? 640)
   }
 
-  convenience init(
-    title: String, contentRect: NSRect, style: StyleMask, bounds: [String: Any]?
-  ) {
-    self.init(contentRect: contentRect, styleMask: style, backing: .buffered, defer: Self.headless)
+  convenience init(title: String, size: NSSize, name: String?) {
+    let custom = name == "main" ? nil : name.flatMap { Self.named?[$0] }
+    let rect = custom.map(Self.openingBounds) ?? NSRect(origin: .zero, size: size)
+    var style: StyleMask = [.titled, .closable, .resizable]
+    if name != "settings" { style.insert(.miniaturizable) }
+    self.init(contentRect: rect, styleMask: style, backing: .buffered, defer: Self.headless)
     self.title = title
     backgroundColor = .windowBackgroundColor
-    if let bounds {
+    if name != nil {
+      let bounds = custom ?? Self.options
       contentMinSize = NSSize(
         width: bounds["minWidth"] as? Double ?? 320, height: bounds["minHeight"] as? Double ?? 240)
+    }
+    if name == "settings" {
+      tabbingMode = .disallowed
+      collectionBehavior.insert(.fullScreenNone)
+      standardWindowButton(.zoomButton)?.isEnabled = false
     }
     if let macLaunchAppearance { appearance = macLaunchAppearance }
     // Automatic restoration can stall scrolling on the window server.
@@ -133,9 +143,7 @@ final class ExactMacAppDelegate: NSObject, NSApplicationDelegate {
       NSApp.terminate(nil)
       return
     }
-    let win = ExactWindow(
-      title: title, contentRect: ExactWindow.openingRect,
-      style: [.titled, .closable, .miniaturizable, .resizable], bounds: ExactWindow.options)
+    let win = ExactWindow(title: title, size: ExactWindow.openingRect.size, name: "main")
     let view = earlyView ?? makeView()
     view.autoresizingMask = [.width, .height]
     if let explicitAppearance = win.appearance {

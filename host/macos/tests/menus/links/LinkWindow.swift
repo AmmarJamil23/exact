@@ -41,10 +41,14 @@ extension ExactMacAppDelegate {
     guard !host.performKeyEquivalent(with: back) else {
       fatalError("removed Back took its shortcut")
     }
+    func auxiliary(_ id: UInt64, count: Int) -> ExactWindow {
+      guard registry.liveCount == count, let win = registry.findWindow(sessionId: id, targetId: nil)
+      else { fatalError("missing window \(id) among \(registry.liveCount) open windows") }
+      return win
+    }
     func preferences(_ id: UInt64) -> ExactWindow {
-      guard registry.liveCount == 2,
-        let win = registry.findWindow(sessionId: id, targetId: nil),
-        let panel = win.sessionView?.snapshot,
+      let win = auxiliary(id, count: 2)
+      guard let panel = win.sessionView?.snapshot,
         panel.order.contains(where: { panel.text($0) == "Preferences panel" })
       else { fatalError("expected one preferences window for session \(id)") }
       return win
@@ -70,12 +74,13 @@ extension ExactMacAppDelegate {
     }
     let minimum = NSSize(width: 820, height: 540)
     let settingsMinimum = NSSize(width: 540, height: 520)
+    func checkSize(_ win: ExactWindow, _ expected: NSSize) {
+      let content = win.contentView!.bounds.size
+      if content != expected { fatalError("\(win.title) has \(content), expected \(expected)") }
+    }
     func checkMinimum(_ win: ExactWindow, _ minimum: NSSize) {
       win.setFrame(NSRect(origin: win.frame.origin, size: win.minSize), display: false)
-      let content = win.contentView!.bounds.size
-      guard content == minimum else {
-        fatalError("\(win.title) has \(content) at its minimum, expected \(minimum)")
-      }
+      checkSize(win, minimum)
     }
     checkName(window, "main")
     precondition(host.bounds.size == NSSize(width: 1140, height: 720))
@@ -84,14 +89,14 @@ extension ExactMacAppDelegate {
     click("preferences")
     let second = preferences(2)
     checkName(second, "settings")
-    precondition(second.contentView?.bounds.size == NSSize(width: 540, height: 560))
+    checkSize(second, NSSize(width: 540, height: 560))
     checkMinimum(second, settingsMinimum)
     second.setContentSize(NSSize(width: 600, height: 580))
     guard second.title == "General" else { fatalError("Settings title is \(second.title)") }
     click("privacy")
     guard preferences(2) === second, second.title == "Privacy"
     else { fatalError("Expected Privacy in Settings, saw \(second.title)") }
-    precondition(second.contentView?.bounds.size == NSSize(width: 600, height: 580))
+    checkSize(second, NSSize(width: 600, height: 580))
     second.setFrameOrigin(NSPoint(x: 80, y: 90))
     let savedFrame = second.frame
     precondition(!second.styleMask.contains(.miniaturizable))
@@ -135,25 +140,33 @@ extension ExactMacAppDelegate {
     }
     precondition(NSApp.sendAction(item.action!, to: item.target, from: item))
     let fromMenu = preferences(4)
-    precondition(fromMenu.contentView?.bounds.size == NSSize(width: 860, height: 520))
+    checkSize(fromMenu, NSSize(width: 860, height: 520))
     click("preferences")
     precondition(preferences(4) === fromMenu)
     click("fresh")
-    precondition(registry.liveCount == 3)
-    checkName(registry.findWindow(sessionId: 5, targetId: nil)!, "")
+    checkName(auxiliary(5, count: 3), "")
     window.setFrame(NSRect(x: 80, y: 90, width: 600, height: 400), display: false)
     click("compose")
-    guard registry.liveCount == 4, let compose = registry.findWindow(sessionId: 6, targetId: nil)
-    else { fatalError("expected a distinct named window at the same URL") }
-    checkName(compose, "\u{301}compose")
-    precondition(compose.contentView?.bounds.size == minimum)
+    let compose = auxiliary(6, count: 4)
+    checkName(compose, "compose")
+    checkSize(compose, minimum)
     precondition(compose.styleMask.contains(.miniaturizable))
     click("compose")
-    precondition(registry.liveCount == 4)
-    precondition(registry.findWindow(sessionId: 6, targetId: nil) === compose)
+    precondition(auxiliary(6, count: 4) === compose)
     checkMinimum(compose, minimum)
     compose.styleMask = [.borderless, .resizable]
     checkMinimum(compose, minimum)
+    click("note")
+    let note = auxiliary(7, count: 5)
+    checkName(note, "\u{301}note")
+    checkSize(note, NSSize(width: 360, height: 440))
+    checkMinimum(note, NSSize(width: 300, height: 400))
+    let resized = NSSize(width: 420, height: 500)
+    note.setContentSize(resized)
+    click("note")
+    precondition(auxiliary(7, count: 5) === note)
+    checkSize(note, resized)
+    note.close()
     let settingsBefore = app.items.first { $0.keyEquivalent == "," }!
     let center = NotificationCenter.default
     center.post(name: NSApplication.willResignActiveNotification, object: NSApp)
