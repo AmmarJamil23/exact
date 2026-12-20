@@ -155,9 +155,9 @@ No host gives `app.ts` a timer or a `fetch` request to wait for. In ibex, any pr
 
 ## Keep a client for one iOS session
 
-Each call to a named source starts with fresh module state in ibex. To share a store, pending writes or a token refresh across calls, keep the client in an instance property of an [app-owned Swift module](../../@main/modules/AUTHORING.md). Exact creates one instance per session on first use. A second session starts fresh, even in the same process.
+Each call to a named source starts with fresh module state in ibex. A standalone iOS app with an [account partition](sign-in.md#keep-records-per-account) can call `app.ts` in a separate runtime for each login. The `net.fetch` grant does not enable `fetch`. [Send the token in a Contract request](sign-in.md#send-the-token-with-a-request) so the host can refresh it after a 401.
 
-The [iOS account host](sign-in.md#keep-records-per-account) cannot run app bytecode. If your app uses `exactAccount()`, it cannot call the TypeScript function below.
+In an app without an account partition, store a shared client in an instance property of an [app-owned Swift module](../../@main/modules/AUTHORING.md). Exact creates one instance per session on first use. A second session starts fresh, even in the same process.
 
 Try it with a counter. Put these five files in a new app directory.
 

@@ -1,6 +1,14 @@
 import { expect, test } from 'bun:test';
 
 export function registerFragmentLinkTests({ visit, withPage, headingInView }) {
+  test('TypeScript readers can reach the iOS bearer request example', () => withPage({}, async page => {
+    await visit(page, '/docs/learn/typescript#keep-a-client-for-one-ios-session');
+    const link = page.getByTestId('article-body').locator('a[href="/docs/learn/sign-in#send-the-token-with-a-request"]');
+    expect(await link.count()).toBe(1);
+    await link.click();
+    await headingInView(page, 'h-send-the-token-with-a-request');
+  }));
+
   test('bookmarks follow moved web sections and keep new Learn sections on their own page', () => withPage({}, async page => {
     for (const [from, section, to] of [
       ['data', 'offline-data-on-the-web', 'data-on-the-web'],
