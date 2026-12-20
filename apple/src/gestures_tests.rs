@@ -63,38 +63,26 @@ fn seeded_apple_hybrid_scroll_arbitration_and_haptics() {
     );
 
     // 2. Drive through Began -> Changed crossing detent 300 -> Ended with detent commit + haptic!
-    let st_down = s
-        .step_pointer(
-            PointerSample::new(1, PointerPhase::Down, 50.0, 0.0, 0.0),
-            &[10],
-        )
-        .unwrap();
-    assert_eq!(st_down, BRIDGE_STATE_POSSIBLE);
-    let st_began = s
-        .step_pointer(
-            PointerSample::new(1, PointerPhase::Move, 50.0, 10.0, 0.01),
-            &[],
-        )
-        .unwrap();
-    assert_eq!(st_began, BRIDGE_STATE_BEGAN);
-    let st_ch = s
-        .step_pointer(
-            PointerSample::new(1, PointerPhase::Move, 50.0, 320.0, 0.05),
-            &[],
-        )
-        .unwrap();
-    assert_eq!(st_ch, BRIDGE_STATE_CHANGED);
+    let sample = |phase, y, time| PointerSample::new(1, phase, 50.0, y, time);
+    for (phase, y, time, hit, expected) in [
+        (PointerPhase::Down, 0., 0., &[10][..], BRIDGE_STATE_POSSIBLE),
+        (PointerPhase::Move, 10., 0.01, &[], BRIDGE_STATE_BEGAN),
+        (PointerPhase::Move, 320., 0.05, &[], BRIDGE_STATE_CHANGED),
+    ] {
+        assert_eq!(
+            s.step_pointer(sample(phase, y, time), hit).unwrap(),
+            expected
+        );
+    }
     let haptics = s.take_haptics();
     assert_eq!(haptics.len(), 1);
     assert_eq!(haptics[0].kind, HapticKind::Selection);
     assert!(s.take_haptics().is_empty(), "take_haptics drains once");
-    let st_end = s
-        .step_pointer(
-            PointerSample::new(1, PointerPhase::Up, 50.0, 320.0, 0.08),
-            &[],
-        )
-        .unwrap();
-    assert_eq!(st_end, BRIDGE_STATE_ENDED);
+    assert_eq!(
+        s.step_pointer(sample(PointerPhase::Up, 320., 0.08), &[])
+            .unwrap(),
+        BRIDGE_STATE_ENDED
+    );
     // Spring animates after release (active == true) and settles cleanly at detent 600.0!
     let (mid, mid_active) = s.sample_transform(10, 0.12);
     assert!(
@@ -197,10 +185,19 @@ fn seeded_apple_hybrid_scroll_arbitration_and_haptics() {
             sheet_gid >= photo_gid + 3,
             "shared session returns real primary GestureId, not ProgramId"
         );
-        assert_eq!(
-            exact_gesture_scroll_arbitration(raw, sheet_gid, 2),
-            SCROLL_ALLOW_SIMULTANEOUS
-        );
+        // A vertical handoff shares only a scroller with vertical travel.
+        for (axes, expected) in [
+            (0, 0),
+            (1, 0),
+            (2, SCROLL_ALLOW_SIMULTANEOUS),
+            (3, SCROLL_ALLOW_SIMULTANEOUS),
+        ] {
+            assert_eq!(
+                exact_gesture_scroll_arbitration(raw, sheet_gid, axes),
+                expected,
+                "axes {axes}"
+            );
+        }
         let (mut lo, mut hi) = (0.0, 0.0);
         assert!(exact_gesture_handoff_bounds(raw, 22, &mut lo, &mut hi));
         assert_eq!((lo, hi), (-240.0, 0.0));
@@ -278,36 +275,33 @@ fn seeded_apple_reorder_c_abi_drag_commit_and_a11y() {
             assert!(!s.runtime.reorder().is_active());
         }
 
-        // Drag row 101 ("a", y=0..50 in list at y=100 -> root y=125) past row 102 ("b").
-        let hit = [201u64];
-        let down = exact_gesture_reorder_step_pointer(
-            raw,
-            1,
-            0,
-            20.0,
-            125.0,
-            0.0,
-            hit.as_ptr(),
-            hit.len(),
-            core::ptr::null_mut(),
-            None,
-        );
-        assert_eq!(
-            down, 0b010,
-            "handle down arms (active) without claiming until slop passes"
-        );
-        let drag = exact_gesture_reorder_step_pointer(
-            raw,
-            1,
-            1,
-            20.0,
-            190.0,
-            0.05,
-            core::ptr::null(),
-            0,
-            core::ptr::null_mut(),
-            None,
-        );
+        let step = |phase, x, y, time| {
+            let hit = if phase == 0 { &[201u64][..] } else { &[] };
+            exact_gesture_reorder_step_pointer(
+                raw,
+                1,
+                phase,
+                x,
+                y,
+                time,
+                hit.as_ptr(),
+                hit.len(),
+                core::ptr::null_mut(),
+                None,
+            )
+        };
+
+        // Sideways travel releases the grip. Turning down later cannot reclaim that drag.
+        for (start, x) in [(0., 5.), (0.01, 35.)] {
+            assert_eq!(step(0, 20., 125., start), 0b010);
+            assert_eq!(step(1, x, 135., start + 0.002), 0);
+            assert_eq!(step(1, x, 190., start + 0.004), 0);
+            assert_eq!(step(2, x, 190., start + 0.006), 0);
+        }
+
+        // A new contact can still drag row A past B.
+        assert_eq!(step(0, 20., 125., 0.02), 0b010);
+        let drag = step(1, 20., 190., 0.05);
         assert_eq!(drag & 0b111, 0b111, "vertical drag should enter Dragging");
 
         let mut nodes = [0u64; 4];
@@ -372,18 +366,7 @@ fn seeded_apple_reorder_c_abi_drag_commit_and_a11y() {
             let n = f64::from(step);
             assert!(refresh(200., n * 50., 600., 0.15 + n * 0.01));
         }
-        let _ = exact_gesture_reorder_step_pointer(
-            raw,
-            1,
-            2,
-            20.0,
-            190.0,
-            0.26,
-            core::ptr::null(),
-            0,
-            core::ptr::null_mut(),
-            None,
-        );
+        step(2, 20., 190., 0.26);
         assert_eq!(take(&mut []), 0);
         assert_eq!(take(&mut cues), 8);
         assert_eq!(cues, [0; 8]);
