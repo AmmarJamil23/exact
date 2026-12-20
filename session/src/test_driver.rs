@@ -8,7 +8,7 @@ use contract_syntax::{LayoutOperand, StateComparison, Step, TapForm, TestDecl};
 use exact_engine_api::{Answered, Event, Question, TestClock, Verdict, Viewport, DEFAULT_VIEWPORT};
 use exact_origin_state::time::WallTime;
 use exact_plan::{Plan, SlotsId, Value};
-use exact_plan_observe::{decode, encode, PERSIST_LIMIT};
+use exact_plan_observe::{decode, decode_observed, encode, PERSIST_LIMIT};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -277,22 +277,19 @@ impl Case {
                 .iter()
                 .find(|s| s.persist && s.owner.is_none() && plan.str(s.name) == name)
                 .ok_or_else(|| format!("{at} needs a root state declared with `persist`"))?;
-            let too_large = || format!("{at} exceeds {PERSIST_LIMIT} bytes");
-            // The bounded reader validates UTF-8 once, including for long lists of strings.
-            let decoded = if value.len() > PERSIST_LIMIT {
-                exact_plan_observe::decode_observed(plan, row.ty, value, |_| {})
-                    .ok_or_else(too_large)?
-            } else if let Some(decoded) = decode(plan, row.ty, value.as_bytes()) {
-                decoded
-            } else {
+            let Some(decoded) = decode_observed(plan, row.ty, value, |_| {}) else {
                 let ty = plan.str(plan.type_(row.ty).name);
-                return Err(format!("{at} needs a value of type {ty}"));
+                let bound = plan
+                    .list_maximum(row.ty)
+                    .map_or(String::new(), |n| format!(" (maximum {n})"));
+                return Err(format!("{at} needs a value of type {ty}{bound}"));
             };
             if !decoded.conforms(plan, row.ty) {
                 let why = exact_plan::mismatch(plan, &decoded, row.ty);
                 return Err(format!("{at}: {why}"));
             }
-            let text = persisted_text(&decoded).ok_or_else(too_large)?;
+            let text = persisted_text(&decoded)
+                .ok_or_else(|| format!("{at} exceeds {PERSIST_LIMIT} bytes"))?;
             let store = self.settings.get_or_insert_default();
             store.0.lock().unwrap().insert(name.clone(), text);
         }

@@ -53,8 +53,9 @@ test "fresh install":
 fn seeded_invalid_settings_fail_before_open_instead_of_taking_the_default() {
     let limit = exact_plan_observe::PERSIST_LIMIT;
     let full = format!("{}\\n", "ø".repeat((limit - 4) / 2));
+    let escaped = "\\n".repeat(3000);
     let numbers = vec!["1e100"; 170].join(",");
-    let source = format!(
+    let out = run_inline(&format!(
         r#"component App:
   state draft = "" persist
   state tags: string[1] = [] persist
@@ -71,6 +72,8 @@ test "wrong type":
   stored draft false
 test "too many":
   stored tags ["a", "b"]
+test "too many after unescaping":
+  stored tags ["{escaped}", "b"]
 test "one byte over":
   stored draft "{full}x"
 test "short exponents expand past the limit":
@@ -79,14 +82,14 @@ test "at the limit":
   stored draft "{full}"
   expect state draft == "{full}"
 "#
-    );
-    let out = run_inline(&source);
-    assert_eq!(out.text, "7 tests, 6 failed", "{:?}", out.findings);
+    ));
+    assert_eq!(out.text, "8 tests, 7 failed", "{:?}", out.findings);
     let rows = failures(&out);
     let bound = format!("{limit} bytes");
-    let reasons = ["persist", "persist", "string", "maximum 1", &bound, &bound];
+    let max = "maximum 1";
+    let reasons = ["persist", "persist", "string", max, max, &bound, &bound];
     for (i, reason) in reasons.iter().enumerate() {
-        let error = rows[i].1.first().expect("stored value must be refused");
+        let error = &rows[i].1[0];
         assert!(error.contains("stored"), "{error}");
         assert!(error.contains(reason), "{error}");
         assert!(out.result["tests"][i]["checkpoint"].is_null());
