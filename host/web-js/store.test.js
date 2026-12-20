@@ -126,39 +126,49 @@ test("failed secret writes cannot overwrite a later realm's rotation", async () 
 test("a secret lease is armed by its first write, and a failed lease that never armed keeps the secret", async () => {
   const { exclusiveSecret } = await import('../web/storage-environment.js');
   const saved = ['navigator', 'localStorage'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]);
-  const disk = new Map([['exact.secret.token', 'old']]), marker = 'exact.exclusive.exact.secret.token';
+  const key = 'exact.secret.token', marker = 'exact.exclusive.' + key, disk = new Map([[key, 'old']]);
   // Model another tab seeing the final storage change in a later task.
   const publication = new MessageChannel();
-  let published = false;
+  let published = false, released, blocked;
   publication.port1.onmessage = () => { published = true; };
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
     getItem: k => disk.get(k) ?? null, setItem: (k, v) => disk.set(k, v),
-    removeItem(k) { if (disk.delete(k) && k === marker) publication.port2.postMessage(null); },
+    removeItem(k) {
+      if (k === blocked) throw Error('removal blocked');
+      if (disk.delete(k) && (k === marker || blocked === marker)) publication.port2.postMessage(null);
+    },
   } });
-  let released;
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: {
     request: (_name, work) => work().finally(() => { released = published; }),
   } } });
+  const lease = work => exclusiveSecret(Store, 'exact.secret.', 'token', work);
   Store.map = new Map(); Store.writes = []; Store.pending.clear();
   try {
-    await expect(exclusiveSecret(Store, 'exact.secret.', 'token', async () => {
-      Store.set('token', 'old'); // keeping what it holds is no write
-      expect(disk.has(marker)).toBe(false);
-      throw new Error('before any write');
-    })).rejects.toThrow('before any write');
-    expect([...disk]).toEqual([['exact.secret.token', 'old']]);
-    await expect(exclusiveSecret(Store, 'exact.secret.', 'absent', async () => {
-      Store.set('absent', null); // nor is forgetting what it does not hold
-      expect(disk.has('exact.exclusive.exact.secret.absent')).toBe(false);
-      throw new Error('forgot nothing');
-    })).rejects.toThrow('forgot nothing');
-    await expect(exclusiveSecret(Store, 'exact.secret.', 'token', async () => {
-      Store.set('token', 'partial');
-      expect(disk.get(marker)).toBe('1');
-      throw new Error('after a write');
-    })).rejects.toThrow('after a write');
-    expect([...disk]).toEqual([]);
+    for (const [name, value, armed] of [['token', 'old', false], ['absent', null, false], ['token', 'partial', true]]) {
+      await expect(exclusiveSecret(Store, 'exact.secret.', name, async () => {
+        Store.set(name, value);
+        expect(disk.get('exact.exclusive.exact.secret.' + name)).toBe(armed ? '1' : undefined);
+        throw Error('interrupted');
+      })).rejects.toThrow('interrupted');
+      expect([...disk]).toEqual(armed ? [] : [[key, 'old']]);
+    }
     expect(released).toBe(true);
+    published = false;
+    blocked = marker;
+    await expect(lease(() => Store.set('token', 'rotated'))).rejects.toThrow('removal blocked');
+    expect([Store.get('token'), ...disk]).toEqual([undefined, [marker, '1']]);
+    expect(released).toBe(true);
+    blocked = key;
+    Store.map.set('token', 'spent');
+    disk.set(key, 'spent');
+    await expect(lease(() => Store.get('token'))).rejects.toThrow('removal blocked');
+    expect(Store.get('token')).toBeUndefined();
+    blocked = null;
+    expect(await lease(() => Store.get('token'))).toBeUndefined();
+    expect(disk.size).toBe(0);
+    blocked = marker;
+    disk.set(key, 'current');
+    expect(await lease(() => Store.get('token'))).toBe('current');
   } finally {
     publication.port1.close(); publication.port2.close();
     Store.map = new Map(); Store.writes = []; Store.pending.clear();
