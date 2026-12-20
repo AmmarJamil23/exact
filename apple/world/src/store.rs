@@ -87,26 +87,21 @@ impl SaveStore {
         self.write_whole(&self.save, bytes)
     }
 
-    fn aside_path(&self, slot: u32) -> PathBuf {
-        if slot == 1 {
-            self.save.with_extension("aside")
-        } else {
-            self.save.with_extension(format!("aside.{slot}"))
-        }
-    }
-
-    /// Keeps each distinct refused envelope beside the save without
-    /// overwriting any earlier set-aside file. If preserving fails, further
-    /// replacements of `world.save` are inhibited so the refused save is not
-    /// lost.
+    /// Keep each distinct refused envelope. If that fails, block further
+    /// saves so the rejected bytes survive.
     pub fn set_aside(&self, bytes: &[u8]) -> Result<(), Refusal> {
         let mut inhibited = self.inhibit_save.lock().unwrap();
         self.preserve(bytes).inspect_err(|_| *inhibited = true)
     }
 
     fn preserve(&self, bytes: &[u8]) -> Result<(), Refusal> {
-        for slot in 1..=u32::MAX {
-            let path = self.aside_path(slot);
+        let first = self.save.with_extension("aside");
+        let rest = (2..=u32::MAX).map(|slot| self.save.with_extension(format!("aside.{slot}")));
+        for path in std::iter::once(first).chain(rest) {
+            // A link back to the active save would follow its next replacement.
+            if path.is_symlink() {
+                continue;
+            }
             match fs::read(&path) {
                 Ok(existing) if existing == bytes => return Ok(()),
                 Ok(_) => continue,
@@ -190,6 +185,13 @@ mod tests {
             names,
             ["world.aside", "world.aside.2", "world.lock", "world.save"]
         );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("world.save", dir.join("world.aside.3")).unwrap();
+            store.set_aside(b"two").unwrap();
+            store.keep(b"three").unwrap();
+            assert_eq!(fs::read(dir.join("world.aside.4")).unwrap(), b"two");
+        }
         drop(store);
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -204,10 +206,7 @@ mod tests {
         assert!(why.0.contains("set-aside"), "{why:?}");
         let blocked = store.keep(b"fresh-world").unwrap_err();
         assert!(blocked.0.contains("refused to replace"), "{blocked:?}");
-        assert_eq!(
-            fs::read(dir.join("world.save")).unwrap(),
-            b"incompatible-save"
-        );
+        assert_eq!(fs::read(&store.save).unwrap(), b"incompatible-save");
         drop(store);
         fs::remove_dir_all(&dir).unwrap();
     }
