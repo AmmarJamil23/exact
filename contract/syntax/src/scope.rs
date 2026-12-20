@@ -8,7 +8,6 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-pub(crate) mod defaults;
 mod motion;
 mod summary;
 use motion::{literal_roles, split_top, Part};
@@ -451,7 +450,6 @@ struct Rewriter<'a> {
     /// Every binding seen, when collecting them.
     seen: Option<&'a mut Seen>,
     command: Option<&'a mut dyn FnMut(&str)>,
-    expression: Option<&'a dyn Fn(&mut Expr)>,
 }
 
 /// The written types no declaration can be (`types` reads them first).
@@ -468,7 +466,6 @@ impl<'a> Rewriter<'a> {
             callable: Vec::new(),
             seen,
             command: None,
-            expression: None,
         }
     }
 
@@ -1377,10 +1374,6 @@ impl<'a> Rewriter<'a> {
     }
 
     fn expr(&mut self, e: &mut Expr) -> R {
-        if let Some(rewrite) = self.expression {
-            rewrite(e);
-            return Ok(());
-        }
         match e {
             Expr::Ident(name, span) => {
                 if !self.local(name) {

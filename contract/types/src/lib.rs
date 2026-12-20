@@ -186,6 +186,7 @@ pub struct Shapes {
     pub route_tabs: std::collections::BTreeSet<String>,
     /// Shape name → fields in order.
     pub map: BTreeMap<String, Vec<(String, Ty)>>,
+    defaults: Option<Arc<records::Defaults>>,
     /// Lazily populated field-name → position index per wide shape (`records::ShapeFieldIndexes`).
     pub(crate) field_indexes: Arc<std::sync::Mutex<records::ShapeFieldIndexes>>,
     /// Declared payload-bearing `enum`s: name → variants `(variant, [(field, ty)])`.
@@ -1205,6 +1206,7 @@ pub fn check_declarations(
     for decl in &file.enums {
         shapes.bounded(&Ty::TaggedEnum(decl.name.clone()), decl.span)?;
     }
+    shapes.defaults = records::defaults(file);
     shapes.collections = collections::declare(file, &shapes)?;
     shapes.refused = collections::unheld_fields(file, &shapes);
     static_data::declare(file, &mut shapes)?;

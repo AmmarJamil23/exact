@@ -144,7 +144,6 @@ pub fn normalize_merged(file: &mut File) -> Result<(), SyntaxError> {
         )?;
     }
 
-    crate::scope::defaults::fill(file);
     crate::inline::routes::normalize_stack_splits(file);
     Ok(())
 }
