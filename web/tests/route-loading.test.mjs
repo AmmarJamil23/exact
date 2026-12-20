@@ -61,7 +61,9 @@ afterAll(() => { if (work) rmSync(work, {force: true, recursive: true}); });
 const html = (site, path) => readFileSync(join(site.out, documentFor(site.routes, path).document), 'utf8');
 function selected(site) {
   assert.ok(html(site, '/').includes(press), 'off-route HTML anchor selects a press');
-  assert.ok(html(site, '/items/one').includes(press), 'the settled return anchor selects a press');
+  const child = html(site, '/items/one');
+  assert.ok(child.includes(press), 'the settled return anchor selects a press');
+  assert.match(child, /<script type="importmap">[^<]*<\/script><script>/, 'parse the map before a timer can patch it away');
   assert.ok(!html(site, '/absent').includes(press), 'the generic 404 carries no press');
 }
 
