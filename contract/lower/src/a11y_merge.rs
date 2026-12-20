@@ -389,11 +389,12 @@ fn as_string_expr(e: &Expr, span: Span) -> Expr {
     }
 }
 
-/// Join non-empty segments with `", "`, eliding separators around dynamically empty branches (`P1`).
+/// A separator needs a name on each side, even when a binding changes.
 fn join_parts(parts: Vec<Expr>, span: Span) -> Option<Expr> {
+    let blank = |text: &str| text.chars().all(|c| c.is_whitespace() || c == '\u{feff}');
     parts
         .into_iter()
-        .filter(|e| !matches!(e, Expr::Str(s, _) if s.is_empty()))
+        .filter(|e| !matches!(e, Expr::Str(s, _) if blank(s)))
         .reduce(|left, right| join_two(left, right, span))
 }
 
@@ -407,85 +408,51 @@ fn equals(value: &Expr, text: &str, span: Span) -> Expr {
 }
 
 fn join_two(left: Expr, right: Expr, span: Span) -> Expr {
-    let empty = |value: &Expr| equals(value, "", span);
+    if let (Expr::Str(a, _), Expr::Str(b, _)) = (&left, &right) {
+        return Expr::Str(format!("{a}, {b}"), span);
+    }
+    // Preserve spacing in the name itself. Only the test removes whitespace.
+    let blank = |value: &Expr| {
+        // Contract trim leaves U+0085 (NEXT LINE) in place.
+        let stripped = Expr::Call(
+            "replaceAll".into(),
+            vec![
+                value.clone(),
+                Expr::Str("\u{85}".into(), span),
+                Expr::Str(String::new(), span),
+            ],
+            span,
+        );
+        equals(&Expr::Call("trim".into(), vec![stripped], span), "", span)
+    };
+    let bind = |name: &str, value: Expr, body: Expr| Expr::Let {
+        name: name.into(),
+        value: Box::new(value),
+        body: Box::new(body),
+        span,
+    };
+    const LEFT: &str = "__a11y_l";
+    const RIGHT: &str = "__a11y_r";
+    let l = Expr::Ident(LEFT.into(), span);
+    let r = Expr::Ident(RIGHT.into(), span);
+    let template = |parts| Expr::Template(parts, span);
+    use TemplatePart::{Expr as Part, Text};
     match (&left, &right) {
-        (Expr::Str(a, _), Expr::Str(b, _)) => Expr::Str(format!("{a}, {b}"), span),
-        (Expr::Str(a, _), _) if !a.is_empty() => {
-            // Left is statically non-empty; guard only right against `""`.
-            let r_name = "__a11y_r".to_string();
-            let r_ref = Expr::Ident(r_name.clone(), span);
-            let is_empty = empty(&r_ref);
-            let joined = Expr::Template(
-                vec![
-                    TemplatePart::Text(format!("{a}, ")),
-                    TemplatePart::Expr(r_ref),
-                ],
-                span,
-            );
-            Expr::Let {
-                name: r_name,
-                value: Box::new(right),
-                body: Box::new(conditional(is_empty, Some(left), Some(joined), span)),
-                span,
-            }
+        (Expr::Str(a, _), _) => {
+            let joined = template(vec![Text(format!("{a}, ")), Part(r.clone())]);
+            let body = conditional(blank(&r), Some(left), Some(joined), span);
+            bind(RIGHT, right, body)
         }
-        (_, Expr::Str(b, _)) if !b.is_empty() => {
-            // Right is statically non-empty; guard only left against `""`.
-            let l_name = "__a11y_l".to_string();
-            let l_ref = Expr::Ident(l_name.clone(), span);
-            let is_empty = empty(&l_ref);
-            let joined = Expr::Template(
-                vec![
-                    TemplatePart::Expr(l_ref),
-                    TemplatePart::Text(format!(", {b}")),
-                ],
-                span,
-            );
-            Expr::Let {
-                name: l_name,
-                value: Box::new(left),
-                body: Box::new(conditional(is_empty, Some(right), Some(joined), span)),
-                span,
-            }
+        (_, Expr::Str(b, _)) => {
+            let joined = template(vec![Part(l.clone()), Text(format!(", {b}"))]);
+            let body = conditional(blank(&l), Some(right), Some(joined), span);
+            bind(LEFT, left, body)
         }
         _ => {
-            // Both may be dynamically empty: bind each once via `Expr::Let`.
-            let l_name = "__a11y_l".to_string();
-            let r_name = "__a11y_r".to_string();
-            let l_ref = Expr::Ident(l_name.clone(), span);
-            let r_ref = Expr::Ident(r_name.clone(), span);
-            let l_empty = empty(&l_ref);
-            let r_empty = empty(&r_ref);
-            let joined = Expr::Template(
-                vec![
-                    TemplatePart::Expr(l_ref.clone()),
-                    TemplatePart::Text(", ".into()),
-                    TemplatePart::Expr(r_ref.clone()),
-                ],
-                span,
-            );
-            let inner = Expr::Ternary(
-                Box::new(l_empty),
-                Box::new(r_ref),
-                Box::new(Expr::Ternary(
-                    Box::new(r_empty),
-                    Box::new(l_ref),
-                    Box::new(joined),
-                    span,
-                )),
-                span,
-            );
-            Expr::Let {
-                name: l_name,
-                value: Box::new(left),
-                body: Box::new(Expr::Let {
-                    name: r_name,
-                    value: Box::new(right),
-                    body: Box::new(inner),
-                    span,
-                }),
-                span,
-            }
+            let joined = template(vec![Part(l.clone()), Text(", ".into()), Part(r.clone())]);
+            let with_left = conditional(blank(&r), Some(l.clone()), Some(joined), span);
+            let body = conditional(blank(&l), Some(r), Some(with_left), span);
+            bind(LEFT, left, bind(RIGHT, right, body))
         }
     }
 }

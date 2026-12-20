@@ -668,6 +668,8 @@ component App:
     column:
       button(press=setBadge, a11y-merge=true, testId="card-btn"):
         PriceTag(label="Kettle")
+        text(" ")
+        text((badge == "" ? " " : ""))
         row(display=(badge == "" ? "flex" : "none")):
           image("symbol:lock", alt="Regular")
         image("symbol:bag", testId="tag", alt="Discount", aria-hidden=(badge == ""))
