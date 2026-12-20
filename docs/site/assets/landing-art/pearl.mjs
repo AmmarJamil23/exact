@@ -1,4 +1,5 @@
 import { BackSide, Group, Mesh, MeshPhysicalMaterial, PMREMGenerator, Scene, ShaderChunk, ShaderMaterial, SphereGeometry, Vector2 } from 'three';
+import { paperMetalChannel } from './paper-metal.mjs';
 
 function studioReflection(renderer, lightMode) {
   const studio = new Scene();
@@ -20,10 +21,10 @@ function studioReflection(renderer, lightMode) {
         vec3 n = normalize(direction);
         float longitude = atan(n.x, n.z);
         float latitude = asin(clamp(n.y, -1.0, 1.0));
-        float left = exp(-pow(abs((longitude + 1.18) / 0.40), 10.0))
-          * exp(-pow(abs((latitude - 0.25) / 0.70), 10.0));
-        float right = exp(-pow(abs((longitude - 1.55) / 0.45), 10.0))
-          * exp(-pow(abs((latitude + 0.10) / 0.63), 10.0));
+        float left = exp(-pow(abs((longitude + 1.18) / 0.60), 10.0))
+          * exp(-pow(abs((latitude - 0.25) / 1.05), 10.0));
+        float right = exp(-pow(abs((longitude - 1.55) / 0.68), 10.0))
+          * exp(-pow(abs((latitude + 0.10) / 0.95), 10.0));
         float ceiling = smoothstep(0.20, 0.95, n.y);
         float surround = smoothstep(0.10, 0.90, -n.z);
         vec3 ambient = vec3(mix(0.008, 0.035, lightMode) + ceiling * 0.25 + surround * 0.38);
@@ -97,6 +98,7 @@ export function pearl(renderer) {
     // Flow steers the metal's environment lookup, leaving the shell's normal and clearcoat smooth.
     shader.fragmentShader = shader.fragmentShader.replace('#include <envmap_physical_pars_fragment>', `
       #include <envmap_physical_pars_fragment>
+      ${paperMetalChannel}
       #ifdef USE_ENVMAP
       vec3 liquidRadiance(vec3 viewDir, vec3 normal, float roughness) {
         #ifdef ENVMAP_TYPE_PMREM
@@ -105,7 +107,25 @@ export function pearl(renderer) {
           float facing = smoothstep(0.05, 0.65, dot(normal, viewDir));
           reflected = normalize(reflected + vLiquidFlow * 0.38 * facing);
           reflected = transformDirectionByInverseViewMatrix(reflected, viewMatrix);
-          return textureLod(envMap, envMapRotation * reflected, roughnessToMip(roughness)).rgb * envMapIntensity;
+          vec3 studio = textureLod(envMap, envMapRotation * reflected, roughnessToMip(roughness)).rgb * envMapIntensity;
+          vec3 p = normalize(vPearlPosition);
+          float t = flowTime * 0.18;
+          vec3 warped = p * 1.7 + 0.35 * sin(p.zxy * 2.4 + vec3(t * 0.6, -t * 0.4, t * 0.3));
+          float contour = pow(1.0 - clamp(dot(normal, viewDir), 0.0, 1.0), 2.0);
+          float phase = dot(warped, vec3(0.4, 0.8, -0.38))
+            + 0.22 * sin(warped.x + warped.z * 1.1 - t * 0.8);
+          phase = phase * 0.85 - t * 0.28 + contour * (0.18 + 0.15 * sin(warped.y + t * 0.5));
+          float blur = 0.025 + 0.65 * fwidth(phase);
+          float bump = 0.6 + 0.25 * sin(warped.y - warped.z - t * 0.4);
+          float dispersion = 0.003 + 0.017 * contour * edgeProgress;
+          vec3 widths = vec3(0.10, 0.08, 0.82);
+          vec3 liquid = vec3(
+            paperMetalChannel(2.5, 0.035, fract(phase + dispersion), widths, blur, bump),
+            paperMetalChannel(2.5, 0.035, fract(phase), widths, blur, bump),
+            paperMetalChannel(2.5, 0.035, fract(phase - dispersion), widths, blur, bump)
+          );
+          liquid *= 0.6 + 0.4 * sqrt(clamp(dot(normal, viewDir), 0.0, 1.0));
+          return mix(studio, liquid, 0.78);
         #else
           return getIBLRadiance(viewDir, normal, roughness);
         #endif
@@ -126,13 +146,11 @@ export function pearl(renderer) {
       float flow = 0.65 * sin(dot(warped, vec3(2.1, -0.9, 1.3)) + t)
         + 0.35 * sin(dot(warped.zxy, vec3(-1.2, 2.3, 1.7)) - t * 0.7);
       float edge = 1.0 - facing;
-      float boundary = 0.68 + 0.10 * flow;
-      float rimDistance = edge - boundary;
-      float feather = max(fwidth(rimDistance) * 0.75, 0.0001);
-      float rim = 1.0 - smoothstep(max(0.0, 0.045 - feather), 0.045 + feather, abs(rimDistance));
+      float boundary = 0.40 + 0.15 * flow;
+      float rim = smoothstep(boundary, boundary + 0.16, edge) * pow(edge, 1.6);
       float film = 360.0 + 150.0 * flow + 45.0 * sin(warped.x + warped.z - t * 0.4);
       vec3 spectrum = evalIridescence(1.0, 1.35, 0.55, film, vec3(0.22));
-      outgoingLight += spectrum * rim * edgeProgress * 2.2;
+      outgoingLight += spectrum * rim * edgeProgress * 0.8;
       #include <opaque_fragment>
     `).replace('#include <colorspace_fragment>', `
       #include <colorspace_fragment>

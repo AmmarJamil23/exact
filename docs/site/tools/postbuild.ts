@@ -89,7 +89,11 @@ const landingBuild = await Bun.build({
 if (!landingBuild.success || landingBuild.outputs.length !== 1) {
   throw new AggregateError(landingBuild.logs, 'Could not bundle the landing artwork');
 }
-const landingLicense = readFileSync(new URL('../LICENSE', import.meta.resolve('three')), 'utf8');
+const landingLicense = [
+  readFileSync(new URL('../LICENSE', import.meta.resolve('three')), 'utf8'),
+  readFileSync(join(SITE, 'assets/landing/paper-shaders-NOTICE.txt'), 'utf8'),
+  readFileSync(join(SITE, 'assets/landing/paper-shaders-LICENSE.txt'), 'utf8'),
+].join('\n');
 const landingScript = `/*!\n${landingLicense}*/\n${await landingBuild.outputs[0].text()}`;
 const landingHash = createHash('sha256').update(landingScript).digest('hex').slice(0, 12);
 const landingFile = `assets/landing-art.${landingHash}.js`;
