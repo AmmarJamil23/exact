@@ -1232,3 +1232,11 @@ fn seeded_notification_overflow_stops_routing_and_waking() {
     }
     assert_eq!(host.routed_taps().len(), 128);
 }
+
+#[test]
+fn apns_registration_does_not_broadcast_tokens_or_errors_to_other_modules() {
+    let delegate = include_str!("../swift/PushDelegate.swift");
+    let provider = include_str!("../swift/PushProvider.swift");
+    assert!(!delegate.contains("NotificationCenter"));
+    assert!(!provider.contains("userInfo"));
+}

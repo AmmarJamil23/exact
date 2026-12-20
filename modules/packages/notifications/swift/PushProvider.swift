@@ -3,8 +3,33 @@ import ExactModules
 import UIKit
 import UserNotifications
 
+// Ask waiting calls to identify themselves. The notification carries no APNs result.
+private final class Inquiry {
+  static let name = Notification.Name("ExactPendingPushCalls")
+  let sender = Thread.current
+  var calls: [Registration]? = []
+}
+
+@MainActor @_spi(Host) public func answerPushRegistration(
+  _ response: Result<Data, Error>, environment: String
+) {
+  let inquiry = Inquiry()
+  NotificationCenter.default.post(name: Inquiry.name, object: inquiry)
+  let calls = inquiry.calls ?? []
+  inquiry.calls = nil
+  guard !calls.isEmpty else { return }
+  let result = Result {
+    let token = try response.get()
+    guard !token.isEmpty else { throw URLError(.badServerResponse) }
+    return PushSubscription(
+      token: token.map { String(format: "%02x", $0) }.joined(), apnsEnvironment: environment)
+  }
+  for call in calls { call.finish(result) }
+}
+
 @MainActor
-private final class Registration: NSObject {
+private final class Registration {
+  private var observer: NSObjectProtocol?
   private var pending: CheckedContinuation<PushSubscription, Error>?
   private var timeout: Task<Void, Never>?
   private var cancelled = false
@@ -18,9 +43,13 @@ private final class Registration: NSObject {
     guard granted else { throw ModuleCallError.grantDenied(capability: "notifications.push") }
     return try await withCheckedThrowingContinuation { continuation in
       pending = continuation
-      NotificationCenter.default.addObserver(
-        self, selector: #selector(answer(_:)), name: .init("ExactPushRegistration"),
-        object: UIApplication.shared)
+      observer = NotificationCenter.default.addObserver(
+        forName: Inquiry.name, object: nil, queue: nil
+      ) { [weak self] event in
+        if let self, let inquiry = event.object as? Inquiry, inquiry.sender === Thread.current {
+          inquiry.calls?.append(self)
+        }
+      }
       timeout = Task { [weak self] in
         do { try await Task.sleep(for: .seconds(30)) } catch { return }
         self?.finish(.failure(URLError(.timedOut)))
@@ -29,24 +58,14 @@ private final class Registration: NSObject {
     }
   }
 
-  @objc private func answer(_ event: Notification) {
-    if let token = event.userInfo?["token"] as? Data, !token.isEmpty {
-      let hex = token.map { String(format: "%02x", $0) }.joined()
-      finish(
-        .success(
-          PushSubscription(token: hex, apnsEnvironment: event.userInfo?["environment"] as? String)))
-    } else {
-      finish(.failure(event.userInfo?["error"] as? Error ?? URLError(.badServerResponse)))
-    }
-  }
-
   func cancel() {
     cancelled = true
     finish(.failure(CancellationError()))
   }
 
-  private func finish(_ result: Result<PushSubscription, Error>) {
-    NotificationCenter.default.removeObserver(self)
+  func finish(_ result: Result<PushSubscription, Error>) {
+    if let observer { NotificationCenter.default.removeObserver(observer) }
+    observer = nil
     timeout?.cancel()
     timeout = nil
     pending?.resume(with: result)
