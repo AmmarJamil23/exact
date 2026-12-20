@@ -26,23 +26,23 @@ function run(script, dir) {
   assert.equal(r.status, 0, r.stdout + r.stderr + (r.error ?? ''));
 }
 
-test('an authored name assertion requests UIKit accessibility without making launch depend on it', () => {
-  const dir = fixture(), file = resolve(dir, 'accessibility.test.contract');
+test('authored iOS tests keep one phone across reloads and request accessibility for name checks', () => {
+  const dir = fixture();
   try { run(`
     import assert from 'node:assert/strict';
     import { mock } from 'bun:test';
-    import * as tools from './scripts/tools.mjs';
     const authored = { properties: [], tests: [{ name: 'name', steps: [
       { op: 'clock', arg: 'settle', line: 2 },
       { op: 'expect-name', target: 'title', value: 'Hello', line: 3 },
     ] }] };
-    mock.module('./scripts/tools.mjs', () => ({ ...tools,
-      contractTool: () => ({ cmd: process.execPath, pre: ['-e', 'console.log(' + JSON.stringify(JSON.stringify(authored)) + ')', '--'] }),
-    }));
     const stamp = { generation: 1, epoch: 1, incarnation: 1 };
     const nodes = [{ id: 1, props: { testId: 'title' } }];
     const coverage = { complete: false, excluded: [{ root: 'process', reason: 'UIKit accessibility runtime is not loaded' }] };
-    mock.module('./scripts/agent.mjs', () => ({ open: async ({ ax }) => {
+    const picks = [], launches = [];
+    const devices = await import('./host/apple/devices.mjs');
+    mock.module('./host/apple/devices.mjs', () => ({ ...devices, phone: name => ({ udid: picks.push(name) }) }));
+    mock.module('./scripts/agent.mjs', () => ({ open: async ({ ax, device, phone }) => {
+      if (device) launches.push(phone.udid);
       assert.equal(ax, 'try');
       return { host: 'ios', carrier: { host: 'ios' }, now: 0, clock: async () => ({}),
         state: async () => ({ mutationRequests: 0 }), logs: async () => ({ lines: [] }),
@@ -51,12 +51,16 @@ test('an authored name assertion requests UIKit accessibility without making lau
     const { runTests } = await import('./scripts/agent-test.mjs');
     for (const ax of [undefined, 'try']) {
       const lines = [];
-      const result = await runTests({ host: 'ios', file: ${JSON.stringify(file)}, ax, atLine: step => lines.push(step.line) });
+      const result = await runTests({ host: 'ios', authored, ax, atLine: step => lines.push(step.line) });
       assert.deepEqual(lines, [2, 3]);
       assert.deepEqual(result.results[0].failures, [
         'name: line 3: accessible name of "title" is unavailable (incomplete coverage: process: UIKit accessibility runtime is not loaded)',
       ]);
     }
+    const tests = [{ name: 'restart', steps: [{ op: 'reload', line: 2 }] }, { name: 'again', steps: [] }];
+    await runTests({ host: 'ios', device: true, phone: 'Lab', authored: { properties: [], tests }, ax: 'try' });
+    assert.deepEqual(launches, [1, 1, 1]);
+    assert.deepEqual(picks, ['Lab']);
   `, dir); } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
