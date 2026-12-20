@@ -234,15 +234,9 @@ test('nested prepared scopes queue on the nearest scope and discard hooks on ref
   expect(ended).toEqual(['innerA', 'outer']);
 });
 
-test('dynamic package pictures wait for mount, survive intervening After passes, and measure real layout', async () => {
-  const prev = {
-    src: PropHooks.src,
-    afterLen: After.length,
-    document: globalThis.document,
-    getComputedStyle: globalThis.getComputedStyle,
-    createObjectURL: URL.createObjectURL,
-    revokeObjectURL: URL.revokeObjectURL,
-  };
+test('package pictures measure on mount and close a bitmap revoked during conversion', async () => {
+  const { src } = PropHooks, afterLen = After.length;
+  const saved = ['document', 'getComputedStyle', 'ImageBitmap', 'OffscreenCanvas'].map(k => [k, globalThis[k]]);
   const requests = [];
   const attrs = new Map();
   let connected = false;
@@ -259,47 +253,50 @@ test('dynamic package pictures wait for mount, survive intervening After passes,
   try {
     globalThis.document = { getElementById: () => null, querySelectorAll: () => (connected && attrs.has('data-exact-picture') ? [img] : []) };
     globalThis.getComputedStyle = () => ({ objectFit: 'cover' });
-    URL.createObjectURL = () => 'blob:mock-picture';
-    URL.revokeObjectURL = () => {};
-    packagePictures(
-      { swatch: 'ext.swatch' },
-      () => null,
-      () => ({
-        async image(source, opts) {
-          requests.push({ source, ...opts });
-          return new Blob(['ok']);
-        },
-      }),
-      () => null,
-    );
-    const afterPass = After[After.length - 1];
+    let reply = new Blob(['ok']);
+    const image = (source, opts) => {
+      requests.push({ source, ...opts });
+      return reply;
+    };
+    const pics = packagePictures({ swatch: 'ext.swatch' }, () => null, () => ({ image }), () => null);
+    const afterPass = After[afterLen];
     const startInflight = inflight.n;
 
-    const s = scope(() => {
-      expect(PropHooks.src(img, 'swatch:red')).toBe(true);
-    }, null, true);
+    const s = scope(() => expect(PropHooks.src(img, 'swatch:red')).toBe(true), null, true);
 
-    // Detached: no fetch started, no 512x512 fallback, and After cannot purge or lock it.
     expect(requests).toEqual([]);
     expect(inflight.n).toBe(startInflight);
     afterPass();
     expect(img.$picture).toBeUndefined();
 
-    // Connect and publish mount hooks: fetches once at real layout dimensions.
     connected = true;
     mounted(s);
-    await new Promise(r => setTimeout(r, 0));
+    await new Promise(setImmediate);
     expect(requests).toEqual([{ source: 'swatch:red', width: 48, height: 32, fit: 'cover', owned: false }]);
-    expect(attrs.get('src')).toBe('blob:mock-picture');
+    expect(attrs.get('src')).toMatch(/^blob:/);
+    expect(inflight.n).toBe(startInflight);
+
+    let closed = 0;
+    globalThis.ImageBitmap = class { close() { closed++; } };
+    globalThis.OffscreenCanvas = class {
+      getContext() { return { drawImage() {} }; }
+      convertToBlob() {
+        pics.revokePicture('swatch:red');
+        return Promise.resolve(new Blob(['late']));
+      }
+    };
+    reply = new ImageBitmap();
+    pics.pictureChanged('swatch:red');
+    await new Promise(setImmediate);
+    expect(img.$why).toBe('revoked');
+    expect(attrs.has('src')).toBe(false);
+    expect(closed).toBe(1);
     expect(inflight.n).toBe(startInflight);
     end(s);
   } finally {
-    PropHooks.src = prev.src;
-    After.length = prev.afterLen;
-    if (prev.document === undefined) delete globalThis.document; else globalThis.document = prev.document;
-    if (prev.getComputedStyle === undefined) delete globalThis.getComputedStyle; else globalThis.getComputedStyle = prev.getComputedStyle;
-    URL.createObjectURL = prev.createObjectURL;
-    URL.revokeObjectURL = prev.revokeObjectURL;
+    PropHooks.src = src;
+    After.length = afterLen;
+    for (const [k, v] of saved) if (v === undefined) delete globalThis[k]; else globalThis[k] = v;
   }
 });
 

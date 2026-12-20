@@ -102,15 +102,16 @@ export function packagePictures(schemes, admit, instance, decide) {
         return impl.image(source, { ...box(e), owned: false });
       })
       .then(async picture => {
-        if (picture === STALE || !current()) {
-          if (typeof ImageBitmap === "function" && picture instanceof ImageBitmap) picture.close?.();
-          return;
+        const bitmap = typeof ImageBitmap === "function" && picture instanceof ImageBitmap;
+        try {
+          if (picture === STALE || !current()) return;
+          const data = bitmap ? await bitmapBlob(picture) : picture;
+          if (!current()) return;
+          s.url = URL.createObjectURL(data instanceof Blob ? data : new Blob([data]));
+        } finally {
+          // A package can revoke its picture while the canvas encodes it.
+          if (bitmap && !s.url) picture.close();
         }
-        const blob = picture instanceof Blob ? picture
-          : typeof ImageBitmap === "function" && picture instanceof ImageBitmap ? await bitmapBlob(picture)
-          : new Blob([picture]);
-        if (!current()) return;
-        s.url = URL.createObjectURL(blob);
         e.$why = null;
         e.setAttribute("src", s.url);
       })
@@ -190,7 +191,7 @@ export function packagePictures(schemes, admit, instance, decide) {
   };
 }
 
-async function bitmapBlob(bitmap) {
+function bitmapBlob(bitmap) {
   const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
   canvas.getContext("2d").drawImage(bitmap, 0, 0);
   return canvas.convertToBlob();
