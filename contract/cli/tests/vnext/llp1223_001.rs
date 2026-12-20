@@ -668,6 +668,8 @@ component App:
     column:
       button(press=setBadge, a11y-merge=true, testId="card-btn"):
         PriceTag(label="Kettle")
+        row(display=(badge == "" ? "flex" : "none")):
+          image("symbol:lock", alt="Regular")
         image("symbol:bag", testId="tag", alt="Discount", aria-hidden=(badge == ""))
         if badge != "":
           text(badge, testId="badge-txt")
@@ -683,7 +685,7 @@ component PriceTag(label: string):
             .unwrap();
         assert_eq!(button.props.str(PropId::AccessibilityLabel), Some(expected));
     };
-    check_label(&r, "Kettle");
+    check_label(&r, "Kettle, Regular");
     let card_btn = view_id(&r, "card-btn");
     r.dispatch(card_btn, Event::Press).unwrap();
     check_label(&r, "Kettle, Discount, Sale");

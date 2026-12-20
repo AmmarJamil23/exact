@@ -154,19 +154,27 @@ fn extract_nodes(
     let mut parts: Vec<Expr> = Vec::new();
     for node in nodes {
         // Capture the author's condition before the merge hides passive leaves.
-        let hidden = match node {
-            Node::Element { attrs, .. } => attrs
-                .iter()
-                .rev()
-                .find(|a| a.name == "aria-hidden")
-                .map(|a| a.value.clone()),
-            _ => None,
+        let guards = match node {
+            Node::Element { attrs, .. } => {
+                let binding = |name| {
+                    attrs
+                        .iter()
+                        .rfind(|a| a.name == name)
+                        .map(|a| &a.value)
+                        .filter(|v| !matches!(v, Expr::Str(..) | Expr::Bool(..)))
+                };
+                [
+                    binding("aria-hidden").cloned(),
+                    binding("display").map(|v| equals(v, "none", v.span())),
+                ]
+            }
+            _ => [None, None],
         };
-        if let Some(part) = extract_node(node, span, templates)? {
-            parts.push(match hidden {
-                None | Some(Expr::Str(..) | Expr::Bool(..)) => part,
-                Some(cond) => conditional(cond, None, Some(part), node.span()),
-            });
+        if let Some(mut part) = extract_node(node, templates)? {
+            for guard in guards.into_iter().flatten() {
+                part = conditional(guard, None, Some(part), node.span());
+            }
+            parts.push(part);
         }
     }
     Ok(join_parts(parts, span))
@@ -174,7 +182,6 @@ fn extract_nodes(
 
 fn extract_node(
     node: &mut Node,
-    span: Span,
     templates: Option<&BTreeMap<String, Option<Expr>>>,
 ) -> Result<Option<Expr>, LowerError> {
     match node {
@@ -336,10 +343,7 @@ fn extract_node(
             extract_nodes(children, *uspan, templates)
         }
         Node::Section { body, span: sspan, .. } => extract_nodes(body, *sspan, templates),
-        Node::Children { .. } | Node::Empty(_) | Node::Hole(_) | Node::Slot { .. } => {
-            let _ = span;
-            Ok(None)
-        }
+        Node::Children { .. } | Node::Empty(_) | Node::Hole(_) | Node::Slot { .. } => Ok(None),
     }
 }
 
@@ -387,25 +391,23 @@ fn as_string_expr(e: &Expr, span: Span) -> Expr {
 
 /// Join non-empty segments with `", "`, eliding separators around dynamically empty branches (`P1`).
 fn join_parts(parts: Vec<Expr>, span: Span) -> Option<Expr> {
-    let mut iter = parts
+    parts
         .into_iter()
-        .filter(|e| !matches!(e, Expr::Str(s, _) if s.is_empty()));
-    let mut acc = iter.next()?;
-    for next in iter {
-        acc = join_two(acc, next, span);
-    }
-    Some(acc)
+        .filter(|e| !matches!(e, Expr::Str(s, _) if s.is_empty()))
+        .reduce(|left, right| join_two(left, right, span))
+}
+
+fn equals(value: &Expr, text: &str, span: Span) -> Expr {
+    Expr::Binary(
+        BinOp::Eq,
+        Box::new(value.clone()),
+        Box::new(Expr::Str(text.into(), span)),
+        span,
+    )
 }
 
 fn join_two(left: Expr, right: Expr, span: Span) -> Expr {
-    let empty = |value: &Expr| {
-        Expr::Binary(
-            BinOp::Eq,
-            Box::new(value.clone()),
-            Box::new(Expr::Str(String::new(), span)),
-            span,
-        )
-    };
+    let empty = |value: &Expr| equals(value, "", span);
     match (&left, &right) {
         (Expr::Str(a, _), Expr::Str(b, _)) => Expr::Str(format!("{a}, {b}"), span),
         (Expr::Str(a, _), _) if !a.is_empty() => {
@@ -423,12 +425,7 @@ fn join_two(left: Expr, right: Expr, span: Span) -> Expr {
             Expr::Let {
                 name: r_name,
                 value: Box::new(right),
-                body: Box::new(Expr::Ternary(
-                    Box::new(is_empty),
-                    Box::new(left),
-                    Box::new(joined),
-                    span,
-                )),
+                body: Box::new(conditional(is_empty, Some(left), Some(joined), span)),
                 span,
             }
         }
@@ -447,12 +444,7 @@ fn join_two(left: Expr, right: Expr, span: Span) -> Expr {
             Expr::Let {
                 name: l_name,
                 value: Box::new(left),
-                body: Box::new(Expr::Ternary(
-                    Box::new(is_empty),
-                    Box::new(right),
-                    Box::new(joined),
-                    span,
-                )),
+                body: Box::new(conditional(is_empty, Some(right), Some(joined), span)),
                 span,
             }
         }
