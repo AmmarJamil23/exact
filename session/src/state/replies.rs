@@ -78,8 +78,8 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             let mut table = faults.lock();
             let ticket = work.capability.ticket;
             if self.test_live(ticket) {
-                served |= table.deliver(Release::Fetch(&work), |reply| {
-                    self.test_delivery(ticket, reply)
+                served |= table.deliver(Release::Fetch(&work), |reply, answer| {
+                    self.test_delivery(ticket, reply, answer)
                 });
             } else {
                 table.cancelled(&work);
@@ -139,12 +139,14 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         }
     }
 
-    pub fn test_delivery(&mut self, ticket: Ticket, reply: Reply) -> Result<Option<Seen>, String> {
+    pub fn test_delivery(
+        &mut self,
+        ticket: Ticket,
+        reply: Reply,
+        answer: bool,
+    ) -> Result<Option<Seen>, String> {
         let capability = self.books.held[&ticket].1.capability.clone();
-        // Explicit faults apply at release, even when the test holds ordinary replies.
-        if let (Some(pending), Reply::Response { .. } | Reply::Called(Ok(_))) =
-            (&mut self.deferred, &reply)
-        {
+        if let (true, Some(pending)) = (answer, &mut self.deferred) {
             pending.push(Pending::Fixture(capability, reply));
             return Ok(None);
         }
@@ -154,10 +156,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     fn inject(&mut self, capability: CapabilityInfo, reply: Reply) -> Result<Seen, String> {
         let ticket = capability.ticket;
         let verdict = self.answer(capability, reply);
-        if verdict.delivered() {
-            Ok(self.books.held[&ticket].1.clone())
-        } else {
-            Err(format!("the door refused the test reply: {verdict:?}"))
-        }
+        verdict
+            .delivered()
+            .then(|| self.books.held[&ticket].1.clone())
+            .ok_or_else(|| format!("the door refused the test reply: {verdict:?}"))
     }
 }

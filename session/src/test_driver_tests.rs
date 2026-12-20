@@ -430,7 +430,7 @@ fn a_foreign_capability_leaves_the_session_and_the_armed_failure_unchanged() {
             let faults = Faults::default();
             let mut table = faults.lock();
             assert!(table.arm(&Failure::Fetch(FailureKind::Timeout).step(work.url.clone())));
-            assert!(table.deliver(Release::Fetch(&work), |reply| {
+            assert!(table.deliver(Release::Fetch(&work), |reply, _| {
                 let mut foreign = work.capability.clone();
                 foreign.session += 1;
                 let verdict = call(

@@ -355,11 +355,11 @@ impl Table {
         self.fetch.release(work);
     }
 
-    /// A held response records its hit on delivery. A refused fault stays armed.
+    /// Only an explicit answer waits for data. Faults and preferences apply immediately.
     pub fn deliver(
         &mut self,
         release: Release<'_>,
-        door: impl FnOnce(Reply) -> Result<Option<Work<CapabilityInfo>>, String>,
+        door: impl FnOnce(Reply, bool) -> Result<Option<Work<CapabilityInfo>>, String>,
     ) -> bool {
         #[cfg(test)]
         if self.counts.seed {
@@ -381,9 +381,7 @@ impl Table {
                     }
                     _ => return false,
                 };
-                if let Err(why) = door(Reply::Called(answer)) {
-                    self.errors.push(why);
-                }
+                self.errors.extend(door(Reply::Called(answer), false).err());
                 return true;
             }
             if let (Release::Fetch(work), true) = (release, self.active_answers > 0) {
@@ -395,7 +393,7 @@ impl Table {
             return false;
         };
         let reply = armed.reply.clone().unwrap_or_else(|kind| kind.reply(name));
-        match door(reply.clone()) {
+        match door(reply.clone(), armed.reply.is_ok()) {
             Ok(None) => {}
             Ok(Some(work)) => {
                 armed.left = armed.left.map(|n| n - 1);
