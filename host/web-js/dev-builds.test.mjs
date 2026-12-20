@@ -853,7 +853,6 @@ test('the JS loop: an edit stops a young build, leaving dist as it was; a value 
 }, 1_200_000);
 
 test.skipIf(process.platform === 'win32')("the design reader builds in the scripts' Cargo environment, observes dev flags and rechecks kept inputs by content", async () => {
-  mkdirSync(join(ROOT, 'target'), { recursive: true });
   mkdirSync(join(ROOT, 'target'), { recursive: true }); const dir = mkdtempSync(join(ROOT, 'target/exact-reader-choice-')), app = join(dir, 'app'), target = join(dir, 'cargo');
   const name = 'exact-web-js', debug = join(target, 'debug', name), input = join(dir, 'compiler source.rs');
   const fast = join(target, 'host-dev', name), bin = join(dir, 'bin'), started = join(dir, 'started'), release = join(dir, 'release');
@@ -899,7 +898,7 @@ test.skipIf(process.platform === 'win32')("the design reader builds in the scrip
     expect(freshCompiler(debug)).toBe(true);
     writeCompiler(join(dir, 'optimized'), 'host-dev');
     writeFileSync(join(bin, 'cargo'), `#!/bin/sh
-      [ "$1" = build ] && [ "$4" = host-dev ] || exit 1
+      [ "$1" = "+${pin}" ] && [ "$2" = build ] && [ "$7" = host-dev ] || exit 1
       printf '%s %s' "$MACOSX_DEPLOYMENT_TARGET" "$RUSTC_WRAPPER" > "$HOME/started"
       while [ ! -e "$HOME/release" ]; do /bin/sleep 0.02; done
       /bin/cp "$HOME/optimized" "$CARGO_TARGET_DIR/host-dev/exact-web-js"
