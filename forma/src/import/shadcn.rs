@@ -29,7 +29,7 @@
 //!   `@theme reference`, and nested rules inside `@theme` are counted and
 //!   reported rather than silently dropped.
 
-use super::engine::{self, Decl, Fate, Target, Weight, WeightedTarget};
+use super::engine::{self, report, Decl, Fate, Target, Weight, WeightedTarget};
 use super::{counted, css_read, forma_name, reconcile, Import, Mapped, Offer, Unmapped};
 use crate::edit::Op;
 use crate::{Design, Diagnostic, Vocab};
@@ -148,27 +148,8 @@ fn import_unbounded(
 ) -> Result<Import, Vec<Diagnostic>> {
     let mut source = 0;
     let mut unmapped = Vec::new();
-    let report = |unmapped: &mut Vec<Unmapped>,
-                  block: &str,
-                  name: &str,
-                  value: &str,
-                  why: String,
-                  token: Option<String>| {
-        unmapped.push(Unmapped {
-            block: block.to_string(),
-            name: name.to_string(),
-            value: value.to_string(),
-            why,
-            token,
-        });
-    };
     // Each declaration once, with the targets it sets.
     let mut decls: Vec<Decl> = Vec::new();
-    let squash = |p: &str| {
-        p.split_whitespace()
-            .collect::<String>()
-            .to_ascii_lowercase()
-    };
     let (blocks, deep) = css_read(css);
     super::source_read(&blocks, &deep)?;
     // A rule the reader did not read: one value, reported with its line.
@@ -186,7 +167,7 @@ fn import_unbounded(
             let label = block.context.join(" ");
             let options: Vec<&str> = block.context[i].split_whitespace().skip(1).collect();
             let nested = block.context.len() > i + 1;
-            let outer = block.context[..i].iter().find(|p| !p.starts_with("@layer"));
+            let outer = block.context[..i].iter().find(|p| !engine::is_layer(p));
             let unsupported = options
                 .iter()
                 .find(|o| !matches!(**o, "default" | "static"));
@@ -219,26 +200,10 @@ fn import_unbounded(
             }
             continue;
         }
-        // The selectors, every nested rule resolved against its parents;
-        // every at-rule around them is a condition.
-        let rules: Vec<&String> = block
-            .context
-            .iter()
-            .filter(|p| !p.starts_with('@'))
-            .collect();
+        let (conditions, rules) = engine::scope(&block.context);
         let selectors = engine::nested(&rules);
-        let enclosing: Vec<&String> = block
-            .context
-            .iter()
-            .filter(|p| p.starts_with('@'))
-            .collect();
-        // `@layer` changes nothing here; a dark colour scheme is the dark
-        // side; any other condition is no theme block's.
-        let dark = |p: &&String| squash(p) == "@media(prefers-color-scheme:dark)";
-        let dark_media = enclosing.iter().any(dark);
-        let other = enclosing
-            .iter()
-            .find(|p| !p.starts_with("@layer") && !dark(p));
+        let dark_media = conditions.iter().any(|p| engine::dark_media(p));
+        let other = conditions.iter().find(|p| !engine::dark_media(p));
         let label = block.context.join(" ");
         for (name, value) in block.decls {
             source += 1;

@@ -3,7 +3,7 @@
 //! colour (a literal, or a reference resolved where the block reads it), and
 //! the tokens: a `light-dark()` of each theme's sides, `when` lines for themes.
 
-use super::Mapped;
+use super::{Mapped, Unmapped};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// A block a declaration sets: its theme (`None` the default) and whether
@@ -475,6 +475,49 @@ pub fn assemble(
         });
     }
     (tokens, fates)
+}
+
+pub(super) fn report(
+    unmapped: &mut Vec<Unmapped>,
+    block: &str,
+    name: &str,
+    value: &str,
+    why: String,
+    token: Option<String>,
+) {
+    unmapped.push(Unmapped {
+        block: block.into(),
+        name: name.into(),
+        value: value.into(),
+        why,
+        token,
+    });
+}
+
+pub(super) fn is_layer(rule: &str) -> bool {
+    rule.split_ascii_whitespace()
+        .next()
+        .is_some_and(|word| word.eq_ignore_ascii_case("@layer"))
+}
+
+/// A layer groups rules without conditioning them. Keep other at-rules
+/// separate from the selectors that participate in CSS nesting.
+pub(super) fn scope(context: &[String]) -> (Vec<&String>, Vec<&String>) {
+    context
+        .iter()
+        .filter(|p| !is_layer(p))
+        .partition(|p| p.starts_with('@'))
+}
+
+pub(super) fn condition(rule: &str, expected: &str) -> bool {
+    rule.split_whitespace()
+        .flat_map(str::bytes)
+        .map(|b| b.to_ascii_lowercase())
+        .eq(expected.bytes())
+}
+
+pub(super) fn dark_media(rule: &str) -> bool {
+    condition(rule, "@media(prefers-color-scheme:dark)")
 }
 
 /// The selectors a nested rule's chain names, each in full: `&` is its

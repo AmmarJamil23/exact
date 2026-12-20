@@ -28,7 +28,7 @@
 //! - A rule narrower than a whole block (`:root:not(.dark)`, `.dark .card`,
 //!   `.card { @variant dark { … } }`) is reported: it is no theme's.
 
-use super::engine::{self, Decl, Fate};
+use super::engine::{self, report, Decl, Fate};
 use super::{counted, css_read, forma_name, reconcile, Import, Unmapped};
 use crate::{Design, Diagnostic};
 use std::collections::{HashMap, HashSet};
@@ -302,27 +302,6 @@ fn import_with_unbounded(
 ) -> Result<Import, Vec<Diagnostic>> {
     let mut source = 0;
     let mut unmapped = Vec::new();
-    let report = |unmapped: &mut Vec<Unmapped>,
-                  block: &str,
-                  name: &str,
-                  value: &str,
-                  why: String,
-                  token: Option<String>| {
-        unmapped.push(Unmapped {
-            block: block.to_string(),
-            name: name.to_string(),
-            value: value.to_string(),
-            why,
-            token,
-        });
-    };
-    let squash = |p: &str| {
-        p.split_whitespace()
-            .collect::<String>()
-            .to_ascii_lowercase()
-    };
-    let dark_media = |p: &str| squash(p) == "@media(prefers-color-scheme:dark)";
-    let variant_dark = |p: &str| squash(p) == "@variantdark";
     // The theme's declarations in source order (`@theme` keys, light), and
     // the stylesheet's own blocks (`:root`, `.dark` …), each as an entry.
     let mut theme: Vec<Entry> = Vec::new();
@@ -374,19 +353,12 @@ fn import_with_unbounded(
         }
         // The stylesheet's own block: the root's or its dark side, as a
         // whole; any narrower rule or other condition is no theme's.
-        let rules: Vec<&String> = block
-            .context
-            .iter()
-            .filter(|p| !p.starts_with('@'))
-            .collect();
-        let ats: Vec<&String> = block
-            .context
-            .iter()
-            .filter(|p| p.starts_with('@'))
-            .collect();
+        let (ats, rules) = engine::scope(&block.context);
+        let variant_dark = |p: &str| engine::condition(p, "@variantdark");
         let other = ats
             .iter()
-            .find(|p| !p.starts_with("@layer") && !dark_media(p) && !variant_dark(p));
+            .find(|p| !engine::dark_media(p) && !variant_dark(p));
+        let dark_media = ats.iter().any(|p| engine::dark_media(p));
         let selectors = engine::nested(&rules);
         let side = if !rules.is_empty() && selectors.is_empty() {
             Err("a selector list too long to read".to_string())
@@ -434,7 +406,7 @@ fn import_with_unbounded(
                     block: label.clone(),
                     name,
                     value,
-                    dark: *dark || ats.iter().any(|p| dark_media(p) || variant_dark(p)),
+                    dark: *dark || dark_media || variant,
                     weight: *weight,
                     default: false,
                     inline: false,
