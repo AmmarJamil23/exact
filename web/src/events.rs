@@ -445,7 +445,7 @@ fn runtime_for(
         route_blur,
         ..
     } = *hooks;
-    let rows: Vec<_> = kinds
+    let attachments: Vec<_> = kinds
         .iter()
         .copied()
         .filter(|k| {
@@ -454,11 +454,12 @@ fn runtime_for(
                 || (input && *k == EventKind::Input)
                 || (hooks.native_views && *k == EventKind::Press)
         })
-        .filter_map(|k| admit_for(k, true).ok())
+        .filter_map(|k| admit_for(k, true).ok().map(|row| row.attachment))
         .collect();
-    let hover = rows.iter().any(|row| row.attachment == Attachment::Hover);
-    let pointers = rows.iter().any(|row| row.attachment == Attachment::Pointer);
-    let window = rows.iter().any(|row| row.attachment == Attachment::Window);
+    let uses = |kind| attachments.contains(&kind);
+    let hover = uses(Attachment::Hover);
+    let pointers = uses(Attachment::Pointer);
+    let window = uses(Attachment::Window);
     let blur = retire && focus_loss(kinds);
     let focusout = retire && kinds.contains(&EventKind::Focusout);
     let mut removal = String::new();
@@ -525,7 +526,7 @@ fn runtime_for(
         let unlisten = if window { "node._offWindow?.();" } else { "" };
         removal.push_str(&format!("function retireEvents(node){{node._retired=true;{focus}{release}{pointer}{unobserve}{unlisten}for(const child of node.children??node._slots.values())retireEvents(child);}}"));
     }
-    if rows.is_empty() {
+    if attachments.is_empty() {
         return removal;
     }
     let mut out = String::from("function attachEvent(n,row){");
@@ -538,7 +539,7 @@ fn runtime_for(
         "n._eventRun=row.press;"
     });
     let live = if retire { "!n._retired&&" } else { "" };
-    if rows.iter().any(|row| row.attachment == Attachment::Form) {
+    if uses(Attachment::Form) {
         let form_live = if retire { "&&!n._retired" } else { "" };
         let submit = if routed && hooks.ordered {
             "const run=n._submitRun;if(run){e.preventDefault();run.call(n,e)}"
@@ -549,17 +550,14 @@ fn runtime_for(
         out=format!("r.addEventListener('submit',{owner}e=>{{const n=e.target.matches('[data-submit]')?e.target:e.target.querySelector('[data-submit]');if(n&&r.isConnected&&r.contains(n){form_live}){{{submit}}}}});")+&out;
         out.push_str("if(row.event[1]==='Form'){n._submitRun=row.press;n.setAttribute('data-submit','');return;}");
     }
-    if rows
-        .iter()
-        .any(|row| row.attachment == Attachment::Navigation)
-    {
+    if uses(Attachment::Navigation) {
         out.push_str(if retain_events {
             "if(row.event[1]==='Navigation'){n._navigateRun=row.press;if(n.dataset.routeNavigate!=='')n.dataset.routeNavigate='';return;}"
         } else {
             "if(row.event[1]==='Navigation'){n._navigateRun=row.press;n.setAttribute('data-route-navigate','');return;}"
         });
     }
-    if rows.iter().any(|row| row.attachment == Attachment::Edge) {
+    if uses(Attachment::Edge) {
         let edge = reach::runtime(
             window_reach,
             contained_reach,
@@ -679,7 +677,7 @@ fn runtime_for(
         // Deliver the last coalesced scroll offset before the end event.
         out.push_str("if(row.event[0]==='scrollend'){n.addEventListener('scrollend',e=>requestAnimationFrame(()=>run(e)));return;}");
     }
-    if rows.iter().any(|r| r.attachment == Attachment::Frame) {
+    if uses(Attachment::Frame) {
         out.push_str("if(row.event[1]==='Frame'){");
         if window_scroll {
             out.push_str("const state=windowLists.get(n);if(state?.scrollRecord){state.reportScroll=run;return;}");
@@ -712,10 +710,7 @@ fn runtime_for(
         removal.push_str(include_str!("height-drag.js"));
         out.push_str("if(row.event[1]==='HeightDrag'){if(n.dataset.exactGesture!==undefined){n.$heightrelease=(h,v)=>run({stopPropagation(){},height:h,velocity:v});return;}attachHeightDrag(n,run);return;}");
     }
-    if rows
-        .iter()
-        .any(|r| matches!(r.attachment, Attachment::Gesture | Attachment::Reorder))
-    {
+    if uses(Attachment::Gesture) || uses(Attachment::Reorder) {
         out.push_str(
             "if(row.event[1]==='Gesture'){const k=row.event[0];const h=(...a)=>run({stopPropagation(){},detail:a,target:a[0],velocity:a[1],height:a[0]});if(k==='swiperight')n.$swipe=h;else if(k==='swipeleft')n.$swipeleft=h;else if(k==='detentrelease')n.$detentrelease=h;else if(k==='transformrelease')n.$trelease=h;else if(k==='transformgeometry')n.$tgeometry=h;else if(k==='dblclick')n.$dblclick=h;else if(k==='longpress')n.$longpress=h;else if(k==='heightrelease')n.$heightrelease=h;return;}if(row.event[1]==='Reorder'){n.$reorderdrop=(item,before,ev)=>run({stopPropagation(){},item,before,from:ev?.from??'',to:ev?.to??''});return;}",
         );
