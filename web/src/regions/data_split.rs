@@ -141,22 +141,6 @@ fn boot(runtime: &str, routes: &[(&str, &str)], mouse: bool) -> String {
     )
 }
 
-/// The routes a cold entry of `route` stands on, itself first: its parents, and the root under
-/// a not-found route, as the router opens it.
-fn chain<'p>(plan: &'p Plan, route: usize) -> Vec<&'p str> {
-    let row = &plan.routes[route];
-    let mut chain = vec![plan.str(row.name)];
-    let mut parent = match row.notfound {
-        true => (route != 0).then_some(0),
-        false => row.parent.map(|p| p.0 as usize),
-    };
-    while let Some(at) = parent {
-        chain.push(plan.str(plan.routes[at].name));
-        parent = plan.routes[at].parent.map(|p| p.0 as usize);
-    }
-    chain
-}
-
 /// Whether a routed app's documents share modules: the data rule admits it, and they serve
 /// more than one authored route, so that a split has something to share. The compiler says
 /// whether it wrote the `notfound` route, having merged every file the app loads.
@@ -364,7 +348,8 @@ pub(crate) fn split(
         };
         // Its own module, and the module of each route below it that holds a view of its own.
         let mut routes: Vec<(&str, &str)> = vec![];
-        for name in chain(plan, index) {
+        for at in std::iter::once(index).chain(cold::ancestors(plan, index)) {
+            let name = plan.str(plan.routes[at].name);
             let Some(path) = templates.get(name) else {
                 continue;
             };
