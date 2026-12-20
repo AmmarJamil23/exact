@@ -750,17 +750,12 @@ fn node_codes(plan: &Plan, cold: bool, stack_views: &BTreeSet<usize>) -> Vec<Cod
 
 pub(crate) fn has_multi_route_guards(plan: &Plan) -> bool {
     let guards = name_guards(plan);
-    guards.by_name.len() >= 2 || guards.indexed.len() + guards.other.len() >= 2
+    guards.names.len() + guards.other.len() >= 2
 }
 
 pub(crate) fn route_guard_regions(plan: &Plan) -> Vec<u32> {
     let guards = name_guards(plan);
-    guards
-        .indexed
-        .iter()
-        .copied()
-        .chain(guards.other.iter().copied())
-        .collect()
+    guards.names.keys().chain(&guards.other).copied().collect()
 }
 
 pub(crate) fn sri_of(path: &str) -> String {
