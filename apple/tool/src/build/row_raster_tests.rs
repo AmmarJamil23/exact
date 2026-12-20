@@ -8,12 +8,11 @@ fn links(hooks: SwiftHooks) -> String {
 
 #[test]
 fn row_raster_hooks_are_absent_unless_opted_in() {
-    let list = || SwiftHooks {
+    let default_list = links(SwiftHooks {
         row_recycle: true,
         images: true,
         ..SwiftHooks::default()
-    };
-    let default_list = links(list());
+    });
     assert!(
         !default_list.contains("RowRasterHost"),
         "default list apps stay off row raster until opted in (P9)"
@@ -22,8 +21,9 @@ fn row_raster_hooks_are_absent_unless_opted_in() {
     assert!(!default_list.contains("func reportImageFailure("));
 
     let raster = || SwiftHooks {
+        row_recycle: true,
         row_raster: true,
-        ..list()
+        ..SwiftHooks::default()
     };
     let opted_in = links(SwiftHooks {
         images: true,
