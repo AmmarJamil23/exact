@@ -128,10 +128,13 @@ fn focus_save(n: usize) {
         .iter()
         .all(|i| matches!(i, Message::Post(s) if s.as_ref() == "set 17")));
     assert_eq!(t.saves, [WallTime(10)]);
-    assert!(Host::mount("{}", Some(bytes), Format::Rgba8Unorm)
-        .unwrap()
-        .aside
-        .is_none());
+    let mut resumed = Host::mount("{}", Some(bytes), Format::Rgba8Unorm).unwrap();
+    assert!(resumed.aside.is_none());
+    resumed.trace.borrow_mut().log.clear();
+    resumed.frame(clock(0, 0, P)).unwrap();
+    resumed.frame(clock(P, P, P)).unwrap();
+    let trace = resumed.trace.borrow();
+    assert_eq!(trace.log.contains(&"fresh presses"), n + 1 >= MAX_INPUTS);
 }
 
 #[test]
@@ -141,6 +144,7 @@ fn focus_loss_is_in_the_envelope_that_it_requested() {
 
 #[test]
 fn a_reserved_loss_is_durable_behind_every_ordinary_input() {
+    focus_save(MAX_INPUTS - 1);
     focus_save(MAX_INPUTS);
 }
 

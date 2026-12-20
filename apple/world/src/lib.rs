@@ -321,10 +321,11 @@ where
     H: FrameHost<D, Window = AppleWindow>,
     M: FnOnce(&str, Option<&[u8]>, WallTime) -> Result<Made<AppleDeviceEvent>, Refusal>,
 {
+    let needs_focus = launch.kept.is_some() || !matches!(launch.window, AppleWindow::Headless);
     if let Some(mut mount) = Mount::open(host, device, notices, launch)? {
         status.ready.store(true, Ordering::SeqCst);
-        // The view may have drained construction wakes before input was ready.
-        if status.wants_gamepad.load(Ordering::SeqCst) {
+        // A saved focus loss needs the view’s current focus, even in a silent world.
+        if needs_focus || status.wants_gamepad.load(Ordering::SeqCst) {
             wake();
         }
         mount

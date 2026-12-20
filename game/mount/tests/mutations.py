@@ -14,6 +14,8 @@ cap = "windows::tests::the_holder_passes_at_most_one_second_to_its_wait"
 
 # Replace one production decision per run. A compile error cannot refuse a seed.
 seeds = [
+    ("channel.rs", "before >= MAX_INPUTS", "before > MAX_INPUTS",
+     confirmation + "a_reserved_loss_is_durable_behind_every_ordinary_input"),
     ("ledger.rs", "self.counts.skipped += 1;\n                p.successor.clone()",
      "self.counts.skipped += 1; Some(Presentation::Presented { at: 0 })", ledger),
     ("ledger.rs", "self.counts.not_reported += 1;", "self.counts.presented += 1;", ledger),

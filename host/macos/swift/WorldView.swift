@@ -26,6 +26,7 @@ final class MacWorldView: NSView, WorldGamepadHost {
   var onRefusal: ((String) -> Void)?
   private(set) var failure: String?
   private(set) var handle: OpaquePointer?
+  var sceneFocused: Bool { window?.isKeyWindow == true }
   private let audio = WorldAudioController()
   private var gamepads = WorldGamepadMount()
   private var lifecycleObservers: [NSObjectProtocol] = []
@@ -197,13 +198,16 @@ final class MacWorldView: NSView, WorldGamepadHost {
     if Self.wantsSnapshotCapture {
       enableMacWorldSnapshot(mounted, offscreenProbe: Self.isOffscreenBackgroundProbe)
     }
-    if let window {
-      visible = computedVisible(for: window)
-      exact_world_set_visible(mounted, visible)
-      _ = exact_world_set_focus(mounted, window.isKeyWindow)
-      if suspended { exact_world_set_suspended(mounted, true) }
-    }
+    if let window { syncWindow(window) }
     drainOutputs()
+  }
+
+  private func syncWindow(_ window: NSWindow) {
+    visible = computedVisible(for: window)
+    guard let handle else { return }
+    exact_world_set_visible(handle, visible)
+    gamepads.postFocus(handle, window.isKeyWindow)
+    if suspended { exact_world_set_suspended(handle, true) }
   }
 
   func sendCommand(_ command: String) {
@@ -238,7 +242,8 @@ final class MacWorldView: NSView, WorldGamepadHost {
   private func syncGamepads() {
     let running = visible && !suspended
     gamepads.input?.setActive(
-      running && window?.isKeyWindow == true && !isHiddenOrHasHiddenAncestor, running: running)
+      running && sceneFocused && !isHiddenOrHasHiddenAncestor,
+      running: running)
   }
 
   private func syncWorldActivity() {
@@ -306,14 +311,14 @@ final class MacWorldView: NSView, WorldGamepadHost {
       (
         NSWindow.didResignKeyNotification, window,
         {
-          if let h = $0.handle { _ = exact_world_set_focus(h, false) }
+          if let h = $0.handle { $0.gamepads.postFocus(h, false) }
           $0.gamepads.input?.setActive(false, running: $0.visible && !$0.suspended)
         }
       ),
       (
         NSWindow.didBecomeKeyNotification, window,
         {
-          if $0.gamepads.input == nil, let h = $0.handle { _ = exact_world_set_focus(h, true) }
+          if $0.gamepads.input == nil, let h = $0.handle { $0.gamepads.postFocus(h, true) }
           $0.syncGamepads()
         }
       ),
@@ -331,12 +336,7 @@ final class MacWorldView: NSView, WorldGamepadHost {
     if let window {
       setSuspended(NSApp.isHidden || window.isMiniaturized)
       mountIfNeeded()
-      visible = computedVisible(for: window)
-      if let handle {
-        exact_world_set_visible(handle, visible)
-        _ = exact_world_set_focus(handle, window.isKeyWindow)
-        if suspended { exact_world_set_suspended(handle, true) }
-      }
+      syncWindow(window)
       installLifecycleObservers(for: window)
       syncWorldActivity()
       syncDrawableSize()
@@ -347,7 +347,7 @@ final class MacWorldView: NSView, WorldGamepadHost {
       audio.setActive(false)
       if let handle {
         exact_world_set_visible(handle, false)
-        _ = exact_world_set_focus(handle, false)
+        gamepads.postFocus(handle, false)
       }
     }
   }
@@ -413,11 +413,7 @@ final class MacWorldView: NSView, WorldGamepadHost {
 
   func drainOutputs() {
     guard let handle else { return }
-    if gamepads.attachIfReady(self) {
-      // The first focus notification may have preceded input readiness.
-      if window?.isKeyWindow != true { _ = exact_world_set_focus(handle, false) }
-      syncGamepads()
-    }
+    if gamepads.attachIfReady(self) { syncGamepads() }
     audio.attachIfReady(worldHandle: handle, active: window != nil && !suspended && visible)
     if recordBuffer.isEmpty { recordBuffer = [UInt8](repeating: 0, count: 65_536) }
     if refusalBuffer.isEmpty { refusalBuffer = [UInt8](repeating: 0, count: 4_096) }

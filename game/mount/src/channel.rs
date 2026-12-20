@@ -132,9 +132,11 @@ impl Shared {
             .compare_exchange(STARTING, READY, SeqCst, SeqCst)
             .is_ok()
     }
-    pub(crate) fn consumed(&self, entries: usize, bytes: usize) {
-        self.entries.fetch_sub(entries, SeqCst);
+    /// Include reservations made while the frame ran when asking for fresh presses.
+    pub(crate) fn consumed(&self, entries: usize, bytes: usize) -> bool {
         self.bytes.fetch_sub(bytes, SeqCst);
+        let before = self.entries.fetch_sub(entries, SeqCst);
+        before >= MAX_INPUTS && before - entries < MAX_INPUTS
     }
 }
 

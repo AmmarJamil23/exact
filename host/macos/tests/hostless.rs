@@ -1386,7 +1386,7 @@ fn llp_1258_000_macos_world_lifecycle_and_snapshot_links_hold() {
     assert!(world_swift.contains("didChangeOcclusionStateNotification"));
     assert!(world_swift.contains("didResignKeyNotification"));
     assert!(world_swift.contains("didBecomeKeyNotification"));
-    assert!(world_swift.contains("exact_world_set_focus"));
+    assert!(world_swift.contains("gamepads.postFocus"));
     assert!(world_swift.contains("didChangeScreenNotification"));
     assert!(world_swift.contains("screensDidWakeNotification"));
     assert!(world_swift.contains("window.occlusionState.contains(.visible)"));

@@ -272,6 +272,7 @@ impl Status {
     fn output(&self, value: Output, wake: &(dyn Fn() + Send + Sync)) {
         match value {
             Output::RecordReady => wake(),
+            Output::FreshPresses if self.ready.load(Ordering::SeqCst) => wake(),
             Output::Reading(Reading::Picture { outcome, .. }) => {
                 self.pictures.fetch_add(1, Ordering::Relaxed);
                 if !matches!(outcome, Presentation::PresentSkipped) {
