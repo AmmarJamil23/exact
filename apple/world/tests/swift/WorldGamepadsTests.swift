@@ -1388,10 +1388,11 @@ struct WorldGamepadsTests {
     second.ready = true
     second.refuseFocus = true
     precondition(!off.attachIfReady(second, center: center))
+    precondition(off.stamp(second.handle!, 1) == nil)
     second.refuseFocus = false
-    precondition(!off.attachIfReady(second, center: center))
-    precondition(!off.attachIfReady(second, center: center))
-    precondition(off.input == nil && second.checks == 2 && second.focused)
+    precondition(off.stamp(second.handle!, 1)! >= second.focusAt && second.focused)
+    for _ in 0..<2 { precondition(!off.attachIfReady(second, center: center)) }
+    precondition(off.input == nil && second.checks == 2)
     var mount = WorldGamepadMount()
     precondition(!mount.attachIfReady(first, center: center))
     first.ready = true

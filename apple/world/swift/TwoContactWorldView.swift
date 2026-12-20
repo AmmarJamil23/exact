@@ -69,6 +69,7 @@ final class TwoContactWorldView: WorldView {
   ) -> Bool {
     let p = touch.location(in: self)
     let timestamp = touch.timestamp > 0 ? touch.timestamp : (event?.timestamp ?? 0)
-    return exact_world_contact(handle, UInt8(slot), phase, Double(p.x), Double(p.y), timestamp)
+    guard let at = gamepads.stamp(handle, timestamp) else { return false }
+    return exact_world_contact(handle, UInt8(slot), phase, Double(p.x), Double(p.y), at)
   }
 }

@@ -13,12 +13,21 @@ protocol WorldGamepadHost: AnyObject {
 struct WorldGamepadMount {
   private var pending = true
   private var acceptedFocus: Bool?
+  private var focusAt: TimeInterval = 0
   private(set) var input: WorldGamepads?
 
   mutating func postFocus(_ handle: OpaquePointer, _ next: Bool) {
     if input == nil && acceptedFocus == next { return }
     acceptedFocus = exact_world_set_focus(handle, next) ? next : nil
+    if acceptedFocus == true { focusAt = CACurrentMediaTime() }
     if input == nil && acceptedFocus == nil { pending = true }
+  }
+
+  // UIKit can deliver an older sample after a retry. The host sorts by time.
+  mutating func stamp(_ handle: OpaquePointer, _ time: TimeInterval) -> TimeInterval? {
+    if acceptedFocus != true { postFocus(handle, true) }
+    guard acceptedFocus == true else { return nil }
+    return time > 0 ? max(focusAt, time) : time
   }
 
   mutating func attachIfReady(_ host: WorldGamepadHost, center: NotificationCenter = .default)
