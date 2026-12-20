@@ -33,7 +33,7 @@ struct MacKeptWindow {
 @MainActor func hideMacWindowIfKept(_ window: ExactWindow) -> Bool {
   guard let host = window.sessionView, host.isPrimaryWindow, !host.retired,
     let delegate = NSApp.delegate as? ExactMacAppDelegate,
-    (!macAccessory && ExactWindow.options["keepRunning"] as? Bool == true)
+    (!macAccessory && ExactWindow.keepsRunning)
       || hasMacStatusItems(host)
   else { return false }
   if delegate.keptWindow.window === window { return true }
