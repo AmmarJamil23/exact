@@ -277,7 +277,9 @@ fn local_imports_require_roster_and_real_interface_despite_installed_namesake() 
 #[test]
 fn local_call_and_view_each_require_their_slice_grants_even_on_saved_plans() {
     let app = meters();
-    app.write("modules/one/module.contract", "module:\n  requires media.camera\n  async read() -> string\n  view meter-view:\n    prop paused: boolean = false\n");
+    std::fs::create_dir(app.0.join("modules/one/ios")).unwrap();
+    app.write("modules/one/ios/Meter.swift", "struct Meter {}");
+    app.write("modules/one/module.contract", "module:\n  requires media.camera\n  requires fs.read\n  requires fs.write\n  async read() -> string\n  view meter-view:\n    prop paused: boolean = false\n");
     for source in [
         "use read from \"local/one\"\ncomponent App:\n  mutation result as shape string\n  action sample:\n    send result = read()\n  view:\n    button \"Read\" press=sample\n",
         "use meter-view as camera-view from \"local/one\"\ncomponent App:\n  view:\n    camera-view height=90\n",
@@ -287,7 +289,10 @@ fn local_call_and_view_each_require_their_slice_grants_even_on_saved_plans() {
         app.manifest(&manifest);
         let errors = app.run(PREFLIGHT, 1);
         assert!(errors.iter().any(|e| e["id"] == "manifest-grant-missing" && e["name"] == "media.camera"), "{errors:?}");
-        manifest["grants"] = json!(["media.camera"]);
+        manifest["grants"] = json!(["media.camera", "fs.read app:/tmp", "fs.write app:/tmp"]);
+        app.manifest(&manifest);
+        contract::preflight(&app.0, None).unwrap();
+        manifest["host"] = json!({"ios": {}, "web": {}});
         app.manifest(&manifest);
         app.run(BUILD, 0);
         let path = app.0.join("app.plan");
@@ -296,10 +301,14 @@ fn local_call_and_view_each_require_their_slice_grants_even_on_saved_plans() {
         assert_eq!(contract::reached_module_slices(&plan), [("local/one".into(), "core".into())]);
         let replay = || contract::admit_saved_web_plan(&plan, &bytes, &path, &app.0, None, &[]);
         replay().unwrap();
-        manifest["grants"] = json!([]);
+        manifest["grants"] = json!(["fs.read", "fs.write app:/tmp2"]);
         app.manifest(&manifest);
+        let denied = contract::preflight(&app.0, None).unwrap_err();
+        for name in ["fs.read", "fs.write"] {
+            assert!(denied.iter().any(|e| e.name.as_deref() == Some(name) && e.remedy.contains("app:/tmp")));
+        }
         let errors = replay().err().unwrap();
-        assert!(errors.iter().any(|e| e.id == "manifest-grant-missing"), "{errors:?}");
+        assert!(errors.iter().any(|e| e.id == "manifest-grant-missing" && e.message.contains("media.camera")), "{errors:?}");
     }
 }
 

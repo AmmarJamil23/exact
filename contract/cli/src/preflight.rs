@@ -448,7 +448,7 @@ pub(crate) fn check_packages<'a>(
                     continue;
                 }
                 for grant in &op.grants {
-                    check_grant(issues, name, &op.name, json, grant);
+                    check_grant(issues, name, &op.name, json, grant, &targets);
                 }
                 if !op.alternatives.is_empty()
                     && !op.alternatives.iter().any(|name| has_grant(json, name))
@@ -634,7 +634,8 @@ impl ModuleRequirements {
         let mut reached = BTreeSet::new();
         let mut refused_slices = BTreeSet::new();
         for operation in &self.operations {
-            let Some(&call) = package.operations.get(operation.operation.name.as_str()) else {
+            let called = operation.operation.name.as_str();
+            let Some(&call) = package.operations.get(called) else {
                 continue;
             };
             let slice_name = operation.slice.as_str();
@@ -663,22 +664,7 @@ impl ModuleRequirements {
                 }
                 if !refused_slices.contains(slice_name) {
                     for grant in &slice.grants {
-                        match grant {
-                            GrantSpec::Capability { name: access }
-                                if name.starts_with("local/")
-                                    && matches!(targets, ["web"] | ["ios"])
-                                    && matches!(access.as_str(), "fs.read" | "fs.write") =>
-                            {
-                                check_temporary_files(issues, manifest, access);
-                            }
-                            _ => check_grant(
-                                issues,
-                                name,
-                                &operation.operation.name,
-                                manifest,
-                                grant,
-                            ),
-                        }
+                        check_grant(issues, name, called, manifest, grant, targets);
                     }
                 }
             }
@@ -752,17 +738,6 @@ impl ModuleRequirements {
     }
 }
 
-fn check_temporary_files(issues: &mut Issues<'_>, manifest: &Value, name: &str) {
-    if !exact_module_schema::local::permits_temporary_files(manifest, name) {
-        issues.named(
-            "manifest-grant-missing",
-            "/grants/-",
-            name,
-            format!("Add `{name} app:/tmp` to grants."),
-        );
-    }
-}
-
 fn has_grant(manifest: &Value, name: &str) -> bool {
     manifest["grants"]
         .as_array()
@@ -775,15 +750,27 @@ fn check_grant(
     called: &str,
     manifest: &Value,
     grant: &GrantSpec,
+    targets: &[&str],
 ) {
     match grant {
         GrantSpec::Capability { name } => {
-            if !has_grant(manifest, name) {
+            let temporary = package.starts_with("local/")
+                && matches!(name.as_str(), "fs.read" | "fs.write")
+                && targets.iter().all(|t| matches!(*t, "ios" | "web"));
+            let (allowed, scope) = if temporary {
+                (
+                    exact_module_schema::local::permits_temporary_files(manifest, name),
+                    " app:/tmp",
+                )
+            } else {
+                (has_grant(manifest, name), "")
+            };
+            if !allowed {
                 issues.named(
                     "manifest-grant-missing",
                     "/grants/-",
                     name,
-                    format!("Add `{name}` to grants."),
+                    format!("Add `{name}{scope}` to grants."),
                 );
             }
         }
