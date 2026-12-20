@@ -2733,15 +2733,14 @@ tried against a loopback stand-in for Supabase's APIs, not a live project.
 
 ### Supabase session
 
-Copy `supabase.ts` whole, this section's code and the next one's. The origin and the publishable key are settings:
-`"env": ["SUPABASE_URL", "SUPABASE_KEY"]` in app.json, their values in
-`.env.local`. Each Auth call keeps its reply under the `secret.keep` name; a
-change to the session holds that name's lease (`store.exclusive`, LLP 1146 D5),
-which ends when its callback settles. On every host, a callback that fails after
-its first write that changes the value, or after it starts a request with effects,
-loses the secret; one that fails before either keeps it. An answer holds one lease
-at a time: a second `store.exclusive` while its first waits or is held is refused
-with "nested secret leases are unsupported".
+Copy the two code blocks into `supabase.ts`. Declare `SUPABASE_URL` and
+`SUPABASE_KEY` in app.json's `env` array and set the origin and publishable key
+in `.env.local`. Each session read or change takes the `secret.keep` lease
+(`store.exclusive`, LLP 1146 D5). Use Web Locks on the web and shared secrets on
+native. Await one `supabase(store, now, user)` per answer before parallel requests.
+Overlapping leases in an answer fail with "nested secret leases are unsupported".
+The lease ends when the callback settles. A failure loses the secret only after a
+write changes it or a request with effects starts.
 
 ```ts
 import { PostgrestClient } from '@supabase/postgrest-js';
@@ -2813,14 +2812,12 @@ async function refresh(store: Store, s: Session, now: number): Promise<Session |
   }
 }
 
-/** The kept session, or `null` when signed out; given `now`, refreshed first when due. */
-export async function session(store: Store, now?: number): Promise<Session | null> {
-  if (!due(kept(store), now)) return kept(store);
-  return exclusive(store, async () => {
+// Another tab can sign out or rotate even a fresh token before its storage event arrives.
+export const session = (store: Store, now?: number) =>
+  exclusive(store, async () => {
     const s = kept(store);
     return due(s, now) ? refresh(store, s, now!) : s;
   });
-}
 
 /** Supabase's own clients, sending the session's access token; given `user`, only that user's. */
 export async function supabase(store: Store, now?: number, user?: string) {
