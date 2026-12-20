@@ -102,7 +102,7 @@ module subject to the same export checks.
 ## Sandboxed preview documents
 
 Literal `frame-sizing` defaults to `auto`. With `content-height`, the [guest must permit the editor origin](https://developer.chrome.com/blog/responsive-iframes).
-The publisher collects sizing rules before routing. Managed frames fit their grid or flex box.
+The publisher shares the fitted frame sites with every route worker so each managed frame stays inside its grid or flex box.
 `web/tests/mounted-taps-browser.test.mjs` checks navigation, pixel and percentage limits,
 hidden frames and replacement without permission.
 
