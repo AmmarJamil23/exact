@@ -618,13 +618,6 @@ function assertStagedSymlink(stagedSourceRoot, stagedRepos, repo, stagedRepo, na
   }
 }
 
-function addCapturedPaths(repo, env, paths, force, what) {
-  if (!paths.length) return;
-  gitResult(repo, ['--literal-pathspecs', 'add', ...(force ? ['--force'] : []), '--all',
-    '--pathspec-from-file=-', '--pathspec-file-nul'], what,
-  { env, input: Buffer.from(`${[...new Set(paths)].sort().join('\0')}\0`) });
-}
-
 function captureRepository(source, sources, captureRoot, stagedRoot, common, paths, bridges) {
   const scratch = mkdtempSync(resolve(captureRoot, '.git-index-'));
   const objects = resolve(scratch, 'objects');
@@ -643,21 +636,18 @@ function captureRepository(source, sources, captureRoot, stagedRoot, common, pat
     const hidden = tracked.find(outputRoot) ?? head.find(outputRoot);
     if (hidden) refuse(`${source.repo}: tracked source ${hidden} conflicts with output root ${outputRoot(hidden)}. Move the source or stop tracking generated output, then commit the change.`);
     gitResult(source.repo, ['read-tree', source.commit], 'could not start the captured Git tree', { env });
-    const allowed = (path) => path !== '' && !outputRoot(path);
-    const ordinary = gitText(source.repo, ['ls-files', '-z', '--others', '--exclude-standard', '--', ...untrackedPathspec],
-      'could not inventory untracked source').split('\0');
-    // Keep committed deletions so git add removes them from the private index.
-    // A staged addition absent from disk is in neither HEAD nor this capture.
-    // lstat preserves dangling symlinks; other filesystem errors still fail.
-    const present = [...tracked, ...ordinary].filter(path => allowed(path) && lstatOrNull(resolve(source.repo, path)) !== null);
-    // Force inventoried paths beneath newly ignored parents.
-    addCapturedPaths(source.repo, env, [...head, ...present], true, 'could not capture tracked and untracked source');
-    // Gitignore is not a source/output declaration: build.rs or another
-    // committed tool can read beneath an ignored directory. Capture every
-    // ignored file except the precise roots in sourcePaths.
-    const ignored = gitText(source.repo, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--',
-      ...untrackedPathspec], 'could not inventory ignored source inputs').split('\0').filter(allowed);
-    addCapturedPaths(source.repo, env, ignored, true, 'could not capture ignored source inputs');
+    // Ignored files can be source too. Git lists nested repositories with a trailing slash.
+    const others = gitText(source.repo, ['ls-files', '-z', '--others', '--', ...untrackedPathspec],
+      'could not inventory untracked source').split('\0').filter(Boolean).map(path => path.replace(/\/$/, ''));
+    const files = new Set([...head, ...others.filter(path => !outputRoot(path))]);
+    // A staged addition now replaced by a directory has no entry to remove in HEAD. Keep Git links.
+    for (const path of tracked) if (!files.has(path)) {
+      const file = resolve(source.repo, path);
+      if (!lstatOrNull(file)?.isDirectory() || existsSync(resolve(file, '.git'))) files.add(path);
+    }
+    // git add would recurse into a directory replacing a tracked file, bringing excluded outputs back in.
+    gitResult(source.repo, ['update-index', '--add', '--remove', '--replace', '-z', '--stdin'],
+      'could not capture source', { env, input: Buffer.from([...files].sort().map(path => path + '\0').join('')) });
     const rawTree = gitText(source.repo, ['write-tree'], 'could not freeze the captured source tree', { env }).trim();
     const status = gitText(source.repo,
       ['diff-tree', '-r', '--no-commit-id', '--name-status', '-z', '--no-renames', source.commit, rawTree, '--', ...pathspec],

@@ -1,7 +1,7 @@
 // Deploy worktree exclusions and bridging symlinks (LLP 1030.000 D3, LLP 1091 D10).
 import { afterAll, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { assertCapturedPackageDependencies, contractCompiler, defaultDeployCache, disposeSnapshot, materializeSnapshot, snapshotOf, sourcePaths } from './deploy.mjs';
@@ -148,13 +148,22 @@ test('deploy captures app.contract.d.ts when the index or HEAD tracks it', () =>
   const dir = join(root, 'app'), types = join(dir, 'app.contract.d.ts');
   const app = { name: 'test', dir, workspace: dir, manifest: {} };
   const capture = () => snapshotOf(app, { compiler }, root);
-  write(join(dir, 'app.contract'), 'app Test\n');
-  write(join(dir, '.gitignore'), '/app.contract.d.ts\n');
   git(root, 'init', '-q');
+  write(dir, 'old file');
   commit(root);
-
+  rmSync(dir);
+  write(join(dir, 'app.contract'), 'app Test\n');
+  write(join(dir, '.gitignore'), '/app.contract.d.ts\n/target/\n');
+  write(join(dir, 'target/build'), 'output');
   const original = 'export type Id = string;\n';
   write(types, original);
+  const replaced = snapshotOf(app, { compiler, dirty: true }, root);
+  try {
+    const captured = materializeSnapshot(replaced, join(root, 'replaced'), app);
+    expect(readdirSync(captured.app.dir).sort()).toEqual(['.gitignore', 'app.contract']);
+  } finally { disposeSnapshot(replaced); }
+  commit(root);
+
   git(root, 'add', '--force', 'app/app.contract.d.ts');
   expect(capture).toThrow('A  app/app.contract.d.ts');
   commit(root);
