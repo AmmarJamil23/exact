@@ -920,14 +920,18 @@ test('the Supabase recipe reads the current session and retries only a lost refr
   expect([shared, requests.slice(1)]).toEqual([kept('rotated'), []]);
   await signOut(store, 0, 'a');
   expect([shared, requests.slice(1)]).toEqual([null, ['Bearer rotated']]);
-  const other = { access_token: 'new', refresh_token: 'next', expires_in: 3600, user: { id: 'b' } };
-  reply = () => Response.json(other);
-  const anonymous = kept('expired', true);
-  shared = anonymous;
-  for (const run of [() => session(store, 3600000), () => apple(0)]) {
-    await expect(run()).rejects.toMatchObject({ code: 'bad_session' });
-    expect(shared).toBe(anonymous);
+  const fresh = { access_token: 'new', refresh_token: 'next', expires_in: 3600, user: { id: 'a' } };
+  shared = kept('expired', true);
+  for (const fields of [{ access_token: '' }, { refresh_token: '' }, { expires_in: '3600' }, { expires_in: 0.5 }, { user: { id: 'b' } }]) {
+    reply = () => Response.json({ ...fresh, ...fields });
+    for (const run of [() => session(store, 3600000), () => apple(0)]) {
+      await expect(run()).rejects.toMatchObject({ code: 'bad_session' });
+      expect(shared).toBe(kept('expired', true));
+    }
   }
+  reply = () => Response.json({ ...fresh, user: { id: '' } });
+  await expect(apple(0, true)).rejects.toMatchObject({ code: 'bad_session' });
+  reply = () => Response.json({ ...fresh, user: { id: 'b' } });
   await apple(0, true);
   expect(JSON.parse(shared).user.id).toBe('b');
   shared = kept('expired');
