@@ -672,6 +672,9 @@ fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
       button "Next" press=visit("/page1")
       if top(nav).name == "home":
         text "Welcome"
+      if top(nav).name == "page1":
+        text formatNumber(count, "decimal")
+        text formatNumber(count, "currency", "USD")
 "#,
     );
     for i in 1..8 {
@@ -690,6 +693,9 @@ fn local_state_routes_leave_other_screens_out_of_the_cold_load() {
         "home fetches another screen's color"
     );
     assert!(cold.contains("routeRows"));
+    assert!(!cold.contains("Intl.NumberFormat"));
+    assert!(!cold.contains("$formats"));
+    assert_eq!(modules["page1"].matches("Intl.NumberFormat").count(), 2);
     for i in 1..8 {
         let module = &modules[&format!("page{i}")];
         assert!(module.contains(&format!("Screen {i} row 0")));
