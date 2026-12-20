@@ -1,5 +1,5 @@
 use crate::{node_module_pkg, AdmitCounts, BuildError};
-use exact_js_admit::{Bundle, GrantedCapabilities, ModuleOrigin};
+use exact_js_admit::{Bundle, Finding, GrantedCapabilities, ModuleOrigin};
 use exact_js_prelude::check_forbidden_globals;
 
 use oxc_allocator::Allocator;
@@ -18,35 +18,21 @@ fn malformed_map() -> BuildError {
 }
 
 const B64_LUT: [i8; 128] = {
-    let mut table = [-1i8; 128];
-    let mut i = 0u8;
-    while i < 26 {
-        table[(b'A' + i) as usize] = i as i8;
-        table[(b'a' + i) as usize] = (i + 26) as i8;
+    let digits = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut table = [-1; 128];
+    let mut i = 0;
+    while i < digits.len() {
+        table[digits[i] as usize] = i as i8;
         i += 1;
     }
-    let mut d = 0u8;
-    while d < 10 {
-        table[(b'0' + d) as usize] = (d + 52) as i8;
-        d += 1;
-    }
-    table[b'+' as usize] = 62;
-    table[b'/' as usize] = 63;
     table
 };
 
 fn decode_segment(segment: &str, offsets: &mut [i64; 5]) -> Option<usize> {
     let (mut value, mut shift, mut field) = (0i64, 0, 0);
     for byte in segment.bytes() {
-        if byte >= 128 {
-            return None;
-        }
-        let digit = B64_LUT[byte as usize];
-        if digit < 0 {
-            return None;
-        }
-        let digit = i64::from(digit);
-        if shift > 30 {
+        let digit = i64::from(*B64_LUT.get(byte as usize)?);
+        if digit < 0 || shift > 30 {
             return None;
         }
         value |= (digit & 31) << shift;
@@ -124,124 +110,99 @@ struct SourceMap<'a> {
     mappings: Cow<'a, str>,
 }
 
-struct DecodedOrigins<'a> {
-    origins: Vec<ModuleOrigin>,
-    sources: Vec<SourcePath<'a>>,
-    /// Per-line `(source_idx, line, col)` populated lazily into `Location` only on error.
-    locs: Vec<Option<(u32, u32, u32)>>,
+#[derive(Clone)]
+struct SourceLine<'a> {
+    segments: &'a str,
+    offsets: [u32; 4],
 }
 
-impl DecodedOrigins<'_> {
-    fn location(&self, line_idx: usize) -> Option<crate::Location> {
-        let (src_idx, line, col) = (*self.locs.get(line_idx)?)?;
-        let file = self.sources.get(src_idx as usize)?;
-        Some(crate::Location {
-            file: std::path::PathBuf::from(file.0.as_ref()),
-            line,
-            col,
-        })
+impl SourceLine<'_> {
+    // Replay only a refused line. Source maps count UTF-16 code units.
+    fn location<'m>(
+        &self,
+        map: &'m SourceMap<'_>,
+        code: &str,
+        f: &Finding,
+    ) -> Option<(&'m str, u32, u32)> {
+        let prefix = code.get(..f.byte_start)?.rsplit('\n').next()?;
+        let start = prefix.encode_utf16().count() as i64;
+        let span = code.get(f.byte_start..f.byte_end)?.split('\n').next()?;
+        let end = start + span.encode_utf16().count() as i64;
+        let [file, line, col, name] = self.offsets;
+        let mut offsets = [0, file, line, col, name].map(i64::from);
+        let mut site = None;
+        // Prefer the first mark inside the finding. A bracket or dot can precede the marked key.
+        for segment in self.segments.split(',') {
+            let fields = decode_segment(segment, &mut offsets)?;
+            if offsets[0] >= end {
+                break;
+            }
+            site = (fields > 1).then_some(offsets);
+            if offsets[0] >= start {
+                break;
+            }
+        }
+        let [_, file, line, col, _] = site?;
+        let path = map.sources[file as usize].0.as_ref();
+        Some((path, line as u32 + 1, col as u32 + 1))
     }
 }
 
-fn decode_line_origins_compact<'a>(
-    map: &'a str,
+fn decode_line_origins<'a>(
+    map: &'a SourceMap<'_>,
     lines: &[&str],
     inputs: &[&str],
-) -> Result<DecodedOrigins<'a>, BuildError> {
+) -> Result<(Vec<ModuleOrigin>, Vec<Option<SourceLine<'a>>>), BuildError> {
     use ModuleOrigin::{AppAuthored, NodeModules};
-    let map: SourceMap<'a> = serde_json::from_str(map).map_err(|_| malformed_map())?;
     if map.version != 3 {
         return Err(malformed_map());
     }
-    let mut input_map = HashMap::with_capacity(inputs.len());
-    for &path in inputs {
-        let origin = if node_module_pkg(path).is_some() {
-            NodeModules
-        } else {
-            AppAuthored
-        };
-        input_map.insert(path, origin);
-    }
-    let mut origins = Vec::with_capacity(map.sources.len());
-    for path in &map.sources {
-        origins.push(*input_map.get(path.0.as_ref()).ok_or_else(malformed_map)?);
-    }
-    let mut hints = vec![None; lines.len()];
-    let mut locs: Vec<Option<(u32, u32, u32)>> = vec![None; lines.len()];
+    let inputs: HashMap<_, _> = inputs
+        .iter()
+        .map(|&path| (path, node_module_pkg(path).is_some()))
+        .collect();
+    let deps = map
+        .sources
+        .iter()
+        .map(|s| inputs.get(s.0.as_ref()).copied().ok_or_else(malformed_map))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut resolved = vec![AppAuthored; lines.len()];
+    let mut locs = vec![None; lines.len()];
     let mut offsets = [0; 5];
+    let mut gap = None;
     for (line, segments) in map.mappings.split(';').enumerate() {
         if segments.is_empty() {
             continue;
         }
-        let hint = hints.get_mut(line).ok_or_else(malformed_map)?;
+        let row = locs.get_mut(line).ok_or_else(malformed_map)?;
         offsets[0] = 0;
+        let start = offsets;
+        let mut dependency = true;
         for segment in segments.split(',') {
             let fields = decode_segment(segment, &mut offsets).ok_or_else(malformed_map)?;
-            let origin = if fields == 1 {
-                AppAuthored
-            } else {
-                *origins.get(offsets[1] as usize).ok_or_else(malformed_map)?
-            };
+            if fields == 1 {
+                dependency = false;
+                continue;
+            }
+            dependency &= *deps.get(offsets[1] as usize).ok_or_else(malformed_map)?;
             if fields == 5 && (offsets[4] as usize) >= map.names_len {
                 return Err(malformed_map());
             }
-            if *hint != Some(AppAuthored) {
-                *hint = Some(origin);
-            }
-            if fields >= 4 && locs[line].is_none() {
-                locs[line] = Some((
-                    offsets[1] as u32,
-                    (offsets[2] as u32) + 1,
-                    (offsets[3] as u32) + 1,
-                ));
-            }
+            row.get_or_insert_with(|| SourceLine {
+                segments,
+                offsets: std::array::from_fn(|i| start[i + 1] as u32),
+            });
         }
-    }
-    let mut resolved = Vec::with_capacity(lines.len());
-    let mut prev = AppAuthored;
-    let mut idx = 0;
-    while idx < lines.len() {
-        if let Some(origin) = hints[idx] {
-            prev = origin;
-            resolved.push(prev);
-            idx += 1;
-        } else if !lines[idx].trim().is_empty() || prev != NodeModules {
-            prev = AppAuthored;
-            resolved.push(AppAuthored);
-            idx += 1;
+        // Include only blank lines between two dependency lines.
+        if dependency {
+            let from = gap.filter(|&i| lines[i..line].iter().all(|s| s.trim().is_empty()));
+            resolved[from.unwrap_or(line)..=line].fill(NodeModules);
+            gap = Some(line + 1);
         } else {
-            let mut j = idx + 1;
-            while j < lines.len() && hints[j].is_none() && lines[j].trim().is_empty() {
-                j += 1;
-            }
-            let next_origin = if j < lines.len() {
-                hints[j].unwrap_or(AppAuthored)
-            } else {
-                AppAuthored
-            };
-            prev = next_origin;
-            resolved.resize(j, next_origin);
-            idx = j;
+            gap = None;
         }
     }
-    Ok(DecodedOrigins {
-        origins: resolved,
-        sources: map.sources,
-        locs,
-    })
-}
-
-#[cfg(test)]
-fn decode_line_origins(
-    map: &str,
-    lines: &[&str],
-    inputs: &[&str],
-) -> Result<(Vec<ModuleOrigin>, Vec<Option<crate::Location>>), BuildError> {
-    let decoded = decode_line_origins_compact(map, lines, inputs)?;
-    let locs = (0..decoded.locs.len())
-        .map(|i| decoded.location(i))
-        .collect();
-    Ok((decoded.origins, locs))
+    Ok((resolved, locs))
 }
 
 pub fn admit_bundle_with_origins(
@@ -296,8 +257,8 @@ fn admit(
     mounts: &crate::snapshot::SourceMounts,
 ) -> Result<(String, Intl, AdmitCounts), BuildError> {
     let lines: Vec<&str> = bundle_mjs.split_inclusive('\n').collect();
-    let decoded = decode_line_origins_compact(sourcemap_json, &lines, immediate_inputs)?;
-    let origins = &decoded.origins;
+    let map = serde_json::from_str(sourcemap_json).map_err(|_| malformed_map())?;
+    let (origins, locs) = decode_line_origins(&map, &lines, immediate_inputs)?;
     let mut counts = AdmitCounts {
         sourcemap_lines: lines.len(),
         ..Default::default()
@@ -305,38 +266,36 @@ fn admit(
     let mut out = String::with_capacity(bundle_mjs.len());
     let bundle = Bundle::new(bundle_mjs);
     let (mut i, mut byte_off) = (0, 0);
-    let raw_fail = |origin, f: &exact_js_admit::Finding, base: usize| {
-        let l = base + f.line.max(1);
-        let mut loc = decoded.location(l.saturating_sub(1));
-        if let Some(src) = &mut loc {
-            if let Some((path, _)) = mounts.resolve(&src.file) {
-                src.file = path;
+    let raw_fail = |origin, f: &Finding, base: usize| {
+        let before = &bundle_mjs.as_bytes()[..base + f.byte_start];
+        let l = before.split(|&b| b == b'\n').count();
+        let loc = locs
+            .get(l - 1)
+            .and_then(Option::as_ref)
+            .and_then(|row| row.location(&map, &bundle_mjs[base..], f));
+        let (where_str, loc) = match loc {
+            Some((path, line, col)) => {
+                let file = std::path::PathBuf::from(path);
+                let file = mounts.resolve(&file).map_or(file, |(path, _)| path);
+                let at = format!("{}:{line}:{col} (bundle line {l})", file.display());
+                (at, Some(crate::Location { file, line, col }))
             }
-        }
-        let where_str = match &loc {
-            Some(src) => format!(
-                "{}:{}:{} (bundle line {l})",
-                src.file.display(),
-                src.line,
-                src.col
-            ),
-            None => format!("bundle line {l}"),
+            None => (format!("bundle line {l}"), None),
         };
         let helper = if base == 0 && loc.is_none() {
-            let end = lines
-                .iter()
-                .zip(&decoded.locs)
-                .take_while(|(_, loc)| loc.is_none())
-                .map(|(line, _)| line.len())
-                .sum::<usize>();
+            let prefix = locs.iter().take_while(|row| row.is_none()).count();
+            let end = lines[..prefix].iter().map(|s| s.len()).sum::<usize>();
             generated_helper(&bundle_mjs[..end], f.byte_start)
         } else {
             None
         };
-        let hint = if f.symbol == "[<dynamic>]" && helper.is_none() {
-            "; use `switch`/`if` or `Map.get(...)` instead of dynamic object key indexing (`obj[key]`), or `.at(i)` for array lookup"
-        } else {
-            ""
+        let hint = match (f.symbol.as_str(), origin, &helper) {
+            ("[<dynamic>]", ModuleOrigin::AppAuthored, None) =>
+                ". Use a numeric loop counter starting at 0 for array reads and writes, \
+                 or `.at(i)` for nonnegative integer reads. For object keys use a switch or `myMap.get(key)`",
+            ("[<dynamic>]", _, _) =>
+                ". Try a narrower import and check that entry point in a release build",
+            _ => "",
         };
         let tag = match origin {
             ModuleOrigin::NodeModules => loc
@@ -354,7 +313,7 @@ fn admit(
         err
     };
     while i < lines.len() {
-        let (origin, start_line, start_byte) = (origins[i], i, byte_off);
+        let (origin, start_byte) = (origins[i], byte_off);
         while i < lines.len() && origins[i] == origin {
             byte_off += lines[i].len();
             i += 1;
@@ -363,7 +322,7 @@ fn admit(
         counts.admit_bytes += byte_off - start_byte;
         let (admitted, _) = bundle
             .admit_segment(start_byte..byte_off, origin, grants)
-            .map_err(|rep| raw_fail(origin, &rep.findings[0], start_line))?;
+            .map_err(|rep| raw_fail(origin, &rep.findings[0], start_byte))?;
         out.push_str(&admitted);
     }
     counts.prelude_bytes = out.len();
