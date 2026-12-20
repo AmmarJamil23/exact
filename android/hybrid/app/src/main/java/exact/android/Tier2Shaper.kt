@@ -14,8 +14,8 @@ import java.util.Locale
 internal fun glyphAdvance(pen: Float, nextX: Float, total: Float): Float =
     (minOf(nextX, total) - pen).coerceAtLeast(0f)
 
-// A mark can split one unit's advance across several glyphs. Accept
-// only runs whose glyph advances reproduce every moving unit exactly.
+// Match each moving unit to the signed distances between glyph origins.
+// A mark can pass its unit's end and the next glyph can step back to it.
 internal fun glyphSources(
     start: Int, length: Int, rtl: Boolean, glyphs: FloatArray, units: FloatArray?,
 ): IntArray {
@@ -32,7 +32,7 @@ internal fun glyphSources(
     var i = 0
     for (unit in if (rtl) units.indices.reversed() else units.indices) {
         var remaining = units[unit]
-        while (i < count && remaining > 0f && glyphs[i] > 0f) {
+        while (i < count && remaining != 0f && glyphs[i] != 0f) {
             sources[i] = start + unit
             remaining -= glyphs[i++]
         }
@@ -51,27 +51,22 @@ class Tier2Shaper(private val fontRegistry: ExactFontRegistry? = null) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         paint.textSize = sizePx
         val isItalic = faceKey.contains(":italic")
-        val customTypeface = when {
+        paint.typeface = when {
             faceKey.startsWith("stack:") -> fontRegistry?.resolveStackKeyTypeface(faceKey, weight, isItalic)
             faceKey.startsWith("family:") -> {
                 val rawName = faceKey.removePrefix("family:").substringBefore(':')
                 fontRegistry?.resolveTypefaceByName(rawName, weight, isItalic)
             }
             else -> null
-        }
-        if (customTypeface != null) {
-            paint.typeface = customTypeface
-        } else {
+        } ?: run {
             val baseFamily = when {
                 faceKey.startsWith("serif") -> Typeface.SERIF
                 faceKey.startsWith("monospace") -> Typeface.MONOSPACE
                 else -> Typeface.SANS_SERIF
             }
-            paint.typeface = Typeface.create(baseFamily, weight.coerceIn(100, 900), isItalic)
+            Typeface.create(baseFamily, weight.coerceIn(100, 900), isItalic)
         }
-        if (langTag.isNotEmpty()) {
-            paint.textLocale = Locale.forLanguageTag(langTag)
-        }
+        if (langTag.isNotEmpty()) paint.textLocale = Locale.forLanguageTag(langTag)
         return paint
     }
 
@@ -116,35 +111,32 @@ class Tier2Shaper(private val fontRegistry: ExactFontRegistry? = null) {
             val gIds = IntArray(count)
             val gFaces = IntArray(count)
             val gAdv = FloatArray(count)
-            val gXOff = FloatArray(count)
+            val gXOff = FloatArray(count) { shaped.getGlyphX(it) }
             val gYOff = FloatArray(count)
             val totalAdvance = shaped.advance
-            var pen = 0f
+            fun nextX(i: Int) = gXOff.getOrElse(i + 1) { totalAdvance }
             for (i in 0 until count) {
                 val font = shaped.getFont(i)
-                val axesStr = font.axes?.takeIf { it.isNotEmpty() }?.joinToString(",") { axis ->
+                val axes = font.axes?.takeIf { it.isNotEmpty() }?.joinToString(",") { axis ->
                     "'${axis.tag}' ${axis.styleValue}"
-                } ?: ""
-                val key = font.file?.absolutePath?.let { path ->
-                    if (axesStr.isNotEmpty()) "$path#${font.ttcIndex}?$axesStr" else "$path#${font.ttcIndex}"
-                } ?: run {
-                    if (axesStr.isNotEmpty()) "$faceKey#${font.ttcIndex}?$axesStr"
-                    else if (font.ttcIndex != 0) "$faceKey#${font.ttcIndex}"
-                    else faceKey
                 }
-                gFaces[i] = internFace(key)
+                val path = font.file?.absolutePath
+                val key = if (path == null && font.ttcIndex == 0 && axes == null) faceKey
+                    else "${path ?: faceKey}#${font.ttcIndex}"
+                gFaces[i] = internFace(if (axes == null) key else "$key?$axes")
                 gIds[i] = shaped.getGlyphId(i)
-                val gx = shaped.getGlyphX(i)
-                val gy = shaped.getGlyphY(i)
-                val nextX = if (i + 1 < count) shaped.getGlyphX(i + 1) else totalAdvance
-                val adv = glyphAdvance(pen, nextX, totalAdvance)
-                gAdv[i] = adv
-                gXOff[i] = gx - pen
-                gYOff[i] = -gy
-                pen += adv
+                gYOff[i] = -shaped.getGlyphY(i)
+                gAdv[i] = nextX(i) - if (i == 0) 0f else gXOff[i]
             }
             val units = if (count in 1 until safeLen) FloatArray(safeLen).also { measure(it) } else null
             val gUtf16 = glyphSources(safeStart, safeLen, isRtl, gAdv, units)
+            // Only the drawing pen must move monotonically.
+            var pen = 0f
+            for (i in gIds.indices) {
+                gAdv[i] = glyphAdvance(pen, nextX(i), totalAdvance)
+                gXOff[i] -= pen
+                pen += gAdv[i]
+            }
             return packRun(totalAdvance, faces, gIds, gFaces, gAdv, gXOff, gYOff, gUtf16)
         }
 

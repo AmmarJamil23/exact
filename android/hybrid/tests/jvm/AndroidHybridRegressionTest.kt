@@ -21,15 +21,9 @@ internal fun requireHybridEquals(expected: Any?, actual: Any?, label: String) {
 }
 
 internal fun requireThrows(label: String, block: () -> Unit) {
-    var threw = false
-    try {
-        block()
-    } catch (_: IllegalStateException) {
-        threw = true
-    } catch (_: IllegalArgumentException) {
-        threw = true
-    }
-    requireHybridTrue(threw) { "$label: expected fail-closed exception" }
+    val failure = runCatching(block).exceptionOrNull()
+        ?: throw AssertionError("$label: expected fail-closed exception")
+    if (failure !is IllegalStateException && failure !is IllegalArgumentException) throw failure
 }
 
 /** Runs the full host against JVM doubles. Pass the project's keep rules as the argument. */
@@ -82,6 +76,11 @@ object AndroidHybridRegressionTest {
         val measured = floatArrayOf(20f, 0f, 22f, 18f, 0f)
         requireHybridEquals(listOf(1, 3, 4, 4), glyphSources(1, 5, false, edge, measured).toList(), "fiBx\u0301")
         requireHybridEquals(listOf(3, 4, 5, 6), glyphSources(3, 5, false, edge, null).toList(), "unmeasured")
+        val overhang = floatArrayOf(20f, 22f, 18.875f, -0.875f, 24f)
+        val padded = measured + 24f
+        requireHybridEquals(listOf(0, 2, 3, 3, 5), glyphSources(0, 6, false, overhang, padded).toList(), "fiBx\u0301Q")
+        overhang[3] = -0.75f
+        requireHybridEquals(1, glyphSources(0, 6, false, overhang, padded)[1], "missed boundary")
         val boundary = floatArrayOf(8f, 0f, 9f, 14f)
         val trailing = floatArrayOf(8f, 0f, 9f, 14f, 0f)
         requireHybridEquals(1, glyphSources(0, 5, false, boundary, trailing)[1], "mark at B's edge")
