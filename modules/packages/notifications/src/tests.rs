@@ -1,4 +1,5 @@
 use super::*;
+use exact_module_door::{Binding, CallOrigin, ModuleDoor, PermissionState, SessionGrants};
 use exact_module_schema::closure::{
     solve_closure, AppModulePlan, ArtifactKind, ArtifactPlan, EmbedMode, SymbolRef,
 };
@@ -138,13 +139,73 @@ fn seeded_refuses_invalid_triggers_bad_vapid_and_post_destroy_calls() {
     );
 }
 
+fn reminder_door(session: u64, binding: Binding) -> ModuleDoor {
+    let mut grants = SessionGrants::default();
+    grants.allow_capability("notifications.deliver");
+    let mut door = ModuleDoor::new(session, 1, Target::Ios, vec![schema()], grants, false).unwrap();
+    door.bind_package(
+        PACKAGE_ID,
+        "default",
+        binding,
+        BTreeSet::from(["local".into()]),
+        true,
+        PermissionState::Granted,
+    )
+    .unwrap();
+    door
+}
+
+fn notes_host(session: u64) -> native::NativeNotificationsHost {
+    native::NativeNotificationsHost::new(
+        session,
+        1,
+        vec!["https".into(), "exact-notes".into()],
+        vec!["notes.example".into()],
+    )
+}
+
+fn reminder(url: &str) -> native::LocalReminder {
+    native::LocalReminder {
+        id: "r1".into(),
+        channel_id: "default".into(),
+        title: "Follow up".into(),
+        body: String::new(),
+        trigger: LocalTrigger::Immediate,
+        tap_url: Some(url.into()),
+        data: Json::Null,
+    }
+}
+
+#[test]
+fn a_tap_belongs_to_the_reminder_that_was_shown() {
+    let mut host = notes_host(1);
+    let show = |host: &mut native::NativeNotificationsHost, url| {
+        host.schedule_reminder(reminder(url)).unwrap();
+        host.tap_target("r1").unwrap()
+    };
+    let old = show(&mut host, "https://notes.example/n/42");
+    let new = show(&mut host, "https://notes.example/n/91");
+    let tap = |host: &mut native::NativeNotificationsHost, target: &native::ReminderTap| {
+        host.deliver_tap(target, "open", true, None)
+    };
+    assert_eq!(tap(&mut host, &old), Err(NotificationError::StaleTap));
+    assert!(host.schedule_reminder(reminder("bad")).is_err());
+    assert_eq!(
+        tap(&mut host, &new).unwrap().as_deref(),
+        Some("https://notes.example/n/91")
+    );
+    assert!(host.cancel_reminder("r1").unwrap());
+    assert!(host.tap_target("r1").is_none());
+    show(&mut host, "https://notes.example/n/91");
+    assert_eq!(tap(&mut host, &new), Err(NotificationError::StaleTap));
+    assert_eq!(host.routed_taps().len(), 1);
+    assert_eq!(host.drain_actions().len(), 1);
+}
+
 #[test]
 fn native_local_reminders_trace_parity_two_session_isolation_and_tap_to_url() {
-    use crate::native::{
-        validate_tap_url, DoorCallOutcome, LocalReminder, NativeNotificationsHost,
-    };
+    use crate::native::{validate_tap_url, DoorCallOutcome};
     use exact_module_door::lease::HostCoordinatorRegistry;
-    use exact_module_door::{Binding, CallOrigin, ModuleDoor, PermissionState, SessionGrants};
     use exact_module_doubles::{compare_door_traces, L0Interpreter, L1SessionHost};
 
     // L0 schema evaluation agrees with unit result for scheduleLocal.
@@ -155,43 +216,14 @@ fn native_local_reminders_trace_parity_two_session_isolation_and_tap_to_url() {
     ));
 
     // L1 double vs Real door-alphabet trace parity (LLP 1172.008 E12).
-    let mut grants = SessionGrants::default();
-    grants.allow_capability("notifications.deliver");
-
-    let mut door_l1 =
-        ModuleDoor::new(1, 1, Target::Ios, vec![schema()], grants.clone(), false).unwrap();
-    door_l1
-        .bind_package(
-            PACKAGE_ID,
-            "default",
-            Binding::Double,
-            BTreeSet::from(["local".into()]),
-            true,
-            PermissionState::Granted,
-        )
-        .unwrap();
+    let mut door_l1 = reminder_door(1, Binding::Double);
     let mut coords_l1 = HostCoordinatorRegistry::default();
     let mut host_l1 =
         L1SessionHost::new(PACKAGE_ID, "default", Binding::Double, NotificationsReducer);
 
-    let mut door_real = ModuleDoor::new(2, 1, Target::Ios, vec![schema()], grants, false).unwrap();
-    door_real
-        .bind_package(
-            PACKAGE_ID,
-            "default",
-            Binding::Real,
-            BTreeSet::from(["local".into()]),
-            true,
-            PermissionState::Granted,
-        )
-        .unwrap();
+    let mut door_real = reminder_door(2, Binding::Real);
     let mut coords_real = HostCoordinatorRegistry::default();
-    let mut host_real = NativeNotificationsHost::new(
-        2,
-        1,
-        vec!["https".into(), "exact-notes".into()],
-        vec!["notes.example".into()],
-    );
+    let mut host_real = notes_host(2);
 
     let args = BTreeMap::from([
         ("id".into(), json!("note-remind-1")),
@@ -244,7 +276,7 @@ fn native_local_reminders_trace_parity_two_session_isolation_and_tap_to_url() {
         .unwrap();
     host_real
         .deliver_tap(
-            "note-remind-1",
+            &host_real.tap_target("note-remind-1").unwrap(),
             "default",
             true,
             Some("https://notes.example/n/1".into()),
@@ -264,18 +296,8 @@ fn native_local_reminders_trace_parity_two_session_isolation_and_tap_to_url() {
     );
 
     // Tap-to-URL scheduling, routing, and two-session isolation.
-    let mut sess_a = NativeNotificationsHost::new(
-        10,
-        1,
-        vec!["https".into(), "exact-notes".into()],
-        vec!["notes.example".into()],
-    );
-    let mut sess_b = NativeNotificationsHost::new(
-        20,
-        1,
-        vec!["https".into(), "exact-notes".into()],
-        vec!["notes.example".into()],
-    );
+    let mut sess_a = notes_host(10);
+    let mut sess_b = notes_host(20);
     assert_ne!(
         sess_a.scoped_identifier("r1"),
         sess_b.scoped_identifier("r1")
@@ -291,32 +313,25 @@ fn native_local_reminders_trace_parity_two_session_isolation_and_tap_to_url() {
     );
 
     sess_a
-        .schedule_reminder(LocalReminder {
-            id: "r1".into(),
-            channel_id: "default".into(),
-            title: "Follow up".into(),
-            body: "Open note 42".into(),
+        .schedule_reminder(native::LocalReminder {
             trigger: LocalTrigger::AfterDelayMs {
                 delay_ms: 60_000,
                 repeats: false,
             },
-            tap_url: Some("https://notes.example/n/42".into()),
             data: json!({"noteId": 42}),
+            ..reminder("https://notes.example/n/42")
         })
         .unwrap();
     sess_b
-        .schedule_reminder(LocalReminder {
-            id: "r1".into(),
-            channel_id: "default".into(),
-            title: "Other session".into(),
-            body: String::new(),
-            trigger: LocalTrigger::Immediate,
-            tap_url: Some("exact-notes://notes.example/inbox".into()),
-            data: Json::Null,
-        })
+        .schedule_reminder(reminder("exact-notes://notes.example/inbox"))
         .unwrap();
-
-    let routed = sess_a.deliver_tap("r1", "default", true, None).unwrap();
+    let a = sess_a.tap_target("r1").unwrap();
+    let b = sess_b.tap_target("r1").unwrap();
+    assert_eq!(
+        sess_b.deliver_tap(&a, "default", true, None),
+        Err(NotificationError::StaleTap)
+    );
+    let routed = sess_a.deliver_tap(&a, "default", true, None).unwrap();
     assert_eq!(routed.as_deref(), Some("https://notes.example/n/42"));
     assert_eq!(sess_a.drain_actions().len(), 1);
     assert!(sess_b.routed_taps().is_empty());
@@ -325,12 +340,12 @@ fn native_local_reminders_trace_parity_two_session_isolation_and_tap_to_url() {
     sess_a.destroy();
     assert!(sess_a.is_destroyed());
     assert_eq!(
-        sess_a.deliver_tap("r1", "default", true, None),
+        sess_a.deliver_tap(&a, "default", true, None),
         Err(NotificationError::Destroyed)
     );
     assert_eq!(sess_b.scheduled_ids(), vec!["r1".to_string()]);
     assert_eq!(
-        sess_b.deliver_tap("r1", "default", true, None).unwrap(),
+        sess_b.deliver_tap(&b, "default", true, None).unwrap(),
         Some("exact-notes://notes.example/inbox".into())
     );
     sess_b.destroy();
@@ -351,16 +366,7 @@ fn refuses_hostile_tap_urls(
         "not-a-url",
     ];
     for bad in bad_urls {
-        let accepted = schedule(crate::native::LocalReminder {
-            id: "bad".into(),
-            channel_id: "default".into(),
-            title: "Bad".into(),
-            body: String::new(),
-            trigger: LocalTrigger::Immediate,
-            tap_url: Some(bad.into()),
-            data: Json::Null,
-        });
-        if accepted.is_ok() {
+        if schedule(reminder(bad)).is_ok() {
             return Err(format!("hostile tap URL `{bad}` was accepted"));
         }
     }
@@ -369,14 +375,7 @@ fn refuses_hostile_tap_urls(
 
 #[test]
 fn seeded_tap_url_bypass_and_malformed_urls_are_refused() {
-    use crate::native::NativeNotificationsHost;
-
-    let mut host = NativeNotificationsHost::new(
-        7,
-        1,
-        vec!["https".into(), "exact-notes".into()],
-        vec!["notes.example".into()],
-    );
+    let mut host = notes_host(7);
     assert_eq!(
         refuses_hostile_tap_urls(|r| host.schedule_reminder(r)),
         Ok(())
@@ -405,9 +404,7 @@ fn seeded_tap_url_bypass_and_malformed_urls_are_refused() {
 fn queued_calls_resume_once_cancel_cleanly_and_push_is_refused_in_real_host() {
     use crate::native::{DoorCallOutcome, NativeNotificationsHost};
     use exact_module_door::lease::HostCoordinatorRegistry;
-    use exact_module_door::{
-        Binding, CallOrigin, DoorError, DoorTraceEvent, ModuleDoor, PermissionState, SessionGrants,
-    };
+    use exact_module_door::{DoorError, DoorTraceEvent};
 
     let mut grants = SessionGrants::default();
     grants.allow_capability("notifications.deliver");
@@ -511,20 +508,8 @@ fn queued_calls_resume_once_cancel_cleanly_and_push_is_refused_in_real_host() {
 fn a_waiter_cancelled_or_destroyed_after_its_lease_is_granted_frees_the_lease() {
     use crate::native::{DoorCallOutcome, NativeNotificationsHost};
     use exact_module_door::lease::{Admission, HostCoordinatorRegistry};
-    use exact_module_door::{Binding, CallOrigin, ModuleDoor, PermissionState, SessionGrants};
 
-    let mut grants = SessionGrants::default();
-    grants.allow_capability("notifications.deliver");
-    let mut door = ModuleDoor::new(3, 1, Target::Ios, vec![schema()], grants, false).unwrap();
-    door.bind_package(
-        PACKAGE_ID,
-        "default",
-        Binding::Real,
-        BTreeSet::from(["local".into()]),
-        true,
-        PermissionState::Granted,
-    )
-    .unwrap();
+    let mut door = reminder_door(3, Binding::Real);
     let mut coords = HostCoordinatorRegistry::default();
     let mut host = NativeNotificationsHost::new(3, 1, vec!["https".into()], vec![]);
     let args =
@@ -1167,7 +1152,6 @@ fn ios_router_join_leave_and_delegate_install_run_on_the_main_actor() {
 fn regression_tap_url_encoded_traversal_ipv6_ports_and_fifo_wake_order() {
     use crate::native::{validate_tap_url, DoorCallOutcome, NativeNotificationsHost};
     use exact_module_door::lease::HostCoordinatorRegistry;
-    use exact_module_door::{Binding, CallOrigin, ModuleDoor, PermissionState, SessionGrants};
 
     let schemes = vec!["https".into()];
     let hosts = vec!["notes.example".into(), "[::1]".into()];
@@ -1193,18 +1177,7 @@ fn regression_tap_url_encoded_traversal_ipv6_ports_and_fifo_wake_order() {
     assert!(validate_tap_url("https://[::1]/notes/1", &schemes, &hosts).is_ok());
 
     // FIFO wake order in drain_woken: two waiters woken in order [w1, w2] must run w1 then w2.
-    let mut grants = SessionGrants::default();
-    grants.allow_capability("notifications.deliver");
-    let mut door = ModuleDoor::new(9, 1, Target::Ios, vec![schema()], grants, false).unwrap();
-    door.bind_package(
-        PACKAGE_ID,
-        "default",
-        Binding::Real,
-        BTreeSet::from(["local".into()]),
-        true,
-        PermissionState::Granted,
-    )
-    .unwrap();
+    let mut door = reminder_door(9, Binding::Real);
     let mut coords = HostCoordinatorRegistry::default();
     let mut host = NativeNotificationsHost::new(9, 1, schemes, vec![]);
     let args = |id: &str| BTreeMap::from([("id".into(), json!(id)), ("title".into(), json!(id))]);

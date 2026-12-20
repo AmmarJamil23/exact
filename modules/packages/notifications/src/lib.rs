@@ -92,6 +92,7 @@ pub struct PushSubscription {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotificationError {
     Destroyed,
+    StaleTap,
     InvalidTrigger(String),
     InvalidChannel(String),
     PermissionDenied(String),
@@ -158,6 +159,13 @@ impl Default for NotificationCenterCore {
 }
 
 impl NotificationCenterCore {
+    fn ensure_live(&self) -> Result<(), NotificationError> {
+        if self.destroyed {
+            return Err(NotificationError::Destroyed);
+        }
+        Ok(())
+    }
+
     /// Creates or updates a runtime notification channel, applying platform defaults
     /// BEFORE optional custom hatches (LLP 1172.008.000 §3.2).
     pub fn upsert_channel(
@@ -168,9 +176,7 @@ impl NotificationCenterCore {
         sound: Option<String>,
         apply_hatch: bool,
     ) -> Result<&ChannelConfig, NotificationError> {
-        if self.destroyed {
-            return Err(NotificationError::Destroyed);
-        }
+        self.ensure_live()?;
         if id.is_empty() || name.is_empty() || importance > 5 {
             return Err(NotificationError::InvalidChannel(
                 "channel requires non-empty id/name and importance 0..=5".into(),
@@ -188,16 +194,19 @@ impl NotificationCenterCore {
     }
 
     pub fn schedule_local(&mut self, notif: LocalNotification) -> Result<(), NotificationError> {
-        if self.destroyed {
-            return Err(NotificationError::Destroyed);
-        }
-        if !self.channels.contains_key(&notif.channel_id) {
+        self.check_local(&notif.channel_id, &notif.trigger)?;
+        self.delivered.insert(notif.id.clone(), notif);
+        Ok(())
+    }
+
+    fn check_local(&self, channel: &str, trigger: &LocalTrigger) -> Result<(), NotificationError> {
+        self.ensure_live()?;
+        if !self.channels.contains_key(channel) {
             return Err(NotificationError::InvalidChannel(format!(
-                "unknown channel {}",
-                notif.channel_id
+                "unknown channel {channel}"
             )));
         }
-        match notif.trigger {
+        match *trigger {
             LocalTrigger::AfterDelayMs {
                 delay_ms,
                 repeats: true,
@@ -213,7 +222,6 @@ impl NotificationCenterCore {
             }
             _ => {}
         }
-        self.delivered.insert(notif.id.clone(), notif);
         Ok(())
     }
 
@@ -232,9 +240,7 @@ impl NotificationCenterCore {
         apns_environment: Option<ApnsEnvironment>,
         vapid_public_key: Option<String>,
     ) -> Result<PushSubscription, NotificationError> {
-        if self.destroyed {
-            return Err(NotificationError::Destroyed);
-        }
+        self.ensure_live()?;
         if let Some(ref vapid) = vapid_public_key {
             if vapid.len() < 32
                 || !vapid
@@ -267,9 +273,7 @@ impl NotificationCenterCore {
         &mut self,
         event: NotificationActionEvent,
     ) -> Result<(), NotificationError> {
-        if self.destroyed {
-            return Err(NotificationError::Destroyed);
-        }
+        self.ensure_live()?;
         let _ = self.action_stream.push(action_stream_item(&event));
         Ok(())
     }
@@ -280,9 +284,7 @@ impl NotificationCenterCore {
         &mut self,
         payload: RemotePushPayload,
     ) -> Result<bool, NotificationError> {
-        if self.destroyed {
-            return Err(NotificationError::Destroyed);
-        }
+        self.ensure_live()?;
         if payload.content_available {
             let _ = self
                 .silent_wake_stream

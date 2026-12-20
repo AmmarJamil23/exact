@@ -5,14 +5,19 @@
 //! `(session_id, generation)` instance with zero process-wide mutable state (P12).
 
 use crate::{
-    LocalNotification, LocalTrigger, NotificationActionEvent, NotificationCenterCore,
-    NotificationError, PACKAGE_ID,
+    LocalTrigger, NotificationActionEvent, NotificationCenterCore, NotificationError, PACKAGE_ID,
 };
 use exact_module_door::lease::{Admission, HostCoordinatorRegistry, LeaseId, WaiterId};
 use exact_module_door::{CallOrigin, DoorError, ModuleDoor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Weak};
+
+/// Capture this handle when posting a reminder. A delayed click must never
+/// pick up a replacement that happens to have the same ID.
+#[derive(Clone, Debug)]
+pub struct ReminderTap(Weak<LocalReminder>);
 
 /// Outcome of calling an operation through `ModuleDoor` without discarding queued admissions.
 #[derive(Clone, Debug, PartialEq)]
@@ -205,11 +210,10 @@ pub fn validate_tap_url(
 pub struct NativeNotificationsHost {
     session_id: u64,
     generation: u64,
-    destroyed: bool,
     allowed_schemes: Vec<String>,
     allowed_hosts: Vec<String>,
     core: NotificationCenterCore,
-    scheduled: BTreeMap<String, LocalReminder>,
+    scheduled: BTreeMap<String, Arc<LocalReminder>>,
     routed_taps: Vec<NotificationActionEvent>,
     queued: BTreeMap<u64, (String, BTreeMap<String, Json>)>,
     resumed: Vec<(u64, Result<Json, DoorError>)>,
@@ -225,7 +229,6 @@ impl NativeNotificationsHost {
         Self {
             session_id,
             generation,
-            destroyed: false,
             allowed_schemes,
             allowed_hosts,
             core: NotificationCenterCore::default(),
@@ -245,7 +248,7 @@ impl NativeNotificationsHost {
     }
 
     pub fn is_destroyed(&self) -> bool {
-        self.destroyed
+        self.core.destroyed
     }
 
     /// Namespaced OS request identifier isolating this `(session_id, generation)` instance.
@@ -261,79 +264,75 @@ impl NativeNotificationsHost {
         sound: Option<String>,
         apply_hatch: bool,
     ) -> Result<(), NotificationError> {
-        if self.destroyed {
-            return Err(NotificationError::Destroyed);
-        }
         self.core
             .upsert_channel(id, name, importance, sound, apply_hatch)?;
         Ok(())
     }
 
     /// Schedules a local reminder after validating its trigger, channel, and optional tap URL.
-    pub fn schedule_reminder(&mut self, reminder: LocalReminder) -> Result<(), NotificationError> {
-        if self.destroyed {
-            return Err(NotificationError::Destroyed);
-        }
+    pub fn schedule_reminder(
+        &mut self,
+        mut reminder: LocalReminder,
+    ) -> Result<(), NotificationError> {
+        self.core
+            .check_local(&reminder.channel_id, &reminder.trigger)?;
         if reminder.id.trim().is_empty() || reminder.id.len() > 128 {
             return Err(NotificationError::InvalidTrigger(
                 "reminder id must be 1..=128 non-empty bytes".into(),
             ));
         }
-        if let Some(ref url) = reminder.tap_url {
-            validate_tap_url(url, &self.allowed_schemes, &self.allowed_hosts)?;
+        if let Some(url) = &mut reminder.tap_url {
+            *url = validate_tap_url(url, &self.allowed_schemes, &self.allowed_hosts)?;
         }
-        let local = LocalNotification {
-            id: reminder.id.clone(),
-            channel_id: reminder.channel_id.clone(),
-            title: reminder.title.clone(),
-            body: reminder.body.clone(),
-            trigger: reminder.trigger.clone(),
-            attachment_uri: None,
-            data: reminder.data.clone(),
-        };
-        self.core.schedule_local(local)?;
-        self.scheduled.insert(reminder.id.clone(), reminder);
+        self.scheduled
+            .insert(reminder.id.clone(), Arc::new(reminder));
         Ok(())
     }
 
     /// Cancels a scheduled reminder owned by this session.
     pub fn cancel_reminder(&mut self, id: &str) -> Result<bool, NotificationError> {
-        if self.destroyed {
-            return Err(NotificationError::Destroyed);
-        }
-        let removed_sched = self.scheduled.remove(id).is_some();
-        let removed_core = self.core.clear_delivered(id);
-        Ok(removed_sched || removed_core)
+        self.core.ensure_live()?;
+        Ok(self.scheduled.remove(id).is_some())
     }
 
     pub fn scheduled_ids(&self) -> Vec<String> {
         self.scheduled.keys().cloned().collect()
     }
 
+    pub fn tap_target(&self, id: &str) -> Option<ReminderTap> {
+        self.scheduled
+            .get(id)
+            .map(|r| ReminderTap(Arc::downgrade(r)))
+    }
+
     /// Delivers a local notification tap or action through the unified pipeline,
     /// validating any tap-to-URL payload before emitting the route.
     pub fn deliver_tap(
         &mut self,
-        id: &str,
+        tap: &ReminderTap,
         action_id: &str,
         foreground: bool,
         navigate_override: Option<String>,
     ) -> Result<Option<String>, NotificationError> {
-        if self.destroyed {
-            return Err(NotificationError::Destroyed);
+        self.core.ensure_live()?;
+        let reminder = tap.0.upgrade().ok_or(NotificationError::StaleTap)?;
+        if !self
+            .scheduled
+            .get(&reminder.id)
+            .is_some_and(|r| Arc::ptr_eq(r, &reminder))
+        {
+            return Err(NotificationError::StaleTap);
         }
-        let reminder = self.scheduled.get(id);
-        let raw_navigate = navigate_override.or_else(|| reminder.and_then(|r| r.tap_url.clone()));
-        let validated_navigate = raw_navigate
+        let validated_navigate = navigate_override
             .map(|url| validate_tap_url(&url, &self.allowed_schemes, &self.allowed_hosts))
-            .transpose()?;
-        let data = reminder.map_or(Json::Null, |r| r.data.clone());
+            .transpose()?
+            .or_else(|| reminder.tap_url.clone());
         let event = NotificationActionEvent {
-            notification_id: id.into(),
+            notification_id: reminder.id.clone(),
             action_id: action_id.into(),
             foreground,
             navigate: validated_navigate.clone(),
-            data,
+            data: reminder.data.clone(),
         };
         self.core.handle_tap_or_action(event.clone())?;
         self.routed_taps.push(event);
@@ -361,7 +360,7 @@ impl NativeNotificationsHost {
         owner: u64,
         origin: CallOrigin,
     ) -> Result<DoorCallOutcome, DoorError> {
-        if self.destroyed {
+        if self.is_destroyed() {
             return Err(DoorError::SessionDestroyed {
                 session_id: self.session_id,
             });
@@ -402,7 +401,7 @@ impl NativeNotificationsHost {
                 }
                 continue;
             };
-            let outcome = if self.destroyed {
+            let outcome = if self.is_destroyed() {
                 Err(DoorError::SessionDestroyed {
                     session_id: self.session_id,
                 })
@@ -502,7 +501,6 @@ impl NativeNotificationsHost {
     /// Deterministic teardown cancelling this session's scheduled reminders and
     /// clearing streams and tap routes without affecting other sessions (P12, E9).
     pub fn destroy(&mut self) {
-        self.destroyed = true;
         self.scheduled.clear();
         self.routed_taps.clear();
         self.core.destroy();
