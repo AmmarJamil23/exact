@@ -131,14 +131,18 @@ final class Snapshot {
   }
   func parent(_ id: Int64) -> Int64 { id >= 0 ? (parents[UInt32(id)] ?? -1) : -1 }
   func text(_ id: UInt32) -> String { role(id) == .text ? "Row \(id)" : "" }
-  func name(_ id: UInt32) -> String { labels[id] ?? text(id) }
+  var nameSource: [UInt32: UInt32] = [:]
+  func name(_ id: UInt32) -> String {
+    let source = nameSource[id] ?? id
+    return labels[source] ?? text(source)
+  }
   func scrollExtent(_ id: UInt32) -> CGSize {
     let bottom = children(id).compactMap { nodes[$0]?.frame.maxY }.max() ?? 0
     return CGSize(width: nodes[id]?.frame.width ?? 0, height: bottom)
   }
   func font(_ id: UInt32) -> Float? { nil }
   func role(_ id: UInt32) -> SceneRole {
-    nodes[id]?.kind == SceneKind.text.rawValue ? .text : .none
+    nodes[id]?.kind == SceneKind.text.rawValue || nameSource[id] != nil ? .text : .none
   }
   func place(_ id: UInt32) -> Int? { all.firstIndex(of: id) }
   func pixelRect(_ box: CGRect, in parent: Int64) -> CGRect { box }
@@ -347,6 +351,7 @@ struct FoldApplierProbeMain {
     func check(_ ok: Bool, _ msg: String) { if !ok { fail(msg) } }
 
     checkFlatRows(check)
+    checkContainerRows(check)
     guard #available(iOS 27.1, *) else {
       print("FOLD_APPLIER_SKIPPED_PRE_27_1")
       exit(0)
@@ -567,6 +572,77 @@ struct FoldApplierProbeMain {
       "the column left the last row behind")
     print("FOLD_APPLIER_PASSED")
     exit(0)
+  }
+
+  private static func checkContainerRows(_ check: (Bool, String) -> Void) {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 669))
+    let list = SessionView(frame: window.bounds)
+    window.addSubview(list)
+    window.isHidden = false
+    list.snapshot = Snapshot()
+    let rows = Array(UInt32(100)..<614)
+    func place(_ rev: UInt64, top: Float, left: Float, edit: Bool = false) {
+      let change = SceneRevision()
+      change.header = ExactSceneHeader(revision: rev, whole: rev == 1 ? 1 : 0, roots: 1)
+      change.children = [2] + rows
+      if rev == 1 {
+        change.nodes.append(
+          ExactSceneNode(
+            node: 2, flags: SceneFlag.scrolls, children_offset: 1,
+            children_count: UInt32(rows.count), width: 390, height: 669))
+      }
+      for (index, id) in rows.enumerated() {
+        let label = id + 1000
+        let children = id == 100 ? (edit ? [2000, label] : [label, 2000]) : [label]
+        change.nodes.append(
+          ExactSceneNode(
+            node: id, children_offset: UInt32(change.children.count),
+            children_count: UInt32(children.count), x: left, y: top + Float(index * 44),
+            width: 306, height: 44))
+        change.children += children
+        if rev == 1 {
+          change.nodes.append(
+            ExactSceneNode(node: label, kind: SceneKind.text.rawValue, width: 240, height: 44))
+        }
+      }
+      if rev == 1 {
+        change.nodes.append(
+          ExactSceneNode(node: 2000, flags: SceneFlag.pressable, width: 44, height: 44))
+      }
+      if edit {
+        change.labels[101] = "Edited row"
+        change.labels[1102] = "Edited caption"
+      }
+      list.updates.removeAll()
+      _ = try! list.apply(change)
+    }
+    place(1, top: 106, left: 0)
+    let port = list.views[2] as! UIScrollView
+    let button = list.views[2000]!
+    let last = list.views[1613]!
+    let start = last.convert(CGPoint.zero, to: port)
+    let hit = port.convert(CGPoint(x: 104, y: 102), to: list)
+    check(list.hitTest(hit, with: nil) !== button, "button started in the top band")
+    place(2, top: 98, left: 84)
+    check(list.updates.isEmpty, "translation reconfigured \(list.updates.count) container rows")
+    check(list.hitTest(hit, with: nil) === button, "nested button missed the translated hit")
+    check(
+      list.views[1613] === last
+        && last.convert(CGPoint.zero, to: port) == CGPoint(x: start.x + 84, y: start.y - 8),
+      "last caption lost its translation")
+    port.contentOffset.y = 220
+    place(3, top: 106, left: 0, edit: true)
+    check(port.contentOffset.y == 220, "moving containers changed the reading position")
+    check(list.updates == [100, 101, 1102], "child order, row and caption edits need updates")
+    check(list.views[1102]?.accessibilityLabel == "Edited caption", "caption edit was lost")
+    // A group can take its accessible name from a caption updated in the same move.
+    list.snapshot?.nameSource[102] = 1102
+    place(1, top: 106, left: 0)
+    let group = list.views[102]!
+    check(group.accessibilityLabel == "Row 1102", "missing group name")
+    place(2, top: 98, left: 84, edit: true)
+    check(group.accessibilityLabel == "Edited caption", "translated group kept a stale name")
+    print("CONTAINER_ROWS_PASSED")
   }
 
   private static func checkFlatRows(_ check: (Bool, String) -> Void) {

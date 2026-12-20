@@ -230,12 +230,9 @@ pub(super) fn render(
                         if let Some(slot) = s.sizes_buffer_slot
                             && sizes_changed
                         {
-                            ffi::sizes(
-                                &enc,
-                                vertex,
-                                slot,
-                                &s.pack_sizes_buffer(|s| lengths[s as usize]),
-                            );
+                            with_packed_sizes(s, lengths, |words| {
+                                ffi::sizes(&enc, vertex, slot, words);
+                            });
                             count.size_uploads(1);
                             stage_sizes_valid[si] = true;
                         }
@@ -267,7 +264,26 @@ pub(super) fn render(
     Ok(())
 }
 #[inline]
-fn find_binding(entries: &[(u32, Bound)], binding: u32) -> &Bound {
+pub(super) fn with_packed_sizes(
+    s: &MetalStageSlots,
+    lengths: &[u64; BUFFER_LIMIT as usize],
+    emit: impl FnOnce(&[u32]),
+) {
+    let fields = &s.sizes_buffer_fields;
+    if fields.len() <= BUFFER_LIMIT as usize {
+        let mut buf = [0u32; BUFFER_LIMIT as usize];
+        for (dst, &f) in buf.iter_mut().zip(fields) {
+            *dst = f.map_or(0, |i| {
+                u32::try_from(lengths[i as usize]).unwrap_or(u32::MAX)
+            });
+        }
+        emit(&buf[..fields.len()]);
+    } else {
+        emit(&s.pack_sizes_buffer(|slot| lengths[slot as usize]));
+    }
+}
+#[inline]
+pub(super) fn find_binding(entries: &[(u32, Bound)], binding: u32) -> &Bound {
     for (id, bound) in entries {
         if *id == binding {
             return bound;

@@ -308,3 +308,91 @@ fn bench_plan_indexes() {
         }
     }
 }
+
+#[test]
+fn launch_reuses_the_operand_stack_across_derived_arguments() {
+    use exact_plan::launch_set::{Launch, LaunchSet};
+    let allocations = |depth| {
+        let mut b = PlanBuilder::new(0, 1);
+        let string = b.primitive(TypeKind::String);
+        let source = b.source("read", &[string], string);
+        let origin = "https://x.example";
+        b.fetch(source, "GET", origin, origin, &["id"], &[], "", "", "");
+        let mut arg = b.constant(&Value::str("one"));
+        for i in 0..depth {
+            let id = b.derive(&format!("d{i}"), string, arg);
+            let mut code = Asm::new();
+            code.load_derive(id);
+            arg = b.code(code);
+        }
+        b.resource("r", "read", &[arg], string, None);
+        let plan = b.finish().unwrap();
+        let (set, stats) = measure(|| LaunchSet::<String>::derive(&plan));
+        assert_eq!(
+            set.rows[0].args,
+            [("id".into(), Launch::Literal(Value::str("one")))]
+        );
+        stats.total_allocs
+    };
+    assert_eq!(allocations(32), allocations(1));
+}
+
+#[test]
+fn account_dependencies_do_not_allocate_a_list_for_each_resource() {
+    use exact_plan::ResourceSource;
+    let mut b = PlanBuilder::new(0, 1);
+    let string = b.primitive(TypeKind::String);
+    let source = b.source("session", &[], string);
+    let origin = "https://x.example";
+    b.fetch(
+        source,
+        "GET",
+        origin,
+        origin,
+        &[],
+        &[("Cookie", "id")],
+        "",
+        "",
+        "",
+    );
+    let mut prev = b.resource("me", "session", &[], string, None);
+    for i in 0..64 {
+        let mut code = Asm::new();
+        code.load_resource(prev);
+        let arg = b.code(code);
+        prev = b.resource(&format!("r{i}"), "read", &[arg], string, None);
+    }
+    b.resource("public", "read", &[], string, None);
+    let plan = b.finish().unwrap();
+    let (sources, stats) = measure(|| plan.resource_sources());
+    assert!(matches!(sources[0], ResourceSource::CredentialedFetch));
+    assert!(sources[1..65].iter().all(|s| s.account_scoped()));
+    assert!(matches!(sources[65], ResourceSource::Ordinary));
+    assert!(stats.total_allocs < 32, "{stats:?}");
+}
+
+#[test]
+fn auditing_more_translations_reuses_the_placeholder_buffer() {
+    use exact_plan::i18n::audit_locale_catalogs;
+    use std::collections::{BTreeMap, BTreeSet};
+    let keys = BTreeSet::from(["short".into(), "long".into()]);
+    let base = BTreeMap::from([
+        ("short".into(), "{x}".into()),
+        ("long".into(), "{a}{b}{c}{d}{e}".into()),
+    ]);
+    let mut catalogs = BTreeMap::from([("en".into(), base)]);
+    let mut audit = |locale: &str| {
+        catalogs.insert(
+            locale.into(),
+            BTreeMap::from([
+                ("short".into(), "{x}{x}".into()),
+                ("long".into(), "{e}{b}{c}{a}{d}".into()),
+            ]),
+        );
+        let (issues, stats) =
+            measure(|| audit_locale_catalogs("en", &catalogs, &keys, &BTreeSet::new()));
+        assert!(issues.is_empty(), "{issues:?}");
+        stats.total_allocs
+    };
+    assert_eq!(audit("de"), audit("fr"));
+}

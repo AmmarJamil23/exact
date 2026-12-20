@@ -81,6 +81,7 @@ const ROUTED_APP: &str = r#"routes nav:
   notfound render=build
   redirect "/old/:id" -> item
   redirect "/info" -> about
+  redirect "/routes.json" -> home
 
 component Example:
   view:
@@ -162,6 +163,7 @@ fn dev_server_serves_pages_routes_redirects_404_and_reload_script() {
     for (from, status, to) in [
         ("/%61%62%6F%75%74", 308, "/about"),
         ("/info", 302, "/about"),
+        ("/routes.json", 302, "/"),
         ("/old/red%20bag?q=2", 302, "/items/red%20bag?q=2"),
     ] {
         let (actual, headers, _) = http_get(port, from);
@@ -177,6 +179,62 @@ fn dev_server_serves_pages_routes_redirects_404_and_reload_script() {
 
     server.shutdown();
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dev_server_serves_root_files_before_a_parameter_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = r#"use dismiss from "@exact/keyboard"
+
+routes nav:
+  home "/" render=build
+  item "/:id"
+  notfound render=build
+
+component Example:
+  action hide:
+    dismiss()
+  view:
+    main:
+      if top(nav).name == "item":
+        text "Item detail"
+      else:
+        text "Home screen"
+      button "Dismiss" press=hide
+"#;
+    fs::write(dir.path().join("app.contract"), app).unwrap();
+    fs::write(
+        dir.path().join("app.json"),
+        r#"{"app":{"id":"com.exact.example","name":"Example"},"packages":["@exact/keyboard"]}"#,
+    )
+    .unwrap();
+    let mut server = DevServer::bind(dir.path().to_owned(), Some(0)).unwrap();
+    let built = server.rebuild();
+    assert!(built.passed, "{}", built.summary);
+
+    let get = |path: &str, mime: &str| {
+        let (status, headers, body) = http_get(server.port(), path);
+        assert_eq!(status, 200, "{path}");
+        assert!(headers.contains(mime), "{path}: {headers}");
+        body
+    };
+    for path in ["/routes.json", "/%72outes.json?v=1"] {
+        let body = get(path, "application/json");
+        let routes: Vec<Value> = serde_json::from_str(&body).unwrap();
+        assert!(routes.iter().any(|row| row["pattern"] == "/:id"), "{path}");
+    }
+    for path in ["/exact-modules.mjs", "/exact-pkg/keyboard/keyboard.mjs"] {
+        assert!(!get(path, "text/javascript").is_empty(), "{path}");
+    }
+    for path in [
+        "/42",
+        "/missing.mjs",
+        "/exact-pkg%2Fkeyboard%2Fkeyboard.mjs",
+        "/index.html",
+        "/INDEX.HTML",
+    ] {
+        assert!(get(path, "text/html").contains(">Item detail<"), "{path}");
+    }
 }
 
 #[test]

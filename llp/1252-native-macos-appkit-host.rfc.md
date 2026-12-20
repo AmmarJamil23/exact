@@ -301,9 +301,12 @@ release window and a virtualized list on the worker.
    - Keep a background window deferred and offscreen. Lay out its content at the requested size. Ordering it behind other windows can constrain it to the screen and wait for the desktop's text services. `cached_window_menus_follow_the_current_plan` checks the initial content size. `nested_buttons_survive_row_background_changes` checks a scripted resize, hit testing and a median below five seconds for five launches through report delivery and exit.
    - Declare temporary offscreen window fixtures background-only in their own bundle. Otherwise the first field editor can wait for the login session's text service even for a deferred window. Keep native responders, editors and key events in these exercises. Leave the shipped bundle, visible fixtures and reusable live fixtures unchanged. The packaged probe still runs the shipped executable.
    - A scripted probe waits for the engine to finish publishing, the window to apply the revision and the local app to answer before reading its next target or the final scene. Recheck on the main queue so those replies can run. Refuse the probe if local work stays pending for five seconds at one step. Keep the repeats in a single `bench-press` burst together. Scripts still specify waits for timers and remote work. Both mailbox exercises switch inboxes, move the selection, reveal controls and change a slider in the packaged app without inserting waits.
-   - A native view can schedule a callback beyond the last local turn. In `--exact-script`, `wait-for:<testId>:<milliseconds>` checks the same mounted target as `press` before yielding and on main run-loop turns. Require a nonempty identifier and an integer from 1 to 5000 ms. Invalid steps and expired waits enter `script.missed`. Only expirations add `script.timeouts` entries with `test_id` and elapsed `waited_ms`. Continue the script in either case. Plans without identifiers need only the deadline. `seeded_probe_waits_only_for_the_named_mount` checks a queued mount, an already mounted target and a timeout in a packaged app.
+   - A scripted `press` counts as a step and contributes a timing only when the host accepts it. Record a refused press in `script.missed` and continue. A mounted button can still be disabled.
+   - A native view can schedule a callback beyond the last local turn. In `--exact-script`, `wait-for:<testId>:<milliseconds>` checks the same mounted target as `press` before yielding and on main run-loop turns. Require a nonempty identifier and an integer from 1 to 5000 ms. Invalid steps and expired waits enter `script.missed`. Only expirations add `script.timeouts` entries with `test_id` and elapsed `waited_ms`. Continue the script in either case. Plans without identifiers need only the deadline. `seeded_probe_waits_only_for_the_named_mount` checks a queued mount, a refused press on a mounted button and a timeout in a packaged app.
    - A probe requires `--exact-probe <report.json>`. An optional `--exact-snapshot-png <image.png>` uses a distinct path. Check the paths before running the script. Replace the PNG atomically, then replace the report atomically so readers can use the new report as the completion signal. A capture or write failure leaves the previous report intact. Print a diagnostic and keep interactive sessions open. With `--exact-exit-after-probe`, remove the control socket and exit with status 1. Metal pixel availability remains a separate field under LLP 1258.000 D3. `seeded_probe_failures_do_not_claim_a_capture` checks invalid destinations and a successful capture.
+   - A scripted `contextmenu` step counts when the host accepts the request. A listener on the target or an ancestor can handle the event without opening a menu. Record a refused request in `script.missed` and continue. The packaged mailbox checks both cases and a menu on a parent row.
    - A packaged probe can pass `--exact-settings-dir <dir>` with `--exact-probe`. Only plans with persisted root slots link the store. Validate the directory before the engine opens and install the session's store with the same app identity, encoding and per-value limit as preferences (LLP 1172.009 E12). An empty directory starts fresh. Reusing it restores the last saved values. Report a directory or save failure before publishing the report, without falling back to preferences. Omitting the flag keeps the app's preferences. `--exact-origin-dir <dir>` selects the collection store independently.
+   - If `scroll` or `scroll-settle` cannot find a scroll view at the requested test ID, append the original command to `script.missed` and continue. Do the same when a `scroll` offset is missing or fails to parse as a finite number. Clamp a finite offset to the scroll range and count the step even when the position stays the same. `flat_rows_share_the_document_translation` checks the report and the following action.
    - **Standard menu commands** use the root's optional `-exact-menu-remove` and `-exact-menu-keys` settings while an Exact window is key (LLP 1253.001 D1). Both are literals in the app bundle.
    - **Keyboard & shortcuts:** In Slice 1a/1b, standard `App` (`⌘Q`), `Edit` (`⌘A/X/C/V/Z`), and `Window` (`⌘W/M`) commands use AppKit's native responder-chain `NSMenuItemValidation` (automatically reflecting active text selection and key-window state without needing a revision). Authored Contract shortcuts + custom top-level menus enter in Slice 2 alongside a typed `scene.json` projection (no dead shortcut code in Slice 1, `P9`), answered in O(1) from a root `[KeyChord: [UInt32]]` map inside `SessionView.performKeyEquivalent(with:)` before AppKit walks the view tree.
 
@@ -354,11 +357,21 @@ release window and a virtualized list on the worker.
      Detach eligible leaves even when their parent also retires.
      Keep editors, controls, pinned headers and externally hosted dialogs
      out of the pool. Disable both reuse paths while VoiceOver or Switch
-     Control is active. Session teardown releases all three stacks.
+     Control is active. Session teardown cancels the idle timer and releases
+     all three stacks.
+   - **After a burst.** Retiring at least 32 nodes or keeping a detached leaf
+     arms one timer per window. Each subsequent commit moves the deadline
+     two seconds ahead. If a scroll is live or owes a report, defer another
+     two seconds. Otherwise release the stacks, inactive text images, cached
+     fonts and detached glass backdrops. Direct sessions ask the utility queue
+     to return unused allocator pages. Worker sessions use the pass in §8.
+     Rebuild a session table only when its capacity exceeds both four times
+     its count and 64 slots. At 64 or more retirements, also check the tables
+     during apply with a higher floor of 128 slots.
      The AppKit window test `retired_scene_leaves_reuse_only_clean_views`
      compares fresh and reused pixels, hit tests and accessibility, counts
      allocations across 32-row openings and 40-row scrolls, and tracks
-     1,000 retired boxes through teardown with weak references.
+     1,000 retired boxes through idle trim and teardown with weak references.
    - **Accessibility updates.** A new box reports an enabled group with
      no label, subrole or identifier. Store the role, subrole, label and
      enabled state on the box. Scene updates write these fields without
@@ -912,6 +925,14 @@ keeps the locations removed by Back until a new branch or tab replaces them
 (LLP 1115.000 D5.5, LLP 1010).
 
 #### Pointer input on boxes and buttons
+
+Test siblings in reverse paint order, including ties. A disabled button
+absorbs a click without taking focus, firing a press or starting a window
+drag. An explicit pointer opt-out skips the button but lets a child opt
+back in. Skip an inert box and its native children. Keep a native tab
+strip mounted with its selection intact while it is inert.
+`appkit_hot_path_layer_placement_keys_and_scroll_extent_parity` checks
+overlapping buttons and a tab strip as their ancestors change state.
 
 Start a window hit at the top of the AppKit view hierarchy in window coordinates. A toolbar can take the point before the next scene moves the underlying control. Use a hit for hover, cursor, context menus, pointer capture or text drops only when it belongs to the active viewport. An uncovered control can accept input inside additional safe-area padding. A safe-area rectangle cannot decide which view owns the point.
 
@@ -1508,6 +1529,8 @@ sources in the plan. The builder compiles the bundle to Ibex3 bytecode,
 puts `app.ibc` beside `plan.bin` and links the VM into the Core archive.
 The compiler stays in the build tool. The delegate pins the plan and
 bytecode together at launch so new windows use the same generation.
+Request a read-only mapping for bundled bytecode and image assets when
+Foundation can safely map the file.
 LLP 1258.002 covers signed updates.
 
 The build reads the pinned tools in `EXACT_TS_TOOLS_DIR` or the shared
@@ -2373,6 +2396,12 @@ used end of the list. Evict from the opposite end until the next bitmap
 fits (LLP 1240.003 D2). Each hit and each eviction takes constant work
 in the number of images. The image test fills a two-image cache, reuses
 one image and checks which survives a third insertion on both paths.
+After a burst, the idle timer trims the cache in the same order to 4 MiB.
+A memory warning trims it immediately to one quarter of its configured limit.
+Critical pressure empties it. Mounted views keep their displayed pixels.
+The AppKit image test touches the oldest of eight 1 MiB entries, then checks
+which four survive idle, which two survive a warning with an 8 MiB limit,
+and that the cache accepts new images after critical pressure.
 
 An `app:/` image names a file the app can replace. Under the user's
 Library, read `data` from `Application Support/<bundle id>/data/` and
@@ -2620,7 +2649,14 @@ A mounted list can extend well beyond the clip. Defer drawing a new
 label bitmap outside the clip and its preparation margin. Keep the
 label’s layout and accessibility state current. When the clip moves
 or a row moves into view, request display for the returning labels.
-A window snapshot draws all deferred labels.
+This applies to both plain labels and shaped glyph lines. A window
+snapshot draws both even outside the preparation margin. The row
+drawing check compares a deferred glyph image with its visible pixels.
+
+On a painted label, reuse square edges and single-color rounded rings
+across size and color changes. Update the mask when the radii change
+and remove it when the backing layer can draw the corners. Check layer
+identity, color and geometry before clearing the paint.
 
 During a live scroll,
 cache prepared labels on the same terms as visible ones so a reversal
@@ -2649,7 +2685,8 @@ Skip labels over 256 UTF-8 bytes and images over 640 KiB. Require a
 second use for images larger than 32 KiB, the average space per slot.
 This keeps a run of unique labels from displacing several smaller images
 per draw. Both caches give a reused image one extra pass before eviction
-and release idle images after 2.5 seconds.
+and release idle images after 2.5 seconds. The window cache can also
+be released by the post-burst timer in D3.
 
 Draw both text tiers in the window’s RGB color space when it supports
 standard-range output. This lets Core Text convert the ink before

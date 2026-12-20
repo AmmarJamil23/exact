@@ -1,7 +1,6 @@
 #![cfg(windows)]
 //! This executable has one test. Its window station has its own clipboard.
-#[path = "../src/desktop/clipboard.rs"]
-mod clipboard;
+use exact_windows::clipboard;
 use windows::Win32::{
     Foundation::*,
     System::{

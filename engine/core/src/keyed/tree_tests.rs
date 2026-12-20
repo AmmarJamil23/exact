@@ -245,6 +245,7 @@ fn small_order_and_keyed_rows_promote_and_preserve_ranks_and_isolation() {
             assert_eq!(rows.get(k).unwrap().fields(), &[Scalar::U32(j as u32)]);
         }
     }
+    assert!(matches!(rows, KeyedRows::Large(_)));
     let rows_copy = rows.clone();
     rows.remove(keys[3]);
     assert!(rows.get(keys[3]).is_none());
@@ -254,6 +255,11 @@ fn small_order_and_keyed_rows_promote_and_preserve_ranks_and_isolation() {
         keys.iter().filter(|&&k| rows_copy.get(k).is_some()).count(),
         10
     );
+    for key in keys {
+        rows.remove(key);
+        assert!(rows_copy.get(key).is_some());
+    }
+    assert!(matches!(rows, KeyedRows::Empty));
 }
 
 #[test]

@@ -401,12 +401,14 @@ impl<E: Engine> SessionState<E> {
     }
 
     pub fn record(&mut self, result: Result<(), String>) -> bool {
-        let (accepted, error) = match result {
-            Ok(()) => (true, String::new()),
-            Err(error) => (false, error),
-        };
-        self.error = error;
-        accepted
+        if let Err(error) = result {
+            self.error = error;
+            return false;
+        }
+        if self.error.capacity() != 0 {
+            self.error = String::new();
+        }
+        true
     }
 
     #[doc(hidden)]
@@ -476,15 +478,11 @@ impl<E: Engine> SessionState<E> {
     }
 
     pub fn post(&mut self, event: Event) -> bool {
-        let result = self.engine().and_then(|e| {
-            let v = e.post(event);
-            if v == Verdict::Queued {
-                Ok(())
-            } else {
-                Err(format!("post {v:?}; retry input when the queue has room"))
-            }
+        let r = self.engine().and_then(|e| match e.post(event) {
+            Verdict::Queued => Ok(()),
+            v => Err(format!("post {v:?}; retry input when the queue has room")),
         });
-        self.record(result)
+        self.record(r)
     }
 }
 

@@ -691,64 +691,6 @@ final class SessionView: UIView {
               "replacing text kept the old range or moved the reader")
     }
 
-    private func checkGradient(_ s: Snapshot, _ check: (Bool, String) -> Void) {
-        let id: UInt32 = 89
-        let initial = CGRect(x: 12, y: 8, width: 64, height: 80)
-        let box = SceneBox(frame: .zero)
-        let stale = CommandLine.arguments.contains("--stale-gradient")
-        s.add(id, parent: -1, kind: .box, flags: 0, frame: stale ? box.frame : initial)
-        views[id] = box
-        let parent = UIView(frame: initial)
-        addSubview(parent)
-        parent.addSubview(box)
-        defer {
-            views.removeValue(forKey: id)
-            parent.removeFromSuperview()
-        }
-        var row = ExactSceneLinearGradient()
-        row.node = id
-        row.start_x = 0.5
-        row.end_x = 0.5
-        row.start_y = 1
-        row.light.count = 3
-        row.light.stops.0 = ExactSceneGradientStop(at: 0, rgba: 204)
-        row.light.stops.1 = ExactSceneGradientStop(at: 0.5, rgba: 0)
-        row.light.stops.2 = ExactSceneGradientStop(at: 1, rgba: 0)
-        row.dark = row.light
-        row.dark.stops.0.rgba = 255
-        s.gradient = row
-        parent.overrideUserInterfaceStyle = .light
-        style(id)
-        guard let gradient = box.layer.sublayers?.first as? CAGradientLayer else {
-            check(false, "missing gradient layer")
-            return
-        }
-        box.frame = initial
-        check(gradient.frame == box.bounds && gradient.startPoint.y == 1 && gradient.endPoint.y == 0,
-              "the gradient reversed or missed the box")
-        check(gradient.locations == [0,0.5,1], "the transparent half lost its stop")
-        let colors = gradient.colors as? [CGColor]
-        check(abs((colors?.first?.alpha ?? 0) - 0.8) < 0.01 && colors?.last?.alpha == 0,
-              "the alpha ramp changed")
-        parent.overrideUserInterfaceStyle = .dark
-        if #available(iOS 17, *) {
-            parent.updateTraitsIfNeeded()
-            box.updateTraitsIfNeeded()
-        }
-        check(box.traitCollection.userInterfaceStyle == .dark, "the box did not inherit dark mode")
-        check((gradient.colors as? [CGColor])?.first?.alpha == 1, "the gradient missed inherited appearance")
-        let wider = CGRect(x: 14, y: 11, width: 120, height: 88)
-        s.add(id, parent: -1, kind: .box, flags: 0, frame: wider)
-        style(id)
-        box.frame = wider
-        check(box.layer.sublayers?.count == 1 && gradient.frame == box.bounds,
-              "resize replaced the gradient or left it behind")
-        check((gradient.colors as? [CGColor])?.first?.alpha == 1, "the gradient ignored the local appearance")
-        s.gradient = nil
-        style(id)
-        check(gradient.superlayer == nil, "none retained the gradient")
-    }
-
     private struct PoseDelta: SceneRevision {
         let table: SceneArray
         let row: UnsafeRawPointer
@@ -1241,6 +1183,23 @@ final class SessionView: UIView {
             let hitSheetRestored = window.hitTest(self.center(of: sRestored, in: window), with: nil)
             check(hitSheetRestored === sRestored || hitSheetRestored?.isDescendant(of: sRestored) == true,
                   "sheet pointer-events:auto child unhittable: got \(String(describing: hitSheetRestored))")
+            if #available(iOS 17, *), let owner = sheetContent.window,
+               let presentation = sheet.presentationController {
+                owner.overrideUserInterfaceStyle = .light
+                owner.updateTraitsIfNeeded()
+                sheetContent.updateTraitsIfNeeded()
+                owner.overrideUserInterfaceStyle = .dark
+                check(gradientIsDark(sheetContent), "the sheet gradient missed the pending window override")
+                owner.updateTraitsIfNeeded()
+                sheetContent.updateTraitsIfNeeded()
+                check(sheetContent.traitCollection.userInterfaceStyle == .dark, "the sheet did not inherit dark")
+                presentation.traitOverrides.userInterfaceStyle = .light
+                let dark = gradientIsDark(sheetContent)
+                sheetContent.updateTraitsIfNeeded()
+                check(dark == (sheetContent.traitCollection.userInterfaceStyle == .dark),
+                      "the sheet gradient disagreed with UIKit’s presentation override")
+                if owner === window { check(!dark, "the window overrode the sheet gradient") }
+            }
             sheet.dismiss(animated: false) {
                 check(published().contains(rBtn), "the dismissed sheet hid the route")
                 self.writeResult(failures)
@@ -1377,6 +1336,10 @@ final class SessionView: UIView {
                 .to_string(),
             root()
                 .join("apple/swift/GestureScroll.swift")
+                .display()
+                .to_string(),
+            root()
+                .join("apple/tool/tests/appearance/Gradient.swift")
                 .display()
                 .to_string(),
             root()

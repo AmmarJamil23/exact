@@ -103,15 +103,15 @@ final class MacMarkdownArea: SceneTextAreaView {
     return result
   }
 
+  private static let inlineImagePattern = try! NSRegularExpression(
+    pattern: #"!\[([^\[\]\r\n]*)\]\(data:image/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})\)"#)
   private func compacted(_ source: String, selection: inout NSRange, replacing: NSRange? = nil)
     -> NSAttributedString?
   {
-    guard source.contains("](data:image/"),
-      let pattern = try? NSRegularExpression(
-        pattern: #"!\[([^\[\]\r\n]*)\]\(data:image/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})\)"#)
-    else { return nil }
+    guard source.contains("](data:image/") else { return nil }
     let text = source as NSString
-    let matches = pattern.matches(in: source, range: NSRange(location: 0, length: text.length))
+    let matches = Self.inlineImagePattern.matches(
+      in: source, range: NSRange(location: 0, length: text.length))
     guard !matches.isEmpty else { return nil }
     // Check the image positions with the shared parser, without feeding it megabytes
     // of base64. Escaped syntax, inline code and fenced examples stay literal.
@@ -171,9 +171,10 @@ final class MacMarkdownArea: SceneTextAreaView {
       guard let image = value as? MacInlineImage else { return }
       // Earlier images have already collapsed. A partial image has no editor range.
       let encoded = NSRange(location: span.location, length: image.units)
-      if [result.location, NSMaxRange(result)].contains(where: {
-        $0 > encoded.location && $0 < NSMaxRange(encoded)
-      }) {
+      let (encEnd, resEnd) = (NSMaxRange(encoded), NSMaxRange(result))
+      if (result.location > encoded.location && result.location < encEnd)
+        || (resEnd > encoded.location && resEnd < encEnd)
+      {
         valid = false
         stop.pointee = true
         return
@@ -262,7 +263,9 @@ final class MacMarkdownArea: SceneTextAreaView {
       insertText(NSAttributedString(attachment: image), replacementRange: selectedRange())
       return true
     }
-    if formatting != nil, [MacMarkdownPaste.markdown, .html, .rtf, .string].contains(type) {
+    if formatting != nil,
+      type == MacMarkdownPaste.markdown || type == .html || type == .rtf || type == .string
+    {
       guard isEditable, !hasMarkedText(), !writingValue,
         let source = MacMarkdownPaste.read(board, type: type)
       else { return false }
@@ -290,37 +293,65 @@ final class MacMarkdownArea: SceneTextAreaView {
 
 // Never ask a document importer to load resources from the text being copied.
 @MainActor private func macMarkdownHTML(_ text: NSAttributedString) -> String {
-  func escape(_ value: String) -> String {
-    value.replacingOccurrences(of: "&", with: "&amp;")
-      .replacingOccurrences(of: "<", with: "&lt;")
-      .replacingOccurrences(of: ">", with: "&gt;")
-      .replacingOccurrences(of: "\"", with: "&quot;")
-  }
   var html = "<meta charset=\"utf-8\"><div style=\"white-space:pre-wrap\">"
+  html.reserveCapacity(text.length + 128)
+  func appendEscaped(_ value: String, newlines: Bool = false) {
+    for scalar in value.unicodeScalars {
+      switch scalar {
+      case "&": html += "&amp;"
+      case "<": html += "&lt;"
+      case ">": html += "&gt;"
+      case "\"": html += "&quot;"
+      case "\n" where newlines: html += "<br>"
+      default: html.unicodeScalars.append(scalar)
+      }
+    }
+  }
+
   let source = text.string as NSString
+  let fm = NSFontManager.shared
+  var fontTags: [ObjectIdentifier: (String, String)] = [:]
+  func tags(_ face: NSFont) -> (String, String) {
+    let key = ObjectIdentifier(face)
+    if let cached = fontTags[key] { return cached }
+    let traits = fm.traits(of: face)
+    let bold = traits.contains(.boldFontMask)
+    let italic = traits.contains(.italicFontMask)
+    let open =
+      (italic ? "<em>" : "") + (bold ? "<strong>" : "") + (face.isFixedPitch ? "<code>" : "")
+    let close =
+      (face.isFixedPitch ? "</code>" : "") + (bold ? "</strong>" : "") + (italic ? "</em>" : "")
+    fontTags[key] = (open, close)
+    return (open, close)
+  }
+
   text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, range, _ in
     if attributes[.foregroundColor] as? NSColor == .clear { return }
-    var run: String
+    let link = attributes[.link] as? URL
+    if let link {
+      html.append("<a href=\"")
+      appendEscaped(link.absoluteString)
+      html.append("\">")
+    }
     if let image = attributes[.attachment] as? MacInlineImage,
       let marker = image.markdown.range(of: "](data:image/")
     {
-      let src = image.markdown[marker.lowerBound...].dropFirst(2).dropLast()
-      let alt = image.image?.accessibilityDescription ?? "Image"
-      run = "<img alt=\"\(escape(alt))\" src=\"\(src)\">"
+      html.append("<img alt=\"")
+      appendEscaped(image.image?.accessibilityDescription ?? "Image")
+      html.append("\" src=\"")
+      html.append(contentsOf: image.markdown[marker.lowerBound...].dropFirst(2).dropLast())
+      html.append("\">")
     } else {
-      run = escape(source.substring(with: range)).replacingOccurrences(of: "\n", with: "<br>")
-      if let face = attributes[.font] as? NSFont {
-        let traits = NSFontManager.shared.traits(of: face)
-        if face.isFixedPitch { run = "<code>\(run)</code>" }
-        if traits.contains(.boldFontMask) { run = "<strong>\(run)</strong>" }
-        if traits.contains(.italicFontMask) { run = "<em>\(run)</em>" }
-      }
-      if attributes[.strikethroughStyle] != nil { run = "<s>\(run)</s>" }
+      let strike = attributes[.strikethroughStyle] != nil
+      let (open, close) = (attributes[.font] as? NSFont).map(tags) ?? ("", "")
+      if strike { html += "<s>" }
+      html += open
+      appendEscaped(source.substring(with: range), newlines: true)
+      html += close
+      if strike { html += "</s>" }
     }
-    if let link = attributes[.link] as? URL {
-      run = "<a href=\"\(escape(link.absoluteString))\">\(run)</a>"
-    }
-    html += run
+    if link != nil { html.append("</a>") }
   }
-  return html + "</div>"
+  html.append("</div>")
+  return html
 }

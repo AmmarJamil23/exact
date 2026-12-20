@@ -123,6 +123,12 @@ Without one of the two, a reviewer refuses the change.
 
 ## Recorded beta waivers (2026-12-04, amended 2026-12-19)
 
+- **Web session admission** (LLP 1172.025 A2a). Granted on 2026-12-19
+  under the owner's delegation, pending ratification. The CLI and session
+  implementers may start a web session from the development publication
+  and defer engine admission until an operation needs it. This covers
+  interactive sessions only.
+
 - **Foreground-started iOS location recording** (LLP 1207 D8, LLP 1172.008.003 D2,
   LLP 1266.003 D2). Granted on 2026-12-19 under the owner's delegation,
   pending ratification before shipment. The modules and Apple builders

@@ -1,0 +1,67 @@
+"""Try the same native pixel check with both menu delegates before building apps."""
+import hashlib
+import subprocess as sp
+from pathlib import Path
+
+from build import PINS, TEMP
+from check import CTL, RESULTS, git, iphone, run, write
+
+OUT = RESULTS / "delegate"
+
+
+def source(rev, path):
+    return sp.check_output(["git", "show", f"{rev}:{path}"])
+
+
+def extract(test):
+    _, program = test.split(b"\nfn link_menu() -> Probe {")
+    before, after = program.split(b'r#"')
+    assert b'LinkFixture.swift' in before
+    body, _ = after.split(b'"#,')
+    return body
+
+
+def program(arm, sdk):
+    rev, tree = PINS[arm]
+    if git("rev-parse", rev + "^{tree}") != tree:
+        raise ValueError("Wrong source tree")
+    folder = TEMP / (arm + "-delegate")
+    folder.mkdir()
+    files = [folder / (name + ".swift") for name in ("BarMenu", "LinkPreview", "Control", "LinkMenu")]
+    for file in files:
+        file.write_bytes(source(rev, "apple/swift/" + file.name))
+    files.append(folder / "LinkFixture.swift")
+    test = source(PINS["trial"][0], "apple/tool/tests/native_bar_identifiers.rs")
+    files[-1].write_bytes(extract(test))
+    binary = OUT / arm
+    args = ["xcrun", "swiftc", "-parse-as-library", "-whole-module-optimization", "-swift-version", "5",
+            "-sdk", sdk, "-target", "arm64-apple-ios17.0-simulator",
+            "-framework", "UIKit", "-framework", "Foundation", *map(str, files), "-o", str(binary)]
+    write(OUT / (arm + ".json"), dict(argv=args, inputs={
+        file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in files
+    }))
+    run(*args)
+    return binary
+
+
+def main():
+    OUT.mkdir(parents=True)
+    sdk = sp.check_output(["xcrun", "--sdk", "iphonesimulator", "--show-sdk-path"], text=True).strip()
+    probes = {arm: program(arm, sdk) for arm in PINS}
+    failed = []
+    with iphone("delegate", "27.1") as device:
+        for arm, binary in probes.items():
+            argv = [*CTL, "spawn", device, str(binary), "clean"]
+            p = sp.run(argv, capture_output=True, text=True, timeout=120)
+            write(OUT / (arm + "-run.json"), dict(argv=argv, code=p.returncode, stdout=p.stdout, stderr=p.stderr))
+            markers = {"Link menu passed", "FAIL: the page covered the lifting row"}
+            lines = [line for line in (p.stderr + "\n" + p.stdout).splitlines() if line in markers]
+            want = (2, ["FAIL: the page covered the lifting row"]) if arm == "base" else (0, ["Link menu passed"])
+            if (p.returncode, lines) != want:
+                failed.append(arm)
+    if failed:
+        raise RuntimeError(f"Native delegate check: {failed}")
+
+
+if __name__ == "__main__":
+    main()

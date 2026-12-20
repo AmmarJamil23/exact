@@ -649,6 +649,7 @@ fn access(table: &Value, rust: &mut String) -> String {
     swift
 }
 
+mod codegen_entry;
 mod codegen_exgl;
 mod codegen_kotlin;
 mod codegen_layout;
@@ -698,6 +699,7 @@ fn main() {
     }
     let prefix = if images { "../" } else { "" };
     for path in [
+        "codegen_entry.rs",
         "codegen_exgl.rs",
         "codegen_kotlin.rs",
         "codegen_layout.rs",
@@ -1353,36 +1355,7 @@ fn generate_catalogue(table: &Value, suffix: &str, colours: bool) {
             w!(rust, "impl BorderPattern {{ pub const ACCENT_SHIFT: u32 = {bit}; }}\n");
             w!(swift, "extension ExactSceneBorderPattern {{\n    var accentMask: UInt32 {{ styles >> {bit} }}\n    var patterns: UInt32 {{ styles & ((1 << {bit}) - 1) }}\n}}\n");
         }
-        if let Some(flags) = r["order_flags"].as_object() {
-            let name = s(r);
-            let bit = flags["backGuarded"].as_u64().expect("Entry order flag");
-            w!(
-                rust,
-                "impl {name} {{
-    const BACK_GUARDED: u32 = 1 << {bit};
-    pub fn back_guarded(&self) -> bool {{ self.order & Self::BACK_GUARDED != 0 }}
-    pub fn stack_order(&self) -> u32 {{ self.order & !Self::BACK_GUARDED }}
-    pub fn with_back_guarded(mut self, guarded: bool) -> Self {{
-        self.order = self.stack_order() | (u32::from(guarded) << {bit});
-        self
-    }}
-}}
-"
-            );
-            w!(
-                swift,
-                "extension ExactScene{name} {{
-    var backGuarded: Bool {{ order & (1 << {bit}) != 0 }}
-    var stackOrder: UInt32 {{ order & ~(1 << {bit}) }}
-}}
-"
-            );
-            w!(
-                c,
-                "#define EXACT_SCENE_ENTRY_BACK_GUARDED ((uint32_t)1 << {bit})
-"
-            );
-        }
+        codegen_entry::order(r, &mut rust, &mut swift, &mut c);
     }
     let access = access(table, &mut rust);
     revision(table, native, &mut rust, &mut swift);

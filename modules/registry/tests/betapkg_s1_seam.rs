@@ -223,6 +223,27 @@ fn run_driver(driver: &Path, lines: &[String], name: &str) -> Output {
 }
 
 #[test]
+#[ignore = "needs xcrun"]
+fn authentication_distinguishes_rejected_callbacks() {
+    let out = scratch().join("authorization-response");
+    std::fs::create_dir_all(&out).unwrap();
+    let runtime = runtime_module(&out);
+    let sdk = modules_root().join("apple-runtime");
+    let probe = out.join("probe");
+    run(Command::new("xcrun")
+        .args(["swiftc", "-swift-version", "6", "-target", MAC_TARGET, "-I"])
+        .arg(&out)
+        .arg(runtime)
+        .arg(sdk.join("ExactAppModules.swift"))
+        .arg(sdk.join("ExactSDK.swift"))
+        .arg(sdk.join("ExactAuthentication.swift"))
+        .arg(modules_root().join("registry/tests/betapkg_s1_authorization.swift"))
+        .arg("-o")
+        .arg(&probe));
+    run(&mut Command::new(probe));
+}
+
+#[test]
 #[ignore = "needs xcrun and builds a static library with cargo"]
 fn swift_clipboard_seam_answers_every_shared_vector() {
     let driver = CLIPBOARD.build(&[rust_static_library()]);

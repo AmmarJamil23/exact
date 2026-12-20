@@ -41,18 +41,17 @@ private final class SceneRecipientCell: NSTokenFieldCell, MacInsetCell {
     withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?,
     event: NSEvent?
   ) {
-    let target = contentRect(rect)
     super.edit(
-      withFrame: target, in: controlView, editor: textObj, delegate: delegate, event: event)
+      withFrame: contentRect(rect), in: controlView, editor: textObj, delegate: delegate,
+      event: event)
   }
 
   override func select(
     withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?,
     start selStart: Int, length selLength: Int
   ) {
-    let target = contentRect(rect)
     super.select(
-      withFrame: target, in: controlView, editor: textObj, delegate: delegate,
+      withFrame: contentRect(rect), in: controlView, editor: textObj, delegate: delegate,
       start: selStart, length: selLength)
   }
 }
@@ -268,7 +267,8 @@ final class SceneRecipientField: NSTokenField, NSTokenFieldDelegate, MacDraftEdi
     let used = Set(
       entries.enumerated().compactMap { $0.offset == index ? nil : $0.element.lowercased() })
     let matches = history.addresses.filter {
-      $0.lowercased().hasPrefix(prefix) && !used.contains($0.lowercased())
+      let lower = $0.lowercased()
+      return lower.hasPrefix(prefix) && !used.contains(lower)
     }
     selected?.pointee = -1
     return matches.isEmpty ? nil : matches

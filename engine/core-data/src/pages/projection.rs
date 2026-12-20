@@ -182,7 +182,9 @@ impl Cache {
 
     pub(super) fn commit_reads(&mut self, reads: BTreeMap<usize, Value>) {
         for (derive, value) in reads {
-            let _ = self.views[&derive].value.set(value);
+            let view = self.views.get_mut(&derive).expect("projected view");
+            *view.previous.get_mut() = None;
+            let _ = view.value.set(value);
         }
     }
 

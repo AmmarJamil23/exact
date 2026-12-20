@@ -105,9 +105,7 @@ struct State {
     /// Opt-in multi-region anchor map (`parent SlotId -> SubArenaId`) for inline `<widget>`
     /// and `<remote>` regions (`LLP 1210.000` D2.1). Empty when unused (`P9`).
     anchored_sub_arenas: BTreeMap<SlotId, u32>,
-    routes: Option<exact_core_eval::routes::Routes>,
-    /// The route link, for its checks of a written router value; present with `routes`.
-    router: Option<crate::RouteLinks>,
+    routes: Option<(MountedRoutes, crate::RouteLinks)>,
     /// The evaluator the product linked; boot refuses a stateful plan without one.
     run: Option<crate::RunLink>,
     theme: Option<crate::ThemeLink>,
@@ -152,7 +150,14 @@ struct State {
     #[cfg(not(exact_core_no_std))]
     last_write_pcs: core::cell::RefCell<Vec<(SlotsId, u64)>>,
 }
+/// The route link installs the table and its destructor together.
+type MountedRoutes = Box<dyn core::borrow::Borrow<exact_core_eval::routes::Routes>>;
+
 impl State {
+    fn routing(&self) -> Option<(&exact_core_eval::routes::Routes, crate::RouteLinks)> {
+        let (routes, link) = self.routes.as_ref()?;
+        Some((routes.as_ref().borrow(), *link))
+    }
     fn columns<const SELECT: u32>(&self) -> Option<&'static crate::ColumnLink> {
         if SELECT & crate::CARRIED != 0 {
             self.columns
@@ -260,7 +265,7 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
     /// Read the admitted router through Contract's settled router slot.
     pub fn route(&self) -> Option<(&exact_core_eval::routes::Routes, &Value)> {
         Some((
-            self.state.as_ref()?.routes.as_ref()?,
+            self.state.as_ref()?.routing()?.0,
             self.slot(self.plan.router?)?,
         ))
     }
@@ -1246,7 +1251,7 @@ impl<const DATA: bool> Scope for Image<'_, DATA> {
         Some(self.state.now_ms)
     }
     fn routes(&self) -> Option<&exact_core_eval::routes::Routes> {
-        self.state.routes.as_ref()
+        Some(self.state.routing()?.0)
     }
     fn slot(&mut self, id: SlotsId, pc: usize) -> Result<Value, Trap> {
         let graph = &self.state.graph;

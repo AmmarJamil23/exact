@@ -3,6 +3,9 @@
 #[allow(dead_code)]
 mod common;
 
+#[path = "../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
 mod host_session {
     use super::common::{self, Fixture, Signed, NOW, SCHEMA};
     use exact_delivery::host::{HostSession, METADATA_JSON_LIMIT};
@@ -404,14 +407,6 @@ mod host_session {
                 Ok(_) => panic!("the chain must be refused"),
             }
         };
-        // Root 4 is genuine, behind an earlier step the embedded root did not sign.
-        assert!(matches!(
-            refuse(3, vec![forged, roots[1].clone(), roots[2].clone()], NOW),
-            TrustError::InsufficientSignatures {
-                role: "root-prev",
-                ..
-            }
-        ));
         assert!(matches!(
             refuse(3, [history, &[seized]].concat(), NOW),
             TrustError::InsufficientSignatures {
@@ -447,8 +442,11 @@ mod host_session {
             TrustError::TimestampRollback { seq: 1, floor: 2 }
         ));
 
+        // Root 4 is genuine, behind a root 2 the embedded root did not sign: entries before the
+        // held root are skipped unverified.
+        let behind = [forged, roots[1].clone(), roots[2].clone()];
         let (id, _) = session
-            .stage_metadata_json(&document(3, &roots[..3]), NOW)
+            .stage_metadata_json(&document(3, &behind), NOW)
             .expect("a successor the held root signed must install");
         assert_eq!(id.sequence, 3);
         assert!(fixture.trust() != held, "the store must save root 4");
@@ -660,6 +658,20 @@ mod host_session {
             !slot.mark(1_500),
             "a clean exit must disarm every clone of the slot"
         );
+    }
+
+    #[test]
+    fn opening_a_staged_asset_allocates_the_payload_once() {
+        let fixture = Fixture::new();
+        let mut session = launch(&fixture);
+        let payload = vec![7; 512 * 1024];
+        let id = stage(&mut session, &fixture, 1, &payload);
+        session.activate(id, || Some(NOW)).unwrap();
+        drop(session);
+        let session = launch(&fixture);
+        let (bytes, _, allocated, _) = super::allocations::measure(|| asset(&session));
+        assert_eq!(bytes, payload);
+        assert!(allocated < 2 * payload.len(), "allocated {allocated} bytes");
     }
 
     #[test]

@@ -69,9 +69,12 @@ impl<V, B, D> Bindings<V, B, D> {
         changes: &'a BTreeMap<usize, V>,
         reads: &mut BTreeSet<usize>,
     ) -> Option<&'a V> {
-        let slot = self.slots.get(id)?;
+        // A boot stages a host-supplied slot before its row exists.
+        let value = changes
+            .get(&id)
+            .or_else(|| self.slots.get(id).map(|slot| &slot.value))?;
         reads.insert(id);
-        Some(changes.get(&id).unwrap_or(&slot.value))
+        Some(value)
     }
     pub fn source(&mut self, core: &mut CoreSession, value: V) -> Result<u32, CoreFault> {
         let id = u32::try_from(self.slots.len()).map_err(|_| CoreFault::OutOfBounds)?;

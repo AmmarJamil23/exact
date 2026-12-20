@@ -113,3 +113,14 @@ fn lowest_page_allocation_prevents_high_slab_pinning() {
     assert_eq!(keep_low.read(|v| v[0]), 0);
     assert_eq!(persistent.read(|v| v[0]), 999);
 }
+
+#[test]
+fn an_idle_pool_keeps_at_most_one_small_page() {
+    let pool = Pool::default();
+    drop(pool.put(0u32).unwrap());
+    assert!(!pool.give_back());
+    let handles: Vec<_> = (0..=WIDTH).map(|_| pool.put(0).unwrap()).collect();
+    drop(handles);
+    assert!(pool.give_back());
+    assert_eq!(pool.allocated_slots(), 0);
+}

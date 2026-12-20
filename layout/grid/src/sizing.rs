@@ -61,7 +61,6 @@ struct FindFr {
     remaining: i64,
     weights: i128,
     fraction: Option<Fraction>,
-    nonzero_flex: Vec<usize>,
     changed: bool,
 }
 
@@ -74,7 +73,6 @@ impl FindFr {
             remaining,
             weights: 0,
             fraction: None,
-            nonzero_flex: Vec::new(),
             changed: false,
         }
     }
@@ -87,9 +85,14 @@ impl FindFr {
         };
     }
 
-    fn step(&mut self, tracks: &mut [Track], definite: bool) -> Option<Fraction> {
+    fn step(
+        &mut self,
+        tracks: &mut [Track],
+        definite: bool,
+        nonzero_flex: &mut Vec<usize>,
+    ) -> Option<Fraction> {
         if let Some(fraction) = self.fraction {
-            if self.index == self.nonzero_flex.len() {
+            if self.index == nonzero_flex.len() {
                 if !self.changed {
                     return Some(fraction);
                 }
@@ -101,7 +104,7 @@ impl FindFr {
                 self.changed = false;
                 return None;
             }
-            let track_index = self.nonzero_flex[self.index];
+            let track_index = nonzero_flex[self.index];
             self.index += 1;
             let track = &mut tracks[track_index];
             let weight = track.weight();
@@ -121,7 +124,7 @@ impl FindFr {
                 return Some(Fraction::new(0, ONE_FR));
             }
             let fraction = Fraction::new(self.remaining, self.weights.max(ONE_FR));
-            if self.nonzero_flex.is_empty() {
+            if nonzero_flex.is_empty() {
                 return Some(fraction);
             }
             self.fraction = Some(fraction);
@@ -139,7 +142,7 @@ impl FindFr {
             track.fr_frozen = false;
             self.add_weight(weight, definite);
             if base > 0 {
-                self.nonzero_flex.push(index);
+                nonzero_flex.push(index);
             }
         } else {
             self.remaining -= base;
@@ -229,6 +232,7 @@ pub(crate) struct TrackFit {
     flexible: bool,
     flex_items: Vec<(Range<usize>, LayoutUnit)>,
     find_fr: Option<FindFr>,
+    nonzero_flex: Vec<usize>,
     fraction: Fraction,
     fr_remainder: FrRemainder,
     index: usize,
@@ -647,6 +651,7 @@ impl AxisSizing {
                     if target > LayoutUnit::ZERO
                         || (!flexible && !self.intrinsic_stage.grows_base())
                     {
+                        self.planned.clear_entries();
                         self.spread = Some(Spread::new(
                             range.clone(),
                             self.intrinsic_stage,
@@ -817,6 +822,7 @@ impl TrackFit {
             }
             self.index = 0;
             if let Some(basis) = self.basis {
+                self.nonzero_flex.clear();
                 self.find_fr = Some(FindFr::new(
                     0..tracks.len(),
                     i64::from(basis.raw()),
@@ -857,7 +863,7 @@ impl TrackFit {
 
     fn flex(&mut self, tracks: &mut [Track]) {
         let search = self.find_fr.as_mut().unwrap();
-        if let Some(fraction) = search.step(tracks, true) {
+        if let Some(fraction) = search.step(tracks, true, &mut self.nonzero_flex) {
             self.find_fr = None;
             self.fraction = fraction;
             self.phase = FitPhase::Expand;
@@ -866,12 +872,13 @@ impl TrackFit {
 
     fn intrinsic_flex(&mut self, tracks: &mut [Track]) {
         if let Some(search) = &mut self.find_fr {
-            if let Some(fraction) = search.step(tracks, false) {
+            if let Some(fraction) = search.step(tracks, false, &mut self.nonzero_flex) {
                 self.fraction.include(fraction);
                 self.find_fr = None;
             }
         } else if let Some((span, target)) = self.flex_items.pop() {
             let gaps = i64::from(self.gap.raw()) * span.len().saturating_sub(1) as i64;
+            self.nonzero_flex.clear();
             self.find_fr = Some(FindFr::new(span, i64::from(target.raw()), gaps));
         } else {
             self.phase = FitPhase::Expand;

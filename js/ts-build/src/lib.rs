@@ -15,7 +15,7 @@ pub use define::{define_args, PublicEnv};
 pub use exact_js_admit::check_app_grants;
 pub use local::bundle_local_esm;
 pub use snapshot::watch_hoisted_inputs;
-pub use web::bundle_app_sources;
+pub use web::{bundle_app_sources, AppBundleCache};
 
 use exact_js_admit::GrantedCapabilities;
 use serde::{Deserialize, Serialize};

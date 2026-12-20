@@ -90,7 +90,7 @@ fn run_cold_grid_many(cols: usize, rows: usize, iters: usize) -> (usize, usize, 
 
 #[test]
 fn simple_grid_small_and_large_parity() {
-    for (cols, rows) in [(2, 2), (4, 2), (4, 4), (4, 32)] {
+    for (cols, rows) in [(2, 2), (4, 2), (4, 4), (4, 6), (4, 32), (4, 33)] {
         let (t1, r1) = build_grid(cols, rows);
         let fast = run_grid(t1, r1, u32::MAX);
         // One step cannot pay for cold inline dispatch.
@@ -121,7 +121,7 @@ fn bench_simple_grid_cold_allocs() {
             4 => 6,
             8 => 9,
             16 => 10,
-            _ => 24,
+            _ => 23,
         };
         assert!(allocs <= iters * limit, "{label} used {allocs} allocations");
     }

@@ -159,6 +159,8 @@ pub mod terminal_menus;
 mod terminal_reload;
 #[cfg(not(exact_core_no_std))]
 pub use exact_core_plan::CarryReport;
+#[cfg(all(feature = "desktop-audio", not(exact_core_no_std)))]
+pub use terminal_companion::{AudioEvent, AudioTrack};
 #[cfg(not(exact_core_no_std))]
 pub use terminal_companion::{
     DesktopCommand, FieldPreferences, ParagraphFacts, SnapFacts, TerminalCompanion,
@@ -756,7 +758,9 @@ where
     /// Sample Unix milliseconds, UTC offset and place at open and on host refresh.
     #[cfg(any(exact_wall_clock, feature = "development"))]
     pub fn set_wall_clock(&mut self, sample: WallClock) {
-        if DATA && self.admitted.used().contains_key("resource.exactTime") {
+        if !self.plan.texts.is_empty()
+            || (DATA && self.admitted.used().contains_key("resource.exactTime"))
+        {
             self.timing.wall_clock = Some(sample);
         }
     }
@@ -822,7 +826,11 @@ where
             .session_inputs(self.view.scene.session(), &self.window);
         let launch_rooted =
             (ROUTES && self.window.rooted).then_some(exact_core_plan::LAUNCH_ROOTED);
-        let split_geom = self.window.split_geometry();
+        let split_geom = if ROUTES {
+            self.window.split_geometry()
+        } else {
+            Default::default()
+        };
         #[cfg(not(exact_core_no_std))]
         let boot_now = self
             .timing
@@ -864,11 +872,9 @@ where
         })?;
         // A launch the table spells is installed; one it refuses is refused before the
         // session is, so a host is never told a URL the table did not give.
-        let Some((canonical, entries)) = routing::projection::<DATA, ROUTES, SELECT>(
-            &self.plan,
-            &session,
-            self.window.split_geometry(),
-        ) else {
+        let Some((canonical, entries)) =
+            routing::projection::<DATA, ROUTES, SELECT>(&self.plan, &session, split_geom)
+        else {
             // The refused session's layout is the closing host's to release in steps.
             self.closed = after(self.closed.take(), session.take_layout_retirement());
             self.record(
@@ -1263,7 +1269,7 @@ where
             return Ok(None);
         }
         if ROUTES {
-            self.expire_inspector();
+            self.expire_placements();
         }
         #[cfg(exact_native)]
         let moved = self

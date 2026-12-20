@@ -162,7 +162,7 @@ fn content_end(source: &str, end: usize) -> usize {
 
 fn prefix(source: &str, line: &B) -> Prefix {
     let text = &source[line.start..content_end(source, line.end)];
-    let (quote, _, offset) = block::quote_prefix(text);
+    let (quote, offset) = block::scan_quotes(text, |_| {});
     let rest = &text[offset..];
     let base = line.start + offset;
     let mut p = Prefix {
@@ -286,24 +286,28 @@ fn inline(source: &str, sel: B, kind: u8, marker: &str) -> Draft {
     Draft { reps, selection }
 }
 
-fn destination(target: &str) -> String {
+fn encode_target(target: &str, escape_syntax: bool) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(target.len());
     for c in target.chars() {
-        match c {
-            '\\' | '(' | ')' | '<' | '>' => {
-                out.push('\\');
-                out.push(c);
+        if escape_syntax && matches!(c, '\\' | '(' | ')' | '<' | '>') {
+            out.push('\\');
+            out.push(c);
+        } else if matches!(c, '\\' | '(' | ')' | '<' | '>') || c.is_whitespace() || c.is_control() {
+            for &b in c.encode_utf8(&mut [0; 4]).as_bytes() {
+                out.push('%');
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0xf) as usize] as char);
             }
-            c if c.is_whitespace() || c.is_control() => {
-                let mut bytes = [0; 4];
-                for b in c.encode_utf8(&mut bytes).bytes() {
-                    out.push_str(&format!("%{b:02X}"));
-                }
-            }
-            c => out.push(c),
+        } else {
+            out.push(c);
         }
     }
     out
+}
+
+fn destination(target: &str) -> String {
+    encode_target(target, true)
 }
 
 fn link(source: &str, sel: B, target: &str) -> Draft {
@@ -314,23 +318,21 @@ fn link(source: &str, sel: B, target: &str) -> Draft {
         .iter()
         .find(|c| c.kind == LINK && c.outer.start <= sel.start && sel.end <= c.outer.end)
     {
+        let (open, close, selection) = if target.is_empty() {
+            ("", String::new(), None)
+        } else {
+            (
+                "[",
+                format!("]({target})"),
+                Some(c.outer.start + 1..c.outer.start + 1 + c.inner.len()),
+            )
+        };
         return Draft {
-            reps: if target.is_empty() {
-                vec![
-                    (c.outer.start..c.inner.start, String::new()),
-                    (c.inner.end..c.outer.end, String::new()),
-                ]
-            } else {
-                vec![
-                    (c.outer.start..c.inner.start, "[".into()),
-                    (c.inner.end..c.outer.end, format!("]({target})")),
-                ]
-            },
-            selection: if target.is_empty() {
-                None
-            } else {
-                Some(c.outer.start + 1..c.outer.start + 1 + c.inner.len())
-            },
+            reps: vec![
+                (c.outer.start..c.inner.start, open.into()),
+                (c.inner.end..c.outer.end, close),
+            ],
+            selection,
         };
     }
     let reps = vec![
@@ -354,13 +356,10 @@ fn link(source: &str, sel: B, target: &str) -> Draft {
 fn blocks(source: &str, sel: B, command: &Command) -> Draft {
     let lines = Lines { source }.touched(&sel);
     let single = lines.len() == 1;
-    let prefixes: Vec<(B, Prefix)> = lines
+    let prefixes: Vec<Prefix> = lines
         .into_iter()
-        .map(|l| {
-            let p = prefix(source, &l);
-            (l, p)
-        })
-        .filter(|(l, _)| single || !source[l.clone()].trim().is_empty())
+        .filter(|l| single || !source[l.clone()].trim().is_empty())
+        .map(|l| prefix(source, &l))
         .collect();
     let same = |p: &Prefix| match (command, &p.kind) {
         (Command::Heading(n), Some(BlockKind::Heading(level))) => n == level,
@@ -369,15 +368,16 @@ fn blocks(source: &str, sel: B, command: &Command) -> Draft {
         | (Command::Task, Some(BlockKind::Task(_))) => true,
         _ => false,
     };
-    let remove = prefixes.iter().all(|(_, p)| same(p));
+    let remove = prefixes.iter().all(same);
     let reps = prefixes
         .iter()
         .enumerate()
-        .map(|(n, (_, p))| {
+        .map(|(n, p)| {
             let marker = match command {
                 _ if remove => String::new(),
                 Command::Heading(level) => {
-                    format!("{} ", "#".repeat((*level).clamp(1, 6) as usize))
+                    const H: [&str; 6] = ["# ", "## ", "### ", "#### ", "##### ", "###### "];
+                    H[(*level).clamp(1, 6) as usize - 1].to_string()
                 }
                 Command::Ordered => format!("{}. ", n + 1),
                 Command::Task => "- [ ] ".to_string(),
@@ -399,18 +399,21 @@ fn quote(source: &str, sel: B) -> Draft {
         .into_iter()
         .filter(|l| single || !source[l.clone()].trim().is_empty())
         .collect();
-    let quoted = lines.iter().all(|l| prefix(source, l).quoted);
+    let quoted = lines
+        .iter()
+        .all(|l| block::scan_quotes(&source[l.start..content_end(source, l.end)], |_| {}).0 > 0);
     let reps = lines
         .iter()
         .map(|l| {
             if !quoted {
                 return (l.start..l.start, "> ".to_string());
             }
-            let (_, markers, _) = block::quote_prefix(&source[l.clone()]);
-            (
-                l.start + markers[0].start..l.start + markers[0].end,
-                String::new(),
-            )
+            let mut first = None;
+            block::scan_quotes(&source[l.clone()], |m| {
+                first.get_or_insert(m);
+            });
+            let m = first.expect("quoted line has a marker");
+            (l.start + m.start..l.start + m.end, String::new())
         })
         .collect();
     Draft {
@@ -426,25 +429,20 @@ fn code_block(source: &str, sel: B) -> Draft {
     });
     let mut reps: Vec<(B, String)> = fenced
         .map(|b| {
-            // A fence goes with its line ending; the last line's goes with the one before.
-            let after = &source[b.range.end..];
-            if let Some(eol) = after
-                .starts_with("\r\n")
-                .then_some(2)
-                .or_else(|| after.starts_with('\n').then_some(1))
-            {
-                (b.range.start..b.range.end + eol, String::new())
-            } else {
-                let before = &source[..b.range.start];
-                let lead = if before.ends_with("\r\n") {
+            let eol = |s: &str, end: bool| {
+                if (end && s.ends_with("\r\n")) || (!end && s.starts_with("\r\n")) {
                     2
-                } else if before.ends_with('\n') {
-                    1
                 } else {
-                    0
-                };
-                (b.range.start - lead..b.range.end, String::new())
-            }
+                    usize::from((end && s.ends_with('\n')) || (!end && s.starts_with('\n')))
+                }
+            };
+            let after = eol(&source[b.range.end..], false);
+            let range = if after > 0 {
+                b.range.start..b.range.end + after
+            } else {
+                b.range.start - eol(&source[..b.range.start], true)..b.range.end
+            };
+            (range, String::new())
         })
         .collect();
     // Two fences with nothing between share a newline: one removal.
@@ -476,7 +474,7 @@ fn indent(source: &str, sel: B, out: bool) -> Draft {
         .into_iter()
         .filter_map(|l| {
             // A quoted line's indent is counted after its `>` markers.
-            let (_, _, quote) = block::quote_prefix(&source[l.clone()]);
+            let (_, quote) = block::scan_quotes(&source[l.clone()], |_| {});
             let at = l.start + quote;
             if !out {
                 return Some((at..at, "  ".to_string()));
@@ -519,36 +517,24 @@ fn toggle_task(source: &str, sel: B) -> Draft {
     }
 }
 
+fn newline_gap(s: &str, at_end: bool) -> &'static str {
+    if s.is_empty() || (at_end && s.ends_with("\n\n")) || (!at_end && s.starts_with("\n\n")) {
+        ""
+    } else if (at_end && s.ends_with('\n')) || (!at_end && s.starts_with('\n')) {
+        "\n"
+    } else {
+        "\n\n"
+    }
+}
+
 fn figure(source: &str, sel: B, src: &str) -> Draft {
-    // The figure is a paragraph of its own: blank lines on both sides.
-    let before = &source[..sel.start];
-    let after = &source[sel.end..];
-    let lead = if before.is_empty() || before.ends_with("\n\n") {
-        ""
-    } else if before.ends_with('\n') {
-        "\n"
-    } else {
-        "\n\n"
-    };
-    let trail = if after.is_empty() || after.starts_with("\n\n") {
-        ""
-    } else if after.starts_with('\n') {
-        "\n"
-    } else {
-        "\n\n"
-    };
+    let (lead, trail) = (
+        newline_gap(&source[..sel.start], true),
+        newline_gap(&source[sel.end..], false),
+    );
     // Figures are also consumed by the block reader, whose URL is borrowed
     // directly from source. URL-encode syntax rather than Markdown-escaping it.
-    let mut target = String::with_capacity(src.len());
-    for c in src.chars() {
-        if matches!(c, '\\' | '(' | ')' | '<' | '>') || c.is_whitespace() || c.is_control() {
-            for b in c.encode_utf8(&mut [0; 4]).bytes() {
-                target.push_str(&format!("%{b:02X}"));
-            }
-        } else {
-            target.push(c);
-        }
-    }
+    let target = encode_target(src, false);
     let caret = sel.start + lead.len() + 2;
     Draft {
         reps: vec![(sel, format!("{lead}![]({target}){trail}"))],
@@ -557,31 +543,35 @@ fn figure(source: &str, sel: B, src: &str) -> Draft {
 }
 
 fn footnote(source: &str, sel: B) -> Draft {
-    let mut used = std::collections::HashSet::new();
-    let mut rest = source;
-    while let Some(at) = rest.find("[^") {
-        rest = &rest[at + 2..];
-        let digits = rest.bytes().take_while(|c| c.is_ascii_digit()).count();
-        if digits > 0 && rest[digits..].starts_with(']') {
-            if let Ok(n) = rest[..digits].parse::<u64>() {
-                used.insert(n);
+    fn scan(mut rest: &str, mut f: impl FnMut(u64)) {
+        while let Some(at) = rest.find("[^") {
+            rest = &rest[at + 2..];
+            let digits = rest.bytes().take_while(|c| c.is_ascii_digit()).count();
+            if digits > 0 && rest[digits..].starts_with(']') {
+                if let Ok(n) = rest[..digits].parse::<u64>() {
+                    f(n);
+                }
             }
         }
     }
-    let next = match used.iter().copied().max() {
-        Some(max) if max < u64::MAX => max + 1,
-        Some(_) => (1..=u64::MAX).find(|n| !used.contains(n)).unwrap_or(1),
+    let mut max: Option<u64> = None;
+    scan(source, |n| max = Some(max.map_or(n, |m| m.max(n))));
+    let next = match max {
+        Some(m) if m < u64::MAX => m + 1,
+        Some(_) => {
+            let mut used = std::collections::HashSet::new();
+            scan(source, |n| {
+                used.insert(n);
+            });
+            (1..=u64::MAX).find(|n| !used.contains(n)).unwrap_or(1)
+        }
         None => 1,
     };
-    // At the end of the source the definition follows the reference, not the old ending.
+    // At the end the definition follows the new reference.
     let gap = if sel.end == source.len() {
         "\n\n"
-    } else if source.ends_with("\n\n") {
-        ""
-    } else if source.ends_with('\n') {
-        "\n"
     } else {
-        "\n\n"
+        newline_gap(source, true)
     };
     let reps = vec![
         (sel.end..sel.end, format!("[^{next}]")),
@@ -620,9 +610,8 @@ fn split_inline(source: &str, sel: &B, text: String, active: &[&Construct]) -> D
         (c.kind == LINK && &source[c.outer.start..c.inner.start] == "<")
             .then(|| format!("]({})", destination(c.href.as_deref().unwrap_or_default())))
     };
-    let mut reps = Vec::new();
-    // Trimming an outer format must not move its delimiter inside a nested one.
-    let mut left_at = 0;
+    // Trimming an outer format must keep its delimiter outside nested ones.
+    let (mut reps, mut left_at) = (Vec::new(), 0);
     for c in active.iter().rev() {
         if c.inner.start < sel.start && sel.start < c.inner.end {
             let left = &source[c.inner.start..sel.start];
@@ -633,12 +622,12 @@ fn split_inline(source: &str, sel: &B, text: String, active: &[&Construct]) -> D
                 ));
                 continue;
             }
-            let at = if c.kind == CODE {
-                sel.start
+            let trim = if c.kind == CODE {
+                0
             } else {
-                sel.start - (left.len() - left.trim_end().len())
-            }
-            .max(left_at);
+                left.len() - left.trim_end().len()
+            };
+            let at = (sel.start - trim).max(left_at);
             left_at = at;
             let close = if c.kind == CODE {
                 let (open, close) = code_half(source, c, left);
@@ -653,8 +642,7 @@ fn split_inline(source: &str, sel: &B, text: String, active: &[&Construct]) -> D
         }
     }
     reps.push((sel.clone(), text));
-    let mut openers = Vec::new();
-    let mut right_at = source.len();
+    let (mut openers, mut right_at) = (Vec::new(), source.len());
     for c in active.iter().rev() {
         if c.inner.start < sel.end && sel.end < c.inner.end {
             let right = &source[sel.end..c.inner.end];
@@ -666,12 +654,12 @@ fn split_inline(source: &str, sel: &B, text: String, active: &[&Construct]) -> D
                 ));
                 continue;
             }
-            let at = if c.kind == CODE {
-                sel.end
+            let trim = if c.kind == CODE {
+                0
             } else {
-                sel.end + (right.len() - right.trim_start().len())
-            }
-            .min(right_at);
+                right.len() - right.trim_start().len()
+            };
+            let at = (sel.end + trim).min(right_at);
             right_at = at;
             let open = if c.kind == CODE {
                 let (open, close) = code_half(source, c, right);
@@ -688,12 +676,12 @@ fn split_inline(source: &str, sel: &B, text: String, active: &[&Construct]) -> D
     reps.extend(openers.into_iter().rev());
     reps.sort_by_key(|(r, _)| (r.start, r.end));
     // A rewritten right-hand label starts at the caret but stays after it.
-    let caret = (sel.end as isize
-        + reps
-            .iter()
-            .filter(|(r, _)| r.end <= sel.end)
-            .map(|(r, t)| t.len() as isize - r.len() as isize)
-            .sum::<isize>()) as usize;
+    let delta: isize = reps
+        .iter()
+        .filter(|(r, _)| r.end <= sel.end)
+        .map(|(r, t)| t.len() as isize - r.len() as isize)
+        .sum();
+    let caret = (sel.end as isize + delta) as usize;
     Draft {
         reps,
         selection: Some(caret..caret),
@@ -703,34 +691,28 @@ fn split_inline(source: &str, sel: &B, text: String, active: &[&Construct]) -> D
 fn newline(source: &str, mut sel: B, paragraph: bool) -> Draft {
     let lines = Lines { source };
     let line = lines.start(sel.start)..lines.end(sel.start);
-    // Inside a fence a line is literal: Return keeps its indent and nothing else.
     let analysis = analyze_selection(source, &sel);
+    // Return in a fence keeps the indent alone.
     let coded = analysis.blocks.iter().any(|b| {
         matches!(b.kind, BlockKind::Code | BlockKind::Fence)
-            && b.group.start <= sel.start
-            && sel.start <= b.group.end
             && b.range.start <= sel.start
             && sel.start <= b.range.end
     });
     let p = prefix(source, &line);
-    // A selection from inside the block prefix still splits what it ends in.
     let block = p.kind.is_some() || p.quoted;
-    let prose = |at| {
-        match analysis
-            .blocks
-            .iter()
-            .find(|b| b.range.start <= at && at <= b.range.end)
-        {
-            Some(b) => b.kind == BlockKind::Body && b.depth == 0 && b.quote == 0,
-            // A trailing empty line may still be inside an open fence.
-            None => {
-                at != source.len()
-                    || analysis.blocks.last().is_none_or(|b| match b.kind {
-                        BlockKind::Code => false,
-                        BlockKind::Fence => b.range.start != b.group.start,
-                        _ => true,
-                    })
-            }
+    let prose = |at| match analysis
+        .blocks
+        .iter()
+        .find(|b| b.range.start <= at && at <= b.range.end)
+    {
+        Some(b) => b.kind == BlockKind::Body && b.depth == 0 && b.quote == 0,
+        None => {
+            at != source.len()
+                || analysis.blocks.last().is_none_or(|b| match b.kind {
+                    BlockKind::Code => false,
+                    BlockKind::Fence => b.range.start != b.group.start,
+                    _ => true,
+                })
         }
     };
     let spaced = paragraph && !coded && !block && prose(sel.start) && prose(sel.end);
@@ -805,14 +787,11 @@ fn newline(source: &str, mut sel: B, paragraph: bool) -> Draft {
     };
     let mut draft = plain(format!("\n{lead}{marker}"));
     if p.kind == Some(BlockKind::Ordered) {
-        // The items below at this level count on from the new one.
         let (mut at, mut number) = (lines.end(sel.end), p.number + 2);
-        // Whether the line at `at` continues an item that starts above it.
         let continued = |at: usize| {
-            let blocks = &analysis.blocks;
-            let above = blocks.partition_point(|b| b.range.start < at);
+            let above = analysis.blocks.partition_point(|b| b.range.start < at);
             above > 0 && {
-                let b = &blocks[above - 1];
+                let b = &analysis.blocks[above - 1];
                 at <= b.range.end
                     && matches!(
                         b.kind,
@@ -851,22 +830,48 @@ fn newline(source: &str, mut sel: B, paragraph: bool) -> Draft {
     draft
 }
 
+/// Walk to a byte in the edited text. Unchanged spans use the original
+/// offsets, so only the inserted text needs a new UTF-16 count.
+fn to16_after(offsets: &Offsets, reps: &[(B, String)], mut remaining: usize) -> u32 {
+    let mut old = 0;
+    let mut units = 0;
+    for (range, text) in reps {
+        let gap = range.start - old;
+        if remaining <= gap {
+            break;
+        }
+        units += offsets.to16(range.start) - offsets.to16(old);
+        remaining -= gap;
+        let inserted = &text[..text.floor_char_boundary(remaining)];
+        units += if inserted.is_ascii() {
+            inserted.len()
+        } else {
+            inserted.encode_utf16().count()
+        } as u32;
+        if remaining <= text.len() {
+            return units;
+        }
+        remaining -= text.len();
+        old = range.end;
+    }
+    units + (offsets.to16(old.saturating_add(remaining)) - offsets.to16(old))
+}
+
 /// Turns `command` at `selection` into replacements and the selection after.
 pub fn edit(source: &str, selection: Range, command: Command) -> Edit {
     let offsets = Offsets::new(source);
     let sel = offsets.range8(selection);
-    // A code span's delimiter is one backtick more than any run inside it.
-    let backticks = "`".repeat(
-        1 + source[sel.clone()]
-            .split(|c| c != '`')
-            .map(str::len)
-            .max()
-            .unwrap_or(0),
-    );
     let draft = match &command {
         Command::Bold => inline(source, sel.clone(), BOLD, "**"),
         Command::Italic => inline(source, sel.clone(), ITALIC, "*"),
-        Command::Code => inline(source, sel.clone(), CODE, &backticks),
+        Command::Code => {
+            let n = 1 + source[sel.clone()]
+                .split(|c| c != '`')
+                .map(str::len)
+                .max()
+                .unwrap_or(0);
+            inline(source, sel.clone(), CODE, &"`".repeat(n))
+        }
         Command::Strike => inline(source, sel.clone(), STRIKE, "~~"),
         Command::Link(target) => link(source, sel.clone(), target),
         Command::Heading(_) | Command::Bullet | Command::Ordered | Command::Task => {
@@ -890,17 +895,20 @@ pub fn edit(source: &str, selection: Range, command: Command) -> Edit {
         let start = shift(&reps, sel.start, true);
         start..shift(&reps, sel.end, true).max(start)
     });
-    let mut edit = Edit {
-        replacements: reps
-            .iter()
-            .map(|(r, t)| (offsets.range16(r), t.clone()))
-            .collect(),
-        selection: Range::default(),
-    };
-    if !source.is_ascii() || reps.iter().any(|(_, t)| !t.is_ascii()) {
-        edit.selection = Offsets::new(&edit.apply(source)).range16(&after);
+    let selection = if !source.is_ascii() || reps.iter().any(|(_, t)| !t.is_ascii()) {
+        Range::new(
+            to16_after(&offsets, &reps, after.start),
+            to16_after(&offsets, &reps, after.end),
+        )
     } else {
-        edit.selection = Range::new(after.start as u32, after.end as u32);
+        Range::new(after.start as u32, after.end as u32)
+    };
+    let replacements = reps
+        .into_iter()
+        .map(|(r, t)| (offsets.range16(&r), t))
+        .collect();
+    Edit {
+        replacements,
+        selection,
     }
-    edit
 }

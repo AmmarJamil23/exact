@@ -743,6 +743,26 @@ final class SessionView: UIView {
     }
   }
 
+  // UIKit hides the source and draws the lift at depth zero in the target.
+  // Check a pixel there, with an opaque card painted above the scene root.
+  @MainActor static func visible(_ target: UIPreviewTarget, from host: UIView, at p: CGPoint) -> Bool {
+    let probe = CALayer()
+    probe.bounds.size = CGSize(width: 8, height: 8)
+    probe.position = target.center
+    probe.backgroundColor = UIColor.green.cgColor
+    target.container.layer.addSublayer(probe)
+    defer { probe.removeFromSuperlayer() }
+    var rgba = [UInt8](repeating: 0, count: 4)
+    rgba.withUnsafeMutableBytes { bytes in
+      let pixel = CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+        bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)!
+      pixel.translateBy(x: -p.x, y: -p.y)
+      host.layer.render(in: pixel)
+    }
+    return rgba == [0, 255, 0, 255]
+  }
+
   @MainActor static func checkRowPreview(_ window: UIWindow) {
     let host = SessionView(frame: window.bounds)
     let scene = Snapshot()
@@ -753,6 +773,7 @@ final class SessionView: UIView {
     let row = UIView(frame: CGRect(x: 0, y: 60, width: 300, height: 60))
     let control = UIButton(frame: CGRect(x: 44, y: 0, width: 256, height: 60))
     host.addSubview(card)
+    card.backgroundColor = .red
     card.addSubview(row)
     row.addSubview(UIButton(frame: CGRect(x: 0, y: 0, width: 44, height: 60)))
     row.addSubview(control)
@@ -775,23 +796,30 @@ final class SessionView: UIView {
     row.updateTraitsIfNeeded()
     let lift = highlight()
     check(lift?.view === row, "the link lifted without its neighbouring button")
-    check(lift?.target.container === host && lift?.target.center == CGPoint(x: 170, y: 170),
+    let target = lift!.target
+    let point = CGPoint(x: 170, y: 170)
+    check(target.container.isDescendant(of: host) && target.container.convert(target.center, to: host) == point,
           "the row did not lift in its controller")
+    for rank: CGFloat in [1, 2 * CGFloat(Int32.max - 2)] {
+      card.layer.zPosition = rank
+      check(visible(target, from: host, at: point), "the page covered the lifting row")
+    }
+    check(host.hitTest(point, with: nil) === control, "the preview target swallowed a tap on the link")
     check(lift?.parameters.backgroundColor == UIColor(red: 0, green: 0, blue: 1, alpha: 1),
           "the lift lost the row's dark fill")
     row.overrideUserInterfaceStyle = .light
     row.updateTraitsIfNeeded()
     card.frame.origin.y += 20
     let drop = dismiss()
-    check(drop?.view === row && drop?.target.container === host &&
-          drop?.target.center == CGPoint(x: 170, y: 190), "dismissal missed the moved row")
+    check(drop?.view === row && drop?.target.container === target.container &&
+          target.container.convert(drop!.target.center, to: host) == CGPoint(x: 170, y: 190), "dismissal missed the moved row")
     check(drop?.parameters.backgroundColor == UIColor(red: 1, green: 0, blue: 0, alpha: 1),
           "dismissal lost the row's light fill")
     // Like a single card, the whole row must keep its controller-relative axes.
     card.transform = CGAffineTransform(scaleX: 0.75, y: 0.75)
     let scaled = dismiss()
     check(scaled?.target.transform == card.transform &&
-          scaled?.target.center == card.convert(row.center, to: host), "the row lost its scale")
+          scaled?.target.center == card.convert(row.center, to: target.container), "the row lost its scale")
     card.transform = .identity
     // Moving the preview outside the card removes its clip. Use the same
     // mask at each row position, including when the card has only one row.
@@ -823,7 +851,21 @@ final class SessionView: UIView {
     corners(60, 180, top: false, bottom: false)
     corners(120, 180, top: false, bottom: true)
     corners(0, 60, top: true, bottom: true)
+    // The entire scaled row now fits inside the rounded card.
+    row.transform = CGAffineTransform(scaleX: 0.75, y: 0.75)
+    for preview in [highlight(), dismiss()] {
+      let path = preview?.parameters.visiblePath
+      check(path?.contains(CGPoint(x: 298, y: 58)) == true,
+            "the card mask clipped a scaled row")
+    }
+    row.transform = .identity
     card.layer.mask = nil
+    control.isHidden = true
+    check(highlight() == nil && dismiss() == nil, "a hidden link lifted a visible row")
+    control.isHidden = false
+    scene.destination = "/city"
+    check(dismiss() == nil, "a recycled link returned to a different destination")
+    scene.destination = "/lake"
     scene.parents[11] = 14
     check(highlight()?.view === row, "a direct list row lost its preview")
     scene.parents[11] = -1
@@ -838,11 +880,12 @@ final class SessionView: UIView {
     check(highlight()?.view === control, "a viewless row lifted the shared card")
     scene.parents[10] = 12
     check(highlight()?.view === control, "a link that fills a row lifted the shared card")
+    _ = host.contextMenuInteraction(link, configurationForMenuAtLocation: .zero)
+    check(dismiss() == nil, "a new opening accepted the old dismissal")
   }
 
   @MainActor static func main() {
     let window = UIWindow(frame: UIScreen.main.bounds)
-    checkRowPreview(window)
     let host = SessionView(frame: window.bounds)
     let scene = Snapshot()
     host.snapshot = scene
@@ -871,7 +914,7 @@ final class SessionView: UIView {
       host.addSubview(control)
       bindLinkMenu(host, control, scene.node(id))
       let link = control.interactions.compactMap { $0 as? LinkMenu }.first!
-      return link.provider(host)!
+      return link.opening(host)!.provider
     }
     func open(_ id: UInt32) -> UIButton {
       var result: [UIMenuElement]?
@@ -889,6 +932,15 @@ final class SessionView: UIView {
       provider { result = $0 }
       check(result?.isEmpty == true && host.aims.isEmpty, reason)
     }
+    let replaced = prepare(8)
+    scene.destination = "/city"
+    refused(replaced, "a replaced destination posted context input")
+    scene.destination = "/lake"
+    let old = prepare(8)
+    let fresh = prepare(9)
+    refused(old, "an earlier opening posted context input")
+    scene.header.session += 1
+    refused(fresh, "a previous session posted context input")
     let strip = UIScrollView(frame: CGRect(x: 8, y: 50, width: 280, height: 140))
     strip.contentSize = CGSize(width: 600, height: 140)
     host.addSubview(strip)
@@ -906,23 +958,26 @@ final class SessionView: UIView {
     strip.contentOffset.x = 100
     strip.transform = CGAffineTransform(scaleX: 0.75, y: 0.75)
     let lift = highlight()
-    check(lift?.view === card && lift?.target.container === host,
+    check(lift?.view === card && lift?.target.container.isDescendant(of: host) == true &&
+          lift?.target.container.isDescendant(of: strip) == false,
           "the menu lift was clipped to the scrolling row")
-    check(lift?.target.center == strip.convert(card.center, to: host)
+    check(lift?.target.center == strip.convert(card.center, to: lift!.target.container)
           && lift?.target.transform == strip.transform, "the menu lift lost the live card position")
     check(lift?.parameters.backgroundColor == .clear && card.superview === strip && strip.clipsToBounds,
           "the menu lift changed the card background or row")
+    scene.destination = "/city"
+    check(highlight() == nil, "a recycled link supplied the new destination for an old highlight")
+    scene.destination = "/lake"
     card.isEnabled = false
     check(highlight() == nil, "a disabled link still supplied a preview")
-    let replaced = prepare(8)
-    scene.destination = "/city"
-    refused(replaced, "a replaced destination posted context input")
-    scene.destination = "/lake"
-    let old = prepare(8)
-    let fresh = prepare(9)
-    refused(old, "an earlier opening posted context input")
-    scene.header.session += 1
-    refused(fresh, "a previous session posted context input")
+    card.isEnabled = true
+    scene.header.revision += 1
+    check(highlight()?.view === card, "an unrelated update suppressed the preview")
+    let next = host.contextMenuInteraction(link, configurationForMenuAtLocation: .zero)!
+    check(highlight() == nil, "an earlier opening still supplied a highlight")
+    check(delegate.contextMenuInteraction?(link, configuration: next,
+      highlightPreviewForItemWithIdentifier: next.identifier)?.view === card,
+      "a repeated opening lost the preview")
     let pending = prepare(8)
     var sizes: [Int] = []
     pending { sizes.append($0.count) }
@@ -958,6 +1013,7 @@ final class SessionView: UIView {
     scene.checked = false
     second.sendActions(for: .primaryActionTriggered)
     check(host.presses == [5], "the live choice must dispatch once")
+    checkRowPreview(window)
     print("Link menu passed")
   }
 }
@@ -979,14 +1035,38 @@ final class SessionView: UIView {
         &[
             Mutation {
                 file: "LinkMenu.swift",
+                anchor: "CGFloat(Float(UInt32.max).nextUp)",
+                replacement: "($active ? 0 : CGFloat(Float(UInt32.max).nextUp))",
+                failure: "the page covered the lifting row",
+            },
+            Mutation {
+                file: "LinkMenu.swift",
+                anchor: "container.isUserInteractionEnabled = false",
+                replacement: "container.isUserInteractionEnabled = $active",
+                failure: "the preview target swallowed a tap on the link",
+            },
+            Mutation {
+                file: "LinkMenu.swift",
+                anchor: "var local = row.transform.inverted()",
+                replacement: "var local = $active ? CGAffineTransform.identity : row.transform.inverted()",
+                failure: "the card mask clipped a scaled row",
+            },
+            Mutation {
+                file: "LinkMenu.swift",
+                anchor: "!view.isHidden,",
+                replacement: "($active || !view.isHidden),",
+                failure: "a hidden link lifted a visible row",
+            },
+            Mutation {
+                file: "LinkMenu.swift",
                 anchor: "view = row",
                 replacement: "if !$active { view = row }",
                 failure: "the link lifted without its neighbouring button",
             },
             Mutation {
                 file: "LinkMenu.swift",
-                anchor: "linkPreviewTarget(view)",
-                replacement: "linkPreviewTarget($active ? link.view! : view)",
+                anchor: "linkPreviewTarget(view,",
+                replacement: "linkPreviewTarget($active ? link.view! : view,",
                 failure: "the row did not lift in its controller",
             },
             Mutation {
@@ -1039,8 +1119,14 @@ final class SessionView: UIView {
             },
             Mutation {
                 file: "LinkMenu.swift",
-                anchor: "link.source(self) != nil",
-                replacement: "($active || link.source(self) != nil)",
+                anchor: "preview.matches(link, scene)",
+                replacement: "($active || preview.matches(link, scene))",
+                failure: "a recycled link supplied the new destination for an old highlight",
+            },
+            Mutation {
+                file: "LinkMenu.swift",
+                anchor: "control.isEnabled,",
+                replacement: "($active || control.isEnabled),",
                 failure: "a disabled link still supplied a preview",
             },
             Mutation {

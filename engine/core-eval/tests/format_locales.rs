@@ -387,3 +387,21 @@ fn locale_formatting_refuses_unknown_styles_currencies_and_handles_empty_record(
         Some(Value::str("1234"))
     );
 }
+
+#[path = "../../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
+#[test]
+fn short_localized_numbers_need_no_heap_buffer() {
+    let plan = plan(&["de"]);
+    let args = [
+        Value::Number(12.5),
+        Value::str("decimal"),
+        Value::Number(1.0),
+        Value::str("de"),
+    ];
+    let (text, count, _, _) =
+        allocations::measure(|| formatting(Stdlib::FormatNumber, &args, &plan));
+    assert_eq!(text, Some(Value::str("12,5")));
+    assert_eq!(count, 0);
+}

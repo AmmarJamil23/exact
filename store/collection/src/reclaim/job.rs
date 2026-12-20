@@ -2,12 +2,12 @@
 
 use crate::{
     coverage::{number, SpanKeys},
-    storage::family_key,
+    storage::{family_bytes, span_range},
     store_refusal,
 };
 use exact_collection_api::ordered::Map;
 use exact_collection_api::{CollectionId, Descriptor, Refusal, Wire};
-use exact_store_api::{Bound, Range, StoreRead};
+use exact_store_api::StoreRead;
 
 pub(crate) type Jobs = Map<CollectionId, Map<u64, Job>>;
 
@@ -30,11 +30,7 @@ impl Job {
     }
 
     pub(crate) fn key(&self, collection: CollectionId, generation: u64) -> Vec<u8> {
-        [
-            family_key(collection, 4, false).as_slice(),
-            &generation.to_be_bytes(),
-        ]
-        .concat()
+        [&family_bytes(collection, 4)[..], &generation.to_be_bytes()].concat()
     }
 
     pub(crate) fn encode(&self) -> Result<Vec<u8>, Refusal> {
@@ -77,18 +73,12 @@ pub(crate) fn load(
     let mut open = Jobs::new();
     for collection in descriptor.collections {
         let id = collection.id;
-        let start = family_key(id, 4, false);
-        let end = family_key(id, 5, false);
+        let (start, end) = (family_bytes(id, 4), family_bytes(id, 5));
         let mut jobs = Map::new();
         let mut refusal = None;
         store
             .visit(
-                Range {
-                    lo: Bound::Included(&start),
-                    hi: Bound::Excluded(&end),
-                    limit: usize::MAX,
-                    reverse: false,
-                },
+                span_range(&start, &end, usize::MAX, false),
                 &mut |key, value| match number(&key[start.len()..])
                     .and_then(|generation| Ok((generation, Job::decode(value, generation)?)))
                 {
@@ -221,8 +211,7 @@ impl Wire for Cursor {
     }
 
     fn read(input: &mut &[u8]) -> Result<Self, exact_collection_api::Invalid> {
-        let point = Option::read(input)?;
-        let position = Option::read(input)?;
+        let (point, position) = (Option::read(input)?, Option::read(input)?);
         let search = match u8::read(input)? {
             0 => Search::Start,
             1 => Search::After(Vec::read(input)?),

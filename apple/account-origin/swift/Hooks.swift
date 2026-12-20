@@ -12,6 +12,9 @@ func createAppSession(
   _ b: UnsafePointer<UInt8>?, _ n: Int, _ id: UInt64, _ w: Float, _ h: Float, _ font: Float,
   _ openAtCreation: Bool = true
 ) -> UnsafeMutableRawPointer? { preconditionFailure("mount the account origin's view") }
+#if DEVELOPMENT
+  let exact_session_development_sites = exact_account_view_development_sites
+#endif
 let exact_session_open = exact_account_view_open
 let exact_session_resize = exact_account_view_resize
 let exact_session_run = exact_account_view_run

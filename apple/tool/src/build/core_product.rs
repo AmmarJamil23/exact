@@ -75,7 +75,6 @@ pub(super) struct Selected {
     select_control: bool,
     switch_control: bool,
     pub(super) grouped_rows: bool,
-    markdown_labels: bool,
     wall_clock: bool,
     pub(super) button_metrics: bool,
     root_settings: bool,
@@ -511,7 +510,6 @@ impl Selected {
     ) -> Result<()> {
         self.switch_control = exact_core_plan::needs_switch(plan);
         self.grouped_rows = exact_core_plan::presentation::has_grouped_rows(plan);
-        self.markdown_labels = crate::selection::markdown_labels(plan);
         if !self.text_root && !matches!(self.own, Some(Own::Core | Own::Tier2 | Own::DynamicCore)) {
             return Ok(());
         }
@@ -674,7 +672,6 @@ impl Selected {
             select_control: self.select_control,
             switch_control: self.switch_control,
             grouped_rows: self.grouped_rows,
-            mac_markdown: self.markdown_labels,
             wall_clock: self.wall_clock,
             button_metrics: self.button_metrics,
             root_settings: self.root_settings,
@@ -938,9 +935,6 @@ fn dynamic_recipe(
         flags.extend(["--cfg", "exact_select_control"]);
     }
     catalogue_flags(&mut flags, catalogue, catalogue.ends_with("-images"));
-    if flags.contains(&"exact_native") && !extra_cfgs.contains(&"exact_mac_markdown") {
-        flags.extend(["--cfg", "exact_mac_markdown"]);
-    }
     for &cfg in extra_cfgs {
         flags.extend(["--cfg", cfg]);
     }
@@ -1122,7 +1116,7 @@ fn host_cfgs(plan: &CoreArchivePlan, links_path: Option<&str>) -> Vec<&'static s
         (mac && dynamic, SELECTS),
         (mac && dynamic, DYNAMIC),
         (mac && plan.geometry_observers, "exact_geometry_observers"),
-        (plan.mac_markdown, "exact_mac_markdown"),
+        (mac && plan.mac_markdown, "exact_mac_markdown"),
         (plan.selection_events, "exact_selection_events"),
         (mac && plan.selection_events, "exact_mac_selection"),
         (mac && plan.mac_replacements, "exact_mac_replacements"),

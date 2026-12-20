@@ -1,6 +1,6 @@
 if(published&&changed&&/*tabs{*//*tab-focus{*/!tabChanged&&traversing!==true&&/*}else{*/traversing!==true&&(tabChanged||/*}tab-focus*//*}else{*/traversing!==true&&/*}tabs*/now.length>=old.length&&(prev[0]!==top[0]||prev[2].split('?')[0]!==url.split('?')[0])/*tabs{*//*tab-focus{*//*}else{*/)/*}tab-focus*//*}else{*//*}tabs*/)routeArrive(top);
 /*link-scroll{*/if(changed&&traversing==='link')routeScrollRestore(false);
-/*}else{*//*}link-scroll*//*stack-hash{*/routeJump(changed,(!published||!traversing&&now.length>=old.length)&&top[5]);/*}else{*//*}stack-hash*/
+/*}else{*//*}link-scroll*//*stack-hash{*/routeJump(changed,(!published||traversing!==true&&now.length>=old.length)&&top[5]);/*}else{*//*}stack-hash*/
 /*shell-travel{*/routeKeepControl(prev?.[0]!==top[0]||prev?.[5]!==top[5]);/*}else{*//*}shell-travel*/
 /*timed-commit{*/if(published&&(changed||traversing))routeRevision++;
 /*}else{*//*}timed-commit*//*split-blur{*/if(changed)turn.waits=null;

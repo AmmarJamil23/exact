@@ -476,7 +476,6 @@ pub fn shared_native_hints(plan: &exact_plan::Plan) -> bool {
         .filter(|route| route.tab)
         .nth(1)
         .is_some()
-        || markdown_labels(plan)
         || field_insets(plan)
         || textarea_selection(plan)
         || fields::search_field(plan)
@@ -945,22 +944,24 @@ pub fn requires_label_breaks(plan: &exact_plan::Plan) -> bool {
     })
 }
 
-pub(crate) fn markdown_labels(plan: &exact_plan::Plan) -> bool {
-    exact_core_plan::native_tables::node_has(plan, NodeType::Text, PropId::Markup)
-}
-
 /// Optional typography fields select a separate catalogue; unused styles change no core records.
 pub fn typography(plan: &exact_plan::Plan) -> bool {
-    markdown_labels(plan)
-        || plan.nodes.iter().any(|n| {
-            n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
-                b.kind == exact_plan::BindingKind::Style
-                    && exact_scene::uikit_style(b.id.into()).is_some_and(|r| {
-                        !(r.2 && !b.written && has_heading(plan, &n))
-                            && exact_scene::TYPOGRAPHY_STYLES.contains(&r.0)
-                    })
-            })
+    plan.nodes.iter().any(|n| {
+        n.bindings.iter().map(|id| plan.binding(id)).any(|b| {
+            if n.node_type == NodeType::Text as u8
+                && b.kind == exact_plan::BindingKind::Prop
+                && b.id == PropId::Markup as u16
+            {
+                return literal_string(plan, b.expr)
+                    .is_none_or(|s| s.eq_ignore_ascii_case("markdown"));
+            }
+            b.kind == exact_plan::BindingKind::Style
+                && exact_scene::uikit_style(b.id.into()).is_some_and(|r| {
+                    !(r.2 && !b.written && has_heading(plan, &n))
+                        && exact_scene::TYPOGRAPHY_STYLES.contains(&r.0)
+                })
         })
+    })
 }
 
 /// Native dialogs and invokers select their own presentation and input adapter.

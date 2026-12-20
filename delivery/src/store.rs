@@ -262,9 +262,9 @@ impl Delivery {
         })
     }
 
-    /// A static origin can repeat rotations already committed before an
-    /// interrupted transfer. Resume only at the exact persisted root. Verify
-    /// any preceding chain from the binary's root without changing the store.
+    /// One published chain serves every install. Entries up to the held root
+    /// are skipped when they are consecutive versions of this owner that end at
+    /// that root's exact bytes, and the rest verify from the held root.
     pub fn stage_published_update(
         &mut self,
         update: SignedUpdate<'_>,
@@ -302,18 +302,18 @@ impl Delivery {
             verify_root_chain(state, update.now, chain, &verifier, Default::default())
         };
         let mut roots = update.root_chain;
-        let rotated = trust.root_version > self.bootstrap.root_version;
-        if published && rotated && roots.len() <= exact_trust::MAX_ROOT_STEPS {
-            if let Some(end) = roots.iter().position(|r| *r == trust.root_bytes) {
-                if end != 0 {
-                    // Check expiry on the final root, even when the suffix is empty (LLP 1193 D1).
-                    match verify(&self.bootstrap, &roots[..=end]).map_err(|e| e.error) {
-                        Ok(_) | Err(exact_trust::TrustError::RootExpired { .. }) => {}
-                        Err(error) => return Err(Error::Trust(error)),
-                    }
-                }
-                roots = &roots[end + 1..];
-            }
+        if published && roots.len() <= exact_trust::MAX_ROOT_STEPS {
+            // An entry before the held root is parsed and never verified or adopted: the held
+            // root is the anchor, and a publication can leave the entry out (LLP 1172.014 E3).
+            let earlier = |(back, root): (usize, &&[u8])| {
+                exact_trust::parse_root(root).is_ok_and(|(_, root)| {
+                    Some(root.version) == trust.root_version.checked_sub(back as u64 + 1)
+                        && (&root.domain, &root.channel) == (&trust.domain, &trust.channel)
+                })
+            };
+            let held = roots.iter().position(|r| *r == trust.root_bytes);
+            let skip = held.filter(|&end| roots[..end].iter().rev().enumerate().all(earlier));
+            roots = &roots[skip.map_or(0, |end| end + 1)..];
         }
 
         let root = match verify(&trust, roots) {

@@ -5,7 +5,7 @@
 //! select the path reader for a static device product.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 use exact_plan::{ArmsId, BindingKind, NodesId, NodesRow, Opcode, Plan, RegionKind, RegionsRow};
 use exact_svg_parse::{
@@ -100,27 +100,31 @@ fn independent_path(plan: &Plan, root: NodesRow, body: &[NodesRow]) -> bool {
             let b = plan.binding(id);
             b.kind != BindingKind::Style
                 || StyleId::from_bit(b.id.into())
-                    .is_some_and(|s| PAINT.contains(&s) || matches!(s, Width | Height | OverflowX | OverflowY))
+                    .is_some_and(|s| is_paint(s) || matches!(s, Width | Height | OverflowX | OverflowY))
         })
 }
 
-/// Every binding of a node, by kind and id.
+/// Every binding of a node, sorted by id (last declaration wins).
+#[derive(Default)]
 struct Bindings<'a> {
-    props: BTreeMap<u16, Value<'a>>,
-    styles: BTreeMap<u16, Value<'a>>,
+    props: Vec<(u16, Value<'a>)>,
+    styles: Vec<(u16, Value<'a>)>,
 }
 
-fn bindings<'a>(plan: &'a Plan, site: u32) -> Bindings<'a> {
-    let mut b = Bindings { props: BTreeMap::new(), styles: BTreeMap::new() };
-    for row in plan.node(NodesId(site)).bindings.iter() {
-        let row = plan.binding(row);
-        let v = value(plan, row.expr);
-        match row.kind {
-            BindingKind::Prop => b.props.insert(row.id, v),
-            BindingKind::Style => b.styles.insert(row.id, v),
-        };
+impl<'a> Bindings<'a> {
+    fn fill(&mut self, plan: &'a Plan, site: u32) {
+        self.props.clear();
+        self.styles.clear();
+        for row in plan.node(NodesId(site)).bindings.iter() {
+            let row = plan.binding(row);
+            let dst = if row.kind == BindingKind::Prop { &mut self.props } else { &mut self.styles };
+            let v = value(plan, row.expr);
+            match dst.binary_search_by_key(&row.id, |&(k, _)| k) {
+                Ok(i) => dst[i].1 = v,
+                Err(i) => dst.insert(i, (row.id, v)),
+            }
+        }
     }
-    b
 }
 
 /// A literal outline stays only in the shared catalogue.
@@ -164,73 +168,50 @@ pub fn path_wire(d: &str) -> Option<Vec<u8>> {
 /// The inherited paint state while walking down (SVG 2 §13 initial values).
 #[derive(Clone)]
 struct Inherited {
-    fill: Paint,
-    fill_opacity: f32,
-    even_odd: bool,
-    stroke: Paint,
-    stroke_opacity: f32,
-    width: f32,
-    cap: Cap,
-    join: Join,
-    miter: f32,
-    dashes: Vec<f32>,
-    dash_offset: f32,
+    shape: Shape,
     /// What `currentColor` reads here.
     current: Paint,
 }
 
 impl Inherited {
-    fn to_shape(&self, geometry: Geometry) -> Shape {
-        Shape {
-            geometry,
-            fill: self.fill,
-            fill_opacity: self.fill_opacity,
-            even_odd: self.even_odd,
-            stroke: if self.width > 0.0 { self.stroke } else { Paint::None },
-            stroke_opacity: self.stroke_opacity,
-            width: self.width,
-            cap: self.cap,
-            join: self.join,
-            miter: self.miter,
-            dashes: self.dashes.clone(),
-            dash_offset: self.dash_offset,
+    fn into_shape(mut self, geometry: Geometry) -> Shape {
+        self.shape.geometry = geometry;
+        if self.shape.width <= 0.0 {
+            self.shape.stroke = Paint::None;
         }
+        self.shape
     }
 }
 
 impl Default for Inherited {
     fn default() -> Self {
         Inherited {
-            fill: Paint::Color { light: 0x0000_00ff, dark: 0x0000_00ff },
-            fill_opacity: 1.0,
-            even_odd: false,
-            stroke: Paint::None,
-            stroke_opacity: 1.0,
-            width: 1.0,
-            cap: Cap::Butt,
-            join: Join::Miter,
-            miter: 4.0,
-            dashes: vec![],
-            dash_offset: 0.0,
+            shape: Shape::blank(Paint::Color { light: 0x0000_00ff, dark: 0x0000_00ff }, 1.0),
             current: Paint::Current,
         }
     }
 }
 
-struct Lowering<'a> {
-    plan: &'a Plan,
-    children: &'a BTreeMap<u32, Vec<(u32, u32)>>,
-    regions: &'a BTreeMap<u32, Vec<&'a RegionsRow>>,
-    svg_loops: &'a BTreeMap<ArmsId, Vec<NodesRow>>,
-    seed: Option<&'a dyn Fn(&str) -> String>,
+#[derive(Default)]
+struct Scratch<'a> {
     refusals: Vec<Refusal>,
     record: Record,
     node_ids: Vec<Option<String>>,
     /// Dedupes rows by (site, what).
-    rows: BTreeMap<(u32, u8), u16>,
-    catalogue: Catalogue,
+    rows: HashMap<(u32, u8), u16>,
+    bindings_buf: Bindings<'a>,
     node_limit_refused: bool,
     row_limit_refused: bool,
+}
+
+struct Lowering<'a, const META: bool> {
+    plan: &'a Plan,
+    children: &'a [(u32, u32, u32)],
+    regions: &'a [(u32, &'a RegionsRow)],
+    svg_loops: &'a HashMap<ArmsId, Vec<NodesRow>>,
+    seed: Option<&'a dyn Fn(&str) -> String>,
+    catalogue: Catalogue,
+    scratch: Scratch<'a>,
 }
 
 /// Lower every `svg` in the plan for UIKit. A refused `svg` yields no record.
@@ -244,12 +225,27 @@ pub fn lower_catalogue<'a>(
     seed: Option<&'a dyn Fn(&str) -> String>,
     catalogue: Catalogue,
 ) -> (Vec<Lowered>, Vec<Refusal>) {
-    let mut children = BTreeMap::<_, Vec<_>>::new();
-    // The plan records the loop body under its arm, separately from the SVG's static children.
-    let mut svg_loops = BTreeMap::<_, Vec<_>>::new();
+    lower_catalogue_inner::<true>(plan, seed, catalogue)
+}
+
+pub(crate) fn lower_catalogue_inner<'a, const META: bool>(
+    plan: &'a Plan,
+    seed: Option<&'a dyn Fn(&str) -> String>,
+    catalogue: Catalogue,
+) -> (Vec<Lowered>, Vec<Refusal>) {
+    let is_svg_parent = |p: NodesId| {
+        NodeType::from_wire(plan.node(p).node_type).is_some_and(|t| t == NodeType::Svg || t.is_svg_element())
+    };
+    let (mut svg_roots, mut children, mut svg_loops) =
+        (Vec::new(), Vec::new(), HashMap::<ArmsId, Vec<NodesRow>>::new());
     for (i, node) in plan.nodes.iter().enumerate() {
+        if node.node_type == NodeType::Svg as u8 {
+            svg_roots.push(i as u32);
+        }
         if let Some(p) = node.parent {
-            children.entry(p.0).or_default().push((node.order, i as u32));
+            if is_svg_parent(p) {
+                children.push((p.0, node.order, i as u32));
+            }
         } else if let Some(arm) = node.arm.filter(|_| catalogue == Catalogue::Uikit) {
             let r = plan.region(plan.arm(arm).region);
             if r.kind == RegionKind::Each && r.parent.is_some_and(|p| plan.node(p).node_type == NodeType::Svg as u8) {
@@ -257,83 +253,89 @@ pub fn lower_catalogue<'a>(
             }
         }
     }
-    for sites in children.values_mut() {
-        sites.sort();
+    if svg_roots.is_empty() {
+        return (Vec::new(), Vec::new());
     }
-    let mut regions = BTreeMap::<_, Vec<_>>::new();
+    children.sort_unstable();
+    let mut regions = Vec::new();
     for r in &plan.regions {
         if let Some(p) = r.parent {
-            regions.entry(p.0).or_default().push(r);
+            if is_svg_parent(p) {
+                regions.push((p.0, r));
+            }
         } else if let Some(arm) = r.arm {
-            // A nested region can draw more than the direct path.
             svg_loops.remove(&arm);
         }
     }
-    let (mut out, mut refusals) = (vec![], vec![]);
-    for i in 0..plan.nodes.len() as u32 {
-        if NodeType::from_wire(plan.node(NodesId(i)).node_type) != Some(NodeType::Svg) {
-            continue;
-        }
-        let mut l = Lowering {
-            plan,
-            children: &children,
-            regions: &regions,
-            svg_loops: &svg_loops,
-            seed,
-            refusals: vec![],
-            record: Record::default(),
-            node_ids: vec![],
-            rows: BTreeMap::new(),
-            catalogue,
-            node_limit_refused: false,
-            row_limit_refused: false,
-        };
+    regions.sort_by_key(|&(p, _)| p);
+    let (mut out, mut refusals) = (Vec::with_capacity(svg_roots.len()), Vec::new());
+    let mut l = Lowering::<META> {
+        plan,
+        children: &children,
+        regions: &regions,
+        svg_loops: &svg_loops,
+        seed,
+        catalogue,
+        scratch: Scratch::default(),
+    };
+    for i in svg_roots {
+        l.scratch.refusals.clear();
+        l.scratch.record = Record::default();
+        l.scratch.node_ids.clear();
+        l.scratch.rows.clear();
+        (l.scratch.node_limit_refused, l.scratch.row_limit_refused) = (false, false);
         let (test_id, size) = l.root(i);
-        if l.refusals.is_empty() {
-            out.push(Lowered { site: i, test_id, size, node_ids: l.node_ids, record: l.record });
+        if l.scratch.refusals.is_empty() {
+            let (node_ids, record) = (std::mem::take(&mut l.scratch.node_ids), std::mem::take(&mut l.scratch.record));
+            out.push(Lowered { site: i, test_id, size, node_ids, record });
+        } else {
+            refusals.append(&mut l.scratch.refusals);
         }
-        refusals.extend(l.refusals);
     }
     (out, refusals)
 }
 
 /// Styles a node of the subtree may carry, drawn by this record.
-const PAINT: &[StyleId] = &[
-    StyleId::Fill,
-    StyleId::Stroke,
-    StyleId::StrokeWidth,
-    StyleId::StrokeLinecap,
-    StyleId::StrokeLinejoin,
-    StyleId::StrokeMiterlimit,
-    StyleId::StrokeDasharray,
-    StyleId::StrokeDashoffset,
-    StyleId::FillOpacity,
-    StyleId::StrokeOpacity,
-    StyleId::FillRule,
-    StyleId::ClipRule,
-    StyleId::TextColor,
-];
-const GEOMETRY: &[StyleId] = &[
-    StyleId::Cx,
-    StyleId::Cy,
-    StyleId::R,
-    StyleId::Rx,
-    StyleId::Ry,
-    StyleId::X,
-    StyleId::Y,
-    StyleId::Width,
-    StyleId::Height,
-];
+fn is_paint(s: StyleId) -> bool {
+    use StyleId::*;
+    const P: [StyleId; 13] = [
+        Fill,
+        Stroke,
+        StrokeWidth,
+        StrokeLinecap,
+        StrokeLinejoin,
+        StrokeMiterlimit,
+        StrokeDasharray,
+        StrokeDashoffset,
+        FillOpacity,
+        StrokeOpacity,
+        FillRule,
+        ClipRule,
+        TextColor,
+    ];
+    P.contains(&s)
+}
+const PROPS: [PropId; 6] = [PropId::D, PropId::Points, PropId::X1, PropId::Y1, PropId::X2, PropId::Y2];
+const GEOMETRY: [StyleId; 9] = {
+    use StyleId::*;
+    [Cx, Cy, R, Rx, Ry, X, Y, Width, Height]
+};
 
-impl Lowering<'_> {
+fn slice_by_site<T>(items: &[T], site: u32, key: impl Fn(&T) -> u32) -> &[T] {
+    let start = items.partition_point(|x| key(x) < site);
+    let len = items[start..].iter().take_while(|x| key(x) == site).count();
+    &items[start..start + len]
+}
+
+impl<const META: bool> Lowering<'_, META> {
     fn refuse(&mut self, site: u32, what: impl Into<String>, fix: impl Into<String>) {
-        self.refusals.push(Refusal { site, binding: None, what: what.into(), fix: fix.into() });
+        self.scratch.refusals.push(Refusal { site, binding: None, what: what.into(), fix: fix.into() });
     }
 
     fn refuse_regions(&mut self, site: u32) {
-        let Some(regions) = self.regions.get(&site) else { return };
+        let regions = slice_by_site(self.regions, site, |&(p, _)| p);
         let plan = self.plan;
-        for r in regions {
+        for &(_, r) in regions {
             let what = match (r.kind, value(plan, r.key)) {
                 (RegionKind::When, Value::Str(diagnostic)) => diagnostic.to_owned(),
                 (RegionKind::Each, _) => "a `for` loop inside an SVG".to_owned(),
@@ -342,7 +344,7 @@ impl Lowering<'_> {
             let body = self.svg_loops.get(&ArmsId(r.arms.start));
             let series = r.kind == RegionKind::Each
                 && regions.len() == 1
-                && !self.children.contains_key(&site)
+                && slice_by_site(self.children, site, |&(p, _, _)| p).is_empty()
                 && body.is_some_and(|nodes| independent_path(plan, plan.node(NodesId(site)), nodes));
             self.refuse(site, what, if series { SERIES_HINT } else { CONSTANT_CHILDREN });
         }
@@ -356,7 +358,7 @@ impl Lowering<'_> {
             row.kind == kind && row.id == id
         });
         let binding = matching.last();
-        self.refusals.push(Refusal { site, binding, what: format!("a dynamic {name}"), fix: fix.into() });
+        self.scratch.refusals.push(Refusal { site, binding, what: format!("a dynamic {name}"), fix: fix.into() });
     }
 
     fn dynamic_style(&mut self, site: u32, style: StyleId, fix: &str) {
@@ -364,15 +366,16 @@ impl Lowering<'_> {
     }
 
     fn root(&mut self, site: u32) -> (Option<String>, Option<(f32, f32)>) {
-        let b = bindings(self.plan, site);
-        let mut test_id = None;
-        for (&id, &v) in &b.props {
+        let mut b = std::mem::take(&mut self.scratch.bindings_buf);
+        b.fill(self.plan, site);
+        let (mut test_id, mut hidden) = (None, false);
+        for &(id, v) in &b.props {
             match PropId::from_wire(id) {
                 Some(PropId::ViewBox) => match v {
                     Value::Str(s) => {
                         let vb = view_box(s);
                         match svg::view_box_transform(vb, None, 1.0, 1.0).and(vb) {
-                            Some(vb) => self.record.view_box = Some([vb.x, vb.y, vb.width, vb.height]),
+                            Some(vb) => self.scratch.record.view_box = Some([vb.x, vb.y, vb.width, vb.height]),
                             None => self.refuse(
                                 site,
                                 format!("viewBox {s:?} has no area or does not parse"),
@@ -384,7 +387,7 @@ impl Lowering<'_> {
                 },
                 Some(PropId::PreserveAspectRatio) => match v {
                     Value::Str(s) => match aspect(s) {
-                        Some((align, slice)) => (self.record.align, self.record.slice) = (align, slice),
+                        Some((align, slice)) => (self.scratch.record.align, self.scratch.record.slice) = (align, slice),
                         None => self.refuse(
                             site,
                             format!("preserveAspectRatio {s:?}"),
@@ -399,15 +402,21 @@ impl Lowering<'_> {
                         format!("accessible label is {} bytes (limit {})", s.len(), u16::MAX),
                         "Shorten the svg aria-label to at most 65,535 UTF-8 bytes",
                     ),
-                    Value::Str(s) => self.record.label = (!s.trim().is_empty()).then(|| s.to_owned()),
+                    Value::Str(s) => self.scratch.record.label = (!s.trim().is_empty()).then(|| s.to_owned()),
                     // Both hosts read the current name from the scene's Label row.
                     Value::Bound if matches!(self.catalogue, Catalogue::Android | Catalogue::Uikit) => {}
                     _ => {
                         self.refuse(site, "an accessible name bound to state on an svg", "Write the label as a literal")
                     }
                 },
-                Some(PropId::AccessibilityElementsHidden) => {}
-                Some(PropId::TestId) => test_id = str_of(v),
+                Some(PropId::AccessibilityElementsHidden) => {
+                    hidden = matches!(v, Value::Bool(true) | Value::Str("true"));
+                }
+                Some(PropId::TestId) => {
+                    if let (true, Value::Str(s)) = (META, v) {
+                        test_id = Some(s.into());
+                    }
+                }
                 Some(p) => self.refuse(
                     site,
                     format!("the {p:?} property on an svg"),
@@ -416,35 +425,34 @@ impl Lowering<'_> {
                 None => self.refuse(site, format!("property id {id}"), "Rebuild with this toolchain"),
             }
         }
-        if matches!(
-            b.props.get(&(PropId::AccessibilityElementsHidden as u16)),
-            Some(Value::Bool(true)) | Some(Value::Str("true"))
-        ) {
-            self.record.label = None;
+        if hidden {
+            self.scratch.record.label = None;
         }
         let mut size = (None, None);
-        for (&id, &v) in &b.styles {
-            match StyleId::from_bit(id as u32) {
-                Some(StyleId::Width) => size.0 = num(v),
-                Some(StyleId::Height) => size.1 = num(v),
-                Some(StyleId::OverflowX | StyleId::OverflowY) => {
-                    if !matches!(v, Value::Str("hidden") | Value::Str("clip")) {
-                        self.refuse(
-                            site,
-                            "an svg whose overflow is not hidden",
-                            "Remove overflow: the record clips to its box",
-                        );
-                    }
+        for &(id, v) in &b.styles {
+            match (StyleId::from_bit(id as u32), v) {
+                (Some(StyleId::Width), Value::Num(n)) => size.0 = Some(n as f32),
+                (Some(StyleId::Height), Value::Num(n)) => size.1 = Some(n as f32),
+                (Some(StyleId::OverflowX | StyleId::OverflowY), v) if !matches!(v, Value::Str("hidden" | "clip")) => {
+                    self.refuse(
+                        site,
+                        "an svg whose overflow is not hidden",
+                        "Remove overflow: the record clips to its box",
+                    );
                 }
-                // Layout and the host own box styles, including opacity and transform.
-                // paint() below reads the root's inherited drawing properties.
-                Some(_) => {}
-                None => self.refuse(site, format!("style id {id}"), "Rebuild with this toolchain"),
+                (Some(_), _) => {}
+                (None, _) => self.refuse(site, format!("style id {id}"), "Rebuild with this toolchain"),
             }
         }
         self.refuse_regions(site);
         let inherited = self.paint(site, &b, &Inherited::default());
-        for &(_, child) in self.children.get(&site).into_iter().flatten() {
+        self.scratch.bindings_buf = b;
+        let kids = slice_by_site(self.children, site, |&(p, _, _)| p);
+        self.scratch.record.nodes.reserve(kids.len().min(u16::MAX as usize));
+        if META {
+            self.scratch.node_ids.reserve(kids.len().min(u16::MAX as usize));
+        }
+        for &(_, _, child) in kids {
             self.node(child, None, &inherited);
         }
         (test_id, size.0.zip(size.1))
@@ -460,18 +468,8 @@ impl Lowering<'_> {
                 "Only g, path, circle, ellipse, rect, line, polyline and polygon draw inside an svg",
             );
         };
-        let supported = matches!(
-            ty,
-            NodeType::SvgGroup
-                | NodeType::SvgPath
-                | NodeType::SvgPolyline
-                | NodeType::SvgPolygon
-                | NodeType::SvgCircle
-                | NodeType::SvgLine
-                | NodeType::SvgRect
-                | NodeType::SvgEllipse
-        );
-        if !supported {
+        use NodeType::{SvgCircle, SvgEllipse, SvgGroup, SvgLine, SvgPath, SvgPolygon, SvgPolyline, SvgRect};
+        if !matches!(ty, SvgGroup | SvgPath | SvgPolyline | SvgPolygon | SvgCircle | SvgLine | SvgRect | SvgEllipse) {
             let tag = ty.svg_tag().unwrap_or("?");
             return self.refuse(
                 site,
@@ -480,28 +478,31 @@ impl Lowering<'_> {
             );
         }
         self.refuse_regions(site);
-        let mut b = bindings(plan, site);
+        let mut b = std::mem::take(&mut self.scratch.bindings_buf);
+        b.fill(plan, site);
         // Scalar updates target a retained shape. Inherited group metrics still
         // require literals because one group can feed many descendants.
         let metrics = self.catalogue == Catalogue::Uikit && ty != NodeType::SvgGroup;
-        let mut take_metric = |style| {
-            if metrics && b.styles.get(&(style as u16)) == Some(&Value::Bound) {
-                b.styles.remove(&(style as u16));
-                true
-            } else {
-                false
-            }
+        let mut take_metric = |s: StyleId| {
+            metrics
+                && b.styles
+                    .iter()
+                    .position(|&(k, v)| k == s as u16 && v == Value::Bound)
+                    .map(|i| b.styles.remove(i))
+                    .is_some()
         };
         let radius = ty == NodeType::SvgCircle && take_metric(StyleId::R);
         let width = take_metric(StyleId::StrokeWidth);
         let alpha = take_metric(StyleId::StrokeOpacity);
-        let mut test_id = None;
-        let mut live_path = false;
-        let mut text = BTreeMap::new();
-        for (&id, &v) in &b.props {
+        let (mut test_id, mut live_path, mut text) = (None, false, [None; 6]);
+        for &(id, v) in &b.props {
             match PropId::from_wire(id) {
-                Some(PropId::TestId) => test_id = str_of(v),
-                Some(p @ (PropId::D | PropId::Points | PropId::X1 | PropId::Y1 | PropId::X2 | PropId::Y2)) => match v {
+                Some(PropId::TestId) => {
+                    if let (true, Value::Str(s)) = (META, v) {
+                        test_id = Some(s.into());
+                    }
+                }
+                Some(p) if PROPS.contains(&p) => match v {
                     Value::Bound if self.catalogue == Catalogue::Uikit && ty == NodeType::SvgPath && p == PropId::D => {
                         live_path = true
                     }
@@ -512,12 +513,7 @@ impl Lowering<'_> {
                         &attribute_name(p),
                         "Use literal geometry. You can bind fill, stroke or color to state.",
                     ),
-                    Value::Num(n) => {
-                        text.insert(p, Cow::Owned(n.to_string()));
-                    }
-                    Value::Str(s) => {
-                        text.insert(p, Cow::Borrowed(s));
-                    }
+                    Value::Num(_) | Value::Str(_) => text[PROPS.iter().position(|&k| k == p).unwrap()] = Some(v),
                     Value::Bool(_) => self.refuse(site, format!("a boolean {}", attribute_name(p)), "Write a number"),
                 },
                 Some(p) => {
@@ -526,35 +522,32 @@ impl Lowering<'_> {
                 None => self.refuse(site, format!("property id {id}"), "Rebuild with this toolchain"),
             }
         }
-        let mut lengths = BTreeMap::new();
+        let mut lengths = [None; 9];
         let (mut opacity, mut transform) = (1.0f32, None);
-        for (&id, &v) in &b.styles {
+        for &(id, v) in &b.styles {
             let Some(s) = StyleId::from_bit(id as u32) else {
                 self.refuse(site, format!("style id {id}"), "Rebuild with this toolchain");
                 continue;
             };
-            if PAINT.contains(&s) {
+            if is_paint(s) {
                 continue;
             }
             match (s, v) {
                 (StyleId::Opacity, Value::Num(n)) => opacity = (n as f32).clamp(0.0, 1.0),
-                (StyleId::Transform, Value::Str(t)) => match TransformList::parse(t) {
-                    Some(list) if list.is_finite() => {
-                        let m = list.matrix();
-                        transform = (m != svg::transform::IDENTITY).then_some(m);
+                (StyleId::Transform, Value::Str(t)) => {
+                    match TransformList::parse(t).map(|l| l.matrix()).filter(|m| m.iter().all(|v| v.is_finite())) {
+                        Some(m) => transform = (m != svg::transform::IDENTITY).then_some(m),
+                        None => self.refuse(
+                            site,
+                            format!("transform {t:?}"),
+                            "Write translate, scale, rotate, skewX, skewY or matrix",
+                        ),
                     }
-                    _ => self.refuse(
-                        site,
-                        format!("transform {t:?}"),
-                        "Write translate, scale, rotate, skewX, skewY or matrix",
-                    ),
-                },
+                }
                 (g, v) if GEOMETRY.contains(&g) => match v {
                     Value::Bound => self.dynamic_style(site, g, "Write the shape's geometry as a literal"),
                     v => match length(v) {
-                        Some(n) => {
-                            lengths.insert(g, n);
-                        }
+                        Some(n) => lengths[GEOMETRY.iter().position(|&k| k == g).unwrap()] = Some(n),
                         None => self.refuse(
                             site,
                             format!("{} {v:?}", attribute_name(g)),
@@ -574,20 +567,21 @@ impl Lowering<'_> {
         }
         if radius {
             // A unit circle preserves its centre even if the first radius is zero.
-            lengths.insert(StyleId::R, 1.0);
+            lengths[GEOMETRY.iter().position(|&k| k == StyleId::R).unwrap()] = Some(1.0);
         }
         let mut paint = self.paint(site, &b, inherited);
+        self.scratch.bindings_buf = b;
         if width {
-            paint.width = 1.;
+            paint.shape.width = 1.;
         }
         if alpha {
-            paint.stroke_opacity = 1.;
+            paint.shape.stroke_opacity = 1.;
         }
-        if (width || radius) && !paint.dashes.is_empty() {
+        if (width || radius) && !paint.shape.dashes.is_empty() {
             return self.refuse(site, "dashes on a bound shape", "Use a solid stroke or literal geometry");
         }
         let geometry = if live_path {
-            if !paint.dashes.is_empty() {
+            if !paint.shape.dashes.is_empty() {
                 return self.refuse(site, "dashes on a bound path", "Use a solid stroke or a literal path");
             }
             Some(Geometry::Path(Vec::new()))
@@ -600,15 +594,15 @@ impl Lowering<'_> {
             // A shape with no area renders nothing (SVG 2 §10), as in a browser.
             return;
         }
-        if let Some(geom) = geometry.as_ref().filter(|_| paint.width > 0.0 && paint.stroke != Paint::None) {
-            if let Err(msg) = crate::record::check_dash_budget(geom, &paint.dashes) {
+        if let Some(geom) = geometry.as_ref().filter(|_| paint.shape.width > 0.0 && paint.shape.stroke != Paint::None) {
+            if let Err(msg) = crate::record::check_dash_budget(geom, &paint.shape.dashes) {
                 self.refuse(site, msg, "Use a larger dash period or fewer dashes (at most 1,000 computed dashes)");
                 return;
             }
         }
-        let Some(index) = u16::try_from(self.record.nodes.len()).ok().filter(|&i| i < u16::MAX) else {
-            if !self.node_limit_refused {
-                self.node_limit_refused = true;
+        let Some(index) = u16::try_from(self.scratch.record.nodes.len()).ok().filter(|&i| i < u16::MAX) else {
+            if !self.scratch.node_limit_refused {
+                self.scratch.node_limit_refused = true;
                 self.refuse(
                     site,
                     format!("svg has more than {} nodes", u16::MAX),
@@ -627,22 +621,26 @@ impl Lowering<'_> {
                 self.row(site, what);
             }
         }
-        self.record.nodes.push(Node { parent, transform, opacity, shape: geometry.map(|g| paint.to_shape(g)) });
-        self.node_ids.push(test_id);
-        if ty == NodeType::SvgGroup {
-            for &(_, child) in self.children.get(&site).into_iter().flatten() {
+        if META {
+            self.scratch.node_ids.push(test_id);
+        }
+        if let Some(g) = geometry {
+            self.scratch.record.nodes.push(Node { parent, transform, opacity, shape: Some(paint.into_shape(g)) });
+        } else {
+            self.scratch.record.nodes.push(Node { parent, transform, opacity, shape: None });
+            for &(_, _, child) in slice_by_site(self.children, site, |&(p, _, _)| p) {
                 self.node(child, Some(index), &paint);
             }
         }
     }
 
     fn row(&mut self, site: u32, what: Dynamic) -> Paint {
-        if let Some(&i) = self.rows.get(&(site, what.tag())) {
+        if let Some(&i) = self.scratch.rows.get(&(site, what.tag())) {
             return Paint::Row(i);
         }
-        let Some(next) = u16::try_from(self.record.rows.len()).ok().filter(|&i| i < u16::MAX) else {
-            if !self.row_limit_refused {
-                self.row_limit_refused = true;
+        let Some(next) = u16::try_from(self.scratch.record.rows.len()).ok().filter(|&i| i < u16::MAX) else {
+            if !self.scratch.row_limit_refused {
+                self.scratch.row_limit_refused = true;
                 self.refuse(
                     site,
                     format!("svg has more than {} dynamic paint rows", u16::MAX),
@@ -651,8 +649,8 @@ impl Lowering<'_> {
             }
             return Paint::None;
         };
-        self.rows.insert((site, what.tag()), next);
-        self.record.rows.push(Row { site, what });
+        self.scratch.rows.insert((site, what.tag()), next);
+        self.scratch.record.rows.push(Row { site, what });
         Paint::Row(next)
     }
 
@@ -667,10 +665,10 @@ impl Lowering<'_> {
         };
         let paint = KPaint::parse(s).filter(|p| what != Dynamic::Color || *p != KPaint::None);
         let plan = self.plan;
-        let token = match paint {
-            Some(_) => None,
-            None => plan.theme.iter().find(|t| plan.str(t.name) == s).map(|t| plan.str(t.value)),
-        };
+        let token = paint
+            .is_none()
+            .then(|| plan.theme.iter().find(|t| plan.str(t.name) == s).map(|t| plan.str(t.value)))
+            .flatten();
         let paint = paint.or_else(|| token.and_then(parse_color_value).map(KPaint::Color));
         let is_role = |v: &str| svg::COLOR_ROLES.contains(&v.strip_prefix("-exact-").unwrap_or(v));
         match (paint, token) {
@@ -702,22 +700,16 @@ impl Lowering<'_> {
 
     fn paint(&mut self, site: u32, b: &Bindings, inherited: &Inherited) -> Inherited {
         let mut p = inherited.clone();
-        let get = |s: StyleId| b.styles.get(&(s as u16)).copied();
-        if let Some(v) = get(StyleId::TextColor) {
-            if let Some(c) = self.color(site, Dynamic::Color, v, inherited.current) {
-                p.current = c;
-            }
+        let get = |s: StyleId| b.styles.binary_search_by_key(&(s as u16), |&(k, _)| k).ok().map(|i| b.styles[i].1);
+        if let Some(c) = get(StyleId::TextColor).and_then(|v| self.color(site, Dynamic::Color, v, inherited.current)) {
+            p.current = c;
         }
         // currentColor resolves where it is specified, to that node's color.
-        if let Some(v) = get(StyleId::Fill) {
-            if let Some(c) = self.color(site, Dynamic::Fill, v, p.current) {
-                p.fill = c;
-            }
+        if let Some(c) = get(StyleId::Fill).and_then(|v| self.color(site, Dynamic::Fill, v, p.current)) {
+            p.shape.fill = c;
         }
-        if let Some(v) = get(StyleId::Stroke) {
-            if let Some(c) = self.color(site, Dynamic::Stroke, v, p.current) {
-                p.stroke = c;
-            }
+        if let Some(c) = get(StyleId::Stroke).and_then(|v| self.color(site, Dynamic::Stroke, v, p.current)) {
+            p.shape.stroke = c;
         }
         let number = |s: StyleId, slot: &mut f32, min: f32, this: &mut Self| match get(s) {
             None => {}
@@ -731,21 +723,21 @@ impl Lowering<'_> {
                 ),
             },
         };
-        number(StyleId::StrokeWidth, &mut p.width, 0.0, self);
-        number(StyleId::StrokeMiterlimit, &mut p.miter, 1.0, self);
-        number(StyleId::StrokeDashoffset, &mut p.dash_offset, f32::MIN, self);
+        number(StyleId::StrokeWidth, &mut p.shape.width, 0.0, self);
+        number(StyleId::StrokeMiterlimit, &mut p.shape.miter, 1.0, self);
+        number(StyleId::StrokeDashoffset, &mut p.shape.dash_offset, f32::MIN, self);
         let unit = |s: StyleId, slot: &mut f32, this: &mut Self| match get(s) {
             None => {}
             Some(Value::Bound) => this.dynamic_style(site, s, "Write a literal number from 0 to 1"),
             Some(Value::Num(n)) => *slot = (n as f32).clamp(0.0, 1.0),
             Some(v) => this.refuse(site, format!("{} {v:?}", attribute_name(s)), "Write a literal number from 0 to 1"),
         };
-        unit(StyleId::FillOpacity, &mut p.fill_opacity, self);
-        unit(StyleId::StrokeOpacity, &mut p.stroke_opacity, self);
+        unit(StyleId::FillOpacity, &mut p.shape.fill_opacity, self);
+        unit(StyleId::StrokeOpacity, &mut p.shape.stroke_opacity, self);
         match get(StyleId::FillRule) {
             None => {}
-            Some(Value::Str("evenodd")) => p.even_odd = true,
-            Some(Value::Str("nonzero")) => p.even_odd = false,
+            Some(Value::Str("evenodd")) => p.shape.even_odd = true,
+            Some(Value::Str("nonzero")) => p.shape.even_odd = false,
             Some(v) => self.refuse(site, format!("fill-rule {v:?}"), "Write nonzero or evenodd"),
         }
         // Only a clipPath uses clip-rule. A drawn shape keeps its fill-rule.
@@ -756,16 +748,16 @@ impl Lowering<'_> {
         }
         match get(StyleId::StrokeLinecap) {
             None => {}
-            Some(Value::Str("butt")) => p.cap = Cap::Butt,
-            Some(Value::Str("round")) => p.cap = Cap::Round,
-            Some(Value::Str("square")) => p.cap = Cap::Square,
+            Some(Value::Str("butt")) => p.shape.cap = Cap::Butt,
+            Some(Value::Str("round")) => p.shape.cap = Cap::Round,
+            Some(Value::Str("square")) => p.shape.cap = Cap::Square,
             Some(v) => self.refuse(site, format!("stroke-linecap {v:?}"), "Write butt, round or square"),
         }
         match get(StyleId::StrokeLinejoin) {
             None => {}
-            Some(Value::Str("miter")) => p.join = Join::Miter,
-            Some(Value::Str("round")) => p.join = Join::Round,
-            Some(Value::Str("bevel")) => p.join = Join::Bevel,
+            Some(Value::Str("miter")) => p.shape.join = Join::Miter,
+            Some(Value::Str("round")) => p.shape.join = Join::Round,
+            Some(Value::Str("bevel")) => p.shape.join = Join::Bevel,
             Some(v) => self.refuse(
                 site,
                 format!("stroke-linejoin {v:?} (miter-clip and arcs are not built)"),
@@ -775,10 +767,10 @@ impl Lowering<'_> {
         match get(StyleId::StrokeDasharray) {
             None => {}
             Some(Value::Str(s)) => match dashes(s) {
-                Some(d) => p.dashes = d,
+                Some(d) => p.shape.dashes = d,
                 None => self.refuse(site, format!("stroke-dasharray {s:?}"), "Write none or non-negative numbers"),
             },
-            Some(Value::Num(n)) if n > 0.0 => p.dashes = vec![n as f32, n as f32],
+            Some(Value::Num(n)) if n > 0.0 => p.shape.dashes = vec![n as f32, n as f32],
             Some(v) => self.refuse(site, format!("stroke-dasharray {v:?}"), "Write it as a literal"),
         }
         p
@@ -788,17 +780,28 @@ impl Lowering<'_> {
         &mut self,
         site: u32,
         ty: NodeType,
-        text: &BTreeMap<PropId, Cow<'_, str>>,
-        lengths: &BTreeMap<StyleId, f32>,
+        text: &[Option<Value<'_>>; 6],
+        lengths: &[Option<f32>; 9],
     ) -> Option<Geometry> {
-        let len = |s: StyleId| lengths.get(&s).copied();
-        let at = |p: PropId| text.get(&p).and_then(|t| length(Value::Str(t))).unwrap_or(0.0);
+        let len = |s: StyleId| lengths[GEOMETRY.iter().position(|&k| k == s).unwrap()];
+        let prop = |p: PropId| text[PROPS.iter().position(|&k| k == p).unwrap()];
+        let text_str = |p: PropId| match prop(p)? {
+            Value::Str(s) => Some(Cow::Borrowed(s)),
+            Value::Num(n) => Some(Cow::Owned(n.to_string())),
+            _ => None,
+        };
+        // A line property rounds through its decimal spelling. A direct cast
+        // can pick the other neighbour at an f32 midpoint.
+        let at = |p| match prop(p) {
+            Some(Value::Num(n)) if n.is_finite() && f64::from(n as f32) == n => n as f32,
+            _ => text_str(p).and_then(|t| length(Value::Str(&t))).unwrap_or(0.0),
+        };
         match ty {
             NodeType::SvgPath => {
-                let d = text.get(&PropId::D)?;
+                let d = text_str(PropId::D)?;
                 let d: Cow<'_, str> = match self.seed {
-                    Some(seed) => Cow::Owned(seed(d)),
-                    None => Cow::Borrowed(d),
+                    Some(seed) => Cow::Owned(seed(&d)),
+                    None => d,
                 };
                 match svg::parse_d_whole(&d) {
                     Some(path) if path.0.len() > u16::MAX as usize => {
@@ -823,42 +826,41 @@ impl Lowering<'_> {
                 }
             }
             NodeType::SvgPolyline | NodeType::SvgPolygon => {
-                let pts = svg::parse_points(text.get(&PropId::Points)?);
+                let pts = svg::parse_points(&text_str(PropId::Points)?);
                 let closed = ty == NodeType::SvgPolygon;
                 if pts.len() < 2 {
                     return None;
                 }
-                let segs = svg::Path::polyline(&pts, closed).0;
-                if segs.len() > u16::MAX as usize {
+                let seg_count = pts.len() + usize::from(closed);
+                if seg_count > u16::MAX as usize {
+                    let tag = ty.svg_tag().unwrap_or("polyline");
                     self.refuse(
                         site,
-                        format!(
-                            "{} has {} segments (limit {})",
-                            ty.svg_tag().unwrap_or("polyline"),
-                            segs.len(),
-                            u16::MAX
-                        ),
+                        format!("{tag} has {seg_count} segments (limit {})", u16::MAX),
                         "Simplify or split the shape to at most 65,535 segments",
                     );
                     return None;
                 }
-                Some(Geometry::Path(segs.iter().map(seg).collect()))
+                let mut segs = Vec::with_capacity(seg_count);
+                segs.push(Seg::Move(pts[0].0, pts[0].1));
+                segs.extend(pts[1..].iter().map(|&(x, y)| Seg::Line(x, y)));
+                if closed {
+                    segs.push(Seg::Close);
+                }
+                Some(Geometry::Path(segs))
             }
             NodeType::SvgLine => Some(Geometry::Path(vec![
                 Seg::Move(at(PropId::X1), at(PropId::Y1)),
                 Seg::Line(at(PropId::X2), at(PropId::Y2)),
             ])),
-            NodeType::SvgCircle => {
-                let r = len(StyleId::R).unwrap_or(0.0);
-                (r > 0.0).then(|| Geometry::Ellipse {
-                    cx: len(StyleId::Cx).unwrap_or(0.0),
-                    cy: len(StyleId::Cy).unwrap_or(0.0),
-                    rx: r,
-                    ry: r,
-                })
-            }
-            NodeType::SvgEllipse => {
-                let (rx, ry) = radii(len(StyleId::Rx), len(StyleId::Ry))?;
+            NodeType::SvgCircle | NodeType::SvgEllipse => {
+                let (rx, ry) = if ty == NodeType::SvgCircle {
+                    let r = len(StyleId::R).unwrap_or(0.0);
+                    (r, r)
+                } else {
+                    let (a, b) = (len(StyleId::Rx), len(StyleId::Ry));
+                    a.or(b).zip(b.or(a))?
+                };
                 (rx > 0.0 && ry > 0.0).then(|| Geometry::Ellipse {
                     cx: len(StyleId::Cx).unwrap_or(0.0),
                     cy: len(StyleId::Cy).unwrap_or(0.0),
@@ -871,8 +873,8 @@ impl Lowering<'_> {
                 if !(w > 0.0 && h > 0.0) {
                     return None;
                 }
-                let (rx, ry) = radii(len(StyleId::Rx).filter(|v| *v >= 0.0), len(StyleId::Ry).filter(|v| *v >= 0.0))
-                    .unwrap_or((0.0, 0.0));
+                let (a, b) = (len(StyleId::Rx).filter(|v| *v >= 0.0), len(StyleId::Ry).filter(|v| *v >= 0.0));
+                let (rx, ry) = a.or(b).zip(b.or(a)).unwrap_or((0.0, 0.0));
                 let (rx, ry) = (rx.min(w / 2.0), ry.min(h / 2.0));
                 let (rx, ry) = if rx > 0.0 && ry > 0.0 { (rx, ry) } else { (0.0, 0.0) };
                 Some(Geometry::Rect {
@@ -919,8 +921,10 @@ pub const REFUSED: &[&str] = &[
 /// overlapping shapes with an even-odd fill rule. No device parses path text.
 pub fn template(bounds: &str, paths: &str, even_odd: bool) -> Result<Record, String> {
     let b = view_box(bounds).ok_or("invalid template viewBox")?;
-    let mut nodes = Vec::new();
-    let style = Inherited { fill: Paint::Current, even_odd, ..Inherited::default() };
+    let hint = paths.split(';').take(64).count();
+    let mut nodes = Vec::with_capacity(hint);
+    let mut style = Inherited::default();
+    (style.shape.fill, style.shape.even_odd) = (Paint::Current, even_odd);
     for d in paths.split(';') {
         let path = svg::parse_d_whole(d).ok_or("invalid template path")?;
         if path.0.is_empty() || path.0.len() > u16::MAX as usize || nodes.len() == u16::MAX as usize {
@@ -930,18 +934,10 @@ pub fn template(bounds: &str, paths: &str, even_odd: bool) -> Result<Record, Str
             parent: None,
             transform: None,
             opacity: 1.0,
-            shape: Some(style.to_shape(Geometry::Path(path.0.iter().map(seg).collect()))),
+            shape: Some(style.clone().into_shape(Geometry::Path(path.0.iter().map(seg).collect()))),
         });
     }
     Ok(Record { view_box: Some([b.x, b.y, b.width, b.height]), nodes, ..Record::default() })
-}
-
-fn radii(a: Option<f32>, b: Option<f32>) -> Option<(f32, f32)> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some((a, b)),
-        (Some(a), None) | (None, Some(a)) => Some((a, a)),
-        (None, None) => None,
-    }
 }
 
 fn seg(s: &KSeg) -> Seg {
@@ -970,47 +966,26 @@ fn view_box(s: &str) -> Option<svg::ViewBox> {
 fn aspect(s: &str) -> Option<(Align, bool)> {
     let mut w = s.split_whitespace();
     let align = w.next()?;
-    let slice = match w.next() {
-        None | Some("meet") => false,
-        Some("slice") => true,
+    let slice = match (w.next(), w.next()) {
+        (None | Some("meet"), None) => false,
+        (Some("slice"), None) => true,
         _ => return None,
     };
-    if w.next().is_some() {
-        return None;
-    }
     if align == "none" {
         return Some((Align::None, slice));
     }
-    let pos = |t: &str| match t {
-        "Min" => Some(0),
-        "Mid" => Some(1),
-        "Max" => Some(2),
-        _ => None,
-    };
-    let x = pos(align.strip_prefix('x')?.get(..3)?)?;
-    let y = pos(align.get(4..)?.strip_prefix('Y')?)?;
-    Some((Align::Fit(x, y), slice))
-}
-
-fn num(v: Value) -> Option<f32> {
-    match v {
-        Value::Num(n) => Some(n as f32),
-        _ => None,
-    }
-}
-
-fn str_of(v: Value) -> Option<String> {
-    match v {
-        Value::Str(s) => Some(s.into()),
-        _ => None,
-    }
+    let pos = |t: &str| ["Min", "Mid", "Max"].iter().position(|&k| k == t).map(|i| i as u8);
+    Some((Align::Fit(pos(align.strip_prefix('x')?.get(..3)?)?, pos(align.get(4..)?.strip_prefix('Y')?)?), slice))
 }
 
 /// A length in user units: a number, or a number with `px`.
 fn length(v: Value) -> Option<f32> {
     let n = match v {
         Value::Num(n) => n as f32,
-        Value::Str(s) => s.trim().strip_suffix("px").unwrap_or(s.trim()).parse::<f32>().ok()?,
+        Value::Str(s) => {
+            let t = s.trim();
+            t.strip_suffix("px").unwrap_or(t).parse::<f32>().ok()?
+        }
         _ => return None,
     };
     n.is_finite().then_some(n)

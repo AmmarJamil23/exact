@@ -37,7 +37,7 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
         }
     }
     let mut directories = std::collections::BTreeSet::new();
-    for mask in 1..256 {
+    for mask in 1..128 {
         let selected = SessionArchive {
             development: mask & 64 != 0,
             gestures: mask & 1 != 0,
@@ -45,7 +45,6 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             select_control: mask & 4 != 0,
             switch_control: mask & 32 != 0,
             grouped_rows: mask & 64 != 0,
-            markdown_labels: mask & 128 != 0,
             key_routes: mask & 16 != 0,
             wall_clock: mask & 8 != 0,
         };
@@ -68,10 +67,6 @@ fn selected_archive_keeps_other_session_features_and_isolates_the_cache() {
             .find(|arg| arg.starts_with("build.rustflags="))
             .unwrap();
         assert!(flags.contains("exact_literal_timers"), "{flags}");
-        assert_eq!(
-            flags.contains("exact_mac_markdown"),
-            selected.markdown_labels
-        );
         for flag in [
             "exact_vectors",
             "exact_typography",
@@ -155,7 +150,6 @@ fn resident_rust_flags_match_the_uikit_host() {
         let recipe = Recipe::new(kind);
         for development in [false, true] {
             let flags = recipe.rust_flags(development);
-            assert_eq!(flags.matches("exact_mac_markdown").count(), 1, "{flags}");
             assert_eq!(flags.contains("exact_ios_development"), development);
             assert_eq!(flags.contains("'exact_app_calls'"), kind.calls());
             assert_eq!(

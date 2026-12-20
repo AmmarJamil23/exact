@@ -43,6 +43,8 @@ struct Schema {
 
 #[derive(Deserialize)]
 struct Table {
+    #[serde(skip)]
+    wire_id: usize,
     name: String,
     #[serde(default)]
     omit_empty_tail: bool,
@@ -481,13 +483,15 @@ fn main() {
     println!("cargo:rerun-if-changed=build/digest.rs");
     println!("cargo:rerun-if-changed=build/rows.rs");
     let text = std::fs::read_to_string(SCHEMA_PATH).expect("read tables/format.json");
-    let mut value: serde_json::Value = serde_json::from_str(&text).expect("format.json parses");
-    if std::env::var_os("CARGO_CFG_EXACT_LITERAL_TIMERS").is_some() {
-        // Only a trailing extension can be omitted without renumbering other wire IDs.
-        let last = value["tables"].as_array_mut().unwrap().pop().unwrap();
-        assert_eq!(last["timer_extension"], true);
+    let value: serde_json::Value = serde_json::from_str(&text).expect("format.json parses");
+    let mut schema: Schema = serde_json::from_value(value.clone()).expect("format.json shape");
+    // Pruning a decoder must leave every later table at its original wire ID.
+    for (i, t) in schema.tables.iter_mut().enumerate() {
+        t.wire_id = i;
     }
-    let schema: Schema = serde_json::from_value(value.clone()).expect("format.json shape");
+    if std::env::var_os("CARGO_CFG_EXACT_LITERAL_TIMERS").is_some() {
+        schema.tables.retain(|t| !t.timer_extension);
+    }
     validate(&schema);
     collection::generate(&schema);
     // Only format declarations define compatibility: discard keys beginning

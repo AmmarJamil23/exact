@@ -198,6 +198,10 @@ impl Lowerer<'_> {
                 Some("modal-on-compact") => exact_plan::RoutePresentation::ModalOnCompact,
                 _ => exact_plan::RoutePresentation::Push,
             };
+            if let Some(size) = row.fields.iter().find(|f| f.name == "sizing") {
+                self.b
+                    .route_sheet_size(id, matches!(&size.value, Expr::Str(s, _) if s == "form"));
+            }
             let detents = row
                 .fields
                 .iter()
@@ -208,6 +212,23 @@ impl Lowerer<'_> {
                 })
                 .unwrap_or("");
             self.b.set_route_presentation(id, presentation, detents);
+            let mut undimmed = "";
+            let mut edge_attached = false;
+            let mut scroll_expands = None;
+            let mut width_follows = None;
+            for field in &row.fields {
+                match (field.name.as_str(), &field.value) {
+                    ("undimmed", Expr::Str(stop, _)) => undimmed = stop,
+                    ("edgeAttached", Expr::Bool(edge, _)) => edge_attached = *edge,
+                    ("scrollExpands", Expr::Bool(expand, _)) => scroll_expands = Some(*expand),
+                    ("widthFollowsPreferredContentSize", Expr::Bool(follow, _)) => {
+                        width_follows = Some(*follow)
+                    }
+                    _ => {}
+                }
+            }
+            self.b
+                .route_sheet_options(id, undimmed, edge_attached, scroll_expands, width_follows);
             if row.split {
                 let width = row
                     .fields
@@ -580,7 +601,7 @@ fn route_policy(
             // Checked by types (`pages=`, `width=`, `minWidth=`, `minPane=`, `maxPane=`,
             // `empty=`, `pending=`, `window=`, `detents=`) or `scroll=`.
             (
-                "pages" | "scroll" | "detents" | "width" | "minWidth" | "minPane" | "maxPane"
+                "pages" | "scroll" | "detents" | "sizing" | "undimmed" | "edgeAttached" | "scrollExpands" | "widthFollowsPreferredContentSize" | "width" | "minWidth" | "minPane" | "maxPane"
                 | "empty" | "pending" | "window",
                 _,
             ) => {
@@ -590,7 +611,7 @@ fn route_policy(
             ("activate", _) => "`activate` is a word: idle, never or interaction".to_owned(),
             ("paint", _) => "`paint` is a word: settled or boot".to_owned(),
             (other, _) => format!(
-                "a route has no field `{other}`: it takes `render=`, `activate=`, `paint=`, `pages=`, `scroll=`, `detents=`, `width=`, `minWidth=`, `minPane=`, `maxPane=`, `empty=`, `pending=`, or `window=`"
+                "a route has no field `{other}`: it takes `render=`, `activate=`, `paint=`, `pages=`, `scroll=`, `detents=`, `sizing=`, `undimmed=`, `edgeAttached=`, `scrollExpands=`, `widthFollowsPreferredContentSize=`, `width=`, `minWidth=`, `minPane=`, `maxPane=`, `empty=`, `pending=`, or `window=`"
             ),
         };
         return err(
@@ -849,6 +870,25 @@ impl NavPlace {
                 format!("`navigationPresentation` is on a `{tag}` with no `navigationKey`, which is no route, so no host presents it: it is drawn in place, and on iOS what it draws at the screen's top sits under the status bar, where its buttons get no touches. A sheet is a route: write `navigationKey` (the entry's id, `${{e.id}}`) and `navigationPresentation` on the stack's child that draws this; or pass the id into this component and write `navigationKey` here beside it (docs/recipes/edit-sheet.md)"),
                 a.span,
             );
+        }
+        let selection = attrs.iter().find(|a| a.name == "navigationSelectedDetent");
+        if let Some(a) = attrs.iter().find(|a| a.name == "navigationDetentRequest") {
+            if selection.is_none() {
+                return err(
+                    "lower-attr-value",
+                    "navigationDetentRequest needs navigationSelectedDetent on the same route",
+                    a.span,
+                );
+            }
+        }
+        if let Some(a) = selection {
+            if !self.is_route(attrs) {
+                return err(
+                    "lower-attr-value",
+                    "navigationSelectedDetent belongs on the keyed root of a sheet route",
+                    a.span,
+                );
+            }
         }
         // A sheet opens at one of its own heights, which its route says; a
         // list the compiler cannot read is given the benefit of the doubt

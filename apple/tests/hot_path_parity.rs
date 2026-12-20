@@ -1,5 +1,84 @@
-//! Parity and regression tests for `ImageDecodeScheduler` priority buckets and
-//! `AppleKeyframeTracks` zero-allocation stop sampling and Horner cubic-bezier evaluation.
+//! Allocation and output checks for fixtures, host commands, image scheduling and keyframe sampling.
+
+#[path = "../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
+#[test]
+fn fixture_rows_move_the_decoded_response_body() {
+    use exact_apple_session::parse_fixture_rows;
+    use exact_engine_api::Reply;
+    use exact_loader::faults::Action;
+
+    let payload = "é".repeat(8192);
+    let json = format!(r#"[{{"prefix":"/items","method":"GET","body":"{payload}"}}]"#);
+    let (rows, _, bytes, _) = allocations::measure(|| parse_fixture_rows(&json).unwrap());
+    let Action::Answer(Reply::Response { body, .. }) = &rows[0].action else {
+        panic!("expected a response");
+    };
+    assert_eq!(body, payload.as_bytes());
+    assert!(bytes < 2 * payload.len(), "allocated {bytes} bytes");
+}
+
+#[test]
+fn command_words_fit_inline_or_in_one_string_buffer() {
+    use exact_apple_session::window::host_command_wire;
+    use exact_core_engine::{
+        HostCommand, RangeMode, ReplacementSelection, TextRange, TextReplacement,
+    };
+
+    let check = |command, expected: &[(u32, u32)], limit| {
+        let (matches, count, ..) = allocations::measure(|| {
+            host_command_wire(std::hint::black_box(command)).eq(expected.iter().copied())
+        });
+        assert!(matches);
+        assert!(
+            count <= limit,
+            "{count} allocations for {} words",
+            expected.len()
+        );
+    };
+    check(
+        HostCommand::TextRange(
+            9,
+            Box::new(TextRange {
+                offsets: [1, 3],
+                mode: RangeMode::Backward,
+                generation: 17,
+                revision: (2_u64 << 32) | 4,
+            }),
+        ),
+        &[
+            (67, 9),
+            (68, 17),
+            (69, 4),
+            (70, 2),
+            (71, 1),
+            (72, 3),
+            (73, RangeMode::Backward as u32),
+        ],
+        0,
+    );
+    let mut url = vec![(57, 0)];
+    url.extend([(58, 'a' as u32); 64]);
+    url.push((59, 0));
+    check(HostCommand::OpenUrl("a".repeat(64)), &url, 1);
+
+    let mut edit = vec![(61, 3), (62, 0), (63, 1)];
+    edit.extend([(64, 'é' as u32); 49]);
+    edit.push((65, ReplacementSelection::End as u32));
+    check(
+        HostCommand::ReplaceText(
+            3,
+            Box::new(TextReplacement {
+                text: "é".repeat(49),
+                range: Some([0, 1]),
+                selection: ReplacementSelection::End,
+            }),
+        ),
+        &edit,
+        1,
+    );
+}
 
 #[cfg(target_os = "macos")]
 #[test]
@@ -170,6 +249,40 @@ struct ParityMain {
       }
     }
 
+    // Missing endpoints use the resting value. In reverse each interval uses
+    // the mirrored easing of its original starting stop.
+    let sparse = MotionAnimSpec(
+      name: "sparse", durationMs: 300, delayMs: 0, iterations: 1, infinite: false,
+      direction: 0, fillMode: 0, easing: .linear, stops: [
+        MotionStopSpec(offset: 0, easing: nil, opacity: nil),
+        MotionStopSpec(offset: 0.25, easing: .easeIn, opacity: 0.2),
+        MotionStopSpec(offset: 0.25, easing: .linear, opacity: 0.3),
+        MotionStopSpec(offset: 0.5, easing: .easeOut, opacity: 0.4),
+        MotionStopSpec(offset: 1, easing: nil, opacity: nil),
+      ])
+    for reverse in [false, true] {
+      var visits = 0
+      let track = host.buildTrack(spec: sparse, reverse: reverse, resting: Float(1)) { stop in
+        visits += 1
+        return stop.opacity
+      }!
+      let times: [Double] = reverse ? [0, 0.5, 0.75, 0.75, 1] : [0, 0.25, 0.25, 0.5, 1]
+      let values: [Float] = reverse ? [1, 0.4, 0.3, 0.2, 1] : [1, 0.2, 0.3, 0.4, 1]
+      let curves: [MotionEasingSpec] = reverse
+        ? [.easeIn, .linear, .easeOut, .linear] : [.linear, .easeIn, .linear, .easeOut]
+      precondition(track.times.map(\.doubleValue) == times && track.values == values)
+      precondition(track.timings.count == curves.count)
+      func point(_ timing: CAMediaTimingFunction, _ index: Int) -> [Float] {
+        var pair: [Float] = [0, 0]
+        timing.getControlPoint(at: index, values: &pair)
+        return pair
+      }
+      for (timing, curve) in zip(track.timings, curves) {
+        for i in 1...2 { precondition(point(timing, i) == point(curve.timingFunction(), i)) }
+      }
+      if visits != sparse.stops.count { fatalError("Extracted \(visits) values for five stops") }
+    }
+
     // Cancellation leaves a hole before a tied pair. The newest visible request wins.
     var pending: [(Int, ImagePriority?)] = [
       (1, .nearby), (2, nil), (3, .visible), (4, .visible), (5, nil), (6, .prefetch),
@@ -263,4 +376,74 @@ struct ParityMain {
         String::from_utf8_lossy(&run.stdout).contains("APPLE_HOT_PATH_PARITY_OK"),
         "missing parity marker"
     );
+}
+
+#[cfg(feature = "gestures")]
+#[test]
+fn idle_height_sampling_allocates_nothing_and_tracks_live_programs() {
+    use exact_apple_session::gestures::AppleGestureSession;
+    use exact_motion::{Property, Value};
+
+    let mut session = AppleGestureSession::new();
+    let dsl = "height-drag(min=0, max=160, detents=0 64 160)";
+    let id = session.register_dsl(23, dsl).unwrap()[0];
+    let height = Value::new(64., 0.);
+    assert!(session.observe_when_idle(23, Property::Height, height, 0.));
+    session.sample_transform(23, 1.);
+    let ((changed, sample), count, ..) = allocations::measure(|| {
+        let changed = session.observe_when_idle(23, Property::Height, height, 2.);
+        (changed, session.sample_transform(23, 2.).0[5])
+    });
+    assert!(!changed);
+    assert_eq!(sample, 64.);
+    assert_eq!(count, 0);
+
+    session.remove(id);
+    assert!(session.sample_transform(23, 3.).0[5].is_nan());
+    session.register_dsl(23, dsl).unwrap();
+    session.detach_node(23);
+    assert!(!session.observe_when_idle(23, Property::Height, height, 4.));
+}
+
+#[cfg(feature = "gestures")]
+#[test]
+fn unmounted_reorder_rows_cost_no_slot_storage() {
+    use exact_apple_session::{gestures::*, ExactReorderRow, ExactReorderRowEmit};
+    use std::ffi::c_void;
+
+    unsafe extern "C" fn visit(
+        raw: *const c_void,
+        ctx: *mut c_void,
+        emit: Option<ExactReorderRowEmit>,
+    ) {
+        let count = *raw.cast::<u32>();
+        for node in 1..=64 {
+            let list = ExactReorderRow {
+                node,
+                index: count,
+                id_len: 1,
+                ..Default::default()
+            };
+            emit.unwrap()(ctx, &list, b"L".as_ptr(), 1);
+        }
+    }
+    extern "C" fn covered(_: *mut c_void, _: u32, _: *mut f64) -> bool {
+        false
+    }
+    let bytes = |count: u32| {
+        let mut session = AppleGestureSession::new();
+        let (_, _, bytes, _) = allocations::measure(|| unsafe {
+            exact_gesture_reorder_sync_snapshot(
+                (&raw mut session).cast(),
+                (&raw const count).cast(),
+                Some(visit),
+                0.,
+                std::ptr::null_mut(),
+                Some(covered),
+                None,
+            )
+        });
+        bytes
+    };
+    assert_eq!(bytes(10_000), bytes(0));
 }

@@ -44,6 +44,174 @@ fn pointer_and_keyboard_reach_the_visible_controls() {
     assert_ne!(frames[0], added);
 }
 
+const TITLE: &str = "head title=`来場者 ${count}`";
+
+fn tally_with(head: &str) -> String {
+    format!(
+        "{}\n      {head}\n",
+        include_str!("tally.contract").trim_end()
+    )
+}
+
+#[test]
+fn seeded_caption_cannot_depend_on_mount_order() {
+    let with = |head| contract::compile(&tally_with(head)).unwrap();
+    let mut display = Display::boot(with(TITLE), (320, 240), 96).unwrap();
+    display.dispatch(Expose, |f, _| Ok(f)).unwrap();
+    assert_eq!(display.host.title(), Some("来場者 0"));
+    for invalid in [
+        "head title=\"A\"\n      head title=\"B\"",
+        "if count == 1\n        head title=\"A\"",
+        "head title=\"A\" description=\"B\"",
+    ] {
+        assert!(
+            Display::boot(with(invalid), (320, 240), 96).is_err(),
+            "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn seeded_keyboard_record_keeps_the_key_modifiers_and_repeat() {
+    let source = r#"component App:
+  state result = ""
+  action readKey(key: string, e: KeyboardEvent):
+    result = `${key} ${e.key} ${e.shiftKey} ${e.ctrlKey} ${e.altKey} ${e.metaKey} ${e.repeat}`
+    preventDefault()
+  view:
+    column keydown=readKey:
+      text result testId="result"
+"#;
+    let mut app = Display::boot(contract::compile(source).unwrap(), (640, 480), 96).unwrap();
+    app.dispatch(Expose, |f, _| Ok(f)).unwrap();
+    for ([shift, control, alt, meta, repeat], flags) in [
+        (
+            [true, false, false, false, true],
+            "true false false false true",
+        ),
+        (
+            [false, true, true, false, false],
+            "false true true false false",
+        ),
+        (
+            [false, false, true, true, true],
+            "false false true true true",
+        ),
+        ([false; 5], "false false false false false"),
+    ] {
+        let held = Held {
+            shift,
+            control,
+            alt,
+            meta,
+        };
+        app.dispatch(Stroke("ArrowDown", held, repeat), |f, _| Ok(f))
+            .unwrap();
+        assert_eq!(
+            app.host.text("result"),
+            Some(format!("ArrowDown ArrowDown {flags}"))
+        );
+    }
+}
+
+#[test]
+fn seeded_context_request_uses_the_presented_control_without_pressing() {
+    let source = r#"component App:
+  state result = 0
+  action choose(n: number):
+    result = n
+  view:
+    column:
+      button "Open" height=48 press=choose(9) contextmenu=choose(1)
+      button "Copy" height=48 press=choose(8) contextmenu=choose(2)
+      button "Unavailable" height=48 disabled=true contextmenu=choose(3)
+      text `Selected: ${result}` testId="result"
+"#;
+    let mut app = Display::boot(contract::compile(source).unwrap(), (640, 480), 192).unwrap();
+    let show = |f, _| Ok(f);
+    app.dispatch(Expose, show).unwrap();
+    let at = |n: usize| {
+        let r = app.host.presented().unwrap().controls[n].rect;
+        Context(Some((2 * r.x + 12, 2 * r.y + 20)))
+    };
+    let (second, disabled) = (at(1), at(2));
+    app.dispatch(Stroke("Tab", Held::default(), false), show)
+        .unwrap();
+    app.dispatch(second, show).unwrap();
+    assert_eq!(app.host.text("result").as_deref(), Some("Selected: 2"));
+    app.dispatch(disabled, show).unwrap();
+    assert_eq!(app.host.text("result").as_deref(), Some("Selected: 2"));
+    app.dispatch(Context(None), show).unwrap();
+    assert_eq!(app.host.text("result").as_deref(), Some("Selected: 1"));
+    let stale = app.targets().capture(second);
+    app.dispatch(Resize((680, 480), 192), show).unwrap();
+    app.deliver(stale, show).unwrap();
+    assert_eq!(app.host.text("result").as_deref(), Some("Selected: 1"));
+    app.dispatch(second, show).unwrap();
+    assert_eq!(app.host.text("result").as_deref(), Some("Selected: 2"));
+}
+
+#[test]
+#[cfg(feature = "shortcut-menu")]
+fn seeded_shortcut_uses_the_current_selection_exactly_once() {
+    let source = r#"component App:
+  state selected = "None"
+  state result = ""
+  action select:
+    selected = "Tea"
+  action save:
+    result = `${result}${selected}`
+  action refresh:
+    selected = "Water"
+  view:
+    column:
+      button "Open" height=40 press=refresh contextmenu=select contextPopover="actions"
+      text `Result: ${result}` testId="result"
+      column id="actions" role="menu" popover="auto":
+        button `Save ${selected}` press=save popovertarget="actions" popovertargetaction="hide"
+        button "Disabled" press=save disabled=true popovertarget="actions" popovertargetaction="hide"
+"#;
+    let mut app = Display::boot(contract::compile(source).unwrap(), (640, 480), 96).unwrap();
+    let show = |f, _| Ok(f);
+    app.dispatch(Expose, show).unwrap();
+    let request = Context(Some((12, 12)));
+    app.dispatch(request, show).unwrap();
+    let first = app.host.shortcut().unwrap();
+    assert_eq!(
+        first.actions,
+        [("Save Tea".into(), true), ("Disabled".into(), false)]
+    );
+    app.host.invoke_shortcut(&first, 1).unwrap();
+    app.dispatch(request, show).unwrap();
+    let replaced = app.host.shortcut().unwrap();
+    for event in [Down(12, 12), Up(12, 12)] {
+        app.dispatch(event, show).unwrap();
+    }
+    app.host.invoke_shortcut(&replaced, 0).unwrap();
+    assert_eq!(app.host.text("result").as_deref(), Some("Result: "));
+    app.dispatch(request, show).unwrap();
+    let live = app.host.shortcut().unwrap();
+    app.host.invoke_shortcut(&live, 0).unwrap();
+    app.host.invoke_shortcut(&live, 0).unwrap();
+    assert_eq!(app.host.text("result").as_deref(), Some("Result: Tea"));
+
+    for unsupported in [
+        source.replace("role=\"menu\"", "role=\"group\""),
+        source.replace("action select:", "action select:\n    preventDefault()"),
+        source.replace("Disabled", &"x".repeat(257)),
+        source.replace(
+            "popovertargetaction=\"hide\"",
+            "popovertargetaction=\"show\"",
+        ),
+    ] {
+        let mut other =
+            Display::boot(contract::compile(&unsupported).unwrap(), (640, 480), 96).unwrap();
+        other.dispatch(Expose, show).unwrap();
+        other.dispatch(request, show).unwrap();
+        assert!(other.host.shortcut().is_none(), "opened {unsupported}");
+    }
+}
+
 #[test]
 fn seeded_lost_capture_and_failed_present() {
     let mut display = boot();
@@ -456,6 +624,70 @@ fn reading_list_bookmark_follows_the_article_until_the_session_ends() {
 }
 
 #[test]
+fn seeded_colour_change_repaints_only_its_window_and_rechecks_opaque_panels() {
+    let plan = contract::compile(
+        r##"component App:
+  view:
+    column width=32 height=24:
+      column position="relative" width=32 height=12:
+        box width=16 height=12 background-color="#ff0000" tabindex=0
+        box position="absolute" inset=0 z-index=2 background-color="light-dark(#0000ff,#0000ff80)"
+      box width=32 height=12 color-scheme="light" background-color="light-dark(#00ff00,#ff0000)"
+"##,
+    )
+    .unwrap();
+    let start = || Display::boot(plan.clone(), (32, 24), 96).unwrap();
+    let show = |frame, _| Ok(frame);
+    let mut a = start();
+    let mut b = start();
+    a.dispatch(Expose, show).unwrap();
+    b.dispatch(Expose, show).unwrap();
+    let light = b.host.presented().unwrap();
+    assert!(light.controls.is_empty());
+    assert_eq!(light.frame.pixel(4, 4), Some(0xff00_00ff));
+    a.host.set_dark(true);
+    a.dispatch(Tick, show).unwrap();
+    let dark = a.host.presented().unwrap();
+    assert_eq!(dark.controls.len(), 1);
+    assert_eq!(dark.frame.pixel(4, 4), Some(0xff7f_0080));
+    assert_eq!(dark.frame.pixel(4, 16), Some(0xff00_ff00));
+    assert_eq!(b.host.stage().frame, light.frame);
+    a.host.set_dark(true);
+    a.dispatch(Tick, |_, _| panic!("unchanged scheme")).unwrap();
+    a.host.set_dark(false);
+    a.dispatch(Tick, show).unwrap();
+    assert_eq!(a.host.presented().unwrap().frame, light.frame);
+    assert!(a.host.presented().unwrap().controls.is_empty());
+}
+
+#[test]
+fn seeded_dark_quads_remain_dark_on_resize_and_expose() {
+    let plan = contract::compile(
+        r##"component App:
+  view:
+    column width="100%" height="100%" background-color="light-dark(#ffffff,#123456)":
+      box width=8 height=8 background-color="light-dark(#eeeeee,#456789)"
+"##,
+    )
+    .unwrap();
+    let mut app = Display::boot(plan, (32, 24), 96).unwrap();
+    app.host.set_dark(true);
+    let mut paints = 0;
+    for event in [Tick, Resize((64, 48), 96), Expose] {
+        let captured = app.targets().capture(event);
+        app.composed(captured, None, |frame, quads, _| {
+            paints += 1;
+            assert!(frame.pixels.is_empty());
+            assert!(quads.iter().any(|q| q.rgba == 0x123456ff));
+            assert!(quads.iter().any(|q| q.rgba == 0x456789ff));
+            Ok((frame, quads))
+        })
+        .unwrap();
+    }
+    assert_eq!(paints, 3);
+}
+
+#[test]
 fn seeded_dirty_spare_and_failed_resize_preserve_the_displayed_frame() {
     use exact_windows::dispatch_reusing;
     let mut host = boot().host;
@@ -600,9 +832,97 @@ fn seeded_a_loose_or_ungranted_plan_cannot_copy() {
     assert!(error.contains("clipboard.write"), "{error}");
 }
 
+#[cfg(feature = "text-export")]
+#[test]
+fn seeded_save_file_needs_a_chosen_document_grant_and_text() {
+    struct App<const GRANTED: bool>;
+    impl<const GRANTED: bool> exact_windows::Calls for App<GRANTED> {
+        fn call(&mut self, _: &str, _: &[exact_plan::Value], _: exact_windows::Answer) {
+            panic!("no app sources")
+        }
+    }
+    impl<const GRANTED: bool> exact_windows::Sources for App<GRANTED> {
+        const TEXT_EXPORT: bool = true;
+        const NAMES: &'static [&'static str] = &[];
+        const MANIFEST: Option<&'static str> = Some(if GRANTED {
+            r#"{"grants":["fs.write doc:/"]}"#
+        } else {
+            r#"{"grants":["clipboard.write"]}"#
+        });
+    }
+    let compile = |args| {
+        contract::compile(&format!(
+            r#"component App:
+  action save:
+    saveFile("export", {args})
+  view:
+    button "Export" press=save
+"#
+        ))
+        .unwrap()
+    };
+    let text = compile(r#"text="茶", suggestedName="Tea.tsv""#);
+    let path = compile(r#""app:/tea", "Tea.tsv""#);
+    refused(text.clone(), "saveFile");
+    let boot = |p, app| Display::with_calls(p, app, (320, 240), 96, || {});
+    assert!(boot(path, App::<true>).is_err());
+    let error = Display::with_calls(text.clone(), App::<false>, (320, 240), 96, || {})
+        .err()
+        .unwrap();
+    assert!(error.contains("fs.write doc:/"), "{error}");
+    let mut display = boot(text, App::<true>).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    display.host.on_text_export(move |name, body| {
+        tx.send((name.to_owned(), body.to_owned())).unwrap();
+    });
+    for input in [Expose, Tick, Stroke("Tab", Held::default(), false)] {
+        display.dispatch(input, |f, _| Ok(f)).unwrap();
+    }
+    assert!(rx.try_recv().is_err());
+    for input in [Stroke("Enter", Held::default(), false), Tick, Expose] {
+        display.dispatch(input, |f, _| Ok(f)).unwrap();
+    }
+    assert_eq!(rx.try_recv().unwrap(), ("Tea.tsv".into(), "茶".into()));
+    assert!(rx.try_recv().is_err());
+}
+
 #[cfg(feature = "copy-text")]
 #[path = "../src/win32/copies.rs"]
 mod copies;
+
+#[cfg(feature = "text-export")]
+#[test]
+fn seeded_export_expires_and_writes_one_new_file_verbatim() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("東京.tsv");
+    let text = "茶\t5\t=B1*3\t\n🦊\t\t\t";
+    let mut pending = copies::Pending::default();
+    let press = Some(pending.interval());
+    let name = "Table.tsv";
+    assert!(!pending.offer(None, name, text, || true));
+    assert!(!pending.offer(press, name, text, || false));
+    assert!(pending.offer(press, name, text, || true));
+    assert!(!pending.offer(press, name, text, || true));
+    pending.cancel();
+    assert!(!pending.offer(press, name, text, || true));
+    assert!(pending.begin().is_none());
+    let press = Some(pending.interval());
+    assert!(!pending.offer(press, "../x.tsv", text, || true));
+    for bad in ["C:x.tsv", "Table.cmd", "CON.tsv", "a.tsv:out.tsv"] {
+        assert!(!pending.offer(press, bad, text, || true));
+        assert!(copies::extension(bad).is_none());
+    }
+    assert!(!pending.offer(press, name, &"x".repeat(65537), || true));
+    assert!(!pending.offer(press, name, "a\0b", || true));
+    assert!(pending.offer(press, name, text, || true));
+    assert_eq!(pending.begin().unwrap(), (name.to_owned(), text.to_owned()));
+    assert!(pending.begin().is_none());
+    assert!(copies::write_new(&output, "md", text).is_err());
+    copies::write_new(&output, "tsv", text).unwrap();
+    assert!(copies::write_new(&output, "tsv", "replace").is_err());
+    assert_eq!(std::fs::read_to_string(output).unwrap(), text);
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+}
 
 #[cfg(feature = "copy-text")]
 #[test]
@@ -625,4 +945,208 @@ fn seeded_delayed_copy_dies_on_focus_loss_and_never_replaces_an_earlier_write() 
         assert_eq!(copies.take(), Some(i.to_string()));
     }
     assert!(copies.take().is_none());
+}
+
+#[cfg(feature = "fields")]
+mod entry {
+    use super::*;
+
+    struct App;
+    impl exact_windows::Calls for App {
+        fn call(&mut self, _: &str, _: &[exact_plan::Value], _: exact_windows::Answer) {
+            panic!("no application calls")
+        }
+    }
+    impl exact_windows::Sources for App {
+        const NAMES: &'static [&'static str] = &[];
+        const SINGLE_INPUT: bool = true;
+    }
+    const SOURCE: &str = r#"component App:
+  state query = ""
+  action update(value: string):
+    query = value
+  view:
+    column height="100%":
+      input value=query input=update placeholder="Filter" aria-label="Filter" maxlength=80 inputmode="search" height=38
+      text query testId="result"
+      list virtualized=true estimated-item-height=32 flex=1:
+        for item in ["Tea", "海🦊", "海"].filter(x => x.includes(query)) key=item:
+          text item height=32 testId=item
+"#;
+    #[test]
+    fn seeded_input_error_names_the_field_and_assignment_order() {
+        let source = SOURCE
+            .replace("  action update", "  state row = 1\n  action update")
+            .replace("query = value", "row = 0\n    query = value");
+        let plan = contract::compile(&source).unwrap();
+        let error = Display::with_calls(plan, App, (360, 200), 96, || {})
+            .err()
+            .expect("accepted a reset before the input assignment");
+        assert!(
+            error.contains("query") && error.contains("first"),
+            "{error}"
+        );
+        let corrected = source.replace("row = 0\n    query = value", "query = value\n    row = 0");
+        let plan = contract::compile(&corrected).unwrap();
+        Display::with_calls(plan, App, (360, 200), 96, || {}).unwrap();
+    }
+    #[test]
+    fn seeded_field_colours_follow_the_local_scheme_without_remounting() {
+        let open = |source: &str| {
+            let plan = contract::compile(source).unwrap();
+            let mut app = Display::with_calls(plan, App, (360, 200), 96, || {}).unwrap();
+            app.dispatch(Expose, |f, _| Ok(f)).unwrap();
+            app
+        };
+        let mut display = open(SOURCE);
+        let (face, frame) = display.input_face().unwrap();
+        assert_eq!(face.colors, None);
+        let mut draft = exact_windows_editor::Document::new(face.field, frame, "").unwrap();
+        let edit = draft.replace(0..0, "海🦊").unwrap().unwrap();
+        display
+            .deliver(display.targets().edit(edit), |f, _| Ok(f))
+            .unwrap();
+        display.host.set_dark(true);
+        display.dispatch(Tick, |f, _| Ok(f)).unwrap();
+        let dark = display.input_face().unwrap().0;
+        let (paper, ink) = dark.colors.expect("dark field colours");
+        assert!(paper < ink);
+        assert_eq!(dark.field, face.field);
+        assert_eq!(display.host.field_text(face.field.node), "海🦊");
+        let local = open(&SOURCE.replace("column height", "column color-scheme=\"dark\" height"));
+        assert_eq!(local.input_face().unwrap().0.colors, dark.colors);
+        display.host.set_dark(false);
+        display.dispatch(Tick, |f, _| Ok(f)).unwrap();
+        assert_eq!(display.input_face().unwrap().0.colors, None);
+        assert_eq!(display.host.field_text(face.field.node), "海🦊");
+    }
+
+    #[test]
+    fn seeded_textarea_preserves_rows_and_rejects_invalid_replacements() {
+        let source = SOURCE.replace("input value", "textarea value");
+        let plan = contract::compile(&source).unwrap();
+        let mut display = Display::with_calls(plan, App, (360, 200), 96, || {}).unwrap();
+        let show = |f, _| Ok(f);
+        display.dispatch(Expose, show).unwrap();
+        let (face, shown) = display.input_face().unwrap();
+        assert!(face.multiline);
+        let targets = display.targets();
+        let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+        let edit = draft.replace(0..0, "青\t3\n🦊\t4").unwrap().unwrap();
+        for text in ["\0".to_owned(), "\r".to_owned(), "🦊".repeat(41)] {
+            let mut invalid = edit.clone();
+            invalid.inserted = text;
+            assert!(display.deliver(targets.edit(invalid), show).is_err());
+            assert_eq!(display.host.field_text(face.field.node), "");
+        }
+        display.deliver(targets.edit(edit), show).unwrap();
+        assert_eq!(display.host.field_text(face.field.node), "青\t3\n🦊\t4");
+        let edit = draft.replace(3..4, "\n茶\n").unwrap().unwrap();
+        display.deliver(targets.edit(edit), show).unwrap();
+        assert_eq!(display.host.field_text(face.field.node), "青\t3\n茶\n🦊\t4");
+    }
+
+    #[test]
+    fn seeded_persistent_input_rejects_other_writers_and_unstable_mounts() {
+        let input = SOURCE.lines().find(|s| s.contains("input value")).unwrap();
+        for invalid in [
+            SOURCE.replace("input value", "textarea value").replace(
+                "state query = \"\"",
+                "state base = \"sea\"\n  state query = base.toLowerCase()",
+            ),
+            SOURCE.replace("query = value", "query = value.toLowerCase()"),
+            SOURCE.replace("query = value", "query = value\n    query = \"other\""),
+            SOURCE
+                .replace("  action update", "  state row = 0\n  action update")
+                .replace("query = value", "query = value\n    row = value.length"),
+            SOURCE
+                .replace(
+                    "  action update",
+                    "  state row = 1 persist\n  action update",
+                )
+                .replace("query = value", "query = value\n    row = 0"),
+            SOURCE.replace("maxlength=80", "maxlength=4097"),
+            SOURCE.replace("maxlength=80", ""),
+            SOURCE.replace("input=update", "readonly=true"),
+            SOURCE.replace(input, &format!("{input}\n{input}")),
+            SOURCE.replace(input, &format!("      if query == \"\":\n  {input}")),
+            SOURCE
+                .replace("  view:", "  action reset:\n    query = \"\"\n  view:")
+                .replace(
+                    "      text query",
+                    "      button \"Reset\" press=reset\n      text query",
+                ),
+            SOURCE.replace(
+                "      text query",
+                "      button \"Reset\" press=update(\"\")\n      text query",
+            ),
+        ] {
+            let plan = contract::compile(&invalid).unwrap();
+            assert!(
+                Display::with_calls(plan, App, (360, 200), 96, || {}).is_err(),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn seeded_persistent_input_keeps_one_draft_while_results_change() {
+        let plan = contract::compile(SOURCE).unwrap();
+        assert!(Display::boot(plan.clone(), (360, 200), 96).is_err());
+        let mut display = Display::with_calls(plan, App, (360, 200), 96, || {}).unwrap();
+        display.dispatch(Expose, |f, _| Ok(f)).unwrap();
+        assert!(display.host.find("Tea").is_some());
+        let (face, shown) = display.input_face().unwrap();
+        assert_eq!(face.label, "Filter");
+        assert!(face.area.w > 20);
+        display
+            .dispatch(Stroke("Tab", Held::default(), false), |f, _| Ok(f))
+            .unwrap();
+        assert_eq!(display.host.focus(), Some(face.field.node));
+        display
+            .dispatch(Stroke("x", Held::default(), false), |f, _| Ok(f))
+            .unwrap();
+        assert_eq!(display.host.field_text(face.field.node), "");
+        let targets = display.targets();
+        let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+        let first = draft.replace(0..0, "海").unwrap().unwrap();
+        let second = draft.replace(1..1, "🦊").unwrap().unwrap();
+        let show = |f, _| Ok(f);
+        let mut foreign = first.clone();
+        foreign.field.generation += 1;
+        display.deliver(targets.edit(foreign), show).unwrap();
+        for displayed in [0, u64::MAX] {
+            let mut unseen = first.clone();
+            unseen.displayed = displayed;
+            display.deliver(targets.edit(unseen), show).unwrap();
+        }
+        display
+            .deliver(exact_windows::Targets::default().edit(first.clone()), show)
+            .unwrap();
+        assert!(display.host.find("Tea").is_some());
+        assert!(display.deliver(targets.edit(second.clone()), show).is_err());
+        display.deliver(targets.edit(first), show).unwrap();
+        assert!(display.host.find("Tea").is_none());
+        assert!(display.host.find("海").is_some());
+        display.deliver(targets.edit(second), show).unwrap();
+        assert!(display.host.find("海").is_none());
+        assert!(display.host.find("海🦊").is_some());
+        let (again, now) = display.input_face().unwrap();
+        assert!(now > shown);
+        assert_eq!(again.field, face.field);
+        assert_eq!(&*again.initial, "");
+        assert_eq!(display.host.text("result").as_deref(), Some("海🦊"));
+        let clear = draft.replace(0..3, "").unwrap().unwrap();
+        let mut too_long = clear.clone();
+        too_long.inserted = "🦊".repeat(41);
+        assert!(display.deliver(targets.edit(too_long), show).is_err());
+        for (span, text) in [(1..2, ""), (0..3, "a\nb"), (0..4, "")] {
+            let mut wrong = clear.clone();
+            wrong.replaced = span;
+            wrong.inserted = text.into();
+            assert!(display.deliver(targets.edit(wrong), show).is_err());
+        }
+        display.deliver(targets.edit(clear), show).unwrap();
+        assert!(display.host.find("Tea").is_some());
+    }
 }

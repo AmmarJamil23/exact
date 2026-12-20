@@ -9,9 +9,9 @@
 use super::*;
 
 /// Maximum total entries retained across all faces in one session.
-pub(super) const MAX_WORD_CACHE_ENTRIES: usize = 8192;
+pub(super) const MAX_WORD_CACHE_ENTRIES: usize = 4096;
 /// Maximum total cached glyphs retained across all `word_cache` entries.
-pub(super) const MAX_WORD_CACHE_GLYPHS: usize = 24_576;
+pub(super) const MAX_WORD_CACHE_GLYPHS: usize = 12_288;
 /// Maximum UTF-8 byte length of a single cached word for multi-word assembly.
 pub(super) const MAX_CACHED_WORD_BYTES: usize = 64;
 /// Maximum UTF-8 byte length of a cached exact isolated run.
@@ -78,17 +78,12 @@ impl WordCache {
     }
 
     pub(super) fn clear(&mut self) {
-        self.buckets.iter_mut().for_each(FastHashMap::clear);
-        self.uncertifiable.clear();
-        self.entries = [0; 2];
-        self.glyphs = [0; 2];
-        self.uncertifiable_entries = 0;
-        self.total_glyphs = 0;
+        *self = Self::default();
     }
 
     fn rotate(&mut self) {
         self.buckets.swap(0, 1);
-        self.buckets[0].clear();
+        self.buckets[0] = FastHashMap::default();
         self.entries = [0, self.entries[0]];
         self.glyphs = [0, self.glyphs[0]];
         self.total_glyphs = self.glyphs[1];
@@ -144,7 +139,7 @@ impl WordCache {
         if self.len() >= MAX_WORD_CACHE_ENTRIES
             || self.total_glyphs + glyphs > MAX_WORD_CACHE_GLYPHS
         {
-            self.uncertifiable.clear();
+            self.uncertifiable = FastHashMap::default();
             self.uncertifiable_entries = 0;
             if self.entries[0] >= MAX_WORD_CACHE_ENTRIES
                 || self.glyphs[0] + glyphs > MAX_WORD_CACHE_GLYPHS
@@ -425,14 +420,17 @@ impl CoreTextShaper {
             let batch_str = unseen.join(" ");
             self.scratch.utf16.fill(&batch_str);
             let cf_str = CfString::new(&self.scratch.utf16.units);
-            let range = CFRange {
-                location: 0,
-                length: self.scratch.utf16.units.len() as CFIndex,
-            };
             let string =
                 CfAttributedString::new(&cf_str, self.fonts.attributes(req.font, req.lang));
-            let line =
-                CtTypesetter::with_options(&string, self.options_for(Some(0))).line(range, 0.)?;
+            let line = if batch_str.is_ascii() {
+                CtLine::from_attributed(&string)
+            } else {
+                let range = CFRange {
+                    location: 0,
+                    length: self.scratch.utf16.units.len() as CFIndex,
+                };
+                CtTypesetter::with_options(&string, self.options_for(Some(0))).line(range, 0.)?
+            };
             let glyph_runs = line.glyph_runs();
             let [run] = glyph_runs.as_slice() else {
                 return None;
@@ -985,45 +983,11 @@ impl CoreTextShaper {
         run: &CtRun,
         max_glyphs: Option<usize>,
     ) -> Option<Vec<Glyph>> {
-        let width = run.width();
-        run.copy_into(
-            &mut self.scratch.glyphs,
-            &mut self.scratch.positions,
-            &mut self.scratch.advances,
-            &mut self.scratch.indices,
-        );
-        let advances_sum: f64 = self.scratch.advances.iter().map(|a| a.width).sum();
-        if (width - advances_sum).abs() > 1e-3 {
+        let (clean, glyphs) = self.scratch.run_glyphs(run, 0, 0, &mut None);
+        if !clean || max_glyphs.is_some_and(|cap| glyphs.len() > cap) {
             return None;
         }
-        let n = self.scratch.glyphs.len();
-        if max_glyphs.is_some_and(|cap| n > cap) {
-            return None;
-        }
-        let first_nz = self
-            .scratch
-            .advances
-            .iter()
-            .position(|a| a.width != 0.0)
-            .unwrap_or(0);
-        let mut pen = self
-            .scratch
-            .positions
-            .get(first_nz)
-            .map_or(0.0, |pos| pos.x);
-        let mut out = Vec::with_capacity(n);
-        for i in 0..n {
-            let advance = self.scratch.advances[i].width;
-            out.push(Glyph {
-                id: self.scratch.glyphs[i].into(),
-                advance: advance as f32,
-                x_offset: snap_x_offset(self.scratch.positions[i].x - pen),
-                y_offset: self.scratch.positions[i].y as f32,
-                cluster: self.scratch.utf16.byte(self.scratch.indices[i]) as u32,
-            });
-            pen += advance;
-        }
-        Some(out)
+        Some(glyphs.collect())
     }
 }
 

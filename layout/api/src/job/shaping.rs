@@ -113,17 +113,26 @@ impl<T: LayoutTree> LayoutJob<T> {
         self.state.arena.with_lines(id, read)
     }
 
+    fn reset_frame_shaping(&self, frame: &mut ActiveFrame, cap: usize) {
+        if frame.shaping.len() <= 8 {
+            frame.shaping.clear();
+        } else {
+            self.state
+                .arena
+                .retire_values(core::mem::take(&mut frame.shaping));
+        }
+        frame.shaping.reserve(cap);
+    }
+
     /// Resolve a `FrameStep::Shape` synchronously through the session-local shaper.
     /// Returns `false` when no shaper is linked so callers emit `UnlinkedSolver("shaping")`.
     pub(crate) fn shape_sync(&mut self, w: &mut Work, inputs: Vec<(NodeKey, ShapeInput)>) -> bool {
-        let Some(shaper) = self.state.shaper.as_mut() else {
+        if self.state.shaper.is_none() {
             return false;
-        };
+        }
         let frame = w.stack.last_mut().unwrap();
-        self.state
-            .arena
-            .retire_values(core::mem::take(&mut frame.shaping));
-        frame.shaping.reserve(inputs.len());
+        self.reset_frame_shaping(frame, inputs.len());
+        let shaper = self.state.shaper.as_mut().unwrap();
         let serial = self.state.serial;
         for (_, input) in inputs {
             let req = input.request();
@@ -145,12 +154,9 @@ impl<T: LayoutTree> LayoutJob<T> {
 
     pub(super) fn start_post(&mut self, w: &mut Work, inputs: Vec<(NodeKey, ShapeInput)>) {
         let frame = w.stack.last_mut().unwrap();
-        self.state
-            .arena
-            .retire_values(core::mem::take(&mut frame.shaping));
+        self.reset_frame_shaping(frame, inputs.len());
         w.requested = inputs.len();
         w.received = 0;
-        frame.shaping.reserve(inputs.len());
         w.posting = Some(Box::new(Posting {
             batch: ShapeBatch {
                 requests: Vec::with_capacity(inputs.len()),
@@ -431,7 +437,10 @@ impl JobState {
     pub(crate) fn trim_post_burst(&mut self) -> bool {
         let live = self.caches.len();
         self.caches_peak = self.caches_peak.max(live);
-        if self.caches_peak >= 128 && live.saturating_mul(2) < self.caches_peak {
+        if self.caches_peak >= 128
+            && (live.saturating_mul(2) < self.caches_peak
+                || self.caches_peak.saturating_sub(live) >= 256)
+        {
             self.caches_peak = live;
             if let Some(work) = &mut self.spare_work {
                 work.dirty_prev.shrink_to(32);

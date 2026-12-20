@@ -1,6 +1,117 @@
 use super::*;
 use std::fs;
 
+fn sample(width: u32, height: u32) -> Vec<u8> {
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    writer
+        .write_image_data(&[0, 67, 134, 201].repeat((width * height) as usize))
+        .unwrap();
+    writer.finish().unwrap();
+    png
+}
+
+#[test]
+fn seeded_picture_needs_a_current_file_within_the_read_limit() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Preview.PNG");
+    fs::write(&path, sample(2049, 1)).unwrap();
+    let mut folder = Folder::open(temp.path()).unwrap();
+    let slot = PicturePreview::default();
+    let first = folder.read("", 0).unwrap().entries.remove(0).id;
+    assert!(folder.picture("Preview.PNG", &slot).is_err());
+    let current = folder.read("", 0).unwrap().entries.remove(0).id;
+    assert!(folder.picture(&first, &slot).is_err());
+    assert!(folder.picture(&current, &slot).is_ok());
+    fs::write(&path, sample(8193, 1)).unwrap();
+    assert!(folder.picture(&current, &slot).is_err());
+    fs::File::create(&path)
+        .unwrap()
+        .set_len((8 << 20) + 1)
+        .unwrap();
+    assert!(folder.picture(&current, &slot).is_err());
+    #[cfg(unix)]
+    {
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        fs::write(outside.path(), sample(1, 1)).unwrap();
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(outside.path(), path).unwrap();
+        assert!(folder.picture(&current, &slot).is_err());
+    }
+}
+
+#[test]
+fn seeded_only_the_current_picture_in_its_window_can_paint() {
+    use exact_windows::{Display, Input};
+    struct Preview(PicturePreview);
+    impl Sources for Preview {
+        const NAMES: &'static [&'static str] = &["photo"];
+        fn preview(&self) -> Option<&PicturePreview> {
+            Some(&self.0)
+        }
+    }
+    impl Calls for Preview {
+        fn call(&mut self, _: &str, _: &[Value], _: Answer) {
+            panic!("an image cannot request a file");
+        }
+    }
+    let slot = PicturePreview::default();
+    let (old, ..) = slot.publish(&sample(2, 2)).unwrap();
+    let (current, ..) = slot.publish(&sample(13, 11)).unwrap();
+    let plan = |key| {
+        contract::compile(&format!(
+            r#"component App:
+  view:
+    image "{key}" width=13 height=11 background-color="white" aria-label="Picture"
+"#
+        ))
+        .unwrap()
+    };
+    assert!(exact_windows::Program::admit(plan(&current), "/").is_err());
+    let pixel = |slot, key| {
+        let mut display =
+            Display::with_calls(plan(key), Preview(slot), (24, 24), 96, || {}).unwrap();
+        display.dispatch(Input::Expose, |f, _| Ok(f)).unwrap();
+        display.host.presented().unwrap().frame.pixel(0, 0).unwrap()
+    };
+    assert_eq!(pixel(PicturePreview::default(), &current), 0xffffffff);
+    assert_eq!(pixel(slot.clone(), &old), 0xffffffff);
+    assert_eq!(pixel(slot, &current), 0xff366ba0);
+}
+
+#[test]
+fn seeded_preview_only_reads_small_text_on_the_current_page() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Walk.txt");
+    fs::write(&path, "\u{feff}朝の散歩\r\nTea").unwrap();
+    let mut folder = Folder::open(temp.path()).unwrap();
+    let id = folder.read("", 0).unwrap().entries.remove(0).id;
+    assert_eq!(folder.text(&id).unwrap(), "朝の散歩\r\nTea");
+    assert!(folder.text("Walk.txt").is_err());
+    assert!(folder.read(&id, 0).is_err());
+    fs::write(&path, vec![b'x'; 12 * 1024]).unwrap();
+    assert_eq!(folder.text(&id).unwrap().len(), 12 * 1024);
+    for bad in [vec![0xff], vec![b'a', 0], vec![b'x'; 12 * 1024 + 1]] {
+        fs::write(&path, bad).unwrap();
+        assert!(folder.text(&id).is_err());
+    }
+    fs::write(&path, "").unwrap();
+    assert!(folder.text(&id).unwrap().is_empty());
+    let current = folder.read("", 0).unwrap().entries.remove(0).id;
+    assert!(folder.text(&id).is_err());
+    fs::remove_file(&path).unwrap();
+    #[cfg(unix)]
+    {
+        let other = tempfile::NamedTempFile::new().unwrap();
+        std::os::unix::fs::symlink(other.path(), &path).unwrap();
+        assert!(folder.text(&current).is_err());
+    }
+    #[cfg(not(unix))]
+    assert!(folder.text(&current).is_err());
+}
+
 #[test]
 fn seeded_folder_page_exposes_only_current_entry_ids() {
     let temp = tempfile::tempdir().unwrap();
@@ -52,6 +163,8 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
     for i in 0..513 {
         fs::write(temp.path().join(format!("Ticket {i:03}")), "tea").unwrap();
     }
+    let photo = temp.path().join("Ticket 129.png");
+    fs::rename(temp.path().join("Ticket 129"), &photo).unwrap();
     let mut folder = Folder::open(temp.path()).unwrap();
     let first = folder.read("", 0).unwrap();
     assert_eq!(first.entries.len(), PAGE);
@@ -80,7 +193,105 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
     assert_eq!(display.host.text("count").as_deref(), Some("513 items"));
     assert_eq!(display.host.text("entry-0").as_deref(), Some("Ticket 000"));
     assert!(display.host.presented().unwrap().controls.len() < PAGE);
-    let mut click = |name: &str| {
+    let (face, shown) = display.input_face().expect("filter this page");
+    assert_eq!(face.label, "Filter this page");
+    let field = face.field;
+    let mut draft = exact_windows_editor::Document::new(face.field, shown, "").unwrap();
+    let targets = display.targets();
+    let mut filter = |display: &mut Display<DirectoryCalls>, text: &str| {
+        let edit = draft.replace(0..draft.units(), text).unwrap().unwrap();
+        display.deliver(targets.edit(edit), show).unwrap();
+        assert_eq!(display.host.unanswered(), 0);
+    };
+    display
+        .dispatch(Input::Stroke("End", Default::default(), false), show)
+        .unwrap();
+    assert!(display.host.presented().unwrap().scrollers[0].offset > 0.);
+    filter(&mut display, "Ticket 0");
+    assert_eq!(display.host.presented().unwrap().scrollers[0].offset, 0.);
+    assert_eq!(display.host.text("entry-0").as_deref(), Some("Ticket 000"));
+    assert_eq!(display.input_face().unwrap().0.field, field);
+    filter(&mut display, "tIcKeT 12");
+    let ctrl = exact_windows::Held {
+        control: true,
+        ..Default::default()
+    };
+    display
+        .dispatch(Input::Stroke("f", ctrl, false), show)
+        .unwrap();
+    assert_eq!(display.host.focus(), Some(field.node));
+    display.dispatch(Input::FieldFocus(true), show).unwrap();
+    assert_eq!(display.host.focus(), Some(field.node));
+    display
+        .dispatch(Input::Resize((280, 96), 192), show)
+        .unwrap();
+    assert!(
+        display.input_face().is_some(),
+        "a narrow frame lost its field"
+    );
+    display
+        .dispatch(Input::Resize((1280, 960), 192), show)
+        .unwrap();
+    let (scaled, _) = display.input_face().unwrap();
+    assert_eq!(scaled.field, field);
+    assert_eq!(scaled.area, face.area);
+    assert_eq!(display.host.field_text(field.node), "tIcKeT 12");
+    display.dispatch(Input::FieldTab(false), show).unwrap();
+    assert_eq!(display.host.focus(), display.host.find("home"));
+    display
+        .dispatch(Input::Resize((640, 480), 96), show)
+        .unwrap();
+    assert_eq!(
+        display.host.text("entry-120").as_deref(),
+        Some("Ticket 120")
+    );
+    assert_eq!(
+        display.host.text("count").as_deref(),
+        Some("8 matches on this page")
+    );
+    assert!(display.host.find("open-0").is_none());
+    let highlighted = |app: &Display<DirectoryCalls>, index| {
+        let node = app.host.find(&format!("open-{index}")).unwrap();
+        let page = app.host.presented().unwrap();
+        let row = page.controls.iter().find(|c| c.node == node).unwrap().rect;
+        let color = page.frame.pixel(row.x + 8, row.y + 8).unwrap();
+        matches!(color, 0xffdaeee9 | 0xff194b45)
+    };
+    let key = |app: &mut Display<DirectoryCalls>, name| {
+        app.dispatch(Input::Stroke(name, Default::default(), false), show)
+            .unwrap()
+    };
+    key(&mut display, "End");
+    assert!(
+        highlighted(&display, 127),
+        "last filtered row lost its selection"
+    );
+    assert!(display
+        .host
+        .text("detail")
+        .unwrap()
+        .starts_with("Ticket 127"));
+    filter(&mut display, "Ticket 120");
+    assert!(display.host.text("detail").is_none());
+    key(&mut display, "Home");
+    assert!(
+        highlighted(&display, 120),
+        "single match lost its selection"
+    );
+    assert!(display
+        .host
+        .text("detail")
+        .unwrap()
+        .starts_with("Ticket 120"));
+    filter(&mut display, "Tea");
+    assert!(display.host.find("empty-filter").is_some());
+    filter(&mut display, "");
+    assert!(display
+        .host
+        .text("detail")
+        .unwrap()
+        .starts_with("Ticket 120"));
+    let click = |display: &mut Display<DirectoryCalls>, name: &str| {
         let node = display.host.find(name).unwrap();
         let button = display
             .host
@@ -94,26 +305,81 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
         let (x, y) = (button.x + 8, button.y + 8);
         display.dispatch(Input::Down(x, y), show).unwrap();
         display.dispatch(Input::Up(x, y), show).unwrap();
-        settle(&mut display);
+        settle(display);
         (display.host.text("entry-0"), display.host.text("detail"))
     };
-    assert_eq!(click("next").0.as_deref(), Some("Ticket 128"));
+    assert_eq!(click(&mut display, "next").0.as_deref(), Some("Ticket 128"));
     assert_eq!(
-        click("open-0").1.as_deref(),
+        click(&mut display, "open-0").1.as_deref(),
         Some("Ticket 128    /    3 bytes")
     );
-    assert_eq!(click("previous"), (Some("Ticket 000".to_owned()), None));
+    click(&mut display, "preview");
+    assert_eq!(display.host.text("content").as_deref(), Some("tea"));
+    key(&mut display, "Escape");
+    assert!(display.host.text("content").is_none());
+    let file = temp.path().join("Ticket 128");
+    fs::write(&file, "湯").unwrap();
+    click(&mut display, "preview");
+    assert_eq!(display.host.text("content").as_deref(), Some("湯"));
+    click(&mut display, "preview");
+    fs::write(&file, [0xff]).unwrap();
+    click(&mut display, "preview");
+    assert!(display.host.text("preview-error").is_some());
+    assert!(display.host.text("content").is_none());
+    key(&mut display, "ArrowDown");
+    assert!(display.host.text("preview-error").is_none());
+    assert!(display.host.find("photo").is_none());
+    fs::write(&photo, sample(13, 11)).unwrap();
+    click(&mut display, "preview");
+    assert_eq!(display.host.text("dimensions").as_deref(), Some("13 × 11"));
+    assert!(display.host.find("photo").is_some());
+    // The first sample is RGBA (0, 67, 134, 201) over the light or dark panel.
+    let painted = |display: &Display<DirectoryCalls>| {
+        display
+            .host
+            .presented()
+            .unwrap()
+            .frame
+            .pixels
+            .iter()
+            .any(|p| matches!(p, 0xff366ba0 | 0xff073e75))
+    };
+    assert!(painted(&display));
+    fs::write(&photo, b"invalid").unwrap();
+    display
+        .dispatch(Input::Resize((680, 510), 96), show)
+        .unwrap();
+    assert!(painted(&display));
+    display
+        .dispatch(Input::Resize((640, 480), 96), show)
+        .unwrap();
+    key(&mut display, "Escape");
+    assert!(display.host.find("photo").is_none());
+    assert!(!painted(&display));
+    click(&mut display, "preview");
+    assert!(display.host.text("preview-error").is_some());
+    assert!(display.host.find("photo").is_none());
+    assert_eq!(
+        click(&mut display, "previous"),
+        (Some("Ticket 000".to_owned()), None)
+    );
     fs::create_dir(temp.path().join("Morning")).unwrap();
     fs::write(temp.path().join("Morning/Tea"), "t").unwrap();
-    assert_eq!(click("refresh").0.as_deref(), Some("Morning"));
-    assert_eq!(click("open-0").0.as_deref(), Some("Tea"));
-    assert_eq!(click("up").0.as_deref(), Some("Morning"));
+    assert_eq!(click(&mut display, "refresh").0.as_deref(), Some("Morning"));
+    let root_title = display.host.title().unwrap().to_owned();
+    assert_eq!(click(&mut display, "open-0").0.as_deref(), Some("Tea"));
+    assert_eq!(
+        display.host.title().unwrap(),
+        format!("{} — Files", display.host.text("location").unwrap())
+    );
+    assert_eq!(click(&mut display, "up").0.as_deref(), Some("Morning"));
+    assert_eq!(display.host.title(), Some(root_title.as_str()));
     use exact_windows::Held;
-    let mut key = |name, held, repeat| {
+    let key = |display: &mut Display<DirectoryCalls>, name, held, repeat| {
         display
             .dispatch(Input::Stroke(name, held, repeat), show)
             .unwrap();
-        settle(&mut display);
+        settle(display);
         display.host.text("entry-0")
     };
     let ctrl = Held {
@@ -125,14 +391,133 @@ fn seeded_large_folder_bounds_the_page_and_renders_on_answer() {
         ..Held::default()
     };
     let plain = Held::default();
-    assert_eq!(key("PageDown", ctrl, false).as_deref(), Some("Ticket 127"));
-    assert_eq!(key("PageDown", ctrl, true).as_deref(), Some("Ticket 127"));
-    assert_eq!(key("PageUp", ctrl, false).as_deref(), Some("Morning"));
+    assert_eq!(
+        key(&mut display, "PageDown", ctrl, false).as_deref(),
+        Some("Ticket 127")
+    );
+    assert_eq!(
+        key(&mut display, "PageDown", ctrl, true).as_deref(),
+        Some("Ticket 127")
+    );
+    assert_eq!(
+        key(&mut display, "PageUp", ctrl, false).as_deref(),
+        Some("Morning")
+    );
     fs::write(temp.path().join("Breakfast"), "tea").unwrap();
-    assert_eq!(key("F5", plain, false).as_deref(), Some("Breakfast"));
-    for _ in 0..4 {
-        key("Tab", plain, false);
+    assert_eq!(
+        key(&mut display, "F5", plain, false).as_deref(),
+        Some("Breakfast")
+    );
+    for _ in 0..5 {
+        key(&mut display, "Tab", plain, false);
     }
-    assert_eq!(key("Enter", plain, false).as_deref(), Some("Tea"));
-    assert_eq!(key("ArrowUp", alt, false).as_deref(), Some("Breakfast"));
+    assert_eq!(
+        key(&mut display, "Enter", plain, false).as_deref(),
+        Some("Tea")
+    );
+    assert_eq!(
+        key(&mut display, "ArrowUp", alt, false).as_deref(),
+        Some("Breakfast")
+    );
+
+    let visible = |app: &Display<DirectoryCalls>, index| {
+        let node = app.host.find(&format!("open-{index}")).unwrap();
+        assert!(
+            app.host.presented().unwrap().controls.iter().any(|c| {
+                c.node == node && c.rect.y >= c.clip.y && c.rect.y + c.rect.h <= c.clip.y + c.clip.h
+            }),
+            "hidden row {index}"
+        );
+    };
+    key(&mut display, "End", plain, false);
+    assert_eq!(
+        display.host.text("detail").as_deref(),
+        Some("Ticket 125    /    3 bytes")
+    );
+    visible(&display, 127);
+    key(&mut display, "ArrowUp", plain, false);
+    visible(&display, 126);
+    assert_eq!(
+        display.host.text("detail").as_deref(),
+        Some("Ticket 124    /    3 bytes")
+    );
+    key(&mut display, "Home", plain, false);
+    visible(&display, 0);
+    key(&mut display, "ArrowDown", plain, false);
+    key(&mut display, "Enter", plain, false);
+    assert_eq!(display.host.text("entry-0").as_deref(), Some("Tea"));
+    assert_eq!(display.host.text("detail"), None);
+
+    let (copied, receive) = mpsc::channel();
+    display
+        .host
+        .on_copy(move |text| copied.send(text.to_owned()).unwrap());
+    key(&mut display, "c", ctrl, false);
+    assert!(receive.try_recv().is_err());
+    fs::write(temp.path().join("Morning/星.md"), "tea").unwrap();
+    key(&mut display, "F5", plain, false);
+    key(&mut display, "End", plain, false);
+    key(&mut display, "c", ctrl, false);
+    assert_eq!(receive.try_recv().unwrap(), "星.md");
+    key(&mut display, "F5", plain, false);
+    assert_eq!(display.host.text("detail"), None);
+    key(&mut display, "c", ctrl, false);
+    assert!(receive.try_recv().is_err());
+    assert_eq!(
+        key(&mut display, "Home", ctrl, false).as_deref(),
+        Some("Breakfast")
+    );
+    key(&mut display, "ArrowDown", plain, false);
+    assert_eq!(
+        display.host.text("detail").as_deref(),
+        Some("Breakfast    /    3 bytes")
+    );
+    assert!(display.host.find("selection").is_some());
+    assert_eq!(display.host.focus(), display.host.find("selection"));
+    key(&mut display, "Enter", plain, false);
+    assert_eq!(display.host.text("detail"), None);
+    let folder = display.host.find("open-1").unwrap();
+    let row = display
+        .host
+        .presented()
+        .unwrap()
+        .controls
+        .iter()
+        .find(|c| c.node == folder)
+        .unwrap()
+        .rect;
+    display
+        .dispatch(Input::Context(Some((row.x + 8, row.y + 8))), show)
+        .unwrap();
+    assert_eq!(
+        display.host.text("detail").as_deref(),
+        Some("Morning    /    Enter to open")
+    );
+    key(&mut display, "c", ctrl, false);
+    assert_eq!(receive.try_recv().unwrap(), "Morning");
+    let menu = display.host.shortcut().unwrap();
+    assert_eq!(
+        menu.actions,
+        [
+            ("Open folder".into(), true),
+            ("Copy name".into(), true),
+            ("Refresh".into(), true),
+        ]
+    );
+    display.host.invoke_shortcut(&menu, 1).unwrap();
+    assert_eq!(receive.try_recv().unwrap(), "Morning");
+    key(&mut display, "F5", plain, false);
+    display.host.invoke_shortcut(&menu, 0).unwrap();
+    assert_eq!(display.host.text("entry-0").as_deref(), Some("Breakfast"));
+    key(&mut display, "Home", plain, false);
+    display.dispatch(Input::Context(None), show).unwrap();
+    let file = display.host.shortcut().unwrap();
+    assert!(!file.actions[0].1);
+    key(&mut display, "ArrowDown", plain, false);
+    display.dispatch(Input::Context(None), show).unwrap();
+    let folder = display.host.shortcut().unwrap();
+    display.host.invoke_shortcut(&folder, 0).unwrap();
+    display.dispatch(Input::Tick, show).unwrap();
+    settle(&mut display);
+    assert_eq!(display.host.text("entry-0").as_deref(), Some("Tea"));
 }

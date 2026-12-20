@@ -149,22 +149,33 @@ pub fn served_graphql_pointer(path: &str) -> bool {
 /// Unescaped RFC 6901 tokens of a non-empty pointer starting with `/`, or `None` if invalid.
 #[inline]
 pub fn parse_field_pointer(p: &str) -> Option<Vec<String>> {
-    p.strip_prefix('/')?
-        .split('/')
-        .enumerate()
-        .map(|(i, token)| {
-            (i < FIELD_POINTER_DEPTH
-                && token
-                    .match_indices('~')
-                    .all(|(at, _)| matches!(token.as_bytes().get(at + 1), Some(b'0' | b'1'))))
-            .then(|| token.replace("~1", "/").replace("~0", "~"))
-        })
-        .collect()
+    let rest = p.strip_prefix('/')?;
+    let segments = rest.split('/');
+    let count = segments.clone().take(FIELD_POINTER_DEPTH + 1).count();
+    if count > FIELD_POINTER_DEPTH {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count);
+    for token in segments {
+        let mut parts = token.split('~');
+        let mut unescaped = String::with_capacity(token.len());
+        unescaped.push_str(parts.next().unwrap());
+        for part in parts {
+            unescaped.push(match part.as_bytes().first()? {
+                b'0' => '~',
+                b'1' => '/',
+                _ => return None,
+            });
+            unescaped.push_str(&part[1..]);
+        }
+        out.push(unescaped);
+    }
+    Some(out)
 }
 
 /// The first invalid explicit field pointer or conflict, by field place.
 pub fn invalid_field_pointer(plan: &Plan, shape: TypesId, pointers: &[String]) -> Option<usize> {
-    let mut paths = Vec::new();
+    let mut paths = Vec::with_capacity(pointers.len());
     for (slot, (id, ptr)) in plan.type_(shape).fields.iter().zip(pointers).enumerate() {
         let field = plan.field(id);
         let tokens = if ptr.is_empty() {

@@ -1,6 +1,7 @@
 //! `exact check`: multi-file Contract compiler diagnostics with `exact fix`-compatible
 //! structured edits and P15 editor grammar generation (`LLP 1209.009` D3, `LLP 1223.003` D2).
 
+use contract::PortCompiled::{Collection, Ordinary};
 use exact_core_plan::{AdmissionHost, AdmissionSite};
 use exact_diag::{ids, Applicability, Diagnostic, FileEdit, Fix, Id, Range, Replacement};
 use exact_op::{Outcome, Request};
@@ -13,6 +14,8 @@ mod overlays;
 
 const CANVAS_ROTATION: &str =
     "Use a literal angle around the z axis on a view, text, image or button with no children.";
+const ANDROID_DETENT: &str =
+    "Remove `navigationDetent` from this element. Android applies it only to `dialog` sheets.";
 
 fn diag_id_for(error: &contract::CompileError) -> Id {
     if error.is_warning() {
@@ -172,94 +175,106 @@ pub(super) fn check_source(
         contract::check_path(&path)
     };
 
-    // Admission needs the same entry the editor checked, even before the first save.
+    let is_error = |d: &Diagnostic| d.severity == exact_diag::Severity::Error;
     let mut target_findings = Vec::new();
     let preview = request.host.is_none() && request.flag("strict");
-    let admission_plan = match request.host.or(preview.then_some("preview")) {
-        Some(host @ ("ios" | "macos" | "android" | "linux" | "preview")) if report.ok => {
-            let mut session = contract::CompileSession::new();
-            session.set_contract_overlay(&path, report.files[&report.file].as_str());
-            let platform = (host != "preview").then_some(host);
-            let compiled = session.check_target(&path, platform, &mut report.files);
-            match compiled {
-                Ok(ported) => match ported {
-                    contract::PortCompiled::Ordinary(plan, map) if host == "ios" => {
-                        match exact_apple_tool::build::fixed_answers(map.compiled_app_root(), plan)
-                        {
-                            Ok(plan) => Some((host, plan, map, false)),
-                            Err(why) => {
-                                target_findings.push(Diagnostic::new(ids::CHECK_FINDING, why));
-                                None
-                            }
-                        }
+    let host = request.host.or(preview.then_some("preview"));
+    let admission_plan = host.and_then(|host| {
+        // A named target checks grants again after selecting the account product.
+        // Keep the original error unless admission supplies a more specific refusal.
+        let blocks_admission = |d: &contract::CheckDiagnostic| {
+            !d.error.is_warning() && d.error.id != "app-auth-source-secret"
+        };
+        if !report.ok && (preview || report.diagnostics.iter().any(blocks_admission)) {
+            return None;
+        }
+        // Admission needs the same entry the editor checked, even before the first save.
+        session.set_contract_overlay(&path, report.files[&report.file].as_str());
+        if host == "web" {
+            target_findings = exact_static_web::check_session(&path, &mut session);
+            if !report.ok && target_findings.iter().any(is_error) {
+                report.diagnostics.retain(|d| d.error.is_warning());
+            }
+            return None;
+        }
+        match session.check_target(&path, request.host, &mut report.files) {
+            Ok(Ordinary(plan, map)) if host == "ios" => {
+                match exact_apple_tool::build::fixed_answers(map.compiled_app_root(), plan) {
+                    Ok(plan) => Some((host, plan, map, false)),
+                    Err(why) => {
+                        target_findings.push(Diagnostic::new(ids::CHECK_FINDING, why));
+                        None
                     }
-                    contract::PortCompiled::Ordinary(plan, map) => Some((host, plan, map, false)),
-                    contract::PortCompiled::Collection(coll) if host == "ios" => {
-                        match exact_apple_tool::build::admit_ios_collection(&path, coll) {
-                            Ok((plan, map)) => Some((host, plan, map, true)),
-                            Err(failure) => {
-                                target_findings = failure.outcome().findings;
-                                None
-                            }
-                        }
-                    }
-                    contract::PortCompiled::Collection(coll)
-                        if matches!(host, "macos" | "linux") =>
-                    {
-                        let admission = if host == "linux" {
-                            super::linux::collection(
-                                coll.map.compiled_app_root(),
-                                coll.envelope,
-                                &coll.plan,
-                                false,
-                                false,
-                            )
-                            .map(|_| ())
-                        } else {
-                            exact_macos::admit::admit_collection(&coll)
-                        };
-                        match admission {
-                            Ok(()) => Some((host, coll.plan.into_plan(), coll.map, true)),
-                            Err(message) => {
-                                let mut finding = Diagnostic::new(ids::CHECK_FINDING, message);
-                                if let Some(range) =
-                                    exact_apple_tool::build::collection_declaration_range(&coll.map)
-                                {
-                                    finding = finding.range(range);
-                                }
-                                target_findings.push(finding);
-                                None
-                            }
-                        }
-                    }
-                    contract::PortCompiled::Collection(coll) => {
-                        Some((host, coll.plan.into_plan(), coll.map, true))
-                    }
-                },
-                Err(errors) => {
-                    report.ok = false;
-                    report.diagnostics.extend(errors.into_iter().map(|error| {
-                        contract::CheckDiagnostic {
-                            error,
-                            hole: None,
-                            fixes: Vec::new(),
-                        }
-                    }));
-                    None
                 }
             }
+            Ok(Ordinary(plan, map)) => Some((host, plan, map, false)),
+            Ok(Collection(coll)) if host == "ios" => {
+                match exact_apple_tool::build::admit_ios_collection(&path, coll) {
+                    Ok((plan, map)) => Some((host, plan, map, true)),
+                    Err(failure) => {
+                        target_findings = failure.outcome().findings;
+                        None
+                    }
+                }
+            }
+            Ok(Collection(coll)) => {
+                let admission = match host {
+                    "linux" => super::linux::collection(
+                        coll.map.compiled_app_root(),
+                        coll.envelope,
+                        &coll.plan,
+                        false,
+                        false,
+                    )
+                    .map(|_| ()),
+                    "macos" => exact_macos::admit::admit_collection(&coll),
+                    _ => Ok(()),
+                };
+                if let Err(message) = admission {
+                    let mut finding = Diagnostic::new(ids::CHECK_FINDING, message);
+                    if let Some(range) =
+                        exact_apple_tool::build::collection_declaration_range(&coll.map)
+                    {
+                        finding = finding.range(range);
+                    }
+                    target_findings.push(finding);
+                    return None;
+                }
+                Some((host, coll.plan.into_plan(), coll.map, true))
+            }
+            Err(errors) => {
+                report.diagnostics.retain(|d| d.error.is_warning());
+                report.ok = false;
+                report.diagnostics.extend(errors.into_iter().map(|error| {
+                    contract::CheckDiagnostic {
+                        error,
+                        hole: None,
+                        fixes: Vec::new(),
+                    }
+                }));
+                None
+            }
         }
-        _ => None,
-    };
-    let mut error_count = report.error_count();
+    });
     let mut findings = Vec::with_capacity(report.diagnostics.len());
     let mut holes = Vec::new();
     let mut unmapped = Vec::new();
-    let mut overall_ok = report.ok;
     let mut activities = None;
     let mut regions = None;
 
-    let mut ranges = std::collections::BTreeMap::new();
+    let mut ranges = std::collections::BTreeMap::<&Path, _>::new();
+    let mut locate = |file, text, span: contract_syntax::Span| {
+        let index = || contract::edits::span_ranges(text);
+        let (start, end) = ranges.entry(file).or_insert_with(index)(span)?;
+        let prefix = text[..start].rsplit('\n').next().unwrap();
+        Some(Range {
+            file: rel_display(&request.cwd, &file.to_string_lossy()),
+            start,
+            end,
+            line: span.line as usize,
+            column: prefix.chars().count() + 1,
+        })
+    };
     for item in &report.diagnostics {
         let err = &item.error;
         let id = diag_id_for(err);
@@ -267,28 +282,17 @@ pub(super) fn check_source(
         let mut diag = compiler_diagnostic(id, err);
         let file = err.file.as_deref().unwrap_or(Path::new(&report.file));
         let key = file.to_string_lossy();
-        let rel_file = rel_display(&request.cwd, &key);
         if let Some(info) = &item.hole {
             diag = diag.expected(info.expected.clone()).actual("?");
             let mut h = contract::edits::hole_info_json(info);
-            h["file"] = json!(rel_file);
+            h["file"] = json!(rel_display(&request.cwd, &key));
             h["line"] = json!(err.span.line);
             h["col"] = json!(err.span.col);
             h["end_col"] = json!(err.span.end_col);
             holes.push(h);
         }
-        if let Some(src_text) = report.files.get(key.as_ref()) {
-            let index = || contract::edits::span_ranges(src_text);
-            if let Some((start, end)) = ranges.entry(key).or_insert_with(index)(err.span) {
-                let prefix = src_text[..start].rsplit('\n').next().unwrap();
-                diag = diag.range(Range {
-                    file: rel_file.clone(),
-                    start,
-                    end,
-                    line: err.span.line as usize,
-                    column: prefix.chars().count() + 1,
-                });
-            }
+        if let Some(text) = report.files.get(key.as_ref()) {
+            diag.range = locate(file, text.as_str(), err.span);
         }
 
         if item.fixes.is_empty() && !is_generic {
@@ -301,20 +305,13 @@ pub(super) fn check_source(
         diag.fixes
             .extend(item.fixes.iter().map(|fix| to_diag_fix(&request.cwd, fix)));
         if diag.range.is_none() {
+            let rel_file = rel_display(&request.cwd, &key);
             unmapped.push(format!("{rel_file}:{}: {}", err.span.line, id.name));
         }
         findings.push(diag);
     }
 
-    if overall_ok && request.host.as_deref() == Some("web") {
-        session.set_contract_overlay(&path, report.files[&report.file].as_str());
-        target_findings = exact_static_web::check_session(&path, &mut session);
-    }
     for mut diagnostic in target_findings {
-        if diagnostic.severity == exact_diag::Severity::Error {
-            error_count += 1;
-            overall_ok = false;
-        }
         if let Some(range) = &mut diagnostic.range {
             if !range.file.starts_with("exact:") {
                 let file = path.parent().unwrap_or(&request.cwd).join(&range.file);
@@ -323,11 +320,11 @@ pub(super) fn check_source(
         }
         findings.push(diagnostic);
     }
-    if let Some((host, plan, map, is_origin)) = admission_plan {
+    if let Some((host, plan, ref map, is_origin)) = admission_plan {
         let app_dir = map.compiled_app_root();
         let ctx = admit::AdmissionContext {
             plan: &plan,
-            map: &map,
+            map,
             cwd: &request.cwd,
             host,
         };
@@ -343,17 +340,17 @@ pub(super) fn check_source(
                 exact_core_plan::StyleColumn::Web
             };
             let links = if preview {
-                exact_core_link::development(
-                    &plan,
-                    column,
-                    is_origin && plan.needs_account_classification(),
-                )
+                let accounts = is_origin && plan.needs_account_classification();
+                exact_core_plan::Links {
+                    native: Some(&exact_core_plan::native_tables::NativeTables::PREVIEW),
+                    ..exact_core_link::development(&plan, column, accounts)
+                }
             } else {
                 exact_core_link::dynamic_images(column)
-                    .with_clipboard_writer(exact_core_plan::clipboard_writer_required(&plan))
                     .with_wakelock(matches!(host, "ios" | "macos" | "android"))
                     .with_orientationlock(host == "ios")
-            };
+            }
+            .with_clipboard_writer(exact_core_plan::clipboard_writer_required(&plan));
             let admission_host = match host {
                 "macos" => AdmissionHost::AppKit,
                 "ios" => AdmissionHost::UIKit,
@@ -368,14 +365,11 @@ pub(super) fn check_source(
             });
             match admission {
                 Ok(adm) if !adm.missing.is_empty() => gaps = Some((adm.missing, admission_sites)),
-                Err(err) => {
-                    error_count += 1;
-                    findings.push(Diagnostic::new(ids::CHECK_FINDING, err.to_string()));
-                }
+                Err(err) => findings.push(Diagnostic::new(ids::CHECK_FINDING, err.to_string())),
                 _ => {}
             }
         }
-        let engine_admitted = error_count == 0 && gaps.is_none();
+        let engine_admitted = gaps.is_none() && !findings.iter().any(is_error);
         let mut ios_refusals = Vec::new();
         if host == "ios" {
             // Prepared archives supply their own Info.plist, checked at export.
@@ -407,6 +401,9 @@ pub(super) fn check_source(
                 &missing,
                 &sites,
                 |k| match (preview, host, k) {
+                    (true, _, "command.openURL.reply") => Some(
+                        "The preview cannot report whether a URL opened. Call openURL(url).".into(),
+                    ),
                     (true, _, _) => None,
                     (_, "android", "command.openURL.reply") => {
                         android_url.as_ref().map(|(_, message)| message.clone())
@@ -414,16 +411,22 @@ pub(super) fn check_source(
                     (_, "android", "value.style.rotate" | "value.style.rotate_axis") => {
                         Some(CANVAS_ROTATION.into())
                     }
+                    (_, "android", "prop.navigationDetent") => Some(ANDROID_DETENT.into()),
                     _ => exact_macos::format_refusal_guidance(k).1,
                 },
                 &mut findings,
-                &mut error_count,
             );
         }
         if !is_origin {
-            if let Some(diagnostic) = admit::app_grants(&ctx) {
-                findings.push(diagnostic);
-                error_count += 1;
+            findings.extend(admit::app_grants(&ctx));
+        }
+        if host == "android" && request.verb == "check" {
+            for (file, text, span) in map.modal_detents() {
+                let message = "Android does not yet apply the sheet heights declared by `detents` on modal routes.";
+                let mut warning =
+                    Diagnostic::new(ids::CHECK_WARNING, message).actual("route.detents");
+                warning.range = locate(file, text, span);
+                findings.push(warning);
             }
         }
         let previous = findings.len();
@@ -432,7 +435,6 @@ pub(super) fn check_source(
             if admit::reported_host_style(&findings[..previous], key.as_deref(), &ranges) {
                 return;
             }
-            error_count += 1;
             findings.push(admit::host_finding(message, key, hint, ranges));
         };
         if host == "linux" {
@@ -503,6 +505,16 @@ pub(super) fn check_source(
                     refuse(message, Some(key.into()), None, Default::default());
                 }
             }
+        } else if host == "macos" {
+            if let Err(refusals) =
+                exact_macos::admit::check_macos_plan(&plan, app_dir, is_origin, engine_admitted)
+            {
+                for r in refusals {
+                    refuse(r.message, r.key, r.guidance, r.sites);
+                }
+            }
+        }
+        if preview || host == "android" {
             if let Err(message) =
                 exact_core_link::app_clipboard_writer(&plan, &app_dir.join("app.json"))
             {
@@ -513,22 +525,15 @@ pub(super) fn check_source(
                     Default::default(),
                 );
             }
-        } else if host == "macos" {
-            if let Err(refusals) =
-                exact_macos::admit::check_macos_plan(&plan, app_dir, is_origin, engine_admitted)
-            {
-                for r in refusals {
-                    refuse(r.message, r.key, r.guidance, r.sites);
-                }
-            }
         }
         for r in ios_refusals {
             let sites = r.sites();
             refuse(r.message, r.key, r.guidance, sites);
         }
-        overall_ok = error_count == 0;
     }
 
+    let error_count = findings.iter().filter(|d| is_error(d)).count();
+    let overall_ok = report.ok && error_count == 0;
     let mut text = if overall_ok && findings.is_empty() {
         match request.host.as_deref() {
             Some(host) => format!("{target} ({host}): ok"),

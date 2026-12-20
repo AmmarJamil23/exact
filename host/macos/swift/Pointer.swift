@@ -15,6 +15,16 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     || exact_snapshot_row(snapshot.raw, SceneTable.transform.rawValue, UInt64(id)) != nil
 }
 
+@MainActor private let macPointerCursors: [String: NSCursor] = [
+  "col-resize": .resizeLeftRight, "ew-resize": .resizeLeftRight,
+  "row-resize": .resizeUpDown, "ns-resize": .resizeUpDown,
+  "e-resize": .resizeRight, "w-resize": .resizeLeft,
+  "n-resize": .resizeUp, "s-resize": .resizeDown,
+  "grab": .openHand, "grabbing": .closedHand, "pointer": .pointingHand,
+  "text": .iBeam, "crosshair": .crosshair, "not-allowed": .operationNotAllowed,
+  "copy": .dragCopy, "default": .arrow,
+]
+
 @MainActor func applyMacPointerTarget(_ view: NSView, _ snapshot: Snapshot, _ id: UInt32) {
   guard let box = view as? SceneBoxView else {
     return applyMacTextWheel(view, snapshot, id)
@@ -25,27 +35,10 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     box.pointerTarget = MacPointerTarget(touch: touch)
     return
   }
-  let cursor: NSCursor?
-  switch snapshot.sideText(id, .pointertarget) {
-  case "col-resize", "ew-resize": cursor = .resizeLeftRight
-  case "row-resize", "ns-resize": cursor = .resizeUpDown
-  case "e-resize": cursor = .resizeRight
-  case "w-resize": cursor = .resizeLeft
-  case "n-resize": cursor = .resizeUp
-  case "s-resize": cursor = .resizeDown
-  case "grab": cursor = .openHand
-  case "grabbing": cursor = .closedHand
-  case "pointer": cursor = .pointingHand
-  case "text": cursor = .iBeam
-  case "crosshair": cursor = .crosshair
-  case "not-allowed": cursor = .operationNotAllowed
-  case "copy": cursor = .dragCopy
-  case "default": cursor = .arrow
-  default: cursor = nil
-  }
   box.pointerTarget = MacPointerTarget(
     down: row.down != 0, motion: row.motion != 0, up: row.up != 0,
-    wheel: row.wheel != 0 || row.history != 0, cursor: cursor, touch: touch)
+    wheel: row.wheel != 0 || row.history != 0,
+    cursor: macPointerCursors[snapshot.sideText(id, .pointertarget)], touch: touch)
 }
 
 @MainActor final class MacPointerInput {
@@ -53,8 +46,8 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
 
   private final class Contact {
     weak var owner: SceneBoxView?
-    let node: UInt32
-    let generation: UInt32
+    var node: UInt32
+    var generation: UInt32
     let start: NSPoint
     var last: NSEvent
     var dragged = false
@@ -108,6 +101,7 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
 
   private var held: Contact?
   private var pending: Contact?
+  private var hoverSpare: Contact?
   private var frame: CADisplayLink?
   private weak var host: SessionView?
 
@@ -224,7 +218,7 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     guard let c = pending, let host else { return }
     pending = nil
     if c.owner?.pointerTarget.motion == true { post(host, c, .pointermove) }
-    if held === c { pan(host, c) }
+    if held === c { pan(host, c) } else { hoverSpare = c }
   }
 
   // A page can hide and reveal the same row between two mouse events.
@@ -237,6 +231,7 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
     frame?.invalidate()
     frame = nil
     pending = nil
+    hoverSpare = nil
     (held?.owner as? SceneControlView)?.setPressed(false)
     held = nil
   }
@@ -267,7 +262,17 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
       existing.last = event
       return
     }
-    schedule(host, Contact(box, node, event))
+    if let spare = hoverSpare {
+      hoverSpare = nil
+      spare.owner = box
+      spare.node = node.node
+      spare.generation = node.generation
+      spare.last = event
+      spare.ending = false
+      schedule(host, spare)
+    } else {
+      schedule(host, Contact(box, node, event))
+    }
   }
 
   func route(_ host: SessionView, _ event: NSEvent, from sender: NSWindow? = nil) -> Bool {
@@ -278,9 +283,7 @@ func macHasPointerTarget(_ snapshot: Snapshot, _ id: UInt32) -> Bool {
       event.type == .leftMouseDown || event.type == .leftMouseDragged || event.type == .leftMouseUp
     else { return false }
     guard let window = sender ?? host.window, event.belongs(to: window) else { return false }
-    func active() -> Bool {
-      host.activePointerRoot(in: window) != nil
-    }
+    func active() -> Bool { host.activePointerRoot(in: window) != nil }
     guard active() else { return false }
     switch event.type {
     case .leftMouseDown:

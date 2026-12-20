@@ -116,11 +116,11 @@ impl Failure {
         } else {
             detail.clone()
         };
-        Self(Cause::Report(Value::record(vec![
+        Self(Cause::Report(Value::Record(Items::from([
             exposed,
             Value::str(message),
             detail,
-        ])))
+        ]))))
     }
 
     fn report(&self) -> &Value {
@@ -846,12 +846,14 @@ impl<
                 });
             }
             let mut early = Vec::new();
-            if let Question::Ask { work, .. } = &question {
-                for _ in 1..repeats.get(&index).copied().unwrap_or(0) {
-                    early.try_reserve(1)?;
-                    let cap = prepared.issue(turn)?;
-                    prepared.retire(turn, cap)?;
-                    early.push((cap, work.clone()));
+            if !repeats.is_empty() {
+                if let Question::Ask { work, .. } = &question {
+                    for _ in 1..repeats.get(&index).copied().unwrap_or(0) {
+                        early.try_reserve(1)?;
+                        let cap = prepared.issue(turn)?;
+                        prepared.retire(turn, cap)?;
+                        early.push((cap, work.clone()));
+                    }
                 }
             }
             let cap = matches!(&question, Question::Ask { .. })
@@ -1000,6 +1002,13 @@ impl<
                 self.live.insert(capability.ticket, (capability, target));
             }
             self.push_work(capability, work);
+        }
+        #[cfg(not(exact_core_no_std))]
+        if self.live.capacity() > 32 && self.live.len().saturating_mul(4) < self.live.capacity() {
+            self.live.shrink_to(self.live.len() * 2);
+        }
+        if self.pending_failures.is_empty() && self.pending_failures.capacity() > 16 {
+            self.pending_failures = Vec::new();
         }
     }
 }
@@ -1373,11 +1382,8 @@ fn zero(plan: &Plan, ty: TypesId) -> Option<Value> {
         TypeKind::Unit => Value::Unit,
         TypeKind::Option => Value::NONE,
         TypeKind::List => Value::list(Vec::new()),
-        TypeKind::Record => Value::record(
-            row.fields
-                .iter()
-                .map(|f| zero(plan, plan.field(f).ty))
-                .collect::<Option<_>>()?,
-        ),
+        TypeKind::Record => {
+            viewport::collect_record::<16>(row.fields, |f| zero(plan, plan.field(f).ty))?
+        }
     })
 }

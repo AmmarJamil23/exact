@@ -109,7 +109,7 @@ import UIKit
   declared: () -> [UISheetPresentationController.Detent]?,
   declaredInitial: () -> UISheetPresentationController.Detent.Identifier?
 ) {
-  var detents = overrideDetents ?? declared() ?? [.medium(), .large()]
+  guard var detents = overrideDetents ?? declared() else { return }
   var initial = overrideDetents == nil ? declaredInitial() : nil
   // UIKit requires ascending heights. Preserve the requested initial height.
   if detents.map(\.identifier) == [.large, .medium] {

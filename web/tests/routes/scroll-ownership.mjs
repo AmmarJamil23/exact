@@ -197,12 +197,8 @@ async function linkBeforeReset(page) {
 
 async function returnToTab(page, seed) {
   await linkBeforeReset(page);
-  return page.evaluate(async seed => {
-    scrollProbe.click('home');
-    await scrollProbe.settle();
-    if (seed) scrollProbe.set(1);
-    return scrollProbe.read();
-  }, seed);
+  await page.evaluate(() => scrollProbe.click('home'));
+  return readWindow(page, seed);
 }
 
 async function backToDetail(page) {
@@ -405,6 +401,23 @@ async function backOffsets(page, key, destination, recorded) {
   const offsets = [trace.view[2], trace.pane];
   assert.deepEqual(offsets, recorded, 'Back restores both recorded offsets');
   return offsets;
+}
+
+async function boundOffsetReset(page) {
+  return page.evaluate(async () => {
+    const {node, click, settle} = scrollProbe;
+    const pane = node('shared-scroll'), strip = node('strip');
+    node('notice')?.show();
+    let origin = 0;
+    pane.addEventListener('scrollend', () => { if (!pane.scrollTop) origin++; });
+    click('push');
+    const fresh = [(await settle())[0], pane.scrollTop, origin];
+    if (!strip) return fresh;
+    const left = strip.scrollLeft;
+    await navigation.back().finished;
+    await settle();
+    return [...fresh, left, strip.scrollLeft];
+  });
 }
 
 async function departBeforeRestore(page) {
@@ -947,7 +960,7 @@ const keyboard = 'keyboard-before-reset';
 const asserted = [
   // name, fixture, cold entry, journey, expected, assertion, seeded result
   ['saved-same-address', 'saved-same-address', '/', savedAddress, ['/a','/a',0], 'a fresh visit at the same address starts at the origin', ['/a','/a',1]],
-  ['link-before-reset', 'link-before-reset', '/', returnToTab, ['/detail','/detail',0], 'the returning tab starts at the origin after the held link', ['/detail','/detail',1]],
+  ['link-before-reset', departures, '/', returnToTab, ['/detail','/detail',0], 'the returning tab starts at the origin after the held link', ['/detail','/detail',1]],
   [split, split, '/', narrowSplit, 250, 'narrowing before placement preserves the detail offset', 0],
   ['manual-window-back', 'manual-window-back', '/other', manualBack, ['/other','/other',0], 'manual Back and the next tab changes settle at the origin', ['/other','/other',1]],
   ['blur-two-tabs', 'blur-two-tabs', '/', nestedTabChanges, ['/b','/b',0], 'the tab revisited after nested blur starts at the origin', ['/b','/b',1]],
@@ -965,7 +978,13 @@ const taskPlacement = [
   ['depart-before-restore', departures, departBeforeRestore, [600,320],
     'Back restores the saved window and shared scroller after an early departure', [0,0],
     html => once(html, 'routeScrollRestore(true,true);', ';')],
-  ['back-to-detail', 'link-before-reset', backToDetail, ['/detail','/detail',0], detailBackCheck, ['/detail','/detail',600]],
+  ['back-to-detail', departures, backToDetail, ['/detail','/detail',0], detailBackCheck, ['/detail','/detail',600]],
+  ['bound-offset-reset', 'bound-offset-reset', boundOffsetReset, ['/detail',300,0],
+    'a fresh visit keeps the bound offset without a scrollend at zero', ['/detail',0,1],
+    html => once(html, 'node._offsets?.scrollTop??0', '0')],
+  ['bound-offset-dialog', 'bound-offset-dialog', boundOffsetReset, ['/detail',300,0,120,0],
+    'Back restores the dialog to its original position after a bound reset', ['/detail',300,0,120,120],
+    html => once(html, 'saved?0:node._offsets?.scrollLeft', 'node._offsets?.scrollLeft')],
   ...[
     ['push-then-link', 'push', 'other', '/', '/detail'],
     ['tab-then-tab', 'other-tab', 'home', '/', '/other'],
@@ -1069,6 +1088,13 @@ export function scrollOwnershipTests({test, afterAll}) {
           const rows = Array.from({length:coldRows}, (_, i) => `      text "Ordinary row" testId="ordinary-${i}"\n`).join('');
           writeFileSync(contract, source + rows +
             '      text "arrival?undefined:routeURL(raw,true) /*continuation{*/" testId="authored-markers"\n');
+        } else if (fixture.startsWith('bound-offset-')) {
+          const source = readFileSync(join(import.meta.dir, 'scroll-ownership', departures + '.contract'), 'utf8');
+          const dialog = fixture === 'bound-offset-dialog' ? `      dialog testId="notice":
+        scroll width=160 height=80 scrollLeft=120 testId="strip":
+          view width=800 min-width=800 height=40
+` : '';
+          writeFileSync(contract, once(source, 'testId="shared-scroll"', 'scrollTop=300 testId="shared-scroll"') + dialog);
         } else copyFileSync(join(import.meta.dir, 'scroll-ownership', fixture + '.contract'), contract);
       }
       for (const mode of modes) {

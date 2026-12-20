@@ -409,7 +409,7 @@ impl CoreSession {
             .ok_or(CoreVerdict::ResourceExhausted)?;
         let previous = self.clocks().0;
         let stamp = self.protocol.reserve(self.limits)?;
-        self.evaluation = demand::DemandTurn::new(Revision(previous.0 + 1), stamp);
+        self.evaluation.begin(Revision(previous.0 + 1), stamp);
         self.door.writer = true;
         let result = self.run_open(cap, action, stamp, epoch);
         self.door.writer = false;
@@ -468,7 +468,7 @@ impl CoreSession {
                 self.effects
                     .extend_from_slice(&self.scratch.effects[mark.effects..]);
                 self.timers.append(&mut self.scratch.timers);
-                self.evaluation = demand::DemandTurn::default();
+                self.evaluation.clear();
                 self.reset_writes(mark);
                 self.settled_records = self.outcomes().len();
                 Ok(value)
@@ -489,7 +489,7 @@ impl CoreSession {
                     Err(invalid) => invalid,
                 };
                 drop((reader, pending));
-                self.evaluation = demand::DemandTurn::default();
+                self.evaluation.clear();
                 self.reset_writes(mark);
                 let cause = RefusalCause::Fault(fault);
                 self.finish(cap, Some(cause))?;

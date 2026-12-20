@@ -860,24 +860,8 @@ fn malformed_envelopes_are_refused_before_the_body() {
     );
 }
 
-#[test]
-fn site_count_is_independent_of_the_turn_limit() {
-    let (mut plan, mut decl) = notes(false);
-    for mut site in decl.sites.clone().into_iter().cycle().take(6) {
-        let action = plan.action(site.action).clone();
-        site.action = ActionsId(plan.actions.len() as u32);
-        plan.actions.push(action);
-        decl.sites.push(site);
-    }
-    assert_eq!(decl.sites.len(), 9);
-    let bytes = CollectionPlan::encode(&plan, std::slice::from_ref(&decl)).unwrap();
-    assert_eq!(
-        CollectionPlan::decode(&bytes, Admission::Open)
-            .unwrap()
-            .declaration(),
-        &decl
-    );
-}
+#[path = "collection/write_sites.rs"]
+mod write_sites;
 
 #[path = "support/collection_symbols.rs"]
 mod collection_symbols;

@@ -170,3 +170,32 @@ fn root_settings_require_both_the_class_and_export_only_for_persisted_slots() {
         }
     }
 }
+
+#[test]
+fn seeded_page_bridge_must_match_the_fields_android_publishes() {
+    for (field, required) in [
+        ("hasFocus: bool", true),
+        ("visibilityState: string", true),
+        ("persisted: bool, restores: number", false),
+        ("platform: string", false),
+    ] {
+        let plan = contract::compile(&format!(
+            "type Page = {{ {field} }}\ncomponent App:\n  resource page = exactPage() as shape Page\n  view:\n    text \"Hello\"\n"
+        ))
+        .unwrap();
+        for class in [false, true] {
+            let dex = class
+                .then(|| "exact.android.PageNative".to_owned())
+                .into_iter()
+                .collect();
+            for kind in ["T", "U"] {
+                let symbol = format!("00000100 {kind} Java_exact_android_PageNative_set");
+                assert_eq!(
+                    verify(&plan, false, &dex, &symbol).is_ok(),
+                    required == class && required == (kind == "T"),
+                    "{field}, class={class}, symbol={kind}"
+                );
+            }
+        }
+    }
+}

@@ -52,6 +52,7 @@ sha2 = "0.10"
 exact-filesystem = { path = "../filesystem" }
 
 [target.'cfg(unix)'.dependencies]
+exact-android-tool = { path = "../android/tool" }
 exact-session = { path = "../session" }
 exact-session-host-engine = { path = "../session/host/engine" }
 exact-session-verify = { path = "../session/verify" }

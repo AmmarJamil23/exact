@@ -145,13 +145,40 @@ impl Splice {
 }
 
 /// A region ends when the changes in length cancel. Only the final region
-/// can resize the projection, and then it includes the shifted tail.
+/// can resize the projection, and then it visits through the shifted tail.
 fn install_splices(
     items: &mut Vec<Item>,
     fresh: &mut [Fresh],
     mut splices: &[Splice],
 ) -> (Vec<SlotId>, impl Iterator<Item = usize>) {
     let mut placed = Vec::with_capacity(fresh.len());
+    use core::ops::Range;
+    let visits = |one: Option<Range<usize>>, many: Vec<(Range<usize>, Vec<Item>)>| {
+        one.into_iter()
+            .flatten()
+            .chain(many.into_iter().flat_map(|(range, _)| range))
+    };
+    if let [first, last] = splices {
+        let window = first.at..last.end;
+        let shift = match (first.parts.as_slice(), last.parts.as_slice()) {
+            ([], [Part::Fresh(r)]) if last.at == last.end && r.len() == first.end - first.at => {
+                items[window.clone()].rotate_left(r.len());
+                Some((last.end - r.len(), r))
+            }
+            ([Part::Fresh(r)], []) if first.at == first.end && r.len() == last.end - last.at => {
+                items[window.clone()].rotate_right(r.len());
+                Some((first.at, r))
+            }
+            _ => None,
+        };
+        if let Some((at, range)) = shift {
+            for (slot, f) in items[at..].iter_mut().zip(&mut fresh[range.clone()]) {
+                placed.push(f.id);
+                *slot = core::mem::take(&mut f.item);
+            }
+            return (placed, visits(Some(window), Vec::new()));
+        }
+    }
     let mut regions = Vec::with_capacity(splices.len());
     while let Some(first) = splices.first() {
         let start = first.at;
@@ -163,10 +190,6 @@ fn install_splices(
             if len == end - start {
                 break;
             }
-        }
-        if len != end - start {
-            len += items.len() - end;
-            end = items.len();
         }
         let mut run = Vec::with_capacity(len);
         let mut cursor = start;
@@ -185,25 +208,23 @@ fn install_splices(
             }
             cursor = s.end;
         }
-        run.extend(items[cursor..end].iter_mut().map(core::mem::take));
         regions.push((start..end, run));
         splices = &splices[count..];
     }
     // A moved child can come from another region. Take all sources before
     // writing any destination, then reuse each range to index its new rows.
     for (range, run) in &mut regions {
-        let end = range.start + run.len();
-        if run.len() == range.len() {
-            items[range.clone()].swap_with_slice(run);
-        } else {
+        if range.len() != run.len() {
             items.splice(range.clone(), core::mem::take(run));
+            range.end = items.len();
+        } else {
+            items[range.clone()].swap_with_slice(run);
         }
-        range.end = end;
     }
     if items.capacity() > 64 && items.len() * 2 + 32 < items.capacity() {
         items.shrink_to(items.len() + (items.len() / 4).max(16));
     }
-    (placed, regions.into_iter().flat_map(|(range, _)| range))
+    (placed, visits(None, regions))
 }
 
 impl Built {
@@ -378,7 +399,7 @@ impl Built {
             let created = core::mem::take(fresh);
             #[cfg(not(exact_native))]
             let created = fresh.clone();
-            crate::carried::merge_sides(&mut rows, created);
+            rows.merge(created);
         }
         let mut sides = core::mem::take(&mut self.removals);
         sides.extend(self.rebuilt_removals.iter().copied());
@@ -402,6 +423,7 @@ impl Built {
         numbers: &mut NodeNumbers,
         last: &mut Projection,
         #[cfg(exact_native)] pushed: &BTreeSet<u64>,
+        #[cfg(exact_native)] plan: &exact_plan::Plan,
     ) -> Result<(), String> {
         numbers.install(self.numbers).map_err(fault)?;
         let tables = &mut last.tables;
@@ -412,11 +434,13 @@ impl Built {
             }
         }
         for r in self.rebuilt_removals {
-            crate::carried::remove_table_key(&mut tables.sides, r.table, r.key);
+            tables.sides.remove(r);
         }
         match self.removed.as_slice() {
             [] => {}
-            [(_, node, _)] => remove_rows(&mut tables.sides, *node),
+            [(_, node, _)] => tables
+                .sides
+                .remove(Removal::new((*node).into(), Table::Node as u32)),
             removed => {
                 tables
                     .sides
@@ -442,9 +466,9 @@ impl Built {
                 last.keyed.backs.remove(&node);
             }
         }
-        crate::carried::merge_sides(&mut tables.sides, self.rows);
+        tables.sides.merge(self.rows);
         if let Some(rows) = self.fresh_rows {
-            crate::carried::merge_sides(&mut tables.sides, *rows);
+            tables.sides.merge(*rows);
         }
         tables.sides.entries = self.entries;
         let (placed, visits) = install_splices(&mut tables.items, &mut self.fresh, &self.splices);
@@ -481,7 +505,13 @@ impl Built {
                     nav.apply(node, update);
                 }
                 if !self.nav_unchanged {
-                    nav.publish(&core.reader(), numbers, &mut last.tables.sides, pushed)?;
+                    nav.publish(
+                        &core.reader(),
+                        numbers,
+                        &mut last.tables.sides,
+                        pushed,
+                        plan,
+                    )?;
                 }
             }
             if self.has_dialogs {
@@ -641,17 +671,14 @@ impl<const SELECT: u32> Sites<SELECT> {
         for &x in &change.parents {
             let ix = at(x)?;
             let order = reader.child_order(x);
-            let ids: Vec<SlotId> = (0..order.len()).filter_map(|i| order.get(i)).collect();
+            let mut ids = Vec::with_capacity(order.len() as usize);
+            ids.extend((0..order.len()).filter_map(|i| order.get(i)));
             let target = if reuse_staged {
                 &mut staged
             } else {
                 &mut provisional
             };
-            let new = ids
-                .iter()
-                .map(|&c| numbers.stage(&reader, target, c))
-                .collect::<Result<Vec<u32>, _>>()
-                .map_err(fault)?;
+            let new = stage_children(numbers, &reader, target, &ids)?;
             let old = &held[ix].children;
             let k = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
             let rest = old.len().min(new.len()) - k;
@@ -808,7 +835,7 @@ impl<const SELECT: u32> Sites<SELECT> {
         // the new preorder: no changed parent is in a run, so a parent's place is its held
         // index, and a created child's is its run's, after every held item before the run.
         type Event = ((usize, usize, usize), usize, Option<(usize, usize)>);
-        let mut events: Vec<Event> = Vec::new();
+        let mut events: Vec<Event> = Vec::with_capacity(runs.len() + created.len());
         for (r, run) in runs.iter().enumerate() {
             events.push(((2 * run.ix + 1, 0, 0), r, None));
             for (si, (at_, _, parts)) in run.splices.iter().enumerate() {
@@ -851,12 +878,7 @@ impl<const SELECT: u32> Sites<SELECT> {
             let Some((si, j)) = part else {
                 let new = match run.staged_children.take() {
                     Some(new) => new,
-                    None => run
-                        .ids
-                        .iter()
-                        .map(|&c| numbers.stage(&reader, &mut staged, c))
-                        .collect::<Result<Vec<_>, _>>()
-                        .map_err(fault)?,
+                    None => stage_children(numbers, &reader, &mut staged, &run.ids)?,
                 };
                 parents.push((run.x, new));
                 continue;
@@ -881,6 +903,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 None => return Ok(None),
             }
         }
+        built.splices.reserve(runs.len());
         for run in runs {
             for (at_, end_, slots) in run.splices {
                 built.splices.push(Splice::new(at_, end_, run.depth, slots));
@@ -1032,6 +1055,7 @@ impl<const SELECT: u32> Sites<SELECT> {
                 Vec::new()
             } else {
                 ids.clear();
+                ids.reserve(order.len() as usize);
                 ids.extend((0..order.len()).filter_map(|i| order.get(i)));
                 #[cfg(test)]
                 if self.defects.misnumbered {
@@ -1041,11 +1065,8 @@ impl<const SELECT: u32> Sites<SELECT> {
                         ids.iter().copied().filter(|c| c.generation > 0),
                     )?;
                 }
-                let children = ids
-                    .iter()
-                    .map(|&c| numbers.stage(&reader, staged, c))
-                    .collect::<Result<Vec<u32>, _>>()
-                    .map_err(fault)?;
+                let children = stage_children(numbers, &reader, staged, ids)?;
+                pending.reserve(ids.len());
                 pending.extend(ids.iter().copied().zip(children.iter().copied()).rev());
                 children
             };
@@ -1124,10 +1145,9 @@ impl<const SELECT: u32> Sites<SELECT> {
                 },
             ));
         }
-        let compared = crate::carried::diff_node_sides(
+        let compared = last.tables.sides.diff_node(
             u64::from(node),
             self.stacking,
-            &last.tables.sides,
             fresh,
             true,
             &mut built.rows,
@@ -1234,6 +1254,19 @@ impl<const SELECT: u32> Sites<SELECT> {
     }
 }
 
+fn stage_children(
+    numbers: &NodeNumbers,
+    reader: &exact_core::scene_delta::ReaderProjection,
+    staged: &mut StagedNumbers,
+    ids: &[SlotId],
+) -> Result<Vec<u32>, String> {
+    let mut out = Vec::with_capacity(ids.len());
+    for &c in ids {
+        out.push(numbers.stage(reader, staged, c).map_err(fault)?);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 fn seed_misnumbered(
     reader: &exact_core::scene_delta::ReaderProjection,
@@ -1263,10 +1296,10 @@ fn entry_back_guarded(
     let Some(outlet_row) = slot_of(outlet).and_then(|s| reader.get(s)) else {
         return false;
     };
-    let Ok(Some(back_id)) = outlet_row.properties.owned(StringProperty::NavigationBack) else {
+    let Some(back_id) = outlet_row.properties.string(StringProperty::NavigationBack) else {
         return false;
     };
-    if back_id.is_empty() {
+    if back_id == "" {
         return false;
     }
     let Some(entry_slot) = slot_of(node) else {
@@ -1280,7 +1313,7 @@ fn entry_back_guarded(
         if row
             .properties
             .string(StringProperty::Id)
-            .is_some_and(|id| id == back_id.as_str())
+            .is_some_and(|id| id == back_id)
             && guards(
                 slot,
                 row.properties.flag(PropId::Disabled as u16) == Some(true),

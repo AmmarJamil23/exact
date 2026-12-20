@@ -70,7 +70,7 @@ impl Saves {
         !self.failed
     }
 
-    fn write(&mut self, form: &mut Form, closing: bool) {
+    pub(super) fn write(&mut self, form: &mut Form, closing: bool) {
         let Some(name) = &self.name else { return };
         self.deadline = None;
         let error = form.save_document().err();
@@ -96,7 +96,7 @@ impl Notice {
         };
         if self.closing {
             window.shutdown.set(Shutdown::Open);
-            let message = format!("{error}\n\nKeep editing to copy your text or resolve the problem and close again to retry.\n\nDiscard unsaved edits and close?");
+            let message = format!("{error}\n\nChoose No to keep editing. Copy your text or fix the problem and press Ctrl+S to retry.\n\nDiscard unsaved edits and close?");
             if MessageBoxW(
                 Some(window.hwnd),
                 &HSTRING::from(message),
@@ -107,7 +107,7 @@ impl Notice {
                 PostQuitMessage(0);
             }
         } else if !window.closing() {
-            let message = format!("{error}\n\nAutomatic saving has stopped. Copy your text to another file or fix the problem and close this window to retry.");
+            let message = format!("{error}\n\nAutomatic saving has stopped. Copy your text to another file or fix the problem and press Ctrl+S to retry.");
             MessageBoxW(
                 Some(window.hwnd),
                 &HSTRING::from(message),

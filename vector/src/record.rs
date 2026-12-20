@@ -71,6 +71,25 @@ pub struct Shape {
     pub dash_offset: f32,
 }
 
+impl Shape {
+    pub(crate) fn blank(fill: Paint, width: f32) -> Self {
+        Self {
+            geometry: Geometry::Path(Vec::new()),
+            fill,
+            fill_opacity: 1.0,
+            even_odd: false,
+            stroke: Paint::None,
+            stroke_opacity: 1.0,
+            width,
+            cap: Cap::Butt,
+            join: Join::Miter,
+            miter: 4.0,
+            dashes: Vec::new(),
+            dash_offset: 0.0,
+        }
+    }
+}
+
 /// What a shape draws, in its own user units.
 ///
 /// Path data, points, `line`, `polyline` and `polygon` are segments. A
@@ -310,8 +329,8 @@ pub(crate) fn write_segs<I: ExactSizeIterator<Item = Seg> + Clone>(o: &mut Vec<u
     }
 }
 
-/// Checked binary encoding; refuses any record that exceeds the wire format's integer limits.
-pub fn try_encode(r: &Record) -> Result<Vec<u8>, String> {
+/// Checked binary encoding into an existing buffer; refuses any record that exceeds the wire format's integer limits.
+pub(crate) fn try_encode_into(r: &Record, o: &mut Vec<u8>) -> Result<(), String> {
     let node_count = u16::try_from(r.nodes.len()).map_err(|_| {
         format!("record has {} nodes (limit {}); simplify the svg to at most 65,535 nodes", r.nodes.len(), u16::MAX)
     })?;
@@ -322,7 +341,9 @@ pub fn try_encode(r: &Record) -> Result<Vec<u8>, String> {
             u16::MAX
         )
     })?;
-    let mut o = Vec::with_capacity(encoded_capacity(r)?);
+    let cap = encoded_capacity(r)?;
+    o.clear();
+    o.reserve(cap);
     let align_byte = match r.align {
         Align::None => 0,
         Align::Fit(x, y) => 1 + x + 3 * y,
@@ -331,7 +352,7 @@ pub fn try_encode(r: &Record) -> Result<Vec<u8>, String> {
     o.extend(node_count.to_le_bytes());
     o.extend(row_count.to_le_bytes());
     if let Some(vb) = r.view_box {
-        push_f32s(&mut o, &vb);
+        push_f32s(o, &vb);
     }
     if let Some(label) = &r.label {
         o.extend((label.len() as u16).to_le_bytes());
@@ -361,36 +382,34 @@ pub fn try_encode(r: &Record) -> Result<Vec<u8>, String> {
             | ((stroke && s.is_some_and(|s| s.stroke_opacity != 1.0)) as u8) << 6;
         o.extend([kind, bits]);
         if let Some(t) = n.transform {
-            push_f32s(&mut o, &t);
+            push_f32s(o, &t);
         }
         if n.opacity != 1.0 {
-            push_f32s(&mut o, &[n.opacity]);
+            push_f32s(o, &[n.opacity]);
         }
         let Some(s) = s else { continue };
-        paint(&mut o, s.fill);
+        paint(o, s.fill);
         if s.fill_opacity != 1.0 {
-            push_f32s(&mut o, &[s.fill_opacity]);
+            push_f32s(o, &[s.fill_opacity]);
         }
         if stroke {
-            paint(&mut o, s.stroke);
-            push_f32s(&mut o, &[s.width]);
+            paint(o, s.stroke);
+            push_f32s(o, &[s.width]);
             o.extend([s.cap as u8, s.join as u8]);
-            push_f32s(&mut o, &[s.miter]);
+            push_f32s(o, &[s.miter]);
             if !s.dashes.is_empty() {
                 o.push(s.dashes.len() as u8);
-                push_f32s(&mut o, &s.dashes);
-                push_f32s(&mut o, &[s.dash_offset]);
+                push_f32s(o, &s.dashes);
+                push_f32s(o, &[s.dash_offset]);
             }
             if s.stroke_opacity != 1.0 {
-                push_f32s(&mut o, &[s.stroke_opacity]);
+                push_f32s(o, &[s.stroke_opacity]);
             }
         }
         match &s.geometry {
-            Geometry::Path(segs) => {
-                write_segs(&mut o, segs.iter().copied());
-            }
-            Geometry::Ellipse { cx, cy, rx, ry } => push_f32s(&mut o, &[*cx, *cy, *rx, *ry]),
-            Geometry::Rect { x, y, w, h, rx, ry } => push_f32s(&mut o, &[*x, *y, *w, *h, *rx, *ry]),
+            Geometry::Path(segs) => write_segs(o, segs.iter().copied()),
+            Geometry::Ellipse { cx, cy, rx, ry } => push_f32s(o, &[*cx, *cy, *rx, *ry]),
+            Geometry::Rect { x, y, w, h, rx, ry } => push_f32s(o, &[*x, *y, *w, *h, *rx, *ry]),
         }
     }
     for row in &r.rows {
@@ -405,6 +424,13 @@ pub fn try_encode(r: &Record) -> Result<Vec<u8>, String> {
             o.extend(node.to_le_bytes());
         }
     }
+    Ok(())
+}
+
+/// Checked binary encoding; refuses any record that exceeds the wire format's integer limits.
+pub fn try_encode(r: &Record) -> Result<Vec<u8>, String> {
+    let mut o = Vec::new();
+    try_encode_into(r, &mut o)?;
     Ok(o)
 }
 
@@ -506,7 +532,7 @@ fn read_coords<const N: usize>(bytes: &[u8], at: &mut usize) -> Result<[f32; N],
     let mut out = [0.0f32; N];
     for (slot, chunk) in out.iter_mut().zip(raw.chunks_exact(4)) {
         let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        if !v.is_finite() || v.abs() > RUNTIME_MAX_COORD {
+        if !(v.abs() <= RUNTIME_MAX_COORD) {
             return Err(if v.is_finite() { "coordinate out of [-1e5, 1e5] range" } else { "non-finite float" });
         }
         *slot = v;
@@ -578,20 +604,9 @@ fn parse_runtime<const BUILD: bool>(bytes: &[u8]) -> Result<Option<Record>, &'st
         let transform = if bits & 1 != 0 { Some(read_coords::<6>(bytes, &mut at)?) } else { None };
         let opacity = if bits & 2 != 0 { f32r(&mut at)? } else { 1.0 };
         let shape = if kind != 0 {
-            let mut s = Shape {
-                geometry: Geometry::Path(Vec::new()),
-                fill: read_paint(&mut at)?,
-                fill_opacity: if bits & 32 != 0 { f32r(&mut at)? } else { 1.0 },
-                even_odd: bits & 4 != 0,
-                stroke: Paint::None,
-                stroke_opacity: 1.0,
-                width: 0.0,
-                cap: Cap::Butt,
-                join: Join::Miter,
-                miter: 4.0,
-                dashes: Vec::new(),
-                dash_offset: 0.0,
-            };
+            let mut s = Shape::blank(read_paint(&mut at)?, 0.0);
+            s.fill_opacity = if bits & 32 != 0 { f32r(&mut at)? } else { 1.0 };
+            s.even_odd = bits & 4 != 0;
             let (mut dash_count, mut dash_period, mut neg_dash) = (0usize, 0.0f32, false);
             if bits & 8 != 0 {
                 s.stroke = read_paint(&mut at)?;

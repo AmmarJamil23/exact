@@ -1435,6 +1435,8 @@ grow = [
   [11, "Order a pending page measurement after its window resize while preserving the mount (LLP 1245.000 S3)."],
   [19, "Restore a fixed navigation outlet after a display resize publishes no new placement (LLP 1245.000 S3)."],
   [-328, "Share keyframe sampling, UIKit pane reports and carrier setup. Keep 150 of the 478 lines saved (LLP 1172.012 E1, LLP 1245.000 S3 and LLP 1208 S1)."],
+  [233, "Make UIKit button faces (plain and configured), symbols, plain disabled appearance, and hatches idempotent across layout updates and re-layer hatches when a button face changes (LLP 1075.003.000)."],
+  [-150, "Share Swift hook signatures and host selections in the Apple build tool. Keep 250 of the 400 lines saved (LLP 1177.010 W5 and LLP 1172.006 E9)."],
 ]
 
 [[piece]]
@@ -2237,6 +2239,14 @@ grow = [
   [43, "Reconcile engine headroom shared with main for opt-in UIKit Hatch side-table projection in carried.rs and publication.rs (LLP 1075.003.000)."],
   [68, "Share the remaining controller margins across each inset list’s cards and section labels (LLP 1263.004 D6)."],
   [-281, "Share allocation imports and the development build condition. Keep 200 of the 481 lines saved (LLP 1177.010 W5)."],
+  [101, "Publish hidden audio changes for selected desktop players and reject completions for a retired source or mount (LLP 1197 D1)."],
+  [13, "Resolve the extent of an unmounted keyed row without replacing its list window (LLP 1197 D1)."],
+  [-161, "Share viewport geometry, resize rollback and style lookups. Keep 250 of the 411 lines saved (LLP 1177.010 W5)."],
+  [11, "Leave keyed reveals for a display that owns list offsets, including actions from button presses (LLP 1197 D1)."],
+  [2, "Publish the padding clip for text even when it has no children (LLP 1197 D3)."],
+  [3, "Dispatch a secondary request through the mounted desktop handler (LLP 1197 D1)."],
+  [10, "Expose the context popover name and automatic menu role only to desktop menu builds (LLP 1197 D1)."],
+  [19, "Build a requested keyboard record from desktop modifier states and repeat without reparsing the key name (LLP 1197 D1, LLP 1231 D10)."],
 ]
 
 [[piece]]
@@ -3696,6 +3706,10 @@ grow = [
   [45, "Dispatch Windows Markdown shortcuts and context menu actions through the ordered field input queue (LLP 1197 D2)."],
   [161, "Find text in a Windows document with the native dialog and repeat a search in either direction (LLP 1197 D2)."],
   [-110, "Move bounded Unicode transfer to the shared Windows host and keep selection edits in the form (LLP 1197 D2)."],
+  [-1878, "Move the native field control to the shared Windows library and keep the form's focus and event policy here (LLP 1197 D2)."],
+  [-215, "Share input validation and the projection of field properties with packaged displays (LLP 1197 D2)."],
+  [28, "Queue a Windows document save after pending edits and retry a failed write without closing the window (LLP 1197 D6)."],
+  [40, "Open a bounded selection of Markdown files in independent document windows with one writer per file (LLP 1197 D6)."],
 ]
 
 [[piece]]
@@ -3812,6 +3826,30 @@ grow = [
   [114, "Build checked TypeScript with the Sheet plan and open a bounded local table through the Windows host (LLP 1197 D1)."],
   [112, "Share the form's Unicode transfer with packaged apps and select paste separately from copy (LLP 1197 D2)."],
   [118, "Deliver granted text copies from one foreground press to the owning Windows UI thread (LLP 1197 D1)."],
+  [348, "Play a queue of selected audio snapshots on one window worker and discard events from retired loads (LLP 1197 D1)."],
+  [66, "Open local conversations with the same verified TypeScript file binding as Sheet and select keyed list scrolling (LLP 1197 D1)."],
+  [10, "Trim nonwrapping DirectWrite labels with an ellipsis without reusing clipped layouts (LLP 1197 D3)."],
+  [1, "Supply the Files manifest for copying selected names (LLP 1197 D1)."],
+  [24, "Route keyboard and client requests for a shortcut menu through the versioned input queue (LLP 1197 D1)."],
+  [165, "Present an optional Windows shortcut menu on the window thread and queue a choice for the same displayed frame (LLP 1197 D1)."],
+  [1, "Route Ctrl+A to desktop shortcuts so Sheet can select every cell (LLP 1197 D1)."],
+  [1937, "Share the form's field control, text services and accessibility provider through the optional fields feature (LLP 1197 D2)."],
+  [461, "Validate and deliver ordered edits to one permanent input beside changing list rows using the form's field rules (LLP 1197 D2)."],
+  [260, "Keep a native input mounted alongside virtual lists and route keyboard focus through the displayed controls (LLP 1197 D2)."],
+  [42, "Let a packaged input reset transient selection with the same edit while preserving the sole writer of the draft (LLP 1197 D2)."],
+  [34, "Deliver media commands to an opted-in Windows audio window using the displayed keyboard targets (LLP 1197 D1)."],
+  [2, "Dispatch Ctrl+Z and Ctrl+Y to the desktop outside the native text field for Sheet undo and redo (LLP 1197 D1)."],
+  [1, "Expose Ctrl+F to desktop key handlers so Files and Chat can focus their search fields (LLP 1197 D1)."],
+  [8, "Offer Ctrl+S to the Windows document host after text service dispatch (LLP 1197 D2, D6)."],
+  [41, "Read a bounded text preview with the Windows folder worker and keep file keys separate from navigation (LLP 1197 D1)."],
+  [14, "Identify the bound field and required assignment order in Windows input diagnostics (LLP 1197 D2)."],
+  [60, "Project the current document title into each Windows display caption and coalesce changes on its window thread (LLP 1197 D1)."],
+  [55, "Follow the system colour scheme on each Windows display and opt its title bar into dark mode (LLP 1197 D5)."],
+  [18, "Present dark field colours and repaint retained text without remounting its editor (LLP 1197 D5)."],
+  [255, "Check a chosen-document grant and foreground press, choose a new text file and publish it without replacement (LLP 1197 D1)."],
+  [145, "Publish an opted-in audio window's play and pause controls without exposing track names or polling playback (LLP 1197 D1)."],
+  [10, "Keep Pause available during a decoder change and retire the session on completion (LLP 1197 D1)."],
+  [79, "Preview one selected image on the folder worker and hand its pixels to the owning Windows display (LLP 1197 D1)."],
 ]
 
 [[piece]]
@@ -4036,6 +4074,16 @@ grow = [
   [15, "Skip theme row measurements for single windows containing only views and scroll views (LLP 1231.000 D3)."],
   [4, "Keep a prepared reduction through a temporary allocation within the original image budget (LLP 1231.000 D3)."],
   [13, "Let a packaged display receive committed clipboard writes on the first turn of a press (LLP 1197 D1)."],
+  [11, "Settle end and error handlers from the desktop audio presenter (LLP 1197 D1)."],
+  [50, "Align a virtualized row after applying the revision that changes its list (LLP 1197 D1)."],
+  [3, "Apply the same overflow clip to a label and its children in the desktop painter (LLP 1197 D3)."],
+  [17, "Target a secondary press at a visible enabled desktop control without firing its primary action (LLP 1197 D1)."],
+  [122, "Resolve one flat desktop shortcut menu per window and reject a changed or reused choice (LLP 1197 D1)."],
+  [2, "Keep the held modifiers and repeat bit through desktop key dispatch (LLP 1197 D1, LLP 1231 D10)."],
+  [5, "Recognize the five play, pause and track key names in desktop button shortcuts (LLP 1231 D10)."],
+  [20, "Recheck covering panels and paint CPU and hardware frames in one session colour scheme (LLP 1231 D3, LLP 1197 D5)."],
+  [10, "Resolve native field colours inside the local desktop colour scheme (LLP 1231 D3)."],
+  [23, "Deliver one committed text export per desktop press to a linked picker (LLP 1197 D1)."],
 ]
 
 [[piece]]
@@ -4498,6 +4546,7 @@ grow = [
   [5, "Preserve inspector reading distance across local changes to either vertical inset (LLP 1263.001 D1)."],
   [53, "Apply AppKit list placements from the scene and send gesture notices and answers before scroll reports (LLP 1172.002.001 D2, D3)."],
   [348, "Apply AppKit range edits, report field and document selections, and measure visible glyphs (LLP 1252 D3 and LLP 1258.001 D3.1)."],
+  [-110, "Share Swift source selection with UIKit and reserve 250 recovered lines for AppKit changes (LLP 1252 D1)."],
 ]
 
 [[piece]]

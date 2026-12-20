@@ -82,50 +82,51 @@ extension SessionView {
     (view as? SceneImageView)?.resetRecycledImage()
   }
 
-  func buttonSymbol(_ snapshot: Snapshot, _ ids: inout [UInt32]) -> (UInt32, UIImage)? {
+  func buttonSymbolEntry(
+    _ snapshot: Snapshot, _ ids: inout [UInt32]
+  ) -> (UInt32, String, ExactSceneImageStyle?)? {
     for index in ids.indices.dropFirst() {
       let id = ids[index]
-      guard let row: ExactSceneImageSource = snapshot.row(id, .imagesource), row.kind == 2 else {
-        continue
-      }
+      guard (snapshot.row(id, .imagesource) as ExactSceneImageSource?)?.kind == 2 else { continue }
       // An unavailable symbol still owns its font. Keep it out of the title.
       ids.remove(at: index)
-      guard
-        let symbol = symbolImage(currentImageSource(snapshot, id))
-      else { return nil }
-      let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)
-      let tint = imageTint(style)
-      if let paint = symbolPaint(style, tint),
-        let configured = symbol.applyingSymbolConfiguration(paint)
-      {
-        return (id, configured)
-      }
-      if let tint {
-        return (id, symbol.withTintColor(tint, renderingMode: .alwaysOriginal))
-      }
-      return (id, symbol)
+      return (id, currentImageSource(snapshot, id), snapshot.row(id, .imagestyle))
     }
     return nil
+  }
+
+  func styledButtonSymbol(_ source: String, _ style: ExactSceneImageStyle?) -> UIImage? {
+    guard let symbol = symbolImage(source) else { return nil }
+    let tint = imageTint(style)
+    if let paint = symbolPaint(style, tint),
+      let configured = symbol.applyingSymbolConfiguration(paint)
+    {
+      return configured
+    }
+    return tint.map { symbol.withTintColor($0, renderingMode: .alwaysOriginal) } ?? symbol
+  }
+
+  func buttonSymbol(_ snapshot: Snapshot, _ ids: inout [UInt32]) -> (UInt32, UIImage)? {
+    guard let (id, source, style) = buttonSymbolEntry(snapshot, &ids) else { return nil }
+    return styledButtonSymbol(source, style).map { (id, $0) }
   }
 
   private func imageTint(_ style: ExactSceneImageStyle?) -> UIColor? {
     if let ink = symbolForeground(style) { return ink }
     #if COLOUR_SCOPES
-      let tint: UIColor? = style.flatMap { style in
+      return style.flatMap { style in
         guard style.tint == 1 else { return nil }
         return packedControlColour(style.light, style.dark)
       }
     #else
       let value = traitCollection.userInterfaceStyle == .dark ? style?.dark : style?.light
-      let tint =
-        style?.tint == 1
+      return style?.tint == 1
         ? value.map { n in
           UIColor(
             red: CGFloat(n >> 24 & 255) / 255, green: CGFloat(n >> 16 & 255) / 255,
             blue: CGFloat(n >> 8 & 255) / 255, alpha: CGFloat(n & 255) / 255)
         } : nil
     #endif
-    return tint
   }
 
   private func symbolFont(_ id: UInt32, _ snapshot: Snapshot) -> UIFont? {

@@ -161,6 +161,10 @@ pub struct TerminalNodeMeta {
     pub preferences: Option<Box<FieldPreferences>>,
     pub destructive: bool,
     pub popover: Option<Box<terminal_menus::Popover>>,
+    #[cfg(feature = "shortcut-menu")]
+    pub context_popover: Option<String>,
+    #[cfg(feature = "shortcut-menu")]
+    pub auto_menu: bool,
     pub dialog_command: Option<(String, String)>,
     pub toggle: bool,
     pub value: Option<String>,
@@ -214,12 +218,29 @@ impl TerminalNodeMeta {
     }
 }
 
+#[cfg(feature = "desktop-audio")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioTrack {
+    pub node: u32,
+    pub generation: u32,
+    pub source: String,
+    pub paused: bool,
+}
+
+#[cfg(feature = "desktop-audio")]
+pub enum AudioEvent {
+    Ended,
+    Error,
+}
+
 /// Companion snapshot locked to a specific `exact_scene::Revision` sequence number.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TerminalCompanion {
     pub revision: u64,
     pub open_modals: Vec<String>,
     pub nodes: BTreeMap<u32, TerminalNodeMeta>,
+    #[cfg(feature = "desktop-audio")]
+    pub audio: BTreeMap<u32, AudioTrack>,
     pub insets: BTreeMap<u32, [f32; 4]>,
     pub scopes: BTreeMap<u32, exact_core_plan::paint::ColourScope>,
 }
@@ -331,6 +352,12 @@ fn carried_metadata(row: &TextNode, meta: &mut TerminalNodeMeta) -> bool {
         return false;
     }
     meta.controls = carried_str(row, PropId::AccessibilityControls);
+    #[cfg(feature = "shortcut-menu")]
+    {
+        meta.context_popover = carried_str(row, PropId::ContextPopover);
+        meta.auto_menu = row.properties.has_role_token("menu")
+            && carried_str(row, PropId::Popover).as_deref() == Some("auto");
+    }
     meta.live = carried_str(row, PropId::AccessibilityLive);
     meta.dataset = carried_str(row, PropId::Dataset);
     meta.height_drag = carried_str(row, PropId::HeightDragFor).is_some();
@@ -468,6 +495,45 @@ where
         Ok(None)
     }
 
+    #[cfg(feature = "desktop-audio")]
+    fn track(&self, node: u32, row: &TextNode) -> Option<AudioTrack> {
+        use exact_core::scene_delta::columns::Value;
+        let props = row.properties.carried()?;
+        Some(AudioTrack {
+            node,
+            generation: self.slot_generation(row.id)?,
+            source: carried_str(row, PropId::Src).unwrap_or_default(),
+            paused: !matches!(props.get(PropId::Paused as u16), Some(Value::Bool(false))),
+        })
+    }
+
+    /// The presenter must also reject callbacks from a superseded load of the same source.
+    #[cfg(feature = "desktop-audio")]
+    pub fn audio_event(&mut self, track: &AudioTrack, event: AudioEvent) -> Result<(), String> {
+        use exact_plan::{EventKind, Value};
+        let Some(session) = &self.session else {
+            return Ok(());
+        };
+        let Some(slot) = session.shown_target(&self.view.numbers, track.node, track.generation)
+        else {
+            return Ok(());
+        };
+        let Some(row) = session.reader().get(slot) else {
+            return Ok(());
+        };
+        if string(&row, StringProperty::SemanticTag).as_deref() != Some("audio")
+            || carried_str(&row, PropId::Src).as_deref().unwrap_or("") != track.source
+        {
+            return Ok(());
+        }
+        match event {
+            AudioEvent::Ended => self.companion_event(track.node, EventKind::Ended, None),
+            AudioEvent::Error => {
+                self.companion_event(track.node, EventKind::Error, Some(Value::str("error")))
+            }
+        }
+    }
+
     #[cfg(not(exact_native))]
     fn has_terminal_metadata_change<const SPARSE: bool>(
         &self,
@@ -493,6 +559,12 @@ where
                 None if SPARSE => &plain,
                 None => continue,
             };
+            #[cfg(feature = "desktop-audio")]
+            if prev.semantic_tag.as_deref() == Some("audio")
+                && self.track(node_num, row).as_ref() != previous.audio.get(&node_num)
+            {
+                return true;
+            }
             if negative_tab_index(row) != prev.negative_tab_index
                 || carried_bool(row, PropId::RetainFocus) != prev.retain_focus
                 || carried_str(row, PropId::Dataset) != prev.dataset
@@ -631,6 +703,18 @@ where
         modal_node: Option<u32>,
         chord: &str,
     ) -> Result<bool, String> {
+        self.dispatch_display_key(node, modal_node, chord, None)
+    }
+
+    /// Desktop input has a key name, separate Shift, Control, Alt and Meta
+    /// states, and a repeat flag. A terminal supplies one encoded chord.
+    pub fn dispatch_display_key(
+        &mut self,
+        node: Option<u32>,
+        modal_node: Option<u32>,
+        key: &str,
+        stroke: Option<([bool; 4], bool)>,
+    ) -> Result<bool, String> {
         let Some(session) = self.session.as_mut() else {
             return Ok(false);
         };
@@ -675,8 +759,11 @@ where
         let modals_before = session.open_modals().map(<[String]>::to_vec);
         let work_before = session.queued_terminal_work_count();
         let changed = session
-            .dispatch_terminal_key(slot, chord, || {
-                crate::carried::keyboard_event(chord, None).1
+            .dispatch_terminal_key(slot, key, || match stroke {
+                Some((held, repeat)) => {
+                    crate::carried::keyboard_record(key, held, ("", repeat, false))
+                }
+                None => crate::carried::keyboard_event(key, None).1,
             })
             .map_err(|e| format!("key dispatch failed: {e:?}"))?;
         let routed = ROUTES && self.plan.router.is_some_and(|s| changed.contains(&s));
@@ -919,6 +1006,10 @@ where
         Ok(())
     }
 
+    pub fn terminal_context_menu(&mut self, node: u32) -> Result<(), String> {
+        self.companion_event(node, exact_plan::EventKind::Contextmenu, None)
+    }
+
     pub fn terminal_hover(&mut self, node: u32, entered: bool) -> Result<(), String> {
         self.companion_event(
             node,
@@ -1071,6 +1162,12 @@ where
             meta.value = string(row, StringProperty::Value);
             meta.image_source = string(row, StringProperty::ImageSource);
             meta.semantic_tag = string(row, StringProperty::SemanticTag);
+            #[cfg(feature = "desktop-audio")]
+            if meta.semantic_tag.as_deref() == Some("audio") {
+                if let Some(track) = self.track(node_num, row) {
+                    companion.audio.insert(node_num, track);
+                }
+            }
             meta.role_log = row.properties.role() == Some(exact_scene::Role::Log as u32)
                 || row.properties.has_role_token("log");
             if let Some((_, site)) = site_info {

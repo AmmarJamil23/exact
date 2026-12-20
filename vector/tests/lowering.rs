@@ -577,3 +577,17 @@ component Dot:
         "vector lowering and bound-path inspection must not materialize a paged bytecode pool"
     );
 }
+
+#[test]
+fn line_coordinates_round_like_their_decimal_spelling() {
+    use exact_svg_parse::{PropId, StyleId};
+    let source =
+        "component App:\n  view:\n    svg width=1.0000000596046448 height=24:\n      line x1=1.0000000596046448 x2=2\n";
+    let mut plan = contract::compile(source).unwrap();
+    let expected = exact_vector::bake(&plan).unwrap();
+    // The same value arrives as a numeric constant or a string property.
+    let width = plan.bindings.iter().find(|b| b.id == StyleId::Width as u16).unwrap().expr;
+    let x = plan.bindings.to_mut().iter_mut().find(|b| b.id == PropId::X1 as u16).unwrap();
+    x.expr = width;
+    assert_eq!(exact_vector::bake(&plan).unwrap(), expected);
+}

@@ -154,6 +154,70 @@ test('the published page calls a local TypeScript helper through a Contract reso
   }
 }, 60000);
 
+test('a nested press during commit preserves the outer TypeScript answer', async () => {
+  const app = mkdtempSync(join(tmpdir(), 'exact-nested-read-'));
+  const browser = await suiteBrowser();
+  try {
+    copyFileSync('apps/hello/app.json', join(app, 'app.json'));
+    writeFileSync(join(app, 'app.ts'), 'export async function read(query: string) { return query + " received" }');
+    writeFileSync(join(app, 'app.contract'), `component App:
+  state query = "a"
+  state tick = 0
+  resource answer = read(query) as shape string else empty()
+  action ask:
+    query = query + "b"
+  action bump:
+    tick = tick + 1
+  view:
+    column:
+      text answer testId="answer"
+      text \`\${tick}\` testId="tick"
+      text query testId="query"
+      button press=ask testId="ask":
+        text "Ask"
+      button press=bump testId="bump":
+        text "Bump"
+`);
+    const page = await publishedPage(app, join(app, 'site'), browser);
+    await page.getByText('a received', {exact: true}).waitFor();
+    const results = await page.evaluate(async () => {
+      const get = id => document.querySelector('[data-testid="' + id + '"]');
+      let refused = 0;
+      const outcomes = [];
+      for (const refuse of [false, true]) {
+        // A synchronous host callback enters a second turn before the first releases its read.
+        Object.defineProperty(get('query'), 'textContent', {
+          configurable: true,
+          set(value) {
+            delete this.textContent;
+            this.textContent = value;
+            if (refuse) Object.defineProperty(get('tick'), 'textContent', {
+              configurable: true,
+              set() {
+                delete this.textContent;
+                refused++;
+                throw Error('refuse nested patch');
+              },
+            });
+            get('bump').click();
+          },
+        });
+        get('ask').click();
+        await new Promise(requestAnimationFrame);
+        outcomes.push(['query', 'tick', 'answer'].map(id => get(id).textContent));
+      }
+      return {outcomes, refused};
+    });
+    expect(results).toEqual({
+      outcomes: [['ab', '1', 'ab received'], ['abb', '1', 'abb received']],
+      refused: 1,
+    });
+  } finally {
+    await browser.close();
+    rmSync(app, {recursive: true, force: true});
+  }
+}, 30000);
+
 test('app source families settle in key order and discard retired answers', async () => {
   const app = mkdtempSync(join(tmpdir(), 'exact-keyed-app-'));
   const site = join(app, 'site');
@@ -492,7 +556,7 @@ component App:
     const page = await browser.newPage();
     await page.goto(server.url.href);
     await page.getByText('original').waitFor();
-    for (const answer of ['error', 'shape', 'updated']) {
+    for (const answer of ['offline', 'shape', 'updated']) {
       await page.getByRole('button', { name: 'Save' }).click();
       await page.getByText(answer, { exact: true }).waitFor();
       expect(await page.getByTestId('saves').textContent()).toBe(answer === 'updated' ? '1' : '0');
@@ -520,7 +584,8 @@ component App:
         } finally { release.resolve(); }
         await view.getByTestId(dependent).filter({hasText:failed}).waitFor({timeout:2000});
         await view.getByRole('button', {name:'Save'}).click();
-        await view.getByText('error', {exact:true}).waitFor();
+        const code = independent === 'package' ? 'offline' : 'error';
+        await view.getByText(code, {exact:true}).waitFor();
         if (independent === 'package') {
           for (const expected of ['shape', 'updated']) {
             await view.getByRole('button', {name:'Save'}).click();

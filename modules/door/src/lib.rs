@@ -24,15 +24,16 @@ use exact_engine_api::{DurableCompletion, Recovery};
 use exact_grants::{Origin, PathPrefix};
 use exact_module_schema::support::{DeclaredSupportStatus, HostSupportTable};
 use exact_module_schema::{
-    effective_resources, ActivationKind, ExecutionAffinity, GrantSpec, ModuleSchema, OperationDecl,
-    RecoveryKind, ResponsePredicate, Target, TypeRef, ViewReplayPolicy,
+    ActivationKind, ExecutionAffinity, GrantSpec, ModuleSchema, OperationDecl, RecoveryKind,
+    ResponsePredicate, Target, TypeRef, ViewReplayPolicy,
 };
 use handles::{HandleId, HandleTable};
 use lease::{Admission, HostCoordinatorRegistry, LeaseId, LeaseManager};
-use reply::CompactIdSet;
+use reply::{CompactIdSet, SchemaIndex};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use views::{
     DiscardedViewCommand, PublishedSnapshots, ViewCommandGate, ViewCommandIntent, ViewIncarnation,
 };
@@ -409,6 +410,7 @@ pub struct ModuleDoor {
     next_busy_token: u64,
     next_durable_op_id: u64,
     schemas: BTreeMap<String, ModuleSchema>,
+    schema_indices: BTreeMap<String, SchemaIndex>,
     support_table: HostSupportTable,
     bindings: BTreeMap<String, PackageSessionBinding>,
     grants: SessionGrants,
@@ -445,10 +447,14 @@ impl ModuleDoor {
                 .collect::<Vec<_>>()
                 .join("; ")
         })?;
-        let schema_map = schemas
-            .into_iter()
-            .map(|s| (s.package_id.clone(), s))
-            .collect();
+        let mut schema_map = BTreeMap::new();
+        let mut schema_indices = BTreeMap::new();
+        for s in schemas {
+            let idx = SchemaIndex::build(&s);
+            let pkg = s.package_id.clone();
+            schema_indices.insert(pkg.clone(), idx);
+            schema_map.insert(pkg, s);
+        }
         Ok(Self {
             session_id,
             generation,
@@ -459,6 +465,7 @@ impl ModuleDoor {
             next_busy_token: 0,
             next_durable_op_id: 0,
             schemas: schema_map,
+            schema_indices,
             support_table,
             bindings: BTreeMap::new(),
             grants,
@@ -502,7 +509,7 @@ impl ModuleDoor {
             for slice in &linked_slices {
                 if let Some(row) =
                     self.support_table
-                        .lookup(package_id, provider, slice, self.target)
+                        .lookup_sorted(package_id, provider, slice, self.target)
                 {
                     if matches!(row.status, DeclaredSupportStatus::DeclaredRefusal { .. }) {
                         return Err(DoorError::ProviderFallbackRefused {
@@ -558,21 +565,23 @@ impl ModuleDoor {
                 permission: PermissionState::Denied,
             };
         };
-        let declared_support = match self.support_table.evaluate_declared_support(
+        let declared_support = match self.support_table.lookup_sorted(
             package_id,
             &pkg_bind.provider,
             slice,
             self.target,
-            options,
         ) {
-            Ok(()) => self
-                .support_table
-                .lookup(package_id, &pkg_bind.provider, slice, self.target)
-                .map(|r| r.status.clone())
-                .unwrap_or(DeclaredSupportStatus::DeclaredRefusal {
-                    reason: "missing support row".into(),
-                }),
-            Err(reason) => DeclaredSupportStatus::DeclaredRefusal { reason },
+            Some(row) => match HostSupportTable::evaluate_row(row, options) {
+                Ok(()) => row.status.clone(),
+                Err(reason) => DeclaredSupportStatus::DeclaredRefusal { reason },
+            },
+            None => DeclaredSupportStatus::DeclaredRefusal {
+                reason: format!(
+                    "{package_id} ({}/{slice}) is undeclared for target {}",
+                    pkg_bind.provider,
+                    self.target.as_str()
+                ),
+            },
         };
         #[cfg(test)]
         let declared_support =
@@ -757,14 +766,15 @@ impl ModuleDoor {
                 package_id: package_id.into(),
                 slice: "*".into(),
             })?;
-        let op = schema
-            .operations
-            .iter()
-            .find(|o| o.name == operation_name)
+        let index = &self.schema_indices[package_id];
+        let pre = index
+            .ops
+            .get(operation_name)
             .ok_or_else(|| DoorError::InvalidArgument {
                 field: "operation".into(),
                 reason: format!("unknown operation {operation_name:?} in {package_id}"),
             })?;
+        let op = &schema.operations[pre.op_idx];
 
         if from_owner_sync && op.affinity == ExecutionAffinity::Main {
             return Err(DoorError::SyncMainCallRefused {
@@ -788,13 +798,21 @@ impl ModuleDoor {
         let skip_support = false;
         if !skip_support {
             let empty_options = BTreeMap::new();
-            if let Err(reason) = self.support_table.evaluate_declared_support(
+            let support_res = match self.support_table.lookup_sorted(
                 package_id,
                 &pkg_bind.provider,
                 &op.slice,
                 self.target,
-                &empty_options,
             ) {
+                Some(row) => HostSupportTable::evaluate_row(row, &empty_options),
+                None => Err(format!(
+                    "{package_id} ({}/{}) is undeclared for target {}",
+                    pkg_bind.provider,
+                    op.slice,
+                    self.target.as_str()
+                )),
+            };
+            if let Err(reason) = support_res {
                 return Err(DoorError::DeclaredRefusal {
                     package_id: package_id.into(),
                     reason,
@@ -809,7 +827,7 @@ impl ModuleDoor {
         }
 
         // 2. Closure-scoped slice grants + operation parameter-scoped grants (E11).
-        if let Some(slice_decl) = schema.slice(&op.slice) {
+        if let Some(slice_decl) = pre.slice_idx.map(|i| &schema.slices[i]) {
             for g in &slice_decl.grants {
                 self.grants.check_spec(g, args)?;
             }
@@ -831,25 +849,19 @@ impl ModuleDoor {
         }
 
         // 4. Typed argument validation (range, finiteness, enum membership, max_bytes, E3).
-        validate_operation_args(schema, op, args, bytes)?;
+        validate_operation_args(schema, Some(index), op, args, bytes)?;
 
         // 5. Globally ordered resource + OS-coordinator reservations & 4-way reentrancy (E2).
-        let resources = effective_resources(schema, op);
-        let allowed_reentrant_ops = op
-            .callbacks
-            .iter()
-            .flat_map(|cb| cb.allowed_reentrant_ops.iter().cloned())
-            .collect();
         let durable = op.durable;
-        let admission = self.leases.admit_owned(
+        let admission = self.leases.admit_shared(
             coordinators,
             self.session_id,
             request_id,
             operation_name,
-            resources,
+            Arc::clone(&pre.resources),
             op.contention,
             op.retain_lease_across_callbacks,
-            allowed_reentrant_ops,
+            Arc::clone(&pre.allowed_reentrant_ops),
             parent_lease,
         )?;
 
@@ -951,9 +963,14 @@ impl ModuleDoor {
     pub fn issue_callback_authority(&self, request_id: u64) -> Option<CallbackAuthority> {
         let call = self.pending_calls.get(&request_id)?;
         let retained_lease = call.lease.filter(|&l| {
-            self.schemas
+            self.schema_indices
                 .get(&call.package_id)
-                .and_then(|s| s.operations.iter().find(|o| o.name == call.operation))
+                .and_then(|idx| idx.ops.get(&call.operation))
+                .and_then(|pre| {
+                    self.schemas
+                        .get(&call.package_id)
+                        .map(|s| &s.operations[pre.op_idx])
+                })
                 .is_some_and(|o| o.retain_lease_across_callbacks)
                 && self.leases.is_active(l)
         });
@@ -1183,6 +1200,7 @@ impl ModuleDoor {
 
 fn validate_operation_args(
     schema: &ModuleSchema,
+    index: Option<&SchemaIndex>,
     op: &OperationDecl,
     args: &BTreeMap<String, Json>,
     bytes: &ByteArgs,
@@ -1205,7 +1223,7 @@ fn validate_operation_args(
         if val.is_null() && field.optional {
             continue;
         }
-        validate_json_value(schema, &field.name, &field.ty, val)?;
+        validate_json_value_with_index(schema, index, &field.name, &field.ty, val)?;
     }
     Ok(())
 }
@@ -1225,17 +1243,29 @@ impl std::fmt::Display for FieldPath<'_> {
     }
 }
 
+#[cfg(test)]
 fn validate_json_value(
     schema: &ModuleSchema,
     field: &str,
     ty: &TypeRef,
     val: &Json,
 ) -> Result<(), DoorError> {
-    validate_json_value_at(schema, FieldPath::Root(field), ty, val)
+    validate_json_value_with_index(schema, None, field, ty, val)
+}
+
+fn validate_json_value_with_index(
+    schema: &ModuleSchema,
+    index: Option<&SchemaIndex>,
+    field: &str,
+    ty: &TypeRef,
+    val: &Json,
+) -> Result<(), DoorError> {
+    validate_json_value_at(schema, index, FieldPath::Root(field), ty, val)
 }
 
 fn validate_json_value_at(
     schema: &ModuleSchema,
+    index: Option<&SchemaIndex>,
     field: FieldPath<'_>,
     ty: &TypeRef,
     val: &Json,
@@ -1320,7 +1350,7 @@ fn validate_json_value_at(
             if val.is_null() {
                 Ok(())
             } else {
-                validate_json_value_at(schema, field, inner, val)
+                validate_json_value_at(schema, index, field, inner, val)
             }
         }
         TypeRef::List { item, max_len } => {
@@ -1337,12 +1367,16 @@ fn validate_json_value_at(
                 }
             }
             for elem in arr {
-                validate_json_value_at(schema, field, item, elem)?;
+                validate_json_value_at(schema, index, field, item, elem)?;
             }
             Ok(())
         }
         TypeRef::Named { name } => {
-            if let Some(e) = schema.enums.iter().find(|e| e.name == *name) {
+            let enum_decl = match index {
+                Some(idx) => idx.enums.get(name).map(|&i| &schema.enums[i]),
+                None => schema.enums.iter().find(|e| e.name == *name),
+            };
+            if let Some(e) = enum_decl {
                 let s = val.as_str().ok_or_else(|| DoorError::InvalidArgument {
                     field: field.to_string(),
                     reason: format!("expected enum {name} string"),
@@ -1355,7 +1389,11 @@ fn validate_json_value_at(
                 }
                 return Ok(());
             }
-            if let Some(shape) = schema.shapes.iter().find(|s| s.name == *name) {
+            let shape_decl = match index {
+                Some(idx) => idx.shapes.get(name).map(|&i| &schema.shapes[i]),
+                None => schema.shapes.iter().find(|s| s.name == *name),
+            };
+            if let Some(shape) = shape_decl {
                 let obj = val.as_object().ok_or_else(|| DoorError::InvalidArgument {
                     field: field.to_string(),
                     reason: format!("expected object for shape {name}"),
@@ -1365,6 +1403,7 @@ fn validate_json_value_at(
                         Some(v) if !(v.is_null() && f.optional) => {
                             validate_json_value_at(
                                 schema,
+                                index,
                                 FieldPath::Nested(&field, &f.name),
                                 &f.ty,
                                 v,

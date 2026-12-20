@@ -33,13 +33,15 @@ pub fn delivered_regions(p: &Plan) -> Vec<(u32, u32)> {
         });
         (fed && delivered::own(&p.code_at(row.key))).then_some((region, resource))
     };
-    let mut retained: BTreeSet<_> = kept(p).into_iter().collect();
+    let mut retained = kept(p);
     if crate::lists::uses_window(p) {
         retained.extend(p.regions.iter().enumerate().filter_map(|(id, row)| {
             (row.kind == RegionKind::Each && crate::lists::enabled(p, row.parent?))
                 .then_some(id as u32)
         }));
     }
+    retained.sort_unstable();
+    retained.dedup();
     retained.into_iter().filter_map(fed).collect()
 }
 
@@ -60,16 +62,16 @@ fn kept(p: &Plan) -> Vec<u32> {
         return Vec::new();
     }
     let skip = p.component_regions();
-    let outer: Vec<u32> = (0..p.regions.len() as u32)
-        .filter(|&r| p.regions[r as usize].arm.is_none() && !skip[r as usize])
-        .collect();
-    let &[root] = &outer[..] else {
+    let mut outer = (0..p.regions.len() as u32)
+        .filter(|&r| p.regions[r as usize].arm.is_none() && !skip[r as usize]);
+    let (Some(root), None) = (outer.next(), outer.next()) else {
         return Vec::new();
     };
     let around = |r: u32| Some(p.arm(p.regions[r as usize].arm?).region.0);
-    let panels = match crate::needs_columns(p) {
-        true => crate::tabs::panel_sites(p),
-        false => Vec::new(),
+    let panels = if crate::needs_columns(p) {
+        crate::tabs::panel_sites(p)
+    } else {
+        Vec::new()
     };
     // A panel's contents are one arm or a list's rows, so a region of either has it for parent.
     let panel = |r: u32| {
@@ -81,20 +83,31 @@ fn kept(p: &Plan) -> Vec<u32> {
     if !keyed(root) || reached(root) {
         return Vec::new();
     }
+    if p.regions.len() <= 1 {
+        return vec![root];
+    }
+    // 0 = no children, 1 = one region child, 2+ = node child or multiple regions.
+    let mut kids = vec![0u8; p.nodes.len()];
+    for parent in p.nodes.iter().filter_map(|n| n.parent) {
+        kids[parent.0 as usize] = 2;
+    }
+    for parent in p.regions.iter().filter_map(|r| r.parent) {
+        kids[parent.0 as usize] = kids[parent.0 as usize].saturating_add(1);
+    }
     let sole = |r: u32| {
-        let at = p.regions[r as usize].parent;
-        at.is_some()
-            && keyed(r)
-            && p.nodes.iter().all(|n| n.parent != at)
-            && p.regions.iter().filter(|other| other.parent == at).count() == 1
+        p.regions[r as usize]
+            .parent
+            .is_some_and(|at| keyed(r) && kids[at.0 as usize] == 1)
     };
-    let nested = |r: &u32| {
-        sole(*r)
-            && !reached(*r)
-            && core::iter::successors(around(*r), |&r| around(r)).all(|r| r == root || sole(r))
+    let nested = |&r: &u32| {
+        r != root
+            && sole(r)
+            && !reached(r)
+            && core::iter::successors(around(r), |&r| around(r)).all(|r| r == root || sole(r))
     };
-    let inner = (0..p.regions.len() as u32).filter(|r| *r != root);
-    core::iter::once(root).chain(inner.filter(nested)).collect()
+    core::iter::once(root)
+        .chain((0..p.regions.len() as u32).filter(nested))
+        .collect()
 }
 
 /// A region a product's links name, as the product's own plan has it: its number, and the
@@ -189,16 +202,16 @@ impl<'a> Landing<'a> {
         let Value::Record(landing) = source else {
             return None;
         };
-        match &landing[..] {
-            &[Value::List(ref reply), _, Value::List(ref held), Value::Number(resource), ..] => {
-                Some(Landing {
-                    reply,
-                    held,
-                    resource,
-                })
-            }
-            _ => None,
-        }
+        let &[Value::List(ref reply), _, Value::List(ref held), Value::Number(resource), ..] =
+            &landing[..]
+        else {
+            return None;
+        };
+        Some(Landing {
+            reply,
+            held,
+            resource,
+        })
     }
 }
 
@@ -380,26 +393,19 @@ impl<const SELECT: u32> Session<true, SELECT> {
             return data.decode(&self.plan, target, body, held);
         }
         let ask = match (target, held, state.landing(&self.plan)) {
-            (
-                Target::Resource(index),
-                Some(Value::List(held)),
-                Value::Bool(true) | Value::Record(_),
-            ) => {
-                let held = Value::List(held.clone());
-                Some(Value::record(vec![held, Value::Number(index as f64)]))
+            (Target::Resource(i), Some(Value::List(h)), Value::Bool(true) | Value::Record(_)) => {
+                Some(Value::Record(
+                    [Value::List(h.clone()), Value::Number(i as f64)].into(),
+                ))
             }
             _ => None,
         };
-        let held = ask.as_ref().or(held);
-        let answer = data.decode(&self.plan, target, body, held)?;
+        let answer = data.decode(&self.plan, target, body, ask.as_ref().or(held))?;
         if ask.is_none() {
             return Ok(answer);
         }
         let reply = Value::List(Landing::of(&answer).ok_or_else(missing)?.reply.clone());
-        self.state
-            .as_mut()
-            .ok_or_else(missing)?
-            .set_landing(&self.plan, answer);
+        self.state.as_mut().unwrap().set_landing(&self.plan, answer);
         Ok(reply)
     }
 

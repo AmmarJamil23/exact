@@ -44,7 +44,14 @@ pub fn is_option_node(node_type: NodeType, props: &PropList) -> bool {
 
 /// Collapse HTML's ASCII whitespace in an option's text.
 pub fn option_label(text: &str) -> String {
-    text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
+    let mut label = String::with_capacity(text.trim_ascii().len());
+    for word in text.split_ascii_whitespace() {
+        if !label.is_empty() {
+            label.push(' ');
+        }
+        label.push_str(word);
+    }
+    label
 }
 
 /// One `option` of a `select`, as a menu shows it.

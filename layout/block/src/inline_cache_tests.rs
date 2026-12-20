@@ -36,7 +36,8 @@ fn key(index: u32, text: &str) -> PreparedCacheKey {
 fn lru_keys(cache: &PreparedCoreCache) -> Vec<PreparedCacheKey> {
     let mut keys = Vec::new();
     let mut cur = cache.head;
-    while let Some(slot) = cur {
+    while cur != NONE_SLOT {
+        let slot = cur as usize;
         keys.push(cache.slots[slot].key);
         cur = cache.slots[slot].next;
     }

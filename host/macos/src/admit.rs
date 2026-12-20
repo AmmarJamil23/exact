@@ -22,7 +22,7 @@ pub struct MacosAdmissionRefusal {
 /// The AppKit product starts a collection with an installation-scoped directory.
 pub fn admit_collection(compiled: &contract::CompiledCollection) -> Result<(), String> {
     exact_origin_start::check_installation_directory(&compiled.plan, &compiled.directory)
-        .map_err(|failure| failure.message())
+        .map_err(|failure| format!("On macOS, {}", failure.message()))
 }
 
 fn admitted_keyframes(plan: &Plan, binding: &BindingsRow) -> bool {
@@ -301,7 +301,7 @@ pub fn check_macos_plan(
     })?;
     crate::calls::compile(plan, app_dir, &config, is_origin, false).map_err(general)?;
     if config.store {
-        crate::calls::store_package(app_dir, false).map_err(general)?;
+        crate::calls::store_package(app_dir, &config, false).map_err(general)?;
     }
     let (mut refusals, has_motion_refusal) = plan_refusals(plan, app_dir, is_origin);
     if check_links && !is_origin {

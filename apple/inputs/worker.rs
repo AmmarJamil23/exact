@@ -8,7 +8,7 @@ use exact_engine_api::*;
 use exact_engine_worker::{Mailbox, Notification, Sequence, Worker};
 use exact_loader::{faults::Faults, Exchange, Loaded};
 use exact_scene::{Revision, Target};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::c_void;
 use std::ptr;
 use std::slice;
@@ -187,7 +187,7 @@ struct WorkerCore {
     deadline_changed: bool,
     #[cfg(exact_mac_modules)]
     modules: modules::Publisher,
-    live_scroll_nodes: BTreeSet<u32>,
+    live_scroll_nodes: Vec<u32>,
     #[cfg(not(exact_host_appkit))]
     quiet: BTreeMap<u32, (f64, f64)>,
     live_exchanges: BTreeMap<Ticket, Exchange>,
@@ -250,7 +250,7 @@ impl WorkerCore {
         let shown = {
             // Query the engine before taking the lock shared with main.
             self.quiet
-                .retain(|node, _| self.live_scroll_nodes.contains(node));
+                .retain(|node, _| self.live_scroll_nodes.binary_search(node).is_ok());
             for &node in &self.live_scroll_nodes {
                 if let Some(interval) = self.loaded.engine.scroll_quiet_interval(node) {
                     self.quiet.insert(node, interval);
@@ -379,23 +379,38 @@ impl WorkerCore {
         }
     }
 
-    fn record_scroll_nodes_from(live: &mut BTreeSet<u32>, rev: &Revision) -> bool {
+    fn record_scroll_nodes_from(live: &mut Vec<u32>, rev: &Revision) -> bool {
         let mut changed = rev.header.whole != 0;
+        let remove = |live: &mut Vec<u32>, id: u32| -> bool {
+            if !live.is_empty() && id >= live[0] && id <= live[live.len() - 1] {
+                if let Ok(pos) = live.binary_search(&id) {
+                    live.remove(pos);
+                    return true;
+                }
+            }
+            false
+        };
         if changed {
             live.clear();
-        }
-        // A replacement can reuse the removed node number in this revision.
-        for rem in &rev.removals {
-            if rem.table == exact_scene::Table::Node as u32 {
-                changed |= live.remove(&(rem.key as u32));
+        } else if !live.is_empty() {
+            for rem in &rev.removals {
+                if rem.table == exact_scene::Table::Node as u32 {
+                    changed |= remove(live, rem.key as u32);
+                }
             }
         }
         for n in &rev.nodes {
             if n.flags & exact_scene::flag::SCROLLS != 0 {
-                changed |= live.insert(n.node);
+                if let Err(pos) = live.binary_search(&n.node) {
+                    live.insert(pos, n.node);
+                    changed = true;
+                }
             } else {
-                changed |= live.remove(&n.node);
+                changed |= remove(live, n.node);
             }
+        }
+        if live.capacity() > 32 && live.len() * 4 <= live.capacity() {
+            live.shrink_to(live.len().max(16));
         }
         changed
     }
@@ -693,7 +708,7 @@ impl WorkerSession {
                     deadline_changed: false,
                     #[cfg(exact_mac_modules)]
                     modules: modules::Publisher::default(),
-                    live_scroll_nodes: BTreeSet::new(),
+                    live_scroll_nodes: Vec::new(),
                     #[cfg(not(exact_host_appkit))]
                     quiet: BTreeMap::new(),
                     live_exchanges: BTreeMap::new(),
@@ -840,6 +855,9 @@ impl WorkerSession {
                 }
                 _ => {}
             }
+        }
+        if self.drained.notifications.capacity() > 64 {
+            self.drained.notifications.shrink_to(16);
         }
         match std::mem::replace(&mut self.drained.revision, Ok(None)) {
             Ok(rev) => {

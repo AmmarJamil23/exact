@@ -107,3 +107,26 @@ fn transform_list_parse_css_and_case_folding_parity() {
     assert!(TransformList::parse("unknownTransformFn(1)").is_none());
     assert!(TransformList::parse("translate(10px, 20px, 30px)").is_none());
 }
+
+#[test]
+fn transform_tokens_keep_whitespace_and_matrix_bits() {
+    assert_eq!(
+        TransformList::parse("translate\u{a0}(\u{a0}5)"),
+        TransformList::parse("translate(5)")
+    );
+    assert_eq!(
+        TransformList::parse(" , , "),
+        Some(TransformList::default())
+    );
+    assert_eq!(
+        TransformFn::Rotate(0., 0., 0.).matrix().map(f32::to_bits),
+        exact_svg_parse::IDENTITY.map(f32::to_bits)
+    );
+}
+
+#[test]
+fn a_cubic_extremum_contributes_both_coordinates() {
+    // The y derivative alone falls below the solver's tolerance.
+    let path = parse_d("M0 0C1 1e-14 1 1e-14 0 0");
+    assert_eq!(path.bounds(), Some((0., 0., 0.75, 0.75 * 1e-14)));
+}

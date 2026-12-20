@@ -145,6 +145,7 @@ fn build_ios_plan_classifies_in_process_without_download_or_checkout() {
     assert_eq!(env["verdict"], "pass");
     assert_eq!(env["result"]["flavor"], "development");
     assert_eq!(env["result"]["stampable"], true);
+    assert_eq!(env["result"]["module_link"], false);
     let mode = match Target::parse(TARGET).unwrap() {
         Target::LinuxX64 | Target::MacArm64 => serde_json::json!("local-stamp"),
         Target::LinuxArm64 | Target::WindowsX64 => serde_json::Value::Null,
@@ -232,7 +233,27 @@ fn build_ios_unsigned_emits_pure_stdout_envelope_and_stderr_ndjson_events() {
     assert_eq!(env["result"]["signed"], false);
     assert_eq!(env["result"]["distributable"], false);
     assert_eq!(env["result"]["flavor"], "development");
-    assert!(Path::new(env["result"]["bundle"].as_str().unwrap()).is_dir());
+    let bundle = Path::new(env["result"]["bundle"].as_str().unwrap());
+    let executable = &HostPackManifest::default_for(SdkTarget::Device).hosts[0].executable_name;
+    assert_eq!(
+        fs::read(bundle.join(executable)).unwrap(),
+        host_executable()
+    );
+    for name in [
+        "entitlements.plist",
+        "product.json",
+        "embedded.mobileprovision",
+    ] {
+        assert!(!bundle.join(name).exists(), "{name}");
+    }
+    let product = fs::read(env["result"]["product_path"].as_str().unwrap()).unwrap();
+    let product: serde_json::Value = serde_json::from_slice(&product).unwrap();
+    assert_eq!(product["signed"], false);
+    let inputs = &product["signing_inputs"];
+    assert_eq!(inputs["nested_code"], serde_json::json!([]));
+    assert!(inputs["entitlements"]
+        .get("keychain-access-groups")
+        .is_none());
     assert!(Path::new(env["result"]["entitlements_path"].as_str().unwrap()).is_file());
     assert!(Path::new(env["result"]["cohort_path"].as_str().unwrap()).is_file());
     assert!(Path::new(env["result"]["build_record_path"].as_str().unwrap()).is_file());
@@ -276,15 +297,15 @@ fn build_ios_release_unsigned_is_always_refused() {
     );
 }
 
-#[test]
-fn release_plan_derives_metadata_without_opening_a_development_pack() {
+fn clipboard_app() -> TempDir {
     let app = TempDir::new().unwrap();
-    make_app(app.path());
-    let manifest = app.path().join("app.json");
-    let mut settings: serde_json::Value =
-        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-    settings["grants"] = serde_json::json!(["clipboard.write"]);
-    fs::write(manifest, serde_json::to_vec(&settings).unwrap()).unwrap();
+    let settings = serde_json::json!({
+        "app": {"name":"Diary", "id":"org.example.diary", "version":"2.3.4", "buildNumber":"17"},
+        "grants": ["clipboard.write"],
+        "protocol_handlers": [{"protocol":"diary","url":"/open?source=%s"}],
+        "host": {"ios": {"associatedDomains":["applinks:example.org"]}}
+    });
+    fs::write(app.path().join("app.json"), settings.to_string()).unwrap();
     fs::write(
         app.path().join("app.contract"),
         r#"component App:
@@ -295,6 +316,43 @@ fn release_plan_derives_metadata_without_opening_a_development_pack() {
 "#,
     )
     .unwrap();
+    app
+}
+
+#[test]
+fn seeded_clipboard_link_requires_the_grant_and_a_supported_plan() {
+    let app = clipboard_app();
+    let plan = |sdk| {
+        let args = format!("build ios --sdk {sdk} --plan");
+        mobile(app.path(), &args, false)["result"].take()
+    };
+    for sdk in ["simulator", "device"] {
+        let result = plan(sdk);
+        assert_eq!(result["stampable"], false);
+        assert_eq!(result["module_link"], true, "{result}");
+        assert_eq!(result["grants"], serde_json::json!(["clipboard.write"]));
+    }
+    let modules = app.path().join("modules");
+    fs::create_dir(&modules).unwrap();
+    assert_eq!(plan("simulator")["module_link"], false);
+    fs::remove_dir(modules).unwrap();
+    let manifest = app.path().join("app.json");
+    let mut settings: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    settings["grants"] = serde_json::json!([]);
+    fs::write(manifest, settings.to_string()).unwrap();
+    let refused = plan("simulator");
+    assert_eq!(refused["module_link"], false);
+    assert!(refused["native_reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|reason| reason["kind"] == "clipboard_writer_invalid"));
+}
+
+#[test]
+fn release_plan_derives_metadata_without_opening_a_development_pack() {
+    let app = clipboard_app();
     let plan = |extra: &[&str]| {
         let output = Command::new(exact_bin())
             .current_dir(app.path())
@@ -609,7 +667,31 @@ fn release_stages_an_approved_export_without_signing_or_uploading() {
     assert_ne!(run(&stage)["verdict"], "pass");
 }
 
-#[cfg(unix)]
+#[test]
+fn seeded_device_requires_external_signing_before_publication() {
+    let app = TempDir::new().unwrap();
+    let pack = TempDir::new().unwrap();
+    let out = TempDir::new().unwrap();
+    make_app(app.path());
+    make_host_pack(pack.path(), SdkTarget::Device);
+    for args in [&["--sdk", "device"][..], &[], &["--profile", "app-drop"]] {
+        let output = signed_stamp(app.path(), pack.path(), out.path())
+            .args(args)
+            .output()
+            .unwrap();
+        let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let finding = &envelope["findings"][0];
+        assert_eq!(output.status.code(), Some(3), "{envelope}");
+        assert_eq!(finding["id"], "build.signing-unavailable");
+        let why = finding["message"].as_str().unwrap();
+        assert!(
+            why.contains("--unsigned") && why.contains("externally"),
+            "{why}"
+        );
+        assert!(fs::read_dir(out.path()).unwrap().next().is_none());
+    }
+}
+
 fn signed_stamp(app: &Path, pack: &Path, out: &Path) -> Command {
     let mut command = Command::new(exact_bin());
     command
@@ -635,9 +717,10 @@ fn a_linux_host_refuses_a_missing_signer_or_an_unsigned_result() {
     let pack = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
     make_app(app.path());
-    make_host_pack(pack.path(), SdkTarget::Device);
+    make_host_pack(pack.path(), SdkTarget::Simulator);
 
     let mut command = signed_stamp(app.path(), pack.path(), out.path());
+    command.args(["--sdk", "simulator"]);
     let refused = |command: &mut Command, reason: &str| {
         let output = command.output().unwrap();
         let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -685,7 +768,7 @@ fn signature_info(rcodesign: &Path, executable: &Path) -> String {
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
-fn a_stamped_device_bundle_carries_the_app_entitlements() {
+fn a_stamped_simulator_bundle_is_signed_without_device_entitlements() {
     #[cfg(target_os = "linux")]
     let Some(rcodesign) = rcodesign_on_path() else {
         eprintln!("skipping signature inspection, set EXACT_RCODESIGN_TEST or install rcodesign");
@@ -695,8 +778,9 @@ fn a_stamped_device_bundle_carries_the_app_entitlements() {
     let pack = TempDir::new().unwrap();
     let out = TempDir::new().unwrap();
     make_app(app.path());
-    make_host_pack(pack.path(), SdkTarget::Device);
+    make_host_pack(pack.path(), SdkTarget::Simulator);
     let mut command = signed_stamp(app.path(), pack.path(), out.path());
+    command.args(["--sdk", "simulator"]);
     #[cfg(target_os = "linux")]
     command.env("EXACT_IOS_SIGNER", &rcodesign);
     let signed = command.output().unwrap();
@@ -726,16 +810,12 @@ fn a_stamped_device_bundle_carries_the_app_entitlements() {
             .unwrap();
         assert!(info.status.success(), "{info:?}");
         let xml = String::from_utf8(info.stdout).unwrap();
-        let compact: String = xml.split_whitespace().collect();
-        assert!(
-            compact.contains("<key>get-task-allow</key><true/>"),
-            "{xml}"
-        );
+        assert!(!xml.contains("get-task-allow"), "{xml}");
     }
 
     #[cfg(target_os = "linux")]
     {
-        let template = &HostPackManifest::default_for(SdkTarget::Device).hosts[0];
+        let template = &HostPackManifest::default_for(SdkTarget::Simulator).hosts[0];
         let carrier = pack
             .path()
             .join(&template.bundle_dir)
@@ -744,13 +824,7 @@ fn a_stamped_device_bundle_carries_the_app_entitlements() {
         assert!(!unsigned.contains("slot: CodeDirectory"), "{unsigned}");
         // Ad hoc signatures have no CMS payload. Inspect the signed executable directly.
         let printed = signature_info(&rcodesign, &bundle.join(&template.executable_name));
-        for field in [
-            "slot: CodeDirectory",
-            "slot: Entitlements",
-            "<key>get-task-allow</key>",
-            "<true/>",
-        ] {
-            assert!(printed.contains(field), "missing {field} in {printed}");
-        }
+        assert!(printed.contains("slot: CodeDirectory"), "{printed}");
+        assert!(!printed.contains("get-task-allow"), "{printed}");
     }
 }

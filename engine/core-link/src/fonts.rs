@@ -1,4 +1,6 @@
 //! Build-time font-stack inspection and shared `font-stacks.json` serialization (`LLP 1019`, `P9`, `P11`).
+use crate::predicates::binds_style;
+use exact_kernel_style::StyleId;
 use exact_plan::Plan;
 use std::fmt::Write;
 
@@ -13,22 +15,37 @@ pub fn plan_uses_custom_fonts(p: &Plan) -> bool {
 /// Whether `p` binds `font-family` (including built-in generic families like `monospace`/`serif`)
 /// or `font-style` (`italic`), used by Apple builds to enable `exact_typography` projection.
 pub fn plan_uses_font_typography(p: &Plan) -> bool {
-    use exact_kernel_style::StyleId::{FontFamily, FontStyle};
-    plan_uses_custom_fonts(p) || binds_style(p, &[FontFamily, FontStyle])
+    plan_uses_custom_fonts(p) || binds_style(p, &[StyleId::FontFamily, StyleId::FontStyle])
 }
 
-fn binds_style(p: &Plan, styles: &[exact_kernel_style::StyleId]) -> bool {
-    p.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style && styles.iter().any(|&id| b.id == id as u16)
-    })
-}
-
-/// The canvas needs the paragraph's line limit and white space even with the default font.
+/// Keep the styles the Android measurer and canvas need even with the default font.
 pub fn plan_uses_android_typography(p: &Plan) -> bool {
-    use exact_kernel_style::StyleId::{FontVariantNumeric, LineClamp, LineHeight, WhiteSpace};
-    plan_uses_font_typography(p)
-        || crate::plan_uses_paragraphs(p)
-        || binds_style(p, &[FontVariantNumeric, LineHeight, LineClamp, WhiteSpace])
+    let styles = [
+        StyleId::FontVariantNumeric,
+        StyleId::LetterSpacing,
+        StyleId::LineHeight,
+        StyleId::LineClamp,
+        StyleId::WhiteSpace,
+    ];
+    plan_uses_font_typography(p) || crate::plan_uses_paragraphs(p) || binds_style(p, &styles)
+}
+
+fn write_escaped(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 /// Serialize custom font stacks (`index >= 8`) and declared family face records from `plan`
@@ -36,101 +53,68 @@ pub fn plan_uses_android_typography(p: &Plan) -> bool {
 /// resolution (`LLP 1019`, `P11`).
 pub fn serialize_custom_font_stacks(plan: &Plan) -> Option<Vec<u8>> {
     use exact_plan::StackMemberKind as K;
-    let mut stack_entries: Vec<(usize, Vec<String>)> = Vec::new();
+    if plan.stacks.len() <= 8 && plan.families.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(256);
+    out.push_str("{\"stacks\":{");
+    let stacks_start = out.len();
     for (idx, stack) in plan.stacks.iter().enumerate().skip(8) {
-        let mut members = Vec::with_capacity(stack.members.len as usize);
-        for m_id in stack.members.iter() {
-            let m = plan.stack_member(m_id);
-            match m.kind {
-                K::Family => {
-                    if let Some(fid) = m.family {
-                        let name = plan.str(plan.familie(fid).name);
-                        if !name.is_empty() {
-                            members.push(name.to_owned());
-                        }
-                    }
-                }
-                other => members.push(other.name().to_owned()),
+        let mut first = true;
+        for m in stack.members.iter().map(|id| plan.stack_member(id)) {
+            let name = match m.kind {
+                K::Family => m.family.map_or("", |fid| plan.str(plan.familie(fid).name)),
+                other => other.name(),
+            };
+            if name.is_empty() {
+                continue;
             }
+            if core::mem::take(&mut first) {
+                let comma = if out.len() > stacks_start { "," } else { "" };
+                let _ = write!(out, "{comma}\"{idx}\":[");
+            } else {
+                out.push(',');
+            }
+            write_escaped(&mut out, name);
         }
-        if !members.is_empty() {
-            stack_entries.push((idx, members));
+        if !first {
+            out.push(']');
         }
     }
-    let mut face_entries: Vec<(String, Vec<(&str, u16, u16, bool)>)> = Vec::new();
+    let any_stack = out.len() > stacks_start;
+    out.push_str("},\"faces\":{");
+    let faces_start = out.len();
     for fam in &plan.families {
-        if fam.faces.len == 0 {
-            continue;
-        }
         let name = plan.str(fam.name);
         if name.is_empty() {
             continue;
         }
-        let mut faces = Vec::with_capacity(fam.faces.len as usize);
-        for fid in fam.faces.iter() {
-            let f = plan.face(fid);
+        let mut first = true;
+        for f in fam.faces.iter().map(|fid| plan.face(fid)) {
             let src = plan.str(f.source);
-            if !src.is_empty() {
-                faces.push((src, f.weight, f.weight_max, f.italic));
+            if src.is_empty() {
+                continue;
             }
-        }
-        if !faces.is_empty() {
-            face_entries.push((name.to_owned(), faces));
-        }
-    }
-    if stack_entries.is_empty() && face_entries.is_empty() {
-        return None;
-    }
-    let write_escaped = |out: &mut String, s: &str| {
-        out.push('"');
-        for ch in s.chars() {
-            match ch {
-                '"' => out.push_str("\\\""),
-                '\\' => out.push_str("\\\\"),
-                '\n' => out.push_str("\\n"),
-                '\r' => out.push_str("\\r"),
-                '\t' => out.push_str("\\t"),
-                c if (c as u32) < 0x20 => {
-                    let _ = write!(out, "\\u{:04x}", c as u32);
+            if core::mem::take(&mut first) {
+                if out.len() > faces_start {
+                    out.push(',');
                 }
-                c => out.push(c),
-            }
-        }
-        out.push('"');
-    };
-    let mut out = String::from("{\"stacks\":{");
-    for (pos, (idx, members)) in stack_entries.iter().enumerate() {
-        if pos > 0 {
-            out.push(',');
-        }
-        let _ = write!(out, "\"{idx}\":[");
-        for (mi, m) in members.iter().enumerate() {
-            if mi > 0 {
-                out.push(',');
-            }
-            write_escaped(&mut out, m);
-        }
-        out.push(']');
-    }
-    out.push_str("},\"faces\":{");
-    for (pos, (name, faces)) in face_entries.iter().enumerate() {
-        if pos > 0 {
-            out.push(',');
-        }
-        write_escaped(&mut out, name);
-        out.push_str(":[");
-        for (fi, (src, w, wmax, italic)) in faces.iter().enumerate() {
-            if fi > 0 {
+                write_escaped(&mut out, name);
+                out.push_str(":[");
+            } else {
                 out.push(',');
             }
             out.push_str("{\"source\":");
             write_escaped(&mut out, src);
-            let _ = write!(
-                out,
-                ",\"weight\":{w},\"weightMax\":{wmax},\"italic\":{italic}}}"
-            );
+            let (w, m, it) = (f.weight, f.weight_max, f.italic);
+            let _ = write!(out, ",\"weight\":{w},\"weightMax\":{m},\"italic\":{it}}}");
         }
-        out.push(']');
+        if !first {
+            out.push(']');
+        }
+    }
+    if !any_stack && out.len() == faces_start {
+        return None;
     }
     out.push_str("}}");
     Some(out.into_bytes())

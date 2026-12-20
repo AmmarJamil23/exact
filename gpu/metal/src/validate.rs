@@ -1,6 +1,21 @@
 use super::*;
 
-pub(super) type BindingSizes = BTreeMap<(u32, u32), u64>;
+pub(super) type BindingSizes = Box<[((u32, u32), u64)]>;
+
+fn finish_binding_sizes(mut list: Vec<((u32, u32), u64)>) -> BindingSizes {
+    list.sort_unstable_by_key(|&(k, _)| k);
+    let mut write = 0;
+    for read in 0..list.len() {
+        if write > 0 && list[write - 1].0 == list[read].0 {
+            list[write - 1].1 = list[write - 1].1.max(list[read].1);
+        } else {
+            list[write] = list[read];
+            write += 1;
+        }
+    }
+    list.truncate(write);
+    list.into_boxed_slice()
+}
 
 pub(super) struct Checks<'a, F> {
     frame: &'a Frame,
@@ -283,17 +298,11 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
             }
         });
         if let Some(minimums) = minimums {
-            let mut previous = None;
-            let mut entries = &[][..];
-            for (&(group, binding), &minimum) in minimums {
-                if previous != Some(group) {
-                    entries = view.group(group)?;
-                    previous = Some(group);
-                }
-                require(entries.iter().any(|entry| entry.binding == binding &&
-                    matches!(entry.resource, BindingResource::Buffer(_, _, size) if size >= minimum)),
-                    "shader binding too small; fix: bind the reflected minimum byte size")?;
-            }
+            check_binding_minimums(
+                minimums,
+                |group| view.group(group),
+                "shader binding too small; fix: bind the reflected minimum byte size",
+            )?;
         }
         self.draw_state_checked = true;
         Ok(())
@@ -313,21 +322,11 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
             }
         });
         if let Some(minimums) = minimums {
-            let mut previous = None;
-            let mut entries = &[][..];
-            for (&(group, binding), &minimum) in minimums {
-                if previous != Some(group) {
-                    entries = view.compute_group(group)?;
-                    previous = Some(group);
-                }
-                require(
-                    entries.iter().any(|entry| {
-                        entry.binding == binding
-                            && matches!(entry.resource, BindingResource::Buffer(_, _, size) if size >= minimum)
-                    }),
-                    "compute shader binding too small; fix: bind the reflected minimum byte size",
-                )?;
-            }
+            check_binding_minimums(
+                minimums,
+                |group| view.compute_group(group),
+                "compute shader binding too small; fix: bind the reflected minimum byte size",
+            )?;
         }
         self.compute_state_checked = true;
         Ok(())
@@ -360,13 +359,10 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
             "Metal compute workgroup_size exceeds device maxTotalThreadsPerThreadgroup or per-axis limit; fix: reduce the shader workgroup size",
         )?;
         let groups = view.layout(&desc.layout)?;
-        let mut minimums = BindingSizes::new();
+        let mut minimums = Vec::new();
         for binding in &held.entry.bindings {
             if binding.min_binding_size > 0 {
-                let size = minimums
-                    .entry((binding.group, binding.binding))
-                    .or_default();
-                *size = (*size).max(binding.min_binding_size);
+                minimums.push(((binding.group, binding.binding), binding.min_binding_size));
             }
             let reason = "baked compute shader binding; fix: match reflected group, binding, kind and Compute visibility";
             let group = groups.get(binding.group as usize).ok_or(reason)?;
@@ -380,7 +376,7 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
                 reason,
             )?;
         }
-        Ok(minimums)
+        Ok(finish_binding_sizes(minimums))
     }
 
     /// Resolves both stages in the variant the pipeline's layouts name, as the executor will
@@ -419,17 +415,14 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
             .map(|name| entry(name, Stages::Fragment))
             .transpose()?;
         let groups = view.layout(&desc.layout)?;
-        let mut minimums = BindingSizes::new();
+        let mut minimums = Vec::new();
         for binding in vertex
             .bindings
             .iter()
             .chain(fragment.into_iter().flat_map(|e| &e.bindings))
         {
             if binding.min_binding_size > 0 {
-                let size = minimums
-                    .entry((binding.group, binding.binding))
-                    .or_default();
-                *size = (*size).max(binding.min_binding_size);
+                minimums.push(((binding.group, binding.binding), binding.min_binding_size));
             }
             let reason =
                 "baked shader binding; fix: match reflected group, binding, kind and visibility";
@@ -445,7 +438,7 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
                 reason,
             )?;
         }
-        Ok(minimums)
+        Ok(finish_binding_sizes(minimums))
     }
 
     fn draw_bounds(
@@ -498,6 +491,29 @@ impl<'a, F: Fn(ShaderKey, Option<&[u8; 32]>) -> Option<&'a BakedMetalVariant>> C
         }
         Ok(())
     }
+}
+
+fn check_binding_minimums<'a>(
+    minimums: &BindingSizes,
+    mut lookup: impl FnMut(u32) -> Result<&'a [Binding], String>,
+    reason: &str,
+) -> Result<(), String> {
+    let mut previous = None;
+    let mut entries: &[Binding] = &[];
+    for &((group, binding), minimum) in minimums.iter() {
+        if previous != Some(group) {
+            entries = lookup(group)?;
+            previous = Some(group);
+        }
+        require(
+            entries.iter().any(|entry| {
+                entry.binding == binding
+                    && matches!(entry.resource, BindingResource::Buffer(_, _, size) if size >= minimum)
+            }),
+            reason,
+        )?;
+    }
+    Ok(())
 }
 
 fn vertex_bytes(format: VertexFormat) -> u64 {

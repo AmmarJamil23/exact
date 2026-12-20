@@ -1,5 +1,28 @@
 use super::{attr, AttrTarget};
-use exact_kernel_style::StyleId;
+use exact_kernel_style::{PropId, StyleId};
+
+/// What a prop attribute's value must be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropTy {
+    /// Text.
+    Str,
+    /// `true`/`false`.
+    Bool,
+    /// A whole number.
+    Int,
+    /// A finite number, including a fractional pixel.
+    Float,
+}
+
+/// The type a prop attribute takes, by the kernel prop's name.
+pub fn prop_ty(prop: PropId) -> PropTy {
+    match prop.kind() {
+        exact_kernel_style::PropKind::Bool => PropTy::Bool,
+        exact_kernel_style::PropKind::Int => PropTy::Int,
+        exact_kernel_style::PropKind::Float => PropTy::Float,
+        exact_kernel_style::PropKind::Str => PropTy::Str,
+    }
+}
 
 pub(super) fn insets(name: &str) -> Option<exact_kernel_style::PropId> {
     use exact_kernel_style::PropId::*;

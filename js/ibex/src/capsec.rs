@@ -229,7 +229,7 @@ impl LiveSessionState {
         debit: BudgetDebit,
         app_limit: Option<&CarrierBudgetSpec>,
         package_limit: Option<&CarrierBudgetSpec>,
-    ) -> Result<Option<Arc<str>>, DenialReason> {
+    ) -> Result<(), DenialReason> {
         let index = family as usize;
         let app = &mut self.app_accounts[index];
         if app_limit.is_some_and(|limit| !app.can_admit(limit, debit)) {
@@ -237,19 +237,24 @@ impl LiveSessionState {
         }
         if principal == APP_PRINCIPAL {
             app.apply(debit);
-            return Ok(None);
+            return Ok(());
         }
-        let package = self.pkg_accounts.get_key_value(principal);
-        if let Some(limit) = package_limit {
-            let usage = package.map_or_else(BudgetUsage::default, |(_, accounts)| accounts[index]);
-            if !usage.can_admit(limit, debit) {
+        if let Some(accounts) = self.pkg_accounts.get_mut(principal) {
+            if package_limit.is_some_and(|limit| !accounts[index].can_admit(limit, debit)) {
                 return Err(DenialReason::BudgetExhausted);
             }
+            app.apply(debit);
+            accounts[index].apply(debit);
+            return Ok(());
         }
-        let key = package.map_or_else(|| Arc::from(principal), |(key, _)| key.clone());
+        if package_limit.is_some_and(|limit| !BudgetUsage::default().can_admit(limit, debit)) {
+            return Err(DenialReason::BudgetExhausted);
+        }
         app.apply(debit);
-        self.pkg_accounts.entry(key.clone()).or_default()[index].apply(debit);
-        Ok(Some(key))
+        let mut accounts = [BudgetUsage::default(); CapFamily::COUNT];
+        accounts[index].apply(debit);
+        self.pkg_accounts.insert(Arc::from(principal), accounts);
+        Ok(())
     }
 }
 
@@ -481,10 +486,13 @@ impl CapSecSession {
             } else {
                 state
                     .debit(principal, fam, debit, app_budget, pkg_budget)
-                    .map(|pkg_principal| BudgetLease {
+                    .map(|()| BudgetLease {
                         live: self.live.clone(),
                         session_epoch: state.session_epoch,
-                        pkg_principal,
+                        pkg_principal: (principal != APP_PRINCIPAL).then(|| {
+                            let (key, _) = state.pkg_accounts.get_key_value(principal).unwrap();
+                            Arc::clone(key)
+                        }),
                         family: fam,
                         holding_concurrency: debit.hold_concurrency,
                     })
@@ -506,23 +514,27 @@ impl CapSecSession {
         lease: &BudgetLease,
         bytes: u64,
     ) -> Result<(), DenialRecord> {
-        let principal = lease.principal();
         let fam = lease.family;
         let family = fam.as_str();
-        let debit = BudgetDebit {
-            response_bytes: bytes,
-            ..BudgetDebit::default()
-        };
-        let app_budget = self.policy.app_budget(family);
-        let pkg_budget = self.policy.package_budget(principal, family);
+        let principal = lease.principal();
         let res = {
             let mut state = self.live.lock().unwrap_or_else(|e| e.into_inner());
             let result = if state.revoked || state.session_epoch != lease.session_epoch {
                 Err(DenialReason::Revoked)
+            } else if bytes == 0 {
+                Ok(())
             } else {
-                state
-                    .debit(principal, fam, debit, app_budget, pkg_budget)
-                    .map(|_| ())
+                let debit = BudgetDebit {
+                    response_bytes: bytes,
+                    ..BudgetDebit::default()
+                };
+                state.debit(
+                    principal,
+                    fam,
+                    debit,
+                    self.policy.app_budget(family),
+                    self.policy.package_budget(principal, family),
+                )
             };
             result.map_err(|reason| DenialRecord {
                 turn_id: state.turn_id,

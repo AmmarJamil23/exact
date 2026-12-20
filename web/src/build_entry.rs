@@ -31,14 +31,25 @@ pub fn build_unmeasured(options: &Build) -> Envelope {
 #[derive(Default)]
 pub struct DevSession {
     compiler: contract::CompileSession,
+    cache: DevCache,
+}
+
+#[derive(Default)]
+struct DevCache {
     assets: std::sync::Arc<crate::assets::Cache>,
+    app_bundle: exact_js_ts_build::AppBundleCache,
 }
 
 impl DevSession {
+    #[cfg(test)]
+    pub(crate) fn bundle_builds(&self) -> usize {
+        self.cache.app_bundle.builds()
+    }
+
     /// Report the actual lookups of this generation even when publication fails.
     pub fn build_observed(&mut self, options: &Build) -> (Envelope, Vec<PathBuf>) {
         self.compiler.observe_source_paths(|session| {
-            build_cached(options, session, Measure::RawOnly, &mut self.assets)
+            build_cached(options, session, Measure::RawOnly, Some(&mut self.cache))
         })
     }
 }
@@ -48,7 +59,7 @@ pub fn build_dev(options: &Build, dev: &mut DevSession) -> Envelope {
         options,
         &mut dev.compiler,
         Measure::RawOnly,
-        &mut dev.assets,
+        Some(&mut dev.cache),
     )
 }
 
@@ -59,17 +70,20 @@ pub fn build_in_session(
     session: &mut contract::CompileSession,
     measure: Measure,
 ) -> Envelope {
-    build_cached(options, session, measure, &mut Default::default())
+    build_cached(options, session, measure, None)
 }
 
 fn build_cached(
     options: &Build,
     session: &mut contract::CompileSession,
     measure: Measure,
-    assets: &mut std::sync::Arc<crate::assets::Cache>,
+    mut cache: Option<&mut DevCache>,
 ) -> Envelope {
     let mut census = census::Census::default();
-    census.asset_cache = Some(std::mem::take(assets));
+    if let Some(cache) = &mut cache {
+        census.asset_cache = Some(std::mem::take(&mut cache.assets));
+        census.app_bundle = Some(std::mem::take(&mut cache.app_bundle));
+    }
     let compiled;
     let checked = match options.app.canonicalize() {
         Ok(app)
@@ -107,8 +121,9 @@ fn build_cached(
             path.canonicalize()
         },
     );
-    if result.exit_code == 0 {
-        *assets = census.asset_cache.unwrap_or_default();
+    if let Some(cache) = cache.filter(|_| result.exit_code == 0) {
+        cache.assets = census.asset_cache.unwrap_or_default();
+        cache.app_bundle = census.app_bundle.unwrap_or_default();
     }
     result
 }

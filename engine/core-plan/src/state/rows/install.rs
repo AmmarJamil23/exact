@@ -45,6 +45,14 @@ enum Source {
 }
 
 impl Patch {
+    fn has_live_edits(&self) -> bool {
+        self.all_replaced
+            || !self.replaced.is_empty()
+            || !self.dropped.is_empty()
+            || !self.live.is_empty()
+            || self.nested.iter().any(|(_, _, n)| n.has_live_edits())
+    }
+
     /// The instances after this patch and its nested patches, staged from `previous`.
     fn staged_live(&mut self, previous: &Instances<Value>) -> Instances<Value> {
         if self.all_replaced && self.nested.is_empty() {
@@ -80,10 +88,15 @@ impl Rows {
             return;
         }
         self.prepare(patch);
-        let live = patch.staged_live(previous);
+        let stage_live = patch.has_live_edits();
         #[cfg(test)]
-        let live = if self.copy_live { live.copied() } else { live };
-        patch.staged.live = Some(live);
+        let stage_live = stage_live || self.copy_live;
+        if stage_live {
+            let live = patch.staged_live(previous);
+            #[cfg(test)]
+            let live = if self.copy_live { live.copied() } else { live };
+            patch.staged.live = Some(live);
+        }
     }
 
     /// Stage the readers and the order `patch` leaves, its nested patches' first.
@@ -92,11 +105,7 @@ impl Rows {
         let mut inner = readers::Edits::default();
         let empty = BTreeSet::new();
         for (id, new) in &patch.kept {
-            let old = if patch.all_replaced {
-                None
-            } else {
-                self.get(id)
-            };
+            let old = (!patch.all_replaced).then(|| self.get(id)).flatten();
             let new = new.as_ref();
             let before = old.map_or(&empty, |k| k.reads.as_ref());
             let after = new.map_or(&empty, |k| k.reads.as_ref());
@@ -137,13 +146,21 @@ impl Rows {
         if patch.order.is_none() && patch.runs.is_none() {
             return None;
         }
-        let mut entries: Vec<(&str, usize)> = patch
-            .kept
-            .iter()
-            .enumerate()
-            .filter_map(|(j, (id, k))| k.as_ref().map(|_| (&**id, j)))
-            .collect();
-        entries.sort_unstable_by_key(|&(id, _)| id);
+        let mut entries: Vec<(&str, usize)> = Vec::new();
+        let need_entries = patch.order.is_some()
+            || patch.runs.as_ref().is_some_and(|r| {
+                !r.inserted.is_empty() || r.runs != [(0, 0, self.kept.len().min(r.len))]
+            });
+        if need_entries {
+            entries.extend(
+                patch
+                    .kept
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(j, (id, k))| k.as_ref().map(|_| (&**id, j))),
+            );
+            entries.sort_unstable_by_key(|&(id, _)| id);
+        }
         let find = |id: &str| {
             entries
                 .binary_search_by_key(&id, |&(k, _)| k)
@@ -174,12 +191,17 @@ impl Rows {
         }
         let runs = patch.runs.as_ref()?;
         let (old, new) = (self.kept.len(), runs.len);
-        let mut at = self.at.clone();
-        for (id, kept) in &patch.kept {
-            if kept.is_none() {
-                at.remove(id);
+        let mut at = if patch.all_replaced || runs.runs.is_empty() {
+            PositionMap::default()
+        } else {
+            let mut at = self.at.clone();
+            for (id, kept) in &patch.kept {
+                if kept.is_none() {
+                    at.remove(id);
+                }
             }
-        }
+            at
+        };
         for (position, id) in &runs.inserted {
             at.insert(id.clone(), *position);
         }

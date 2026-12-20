@@ -1165,3 +1165,18 @@ fn bare_exact_role_overrides_round_trip_through_dtcg_export_and_reimport() {
     );
     assert_eq!(hex_in(&after, "light", &["-exact-background"]), "#00ff00");
 }
+
+#[test]
+fn a_kept_export_still_checks_and_charges_the_current_design() {
+    use exact_forma::import::{measure_work, WORK_LIMIT};
+    let src = "forma app\n\ntheme\n  ink = #112233\n";
+    let (text, _) = exported(src);
+    let vocab = vocab();
+    let import = |kept: &[String]| reimport(&text, kept, src, &vocab);
+    let (fresh, cost) = measure_work(WORK_LIMIT, || import(&[]));
+    let kept = std::slice::from_ref(&text);
+    let (saved, spent) = measure_work(WORK_LIMIT, || import(kept));
+    assert_eq!(fresh.unwrap(), saved.unwrap());
+    assert_eq!(spent, cost);
+    assert!(measure_work(cost - 1, || import(kept)).0.is_err());
+}

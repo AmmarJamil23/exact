@@ -16,7 +16,9 @@ use crate::props::{PropList, PropValue};
 use crate::style::metrics::{self, Column};
 use crate::style::relative::{column_index, device_pixel, Unit, MEDIUM};
 use crate::style::{ColorValue, Env, LineHeight, RowValue, StyleValue};
-use std::collections::HashMap;
+mod index;
+
+use index::{NodeIndex, SmallStack, ABSENT, DENSE_LIMIT};
 use std::sync::{LazyLock, OnceLock};
 
 /// One operation building a [`StyleTree`].
@@ -70,7 +72,8 @@ pub enum StyleOp {
 struct StyleNode {
     id: u32,
     node_type: NodeType,
-    parent_idx: Option<usize>,
+    is_root: bool,
+    parent_idx: u32,
     children: Vec<u32>,
     props: PropList,
     style: StyleProps,
@@ -80,7 +83,7 @@ struct StyleNode {
 #[derive(Debug, Clone)]
 pub struct StyleTree {
     nodes: Vec<StyleNode>,
-    by_id: HashMap<u32, usize>,
+    by_id: NodeIndex,
     roots: Vec<u32>,
     document_style: StyleProps,
     ios_starts: OnceLock<Vec<StyleProps>>,
@@ -312,7 +315,7 @@ impl StyleTree {
     pub fn new() -> Self {
         Self {
             nodes: Vec::new(),
-            by_id: HashMap::new(),
+            by_id: NodeIndex::default(),
             roots: Vec::new(),
             document_style: StyleProps::default(),
             ios_starts: OnceLock::new(),
@@ -324,36 +327,63 @@ impl StyleTree {
 
     /// Apply a batch of [`StyleOp`]s and resolve all relative lengths in parent-before-child order.
     pub fn apply(&mut self, ops: &[StyleOp]) -> Result<(), String> {
+        if ops.len() >= 8 {
+            let mut new_views = 0usize;
+            let mut max_dense_id = 0usize;
+            for op in ops {
+                if let StyleOp::CreateView { id, .. } = op {
+                    if self.by_id.get(*id).is_none() {
+                        new_views += 1;
+                        let slot = *id as usize;
+                        if slot < DENSE_LIMIT && slot > max_dense_id {
+                            max_dense_id = slot;
+                        }
+                    }
+                }
+            }
+            if new_views > 0 {
+                self.nodes.reserve(new_views);
+                self.by_id
+                    .reserve_dense(max_dense_id, self.nodes.len() + new_views);
+            }
+        }
+        let mut needs_resolve = false;
         for op in ops {
             match op {
                 StyleOp::CreateView { id, node_type } => {
-                    if let Some(&idx) = self.by_id.get(id) {
+                    if let Some(idx) = self.by_id.get(*id) {
                         let node = &mut self.nodes[idx];
                         if !node.style.relative.is_empty() {
                             self.relative_nodes -= 1;
                         }
+                        if self.relative_nodes > 0 {
+                            needs_resolve = true;
+                        }
                         node.node_type = *node_type;
-                        node.parent_idx = None;
+                        node.parent_idx = ABSENT;
                         node.children.clear();
-                        node.props = PropList::new();
+                        node.children.shrink_to_fit();
+                        node.props.clear();
                         node.style = StyleProps::default();
                     } else {
                         let idx = self.nodes.len();
                         self.nodes.push(StyleNode {
                             id: *id,
                             node_type: *node_type,
-                            parent_idx: None,
+                            is_root: false,
+                            parent_idx: ABSENT,
                             children: Vec::new(),
                             props: PropList::new(),
                             style: StyleProps::default(),
                         });
-                        self.by_id.insert(*id, idx);
+                        let total = self.nodes.len();
+                        self.by_id.insert(*id, idx, total);
                     }
                 }
                 StyleOp::SetProp { id, prop, .. } | StyleOp::ClearProp { id, prop } => {
-                    let idx = *self
+                    let idx = self
                         .by_id
-                        .get(id)
+                        .get(*id)
                         .ok_or_else(|| format!("unknown style node {id}"))?;
                     if let StyleOp::SetProp { value, .. } = op {
                         self.nodes[idx].props.set(*prop, value.clone());
@@ -362,9 +392,9 @@ impl StyleTree {
                     }
                 }
                 StyleOp::SetStyle { id, patch } => {
-                    let idx = *self
+                    let idx = self
                         .by_id
-                        .get(id)
+                        .get(*id)
                         .ok_or_else(|| format!("unknown style node {id}"))?;
                     let was_rel = !self.nodes[idx].style.relative.is_empty();
                     self.nodes[idx].style.apply_patch(patch);
@@ -374,38 +404,64 @@ impl StyleTree {
                         (true, false) => self.relative_nodes -= 1,
                         _ => {}
                     }
+                    // A font change can affect em lengths throughout the subtree.
+                    // Other unchanged relative rows already hold their pixels.
+                    needs_resolve |= !patch.relative.is_empty()
+                        || patch.mask.has(StyleId::FontSize)
+                        || patch.written.has(StyleId::FontSize);
                 }
                 StyleOp::SetChildren { id, children } => {
-                    let idx = *self
+                    let idx = self
                         .by_id
-                        .get(id)
+                        .get(*id)
                         .ok_or_else(|| format!("unknown style node {id}"))?;
-                    let old_children = std::mem::take(&mut self.nodes[idx].children);
-                    for child in old_children {
-                        if let Some(&cidx) = self.by_id.get(&child) {
-                            if self.nodes[cidx].parent_idx == Some(idx) {
-                                self.nodes[cidx].parent_idx = None;
+                    let parent = idx as u32;
+                    let mut buf = std::mem::take(&mut self.nodes[idx].children);
+                    for &child in &buf {
+                        if let Some(cidx) = self.by_id.get(child) {
+                            if self.nodes[cidx].parent_idx == parent {
+                                self.nodes[cidx].parent_idx = ABSENT;
                             }
                         }
                     }
                     for &child in children {
-                        if let Some(&cidx) = self.by_id.get(&child) {
-                            self.nodes[cidx].parent_idx = Some(idx);
+                        if let Some(cidx) = self.by_id.get(child) {
+                            self.nodes[cidx].parent_idx = parent;
                         }
                     }
-                    self.nodes[idx].children = children.clone();
+                    buf.clear();
+                    buf.extend_from_slice(children);
+                    if buf.is_empty() {
+                        buf.shrink_to_fit();
+                    } else {
+                        let len = buf.len();
+                        if buf.capacity() > len.saturating_mul(2).max(8) {
+                            buf.shrink_to(len);
+                        }
+                    }
+                    self.nodes[idx].children = buf;
+                    if self.relative_nodes > 0 {
+                        needs_resolve = true;
+                    }
                 }
                 StyleOp::AttachRoot { id } => {
-                    if !self.by_id.contains_key(id) {
-                        return Err(format!("unknown root style node {id}"));
-                    }
-                    if !self.roots.contains(id) {
+                    let idx = self
+                        .by_id
+                        .get(*id)
+                        .ok_or_else(|| format!("unknown root style node {id}"))?;
+                    if !self.nodes[idx].is_root {
+                        self.nodes[idx].is_root = true;
                         self.roots.push(*id);
+                        if self.relative_nodes > 0 {
+                            needs_resolve = true;
+                        }
                     }
                 }
             }
         }
-        self.resolve_relative();
+        if needs_resolve {
+            self.resolve_relative();
+        }
         Ok(())
     }
 
@@ -413,6 +469,9 @@ impl StyleTree {
     pub fn set_root_font_size(&mut self, px: f32) -> Result<(), String> {
         if !px.is_finite() || px <= 0.0 {
             return Err("invalid root font size".into());
+        }
+        if px == self.document_style.font_size && px == self.env.root_font_size {
+            return Ok(());
         }
         self.document_style.font_size = px;
         self.ios_starts.take();
@@ -433,6 +492,9 @@ impl StyleTree {
     pub fn set_display_scale(&mut self, scale: f32) -> Result<(), String> {
         if !scale.is_finite() || scale <= 0.0 {
             return Err("invalid display scale".into());
+        }
+        if scale == self.display_scale {
+            return Ok(());
         }
         self.display_scale = scale;
         self.resolve_relative();
@@ -457,10 +519,25 @@ impl StyleTree {
         Ok(changed)
     }
 
+    #[inline]
+    fn node_at(&self, idx: usize) -> StyleNodeRef<'_> {
+        let node = &self.nodes[idx];
+        StyleNodeRef {
+            tree: self,
+            idx,
+            id: node.id,
+            node_type: node.node_type,
+            parent: self.parent_idx(idx).map(|p| self.nodes[p].id),
+            is_root: node.is_root,
+            props: &node.props,
+            style: &node.style,
+        }
+    }
+
     /// Preorder walk of all mounted node handles.
     pub fn preorder_nodes(&self) -> Vec<StyleNodeRef<'_>> {
         let mut out = Vec::with_capacity(self.nodes.len());
-        out.extend(self.preorder().filter_map(|node| self.node(node.id)));
+        out.extend(self.preorder_indices().map(|idx| self.node_at(idx)));
         out
     }
 
@@ -471,18 +548,8 @@ impl StyleTree {
 
     /// Borrow a node by wire id.
     pub fn node(&self, id: u32) -> Option<StyleNodeRef<'_>> {
-        let idx = *self.by_id.get(&id)?;
-        let node = &self.nodes[idx];
-        Some(StyleNodeRef {
-            tree: self,
-            idx,
-            id: node.id,
-            node_type: node.node_type,
-            parent: node.parent_idx.map(|idx| self.nodes[idx].id),
-            is_root: self.roots.contains(&node.id),
-            props: &node.props,
-            style: &node.style,
-        })
+        let idx = self.by_id.get(id)?;
+        Some(self.node_at(idx))
     }
 
     /// Alias for [`Self::node`] matching the `node_by_key` inspection signature.
@@ -510,96 +577,121 @@ impl StyleTree {
 
     /// Update the environment used for resolving relative units and insets.
     pub fn set_env(&mut self, env: Env) {
+        if self.env == env {
+            return;
+        }
         self.env = env;
         self.resolve_relative();
     }
 
-    fn preorder(&self) -> impl Iterator<Item = &StyleNode> {
-        let mut stack: Vec<_> = self.roots.iter().rev().copied().collect();
+    fn preorder_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        let mut stack = SmallStack::<usize, 64>::new(0);
+        for &id in self.roots.iter().rev() {
+            if let Some(idx) = self.by_id.get(id) {
+                stack.push(idx);
+            }
+        }
         std::iter::from_fn(move || {
-            while let Some(id) = stack.pop() {
-                if let Some(&idx) = self.by_id.get(&id) {
-                    let node = &self.nodes[idx];
-                    stack.extend(node.children.iter().rev().copied());
-                    return Some(node);
+            let idx = stack.pop()?;
+            for &child in self.nodes[idx].children.iter().rev() {
+                if let Some(cidx) = self.by_id.get(child) {
+                    stack.push(cidx);
                 }
             }
-            None
+            Some(idx)
         })
     }
 
     /// Find all node ids with `id == elem_id` in preorder.
     pub fn find_by_id(&self, elem_id: &str) -> Vec<u32> {
-        self.preorder()
-            .filter(|n| n.props.str(PropId::Id) == Some(elem_id))
-            .map(|n| n.id)
+        self.preorder_indices()
+            .filter_map(|idx| {
+                let n = &self.nodes[idx];
+                (n.props.str(PropId::Id) == Some(elem_id)).then_some(n.id)
+            })
             .collect()
     }
 
     /// Find all node ids with `testId == test_id` in preorder.
     pub fn find_by_test_id(&self, test_id: &str) -> Vec<u32> {
-        self.preorder()
-            .filter(|n| n.props.str(PropId::TestId) == Some(test_id))
-            .map(|n| n.id)
+        self.preorder_indices()
+            .filter_map(|idx| {
+                let n = &self.nodes[idx];
+                (n.props.str(PropId::TestId) == Some(test_id)).then_some(n.id)
+            })
             .collect()
     }
 
     /// First node id with `testId == test_id` in preorder.
     pub fn find_first_by_test_id(&self, test_id: &str) -> Option<u32> {
-        self.preorder()
-            .find(|n| n.props.str(PropId::TestId) == Some(test_id))
-            .map(|n| n.id)
+        self.preorder_indices().find_map(|idx| {
+            let n = &self.nodes[idx];
+            (n.props.str(PropId::TestId) == Some(test_id)).then_some(n.id)
+        })
+    }
+
+    fn select(&self, view: u32) -> Option<&StyleNode> {
+        let node = &self.nodes[self.by_id.get(view)?];
+        (node.node_type == NodeType::Control
+            && control_kind(node.node_type, &node.props) == Some(ControlKind::Select))
+        .then_some(node)
+    }
+
+    fn options<'a>(&'a self, select: &'a StyleNode) -> impl Iterator<Item = &'a StyleNode> {
+        select
+            .children
+            .iter()
+            .filter_map(|&id| self.by_id.get(id))
+            .map(|idx| &self.nodes[idx])
+            .filter(|n| is_option_node(n.node_type, &n.props))
+    }
+
+    fn option_choice(node: &StyleNode) -> Choice {
+        let label = option_label(node.props.str(PropId::Text).unwrap_or(""));
+        Choice {
+            view: node.id,
+            value: node
+                .props
+                .str(PropId::Value)
+                .map(str::to_owned)
+                .unwrap_or_else(|| label.clone()),
+            label,
+            disabled: node.props.bool(PropId::Disabled).unwrap_or(false),
+        }
     }
 
     /// All `<option>` choices of a `<select>` node in tree order.
     pub fn select_choices(&self, view: u32) -> Vec<Choice> {
-        let Some(&idx) = self.by_id.get(&view) else {
+        let Some(select) = self.select(view) else {
             return Vec::new();
         };
-        let n = &self.nodes[idx];
-        if control_kind(n.node_type, &n.props) != Some(ControlKind::Select) {
-            return Vec::new();
-        }
-        let mut choices = Vec::new();
-        for &child in &n.children {
-            let Some(&cidx) = self.by_id.get(&child) else {
-                continue;
-            };
-            let cn = &self.nodes[cidx];
-            if !is_option_node(cn.node_type, &cn.props) {
-                continue;
-            }
-            let raw_text = cn.props.str(PropId::Text).unwrap_or("");
-            let label = option_label(raw_text);
-            let value = cn
-                .props
-                .str(PropId::Value)
-                .map(str::to_owned)
-                .unwrap_or_else(|| label.clone());
-            let disabled = cn.props.bool(PropId::Disabled).unwrap_or(false);
-            choices.push(Choice {
-                view: child,
-                value,
-                label,
-                disabled,
-            });
-        }
-        choices
+        self.options(select).map(Self::option_choice).collect()
     }
 
     /// Choose the first enabled option by default. An unmatched explicit value stays blank.
     pub fn select_chosen(&self, view: u32) -> Option<Choice> {
-        let idx = *self.by_id.get(&view)?;
-        let n = &self.nodes[idx];
-        let choices = self.select_choices(view);
-        if let Some(value) = n.props.str(PropId::Value) {
-            return choices.into_iter().find(|c| c.value == value);
-        }
-        choices
-            .iter()
-            .find(|c| !c.disabled)
-            .cloned()
-            .or_else(|| choices.into_iter().next())
+        let select = self.select(view)?;
+        let mut options = self.options(select);
+        let chosen = if let Some(target) = select.props.str(PropId::Value) {
+            options.find(|n| {
+                if let Some(value) = n.props.str(PropId::Value) {
+                    return value == target;
+                }
+                let text = n.props.str(PropId::Text).unwrap_or("");
+                if target.is_empty() {
+                    text.trim_ascii().is_empty()
+                } else {
+                    text.split_ascii_whitespace().eq(target.split(' '))
+                }
+            })?
+        } else {
+            let first = options.next()?;
+            std::iter::once(first)
+                .chain(options)
+                .find(|n| !n.props.bool(PropId::Disabled).unwrap_or(false))
+                .unwrap_or(first)
+        };
+        Some(Self::option_choice(chosen))
     }
 
     fn parent_font(&self, idx: usize) -> f32 {
@@ -615,39 +707,53 @@ impl StyleTree {
         }
         let device = device_pixel(self.display_scale);
         let root_font = self.document_style.font_size;
-        let mut stack: Vec<(usize, f32)> = Vec::with_capacity(self.roots.len().max(16));
+        let mut stack = SmallStack::<(usize, f32), 64>::new((0, 0.0));
         for &id in self.roots.iter().rev() {
-            if let Some(&idx) = self.by_id.get(&id) {
+            if let Some(idx) = self.by_id.get(id) {
                 stack.push((idx, self.parent_font(idx)));
             }
         }
         while let Some((idx, parent_font)) = stack.pop() {
-            let style = &mut self.nodes[idx].style;
-            let relative = std::mem::take(&mut style.relative);
-            if let Some((unit, n)) = relative.get(StyleId::FontSize) {
-                let px = unit.px(n, root_font, parent_font, device, &self.env);
-                resolve_pixels(style, StyleId::FontSize, px);
-            }
-            let font = if style.mask.has(StyleId::FontSize) {
-                style.font_size
-            } else {
-                parent_font
-            };
-            for (id, unit, n) in relative.iter() {
-                if id != StyleId::FontSize {
-                    resolve_pixels(style, id, unit.px(n, root_font, font, device, &self.env));
+            let font = {
+                let style = &mut self.nodes[idx].style;
+                if !style.relative.is_empty() {
+                    let relative = std::mem::take(&mut style.relative);
+                    if let Some((unit, n)) = relative.get(StyleId::FontSize) {
+                        let px = unit.px(n, root_font, parent_font, device, &self.env);
+                        resolve_pixels(style, StyleId::FontSize, px);
+                    }
+                    let font = if style.mask.has(StyleId::FontSize) {
+                        style.font_size
+                    } else {
+                        parent_font
+                    };
+                    for (id, unit, n) in relative.iter() {
+                        if id != StyleId::FontSize {
+                            resolve_pixels(
+                                style,
+                                id,
+                                unit.px(n, root_font, font, device, &self.env),
+                            );
+                        }
+                    }
+                    style.relative = relative;
+                    font
+                } else if style.mask.has(StyleId::FontSize) {
+                    style.font_size
+                } else {
+                    parent_font
                 }
-            }
-            style.relative = relative;
-            for child in self.nodes[idx].children.iter().rev() {
-                if let Some(&child) = self.by_id.get(child) {
+            };
+            let parent = idx as u32;
+            for &child in self.nodes[idx].children.iter().rev() {
+                if let Some(cidx) = self.by_id.get(child) {
                     // SetChildren can move a child before its old list is replaced.
-                    let inherited = if self.parent_idx(child) == Some(idx) {
+                    let inherited = if self.nodes[cidx].parent_idx == parent {
                         font
                     } else {
-                        self.parent_font(child)
+                        self.parent_font(cidx)
                     };
-                    stack.push((child, inherited));
+                    stack.push((cidx, inherited));
                 }
             }
         }
@@ -655,7 +761,8 @@ impl StyleTree {
 
     #[inline]
     fn parent_idx(&self, idx: usize) -> Option<usize> {
-        self.nodes[idx].parent_idx
+        let p = self.nodes[idx].parent_idx;
+        (p != ABSENT).then_some(p as usize)
     }
 
     fn is_neutral_header(&self, idx: usize) -> bool {
@@ -669,8 +776,8 @@ impl StyleTree {
     fn is_neutral_tab_bar(&self, idx: usize) -> bool {
         metrics::column() == Column::Neutral
             && self.nodes[idx].props.str(PropId::AccessibilityRole) == Some("tablist")
-            && self.nodes[idx].children.iter().any(|child| {
-                self.by_id.get(child).is_some_and(|&cidx| {
+            && self.nodes[idx].children.iter().any(|&child| {
+                self.by_id.get(child).is_some_and(|cidx| {
                     let props = &self.nodes[cidx].props;
                     props.str(PropId::AccessibilityRole) == Some("tab")
                         && props.get(PropId::AccessibilityControls).is_some()
@@ -685,10 +792,11 @@ impl StyleTree {
         let n = &self.nodes[idx];
         n.props.str(PropId::AccessibilityRole) == Some("radiogroup")
             && !n.children.is_empty()
-            && n.children.iter().all(|child| {
-                self.by_id.get(child).is_some_and(|&cidx| {
-                    control_kind(self.nodes[cidx].node_type, &self.nodes[cidx].props)
-                        == Some(ControlKind::Radio)
+            && n.children.iter().all(|&child| {
+                self.by_id.get(child).is_some_and(|cidx| {
+                    let cn = &self.nodes[cidx];
+                    cn.node_type == NodeType::Control
+                        && control_kind(cn.node_type, &cn.props) == Some(ControlKind::Radio)
                 })
             })
     }
@@ -739,6 +847,9 @@ impl StyleTree {
     }
 
     fn bare_text_style(&self, idx: usize, id: StyleId) -> Option<(usize, &StyleProps)> {
+        if self.relative_nodes == 0 {
+            return None;
+        }
         let mut cur = Some(idx);
         while let Some(s) = cur {
             if let Some(rows) = self.text_style_start(s, false) {
@@ -753,22 +864,21 @@ impl StyleTree {
 
     fn control_text_start(&self, idx: usize) -> Option<&'static StyleProps> {
         let n = &self.nodes[idx];
-        let is_field = n.node_type == NodeType::TextInput && n.style.appearance != Appearance::None;
-        let is_button = control_kind(n.node_type, &n.props) == Some(ControlKind::Button);
-        if !is_field && !is_button {
-            return None;
-        }
-        let kind = if is_button {
-            if matches!(
-                n.props.str(PropId::AccessibilityRole),
-                Some("tab" | "menuitem" | "menuitemcheckbox" | "menuitemradio")
-            ) {
-                2
-            } else {
-                1
+        let kind = match n.node_type {
+            NodeType::TextInput if n.style.appearance != Appearance::None => 0,
+            NodeType::Control
+                if control_kind(n.node_type, &n.props) == Some(ControlKind::Button) =>
+            {
+                if matches!(
+                    n.props.str(PropId::AccessibilityRole),
+                    Some("tab" | "menuitem" | "menuitemcheckbox" | "menuitemradio")
+                ) {
+                    2
+                } else {
+                    1
+                }
             }
-        } else {
-            0
+            _ => return None,
         };
         Some(if metrics::column() == Column::Neutral {
             &NEUTRAL_CONTROL_STARTS[kind]
@@ -786,37 +896,44 @@ impl StyleTree {
         if !masks.all.has(id) {
             return None;
         }
-        if masks.header.has(id) && self.is_neutral_header(idx) {
-            return Some(&*HEADER_START);
+        if metrics::column() == Column::Neutral {
+            if masks.header.has(id) && self.is_neutral_header(idx) {
+                return Some(&*HEADER_START);
+            }
+            if masks.tab_bar.has(id) && self.is_neutral_tab_bar(idx) {
+                return Some(&*TAB_BAR_START);
+            }
+            if masks.segmented.has(id) && self.is_neutral_segmented(idx) {
+                return Some(&*SEGMENTED_START);
+            }
         }
-        if masks.tab_bar.has(id) && self.is_neutral_tab_bar(idx) {
-            return Some(&*TAB_BAR_START);
-        }
-        if masks.segmented.has(id) && self.is_neutral_segmented(idx) {
-            return Some(&*SEGMENTED_START);
-        }
-        if masks.text_style.has(id) {
+        if masks.text_style.has(id) && self.relative_nodes > 0 {
             if let Some(start) = self.text_style_start(idx, true) {
                 return Some(start);
             }
         }
         if masks.control.has(id) {
-            return self.control_text_start(idx).filter(|s| s.mask.has(id));
+            let ty = self.nodes[idx].node_type;
+            if matches!(ty, NodeType::TextInput | NodeType::Control) {
+                return self.control_text_start(idx).filter(|s| s.mask.has(id));
+            }
         }
         None
     }
 
     fn inherited_source(&self, idx: usize, id: StyleId) -> Option<usize> {
+        let check_start = START_MASKS.all.has(id);
+        let inherited = id.inherited();
         let mut cur = Some(idx);
         while let Some(s) = cur {
             let own = &self.nodes[s].style;
             if own.mask.has(id) {
                 return Some(s);
             }
-            if !own.written.has(id) && self.style_start_for(s, id).is_some() {
+            if check_start && !own.written.has(id) && self.style_start_for(s, id).is_some() {
                 return None;
             }
-            if !id.inherited() {
+            if !inherited {
                 return None;
             }
             cur = self.parent_idx(s);
@@ -825,18 +942,20 @@ impl StyleTree {
     }
 
     fn computed_source(&self, idx: usize, id: StyleId) -> &StyleProps {
+        let check_start = START_MASKS.all.has(id);
+        let inherited = id.inherited();
         let mut cur = Some(idx);
         while let Some(s) = cur {
             let own = &self.nodes[s].style;
             if own.mask.has(id) {
                 return own;
             }
-            if !own.written.has(id) {
+            if check_start && !own.written.has(id) {
                 if let Some(start) = self.style_start_for(s, id) {
                     return start;
                 }
             }
-            if !id.inherited() {
+            if !inherited {
                 return own;
             }
             cur = self.parent_idx(s);
@@ -853,13 +972,18 @@ impl StyleTree {
     }
 
     fn says(&self, idx: usize, id: StyleId) -> bool {
+        let check_start = START_MASKS.all.has(id);
+        let inherited = id.inherited();
         let mut cur = Some(idx);
         while let Some(s) = cur {
             let own = &self.nodes[s].style;
             if own.written.has(id) {
                 return true;
             }
-            if own.mask.has(id) || !id.inherited() || self.style_start_for(s, id).is_some() {
+            if own.mask.has(id)
+                || !inherited
+                || (check_start && self.style_start_for(s, id).is_some())
+            {
                 return false;
             }
             cur = self.parent_idx(s);
@@ -943,10 +1067,54 @@ impl<'a> StyleNodeRef<'a> {
     /// Compute a full `StyleProps` for the rows requested in `rows` under CSS inheritance.
     pub fn computed_style(&self, rows: StyleMask) -> StyleProps {
         let mut out = self.style.clone();
-        for id in rows.intersect(StyleMask::INHERITED).minus(out.mask).iter() {
-            let src = self.tree.computed_source(self.idx, id);
-            if src.mask.has(id) {
-                out.copy_rows(src, StyleMask::of(id));
+        let mut remaining = rows.intersect(StyleMask::INHERITED).minus(out.mask);
+        if remaining.is_empty() {
+            return out;
+        }
+        let start_all = START_MASKS.all;
+        let mut cur = Some(self.idx);
+        while let Some(s) = cur {
+            if remaining.is_empty() {
+                break;
+            }
+            let own = &self.tree.nodes[s].style;
+            let from_own = remaining.intersect(own.mask);
+            if !from_own.is_empty() {
+                out.copy_rows(own, from_own);
+                remaining = remaining.minus(from_own);
+            }
+            if !remaining.is_empty() {
+                let candidates = remaining.minus(own.written).intersect(start_all);
+                if !candidates.is_empty() {
+                    for id in candidates.iter() {
+                        if let Some(start) = self.tree.style_start_for(s, id) {
+                            let bit = StyleMask::of(id);
+                            if start.mask.has(id) {
+                                out.copy_rows(start, bit);
+                            }
+                            remaining = remaining.minus(bit);
+                        }
+                    }
+                }
+            }
+            cur = self.tree.parent_idx(s);
+        }
+        if !remaining.is_empty() {
+            let text_candidates = remaining.intersect(START_MASKS.text_style);
+            if !text_candidates.is_empty() {
+                for id in text_candidates.iter() {
+                    if let Some((_, style)) = self.tree.bare_text_style(self.idx, id) {
+                        let bit = StyleMask::of(id);
+                        if style.mask.has(id) {
+                            out.copy_rows(style, bit);
+                        }
+                        remaining = remaining.minus(bit);
+                    }
+                }
+            }
+            let from_doc = remaining.intersect(self.tree.document_style.mask);
+            if !from_doc.is_empty() {
+                out.copy_rows(&self.tree.document_style, from_doc);
             }
         }
         out

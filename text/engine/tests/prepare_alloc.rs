@@ -12,7 +12,7 @@ mod allocations;
 use allocations::measure;
 
 #[test]
-fn measuring_more_cached_runs_does_not_allocate_per_run() {
+fn measuring_cached_runs_does_not_allocate() {
     let cost = |text: &str, runs| {
         let settings = Settings {
             width: LayoutUnit::from_raw(2000 * 64),
@@ -34,10 +34,8 @@ fn measuring_more_cached_runs_does_not_allocate_per_run() {
         assert_eq!(line.into_inner().bytes, (0, text.len()));
         (allocations, bytes)
     };
-    // Both queries build the same empty vertical alignment table.
-    let single = cost(&"a".repeat(20), 1);
-    assert_eq!(cost(&"a語".repeat(10), 20), single);
-    assert!(single.0 <= 1);
+    assert_eq!(cost(&"a".repeat(20), 1), (0, 0));
+    assert_eq!(cost(&"a語".repeat(10), 20), (0, 0));
 }
 
 #[test]
@@ -162,11 +160,67 @@ fn bench_text_engine_prepare_allocs() {
         s_bytes as f64 / raw_lines.len() as f64,
     );
     assert!(
-        allocs <= 26 * lines.len(),
+        allocs <= 20 * lines.len(),
         "{allocs} allocations for synchronous text"
     );
     assert!(
-        s_allocs <= 26 * lines.len(),
+        s_allocs <= 21 * lines.len(),
         "{s_allocs} allocations for scheduled text"
     );
+}
+
+#[test]
+fn long_words_do_not_allocate_a_token_per_scalar() {
+    use exact_text::linebreak::opportunities;
+    let text = "e\u{301}".repeat(4096);
+    let (breaks, allocs, bytes, _) = measure(|| opportunities(&text, Default::default()));
+    assert_eq!(breaks.len(), 1);
+    assert_eq!(breaks[0].byte, text.len());
+    println!("{allocs} allocations, {bytes} bytes for a single break");
+    assert!(allocs <= 1 && bytes <= 4096);
+}
+
+#[test]
+fn uniform_shaping_flags_need_no_heap_storage() {
+    use exact_text::{itemize::Run, shaping::CachedRun};
+    let run = Run {
+        bytes: 0..128,
+        level: BidiLevel(0),
+        script: exact_text_tables::Script::Latin,
+        font: FontId::default(),
+        style: 0,
+    };
+    let shaped = |unsafe_flag| ShapedRun {
+        font: run.font,
+        glyphs: (0..128)
+            .map(|cluster| Glyph {
+                cluster,
+                id: 1,
+                advance: 1.,
+                x_offset: 0.,
+                y_offset: 0.,
+            })
+            .collect(),
+        unsafe_to_break: Some(vec![unsafe_flag; 128]),
+        unsafe_to_concat: Some(vec![false; 128]),
+    };
+    for unsafe_flag in [false, true] {
+        let input = shaped(unsafe_flag);
+        let (cached, allocs, _, _) = measure(|| CachedRun::new(run.clone(), input));
+        assert_eq!(cached.safe_at(65), !unsafe_flag);
+        assert_eq!(allocs, 0);
+    }
+    for first in [1, 63, 64, 65, 127] {
+        let mut input = shaped(false);
+        input.unsafe_to_concat.as_mut().unwrap()[first] = true;
+        let cached = CachedRun::new(run.clone(), input);
+        for byte in 1..128 {
+            assert_eq!(cached.safe_at(byte), byte != first);
+        }
+    }
+    let mut short = shaped(false);
+    short.unsafe_to_break.as_mut().unwrap().truncate(65);
+    let cached = CachedRun::new(run, short);
+    assert!(cached.safe_at(64));
+    assert!(!cached.safe_at(65));
 }

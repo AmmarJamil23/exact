@@ -1,9 +1,9 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
-use exact_fs::{run_document, DocumentLease, FsOp, FsResult};
+use exact_fs::{run_with_context, DocumentLease, FsContext, FsOp, FsResult};
 use exact_grants::GrantSet;
 use exact_plan::{Plan, Value};
-use exact_windows::{Answer, Calls, Sources};
+use exact_windows::{Answer, Calls, PicturePreview, Sources};
 use std::{
     collections::HashMap,
     fs::File,
@@ -16,6 +16,7 @@ use std::{
 mod tests;
 
 const PAGE: usize = 128;
+const TEXT_BYTES: usize = 12 * 1024;
 
 fn plan() -> Result<Plan, String> {
     Plan::decode(include_bytes!(concat!(env!("OUT_DIR"), "/files.plan")))
@@ -27,6 +28,7 @@ struct Folder {
     name: String,
     grants: GrantSet,
     ids: HashMap<String, String>,
+    files: HashMap<String, String>,
 }
 
 struct Entry {
@@ -97,14 +99,21 @@ impl Folder {
                 .into_owned(),
             grants: GrantSet::parse("fs.read doc:/1").map_err(|e| e.to_string())?,
             ids: HashMap::new(),
+            files: HashMap::new(),
         })
     }
 
-    fn query(&self, op: FsOp, relative: &str) -> Result<FsResult, String> {
+    fn query(&self, op: FsOp, relative: &str, limit: Option<usize>) -> Result<FsResult, String> {
         let lease = DocumentLease::directory(self.root.clone(), relative.to_owned(), Arc::new(()))
             .map_err(|e| e.to_string())?;
         let provider = move |_: &str, _| Ok(lease.clone());
-        run_document(&self.grants, Some(&provider), op, "doc:/1", None).map_err(|e| e.to_string())
+        let mut context = FsContext::new(&self.grants);
+        context.documents = Some(&provider);
+        if let Some(limit) = limit {
+            // The filesystem charges for the encoded byte result and its envelope.
+            context.limits.bytes = limit.div_ceil(3) * 4 + 13;
+        }
+        run_with_context(&context, op, "doc:/1", None, None).map_err(|e| e.to_string())
     }
 
     fn read(&mut self, id: &str, page: usize) -> Result<Page, String> {
@@ -116,7 +125,7 @@ impl Folder {
                 .ok_or("Choose a folder from the current page.")?
                 .as_str()
         };
-        let FsResult::Names(mut names) = self.query(FsOp::ReadDir, relative)? else {
+        let FsResult::Names(mut names) = self.query(FsOp::ReadDir, relative, None)? else {
             return Err("Expected directory names.".into());
         };
         names.sort_by_cached_key(|s| s.to_lowercase());
@@ -126,6 +135,7 @@ impl Folder {
             .filter(|&n| n < total || n == 0)
             .ok_or("This page is no longer available.")?;
         let mut ids = HashMap::new();
+        let mut files = HashMap::new();
         let prefix = getrandom::u64().map_err(|e| e.to_string())?;
         let up = if let Some((parent, _)) = relative.rsplit_once('/') {
             let up = format!("{prefix}-up");
@@ -147,13 +157,15 @@ impl Folder {
             } else {
                 format!("{relative}/{name}")
             };
-            let (folder, file, size) = match self.query(FsOp::Stat, &child) {
+            let (folder, file, size) = match self.query(FsOp::Stat, &child, None) {
                 Ok(FsResult::Stat(s)) => (s.is_directory, s.is_file, s.size),
                 _ => (false, false, 0),
             };
             let key = format!("{prefix}-{}", entries.len());
             if folder {
                 ids.insert(key.clone(), child);
+            } else if file {
+                files.insert(key.clone(), child);
             }
             entries.push(Entry {
                 id: key,
@@ -164,6 +176,7 @@ impl Folder {
             });
         }
         self.ids = ids;
+        self.files = files;
         Ok(Page {
             location,
             up,
@@ -173,38 +186,96 @@ impl Folder {
         })
     }
 
+    fn bytes(&self, id: &str, limit: usize) -> Result<Vec<u8>, String> {
+        let child = self.files.get(id).ok_or("Select a file on this page.")?;
+        let FsResult::Bytes(bytes) = self.query(FsOp::ReadFile, child, Some(limit))? else {
+            return Err("Expected a file.".into());
+        };
+        if bytes.len() > limit {
+            return Err("File exceeds the preview limit.".into());
+        }
+        Ok(bytes)
+    }
+
+    fn text(&self, id: &str) -> Result<String, String> {
+        let text =
+            String::from_utf8(self.bytes(id, TEXT_BYTES)?).map_err(|_| "Expected UTF-8 text.")?;
+        if text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+        {
+            return Err("Expected a small text file.".into());
+        }
+        Ok(text
+            .strip_prefix('\u{feff}')
+            .map(str::to_owned)
+            .unwrap_or(text))
+    }
+
+    fn picture(&self, id: &str, preview: &PicturePreview) -> Result<Value, String> {
+        let (key, width, height) = preview.publish(&self.bytes(id, 8 << 20)?)?;
+        Ok(Value::record(vec![
+            key.into(),
+            Value::Number(width as f64),
+            Value::Number(height as f64),
+        ]))
+    }
+
     fn worker(mut self) -> Result<DirectoryCalls, String> {
-        let (send, recv) = mpsc::sync_channel::<(String, usize, Answer)>(1);
+        let (send, recv) = mpsc::sync_channel::<(Request, Answer)>(2);
+        let calls = DirectoryCalls(send, PicturePreview::default());
+        let preview = calls.1.clone();
         std::thread::Builder::new()
             .name("Directory".into())
             .spawn(move || {
-                for (key, page, answer) in recv {
-                    answer.give(self.read(&key, page).map(Page::value));
+                for (request, answer) in recv {
+                    answer.give(match request {
+                        Request::Folder(key, page) => self.read(&key, page).map(Page::value),
+                        Request::Text(key) => self.text(&key).map(Value::from),
+                        Request::Picture(key) => self.picture(&key, &preview),
+                    });
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(DirectoryCalls(send))
+        Ok(calls)
     }
 }
 
-struct DirectoryCalls(mpsc::SyncSender<(String, usize, Answer)>);
+enum Request {
+    Folder(String, usize),
+    Text(String),
+    Picture(String),
+}
+
+struct DirectoryCalls(mpsc::SyncSender<(Request, Answer)>, PicturePreview);
 
 impl Sources for DirectoryCalls {
-    const NAMES: &'static [&'static str] = &["folder"];
+    const SINGLE_INPUT: bool = true;
+    const NAMES: &'static [&'static str] = &["folder", "fileText", "filePicture"];
+    const MANIFEST: Option<&'static str> = Some(include_str!("../../../apps/files/app.json"));
+
+    fn preview(&self) -> Option<&PicturePreview> {
+        Some(&self.1)
+    }
 }
 
 impl Calls for DirectoryCalls {
-    fn call(&mut self, _: &str, args: &[Value], answer: Answer) {
-        let [key, Value::Number(page), Value::Number(_)] = args else {
-            return answer.give(Err("Expected a folder, page and revision.".into()));
-        };
-        let Some(key) = key.as_str().filter(|_| *page >= 0. && page.fract() == 0.) else {
-            return answer.give(Err("Invalid folder or page.".into()));
+    fn call(&mut self, name: &str, args: &[Value], answer: Answer) {
+        let key = args.first().and_then(Value::as_str);
+        let request = match (name, key, args) {
+            ("folder", Some(key), [_, Value::Number(page), Value::Number(_)])
+                if *page >= 0. && page.fract() == 0. =>
+            {
+                Request::Folder(key.to_owned(), *page as usize)
+            }
+            ("fileText", Some(key), [_]) => Request::Text(key.to_owned()),
+            ("filePicture", Some(key), [_]) => Request::Picture(key.to_owned()),
+            _ => return answer.give(Err("Invalid file or folder request.".into())),
         };
         use mpsc::TrySendError::{Disconnected, Full};
-        match self.0.try_send((key.to_owned(), *page as usize, answer)) {
+        match self.0.try_send((request, answer)) {
             Ok(()) => (),
-            Err(Full((_, _, answer)) | Disconnected((_, _, answer))) => {
+            Err(Full((_, answer)) | Disconnected((_, answer))) => {
                 answer.give(Err("The folder is busy. Try again.".into()));
             }
         }
@@ -217,42 +288,15 @@ fn main() -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn choose() -> windows::core::Result<Option<std::path::PathBuf>> {
-    use std::os::windows::ffi::OsStringExt;
-    use windows::core::w;
-    use windows::Win32::{Foundation::ERROR_CANCELLED, System::Com::*, UI::Shell::*};
-    unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-        let result = (|| {
-            let dialog: IFileOpenDialog =
-                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-            dialog.SetTitle(w!("Choose a folder to browse"))?;
-            dialog.SetOptions(
-                dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT,
-            )?;
-            if let Err(e) = dialog.Show(None) {
-                if e.code() == ERROR_CANCELLED.to_hresult() {
-                    return Ok(None);
-                }
-                return Err(e);
-            }
-            let text = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
-            let path = std::ffi::OsString::from_wide(text.as_wide());
-            CoTaskMemFree(Some(text.0.cast()));
-            Ok(Some(path.into()))
-        })();
-        CoUninitialize();
-        result
-    }
-}
-
-#[cfg(windows)]
 fn launch() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let root = match args.next() {
         Some(path) if args.len() == 0 => path.into(),
         Some(_) => return Err("Choose one folder at a time.".into()),
-        None => match choose().map_err(|e| e.to_string())? {
+        None => match exact_windows::choose("Choose a folder to browse", None)
+            .map_err(|e| e.to_string())?
+            .pop()
+        {
             Some(path) => path,
             None => return Ok(()),
         },

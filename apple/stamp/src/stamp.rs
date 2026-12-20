@@ -58,6 +58,8 @@ pub struct StampedProduct {
     pub distributable: bool,
     pub signed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_inputs: Option<SigningInputs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ipa: Option<PathBuf>,
     pub unpinned_host_pack: bool,
     pub executable_bytes: u64,
@@ -115,24 +117,40 @@ pub fn stamp(
     req: &StampRequest<'_>,
     on_step: impl FnMut(StepEvent),
 ) -> Result<StampResult, StampError> {
-    stamp_with_signer(req, on_step, None)
+    assemble(req, on_step, Tools::default())
 }
 
-pub type SignBundle<'a> = dyn Fn(&Path, &Path) -> Result<(), StampError> + 'a;
+pub type SignBundle<'a> = dyn Fn(&Path) -> Result<(), StampError> + 'a;
 
-pub fn stamp_with_signer(
-    req: &StampRequest<'_>,
-    on_step: impl FnMut(StepEvent),
-    signer: Option<&SignBundle<'_>>,
-) -> Result<StampResult, StampError> {
-    assemble(
-        req,
-        on_step,
-        Tools {
-            sign: signer,
-            ..Default::default()
-        },
-    )
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SigningInputs {
+    pub entitlements: crate::plist::Entitlements,
+    pub nested_code: Vec<PathBuf>,
+}
+
+/// The module linker admits only sibling frameworks. Sign each before the app.
+pub fn nested_code(bundle: &Path) -> Result<Vec<PathBuf>, StampError> {
+    let root = join_confined(bundle, Path::new("Frameworks"))?;
+    let mut code = Vec::new();
+    if root
+        .try_exists()
+        .map_err(|e| StampError::new("stamp.io", e.to_string()))?
+    {
+        for entry in crate::fs_confined::sorted_entries(&root)? {
+            let path = entry.path();
+            if path.is_symlink()
+                || !path.is_dir()
+                || !path.extension().is_some_and(|e| e == "framework")
+            {
+                return Err(StampError::new(
+                    "stamp.unexpected-code",
+                    format!("unexpected embedded code {}", path.display()),
+                ));
+            }
+            code.push(Path::new("Frameworks").join(entry.file_name()));
+        }
+    }
+    Ok(code)
 }
 
 pub struct LinkInput<'a> {
@@ -142,6 +160,7 @@ pub struct LinkInput<'a> {
     pub manifest: &'a contract::Manifest,
     pub bundle: &'a Path,
     pub plist: &'a mut crate::plist::PlistOptions,
+    pub entitlements: &'a crate::plist::Entitlements,
 }
 
 pub type LinkModules<'a> = dyn Fn(LinkInput<'_>) -> Result<(), StampError> + 'a;
@@ -161,6 +180,12 @@ pub fn assemble(
     tools: Tools<'_>,
 ) -> Result<StampResult, StampError> {
     let signer = tools.sign;
+    if signer.is_some() && req.sdk == SdkTarget::Device {
+        return Err(StampError::new(
+            "stamp.signing",
+            "sign the device bundle externally",
+        ));
+    }
     let mut steps = Vec::with_capacity(4);
 
     on_step(StepEvent::start("verify-host"));
@@ -278,6 +303,7 @@ pub fn assemble(
             manifest: &compiled.manifest,
             bundle: &bundle_path,
             plist: &mut plist_opts,
+            entitlements: &compiled.entitlements,
         })?;
         let bytes = read_no_follow(&bundle_path.join(&plist_opts.executable_name))?;
         read_no_follow(&bundle_path.join("ExactModules.json"))?;
@@ -374,13 +400,13 @@ pub fn assemble(
     if let Some(sign) = signer {
         on_step(StepEvent::start("signing"));
         let started = Instant::now();
-        sign(&bundle_path, &entitlements_path)?;
+        sign(&bundle_path)?;
         record_step(
             &mut steps,
             &mut on_step,
             "signing",
             BuildStatus::Rebuilt,
-            "signed the development bundle with its generated entitlements",
+            "signed the Simulator bundle ad hoc",
             started,
         );
     }
@@ -408,6 +434,14 @@ pub fn assemble(
             executable_bytes - verified.template.host_bytes,
         );
     }
+    let signing_inputs = if req.sdk == SdkTarget::Device {
+        Some(SigningInputs {
+            entitlements: compiled.entitlements,
+            nested_code: nested_code(&bundle_path)?,
+        })
+    } else {
+        None
+    };
     let bundle_path = req.out_dir.join(bundle_name);
     let executable_path = bundle_path.join(&verified.template.executable_name);
     let product = StampedProduct {
@@ -419,6 +453,7 @@ pub fn assemble(
         flavor: "development".into(),
         distributable: false,
         signed: signer.is_some(),
+        signing_inputs,
         ipa,
         unpinned_host_pack: verified.unpinned_host_pack,
         executable_bytes,

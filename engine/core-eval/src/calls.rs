@@ -14,6 +14,7 @@ use exact_plan::{strings::MAX_STRING, Opcode, Stdlib, Value};
 use libm as math;
 
 struct Args<'a> {
+    plan: &'a exact_plan::Plan,
     values: &'a [Value],
     scope: &'a mut dyn super::Scope,
     pc: usize,
@@ -73,7 +74,7 @@ macro_rules! roster {
         $(pub fn $name(f: &mut Frame<'_>, step: &Step) -> Result<(), Trap> {
             let n = Stdlib::$id.arity();
             let at = f.arguments(n).ok_or(Trap::Arity { pc: step.pc, expected: n })?;
-            let value = Args { scope: f.scope, values: &f.stack[at..], pc: step.pc, steps: &mut f.fuel.lists }.$name()?;
+            let value = Args { plan: f.plan, scope: f.scope, values: &f.stack[at..], pc: step.pc, steps: &mut f.fuel.lists }.$name()?;
             if n > 0 {
                 f.stack[at] = value;
                 f.stack.truncate(at + 1);
@@ -165,6 +166,7 @@ roster! {
     Frame => frame,
     RangeFrame => range_frame,
     Measure => measure,
+    T => t,
 }
 
 // Only hosts with a point reader link this step through lower_linked.
@@ -604,5 +606,23 @@ impl Args<'_> {
         Ok(Value::Number(
             lists::sum(self.items(0)?).ok_or_else(|| self.mismatch())?,
         ))
+    }
+
+    /// The compiler converts placeholder values to strings before calling `t` (LLP 1060 §3).
+    fn t(&mut self) -> Result<Value, Trap> {
+        let (locale, key, pairs) = (self.text(0)?, self.text(1)?, self.items(2)?);
+        let text = self
+            .plan
+            .localized(locale, key)
+            .ok_or_else(|| self.mismatch())?;
+        let value = |name: &str| {
+            pairs
+                .chunks_exact(2)
+                .find(|p| p[0].as_str() == Some(name))?[1]
+                .as_str()
+        };
+        let filled = exact_plan::strings::fill(text, value, MAX_STRING)
+            .ok_or(Trap::StringTooLong { pc: self.pc })?;
+        Ok(Value::str(&filled))
     }
 }

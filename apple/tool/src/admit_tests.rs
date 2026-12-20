@@ -601,7 +601,42 @@ fn refuses_uikit_unpresented_aria_roles_and_admits_presented_roles() {
 }
 
 #[test]
-fn ios_links_sheet_properties_only_on_dialogs() {
+fn ios_admits_grabber_on_keyed_sheet_routes() {
+    let source = r#"routes nav:
+  home "/":
+    detail "/detail" modal
+component App:
+  state show = true
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` navigationGrabber=(show ? "visible" : "auto"):
+          text "Content"
+"#;
+    let (dir, plan) = compile_ios_plan(source);
+    admit_ios_plan(&plan, dir.path(), false).unwrap();
+    for invalid in [
+        source.replace(" modal", ""),
+        source
+            .replace(
+                " navigationGrabber=",
+                ":\n          column navigationGrabber=",
+            )
+            .replace("          text", "            text"),
+    ] {
+        let (dir, plan) = compile_ios_plan(&invalid);
+        let refused = admit_ios_plan(&plan, dir.path(), false).expect_err(&invalid);
+        assert!(
+            refused
+                .iter()
+                .any(|r| r.key.as_deref() == Some("prop.navigationGrabber")),
+            "{refused:?}"
+        );
+    }
+}
+
+#[test]
+fn ios_accepts_dialog_sheet_options_and_refuses_plain_columns() {
     let source = r#"component App:
   view:
     main:

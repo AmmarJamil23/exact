@@ -146,6 +146,9 @@ impl Engine {
         let [translate, scale] = std::array::from_fn(|i| {
             let key = keys[i];
             let slot = self.slots.get_mut(&key).expect("both adopted properties");
+            if let Some(Owner::Held(old_serial)) = slot.owner() {
+                self.held.remove(&old_serial);
+            }
             slot.set_presented(values[i]);
             slot.set_running(None);
             self.running.remove(&key);
@@ -247,6 +250,9 @@ impl Engine {
         let at = self.sample_time();
         let played = self.played.remove(&key);
         let slot = self.slots.get_mut(&key).expect("adopted property");
+        if let Some(Owner::Held(old_serial)) = slot.owner() {
+            self.held.remove(&old_serial);
+        }
         let shown = match slot.running() {
             Some(running) if played => running.sample(at).value,
             _ => slot.presented(),

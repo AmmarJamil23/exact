@@ -36,29 +36,23 @@ pub fn run_decorations(style: &ComputedStyle) -> u8 {
     }
 }
 
+#[cfg(exact_mac_markdown)]
 impl crate::Turn<'_> {
-    /// The source stays available for bindings when a label switches markup.
     pub fn set_markdown(&mut self, id: SlotId, enabled: bool) -> Result<(), CoreFault> {
         self.stage(|s| {
-            if let Some(driver) = s.layout_links.driver.as_mut() {
-                s.layout.needs_flush |= driver.set_markdown(id, enabled)?;
+            let Some(row) = s.layout.rows.get(id) else {
+                return Ok(());
+            };
+            if !is_text_slot(row.kind) || row.markdown == enabled {
+                return Ok(());
             }
-            #[cfg(exact_mac_markdown)]
-            {
-                let Some(row) = s.layout.rows.get(id) else {
-                    return Ok(());
-                };
-                if !is_text_slot(row.kind) || row.markdown == enabled {
-                    return Ok(());
-                }
-                s.layout.edit(id, &mut s.scratch.journal)?.markdown = enabled;
-                if enabled || s.layout.paragraph_root(id) != Some(id) {
-                    s.layout
-                        .sync_paragraph_runs(id, None, &mut s.layout_links.driver)?;
-                } else if let Some(driver) = s.layout_links.driver.as_mut() {
-                    driver.set_text_runs(id, None)?;
-                    s.layout.needs_flush = true;
-                }
+            s.layout.edit(id, &mut s.scratch.journal)?.markdown = enabled;
+            if enabled || s.layout.paragraph_root(id) != Some(id) {
+                s.layout
+                    .sync_paragraph_runs(id, None, &mut s.layout_links.driver)?;
+            } else if let Some(driver) = s.layout_links.driver.as_mut() {
+                driver.set_text_runs(id, None)?;
+                s.layout.needs_flush = true;
             }
             Ok(())
         })

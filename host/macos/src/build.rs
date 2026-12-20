@@ -522,7 +522,8 @@ fn build_compiled(
     );
     if config.store {
         selected.archive_plan.mac_store = Some(app_dir.join("store.rs"));
-        selected.archive_plan.mac_store_package = crate::calls::store_package(app_dir, use_pack)?;
+        selected.archive_plan.mac_store_package =
+            crate::calls::store_package(app_dir, &config, use_pack)?;
     }
     if origin.is_some() {
         selected.origin = true;

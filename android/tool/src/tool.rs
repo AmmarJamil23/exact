@@ -57,6 +57,17 @@ pub fn preflight() -> Result<()> {
     sdk::Sdk::resolve(&workspace()?, true).map(|_| ())
 }
 
+/// Check the hybrid APK verifier's tools. A source build also needs the
+/// workspace's pinned Rust toolchain and Android target.
+pub fn hybrid_preflight(from_source: bool) -> Result<()> {
+    hybrid_sdk(from_source).map(drop)
+}
+
+fn hybrid_sdk(needs_rust: bool) -> Result<(sdk::Sdk, Option<std::path::PathBuf>)> {
+    let root = needs_rust.then(workspace).transpose()?;
+    Ok((sdk::Sdk::for_verification(root.as_deref())?, root))
+}
+
 pub use build::build;
 pub use game::{
     build_game, build_game_with_key, game_signer, verify_bundles, verify_game_apk, GameSizes,

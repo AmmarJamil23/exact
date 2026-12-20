@@ -89,7 +89,7 @@ pub(crate) fn compiler_refusal(
     }
     let file = error.file.as_deref().unwrap_or(entry);
     let name = file.strip_prefix(app).unwrap_or(file).to_string_lossy();
-    if error.pass == "app" {
+    if error.pass == "app" && error.id != "app-auth-required" {
         let (pointer, remedy) = error
             .message
             .strip_prefix('/')
@@ -105,6 +105,11 @@ pub(crate) fn compiler_refusal(
         return diagnostic;
     }
     let mut diagnostic = match error.id.as_str() {
+        "target-secret-header" => refusal(
+            STATIC,
+            error.message,
+            "Let the same-origin backend add the header",
+        ),
         "app-auth-required" => crate::admission::account_refusal(
             error.auth_required_construct().unwrap_or(&error.message),
             None,

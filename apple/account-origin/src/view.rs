@@ -151,6 +151,11 @@ macro_rules! entry {
     };
 }
 
+entry!(exact_account_view_development_sites(v, bytes: *const u8, len: usize) -> bool {
+    let table = if len == 0 { &[] } else { slice::from_raw_parts(bytes, len) };
+    v.call(|engine| engine.development_sites(table)).is_some()
+});
+
 entry!(exact_account_view_open(v, url: *const u8, len: usize) -> bool {
     v.call(|engine| {
         let url = read(url, len)?;

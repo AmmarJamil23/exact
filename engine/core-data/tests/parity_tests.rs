@@ -202,6 +202,11 @@ fn kept_request_key_and_image_roundtrip_match_reference() {
     let sec_res = b.resource("sec_res", "sec_src", &[s_expr], leaf_ty, None);
     b.set_resource_keep(sec_res);
 
+    let extra = ["one", "two", "three", "four"].map(|name| {
+        let id = b.resource(name, "pub_src", &[s_expr, n_expr, s_expr], node_ty, None);
+        b.set_resource_keep(id);
+        id.0 as usize
+    });
     let plan = b.finish().expect("valid plan");
     let leaf = Value::record(vec![Value::str("l1"), Value::Number(42.5)]);
     let args_pub = [Value::str("alpha"), Value::Number(7.0), leaf.clone()];
@@ -249,6 +254,14 @@ fn kept_request_key_and_image_roundtrip_match_reference() {
         Some(" \"etag-1\" ".into()),
         Some("Wed, 21 Oct 2026 07:28:00 GMT".into()),
     ));
+    // Exercise both sides of the switch from direct to indexed lookup.
+    let mut many = img.clone();
+    for i in extra {
+        assert!(many.record(&plan, i, pub_key, node_val.clone()));
+        let wire = many.encode();
+        assert_eq!(KeptImage::decode(&plan, &wire).as_ref(), Some(&many));
+        assert!(KeptImage::decode(&plan, &wire[..wire.len() - 1]).is_none());
+    }
     let encoded = img.encode();
     let decoded = KeptImage::decode(&plan, &encoded).expect("valid decode");
     assert_eq!(decoded, img);
@@ -882,4 +895,26 @@ fn surface_rows_keep_wide_fields_and_round_short_decimals_once() {
     assert_eq!(first[65], Value::Number(1e-22));
     assert_eq!(second[64], Value::Number(12345678901234.5));
     assert_eq!(second[65], Value::Number(0.0));
+}
+
+#[path = "../../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
+#[test]
+fn surface_keys_stay_unique_across_inline_storage_and_spill() {
+    use exact_core_data::host_facts::validate_surface_record;
+    let mut b = PlanBuilder::new(0, 0);
+    let ty = b.record("Hud", &[]);
+    let name = b.constant(&Value::str("world"));
+    b.resource("hud", "exactSurface", &[name], ty, None);
+    let valid = |text: &str| validate_surface_record(b.plan(), "world", text);
+    let keys = r#""a":0,"b":1,"c":2,"d":3,"e":4,"f":5,"g":6,"h":7"#;
+    let text = format!("{{{keys}}}");
+    let (ok, count, _, _) = allocations::measure(|| valid(&text));
+    assert!(ok);
+    assert_eq!(count, 0);
+    assert!(valid(&format!(r#"{{{keys},"i":8}}"#)));
+    for tail in [r#""a":8"#, r#""i":8,"\u0061":9"#, r#""i":8,"i":9"#] {
+        assert!(!valid(&format!("{{{keys},{tail}}}")), "{tail}");
+    }
 }

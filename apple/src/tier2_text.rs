@@ -195,6 +195,7 @@ pub mod appkit {
     impl DrawFonts {
         pub fn project(&mut self, engine: &crate::CoreEngine, revision: &exact_scene::Revision) {
             let mut shaper = None;
+            let mut last_hit = None;
             for row in &revision.glyph_lines {
                 let start = row.wire_offset as usize;
                 let bytes = &revision.utf8[start..start + row.wire_count as usize];
@@ -204,6 +205,9 @@ pub mod appkit {
                 }
                 exact_scene::exgl::visit_run_fonts_base64(wire, |face_index, size_bits| {
                     let key = (face_index, size_bits);
+                    if last_hit == Some(key) {
+                        return;
+                    }
                     if let Err(pos) = self.0.binary_search_by_key(&key, |&(k, _)| k) {
                         let shaper = shaper.get_or_insert_with(|| {
                             engine
@@ -217,6 +221,7 @@ pub mod appkit {
                         let font = shaper.fonts.font(id).clone();
                         Arc::make_mut(&mut self.0).insert(pos, (key, DrawFont(font)));
                     }
+                    last_hit = Some(key);
                 })
                 .expect("published glyph lines");
             }

@@ -19,12 +19,17 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     use exact_core::vm::KeyTable;
     use exact_plan::{BindingsId, Code, EventKind as E, NodesId, ResourcesId, StrId};
     use vocab::{NodeType, PropId, StyleId};
+    use AdmissionHost::{AndroidCanvas, AppKit, UIKit};
     #[cfg(exact_native)]
     let native_tables = links.native.map_or(0, |unit| unit.mask());
     let host = target.presenter();
+    let preview = links.preview(host);
     let controls = || SELECT & links.property_mask & CONTROLS != 0;
     let (styles, clips) = (links.styles, links.clips);
     let uikit = native_tables::uikit_scene(host, links.style_column);
+    let apple = uikit || host == AppKit;
+    let commands = SELECT & HOST_COMMANDS != 0;
+    let one_way_url = commands && url_opener(host, apple, preview);
     let mut a = Admission::default();
     if links.property_mask & TEXT_ROOT != 0 && !plain_text_root(p) {
         a.count_str("layout.text-root", 1, false);
@@ -75,7 +80,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let writer = links.property_mask & CLIPBOARD_WRITER != 0;
     let mut required = None;
     let mut admits_clipboard = |site| {
-        host.supports_clipboard()
+        (preview || host.supports_clipboard())
             && links
                 .clipboard
                 .is_some_and(|check| check(p, site, writer, &mut required))
@@ -133,22 +138,21 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             }
             if i.op == Opcode::Command {
                 let name = p.str(StrId(i.args[0] as u32));
-                // Named actions without a native host entry point contribute no host commands.
                 let copy = i.args[1] == 1 && admits_clipboard(ClipboardSite::Command(name));
-                let dormant_copy = copy && !writer;
-                let name = if copy && writer { "copyText" } else { name };
-                if !dormant_copy && (!controls() || name == support::ROOT_FONT_COMMAND) {
-                    // The native openers cannot yet send `opened`
-                    // or `failed` back to a named element.
-                    if SELECT & HOST_COMMANDS != 0
-                        && name == "openURL"
-                        && i.args[1] == 2
-                        && (host == AdmissionHost::AppKit || uikit || android_opener(host))
-                    {
-                        record("command.openURL.reply", count);
-                    } else {
-                        record(&format!("command.{name}"), count);
+                match (name, i.args[1]) {
+                    // An unreachable write needs no host command.
+                    _ if copy && (!writer || controls()) => {}
+                    _ if copy => record("command.copyText", count),
+                    _ if controls() && name != support::ROOT_FONT_COMMAND => {}
+                    #[cfg(feature = "text-export")]
+                    ("saveFile", 4) if p.module_named(name).is_none() => {
+                        record("command.saveFile.text", count)
                     }
+                    ("openURL", 2) if one_way_url => record("command.openURL.reply", count),
+                    ("setSelectionRange", 4) if commands && uikit => {
+                        record("command.setSelectionRange.direction", count)
+                    }
+                    _ => record(&format!("command.{name}"), count),
                 }
             }
             if DATA
@@ -353,7 +357,6 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         inputs: None,
     };
     let grid_guard = styles.and_then(|unit| unit.grid?.guard_in_scope);
-    let apple = uikit || host == AdmissionHost::AppKit;
     #[cfg(not(exact_core_no_std))]
     let rotations = styles.and_then(|unit| unit.paint?.rotation);
     let binding_gap = |paint: bool, closed: bool| {
@@ -440,9 +443,9 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         }
         #[cfg(not(exact_core_no_std))]
         // Android checks the angle on the node because only a painted leaf can move.
-        if (apple || host == AdmissionHost::AndroidCanvas)
+        if rule.is_some()
             && presentation::rotates(&b)
-            && rotations.is_none_or(|check| apple && !(check.binding)(p, &b, host))
+            && rotations.is_none_or(|check| host != AndroidCanvas && !(check.binding)(p, &b, host))
         {
             emit(&format!("value.{key}"));
         }
@@ -483,7 +486,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 refused_layout += 1;
                 c.refused_layout = true;
             }
-        } else if host != AdmissionHost::UIKit && key == "style.press_haptic" {
+        } else if host != UIKit && key == "style.press_haptic" {
             c.check_press_target = code::selected_press_cue::<SELECT>(p, &b, links.property_mask);
         } else if let Some(rule) = rule {
             match scan.literal(&code_at(b.expr)) {
@@ -807,16 +810,18 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let mut horizontal_ports = None;
     let mut glyph_sites = None;
     let mut offsets = bound_styles.and_then(|s| Some((s.offsets?, s.parse, Default::default())));
-    let opt_outs = StyleOptOuts::<SELECT>::new(p, if uikit { AdmissionHost::UIKit } else { host });
-    let filters = host == AdmissionHost::UIKit && has_style(StyleId::Filter);
+    let opt_outs = StyleOptOuts::<SELECT>::new(p, if uikit { UIKit } else { host });
+    let filters = host == UIKit && has_style(StyleId::Filter);
     let has_semantic_tag = has_prop(PropId::SemanticTag);
     let has_refreshing = has_prop(PropId::Refreshing);
     let has_submit = lookup("handlers.event.submit").is_some();
     let has_error = lookup("handlers.event.error").is_some();
+    #[cfg(feature = "desktop-audio")]
+    let audio = host == AdmissionHost::Portable && links.native.is_some_and(|t| t.desktop_audio);
     let has_drag_start = lookup("handlers.event.scrolldragstart").is_some();
     let has_refresh = lookup("handlers.event.refresh").is_some();
     #[cfg(not(exact_core_no_std))]
-    let android_motion = host == AdmissionHost::AndroidCanvas
+    let android_motion = host == AndroidCanvas
         && (has_style(StyleId::Rotate)
             || has_style(StyleId::RotateAxis)
             || has_style(StyleId::LayoutTransition));
@@ -915,14 +920,20 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         node_counts[n.node_type as usize] += 1;
         arm_nodes += usize::from(n.arm.is_some());
         surface_nodes += usize::from(n.surface.is_some());
-        if name == Some("Video") {
-            use AdmissionHost::{AndroidCanvas, AppKit, UIKit};
-            if native_tables::is_audio(p, &n)
-                && (host != UIKit || !native_tables::foreground_audio(p, &n))
-            {
+        #[cfg(feature = "desktop-audio")]
+        let listening = audio && name == Some("Video") && native_tables::desktop_audio(p, &n);
+        #[cfg(not(feature = "desktop-audio"))]
+        let listening = false;
+        if name == Some("Video") && !listening {
+            let sound = native_tables::is_audio(p, &n);
+            #[cfg(feature = "desktop-audio")]
+            if audio && !sound {
+                a.count_str("node.UnsupportedVideo", 1, true);
+            }
+            if sound && (host != UIKit || !native_tables::foreground_audio(p, &n)) {
                 a.count_str("node.Audio", 1, true);
             }
-            if !matches!(host, UIKit | AppKit | AndroidCanvas) {
+            if !preview && !matches!(host, UIKit | AppKit | AndroidCanvas) {
                 for id in n.bindings.iter() {
                     if native_tables::requests_playback_controls(p, &p.binding(id)) {
                         a.count_str("value.prop.controls", 1, true);
@@ -990,7 +1001,15 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 {
                     Some("handlers.submit-target")
                 }
-                E::Error if has_error && name != Some("Image") => Some("handlers.error-target"),
+                #[cfg(feature = "desktop-audio")]
+                E::Ended if audio && !listening => Some("handlers.ended-target"),
+                #[cfg(feature = "desktop-audio")]
+                E::Error if audio && !listening && links.property_mask & IMAGE_ERRORS == 0 => {
+                    Some("handlers.error-target")
+                }
+                E::Error if has_error && name != Some("Image") && !listening => {
+                    Some("handlers.error-target")
+                }
                 E::Scrolldragstart if has_drag_start && !is_refresh_owner(n.node_type) => {
                     Some("handlers.scrolldragstart-target")
                 }
@@ -1153,9 +1172,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
             }
             #[cfg(not(exact_core_no_std))]
             if let Some(check) = rotations.filter(|_| {
-                uikit
-                    && b.kind == BindingKind::Prop
-                    && b.id == vocab::PropId::TransformDragFor as u16
+                (uikit || preview)
+                    && (b.kind, b.id) == (BindingKind::Prop, PropId::TransformDragFor as u16)
             }) {
                 if let Some((at, key)) = match check.photo {
                     Some(photo) => photo(p, node_id)
@@ -1166,7 +1184,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 }
             }
             #[cfg(not(exact_core_no_std))]
-            if (apple || android_motion)
+            if rule.is_some()
                 && presentation::rotates(&b)
                 && rotations.zip(styles).is_some_and(|(check, unit)| {
                     !*rotation.get_or_insert_with(|| (check.node)(p, &n, host, unit.parse))
@@ -1380,7 +1398,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         (columns.admit)(p, &mut a);
     }
     #[cfg(any(exact_native, not(exact_core_no_std)))]
-    let sheet_host = apple || host == AdmissionHost::AndroidCanvas;
+    let sheet_host = apple || host == AndroidCanvas;
     #[cfg(exact_native)]
     if let Some(native) = links.native.filter(|_| native_required != 0) {
         native.admit(p, sheet_host, &mut a);

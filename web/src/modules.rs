@@ -95,7 +95,17 @@ impl Modules {
         {
             return Ok(());
         }
-        let modules = Self::read(manifest, plan, map, app, assets, copy_text, resolve).map_err(|why| {
+        let modules = Self::read(
+            manifest,
+            plan,
+            map,
+            app,
+            assets,
+            copy_text,
+            resolve,
+            census.app_bundle.as_mut(),
+        )
+        .map_err(|why| {
             crate::diagnostic::refusal(
                 crate::diagnostic::INPUT,
                 why,
@@ -115,6 +125,7 @@ impl Modules {
         assets: &mut BTreeMap<String, Vec<u8>>,
         copy_text: bool,
         resolve: &mut ResolveInput,
+        app_bundle: Option<&mut exact_js_ts_build::AppBundleCache>,
     ) -> Result<Self, String> {
         let reached = contract::reached_module_slices(plan);
         let mut loaders = BTreeMap::new();
@@ -218,6 +229,7 @@ impl Modules {
                     &names,
                     file_picker,
                     crate::commands::reaches_command(plan, "saveFile"),
+                    app_bundle,
                     |path| {
                         let _ = resolve(path);
                     },

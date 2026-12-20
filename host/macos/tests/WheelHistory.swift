@@ -78,7 +78,11 @@ final class Snapshot {
   let flags = 0
   let revision: UInt64 = 1
   var header: Snapshot { self }
-  func node(_ id: UInt32) -> Snapshot? { self }
+  var nodeReads = 0
+  func node(_ id: UInt32) -> Snapshot? {
+    nodeReads += 1
+    return self
+  }
   func row(_ id: UInt32, _ table: Table) -> ExactScenePointerTarget? { target }
   func inert(_ id: UInt32) -> Bool { false }
 }
@@ -134,6 +138,9 @@ final class Snapshot {
     event.momentumPhase = momentum
     return first.route(a, event, window)
   }
+  a.snapshot!.target = ExactScenePointerTarget(wheel: 0, history: 0)
+  precondition(!route([]) && a.snapshot!.nodeReads == 0)
+  a.snapshot!.target = ExactScenePointerTarget()
   a.inner.movable = true
   precondition(!route(.began))
   a.inner.movable = false

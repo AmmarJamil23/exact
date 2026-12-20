@@ -214,11 +214,15 @@ impl Generation {
         if asset.bytes > crate::host::METADATA_JSON_LIMIT as u64 {
             return Err(Error::Schema("live evolution evidence is too large"));
         }
-        let bytes = self.open_asset(name)?.reader.into_inner();
+        let bytes = self.asset_bytes(name)?;
         let state: crate::EvolutionManifest = serde_json::from_slice(&bytes)?;
         crate::check_beta_ota_evolution(&state, &state)
             .map_err(|_| Error::Schema("invalid live evolution evidence"))?;
         Ok(bytes)
+    }
+
+    pub(crate) fn asset_bytes(&self, name: &str) -> Result<Vec<u8>> {
+        Ok(self.open_asset(name)?.reader.into_inner())
     }
 
     /// Returns the immutable bytes that passed verification.

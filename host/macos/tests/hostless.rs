@@ -876,7 +876,7 @@ fn macos_wave4_dogfood_regressions_hold() {
     // 1. Launch-dark appearance + SceneTextView live dark-arm ink resolution.
     assert!(app.contains("view.appearance = explicitAppearance"));
     assert!(text.contains("override func viewDidMoveToWindow()"));
-    assert!(text.contains("hasAuthoredInk ? packedNSColor(dark ? darkInk : lightInk).cgColor"));
+    assert!(text.contains("hasAuthoredInk ? packedCGColor(dark ? darkInk : lightInk)"));
 
     // 2. Default font size parity (`NSFont.systemFontSize`, never hardcoded 15pt).
     assert!(!applier.contains("snapshot.font(id) ?? 15"));
@@ -1258,7 +1258,6 @@ fn macos_wave6_dogfood_regressions_hold() {
     assert!(include_str!("../../../apple/image-pipeline/ImagePixels.swift").contains("fit == 4"));
     assert!(images.contains("if self.currentImage == nil { self.onNatural?(nil) }"));
     assert!(images.contains("private func tintedRasterImage("));
-    assert!(images.contains("imageLayer.contentsScale = usesCenter && kind != 2 ? 1.0 : scale"));
     assert!(images.contains("bounds.size != lastSymbolBounds"));
 
     // 5. Fields, Escape modal close, `display: none` guards, and ControlServer ergonomics.

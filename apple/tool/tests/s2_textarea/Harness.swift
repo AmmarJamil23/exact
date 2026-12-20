@@ -169,6 +169,13 @@ final class TestWindow: UIWindow {
 // This probe runs without UIApplication to dispatch target actions.
 private final class ReplyField: UITextField {
   var forwardEdits = false
+  var onFocus: (() -> Void)?
+
+  override func becomeFirstResponder() -> Bool {
+    guard super.becomeFirstResponder() else { return false }
+    onFocus?()
+    return true
+  }
 
   // UIKit can deliver a pending key while the host clears the selection.
   var pendingKey: String?
@@ -817,6 +824,65 @@ struct TextAreaProbeMain {
       area.text == "a🌴az" && area.selectedRange == NSRange(location: 1, length: 3),
       "live replacement must preserve the selection over the new text")
     check(host.posts.count == beforeLive + 1, "refused replacements must not post")
+    s.header.revision = 0x1_0000_0004
+    for id: UInt32 in [1, 2] {
+      let field = host.views[id] as! any TextInputView
+      field.textInputText = "a🌊z"
+      func range(_ a: UInt32, _ b: UInt32) -> [(UInt32, UInt32)] {
+        let low = UInt32(truncatingIfNeeded: s.header.revision)
+        return [
+          (67, id), (68, s.nodes[id]!.generation), (69, low), (70, 1), (71, a), (72, b), (73, 0),
+        ]
+      }
+      func send(_ words: [(UInt32, UInt32)]) {
+        _ = apply(words, acknowledged: id == 2)
+      }
+      func current() -> NSRange {
+        let r = field.selectedTextRange!
+        return NSRange(
+          location: field.offset(from: field.beginningOfDocument, to: r.start),
+          length: field.offset(from: r.start, to: r.end))
+      }
+      if id == 1 {
+        single.onFocus = { s.header.revision += 1 }
+        send([(2, id)] + range(1, 3))
+        single.onFocus = nil
+        check(
+          s.header.revision == 0x1_0000_0005 && current().length == 0,
+          "selection followed focus into a newer scene")
+      }
+      let valid = range(1, 3)
+      send([(2, id)] + valid)
+      check(
+        field.isFirstResponder && current() == NSRange(location: 1, length: 2), "UTF16 selection")
+      send(range(3, .max))
+      check(current() == NSRange(location: 3, length: 1), "selection past end")
+      send(range(.max, 2))
+      let caret = NSRange(location: 1, length: 0)
+      check(current() == caret, "reversed selection inside a surrogate")
+      for part in [0, 1, 2, 3, 6] {
+        var wrong = valid
+        wrong[part].1 = part == 0 ? 3 - id : wrong[part].1 + 1
+        send(wrong)
+        check(field.isFirstResponder && current() == caret, "stale or directed selection")
+      }
+      send(Array(valid.dropLast()))
+      send([valid.last!])
+      send(Array(valid.prefix(4)) + [(61, id)] + Array(valid.suffix(3)))
+      check(current() == caret, "partial selection")
+      s.nodes[id]!.flags |= SceneFlag.disabled
+      send(valid)
+      s.nodes[id]!.flags &= ~SceneFlag.disabled
+      s.inertIds.insert(id)
+      send(valid)
+      s.inertIds.remove(id)
+      check(current() == caret && field.textInputText == "a🌊z", "protected selection")
+      field.setMarkedText("仮", selectedRange: NSRange(location: 1, length: 0))
+      let composing = current()
+      send(range(0, 0))
+      check(field.markedTextRange != nil && current() == composing, "selection changed marked text")
+      field.unmarkText()
+    }
     for case let input as TextInputView in host.views.values {
       input.textInputRetireDelegate()
     }

@@ -1,6 +1,9 @@
-type Cell = { address: string, source: string, value: string, issue: boolean }
+type Cell = {
+  address: string, source: string, value: string, issue: boolean,
+  sourceBytes: number, valueBytes: number,
+}
 type Row = { index: number, cells: Cell[] }
-type Sheet = { columns: string[], rows: Row[], formulas: number, error: string }
+type Sheet = { columns: string[], rows: Row[], formulas: number, error: string, tsv: string }
 
 const letters = "ABCDEF"
 const decimal = /^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)$/
@@ -81,9 +84,24 @@ function formula(source: string, read: (row: number, col: number) => number): nu
   return n
 }
 
-export function calculate(input: string): Sheet {
-  const empty = (error: string): Sheet => ({ columns: [], rows: [], formulas: 0, error })
+function byteLength(text: string): number {
+  let bytes = 0
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i)
+    if (unit < 128) bytes++
+    else if (unit < 2048) bytes += 2
+    else if (unit >= 0xd800 && unit <= 0xdfff) bytes += 2
+    else bytes += 3
+  }
+  return bytes
+}
+
+type Edit = { row: number, column: number, text: string }
+
+export function calculate(input: string, edits: readonly Edit[]): Sheet {
+  const empty = (error: string): Sheet => ({ columns: [], rows: [], formulas: 0, error, tsv: "" })
   if (input.length > 65536) return empty("Open a smaller table (64 KiB maximum).")
+  if (input.includes("\u0000")) return empty("Remove null characters before opening this table.")
   const lines = input.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n")
   if (lines.at(-1) === "") lines.pop()
   if (lines.length === 0) return empty("This table is empty.")
@@ -95,6 +113,22 @@ export function calculate(input: string): Sheet {
     width = Math.max(width, row.length)
     for (const cell of row) {
       if (cell.length > 256) return empty("Keep each cell within 256 characters.")
+    }
+  }
+  for (const edit of edits) {
+    const block = edit.text.split("\n").map(line => line.split("\t"))
+    const columns = block[0].length
+    if (edit.row < 0 || edit.column < 0 ||
+        edit.column + columns > width || edit.text.length > 256 || /[\r\0]/.test(edit.text) ||
+        block.some(row => row.length !== columns)) {
+      return empty("Choose a rectangle that fits in the table.")
+    }
+    let index = edit.row
+    for (const cells of block) {
+      const row = data.at(index++)
+      if (!row) return empty("The pasted cells extend past the table.")
+      while (row.length < edit.column) row.push("")
+      row.splice(edit.column, columns, ...cells)
     }
   }
   const columns = letters.slice(0, width).split("")
@@ -129,6 +163,8 @@ export function calculate(input: string): Sheet {
   }
   for (let r = 0; r < data.length; r++) {
     const cells: Cell[] = []
+    let sources = 0
+    let values = 0
     for (let c = 0; c < width; c++) {
       const address = letters.charAt(c) + String(r + 1)
       const source = data.at(r)?.at(c) || ""
@@ -143,9 +179,24 @@ export function calculate(input: string): Sheet {
           value = typeof e === "string" ? e : "#ERROR!"
         }
       }
-      cells.push({ address, source, value, issue })
+      // Prefix sums include one separator per cell. A rectangle needs four
+      // lookups and drops the final separator before checking the copy limit.
+      const size = byteLength(source)
+      sources += size + 1
+      values += (value === source ? size : byteLength(value)) + 1
+      const above = rows.at(r - 1)?.cells.at(c)
+      cells.push({
+        address, source, value, issue,
+        sourceBytes: sources + (above?.sourceBytes || 0),
+        valueBytes: values + (above?.valueBytes || 0),
+      })
     }
     rows.push({ index: r, cells })
   }
-  return { columns, rows, formulas, error: "" }
+  // The reader consumes one leading byte order mark and one final newline.
+  const prefix = data[0][0].startsWith("\uFEFF") ? "\uFEFF" : ""
+  const suffix = width === 1 && data.at(-1)?.[0] === "" ? "\n" : ""
+  const bytes = rows[rows.length - 1].cells[width - 1].sourceBytes - 1 + byteLength(prefix) + suffix.length
+  const tsv = bytes > 65536 ? "" : prefix + rows.map(row => row.cells.map(cell => cell.source).join("\t")).join("\n") + suffix
+  return { columns, rows, formulas, error: "", tsv }
 }

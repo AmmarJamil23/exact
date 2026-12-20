@@ -184,97 +184,8 @@ fn sim_target() -> String {
 fn compile_with_bridge(dir: &Path, sdk: &str, files: &[&Path], out_bin: &Path) {
     let triple = sim_target();
     let root = repo_root();
-    let scene_h = dir.join("Scene.h");
-    fs::write(&scene_h, exact_scene::NATIVE_C_HEADER).unwrap();
-    let bridge_h = dir.join("Bridge.h");
-    fs::write(&bridge_h, "#include \"Session.h\"\n").unwrap();
-
-    // Stub C symbols referenced by Session.h / FoldHost.swift / Viewport.swift so the simulator
-    // binary links cleanly against the real Session.h C ABI layout without needing the full app.
-    let stubs_c = dir.join("stubs.c");
-    fs::write(
-        &stubs_c,
-        concat!(r#"
-#define NATIVE_HINTS 1
-#include "Session.h"
-#include <string.h>
-
-static ExactViewportSample g_last_sample;
-static int g_sample_calls = 0;
-static int32_t g_sample_result = 1;
-static int g_insets_calls = 0;
-static ExactColumnRect g_cols[4];
-static size_t g_col_count = 0;
-
-int32_t exact_session_resize_with_insets(void *s, float w, float h, float font, ExactSafeAreaInsets insets) {
-    (void)s; (void)w; (void)h; (void)font; (void)insets;
-    g_insets_calls++;
-    return 1;
-}
-
-int32_t exact_session_resize_placed(void *s, const ExactViewportSample *sample, float gap) {
-    (void)s;
-    if (!sample || gap < 0 || gap > sample->keyboard_height) return -1;
-    g_last_sample = *sample;
-    g_sample_calls++;
-    return g_sample_result;
-}
-
-void probe_set_sample_result(int32_t r) { g_sample_result = r; }
-
-"#, include_str!("navigation/OwnerProbe.c"), r#"
-bool exact_session_viewport_cover(void *s) {
-    (void)s;
-    return g_cover;
-}
-
-size_t exact_session_column_rects(void *s, ExactColumnRect *out, size_t cap) {
-    (void)s;
-    size_t n = g_col_count < cap ? g_col_count : cap;
-    for (size_t i = 0; i < n; i++) out[i] = g_cols[i];
-    return n;
-}
-
-void probe_set_column_rects(const ExactColumnRect *cols, size_t count) {
-    g_col_count = count < 4 ? count : 4;
-    for (size_t i = 0; i < g_col_count; i++) g_cols[i] = cols[i];
-}
-
-int probe_sample_calls(void) { return g_sample_calls; }
-int probe_insets_calls(void) { return g_insets_calls; }
-ExactViewportSample probe_last_sample(void) { return g_last_sample; }
-"#),
-    )
-    .unwrap();
-    let stubs_o = dir.join("stubs.o");
-    let clang_out = Command::new("xcrun")
-        .args([
-            "--sdk",
-            "iphonesimulator",
-            "clang",
-            "-c",
-            "-target",
-            &triple,
-            "-isysroot",
-            sdk,
-            "-I",
-            dir.to_str().unwrap(),
-            "-I",
-            root.join("apple/include").to_str().unwrap(),
-            stubs_c.to_str().unwrap(),
-            "-o",
-            stubs_o.to_str().unwrap(),
-        ])
-        .output()
-        .expect("clang stubs.c");
-    assert!(
-        clang_out.status.success(),
-        "clang stubs.c failed:\n{}",
-        String::from_utf8_lossy(&clang_out.stderr)
-    );
-
+    let stubs_o = fold_seeds::prepare_fold_bridge(dir, &root, sdk, &triple);
     let probe_h = dir.join("ProbeBridge.h");
-    fs::write(&probe_h, include_str!("navigation/OwnerProbe.h")).unwrap();
 
     let mut swift = Command::new("xcrun");
     swift
@@ -1350,6 +1261,18 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
     fs::write(&harness_path, harness.replace(&axis, &backing)).unwrap();
     let backing_bin = tmp.path().join("backing_axis");
     compile(&fold_path, &backing_bin);
+    let stale = harness
+        .replace(
+            "pendingSample = true",
+            "let queued = readerRevision\n    pendingSample = true",
+        )
+        .replace(
+            "let host = self.readerHost,",
+            "let host = self.readerHost, self.readerRevision == queued,",
+        );
+    fs::write(&harness_path, stale).unwrap();
+    let remount_bin = tmp.path().join("scroll_remount");
+    compile(&fold_path, &remount_bin);
     fs::write(&harness_path, harness).unwrap();
 
     let viewport_seed = |name: &str, target: &str, replacement: &str| {
@@ -1437,6 +1360,7 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         (replay_bin, "a new scroll lost to an earlier position"),
         (compact_bin, "compact strip lost the reader"),
         (backing_bin, "the wider backing hid horizontal travel"),
+        (remount_bin, "pending adjustment masked the new mount"),
         (cards, "clearance followed appended cards"),
     ];
     seeds.extend(extra_seeds.into_iter().map(|(b, e)| (b, e, false)));
@@ -1486,4 +1410,42 @@ fn fold_host_and_viewport_verify_regions_segments_and_w1_seeds_on_simulator_1245
         }
     }
     assert_eq!(failures, 0, "unexpected fold probe results");
+}
+
+#[test]
+fn configured_hatched_buttons_stay_stable_across_fold_and_reversal() {
+    let root = repo_root();
+    let sdk = sim_sdk();
+    let triple = sim_target();
+    let tmp = tempfile::tempdir().unwrap();
+    let _stubs_o = fold_seeds::prepare_fold_bridge(tmp.path(), &root, &sdk, &triple);
+    let fold_path = root.join("apple/swift/FoldHost.swift");
+    let (probe_bin, seeds) =
+        fold_seeds::compile_button_hatch_fold_probe(tmp.path(), &root, &sdk, &triple, &fold_path);
+
+    let Some(sim) = acquire_duo_or_ios_simulator() else {
+        eprintln!("no iOS Simulator runtime available; verified compilation only");
+        return;
+    };
+    let result = run_on_sim(&sim, &probe_bin);
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        result.status.success() && stdout.contains("FOLD_BUTTON_HATCH_PASSED"),
+        "FoldButtonHatchProbe failed ({}):\n{stdout}\n{stderr}",
+        result.status
+    );
+    let has_ios_27_1 = stdout.contains("IOS_27_1_APIS_EXECUTED=true");
+    for (seed, expected, ios_27_1_only) in seeds {
+        if ios_27_1_only && !has_ios_27_1 {
+            continue;
+        }
+        let res = run_on_sim(&sim, &seed);
+        let err = String::from_utf8_lossy(&res.stderr);
+        assert!(
+            !res.status.success() && err.contains(expected),
+            "{seed:?} expected {expected:?}, got {}:\n{err}",
+            res.status
+        );
+    }
 }

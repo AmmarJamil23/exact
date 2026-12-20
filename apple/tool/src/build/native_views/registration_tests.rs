@@ -347,4 +347,18 @@ fn seeded_installed_provider_cannot_import_a_removed_sibling() {
             "linked"
         );
     }
+    // With only the built-in writer left, the host still calls the app's route mapper.
+    let empty = packages(dir, &[], "clipboard");
+    let out = dir.join("clipboard");
+    let ctx = Build {
+        out: &out,
+        resources: &out,
+        has_exact_modules: true,
+        ..ctx
+    };
+    let links = empty.attach_installed(&ctx, &public).unwrap();
+    assert_eq!(
+        links,
+        [out.join("ExactRegistration.o").display().to_string()]
+    );
 }

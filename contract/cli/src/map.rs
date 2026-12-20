@@ -39,7 +39,12 @@ pub struct SourceMap {
     graph_base: std::sync::Arc<crate::sources::GraphBase>,
     event_streams: Result<Vec<(String, crate::EventStream)>, String>,
     wrote_notfound: bool,
-    collection: Option<Span>,
+    collection: Option<std::sync::Arc<CollectionSites>>,
+}
+
+struct CollectionSites {
+    declaration: Span,
+    calls: Box<[Span]>,
 }
 
 /// The declarations and combined data plan for a publication build.
@@ -135,12 +140,21 @@ pub fn compile_path_mapped_inline(
     })
 }
 
+fn write_hex_bytes(out: &mut String, bytes: &[u8]) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.reserve(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+}
+
 /// SHA-256 of the final encoded plan, matching the development envelope.
 pub fn plan_digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    write_hex_bytes(&mut out, &digest);
+    out
 }
 
 /// Revision of the authored Contract files, in public path order.
@@ -158,13 +172,10 @@ pub fn contract_revision<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>
 
 /// Wire spelling for a Contract source graph revision on a mounted-site request.
 pub fn contract_revision_label(revision: &[u8; 32]) -> String {
-    format!(
-        "contract:{}",
-        revision
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    )
+    let mut out = String::with_capacity("contract:".len() + revision.len() * 2);
+    out.push_str("contract:");
+    write_hex_bytes(&mut out, revision);
+    out
 }
 
 impl SourceMap {
@@ -207,7 +218,14 @@ impl SourceMap {
             }
         }
         let graph_base = crate::sources::graph_base_from_compiled(&sources, root, &file);
+        let collection = file.collections().first().map(|declaration| {
+            std::sync::Arc::new(CollectionSites {
+                declaration: declaration.span,
+                calls: file.names.sources.values().copied().collect(),
+            })
+        });
         Self {
+            collection,
             sites: sites.into(),
             event_streams: sources.manifest.as_ref().map_or_else(
                 || Ok(Vec::new()),
@@ -215,10 +233,6 @@ impl SourceMap {
             ),
             sources: sources.into(),
             wrote_notfound: contract_syntax::implicit_notfound(&file),
-            collection: file
-                .collections()
-                .first()
-                .map(|declaration| declaration.span),
             graph_base: std::sync::Arc::new(graph_base),
             snapshot_input: has_entries.then(|| std::sync::Arc::new((root.to_path_buf(), file))),
         }
@@ -319,14 +333,33 @@ impl SourceMap {
         self.wrote_notfound
     }
 
+    fn source_at(&self, span: Span) -> Option<(&Path, &str, Span)> {
+        let text = self.sources.texts.get(span.source_id as usize)?;
+        Some((self.sources.path(span), text, span))
+    }
+
+    /// The `detents` fields of modal routes in the admission map.
+    pub fn modal_detents(&self) -> impl Iterator<Item = (&Path, &str, Span)> {
+        self.sites
+            .modal_detents
+            .iter()
+            .filter_map(|&span| self.source_at(span))
+    }
+
     /// The declaration that selected the collection port, in its original source.
-    pub fn collection_source(&self) -> Option<(&std::path::Path, &str, Span)> {
-        let span = self.collection?;
-        Some((
-            self.sources.path(span),
-            self.sources.texts.get(span.source_id as usize)?.as_ref(),
-            span,
-        ))
+    pub fn collection_source(&self) -> Option<(&Path, &str, Span)> {
+        self.source_at(self.collection.as_ref()?.declaration)
+    }
+
+    /// The first authored call to `name` in a collection resource, fallback or send.
+    pub fn collection_call(&self, name: &str) -> Option<(&Path, &str, std::ops::Range<usize>)> {
+        let mut lines = Default::default();
+        self.collection.as_ref()?.calls.iter().find_map(|&span| {
+            let (file, text, _) = self.source_at(span)?;
+            let [start, end] = self.source_range(span, span, &mut lines).ok()?;
+            let range = start as usize..end as usize;
+            (text.get(range.clone())? == name).then_some((file, text, range))
+        })
     }
 
     /// The source files and their bytes as the compiler read them, in load order.

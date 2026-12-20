@@ -1,7 +1,9 @@
 import UIKit
 
 @MainActor
-func linkPreviewTarget(_ view: UIView) -> UIDragPreviewTarget? {
+func linkPreviewTarget(
+  _ view: UIView, containerInOwner: @MainActor (UIView) -> UIView = { $0 }
+) -> UIDragPreviewTarget? {
   guard !view.bounds.isEmpty, !view.isHidden, let window = view.window,
     var container = view.superview
   else { return nil }
@@ -11,6 +13,7 @@ func linkPreviewTarget(_ view: UIView) -> UIDragPreviewTarget? {
     if next === window { break }
     container = next
   }
+  container = containerInOwner(container)
   let middle = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
   let center = view.convert(middle, to: container)
   let x = view.convert(CGPoint(x: middle.x + 1, y: middle.y), to: container)
@@ -21,26 +24,3 @@ func linkPreviewTarget(_ view: UIView) -> UIDragPreviewTarget? {
   guard determinant.isFinite, determinant != 0 else { return nil }
   return UIDragPreviewTarget(container: container, center: center, transform: transform)
 }
-
-#if APPEARANCE && (NAVIGATION || ALERTS)
-  private final class PageBody: UIView {
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-      let hit = sceneHit(self, point, event)
-      return hit === self ? nil : hit
-    }
-  }
-
-  // UIKit lifts the card in the controller view. Group the page's layers
-  // under one child at depth zero, even when the route itself has no view.
-  @MainActor
-  func pageBody(_: SessionView, _ view: UIView) -> UIView {
-    guard view is SceneContent else { return view }
-    if let body = view.subviews.first(where: { $0 is PageBody }) { return body }
-    let body = PageBody(frame: view.bounds)
-    body.isOpaque = false
-    body.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    body.tag = view.tag
-    view.insertSubview(body, at: 0)
-    return body
-  }
-#endif

@@ -255,6 +255,25 @@ fn migration_preserves_compound_receivers_multiline_arguments_and_utf8_templates
 }
 
 #[test]
+fn check_fixes_both_method_calls_without_losing_the_comment_or_receiver() {
+    let src = r#"component App
+  state a = " a "
+  derive v = (trim // receiver
+    (a))
+  derive w = trim(a)
+  view
+    text `${v} ${w}`
+"#;
+    let app = App::new("method-trivia");
+    let path = app.write("app.contract", src);
+    let (report, _) = contract::check_and_fix_path(&path).unwrap();
+    assert!(report.ok, "{:?}", report.diagnostics);
+    let fixed = std::fs::read_to_string(&path).unwrap();
+    assert!(fixed.contains("// receiver"));
+    assert_eq!(fixed.matches(".trim()").count(), 2, "{fixed}");
+}
+
+#[test]
 fn migration_preserves_call_and_type_trivia_and_accepts_trailing_commas() {
     let before = r#"fn first(xs: list // type-name trivia
   <list // inner-type-name trivia

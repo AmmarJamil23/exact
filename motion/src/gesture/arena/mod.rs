@@ -17,6 +17,144 @@ struct ContactKey {
     generation: u64,
 }
 
+#[derive(Debug, Clone, Default)]
+enum ContactSet {
+    #[default]
+    Empty,
+    One(ContactKey),
+    Two([ContactKey; 2]),
+    Many(Vec<ContactKey>),
+}
+
+impl ContactSet {
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::One(_) => 1,
+            Self::Two(_) => 2,
+            Self::Many(v) => v.len(),
+        }
+    }
+
+    fn as_slice(&self) -> &[ContactKey] {
+        match self {
+            Self::Empty => &[],
+            Self::One(k) => std::slice::from_ref(k),
+            Self::Two(pair) => pair.as_slice(),
+            Self::Many(v) => v.as_slice(),
+        }
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, ContactKey> {
+        self.as_slice().iter()
+    }
+
+    fn contains(&self, key: &ContactKey) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::One(a) => a == key,
+            Self::Two([a, b]) => a == key || b == key,
+            Self::Many(v) => v.binary_search(key).is_ok(),
+        }
+    }
+
+    fn pair(&self) -> Option<[ContactKey; 2]> {
+        match self {
+            Self::Two(pair) => Some(*pair),
+            Self::Many(v) if v.len() >= 2 => Some([v[0], v[1]]),
+            _ => None,
+        }
+    }
+
+    fn clear(&mut self) {
+        *self = Self::Empty;
+    }
+
+    fn insert(&mut self, key: ContactKey) -> bool {
+        match self {
+            Self::Empty => {
+                *self = Self::One(key);
+                true
+            }
+            Self::One(a) => {
+                if *a == key {
+                    false
+                } else {
+                    let pair = if *a < key { [*a, key] } else { [key, *a] };
+                    *self = Self::Two(pair);
+                    true
+                }
+            }
+            Self::Two([a, b]) => {
+                if *a == key || *b == key {
+                    false
+                } else {
+                    let mut v = Vec::with_capacity(4);
+                    if key < *a {
+                        v.extend_from_slice(&[key, *a, *b]);
+                    } else if key < *b {
+                        v.extend_from_slice(&[*a, key, *b]);
+                    } else {
+                        v.extend_from_slice(&[*a, *b, key]);
+                    }
+                    *self = Self::Many(v);
+                    true
+                }
+            }
+            Self::Many(v) => match v.binary_search(&key) {
+                Ok(_) => false,
+                Err(idx) => {
+                    v.insert(idx, key);
+                    true
+                }
+            },
+        }
+    }
+
+    fn remove(&mut self, key: &ContactKey) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::One(a) => {
+                if a == key {
+                    *self = Self::Empty;
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::Two([a, b]) => {
+                if a == key {
+                    *self = Self::One(*b);
+                    true
+                } else if b == key {
+                    *self = Self::One(*a);
+                    true
+                } else {
+                    false
+                }
+            }
+            Self::Many(v) => match v.binary_search(key) {
+                Ok(idx) => {
+                    v.remove(idx);
+                    if v.len() == 2 {
+                        *self = Self::Two([v[0], v[1]]);
+                    } else if v.len() == 1 {
+                        *self = Self::One(v[0]);
+                    } else if v.is_empty() {
+                        *self = Self::Empty;
+                    }
+                    true
+                }
+                Err(_) => false,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct ActiveContact {
     key: ContactKey,
@@ -143,8 +281,8 @@ struct Recognizer {
     scroll: ScrollPolicy,
     state: RecState,
     spec_state: SpecState,
-    bound: BTreeSet<ContactKey>,
-    retired: BTreeSet<ContactKey>,
+    bound: ContactSet,
+    retired: ContactSet,
     last_payload: Option<GesturePayload>,
     /// For `Pinch`/`Rotate`: allows 2-finger re-entry if pointer 2 lifted while pointer 1 stayed live.
     ended_with_survivor: bool,
@@ -287,8 +425,8 @@ impl GestureArena {
                 scroll,
                 state: RecState::Possible,
                 spec_state,
-                bound: BTreeSet::new(),
-                retired: BTreeSet::new(),
+                bound: ContactSet::Empty,
+                retired: ContactSet::Empty,
                 last_payload: None,
                 ended_with_survivor: false,
                 photo_handle: false,
@@ -736,65 +874,57 @@ impl GestureArena {
         }
 
         // 2. Expire Tap down-durations and inter-tap gaps -> Failed (unblocking RequireFailure waiters).
-        let ids: Vec<GestureId> = self.recognizers.keys().copied().collect();
-        let mut newly_failed = Vec::new();
-        for id in &ids {
-            let expired = match self.recognizers.get(id) {
-                Some(rec) if rec.state == RecState::Possible => {
-                    match (&rec.spec, &rec.spec_state) {
-                        (
-                            GestureSpec::Tap {
-                                max_duration_s,
-                                required_taps,
-                                max_tap_gap_s,
-                                ..
-                            },
-                            SpecState::Tap {
-                                down_time_s,
-                                last_up_time_s,
-                                taps_completed,
-                                ..
-                            },
-                        ) => {
-                            down_time_s.is_some_and(|dt| now_s >= dt + max_duration_s)
-                                || (*taps_completed > 0
-                                    && *taps_completed < *required_taps
-                                    && last_up_time_s.is_some_and(|ut| now_s >= ut + max_tap_gap_s))
-                        }
-                        _ => false,
-                    }
-                }
-                _ => false,
-            };
-            if expired {
-                self.fail_recognizer(*id, &mut newly_failed);
+        let mut expired_taps = Vec::new();
+        for (&id, rec) in &self.recognizers {
+            if rec.state != RecState::Possible {
+                continue;
             }
+            if let (
+                GestureSpec::Tap {
+                    max_duration_s,
+                    required_taps,
+                    max_tap_gap_s,
+                    ..
+                },
+                SpecState::Tap {
+                    down_time_s,
+                    last_up_time_s,
+                    taps_completed,
+                    ..
+                },
+            ) = (&rec.spec, &rec.spec_state)
+            {
+                let expired = down_time_s.is_some_and(|dt| now_s >= dt + max_duration_s)
+                    || (*taps_completed > 0
+                        && *taps_completed < *required_taps
+                        && last_up_time_s.is_some_and(|ut| now_s >= ut + max_tap_gap_s));
+                if expired {
+                    expired_taps.push(id);
+                }
+            }
+        }
+        let mut newly_failed = Vec::new();
+        for id in expired_taps {
+            self.fail_recognizer(id, &mut newly_failed);
         }
         self.flush_waiters_for_failed(&newly_failed, now_s, &mut out);
 
         // 3. Activate qualifying LongPress recognizers.
         let mut qualified = Vec::new();
-        for id in &ids {
-            let ready = match self.recognizers.get(id) {
-                Some(rec)
-                    if rec.state == RecState::Possible
-                        && !self.disabled_nodes.contains(&rec.node) =>
+        for (&id, rec) in &self.recognizers {
+            if rec.state == RecState::Possible && !self.disabled_nodes.contains(&rec.node) {
+                if let (
+                    GestureSpec::LongPress { min_duration_s, .. },
+                    SpecState::LongPress {
+                        down_time_s: Some(dt),
+                        ..
+                    },
+                ) = (&rec.spec, &rec.spec_state)
                 {
-                    match (&rec.spec, &rec.spec_state) {
-                        (
-                            GestureSpec::LongPress { min_duration_s, .. },
-                            SpecState::LongPress {
-                                down_time_s: Some(dt),
-                                ..
-                            },
-                        ) => now_s >= dt + min_duration_s && self.sequence_allows(*id),
-                        _ => false,
+                    if now_s >= dt + min_duration_s && self.sequence_allows(id) {
+                        qualified.push(id);
                     }
                 }
-                _ => false,
-            };
-            if ready {
-                qualified.push(*id);
             }
         }
         self.activate_qualified(&qualified, now_s, &mut out);

@@ -78,17 +78,28 @@ private final class BoundedDeliveryFetcher: NSObject, URLSessionDataDelegate, @u
     }
   }
 
+  private static func asciiEquals(_ a: String, _ b: StaticString) -> Bool {
+    guard a.utf8.count == b.utf8CodeUnitCount else { return false }
+    var i = 0
+    for byte in a.utf8 {
+      let lower = (byte >= 65 && byte <= 90) ? (byte + 32) : byte
+      if lower != b.utf8Start[i] { return false }
+      i += 1
+    }
+    return true
+  }
+
   static func validateOriginURL(_ url: URL) throws {
-    guard let scheme = url.scheme?.lowercased(), let host = url.host, !host.isEmpty else {
+    guard let scheme = url.scheme, let host = url.host, !host.isEmpty else {
       throw Self.err("invalid delivery origin URL")
     }
     if url.user != nil || url.password != nil || url.query != nil || url.fragment != nil {
       throw Self.err("delivery URL must not contain credentials, query, or fragment")
     }
-    if scheme == "https" {
+    if asciiEquals(scheme, "https") {
       return
     }
-    if scheme == "http" && (host == "127.0.0.1" || host == "::1") {
+    if asciiEquals(scheme, "http") && (host == "127.0.0.1" || host == "::1") {
       return
     }
     throw Self.err("delivery URL must use HTTPS (or literal loopback HTTP for local testing)")
@@ -201,6 +212,9 @@ private final class BoundedDeliveryFetcher: NSObject, URLSessionDataDelegate, @u
       completionHandler(.cancel)
       return
     }
+    if metadata && response.expectedContentLength > 0 {
+      buffer.reserveCapacity(Int(response.expectedContentLength))
+    }
     completionHandler(.allow)
   }
 
@@ -295,23 +309,16 @@ public final class DeliveryHost: @unchecked Sendable {
     priorOsBootId: UInt64 = 0,
     origin: URL? = nil
   ) throws {
-    let storePath = storeRoot.path
-    let embPath = embeddedDir.path
+    var storePath = storeRoot.path
+    var embPath = embeddedDir.path
     let h: UnsafeMutableRawPointer? = bootstrapJSON.withUnsafeBytes { bs in
-      storePath.utf8CString.withUnsafeBufferPointer { st in
-        embPath.utf8CString.withUnsafeBufferPointer { em in
+      storePath.withUTF8 { st in
+        embPath.withUTF8 { em in
           embeddedAssetsJSON.withUnsafeBytes { ea in
             exact_delivery_open_bootstrap(
-              bs.bindMemory(to: UInt8.self).baseAddress,
-              bs.count,
-              UnsafeRawPointer(st.baseAddress)?.assumingMemoryBound(to: UInt8.self),
-              max(0, st.count - 1),
-              UnsafeRawPointer(em.baseAddress)?.assumingMemoryBound(to: UInt8.self),
-              max(0, em.count - 1),
-              ea.bindMemory(to: UInt8.self).baseAddress,
-              ea.count,
-              priorOsBootId
-            )
+              bs.bindMemory(to: UInt8.self).baseAddress, bs.count, st.baseAddress, st.count,
+              em.baseAddress, em.count, ea.bindMemory(to: UInt8.self).baseAddress, ea.count,
+              priorOsBootId)
           }
         }
       }
@@ -794,33 +801,35 @@ public final class DeliveryHost: @unchecked Sendable {
     else {
       throw Self.err("malformed stage_metadata reply")
     }
-    let base =
-      blobsBaseURL ?? metadataURL.deletingLastPathComponent().appendingPathComponent("blobs")
-    let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(
-      "ExactDelivery-\(UUID().uuidString)", isDirectory: true)
-    try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-    defer {
-      do { try FileManager.default.removeItem(at: scratch) } catch {
-        NSLog("ExactDelivery: download cleanup failed: %@", error.localizedDescription)
+    if !missing.isEmpty {
+      let base =
+        blobsBaseURL ?? metadataURL.deletingLastPathComponent().appendingPathComponent("blobs")
+      let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(
+        "ExactDelivery-\(UUID().uuidString)", isDirectory: true)
+      try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+      defer {
+        do { try FileManager.default.removeItem(at: scratch) } catch {
+          NSLog("ExactDelivery: download cleanup failed: %@", error.localizedDescription)
+        }
       }
-    }
-    for item in missing {
-      guard !cancelGate.isClosed else { throw Self.err("delivery host closed") }
-      guard
-        let digest = item["sha256"] as? String,
-        let declaredBytes = (item["bytes"] as? NSNumber)?.intValue,
-        declaredBytes >= 0
-      else {
-        throw Self.err("malformed missing blob entry")
+      for item in missing {
+        guard !cancelGate.isClosed else { throw Self.err("delivery host closed") }
+        guard
+          let digest = item["sha256"] as? String,
+          let declaredBytes = (item["bytes"] as? NSNumber)?.intValue,
+          declaredBytes >= 0
+        else {
+          throw Self.err("malformed missing blob entry")
+        }
+        let file = scratch.appendingPathComponent(digest)
+        try BoundedDeliveryFetcher.download(
+          url: base.appendingPathComponent(digest), maxBytes: declaredBytes, to: file,
+          cancelGate: cancelGate)
+        guard !cancelGate.isClosed else { throw Self.err("delivery host closed") }
+        try stageBlob(
+          sequence: seq, manifestSha256: manifestSha, digestSha256: digest, fileURL: file)
+        try FileManager.default.removeItem(at: file)
       }
-      let file = scratch.appendingPathComponent(digest)
-      try BoundedDeliveryFetcher.download(
-        url: base.appendingPathComponent(digest), maxBytes: declaredBytes, to: file,
-        cancelGate: cancelGate)
-      guard !cancelGate.isClosed else { throw Self.err("delivery host closed") }
-      try stageBlob(
-        sequence: seq, manifestSha256: manifestSha, digestSha256: digest, fileURL: file)
-      try FileManager.default.removeItem(at: file)
     }
     guard !cancelGate.isClosed else { throw Self.err("delivery host closed") }
     try activate(sequence: seq, manifestSha256: manifestSha)

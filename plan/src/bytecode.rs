@@ -160,28 +160,54 @@ pub fn transitive_instructions<'a>(
     plan: &'a Plan,
     code: &'a [u8],
 ) -> impl Iterator<Item = Result<Instruction, DecodeError>> + 'a {
-    let mut bodies = Vec::new();
-    let mut current = Some(crate::CodeSlice::borrowed(code));
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    while let Some(body) = current
-        .take()
-        .or_else(|| bodies.pop().map(|c| plan.code_at(c)))
-    {
-        for i in instructions(&body) {
-            if let Ok(i) = &i {
-                if i.op == Opcode::LoadDerive {
-                    if let Some(row) = plan.unsettled_body(i.args[0] as u32) {
-                        if seen.insert(i.args[0]) {
-                            bodies.push(row.body);
-                        }
-                    }
-                }
-            }
-            out.push(i);
+    const INLINE_CAP: usize = 8;
+    let mut inline_bodies = [crate::Code::default(); INLINE_CAP];
+    let mut inline_bodies_len = 0usize;
+    let mut heap_bodies = Vec::new();
+    let mut inline_seen = [0u32; INLINE_CAP];
+    let mut inline_seen_len = 0usize;
+    let mut heap_seen = BTreeSet::new();
+    let mut current = instructions_of(crate::CodeSlice::borrowed(code));
+
+    core::iter::from_fn(move || loop {
+        let Some(next) = current.next() else {
+            let body = heap_bodies.pop().or_else(|| {
+                inline_bodies_len = inline_bodies_len.checked_sub(1)?;
+                Some(inline_bodies[inline_bodies_len])
+            })?;
+            current = instructions_of(plan.code_at(body));
+            continue;
+        };
+        let Ok(ins) = &next else { return Some(next) };
+        if ins.op != Opcode::LoadDerive {
+            return Some(next);
         }
-    }
-    out.into_iter()
+        let id = ins.args[0] as u32;
+        let Some(row) = plan.unsettled_body(id) else {
+            return Some(next);
+        };
+        let inserted = if !heap_seen.is_empty() {
+            heap_seen.insert(id)
+        } else if inline_seen[..inline_seen_len].contains(&id) {
+            false
+        } else if inline_seen_len < INLINE_CAP {
+            inline_seen[inline_seen_len] = id;
+            inline_seen_len += 1;
+            true
+        } else {
+            heap_seen.extend(inline_seen);
+            heap_seen.insert(id)
+        };
+        if inserted {
+            if inline_bodies_len < INLINE_CAP {
+                inline_bodies[inline_bodies_len] = row.body;
+                inline_bodies_len += 1;
+            } else {
+                heap_bodies.push(row.body);
+            }
+        }
+        return Some(next);
+    })
 }
 
 /// Assemble the canonical page identity or name the invalid input field (LLP 1262).

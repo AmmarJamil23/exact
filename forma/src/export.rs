@@ -397,7 +397,10 @@ pub fn dtcg(f: &Folding, vocab: &Vocab) -> Result<String, Vec<Diagnostic>> {
                 1,
             ));
         }
-        map.insert(c.name.clone(), json!([crate::budget::tree(tree)?]));
+        map.insert(
+            c.name.clone(),
+            Value::Array(vec![crate::budget::tree(tree)?]),
+        );
     }
     if !errors.is_empty() {
         return Err(errors);
@@ -433,14 +436,16 @@ pub fn dtcg(f: &Folding, vocab: &Vocab) -> Result<String, Vec<Diagnostic>> {
         f.design.name,
         CONVERSIONS.join("; ")
     );
-    let doc = json!({
+    let mut doc = json!({
         "name": f.design.name,
         "version": "2025.10",
         "description": description,
         "sets": { "exact": { "sources": [ { "$extensions": { "exact": header } } ] } },
-        "modifiers": { "mode": { "contexts": map, "default": contexts[0].name } },
+        "modifiers": { "mode": { "contexts": null, "default": contexts[0].name } },
         "resolutionOrder": [ { "$ref": "#/sets/exact" }, { "$ref": "#/modifiers/mode" } ],
     });
+    // Move the context trees into the document. json! serializes its arguments by reference.
+    doc["modifiers"]["mode"]["contexts"] = Value::Object(map);
     Ok(serde_json::to_string_pretty(&doc).expect("JSON") + "\n")
 }
 

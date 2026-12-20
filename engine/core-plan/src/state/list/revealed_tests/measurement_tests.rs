@@ -3,6 +3,55 @@ use crate::lists::index::work::entries;
 use crate::state::work_tests::allocation_work;
 
 #[test]
+fn a_keyed_reveal_counts_prepended_heights_once() {
+    let source = r#"component App:
+  state start = 10
+  state height = 60
+  action prepend(count: number):
+    start = start - count
+  action grow:
+    height = 70
+  view:
+    list id="chat" testId="chat" listStyle="none" virtualized=true estimated-item-height=40 height=160 width=120:
+      for i in range(20).slice(start, 20) key=i:
+        view height=(i == 9 ? height : 40)
+"#;
+    // Two new rows leave the target mounted. Ten require a new window.
+    for (count, top) in [(2., 100.), (10., 420.)] {
+        let mut s = boot(source);
+        let id = s.target("chat").unwrap();
+        settle(&mut s, id, 0.);
+        s.publish_list(id, PLACEMENT_PIXEL, false);
+        s.action(ActionsId(0), &[Value::Number(count)]).unwrap();
+        s.publish_list(id, PLACEMENT_PIXEL, false);
+        let row = s
+            .reveal_row("chat", &Value::Number(10.), "start", None)
+            .unwrap()
+            .unwrap();
+        s.publish_list(id, PLACEMENT_PIXEL, false);
+        assert_eq!(f64::from(s.core().reader_frame(row).unwrap()[1]), top);
+        let maximum = top + 10. * 40. - 160.;
+        let at = s.report_list(id, top, maximum, false, PLACEMENT_PIXEL);
+        settle(&mut s, id, at);
+        s.publish_list(id, PLACEMENT_PIXEL, false);
+        assert_eq!(s.list_request(id), None, "prepended {count} rows");
+        assert_eq!(s.window_position(id), Some((top, maximum)));
+
+        // A later change above the reader still needs an anchor correction.
+        s.action(ActionsId(1), &[]).unwrap();
+        settle(&mut s, id, top);
+        s.publish_list(id, PLACEMENT_PIXEL, false);
+        assert_eq!(s.window_position(id), Some((top + 10., maximum + 10.)));
+        if PLACES {
+            assert_eq!(
+                s.list_request(id).unwrap().payload,
+                crate::PlacementPayload::Delta { run: 1, total: 10. }
+            );
+        }
+    }
+}
+
+#[test]
 fn matching_measurements_leave_mounted_keys_alone() {
     let measure = |len| {
         let source = r#"component App

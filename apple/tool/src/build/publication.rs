@@ -59,10 +59,12 @@ pub(super) fn identifier(
     }
     let mut id = format!("org.exact.skeleton.{app}{engine}.{flavor}");
     if let Some(session) = session {
-        id.push_str(&format!(".{session}"));
+        id.push('.');
+        id.push_str(session);
     }
     if let Some(probe) = probe {
-        id.push_str(&format!(".probe.{probe}"));
+        id.push_str(".probe.");
+        id.push_str(probe);
     }
     id
 }
@@ -426,6 +428,7 @@ pub(super) fn record_product(
     bundle: PathBuf,
     executable: PathBuf,
     identifier: String,
+    device: Option<exact_apple_stamp::plist::Entitlements>,
 ) -> Result<Product> {
     let executable_bytes = fs::metadata(&executable).map_err(|e| e.to_string())?.len();
     let ledger = ledger::of_bundle(&out.join("link.map"), &bundle, &executable)?;
@@ -444,9 +447,22 @@ pub(super) fn record_product(
         executable_bytes,
         ledger,
     };
+    let mut receipt = serde_json::to_value(&product).unwrap();
+    receipt["signed"] = device.is_none().into();
+    if let Some(entitlements) = device {
+        let nested_code =
+            exact_apple_stamp::stamp::nested_code(&product.bundle).map_err(|e| e.message)?;
+        fs::write(out.join("entitlements.plist"), entitlements.plist(false))
+            .map_err(|e| e.to_string())?;
+        receipt["signing_inputs"] = serde_json::to_value(exact_apple_stamp::stamp::SigningInputs {
+            entitlements,
+            nested_code,
+        })
+        .unwrap();
+    }
     fs::write(
         out.join("product.json"),
-        serde_json::to_vec_pretty(&product).unwrap(),
+        serde_json::to_vec_pretty(&receipt).unwrap(),
     )
     .map_err(|e| e.to_string())?;
     Ok(product)
@@ -479,12 +495,45 @@ pub(super) struct MarkerExpectations<'a> {
     pub sites_symbol: &'a str,
 }
 
+fn scan_executable_markers(binary: &[u8]) -> [bool; 5] {
+    const NEEDLES: [&[u8]; 5] = [
+        b"--open-own-url",
+        b"org.exact.launch",
+        b"accessibility automation entry unavailable",
+        b"org.exact.skeleton",
+        b"exact-launch-mark",
+    ];
+    let mut found = [false; 5];
+    let mut remaining = 5u8;
+    for (i, &b) in binary.iter().enumerate() {
+        let check: &[usize] = match b {
+            b'-' => &[0],
+            b'o' => &[1, 3],
+            b'a' => &[2],
+            b'e' => &[4],
+            _ => continue,
+        };
+        let tail = &binary[i..];
+        for &slot in check {
+            if !found[slot] && tail.starts_with(NEEDLES[slot]) {
+                found[slot] = true;
+                remaining -= 1;
+                if remaining == 0 {
+                    return found;
+                }
+            }
+        }
+    }
+    found
+}
+
 pub(super) fn verify_executable_markers(
     index: &crate::selection::SymbolIndex<'_>,
     binary: &[u8],
     expect: MarkerExpectations<'_>,
 ) -> Result<()> {
-    let holds = |text: &str| binary.windows(text.len()).any(|w| w == text.as_bytes());
+    let [has_open_url, has_launch, has_a11y, has_skeleton, has_launch_mark] =
+        scan_executable_markers(binary);
     let sites_linked = if expect.development {
         index.has_c_symbol(expect.sites_symbol)
     } else {
@@ -496,17 +545,9 @@ pub(super) fn verify_executable_markers(
             index.has_c_symbol("exact_host_create"),
             expect.resident,
         ),
-        (
-            "--open-own-url",
-            holds("--open-own-url"),
-            expect.development,
-        ),
+        ("--open-own-url", has_open_url, expect.development),
         ("ownURL", index.has_root("ownURL"), expect.development),
-        (
-            "org.exact.launch",
-            holds("org.exact.launch"),
-            expect.launch_marks,
-        ),
+        ("org.exact.launch", has_launch, expect.launch_marks),
         (
             expect.sites_symbol,
             sites_linked,
@@ -514,7 +555,7 @@ pub(super) fn verify_executable_markers(
         ),
         (
             "accessibility automation entry unavailable",
-            holds("accessibility automation entry unavailable"),
+            has_a11y,
             expect.notes_checks,
         ),
         (
@@ -527,16 +568,8 @@ pub(super) fn verify_executable_markers(
             index.has_root("sceneDidBecomeActive"),
             expect.development,
         ),
-        (
-            "org.exact.skeleton",
-            holds("org.exact.skeleton"),
-            expect.observed,
-        ),
-        (
-            "exact-launch-mark",
-            holds("exact-launch-mark"),
-            expect.own_observed,
-        ),
+        ("org.exact.skeleton", has_skeleton, expect.observed),
+        ("exact-launch-mark", has_launch_mark, expect.own_observed),
         (
             "exact_snapshot_admits_canvas",
             index.has_c_symbol("exact_snapshot_admits_canvas"),
@@ -600,11 +633,11 @@ pub(super) fn finalize_bundle(
     executable: PathBuf,
     identifier: String,
     plist: &str,
-    simulator: bool,
+    device: Option<exact_apple_stamp::plist::Entitlements>,
 ) -> Result<Product> {
     crate::run("xcrun", &["strip".into(), executable.display().to_string()])?;
     fs::write(bundle.join("Info.plist"), plist).map_err(|e| e.to_string())?;
-    if simulator {
+    if device.is_none() {
         native_views::sign_frameworks(&bundle, "-", false)?;
         crate::run(
             "/usr/bin/codesign",
@@ -616,5 +649,5 @@ pub(super) fn finalize_bundle(
             ],
         )?;
     }
-    record_product(out, bundle, executable, identifier)
+    record_product(out, bundle, executable, identifier, device)
 }

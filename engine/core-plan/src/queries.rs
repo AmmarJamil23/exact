@@ -65,10 +65,12 @@ pub fn root_font_command_required(plan: &Plan) -> bool {
 
 /// Select the native dialog action carrier from executable plan rows.
 pub fn dialog_commands_required(plan: &Plan) -> bool {
-    any_command(plan, |name, argc| {
-        matches!(name, "showModal" | "showPopover" | "hidePopover")
-            || (name == "close" && argc != 0)
-    })
+    let candidate =
+        |name: &str| matches!(name, "showModal" | "showPopover" | "hidePopover" | "close");
+    plan.strings.iter().any(candidate)
+        && any_command(plan, |name, argc| {
+            candidate(name) && (name != "close" || argc != 0)
+        })
 }
 
 /// Select the native feedback carrier only for executable `haptic(kind)` calls.

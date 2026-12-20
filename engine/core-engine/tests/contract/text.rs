@@ -954,14 +954,6 @@ fn markdown_measurement_uses_the_displayed_lines() {
         fn measure(&self, r: &exact_scene::text::Measurement<'_>) -> Metrics {
             let text: String = r.runs.iter().map(|run| run.text.as_ref()).collect();
             assert!(!text.contains("**"), "measure the rendered text: {text:?}");
-            #[cfg(exact_mac_markdown)]
-            if text.starts_with("bold and") {
-                assert_eq!(r.runs[0].style.font_weight, 700);
-                assert!(r
-                    .runs
-                    .iter()
-                    .any(|run| run.text.starts_with("code") && run.style.font_family == 6));
-            }
             let lines = match r.paragraph.white_space {
                 WhiteSpace::PreWrap | WhiteSpace::PreLine => text.lines().count(),
                 _ => 1,
@@ -985,7 +977,6 @@ fn markdown_measurement_uses_the_displayed_lines() {
       text items
       text items markup="markdown" white-space="nowrap"
       text "**bold**" markup="markdown"
-      text "**bold** and `code`\n- item one\n- item two" markup="markdown"
 "#,
     )
     .unwrap();
@@ -1002,17 +993,7 @@ fn markdown_measurement_uses_the_displayed_lines() {
             .iter()
             .map(|&id| scene.item(id).unwrap().node.height)
             .collect();
-        assert_eq!(heights, [expected, 66., 66., 66., 22., 22., 22., 88.]);
-        let reply = root.children[7];
-        assert_eq!(
-            scene.row::<Text>(reply).unwrap().1,
-            "bold and code\n\n• item one\n• item two"
-        );
-        #[cfg(exact_mac_markdown)]
-        {
-            let wire = &scene.row::<exact_scene::MarkdownRuns>(reply).unwrap().1;
-            assert!(!wire.is_empty());
-        }
+        assert_eq!(heights, [expected, 66., 66., 66., 22., 22., 22.]);
         if step == 2 {
             break;
         }

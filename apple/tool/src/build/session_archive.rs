@@ -11,7 +11,6 @@ pub(super) struct SessionArchive {
     pub select_control: bool,
     pub switch_control: bool,
     pub grouped_rows: bool,
-    pub markdown_labels: bool,
     pub key_routes: bool,
     pub wall_clock: bool,
     pub development: bool,
@@ -50,7 +49,6 @@ impl SessionArchive {
             select_control: crate::selection::select_control(plan, false, false),
             switch_control: crate::selection::switch_control(plan, false, false),
             grouped_rows: exact_core_plan::presentation::has_grouped_rows(plan),
-            markdown_labels: crate::selection::markdown_labels(plan),
             key_routes: crate::selection::window_keys(plan),
             wall_clock: exact_origin_state::time::reads_wall_clock(plan),
         };
@@ -83,7 +81,6 @@ impl SessionArchive {
             (self.select_control, "-select", "exact_select_control"),
             (self.switch_control, "-switch", "exact_switch_control"),
             (self.grouped_rows, "-grouped", "exact_grouped_rows"),
-            (self.markdown_labels, "-markdown", "exact_mac_markdown"),
             (self.wall_clock, "-wall-clock", "exact_wall_clock"),
         ] {
             if needed {

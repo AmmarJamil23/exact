@@ -1150,7 +1150,12 @@ where
         window: &mut WindowState,
         plan: &exact_plan::Plan,
     ) -> (bool, Vec<(String, Option<String>, bool)>) {
+        #[cfg(feature = "display-list-seek")]
+        let display = window.display_list_seek;
+        #[cfg(not(feature = "display-list-seek"))]
+        let display = false;
         if const { SELECT & exact_core_plan::WINDOWS != 0 && !Self::HOST_REVEALS }
+            && !display
             && !session.hostless_lists()
         {
             for (_, args) in

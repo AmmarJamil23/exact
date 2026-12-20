@@ -258,7 +258,7 @@ final class FoldHost {
       && a.edges.3 == b.edges.3 && a.edges.4 == b.edges.4
   }
 
-  private static func sameSegment(_ a: ExactSegmentRect, _ b: ExactSegmentRect) -> Bool {
+  nonisolated static func sameSegment(_ a: ExactSegmentRect, _ b: ExactSegmentRect) -> Bool {
     a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height
   }
 
@@ -301,7 +301,7 @@ final class FoldHost {
           && gap == $0.keyboardGap && Self.sameRegions(regions, $0.sample.regions)
           && Self.sameFold(fold, $0.sample.fold)
       } == true
-    let update = documentBands(view, matching: lastDocument)
+    let update = documentBands(view, insets: insets, matching: lastDocument)
     guard !unchanged || update != nil else { return nil }
     let document = update ?? lastDocument
     let result: Int32
@@ -799,7 +799,9 @@ final class FoldHost {
 @inline(__always) private func arrangementCapability<T: UIView>(_: T) -> UInt32 { 0 }
 
 @inline(__always)
-private func documentBands<T: UIView>(_ view: T, matching previous: [ExactNativeBand]?)
+private func documentBands<T: UIView>(
+  _ view: T, insets: ExactSafeAreaInsets, matching previous: [ExactNativeBand]?
+)
   -> [ExactNativeBand]?
 { nil }
 

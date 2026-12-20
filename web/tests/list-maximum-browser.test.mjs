@@ -659,15 +659,15 @@ test('numeric styles reject unknown units and keep the last valid width', async 
   expect(unknown.stdout.toString()).toContain('numeric slot followed by px or %');
   await visit(publish('numeric-domain', source, false), async (page, url) => {
     await page.goto(url.href);
-    const widths = () => page.locator('[data-testid="box"], [data-testid="percent"], [data-testid="choice"], [data-testid="meter"]')
+    const widths = () => page.getByTestId(/^(box|percent|calc|remaining|choice|meter)$/)
       .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().width));
-    expect(await widths()).toEqual([25, 50, 50, 50, 100]);
-    for (const label of ['Invalid', 'Overflow', 'Invalid percentage']) {
+    expect(await widths()).toEqual([25, 50, 50, 170, 50, 50, 100]);
+    for (const label of ['Invalid', 'Overflow', 'Invalid percentage', 'Invalid gap']) {
       await page.getByRole('button', { name: label, exact: true }).click();
-      expect(await widths()).toEqual([25, 50, 50, 50, 100]);
+      expect(await widths()).toEqual([25, 50, 50, 170, 50, 50, 100]);
     }
     await page.getByText('Recover').click();
-    expect(await widths()).toEqual([75, 150, 150, 150, 100]);
+    expect(await widths()).toEqual([75, 150, 100, 120, 150, 150, 100]);
     expect(await page.getByTestId('root').evaluate(node => node.getBoundingClientRect().height / innerHeight)).toBeCloseTo(0.75, 3);
   });
 });
@@ -763,18 +763,8 @@ test('backgrounds resolve finite theme names and validate hex colors in keyed ro
 
 const rowsOnly = readFileSync(new URL('./fixtures/list-maximum-reply.contract', import.meta.url), 'utf8');
 
-test('element geometry resolves the pressed row without a resize handler', async () => {
-  const html = publish('geometry-rows', `component App:
-  state width = 0
-  action read:
-    width = frame("pane").width
-  view:
-    column:
-      text width.toString() testId="width"
-      for item, i in range(2) key=i:
-        column id="pane" width=(i == 0 ? 80 : 160):
-          button "Read" press=read
-`, false);
+test('element geometry resolves the pressed row even when its indicator is aria-hidden', async () => {
+  const html = publish('geometry-rows', readFileSync(new URL('./fixtures/geometry-rows.contract', import.meta.url), 'utf8'), false);
   await visit(html, async (page, url) => {
     await page.goto(url.href);
     await page.getByText('Read').last().click();
@@ -791,14 +781,18 @@ test('element geometry tracks border boxes, transformed frames and natural heigh
     await settled(page, 'size', '120x40');
     await page.getByText('Read').click();
     expect(await read(page, 'bounds')).toBe('60/80');
+    expect(await page.locator('#pane:focus').count()).toBe(1);
     await page.getByText('Grow').click();
     await settled(page, 'size', '240x40');
     await page.getByText('Read').click();
     expect(await read(page, 'bounds')).toBe('120/96');
+    expect(await page.locator('#pane:focus').count()).toBe(0);
     expect(await page.locator('#pane').evaluate(n => n.offsetHeight)).toBe(40);
     await page.getByText('Hide').click();
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     expect(await read(page, 'samples')).toBe('2');
+    await page.getByText('Read').click();
+    expect(await read(page, 'bounds')).toBe('0/0');
   });
 });
 
@@ -976,8 +970,12 @@ test('captured pointers stay on the pressed row and finish once', async () => {
     await row.click();
     expect(await read(page, 'counts')).toBe('2/2/1');
     await page.mouse.down();
+    await page.mouse.move(x + 12, y + 20);
+    await page.mouse.move(x + 14, y + 20);
+    expect(await node.evaluate(n => n.hasPointerCapture(1))).toBe(true);
     await node.evaluate(n => n.releasePointerCapture(1));
     await page.mouse.move(x + 18, y + 20);
+    expect(await read(page, 'counts')).toBe('3/3/1');
     await page.mouse.up();
     expect(await read(page, 'counts')).toBe('3/3/1');
     await row.press('Space');

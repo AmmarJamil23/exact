@@ -1,5 +1,5 @@
 # Bench trial for #6819. Keep this and build.py out of the merge.
-name: Build both page layouts for the same long press
+name: Try the menu lift above a painted card
 
 on:
   push:
@@ -36,8 +36,20 @@ jobs:
           mkdir "$RUNNER_TEMP/checks"
           git archive "$PRIOR_CHECKS:.github/window-checks" appkit.py ts-tools.sh phone |
             tar -xf - -C "$RUNNER_TEMP/checks"
-          cp .github/page-lift/build.py "$RUNNER_TEMP/checks/phone/"
+          cp .github/page-lift/{build,delegate}.py "$RUNNER_TEMP/checks/phone/"
           git log -1 --format='%H %T %s'
+      - name: Try a pixel at the target UIKit gets for the lift
+        id: pixel
+        run: python3 "$RUNNER_TEMP/checks/phone/delegate.py"
+      - name: Keep the early pixel check
+        if: ${{ !cancelled() && steps.pixel.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: lift-pixel
+          path: |
+            ${{ runner.temp }}/results/delegate
+            ${{ runner.temp }}/results/delegate-screen.json
+          retention-days: 3
       - name: Record the host and prepare the pinned tools
         run: |
           sw_vers
@@ -66,7 +78,7 @@ jobs:
         if: ${{ !cancelled() && steps.trial.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: page-layout-trial
+          name: menu-container-trial
           path: ${{ runner.temp }}/results/trial
           if-no-files-found: error
           retention-days: 3
@@ -77,7 +89,24 @@ jobs:
         if: ${{ !cancelled() && steps.base.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: page-layout-base
+          name: menu-container-base
           path: ${{ runner.temp }}/results/base
+          if-no-files-found: error
+          retention-days: 3
+      - name: Run the native menu checks and every inserted fault
+        id: mutations
+        run: |
+          git checkout --quiet --detach d7ad892f78e9428c3ef115a37e0536527361173b
+          test -z "$(git status --porcelain)"
+          cargo test --locked -p exact-apple-tool --test native_bar_identifiers \
+            link_menu_tracks_the_opening_and_live_submenu -- --ignored --exact --show-output \
+            2>&1 | tee "$RUNNER_TEMP/results/native.log"
+          grep -q '1 passed; 0 failed' "$RUNNER_TEMP/results/native.log"
+      - name: Keep the test result
+        if: ${{ !cancelled() && steps.mutations.outcome != 'skipped' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: lift-checks
+          path: ${{ runner.temp }}/results/native.log
           if-no-files-found: error
           retention-days: 3

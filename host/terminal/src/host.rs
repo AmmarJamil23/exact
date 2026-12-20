@@ -89,7 +89,7 @@ pub struct Host<
     pub(crate) pending_commands: Vec<(String, Vec<Value>)>,
     /// Active presented painting (activated only after flush).
     pub(crate) presented: Option<Painted>,
-    /// Revision at which each node was first shown on screen (typed-ahead arming).
+    /// Last flushed frame containing each visible node (typed-ahead arming).
     pub(crate) shown_at_frame: HashMap<u32, u64>,
     /// Number of flushed frames.
     pub frames: u64,
@@ -449,7 +449,7 @@ where
                 .take_revision_with_terminal(Some(&self.companion))?
             {
                 let rev_num = rev.header.revision;
-                let prev_focus_val = self.focus.map(|f| self.current_field_text(f));
+                let prev_focus_val = self.focus.map(|f| self.current_field_str(f).to_owned());
                 self.snapshot.apply(&rev)?;
                 self.companion = companion;
                 // Clear local field overrides once the engine commits an authoritative `value`
@@ -461,11 +461,11 @@ where
                         .is_some_and(|m| m.value.is_none())
                 });
                 if let Some(f) = self.focus {
-                    let next_val = self.current_field_text(f);
+                    let next_val = self.current_field_str(f);
                     let len = next_val.graphemes(true).count();
                     // If Contract programmatically replaced the field text (e.g. Tab completion
                     // or clearing draft), move the caret to the end of the new text.
-                    if prev_focus_val.as_deref() != Some(next_val.as_str()) {
+                    if prev_focus_val.as_deref() != Some(next_val) {
                         self.caret = len;
                     } else {
                         self.caret = self.caret.min(len);
@@ -852,11 +852,10 @@ where
     pub fn commit_presented(&mut self, painted: Painted) {
         self.frames += 1;
         let frame_no = self.frames;
-        let shown_set: std::collections::HashSet<u32> = painted.shown.iter().copied().collect();
-        self.shown_at_frame.retain(|id, _| shown_set.contains(id));
         for &id in &painted.shown {
-            self.shown_at_frame.entry(id).or_insert(frame_no);
+            self.shown_at_frame.insert(id, frame_no);
         }
+        self.shown_at_frame.retain(|_, &mut seen| seen == frame_no);
         self.presented = Some(painted);
         if let Some(rev) = self.pending_ack.take() {
             self.engine.acknowledge(Acknowledgement {
@@ -965,26 +964,25 @@ where
     }
 
     pub(crate) fn sync_caret_to_end(&mut self, node: u32) {
-        let text = self.current_field_text(node);
-        self.caret = text.graphemes(true).count();
+        self.caret = self.current_field_str(node).graphemes(true).count();
     }
 
-    pub(crate) fn current_field_text(&self, node: u32) -> String {
+    pub(crate) fn current_field_str(&self, node: u32) -> &str {
         if let Some(s) = self.field_text.get(&node) {
-            return s.clone();
+            return s.as_str();
         }
         if let Some(s) = self
             .companion
             .nodes
             .get(&node)
-            .and_then(|m| m.value.as_ref())
+            .and_then(|m| m.value.as_deref())
         {
-            return s.clone();
+            return s;
         }
         self.snapshot
             .row::<exact_scene::Text>(node)
-            .map(|(_, t)| t.clone())
-            .unwrap_or_default()
+            .map(|(_, t)| t.as_str())
+            .unwrap_or("")
     }
 
     pub(crate) fn is_editable(&self, node: u32) -> bool {

@@ -189,3 +189,50 @@ component App:
         assert_eq!(state.engine.screen().unwrap(), [text]);
     }
 }
+
+#[test]
+fn input_replies_leave_state_writes_in_the_session() {
+    use crate::api::selection::{Query, Selection, Target};
+    use crate::cli::{clock, press, scroll};
+    let source = r#"component App:
+  state count = 0
+  state payload = ""
+  action change:
+    payload = `PAYLOAD${count}`
+    count = count + 1
+  view:
+    column:
+      button "Change" press=change testId="x"
+      text `Count ${count} size ${payload.length}`
+      scroll height=60 width=200 testId="port":
+        column height=200 flex-shrink=0
+"#
+    .replace("PAYLOAD", &"x".repeat(4096));
+    let (app, mut state) = clock_fixture("input-replies", &source);
+    // A selection advances the checkpoint count without adding an engine turn.
+    assert!(matches!(
+        state.select(Query::Select(Target::TestId("x".into()))),
+        Ok(Selection::Mounted(_))
+    ));
+    for count in 1..=2 {
+        let result = cli_command(&app, &mut state, "press", "x", press);
+        assert!(result.findings.is_empty(), "{:?}", result.findings);
+        assert_eq!(result.result["url"], "/");
+        assert_eq!(
+            state.engine.screen().unwrap(),
+            ["Change".to_string(), format!("Count {count} size 4097")]
+        );
+    }
+    let result = cli_command(&app, &mut state, "clock", "+7", clock);
+    assert_eq!(result.result["now_ms"], 7.);
+    let result = cli_command(&app, &mut state, "scroll", "port", scroll);
+    assert_eq!(result.result["position"]["offset"], 140.);
+    let refused = cli_command(&app, &mut state, "scroll", "x", scroll);
+    assert_eq!(refused.findings[0].id, "session.refused");
+    assert_eq!(refused.result["checkpoint"], state.checkpoint());
+    let turn = state.record(&api::Range::Last).unwrap().pop().unwrap();
+    let cause = format!("turn {} ({})", turn.turn, turn.commit);
+    assert!(refused.findings[0].message.contains(&cause));
+    let result = cli_command(&app, &mut state, "clock", "+3", clock);
+    assert_eq!(result.result["now_ms"], 10.);
+}

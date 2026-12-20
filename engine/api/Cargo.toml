@@ -9,6 +9,7 @@ publish = false
 default = []
 
 [dependencies]
+exact-core = { path = "../core" }
 exact-model = { path = "../../model" }
 exact-scene = { path = "../../scene" }
 exact-location = { path = "../../location" }

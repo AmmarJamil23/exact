@@ -1,8 +1,7 @@
 //! CSS `font-variation-settings` (CSS Fonts 4 §7.2). @ref LLP 1019 D9.
 
-use alloc::format;
 use alloc::string::String;
-use alloc::vec::Vec;
+use core::fmt::Write as _;
 
 /// `normal`, or up to [`Self::MAX`] axes by four-letter tag, each set to a
 /// number in the axis's own units. A tag named twice keeps its last value,
@@ -84,16 +83,17 @@ impl FontVariations {
     /// As CSS writes it, what [`Self::parse`] reads back.
     pub fn css(&self) -> String {
         if self.is_empty() {
-            return "normal".into();
+            return String::from("normal");
         }
-        self.axes()
-            .iter()
-            .map(|(tag, value)| {
-                let tag = crate::font_features::css_tag(*tag);
-                format!("{tag} {}", exact_num::Shortest(f64::from(*value)))
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
+        let mut out = String::with_capacity(self.len as usize * 14);
+        for (idx, &(tag, value)) in self.axes().iter().enumerate() {
+            if idx > 0 {
+                out.push_str(", ");
+            }
+            crate::font_features::write_css_tag(tag, &mut out);
+            let _ = write!(out, " {}", exact_num::Shortest(f64::from(value)));
+        }
+        out
     }
 
     /// The value set for `tag`, if any.
@@ -106,6 +106,7 @@ impl FontVariations {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::{format, vec::Vec};
 
     #[test]
     fn parses_css_and_writes_it_back() {

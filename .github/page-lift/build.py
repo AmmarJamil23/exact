@@ -13,12 +13,12 @@ from check import RESULTS, archive, cases, checkout, run, verify, write
 
 PINS = {
     "base": [
-        "57f4cb59a90499a72c2568178e2e8f3a12b0492d",
-        "80aca625a039be5712aff78de3f73856d9565842"
+        "078a3a6ce7203a048374acee1cb5f5e51d639049",
+        "cb92e2061b922b9ff11ab2c5d8fa794b5a4143fd"
     ],
     "trial": [
-        "8c373d1fc84f54e2c6af5bdc430e9a8ebcad47af",
-        "38f7607605cb6f894f699e00937c04401ed09b76"
+        "d7ad892f78e9428c3ef115a37e0536527361173b",
+        "3ea1ecf56039d1979bfb4a032c28228db0263d1f"
     ]
 }
 HELLO = Path("apps/hello")
@@ -27,6 +27,22 @@ TEMP = Path(os.environ["RUNNER_TEMP"])
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def sheet_menu(rows):
+    return (rows
+            .replace('  home "/"', '  home "/":\n    sheet "/sheet" modal detents="large"')
+            .replace('        if e.name == "home":', '''        if e.name == "home":
+          column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar="auto":
+            header:
+              h1 "Mountains"
+            link href="/sheet" padding-top=160:
+              text "Open sheet"
+        if e.name == "sheet":''')
+            .replace("  view:", "  action close:\n    nav = back(nav)\n  view:")
+            .replace('navigationScroll="rows":', 'navigationScroll="rows" z-index=(aimed == 0 ? 1 : 2147483645):')
+            .replace('h1 "Rows"', 'h1 "Rows"\n              button press=close:\n                text "Close sheet"')
+            .replace("button press=mark width", 'button press=mark aria-label="Save place" width'))
 
 
 def inputs():
@@ -40,8 +56,14 @@ def inputs():
                .replace("action aim:\n    aimed = aimed + 1", 'action go:\n    nav = push(nav, "/detail")'))
     if "row-menu" in buttons or buttons.count("press=go") != 3:
         raise ValueError("Didn't remove just the menu")
+    drag = ((rows[:start] + rows[end:])
+            .replace('contextmenu=aim contextPopover="row-menu"',
+                     'draggable=true dataTransfer=DataTransfer(text="Meal") dragstart=aim dragend=mark '
+                     '-exact-lift-shape="inset(-4px round 10px)"'))
+    viewless = rows.replace('position="absolute" inset=0 ', "")
     for name, title, source in [("rows", "Meals", rows), ("flat", "Flat", examples["flat"]),
-                                ("buttons", "Buttons", buttons)]:
+                                ("sheet", "Peaks", sheet_menu(rows)), ("viewless", "Simple", viewless),
+                                ("drag", "Takeaway", drag), ("buttons", "Buttons", buttons)]:
         folder = TEMP / "inputs" / name
         folder.mkdir(exist_ok=True, parents=True)
         config = json.loads((HELLO / "app.json").read_bytes())
@@ -84,8 +106,9 @@ def build(path, out):
     links = bundle.parent / "Links.swift"
     swift = links.read_bytes() if links.exists() else b""
     write(out / "swift.json", {"generated": digest(links) if swift else None,
+                              "menu": b"class LinkMenu:" in swift,
                               "preview": b"func linkPreviewTarget(" in swift,
-                              "body": b"class PageBody:" in swift})
+                              "lift_container": b"class LinkMenuContainer:" in swift})
     with (out / "segments.txt").open("w") as f:
         run("xcrun", "size", "-m", binary.name, cwd=bundle, stdout=f)
 

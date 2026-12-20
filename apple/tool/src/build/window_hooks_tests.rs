@@ -455,6 +455,28 @@ component Pct
 }
 
 #[test]
+fn split_routes_select_fold_geometry_and_link_only_the_selected_window_hosts() {
+    let split_plan = contract::compile(
+        "routes nav\n  inbox \"/\" split Inbox width=240 minWidth=600 empty=Empty\n    item \"/item/:id: uint\" Item\n  notfound NotFound\ncomponent App\n  view\n    main\n      outlet\ncomponent Inbox\n  view\n    text \"Inbox\"\ncomponent Empty\n  view\n    text \"Empty\"\ncomponent Item\n  props\n    id: number\n  view\n    text `${id}`\ncomponent NotFound\n  props\n    url: string\n  view\n    text url\n",
+    )
+    .unwrap();
+    assert!(crate::selection::fold_env(&split_plan));
+    for (navigation, development) in [(false, true), (true, false), (true, true)] {
+        let mut hooks = super::super::SwiftHooks::default();
+        hooks.configure_window_hosts(&split_plan, navigation, false, false, development, false);
+        let mut sources = Vec::new();
+        hooks.attach_window_sources(&mut sources);
+        let linked = |name: &str| sources.iter().any(|path| path.ends_with(name));
+        assert_eq!(linked("SplitHost.swift"), navigation);
+        assert_eq!(linked("WindowSplitChecks.swift"), navigation && development);
+        let mut swift = String::new();
+        hooks.emit(&mut swift);
+        assert_eq!(swift.contains("ensureSplitHost()"), navigation);
+        assert_eq!(swift.matches("func syncSplitColumns(").count(), 1);
+    }
+}
+
+#[test]
 fn notes_acceptance_links_one_pattern_reader_for_fixture_revisions() {
     let root = crate::root();
     let reader = root.join("apple/border/BorderPatterns.swift");
@@ -463,7 +485,11 @@ fn notes_acceptance_links_one_pattern_reader_for_fixture_revisions() {
         if selected {
             sources.push(reader.clone());
         }
-        attach_development_sources(false, false, true, notes, "notes", &root, &mut sources);
+        super::super::SwiftHooks {
+            notes_acceptance: notes,
+            ..Default::default()
+        }
+        .attach_window_sources(&mut sources);
         assert_eq!(sources.iter().filter(|p| **p == reader).count(), expected);
     }
 }
@@ -791,4 +817,225 @@ fn document_region_padding_selects_scroll_clearance_without_owner_regions() {
     assert!(links.contains("exact_session_scroll_clearance("));
     assert!(!links.contains("func usesOwnerRegions("));
     assert!(!links.contains("exact_session_next_view_geometry("));
+}
+
+#[test]
+fn routed_sheet_sizing_selects_only_the_declared_presentations() {
+    let source = r#"
+routes nav:
+  home "/":
+    edit "/edit" modal sizing="form" detents="large"
+    detail "/detail" modal sizing="page"
+    other "/other" modal
+component App:
+  view:
+    main:
+      text "Home"
+"#;
+    let render = |source: &str, navigation| {
+        let plan = contract::compile(source).unwrap();
+        let decoded = exact_plan::Plan::decode(&plan.encode()).unwrap();
+        let mut hooks = super::super::SwiftHooks::default();
+        hooks.configure_window_hosts(&decoded, navigation, false, false, false, false);
+        let mut emitted = String::new();
+        hooks.emit(&mut emitted);
+        emitted
+    };
+    let emitted = render(source, true);
+    assert!(emitted.contains("case 2: return .formSheet"));
+    assert!(emitted.contains("case 3: return .pageSheet"));
+    assert!(emitted.contains("case 2: return [.large()]"));
+    assert!(!render(source, false).contains("func routeSheetStyle("));
+    let automatic = source
+        .replace(r#" sizing="form""#, "")
+        .replace(r#" sizing="page""#, "");
+    assert!(!render(&automatic, true).contains("func routeSheetStyle("));
+    for invalid in [
+        source.replace("form", "large"),
+        source.replace("modal sizing", "fullscreen sizing"),
+        source.replace("modal sizing", "sizing"),
+        source.replace(r#""form""#, "true"),
+    ] {
+        assert_eq!(contract::compile(&invalid).unwrap_err().id, "route-sizing");
+    }
+}
+
+#[test]
+fn routed_sheet_interaction_uses_the_declared_identifier_after_sorting() {
+    let source = r#"
+routes nav:
+  home "/":
+    edit "/edit" modal detents="large 300" undimmed="300" edgeAttached=true
+    other "/other" modal detents="medium,large" edgeAttached=true
+component App:
+  view:
+    main:
+      text "Home"
+"#;
+    let render = |source: &str, navigation| {
+        let plan = contract::compile(source).unwrap();
+        let decoded = exact_plan::Plan::decode(&plan.encode()).unwrap();
+        let mut hooks = super::super::SwiftHooks::default();
+        hooks.configure_window_hosts(&decoded, navigation, false, false, false, false);
+        let mut emitted = String::new();
+        hooks.emit(&mut emitted);
+        emitted
+    };
+    let emitted = render(source, true);
+    assert!(
+        emitted.contains(r#"sheet.largestUndimmedDetentIdentifier = .init("exact.route.2.pt.1")"#)
+    );
+    assert_eq!(
+        emitted
+            .matches("sheet.prefersEdgeAttachedInCompactHeight = true")
+            .count(),
+        2
+    );
+    assert_eq!(
+        emitted
+            .matches("sheet.largestUndimmedDetentIdentifier =")
+            .count(),
+        1
+    );
+    assert!(emitted.contains("case 2: return .large"));
+    assert!(!render(source, false).contains("func routeSheetOptions("));
+    let plain = source
+        .replace(r#" undimmed="300""#, "")
+        .replace(" edgeAttached=true", "");
+    assert!(!render(&plain, true).contains("func routeSheetOptions("));
+    assert!(!emitted.contains("prefersScrollingExpandsWhenScrolledToEdge"));
+    assert!(!emitted.contains("widthFollowsPreferredContentSizeWhenEdgeAttached"));
+
+    let scroll = plain.replace("modal detents", "modal scrollExpands=false detents");
+    let first = render(&scroll, true);
+    assert_eq!(
+        first
+            .matches("sheet.prefersScrollingExpandsWhenScrolledToEdge = false")
+            .count(),
+        2
+    );
+    assert!(!first.contains("func reportSheetInteraction("));
+    assert!(!first.contains("widthFollowsPreferredContentSizeWhenEdgeAttached"));
+    assert!(!render(&scroll, false).contains("func routeSheetOptions("));
+
+    let attached = source.replace(
+        "edgeAttached=true",
+        "edgeAttached=true widthFollowsPreferredContentSize=true scrollExpands=true",
+    );
+    let enabled = render(&attached, true);
+    assert_eq!(
+        enabled
+            .matches("sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = true")
+            .count(),
+        2
+    );
+    assert_eq!(
+        enabled
+            .matches("sheet.prefersScrollingExpandsWhenScrolledToEdge = true")
+            .count(),
+        2
+    );
+    let disabled = render(
+        &attached.replace("ContentSize=true", "ContentSize=false"),
+        true,
+    );
+    assert!(disabled.contains("sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = false"));
+    for invalid in [
+        scroll.replace("scrollExpands=false", r#"scrollExpands="false""#),
+        attached.replace(
+            "widthFollowsPreferredContentSize=true",
+            "widthFollowsPreferredContentSize=1",
+        ),
+        scroll
+            .replace(
+                "modal scrollExpands=false",
+                "fullscreen scrollExpands=false",
+            )
+            .replace(r#" detents="large 300""#, "")
+            .replace(r#" detents="medium,large""#, ""),
+        source.replace("large 300", "large"),
+        source.replace("large 300", "300,300"),
+        source.replace(r#"undimmed="300""#, "undimmed=300"),
+        source.replace("edgeAttached=true", r#"edgeAttached="true""#),
+        source.replace(r#"modal detents="large 300""#, "fullscreen"),
+    ] {
+        assert_eq!(
+            contract::compile(&invalid).unwrap_err().id,
+            "route-sheet-options"
+        );
+    }
+}
+
+#[test]
+fn routed_sheet_selection_tracks_declaration_order_only_for_selected_products() {
+    let source = r#"
+routes nav:
+  home "/":
+    detail "/detail" modal detents="large,300"
+component App:
+  state stop = "300"
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` navigationSelectedDetent=stop:
+          text "Content"
+"#;
+    let render = |source: &str, navigation| {
+        let plan = contract::compile(source).unwrap();
+        let mut hooks = super::super::SwiftHooks::default();
+        hooks.configure_window_hosts(&plan, navigation, false, false, false, false);
+        let mut emitted = String::new();
+        hooks.emit(&mut emitted);
+        emitted
+    };
+    let output = render(source, true);
+    assert!(!output.contains("applyRouteGrabber"));
+    let only_grabber = source.replace(
+        "navigationSelectedDetent=stop",
+        r#"navigationGrabber="visible""#,
+    );
+    let grabber = render(&only_grabber, true);
+    assert!(grabber.contains("applyRouteGrabber(view, root, sheet, initial: true)"));
+    assert!(grabber.contains("if change.grabber"));
+    let both = render(
+        &only_grabber.replace(
+            "navigationGrabber=",
+            "navigationSelectedDetent=stop navigationGrabber=",
+        ),
+        true,
+    );
+    assert!(both.contains("if change.stop, let id = requestedSheetStop("));
+    assert!(!grabber.contains("sheet.selectedDetentIdentifier ="));
+    assert!(!render(&only_grabber, false).contains("applyRouteGrabber"));
+    let dialog = source
+        .replace(" navigationSelectedDetent=stop", "")
+        .replace(
+            r#"text "Content""#,
+            r#"dialog id="menu" navigationGrabber="hidden":
+            text "Menu""#,
+        );
+    assert!(!render(&dialog, true).contains("applyRouteGrabber"));
+    assert!(output.contains("func requestedSheetStop("));
+    assert!(output.contains("old.detent_request != row.detent_request"));
+    assert_eq!(
+        contract::compile(
+            &source.replace("navigationSelectedDetent=stop", "navigationDetentRequest=1")
+        )
+        .unwrap_err()
+        .id,
+        "lower-attr-value"
+    );
+    assert!(output.contains(r#"case 2: ids = [.large, .init("exact.route.2.pt.1")]"#));
+    assert!(output.contains("sheet.animateChanges"));
+    assert!(!render(source, false).contains("func requestedSheetStop("));
+    assert!(
+        !render(&source.replace(" navigationSelectedDetent=stop", ""), true)
+            .contains("func requestedSheetStop(")
+    );
+    assert_eq!(
+        contract::compile(&source.replace("column navigationKey=`${e.id}`", "column"))
+            .unwrap_err()
+            .id,
+        "lower-attr-value"
+    );
 }

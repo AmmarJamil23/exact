@@ -69,7 +69,7 @@ final class AccountOriginStartup: UIViewController, UIWindowSceneDelegate {
   }
 
   private func mount(_ session: UnsafeMutableRawPointer?) {
-    mounted = remount { session.map(self.shown) }
+    mounted = remount { session.flatMap(self.shown) }
     mounted?.open("exact3:///", launching: true)
   }
 
@@ -83,7 +83,16 @@ final class AccountOriginStartup: UIViewController, UIWindowSceneDelegate {
       }, make: make, lend: { lendOriginDelivery(self, to: $0) })
   }
 
-  private func shown(_ session: UnsafeMutableRawPointer) -> SessionView {
+  private func shown(_ session: UnsafeMutableRawPointer) -> SessionView? {
+    #if DEVELOPMENT
+      do {
+        try SessionView.installDevelopmentSites(session)
+      } catch {
+        exact_session_free(session)
+        show(String(describing: error))
+        return nil
+      }
+    #endif
     let area = view.safeAreaLayoutGuide.layoutFrame
     let shown = SessionView(frame: area, identity: 1, openAtCreation: false)
     shown.session = session

@@ -32,42 +32,77 @@ fn text_slice<'a>(
     .ok_or_else(|| "a string is not UTF-8".into())
 }
 
-/// Coalesce strictly ascending node IDs into maximal inclusive `(first, last)` runs.
-pub(crate) fn collect_runs(sorted: &[u32]) -> Vec<(u32, u32)> {
-    let Some(&first) = sorted.first() else {
-        return Vec::new();
-    };
-    let mut runs = Vec::new();
-    let (mut start, mut prev) = (first, first);
-    for &id in &sorted[1..] {
-        if prev.checked_add(1) == Some(id) {
-            prev = id;
-        } else if id != prev {
-            runs.push((start, prev));
-            start = id;
-            prev = id;
+/// Maximal inclusive `(first, last)` node ID runs with zero heap allocation for 0 or 1 run.
+pub(crate) enum Runs {
+    Empty,
+    Single([(u32, u32); 1]),
+    Many(Vec<(u32, u32)>),
+}
+
+impl Runs {
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[(u32, u32)] {
+        match self {
+            Self::Empty => &[],
+            Self::Single(one) => one,
+            Self::Many(many) => many,
         }
     }
-    runs.push((start, prev));
-    runs
+
+    fn from_sorted(ids: impl IntoIterator<Item = u32>) -> Self {
+        let mut ids = ids.into_iter();
+        let Some(first) = ids.next() else {
+            return Self::Empty;
+        };
+        let mut runs = Self::Empty;
+        let (mut start, mut prev) = (first, first);
+        for id in ids {
+            if id > prev.saturating_add(1) {
+                runs.push((start, prev));
+                start = id;
+            }
+            prev = id;
+        }
+        runs.push((start, prev));
+        runs
+    }
+
+    pub(crate) fn from_removals(removals: &[Removal]) -> Self {
+        let ids = removals.iter().map(|r| r.key as u32);
+        if ids.clone().is_sorted() {
+            return Self::from_sorted(ids);
+        }
+        let mut sorted: Vec<_> = ids.collect();
+        sorted.sort_unstable();
+        Self::from_sorted(sorted)
+    }
+
+    fn push(&mut self, run: (u32, u32)) {
+        match self {
+            Self::Empty => *self = Self::Single([run]),
+            Self::Single([first]) => *self = Self::Many(alloc::vec![*first, run]),
+            Self::Many(many) => many.push(run),
+        }
+    }
 }
 
 /// Sorted node IDs removed by a change, with O(1) lookup for single runs and compact ranges.
 pub(crate) struct GoneSet {
     sorted: Vec<u32>,
-    runs: Vec<(u32, u32)>,
+    runs: Runs,
     bits: Vec<u64>,
 }
 
 impl GoneSet {
     pub(crate) fn from_sorted(sorted: Vec<u32>) -> Self {
         if sorted.is_empty() {
-            return Self { sorted, runs: Vec::new(), bits: Vec::new() };
+            return Self { sorted, runs: Runs::Empty, bits: Vec::new() };
         }
-        let runs = collect_runs(&sorted);
-        let bits = if runs.len() > 1 {
-            let min = runs[0].0;
-            let max = runs[runs.len() - 1].1;
+        let runs = Runs::from_sorted(sorted.iter().copied());
+        let slice = runs.as_slice();
+        let bits = if slice.len() > 1 {
+            let min = slice[0].0;
+            let max = slice[slice.len() - 1].1;
             let span = max - min;
             // Keep the bitset no larger than the id vector for sparse removals.
             if span <= 65_536 && (span as usize) < sorted.len().saturating_mul(32) {
@@ -99,7 +134,7 @@ impl GoneSet {
     #[cfg(any(test, exact_chunked_rows))]
     #[inline]
     pub(crate) fn runs(&self) -> &[(u32, u32)] {
-        &self.runs
+        self.runs.as_slice()
     }
 
     #[inline]
@@ -109,15 +144,16 @@ impl GoneSet {
 
     #[inline]
     pub(crate) fn contains(&self, node: u32) -> bool {
-        if self.runs.is_empty() {
+        let runs = self.runs.as_slice();
+        if runs.is_empty() {
             return false;
         }
-        let first = self.runs[0].0;
-        let last = self.runs[self.runs.len() - 1].1;
+        let first = runs[0].0;
+        let last = runs[runs.len() - 1].1;
         if node < first || node > last {
             return false;
         }
-        if self.runs.len() == 1 {
+        if runs.len() == 1 {
             return true;
         }
         if !self.bits.is_empty() {
@@ -519,6 +555,100 @@ fn refusal(table: Table, key: u64, removal: bool) -> String {
 }
 
 impl Sides {
+    /// A node removal retires all its side rows. A side removal touches just its table.
+    pub fn remove(&mut self, removal: Removal) {
+        struct Remove<'a>(&'a mut Sides, Removal);
+        impl Visit for Remove<'_> {
+            fn side<R: Side>(&mut self) {
+                if self.1.table == R::TABLE as u32
+                    || (self.1.table == Table::Node as u32 && R::BY_NODE)
+                {
+                    R::of_mut(self.0).remove(&self.1.key);
+                }
+            }
+        }
+        each_side(&mut Remove(self, removal));
+    }
+
+    /// Install staged rows, taking over buffers for previously empty tables.
+    pub fn merge(&mut self, src: Sides) {
+        struct Merge<'a>(&'a mut Sides, Sides);
+        impl Visit for Merge<'_> {
+            fn side<R: Side>(&mut self) {
+                let rows = R::of_mut(&mut self.1);
+                if rows.is_empty() {
+                    return;
+                }
+                let held = R::of_mut(self.0);
+                if held.is_empty() {
+                    *held = core::mem::take(rows);
+                } else {
+                    held.extend(core::mem::take(rows));
+                }
+            }
+        }
+        each_side(&mut Merge(self, src));
+    }
+
+    /// Diff a single rebuilt node's side rows (`now`) against the held tables, recording upserts in `rows`
+    /// and removals in `removals`. Drain the scratch rows used by an in-place edit. Structural
+    /// changes keep their rebuilt rows to install after validation. Count the tables compared.
+    pub fn diff_node(
+        &self,
+        key: u64,
+        keep_order: bool,
+        now: &mut Sides,
+        drain: bool,
+        rows: &mut Sides,
+        removals: &mut Vec<Removal>,
+    ) -> u64 {
+        struct Changed<'a> {
+            key: u64,
+            keep_order: bool,
+            held: &'a Sides,
+            now: &'a mut Sides,
+            drain: bool,
+            rows: &'a mut Sides,
+            removals: &'a mut Vec<Removal>,
+            compared: u64,
+        }
+        impl Visit for Changed<'_> {
+            fn side<R: Side>(&mut self) {
+                if !R::BY_NODE {
+                    return;
+                }
+                let (held_map, now_map) = (R::of(self.held), R::of_mut(self.now));
+                if held_map.is_empty() && now_map.is_empty() {
+                    return;
+                }
+                if self.keep_order && R::TABLE == Table::PaintOrder {
+                    if self.drain {
+                        now_map.remove(&self.key);
+                    }
+                    return;
+                }
+                self.compared += 1;
+                let held = held_map.get(&self.key);
+                let now = if self.drain {
+                    now_map.remove(&self.key).map(alloc::borrow::Cow::Owned)
+                } else {
+                    now_map.get(&self.key).map(alloc::borrow::Cow::Borrowed)
+                };
+                match (held, now) {
+                    (_, Some(row)) if held != Some(row.as_ref()) => {
+                        R::of_mut(self.rows).insert(self.key, row.into_owned());
+                    }
+                    (Some(_), None) => self.removals.push(Removal::new(self.key, R::TABLE as u32)),
+                    _ => {}
+                }
+            }
+        }
+        let mut diff =
+            Changed { key, keep_order, held: self, now, drain, rows, removals, compared: 0 };
+        each_side(&mut diff);
+        diff.compared
+    }
+
     /// Remove the rows of departing nodes before installing their replacements.
     /// Returns the number of candidate keys examined across node tables.
     pub fn remove_nodes(&mut self, gone: &Ids) -> usize {

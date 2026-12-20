@@ -187,7 +187,7 @@ impl Parser<'_> {
                     "`/-` disables a whole declaration, member, view node, or list item — not a binary operand",
                 );
             }
-            if let TokenKind::Punct(strict @ ("===" | "!==")) = self.peek_kind().clone() {
+            if let TokenKind::Punct(strict @ ("===" | "!==")) = *self.peek_kind() {
                 if strict == "===" && self.stop_before_strict_eq {
                     break;
                 }
@@ -269,7 +269,7 @@ impl Parser<'_> {
         let span = self.next().span;
         // Fold `-8px` / `-300ms` directly into a signed physical unit string (`LLP 1223.000` D1).
         if op == UnOp::Neg {
-            if let TokenKind::Unit(n, unit) = self.peek_kind().clone() {
+            if let TokenKind::Unit(n, unit) = *self.peek_kind() {
                 let u_span = self.next().span;
                 let full_span = Span {
                     end_col: if u_span.line == span.line {
@@ -351,38 +351,41 @@ impl Parser<'_> {
             // `xs.map(f)`: the web's method call, directly after the name.
             let next = self.peek().span;
             // `Enum.Variant(args…)` or `Enum.Variant` (LLP 1196 D2b).
-            if let Expr::Ident(ref enum_name, _) = e {
-                if enum_name.starts_with(|c: char| c.is_ascii_uppercase())
-                    && field.starts_with(|c: char| c.is_ascii_uppercase())
+            if matches!(
+                &e,
+                Expr::Ident(enum_name, _)
+                    if enum_name.starts_with(|c: char| c.is_ascii_uppercase())
+                        && field.starts_with(|c: char| c.is_ascii_uppercase())
+            ) {
+                let Expr::Ident(enum_name, _) = e else {
+                    unreachable!()
+                };
+                if self.at_punct("(")
+                    && next.line == span.line
+                    && next.col == span.col + field.chars().count() as u32
                 {
-                    let enum_name = enum_name.clone();
-                    if self.at_punct("(")
-                        && next.line == span.line
-                        && next.col == span.col + field.chars().count() as u32
-                    {
-                        let below = self.last;
-                        self.next();
-                        let args = self.call_args()?;
-                        self.built(below.max(self.last), span)?;
-                        e = Expr::EnumVariant {
-                            enum_name,
-                            variant: field,
-                            args,
-                            span,
-                        };
-                        self.record_expression(start, &mut e);
-                        continue;
-                    }
-                    self.built(self.last, span)?;
+                    let below = self.last;
+                    self.next();
+                    let args = self.call_args()?;
+                    self.built(below.max(self.last), span)?;
                     e = Expr::EnumVariant {
                         enum_name,
                         variant: field,
-                        args: Vec::new(),
+                        args,
                         span,
                     };
                     self.record_expression(start, &mut e);
                     continue;
                 }
+                self.built(self.last, span)?;
+                e = Expr::EnumVariant {
+                    enum_name,
+                    variant: field,
+                    args: Vec::new(),
+                    span,
+                };
+                self.record_expression(start, &mut e);
+                continue;
             }
             if self.at_punct("(")
                 && next.line == span.line
@@ -413,8 +416,10 @@ impl Parser<'_> {
                 if crate::idioms::is_method(&field) {
                     let below = self.last;
                     self.next();
-                    let mut args = vec![e];
-                    args.extend(self.call_args()?);
+                    let rest = self.call_args()?;
+                    let mut args = Vec::with_capacity(1 + rest.len());
+                    args.push(e);
+                    args.extend(rest);
                     self.built(below.max(self.last), span)?;
                     self.methods.push((field.clone(), span, self.in_block));
                     e = Expr::Call(field, args, span);
@@ -820,9 +825,23 @@ impl Parser<'_> {
         let (mut parts, mut deepest) = (Vec::new(), 0);
         let mut text = String::new();
         let mut pos = 0;
+        let bytes = raw.as_bytes();
         // Text decodes the escapes a `"…"` string does; `\${` is literal text.
-        while let Some(c) = raw[pos..].chars().next() {
-            if c == '\\' {
+        while pos < bytes.len() {
+            let start_chunk = pos;
+            while pos < bytes.len()
+                && bytes[pos] != b'\\'
+                && !(bytes[pos] == b'$' && bytes.get(pos + 1) == Some(&b'{'))
+            {
+                pos += 1;
+            }
+            if pos > start_chunk {
+                text.push_str(&raw[start_chunk..pos]);
+            }
+            if pos >= bytes.len() {
+                break;
+            }
+            if bytes[pos] == b'\\' {
                 let (decoded, len) = escape(&raw[pos + 1..]).map_err(|message| SyntaxError {
                     id: "syntax-bad-escape",
                     message,
@@ -833,11 +852,6 @@ impl Parser<'_> {
                 })?;
                 text.push(decoded);
                 pos += 1 + len;
-                continue;
-            }
-            if !raw[pos..].starts_with("${") {
-                text.push(c);
-                pos += c.len_utf8();
                 continue;
             }
             let after = &raw[pos + 2..];

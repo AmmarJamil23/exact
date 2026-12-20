@@ -51,7 +51,7 @@ pub(crate) struct Work {
     pub(crate) seed_replay_scans: bool,
     #[cfg(test)]
     pub(crate) seed_apple_trace_scans: bool,
-    listings: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
+    listings: std::cell::RefCell<std::collections::BTreeMap<String, std::rc::Rc<str>>>,
     #[cfg(any(test, debug_assertions))]
     counts: std::cell::RefCell<Counts>,
 }
@@ -67,13 +67,14 @@ impl Work {
         root: &std::path::Path,
         tree: &str,
         deadline: Option<std::time::Instant>,
-    ) -> Result<String, String> {
+    ) -> Result<std::rc::Rc<str>, String> {
         if let Some(listing) = self.listings.borrow().get(tree) {
-            return Ok(listing.clone());
+            return Ok(std::rc::Rc::clone(listing));
         }
         self.add(|c| c.object_id_lookups += 1);
-        let listing = self.capture(root, &["git", "ls-tree", "-r", "-z", tree], &[], deadline)?;
-        self.listings.borrow_mut().insert(tree.into(), listing.clone());
+        let listing: std::rc::Rc<str> =
+            self.capture(root, &["git", "ls-tree", "-r", "-z", tree], &[], deadline)?.into();
+        self.listings.borrow_mut().insert(tree.into(), std::rc::Rc::clone(&listing));
         Ok(listing)
     }
     pub(crate) fn capture(

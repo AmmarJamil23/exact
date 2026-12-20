@@ -1,5 +1,27 @@
 use super::*;
 
+#[test]
+fn panel_sites_resolve_whole_keys_in_the_patched_order_without_allocating() {
+    let mut rows = Rows {
+        path: "/1".into(),
+        ..Rows::default()
+    };
+    let key = "é:/";
+    rows.at.insert(key.into(), 0);
+    let site = format!("{}/2", rows.address(key));
+    let mut patch = Patch::default();
+    let calls = crate::state::work_tests::allocations(|| {
+        assert_eq!(rows.panel_owner(&patch, &site), Some(key));
+    });
+    assert_eq!(calls, 0);
+    for invalid in ["/1:04:é://2", "/1:+4:é://2", "/1:1:é://2", "/1:4:é:/"] {
+        assert_eq!(rows.panel_owner(&patch, invalid), None, "{invalid}");
+    }
+    patch.order = Some(vec!["new".into()]);
+    assert_eq!(rows.panel_owner(&patch, &site), None);
+    assert_eq!(rows.panel_owner(&patch, "/1:3:new/2"), Some("new"));
+}
+
 impl Rows {
     /// The nested regions the occurrences keep, with a placed parent, at every depth.
     pub fn nested_placed(&self) -> usize {

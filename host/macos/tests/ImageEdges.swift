@@ -461,6 +461,7 @@ extension MacImageLoader {
       configure(2)
       precondition(view.currentImage?.width == 384, "Keep a sufficient bitmap on shrink")
       configure(4)
+      precondition(layer.contentsScale == 1 && layer.contentsGravity == .center)
       precondition(view.currentImage?.width == 512, "Center the full original")
       precondition(reports == [1, 2], "A resolution change repeated the measurement")
       view.configure(
@@ -531,18 +532,67 @@ extension MacImageLoader {
     loader.expectNoNetwork()
   }
 
+  static func checkDecodedTrim() {
+    let pixels = CGSize(width: 512, height: 512)
+    let bitmap = macBitmapContext(512, 512)!.makeImage()!
+    let image = MacLoadedImage(cgImage: bitmap, natural: pixels)
+    precondition(image.bytes == 1 << 20)
+    let loader = MacImageLoader(decodedLimit: 8 << 20)
+    let keys = (0..<8).map { CacheKey("asset-\($0)", pixels, 0, bundled: true) }
+    for key in keys { loader.remember(image, key) }
+    precondition(loader.cachedImage(keys[0]) === image)
+    loader.trimForIdle()
+    precondition(loader.decodedBytes == 4 << 20, "idle budget")
+    precondition(Set(loader.decoded.keys) == Set([keys[0]] + keys.suffix(3)), "idle LRU")
+    loader.trimForPressure(.warning)
+    precondition(loader.decodedBytes == 2 << 20 && loader.oldest?.key == keys[7])
+    loader.trimForPressure(.critical)
+    precondition(loader.decoded.isEmpty && loader.oldest == nil && loader.newest == nil)
+    loader.remember(image, keys[1])
+    precondition(loader.decodedBytes == image.bytes && loader.cachedImage(keys[1]) === image)
+    loader.expectNoNetwork()
+  }
+
   @MainActor func checkFreshDiskHit() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
     let source = dir.appendingPathComponent("original.png")
     let png = try Data(contentsOf: URL(fileURLWithPath: "tests/mail/assets/sender.png"))
+    func metadata(_ control: String, vary: String = "Accept") -> DiskMeta? {
+      let response = HTTPURLResponse(
+        url: source, statusCode: 200, httpVersion: nil,
+        headerFields: ["Cache-Control": control, "Vary": vary, "Age": "3"])
+      return Self.parseDiskMeta(url: source.absoluteString, response: response, nowWallMs: 0)
+    }
+    let fresh = metadata("Max-Age = \"5\", Must-Revalidate")!
+    precondition(fresh.maxAgeMs == 2000 && fresh.mustRevalidate)
+    for vary in ["*", "Accept, Authorization", "COOKIE"] {
+      precondition(metadata("immutable", vary: vary) == nil)
+    }
+    for control in ["immutable, NO-STORE", "max-age=4, no-cache=\"Field\"", "max-age=3"] {
+      precondition(metadata(control) == nil)
+    }
+    let record = Self.encodeExic(meta: fresh, body: png)
+    for now: Int64 in [-1, 0, 1999, 2000] {
+      let hit = Self.decodeFreshExic(record, expectedURL: source.absoluteString, nowWallMs: now)
+      precondition(hit == ((0..<2000).contains(now) ? png : nil))
+    }
     try diskQueue.sync {
       cacheDir = dir
       let meta = DiskMeta(
         url: source.absoluteString, storedAtWallMs: 0, maxAgeMs: 0,
         noCache: false, mustRevalidate: false, immutable: true)
-      try Self.encodeExic(meta: meta, body: png).write(to: diskFile(for: source))
+      var entry = Self.encodeExic(meta: meta, body: png)
+      let file = diskFile(for: source)
+      let digest = SHA256.hash(data: Data(source.absoluteString.utf8))
+      precondition(
+        file.lastPathComponent == digest.map { String(format: "%02x", $0) }.joined() + ".exic")
+      try entry.write(to: file)
+      entry[entry.count - png.count - 3] = 0xff
+      precondition(
+        Self.decodeFreshExic(entry, expectedURL: source.absoluteString, nowWallMs: 1) == nil,
+        "Invalid UTF-8 in cache flags must invalidate the entry")
     }
     var received = false
     let natural = CGSize(width: 40, height: 20)
@@ -616,6 +666,7 @@ MainActor.assumeIsolated {
   try! MacImageLoader.checkRasterFit()
   try! MacImageLoader.checkDataImage()
   try! MacImageLoader.checkDecodedEviction()
+  MacImageLoader.checkDecodedTrim()
   MacImageLoader.checkCancelledStart()
   try! MacImageLoader().checkFreshDiskHit()
   try! MacImageLoader.checkAppFiles()

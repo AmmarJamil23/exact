@@ -124,6 +124,49 @@ mod native {
     }
 
     #[test]
+    fn seeded_ellipsis_is_distinct_from_clipping_in_the_same_cache() {
+        let source = r##"component App:
+  view:
+    column width=240 height=120 background-color="#ffffff":
+      text "WWWWWWWWWWWWWWWWWWWWWWWW" width=150 height=40 font-size=21 white-space="nowrap" overflow="hidden"
+      text "WWWWWWWWWWWWWWWWWWWWWWWW" width=150 height=40 font-size=21 white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+      text "WWWWWWWWWWWWWWWWWWWWWWWW" width=150 height=40 font-size=21 white-space="nowrap" overflow="hidden"
+"##;
+        for scale in [1, 2] {
+            let frame = render_at(source, (240 * scale, 120 * scale), 96 * scale);
+            let strip = (frame.width * 40 * scale) as usize;
+            let (clip, rest) = frame.pixels.split_at(strip);
+            let (short, again) = rest.split_at(strip);
+            assert!(clip == again);
+            let different = clip
+                .iter()
+                .zip(short)
+                .enumerate()
+                .filter_map(|(i, (a, b))| (a != b).then_some(i as u32 % frame.width))
+                .collect::<Vec<_>>();
+            assert!(!different.is_empty(), "missing ellipsis at scale {scale}");
+            let extent = |pixels: &[u32]| {
+                pixels
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| **p != 0xffffffff)
+                    .map(|(i, _)| i as u32 % frame.width)
+                    .max()
+            };
+            assert!(
+                different
+                    .iter()
+                    .all(|x| (80 * scale..150 * scale).contains(x)),
+                "scale {scale}, differing {:?} to {:?}, last ink {:?} vs {:?}",
+                different.iter().min(),
+                different.iter().max(),
+                extent(clip),
+                extent(short)
+            );
+        }
+    }
+
+    #[test]
     fn measured_and_painted_lines_share_the_authored_height() {
         let source = r##"component App:
   view:
@@ -378,4 +421,41 @@ mod native {
         }
         assert_eq!(frame.pixel(270, 72), Some(0xffffffff));
     }
+}
+
+#[test]
+fn seeded_hidden_text_clips_its_own_ink() {
+    use display::{
+        frame::Frame,
+        paint::{Label, Native, Quad, View},
+    };
+    struct Capture(Vec<(i32, i32)>);
+    impl Native for Capture {
+        fn label(
+            &mut self,
+            _: &View<'_>,
+            _: &mut Frame,
+            label: Label<'_>,
+            _: &mut Option<&mut Vec<Quad>>,
+        ) -> bool {
+            self.0.push((label.rect.w, label.clip.rect.w));
+            true
+        }
+    }
+    let source = r#"component App:
+  view:
+    column width=240 height=120:
+      text "WWWWWWWWWWWWWWWWWWWWWWWW" width=150 height=40 font-size=21 white-space="nowrap" overflow="hidden" testId="clipped"
+      text "WWWWWWWWWWWWWWWWWWWWWWWW" width=150 height=40 font-size=21 white-space="nowrap" testId="visible"
+"#;
+    let mut display =
+        exact_windows::Display::open(&compile(source), (240, 120), 96, || {}).unwrap();
+    display
+        .dispatch(exact_windows::Input::Expose, |f, _| Ok(f))
+        .unwrap();
+    let mut capture = Capture(Vec::new());
+    display
+        .host
+        .stage_native(Vec::new(), &mut capture, |_| Default::default());
+    assert_eq!(capture.0, [(150, 150), (150, 240)]);
 }

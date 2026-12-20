@@ -1,6 +1,12 @@
 //! Presentation and retired frame storage for one session (LLP 1231).
 use super::*;
 
+pub(super) enum Aim {
+    Element(Aimed, String),
+    #[cfg(feature = "list-seek")]
+    Row(Vec<Value>),
+}
+
 impl<
         C: Calls,
         H: Http,
@@ -12,6 +18,124 @@ impl<
 where
     CoreEngine<DATA, EDITS, ROUTES, SELECT>: DataPath,
 {
+    fn palette(&self) -> crate::paint::Palette {
+        crate::paint::Palette {
+            dark: self.dark,
+            ..Default::default()
+        }
+    }
+
+    /// Recheck covering panels before the next paint. Their opacity
+    /// can change even when layout and the engine revision stay put.
+    pub fn set_dark(&mut self, dark: bool) {
+        if self.dark != dark {
+            self.dark = dark;
+            self.refresh_navigation();
+            self.stale = true;
+        }
+    }
+
+    /// Field background and text in RGBA order for a native dark editor.
+    pub fn dark_field_colors(&self, node: u32) -> Option<(u32, u32)> {
+        use exact_scene::ColourRole::{Field, FieldText};
+        let colors = self
+            .palette()
+            .at(&self.snapshot, &self.companion, Some(node));
+        if !colors.dark {
+            return None;
+        }
+        Some((colors.role(Field)?, colors.role(FieldText)?))
+    }
+
+    pub(super) fn refresh_navigation(&mut self) {
+        let navigation = crate::navigation::Navigation::read(
+            &self.snapshot,
+            &self.companion,
+            self.engine.selected_tab_orders(),
+            self.palette(),
+        );
+        if (navigation.visit, &navigation.panels)
+            != (self.navigation.visit, &self.navigation.panels)
+        {
+            self.menus.dismiss(0);
+            self.editor = None;
+        } else {
+            self.menus.refresh(&self.snapshot, &self.companion, |n| {
+                navigation.covered(&self.snapshot, n)
+            });
+        }
+        self.navigation = navigation;
+        self.navigation.back = self.engine.back_top_visit().is_some();
+        if self.editor.as_ref().is_some_and(|e| {
+            let field = e.field;
+            self.inert(field.node)
+                || self
+                    .snapshot
+                    .item(field.node)
+                    .is_none_or(|i| i.node.generation != field.generation)
+        }) {
+            self.editor = None;
+        }
+    }
+
+    pub(super) fn apply_aims(&mut self) {
+        for aim in std::mem::take(&mut self.aimed) {
+            let (name, target) = match aim {
+                Aim::Element(name, target) => (name, target),
+                #[cfg(feature = "list-seek")]
+                Aim::Row(args) => {
+                    self.seek_row(&args);
+                    continue;
+                }
+            };
+            let node = match name {
+                #[cfg(feature = "commands")]
+                Aimed::Edit(_) => editor_node(&self.companion, &target),
+                _ => self.find(&target),
+            };
+            let Some(node) = node else { continue };
+            if let Some(requests) = &mut self.native_aim {
+                requests.push((node, name));
+                self.stale = true;
+                continue;
+            }
+            match name {
+                Aimed::Focus => {
+                    self.focus = Some(node);
+                    self.stale = true;
+                }
+                Aimed::Reveal => self.reveal(node),
+                #[cfg(feature = "commands")]
+                Aimed::Edit(_) => (),
+            }
+        }
+    }
+
+    #[cfg(feature = "list-seek")]
+    fn seek_row(&mut self, args: &[Value]) {
+        let [list, key, block, _, _, outer, offset] = args else {
+            return;
+        };
+        let Some(list) = list.as_str() else { return };
+        let outer = (!matches!(outer, Value::Option(None))).then_some(outer);
+        let Some((node, top, height)) = self.engine.display_row(list, key, outer) else {
+            return;
+        };
+        let Some((clip, most)) = self.port(node) else {
+            return;
+        };
+        let end = top + height - f64::from(clip.height);
+        let wanted = match block.as_str() {
+            Some("end") => end,
+            Some("center") => (top + end) / 2.,
+            Some("nearest") => f64::from(self.offset(node)).clamp(top.min(end), top.max(end)),
+            _ => top + offset.as_number().unwrap_or(0.),
+        };
+        if wanted.is_finite() {
+            self.scroll_to(node, wanted as f32, most);
+        }
+    }
+
     /// Register this session with the app before opening its URL.
     pub fn boot_window(
         app: &Arc<ExactApp>,
@@ -45,6 +169,8 @@ where
         let mut host = Self::start_measured(
             app.plan(),
             (id, url, |engine| {
+                #[cfg(feature = "list-seek")]
+                engine.deliver_list_seeks();
                 engine.attach_app(app.clone(), id == 1, wake)
             }),
             backends.0,
@@ -57,11 +183,41 @@ where
         Ok(host)
     }
 
+    #[cfg(feature = "desktop-audio")]
+    pub fn audio_event(
+        &mut self,
+        track: &crate::AudioTrack,
+        event: crate::AudioEvent,
+    ) -> Result<(), String> {
+        self.engine.audio_event(track, event)?;
+        self.settle()
+    }
+
     /// Receive committed writes from the first turn of a press.
     /// The embedding must still verify its grant and foreground window.
     #[cfg(feature = "copy-output")]
     pub fn on_copy(&mut self, write: impl Fn(&str) + 'static) {
         self.copy = Some(Box::new(write));
+    }
+
+    /// Receive the first text save of a committed press. The embedding
+    /// checks the grant, foreground window and chosen destination.
+    #[cfg(feature = "text-export")]
+    pub fn on_text_export(&mut self, export: impl Fn(&str, &str) + 'static) {
+        self.export = Some(Box::new(export));
+    }
+
+    #[cfg(feature = "text-export")]
+    pub(super) fn export_text(&self, commands: &[(String, Vec<Value>)]) {
+        let Some(export) = &self.export else { return };
+        let Some((_, args)) = commands.iter().find(|(name, _)| name == "saveFile") else {
+            return;
+        };
+        if let [id, Value::Option(None), name, text] = args.as_slice() {
+            if let (Some(_), Some(name), Some(text)) = (id.as_str(), name.as_str(), text.as_str()) {
+                export(name, text);
+            }
+        }
     }
 
     pub(super) fn painted_focus(&self) -> (Option<u32>, Option<u32>) {
@@ -118,7 +274,7 @@ where
         paint_with::<HARDWARE>(
             &self.view(),
             &self.navigation,
-            Default::default(),
+            self.palette(),
             None,
             pixels,
             native,
@@ -164,6 +320,7 @@ where
         crate::paint::paint_static::<HARDWARE>(
             &self.view(),
             &self.navigation,
+            self.palette(),
             pixels,
             quads,
             previous,

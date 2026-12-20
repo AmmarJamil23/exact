@@ -36,7 +36,7 @@ where
         regions: exact_engine_api::LayoutRegions,
         guide: Option<SafeAreaInsets>,
     ) -> Verdict {
-        let bands = to_core_regions(regions).units();
+        let bands = regions.units();
         if regions.present && bands.is_none() {
             return Verdict::AppRefused;
         }
@@ -289,7 +289,7 @@ where
         if !exact_core_plan::NativeBand::valid_chain(chain) {
             return Verdict::AppRefused;
         }
-        let bands = to_core_regions(regions).units();
+        let bands = regions.units();
         if regions.present && bands.is_none() {
             return Verdict::AppRefused;
         }

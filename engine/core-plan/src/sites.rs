@@ -306,7 +306,7 @@ impl Site {
 
     /// Follow the enclosing declarations through conditional and keyed regions.
     pub fn section_header(p: &Plan, id: NodesId) -> bool {
-        let tag = |n| literal_prop(p, &p.node(n), PropId::SemanticTag).map(|s| p.str(s));
+        let tag = |n| literal_text(p, &p.node(n), PropId::SemanticTag);
         tag(id) == Some("header")
             && enclosing(p, id).is_some_and(|section| {
                 tag(section) == Some("section")
@@ -517,6 +517,17 @@ pub(super) fn literal_prop(p: &Plan, node: &exact_plan::NodesRow, prop: PropId) 
         .and_then(|b| crate::direct(&p.code_at(b.expr), Opcode::Str))
         .map(StrId)
 }
+
+// Share the string pool lookup across control and semantic tag checks.
+#[inline(never)]
+pub(super) fn literal_text<'a>(
+    p: &'a Plan,
+    node: &exact_plan::NodesRow,
+    prop: PropId,
+) -> Option<&'a str> {
+    literal_prop(p, node, prop).map(|id| p.str(id))
+}
+
 /// A pressable that may lay out as a button box: any pressable without a literal
 /// destination. One with a computed destination starts as a button box and switches to
 /// `LayoutKind::Link` whenever `href` is set.
@@ -524,8 +535,7 @@ pub fn button_box(p: &Plan, n: &exact_plan::NodesRow) -> bool {
     n.node_type == NodeType::Pressable as u8 && literal_prop(p, n, PropId::Href).is_none()
 }
 pub(super) fn dialog_block(p: &Plan, n: &exact_plan::NodesRow) -> bool {
-    n.node_type == NodeType::View as u8
-        && literal_prop(p, n, PropId::SemanticTag).is_some_and(|id| p.str(id) == "dialog")
+    n.node_type == NodeType::View as u8 && literal_text(p, n, PropId::SemanticTag) == Some("dialog")
 }
 pub(super) fn view_kind(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
     if n.node_type != NodeType::View as u8 {
@@ -568,16 +578,16 @@ fn table_tag(tag: &str) -> Option<LayoutKind> {
 }
 pub(crate) fn table_part(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
     (n.node_type == NodeType::View as u8)
-        .then(|| literal_prop(p, n, PropId::SemanticTag))
+        .then(|| literal_text(p, n, PropId::SemanticTag))
         .flatten()
-        .and_then(|tag| table_tag(p.str(tag)))
+        .and_then(table_tag)
 }
 pub(super) fn form_control(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
     if n.node_type != NodeType::Control as u8 {
         return None;
     }
-    let ty = literal_prop(p, n, PropId::Type).map(|id| p.str(id));
-    let role = literal_prop(p, n, PropId::AccessibilityRole).map(|id| p.str(id));
+    let ty = literal_text(p, n, PropId::Type);
+    let role = literal_text(p, n, PropId::AccessibilityRole);
     Some(match ty {
         Some("button" | "progress") => return None,
         Some("file") => LayoutKind::File,
@@ -613,14 +623,13 @@ pub fn file_inputs(p: &Plan) -> impl Iterator<Item = NodesId> + '_ {
 }
 
 pub(super) fn button(p: &Plan, n: &exact_plan::NodesRow) -> bool {
-    n.node_type == NodeType::Control as u8
-        && literal_prop(p, n, PropId::Type).is_some_and(|id| p.str(id) == "button")
+    n.node_type == NodeType::Control as u8 && literal_text(p, n, PropId::Type) == Some("button")
 }
 /// The initial progress kind. A timed bar becomes indeterminate when
 /// its endpoints no longer define a valid interval.
 pub(super) fn progress(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind> {
     if n.node_type != NodeType::Control as u8
-        || !literal_prop(p, n, PropId::Type).is_some_and(|id| p.str(id) == "progress")
+        || literal_text(p, n, PropId::Type) != Some("progress")
     {
         return None;
     }
@@ -642,30 +651,8 @@ pub(super) fn progress(p: &Plan, n: &exact_plan::NodesRow) -> Option<LayoutKind>
     })
 }
 
-fn may_emit_none(mut code: &[u8]) -> bool {
-    use exact_plan::Operand;
-    while let Some((&tag, rest)) = code.split_first() {
-        let Some(op) = Opcode::from_wire(tag) else {
-            return true;
-        };
-        if op == Opcode::None {
-            return true;
-        }
-        code = rest;
-        for operand in op.operands() {
-            let width = match operand {
-                Operand::U8 | Operand::Enum(_) => 1,
-                Operand::U16 => 2,
-                Operand::U32 | Operand::Str | Operand::Idx(_) => 4,
-                Operand::F64 => 8,
-            };
-            if code.len() < width {
-                return true;
-            }
-            code = &code[width..];
-        }
-    }
-    false
+fn may_emit_none(code: &[u8]) -> bool {
+    exact_plan::bytecode::instructions(code).any(|step| step.map_or(true, |i| i.op == Opcode::None))
 }
 
 /// Whether the node's clipping needs the clip lowering: a scroll view, or an

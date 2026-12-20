@@ -1,36 +1,24 @@
 //! Ordinary app calls are owned by one per-session worker (LLP 1252).
 use crate::MacosAppConfig;
+use exact_apple_tool::swift_sources;
 use exact_js_ts_build::calls;
 pub use exact_js_ts_build::calls::watch_inputs;
 use exact_plan::Plan;
-use std::{fs, path::Path};
-
-fn module_name(dir: &Path) -> Result<Option<String>, String> {
-    let path = dir.join("app.json");
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let json: serde_json::Value =
-        serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-    Ok(json
-        .pointer("/rust/module/package")
-        .and_then(|v| v.as_str())
-        .map(str::to_owned))
-}
+use std::{fmt::Write, path::Path};
 
 pub(super) fn store_package(
     dir: &Path,
+    config: &MacosAppConfig,
     use_pack: bool,
 ) -> Result<Option<exact_apple_tool::build::mac_store::Package>, String> {
-    let Some(package) = module_name(dir)? else {
+    let Some(package) = &config.rust_package else {
         return Ok(None);
     };
     if use_pack {
         return Err("Build this app locally without a host pack. The pack does not track the store's Cargo dependencies.".into());
     }
     Ok(Some(exact_apple_tool::build::mac_store::Package::resolve(
-        dir, &package,
+        dir, package,
     )?))
 }
 
@@ -69,7 +57,7 @@ pub fn compile(
         if sources.is_empty() {
             return Ok(None);
         }
-        if let Some(package) = module_name(dir)? {
+        if let Some(package) = &config.rust_package {
             return Err(format!("Use host.macos.store with store.rs to call {package} on the Mac, or supply app.ts."));
         }
         return Err(format!(
@@ -107,7 +95,7 @@ pub(crate) fn emit(
         );
     }
     let store = selected.archive_plan.mac_store.is_some();
-    swift.push_str(&format!("let macOpensStore = {store}\n"));
+    writeln!(swift, "let macOpensStore = {store}").unwrap();
     let calls = selected.archive_plan.ibex_carrier || store;
     if calls {
         header.push_str("bool exact_mac_calls_idle(void *);\n");
@@ -155,20 +143,15 @@ pub(crate) fn emit(
 }
 "#);
     } else {
-        if selected.workspace {
-            swift.push_str("@MainActor func macDraftReady(_ host: SessionView) -> Bool { macEditsSettled(host) && !macWorkspaceComposing(host) }\n");
-        }
+        swift_sources!(swift; selected.workspace => ["@MainActor func macDraftReady(_ host: SessionView) -> Bool { macEditsSettled(host) && !macWorkspaceComposing(host) }\n"]);
         swift.push_str(r#"@inline(__always) func pauseMacDraft(_ host: SessionView, _ paused: Bool) {}
 @MainActor func discardMacDraft(_ host: SessionView, _ completion: @escaping @MainActor (Bool) -> Void) { completion(true) }
 "#);
     }
     if !calls {
         swift.push_str("@inline(__always) func startMacCalls(_ host: SessionView, _ plan: Data) -> Bool { true }\n");
-        swift.push_str(if selected.archive_plan.app_modules {
-            "@MainActor func pumpMacCalls(_ host: SessionView) { host.pumpAppModules() }\n"
-        } else {
-            "@inline(__always) func pumpMacCalls(_ host: SessionView) {}\n"
-        });
+        swift_sources!(swift; selected.archive_plan.app_modules => ["@MainActor func pumpMacCalls(_ host: SessionView) { host.pumpAppModules() }\n"]
+            else "@inline(__always) func pumpMacCalls(_ host: SessionView) {}\n");
         return;
     }
     header.push_str(
@@ -180,51 +163,33 @@ pub(crate) fn emit(
     } else {
         "exact_mac_calls_pump"
     };
-    header.push_str(&format!("bool {pump}(void *, void *);\n"));
-    swift.push_str(&format!("let pumpMacSessionCalls = {pump}\n"));
+    writeln!(header, "bool {pump}(void *, void *);").unwrap();
+    writeln!(swift, "let pumpMacSessionCalls = {pump}").unwrap();
     swift.push_str(
         r#"func startMacCalls(_ host: SessionView, _ plan: Data) -> Bool {
   if host.callsStorage is MacCalls { return true }
 "#,
     );
-    if selected.archive_plan.ibex_carrier {
-        swift.push_str(
-            r#"  guard let bytes = (NSApp.delegate as? ExactMacAppDelegate)?.macDeliveryIbc else {
+    swift_sources!(swift; selected.archive_plan.ibex_carrier => [r#"  guard let bytes = (NSApp.delegate as? ExactMacAppDelegate)?.macDeliveryIbc else {
     host.presentRefusal("Missing app.ibc. Rebuild the app with app.ts.")
     return false
   }
-"#,
-        );
-    } else {
-        swift.push_str("  let bytes = Data()\n");
-    }
-    if store {
-        swift.push_str(
-            r#"  guard let id = Bundle.main.bundleIdentifier,
+"#] else "  let bytes = Data()\n");
+    swift_sources!(swift; store => [r#"  guard let id = Bundle.main.bundleIdentifier,
     let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
   else { host.presentRefusal("Cannot locate the app's Application Support folder."); return false }
   let library = base.appendingPathComponent(id).appendingPathComponent("library").path
-"#,
-        );
-    } else {
-        swift.push_str("  let library: String? = nil\n");
-    }
+"#] else "  let library: String? = nil\n");
     swift.push_str(
         r#"  return MacCalls.start(host, plan: plan, bytes: bytes, library: library)
 }
 "#,
     );
-    if selected.archive_plan.app_modules {
-        swift.push_str(
-            r#"@MainActor func pumpMacCalls(_ host: SessionView) {
+    swift_sources!(swift; selected.archive_plan.app_modules => [r#"@MainActor func pumpMacCalls(_ host: SessionView) {
   for _ in 0..<2 {
     host.pumpAppModules()
     (host.callsStorage as? MacCalls)?.pump(host)
   }
 }
-"#,
-        );
-    } else {
-        swift.push_str("func pumpMacCalls(_ host: SessionView) { (host.callsStorage as? MacCalls)?.pump(host) }\n");
-    }
+"#] else "func pumpMacCalls(_ host: SessionView) { (host.callsStorage as? MacCalls)?.pump(host) }\n");
 }

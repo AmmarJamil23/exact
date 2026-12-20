@@ -89,6 +89,10 @@ pub(super) fn unsupported(plan: &exact_plan::Plan) -> Vec<&'static str> {
         (selection::native(plan, "Image"), "images"),
         (selection::native(plan, "Svg"), "vector drawings (`svg`)"),
         (dialogs, "alerts, dialogs or back guards"),
+        (
+            selection::geometry_scroll(plan),
+            "scroll geometry from `exactGeometry`",
+        ),
         (selection::field_submit(plan), "a field's `submit` handler"),
         (
             selection::separator_keys(plan),
@@ -133,10 +137,7 @@ pub(super) fn select(
         )
     };
     let auth = manifest.auth()?.ok_or_else(unsigned)?;
-    let mut unsupported = unsupported(plan.plan());
-    if dir.join("app.ibc").is_file() {
-        unsupported.push("bundled `app.ibc`");
-    }
+    let unsupported = unsupported(plan.plan());
     if !unsupported.is_empty() {
         return Err(format!(
             "The collection `{name}` declares `partition account keep-sealed`, but the app uses {}, which the Apple account product does not carry yet. Remove it from the app, or remove the account partition.",
@@ -154,7 +155,17 @@ pub fn selected(dir: &Path) -> std::result::Result<Option<String>, String> {
     let contract::PortCompiled::Collection(compiled) = compiled else {
         return Ok(None);
     };
-    select(dir, &compiled.plan)
+    if compiled.plan.account_partition().is_none() {
+        return Ok(None);
+    }
+    origin::select_collection(
+        &dir.join("app.contract"),
+        origin::Target::Standalone(dir, false),
+        compiled,
+        false,
+    )
+    .map(|(_, origin)| origin.account)
+    .map_err(|error| error.to_string())
 }
 
 /// The hooks `Links.swift` carries for an account product with `record`.
@@ -194,12 +205,6 @@ pub(super) fn startup(
     sources.extend(SOURCES.map(|name| unit.join(format!("{name}.swift"))));
 }
 
-/// The account-origin archive, which carries the session's entries, the account door, the
-/// Keychain store and the sign-in unit, built with the device recipe like every opt-in unit.
-pub(super) fn archive(target: &str, paged_code: bool, development: bool) -> Result<PathBuf> {
-    delivery::build_archive(target, "account-origin", Some(paged_code), development)
-}
-
 /// Appends the sign-in archive of an app that signs in, unless the app is an account
 /// product, whose own archive carries the sign-in unit: it gets the Security framework the
 /// Keychain store calls and keeps the sign-in hooks' C entry.
@@ -223,7 +228,12 @@ pub(super) fn link(
 /// `unavailable`. An ad-hoc signature cannot carry them, since the host refuses to run such an
 /// executable, so the link puts them in the sections the Simulator reads, as XML and as DER;
 /// the access group is the app's own identifier, which must be letters, digits, `.` and `-`.
-pub(super) fn entitle(args: &mut Vec<String>, bundle: &Path, identifier: &str) -> Result<()> {
+pub(super) fn entitle(
+    args: &mut Vec<String>,
+    bundle: &Path,
+    entitlements: &exact_apple_stamp::plist::Entitlements,
+) -> Result<()> {
+    let identifier = &entitlements.application_identifier;
     if identifier.is_empty()
         || !identifier
             .chars()
@@ -239,10 +249,7 @@ pub(super) fn entitle(args: &mut Vec<String>, bundle: &Path, identifier: &str) -
         .ok_or("the bundle has no product directory")?;
     let xml = out.join("Keychain.entitlements");
     let der = out.join("Keychain.entitlements.der");
-    let plist = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>application-identifier</key>\n\t<string>{identifier}</string>\n\t<key>keychain-access-groups</key>\n\t<array>\n\t\t<string>{identifier}</string>\n\t</array>\n</dict>\n</plist>\n"
-    );
-    fs::write(&xml, plist).map_err(|e| format!("{}: {e}", xml.display()))?;
+    fs::write(&xml, entitlements.plist(true)).map_err(|e| format!("{}: {e}", xml.display()))?;
     let (xml, der) = (xml.display().to_string(), der.display().to_string());
     crate::run_in(
         out,

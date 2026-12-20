@@ -49,6 +49,9 @@ impl CoreLeaf {
         if let Some((_, m)) = cached.filter(|(width, _)| *width == w.raw()) {
             return Some(m);
         }
+        if cached.is_none() && self.intrinsic.get().is_none() {
+            return None;
+        }
         let floor = runs_empty
             .then(|| self.width_invariant_floor(typo))
             .flatten()?;

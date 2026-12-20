@@ -1,5 +1,5 @@
-const phaseDurations = Object.freeze([0.90, 0.58, 0.72, 0.82, 0.70, 0.60]);
-export const gridRevealDuration = phaseDurations.reduce((sum, duration) => sum + duration, 0);
+export const gridRevealDuration = 1;
+const outlineDuration = 0.2, linesEnd = 0.6;
 
 export async function gridTrace(image, signal) {
   signal.throwIfAborted();
@@ -39,30 +39,25 @@ export async function gridTrace(image, signal) {
     svg.remove();
     throw error;
   }
-  const durations = phaseDurations;
-  const starts = durations.map((_, index) => durations.slice(0, index).reduce((sum, value) => sum + value, 0));
-  const phaseCounts = new Map();
   const definitions = svg.querySelector('defs');
   const box = svg.viewBox.baseVal;
   for (const [index, stroke] of strokes.entries()) {
     const phase = Number(stroke.element.closest('[data-trace-phase]')?.getAttribute('data-trace-phase') ?? 0);
-    const order = phaseCounts.get(phase) ?? 0;
-    phaseCounts.set(phase, order + 1);
-    const stagger = phase === 2 ? order * 0.045 : 0;
-    stroke.start = starts[phase] + stagger;
-    stroke.duration = durations[phase] - stagger;
+    stroke.start = phase === 0 ? 0 : phase < 3 ? outlineDuration : linesEnd;
+    const end = phase === 0 ? outlineDuration : phase < 3 ? linesEnd : gridRevealDuration;
+    stroke.duration = end - stroke.start;
     const mask = document.createElementNS(svg.namespaceURI, 'mask');
     mask.id = `landing-grid-reveal-${index}`;
     mask.setAttribute('maskUnits', 'userSpaceOnUse');
-    mask.setAttribute('x', String(box.x - 4));
-    mask.setAttribute('y', String(box.y - 4));
-    mask.setAttribute('width', String(box.width + 8));
-    mask.setAttribute('height', String(box.height + 8));
+    mask.setAttribute('x', String(box.x - 12));
+    mask.setAttribute('y', String(box.y - 12));
+    mask.setAttribute('width', String(box.width + 24));
+    mask.setAttribute('height', String(box.height + 24));
     const reveal = stroke.element.cloneNode(false);
     for (const attribute of ['id', 'data-trace-phase', 'vector-effect']) reveal.removeAttribute(attribute);
     reveal.setAttribute('fill', 'none');
     reveal.setAttribute('stroke', 'white');
-    reveal.setAttribute('stroke-width', '4');
+    reveal.setAttribute('stroke-width', '16');
     reveal.setAttribute('stroke-linecap', 'round');
     reveal.setAttribute('stroke-linejoin', 'round');
     reveal.style.strokeDasharray = `${stroke.length} ${stroke.length}`;

@@ -8,20 +8,13 @@ mod manifest;
 fn main() {
     manifest::main();
     #[cfg(feature = "sheet")]
-    script(
-        "../../apps/sheet",
-        "sheet",
-        &["tableText".to_owned()],
-        &["calculate".to_owned()],
-    );
+    script("sheet", "tableText", "calculate");
+    #[cfg(feature = "chat")]
+    script("chat", "conversationText", "history");
     #[cfg(feature = "files")]
-    {
-        let source = include_str!("../../apps/files/app.contract");
-        println!("cargo:rerun-if-changed=../../apps/files/app.contract");
-        let plan = contract::compile(source).expect("compile Files");
-        let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-        std::fs::write(out.join("files.plan"), plan.encode()).expect("write Files plan");
-    }
+    plain("files");
+    #[cfg(feature = "player")]
+    plain("player");
     println!("cargo:rustc-check-cfg=cfg(exact_baked_quads)");
     println!("cargo:rerun-if-changed=src/win32/quads.hlsl");
     #[cfg(all(windows, feature = "quads"))]
@@ -34,17 +27,30 @@ fn main() {
     }
 }
 
-#[cfg(feature = "sheet")]
-fn script(dir: &str, name: &str, native: &[String], exports: &[String]) {
+#[cfg(any(feature = "files", feature = "player"))]
+fn plain(name: &str) {
+    let path = format!("../../apps/{name}/app.contract");
+    println!("cargo:rerun-if-changed={path}");
+    let source = std::fs::read_to_string(path).expect("read Contract");
+    let plan = contract::compile(&source).expect("compile Contract");
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    std::fs::write(out.join(format!("{name}.plan")), plan.encode()).expect("write plan");
+}
+
+#[cfg(feature = "script-file")]
+fn script(name: &str, source: &str, export: &str) {
+    let dir = format!("../../apps/{name}");
     use exact_js_ts_build::{app_bytecode, BuildMode};
     use std::{fs, path::Path};
     println!("cargo:rerun-if-changed={dir}");
     println!("cargo:rerun-if-env-changed=EXACT_TS_TOOLS_DIR");
-    let input = Path::new(dir);
+    let input = Path::new(&dir);
     let text = fs::read_to_string(input.join("app.contract")).expect("read Contract");
     let plan = contract::compile(&text).expect("compile Contract");
-    let types = contract::typescript_exporting(&plan, None, native).expect("generate declarations");
-    let code = app_bytecode(input, &types, exports, BuildMode::Release).expect("build app.ts");
+    let types = contract::typescript_exporting(&plan, None, &[source.into()])
+        .expect("generate declarations");
+    let code =
+        app_bytecode(input, &types, &[export.into()], BuildMode::Release).expect("build app.ts");
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     fs::write(out.join(format!("{name}.plan")), plan.encode()).expect("write plan");
     fs::write(out.join(format!("{name}.ibc")), code).expect("write bytecode");

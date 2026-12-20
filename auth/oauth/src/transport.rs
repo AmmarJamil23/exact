@@ -1,7 +1,7 @@
 use crate::{config::parse_endpoint, AuthError};
 use serde::de::{Error as _, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use std::{fmt, time::Duration};
+use std::{borrow::Cow, fmt, time::Duration};
 use ureq::tls::{RootCerts, TlsConfig};
 use url::Url;
 
@@ -25,30 +25,25 @@ impl TokenResponse {
         if body.len() > BODY_LIMIT as usize {
             return Err(AuthError::InvalidTokenResponse);
         }
-        let response: TokenFields =
+        let reply: TokenFields =
             serde_json::from_slice(body).map_err(|_| AuthError::InvalidTokenResponse)?;
-        let bearer = response.access_token.trim_end_matches('=');
-        if !response.token_type.eq_ignore_ascii_case("Bearer")
-            || bearer.is_empty()
-            || !bearer
+        let bearer = reply.access_token.trim_end_matches('=');
+        let ok = reply.token_type.eq_ignore_ascii_case("Bearer")
+            && !bearer.is_empty()
+            && bearer
                 .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-._~+/".contains(&byte))
-            || response
-                .refresh_token
-                .as_ref()
-                .is_some_and(String::is_empty)
-            || response.subject.is_empty()
-            || response.issuer.is_empty()
-            || contains_credential(
-                &response.issuer,
-                &response.subject,
-                &response.access_token,
-                response.refresh_token.as_deref(),
-            )
-        {
-            return Err(AuthError::InvalidTokenResponse);
-        }
-        Ok(Self(response, None))
+                .all(|c| c.is_ascii_alphanumeric() || b"-._~+/".contains(&c))
+            && !reply.refresh_token.as_ref().is_some_and(String::is_empty)
+            && !reply.subject.is_empty()
+            && !reply.issuer.is_empty()
+            && !contains_credential(
+                &reply.issuer,
+                &reply.subject,
+                &reply.access_token,
+                reply.refresh_token.as_deref(),
+            );
+        ok.then_some(Self(reply, None))
+            .ok_or(AuthError::InvalidTokenResponse)
     }
 
     /// The access token's lifetime in seconds, as the provider gave it.
@@ -68,12 +63,25 @@ impl TokenResponse {
     /// (an array, a string, text, an object naming `error` twice) is the endpoint's, whatever
     /// it says.
     pub fn refusal(status: u16, body: &[u8]) -> AuthError {
-        let grant = body.len() <= BODY_LIMIT as usize
-            && serde_json::from_slice::<InvalidGrant>(body).is_ok();
-        match (status, grant) {
-            (400 | 401, true) => AuthError::InvalidGrant,
-            _ => AuthError::TokenHttp(status),
+        if matches!(status, 400 | 401)
+            && body.len() <= BODY_LIMIT as usize
+            && serde_json::from_slice::<InvalidGrant>(body).is_ok()
+        {
+            AuthError::InvalidGrant
+        } else {
+            AuthError::TokenHttp(status)
         }
+    }
+}
+
+/// Deserializes a JSON string borrowing directly from the input when unescaped.
+#[derive(Deserialize)]
+#[serde(transparent)]
+pub(crate) struct BorrowStr<'a>(#[serde(borrow)] pub Cow<'a, str>);
+
+impl AsRef<str> for BorrowStr<'_> {
+    fn as_ref(&self) -> &str {
+        &self.0
     }
 }
 
@@ -96,30 +104,26 @@ impl<'de> Visitor<'de> for InvalidGrant {
 
     fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Self, A::Error> {
         let mut error = None;
-        while let Some(key) = fields.next_key::<String>()? {
-            if key != "error" {
+        while let Some(key) = fields.next_key::<BorrowStr<'de>>()? {
+            if key.0 != "error" {
+                // Skipping a value accepts malformed strings and out-of-range numbers.
+                // Only a fully decoded error object can sign the account out.
                 fields.next_value::<serde_json::Value>()?;
-            } else if error.replace(fields.next_value::<String>()?).is_some() {
+            } else if error.is_some() {
                 return Err(A::Error::custom("error named twice"));
+            } else {
+                error = Some(fields.next_value::<BorrowStr<'de>>()?.0);
             }
         }
-        match error.as_deref() {
-            Some("invalid_grant") => Ok(self),
-            _ => Err(A::Error::custom("not invalid_grant")),
-        }
+        (error.as_deref() == Some("invalid_grant"))
+            .then_some(self)
+            .ok_or_else(|| A::Error::custom("not invalid_grant"))
     }
 }
 
-pub(crate) fn contains_credential(
-    issuer: &str,
-    subject: &str,
-    access: &str,
-    refresh: Option<&str>,
-) -> bool {
-    let contains = |identity: &str| {
-        identity.contains(access) || refresh.is_some_and(|token| identity.contains(token))
-    };
-    contains(subject) || contains(issuer) || contains(&crate::account_key(issuer, subject))
+pub(crate) fn contains_credential(iss: &str, sub: &str, acc: &str, refr: Option<&str>) -> bool {
+    let has = |id: &str| id.contains(acc) || refr.is_some_and(|t| id.contains(t));
+    has(sub) || has(iss) || has(std::str::from_utf8(&crate::account_key_hex(iss, sub)).unwrap())
 }
 
 /// A trusted transport posts a form containing the one-use code and its verifier.
@@ -160,9 +164,6 @@ impl TokenTransport for HttpsTokenTransport {
 }
 
 fn post(endpoint: &Url, form: &str, host: Option<&str>) -> Result<TokenResponse, AuthError> {
-    let tls = TlsConfig::builder()
-        .root_certs(RootCerts::PlatformVerifier)
-        .build();
     let agent = ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
@@ -170,7 +171,11 @@ fn post(endpoint: &Url, form: &str, host: Option<&str>) -> Result<TokenResponse,
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(10)))
         .max_response_header_size(16 * 1024)
-        .tls_config(tls)
+        .tls_config(
+            TlsConfig::builder()
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
         .build()
         .new_agent();
     let mut request = agent

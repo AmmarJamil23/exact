@@ -1,0 +1,91 @@
+type Track = {
+  id: string,
+  title: string,
+  format: string,
+}
+
+type Queue = {
+  tracks: Track[],
+}
+
+fn trackAt(tracks: Track[], index: number) -> Track:
+  match tracks.at(index) {
+    case some(item) => item,
+    case none => Track(id="", title="", format="")
+  }
+
+component Player:
+  state position = 0
+  state paused = true
+  state notice = "Ready"
+  resource queue = playlist() as shape Queue else empty()
+  derive track = trackAt(queue.tracks, position)
+  action toggle:
+    notice = "Paused"
+    paused = !paused
+  action transport(key: string):
+    if key == "MediaPlay" && paused:
+      paused = false
+    if key == "MediaPause" && !paused:
+      notice = "Paused"
+      paused = true
+  action choose(index: number):
+    position = index
+    scrollIntoView("tracks", trackAt(queue.tracks, index).id, block="nearest")
+    notice = "Paused"
+    paused = false
+  action previous:
+    let index = position == 0 ? queue.tracks.length - 1 : position - 1
+    position = index
+    scrollIntoView("tracks", trackAt(queue.tracks, index).id, block="nearest")
+    notice = "Ready"
+  action next:
+    let index = position + 1 == queue.tracks.length ? 0 : position + 1
+    position = index
+    scrollIntoView("tracks", trackAt(queue.tracks, index).id, block="nearest")
+    notice = "Ready"
+  action finish:
+    if position + 1 < queue.tracks.length:
+      scrollIntoView("tracks", trackAt(queue.tracks, position + 1).id, block="nearest")
+      position = position + 1
+    else:
+      paused = true
+      notice = "Finished"
+  action reject(reason: string):
+    paused = true
+    notice = "Cannot play this track"
+  view:
+    column keydown=transport width="100%" height="100%" padding=20 gap=14 box-sizing="border-box" background-color="light-dark(#f6f5f2, #15191e)":
+      head title=(track.title == "" ? "Player" : `${track.title} — Player`)
+      if failed(queue):
+        text "Could not open your playlist" font-size=20 color="light-dark(#972d20, #ffa897)"
+      if track.id != "":
+        audio track.id paused=paused ended=finish error=reject testId="audio"
+        row align-items="center" gap=16 height=140 flex-shrink=0 padding=18 box-sizing="border-box" border-radius=12 background-color="#153431":
+          row height=94 width=94 flex-shrink=0 align-items="center" justify-content="center" gap=4 background-color="#f2ab70" border-radius=6:
+            column height=16 width=6 border-radius=3 background-color="#642b3d"
+            column height=36 width=6 border-radius=3 background-color="#642b3d"
+            column height=68 width=6 border-radius=3 background-color="#642b3d"
+            column height=48 width=6 border-radius=3 background-color="#642b3d"
+            column height=24 width=6 border-radius=3 background-color="#642b3d"
+            column height=38 width=6 border-radius=3 background-color="#642b3d"
+            column height=14 width=6 border-radius=3 background-color="#642b3d"
+          column flex=1 min-width=0 gap=5:
+            text (paused ? notice : "Now playing") color="#99e0ce" font-weight=600 font-size=14 testId="status"
+            text track.title color="#ffffff" font-size=25 font-weight=700 white-space="nowrap" overflow="hidden" text-overflow="ellipsis" testId="title"
+            text `${track.format}    /    Track ${position + 1} of ${queue.tracks.length}` color="#c2d8d3" font-size=14
+        row align-items="center" justify-content="center" gap=12 height=44 flex-shrink=0:
+          button "Previous" press=previous aria-keyshortcuts="Control+ArrowLeft MediaTrackPrevious" testId="previous" width=96 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
+          button (paused ? "Play" : "Pause") press=toggle aria-keyshortcuts="Space MediaPlayPause" testId="toggle" width=110 height=44 appearance="none" display="flex" justify-content="center" align-items="center" font-size=16 font-weight=700 border-radius=22 color="light-dark(#ffffff, #102b28)" background-color="light-dark(#066755, #8ce2c7)"
+          button "Next" press=next aria-keyshortcuts="Control+ArrowRight MediaTrackNext" testId="next" width=96 height=38 appearance="none" display="flex" justify-content="center" align-items="center" font-size=15 font-weight=600 border-radius=7 color="light-dark(#193e39, #cdf7ea)" background-color="light-dark(#e1ebe7, #29433f)"
+        row align-items="center" height=28 flex-shrink=0:
+          text "Play queue" font-weight=700 font-size=19 color="light-dark(#202f31, #ecf3f2)" flex=1
+          text "Space to play or pause" font-size=13 color="light-dark(#4d605f, #b1bebb)"
+        list id="tracks" virtualized=true flex=1 min-height=0 width="100%" estimated-item-height=48 background-color="light-dark(#ffffff, #22282c)" testId="queue":
+          for item, i in queue.tracks key=item.id:
+            button press=choose(i) height=48 width="100%" appearance="none" padding=0 aria-label=`Play ${item.title}` testId=`play-${i}`:
+              row width="100%" height=48 align-items="center" padding-right=16 gap=14 box-sizing="border-box" background-color=(position == i ? "light-dark(#d9ede6, #1e423b)" : "light-dark(#ffffff, #22282c)"):
+                column width=4 height=28 border-radius=2 background-color=(position == i ? "light-dark(#066755, #8ce2c7)" : "transparent")
+                text `${i + 1}` width=24 font-size=14 color="light-dark(#4d605f, #b1bebb)"
+                text item.title flex=1 min-width=0 font-size=15 font-weight=600 color="light-dark(#193731, #e7f4f2)" white-space="nowrap" overflow="hidden" text-overflow="ellipsis"
+                text item.format color="light-dark(#4d605f, #b1bebb)" font-size=13

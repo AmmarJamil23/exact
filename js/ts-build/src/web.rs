@@ -3,6 +3,7 @@ use crate::{
     bundle_error, check, snapshot, BuildError, BuildMode, BuildRequest, Tools,
     TARGET_ECMASCRIPT_EDITION,
 };
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,54 @@ pub(super) fn check_snapshot(
     Ok(stage)
 }
 
+type Files = BTreeMap<String, Vec<u8>>;
+
+/// One checked bundle per development session. One-off builds pass no cache.
+#[derive(Default)]
+pub struct AppBundleCache {
+    last: Option<Box<(BundleKey, Files)>>,
+    builds: usize,
+}
+
+impl AppBundleCache {
+    pub fn builds(&self) -> usize {
+        self.builds
+    }
+}
+
+#[derive(PartialEq)]
+struct BundleKey {
+    app: PathBuf,
+    tools: Tools,
+    sources: BTreeMap<PathBuf, [u8; 32]>,
+    settings: BTreeMap<String, Option<String>>,
+    contract_reads: BTreeMap<String, String>,
+    types: String,
+    exports: Vec<String>,
+    pick_files: bool,
+    save_file: bool,
+}
+
+// A save can race staging. Hash the private copies that both tools will read.
+fn staged_sources(root: &Path) -> std::io::Result<BTreeMap<PathBuf, [u8; 32]>> {
+    let mut sources = BTreeMap::new();
+    let mut pending = vec![PathBuf::new()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(root.join(&dir))? {
+            let entry = entry?;
+            let path = dir.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                pending.push(path);
+            } else {
+                let mut digest = Sha256::new();
+                std::io::copy(&mut fs::File::open(entry.path())?, &mut digest)?;
+                sources.insert(path, digest.finalize().into());
+            }
+        }
+    }
+    Ok(sources)
+}
+
 /// Bundle the source methods the web host calls, with a separate chunk for lazy imports.
 pub fn bundle_app_sources(
     app: &Path,
@@ -39,8 +88,9 @@ pub fn bundle_app_sources(
     expected_sources: &[String],
     pick_files: bool,
     save_file: bool,
+    cache: Option<&mut AppBundleCache>,
     mut observe: impl FnMut(&Path),
-) -> Result<BTreeMap<String, Vec<u8>>, BuildError> {
+) -> Result<Files, BuildError> {
     let tools = Tools::resolve()?;
     let mut types = contract_dts.to_owned();
     types.push_str("\ndeclare global { interface ImportMeta { readonly env: {\n");
@@ -73,6 +123,27 @@ pub fn bundle_app_sources(
         observe(&path);
     }
     let mut snapshot = staged?;
+    let pending = if let Some(cache) = cache {
+        let key = BundleKey {
+            app: app.to_owned(),
+            tools: tools.clone(),
+            sources: staged_sources(snapshot.path())?,
+            settings: settings.clone(),
+            contract_reads: contract_reads.clone(),
+            types: types.clone(),
+            exports: expected_sources.to_vec(),
+            pick_files,
+            save_file,
+        };
+        if let Some((previous, files)) = cache.last.as_deref() {
+            if *previous == key {
+                return Ok(files.clone());
+            }
+        }
+        Some((cache, key))
+    } else {
+        None
+    };
     let stage = check_snapshot(&tools, &req, &mut snapshot, Some(&roots))?;
     if crate::local::enabled(&stage) {
         return Err(bundle_error(
@@ -147,6 +218,10 @@ pub fn bundle_app_sources(
             .filter(|s| s.ends_with(".mjs"))
             .ok_or_else(|| bundle_error(format!("Unexpected web output {path}")))?;
         files.insert(name.to_owned(), fs::read(snapshot::input(&stage, path)?)?);
+    }
+    if let Some((cache, key)) = pending {
+        cache.last = Some(Box::new((key, files.clone())));
+        cache.builds += 1;
     }
     Ok(files)
 }

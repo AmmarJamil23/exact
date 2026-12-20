@@ -78,11 +78,22 @@ struct ImageState {
 }
 
 impl ImageState {
-    fn subscribers(&mut self, src: &str) -> &mut Vec<u64> {
-        if !self.subscribers.contains_key(src) {
-            self.subscribers.insert(src.to_string(), Vec::new());
+    fn subscribe(&mut self, src: &str, canvas: u64) {
+        if let Some(subs) = self.subscribers.get_mut(src) {
+            if !subs.contains(&canvas) {
+                subs.push(canvas);
+            }
+        } else {
+            self.subscribers.insert(src.to_string(), vec![canvas]);
         }
-        self.subscribers.get_mut(src).unwrap()
+    }
+
+    fn subscribers(&mut self, src: &str) -> &mut Vec<u64> {
+        if self.subscribers.contains_key(src) {
+            self.subscribers.get_mut(src).unwrap()
+        } else {
+            self.subscribers.entry(src.to_string()).or_default()
+        }
     }
 }
 
@@ -97,10 +108,7 @@ impl Images for ImageTable {
         let mut s = self.state();
         // A canvas that drew it is drawn again when it is answered again: the
         // host decodes a released handle a draw in flight still used.
-        let subs = s.subscribers(src);
-        if !subs.contains(&canvas) {
-            subs.push(canvas);
-        }
+        s.subscribe(src, canvas);
         if let Some(&size) = s.ready.get(src) {
             return Some(size);
         }
@@ -360,16 +368,19 @@ impl Inner {
             return *id;
         }
         let id = self.next_object();
-        let chars = if src.is_ascii() {
-            src.len()
+        if src.is_ascii() {
+            self.op_iter(
+                Op::Image,
+                1 + src.len(),
+                std::iter::once(id as f64).chain(src.bytes().map(f64::from)),
+            );
         } else {
-            src.chars().count()
-        };
-        self.op_iter(
-            Op::Image,
-            1 + chars,
-            std::iter::once(id as f64).chain(src.chars().map(|c| c as u32 as f64)),
-        );
+            self.op_iter(
+                Op::Image,
+                1 + src.chars().count(),
+                std::iter::once(id as f64).chain(src.chars().map(|c| c as u32 as f64)),
+            );
+        }
         self.image_ids.push((src.to_string(), id));
         id
     }
@@ -651,6 +662,16 @@ impl Context2d {
                         u32::from_be_bytes([c.r, c.g, c.b, chunk[3]]) as f64
                     })
             });
+            g.op_iter(
+                Op::PutImageData,
+                4 + w * h,
+                header.into_iter().chain(pixels),
+            );
+        } else if x0 == 0 && w == stride {
+            let start = y0 * stride * 4;
+            let pixels = bytes[start..start + h * stride * 4]
+                .chunks_exact(4)
+                .map(|chunk| u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as f64);
             g.op_iter(
                 Op::PutImageData,
                 4 + w * h,

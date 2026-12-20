@@ -167,7 +167,7 @@ where
         range: std::ops::Range<usize>,
         replacement: &str,
     ) -> Result<(), String> {
-        let mut value = self.current_field_text(node);
+        let mut value = self.current_field_str(node).to_owned();
         let mut boundaries = value.grapheme_indices(true).map(|(i, _)| i);
         let start = boundaries.nth(range.start).unwrap_or(value.len());
         let end = if range.is_empty() {
@@ -240,7 +240,7 @@ where
                 }));
             }
             Key::Named(name) => {
-                let text = self.current_field_text(node);
+                let text = self.current_field_str(node);
                 let len = text.graphemes(true).count();
                 let pos = pos.min(len);
                 let is_break = |g: &str| matches!(g, "\n" | "\r" | "\r\n");
@@ -256,7 +256,7 @@ where
                             return Ok(Some(After::Continue));
                         };
                         let secure = self.companion.nodes.get(&node).is_some_and(|m| m.secure);
-                        FieldLayout::new(&text, field.width, true, secure)
+                        FieldLayout::new(text, field.width, true, secure)
                             .vertical(pos, name == "ArrowUp")
                     }
                     "Home" if multiline => text

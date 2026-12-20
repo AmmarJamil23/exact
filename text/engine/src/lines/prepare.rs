@@ -183,36 +183,36 @@ impl Prepared {
         }
         let mut start = 0;
         let mut parts = Vec::new();
-        if !all_non_bn_ascii && flow.is_ascii() {
-            let mut offset = 0usize;
-            for chunk in flow.text.as_bytes().chunks(256) {
-                charge_chunk!(work, chunk.len());
-                for (k, &b) in chunk.iter().enumerate() {
-                    if b < 0x20 && matches!(b, b'\n' | b'\r' | 0x0B | 0x0C | 0x1C..=0x1E) {
-                        parts.push(offset + k + 1);
+        if !all_non_bn_ascii {
+            if flow.is_ascii() {
+                for (n, chunk) in flow.text.as_bytes().chunks(256).enumerate() {
+                    charge_chunk!(work, chunk.len());
+                    for (k, &b) in chunk.iter().enumerate() {
+                        if b < 0x20 && matches!(b, b'\n' | b'\r' | 0x0B | 0x0C | 0x1C..=0x1E) {
+                            parts.push(n * 256 + k + 1);
+                        }
                     }
                 }
-                offset += chunk.len();
-            }
-        } else if !all_non_bn_ascii {
-            for (i, ch) in flow.text.char_indices() {
-                charge!(work);
-                let is_break = if ch.is_ascii() {
-                    matches!(ch, '\n' | '\r' | '\x0B' | '\x0C' | '\x1C'..='\x1E')
-                } else {
-                    crate::linebreak::mandatory(line_break_class(ch))
-                        || exact_text_tables::bidi_class(ch) == exact_text_tables::BidiClass::B
-                };
-                if is_break {
-                    parts.push(i + ch.len_utf8());
+            } else {
+                for (i, ch) in flow.text.char_indices() {
+                    charge!(work);
+                    let brk = if ch.is_ascii() {
+                        matches!(ch, '\n' | '\r' | '\x0B' | '\x0C' | '\x1C'..='\x1E')
+                    } else {
+                        crate::linebreak::mandatory(line_break_class(ch))
+                            || exact_text_tables::bidi_class(ch) == exact_text_tables::BidiClass::B
+                    };
+                    if brk {
+                        parts.push(i + ch.len_utf8());
+                    }
                 }
             }
-        }
-        if !all_non_bn_ascii && start < flow.text.len() && parts.last() != Some(&flow.text.len()) {
-            parts.push(flow.text.len());
+            if !flow.text.is_empty() && parts.last() != Some(&flow.text.len()) {
+                parts.push(flow.text.len());
+            }
         }
         let (mut merged, mut bases) = if all_non_bn_ascii {
-            (bidi::resolve("", Some(0)), Vec::new())
+            (bidi::Paragraph::empty(0), Vec::new())
         } else if parts.len() == 1 && open0.is_empty() {
             let part = &flow.text[..parts[0]];
             let base = (style0.unicode_bidi != UnicodeBidi::Plaintext).then_some(default_base);
@@ -223,13 +223,12 @@ impl Prepared {
             };
             (p, Vec::new())
         } else {
-            let mut merged = bidi::resolve("", Some(default_base));
+            let mut merged = bidi::Paragraph::empty(default_base);
             // Each of these has a place for every cell from the start, so a part of the
             // paragraph added moves none before it.
             let mut bases = Vec::with_capacity(cells);
-            for table in [&mut merged.original, &mut merged.classes] {
-                table.reserve(cells);
-            }
+            merged.original.reserve(cells);
+            merged.classes.reserve(cells);
             merged.levels.reserve(cells);
             if editable {
                 merged.checkpoints.reserve(cells);
@@ -244,18 +243,11 @@ impl Prepared {
                 } else {
                     format!("{open0}{part}{close0}")
                 };
-                let p = if let Some((checkpoint, _)) = seed.filter(|_| offset == 0) {
-                    bidi::resolve_steps(part, None, Some(checkpoint), editable, false, work).await
+                let p = if let Some((cp, _)) = seed.filter(|_| offset == 0) {
+                    bidi::resolve_steps(part, None, Some(cp), editable, false, work).await
                 } else {
-                    bidi::resolve_steps(
-                        if open0.is_empty() { part } else { &wrapped },
-                        base,
-                        None,
-                        editable,
-                        false,
-                        work,
-                    )
-                    .await
+                    let s = if open0.is_empty() { part } else { &wrapped };
+                    bidi::resolve_steps(s, base, None, editable, false, work).await
                 };
                 let skip = usize::from(!open0.is_empty());
                 let r = skip..p.levels.len() - skip;
@@ -284,17 +276,19 @@ impl Prepared {
             itemize::itemize_steps(&flow, styles, &merged, &cluster_starts, shaper, work).await?;
         // Emergency wrapping can emit a break at every grapheme. Reserve
         // once so one more keystroke cannot double the restart table.
-        let capacity = if !scheduled
+        let emerg_cap = (!scheduled
             && styles.len() == 1
-            && crate::linebreak::CssLineBreakConfig::from(&styles[0]).emergency()
-        {
-            cluster_starts.len().saturating_sub(1)
+            && crate::linebreak::CssLineBreakConfig::from(&styles[0]).emergency())
+        .then(|| cluster_starts.len().saturating_sub(1))
+        .unwrap_or(0);
+        let break_cap = if emerg_cap > 0 {
+            emerg_cap
         } else {
-            0
+            (cells / 6 + 2).min(256)
         };
-        let mut break_states = editable.then(|| Vec::with_capacity(capacity));
-        let mut breaks = Vec::with_capacity(capacity);
-        let mut parts = crate::work::Parts::default();
+        let mut break_states = editable.then(|| Vec::with_capacity(emerg_cap));
+        let mut breaks = Vec::with_capacity(if scheduled { 0 } else { break_cap });
+        let mut parts = crate::work::Parts::with_capacity(if scheduled { break_cap } else { 0 });
         let word_segmentations = for_flow(
             (&flow, &cluster_starts),
             styles,
@@ -324,7 +318,8 @@ impl Prepared {
         .await;
         if scheduled {
             breaks = parts.gather(work).await;
-        } else {
+        }
+        if breaks.capacity() > breaks.len() + 16 {
             breaks.shrink_to_fit();
         }
         if let Some(states) = &mut break_states {
@@ -414,10 +409,12 @@ impl Prepared {
             })
         };
         let mut has_joining_runs = false;
+        let mut has_letter_spacing = false;
         for (run_idx, run) in itemization.runs.iter_mut().enumerate() {
             charge!(work);
             has_joining_runs |= shaping::joining_run(run);
             let style = &styles[run.style];
+            has_letter_spacing |= style.letter_spacing != LayoutUnit::ZERO;
             let span = flow.index(run.bytes.start)..flow.index(run.bytes.end);
             let mut shaped = if span.len() == 1 && flow.cells[span.start].is_empty_inline() {
                 shaping::empty_run(run.font)
@@ -506,6 +503,28 @@ impl Prepared {
                 });
             runs.push(cached);
         }
+        if has_letter_spacing {
+            // A mark can start another run. Classify the whole cluster by its
+            // first scalar and put the gap after its rightmost visual cell.
+            let mut ends = cluster_starts.iter().skip(1);
+            let mut first = 0;
+            for run in &itemization.runs {
+                charge!(work);
+                while flow.byte(first) < run.bytes.end {
+                    charge!(work);
+                    let end = flow.index(ends.next().unwrap());
+                    // X9 removes standalone joiners and other boundary neutrals.
+                    if flow.is_ascii()
+                        || merged.level(first).is_some()
+                            && shaping::letter_spaced(run, flow.cells[first].ch())
+                    {
+                        let edge = if run.level.0 % 2 == 0 { end - 1 } else { first };
+                        flow.cells[edge].space_letter();
+                    }
+                    first = end;
+                }
+            }
+        }
         let box_fonts = crate::work::collect(
             work,
             itemization
@@ -532,12 +551,11 @@ impl Prepared {
             }
         }
         fn prefix_table<T: Default>(cells: usize, needed: bool) -> Vec<T> {
-            if !needed {
-                return Vec::new();
+            let mut v = Vec::with_capacity(if needed { cells + 1 } else { 0 });
+            if needed {
+                v.push(T::default());
             }
-            let mut list = Vec::with_capacity(cells + 1);
-            list.push(T::default());
-            list
+            v
         }
         let mut break_space_items: Vec<Range<usize>> = Vec::new();
         let mut edge_prefix = prefix_table::<f64>(cells, has_edges);
@@ -602,10 +620,7 @@ impl Prepared {
                         _ => break_space_items.push(i..i + 1),
                     }
                 }
-                adv += styles[c_style].letter_spacing.to_f64();
-                if c.ch() == ' ' {
-                    adv += styles[c_style].word_spacing.to_f64()
-                }
+                c.add_spacing(&mut adv, &styles[c_style]);
             }
             // A forced ending in the same text item terminates that item.
             // A separate forced ending leaves the space's soft break intact.
@@ -735,35 +750,37 @@ impl Prepared {
                         && style.word_spacing == LayoutUnit::ZERO
                         && style.text_align != TextAlign::Justify
                 });
-        let safe_at_byte = |byte: usize| {
-            if let [cache] = runs.as_slice() {
-                return safe_line_edge(cache, byte);
-            }
-            let r = runs.partition_point(|c| c.run.bytes.end <= byte);
-            runs.get(r).is_none_or(|cache| safe_line_edge(cache, byte))
-        };
         let check_break_safe = |byte: usize| {
             if runs.is_empty() {
                 return true;
             }
+            let safe = |b: usize| {
+                let r = if runs.len() == 1 {
+                    0
+                } else {
+                    runs.partition_point(|c| c.run.bytes.end <= b)
+                };
+                runs.get(r).is_none_or(|cache| safe_line_edge(cache, b))
+            };
             let end = flow.index(byte);
-            let te = flow.trimmed_end(styles, &trim_end, end);
-            let ts = flow.trimmed_start(styles, &trim_start, end);
-            safe_at_byte(flow.byte(te)) && safe_at_byte(flow.byte(ts))
+            safe(flow.byte(flow.trimmed_end(styles, &trim_end, end)))
+                && safe(flow.byte(flow.trimmed_start(styles, &trim_start, end)))
         };
         let start_safe = simple_header && (flow.cells.is_empty() || check_break_safe(0));
         let mut all_breaks_prefix_exact = start_safe && !has_joining_runs;
         let mut soft_breaks_prefix_exact = start_safe;
-        for b in &breaks {
-            charge!(work);
-            if flow.cells.is_empty() || !soft_breaks_prefix_exact {
-                break;
-            }
-            if b.kind != BreakKind::Emergency {
-                soft_breaks_prefix_exact = check_break_safe(b.byte());
-                all_breaks_prefix_exact &= soft_breaks_prefix_exact;
-            } else if all_breaks_prefix_exact {
-                all_breaks_prefix_exact = check_break_safe(b.byte());
+        if start_safe && !flow.cells.is_empty() {
+            for b in &breaks {
+                charge!(work);
+                if b.kind != BreakKind::Emergency {
+                    soft_breaks_prefix_exact = check_break_safe(b.byte());
+                    all_breaks_prefix_exact &= soft_breaks_prefix_exact;
+                    if !soft_breaks_prefix_exact {
+                        break;
+                    }
+                } else if all_breaks_prefix_exact {
+                    all_breaks_prefix_exact = check_break_safe(b.byte());
+                }
             }
         }
         let edit = break_states.map(|break_states| {

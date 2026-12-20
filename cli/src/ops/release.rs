@@ -24,7 +24,7 @@ use exact_delivery::{
 use exact_diag::{ids, Applicability, Diagnostic, Fix};
 use exact_op::{Outcome, Request};
 use exact_toolchain_api::{
-    plan_host_target, DistributionProfile, HostEnvironment, ReleasePlatform, Target,
+    plan_host_target, DistributionProfile, HostBuildMode, HostEnvironment, ReleasePlatform, Target,
     BETA_OS_SUPPORT_POLICY, STABILITY_INVENTORY, TARGET,
 };
 use serde_json::json;
@@ -69,6 +69,20 @@ fn current_target() -> Target {
     Target::parse(TARGET).unwrap_or(Target::MacArm64)
 }
 
+/// Keep the platform refusal distinct from a missing build tool. Installed
+/// Android builders supply prebuilt libraries and need no local Rust toolchain.
+fn plan_host(platform: ReleasePlatform) -> exact_toolchain_api::Result<HostBuildMode> {
+    let mode = plan_host_target(current_target(), platform, detect_host_env(platform))?;
+    #[cfg(unix)]
+    if platform == ReleasePlatform::Android {
+        let from_source = std::env::var_os("EXACT_TOOLCHAIN_ROOT").is_none();
+        exact_android_tool::hybrid_preflight(from_source).map_err(|reason| {
+            exact_toolchain_api::Refusal::new("setup.missing-android-prerequisite", reason)
+        })?;
+    }
+    Ok(mode)
+}
+
 fn host_unavailable(refusal: exact_toolchain_api::Refusal) -> Outcome {
     Outcome::refused(vec![Diagnostic::new(
         ids::BUILD_HOST_UNAVAILABLE,
@@ -94,7 +108,7 @@ pub fn setup(request: &Request) -> Outcome {
         ("linux", ReleasePlatform::Linux),
         ("android", ReleasePlatform::Android),
     ] {
-        let row = match plan_host_target(host, platform, detect_host_env(platform)) {
+        let row = match plan_host(platform) {
             Ok(mode) => {
                 let mode = json!(mode);
                 let tag = mode
@@ -254,6 +268,11 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         }
     };
     let unsigned = request.flag("unsigned");
+    if sdk == SdkTarget::Device && !release && !request.flag("plan") && !unsigned {
+        return Outcome::refused(vec![signing_refusal(
+            "An iOS device requires a provisioning profile. Pass `--unsigned` and sign the app externally.".into(),
+        )]);
+    }
     let allow_unpinned = request.flag("allow-unpinned-host-pack");
     let host_target = current_target();
     let env = detect_host_env(ReleasePlatform::Ios);
@@ -311,7 +330,10 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
     if release || request.flag("plan") {
         let flavor = classification.flavor;
         let mut summary = if module_link {
-            format!("build ios --plan ({}): link local Swift providers with the installed module SDK and Xcode",sdk.as_str())
+            format!(
+                "build ios --plan ({}): link the app with the installed module SDK and Xcode",
+                sdk.as_str()
+            )
         } else if let Some(host) = classification
             .host
             .as_ref()
@@ -385,12 +407,11 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
     if (module_link || archive) && !cfg!(target_os = "macos") {
         return Outcome::refused(vec![Diagnostic::new(
             ids::BUILD_HOST_UNAVAILABLE,
-            "Local Swift modules and AppDrop device archives require macOS with Xcode.",
+            "Local iOS links and AppDrop device archives require macOS with Xcode.",
         )]);
     }
 
-    // A stamped development bundle signs on any host that has a signer (`LLP 1242` D3).
-    let signer = match sign::configured_for_stamp(unsigned) {
+    let signer = match sign::configured_for_simulator(unsigned) {
         Ok(signer) => signer,
         Err(reason) => return Outcome::refused(vec![signing_refusal(reason)]),
     };
@@ -419,13 +440,13 @@ fn build_ios(request: &Request, profile: DistributionProfile, release: bool) -> 
         });
 
     let sign = signer.map(|signer| {
-        move |bundle: &Path, entitlements: &Path| {
+        move |bundle: &Path| {
             let failure = |message| exact_apple_stamp::StampError::new("stamp.signing", message);
             if module_link {
                 exact_apple_tool::build::native_views::sign_frameworks(bundle, "-", false)
                     .map_err(failure)?;
             }
-            signer.sign(sdk, bundle, entitlements).map_err(failure)
+            signer.sign(bundle).map_err(failure)
         }
     });
     let stamped = match assemble(
@@ -632,7 +653,7 @@ fn build_mobile(
         return build_ios(request, profile, false);
     }
     if !ios && !request.flag("plan") && !request.cwd.join("app.contract").is_file() {
-        if let Err(e) = plan_host_target(current_target(), platform, detect_host_env(platform)) {
+        if let Err(e) = plan_host(platform) {
             return host_unavailable(e);
         }
     }
@@ -681,7 +702,7 @@ fn build_mobile(
     let local_apk = !ios && (profile == DistributionProfile::Direct || app_drop);
     let plan = request.flag("plan");
     let mut blockers = Vec::new();
-    let mode = plan_host_target(current_target(), platform, detect_host_env(platform));
+    let mode = plan_host(platform);
     let mut root = None;
     if !local_apk {
         blockers.push(missing.to_owned());

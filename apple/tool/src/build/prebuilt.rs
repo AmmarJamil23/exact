@@ -186,36 +186,29 @@ impl Recipe {
     }
 
     pub(super) fn rust_flags(&self, development: bool) -> String {
-        self.selected_flags(development, true, &[])
-    }
-
-    pub(super) fn selected_flags(
-        &self,
-        development: bool,
-        markdown: bool,
-        extra: &[(bool, &str)],
-    ) -> String {
         let selected = if self.kind.draws() {
             ",'--cfg','exact_canvas_draw','--cfg','exact_apple_canvas'"
         } else {
             ",'--cfg','exact_vectors','--cfg','exact_vector_images','--cfg','exact_select_control','--cfg','exact_switch_control','--cfg','exact_grouped_rows','--cfg','exact_key_routes','--cfg','exact_wall_clock'"
         };
-        let mut flags = format!(
-            "['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission'{selected}"
-        );
-        let shared = [
-            (self.kind.calls(), "exact_app_calls"),
-            (development && self.kind.draws(), "exact_canvas_measure"),
-            (development, IOS_DEVELOPMENT),
-            (markdown, "exact_mac_markdown"),
-        ];
-        for &(enabled, flag) in shared.iter().chain(extra) {
-            if enabled {
-                flags.push_str(&format!(",'--cfg','{flag}'"));
-            }
-        }
-        flags.push(']');
-        flags
+        let calls = if self.kind.calls() {
+            ",'--cfg','exact_app_calls'"
+        } else {
+            ""
+        };
+        let counts = if development && self.kind.draws() {
+            ",'--cfg','exact_canvas_measure'"
+        } else {
+            ""
+        };
+        let flavor = if development {
+            format!(",'--cfg','{IOS_DEVELOPMENT}'")
+        } else {
+            String::new()
+        };
+        format!(
+            "['--cfg','exact_typography','--cfg','exact_native','--cfg','exact_scene_admission'{selected}{calls}{counts}{flavor}]"
+        )
     }
 
     pub(super) fn swift_defines(&self) -> impl Iterator<Item = String> + '_ {

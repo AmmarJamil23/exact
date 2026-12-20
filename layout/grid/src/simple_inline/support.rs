@@ -17,12 +17,13 @@ pub(super) enum ColPlace {
 #[derive(Clone, Copy, Default)]
 pub(super) struct PlacedGridItem {
     pub(super) node: NodeKey,
-    pub(super) row: usize,
-    pub(super) col_start: usize,
-    pub(super) col_end: usize,
+    pub(super) row: u16,
+    pub(super) col_start: u8,
+    pub(super) col_end: u8,
     pub(super) has_kids: bool,
     pub(super) is_leaf: bool,
     pub(super) natural_reusable: bool,
+    pub(super) obs_reused_prev: bool,
     /// Natural border-box size measured in Pass 2 (for leaves / empty boxes / prebuilt containers).
     pub(super) nat_size: [LayoutUnit; 2],
     pub(super) nat_padding: LayoutSides,
@@ -35,7 +36,6 @@ pub(super) struct PlacedGridItem {
     pub(super) probe_fixed_x: Option<(LayoutUnit, Definite)>,
     pub(super) probe_percent_x: Option<LayoutUnit>,
     pub(super) obs_serial: u64,
-    pub(super) obs_reused_prev: bool,
 }
 
 /// Releases any speculatively built child container fragments if the fast path bails out.

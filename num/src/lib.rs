@@ -74,6 +74,60 @@ pub fn parse_f64(s: &str) -> Result<f64, ParseFloatError> {
     parse(s.as_bytes(), &F64).map(f64::from_bits)
 }
 
+/// Read a signed decimal prefix and its byte count. A trailing point is valid.
+/// An incomplete exponent stays in the input for the caller to interpret.
+pub fn scan_decimal(s: &[u8]) -> Option<(f64, usize)> {
+    const POW10: [f64; 16] = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    ];
+    let mut i = usize::from(matches!(s.first(), Some(b'+' | b'-')));
+    let mut mantissa = 0u64;
+    let mut digits = |i: &mut usize| {
+        let start = *i;
+        while let Some(b'0'..=b'9') = s.get(*i) {
+            mantissa = mantissa
+                .wrapping_mul(10)
+                .wrapping_add(u64::from(s[*i] - b'0'));
+            *i += 1;
+        }
+        *i - start
+    };
+    let int = digits(&mut i);
+    let frac = if s.get(i) == Some(&b'.') {
+        i += 1;
+        digits(&mut i)
+    } else {
+        0
+    };
+    if int + frac == 0 {
+        return None;
+    }
+    let end = i;
+    if matches!(s.get(i), Some(b'e' | b'E')) {
+        let mut j = i + 1;
+        j += usize::from(matches!(s.get(j), Some(b'+' | b'-')));
+        if s.get(j).is_some_and(u8::is_ascii_digit) {
+            i = j + 1;
+            while s.get(i).is_some_and(u8::is_ascii_digit) {
+                i += 1;
+            }
+        }
+    }
+    // At 15 digits both operands are exact, so division rounds just once.
+    // Longer inputs may have wrapped the accumulator and use the full reader.
+    let value = if i == end && int + frac <= 15 {
+        let v = mantissa as f64 / POW10[frac];
+        if s[0] == b'-' {
+            -v
+        } else {
+            v
+        }
+    } else {
+        f64::from_bits(parse(&s[..i], &F64).ok()?)
+    };
+    Some((value, i))
+}
+
 /// `s` as an `f32`: exactly `s.parse::<f32>()`.
 pub fn parse_f32(s: &str) -> Result<f32, ParseFloatError> {
     parse(s.as_bytes(), &F32).map(|bits| f32::from_bits(bits as u32))

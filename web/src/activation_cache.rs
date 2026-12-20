@@ -179,21 +179,24 @@ impl ActivationCache {
     }
 
     pub(crate) fn run(plan: &Plan, page: &mut Page, census: &mut Census) -> Result<(), String> {
-        if !Self::eligible(plan, census) {
+        let Some(cache_rc) = Self::eligible(plan, census)
+            .then(|| census.activation_cache.clone())
+            .flatten()
+        else {
             return crate::resource::script(plan, page, census);
-        }
+        };
         let key = Self::key(plan, page, census);
-        let cached = census
-            .activation_cache
-            .as_ref()
-            .and_then(|c| c.borrow().entries.get(&key).cloned());
-        if let Some(output) = cached {
-            #[cfg(test)]
-            if let Some(c) = &census.activation_cache {
-                c.borrow_mut().hits += 1;
+        {
+            let cache = cache_rc.borrow();
+            if let Some(output) = cache.entries.get(&key) {
+                apply_output(plan, page, census, output);
+                drop(cache);
+                #[cfg(test)]
+                {
+                    cache_rc.borrow_mut().hits += 1;
+                }
+                return Ok(());
             }
-            apply_output(plan, page, census, &output);
-            return Ok(());
         }
         let prev_mode_css = census.mode_css.clone();
         let prev_emitted_handlers = census.emitted_handlers;
@@ -208,14 +211,12 @@ impl ActivationCache {
                 prev_emitted_handlers,
                 &prev_css_uses,
             );
-            if let Some(c) = &census.activation_cache {
-                let mut cache = c.borrow_mut();
-                #[cfg(test)]
-                {
-                    cache.misses += 1;
-                }
-                cache.entries.insert(key, output);
+            let mut cache = cache_rc.borrow_mut();
+            #[cfg(test)]
+            {
+                cache.misses += 1;
             }
+            cache.entries.insert(key, output);
         }
         Ok(())
     }
@@ -291,24 +292,26 @@ fn apply_output(plan: &Plan, page: &mut Page, census: &mut Census, out: &Activat
     page.startup_boundary |= out.startup_boundary;
 
     for (k, v) in &out.route_selectors {
-        census.route_selectors.insert(k.clone(), v.clone());
+        if census.route_selectors.get(k) != Some(v) {
+            census.route_selectors.insert(k.clone(), v.clone());
+        }
     }
     for (k, v) in &out.mode_css {
-        census.mode_css.insert(k.clone(), v.clone());
+        if census.mode_css.get(k) != Some(v) {
+            census.mode_css.insert(k.clone(), v.clone());
+        }
     }
-    for (k, set) in &out.emitted {
-        census
-            .emitted
-            .entry(k.clone())
-            .or_default()
-            .extend(set.iter().copied());
-    }
-    for (k, set) in &out.document_handlers {
-        census
-            .document_handlers
-            .entry(k.clone())
-            .or_default()
-            .extend(set.iter().copied());
+    for (dst, src) in [
+        (&mut census.emitted, &out.emitted),
+        (&mut census.document_handlers, &out.document_handlers),
+    ] {
+        for (k, set) in src {
+            if let Some(s) = dst.get_mut(k) {
+                s.extend(set.iter().copied());
+            } else {
+                dst.insert(k.clone(), set.clone());
+            }
+        }
     }
     census.emitted_handlers += out.emitted_handlers;
     census.root_height |= out.root_height;
@@ -345,7 +348,8 @@ pub(crate) struct TxRouteFacts {
 
 #[derive(Default)]
 pub(crate) struct TxRouteCache {
-    by_arms: HashMap<(bool, Option<BTreeMap<u32, usize>>), TxRouteFacts>,
+    by_arms: [HashMap<BTreeMap<u32, usize>, TxRouteFacts>; 2],
+    without_arms: [Option<TxRouteFacts>; 2],
 }
 
 impl TxRouteCache {
@@ -358,12 +362,16 @@ impl TxRouteCache {
     where
         F: FnOnce() -> TxRouteFacts,
     {
-        let key = (tx_split, arms.cloned());
-        if let Some(hit) = self.by_arms.get(&key) {
+        let index = usize::from(tx_split);
+        let Some(arms) = arms else {
+            return self.without_arms[index].get_or_insert_with(compute).clone();
+        };
+        let entries = &mut self.by_arms[index];
+        if let Some(hit) = entries.get(arms) {
             return hit.clone();
         }
         let facts = compute();
-        self.by_arms.insert(key, facts.clone());
+        entries.insert(arms.clone(), facts.clone());
         facts
     }
 }
@@ -482,6 +490,8 @@ mod tests {
         )
         .unwrap();
 
+        assert_eq!(c_on.publication_work.row_label_scans.get(), 1);
+        assert_eq!(c_off.publication_work.row_label_scans.get(), 1);
         let cache = c_on.activation_cache.as_ref().unwrap().borrow();
         assert!(
             cache.hits >= 5,

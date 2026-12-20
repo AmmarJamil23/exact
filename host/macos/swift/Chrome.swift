@@ -42,29 +42,6 @@ final class MacToolbarHost: NSObject, NSToolbarDelegate, NSToolbarItemValidation
     }
   }
 
-  // The native header covers the authored button. Only its own cover
-  // is expected. Keep the disabled and inert checks on the route to it.
-  func bindBack(_ chrome: ExactSceneChrome, in snapshot: Snapshot, dialogOpen: Bool) {
-    let id = chrome.back
-    var at = Int64(id)
-    var enabled = !dialogOpen
-    while let key = UInt32(exactly: at), let node = snapshot.node(key) {
-      if node.flags & SceneFlag.authoredInert != 0 { enabled = false }
-      if key == id {
-        let flags = SceneFlag.pressable | SceneFlag.disabled
-        enabled = enabled && node.flags & flags == SceneFlag.pressable
-      }
-      if key == chrome.header {
-        let parent = UInt32(exactly: snapshot.parent(key))
-        back = (id, enabled && parent.map { !snapshot.inert($0) } == true)
-        return
-      }
-      if key == chrome.node { break }
-      at = snapshot.parent(key)
-    }
-    back = nil
-  }
-
   func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
     guard item.itemIdentifier == Self.backId else { return item.isEnabled }
     return host?.routeRoots.backAllowed == true && (back?.enabled ?? true)
@@ -317,7 +294,8 @@ final class MacWindowRegistry: NSObject, NSWindowDelegate {
   func windowWillClose(_ notification: Notification) {
     guard let win = notification.object as? ExactWindow else { return }
     if let sv = win.sessionView {
-      if let request = requests[sv.sessionId], request.target == "exact:window:settings",
+      if macosHasMultiWindow, let request = requests[sv.sessionId],
+        request.target == "exact:window:settings",
         let session = sv.session, sv.snapshot != nil
       {
         let pane = stringBytes { exact_session_url(session, $0) }

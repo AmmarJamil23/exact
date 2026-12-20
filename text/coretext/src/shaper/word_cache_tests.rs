@@ -39,6 +39,23 @@ fn isolated_runs_use_the_cache_without_certifying_word_boundaries() {
 }
 
 #[test]
+fn a_word_batch_must_fit_the_remaining_glyph_budget() {
+    let mut shaper = CoreTextShaper::default();
+    let font = FontId(0).at_size(16.);
+    let text = "café noir";
+    let expected = shaper.shape(&make_ltr_req(text, font, FeatureSetId(0)));
+    let count = expected.glyphs.len();
+    shaper.scratch.utf16.fill(text);
+    let string = attributed(&shaper.scratch.utf16.units, shaper.fonts.font(font), None);
+    let line = CtLine::from_attributed(&string);
+    let runs = line.glyph_runs();
+    assert_eq!(runs.len(), 1);
+    let mut extract = |limit| shaper.extract_clean_run_glyphs(&runs[0], Some(limit));
+    assert!(extract(count - 1).is_none());
+    assert_eq!(extract(count).as_deref(), Some(expected.glyphs.as_ref()));
+}
+
+#[test]
 fn glyph_limit_applies_to_upgrades_and_oversized_runs() {
     let key = WordCacheKey {
         font: FontId(0),
@@ -405,7 +422,7 @@ fn rejected_words_share_the_session_limit_with_cached_runs() {
         },
     );
     assert_eq!(cache.len(), 1);
-    assert!(cache.uncertifiable.is_empty());
+    assert_eq!(cache.uncertifiable.capacity(), 0);
 }
 
 #[test]
@@ -456,4 +473,38 @@ fn rollover_keeps_a_reread_word_and_evicts_its_cold_neighbor() {
     assert!(shaper.word_cache.get(&key, "1").is_none());
     assert!(shaper.word_cache.get(&key, "next").is_some());
     assert!(shaper.word_cache.len() <= MAX_WORD_CACHE_ENTRIES);
+}
+
+#[test]
+fn clear_releases_oversized_word_cache_tables() {
+    let mut shaper = CoreTextShaper::default();
+    let req = make_ltr_req("0", FontId(0), FeatureSetId(0));
+    let key = WordCacheKey::from_req(&req);
+    let word = CachedWord {
+        glyphs: Box::default(),
+        cluster_count: 0,
+        safe_interior_clusters: Box::default(),
+        concat_safe: false,
+    };
+    let cache = &mut shaper.word_cache;
+    for i in 0..512 {
+        let face = WordCacheKey {
+            font: FontId(i),
+            ..key
+        };
+        cache.insert(face, "a", word.clone());
+        cache.mark_uncertifiable(face, "j");
+    }
+    cache.rotate();
+    assert_eq!(cache.buckets[1].len(), 512);
+    cache.insert(key, "b", word.clone());
+    cache.rotate();
+    assert_eq!(cache.buckets[0].capacity(), 0);
+    cache.insert(key, "c", word);
+    assert!(cache.buckets.iter().all(|g| !g.is_empty()));
+    assert_eq!(cache.uncertifiable.len(), 512);
+    cache.clear();
+    assert_eq!(cache.len(), 0);
+    assert!(cache.buckets.iter().all(|g| g.capacity() == 0));
+    assert_eq!(cache.uncertifiable.capacity(), 0);
 }

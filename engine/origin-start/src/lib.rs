@@ -48,7 +48,12 @@ pub fn account_directory(base: &Path, account_key: &str) -> Result<PathBuf, Star
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     {
-        return Ok(base.join("Accounts").join(account_key).join("Origin"));
+        let mut out = PathBuf::with_capacity(
+            base.as_os_str().len() + "/Accounts//Origin".len() + account_key.len(),
+        );
+        out.push(base);
+        out.extend(["Accounts", account_key, "Origin"]);
+        return Ok(out);
     } else {
         Why::AccountKey
     };
@@ -444,7 +449,7 @@ impl<E: Collection> Starting<E> {
             let phase = self.phase.take().expect("a start's phase between pumps");
             let phase = match (phase, report) {
                 (Phase::Launching(open), Report::Launched(Ok(epoch))) => {
-                    let app_id = self.app_id.clone();
+                    let app_id = std::mem::take(&mut self.app_id);
                     let mut engine = match open(Launched { app_id, epoch }) {
                         Ok(engine) => engine,
                         Err(why) => return self.refused(Why::Engine(why)),

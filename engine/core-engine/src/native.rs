@@ -257,6 +257,7 @@ impl Navigation {
         numbers: &NodeNumbers,
         sides: &mut Sides,
         pushed: &BTreeSet<u64>,
+        plan: &exact_plan::Plan,
     ) -> Result<(), String> {
         sides.chrome.clear();
         sides.chrome_items.clear();
@@ -448,6 +449,42 @@ impl Navigation {
                 } else {
                     0
                 };
+            let mut grabber = 0;
+            let (selected, serial) = r
+                .key
+                .and_then(|key| {
+                    let entry = sides.entries.get(&key)?.0;
+                    if entry.node != r.node
+                        || entry.presentation != exact_scene::Presentation::Sheet as u32
+                    {
+                        return None;
+                    }
+                    let route = plan.routes.get(entry.route.checked_sub(1)? as usize)?;
+                    let row = reader.get(numbers.resolve(reader, r.node)?)?;
+                    let props = row.properties.carried()?;
+                    if let Some(Value::Str(word)) = props.get(PropId::NavigationGrabber as u16) {
+                        grabber = word
+                            .with_str(exact_core_plan::native_tables::grabber)
+                            .unwrap_or_default();
+                    }
+                    let Value::Str(request) = props.get(PropId::NavigationSelectedDetent as u16)?
+                    else {
+                        return None;
+                    };
+                    let index = request.with_str(|word| {
+                        if word.is_empty() {
+                            plan.sheet_stops(route).next().map(|_| 0)
+                        } else {
+                            plan.sheet_stop(route, word)
+                        }
+                    })?;
+                    let serial = match props.get(PropId::NavigationDetentRequest as u16) {
+                        Some(Value::Int(n)) => u32::try_from(*n).unwrap_or_default(),
+                        _ => 0,
+                    };
+                    Some((index as u32 + 1, serial))
+                })
+                .unwrap_or_default();
             insert(
                 sides,
                 exact_scene::Chrome::new(
@@ -461,6 +498,9 @@ impl Navigation {
                     title_weight,
                     subtitle,
                     implicit_backgrounds,
+                    selected,
+                    serial,
+                    grabber,
                 ),
                 title,
             );

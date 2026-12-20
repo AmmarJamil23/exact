@@ -58,7 +58,7 @@ pub(super) fn module(
 
 pub(super) struct Map {
     pub(super) markup: String,
-    digest: String,
+    pub(super) digest: String,
 }
 
 impl Map {

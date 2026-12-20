@@ -1,18 +1,28 @@
 import QuartzCore
 
+private let linearTiming = CAMediaTimingFunction(name: .linear)
+private let easeTiming = CAMediaTimingFunction(controlPoints: 0.25, 0.1, 0.25, 1.0)
+private let easeInTiming = CAMediaTimingFunction(controlPoints: 0.42, 0.0, 1.0, 1.0)
+private let easeOutTiming = CAMediaTimingFunction(controlPoints: 0.0, 0.0, 0.58, 1.0)
+private let easeInOutTiming = CAMediaTimingFunction(controlPoints: 0.42, 0.0, 0.58, 1.0)
+private let zeroKeyTime = NSNumber(value: 0.0)
+private let oneKeyTime = NSNumber(value: 1.0)
+
+@inline(__always)
+private func keyTimeNumber(_ offset: Double) -> NSNumber {
+  if offset == 0.0 { return zeroKeyTime }
+  if offset == 1.0 { return oneKeyTime }
+  return NSNumber(value: offset)
+}
+
 extension MotionEasingSpec {
   func timingFunction() -> CAMediaTimingFunction {
     switch self {
-    case .linear:
-      return CAMediaTimingFunction(name: .linear)
-    case .ease:
-      return CAMediaTimingFunction(controlPoints: 0.25, 0.1, 0.25, 1.0)
-    case .easeIn:
-      return CAMediaTimingFunction(controlPoints: 0.42, 0.0, 1.0, 1.0)
-    case .easeOut:
-      return CAMediaTimingFunction(controlPoints: 0.0, 0.0, 0.58, 1.0)
-    case .easeInOut:
-      return CAMediaTimingFunction(controlPoints: 0.42, 0.0, 0.58, 1.0)
+    case .linear: return linearTiming
+    case .ease: return easeTiming
+    case .easeIn: return easeInTiming
+    case .easeOut: return easeOutTiming
+    case .easeInOut: return easeInOutTiming
     case .cubicBezier(let x1, let y1, let x2, let y2):
       return CAMediaTimingFunction(controlPoints: x1, y1, x2, y2)
     }
@@ -62,9 +72,10 @@ extension MotionEasingSpec {
   ) -> Double {
     if x <= 0.0 { return 0.0 }
     if x >= 1.0 { return 1.0 }
-    let (cx, cy) = (3.0 * x1, 3.0 * y1)
-    let (bx, by) = (3.0 * (x2 - x1) - cx, 3.0 * (y2 - y1) - cy)
-    let (ax, ay) = (1.0 - cx - bx, 1.0 - cy - by)
+    if x1 == y1 && x2 == y2 { return x }
+    let cx = 3.0 * x1
+    let bx = 3.0 * (x2 - x1) - cx
+    let ax = 1.0 - cx - bx
     let eps = 1e-7
     var t = x
     var solved = false
@@ -92,6 +103,9 @@ extension MotionEasingSpec {
         t = (low + high) * 0.5
       }
     }
+    let cy = 3.0 * y1
+    let by = 3.0 * (y2 - y1) - cy
+    let ay = 1.0 - cy - by
     return ((ay * t + by) * t + cy) * t
   }
 }
@@ -243,38 +257,37 @@ extension AppleKeyframeTracks {
     resting: T,
     extract: (MotionStopSpec) -> T?
   ) -> ResolvedTrack<T>? {
-    var raw: [(Double, MotionEasingSpec, T)] = []
-    for stop in spec.stops {
-      if let v = extract(stop) {
-        raw.append((Double(stop.offset), stop.easing ?? spec.easing, v))
-      }
-    }
-    if raw.isEmpty { return nil }
-    if raw.first!.0 > 0 {
-      raw.insert((0.0, spec.easing, resting), at: 0)
-    }
-    if raw.last!.0 < 1 {
-      raw.append((1.0, spec.easing, resting))
-    }
-    if reverse {
-      var flipped: [(Double, MotionEasingSpec, T)] = []
-      flipped.reserveCapacity(raw.count)
-      for i in stride(from: raw.count - 1, through: 0, by: -1) {
-        let offset = 1.0 - raw[i].0
-        let easing = (i > 0 ? raw[i - 1].1 : spec.easing).reversed()
-        flipped.append((offset, easing, raw[i].2))
-      }
-      raw = flipped
-    }
-    let times = raw.map { NSNumber(value: $0.0) }
-    let values = raw.map { $0.2 }
+    var times: [NSNumber] = []
+    var values: [T] = []
     var timings: [CAMediaTimingFunction] = []
-    if raw.count > 1 {
-      timings.reserveCapacity(raw.count - 1)
-      for i in 0..<(raw.count - 1) {
-        timings.append(raw[i].1.timingFunction())
+    var previous = spec.easing
+    var needsEnd = false
+    func emit(_ time: Double, _ easing: MotionEasingSpec, _ value: T) {
+      // The easing belongs to the lower offset in the original direction.
+      if !times.isEmpty {
+        timings.append((reverse ? easing.reversed() : previous).timingFunction())
       }
+      times.append(keyTimeNumber(time))
+      values.append(value)
+      previous = easing
     }
+    let stops = spec.stops
+    for i in stops.indices {
+      let stop = stops[reverse ? stops.count - 1 - i : i]
+      guard let value = extract(stop) else { continue }
+      if times.isEmpty {
+        let capacity = stops.count + 2
+        times.reserveCapacity(capacity)
+        values.reserveCapacity(capacity)
+        timings.reserveCapacity(capacity - 1)
+        if reverse ? stop.offset < 1 : stop.offset > 0 { emit(0, spec.easing, resting) }
+      }
+      let offset = Double(stop.offset)
+      emit(reverse ? 1 - offset : offset, stop.easing ?? spec.easing, value)
+      needsEnd = reverse ? offset > 0 : offset < 1
+    }
+    guard !times.isEmpty else { return nil }
+    if needsEnd { emit(1, spec.easing, resting) }
     return ResolvedTrack(times: times, values: values, timings: timings)
   }
 

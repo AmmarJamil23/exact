@@ -150,7 +150,7 @@ test('document head follows runner depth, order, navigation and removal in Chrom
       ['head depth','d>=best[k][0]','d<=best[k][0]'],
       ['head removal','else m?.remove();','else void 0;'],
       ['head value update','m.setAttribute(c,best[k][1]);','if(!m.hasAttribute(c))m.setAttribute(c,best[k][1]);'],
-      ['head update','best.title?.[1]??headDefault','headDefault'],
+      ['head update','best.title?.[1]??',''],
     ]){
       const seed=s=>s.replace(from,to);expect(seed(data.pages['/']),name+' applies exactly once').not.toBe(data.pages['/']);
       await expect(compare(seed),name+' is refused').rejects.toThrow();console.info('head seed refused: '+name);

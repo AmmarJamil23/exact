@@ -68,22 +68,30 @@ pub(super) fn deliver<const SELECT: u32>(
     value: exact_core_data::Answer,
     now: Option<f64>,
 ) -> Result<Delivered, ActionError> {
-    let old = session.work_target(cap).and_then(|target| {
+    let mut old = session.work_target(cap).and_then(|target| {
         let crate::WorkTarget::Mutation { index, .. } = target else {
             return None;
         };
         let row = &session.plan.mutations[index];
-        (row.then.is_some() || session.due().is_some())
-            .then(|| (row.slot, session.slot(row.slot).cloned()))
+        let data = session.state.as_ref()?.data.as_ref()?;
+        // Settlement can disarm a timer that precedes a ready continuation.
+        let through = session.now().max(now.unwrap_or_default());
+        (row.then.is_some()
+            || data.waiting(index) > 0
+            || data.due().is_some_and(|(at, _)| at <= through))
+        .then(|| (row.slot, session.slot(row.slot).cloned()))
     });
     let mut receipt = session.sampled(now, ActionError::MissingRouter, |s| {
         s.settle_reply(cap, value, |_, _| Ok(()))
     })?;
-    let mut before: BTreeMap<_, _> = old.into_iter().collect();
+    let mut before = BTreeMap::new();
     let writes = &mut receipt.writes;
     session.visit_due(session.now(), |session, _, due| {
         if !due.is_mutation() {
             return false;
+        }
+        if let Some((slot, value)) = old.take() {
+            before.insert(slot, value);
         }
         let action = due.action(&session.plan);
         if let Some(id) = action {
@@ -108,10 +116,12 @@ pub(super) fn deliver<const SELECT: u32>(
         }
         true
     });
-    writes.retain(|&id| {
-        before
-            .get(&id)
-            .is_none_or(|old| session.slot(id) != old.as_ref())
-    });
+    if !before.is_empty() {
+        writes.retain(|&id| {
+            before
+                .get(&id)
+                .is_none_or(|old| session.slot(id) != old.as_ref())
+        });
+    }
     Ok(receipt)
 }

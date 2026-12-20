@@ -1,10 +1,22 @@
-//! The resident session (LLP 1172.025 A2, A7): one engine per app and worktree, the journal
+//! The resident session (LLP 1172.025 A2, A7): at most one engine per app and worktree, the journal
 //! of the external events it was given, and the work it released that is not yet answered.
 //! Clients attach over a socket, act and detach; nothing is rebuilt between them.
 //!
 //! Everything mutable a session creates lives under its directory, except its socket, and
 //! nothing is process-wide: two sessions run in one process.
 #![forbid(unsafe_code)]
+
+/// Reclaim excess heap capacity from truncated vectors at or below a quarter full.
+macro_rules! shrink {
+    ($($v:expr),+ $(,)?) => {
+        $({
+            let v = &mut $v;
+            if v.capacity() > 32 && v.len() * 4 <= v.capacity() {
+                v.shrink_to(v.len().max(16));
+            }
+        })+
+    };
+}
 
 /// A closure that takes one kind of answer out of a reply and hands back any other.
 macro_rules! pick {
@@ -58,7 +70,7 @@ use directories::{canonical_destination, ignore_session_root, socket_at, under_s
 pub use directories::{default_dir, id, socket};
 pub use hosts::Hosts;
 use startup::{app_calls, start_chosen};
-pub use startup::{start_app, start_app_verifying, start_app_with_data};
+pub use startup::{start_app, start_app_verifying, start_app_with_data, start_web};
 use test_driver::CompileMode;
 /// The verifier receives only the app directory and request so the walk cannot
 /// move the session's checkpoint (LLP 1172.025 A8).
@@ -412,30 +424,16 @@ where
     E: Carries + Resolved + Provenance + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
 {
-    start_in(dir, make, Hosts::default())
+    start_with(dir, make, Hosts::default())
 }
 
 /// Start a private engine session for the interim host.
 #[doc(hidden)]
-pub fn embed<E, F>(dir: &Path, make: F) -> Result<Started, String>
-where
-    E: Carries + Resolved + Provenance + 'static,
-    F: Fn() -> Result<E, String> + Send + 'static,
-{
-    start_in(dir, make, Hosts::default())
-}
+pub use start as embed;
 
 /// Start a session holding the hosts `hosts` launches. Under `<app>/.exact`, it acts for
 /// `<app>` and keeps the design file its edits write so it can restore earlier checkpoints.
 pub fn start_with<E, F>(dir: &Path, make: F, hosts: Hosts) -> Result<Started, String>
-where
-    E: Carries + Resolved + Provenance + 'static,
-    F: Fn() -> Result<E, String> + Send + 'static,
-{
-    start_in(dir, make, hosts)
-}
-
-fn start_in<E, F>(dir: &Path, make: F, hosts: Hosts) -> Result<Started, String>
 where
     E: Carries + Resolved + Provenance + 'static,
     F: Fn() -> Result<E, String> + Send + 'static,
@@ -459,15 +457,11 @@ where
     F: Fn() -> Result<E, String> + Send + 'static,
 {
     begin(app, dir, hosts, move |begun, ready| {
-        if let Err(why) = begun.prepare_dir() {
-            return drop(ready.send(Err(why)));
-        }
-        let engine = match make() {
-            Ok(engine) => engine,
-            Err(e) => return ready.send(Err(e)).unwrap_or(()),
-        };
-        let _ = ready.send(Ok(()));
-        begun.run(engine, Box::new(make), None)
+        let live = begun
+            .prepare_dir()
+            .and_then(|()| make())
+            .map(|engine| begun.live(engine, Box::new(make), None));
+        begun.started(ready, live);
     })
 }
 
@@ -500,38 +494,115 @@ impl Begun {
         .map_err(|error| format!("{}: {error}", self.dir.display()))
     }
 
-    fn run<E: Carries + Resolved + Provenance>(
-        self,
+    fn live<E: Carries + Resolved + Provenance + 'static>(
+        &self,
         engine: E,
         make: Box<dyn Fn() -> Result<E, String>>,
         carried: Option<carried::Hostless>,
-    ) {
-        let app = self.app.as_deref();
-        let board_config = (self.dir.join("board"), self.hosts.clone());
-        let hosts = hosts::Running::new(self.hosts, &self.dir, app, Some(self.tell));
-        let name = self
-            .dir
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned());
-        let mut state = state::State::new(engine, make, app, name.unwrap_or_default());
+    ) -> Live {
+        let name = self.dir.file_name().unwrap_or_default().to_string_lossy();
+        let mut state = state::State::new(engine, make, self.app.as_deref(), name.into_owned());
         if let Some(faults) = &self.test_faults {
             state.enable_test_work(&faults.lock());
         }
-        state.board_config = Some(board_config);
-        let closing = serve(
+        state.board_config = Some((self.dir.join("board"), self.hosts.clone()));
+        Box::new(Local {
             state,
-            (hosts, self.verifier),
-            self.inbox,
             carried,
-            self.test_faults,
-        );
-        drop(self.ending);
-        // A close leaves nothing of the session's: its hosts' directories went as each
-        // closed, and the socket with `ending`. Anything else here is not the session's.
-        if let Some((close, reply)) = closing {
-            let _ = std::fs::remove_dir(&self.dir);
-            close.answer(reply);
+            key: 0,
+        })
+    }
+
+    fn started(self, ready: Ready, local: Result<Live, String>) {
+        let _ = ready.send(local.as_ref().map(|_| ()).map_err(Clone::clone));
+        if let Ok(live) = local {
+            serve(self, Some(live), None);
         }
+    }
+}
+
+// Only engine work crosses this boundary. The first such request selects
+// ordinary or collection storage without replacing the resident or its hosts.
+type Live = Box<dyn SessionEngine>;
+type Deferred = dyn Fn(&Begun) -> Result<Live, String>;
+
+trait SessionEngine {
+    fn turns(&self) -> u64;
+    fn checkpoint(&self) -> String;
+    fn fixed(&self) -> Option<&'static str>;
+    fn handle(&mut self, op: Op) -> Result<api::Answer, Refused>;
+    fn admit_wait(&mut self, until: &api::Until) -> Result<(), Refused>;
+    fn release_data(&mut self, until: &api::Until, faults: &test_faults::Faults);
+    fn holds(&mut self, until: &api::Until) -> Result<String, String>;
+    fn wake(&mut self, msg: Msg);
+    fn settle(&mut self, faults: Option<&test_faults::Faults>) -> bool;
+    fn close_board(&mut self);
+    fn end(&mut self) -> api::Ended;
+}
+
+struct Local<E: Engine> {
+    state: state::State<E>,
+    carried: Option<carried::Hostless>,
+    key: u64,
+}
+
+impl<E: Carries + Resolved + Provenance> SessionEngine for Local<E> {
+    fn turns(&self) -> u64 {
+        self.state.turns()
+    }
+    fn checkpoint(&self) -> String {
+        self.state.checkpoint()
+    }
+    fn fixed(&self) -> Option<&'static str> {
+        self.state.engine.fixed()
+    }
+    fn handle(&mut self, op: Op) -> Result<api::Answer, Refused> {
+        self.state.handle(op)
+    }
+    fn admit_wait(&mut self, until: &api::Until) -> Result<(), Refused> {
+        match until {
+            api::Until::TestState { path, .. } => self
+                .state
+                .observe_test_value(path)
+                .map(drop)
+                .map_err(|e| Refused::new(Code::Malformed, e)),
+            api::Until::State { read, .. } => self
+                .state
+                .check_state_schema(read)
+                .map_err(|e| Refused::new(Code::Busy, e)),
+            _ => Ok(()),
+        }
+    }
+    fn release_data(&mut self, until: &api::Until, faults: &test_faults::Faults) {
+        self.state.release_data(until, faults);
+    }
+    fn holds(&mut self, until: &api::Until) -> Result<String, String> {
+        self.state.holds(until)
+    }
+    fn wake(&mut self, msg: Msg) {
+        if matches!(msg, Msg::Collected) {
+            self.state.collected();
+        } else if let Some(carried) = self.carried.as_mut() {
+            carried.begin_pump(true);
+            for ((epoch, ticket), reply) in carried.receive(Duration::ZERO) {
+                self.state.called(epoch, ticket, reply);
+            }
+            carried.arm(false);
+        }
+    }
+    fn settle(&mut self, faults: Option<&test_faults::Faults>) -> bool {
+        ask(&mut self.state, &mut self.carried, &mut self.key, faults);
+        !self.state.waiting_for_calls()
+    }
+    fn close_board(&mut self) {
+        drop(self.state.board.take());
+        if let Some((dir, _)) = &self.state.board_config {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+    fn end(&mut self) -> api::Ended {
+        drop(self.carried.take());
+        self.state.engine.end()
     }
 }
 
@@ -848,19 +919,37 @@ struct Held {
     tell: mpsc::Sender<Reply>,
 }
 
+fn engine_checkpoint(local: &Option<Live>) -> String {
+    local
+        .as_ref()
+        .map_or_else(|| api::checkpoint(0, digest(0, b"")), |s| s.checkpoint())
+}
+
+fn is_web(name: &str) -> bool {
+    name.split('#').next() == Some("web")
+}
+
+fn work_checkpoint(local: &Option<Live>, hosts: &hosts::Running, host: &str) -> String {
+    if is_web(host) {
+        hosts.checkpoint(host)
+    } else {
+        engine_checkpoint(local)
+    }
+}
+
 /// The session's one thread that touches the engine.
-/// Returns the reply to the request that closed it, to give once the socket is gone.
-fn serve<E: Carries + Resolved + Provenance>(
-    mut state: state::State<E>,
-    (mut hosts, verifier): (hosts::Running, Option<Verifier>),
-    inbox: mpsc::Receiver<Msg>,
-    mut carried: Option<carried::Hostless>,
-    test_faults: Option<test_faults::Faults>,
-) -> Option<(Closing, Reply)> {
+fn serve(begun: Begun, mut local: Option<Live>, demand: Option<&Deferred>) {
+    let inbox = &begun.inbox;
+    let mut hosts = hosts::Running::new(
+        begun.hosts.clone(),
+        &begun.dir,
+        begun.app.as_deref(),
+        Some(begun.tell.clone()),
+    );
+    let turns = |local: &Option<Live>| local.as_ref().map_or(0, |s| s.turns());
     let (mut waiting, mut streams, mut closing) = (Vec::<Waiting>::new(), BTreeMap::new(), None);
     let mut handles = handles::Handles::default();
     let mut held = Vec::<Held>::new();
-    let mut carrier_key = 0;
     let reply = |checkpoint: String, seq, result| Reply {
         seq,
         checkpoint,
@@ -871,11 +960,37 @@ fn serve<E: Carries + Resolved + Provenance>(
             .chain(held.iter().map(|h| h.by))
             .chain(handles.deadline())
             .min();
-        let before = (state.turns(), hosts.sent);
+        let before = (turns(&local), hosts.sent);
         let mut response = None;
         let msg = match soonest {
             Some(by) => inbox.recv_timeout(by.saturating_duration_since(Instant::now())),
             None => inbox.recv().map_err(|_| Woke::Disconnected),
+        };
+        if let Ok(Msg::Call(seq, Ok(op), tell)) = &msg {
+            if local.is_none()
+                && handles::Handles::target(op).is_none()
+                && !matches!(op, Op::Handles | Op::WaitHandle { .. })
+            {
+                match demand.expect("deferred engine")(&begun) {
+                    Ok(engine) => local = Some(engine),
+                    Err(why) => {
+                        let error = Refused::new(
+                            Code::Engine,
+                            format!("the hostless engine refused the app: {why}"),
+                        );
+                        let _ = tell.send(reply(String::new(), *seq, Err(error)));
+                        continue;
+                    }
+                }
+            }
+        }
+
+        let checkpoint = |host: &str| work_checkpoint(&local, &hosts, host);
+        let fixed = || {
+            local
+                .as_ref()
+                .and_then(|s| s.fixed())
+                .map(|why| Refused::new(Code::EditRefused, why))
         };
         match msg {
             Ok(Msg::Opened(handle, task, verdict, finished)) => {
@@ -888,44 +1003,41 @@ fn serve<E: Carries + Resolved + Provenance>(
             Ok(Msg::Call(seq, Ok(Op::StartVerify(request)), tell)) => {
                 let result = handles
                     .verify(
-                        verifier.as_ref(),
-                        state.app.as_deref(),
+                        begun.verifier.as_ref(),
+                        begun.app.as_deref(),
                         hosts.dir(),
                         request,
                         hosts.owner(),
                     )
                     .map(api::Answer::Handle);
-                let _ = tell.send(reply(state.checkpoint(), seq, result));
+                let _ = tell.send(reply(engine_checkpoint(&local), seq, result));
             }
             Ok(Msg::Call(seq, Ok(op), tell)) if handles.blocked(&op).is_some() => {
                 let err = Err(handles.blocked(&op).expect("blocked"));
-                let _ = tell.send(reply(state.checkpoint(), seq, err));
+                let host = handles::Handles::target(&op).expect("blocked host");
+                let _ = tell.send(reply(checkpoint(host), seq, err));
             }
             Ok(Msg::Call(seq, Ok(Op::StartOpen { host, url }), tell)) => {
+                let checkpoint = checkpoint(&host);
                 let owner = hosts.owner();
                 let result = handles
                     .start(&mut hosts, host, url, owner)
                     .map(api::Answer::Handle);
-                let _ = tell.send(reply(state.checkpoint(), seq, result));
+                let _ = tell.send(reply(checkpoint, seq, result));
             }
             Ok(Msg::Call(seq, Ok(Op::Handles), tell)) => {
                 let result = handles.list().map(api::Answer::Handles);
-                let _ = tell.send(reply(state.checkpoint(), seq, result));
+                let _ = tell.send(reply(engine_checkpoint(&local), seq, result));
             }
             Ok(Msg::Call(seq, Ok(Op::WaitHandle { handle, within_ms }), tell)) => {
-                handles.wait(seq, handle, within_ms, tell, state.checkpoint())
+                handles.wait(seq, handle, within_ms, tell, checkpoint)
             }
             Ok(Msg::Attach(id, stream)) => drop(streams.insert(id, stream)),
-            Ok(Msg::Carried) => {
-                if let Some(carried) = carried.as_mut() {
-                    carried.begin_pump(true);
-                    for ((epoch, ticket), reply) in carried.receive(Duration::ZERO) {
-                        state.called(epoch, ticket, reply);
-                    }
-                    carried.arm(false);
+            Ok(wake @ (Msg::Carried | Msg::Collected)) => {
+                if let Some(state) = local.as_mut() {
+                    state.wake(wake);
                 }
             }
-            Ok(Msg::Collected) => state.collected(),
             Ok(Msg::Hosted(name, key)) => hosts.hear(&name, &key),
             Ok(Msg::CheckHostJournal(name, index, sample, tell)) => {
                 let _ = tell.send(hosts.check_host_journal(&name, index, &sample));
@@ -947,27 +1059,24 @@ fn serve<E: Carries + Resolved + Provenance>(
                 let bound = Duration::from_millis(within_ms);
                 let by =
                     (within_ms <= api::LONGEST_WAIT_MS).then(|| Instant::now().checked_add(bound));
-                let refuse = |code| move |e| Refused::new(code, e);
-                let unheld = match host.as_deref() {
-                    Some(name) => hosts.admit_wait(name, &mut until).err(),
-                    None => match &until {
-                        api::Until::TestState { path, .. } => state
-                            .observe_test_value(path)
-                            .err()
-                            .map(refuse(Code::Malformed)),
-                        api::Until::State { read, .. } => {
-                            state.check_state_schema(read).err().map(refuse(Code::Busy))
-                        }
-                        _ => None,
-                    },
+                let admitted = match host.as_deref() {
+                    Some(name) => hosts.admit_wait(name, &mut until),
+                    None => local.as_mut().expect("engine wait").admit_wait(&until),
                 };
-                match by.flatten() {
-                    _ if unheld.is_some() => {
-                        let _ = tell.send(reply(state.checkpoint(), seq, Err(unheld.unwrap())));
+                let checkpoint = || {
+                    host.as_deref()
+                        .map_or_else(|| engine_checkpoint(&local), |h| hosts.checkpoint(h))
+                };
+                match (admitted, by.flatten()) {
+                    (Err(why), _) => {
+                        let _ = tell.send(reply(checkpoint(), seq, Err(why)));
                     }
-                    Some(by) => {
-                        if let Some(faults) = &test_faults {
-                            state.release_data(&until, faults);
+                    (Ok(()), Some(by)) => {
+                        if let Some(faults) = &begun.test_faults {
+                            local
+                                .as_mut()
+                                .expect("test engine")
+                                .release_data(&until, faults);
                         }
                         waiting.push(Waiting {
                             seq,
@@ -978,13 +1087,13 @@ fn serve<E: Carries + Resolved + Provenance>(
                             tell,
                         });
                     }
-                    None => {
+                    (_, None) => {
                         let msg = format!(
                             "a bound of {within_ms} ms is over {} ms",
                             api::LONGEST_WAIT_MS
                         );
                         let _ = tell.send(reply(
-                            state.checkpoint(),
+                            checkpoint(),
                             seq,
                             Err(Refused::new(Code::Malformed, msg)),
                         ));
@@ -992,18 +1101,30 @@ fn serve<E: Carries + Resolved + Provenance>(
                 }
             }
             Ok(Msg::Edit(seq, host, record, tell, permit)) => {
-                let blocked = origin::edit_admitted(&state.engine).err();
-                let result = match blocked.or_else(|| handles.blocked_host(&host)) {
+                let result = match fixed().or_else(|| handles.blocked_host(&host)) {
                     Some(why) => Err(why),
                     None => hosts.checked_edit(&host, record, &permit),
                 };
                 let _ = tell.send(reply(hosts.checkpoint(&host), seq, result));
             }
             Ok(Msg::Call(seq, op, tell)) => {
-                let (result, host) = match op.and_then(|op| origin::admitted(&state.engine, op)) {
+                let mut refused_host = None;
+                let op = op.and_then(|op| {
+                    if let Some(why) = fixed().filter(|_| origin::writes(&op)) {
+                        refused_host = handles::Handles::target(&op)
+                            .filter(|h| is_web(h))
+                            .map(str::to_owned);
+                        return Err(why);
+                    }
+                    Ok(op)
+                });
+                let (result, host) = match op {
                     Ok(Op::Why(subject)) if subject.ends_with("/publication") => (
                         Ok(api::Answer::Why(hosts.why_build(&subject).map(Box::new))),
-                        None,
+                        subject
+                            .strip_suffix("/publication")
+                            .filter(|h| is_web(h))
+                            .map(str::to_owned),
                     ),
                     Ok(Op::Selection {
                         host: Some(host),
@@ -1035,20 +1156,19 @@ fn serve<E: Carries + Resolved + Provenance>(
                     Ok(Op::ReopenHost { host, checkpoint }) => {
                         (hosts.reopen(&host, &checkpoint), Some(host))
                     }
-                    op => (op.and_then(|op| state.handle(op)), None),
+                    op => (
+                        op.and_then(|op| local.as_mut().expect("engine operation").handle(op)),
+                        refused_host,
+                    ),
                 };
                 response = Some((seq, result, host, tell));
             }
             Err(Woke::Timeout) => {}
             Err(Woke::Disconnected) => break,
         }
-        ask(
-            &mut state,
-            &mut carried,
-            &mut carrier_key,
-            test_faults.as_ref(),
-        );
-        let quiet = !state.waiting_for_calls();
+        let quiet = local
+            .as_mut()
+            .is_none_or(|s| s.settle(begun.test_faults.as_ref()));
         if let Some((seq, result, host, tell)) = response {
             if host.is_none() && !quiet {
                 held.push(Held {
@@ -1058,20 +1178,22 @@ fn serve<E: Carries + Resolved + Provenance>(
                     tell,
                 });
             } else {
-                let checkpoint =
-                    (host.as_deref()).map_or_else(|| state.checkpoint(), |h| hosts.checkpoint(h));
+                let checkpoint = (host.as_deref())
+                    .map_or_else(|| engine_checkpoint(&local), |h| hosts.checkpoint(h));
                 let _ = tell.send(reply(checkpoint, seq, result));
             }
         }
         let now = Instant::now();
         for h in held.extract_if(.., |h| quiet || h.by <= now) {
-            let _ = h.tell.send(reply(state.checkpoint(), h.seq, h.result));
+            let _ = h
+                .tell
+                .send(reply(engine_checkpoint(&local), h.seq, h.result));
         }
-        handles.wake(|| state.checkpoint());
+        handles.wake(|host| work_checkpoint(&local, &hosts, host));
         // Reading one wait can deliver a carrier reply after another wait was checked.
         let mut observed = before;
         loop {
-            let current = (state.turns(), hosts.sent);
+            let current = (turns(&local), hosts.sent);
             let moved = current != observed;
             let now = Instant::now();
             waiting.retain_mut(|w| {
@@ -1089,7 +1211,7 @@ fn serve<E: Carries + Resolved + Provenance>(
                 }
                 w.asked = true;
                 let held = match &w.host {
-                    None => match state.holds(&w.until) {
+                    None => match local.as_mut().expect("engine wait").holds(&w.until) {
                         Ok(seen) => hosts::Hold::Met(seen),
                         Err(last) => hosts::Hold::Pending(last),
                     },
@@ -1104,8 +1226,8 @@ fn serve<E: Carries + Resolved + Provenance>(
                     }
                     hosts::Hold::Pending(_) => return true,
                 };
-                let checkpoint =
-                    (w.host.as_deref()).map_or_else(|| state.checkpoint(), |h| hosts.checkpoint(h));
+                let checkpoint = (w.host.as_deref())
+                    .map_or_else(|| engine_checkpoint(&local), |h| hosts.checkpoint(h));
                 let _ = w.tell.send(reply(checkpoint, w.seq, answer));
                 false
             });
@@ -1126,27 +1248,27 @@ fn serve<E: Carries + Resolved + Provenance>(
             _ => {}
         }
     }
-    drop(state.board.take());
-    if let Some((dir, _)) = &state.board_config {
-        let _ = std::fs::remove_dir(dir);
+    if let Some(state) = &mut local {
+        state.close_board();
     }
     let ended = hosts.close();
     for w in waiting {
         let _ = w.tell.send(refused(w.seq, Code::Closed, CLOSED));
     }
     for h in held {
-        let _ = h.tell.send(reply(state.checkpoint(), h.seq, h.result));
+        let _ = h
+            .tell
+            .send(reply(engine_checkpoint(&local), h.seq, h.result));
     }
-    drop(carried);
     // Each connection reads its end and stops; a reply already given is still written.
     for stream in streams.values() {
         let _ = stream.shutdown(std::net::Shutdown::Read);
     }
     // A request arriving from here on is refused at once, and a client waiting on a
     // handle is answered `Closed`, neither left to wait out the end.
-    drop(inbox);
+    drop(begun.inbox);
     drop(handles);
-    let result = match state.engine.end() {
+    let result = match local.as_mut().map(|s| s.end()).unwrap_or_default() {
         left if left.unsaved > 0 || left.unstored_replies > 0 || left.store_close.is_some() => {
             api::Answer::Unsaved {
                 hosts: ended,
@@ -1157,10 +1279,13 @@ fn serve<E: Carries + Resolved + Provenance>(
     };
     // The checkpoint after the end: the record's last turn, which the end's deliveries to
     // the engine do not extend.
-    closing.map(|close| {
-        let reply = reply(state.checkpoint(), close.seq, Ok(result));
-        (close, reply)
-    })
+    let checkpoint = local.map(|s| s.checkpoint()).unwrap_or_default();
+    drop(begun.ending);
+    if let Some(close) = closing {
+        let _ = std::fs::remove_dir(&begun.dir);
+        let reply = reply(checkpoint, close.seq, Ok(result));
+        close.answer(reply);
+    }
 }
 
 fn carry(starts: Result<Starts, String>, tell: mpsc::Sender<Msg>) -> carried::Hostless {

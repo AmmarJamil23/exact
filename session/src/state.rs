@@ -79,7 +79,8 @@ impl<C: Clone> Books<C> {
         &mut self,
         engine: &mut E,
         generation: Option<u64>,
-    ) -> (Vec<Seen>, Vec<Ticket>, Vec<Ticket>) {
+        mut out: Option<(&mut Vec<Seen>, &mut Vec<Ticket>, &mut Vec<Ticket>)>,
+    ) {
         let info = |capability: &C| {
             let mut info = E::info(capability);
             if let Some(generation) = generation {
@@ -87,7 +88,6 @@ impl<C: Clone> Books<C> {
             }
             info
         };
-        let mut released = vec![];
         for work in engine.take_work() {
             let info = info(&work.capability);
             let seen = Work {
@@ -100,12 +100,12 @@ impl<C: Clone> Books<C> {
                 forced: work.forced,
                 cacheable: work.cacheable,
             };
-            self.held
-                .insert(info.ticket, (work.capability, seen.clone()));
+            if let Some((released, _, _)) = &mut out {
+                released.push(seen.clone());
+            }
+            self.held.insert(info.ticket, (work.capability, seen));
             self.outstanding.insert(info.ticket);
-            released.push(seen);
         }
-        let mut calls = vec![];
         for call in engine.take_calls() {
             let info = info(&call.capability);
             let seen = Work {
@@ -120,7 +120,9 @@ impl<C: Clone> Books<C> {
             };
             self.held.insert(info.ticket, (call.capability, seen));
             self.outstanding.insert(info.ticket);
-            calls.push(info.ticket);
+            if let Some((_, _, calls)) = &mut out {
+                calls.push(info.ticket);
+            }
         }
         let cancelled = engine.take_cancelled();
         for &t in &cancelled {
@@ -128,7 +130,9 @@ impl<C: Clone> Books<C> {
                 self.retired.insert(t);
             }
         }
-        (released, cancelled, calls)
+        if let Some((_, out_cancelled, _)) = out {
+            out_cancelled.extend(cancelled);
+        }
     }
     fn is_call(&self, t: &Ticket) -> bool {
         self.held
@@ -137,8 +141,11 @@ impl<C: Clone> Books<C> {
     }
     /// HTTP work not yet answered or cancelled; a call is the carrier's to answer.
     fn outstanding(&self) -> Vec<Seen> {
-        self.outstanding
-            .iter()
+        self.requests(self.outstanding.iter())
+    }
+
+    fn requests<'a>(&self, tickets: impl Iterator<Item = &'a Ticket>) -> Vec<Seen> {
+        tickets
             .filter(|t| !self.is_call(t))
             .map(|t| self.held[t].1.clone())
             .collect()
@@ -162,12 +169,24 @@ fn step_between(count: &mut u64, digest: &mut u64, (at_turn, record): &(usize, B
 /// What one journal entry mounted and unmounted, and whether it ended its request.
 pub(super) type Mounts = (Vec<MountKey>, Vec<MountKey>, bool);
 
-fn delta(before: &BTreeSet<MountKey>, now: &BTreeSet<MountKey>) -> Mounts {
-    (
-        now.difference(before).cloned().collect(),
-        before.difference(now).cloned().collect(),
-        true,
-    )
+fn delta(before: &[MountKey], now: &[MountKey]) -> Mounts {
+    let (mut add, mut del, mut i, mut j) = (Vec::new(), Vec::new(), 0, 0);
+    if before != now {
+        while i < before.len() && j < now.len() {
+            if before[i] < now[j] {
+                del.push(before[i].clone());
+                i += 1;
+            } else if before[i] > now[j] {
+                add.push(now[j].clone());
+                j += 1;
+            } else {
+                (i, j) = (i + 1, j + 1);
+            }
+        }
+        del.extend_from_slice(&before[i..]);
+        add.extend_from_slice(&now[j..]);
+    }
+    (add, del, true)
 }
 
 impl MountKey {
@@ -265,7 +284,7 @@ pub(crate) struct State<E: Engine> {
     /// `mounts[n]`: the nodes journal entry `n` mounted and unmounted, and whether it ended
     /// the request its scene change is cited to; `shown` the scene now.
     pub(super) mounts: Vec<Mounts>,
-    shown: std::collections::BTreeSet<MountKey>,
+    shown: Vec<MountKey>,
     seen: Revisions,
     /// Calls released and not yet handed to the carrier.
     asked: Vec<Ticket>,
@@ -545,6 +564,8 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 )
             }
             Op::Turns(from) => Answer::Turns(self.engine.turns(from)),
+            Op::Progress => Answer::Progress(self.progress()),
+            Op::Effects { from, reply } => self.effects(from, reply),
             Op::Outstanding => Answer::Work(self.books.outstanding()),
             Op::Reopen(id) => return self.reopen(&id),
             Op::Record(range) => return self.record(&range).map(Answer::Record),
@@ -574,12 +595,10 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 unreachable!("the session's loop answers these")
             }
         };
-        match &answer {
-            Answer::Revision(Ok(Some(r))) => self.seen.engine = r.header.revision,
-            Answer::Verdict(Verdict::Accepted) => {
-                if let Some(Acknowledge(shown)) = &host {
-                    self.seen.presented = shown.revision;
-                }
+        match (&answer, &host) {
+            (Answer::Revision(Ok(Some(r))), _) => self.seen.engine = r.header.revision,
+            (Answer::Verdict(Verdict::Accepted), Some(Acknowledge(shown))) => {
+                self.seen.presented = shown.revision;
             }
             _ => {}
         }
@@ -736,7 +755,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         let generation = self.restore_generation;
         #[cfg(not(test))]
         let generation = None;
-        let (released, cancelled, calls) = self.books.take(&mut self.engine, generation);
+        let work = self.test_work.as_mut().unwrap_or(&mut self.work);
+        let sinks = Some((work, &mut self.cancelled, &mut self.asked));
+        self.books.take(&mut self.engine, generation, sinks);
         let turns = self.engine.turns(self.turns());
         let moved = !turns.is_empty();
         for turn in turns {
@@ -763,37 +784,27 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             self.mounts.push(Default::default());
         }
         // The scene after the request: what changed is the last turn's.
-        if moved {
-            let now = self.scene();
-            let before = std::mem::replace(&mut self.shown, now);
-            if let Some(last) = self.mounts.last_mut() {
-                *last = delta(&before, &self.shown);
-            }
+        if let Some(last) = moved.then(|| self.mounts.last_mut()).flatten() {
+            let before = std::mem::replace(&mut self.shown, Self::scene_of(&self.engine));
+            *last = delta(&before, &self.shown);
         }
-        self.test_work
-            .as_mut()
-            .unwrap_or(&mut self.work)
-            .extend(released);
-        self.cancelled.extend(cancelled);
-        self.asked.extend(calls);
     }
-    /// The identity of every node of the engine's scene.
-    fn scene(&self) -> BTreeSet<MountKey> {
-        Self::scene_of(&self.engine)
-    }
-
-    fn scene_of(engine: &E) -> BTreeSet<MountKey> {
-        if let Some(plain) = engine.plain_mounts() {
-            return plain
+    /// The identity of every node of the engine's scene, sorted and deduplicated.
+    fn scene_of(engine: &E) -> Vec<MountKey> {
+        let mut out: Vec<_> = match engine.plain_mounts() {
+            Some(p) => p
                 .into_iter()
-                .map(|(site, keys)| MountKey::new(site, None, keys))
-                .collect();
-        }
-        engine
-            .scene()
-            .into_iter()
-            .map(|m| MountKey::new(m.site, m.use_id, m.keys.unwrap_or_default()))
-            .collect()
+                .map(|(s, k)| MountKey::new(s, None, k))
+                .collect(),
+            None => engine
+                .scene()
+                .into_iter()
+                .map(|m| MountKey::new(m.site, m.use_id, m.keys.unwrap_or_default()))
+                .collect(),
+        };
+        out.sort_unstable();
+        out.dedup();
+        out
     }
     /// The calls released since the last take, for the carrier.
     pub fn take_asked(&mut self) -> Vec<Asked> {
@@ -856,41 +867,41 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     }
     /// Every call released, by ticket, with how it settled, read from the journal.
     fn calls(&self) -> Vec<api::Called> {
-        if !self.books.held.keys().any(|t| self.books.is_call(t)) {
+        if !self.books.held.values().any(|(_, s)| s.method == CALL) {
             return vec![];
         }
         let turns = self.engine.turns(0);
-        let calls = self
+        let called = self
             .books
             .held
             .iter()
-            .filter(|(t, _)| self.books.is_call(t));
-        let called = calls.map(|(t, (_, seen))| {
-            let delivered = self.journal.iter().enumerate().find_map(|(i, e)| match e {
-                Entry::Deliver(d, Some(reply)) if d == t => Some((turns.get(i), reply)),
-                _ => None,
-            });
-            let refused = |turn: &exact_engine_api::Turn| {
-                let detail = self.engine.detail(turn.index).and_then(|d| d.refusal);
-                format!("refused: {}", detail.unwrap_or(turn.verdict.fix().into()))
-            };
-            let settled = match delivered {
-                _ if self.books.outstanding.contains(t) => "outstanding".into(),
-                None => "cancelled".into(),
-                Some((Some(turn), _)) if turn.verdict != Verdict::Accepted => refused(turn),
-                Some((_, Reply::Called(Err(CallFailure { message, .. })))) => {
-                    format!("failed: {message}")
+            .filter(|(_, (_, s))| s.method == CALL)
+            .map(|(t, (_, seen))| {
+                let delivered = self.journal.iter().enumerate().find_map(|(i, e)| match e {
+                    Entry::Deliver(d, Some(reply)) if d == t => Some((turns.get(i), reply)),
+                    _ => None,
+                });
+                let refused = |turn: &exact_engine_api::Turn| {
+                    let detail = self.engine.detail(turn.index).and_then(|d| d.refusal);
+                    format!("refused: {}", detail.unwrap_or(turn.verdict.fix().into()))
+                };
+                let settled = match delivered {
+                    _ if self.books.outstanding.contains(t) => "outstanding".into(),
+                    None => "cancelled".into(),
+                    Some((Some(turn), _)) if turn.verdict != Verdict::Accepted => refused(turn),
+                    Some((_, Reply::Called(Err(CallFailure { message, .. })))) => {
+                        format!("failed: {message}")
+                    }
+                    Some(_) => "answered".into(),
+                };
+                api::Called {
+                    ticket: *t,
+                    target: seen.target.clone(),
+                    source: seen.url.clone(),
+                    args: exact_engine_carrier::args_json(&seen.body),
+                    settled,
                 }
-                Some(_) => "answered".into(),
-            };
-            api::Called {
-                ticket: *t,
-                target: seen.target.clone(),
-                source: seen.url.clone(),
-                args: exact_engine_carrier::args_json(&seen.body),
-                settled,
-            }
-        });
+            });
         #[cfg(test)]
         if self.seed == Some(crate::calls_tests::Seed::SharesTicket) {
             let mut one = BTreeMap::new();
@@ -918,6 +929,20 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         cursor: usize,
         restore: Option<&str>,
     ) -> Result<Answer, Refused> {
+        let edits = |op: &Op| {
+            matches!(
+                op,
+                Op::Sync(_)
+                    | Op::SetStyle { .. }
+                    | Op::Studio {
+                        op: exact_studio::api::Op::Edit { .. },
+                        ..
+                    }
+            )
+        };
+        if !self.between.iter().filter_map(|(_, r)| r.call()).any(edits) {
+            return self.rebuild_with_session(n, cursor, restore, None, None);
+        }
         let not = |message: String| Refused::new(Code::NotReproduced, message);
         let outside = "the session's edits changed its app, and a session outside the app's `.exact` directory keeps no copy of it";
         let source = self.app.as_ref().map(|app| app.join("app.contract"));
@@ -932,23 +957,11 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         // Each file an edit wrote: as opened, as last written, and as the replay starts.
         let mut files = vec![];
         for (typed, path, kept) in kinds {
-            let edits = |op: &Op| {
-                matches!(
-                    op,
-                    Op::Sync(_)
-                        | Op::SetStyle { .. }
-                        | Op::Studio {
-                            op: exact_studio::api::Op::Edit { .. },
-                            ..
-                        }
-                )
-            };
-            let kind = |op: &Op| typed == matches!(op, Op::SetStyle { .. });
             if !self
                 .between
                 .iter()
-                .filter_map(|(_, record)| record.call())
-                .any(|op| edits(op) && kind(op))
+                .filter_map(|(_, r)| r.call())
+                .any(|op| edits(op) && typed == matches!(op, Op::SetStyle { .. }))
             {
                 continue;
             }
@@ -956,9 +969,9 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 return Err(not(outside.into()));
             };
             let changed = || {
+                let display = path.display();
                 not(format!(
-                    "{} changed outside the session since its last edit",
-                    path.display()
+                    "{display} changed outside the session since its last edit"
                 ))
             };
             let (opened, written) = match kept {
@@ -981,7 +994,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         for (_, path, _, _, at) in &files {
             write(path, at)?;
         }
-        let rebuilt = self.rebuild(n, cursor, restore, None);
+        let rebuilt = self.rebuild_with_session(n, cursor, restore, None, None);
         for (typed, path, opened, written, _) in files {
             if rebuilt.is_err() {
                 write(&path, &written)?;
@@ -1011,14 +1024,14 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         Ok(())
     }
 
-    /// The journal's turns and between-turn calls checkpoint `id` names, if it is on it.
     fn located(&self, id: &str) -> Result<(usize, usize, usize), Refused> {
         self.located_selection(id).ok_or_else(|| {
-            let message = format!("no checkpoint {id} on this session's journal");
-            Refused::new(Code::UnknownCheckpoint, message)
+            Refused::new(
+                Code::UnknownCheckpoint,
+                format!("no checkpoint {id} on this session's journal"),
+            )
         })
     }
-
     fn located_selection(&self, id: &str) -> Option<(usize, usize, usize)> {
         let (count, target) = api::parse_checkpoint(id)?;
         if api::checkpoint(count, target) != id {
@@ -1060,16 +1073,6 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
     }
     /// Replay to turn `n` and between-turn call `cursor`, from the app the engine's maker
     /// reads, and take the result if it reproduces the journal.
-    fn rebuild(
-        &mut self,
-        n: usize,
-        cursor: usize,
-        restore: Option<&str>,
-        commit: Option<(crate::edit::Staged, bool)>,
-    ) -> Result<Answer, Refused> {
-        self.rebuild_with_session(n, cursor, restore, commit, None)
-    }
-
     pub(super) fn rebuild_with_session(
         &mut self,
         n: usize,
@@ -1108,11 +1111,11 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 old.map(|h| &h.1)
             )));
         }
-        let url = prefix.last().map_or(String::new(), |t| t.url.clone());
-        if fresh.url() != url {
+        let url = prefix.last().map_or("", |t| t.url.as_str());
+        let fresh_url = fresh.url();
+        if fresh_url != url {
             return Err(not(format!(
-                "the replay ends at {}, not {url}{changed}",
-                fresh.url()
+                "the replay ends at {fresh_url}, not {url}{changed}"
             )));
         }
         let board = commit
@@ -1174,7 +1177,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         self.state_schema = None;
         // Mounts are cited by the rebuilt plan's sites and uses, which a source change renumbers.
         self.mounts = mounts;
-        self.shown = self.scene();
+        self.shown = Self::scene_of(&self.engine);
         self.journal.truncate(n);
         self.between.truncate(cursor);
         self.between_cache.set(None);
@@ -1185,6 +1188,8 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         self.authored = self.app.as_deref().map(crate::authored::Sources::read);
         self.digests.truncate(n + 1);
         self.revisions.truncate(n);
+        shrink!(self.journal, self.between, self.source_shifts);
+        shrink!(self.digests, self.revisions);
         self.seen = seen;
         (self.work, self.cancelled) = (self.books.outstanding(), vec![]);
         #[cfg(test)]
@@ -1192,7 +1197,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             let calls = self.books.held.keys().filter(|t| self.books.is_call(t));
             self.asked = calls.copied().collect();
         }
-        Ok(Answer::Url(self.engine.url()))
+        Ok(Answer::Url(fresh_url))
     }
     fn replay(
         &self,
@@ -1224,9 +1229,11 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
             engine.restore_scene_generation(generation);
         }
         let (mut taken, mut applied) = (None::<exact_engine_api::Acknowledgement>, None);
-        let (mut mounts, mut shown) = (Vec::with_capacity(n), BTreeSet::new());
+        let (mut mounts, mut shown, mut b_idx) = (Vec::with_capacity(n), Vec::new(), 0);
         for i in 0..=n {
-            for (_, record) in self.between[..cursor].iter().filter(|(at, _)| *at == i) {
+            while b_idx < cursor && self.between[b_idx].0 == i {
+                let record = &self.between[b_idx].1;
+                b_idx += 1;
                 let Some(op) = record.call() else {
                     if engine.finish_journal_replay() {
                         (taken, applied) = (None, None);
@@ -1293,7 +1300,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                         {
                             if let Some(res) = engine.replay_design_token(session, name, value) {
                                 res.map_err(|v| format!("an edit replays as {v:?}"))?;
-                                books.take(&mut engine, None);
+                                books.take(&mut engine, None, None);
                                 continue;
                             }
                         }
@@ -1305,7 +1312,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                     Op::Sync(_) | Op::SetStyle { .. } | Op::Studio { .. } => {}
                     _ => unreachable!("only host operations and edits are recorded"),
                 }
-                books.take(&mut engine, None);
+                books.take(&mut engine, None, None);
             }
             if i == n {
                 break;
@@ -1345,7 +1352,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                     return Err(format!("turn {i}'s input was not recorded"));
                 }
             }
-            books.take(&mut engine, None);
+            books.take(&mut engine, None, None);
             mounts.push(match self.mounts.get(i) {
                 Some((.., true)) => {
                     let before = std::mem::replace(&mut shown, Self::scene_of(&engine));
@@ -1360,14 +1367,11 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         &mut self,
         read: &exact_session_host::StateRead,
     ) -> Result<(), String> {
-        if self.state_schema.is_none() {
-            self.state_schema = Some(self.engine.state_schema()?);
-        }
-        read.check_schema(
-            self.state_schema
-                .as_deref()
-                .expect("the running schema was just read"),
-        )
+        let schema = match &self.state_schema {
+            Some(s) => s,
+            None => self.state_schema.insert(self.engine.state_schema()?),
+        };
+        read.check_schema(schema)
     }
 
     fn read_state(&mut self, read: &exact_session_host::StateRead) -> Result<Vec<String>, String> {

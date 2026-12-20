@@ -883,12 +883,11 @@ fn drain_alike(model: &mut Model<Fixture>, engine: &mut Subject<'_>) {
 /// What `try_step` does with `can_step`'s refusal removed: the seed of a
 /// fixture control posted while suspended.
 fn step_past_the_gate<E: Boundary>(engine: &mut Subject<'_, E>, command: Command) -> Response {
-    let before = engine.observed.clone();
     let mut response = engine.model.step(command.clone());
-    if let Ok(driven) = engine.drive(&command, &before, &response) {
+    if let Ok(driven) = engine.drive(&command, &response) {
         response.verdict = driven.verdict();
     }
-    engine.project(&mut response, &before, None);
+    engine.project(&mut response, None);
     response
 }
 

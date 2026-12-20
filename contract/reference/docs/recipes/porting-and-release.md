@@ -18,8 +18,8 @@ use per-app dead-stripped catalogue linking on macOS with Xcode (or a configured
 `EXACT_REMOTE_IOS_HOST`), and emit `PrivacyInfo.xcprivacy` and a sidecar symbol
 archive (`exact symbolicate <fault.json> --symbols <archive.json>`). For
 development-flavor simulator or device bundles, `exact build ios --sdk simulator`
-or `exact build ios --sdk device` stamps a prebuilt host (`--unsigned` when
-codesigning is unavailable; [mobile builds](mobile-build.md)). On macOS,
+or `exact build ios --sdk device --unsigned` stamps a prebuilt host.
+[Sign the device build externally](../../../../modules/AUTHORING.md#sign-a-development-build-for-your-iphone). On macOS,
 `exact build macos --release [--dmg] [--sign-identity <id>]` produces a native
 AppKit `.app` bundle (and optional `.dmg`). On the web, `exact build web --release`
 or `exact --static-web build . --out dist` publishes the static bundle.

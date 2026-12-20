@@ -141,6 +141,8 @@ To use the example declaration, import
 `await describeMeter({ label: "A" })`. Use `Uint8Array` for bytes.
 Keep subscriptions, published values and view bindings in Contract.
 
+To share state across calls on iOS, see [Keep a client for one iOS session](../docs/site/pages/typescript.md#keep-a-client-for-one-ios-session).
+
 ## Implement the same member on each host
 
 The [Shop example](../apps/shop/modules/) contains complete providers
@@ -173,7 +175,7 @@ and `FMWK` package type. Give the binary an install name such as
 aliases. Include each non-system framework dependency separately on
 the same platform. Keep nested executable code out of the bundle.
 The simulator and macOS builders sign the embedded code before the app.
-An iOS device build still needs provisioning and distribution signing.
+A device build needs a provisioning profile and a signature before installation.
 
 An Android AAR can supply compiled classes, resources and permissions
 you approve in `app.json` under `android.permissions`. The builder compiles
@@ -210,11 +212,11 @@ modules or the Android SDK, NDK, Kotlin and JDK 17 for Android. The first
 build fetches the matching platform part. Later builds reuse verified files.
 
 ```sh
-exact build ios --profile app-drop
+exact build ios --profile app-drop --unsigned
 exact build android --profile app-drop
 ```
 
-These commands prepare a device IPA and a test-signed APK. Upload the file
+These commands prepare an unsigned device IPA and a test-signed APK. Upload the file
 shown by the command to AppDrop when ready to share it. Omit `--release`
 for an iOS preview. Use `--sdk simulator` with the direct profile to test
 locally on an iOS simulator. Run `exact build macos` for a development
@@ -236,6 +238,78 @@ For streams, return an async iterator on web or an `AsyncStream` on Apple.
 The Kotlin function takes a final suspending `emit` callback and returns
 its terminal value. Keep work scoped to the supplied context. Never route
 a result to whichever screen happens to be current.
+
+#### Sign a development build for your iPhone
+
+Run these commands on a Mac from the app directory. Device builds
+require `--unsigned`, including when you omit `--sdk`. An ad hoc signature
+cannot authorize the app on an iPhone. AppDrop signs its own preview archives.
+
+```sh
+exact build ios --sdk device --unsigned
+security find-identity -v -p codesigning
+```
+
+Select an Apple Development identity and a current
+[development provisioning profile](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles)
+that covers its certificate, the phone, the app ID and all requested
+entitlements. Check `ProvisionedDevices` and the profile’s `Entitlements`
+before signing. The profile must allow debugging (`get-task-allow`).
+Set `profile` to the file you downloaded and `identity` to the 40-digit
+hexadecimal hash from the identity list.
+
+`product.json` lists the complete entitlement template under
+`signing_inputs.entitlements`. The sibling `entitlements.plist` lists
+the app’s requests alone. Replace `$(AppIdentifierPrefix)` with the profile’s
+App ID prefix **including a trailing period** and `$(TeamIdentifier)` with
+the team ID. These values can differ. Sign a private copy.
+
+```sh
+set -eu
+profile="$HOME/Downloads/Development.mobileprovision"
+identity="REPLACE_WITH_IDENTITY_HASH"
+out=.exact/build/ios/device
+record="$out/product.json"
+work=$(mktemp -d)
+security cms -D -i "$profile" -o "$work/profile.plist"
+plutil -p "$work/profile.plist"
+prefix=$(plutil -extract ApplicationIdentifierPrefix.0 raw "$work/profile.plist")
+team=$(plutil -extract TeamIdentifier.0 raw "$work/profile.plist")
+plutil -extract signing_inputs.entitlements xml1 -o "$work/template.plist" "$record"
+sed -e "s/\$(AppIdentifierPrefix)/$prefix./g" -e "s/\$(TeamIdentifier)/$team/g" \
+  "$work/template.plist" > "$work/entitlements.plist"
+plutil -p "$work/entitlements.plist"
+```
+
+Check the expanded values against the profile. See Apple’s
+[`codesign` guidance on nested code and DER entitlements](https://developer.apple.com/documentation/xcode/using-the-latest-code-signature-format).
+Sign the listed frameworks in order, each without a profile or entitlements.
+Sign the app last with the original profile embedded. Start with a trusted
+unsigned build. Apple does not support command-line re-signing of iOS apps.
+
+```sh
+name=$(basename "$(plutil -extract bundle raw "$record")")
+app="$work/$name"
+ditto "$out/$name" "$app"
+cp "$profile" "$app/embedded.mobileprovision"
+count=$(plutil -extract signing_inputs.nested_code raw "$record")
+i=0
+while [ "$i" -lt "$count" ]; do
+  item=$(plutil -extract "signing_inputs.nested_code.$i" raw "$record")
+  codesign --force --sign "$identity" --timestamp=none "$app/$item"
+  codesign --verify --strict "$app/$item"
+  i=$((i + 1))
+done
+codesign --force --sign "$identity" --timestamp=none --generate-entitlement-der \
+  --entitlements "$work/entitlements.plist" "$app"
+codesign --verify --strict "$app"
+codesign -d --entitlements - --xml "$app"
+echo "$app"
+```
+
+Compare the displayed entitlements with the expanded template. Install
+the printed app path through Xcode’s Devices and Simulators window.
+Only the device can confirm that the profile authorizes the installation.
 
 ### Build a widget
 
@@ -377,6 +451,20 @@ a dedicated callback scheme in `host.ios.urlSchemes` or
 The selected provider reserves those schemes for outstanding requests.
 If a Mac app uses this grant and omits `host.macos.urlSchemes`, its
 custom protocol handlers serve as callbacks for compatibility.
+
+To find out why `authenticate` rejected a response, catch
+`ModuleCallError.declaredRefusal(let reason)` in your Swift provider.
+If the host gets no URL it can read, the reason is
+`Missing authorization response`. For a URL that fails validation,
+the host returns a fixed code without the URL or any parameter values.
+
+- `CallbackFragment` means the URL contains a fragment, even if the
+  service put `state` there. Exact expects `state` in the query.
+- `StateMismatch` means the query has a missing or incorrect `state`.
+  `DuplicateState` means it has more than one `state` parameter.
+- After removing the query, the host requires the exact callback URL.
+  A difference of one trailing slash gives `CallbackTrailingSlashMismatch`.
+  Other address differences give `CallbackMismatch`.
 
 On Android, `context.present(intent)` returns an `ExactActivityResult`
 with a result code and optional data. Use `context.onStop` to release

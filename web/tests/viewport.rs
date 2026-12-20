@@ -329,6 +329,7 @@ fn viewport_free_publication_matches_control_in_both_modes() {
 #[test]
 fn viewport_publication() {
     for name in [
+        "autofocus",
         "presence",
         "style",
         "motion",
@@ -744,6 +745,30 @@ fn gated_topology_source(gate: &str, through_derive: bool) -> String {
         source.push_str("      text `${measured.width}` testId=\"measured\"\n");
     }
     source
+}
+
+#[test]
+fn only_painted_uses_of_a_viewport_derive_need_the_guard() {
+    let source = r#"type Device = { width: number, pointer: string }
+component App:
+  resource device = exactViewport() as shape Device
+  state submitted = false
+  derive enterSubmits = device.pointer == "coarse" || device.width < 640
+  action onKey:
+    if enterSubmits:
+      submitted = true
+  view:
+    column:
+      button "Submit" press=onKey
+      text (submitted ? "Submitted" : "Idle")
+"#;
+    let painted = source.replace("submitted ?", "submitted || enterSubmits ?");
+    for (source, guarded) in [(source, false), (painted.as_str(), true)] {
+        let (temp, result) = publish("site", source, false, false);
+        assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+        let html = std::fs::read_to_string(temp.path().join("site/index.html")).unwrap();
+        assert_eq!(html.contains("exactViewportPending"), guarded);
+    }
 }
 
 #[test]

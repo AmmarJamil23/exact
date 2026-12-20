@@ -563,10 +563,9 @@ output = '''
 verb = "open"
 summary = "Open a URL in the app's session, starting the session if none runs."
 description = """
-The app is the directory's app.contract. Its session holds one engine and the
-work it released, under .exact/, until it is closed; every later verb reaches
-it there. The first open boots at the URL; a later one navigates, as a link
-does."""
+Opens this directory's app.contract at the URL. Later opens navigate.
+Web starts from the development publication. The session starts its
+hostless engine when an operation first needs it."""
 handler = "exact_session::cli::open"
 flags = [{ name = "handle", help = "Return a session handle immediately; wait for its verdict with exact wait." }]
 hosts = ["web", "ios"]
@@ -1533,7 +1532,7 @@ output = '''
   "additionalProperties": false,
   "required": ["closed", "session", "unsaved"],
   "properties": {
-    "closed": { "type": "array", "items": { "type": "string" }, "description": "The hosts it closed, each having released what it held; `engine` when the session ended." },
+    "closed": { "type": "array", "items": { "type": "string" }, "description": "The hosts that released their resources. Includes `engine` only when the session closes a running engine." },
     "session": { "enum": ["closed", "running"], "description": "`closed`: its socket and directory are gone, and a session verb is refused until `exact open`." },
     "unsaved": { "type": "integer", "minimum": 0, "description": "Edits the app took that its origin collection did not save as the session ended: refused, unconfirmed or unanswered; 0 for an app without one and for a host's close. Over 0 is a finding." }
   }
@@ -2344,7 +2343,7 @@ without_host = "builds for the web"
 flags = [
   { name = "release", help = "Request release packaging." },
   { name = "plan", help = "Show the host and blockers without a build or download." },
-  { name = "unsigned", help = "Emit an unsigned .app and entitlements.plist." },
+  { name = "unsigned", help = "Emit unsigned .app (required on iOS device)." },
   { name = "allow-unpinned-host-pack", help = "Allow an iOS --host-pack whose commit differs from core.commit (ABI and digest checks still apply)." },
   { name = "export-host-pack", help = "Save this macOS Core archive and manifest in MacHostPack." },
   { name = "dmg", help = "Package a macOS --release .app bundle into a UDZO .dmg image." },

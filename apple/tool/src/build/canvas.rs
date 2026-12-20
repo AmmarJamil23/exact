@@ -77,7 +77,6 @@ struct Configuration {
     authored_inert: bool,
     prompt_fields: bool,
     seek_clock: bool,
-    markdown: bool,
 }
 
 impl Configuration {
@@ -111,21 +110,24 @@ impl Configuration {
             authored_inert: prebuilt::authored_inert(plan),
             prompt_fields: crate::selection::prompt_fields(plan),
             seek_clock: crate::selection::clock(plan),
-            markdown: crate::selection::markdown_labels(plan),
         }
     }
 
-    fn rust_flags(self, host: Host, development: bool) -> String {
-        prebuilt::Recipe::new(host.kind()).selected_flags(
-            development,
-            matches!(host, Host::Resident(_)) || self.markdown,
-            &[
-                (self.images, "exact_canvas_images"),
-                (self.field_events, "exact_canvas_field_events"),
-                (self.field_keys, "exact_key_routes"),
-                (self.seek_clock, "exact_canvas_seek"),
-            ],
-        )
+    fn rust_flags(self, kind: ResidentKind, development: bool) -> String {
+        let mut flags = prebuilt::Recipe::new(kind).rust_flags(development);
+        flags.pop();
+        for (selected, flag) in [
+            (self.images, "exact_canvas_images"),
+            (self.field_events, "exact_canvas_field_events"),
+            (self.field_keys, "exact_key_routes"),
+            (self.seek_clock, "exact_canvas_seek"),
+        ] {
+            if selected {
+                flags.push_str(&format!(",'--cfg','{flag}'"));
+            }
+        }
+        flags.push(']');
+        flags
     }
 }
 
@@ -161,7 +163,7 @@ pub(super) fn prepare(
     let configuration = Configuration::for_plan(plan);
     let (manifest, features) = write_shim(app, out, host, has_undrawn)?;
     let target = catalogue::target(simulator);
-    let flags = configuration.rust_flags(host, development);
+    let flags = configuration.rust_flags(host.kind(), development);
     // The hourly guard owns one compiler directory per row. Outside the tier,
     // keep the worktree's Cargo cache for repeated local Canvas builds.
     let target_dir = std::env::var_os("EXACT_HOURLY_PRIVATE_TARGET")
@@ -324,8 +326,7 @@ impl Options {
     ) -> Result<std::process::Command> {
         let kind = ResidentKind::for_plan(&plan.encode(), true)?;
         let (manifest, _) = write_shim(app, out, Host::Resident(kind), false)?;
-        let flags =
-            Configuration::for_plan(plan).rust_flags(Host::Resident(kind), self.development);
+        let flags = Configuration::for_plan(plan).rust_flags(kind, self.development);
         let workspace = root();
         let mut args = cargo_args(&["build"], target, target_dir, &manifest, &flags)?;
         let mut command = catalogue::device_cargo(&workspace, target_dir, &mut args)?;
@@ -357,7 +358,7 @@ pub fn typecheck_caltrain_canvas_inputs(compiler: &Path) -> Result<()> {
             catalogue::target(true),
             compiler,
             &manifest,
-            &case.rust_flags(Host::Resident(kind), true),
+            &case.rust_flags(kind, true),
         )?;
         let workspace = root();
         let cargo = catalogue::device_cargo(&workspace, compiler, &mut args)?;

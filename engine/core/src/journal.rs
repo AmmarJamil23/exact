@@ -644,6 +644,7 @@ impl TurnScratch {
         trim_to(&mut self.writes, limit);
         trim_to(&mut self.text_memos, limit);
         trim_to(&mut self.effects, limit);
+        trim_to(&mut self.timers, limit);
         trim_to(&mut self.splices, limit);
     }
 }
@@ -652,6 +653,11 @@ impl TurnScratch {
 const RETAINED: usize = 64 * 1024;
 /// The bytes of capacity kept per scratch list after a published bulk revision settles.
 const IDLE_RETAINED: usize = 2 * 1024;
+pub(crate) fn clear_idle<T>(v: &mut Vec<T>) {
+    v.clear();
+    trim_to(v, IDLE_RETAINED);
+}
+
 fn trim_to<T>(v: &mut Vec<T>, limit: usize) {
     let keep = limit / core::mem::size_of::<T>().max(1);
     if v.is_empty() && v.capacity() > keep {

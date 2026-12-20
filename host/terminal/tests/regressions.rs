@@ -21,6 +21,37 @@ fn compile_terminal(src: &str) -> Plan {
 }
 
 #[test]
+fn clipped_surface_paints_only_complete_glyphs() {
+    use exact_terminal::{raster::blit_cells, CellFrame, CellRect, Grid, Style, CELL_STRIDE};
+
+    let mut raw = [0; 6 * CELL_STRIDE];
+    // A continuation's bytes are ignored, even if they encode another wide scalar.
+    for (cell, ch) in raw
+        .chunks_exact_mut(CELL_STRIDE)
+        .zip("界Xa\u{17d8}界Y".chars())
+    {
+        cell[..4].copy_from_slice(&(ch as u32).to_le_bytes());
+    }
+    let frame = CellFrame::new(6, 1, raw.into()).unwrap();
+    let mut grid = Grid::new(6, 1);
+    let rect = grid.bounds();
+    grid.put(0, 0, "日", 2, Style::default(), rect);
+    grid.put(3, 0, "月", 2, Style::default(), rect);
+    for x in 0..rect.w {
+        for w in 1..=rect.w - x {
+            let clip = CellRect { x, w, ..rect };
+            let mut expected = grid.clone();
+            for (col, text, width) in [(0, "界", 2), (2, "a", 1), (3, "\u{17d8}", 3)] {
+                expected.put(col, 0, text, width, Style::default(), clip);
+            }
+            let mut actual = grid.clone();
+            blit_cells(&mut actual, rect, clip, &frame);
+            assert_eq!(actual, expected, "{clip:?}");
+        }
+    }
+}
+
+#[test]
 fn overlay_grid_clips_to_cols_strips_controls_and_fills_row_background() {
     let long = format!("ERR \x1b]52;c;AAAA\x07 {}", "x".repeat(40));
     let details = vec!["line\x1b[31mred\x07\nignored".to_string()];

@@ -360,7 +360,7 @@ pub fn draws_text(bytes: &[u8]) -> bool {
 }
 
 /// [`records`], one at a time to `f`, without collecting them; the count.
-fn each<'a>(
+pub fn each<'a>(
     bytes: &'a [u8],
     mut f: impl FnMut(Record<'a>) -> Result<(), Malformed>,
 ) -> Result<usize, Malformed> {
@@ -388,7 +388,7 @@ fn each<'a>(
         if op.arity().is_some_and(|k| k != n) {
             return bad(format!("{} with {n} operands at byte {at}", op.name()));
         }
-        let end = at + 8 + n * 8;
+        let end = (at + 8).saturating_add(n.saturating_mul(8));
         if end > bytes.len() {
             return bad(format!("{} at byte {at} is truncated", op.name()));
         }

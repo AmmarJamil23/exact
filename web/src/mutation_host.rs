@@ -1,29 +1,29 @@
 //! The development host runtime: the host template of a development page, its reply hook,
 //! and the omitted-style and member-target hooks it places in that template.
 use super::*;
+use std::fmt::Write;
 const MEMBER_TARGET: &str = "hostTargets[0][e.resource]";
 pub(super) fn mutation_sends(plan: &Plan) -> Checked<(bool, bool)> {
     use exact_plan::{bytecode::instructions, StrId};
-
-    let module = &plan.facts.app_module;
-    let mut any_send = false;
-    let mut app_send = false;
+    let (module, mut any_send, mut app_send) = (&plan.facts.app_module, false, false);
     for action in &plan.actions {
-        let ops = instructions(plan.code(action.body))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| format!("{error:?}"))?;
-        let mut sends = ops.iter().filter(|op| op.op == Opcode::Send).peekable();
-        if sends.peek().is_none() {
-            continue;
+        let (mut has_send, mut has_app, mut has_mut) = (false, false, false);
+        for step in instructions(plan.code(action.body)) {
+            let op = step.map_err(|error| format!("{error:?}"))?;
+            if op.op == Opcode::Send {
+                has_send = true;
+                has_app |=
+                    module.enabled() && module.has_source(plan.str(StrId(op.args[1] as u32)));
+            } else if op.op == Opcode::StoreSlot {
+                has_mut |= plan.mutations.iter().any(|m| m.slot.0 == op.args[0] as u32);
+            }
         }
-        any_send = true;
-        app_send |= module.enabled()
-            && sends.any(|op| module.has_source(plan.str(StrId(op.args[1] as u32))));
-        if ops.iter().any(|op| {
-            op.op == Opcode::StoreSlot
-                && plan.mutations.iter().any(|m| m.slot.0 == op.args[0] as u32)
-        }) {
-            return Err("mutation actions cannot mix sends and mutation assignments; put the assignment in a separate action".into());
+        if has_send {
+            any_send = true;
+            app_send |= has_app;
+            if has_mut {
+                return Err("mutation actions cannot mix sends and mutation assignments; put the assignment in a separate action".into());
+            }
         }
     }
     Ok((any_send, app_send))
@@ -84,21 +84,22 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
     }
     let revision =
         format!("  if(stamp!==hostStamp){{hostStamp=stamp;hostAdvance();}}\n{finish}}};\n");
-    let mut runtime = include_str!("host-dev-start.js").to_owned();
-    runtime.push_str(&stamp);
-    runtime.push_str(&revision);
-    runtime.push_str(include_str!("host-edit.js"));
-    runtime.push_str(include_str!("host-dev.js"));
-    runtime.push_str(selection);
+    let mut runtime = String::with_capacity(32 * 1024);
+    for part in [
+        include_str!("host-dev-start.js"),
+        &stamp,
+        &revision,
+        include_str!("host-edit.js"),
+        include_str!("host-dev.js"),
+        selection,
+    ] {
+        runtime.push_str(part);
+    }
     let components = !plan.component_uses.is_empty();
-    let callers = |template| {
-        crate::routes::select_template(
-            template,
-            "mounted-caller",
-            components && census.session_selection,
-        )
+    let callers = |t| {
+        crate::routes::select_template(t, "mounted-caller", components && census.session_selection)
     };
-    runtime.push_str(&crate::routes::select_template(
+    let style_js = crate::routes::select_template(
         &crate::routes::select_template(
             &callers(include_str!("host-dev-style.js")),
             "selection",
@@ -109,7 +110,8 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
         ),
         "token-links",
         !plan.theme.is_empty() || census.paint.is_some(),
-    ));
+    );
+    runtime.push_str(&style_js);
     runtime.push_str(if census.session_selection {
         "  mounted:(sites,elements=[...r.querySelectorAll('[data-site]')])=>elements."
     } else {
@@ -136,12 +138,12 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
         });
         runtime.push_str(include_str!("host-mode-stamp-end.js"));
         runtime.push_str(include_str!("host-mode-trace.js"));
-        let tuple = if census.sites.iter().any(|site| site.get("tuple").is_some()) {
+        let tuple = if census.sites.iter().any(|s| s.get("tuple").is_some()) {
             "hostSites[node.dataset.site].tuple??"
         } else {
             ""
         };
-        runtime.push_str(&format!("    const node=nodes[row.node], tuple={tuple}node.closest('[data-exact-mode]')?.dataset.exactMode;\n"));
+        let _ = writeln!(runtime, "    const node=nodes[row.node], tuple={tuple}node.closest('[data-exact-mode]')?.dataset.exactMode;");
         runtime.push_str(include_str!("host-mode.js"));
     }
     if crate::resource::sources::keyed(plan) {
@@ -164,11 +166,13 @@ pub(super) fn host_runtime(plan: &Plan, census: &Census, reply_cause: bool) -> C
             runtime.push_str(include_str!("host-edit-layout.js"));
         }
     }
-    Ok(runtime
+    let mut compact = String::with_capacity(runtime.len());
+    runtime
         .lines()
         .map(str::trim)
-        .filter(|line| !line.starts_with("//"))
-        .collect())
+        .filter(|l| !l.starts_with("//"))
+        .for_each(|l| compact.push_str(l));
+    Ok(compact)
 }
 
 const STYLE_LOOKUP: &str = "const nodes=[...r.querySelectorAll('[data-site]')],number=n=>nodes.indexOf(n),numeric=/^(?:node )?([0-9]+)$/.exec(id);\n    const first=numeric&&Number(numeric[1])<=0xffffffff?nodes[Number(numeric[1])]:this.node(id);";
@@ -479,43 +483,146 @@ pub(super) fn draft(runtime: &str) -> Checked<String> {
     )
 }
 
+/// Match only the original source. At the same position a complete hook wins over its prefix.
+pub(crate) fn replace_many(src: &str, pairs: &[(&str, &str)], once: bool) -> Option<String> {
+    let mut spans = Vec::new();
+    for &(n, r) in pairs.iter().filter(|(n, _)| !n.is_empty()) {
+        if once {
+            if let Some(s) = src.find(n) {
+                spans.push((s, s + n.len(), r));
+            }
+        } else {
+            spans.extend(src.match_indices(n).map(|(s, _)| (s, s + n.len(), r)));
+        }
+    }
+    if spans.is_empty() {
+        return None;
+    }
+    spans.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    let growth: usize = spans
+        .iter()
+        .map(|(s, e, r)| r.len().saturating_sub(e - s))
+        .sum();
+    let mut out = String::with_capacity(src.len() + growth);
+    let mut cursor = 0;
+    for (s, e, r) in spans {
+        if s >= cursor {
+            out.push_str(&src[cursor..s]);
+            out.push_str(r);
+            cursor = e;
+        }
+    }
+    out.push_str(&src[cursor..]);
+    Some(out)
+}
+
+pub(super) fn push_host_style_schema(plan: &Plan, js: &mut String) {
+    use exact_kernel_style::StyleId::{self as S, *};
+    const GATED: [S; 10] = [
+        Animation,
+        ClipPath,
+        Filter,
+        Rotate,
+        BackdropFilter,
+        LocalInsetTop,
+        LocalInsetRight,
+        LocalInsetBottom,
+        LocalInsetLeft,
+        BackgroundImage,
+    ];
+    type Row = (S, String, Option<String>);
+    static ENTRIES: std::sync::OnceLock<Vec<Row>> = std::sync::OnceLock::new();
+    let entries = ENTRIES.get_or_init(|| {
+        let (defaults, mut raw) = (exact_kernel_style::StyleProps::default(), String::new());
+        let mut rows: Vec<Row> = S::ALL
+            .into_iter()
+            .map(|id| {
+                raw.clear();
+                exact_kernel_style::row_json::row_json(id, defaults.get(id), &mut raw);
+                let val: serde_json::Value = serde_json::from_str(&raw).expect("schema JSON");
+                let name = id.name();
+                let css = crate::projection::STYLES
+                    .iter()
+                    .rfind(|(s, ..)| *s == id && !crate::provenance::site_css(*s))
+                    .map(|&(_, c, _)| {
+                        if name.replace('_', "-") == c {
+                            "true".into()
+                        } else {
+                            quote(c)
+                        }
+                    });
+                (
+                    id,
+                    crate::sanitize::escape_inline_script(&val.to_string()),
+                    css,
+                )
+            })
+            .collect();
+        rows.sort_unstable_by_key(|r| r.0.name());
+        rows
+    });
+    let mut bound = exact_kernel_style::StyleMask::EMPTY;
+    for b in plan.view_bindings() {
+        if b.kind == exact_plan::BindingKind::Style {
+            if let Some(id) = S::from_bit(b.id.into()) {
+                bound.set(id);
+            }
+        }
+    }
+    js.push_str("const hostStyleSchema={");
+    for (idx, (id, val, css)) in entries.iter().enumerate() {
+        let name = id.name();
+        let sep = if idx > 0 { "," } else { "" };
+        let ok = match *id {
+            Transition => plan.facts.transition_css.get(),
+            id if GATED.contains(&id) => bound.has(id),
+            _ => true,
+        };
+        let _ = write!(js, "{sep}\"{name}\":[{val}");
+        if let Some(c) = css.as_deref().filter(|_| ok) {
+            let _ = write!(js, ",{c}");
+        } else if id.inherited() {
+            js.push_str(",null");
+        }
+        js.push_str(if id.inherited() { ",true]" } else { "]" });
+    }
+    js.push_str("};");
+}
+
 pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String> {
     if crate::resource::sources::carried(plan, f) {
         return crate::resource::sources::request(plan, f);
     }
-    let params = plan
-        .fetch_parts(f.params)
-        .map(|(name, _)| name)
-        .collect::<Vec<_>>();
-    let body = if plan.str(f.body).is_empty() {
-        "''".into()
-    } else {
+    let (mut out, mut body, has_body) = (
         format!(
-            "JSON.stringify({{{}}})",
-            params
-                .iter()
-                .enumerate()
-                .map(|(i, name)| format!("{}:args[{i}]", quote(name)))
-                .collect::<Vec<_>>()
-                .join(",")
-        )
-    };
-    Ok(format!(
-        "args=>({{method:{},url:{},body:{body},headers:{}}})",
-        quote(plan.str(f.method)),
-        params
-            .iter()
-            .enumerate()
-            .fold(quote(plan.str(f.url)), |url, (i, name)| format!(
-                "{url}.replaceAll({},encode(args[{i}]))",
-                quote(&format!("{{{name}}}"))
-            )),
-        if plan.str(f.body).is_empty() {
-            "[['Accept','application/json']]"
-        } else {
-            "[['Accept','application/json'],['Content-Type','application/json']]"
+            "args=>({{method:{},url:{}",
+            quote(plan.str(f.method)),
+            quote(plan.str(f.url))
+        ),
+        String::new(),
+        !plan.str(f.body).is_empty(),
+    );
+    for (i, (name, _)) in plan.fetch_parts(f.params).enumerate() {
+        let _ = write!(
+            out,
+            ".replaceAll({},encode(args[{i}]))",
+            quote(&format!("{{{name}}}"))
+        );
+        if has_body {
+            let _ = write!(
+                body,
+                "{}{}:args[{i}]",
+                if i > 0 { "," } else { "" },
+                quote(name)
+            );
         }
-    ))
+    }
+    let _ = if has_body {
+        write!(out, ",body:JSON.stringify({{{body}}}),headers:[['Accept','application/json'],['Content-Type','application/json']]}})")
+    } else {
+        write!(out, ",body:'',headers:[['Accept','application/json']]}})")
+    };
+    Ok(out)
 }
 
 #[cfg(test)]

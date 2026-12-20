@@ -64,6 +64,25 @@ where
         Ok(())
     }
 
+    /// Leave keyed reveals in the committed command stream. The display
+    /// applies them after replacing the rows and owns the scroll offset.
+    #[cfg(feature = "display-list-seek")]
+    pub fn deliver_list_seeks(&mut self) {
+        self.window.display_list_seek = true;
+    }
+
+    /// Resolve a keyed row in the current scene, including an enclosing row
+    /// when the same list occurs more than once.
+    pub fn display_row(
+        &self,
+        list: &str,
+        key: &exact_plan::Value,
+        outer: Option<&exact_plan::Value>,
+    ) -> Option<(u32, f64, f64)> {
+        let (slot, top, height) = self.session.as_ref()?.window_row(list, key, outer)?;
+        Some((self.view.numbers.held(slot)?, top, height))
+    }
+
     /// A list's logical row count and end tolerance, for a host's native inset rules.
     /// Its placement reaches the host as scene requests (LLP 1172.002.001).
     pub fn list_rows(&self, node: u32) -> Option<exact_core_plan::ListRows> {

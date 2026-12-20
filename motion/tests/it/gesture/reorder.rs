@@ -8,6 +8,9 @@ use exact_motion::gesture::{
 };
 use exact_motion::{Change, Engine, Property, Value};
 
+#[path = "../../../../layout/api/tests/support/allocations.rs"]
+mod allocations;
+
 fn make_list(
     list_node: u64,
     list_id: &str,
@@ -160,16 +163,21 @@ fn seeded_single_list_reorder_hysteresis_swipe_isolation_and_hold_snap() {
 
     // Hysteresis check: moving to content_y = 85 (just 1px past b's midpoint 84, inside 5px hysteresis)
     // must NOT flip gap yet!
-    let (_, h_evs) = rt.reorder_mut().step_pointer_root(
-        1,
-        PointerPhase::Move,
-        20.0,
-        185.0,
-        0.14,
-        &[],
-        8.0,
-        &mut engine,
-    );
+    let (h_evs, count, _, _) = allocations::measure(|| {
+        let (_, events) = rt.reorder_mut().step_pointer_root(
+            1,
+            PointerPhase::Move,
+            20.0,
+            185.0,
+            0.14,
+            &[],
+            8.0,
+            &mut engine,
+        );
+        assert!(rt.reorder().is_row_hidden(100, &engine));
+        events
+    });
+    assert_eq!(count, 0);
     assert!(
         h_evs.is_empty(),
         "hysteresis must suppress 1px midpoint jitter"

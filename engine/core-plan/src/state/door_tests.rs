@@ -388,23 +388,26 @@ fn arming_a_due_item_installs_without_allocating() {
 #[test]
 fn delivering_a_reply_does_not_run_future_work() {
     let p = contract::compile("component App\n  state n = 0\n  mutation a as shape number then done\n  mutation b as shape number\n  action ask\n    send b = other()\n  action done\n    n = n + 1\n  view\n    text n.toString()\n").unwrap();
-    // Select the scheduler through an authored send to a row with a continuation.
-    let mut links = crate::DYNAMIC;
-    links.data = Some(crate::SOURCES);
-    let mut s = boot_selected(&p, 7, Default::default(), "/", 0., links).unwrap();
-    s.action(ActionsId(0), &[]).unwrap();
-    let [work] = s.take_calls().try_into().ok().unwrap();
-    s.state
-        .as_mut()
-        .unwrap()
-        .data
-        .as_mut()
-        .unwrap()
-        .set_follow(0, true, 20.);
-    s.deliver_at(work.capability, Some(Value::Number(9.)), Some(10.))
-        .unwrap();
-    assert_eq!(s.due(), Some((20., crate::Due::Then(0))));
-    assert_eq!(s.slot(SlotsId(0)), Some(&Value::Number(0.)));
+    let cost = |drain| {
+        let mut links = crate::DYNAMIC;
+        links.data = Some(crate::SOURCES);
+        let mut s = boot_selected(&p, 7, Default::default(), "/", 0., links).unwrap();
+        let cap = ask(&mut s);
+        let state = s.state.as_mut().unwrap();
+        state.data.as_mut().unwrap().set_follow(0, true, 20.);
+        let calls = work_tests::allocations(|| {
+            let answer = Ok(Value::Number(9.));
+            if drain {
+                s.deliver_answer_at(cap, answer, Some(10.)).unwrap();
+            } else {
+                s.deliver_answer_unlanded(cap, answer, Some(10.)).unwrap();
+            }
+        });
+        assert_eq!(s.due(), Some((20., crate::Due::Then(0))));
+        assert_eq!(s.slot(SlotsId(0)), Some(&Value::Number(0.)));
+        calls
+    };
+    assert_eq!(cost(true), cost(false));
 }
 
 fn recovery(mode: &str) -> Session {
@@ -672,4 +675,41 @@ fn installing_the_first_ticket_and_sample_allocates_nothing() {
     assert_eq!(book.take_calls().len(), 1);
     assert!(book.is_current(1));
     assert_eq!(count, 0);
+}
+
+#[test]
+fn unchanged_geometry_reuses_the_mounted_target_without_allocating() {
+    let plan = contract::compile(
+        r#"type Box = { generation: number }
+component App
+  resource box = exactGeometry("card") as shape Box
+  view
+    view id="card" width=120 height=60
+      text `${box.generation}`
+"#,
+    )
+    .unwrap();
+    let links = crate::Links {
+        data: Some(const { &crate::SOURCES.with_geometry() }),
+        ..crate::DYNAMIC
+    };
+    let mut session = boot_selected(
+        &plan,
+        1,
+        Constraints::new(120 * 64, 60 * 64),
+        "/",
+        0.,
+        links,
+    )
+    .unwrap();
+    assert!(session.reads_geometry());
+    let mut host = exact_core::HostPublication::default();
+    let mut prepare = || {
+        host.changed(false);
+        session
+            .prepare_geometry(&mut host, || (Default::default(), None, false))
+            .unwrap();
+    };
+    prepare();
+    assert_eq!(work_tests::allocations(prepare), 0);
 }

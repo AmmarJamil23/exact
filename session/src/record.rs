@@ -2,20 +2,58 @@
 //! engine's provenance adds, as `record` prints it; and `why`, answered from those
 //! records and the session's restore history. Neither runs a turn nor moves a checkpoint.
 use super::{Abandoned, Books, Entry, State};
-use crate::api::Op;
-use crate::api::{Absent, Excluded, Noded};
+use crate::api::{Absent, Answer, Effects, Excluded, Noded, Op, Progress};
 use crate::api::{Cited, Commit, Handler, How, Input, Issued, Range, Recorded};
 use crate::api::{Refused, Requested, Settled, Stated, Why, Written};
 use crate::state::MountKey;
 use crate::{Provenance, Resolved};
 use exact_core_engine::{Declaration, Detail};
 use exact_engine_api::{Cause, Event, Mounted, Question, Reply, Turn, Verdict};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// What `why` answers today, for a refusal to name.
 const ANSWERS: &str = "`why` answers a request ticket (`<n>`, or `<session>/<n>`), a state path, or a node by test id or `node <n>`";
 
 impl<E: crate::Carries + Resolved + Provenance> State<E> {
+    pub(super) fn progress(&self) -> Progress {
+        let position = match self.journal.last() {
+            Some(Entry::Event(Event::Scroll { position, .. }, _)) => *position,
+            _ => None,
+        };
+        Progress {
+            next_turn: self.engine.next_turn_index(),
+            now_ms: self.engine.read_engine().now_ms(),
+            position,
+        }
+    }
+
+    pub(super) fn effects(&self, from: u64, delivered_reply: Option<u64>) -> Answer {
+        let mut tickets = BTreeSet::new();
+        let mut cancelled = vec![];
+        let mut url = String::new();
+        for turn in self.engine.turns(from) {
+            let delivered = matches!(turn.cause, Cause::Deliver(t) if Some(t) == delivered_reply)
+                && turn.verdict.delivered();
+            if turn.verdict != Verdict::Accepted && !delivered {
+                let cause = self.engine.detail(turn.index).and_then(|d| d.refusal);
+                let commit = commit(turn.verdict, cause);
+                return Answer::Effects(Err((turn.index, turn.verdict, commit)));
+            }
+            tickets.extend(turn.released);
+            cancelled.extend(turn.cancelled);
+            url = turn.url;
+        }
+        let released = self
+            .books
+            .requests(tickets.intersection(&self.books.outstanding));
+        Answer::Effects(Ok(Effects {
+            progress: self.progress(),
+            url,
+            released,
+            cancelled,
+        }))
+    }
+
     /// The record of the turns `range` names, each edit between turns as an entry of its own.
     pub(super) fn record(&self, range: &Range) -> Result<Vec<Recorded>, Refused> {
         let (n, cursor) = match range {
@@ -119,21 +157,7 @@ impl<E: crate::Carries + Resolved + Provenance> State<E> {
                 target: seen.target.clone(),
             })
         };
-        let commit = match turn.verdict {
-            Verdict::Accepted => Commit::Accepted,
-            Verdict::ReplyRefused => Commit::ReplyRefused {
-                cause: detail
-                    .refusal
-                    .clone()
-                    .unwrap_or_else(|| Verdict::ReplyRefused.fix().into()),
-            },
-            v @ (Verdict::CommitRefused | Verdict::AppRefused) => Commit::Refused {
-                cause: detail.refusal.clone().unwrap_or(v.fix().into()),
-            },
-            v => Commit::Door {
-                verdict: format!("{v:?}"),
-            },
-        };
+        let commit = commit(turn.verdict, detail.refusal);
         let completed = match (&turn.cause, &commit) {
             (_, Commit::Door { .. }) => None,
             (Cause::Deliver(t), _) => Some(*t),
@@ -583,6 +607,18 @@ pub(super) fn shown_node<'a>(scene: &'a [Mounted], test_id: &str) -> Option<(u32
         .iter()
         .filter(|m| m.test_id.as_deref() == Some(test_id))
         .find_map(|m| Some((m.node?, m)))
+}
+
+fn commit(verdict: Verdict, refusal: Option<String>) -> Commit {
+    let cause = || refusal.unwrap_or_else(|| verdict.fix().into());
+    match verdict {
+        Verdict::Accepted => Commit::Accepted,
+        Verdict::ReplyRefused => Commit::ReplyRefused { cause: cause() },
+        Verdict::CommitRefused | Verdict::AppRefused => Commit::Refused { cause: cause() },
+        v => Commit::Door {
+            verdict: format!("{v:?}"),
+        },
+    }
 }
 
 fn is_edit(r: &Recorded) -> bool {

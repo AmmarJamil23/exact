@@ -571,3 +571,29 @@ fn android_wall_clock_kotlin_and_build_script_contracts_hold() {
     assert!(jni_rs.contains("Java_exact_android_WallClockNative_create"));
     assert!(jni_rs.contains("Java_exact_android_WallClockNative_refresh"));
 }
+
+#[test]
+fn translations_use_the_device_place_without_exact_time() {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../semantics/corpus/localized/texts.contract");
+    let plan = contract::compile_path_source(
+        &file,
+        "component App:\n  view:\n    text t(\"plain\") testId=\"plain\"\n",
+    )
+    .unwrap();
+    let mut session = Session::boot_with_inputs(
+        &plan.encode(),
+        1,
+        viewport(),
+        SafeAreaInsets::default(),
+        FixedMeasure,
+        launch(sample(0., 0., "UTC", "fr-CA", "en-US")),
+    )
+    .unwrap();
+    let mut mirror = Mirror::default();
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(read_text(&mirror, "plain"), "Sans paramètres");
+    assert!(session.refresh_wall_clock(sample(0., 0., "UTC", "en", "en-US"), 0));
+    mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+    assert_eq!(read_text(&mirror, "plain"), "No placeholders");
+}

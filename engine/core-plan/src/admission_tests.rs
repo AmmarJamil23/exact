@@ -296,6 +296,39 @@ fn a_product_checks_each_nonempty_range_once_and_counts_every_reference() {
 }
 
 #[test]
+fn routed_grabbers_are_portable_and_require_closed_values() {
+    let source = r#"routes nav:
+  home "/":
+    detail "/detail" modal-on-compact
+component App:
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back":
+      for e in stack(nav) key=e.id:
+        column navigationKey=`${e.id}` navigationGrabber="hidden":
+          text "Content"
+"#;
+    let plan = contract::compile(source).unwrap();
+    let missing = |host, plan: &Plan| DYNAMIC.admit_on(host, plan, |_, _| {}).unwrap().missing;
+    let key = "prop.navigationGrabber";
+    for host in [
+        AdmissionHost::UIKit,
+        AdmissionHost::AppKit,
+        AdmissionHost::AndroidCanvas,
+        AdmissionHost::Gtk,
+        AdmissionHost::Portable,
+    ] {
+        assert!(!missing(host, &plan).contains_key(key));
+    }
+    let mut seeded = plan.clone();
+    let index = plan.strings.iter().position(|s| s == "hidden").unwrap();
+    seeded.strings.set(index, "shown");
+    assert_eq!(
+        missing(AdmissionHost::UIKit, &seeded).get("value.prop.navigationGrabber"),
+        Some(&1)
+    );
+}
+
+#[test]
 fn native_dialog_sheets_admit_closed_heights_and_grabbers() {
     let compile = |node: &str, attrs: &str| {
         contract::compile(&format!(
@@ -517,5 +550,50 @@ fn seeded_portable_copy_needs_both_the_command_link_and_the_writer() {
                 command.is_some()
             );
         }
+    }
+}
+
+#[cfg(feature = "desktop-audio")]
+#[test]
+fn seeded_desktop_audio_requires_its_own_presenter() {
+    let compile = |leaf: &str| {
+        contract::compile(&format!(
+            r#"component App:
+  state paused = true
+  action finish:
+    paused = true
+  action reject(reason: string):
+    paused = true
+  view:
+    column:
+      {leaf}
+"#
+        ))
+        .unwrap()
+    };
+    let audio = r#"audio "track" paused=paused ended=finish error=reject"#;
+    let links = Links {
+        native: Some(&native_tables::NativeTables::DESKTOP_AUDIO),
+        ..DYNAMIC
+    };
+    let admits = |links: Links, leaf| {
+        links
+            .admit_on(AdmissionHost::Portable, &compile(leaf), |_, _| {})
+            .unwrap()
+            .missing
+            .is_empty()
+    };
+    assert!(!admits(DYNAMIC, audio));
+    assert!(admits(links, audio));
+    assert!(admits(links, r#"audio "track""#));
+    for leaf in [
+        &format!("{audio} controls=true"),
+        &format!("{audio} volume=0.5"),
+        &format!("{audio} loop=true"),
+        r#"video "track""#,
+        &audio.replace("audio ", "video "),
+        r#"image "plant.png" error=reject"#,
+    ] {
+        assert!(!admits(links, leaf), "{leaf}");
     }
 }

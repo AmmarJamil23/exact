@@ -336,23 +336,18 @@ impl DeliveryBootstrap {
                 "origin must be an HTTPS URL (or literal loopback HTTP for local testing) without credentials, query, or fragment".into(),
             ));
         }
-        // Without a device clock the root is judged at its own issue time: that checks the
-        // self-signature threshold and that the root was issued before it expires.
-        let at = match now_secs {
-            Some(now) => (now > 0).then_some(now),
-            None => Some(
-                exact_trust::parse_root(cfg.root_text.as_bytes())
-                    .map_err(Error::Trust)?
-                    .1
-                    .issued_at,
+        let text = cfg.root_text.as_bytes();
+        let verifier = &exact_trust::RingEd25519Verifier;
+        let policy = exact_trust::VerifierPolicy::default();
+        let root = match now_secs {
+            Some(now) => exact_trust::verify_root_self_signature(
+                text,
+                (now > 0).then_some(now),
+                verifier,
+                policy,
             ),
-        };
-        let root = exact_trust::verify_root_self_signature(
-            cfg.root_text.as_bytes(),
-            at,
-            &exact_trust::RingEd25519Verifier,
-            exact_trust::VerifierPolicy::default(),
-        )
+            None => exact_trust::verify_embedded_root(text, verifier, policy),
+        }
         .map_err(Error::Trust)?;
         if root.domain != cfg.domain
             || root.channel != cfg.channel
@@ -395,7 +390,7 @@ impl DeliveryBootstrap {
                 embedded_bundle_id: self
                     .embedded_bundle_id
                     .clone()
-                    .unwrap_or_else(|| format!("{}:{}", self.domain, self.channel)),
+                    .unwrap_or_else(|| [&*self.domain, ":", &self.channel].concat()),
                 plan_format_contract: None,
             },
             embedded_schema,
@@ -434,7 +429,7 @@ pub fn verify_head(
         )));
     }
     check_envelope(&manifest, envelope)?;
-    blob_index(manifest.assets.entries())?;
+    validated_blobs(&manifest.assets)?;
     Ok((
         ReleaseId {
             sequence: targets.sequence,
@@ -555,4 +550,21 @@ pub(crate) fn transfer_blob(
         return Err(Error::BlobDigest);
     }
     Ok(())
+}
+
+fn validated_blobs(assets: &BTreeMap<String, Blob>) -> Result<Vec<&Blob>> {
+    // An earlier length conflict takes precedence over a later invalid path.
+    let mut seen = Vec::with_capacity(assets.len());
+    let paths: Result<()> = assets.iter().try_for_each(|(name, blob)| {
+        check_asset_path(name)?;
+        seen.push(blob);
+        Ok(())
+    });
+    seen.sort_unstable_by(|a, b| a.sha256.cmp(&b.sha256));
+    seen.dedup();
+    if seen.windows(2).any(|w| w[0].sha256 == w[1].sha256) {
+        return Err(Error::ConflictingBlobLength);
+    }
+    paths?;
+    Ok(seen)
 }

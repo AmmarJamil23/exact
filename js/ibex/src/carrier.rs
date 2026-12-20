@@ -29,7 +29,7 @@ type LocalAllowedMap = BTreeMap<String, (Option<Shape>, Shape)>;
 /// Session-owned precompiled `.ibc` carrier answering typed [`Plan`] app calls.
 pub struct IbexAppCarrier {
     plan: Plan,
-    bytecode: CompiledModule,
+    bytecode: Rc<CompiledModule>,
     sources: BTreeMap<String, SourceSpec>,
     engine: IbexEngine,
     /// What local calls keep of the module between them: its realm template, or the decision
@@ -95,7 +95,7 @@ impl IbexAppCarrier {
         };
         Ok(Self {
             plan,
-            bytecode,
+            bytecode: Rc::new(bytecode),
             sources,
             engine,
             local_cache: Cell::new(None),
@@ -192,7 +192,7 @@ impl IbexAppCarrier {
         }
         // A shape failure reaches the session door as an invalid plan value so it spends the ticket.
         let outcome = self.engine.exec_rooted(
-            &self.bytecode,
+            crate::ModuleRef::Carrier(&self.bytecode),
             source_name,
             crate::ArgsInput::ValidatedBytes(args_bytes),
             Some(&source.signature),
@@ -285,5 +285,68 @@ impl Drop for IbexCarrierWorker {
         if let Some(handle) = self.thread.take() {
             let _ = handle.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exact_js_api::{CallSignature, JsEngine};
+    use exact_js_value::Shape;
+    use exact_plan::{builder::PlanBuilder, TypeKind, Value};
+
+    #[test]
+    fn carrier_bound_cache_isolates_foreign_stateless_calls() {
+        let mod_a = ibex_compile::compile_module_with_exports(
+            "export function ping() { return 11; }",
+            &ibex_compile::CompileOptions::default(),
+        )
+        .unwrap();
+        let mod_b = ibex_compile::compile_module_with_exports(
+            "export function ping() { return 22; }",
+            &ibex_compile::CompileOptions::default(),
+        )
+        .unwrap();
+        let mut pb = PlanBuilder::new(0, 0);
+        let num = pb.primitive(TypeKind::Number);
+        pb.source("ping", &[], num);
+        let plan = pb.finish().unwrap();
+        let mut carrier =
+            IbexAppCarrier::from_plan(plan.clone(), mod_a, EngineConfig::default()).unwrap();
+        let empty = Value::list(Vec::new()).to_bytes();
+        let (r1, _) = carrier.invoke_bytes("ping", &empty).unwrap();
+        assert!(carrier.release_idle_vm());
+        assert_eq!(carrier.invoke_bytes("ping", &empty).unwrap().0, r1);
+        assert_eq!(carrier.engine().template_captures(), 1);
+        let sig = CallSignature {
+            args: vec![],
+            result: Some(Shape::Number),
+        };
+        let foreign_mod = exact_js_api::CompiledModule {
+            name: "b.js".into(),
+            format: exact_js_api::BytecodeFormat::Ibex,
+            bytes: mod_b,
+        };
+        let foreign = carrier
+            .engine_mut()
+            .call_stateless_bytes(&foreign_mod, "ping", &empty, Some(&sig))
+            .unwrap();
+        let (r2, _) = carrier.invoke_bytes("ping", &empty).unwrap();
+        assert_eq!(r1, r2);
+        assert_eq!(r1, Value::Number(11.0).to_bytes());
+        assert_eq!(foreign.value_bytes, Value::Number(22.0).to_bytes());
+
+        let mut other =
+            IbexAppCarrier::from_plan(plan, foreign_mod.bytes, EngineConfig::default()).unwrap();
+        assert_eq!(
+            other.invoke_bytes("ping", &empty).unwrap().0,
+            foreign.value_bytes
+        );
+        std::mem::swap(carrier.engine_mut(), other.engine_mut());
+        assert_eq!(carrier.invoke_bytes("ping", &empty).unwrap().0, r1);
+        assert_eq!(
+            other.invoke_bytes("ping", &empty).unwrap().0,
+            foreign.value_bytes
+        );
     }
 }

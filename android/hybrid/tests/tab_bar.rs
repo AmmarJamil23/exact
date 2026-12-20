@@ -446,4 +446,62 @@ component App:
         );
         assert_eq!(badge, "", "badge must stay empty when title contains NUL");
     }
+
+    #[test]
+    fn a_tab_without_text_is_untitled_and_named_by_its_label() {
+        let plan = contract::compile(
+            r##"
+routes nav:
+  tab home "/"
+  tab me "/me"
+component App:
+  state profile = "Profile"
+  action rename:
+    profile = "Account"
+  action pick(name: string):
+    nav = select(nav, name)
+  view:
+    main navigationKey=`${top(nav).id}` navigationBack="back" width="100%" height="100%" display="flex" flex-direction="column":
+      column flex=1 min-height=0 position="relative":
+        for t in nav.tabs key=t.name:
+          column role="tabpanel" id=`panel-${t.name}` position="absolute" inset=0:
+            for e in t.stack key=e.id:
+              column navigationKey=`${e.id}` navigationBar="none" position="absolute" inset=0:
+                button press=rename:
+                  text "Rename"
+      row role="tablist" height=50:
+        button role="tab" aria-label="Home" aria-controls="panel-home" aria-selected=(nav.tab == "home") press=pick("home"):
+          image "symbol:home"
+          text "Home"
+        button role="tab" aria-label=profile aria-controls="panel-me" aria-selected=(nav.tab == "me") press=pick("me"):
+          image "symbol:person"
+"##,
+        )
+        .unwrap();
+        assert!(exact_core_link::plan_uses_native_tab_bar(&plan));
+        let mut session = Session::boot(
+            &plan.encode(),
+            1,
+            viewport(),
+            SafeAreaInsets::default(),
+            FixedMeasure,
+        )
+        .unwrap();
+        session.take_and_acknowledge_delta().unwrap();
+        let bar = portable_tab_bar(&session).expect("tab bar projects");
+        let children = &session.snapshot().item(bar.node).unwrap().children;
+        fn tab(s: &Session, id: u32) -> (&str, bool) {
+            let (item, spec) = s.snapshot().row::<exact_scene::TabBarItem>(id).unwrap();
+            (decode_tab_spec(spec).0, item.flags & (1 << 3) != 0)
+        }
+        assert_eq!(children.len(), 2);
+        let me = children[1];
+        assert_eq!(tab(&session, children[0]), ("Home", false));
+        assert_eq!(tab(&session, me), ("Profile", true));
+
+        let (id, generation) = find_by_text(&session, "Rename");
+        assert!(session.press(session.snapshot().header.revision, id, generation, 10));
+        session.take_and_acknowledge_delta().unwrap();
+        assert_eq!(tab(&session, me), ("Account", true));
+    }
 }

@@ -16,6 +16,42 @@ use super::*;
 use std::process::Command;
 
 #[test]
+fn seeded_client_shell_names_the_script_after_css_expansion() {
+    let source = r##"routes nav:
+  home "/"
+    item "/items/:id"
+component App:
+  state items = ["A", "B", "C", "D"]
+  action add:
+    items = items.concat(["E"])
+  action follow(url: string):
+    nav = go(nav, url)
+  view:
+    main navigationKey=top(nav).id.toString() navigate=follow:
+      for it in items key=it:
+        text it padding=12 color="#1c1917" font-size=15
+      button "Add" press=add
+"##;
+    let (_temp, mut request) = regressions_tests::fixture(source);
+    request.development = false;
+    std::fs::write(
+        request.app.join("app.json"),
+        r#"{"app":{"id":"dev.exact.test","name":"Test"},"web_routes":{"client_shell":true}}"#,
+    )
+    .unwrap();
+    let site = prepare(&request).unwrap();
+    let (path, script) = site
+        .files
+        .iter()
+        .find(|(name, _)| name.starts_with("assets/session."))
+        .unwrap();
+    let digest = format!("{:x}", Sha256::digest(script));
+    assert_eq!(path, &format!("assets/session.{}.js", &digest[..12]));
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    assert!(html.contains(&format!(r#"src="/{path}""#)));
+}
+
+#[test]
 fn request_routes_preserve_the_full_session_from_entry() {
     let scalar = include_str!("../tests/routes/history-commits-scalar.contract");
     let item = "    item \"/items/:id\"\n";

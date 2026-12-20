@@ -153,6 +153,109 @@ An `async` function works on every host. On the web, iOS, macOS and Android, an 
 
 No host gives `app.ts` a timer or a `fetch` request to wait for. In ibex, any promise other than an app-owned module call must settle before the call returns, from work the call itself does. A promise still waiting at the end of the call fails with the code `"error"`.
 
+## Keep a client for one iOS session
+
+Each call to a named source starts with fresh module state in ibex. To share a store, pending writes or a token refresh across calls, keep the client in an instance property of an [app-owned Swift module](../../@main/modules/AUTHORING.md). Exact creates one instance per session on first use. A second session starts fresh, even in the same process.
+
+The [iOS account host](sign-in.md#keep-records-per-account) cannot run app bytecode. If your app uses `exactAccount()`, it cannot call the TypeScript function below.
+
+Try it with a counter. Put these five files in a new app directory.
+
+```json app.json
+{
+  "name": "Counter",
+  "app": { "id": "com.example.counter", "name": "Counter" },
+  "packages": ["local/counter"]
+}
+```
+
+```text modules/counter/module.contract
+module:
+  async increment() -> number
+  stream counts: number latest-value
+```
+
+```swift modules/counter/ios/Counter.swift
+import ExactAppModules
+import Foundation
+import struct ExactModules.CallContext
+
+private struct Counter {
+  private(set) var value = 0.0
+
+  mutating func increment() -> Double {
+    value += 1
+    return value
+  }
+}
+
+final class CounterModule: ExactModule {
+  private var client = Counter()
+  private var subscribers: [UUID: AsyncStream<Double>.Continuation] = [:]
+
+  func increment(
+    context: CallContext, args: LocalCounter_IncrementArgs
+  ) async throws -> Double {
+    let value = client.increment()
+    for subscriber in subscribers.values { subscriber.yield(value) }
+    return value
+  }
+
+  func counts(context: CallContext) -> AsyncStream<Double> {
+    AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+      let id = UUID()
+      subscribers[id] = continuation
+      continuation.yield(client.value)
+      continuation.onTermination = { [weak self] _ in
+        Task { @MainActor in self?.subscribers[id] = nil }
+      }
+    }
+  }
+
+  override func destroy() {
+    for subscriber in subscribers.values { subscriber.finish() }
+    subscribers.removeAll()
+  }
+}
+```
+
+Expose each operation that returns one result as an `async` member. While `app.ts` waits for a local operation, ibex clears its default two-second deadline. When the call resumes, it gets another two seconds.
+
+```ts app.ts
+import { increment } from "local/counter";
+
+export async function addOne(): Promise<number> {
+  return await increment();
+}
+```
+
+Subscribe to the stream in a Contract resource. The view shows the latest count, even if another caller changed it.
+
+```contract app.contract
+use counts from "local/counter"
+
+routes nav:
+  home "/"
+
+component App:
+  resource count = counts() as shape number
+  mutation added as shape number
+  action add:
+    send added = addOne()
+  view:
+    column padding=24 gap=12:
+      text `Count ${count}` role="status"
+      button "Add" press=add disabled=pending(added)
+      if failed(added):
+        text "Could not add"
+```
+
+[Build a standalone iOS Simulator app](platforms/ios.md#run-the-app-in-the-simulator). Tap **Add** twice to see **Count 1** and **Count 2**.
+
+Each subscriber gets the current count, then the latest value. When a subscription ends, `onTermination` removes it. If the client runs a shared producer, stop it when the last subscriber leaves and in `destroy()`.
+
+A session can end while the process keeps running. If a pending write must survive a restart, save it to durable storage before reporting success.
+
 ## Split code into files
 
 `app.ts` imports other files of the app by relative path, with named imports, such as `import { words } from "./text"`.
@@ -187,11 +290,11 @@ export const grants = `clock
 crypto.random`;
 ```
 
-Named sources receive no `Storage` object. Native builds and the hostless runner refuse `sqlite.open` in `grants`. For [data kept on the device](data.md), check which hosts support `persist` and `collection`. If your iOS app needs SQLite, keep the connection in an [app-owned module](../../@main/modules/AUTHORING.md) and expose each transaction as one async operation. Each call to a named source starts with fresh module state in ibex.
+Named sources receive no `Storage` object. Native builds and the hostless runner refuse `sqlite.open` in `grants`. For [data kept on the device](data.md), check which hosts support `persist` and `collection`. If your iOS app needs SQLite, [keep the connection on a Swift module](#keep-a-client-for-one-ios-session) and expose each transaction as one async operation.
 
 The web also refuses state outside a function: a top-level `let` or `var`, a top-level statement, and a top-level `const` whose value can change, unless it is wrapped in `Object.freeze`. Write functions that use only their arguments and constants, so they behave the same on every host.
 
-ibex stops a call that runs longer than 2 seconds, gives each runtime 64 MiB of memory and 1 MiB of stack, and refuses `eval` and `Function`.
+ibex gives a call two seconds to run, with a [fresh deadline after a local operation](#keep-a-client-for-one-ios-session). Each runtime has 64 MiB of memory and 1 MiB of stack. ibex refuses `eval` and `Function`.
 
 ## Check your code
 
