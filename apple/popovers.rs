@@ -511,19 +511,18 @@ pub fn menu_nodes(plan: &Plan, inactive_site: fn(&Plan, NodesId) -> bool) -> BTr
 /// second matching name needs the visit-aware menu resolver instead.
 fn panel_nodes(plan: &Plan) -> BTreeSet<NodesId> {
     use exact_core_plan::native_tables::{uikit_panel_mode, uikit_panel_role};
+    use exact_plan::EventKind;
+    use std::collections::BTreeMap;
     use PropId::*;
-    let mut names = std::collections::BTreeMap::new();
-    let mut panels = std::collections::BTreeMap::new();
-    let mut buttons = Vec::new();
+    let mut names = BTreeMap::<_, BTreeSet<_>>::new();
+    let mut panels = BTreeMap::new();
+    let mut buttons = BTreeMap::<_, Vec<_>>::new();
     for (index, node) in plan.nodes.iter().enumerate() {
         let id = NodesId(index as u32);
         let prop = |key| last_prop(plan, &node, key);
         if let Some(binding) = prop(Id) {
             if !exact_core_plan::closed_string_words(plan, &binding, |word| {
-                names
-                    .entry(word.to_owned())
-                    .or_insert_with(BTreeSet::new)
-                    .insert(id);
+                names.entry(word.to_owned()).or_default().insert(id);
             }) {
                 return BTreeSet::new();
             }
@@ -540,47 +539,45 @@ fn panel_nodes(plan: &Plan) -> BTreeSet<NodesId> {
                 }
             }
         }
-        if node.node_type != NodeType::Control as u8
-            || prop(Type)
-                .and_then(|b| single_constant_word(plan, &b))
-                .as_deref()
-                != Some("button")
-            || [Commandfor, Command, ContextPopover, Href, Popover]
-                .into_iter()
-                .any(|key| prop(key).is_some())
+        let word = |key| prop(key).and_then(|b| single_constant_word(plan, &b));
+        let Some(target) = word(Popovertarget) else {
+            continue;
+        };
+        if [Commandfor, Command, ContextPopover, Href, Popover]
+            .into_iter()
+            .any(|key| prop(key).is_some())
         {
             continue;
         }
-        if let Some(target) = prop(Popovertarget).and_then(|b| single_constant_word(plan, &b)) {
-            let action = prop(Popovertargetaction);
-            if action.is_none_or(|a| {
+        let control =
+            node.node_type == NodeType::Control as u8 && word(Type).as_deref() == Some("button");
+        let action = prop(Popovertargetaction);
+        if control
+            && action.is_none_or(|a| {
                 all_closed_words(plan, &a, |v| matches!(v, "hide" | "show" | "toggle"))
-            }) {
-                buttons.push((
-                    id,
-                    target,
-                    action.is_none_or(|a| all_closed_words(plan, &a, |v| v != "hide")),
-                ));
-            }
+            })
+        {
+            let opens = action.is_none_or(|a| all_closed_words(plan, &a, |v| v != "hide"));
+            buttons.entry(target).or_default().push((id, opens));
+        } else if node.node_type == NodeType::Pressable as u8
+            && word(Popovertargetaction).as_deref() == Some("hide")
+            && node
+                .handlers
+                .iter()
+                .any(|h| plan.handler(h).event == EventKind::Press)
+        {
+            buttons.entry(target).or_default().push((id, false));
         }
     }
     let mut accepted = BTreeSet::new();
-    let mut controls = Vec::new();
-    for (id, target, opens) in buttons {
-        let Some(&(panel, owner)) = panels.get(&target) else {
+    for (name, (panel, owner)) in panels {
+        let Some(mut controls) = buttons.remove(&name) else {
             continue;
         };
-        if names[&target].len() == 1 && node_scope(plan, id).is_some_and(|(root, _)| root == owner)
-        {
-            if opens {
-                accepted.insert(panel);
-            }
-            controls.push((id, panel));
-        }
-    }
-    for (button, panel) in controls {
-        if accepted.contains(&panel) {
-            accepted.insert(button);
+        controls.retain(|&(id, _)| node_scope(plan, id).is_some_and(|(root, _)| root == owner));
+        if names[&name].len() == 1 && controls.iter().any(|&(_, opens)| opens) {
+            accepted.insert(panel);
+            accepted.extend(controls.into_iter().map(|(id, _)| id));
         }
     }
     accepted

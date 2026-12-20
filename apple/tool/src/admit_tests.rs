@@ -673,24 +673,26 @@ fn uikit_admits_anchored_panels_and_rejects_unresolved_popover_targets() {
     admit_ios_plan(&popover_plan, dir.path(), false).unwrap();
 
     let anchored = r#"component App:
+  state chosen = false
+  action choose:
+    chosen = true
   view:
     main:
       button "Open" popovertarget="details" popovertargetaction="show"
       column id="details" popover="manual" width=240 height=120:
-        text "Details"
+        button appearance="none" press=choose role="radio" aria-checked=chosen popovertarget="details" popovertargetaction="hide":
+          text "First"
+        button press=choose popovertarget="details" popovertargetaction="hide":
+          image "symbol:settings" width=20 height=20
+          text "Settings"
         button "Done" popovertarget="details" popovertargetaction="hide"
 "#;
     let (dir, plan) = compile_ios_plan(anchored);
     admit_ios_plan(&plan, dir.path(), false).unwrap();
     for invalid in [
-        anchored.replace(
-            "Open\" popovertarget=\"details",
-            "Open\" popovertarget=\"missing",
-        ),
-        anchored.replace(
-            "    main:",
-            "    main:\n      row id=\"details\":\n        text \"Shadow\"",
-        ),
+        anchored.replacen(r#"target="details""#, r#"target="missing""#, 1),
+        anchored.replace("    main:", "    main:\n      row id=\"details\""),
+        anchored.replace("press=choose ", ""),
         anchored.replace("action=\"show\"", "action=\"hide\""),
     ] {
         let (dir, plan) = compile_ios_plan(&invalid);
