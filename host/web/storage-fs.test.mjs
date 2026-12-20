@@ -129,18 +129,16 @@ test('known-folder paths refuse with NotSupportedError before browser app storag
   expect(result).toEqual(Array(7).fill(['NotSupportedError', 'failed', 'NotSupportedError: well-known folders are unavailable on this host']));
 });
 
-test('putBlob falls back to ArrayBuffer when IndexedDB refuses Blob puts, keeping MIME types and refusal checks', async () => {
-  const result = await inPage(async () => {
+for (const name of ['DataCloneError', 'NotSupportedError', 'UnknownError']) test(`putBlob preserves bytes and MIME type after ${name}`, async () => {
+  const result = await inPage(async name => {
     const { createFileStore } = await import('/storage-fs.js');
     const originalPut = IDBObjectStore.prototype.put;
     let blobPutAttempts = 0;
-    let failMode = 'blob';
+    let refusal = new DOMException('Blob unavailable', name);
     IDBObjectStore.prototype.put = function (value, ...rest) {
       if (value?.contents instanceof Blob) {
         blobPutAttempts++;
-        if (failMode === 'blob') throw new DOMException('Error preparing Blob/File data to be stored in object store', 'UnknownError');
-        if (failMode === 'quota') throw new DOMException('Quota exceeded', 'QuotaExceededError');
-        if (failMode === 'abort-once') throw new DOMException('transient abort', 'AbortError');
+        if (refusal) throw refusal;
       }
       return originalPut.call(this, value, ...rest);
     };
@@ -165,7 +163,7 @@ test('putBlob falls back to ArrayBuffer when IndexedDB refuses Blob puts, keepin
       const writtenBody = await store.blob('app:/cache/written-large.bin', '', 8, 'exactBodyFrom', true).catch(e => e.code);
       const refused = await store.putBlob('app:/cache/refused.png', new Blob([payload]), () => new Error('stopped')).then(() => 'ok', e => e.message);
       // QuotaExceededError must never trigger fallback on a fresh store.
-      failMode = 'quota';
+      refusal = new DOMException('Quota exceeded', 'QuotaExceededError');
       const quotaStore = createFileStore('webkit-quota-check');
       let quotaErr;
       try {
@@ -173,14 +171,14 @@ test('putBlob falls back to ArrayBuffer when IndexedDB refuses Blob puts, keepin
       } catch (e) { quotaErr = e.message; }
       finally { quotaStore.close(); }
       // A transient AbortError must neither fall back to bytes nor latch `noBlobs` for later puts.
-      failMode = 'abort-once';
+      refusal = new DOMException('transient abort', 'AbortError');
       const abortStore = createFileStore('webkit-abort-check');
       let abortErr, attemptsAfterAbort = 0;
       try {
         const before = blobPutAttempts;
         try { await abortStore.putBlob('app:/cache/a.png', new Blob([payload])); }
         catch (e) { abortErr = e.message; }
-        failMode = 'ok';
+        refusal = null;
         await abortStore.putBlob('app:/cache/a.png', new Blob([payload]));
         attemptsAfterAbort = blobPutAttempts - before;
       } finally { abortStore.close(); }
@@ -203,7 +201,7 @@ test('putBlob falls back to ArrayBuffer when IndexedDB refuses Blob puts, keepin
       IDBObjectStore.prototype.put = originalPut;
       store.close();
     }
-  });
+  }, name);
   expect(result).toEqual({
     blobPutAttempts: 4,
     typedBytes: [1, 2, 3, 4, 5],

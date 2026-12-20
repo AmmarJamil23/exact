@@ -427,7 +427,8 @@ export function createFileStore(appId, timers = ownTimers) {
     try {
       await writeItems(entries.map(({ path, blob }) => ({ path, contents: blob })));
     } catch (error) {
-      if (closed || error?.__exactRefused || error?.code
+      // Exact uses string codes. A DOMException can carry a nonzero numeric code.
+      if (closed || error?.__exactRefused || typeof error?.code === 'string'
           || !/^(DataClone|NotSupported|Unknown)Error$/.test(error?.domName || error?.name)
           || !entries.some(({ blob }) => blob instanceof Blob)) {
         throw error;
