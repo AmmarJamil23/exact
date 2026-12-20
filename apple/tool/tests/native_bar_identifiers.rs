@@ -780,6 +780,7 @@ final class SessionView: UIView {
     let point = CGPoint(x: 170, y: 170)
     check(target.container.isDescendant(of: host) && target.container.convert(target.center, to: host) == point,
           "the row did not lift in its controller")
+    check(host.hitTest(point, with: nil) === control, "the preview target swallowed a tap on the link")
     for rank: CGFloat in [1, 2 * CGFloat(Int32.max - 2)] {
       card.layer.zPosition = rank
       host.bringSubviewToFront(card)
@@ -789,7 +790,6 @@ final class SessionView: UIView {
         .first { $0.superlayer === host.layer }
       check((branch?.zPosition ?? 0) > card.layer.zPosition, "the page covered the lifting row")
     }
-    check(host.hitTest(point, with: nil) === control, "the preview target swallowed a tap on the link")
     check(lift?.parameters.backgroundColor == UIColor(red: 0, green: 0, blue: 1, alpha: 1),
           "the lift lost the row's dark fill")
     row.overrideUserInterfaceStyle = .light
