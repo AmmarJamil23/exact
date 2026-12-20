@@ -3,6 +3,11 @@
 use crate::MacosAppConfig;
 use exact_apple_tool::build::xml_escape;
 
+fn string_entry(key: &str, value: &str) -> String {
+    let (key, value) = (xml_escape(key), xml_escape(value));
+    format!("  <key>{key}</key>\n  <string>{value}</string>\n")
+}
+
 /// Render a well-formed Apple XML `Info.plist` for `config`.
 pub fn render_info_plist(config: &MacosAppConfig) -> Result<String, String> {
     render_info_plist_with_fonts(config, false)
@@ -41,11 +46,7 @@ pub(crate) fn render_plan_plist(
         menus.push_str("  </array>\n");
     }
     for (name, value) in &packages.purposes {
-        menus.push_str(&format!(
-            "  <key>{}</key>\n  <string>{}</string>\n",
-            xml_escape(name),
-            xml_escape(value)
-        ));
+        menus.push_str(&string_entry(name, value));
     }
     for binding in plan.bindings.iter() {
         if binding.kind != exact_plan::BindingKind::Prop {
@@ -59,10 +60,7 @@ pub(crate) fn render_plan_plist(
         let value = exact_apple_tool::selection::literal_string(plan, binding.expr)
             .ok_or_else(|| format!("{key} requires a literal"))?;
         if !value.is_empty() {
-            menus.push_str(&format!(
-                "  <key>{key}</key>\n  <string>{}</string>\n",
-                xml_escape(value)
-            ));
+            menus.push_str(&string_entry(key, value));
         }
     }
     render(config, has_bundled_fonts, &menus)
@@ -83,10 +81,7 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
         ("CFBundleVersion", &config.build_number),
         ("LSMinimumSystemVersion", &config.minimum_os),
     ] {
-        metadata.push_str(&format!(
-            "  <key>{key}</key>\n  <string>{}</string>\n",
-            xml_escape(value)
-        ));
+        metadata.push_str(&string_entry(key, value));
     }
     let start_url = xml_escape(&config.start_url);
     let flag = |key: &str, enabled: bool, pad: &str| {
@@ -97,6 +92,7 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
         }
     };
     let accessory = flag("LSUIElement", config.accessory, "  ");
+    let dock = flag("ExactDockWhenOpen", config.dock_when_open, "  ");
     let otp_key = "NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac";
     let otp = flag(otp_key, config.explicit_otp_autofill, "  ");
     let keep = flag("keepRunning", config.window.keep_running, "    ");
@@ -172,7 +168,7 @@ fn render(config: &MacosAppConfig, has_bundled_fonts: bool, menus: &str) -> Resu
   <true/>
   <key>NSPrincipalClass</key>
   <string>NSApplication</string>
-{accessory}{otp}{fonts}{workspace}{url_types}{menus}  <key>ExactStartURL</key>
+{accessory}{dock}{otp}{fonts}{workspace}{url_types}{menus}  <key>ExactStartURL</key>
   <string>{start_url}</string>
   <key>ExactWindow</key>
   <dict>
