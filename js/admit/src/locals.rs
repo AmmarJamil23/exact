@@ -222,15 +222,14 @@ fn numeric(expr: &Expression<'_>, numbers: &HashSet<ReferenceId>, depth: usize) 
             UnaryOperator::UnaryNegation => operand(&unary.argument),
             _ => false,
         },
-        Expression::BinaryExpression(binary) => match binary.operator {
-            BinaryOperator::Addition => operand(&binary.left) && operand(&binary.right),
-            // With a number on the right, subtraction yields a number or throws.
-            BinaryOperator::Subtraction => operand(&binary.right),
+        Expression::BinaryExpression(b) => match b.operator {
+            BinaryOperator::Addition => operand(&b.left) && operand(&b.right),
+            BinaryOperator::Subtraction => operand(&b.right),
             _ => false,
         },
-        Expression::ConditionalExpression(cond) => {
-            operand(&cond.consequent) && operand(&cond.alternate)
-        }
+        Expression::AssignmentExpression(a) => a.operator.is_assign() && operand(&a.right),
+        Expression::SequenceExpression(seq) => seq.expressions.last().is_some_and(operand),
+        Expression::ConditionalExpression(c) => operand(&c.consequent) && operand(&c.alternate),
         _ => false,
     }
 }
