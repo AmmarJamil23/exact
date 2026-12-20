@@ -242,6 +242,8 @@ fn check_pairs_unsupported_bindings_with_their_own_repairs() {
     column wakelock="screen" orientationlock="current":
       textarea aria-label="Message" field-sizing="content" resize="vertical"
       button "Save" -exact-control-size="small"
+      input type="checkbox" aria-label="Include" appearance="auto"
+      input type="date" aria-label="When" appearance="none"
       list virtualized=true height=100 scroll-start="end":
         for i in range(80) key=i:
           text i
@@ -251,56 +253,46 @@ fn check_pairs_unsupported_bindings_with_their_own_repairs() {
             &format!("exact check {host}"),
             &[("app.contract", source.as_bytes())],
         );
-        let field = (
-            "value.style.field_sizing",
-            "field-sizing",
-            "`input` handler",
-            true,
-        );
-        for (key, spelling, hint, refused) in [
-            (
-                "style.control_size",
-                "-exact-control-size",
-                "default size",
-                host != "ios",
-            ),
-            (
-                "list.window-policy",
-                "scroll-start",
-                "scroll-start=\"start\"",
-                false,
-            ),
-            ("prop.wakelock", "wakelock", "awake", false),
-            (
-                "prop.orientationlock",
-                "orientationlock",
-                "orientation",
-                host != "ios",
-            ),
-            field,
-        ]
-        .into_iter()
-        .chain((host == "macos").then_some((
-            "value.style.resize",
-            "resize",
-            "textarea",
-            true,
-        ))) {
-            let finding = report.findings.iter().find(|d| {
-                d.actual.as_deref().is_some_and(|actual| {
-                    actual == key || actual.strip_prefix("value.") == Some(key)
-                })
-            });
-            assert_eq!(finding.is_some(), refused, "{host} {key} {report:?}");
-            let Some(diagnostic) = finding else { continue };
+        let lookup = |key: &str| {
+            report.findings.iter().find(|d| {
+                d.actual
+                    .as_deref()
+                    .is_some_and(|a| a == key || a.strip_prefix("value.") == Some(key))
+            })
+        };
+        let check = |key: &str, spelling: &str, hint: &str| {
+            let diagnostic = lookup(key).unwrap_or_else(|| panic!("{host} {key} {report:?}"));
             assert_eq!(diagnostic.actual.as_deref(), Some(key));
-            let range = diagnostic.range.as_ref().unwrap();
-            assert_eq!(&source[range.start..range.end], spelling, "{host} {key}");
+            assert!(diagnostic.related.is_empty(), "{host} {key}");
+            let token = diagnostic.range.as_ref().map(|r| &source[r.start..r.end]);
+            assert_eq!(token, Some(spelling), "{host} {key}");
             let repair = diagnostic.expected.as_deref().unwrap_or_default();
             assert!(
                 repair.contains(hint) && diagnostic.message.contains(repair),
                 "{host} {key} {diagnostic:?}"
             );
+        };
+        check(
+            "layout.native-control-size",
+            "appearance",
+            "Omit `appearance`",
+        );
+        check(
+            "value.style.field_sizing",
+            "field-sizing",
+            "`input` handler",
+        );
+        assert!(lookup("list.window-policy").is_none());
+        assert!(lookup("prop.wakelock").is_none());
+        if host == "ios" {
+            assert!(lookup("style.control_size").is_none());
+            assert!(lookup("prop.orientationlock").is_none());
+        } else {
+            check("style.control_size", "-exact-control-size", "default size");
+            check("prop.orientationlock", "orientationlock", "orientation");
+        }
+        if host == "macos" {
+            check("value.style.resize", "resize", "textarea");
         }
     }
 }

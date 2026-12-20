@@ -140,10 +140,6 @@ impl StylePropId {
     pub fn padding_side(self) -> Option<usize> {
         self.side(Self::PAD_TOP)
     }
-    pub fn admission_gap(self, value: StyleValue, control: bool) -> Option<&'static str> {
-        (control && self == Self::APPEARANCE && value == StyleValue::Keyword(1))
-            .then_some("layout.native-control-size")
-    }
     pub fn custom(token: u16) -> Result<Self, CoreFault> {
         if token >= 0x8000 {
             return Err(MalformedStyle);

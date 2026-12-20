@@ -742,6 +742,10 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
         let page = &pages[s / PAGE];
         &page.rows[page.indices[s % PAGE] as usize]
     };
+    let style_value = |b: &CheckedBinding| match b.literal {
+        Some(translate::Binding::Style(_, v) | translate::Binding::Linked(_, v)) => Some(v),
+        _ => None,
+    };
     a.count_str("style-binding.implied", implied_count, true);
     for (key, _, n, _) in rules.values() {
         a.count_str(key, *n, true);
@@ -1049,6 +1053,15 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 sig.push((page * PAGE + usize::from(row)) as u32);
             }
             let style = rules.by_index(checked.rule_idx).1.and_then(Lower::style);
+            if kind.control
+                && !button
+                && style == Some(P::APPEARANCE)
+                && style_value(checked) == Some(StyleValue::Keyword(1))
+            {
+                let key = "layout.native-control-size";
+                site(AdmissionSite::NodeBinding(node_id, id), key);
+                a.count_str(key, 1, true);
+            }
             display_count = display_count.saturating_add(u8::from(style == Some(P::DISPLAY)));
             grid_count = grid_count.saturating_add(u8::from(style == Some(P::GRID_COLUMNS)));
         }
@@ -1068,11 +1081,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 let declarations = n.bindings.iter().map(|id| {
                     let checked = binding(id);
                     let (name, rule, _, _) = rules.by_index(checked.rule_idx);
-                    let value = match checked.literal {
-                        Some(translate::Binding::Style(_, v))
-                        | Some(translate::Binding::Linked(_, v)) => Some(v),
-                        _ => None,
-                    };
+                    let value = style_value(checked);
                     BindingUse {
                         name,
                         computed: matches!(
