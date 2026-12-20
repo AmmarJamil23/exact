@@ -45,6 +45,10 @@ fn live_number_styles_select_only_the_required_formatter() {
             refused(&request, fix);
         }
     }
+    for (start, label) in [("-12775", "-12,775"), ("-0", "-0")] {
+        let html = build(&DECIMAL_COUNTER.replace("999", start)).unwrap();
+        assert!(html.contains(&format!(">{label}<")));
+    }
 }
 
 #[test]

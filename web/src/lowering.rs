@@ -191,8 +191,9 @@ impl Expr {
 
     pub fn js_at(&self, proposed: &BTreeSet<u32>) -> String {
         let js = |expr: &Rc<Self>| expr.js_at(proposed);
+        let operands = |args: &Args| args.iter().map(js).collect::<Vec<_>>();
         match self {
-            Self::Number(n) => n.to_string(),
+            Self::Number(n) => exact_plan::bytecode::js_number_expr(*n),
             Self::Text(s) => crate::resource::quote(s),
             Self::Bool(value) => value.to_string(),
             Self::Slot(id) => format!("{}{id}", if proposed.contains(id) { "v" } else { "s" }),
@@ -206,24 +207,15 @@ impl Expr {
             Self::Fits(args) => expr::concat_fits(&js(&args[0]), &js(&args[1])),
             Self::CheckedConcat(args) => expr::checked_concat(&js(&args[0]), &js(&args[1])),
             Self::Temporary(pc, _) => format!("c{pc}"),
-            Self::List(args) => format!("[{}]", args.iter().map(js).collect::<Vec<_>>().join(",")),
+            Self::List(args) => format!("[{}]", operands(args).join(",")),
             Self::Parameter(..) => "p0".into(),
-            Self::Op(op, args) => {
-                let mut operands = args.iter().map(js).collect::<Vec<_>>();
-                if matches!(op, Opcode::Neg | Opcode::Sub)
-                    && matches!(&**args.last().unwrap(), Self::Number(n) if n.is_sign_negative())
-                {
-                    let last = operands.last_mut().unwrap();
-                    *last = format!("({last})");
-                }
-                expr::primitive(*op, &operands, true)
-            }
+            Self::Op(op, args) => expr::primitive(*op, &operands(args), true),
             Self::Function(f, args) => {
                 let (Disposition::Lowered(form), _) = expr::call_form(*f, |i| args[i].text())
                 else {
                     unreachable!("admitted standard function {f:?}");
                 };
-                expr::print(form, &args.iter().map(js).collect::<Vec<_>>())
+                expr::print(form, &operands(args))
             }
             Self::Choose(test, yes, no) => {
                 // Contract's short-circuit operators keep the first operand
@@ -669,7 +661,9 @@ fn lower_at(
                         .zip(args[1].text_bound())
                         .and_then(|(a, b)| a.checked_add(b))
                         .is_none_or(|bytes| bytes > exact_plan::strings::MAX_STRING);
-                if checked && unbounded {
+                if let (Opcode::Neg, Expr::Number(n)) = (op, args[0].as_ref()) {
+                    Expr::Number(-n)
+                } else if checked && unbounded {
                     Expr::CheckedConcat(args)
                 } else {
                     if !routed && unbounded {
