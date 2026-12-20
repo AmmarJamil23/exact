@@ -119,9 +119,8 @@ fn build_locals(src: &str, scope: Scope, parsed: &mut ParserReturn<'_>) -> Local
             }
             AstKind::ComputedMemberExpression(member) if matches!(scope, Scope::Module) => {
                 let numbers = numbers.get_or_insert_with(|| numeric_references(&built.semantic));
-                if numeric(&member.expression, &mut |r| numbers.contains(&r), 0)
-                    || (!typed && known_name(&member.expression))
-                {
+                let key = &member.expression;
+                if known_name(key) || numeric(key, &mut |r| numbers.contains(&r), 0) {
                     locals.proven_brackets.insert(member.span.end as usize);
                 }
                 continue;
@@ -176,12 +175,9 @@ fn known_name(expr: &Expression<'_>) -> bool {
     let Expression::ConditionalExpression(choice) = expr else {
         return matches!(expr, Expression::UnaryExpression(op) if op.operator.is_typeof());
     };
-    let allowed = |expr: &Expression<'_>| match expr.without_parentheses() {
-        Expression::StringLiteral(s) => s
-            .value
-            .as_str()
-            .is_some_and(|name| !super::restricted_member(name) && !locale_method(name)),
-        _ => false,
+    let allowed = |arm: &Expression<'_>| {
+        matches!(arm.without_parentheses(), Expression::StringLiteral(s)
+            if s.value.as_str().is_some_and(|n| !super::restricted_member(n) && !locale_method(n)))
     };
     allowed(&choice.consequent) && allowed(&choice.alternate)
 }
