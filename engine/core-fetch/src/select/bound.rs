@@ -4,6 +4,7 @@
 use super::{Got, Reader, Selection};
 use exact_core::CoreFault;
 use exact_js_value::Shape;
+use exact_num::{Fixed, Shortest};
 use exact_plan::{Plan, TypeKind, TypesId, Value};
 
 /// One number lexeme read into the reader's scratch string under the JSON number
@@ -81,19 +82,17 @@ pub(crate) trait Numbers: Copy {
         Ok((matches!(shape, Shape::Number) && n.is_finite()).then_some(Value::Number(n)))
     }
 
-    /// A literal has no JSON token. Use the plan's number spelling for collections
-    /// and count its text against the same page limit as a supplied value.
+    /// The store checks every integer digit. Shortest decimals can round large integers.
     fn literal(self, mut value: Value) -> Result<Value, CoreFault> {
         let scalar = match &mut value {
             Value::Option(Some(inner)) => std::rc::Rc::make_mut(inner),
             v => v,
         };
         match scalar {
-            Value::Number(n) if Self::AS_TEXT => {
-                let mut token = String::new();
-                exact_plan::value::push_json_number(*n, &mut token);
-                *scalar = Value::from(token);
+            Value::Number(n) if Self::AS_TEXT && n.abs() >= 9_007_199_254_740_992.0 => {
+                *scalar = Fixed(*n, 0).to_string().into();
             }
+            Value::Number(n) if Self::AS_TEXT => *scalar = Shortest(*n).to_string().into(),
             _ => self.charge(0, scalar.text_len())?,
         }
         Ok(value)
