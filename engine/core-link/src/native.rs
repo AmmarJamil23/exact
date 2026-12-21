@@ -500,7 +500,7 @@ pub(super) fn require_presenters(p: &Plan, target: Option<NativeTarget>) -> Resu
     } else if scene || host == Some(AdmissionHost::UIKit) {
         return Ok(());
     } else if super::plan_uses_refresh(p) {
-        "pull-to-refresh (`refresh=` / `refreshing=`) requires a native Table::Refresh presenter"
+        "pull-to-refresh (`refresh=` / `refreshing=`) requires a native Table::Refresh presenter; fix: target iOS or remove `refresh` / `refreshing`"
     } else if super::plan_uses_press_feedback(p) {
         "press feedback (`-exact-press-opacity` / `:active` press styles) requires a native target with `Table::PressFeedback`; fix: target iOS or remove press-feedback styles"
     } else if super::plan_uses_animations(p) {
