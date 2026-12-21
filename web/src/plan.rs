@@ -241,6 +241,7 @@ pub(crate) struct Facts {
     /// Guard membership is invariant across route documents.
     pub(crate) name_guards: std::rc::Rc<OnceCell<crate::regions::NameGuards>>,
     pub(crate) route_handlers: OnceCell<usize>,
+    pub(crate) excluded_def_arms: OnceCell<BTreeSet<ArmsId>>,
     /// A route-name-only guard's selected arm; URL parameters stay live.
     pub(crate) route_arms: Option<std::collections::BTreeMap<u32, usize>>,
     /// A cold document needs URL reads, but has not activated the navigation session.
@@ -973,6 +974,12 @@ impl<'p> Plan<'p> {
         let (nodes, regions, _, _) = self.children_all(parent, arm);
         (nodes, regions)
     }
+
+    pub(crate) fn empty_arm(&self, arm: ArmsId) -> bool {
+        let (nodes, regions, uses, slots) = self.children_all(None, Some(arm));
+        nodes.is_empty() && regions.is_empty() && uses.is_empty() && slots.is_empty()
+    }
+
     pub(crate) fn uses_at(
         &self,
         parent: Option<exact_plan::NodesId>,

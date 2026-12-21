@@ -1071,7 +1071,7 @@ fn nested(
                     .arms
                     .iter()
                     .nth(index)
-                    .is_none_or(|arm| plan.children(None, Some(arm)) == (&[][..], &[][..]))
+                    .is_none_or(|arm| plan.empty_arm(arm))
             })
         {
             continue;
@@ -1093,7 +1093,7 @@ fn nested(
                     let Some(arm) = region.arms.iter().nth(branch) else {
                         continue;
                     };
-                    if plan.children(None, Some(arm)) == (&[][..], &[][..]) {
+                    if plan.empty_arm(arm) {
                         continue;
                     }
                     (branch == 0).to_string()
@@ -1148,7 +1148,7 @@ fn nested(
                     let empty = (!census.literal_regions).then(|| "[]".to_owned());
                     return Ok((empty, scope.clone()));
                 }
-                if census.literal_regions && plan.children(None, Some(a)) == (&[][..], &[][..]) {
+                if census.literal_regions && plan.empty_arm(a) {
                     return Ok((None, scope.clone()));
                 }
                 let inner = match region.kind {

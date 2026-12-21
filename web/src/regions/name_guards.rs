@@ -81,7 +81,7 @@ pub(super) fn name_guards<'a>(plan: &'a Plan<'_>) -> &'a NameGuards {
                     .arms
                     .iter()
                     .nth(1)
-                    .is_none_or(|arm| plan.children(None, Some(arm)) == (&[][..], &[][..]))
+                    .is_none_or(|arm| plan.empty_arm(arm))
             });
             match quiet {
                 Some(name) => guards
