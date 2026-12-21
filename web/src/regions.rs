@@ -638,14 +638,59 @@ fn false_reads(
     known.then_some(reads)
 }
 
+fn excluded_def_arms(plan: &Plan) -> BTreeSet<exact_plan::ArmsId> {
+    if plan.component_defs.is_empty() || crate::bindings::dead_length_arms(plan).is_empty() {
+        return BTreeSet::new();
+    }
+    let dead = crate::bindings::dead_length_arms(plan);
+    let mut excluded: BTreeSet<exact_plan::ArmsId> = BTreeSet::new();
+    let arm_visible = |arm: Option<exact_plan::ArmsId>, excluded: &BTreeSet<exact_plan::ArmsId>| {
+        plan.arm_path(arm).all(|(id, region)| {
+            !dead.contains(&id)
+                && !excluded.contains(&id)
+                && plan.baked_arm(id)
+                && plan
+                    .route_arm(region.0)
+                    .is_none_or(|n| plan.region(region).arms.iter().nth(n) == Some(id))
+        })
+    };
+    loop {
+        let mut live_defs: BTreeSet<u32> = BTreeSet::new();
+        for use_ in &plan.component_uses {
+            let use_node = plan.node(use_.node);
+            if arm_visible(use_node.arm, &excluded)
+                && use_node
+                    .parent
+                    .is_none_or(|p| arm_visible(plan.node(p).arm, &excluded))
+            {
+                live_defs.insert(use_.def.0);
+            }
+        }
+        let mut changed = false;
+        for (idx, def) in plan.component_defs.iter().enumerate() {
+            if !live_defs.contains(&(idx as u32)) {
+                if let Some(arm) = def.arm {
+                    changed |= excluded.insert(arm);
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    excluded
+}
+
 pub(crate) fn included(
     plan: &Plan,
     parent: Option<exact_plan::NodesId>,
     arm: Option<exact_plan::ArmsId>,
 ) -> bool {
+    let excluded = excluded_def_arms(plan);
     let visible = |arm| {
         plan.arm_path(arm).all(|(id, region)| {
-            plan.baked_arm(id)
+            !excluded.contains(&id)
+                && plan.baked_arm(id)
                 && plan
                     .route_arm(region.0)
                     .is_none_or(|n| plan.region(region).arms.iter().nth(n) == Some(id))
