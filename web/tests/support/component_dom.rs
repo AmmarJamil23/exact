@@ -84,8 +84,8 @@ globalThis.window = globalThis;
 globalThis.structuredClone = globalThis.structuredClone || (v => new Map([...v].map(([k, val]) => [k, { ...val }])));
 // Run activation script with cold-adopt turned into a full initial patch onto `root`.
 const parts = script.split('(()=>{');
-let main = parts.length > 1 ? '(()=>{' + parts.slice(1).join('(()=>{') : script;
-main = main.replace('if(r._log?.length)adopt(r,view());', 'patch(r,view());');
+const activation = parts.length > 1 ? '(()=>{' + parts.slice(1).join('(()=>{') : script;
+let main = activation.replace('if(r._log?.length)adopt(r,view());', 'patch(r,view());');
 main = main.replace('adopt(r,view());', 'patch(r,view());');
 new Function(main)();
 function walk(n, out = []) {

@@ -444,6 +444,7 @@ pub(crate) fn script(
     let view = view(plan, None, None, census, instances);
     page.view_helpers = f.expr_helpers.get();
     f.expr_helpers.set(head_helpers.union(page.view_helpers));
+    let component_keys = !census.emitted_component_defs.is_empty();
     census.emitted_component_defs.clear();
     let view_functions = census.view_functions.take();
     let mut view = view?;
@@ -1318,8 +1319,9 @@ pub(crate) fn script(
         if !boot_validation.is_empty() {
             let _ = write!(js, "try{{{boot_validation}}}catch(error){{verdict='CommitRefused';turn.error=error;return;}}");
         }
-        // A quiet action-only opening already has its keyed markup.
+        // Calls share definition keys in the markup until adoption stamps instance keys.
         if !cold_patch
+            && !component_keys
             && page.cold.actions()
             && !page.deferred_href
             && !crate::projection::nodes::controlled(plan)

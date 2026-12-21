@@ -423,3 +423,31 @@ fn each_route_counts_only_the_component_calls_left_after_baking() {
         assert_eq!(crate::regions::handler_count(&selected), handlers, "{url}");
     }
 }
+
+#[test]
+fn two_live_calls_adopt_their_own_frame_before_the_first_press() {
+    use crate::component_factories::component_dom;
+
+    let source = nested_cards(false, "if true").replacen("if false:", "if true:", 1);
+    let (_temp, mut request) = fixture(&source);
+    request.development = false;
+    let site = crate::prepare(&request).unwrap();
+    let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    component_dom::run(
+        &component_dom::extract_scripts(html),
+        r#"
+// Reopen the rendered document with the definition keys used in cold markup.
+const column = root.firstElementChild;
+const [, first, second] = column.children;
+first.dataset.k = second.dataset.k = 'frame';
+root.appendChild(cur);
+new Function(activation)();
+if (root.firstElementChild !== column || column.children.length !== 3 ||
+    column.children[1] !== first || column.children[2] !== second)
+  throw Error('activation replaced or duplicated a frame');
+buttons(second)[0].onclick(ev());
+if (walk(column).join(' ') !== 'home 0 Pick 0 Pick First fill 1 Pick 0 Pick Second fill')
+  throw Error(walk(column));
+"#,
+    );
+}
