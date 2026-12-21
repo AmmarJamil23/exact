@@ -458,6 +458,18 @@ pub(crate) fn project_plan<'p>(
         page.root_height |= context.census.root_height;
         page.paired_paint |= context.census.paired_paint;
         if context.census.refusals.is_empty() && !page.activation.is_empty() {
+            // A local turn can read the fixed entry without a navigation session.
+            // Bind it after the shared activation cache so each document reads its own entry.
+            if plan.router.is_some()
+                && !crate::routes::activated(plan, context.census.development)
+                && plan.facts.cold_region.is_none()
+                && crate::routes::operations(plan).top
+            {
+                let entry = crate::regions::fixed_entry(runner, None).map_err(unsupported)?;
+                page.activation
+                    .insert_str(crate::expr::SCRIPT_START.len(), &entry);
+                page.shift_activation_view(entry.len());
+            }
             crate::control::activate(plan, &mut page).map_err(unsupported)?;
             crate::markup::row::finish(context.census, &mut page);
         }

@@ -1,5 +1,5 @@
 //! The cold activation and its handoff to the continuation.
-use super::{codes, handlers, top};
+use super::{codes, handlers};
 use super::{literal, Document};
 use crate::routes::codec::{emit_codec, CodecSpec, RouteSpec};
 use crate::{active, census::Census, plan::Plan, projection, resource};
@@ -446,20 +446,10 @@ pub(super) fn dynamic(
             prelude
         }
     } else {
-        let mut entry = String::new();
-        exact_data_seam::encoding::value_json(
-            &top(runner.ok_or("Missing cold route settlement")?)?,
-            &mut entry,
-        );
-        let entry = crate::sanitize::escape_inline_script(&entry);
-        if census.literal_regions {
-            format!(
-                "{}const routeEntry={entry};routeEntry[2]=coldAddress.url;const routeTop=()=>routeEntry;let nav;",
-                literal::opening(plan)
-            )
-        } else {
-            format!("const routeEntry={entry};const routeTop=()=>routeEntry;let nav;")
-        }
+        super::fixed_entry(
+            runner.ok_or("Missing cold route settlement")?,
+            census.literal_regions.then(|| literal::opening(plan)),
+        )?
     };
     prelude.push_str(&crate::admission::clock::cold_origin(plan, timers));
     let reached = active::walk(&cold_plan, lowered)

@@ -19,6 +19,7 @@ pub(crate) struct Operations {
     pub(super) shorten: bool,
     pub(super) saved: bool,
     pub(super) store: bool,
+    pub(crate) top: bool,
     pub(super) depth: bool,
     pub(super) needs_stack: bool,
 }
@@ -33,6 +34,7 @@ pub(crate) fn operations(plan: &Plan) -> Operations {
                 .collect::<Vec<_>>();
             let calls = instructions.iter().filter(|op| op.op == Opcode::Call);
             for f in calls.filter_map(|op| Stdlib::from_wire(op.args[0] as u8)) {
+                ops.top |= f == Stdlib::Top;
                 ops.depth |= f == Stdlib::Depth;
                 ops.needs_stack |= f == Stdlib::Stack || moves_router(f);
                 ops.back |= f == Stdlib::Back;

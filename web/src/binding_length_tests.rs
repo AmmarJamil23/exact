@@ -312,7 +312,16 @@ fn a_string_template_with_many_flags_exceeds_the_work_budget() {
     refused(&request, "expression probe exceeded its work budget");
 }
 
-fn nested_cards(binding: &str, first: &str, second: &str) -> String {
+fn nested_cards(baked: bool, second: &str) -> String {
+    let (input, binding, first) = if baked {
+        (
+            "  resource viewport = exactViewport() as shape Facts\n",
+            "",
+            "viewport.arrangementAvailable",
+        )
+    } else {
+        ("", " width=size", "false")
+    };
     format!(
         r#"routes nav:
   home "/" render=build
@@ -321,8 +330,7 @@ fn nested_cards(binding: &str, first: &str, second: &str) -> String {
 type Facts = {{ arrangementAvailable: bool }}
 
 component App:
-  resource viewport = exactViewport() as shape Facts
-  state size = 20
+{input}  state size = 20
   action grow:
     size = size + 1
   view:
@@ -357,11 +365,12 @@ component Card:
 
 #[test]
 fn pruned_calls_settle_only_unreachable_factories_and_slot_fills() {
-    for (source, live) in [
-        (nested_cards(" width=size", "false", "if false"), 0),
-        (nested_cards(" width=size", "false", "if true"), 2),
-        (nested_cards("", "viewport.arrangementAvailable", "else"), 2),
+    for (baked, second, live) in [
+        (false, "if false", 0),
+        (false, "if true", 2),
+        (true, "else", 2),
     ] {
+        let source = nested_cards(baked, second);
         let (_temp, mut request) = fixture(&source);
         request.development = false;
         let mut census = crate::census::Census::default();
@@ -370,6 +379,22 @@ fn pruned_calls_settle_only_unreachable_factories_and_slot_fills() {
         assert_eq!(html.contains("Pick"), live != 0);
         assert!(!html.contains("First fill"));
         assert_eq!(html.contains("Second fill"), live != 0);
+        if !baked && live != 0 {
+            use crate::component_factories::component_dom;
+            for (file, name) in [("index.html", "home"), ("other/index.html", "other")] {
+                let html = std::str::from_utf8(&site.files[file]).unwrap();
+                component_dom::run(
+                    &component_dom::extract_scripts(html),
+                    &format!(
+                        r#"
+buttons(root)[0].onclick(ev());
+const actual = walk(root).join(" ");
+if (actual !== "{name} 1 Pick 0 Pick Second fill") throw Error(actual);
+"#
+                    ),
+                );
+            }
+        }
         // The two cards share one handler. Each fill has its own handler.
         let count = |class: &str| {
             census
@@ -385,11 +410,7 @@ fn pruned_calls_settle_only_unreachable_factories_and_slot_fills() {
 
 #[test]
 fn each_route_counts_only_the_component_calls_left_after_baking() {
-    let source = nested_cards(
-        "",
-        "viewport.arrangementAvailable",
-        r#"if top(nav).name == "other""#,
-    );
+    let source = nested_cards(true, r#"if top(nav).name == "other""#);
     let compiled = contract::compile_at_tier(&source, contract::ComponentTier::Frames).unwrap();
     let plan = Plan::new(&compiled);
     assert_eq!(plan.component_defs.len(), 2);

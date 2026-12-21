@@ -462,6 +462,22 @@ pub(crate) fn top(runner: &DevStyleSnapshot) -> Result<Value, String> {
     runner.route_top_value().ok_or_else(|| "region top".into())
 }
 
+pub(crate) fn fixed_entry(
+    runner: &DevStyleSnapshot,
+    opening: Option<String>,
+) -> Result<String, String> {
+    let mut entry = String::new();
+    exact_data_seam::encoding::value_json(&top(runner)?, &mut entry);
+    let entry = crate::sanitize::escape_inline_script(&entry);
+    let (opening, update) = match opening {
+        Some(opening) => (opening, "routeEntry[2]=coldAddress.url;"),
+        None => (String::new(), ""),
+    };
+    Ok(format!(
+        "{opening}const routeEntry={entry};{update}const routeTop=()=>routeEntry;let nav;"
+    ))
+}
+
 fn route_name(runner: &DevStyleSnapshot) -> Result<String, String> {
     let Value::Record(fields) = top(runner)? else {
         return Err("region entry".into());
