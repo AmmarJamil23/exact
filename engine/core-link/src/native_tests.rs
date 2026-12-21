@@ -210,22 +210,24 @@ component App:
 }
 
 #[test]
-fn android_links_refuse_either_refresh_attribute_and_suggest_a_button() {
+fn links_without_a_refresh_presenter_refuse_either_attribute_and_suggest_a_button() {
     for owner in [
         "scroll height=120 refresh=reload",
         "list height=120 refreshing=false",
     ] {
         let plan = feedback_plan(owner);
-        for target in android_targets() {
+        let [canvas, hybrid] = android_targets();
+        for target in [Some(canvas), Some(hybrid), None] {
             let error =
-                emit_for(&plan, false, false, false, Some(target), false, false).expect_err(owner);
+                emit_for(&plan, false, false, false, target, false, false).expect_err(owner);
+            if target.is_none() {
+                assert!(error.contains("Table::Refresh"), "{error}");
+            }
             assert!(
-                error.contains("refresh") && error.contains("button"),
+                error.contains("Remove `refresh` and `refreshing`") && error.contains("button"),
                 "{error}"
             );
         }
-        let refused = require_presenters(&plan, None).unwrap_err();
-        assert!(refused.contains("Table::Refresh"), "{refused}");
     }
 }
 

@@ -394,6 +394,9 @@ pub fn check_android_commands(
     check
 }
 
+const REFRESH_REPAIR: &str =
+    "Remove `refresh` and `refreshing`. Use a button to run the refresh action.";
+
 /// Android check and the APK linker must reject the same missing presenters.
 pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPresenterRefusal> {
     use exact_core_plan::{binding_closed_values, presentation::transition_text, AdmissionSite};
@@ -469,7 +472,7 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPrese
             Gap::PullToRefresh => (
                 "host.android.pull-to-refresh".into(),
                 "Android has no pull-to-refresh control for a `scroll` or `list`.".into(),
-                "Remove `refresh` and `refreshing`. Use a button to run the refresh action.".into(),
+                REFRESH_REPAIR.into(),
             ),
         };
         AndroidPresenterRefusal { key, message, repair, sites }
@@ -500,7 +503,9 @@ pub(super) fn require_presenters(p: &Plan, target: Option<NativeTarget>) -> Resu
     } else if scene || host == Some(AdmissionHost::UIKit) {
         return Ok(());
     } else if super::plan_uses_refresh(p) {
-        "pull-to-refresh (`refresh=` / `refreshing=`) requires a native Table::Refresh presenter; fix: target iOS or remove `refresh` / `refreshing`"
+        return Err(format!(
+            "pull-to-refresh requires a native Table::Refresh presenter. {REFRESH_REPAIR}"
+        ));
     } else if super::plan_uses_press_feedback(p) {
         "press feedback (`-exact-press-opacity` / `:active` press styles) requires a native target with `Table::PressFeedback`; fix: target iOS or remove press-feedback styles"
     } else if super::plan_uses_animations(p) {
