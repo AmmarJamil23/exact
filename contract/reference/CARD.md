@@ -113,11 +113,12 @@ test steps (app.test.contract; every other form: contract/reference/docs/contrac
   request POST "/items" {…} as grace expect 409
   at "/item/7#moves", epoch, time-zone, locale, seed, before data
 
-ops: exact <verb> [web|ios] drives the app's session; a target is a test id
+ops: exact <verb> [web|ios] (target = test ID)
   open <url> · press <target> · type <target> --text <text> · back · scroll <target> --to end
   show [<target>] · requests · answer <ticket> --body <file>|--failed <why> · clock +<ms>|settle
   wait [<target>] --shows <text> --within <ms> · why <subject> · inspect [<target>] · reopen <checkpoint> · close
-  no host: record · checkpoint · test · verify [--depth <n>] [--states <n>]
+  test [web] [<file>] (hostless by default)
+  no host: record · checkpoint · verify [--depth <n>] [--states <n>]
 
 how (snippets compile)
 a second screen, a sheet: Use routes. Sheets use `navigationPresentation="modal"`. Match Cancel to `navigationBack` (`pattern list-detail`).

@@ -3,7 +3,7 @@
 pub(crate) mod row;
 use crate::{lowering::Expr, plan::Plan, projection::escape, resource::quote};
 use exact_kernel_style::PropId;
-use exact_plan::{BindingKind, NodesId};
+use exact_plan::NodesId;
 use std::collections::BTreeMap;
 
 struct Node {
@@ -70,11 +70,7 @@ impl Node {
         } else {
             format!(
                 "children:[{}]",
-                self.children
-                    .iter()
-                    .map(|c| c.row(site, serial, suffix))
-                    .collect::<Vec<_>>()
-                    .join(",")
+                crate::resource::comma(self.children.iter().map(|c| c.row(site, serial, suffix)))
             )
         };
         format!(
@@ -113,11 +109,7 @@ impl Content {
         let mut serial = 0;
         format!(
             "[{}]",
-            self.nodes
-                .iter()
-                .map(|n| n.row(site, &mut serial, suffix))
-                .collect::<Vec<_>>()
-                .join(",")
+            crate::resource::comma(self.nodes.iter().map(|n| n.row(site, &mut serial, suffix)))
         )
     }
 }
@@ -163,13 +155,7 @@ pub(crate) fn settled_content(
 }
 
 fn text_binding(plan: &Plan, site: NodesId) -> Result<Option<exact_plan::BindingsRow>, String> {
-    let binding = |prop| {
-        plan.node(site)
-            .bindings
-            .iter()
-            .map(|b| plan.binding(b))
-            .find(|b| b.kind == BindingKind::Prop && b.id == prop as u16)
-    };
+    let binding = |prop| crate::plan::first_prop(plan, &plan.node(site), prop);
     let Some(markup) = binding(PropId::Markup) else {
         return Ok(None);
     };

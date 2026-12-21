@@ -99,9 +99,13 @@ const EDITS: [(&str, &[(&str, &str)]); 7] = [
     ),
 ];
 
-/// The base source with `edits` made, each anchor matched exactly once.
-fn edited(edits: &[(&str, &str)]) -> String {
-    let mut source = BASE.to_owned();
+/// Apply each edit to the fixture, checking that its anchor occurs once.
+pub(super) fn edited_fixture(edits: &[(&str, &str)]) -> tempfile::TempDir {
+    let source = std::fs::read_to_string(app().join("app.contract")).unwrap();
+    edited(source, edits)
+}
+
+fn edited(mut source: String, edits: &[(&str, &str)]) -> tempfile::TempDir {
     for (from, to) in edits {
         assert_eq!(
             source.matches(from).count(),
@@ -110,11 +114,11 @@ fn edited(edits: &[(&str, &str)]) -> String {
         );
         source = source.replacen(from, to, 1);
     }
-    source
+    app_with(&source)
 }
 
 /// An app directory holding `source` under the fixture's manifest.
-fn app_with(source: &str) -> tempfile::TempDir {
+pub(super) fn app_with(source: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("app.contract"), source).unwrap();
     std::fs::copy(app().join("app.json"), dir.path().join("app.json")).unwrap();
@@ -143,26 +147,33 @@ impl Door for TypeId {
 }
 
 /// An edit's name and its start's outcome: the titles shown, or the refusal.
-type Outcome = (&'static str, Result<Vec<String>, String>);
+pub(super) type Outcome = (&'static str, Result<Vec<String>, String>);
 
-/// Each start's outcome on a directory the base wrote one note to, by edit, and the titles
-/// the base shows when started again after every edit was tried.
 fn started<D: Door>(
     door: fn(Worker<CollectionCapability>, Shared) -> D,
 ) -> (Vec<Outcome>, Vec<String>, PathBuf) {
+    let apps = EDITS
+        .into_iter()
+        .map(|(name, edits)| (name, edited(BASE.to_owned(), edits)));
+    outcomes(door, app_with(BASE), apps)
+}
+
+/// Each start's outcome on a directory the base wrote one note to, by edit, and the titles
+/// the base shows when started again after every edit was tried.
+pub(super) fn outcomes<D: Door>(
+    door: fn(Worker<CollectionCapability>, Shared) -> D,
+    base: tempfile::TempDir,
+    edits: impl Iterator<Item = (&'static str, tempfile::TempDir)>,
+) -> (Vec<Outcome>, Vec<String>, PathBuf) {
     let data = tempfile::tempdir().unwrap();
     let data = data.path().canonicalize().unwrap();
-    let titles = |launched: Hostless<D>| launched.window().into_iter().map(|(_, t)| t).collect();
-    let base = app_with(BASE);
+    let titles = |launched: Hostless<D>| launched.titles();
     let mut first = launched_at(base.path(), &data, door).unwrap();
     first.add("kept");
     first.settle();
     drop(first);
-    let outcomes = (EDITS.iter())
-        .map(|(name, edits)| {
-            let app = app_with(&edited(edits));
-            (*name, launched_at(app.path(), &data, door).map(titles))
-        })
+    let outcomes = edits
+        .map(|(name, app)| (name, launched_at(app.path(), &data, door).map(titles)))
         .collect();
     let restored = launched_at(base.path(), &data, door).unwrap();
     (outcomes, titles(restored), data)
@@ -258,7 +269,7 @@ fn rows_and_catalog_kept(
     }
     let data = copy.path().join(leaf);
     let started = launched_at(app, &data, Counting)?;
-    let titles: Vec<_> = started.window().into_iter().map(|(_, t)| t).collect();
+    let titles: Vec<_> = started.titles();
     if titles == rows {
         Ok(())
     } else {
@@ -289,7 +300,7 @@ fn a_changed_app_id_is_not_called_a_changed_shape() {
     let other_app = launched_at(base.path(), &data, Counting).map(drop);
     assert_files(scratch.path(), &before);
     std::fs::write(&manifest, &first_id).unwrap();
-    let shape = app_with(&edited(EDITS[2].1));
+    let shape = edited(BASE.to_owned(), EDITS[2].1);
     let other_shape = launched_at(shape.path(), &data, Counting).map(drop);
     let last = files(scratch.path());
     let at = data.display();
@@ -312,6 +323,6 @@ fn a_changed_app_id_is_not_called_a_changed_shape() {
     let empty = kept(&Default::default());
     assert_eq!(empty, Err("a later start reads []".into()), "no rows");
     let restored = launched_at(base.path(), &data, Counting).unwrap();
-    let titles: Vec<_> = restored.window().into_iter().map(|(_, t)| t).collect();
+    let titles: Vec<_> = restored.titles();
     assert_eq!(titles, ["kept"], "the rows, under the first id");
 }

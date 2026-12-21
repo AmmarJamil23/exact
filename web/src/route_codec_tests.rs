@@ -148,6 +148,10 @@ fn compiled_codec_matches_location_for_fragments_typed_params_scoped_queries_and
         ("/legacy/99?mode=Read#jump", false),
         ("/legacy/notanumber", false),
         ("/admin/users?role=Staff#row-1", false),
+        // A capture excludes NUL on a route and in a redirect source; `%2500` is the text `%00`.
+        ("/admin/a%00b", false),
+        ("/admin/%2500", false),
+        ("/legacy/4%002", false),
     ];
 
     let js_results = eval_js_codec(&js, &cases);

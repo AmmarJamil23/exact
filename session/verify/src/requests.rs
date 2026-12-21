@@ -3,12 +3,11 @@ use crate::api::{Claim, Evidence, Fact};
 use crate::failure_replay::Candidate;
 use crate::world::{Released, World};
 use crate::{facts, walk, Seed};
-use exact_engine_api::{CallFailureKind, Cause, Engine, FailureKind, Ticket, Turn, Verdict, Work};
+use exact_engine_api::{CallFailureKind, Cause, FailureKind, Ticket, Turn, Verdict, Work};
 use exact_session::test_driver::{Failure, TestApp};
-use exact_session::{Carries, Provenance, Resolved};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use exact_session::{Carries, Provenance};
 
-pub use crate::failure_view::{failure_read, Target};
+pub use crate::failure_view::Target;
 
 const FAILURES: [FailureKind; 5] = [
     FailureKind::Network,
@@ -29,6 +28,23 @@ pub(crate) fn refused_after_delivery(turn: &Turn, ticket: Ticket) -> bool {
 pub(crate) fn refused_unspent(turn: &Turn) -> bool {
     turn.verdict != Verdict::Accepted
         && !(matches!(turn.cause, Cause::Deliver(_)) && turn.verdict.delivered())
+}
+
+/// A failure that the UI did not read needs a replay from this state.
+pub(crate) fn unobserved<E: Carries + Provenance>(
+    engine: &mut E,
+    released: &Released<E::Capability>,
+    ctx: &walk::Context<'_>,
+    target: Target,
+    seed: Option<Seed>,
+) -> Result<Option<(Target, u64)>, String> {
+    if seed == Some(Seed::RequestSkipsPresentation)
+        || crate::failure_view::failure_read(engine.read_engine(), target, ctx.schema)?
+    {
+        return Ok(None);
+    }
+    let key = walk::observe(engine, released.key(), ctx)?.key;
+    Ok(Some((target, key)))
 }
 
 #[derive(Default)]
@@ -58,7 +74,7 @@ impl Checks {
         ctx: &walk::Context<'_>,
         seed: Option<Seed>,
     ) where
-        E: Engine + Carries + Resolved + Provenance + walk::Inspect,
+        E: Carries + Provenance,
         M: Fn() -> Result<E, String>,
     {
         #[cfg(test)]
@@ -88,7 +104,7 @@ impl Checks {
                     "HTTP {kind:?} for ticket {ticket} after {}",
                     facts::joined(&seen.path)
                 );
-                let mut run = || -> Result<Option<(Target, u64)>, String> {
+                let run = || -> Result<Option<(Target, u64)>, String> {
                     let mut fork = make()?;
                     #[cfg(test)]
                     {
@@ -98,10 +114,10 @@ impl Checks {
                     let mut replayed = walk::drive(&mut fork, world, &seen.path)??;
                     let work =
                         replayed.pending.remove(ticket).ok_or("the HTTP release did not replay")?;
-                    if !same_work(request, &work) {
+                    if !exact_session_host::same_request(request, &work) {
                         return Err("the replay released a different request".into());
                     }
-                    let target = target.at_release(&fork, &work.target);
+                    let target = target.at_release(fork.read_engine(), &work.target);
                     let before = fork.turns(0).len() as u64;
                     let verdict =
                         fork.deliver(&work.capability, Failure::Fetch(kind).reply(&work.url));
@@ -115,43 +131,19 @@ impl Checks {
                         ));
                     }
                     self.outcomes += 1;
-                    if seed == Some(Seed::RequestSkipsPresentation)
-                        || fork.failure_read(target, ctx.schema)?
-                    {
-                        return Ok(None);
-                    }
-                    let key = walk::observe(&mut fork, replayed.key(), ctx)?.key;
-                    Ok(Some((target, key)))
+                    unobserved(&mut fork, &replayed, ctx, target, seed)
                 };
-                let settled = if let Some(why) = ctx.journal.panicked(&name) {
-                    Err(format!("the engine panicked ({why})"))
-                } else {
-                    ctx.journal.fork(&name);
-                    let result = catch_unwind(AssertUnwindSafe(&mut run));
-                    ctx.journal.done();
-                    result.unwrap_or_else(|_| Err("the engine panicked".into()))
-                };
-                match settled {
+                match ctx.probe(&name, run) {
                     Ok(Some((failed, key))) => {
-                        let Work {
-                            capability,
-                            target,
-                            method,
-                            url,
-                            headers,
-                            body,
-                            forced,
-                            cacheable,
-                        } = request.clone();
                         let work = Work {
-                            capability: E::info(&capability),
-                            target,
-                            method,
-                            url,
-                            headers,
-                            body,
-                            forced,
-                            cacheable,
+                            capability: E::info(&request.capability),
+                            target: request.target.clone(),
+                            method: request.method.clone(),
+                            url: request.url.clone(),
+                            headers: request.headers.clone(),
+                            body: request.body.clone(),
+                            forced: request.forced,
+                            cacheable: request.cacheable,
                         };
                         self.candidates.push(Candidate {
                             target: failed,
@@ -250,15 +242,6 @@ impl Checks {
         }
         Claim::held(Fact::Requests, evidence, coverage, vec![])
     }
-}
-
-pub(crate) fn same_work<A, B>(a: &Work<A>, b: &Work<B>) -> bool {
-    a.url == b.url
-        && a.method == b.method
-        && a.target == b.target
-        && a.headers == b.headers
-        && a.body == b.body
-        && a.forced == b.forced
 }
 
 #[cfg(test)]

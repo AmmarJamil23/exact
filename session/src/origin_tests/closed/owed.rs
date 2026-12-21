@@ -6,16 +6,6 @@
 use super::refused::refusing;
 use super::*;
 
-/// Type `title` and press `button`, each in one accepted run.
-fn typed_and_pressed(session: &Served, title: &str, button: &str) {
-    let typed = session.client.call(Op::Type {
-        test_id: "draft".into(),
-        text: title.into(),
-    });
-    assert!(typed.is_ok(), "{typed:?}");
-    session.press(button);
-}
-
 /// The session over the refusing fixture with `titles` added by the named add, each held
 /// at the door, the oldest refused while the session runs: its rollback's turn is refused
 /// and the screen still shows it.
@@ -31,16 +21,6 @@ fn refused_before(titles: &[&str]) -> (Served, PathBuf, PathBuf) {
     (session, app, data)
 }
 
-/// `exact close` through the session's own entry from `app`: its count, its verdict and
-/// what it said.
-fn closed(app: &Path) -> (serde_json::Value, exact_op::Verdict, Vec<String>) {
-    let closed = crate::cli::close(&close_request(app));
-    let verdict = exact_op::Verdict::of(&closed.findings, false);
-    let said: Vec<_> = closed.findings.iter().map(|d| d.message.clone()).collect();
-    println!("{verdict:?}, {said:?}, {}", closed.result);
-    (closed.result["unsaved"].clone(), verdict, said)
-}
-
 const REFUSED: &str = "refused by the collection's writer";
 
 /// The defect: a shown add refused before the close, its rollback's turn refused, and
@@ -49,7 +29,7 @@ const REFUSED: &str = "refused by the collection's writer";
 #[test]
 fn a_refusal_before_the_close_whose_rollback_is_owed_is_counted() {
     let (session, app, data) = refused_before(&["only"]);
-    let (unsaved, verdict, said) = closed(&app);
+    let (unsaved, verdict, said) = close_findings(&app);
     assert_eq!(unsaved, 1, "the shown, refused edit");
     assert_eq!(verdict.exit_code(), 1, "`exact close` exits 1");
     assert_eq!(said, [format!("1 edit the app took was {REFUSED}")]);
@@ -81,9 +61,9 @@ fn a_rollback_a_later_turn_published_is_not_counted() {
 fn two_refusals_with_an_owed_publication_between_them_count_two() {
     let fixture = refusing();
     let (session, app, _, data) = copied_from(fixture.path(), WAIT);
-    session.gate.hold();
-    session.add("one");
-    typed_and_pressed(&session, "two", "plain");
+    session.hold_add("one");
+    session.typed("two");
+    session.press("plain");
     assert_eq!(
         session.gate.holding(),
         1,
@@ -99,7 +79,7 @@ fn two_refusals_with_an_owed_publication_between_them_count_two() {
     session.gate.refuse_now();
     let shown = (session.listed("one"), session.listed("two"));
     assert_eq!(shown, (1, 1), "neither rollback was shown");
-    let (unsaved, verdict, said) = closed(&app);
+    let (unsaved, verdict, said) = close_findings(&app);
     assert_eq!(unsaved, 2, "both refused edits");
     assert_eq!(verdict.exit_code(), 1);
     assert_eq!(said, [format!("2 edits the app took were {REFUSED}")]);
@@ -116,7 +96,7 @@ fn an_add_that_writes_over_an_owed_rollback_shows_it() {
     let shown = (session.listed("one"), session.listed("two"));
     assert_eq!(shown, (0, 1), "the second add's turn showed the rollback");
     assert_eq!(session.gate.holding(), 1, "the second is held");
-    let (unsaved, verdict, said) = closed(&app);
+    let (unsaved, verdict, said) = close_findings(&app);
     assert_eq!(unsaved, 1, "the second, unanswered");
     assert_eq!(verdict.exit_code(), 1);
     let none = "1 edit the app took had no answer from the collection's writer within 200 ms";

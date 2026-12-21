@@ -15,9 +15,9 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    pub fn call(call: &Call<CapabilityInfo>) -> Work<CapabilityInfo> {
+    pub fn call<C>(call: &Call<C>, capability: CapabilityInfo) -> Work<CapabilityInfo> {
         Work {
-            capability: call.capability.clone(),
+            capability,
             target: call.target.clone(),
             method: "call".into(),
             url: call.source.clone(),
@@ -96,7 +96,7 @@ impl Candidate {
                 return Err(format!("the test delivered the wrong failure: {:?}", hit.reply));
             }
             if hit.work.capability.ticket != self.work.capability.ticket
-                || !crate::requests::same_work(&hit.work, &self.work)
+                || !exact_session_host::same_request(&hit.work, &self.work)
             {
                 return Err("the fixture failed a different release".into());
             }

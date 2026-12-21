@@ -1,3 +1,6 @@
+use super::SwiftFiles;
+use crate::selection;
+use exact_schema::PropId;
 use std::fmt::Write;
 
 // A hook has one signature for both implementations. Omit the body when
@@ -32,10 +35,10 @@ macro_rules! swift_sources {
 
 trait SwiftSource {
     fn when(&mut self, selected: bool, source: &str);
+    fn acceptance_method(&mut self, signature: &str, statements: &[(bool, &str)]);
     fn method(&mut self, attribute: &str, signature: &str, body: &str);
     fn view_test(&mut self, name: &str, expression: &str);
     fn view_test_any(&mut self, name: &str, prefix: &str, cases: &[(bool, &str)], suffix: &str);
-    fn acceptance_method(&mut self, signature: &str, statements: &[(bool, &str)]);
 }
 
 impl SwiftSource for String {
@@ -57,14 +60,13 @@ impl SwiftSource for String {
     }
 
     fn acceptance_method(&mut self, signature: &str, statements: &[(bool, &str)]) {
-        if !statements.iter().any(|(enabled, _)| *enabled) {
+        let mut selected = super::selected(statements.iter().copied()).peekable();
+        if selected.peek().is_none() {
             return self.method("@inline(__always) ", signature, "");
         }
         writeln!(self, "  func {signature} {{").unwrap();
-        for &(enabled, statement) in statements {
-            if enabled {
-                writeln!(self, "    {statement}").unwrap();
-            }
+        for statement in selected {
+            writeln!(self, "    {statement}").unwrap();
         }
         self.push_str("  }\n");
     }
@@ -79,24 +81,14 @@ impl SwiftSource for String {
     }
 
     fn view_test_any(&mut self, name: &str, prefix: &str, cases: &[(bool, &str)], suffix: &str) {
-        let mut active = cases.iter().filter(|(selected, _)| *selected);
-        let Some(&(_, first)) = active.next() else {
-            return self.view_test(name, "");
-        };
-        write!(
-            self,
-            "@inline(__always) func {name}(_ view: UIView) -> Bool {{ {prefix}{first}"
-        )
-        .unwrap();
-        for &(_, test) in active {
-            self.push_str(" || ");
-            self.push_str(test);
-        }
-        writeln!(self, "{suffix} }}").unwrap();
+        let active = super::selected(cases.iter().copied()).collect::<Vec<_>>();
+        let expression =
+            (!active.is_empty()).then(|| format!("{prefix}{}{suffix}", active.join(" || ")));
+        self.view_test(name, expression.as_deref().unwrap_or_default());
     }
 }
 
-fn swift<'a>(selected: bool, enabled: &'a str, disabled: &'a str) -> &'a str {
+pub(super) fn swift<'a>(selected: bool, enabled: &'a str, disabled: &'a str) -> &'a str {
     if selected {
         enabled
     } else {
@@ -219,34 +211,26 @@ impl SwiftHooks {
         development: bool,
         dynamic_core: bool,
     ) {
+        let reloadable = self.resident || dynamic_core;
+        let sheets = navigation && selection::route_sheets(plan);
         self.window_host = navigation;
-        self.search_field =
-            self.field && (self.resident || dynamic_core || crate::selection::search_field(plan));
-        self.keyboard_geometry = self.resident || crate::selection::keyboard_geometry(plan);
+        self.search_field = self.field && (reloadable || selection::search_field(plan));
+        self.keyboard_geometry = self.resident || selection::keyboard_geometry(plan);
         self.in_app_abi = in_app_abi;
         self.in_app_styled = styled;
         self.route_split = !plan.route_splits.is_empty();
-        self.modal_sheets =
-            navigation && (self.resident || dynamic_core || crate::selection::route_sheets(plan));
+        self.modal_sheets = navigation && reloadable || sheets;
         self.route_splits = window_hooks::route_split_specs(plan);
         self.route_detents = window_hooks::route_detent_specs(plan);
         self.sheet_options = window_hooks::sheet_options(plan);
-        self.route_grabber = navigation
-            && crate::selection::route_sheets(plan)
-            && plan.nodes.iter().any(|node| {
-                let has = |prop| crate::selection::has_prop(plan, &node, prop);
-                has(exact_schema::PropId::NavigationGrabber)
-                    && has(exact_schema::PropId::NavigationKey)
-            });
-        self.selected_stop = navigation
-            && crate::selection::native_property(
-                plan,
-                &[exact_schema::PropId::NavigationSelectedDetent],
-            );
-        if self.live_routes() {
-            self.selected_stop = true;
-            self.route_grabber = true;
-        }
+        self.route_grabber = self.live_routes()
+            || sheets
+                && plan.nodes.iter().any(|node| {
+                    selection::has_prop(plan, &node, PropId::NavigationGrabber)
+                        && selection::has_prop(plan, &node, PropId::NavigationKey)
+                });
+        self.selected_stop = self.live_routes()
+            || navigation && selection::native_property(plan, &[PropId::NavigationSelectedDetent]);
         self.route_sheet_sizes.clone_from(&plan.route_sheet_sizes);
         self.window_split_acceptance = navigation && development && self.route_split;
         self.menu_interactions |= dynamic_core;
@@ -274,7 +258,21 @@ impl SwiftHooks {
         images: bool,
     ) {
         self.menu_interactions |= menus && contexts;
-        window_hooks::select_menus(out, sources, chrome, menus, contexts, images);
+        if chrome && menus {
+            sources.group("swift", &["BarMenu", "BarSelection"]);
+        }
+        sources.swift(menus, "swift/ButtonMenu");
+        sources.swift(menus && contexts, "swift/LinkMenu");
+        swift_sources! { out;
+            chrome && menus => ["@MainActor @inline(__always) func settleBarSelection(_ host: SessionView, _ accepted: Bool) { BarPop.settle(host, accepted) }\n"];
+            chrome && !menus => ["@MainActor @inline(__always) func barMenu(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) -> UIMenu? { nil }\n"];
+            menus => [
+                "@MainActor func menuSymbol(_ host: SessionView, _ scene: Snapshot, _ id: UInt32) -> UIImage? {\n",
+                swift(contexts && images, "var ids = [id] + scene.children(id)\nreturn host.buttonSymbol(scene, &ids)?.1\n", "return nil\n"),
+                "}\n"
+            ] else "@inline(__always) func bindButtonMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n";
+            !(menus && contexts) => ["@inline(__always) func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n"];
+        }
     }
 }
 
@@ -287,15 +285,13 @@ pub fn scene_catalogue(
     images: bool,
 ) -> String {
     let base = if vectors { "rust-vectors" } else { "rust" };
-    let style = if scene_admission {
-        "-admission"
-    } else if native_hints {
-        "-native"
-    } else if typography {
-        "-typography"
-    } else {
-        ""
-    };
+    let style = super::selected([
+        (scene_admission, "-admission"),
+        (native_hints, "-native"),
+        (typography, "-typography"),
+    ])
+    .next()
+    .unwrap_or_default();
     let images = if vectors && images { "-images" } else { "" };
     format!("{base}{style}{images}")
 }
@@ -325,6 +321,7 @@ pub(super) struct SwiftHooks {
     pub typography: bool,
     pub inline_controls: bool,
     pub button: bool,
+    pub button_face: bool,
     pub radio_segments: bool,
     pub field: bool,
     pub header_search: bool,
@@ -359,7 +356,7 @@ pub(super) struct SwiftHooks {
     pub slider: bool,
     pub switch_control: bool,
     pub file_picker: bool,
-    pub date_picker: crate::selection::DatePickers,
+    pub date_picker: selection::DatePickers,
     pub material: bool,
     pub box_shadow: bool,
     pub transform: bool,
@@ -437,6 +434,7 @@ pub(super) struct SwiftHooks {
     pub gesture_commits: bool,
     pub layout_pan: bool,
     pub window_host: bool,
+    pub account_view: bool,
     pub in_app_abi: bool,
     pub in_app_styled: bool,
     pub route_split: bool,
@@ -582,19 +580,14 @@ impl SwiftHooks {
         } else if self.row_recycle && self.owner.scroll_changes {
             scroll = "ReportingScroll";
         }
+        let label = swift(self.button || self.field, "ControlLabel", "UILabel");
         let _ = writeln!(
             out,
             "typealias PlatformControl = {}\ntypealias PlatformScroll = {}\ntypealias PlatformBox = {}\ntypealias PlatformLabel = {}",
             swift(self.appearance, "SceneControl", "SceneControlBase"),
-            if self.appearance { "SceneScroll" } else { scroll },
+            swift(self.appearance, "SceneScroll", scroll),
             swift(self.appearance, "SceneBox", "UIView"),
-            if self.typography {
-                "TypographyLabel"
-            } else if self.button || self.field {
-                "ControlLabel"
-            } else {
-                "UILabel"
-            }
+            swift(self.typography, "TypographyLabel", label)
         );
         self.emit_scroll_base(out, scroll);
         if !self.scroll_touch {
@@ -751,9 +744,10 @@ impl SwiftHooks {
         }
         window_hooks::emit_session_hooks(out, self);
         let shape_flags = swift(self.hover, "SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.nativeHover | SceneFlag.fieldMultiline", "SceneFlag.pressable | SceneFlag.scrolls | SceneFlag.fieldMultiline");
-        let _ = writeln!(
-            out,
-            "  @inline(__always) func viewShapeFlags() -> UInt32 {{ {shape_flags} }}"
+        out.method(
+            "@inline(__always) ",
+            "viewShapeFlags() -> UInt32",
+            shape_flags,
         );
         self.emit_row_recycle_hooks(out);
         methods! { out;
@@ -767,25 +761,19 @@ impl SwiftHooks {
                 || self.development
                 || self.navigation_acceptance
                 || self.captured_input_acceptance;
-            let _ = writeln!(
-                out,
-                "  @inline(__always) func listensToFieldEdits() -> Bool {{ {listens} }}"
-            );
-            if self.field_input || self.captured_input_acceptance {
-                out.push_str("  @inline(__always) func deliverFieldInput(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ delivered: String, _ capture: FieldCapture) {\n");
-                if self.captured_shown || self.canvas_field_events {
-                    out.push_str("    guard let shown = snapshot?.shown(target) else { settleFields(); return }\n");
-                    out.push_str("    deliverText(shown, delivered, capture: capture)\n");
-                } else {
-                    out.push_str("    var target = target\n");
-                    out.push_str("    let bytes = Array(delivered.utf8)\n");
-                    out.push_str("    let queued = bytes.withUnsafeBufferPointer { exact_session_text(session, &target, $0.baseAddress, $0.count) }\n");
-                    out.push_str("    if !queued { refuse(sessionError()) }\n");
-                    out.push_str("    runPosted()\n");
-                }
-                out.push_str("  }\n");
-            } else {
-                out.push_str("  @inline(__always) func deliverFieldInput(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ delivered: String, _ capture: FieldCapture) {}\n");
+            methods! { out, "@inline(__always) ";
+                listens, "listensToFieldEdits() -> Bool" => "true", "false";
+                self.field_input || self.captured_input_acceptance, "deliverFieldInput(_ session: UnsafeMutableRawPointer, _ target: ExactSceneTarget, _ delivered: String, _ capture: FieldCapture)" =>
+                    swift(self.captured_shown || self.canvas_field_events, r#"
+    guard let shown = snapshot?.shown(target) else { settleFields(); return }
+    deliverText(shown, delivered, capture: capture)
+  "#, r#"
+    var target = target
+    let bytes = Array(delivered.utf8)
+    let queued = bytes.withUnsafeBufferPointer { exact_session_text(session, &target, $0.baseAddress, $0.count) }
+    if !queued { refuse(sessionError()) }
+    runPosted()
+  "#);
             }
             out.when(self.field_keys, "  func clearTextInputHeldKeys(_ id: UInt32) { heldKeys = heldKeys.filter { $0.value != id } }\n");
             if self.development {
@@ -799,17 +787,11 @@ impl SwiftHooks {
             out.when(self.text_styles, TEXT_INPUT_ALIGNMENT);
             out.when(self.typography, TEXT_INPUT_DIRECTION);
         }
-        let sdui = self.sdui;
-        let _ = writeln!(
-            out,
-            "  @inline(__always) func hasSduiBridge() -> Bool {{ {sdui} }}"
-        );
-        if self.sdui {
-            out.push_str("  @inline(__always) func attachSduiBridgeIfSelected(_ sessionId: UInt64, _ envelopeDigest: UInt64) -> ExactSduiHostRef {\n");
-            out.push_str("    ExactSduiSessionBridge(sessionId: sessionId, envelopeDigest: envelopeDigest, viewportHeight: bounds.height)\n");
-            out.push_str("  }\n");
-        } else {
-            out.push_str("  @inline(__always) func attachSduiBridgeIfSelected(_ sessionId: UInt64, _ envelopeDigest: UInt64) -> ExactSduiHostRef {}\n");
+        methods! { out, "@inline(__always) ";
+            self.sdui, "hasSduiBridge() -> Bool" => "true", "false";
+            self.sdui, "attachSduiBridgeIfSelected(_ sessionId: UInt64, _ envelopeDigest: UInt64) -> ExactSduiHostRef" => r#"
+    ExactSduiSessionBridge(sessionId: sessionId, envelopeDigest: envelopeDigest, viewportHeight: bounds.height)
+  "#;
         }
     }
 
@@ -909,21 +891,13 @@ impl SwiftHooks {
                 "isSceneContentPublisher",
                 swift(self.scene_content, "view is SceneContent", ""),
             );
-            if self.scroll_only_automation_seed {
-                out.push_str(
-                    "@available(iOS 17.0, *) extension UIView {\n  func rootAutomationList(_ elements: [Any]) -> [Any] { automationList(elements) }\n}\n@available(iOS 17.0, *) @MainActor @inline(__always) func containerAutomationList(_ view: UIView, _ elements: [Any]) -> [Any] { isSceneContentPublisher(view) ? view.automationList(elements) : elements }\n",
-                );
-                out.push_str(if self.scroll {
-                    include_str!("../../../swift/AutomationScroll.swift")
-                } else {
-                    "@available(iOS 17.0, *) extension UIView {\n  @inline(__always) func automationList(_ elements: [Any]) -> [Any] { elements }\n}\n"
-                });
-            } else {
-                out.push_str(include_str!("../../../swift/AutomationList.swift"));
-                out.when(
-                    self.scroll || self.native_views,
-                    include_str!("../../../native-views/AutomationOrder.swift"),
-                );
+            let scroll_only = self.scroll_only_automation_seed;
+            swift_sources! { out;
+                scroll_only => ["@available(iOS 17.0, *) extension UIView {\n  func rootAutomationList(_ elements: [Any]) -> [Any] { automationList(elements) }\n}\n@available(iOS 17.0, *) @MainActor @inline(__always) func containerAutomationList(_ view: UIView, _ elements: [Any]) -> [Any] { isSceneContentPublisher(view) ? view.automationList(elements) : elements }\n"]
+                    else include_str!("../../../swift/AutomationList.swift");
+                scroll_only && self.scroll => [include_str!("../../../swift/AutomationScroll.swift")];
+                scroll_only && !self.scroll => ["@available(iOS 17.0, *) extension UIView {\n  @inline(__always) func automationList(_ elements: [Any]) -> [Any] { elements }\n}\n"];
+                !scroll_only && (self.scroll || self.native_views) => [include_str!("../../../native-views/AutomationOrder.swift")];
             }
         } else {
             out.push_str(include_str!("../../../swift/NoTestIdentifiers.swift"));
@@ -993,8 +967,11 @@ impl SwiftHooks {
         out.when(self.vectors, "@MainActor @inline(__always) func isVectorViewHook(_ view: SessionView, _ child: UIView) -> Bool { child is SceneVectorView }\n");
         self.emit_media_hooks(out);
         swift_sources! { out;
+            self.button && self.button_face => ["func sceneButtonFace(_ s: Snapshot, _ id: UInt32) -> ButtonFaceOverride? {\n\
+                 guard let r: ExactSceneButtonFace = s.row(id, .buttonface) else { return nil }\n\
+                 return ButtonFaceOverride(style: r.style, controlSize: r.control_size, imagePlacement: r.image_placement, flags: r.flags, imagePadding: r.image_padding, insetTop: r.inset_top, insetRight: r.inset_right, insetBottom: r.inset_bottom, insetLeft: r.inset_left, cornerStyle: r.corner_style, cornerRadius: r.corner_radius, textAlign: r.text_align, lineBreak: r.line_break, tintLight: r.tint_light, tintDark: r.tint_dark)\n\
+                 }\n"];
             self.material => ["@MainActor @inline(__always) func materialFace(_ view: SessionView, _ id: UInt32) { view.syncMaterialFace(id) }\n\
-                 @MainActor @inline(__always) func prepareButtonMaterialHook(_ view: SessionView, _ id: UInt32) { view.prepareButtonMaterial(id) }\n\
                  @MainActor @inline(__always) func materialMountTargetHook(_ view: SessionView, _ child: UIView) -> UIView { view.materialMountTarget(for: child) }\n\
                  @MainActor @inline(__always) func clipMaterialCornersHook(_ view: SessionView, _ id: UInt32, _ layer: CALayer?) { view.clipMaterialCorners(id, layer) }\n\
                  @MainActor @inline(__always) func retireMaterial(_ view: SessionView, _ id: UInt32, _ child: UIView, keepingDisplay: Bool) { view.retireMaterialView(id, child, keepingDisplay: keepingDisplay) }\n\
@@ -1021,9 +998,8 @@ impl SwiftHooks {
             );
         }
         super::motion::emit_effect_hooks(out, self);
-        if self.native_tab_bar {
-            out.push_str(
-                "@MainActor @inline(__always) func syncTabBarHostHook(_ view: SessionView) { view.syncTabBarHost() }\n\
+        swift_sources! { out;
+            self.native_tab_bar => ["@MainActor @inline(__always) func syncTabBarHostHook(_ view: SessionView) { view.syncTabBarHost() }\n\
                  @MainActor @inline(__always) func layoutTabBarHostHook(_ view: SessionView) { view.layoutTabBarHost() }\n\
                  @MainActor @inline(__always) func attachTabBarControllerHook(_ view: SessionView, _ owner: UIViewController) { view.attachTabBarController(to: owner) }\n\
                  @MainActor @inline(__always) func tabBarOwnsOutletHook(_ view: SessionView, _ outlet: UInt32) -> Bool { view.tabBarOwnsOutlet(outlet) }\n\
@@ -1032,15 +1008,12 @@ impl SwiftHooks {
                  @MainActor @inline(__always) func tabBarContentRectHook(_ view: SessionView) -> CGRect? { view.tabBarContentRect() }\n\
                  @MainActor @inline(__always) func appendTabBarAccessibility(_ view: SessionView, _ base: [Any]) -> [Any] { base + view.tabBarAccessibleViews() }\n\
                  @MainActor @inline(__always) func updateTabBarTestIdentifierHook(_ view: SessionView, _ id: UInt32, _ identifier: String?) { view.updateTabBarTestIdentifier(id, identifier) }\n\
-                 @MainActor @inline(__always) func closeTabBarHost(_ view: SessionView) { view.detachTabBarHost() }\n",
-            );
+                 @MainActor @inline(__always) func closeTabBarHost(_ view: SessionView) { view.detachTabBarHost() }\n"];
+            self.custom_fonts => ["@MainActor @inline(__always) func prepareCustomFontsHook(_ view: SessionView) { view.prepareCustomFontsHost() }\n\
+                 @MainActor @inline(__always) func resolveFontFamilyHook(_ view: SessionView, _ id: UInt32, _ fallback: UIFont) -> UIFont { view.resolveSessionFontFamily(id, fallback: fallback) }\n\
+                 @MainActor @inline(__always) func closeCustomFontsHook(_ view: SessionView) { view.detachCustomFontsHost() }\n"];
         }
         if self.custom_fonts {
-            out.push_str(
-                "@MainActor @inline(__always) func prepareCustomFontsHook(_ view: SessionView) { view.prepareCustomFontsHost() }\n\
-                 @MainActor @inline(__always) func resolveFontFamilyHook(_ view: SessionView, _ id: UInt32, _ fallback: UIFont) -> UIFont { view.resolveSessionFontFamily(id, fallback: fallback) }\n\
-                 @MainActor @inline(__always) func closeCustomFontsHook(_ view: SessionView) { view.detachCustomFontsHost() }\n",
-            );
             out.when(self.text_styles, "@inline(__always) func resolveCustomMeasureFontHook(_ measurer: StyledTextMeasurer, _ family: UInt32, _ size: CGFloat, _ weight: UInt32, _ slant: UInt32) -> UIFont? { measurerCustomFontsHost(for: measurer).resolveUIFont(family: family, size: size, weight: weight, slant: slant) }\n");
             out.when(self.worker_engine, "@inline(__always) func resolveWorkerCustomFontHook(_ measurer: WorkerCoreTextMeasurer, _ family: UInt32, _ size: CGFloat, _ weight: UInt32, _ slant: UInt32) -> CTFont? { family >= 3 ? workerCustomFontsHost(for: measurer).resolveCTFont(family: family, size: size, weight: weight, slant: slant) : nil }\n");
         }
@@ -1051,35 +1024,26 @@ impl SwiftHooks {
             self.images && self.appearance => ["@MainActor @inline(__always) func notifyScrollRebalanceImages(_ view: SessionView) { view.scheduleImagePriorityRebalance() }\n"];
             self.images && !self.grouped_rows => ["@inline(__always) func listSymbolConfiguration(_ snapshot: Snapshot, _ id: UInt32) -> UIImage.SymbolConfiguration? { nil }\n"];
             self.images && self.button => [include_str!("../../../image-pipeline/ButtonSymbol.swift")];
+            self.images && self.symbol_paint => [
+                exact_scene_images::SYMBOL_INK_SWIFT,
+                include_str!("../../../image-pipeline/SymbolPaint.swift")
+            ];
+            self.image_edges => [super::images::IMAGE_EDGES];
         }
-        if self.images && self.symbol_paint {
-            out.push_str(exact_scene_images::SYMBOL_INK_SWIFT);
-            out.push_str(include_str!("../../../image-pipeline/SymbolPaint.swift"));
-        }
-        out.when(self.image_edges, super::images::IMAGE_EDGES);
         self.image_events.emit(out);
         out.when(self.worker_engine, row_raster::WORKER_ENGINE_HOOKS);
         if self.row_raster {
             row_raster::emit_row_raster_hooks(out, self);
         }
         // Without delivery the session view's private generic fallbacks compile to nothing.
-        if self.delivery == DeliveryHooks::View
-            && !self.canvas
-            && !self.resident
-            && !self.worker_engine
-        {
-            out.push_str(include_str!("../../../delivery/swift/SessionCheck.swift"));
-        }
-        let shared_delivery =
-            self.window_host && self.in_app_abi && self.delivery == DeliveryHooks::View;
-        out.when(
-            self.delivery != DeliveryHooks::None && !shared_delivery,
-            DELIVERY_HOOKS,
-        );
-        match self.delivery {
-            DeliveryHooks::Origin => out.push_str(ORIGIN_DELIVERY_HOOKS),
-            DeliveryHooks::Account => out.push_str(account_delivery_hooks()),
-            DeliveryHooks::None | DeliveryHooks::View => {}
+        let delivery_view = self.delivery == DeliveryHooks::View;
+        let shared_delivery = self.window_host && self.in_app_abi && delivery_view;
+        swift_sources! { out;
+            delivery_view && !self.canvas && !self.resident && !self.worker_engine =>
+                [include_str!("../../../delivery/swift/SessionCheck.swift")];
+            self.delivery != DeliveryHooks::None && !shared_delivery => [DELIVERY_HOOKS];
+            self.delivery == DeliveryHooks::Origin => [ORIGIN_DELIVERY_HOOKS];
+            self.delivery == DeliveryHooks::Account => [account_delivery_hooks()];
         }
         if let Some(hooks) = &self.auth {
             out.push_str(hooks);
@@ -1088,12 +1052,10 @@ impl SwiftHooks {
             super::captured_inputs::no_header_search(out);
         }
         window_hooks::emit_owner_hooks(out, self);
-        if self.ibex_carrier {
-            out.push_str(
-                "func installIbexCarrier(_ screen: ScreenController, _ view: SessionView) { IbexCarrierHost.attach(screen.prepareIbexCarrier() as? IbexCarrierHost, to: view) }\n\
-                 func closeIbexCarrierHost(_ view: SessionView) { IbexCarrierHost.detach(from: view) }\n",
-            );
-        }
+        out.when(self.ibex_carrier,
+            "func installIbexCarrier(_ screen: ScreenController, _ view: SessionView) { IbexCarrierHost.attach(screen.prepareIbexCarrier() as? IbexCarrierHost, to: view) }\n\
+             func closeIbexCarrierHost(_ view: SessionView) { IbexCarrierHost.detach(from: view) }\n",
+        );
         super::native_views::calls::pump(
             self.app_modules,
             self.ibex_carrier,

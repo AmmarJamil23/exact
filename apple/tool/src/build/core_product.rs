@@ -44,6 +44,7 @@ impl Own {
 #[derive(Default)]
 pub(super) struct Selected {
     pub(super) module_host: bool,
+    pub(super) account_files: bool,
     pub(super) packages: super::native_views::local::Packages,
     pub(super) config: CoreArchivePlan,
     development: bool,
@@ -220,13 +221,13 @@ impl Selected {
         if standalone && self.config.timer_delays && self.own.is_none() {
             self.own = Some(Own::Core);
         }
-        self.config.button_metrics = super::button_metrics::sized(plan);
         let per_app = standalone && !matches!(self.own, Some(Own::Seed | Own::DynamicCore));
-        self.config.audio = crate::admit::audio(plan, manifest, per_app)?;
-        if self.config.button_metrics && !per_app {
-            return Err(super::button_metrics::UNSUPPORTED.into());
+        self.config.button_metrics = per_app && super::button_metrics::sized(plan);
+        if self.config.button_metrics && self.own.is_none() {
+            self.own = Some(Own::Core);
         }
-        let local = super::native_views::local::has_calls(plan)
+        self.config.audio = crate::admit::audio(plan, manifest, per_app)?;
+        let local = (!self.account_files && super::native_views::local::has_calls(plan))
             || super::native_views::local::has_views(plan);
         if local && !standalone {
             return Err("Local Swift providers require a standalone UIKit app".into());
@@ -263,7 +264,7 @@ impl Selected {
             && self.config.data_actor.is_none()
             && !local
             && !hatches
-            && !self.config.clipboard_writer
+            && !(standalone && self.config.clipboard_writer)
             && !screen
             && !self.config.button_metrics
         {
@@ -716,6 +717,7 @@ const REMAP: [&str; 2] = [
 const SELECTS: &str = "exact_core_product";
 const DYNAMIC: &str = "exact_core_dynamic";
 const NO_STD: &str = "exact_core_no_std";
+const SHARED_SETTINGS: &str = "exact_shared_settings";
 const TIER2_TEXT: &str = "exact_tier2_text";
 
 fn core_archive_args(directory: &str, target: &str, piece: &str) -> Vec<String> {
@@ -976,6 +978,9 @@ pub struct CoreArchivePlan {
     pub bundle_version: bool,
     pub button_metrics: bool,
     pub root_settings: bool,
+    /// An AppKit plan that opens a second window and persists root state: its
+    /// windows tell each other about a save (`exact_shared_settings`, LLP 1172.009 E7).
+    pub shared_settings: bool,
     pub timer_delays: bool,
     pub mac_store: Option<PathBuf>,
     pub mac_store_package: Option<mac_store::Package>,
@@ -1045,6 +1050,7 @@ fn host_cfgs(
         (mac, "exact_host_appkit"),
         (mac && dynamic, SELECTS),
         (mac && dynamic, DYNAMIC),
+        (mac && plan.shared_settings, SHARED_SETTINGS),
         (mac && plan.geometry_observers, "exact_geometry_observers"),
         (plan.markdown_runs, "exact_apple_markdown"),
         (plan.selection_events, "exact_selection_events"),

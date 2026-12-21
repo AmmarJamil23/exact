@@ -13,13 +13,17 @@ use std::collections::BTreeMap;
 /// Deterministic serialization of a publication's emitted files for artifact digest binding.
 pub fn canonical_artifact_bytes(files: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
     let mut out = Vec::new();
-    for (name, bytes) in files {
-        out.extend_from_slice(&(name.len() as u64).to_le_bytes());
-        out.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-        out.extend_from_slice(bytes);
-    }
+    canonical(files, |chunk| out.extend_from_slice(chunk));
     out
+}
+
+fn canonical(files: &BTreeMap<String, Vec<u8>>, mut write: impl FnMut(&[u8])) {
+    for (name, bytes) in files {
+        for field in [name.as_bytes(), bytes] {
+            write(&(field.len() as u64).to_le_bytes());
+            write(field);
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,27 +42,15 @@ pub struct LoweringWitness {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 /// Stream-hash a publication's emitted files in canonical order without allocating a
 /// concatenated buffer (`LLP 1243.001` D3).
 pub fn canonical_artifact_digest(files: &BTreeMap<String, Vec<u8>>) -> String {
     let mut hasher = Sha256::new();
-    for (name, bytes) in files {
-        hasher.update((name.len() as u64).to_le_bytes());
-        hasher.update(name.as_bytes());
-        hasher.update((bytes.len() as u64).to_le_bytes());
-        hasher.update(bytes);
-    }
-    hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    canonical(files, |chunk| hasher.update(chunk));
+    format!("{:x}", hasher.finalize())
 }
 
 /// Build a Stage 3 lowering witness for `plan` bound to `files` (stream-hashed) and `recipe_digest`.
@@ -88,41 +80,33 @@ fn build_witness_with_digest(
     let mut bodies = Vec::new();
     let mut unvalidated = Vec::new();
 
+    let mut record = |name, code, js: Result<String, _>| match js {
+        Ok(emitted_js) => bodies.push(BodyWitness {
+            body: name,
+            plan_code_sha256: sha256_hex(plan.code(code)),
+            emitted_js,
+        }),
+        Err(_) => unvalidated.push(name),
+    };
     for d in &plan.derives {
         let name = format!("derive {}", plan.str(d.name));
-        match lowering::lower(&wrapped, d.body) {
-            Ok(body) => bodies.push(BodyWitness {
-                body: name,
-                plan_code_sha256: sha256_hex(plan.code(d.body)),
-                emitted_js: body.value.js(),
-            }),
-            Err(_) => unvalidated.push(name),
-        }
+        let js = lowering::lower(&wrapped, d.body).map(|body| body.value.js());
+        record(name, d.body, js);
     }
-
     for a in &plan.actions {
         let name = format!("action {}", plan.str(a.name));
-        let args: Vec<Expr> = (0..a.params.len).map(|_| Expr::Input).collect();
-        match lowering::parameters(&wrapped, a.body, &args) {
-            Ok(body) => {
-                let writes_js: Vec<String> = body
-                    .writes
-                    .iter()
-                    .map(|(slot, expr)| format!("s{slot}={}", expr.js()))
-                    .collect();
-                let emitted_js = if writes_js.is_empty() {
-                    body.value.js()
-                } else {
-                    writes_js.join(";")
-                };
-                bodies.push(BodyWitness {
-                    body: name,
-                    plan_code_sha256: sha256_hex(plan.code(a.body)),
-                    emitted_js,
-                });
+        let args = vec![Expr::Input; a.params.len as usize];
+        let js = lowering::parameters(&wrapped, a.body, &args).map(|body| {
+            if body.writes.is_empty() {
+                return body.value.js();
             }
-            Err(_) => unvalidated.push(name),
-        }
+            body.writes
+                .iter()
+                .map(|(slot, expr)| format!("s{slot}={}", expr.js()))
+                .collect::<Vec<_>>()
+                .join(";")
+        });
+        record(name, a.body, js);
     }
 
     LoweringWitness {

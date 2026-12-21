@@ -3,6 +3,8 @@
 # resource's boot value ships inside the plan). @ref LLP 1004 D2/D4.
 [package]
 name = "contract"
+# Add new suites to tests/all.rs. Keep the CLI and compiler timing tests separate.
+autotests = false
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -41,6 +43,7 @@ exact-layout = { path = "../../layout/api" }
 exact-layout-block = { path = "../../layout/block" }
 exact-layout-flex = { path = "../../layout/flex" }
 exact-layout-grid = { path = "../../layout/grid" }
+exact-diag = { path = "../../diag" }
 exact-module-schema = { path = "../../modules/schema" }
 exact-filesystem = { path = "../../filesystem" }
 # `contract forma`: the design's own check, eval and IR (LLP 1121 D2).
@@ -91,3 +94,20 @@ exact-engine-api = { path = "../../engine/api" }
 exact-scene = { path = "../../scene" }
 exact-origin-state = { path = "../../engine/origin-state" }
 exact-plan-observe = { path = "../../plan/observe" }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[[test]]
+name = "compile_cost"
+path = "tests/compile_cost.rs"
+
+# Running unrelated compiler tests alongside the CPU measurements skews the ratios.
+[[test]]
+name = "growth"
+path = "tests/growth.rs"
+
+[[test]]
+name = "all"
+path = "tests/all.rs"

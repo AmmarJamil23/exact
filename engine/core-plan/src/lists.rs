@@ -970,9 +970,10 @@ fn row_geometry<const COMPONENTS: bool>(
         }
         let root = crate::sites::enclosing(p, id) == Some(port);
         for (site, key, b) in written_styles(p, id) {
-            let inset = |v: &Value| {
-                if v.as_str() != Some("0%") {
-                    return absolute(v);
+            // A shorthand can vary horizontally and leave both vertical arms equal.
+            let inset = |text: &str| {
+                if text != "0%" {
+                    return !text.contains('%');
                 }
                 !window
                     || matches!(key, StyleId::PaddingTop | StyleId::PaddingBottom)
@@ -982,7 +983,7 @@ fn row_geometry<const COMPONENTS: bool>(
             use StyleId::*;
             let reason = match key {
                 PaddingTop | PaddingBottom | MarginTop | MarginBottom
-                    if !every_value(p, &b, inset) =>
+                    if !crate::code::word_domain::<false>(p, &b, inset) =>
                 {
                     "list.row-percentage-inset"
                 }

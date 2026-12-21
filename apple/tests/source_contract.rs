@@ -1173,15 +1173,20 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     assert!(painter.contains("case 4: dx = 0"));
     assert!(painter.contains("case 4: ctAlign = .left"));
 
-    // 2. GlassHost: solidDirect corners, recycle reparenting, button configuration clear before buttonFace.
+    // 2. GlassHost & Button: solidDirect corners, recycle reparenting, unified ButtonFace config.
     let style = include_str!("../swift/Style.swift");
     let glass = include_str!("../glass/GlassHost.swift");
     let apply = include_str!("../swift/ApplierApply.swift");
+    let button = include_str!("../swift/Button.swift");
+    let button_cfg = include_str!("../glass/ButtonConfiguration.swift");
     assert!(style.contains("clipMaterialCornersHook(self, id, r > 0 ? view.layer : nil)"));
     assert!(glass.contains("func resetRecycledMaterialView(_ id: UInt32, _ view: UIView)"));
     assert!(glass.contains("retire(id, restoringTo: view, on: self, removingNode: false)"));
-    assert!(glass.contains("func prepareButtonMaterial(_ id: UInt32)"));
-    assert!(apply.contains("prepareButtonMaterialHook(self, id)\n    controlFace(id)"));
+    assert!(!glass.contains("SceneButton"));
+    assert!(
+        button.contains("applyButtonFaceOverrides(&config, on: button, face: face, isRtl: isRtl)")
+    );
+    assert!(button_cfg.contains("func applyButtonFaceOverrides("));
 
     // 3. TabBarHost: detach nav on rebuild, selectedTabIndex fallback, iOS 18.0-18.3 disabled,
     // unique UISearchTab guard, releaseAccessory cleanup, and multi-column contentSafeRect.
@@ -1303,8 +1308,13 @@ fn apple_ios_host_lifecycle_safety_and_parity_contracts_hold() {
     assert!(!carrier.contains("exact_carrier_response(UInt16(response.statusCode))"));
     assert!(!dialogs.contains("UIAlertAction.Style(rawValue: Int(part.style))!"));
     assert!(dialogs.contains("UIAlertAction.Style(rawValue: Int(part.style)) ?? .default"));
-    assert!(dialogs.contains(
-        "alongsideTransition: nil, completion: { _ in DispatchQueue.main.async { finishOnce() } }"
+    let dismiss = dialogs.split_once("private func dismiss(").unwrap().1;
+    let (waiting, _) = dismiss.split_once("let visibleView =").unwrap();
+    assert!(waiting.contains("|| dismissing != nil"));
+    assert!(waiting.contains("dismissing?.transitionCoordinator"));
+    assert!(waiting.contains("waitAndRetry(coordinator)\n      return"));
+    assert!(applier.contains(
+        "alongsideTransition: nil, completion: { _ in DispatchQueue.main.async { retry() } }"
     ));
 }
 

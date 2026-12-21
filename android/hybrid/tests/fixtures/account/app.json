@@ -1,0 +1,20 @@
+{
+  "app": {
+    "id": "com.example.reader",
+    "name": "Reader"
+  },
+  "auth": {
+    "kind": "oauth2-pkce",
+    "issuer": "https://id.example",
+    "clientId": "android",
+    "authorizationEndpoint": "https://id.example/authorize",
+    "tokenEndpoint": "https://id.example/token",
+    "userInfoEndpoint": "https://id.example/me",
+    "resource": "https://example.org/books",
+    "scopes": [
+      "openid"
+    ],
+    "callback": "com.example.reader:/oauth",
+    "secret": "auth.access_token"
+  }
+}

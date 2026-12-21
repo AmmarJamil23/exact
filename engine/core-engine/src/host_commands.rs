@@ -46,6 +46,8 @@ fn element_command(name: &str, args: &[Value]) -> Option<PendingHostCommand> {
     let id = id.as_str().filter(|s| !s.is_empty())?.to_owned();
     match (name, args) {
         ("focus", _) => Some(Focus(id)),
+        #[cfg(exact_field_commands)]
+        ("blur", []) => Some(BlurField(id)),
         ("selectText", []) => Some(SelectText(id)),
         ("setSelectionRange", [Value::Number(a), Value::Number(b), tail @ ..])
             if a.is_finite() && b.is_finite() =>
@@ -186,7 +188,7 @@ fn reveal<const DATA: bool, const SELECT: u32>(
         }
     };
     let (target, position) = match args {
-        [name, block, inline, behavior] if !cfg!(exact_list_reveals) => (
+        [name, block, inline, behavior] => (
             RevealTarget::Element(name.as_str()?.to_owned()),
             options(block, inline, behavior),
         ),
@@ -223,7 +225,8 @@ where
             if *ack == shown {
                 out.extend(commands.extract_if(.., |c| match c {
                     Reveal(..) | RevealInsets(..) => cfg!(exact_list_reveals),
-                    Focus(_) | Blur => cfg!(exact_field_commands),
+                    #[cfg(exact_field_commands)]
+                    Focus(_) | Blur | BlurField(_) => true,
                     _ => false,
                 }));
             }
@@ -284,7 +287,7 @@ where
                 }
                 ("focus", []) if cfg!(exact_host_appkit) => FocusWindow,
                 ("removeAllRanges", []) => RemoveAllRanges,
-                ("blur", _) => Blur,
+                ("blur", args) if args.is_empty() || !cfg!(exact_field_commands) => Blur,
                 ("hideWindow", []) => HideWindow,
                 ("exitFullscreen", []) => ExitFullscreen,
                 (exact_core_plan::PAGE_ZOOM_COMMAND, [Value::Number(value)]) => {
@@ -405,6 +408,8 @@ where
             let node = |id: &str| target(id).map(|t| t.node);
             let command = match cmd {
                 Focus(id) => node(&id).map(Focus),
+                #[cfg(exact_field_commands)]
+                BlurField(id) => node(&id).map(BlurField),
                 SelectText(id) => node(&id).map(SelectText),
                 RemoveAllRanges => Some(RemoveAllRanges),
                 TextRange(id, mut range) => node(&id).and_then(|n| {

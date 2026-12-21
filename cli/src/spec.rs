@@ -4,13 +4,13 @@
 use exact_diag::Id;
 use exact_op::Handler;
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct Budget {
     pub verbs: usize,
     pub help_bytes: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct FlagSpec {
     pub name: &'static str,
     pub help: &'static str,
@@ -28,84 +28,58 @@ pub struct ArgSpec {
     pub range: Option<(i64, i64)>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ArgKind {
-    String,
-    /// A file that exists, read from the current directory.
-    Path,
-    Integer,
-}
-
-impl ArgKind {
-    pub fn word(self) -> &'static str {
-        match self {
-            ArgKind::String => "string",
-            ArgKind::Path => "path",
-            ArgKind::Integer => "integer",
+/// The names in the operation table are also the spellings in help and JSON.
+macro_rules! vocabulary {
+    ($name:ident { $($(#[$doc:meta])* $variant:ident => $word:literal),+ $(,)? }) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum $name {
+            $($(#[$doc])* $variant),+
         }
-    }
+        impl $name {
+            pub fn word(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $word),+
+                }
+            }
+        }
+    };
 }
 
-#[derive(Debug)]
+vocabulary!(ArgKind {
+    String => "string",
+    /// A file that exists, read from the current directory.
+    Path => "path",
+    Integer => "integer",
+});
+
+#[derive(Debug, serde::Serialize)]
 pub struct TargetSpec {
     pub name: &'static str,
     pub required: bool,
     pub help: &'static str,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SideEffect {
-    WritesFiles,
-    Network,
-    Spawns,
-    Device,
-}
+vocabulary!(SideEffect {
+    WritesFiles => "writes-files",
+    Network => "network",
+    Spawns => "spawns",
+    Device => "device",
+});
 
-impl SideEffect {
-    pub fn word(self) -> &'static str {
-        match self {
-            SideEffect::WritesFiles => "writes-files",
-            SideEffect::Network => "network",
-            SideEffect::Spawns => "spawns",
-            SideEffect::Device => "device",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Progress {
+vocabulary!(Progress {
     /// One envelope, at the end.
-    None,
+    None => "none",
     /// Progress events before the envelope.
-    Events,
-}
+    Events => "events",
+});
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cancellation {
+vocabulary!(Cancellation {
     /// Nothing to undo.
-    Instant,
-    /// Interrupted, each file it writes is wholly old or wholly new; there
-    /// is no promise across files.
-    PerFile,
-}
-
-impl Progress {
-    pub fn word(self) -> &'static str {
-        match self {
-            Progress::None => "none",
-            Progress::Events => "events",
-        }
-    }
-}
-
-impl Cancellation {
-    pub fn word(self) -> &'static str {
-        match self {
-            Cancellation::Instant => "instant",
-            Cancellation::PerFile => "per-file",
-        }
-    }
-}
+    Instant => "instant",
+    /// Interrupted, each file it writes is wholly old or wholly new.
+    /// There is no promise across files.
+    PerFile => "per-file",
+});
 
 /// A row of the operation table.
 #[derive(Debug)]
@@ -136,6 +110,10 @@ pub struct OpSpec {
 }
 
 impl OpSpec {
+    pub(crate) fn requires_host(&self) -> bool {
+        !self.hosts.is_empty() && !self.engine && self.without_host.is_none()
+    }
+
     pub fn writes(&self) -> bool {
         !self.side_effects.is_empty()
     }
@@ -144,8 +122,11 @@ impl OpSpec {
         out.push_str("exact ");
         out.push_str(self.verb);
         if !self.hosts.is_empty() {
-            let h = [" <host>", " [host]"][(self.engine || self.without_host.is_some()) as usize];
-            out.push_str(h);
+            out.push_str(if self.requires_host() {
+                " <host>"
+            } else {
+                " [host]"
+            });
         }
         if let Some(t) = &self.target {
             out.push_str(if t.required { " <" } else { " [" });

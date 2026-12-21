@@ -435,3 +435,29 @@ component App:
         .iter()
         .any(|d| d.message.contains("unknown")));
 }
+
+#[test]
+fn account_collection_tests_answer_the_account_in_an_isolated_partition() {
+    let dir = Dir::fresh().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/notes/release");
+    for name in ["app.contract", "app.json"] {
+        std::fs::copy(fixture.join(name), dir.0.join(name)).unwrap();
+    }
+    let test = r#"test "account":
+  at "/"
+  answer call "exactAccount" with { "state": "signed-in", "subject": "fixture", "error": "" }
+  expect tree has "sign-out"
+  expect tree missing "sign-in"
+"#;
+    for (source, pass) in [
+        (test.to_string(), true),
+        (test.replace("signed-in", "signed-out"), false),
+    ] {
+        std::fs::write(dir.0.join("app.test.contract"), source).unwrap();
+        let result = exact_test(&dir.0, "app.test.contract");
+        let rows = failures(&result);
+        assert_eq!(rows.len(), 1, "{:?}", result.findings);
+        assert_eq!(rows[0].1.is_empty(), pass, "{rows:?}");
+        assert!(!dir.0.join(".exact/data").exists());
+    }
+}

@@ -1,0 +1,3 @@
+module:
+  async recognizeText(image: bytes) -> string[]
+  async readBarcodes(image: bytes) -> string[]

@@ -58,7 +58,7 @@ impl crate::CompileSession {
             let Ok(source) = crate::sources::read_entry_source(cx, &root, entry) else {
                 return Vec::new();
             };
-            let Ok((file, sources)) = crate::sources::load_partial_in(
+            let Ok((mut file, sources)) = crate::sources::load_partial_in(
                 cx,
                 entry,
                 &source.text,
@@ -67,6 +67,12 @@ impl crate::CompileSession {
             ) else {
                 return Vec::new();
             };
+            // Resources and mutations share the task placement diagnostic.
+            // Omit them here so a refusal cannot flag a valid task or hide nested uses.
+            for child in file.components.iter_mut().skip(1) {
+                child.mutations.clear();
+                child.resources.clear();
+            }
             let Some((app, children)) = file.components.split_first() else {
                 return Vec::new();
             };

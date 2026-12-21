@@ -1,3 +1,5 @@
+#[path = "local_cache_tests.rs"]
+mod cache;
 #[path = "device_provider_tests.rs"]
 mod device;
 use super::*;
@@ -824,9 +826,7 @@ fn ios_hatches_discover_legacy_module_without_selecting_arranged_panes_or_other_
         triple: "arm64-apple-macos14.0",
         has_exact_modules: false,
     };
-    let _ = mac_views
-        .attach_swift(&mac_ctx, &mut mac_sources, false)
-        .unwrap();
+    let _ = mac_views.attach(&mac_ctx, &mut mac_sources).unwrap();
     assert!(
         !mac_sources
             .iter()
@@ -959,7 +959,7 @@ fn mixed_local_view_and_legacy_hatch_emits_and_typechecks_sdk_imports() {
         triple: "arm64-apple-ios16.0-simulator",
         has_exact_modules: false,
     };
-    let _ = resolved.attach_swift(&ctx, &mut sources, false).unwrap();
+    let _ = resolved.attach(&ctx, &mut sources).unwrap();
     assert!(sources
         .iter()
         .any(|s| s.ends_with("ExactHatchProvider.swift")));
@@ -1406,7 +1406,7 @@ fn standalone_reminders_compile_for_both_apple_hosts() {
             triple,
             has_exact_modules: false,
         };
-        pkg.attach_swift(&ctx, &mut Vec::new(), false).unwrap();
+        pkg.attach(&ctx, &mut Vec::new()).unwrap();
     });
 }
 

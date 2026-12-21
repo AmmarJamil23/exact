@@ -1,39 +1,29 @@
-use super::{literal_string, names_role};
-use exact_plan::{BindingKind, EventKind};
+use super::{listens, literal_string, names_role};
+use exact_core_plan::{native_tables::listeners, node_bindings, BindingKey};
+use exact_plan::{EventKind, Plan};
 use exact_schema::PropId;
 
 /// An ordinary separator uses the accessibility presenter. Its adjustment
 /// needs the key route too when the handler can stop propagation.
-pub(crate) fn window_keys(plan: &exact_plan::Plan) -> bool {
-    plan.nodes.iter().any(|node| {
-        node.handlers.iter().any(|h| match plan.handler(h).event {
-            EventKind::Keycapture => true,
-            EventKind::Key => !node.bindings.iter().any(|id| {
-                let binding = plan.binding(id);
-                binding.kind == BindingKind::Prop
-                    && binding.id == PropId::AccessibilityRole as u16
-                    && literal_string(plan, binding.expr) == Some("separator")
-            }),
-            _ => false,
+pub(crate) fn window_keys(plan: &Plan) -> bool {
+    listeners(plan, EventKind::Keycapture).next().is_some()
+        || listeners(plan, EventKind::Key).any(|(_, node)| {
+            !node_bindings(plan, &node).any(|b| {
+                b.is_prop(PropId::AccessibilityRole)
+                    && literal_string(plan, b.expr) == Some("separator")
+            })
         })
-    }) || (plan.handlers.iter().any(|h| h.event == EventKind::Key)
-        && exact_core_plan::any_command(plan, |name, _| name == "stopPropagation"))
+        || (listens(plan, EventKind::Key)
+            && exact_core_plan::any_command(plan, |name, _| name == "stopPropagation"))
 }
 
 // Keyboard-backed separators have no text editor. Select a key receiver without
 // bringing in the editing window or field handlers for a standalone divider.
-pub(crate) fn separator_keys(plan: &exact_plan::Plan) -> bool {
-    let roles = ["separator".to_owned()];
-    plan.nodes.iter().any(|node| {
-        node.handlers
-            .iter()
-            .any(|h| plan.handler(h).event == EventKind::Key)
-            && node.bindings.iter().any(|id| {
-                let b = plan.binding(id);
-                b.kind == BindingKind::Prop
-                    && b.id == PropId::AccessibilityRole as u16
-                    && names_role(plan, b.expr, &roles)
-            })
+pub(crate) fn separator_keys(plan: &Plan) -> bool {
+    listeners(plan, EventKind::Key).any(|(_, node)| {
+        node_bindings(plan, &node).any(|b| {
+            b.is_prop(PropId::AccessibilityRole) && names_role(plan, b.expr, &["separator"])
+        })
     })
 }
 

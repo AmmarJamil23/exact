@@ -749,6 +749,40 @@ fn seeded_ios_location_pins_recording_and_purpose_to_the_binary() {
 }
 
 #[test]
+fn ios_device_grants_select_only_the_approved_purpose() {
+    let app = App::new();
+    for (name, key) in [
+        ("device.health-read", "NSHealthShareUsageDescription"),
+        ("device.health-write", "NSHealthUpdateUsageDescription"),
+        ("device.photos-add", "NSPhotoLibraryAddUsageDescription"),
+    ] {
+        let required = [GrantSpec::Capability { name: name.into() }];
+        let access = |target| apple_access(&app.0, "local/scanner", target, &required);
+        let mut doc = serde_json::json!({
+            "grants": [name],
+            "apple": {"permissions": {
+                (key): "  ",
+                "NSPhotoLibraryUsageDescription": "Browse albums."
+            }}
+        });
+        app.file("app.json", &doc.to_string());
+        let Err(error) = access(Target::Ios) else {
+            panic!("accepted a blank purpose for {name}");
+        };
+        assert_eq!(error.missing_purpose, Some(key));
+        assert!(error.message.contains(name));
+        assert!(access(Target::Macos).unwrap().purposes.is_empty());
+
+        doc["apple"]["permissions"][key] = "  Track a workout.  ".into();
+        app.file("app.json", &doc.to_string());
+        assert_eq!(
+            access(Target::Ios).unwrap().purposes,
+            BTreeMap::from([(key.into(), "Track a workout.".into())])
+        );
+    }
+}
+
+#[test]
 fn apple_photo_reader_needs_a_declared_purpose_and_tracks_changes() {
     let app = App::new();
     app.file(

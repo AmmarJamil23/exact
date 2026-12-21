@@ -820,11 +820,11 @@ fn build_compiled(
         has_exact_modules: selected.archive_plan.clipboard_writer,
     };
     let mut attach = || {
-        if reuse_host {
-            packages.attach_development(&ctx, &mut swift_sources)
-        } else {
-            packages.attach(&ctx, &mut swift_sources)
-        }
+        packages.attach_swift(
+            &ctx,
+            &mut swift_sources,
+            reuse_host.then_some(help.as_str()),
+        )
     };
     let (archive, package_links) = match archive {
         Archive::Built(path) => (path, attach()?),

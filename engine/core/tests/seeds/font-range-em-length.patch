@@ -1,4 +1,4 @@
-# test: exact-core layout_seam font_range::every_producer_of_a_font_size_answers_the_range_or_its_one_refusal
+# test: exact-core all layout_seam::font_range::every_producer_of_a_font_size_answers_the_range_or_its_one_refusal
 # expect: em length Past: Ok(Some((3355443.0, 2147483647)))
 --- a/engine/core/src/style_ir/range.rs
 +++ b/engine/core/src/style_ir/range.rs

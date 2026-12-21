@@ -212,15 +212,11 @@ impl Publication {
             #[cfg(test)]
             seed,
         )?;
-        if comparing.is_some() {
-            crate::edit_timing::finish(
-                comparing,
-                "compare paint plan",
-                serde_json::json!({
-                    "bindings":plan.bindings.len(),"changes":changed.len()
-                }),
-            );
-        }
+        crate::finish_edit(comparing, "compare paint plan", || {
+            serde_json::json!({
+                "bindings":plan.bindings.len(),"changes":changed.len()
+            })
+        });
         let lowering = crate::edit_timing::start();
         let mut styles = BTreeMap::new();
         let mut records = BTreeMap::new();
@@ -290,15 +286,11 @@ impl Publication {
         if styles.is_empty() {
             return Err("paint declarations did not change");
         }
-        if lowering.is_some() {
-            crate::edit_timing::finish(
-                lowering,
-                "lower paint declarations",
-                serde_json::json!({
-                    "style_records":records.len()
-                }),
-            );
-        }
+        crate::finish_edit(lowering, "lower paint declarations", || {
+            serde_json::json!({
+                "style_records":records.len()
+            })
+        });
         Ok(Delta {
             styles,
             shift,

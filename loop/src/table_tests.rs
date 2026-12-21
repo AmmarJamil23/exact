@@ -997,7 +997,7 @@ fn real_table_policy_uses_one_discovery() {
         let full = core("core-hourly");
         assert!(!full.gate() && full.check == "cargo test -p exact-core");
         let subset = core("core");
-        assert!(subset.gate() && subset.check.contains("--test txn_refusal"));
+        assert!(subset.gate() && subset.check.contains("txn_refusal::"));
     }
     {
         // every cargo unit has a seed or a reason.

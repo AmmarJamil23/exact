@@ -277,17 +277,17 @@ fn set(
             }))
         };
     }
-    if id == K::ControlSize {
+    if id == K::ControlSize || id == K::ControlCornerStyle {
         use exact_core::style_ir::{
             literal::{value_in, Literal},
             StylePropId,
         };
-        return value_in(
-            StylePropId::CONTROL_SIZE,
-            Literal::Str(value.as_str()?),
-            None,
-        )
-        .map(Declaration::Set);
+        let prop = if id == K::ControlSize {
+            StylePropId::CONTROL_SIZE
+        } else {
+            StylePropId::CONTROL_CORNER_STYLE
+        };
+        return value_in(prop, Literal::Str(value.as_str()?), None).map(Declaration::Set);
     }
     if id == K::SafeArea {
         let policy = exact_kernel_style::safe_area::Ignore::from_plan(value.as_str()?)?;

@@ -94,6 +94,7 @@ function windowBand(node,state/*control.fragment-argument*//*control.placement-a
   if(!height/*control.hidden-pins*//*control.hidden-document-rail*/)return;
   /*control.observe-approach*/const previous=state.rows;
   let offset=actual,changed=previous!==rows;
+  /*control.saved-pixel*/
   const at=rowAt(actual),key=previous?.[at]?.key;
   const top=offsetAt(at);
   /*control.revise-extent*/

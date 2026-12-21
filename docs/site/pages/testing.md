@@ -107,6 +107,27 @@ or `prefer permission.notifications denied`. The permission belongs to
 one test. The denied case reports `PermissionDenied` and the test never
 shows a system prompt.
 
+### Test an account collection
+
+For an app with `partition account keep-sealed`, set the account before
+the first data reply. This example uses the release Notes app.
+
+```contract-test
+test "Show the signed-in controls":
+  at "/"
+  answer call "exactAccount" with { "state": "signed-in", "subject": "fixture", "error": "" }
+  expect tree has "sign-out"
+  expect tree missing "sign-in"
+```
+
+The same test runs in `exact test` and hostless `exact verify`. Each case
+has one isolated partition. Reloading in the case keeps its rows. Use
+separate cases for different identities. The fixture controls the
+account answer only. It does not contact a provider, switch stores or
+supply a bearer token. Use `answer fetch` for API data. Without an
+override, `exactAccount` returns signed out, `exactSignIn` returns
+cancelled and `exactSignOut` succeeds.
+
 ## Set up a test server
 
 Run a disposable test server on loopback. Set `EXACT_TEST_SERVER` to its
@@ -253,6 +274,34 @@ error[verify.false] finding: A fact the app does not hold
 
 Add `--json` for each test's inputs, failures, injected replies and checkpoint. The [command reference](../../@main/cli/REFERENCE.md#test) has the full result schema.
 
+### Run a file in a browser
+
+Run `exact test web screen.test.contract` to test the web development build in Chrome or Chromium. Make sure Bun is on your path and set `CHROME` to the browser executable. Omit the file to run `app.test.contract`. Plain `exact test FILE` stays hostless. To name a directory called `web`, write `exact test ./web`.
+
+Each test gets a fresh publication and browser context. It leaves any interactive session alone. An unqualified test and a test that lists `web` both run in the browser.
+
+```contract-test
+test "Add one in the browser" on web
+  tap "increment"
+  expect text "count" == "2"
+```
+
+The browser opens `/` by default. If several mounted elements share a test ID, Exact uses the first in tree order.
+
+| Step | What must happen for the step to pass |
+| --- | --- |
+| `at "/notes/1"` | Put this first to choose the launch URL. The app must accept the URL, present a frame and agree with the browser’s address. The same checks apply to `/`. |
+| `tap "id"` | The center must be in the viewport and hit the control, its label or a decoration. A trusted click must reach the requested control. Hitting a nested control fails the tap and identifies that control. A covered, disabled, inert or hidden control fails. Exact does not scroll it into view. |
+| `type "id" "text"` | The field must receive the press, take focus and receive a trusted edit. Both the delivered value and the value read back from that field must match the entire string. Failures show the expected and actual values except for password fields. |
+| `back` | The browser must reach the previous history entry from this publication and present its URL. An empty history fails. |
+| `expect text "id" == "…"` | Exact checks the mounted target and reads its text in one observation of the presented page. For an input or text area it reads the current field value. For other targets it joins the text in tree order. A missing target fails even for `""`. A password field reports only whether it has a value. Comparing a password or the text of a container with any field in its mounted or declared subtree gives `unknown`. |
+
+After input and before reading text, Exact waits two animation frames for a stable, presented revision. It repeats that wait up to eight times if the revision changes or presentation is pending. It never retries a comparison until the expected text appears. Timers can still be pending. The test browser withholds HTTP replies.
+
+Every other step makes the whole case `unknown`. This includes modified and point taps, other gestures, drag and drop, keys, clipboard operations, appends, pickers, authorization, refusal checks, launch settings other than `at`, device and keyboard changes, data and clock controls, requests and fixture replies, reload, close, screenshots, MIDI, performance measurements and all other assertions. A test limited to other hosts is also `unknown`. Exact checks the whole case before opening a browser for it. The first unsupported step appears with its file, line and column in `verify.incomplete`. Failed and unknown cases both give exit status 1.
+
+Each case rebuilds the site and starts a browser. On a shared Mac, the release CLI took 3.28 to 3.74 seconds per case across five runs that read the last row of a 79,472-node example. Exact closes the browser and server and removes the private directory even when a step fails. Each browser exchange has a 30-second limit. A timeout during launch, presentation, input, observation or cleanup gives `unknown` and a `verify.incomplete` finding naming the stage. Publication runs separately. Ctrl-C during publication takes effect when publication finishes.
+
 ## Walk the app with exact verify
 
 `exact verify` opens the app at every route its walk reaches, presses each control, scrolls each list and goes Back. In separate runs it fails each request, and delivers replies late, twice and out of order. It prints one claim for each fact:
@@ -271,7 +320,7 @@ Each claim is `held`, `false` or `unknown`. The verdict is `verified (hostless)`
 
 The walk stops at 6 inputs after an open and 400 states. Change those bounds with `--depth` and `--states`. A long walk can return a handle at once (`--handle`); take its receipt with `exact wait`.
 
-The walk has no host. It withholds HTTP replies in its main run, holds time still unless the app declares timers (when it may advance to the next timer deadline), and measures text in a monospace font. Apps that declare an origin collection are refused by `exact verify` (run their tests with `exact test` instead). Run the app on a host to check what it looks like.
+The walk has no host. It withholds HTTP replies in its main run, holds time still unless the app declares timers (when it may advance to the next timer deadline), and measures text in a monospace font. For an origin collection, each hostless replay starts a fresh writer in a temporary directory. The walk begins signed out and treats sign-in as cancelled. Run the app on a host to check what it looks like.
 
 ## State properties
 

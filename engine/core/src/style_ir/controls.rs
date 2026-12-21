@@ -3,6 +3,7 @@ use super::{ComputedStyle, StylePropId, StyleValue};
 impl StylePropId {
     pub const CONTROL_SIZE: Self = Self(88);
     pub const BUTTON_STYLE: Self = Self(89);
+    pub const CONTROL_CORNER_STYLE: Self = Self(91);
 }
 
 impl ComputedStyle {
@@ -14,6 +15,13 @@ impl ComputedStyle {
                 _ => 0,
             }
         })
+    }
+    /// Authored `-exact-corner-style` ordinal (`0` omitted, `1..=5` matching `ControlCornerStyle`).
+    pub fn control_corner_style(&self) -> u32 {
+        match self.extension(StylePropId::CONTROL_CORNER_STYLE) {
+            Some(StyleValue::Keyword(value)) => u32::from(value),
+            _ => 0,
+        }
     }
     pub fn interactive(&self) -> Option<bool> {
         match self.extension(StylePropId::POINTER_EVENTS) {

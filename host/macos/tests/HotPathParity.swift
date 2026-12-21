@@ -65,6 +65,7 @@ enum SceneFlag {
   static let fieldInput: UInt32 = 1 << 13
   static let fieldChange: UInt32 = 1 << 14
   static let scrollCompletion: UInt32 = 1 << 15
+  static let layoutRtl: UInt32 = 1 << 18
   static let suppressFocusRing: UInt32 = 1 << 27
 }
 
@@ -430,6 +431,7 @@ let macosHasSceneAdmission = false
 let macosHasVisualEffects = false
 let macosHasSnap = false
 let macCoreOffMain = false
+func macEditsSettled(_ host: SessionView, includingModules: Bool = true) -> Bool { true }
 let macHasTabRanks = false
 let macGroupedLineInset: CGFloat = 10
 let macValuedMask: UInt32 = 1
@@ -799,6 +801,7 @@ func macWhitespaceIsNowrap(_ w: UInt32) -> Bool { false }
 ) -> Bool { v is SceneScrollView }
 func appContextTarget(_ s: Snapshot, _ n: ExactSceneNode) -> Bool { false }
 func macHasMaterial(_ snapshot: Snapshot, _ id: UInt32) -> Bool { false }
+func macButtonFaceSpec(_ snapshot: Snapshot, _ id: UInt32) -> MacButtonFaceSpec? { nil }
 func applyAppMaterialOnBox(
   _ b: SceneBoxView, _ id: UInt32, _ s: Snapshot, _ h: SessionView, closed: Bool
 ) {}

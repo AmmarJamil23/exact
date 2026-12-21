@@ -35,7 +35,9 @@ pub fn main() {
                 exact_session::AppCarriers::with_builder(exact_session::built_carrier(), builder);
             exact_session::start_app_verifying(dir, app, hosts, carrier, Some(verifier))
         }
-        [host] if host == "web" => exact_session::start_web(dir, app, hosts, builder, verifier),
+        [host] if host == "web" || host == "verify" => {
+            exact_session::start_deferred(dir, app, hosts, builder, verifier)
+        }
         _ => Err("unexpected session host".into()),
     };
     let (line, handle) = match started {

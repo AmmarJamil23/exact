@@ -1,7 +1,9 @@
 use std::{fs, path::Path};
 
 const CONTRACT: &str = include_str!("declared-split.contract");
-const MANIFEST: &str = include_str!("history-app.json");
+fn app_at(dir: &Path, source: &str) {
+    super::generate::write_app(dir, include_str!("history-app.json"), source);
+}
 
 fn publish(app: &Path, development: bool) -> std::path::PathBuf {
     let out = app.join(if development { "dev" } else { "release" });
@@ -33,9 +35,7 @@ fn declared_split_has_separate_top_markup() {
     let temp = tempfile::tempdir().unwrap();
     let requested = std::env::var_os("EXACT_DECLARED_SPLIT_SITE").map(std::path::PathBuf::from);
     let directory = requested.as_deref().unwrap_or_else(|| temp.path());
-    fs::create_dir_all(directory).unwrap();
-    fs::write(directory.join("app.json"), MANIFEST).unwrap();
-    fs::write(directory.join("app.contract"), CONTRACT).unwrap();
+    app_at(directory, CONTRACT);
     for development in [false, true] {
         let out = publish(directory, development);
         let html = fs::read_to_string(out.join("first/index.html")).unwrap();
@@ -181,9 +181,7 @@ fn declared_split_regression_publication() {
 
 fn fixture(directory: &Path, name: &str, source: &str) {
     let app = directory.join(name);
-    fs::create_dir_all(&app).unwrap();
-    fs::write(app.join("app.json"), MANIFEST).unwrap();
-    fs::write(app.join("app.contract"), source).unwrap();
+    app_at(&app, source);
     for development in [false, true] {
         publish(&app, development);
     }
@@ -298,8 +296,7 @@ fn law(rows: usize, scroll: bool, tabs: bool) -> String {
 #[should_panic(expected = "cold list carries the non-top fact")]
 fn seeded_split_covered_list_cannot_be_top() {
     let temp = tempfile::tempdir().unwrap();
-    fs::write(temp.path().join("app.json"), MANIFEST).unwrap();
-    fs::write(temp.path().join("app.contract"), CONTRACT).unwrap();
+    app_at(temp.path(), CONTRACT);
     let out = publish(temp.path(), false);
     let html = fs::read_to_string(out.join("first/index.html")).unwrap();
     assert_top(&html);
@@ -339,8 +336,7 @@ fn split_width_on_an_unreached_pane_is_refused() {
 fn assert_width_refused(source: &str) {
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path();
-    fs::write(app.join("app.json"), MANIFEST).unwrap();
-    fs::write(app.join("app.contract"), source).unwrap();
+    app_at(app, source);
     for development in [false, true] {
         let out = app.join("invalid");
         let result = exact_static_web::build(&super::publication(app, &out, development));
@@ -359,8 +355,7 @@ fn assert_width_refused(source: &str) {
 fn a_static_split_publishes_its_cold_list() {
     let temp = tempfile::tempdir().unwrap();
     let app = temp.path();
-    fs::write(app.join("app.json"), MANIFEST).unwrap();
-    fs::write(app.join("app.contract"), r#"routes nav
+    let source = r#"routes nav
   home "/" render=build
     detail "/detail" render=build
   notfound render=build
@@ -377,7 +372,8 @@ component App
             text "Detail"
         if visit.name == "notfound"
           text "Missing"
-"#).unwrap();
+"#;
+    app_at(app, source);
     for development in [false, true] {
         let html = fs::read_to_string(publish(app, development).join("detail/index.html")).unwrap();
         assert!(pane(&html, "list").contains("data-route-list=\"280\""));
@@ -420,34 +416,17 @@ fn has_published_split(html: &str) -> (bool, bool) {
 #[test]
 fn published_pushing_list_requires_a_declared_split() {
     let temp = tempfile::tempdir().unwrap();
-    for declaration in ["", " navigationSplit=320"] {
-        let app = temp.path().join(if declaration.is_empty() {
-            "plain"
-        } else {
-            "seed"
-        });
-        fs::create_dir(&app).unwrap();
-        fs::write(app.join("app.json"), MANIFEST).unwrap();
-        let anchor = " testId=\"list\"";
-        assert_eq!(PUSHING_LIST.matches(anchor).count(), 1);
-        fs::write(
-            app.join("app.contract"),
-            PUSHING_LIST.replacen(anchor, &format!("{declaration}{anchor}"), 1),
-        )
-        .unwrap();
+    let anchor = " testId=\"list\"";
+    assert_eq!(PUSHING_LIST.matches(anchor).count(), 1);
+    for (name, declaration) in [("plain", ""), ("seed", " navigationSplit=320")] {
+        let app = temp.path().join(name);
+        let source = PUSHING_LIST.replacen(anchor, &format!("{declaration}{anchor}"), 1);
+        app_at(&app, &source);
         for development in [false, true] {
             let out = publish(&app, development);
             let html = fs::read_to_string(out.join("detail/index.html")).unwrap();
-            let split = has_published_split(&html);
-            if declaration.is_empty() {
-                assert_eq!(split, (false, false), "undeclared split support");
-            } else {
-                assert_eq!(
-                    split,
-                    (true, true),
-                    "inferred-width seed emits split support"
-                );
-            }
+            let split = !declaration.is_empty();
+            assert_eq!(has_published_split(&html), (split, split), "{name}");
         }
     }
 }
@@ -504,10 +483,8 @@ fn container_units_use_the_open_split_column() {
         .as_deref()
         .unwrap_or_else(|| temp.path())
         .join("container");
-    fs::create_dir_all(&directory).unwrap();
-    fs::write(directory.join("app.json"), MANIFEST).unwrap();
     let source=CONTRACT.replace("            scroll height=170", "            column width=\"50cqw\" height=\"calc(10cqh - env(safe-area-inset-top) / 2)\" testId=`photo-${visit.name}`\n            scroll height=170");
-    fs::write(directory.join("app.contract"), source).unwrap();
+    app_at(&directory, &source);
     for development in [false, true] {
         let out = publish(&directory, development);
         let html = fs::read_to_string(out.join("first/index.html")).unwrap();

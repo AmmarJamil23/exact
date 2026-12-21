@@ -62,7 +62,6 @@ Checkboxes, switches, radio buttons, sliders, selects, date and time inputs and 
 
 `exact check android` refuses these, which other platforms accept:
 
-- `scrollIntoView` with an element ID.
 - `input type="file"`: Android has no document picker for it yet.
 - A `rotate` whose angle changes with state, rotates outside the z axis, or sits on an element with children. Use a literal z-axis angle on a painted leaf (`view`, `text`, `image` or `button` with no children).
 - `layout-transition` on a container or control: Android only animates layout moves on painted leaves with no children.

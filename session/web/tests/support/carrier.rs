@@ -838,6 +838,17 @@ fn web_lookup_after_an_in_place_edit_and_browser_back() {
     }
 }
 
+// The action keeps both colours reachable, so editing the token replaces the page.
+const CONDITIONAL_INK: &str = r#"component App
+  state selected = true
+  action toggle
+    selected = !selected
+  view
+    column
+      text "A" testId="edit" opacity=1 color=(selected ? "note.ink" : "black")
+      button "Toggle" press=toggle
+"#;
+
 #[test]
 fn baseline_reload_restores_launch_revision_for_non_live_selection() {
     use exact_session_host::selection::{PresentedNode, Target};
@@ -852,11 +863,7 @@ fn baseline_reload_restores_launch_revision_for_non_live_selection() {
         r#"{"name":"Reopen","app":{"id":"test.reopen","name":"Reopen"}}"#,
     )
     .unwrap();
-    std::fs::write(
-        app.join("app.contract"),
-        "component App\n  state selected = true\n  view\n    text \"A\" testId=\"edit\" color=(selected ? \"note.ink\" : \"black\")\n",
-    )
-    .unwrap();
+    std::fs::write(app.join("app.contract"), CONDITIONAL_INK).unwrap();
     std::fs::write(
         app.join("app.forma"),
         include_str!("../../../../apps/notes/app.forma"),

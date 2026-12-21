@@ -922,7 +922,7 @@ fn prop_fed_literal_style_lowering_matches_inline() {
 
 #[test]
 fn unread_arguments_select_no_formatting_or_binding_work() {
-    use crate::exact_runner::{uses, Capability, Event};
+    use super::exact_runner::{uses, Capability, Event};
     for count in [50, 400] {
         let mut source = String::from(
             r#"component App
@@ -967,6 +967,8 @@ fn unread_arguments_select_no_formatting_or_binding_work() {
 mod generated_styles;
 #[path = "literal_inputs.rs"]
 mod literal_inputs;
+#[path = "timers.rs"]
+mod timers;
 
 #[test]
 fn shared_body_readers_follow_the_arguments_of_each_use() {
@@ -1055,7 +1057,7 @@ component Badge
     );
     assert_eq!(plan.component_uses.len(), 2);
     assert!(plan.component_uses.iter().all(|call| call.args.len == 1));
-    assert!(!crate::exact_runner::uses(&plan).has(crate::exact_runner::Capability::Format));
+    assert!(!super::exact_runner::uses(&plan).has(super::exact_runner::Capability::Format));
     super::compare(
         "class syntax",
         (
@@ -1213,7 +1215,7 @@ component Badge
     assert_eq!(plan.component_uses.len(), 2);
     assert!(plan.component_uses.iter().all(|call| call.args.len == 1));
     assert!(!plan.derives.iter().any(|row| plan.str(row.name) == "dead"));
-    assert!(!crate::exact_runner::uses(&plan).has(crate::exact_runner::Capability::Format));
+    assert!(!super::exact_runner::uses(&plan).has(super::exact_runner::Capability::Format));
     super::compare(
         "unread derive",
         (

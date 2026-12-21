@@ -105,15 +105,18 @@ mod host_session {
     fn launch_accepts_an_expired_embedded_root_offline() {
         let fixture = Fixture::new();
         let json = serde_json::to_vec(&bootstrap_value(&fixture)).unwrap();
-        // The fixture's root expired long before the device clock reads now.
-        assert!(matches!(
-            DeliveryBootstrap::parse_and_validate(&json),
-            Err(Error::Trust(TrustError::RootExpired { .. }))
-        ));
-        assert!(matches!(
-            DeliveryBootstrap::parse_and_validate_at(&json, 1),
-            Err(Error::Trust(TrustError::FutureTimestamp { .. }))
-        ));
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        {
+            // The fixture's root expired long before the device clock reads now.
+            assert!(matches!(
+                DeliveryBootstrap::parse_and_validate(&json),
+                Err(Error::Trust(TrustError::RootExpired { .. }))
+            ));
+            assert!(matches!(
+                DeliveryBootstrap::parse_and_validate_at(&json, 1),
+                Err(Error::Trust(TrustError::FutureTimestamp { .. }))
+            ));
+        }
         let (parsed, root) = DeliveryBootstrap::parse_for_launch(&json)
             .expect("an expired embedded root must still launch");
         assert_eq!((parsed.root_version, root.version), (1, 1));

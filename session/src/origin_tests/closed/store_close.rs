@@ -57,16 +57,9 @@ fn a_store_that_refuses_its_close_is_said_by_each_reader() {
 fn seeded_an_end_that_drops_the_close_refusal_fails_the_check() {
     let name =
         "origin_tests::closed::store_close::a_store_that_refuses_its_close_is_said_by_each_reader";
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture"])
-        .env(CLOSE_DROPPED, "1")
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{said}");
-    assert!(said.contains("1 failed"), "{said}");
-    assert!(
-        said.contains("the close says nothing of the store's refusal: Ok(Closed([]))"),
-        "{said}"
+    assert_seed_fails(
+        name,
+        CLOSE_DROPPED,
+        "the close says nothing of the store's refusal: Ok(Closed([]))",
     );
 }

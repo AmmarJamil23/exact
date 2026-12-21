@@ -2,6 +2,7 @@ import UIKit
 
 class SnapScroll: SnapScrollBase {
   var snapDragOrigin: CGPoint?
+  var snapSettle: (release: CGPoint, target: CGPoint)?
 }
 
 #if !REPORTS
@@ -14,7 +15,17 @@ class SnapScroll: SnapScrollBase {
 
 @MainActor func beginSnapDrag(_ host: SessionView, _ scroll: UIScrollView) {
   guard let view = scroll as? SnapScroll else { return }
-  view.snapDragOrigin = scroll.contentOffset
+  var origin = scroll.contentOffset
+  if view.isDecelerating, let (release, target) = view.snapSettle {
+    // Count an interrupted stop once, only on axes still travelling toward it.
+    func resume(_ start: CGFloat, _ now: CGFloat, _ end: CGFloat) -> CGFloat {
+      (start < now && now < end) || (end < now && now < start) ? end : now
+    }
+    origin.x = resume(release.x, origin.x, target.x)
+    origin.y = resume(release.y, origin.y, target.y)
+  }
+  view.snapSettle = nil
+  view.snapDragOrigin = origin
   #if !os(tvOS)
     let id = UInt32(clamping: scroll.tag)
     let inset = scroll.adjustedContentInset
@@ -63,6 +74,9 @@ extension SessionView {
       height: max(0, size.height - inset.top - inset.bottom - credit.top - credit.bottom))
     target.pointee = s.snapAreas.target(
       id, port, target.pointee, range: range, visible: visible, dragOrigin: view?.snapDragOrigin)
+    if view?.snapDragOrigin != nil {
+      view?.snapSettle = (scroll.contentOffset, target.pointee)
+    }
   }
 }
 

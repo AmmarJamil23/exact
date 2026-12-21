@@ -197,7 +197,7 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'_, B,
         let refreshable = controller.can_refresh();
         let read = |name: &str| {
             match name == oauth {
-                true => controller.try_read_secret_for_header(name),
+                true => controller.try_read_for_url(name, &work.work.url),
                 false => backend.read_typed(name).map_err(AuthError::from),
             }
             .inspect_err(|error| {

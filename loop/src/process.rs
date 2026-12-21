@@ -1,5 +1,5 @@
 //! Commands run as written, in a recorded process group that is always reaped.
-use std::io::{Read, Seek};
+use std::io::{BufWriter, Read, Seek, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -381,13 +381,14 @@ fn run_observed(
 }
 
 fn run_observed_with(
-    command: Command,
+    mut command: Command,
     expired: impl FnMut() -> bool,
     stop: impl Fn() -> Option<String>,
     merged: bool,
     observe: impl FnOnce(&[u8]),
     start_watch: impl FnOnce() -> Result<Option<Watch>, String>,
 ) -> Result<Output, String> {
+    command.stdin(Stdio::null());
     run_observed_with_utf8(command, expired, stop, merged, merged, observe, start_watch)
 }
 
@@ -408,7 +409,6 @@ fn run_observed_with_utf8(
     let mut log = tempfile::tempfile().map_err(log_error)?;
     let mut errors = (!merged).then(tempfile::tempfile).transpose().map_err(log_error)?;
     command
-        .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(log_error)?)
         .stderr(errors.as_ref().unwrap_or(&log).try_clone().map_err(log_error)?);
     let start = Instant::now();
@@ -778,7 +778,7 @@ pub(crate) fn capture_lossy(
     envs: &[(&str, &Path)],
     deadline: Option<Instant>,
 ) -> Result<String, String> {
-    capture_unless_utf8(root, args, envs, deadline, || None, None, true)
+    capture_output(helper(root, args, envs), args, deadline, || None, true)
 }
 
 /// Captures a helper's stdout within the run's deadline; failures include both streams.
@@ -809,23 +809,51 @@ pub(crate) fn capture_unless(
     stop: impl Fn() -> Option<String>,
     environment: Option<&BlockingEnvironment>,
 ) -> Result<String, String> {
-    capture_unless_utf8(root, args, envs, deadline, stop, environment, false)
+    let mut command = helper(root, args, envs);
+    if let Some(environment) = environment {
+        environment.apply(&mut command);
+    }
+    capture_output(command, args, deadline, stop, false)
 }
 
-fn capture_unless_utf8(
+fn helper(root: &Path, args: &[&str], envs: &[(&str, &Path)]) -> Command {
+    let mut command = Command::new(args[0]);
+    command.args(&args[1..]).current_dir(root).envs(envs.iter().map(|(k, v)| (k, v)));
+    command.stdin(Stdio::null());
+    command
+}
+
+/// A seekable stdin cannot stall the deadline watcher on a full pipe.
+pub(crate) fn path_input<'a>(paths: impl IntoIterator<Item = &'a String>) -> Result<Stdio, String> {
+    let error = |e| process_error(e, || "prepare Git path list".into());
+    let mut writer = BufWriter::new(tempfile::tempfile().map_err(error)?);
+    for path in paths {
+        write!(writer, "{path}\0").map_err(error)?;
+    }
+    let mut file = writer.into_inner().map_err(|e| error(e.into_error()))?;
+    file.rewind().map_err(error)?;
+    Ok(file.into())
+}
+
+pub(crate) fn capture_with_input(
     root: &Path,
     args: &[&str],
     envs: &[(&str, &Path)],
     deadline: Option<Instant>,
+    input: Stdio,
+) -> Result<String, String> {
+    let mut command = helper(root, args, envs);
+    command.stdin(input);
+    capture_output(command, args, deadline, || None, false)
+}
+
+fn capture_output(
+    command: Command,
+    args: &[&str],
+    deadline: Option<Instant>,
     stop: impl Fn() -> Option<String>,
-    environment: Option<&BlockingEnvironment>,
     lossy: bool,
 ) -> Result<String, String> {
-    let mut command = Command::new(args[0]);
-    command.args(&args[1..]).current_dir(root).envs(envs.iter().map(|(k, v)| (k, v)));
-    if let Some(environment) = environment {
-        environment.apply(&mut command);
-    }
     let expired = || deadline.is_some_and(|d| Instant::now() >= d);
     let output =
         run_observed_with_utf8(command, expired, stop, false, lossy, |_| {}, Watch::start)?;

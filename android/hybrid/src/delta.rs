@@ -5,7 +5,7 @@ use exact_scene::{
     Table, Text, TextColour, TextStyle,
 };
 #[cfg(exact_native)]
-use exact_scene::{Effect, FieldHints, Gesture, Material, ScrollPosition, SnapArea, SnapPort};
+use exact_scene::{ButtonFace, Effect, FieldHints, Gesture, ScrollPosition, SnapArea, SnapPort};
 #[cfg(exact_canvas_images)]
 use exact_scene::{ImageSource, ImageStyle};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -419,6 +419,10 @@ impl Session {
             for row in &rev.materials {
                 add_mask(row.node, MASK_PAINT);
             }
+            #[cfg(exact_native)]
+            for row in &rev.button_faces {
+                add_mask(row.node, MASK_PAINT | MASK_META_STR);
+            }
             #[cfg(all(exact_native, exact_scene_admission))]
             let need_scope_reparent =
                 had_sent_scopes || !self.sent_scopes.is_empty() || !rev.scopes.is_empty();
@@ -564,6 +568,8 @@ impl Session {
                     Some(Table::Effect) => MASK_TEXT_STYLE,
                     #[cfg(exact_native)]
                     Some(Table::Material) => MASK_PAINT,
+                    #[cfg(exact_native)]
+                    Some(Table::ButtonFace) => MASK_PAINT | MASK_META_STR,
                     #[cfg(exact_dynamic_colours)]
                     Some(Table::ColourRoles) => MASK_PAINT | MASK_TEXT_STYLE,
                     #[cfg(exact_canvas_images)]
@@ -613,6 +619,17 @@ impl Session {
                     }
                     if item.node.flags & flag::SCROLLS != 0 {
                         mask |= MASK_SCROLL;
+                    }
+                    #[cfg(exact_native)]
+                    if (mask & MASK_GEOM) != 0
+                        && self
+                            .snapshot
+                            .row::<ButtonFace>(id)
+                            .is_some_and(|(face, _)| {
+                                face.corner_style == 5 && (face.flags & (1 << 5)) == 0
+                            })
+                    {
+                        mask |= MASK_PAINT;
                     }
                 }
                 if mask != 0 {
@@ -808,7 +825,11 @@ impl Session {
                 debug_assert_eq!(authored_inert, self.snapshot.authored_inert(id));
                 let across = feedback.is_some_and(|(_, _, across)| across);
                 // Scene bit 21 means checked in Android's accessibility flags.
+                let windowed = cfg!(exact_list_reveals)
+                    && feedback.is_some()
+                    && self.engine.list_rows(id).is_some();
                 let geometry = u8::from(covered || authored_inert)
+                    | (u8::from(windowed) << 7)
                     | (u8::from(across) << 1)
                     | (u8::from(n.flags & flag::AUTOFOCUS != 0) << 4);
                 #[cfg(exact_native)]
@@ -891,15 +912,16 @@ impl Session {
                     borders = channels.borders;
                 }
                 #[cfg(exact_native)]
-                if let Some((mat, _)) = self.snapshot.row::<Material>(id) {
-                    material::apply_material_fallback(
-                        mat,
-                        dark,
-                        &mut bg,
-                        &mut widths,
-                        &mut borders,
-                    );
-                }
+                material::apply_paint_fallbacks(
+                    &self.snapshot,
+                    id,
+                    n,
+                    dark,
+                    &mut bg,
+                    &mut widths,
+                    &mut borders,
+                    &mut corners,
+                );
                 if (bg & 0xFF) == 0 && !bare && crate::fields::field_surface(n.kind) {
                     #[cfg(exact_dynamic_colours)]
                     let fallback = self.dynamic_colours.palette.map(|p| {
@@ -1260,6 +1282,8 @@ impl Session {
                     Command::Reveal(id, Offset(bits)) => [id, 2, bits, 0, 0, 0],
                     Command::Focus(id) => [id, 3, 0, 0, 0, 0],
                     Command::Blur => [0, 4, 0, 0, 0, 0],
+                    #[cfg(exact_field_commands)]
+                    Command::BlurField(id) => [id, 4, 0, 0, 0, 0],
                     _ => unreachable!("only list and field commands enter this tail"),
                 };
                 buf.extend(words.into_iter().flat_map(u32::to_le_bytes));

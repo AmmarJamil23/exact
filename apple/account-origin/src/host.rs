@@ -493,7 +493,13 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountOrigin<B, D
         for call in calls {
             #[cfg(feature = "app-sources")]
             if let Some(app) = &mut self.app {
-                app.ask(scope, call, &self.inbox);
+                app.ask(
+                    scope,
+                    call,
+                    &self.inbox,
+                    #[cfg(feature = "account-files")]
+                    door.account_files(),
+                );
                 continue;
             }
             let failure = CallFailure::new(

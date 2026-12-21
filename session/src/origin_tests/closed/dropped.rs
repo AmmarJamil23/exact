@@ -12,13 +12,7 @@ fn served_app() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/served-products")
 }
 
-#[test]
-fn a_close_with_a_replace_unanswered_says_it_dropped_the_reply() {
-    let scratch = tempfile::tempdir().unwrap();
-    let app = scratch.path().join("app");
-    crate::copy_app(&served_app(), &app).unwrap();
-    let (dir, data) = (scratch.path().join("s"), scratch.path().join("data"));
-    let session = served_at(&app, &dir, &data, scratch, WAIT);
+fn hold_reply(session: &Served) {
     session.gate.hold();
     let Ok(Answer::Work(work)) = session.client.call(Op::TakeWork) else {
         panic!("the session gives its work");
@@ -37,32 +31,33 @@ fn a_close_with_a_replace_unanswered_says_it_dropped_the_reply() {
         assert!(began.elapsed() < BOUND, "the replace reaches the door");
         std::thread::sleep(Duration::from_millis(5));
     }
-    session.gate.arm(|_| {});
-    let closed = session.client.call(Op::Close);
-    match closed {
+}
+
+fn assert_unstored(session: &Served, kind: &str) {
+    match session.client.call(Op::Close) {
         Ok(Answer::Unsaved { ended, .. }) => {
             let counts = (ended.unsaved, ended.refused, ended.unstored_replies);
             assert_eq!(counts, (0, 0, 1), "{ended:?}");
         }
-        other => panic!("the close says nothing of the dropped reply: {other:?}"),
+        other => panic!("the close says nothing of the {kind} reply: {other:?}"),
     }
+}
+
+#[test]
+fn a_close_with_a_replace_unanswered_says_it_dropped_the_reply() {
+    let (session, ..) = reply_held();
+    session.gate.arm(|_| {});
+    assert_unstored(&session, "dropped");
 }
 
 /// Seed: the end counts no reply it dropped, and the close answers as a clean one.
 #[test]
 fn seeded_an_end_that_counts_no_dropped_reply_fails_the_check() {
     let name = "origin_tests::closed::dropped::a_close_with_a_replace_unanswered_says_it_dropped_the_reply";
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture"])
-        .env(UNCOUNTED, "1")
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{said}");
-    assert!(said.contains("1 failed"), "{said}");
-    assert!(
-        said.contains("the close says nothing of the dropped reply: Ok(Closed([]))"),
-        "{said}"
+    assert_seed_fails(
+        name,
+        UNCOUNTED,
+        "the close says nothing of the dropped reply: Ok(Closed([]))",
     );
 }
 
@@ -71,24 +66,7 @@ fn seeded_an_end_that_counts_no_dropped_reply_fails_the_check() {
 /// its session directory and its data.
 fn reply_held() -> (Served, PathBuf, PathBuf, PathBuf) {
     let (session, app, dir, data) = copied_from(&served_app(), WAIT);
-    session.gate.hold();
-    let Ok(Answer::Work(work)) = session.client.call(Op::TakeWork) else {
-        panic!("the session gives its work");
-    };
-    let [request] = <[_; 1]>::try_from(work).expect("the source's request");
-    let reply = exact_engine_api::Reply::Response {
-        status: 200,
-        headers: vec![],
-        body: br#"[{"id":1,"title":"Product one"}]"#.to_vec(),
-    };
-    let capability = request.capability;
-    let answered = session.client.call(Op::Answer { capability, reply });
-    assert!(matches!(answered, Ok(Answer::Verdict(_))), "{answered:?}");
-    let began = Instant::now();
-    while session.gate.holding() == 0 {
-        assert!(began.elapsed() < BOUND, "the replace reaches the door");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    hold_reply(&session);
     (session, app, dir, data)
 }
 
@@ -98,30 +76,17 @@ fn reply_held() -> (Served, PathBuf, PathBuf, PathBuf) {
 fn a_replace_refused_during_the_close_is_counted() {
     let (session, ..) = reply_held();
     session.gate.arm(|c| c.refuse = true);
-    match session.client.call(Op::Close) {
-        Ok(Answer::Unsaved { ended, .. }) => {
-            let counts = (ended.unsaved, ended.refused, ended.unstored_replies);
-            assert_eq!(counts, (0, 0, 1), "{ended:?}");
-        }
-        other => panic!("the close says nothing of the refused reply: {other:?}"),
-    }
+    assert_unstored(&session, "refused");
 }
 
 /// Seed: the end counts only the replaces still unanswered.
 #[test]
 fn seeded_an_end_that_counts_no_refused_reply_fails_the_check() {
     let name = "origin_tests::closed::dropped::a_replace_refused_during_the_close_is_counted";
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture"])
-        .env(REFUSAL_UNCOUNTED, "1")
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{said}");
-    assert!(said.contains("1 failed"), "{said}");
-    assert!(
-        said.contains("the close says nothing of the refused reply: Ok(Closed([]))"),
-        "{said}"
+    assert_seed_fails(
+        name,
+        REFUSAL_UNCOUNTED,
+        "the close says nothing of the refused reply: Ok(Closed([]))",
     );
 }
 
@@ -193,24 +158,7 @@ fn refused_before_the_close(trap: bool) -> usize {
     }
     let (dir, data) = (root.join("s"), root.join("data"));
     let session = served_at(&app, &dir, &data, scratch, WAIT);
-    session.gate.hold();
-    let Ok(Answer::Work(work)) = session.client.call(Op::TakeWork) else {
-        panic!("the session gives its work");
-    };
-    let [request] = <[_; 1]>::try_from(work).expect("the source's request");
-    let reply = exact_engine_api::Reply::Response {
-        status: 200,
-        headers: vec![],
-        body: br#"[{"id":1,"title":"Product one"}]"#.to_vec(),
-    };
-    let capability = request.capability;
-    let answered = session.client.call(Op::Answer { capability, reply });
-    assert!(matches!(answered, Ok(Answer::Verdict(_))), "{answered:?}");
-    let began = Instant::now();
-    while session.gate.holding() == 0 {
-        assert!(began.elapsed() < BOUND, "the replace reaches the door");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    hold_reply(&session);
     session.gate.refuse_now();
     let delivered = session.client.call(Op::TakeWork);
     assert!(matches!(delivered, Ok(Answer::Work(_))), "{delivered:?}");

@@ -86,6 +86,17 @@ internal fun testDialogSheetDetentsAndGrabber() {
     requireHybridEquals(true, state.grabberVisible, "auto grabber on 2 stops")
     requireHybridEquals(400, state.currentHeightPx(120f, 800, 2f), "initial medium height")
 
+    val reports = mutableListOf<Pair<Int, Int>>()
+    val report = { width: Int, height: Int -> reports += width to height }
+    state.reportSize(600, 800, 0, report)
+    state.reportSize(600, 800, 400, report)
+    state.reportSize(600, 800, 400, report)
+    state.reportSize(700, 800, 400, report)
+    state.reportSize(700, 800, 760, report)
+    requireHybridEquals(listOf(600 to 400, 700 to 400, 700 to 760), reports, "distinct sheet allocations")
+    sheet.reportSize(600, 800, 212, report)
+    requireHybridEquals(600 to 800, reports.last(), "fitted content can grow beyond its previous height")
+
     requireHybridEquals(true, state.cycleNext(intArrayOf(400, 800)), "cycle to large")
     requireHybridEquals(1, state.selectedIndex, "selected large")
     requireHybridEquals(800, state.currentHeightPx(120f, 800, 2f), "large height")

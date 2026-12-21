@@ -158,7 +158,7 @@ impl Game for Shared {
 fn seeded_two_maps_of_different_types_sharing_one_identity_are_refused() {
     let refused = Sim::new::<Shared>((), 1, Identity::default()).err();
     assert!(
-        matches!(refused, Some(SimError::DuplicateId { .. })),
+        matches!(&refused, Some(SimError::InitialContent(f)) if f.data.code == "E0146"),
         "{refused:?}"
     );
 }

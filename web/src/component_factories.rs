@@ -47,9 +47,7 @@ pub(crate) fn dynamic_style(
         _ if style_id == StyleId::TextColor => {}
         _ => return Ok(None),
     }
-    let ops = exact_plan::bytecode::instructions(plan.code(b.expr))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("{e:?}"))?;
+    let ops = crate::plan::decode(plan, b.expr).map_err(|e| format!("{e:?}"))?;
     if style_id == StyleId::TextColor {
         let [load, ret] = ops.as_slice() else {
             return Ok(None);
@@ -123,11 +121,8 @@ fn svg_tint_style(
         0 => None,
         1 => colors.into_values().next(),
         _ => {
-            let entries = colors
-                .into_iter()
-                .map(|(k, css)| format!("{k}:{css}"))
-                .collect::<Vec<_>>()
-                .join(",");
+            let entries =
+                crate::resource::comma(colors.into_iter().map(|(k, css)| format!("{k}:{css}")));
             Some(format!("({{{entries}}}[$p[{index}]])"))
         }
     })
@@ -180,6 +175,13 @@ pub(crate) fn ensure_factory(
     // Emit def-local derives (if any) as local `const _d<k>=...;` bindings or lazy thunks
     // when read inside the body; expressions evaluate them via `expr::lower` in `def_scope`.
     let body = emit_body(plan, def.arm, census, &def_scope, split)?;
+    let timers = def_timers(plan, def_id, &def_scope, census)?;
+    // The body initializes local state, including initializers that read props.
+    let factory = if timers.is_empty() {
+        format!("return {body}")
+    } else {
+        format!("const $view={body};{timers}return $view")
+    };
     let mut params = vec!["k"];
     if has_props {
         params.push("$p");
@@ -193,8 +195,63 @@ pub(crate) fn ensure_factory(
     let params = params.join(",");
     census
         .view_functions
-        .declare_named(&name, &params, &format!("return {body}"));
+        .declare_named(&name, &params, &factory);
     Ok(name)
+}
+
+/// Each render of an instance registers its def's timers with the page clock
+/// (`component_def_timers`, `clock-instances.js`): the clock reads each gate, key and
+/// delay before the turn commits and arms the instance's row as it arms the root's.
+fn def_timers(
+    plan: &Plan,
+    def: exact_plan::ComponentDefsId,
+    scope: &Scope,
+    census: &mut Census,
+) -> Result<String, String> {
+    let Some(row) = plan.component_def_timers.iter().find(|r| r.def == def) else {
+        return Ok(String::new());
+    };
+    let &(owner, _) = plan
+        .local_slots(plan.component_def(def).arm)
+        .first()
+        .ok_or("a def's timers need its local state")?;
+    let mut out = format!("const $o=routeLocal({owner},k).identity;");
+    for index in row.timers.start..row.timers.start + row.timers.len {
+        let t = &plan.timers[index as usize];
+        let site = format!("def_timer:{index}");
+        let mut action_scope = scope.clone();
+        action_scope.ordered = true;
+        action_scope.timer_clock = crate::admission::clock::reads(plan, plan.action(t.action).body);
+        let sample = crate::admission::clock::action_sample(action_scope.timer_clock, t.frame);
+        let gate = if t.gated {
+            census.expression(plan, t.gate, scope, &format!("{site}:gate"))
+        } else {
+            "true".into()
+        };
+        let key = if t.keyed {
+            census.expression(plan, t.key, scope, &format!("{site}:key"))
+        } else {
+            "true".into()
+        };
+        let (interval, delay) = match plan.delay_for_timer(exact_plan::TimersId(index)) {
+            _ if t.frame => ("Infinity".into(), "null".into()),
+            Some(code) if t.interval_ms == 0 => (
+                "0".into(),
+                format!(
+                    "()=>{}",
+                    census.expression(plan, code, scope, &format!("{site}:delay"))
+                ),
+            ),
+            _ => (t.interval_ms.to_string(), "null".into()),
+        };
+        let action = census.action_expression(plan, t.action, &action_scope, &site);
+        out.push_str(&format!(
+            "clockTask($o,k+':t{index}',{interval},{},{},()=>({gate})?[{key}]:null,{delay},()=>{{{sample}{action}}});",
+            !t.once && !t.frame,
+            t.frame
+        ));
+    }
+    Ok(out)
 }
 
 /// Emit one curried action-prop callback for a `component_use_actions` row.
@@ -509,6 +566,197 @@ component Badge
         s
     }
 
+    /// The trace `script` prints for instance `a` of `def` in a page that shares it with a
+    /// second use, then in one with a single use, which inlines it.
+    fn shared_and_inline_traces(def: &str, script: &str) -> [String; 2] {
+        let app_json = r#"{"name":"timers","id":"com.example.timers","app":{"id":"com.example.timers","name":"timers"}}"#;
+        let page = |uses: &str| {
+            let js = extract_scripts(&component_page(
+                app_json,
+                &format!("component App\n  view\n    column\n{uses}\n{def}"),
+            ));
+            let trace = super::component_dom::run(&js, script);
+            let trace = trace
+                .trim_end()
+                .trim_end_matches("DOM_OK")
+                .trim()
+                .to_owned();
+            (js.contains("function _c0("), trace)
+        };
+        let (shared, two) = page("      Use(label=\"a\")\n      Use(label=\"b\")");
+        let (inlined, one) = page("      Use(label=\"a\")");
+        assert!(
+            shared && !inlined,
+            "two uses share the def and one inlines it"
+        );
+        [two, one]
+    }
+
+    /// A new key starts the delay from the current turn. An invalid delay preserves
+    /// both the previous key and the deadline.
+    #[test]
+    fn a_shared_instance_rekey_reads_its_delay_inside_the_turn_as_inline_does() {
+        let def = r#"component Use
+  props
+    label: string
+  state key = 0
+  state ms = 100
+  state rings = 0
+  action ring
+    rings = rings + 1
+  action later
+    key = 1
+    ms = 250
+  action never
+    key = 2
+    ms = 0
+  task t key=key
+    after(ms, ring)
+  view
+    column
+      button appearance="none" press=later
+        text "later"
+      button appearance="none" press=never
+        text "never"
+      text `${label} ${key} ${rings}`
+"#;
+        let script = r#"
+const a = () => walk(root).find(t => t.startsWith('a '));
+const out = [];
+advance(30); buttons(root)[0].onclick(ev());
+advance(60); buttons(root)[1].onclick(ev()); out.push(a());
+advance(279); out.push(a());
+advance(280); out.push(a());
+console.log(JSON.stringify(out));
+"#;
+        let [shared, inline] = shared_and_inline_traces(def, script);
+        assert_eq!(shared, inline, "shared and inline differ");
+        assert_eq!(inline, r#"["a 1 0","a 1 0","a 1 1"]"#);
+    }
+
+    #[test]
+    fn instance_tasks_keep_the_initial_value_and_the_last_accepted_props() {
+        let manifest = r#"{"name":"timers","id":"com.example.timers","app":{"id":"com.example.timers","name":"timers"}}"#;
+        let src = r#"component App:
+  state delta = 1
+  state delay = 300
+  action bad:
+    delta = 9
+    delay = 0
+  view:
+    column:
+      button "bad" press=bad
+      Bell(start=4, step=delta, ms=delay)
+      Bell(start=8, step=2, ms=500)
+component Bell(start: number, step: number, ms: number):
+  state count = start
+  action ring:
+    count = count + step
+  task bell key=step:
+    after(ms, ring)
+  view:
+    text `count ${count}`
+"#;
+        let js = extract_scripts(&component_page(manifest, src));
+        assert!(js.contains("function _c0("));
+        super::component_dom::run(
+            &js,
+            r#"
+const counts = () => walk(root).filter(t => t.startsWith('count ')).join(',');
+const trace = [counts()];
+advance(60); buttons(root)[0].onclick(ev());
+advance(300); trace.push(counts());
+advance(500); trace.push(counts());
+if (trace.join('/') !== 'count 4,count 8/count 5,count 8/count 5,count 10') throw Error(trace.join('/'));
+"#,
+        );
+    }
+
+    /// A shared `every(frame)` runs once per presented frame, not on the clock, and
+    /// retiring the page stops every instance's tasks.
+    #[test]
+    fn shared_frame_tasks_follow_the_page_frames_and_retirement_as_inline_does() {
+        let def = r#"component Use
+  props
+    label: string
+  state frames = 0
+  state beats = 0
+  state frameTime = 0
+  state beatTime = 0
+  action spin
+    frames = frames + 1
+    frameTime = performanceNow()
+  action beat
+    beats = beats + 1
+    beatTime = performanceNow()
+  task f mount
+    every(frame, spin)
+  task b mount
+    every(100, beat)
+  view
+    text `${label} ${frames} ${beats} ${frameTime} ${beatTime}`
+"#;
+        let script = r#"
+const a = () => walk(root).find(t => t.startsWith('a '));
+const out = [];
+frame(10); advance(100); out.push(a());
+advance(150); detach(); advance(500); frame(510); out.push(a());
+console.log(JSON.stringify(out));
+"#;
+        let [shared, inline] = shared_and_inline_traces(def, script);
+        assert_eq!(shared, inline, "shared and inline differ");
+        assert_eq!(inline, r#"["a 1 1 10 100","a 1 1 10 100"]"#);
+    }
+
+    /// A shared def's `every` and `after` tasks fire per instance on the web as CoreEngine fires them
+    /// (`shared_def_timers_keep_each_instance_on_its_own_clock`): each instance's timer
+    /// arms when its own state turns its gate on, on its own beat.
+    #[test]
+    fn shared_def_timers_fire_per_instance_on_the_web() {
+        let app_json = r#"{"name":"beats","id":"com.example.beats","app":{"id":"com.example.beats","name":"beats"}}"#;
+        let src = r##"component App
+  view
+    column
+      Blink(label="a")
+      Blink(label="b")
+
+component Blink
+  props
+    label: string
+  state n = 0
+  state running = false
+  state done = false
+  action start
+    running = true
+  action tick
+    n = n + 1
+  action land
+    done = true
+  task beat when running
+    every(100, tick)
+  task once when running
+    after(250, land)
+  view
+    button appearance="none" press=start
+      text `${label} ${n} ${done}`
+"##;
+        let js = extract_scripts(&component_page(app_json, src));
+        assert!(js.contains("function _c0("), "expected Blink compiled once");
+        super::component_dom::run(
+            &js,
+            r#"
+advance(30); buttons(root)[0].onclick(ev());
+advance(160); buttons(root)[1].onclick(ev());
+advance(450);
+const t = walk(root);
+if (JSON.stringify(t) !== JSON.stringify(['a 4 true', 'b 2 true'])) throw new Error('at 450 ms: ' + JSON.stringify(t));
+advance(300);
+const early = walk(root);
+if (JSON.stringify(early) !== JSON.stringify(['a 4 true', 'b 2 true'])) throw new Error('clock went back: ' + JSON.stringify(early));
+"#,
+        );
+    }
+
     #[test]
     fn a_framed_local_action_runs_its_action_prop_in_the_same_turn() {
         let app_json = r#"{"name":"calls","id":"com.example.calls","app":{"id":"com.example.calls","name":"calls"}}"#;
@@ -553,6 +801,145 @@ if (JSON.stringify(t) !== JSON.stringify(['total:3', 'a 0 ', 'b 2 b2'])) {
 }
 "#,
         );
+    }
+
+    // A shared body's own role and a `focus` on its own element must reach each use's DOM.
+    #[test]
+    fn a_shared_body_keeps_its_role_and_focuses_its_own_element() {
+        let app_json = r#"{"name":"field","id":"com.example.field","app":{"id":"com.example.field","name":"field"}}"#;
+        let src = r##"component App
+  view
+    column
+      Field(id="a")
+      Field(id="b")
+
+component Field
+  props
+    id: string
+  action go
+    focus(id)
+  view
+    row role="region" aria-label=id
+      input id=id aria-label=id
+      button appearance="none" press=go
+        text id
+"##;
+        let html = component_page(app_json, src);
+        assert_eq!(html.matches(r#"role="region""#).count(), 2);
+        let js = extract_scripts(&html);
+        assert_eq!(js.matches("function _c0(").count(), 1);
+        assert!(js.contains("focusById,$p[0]"), "{js}");
+
+        let timed = src
+            .replace(
+                "  action go",
+                "  state ready = true\n  task once when ready\n    after(50, go)\n  action go",
+            )
+            .replace(
+                "      button appearance=\"none\" press=go\n        text id",
+                "",
+            );
+        let js = extract_scripts(&component_page(app_json, &timed));
+        assert!(js.contains("clockTask(") && js.contains("function focusById("));
+
+        let literal = src.replace("focus(id)", r#"focus("a")"#);
+        let js = extract_scripts(&component_page(app_json, &literal));
+        assert_eq!(js.matches("function _c0(").count(), 1);
+        let repeated = literal.replace(r#"id="b""#, r#"id="a""#);
+        for source in [&repeated, &literal.replace("id=id", r#"id="a""#)] {
+            let (_, result) = build_app(app_json, source, false);
+            assert_ne!(result.exit_code, 0);
+            assert!(
+                result
+                    .findings
+                    .iter()
+                    .any(|d| d.message.contains(r#"focus target "a" is ambiguous"#)),
+                "{result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_no_op_caller_action_passed_as_an_action_prop_does_nothing() {
+        let app_json = r#"{"name":"noop","id":"com.example.noop","app":{"id":"com.example.noop","name":"noop"}}"#;
+        let src = r##"component App
+  action ignore(i: number)
+    let n = i
+  view
+    column
+      Stepper(label="a", step=ignore)
+      Stepper(label="b", step=ignore)
+
+component Stepper
+  props
+    label: string
+    step: action(number)
+  state taps = 0
+  action tap
+    let next = taps + 1
+    taps = next
+    step(next)
+  view
+    button appearance="none" press=tap
+      text `${label} ${taps}`
+"##;
+        let js = extract_scripts(&component_page(app_json, src));
+        assert_eq!(js.matches("function _c0(").count(), 1);
+        super::component_dom::run(
+            &js,
+            r#"
+buttons(root)[1].onclick(ev());
+const t = walk(root);
+if (JSON.stringify(t) !== JSON.stringify(['a 0', 'b 1'])) {
+  throw new Error('after a tap on b: ' + JSON.stringify(t));
+}
+"#,
+        );
+    }
+
+    #[test]
+    fn a_refused_action_prop_points_at_the_callers_action() {
+        let app_json = r#"{"name":"spans","id":"com.example.spans","app":{"id":"com.example.spans","name":"spans"}}"#;
+        let src = r#"component App
+  state total = 0
+  action add(k: number)
+    total = total + sin(k)
+  action subtract(k: number)
+    total = total - sin(k)
+  action reset(base: number, k: number)
+    total = base + k
+  view
+    column
+      text `total:${total}`
+      Stepper(up=add, down=reset(sin(total)))
+      Stepper(up=reset(0), down=subtract)
+
+component Stepper
+  props
+    up: action(number)
+    down: action(number)
+  view
+    row
+      button "Up" press=up(1)
+      button "Down" press=down(1)
+"#;
+        let (_dir, env) = build_app(app_json, src, false);
+        let expected = [
+            ("use_action:0:0", 3, 3),
+            ("use_action:0:1:c0", 12, 7),
+            ("use_action:1:1", 5, 3),
+        ];
+        assert_eq!(env.findings.len(), expected.len(), "{:?}", env.findings);
+        for (d, (site, line, column)) in env.findings.iter().zip(expected) {
+            assert_eq!(d.actual.as_deref(), Some(site), "{d:?}");
+            assert!(d.message.contains("Sin"), "{d:?}");
+            let range = d
+                .range
+                .as_ref()
+                .unwrap_or_else(|| panic!("no range: {d:?}"));
+            assert!(range.file.ends_with("app.contract"), "{d:?}");
+            assert_eq!((range.line, range.column), (line, column), "{d:?}");
+        }
     }
 
     /// Slice B framed components on web (`LLP 1243.002` D3):

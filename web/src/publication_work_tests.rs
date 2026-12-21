@@ -202,3 +202,62 @@ fn development_routes_share_the_codec_scope_and_selection_table() {
         );
     }
 }
+
+#[test]
+fn route_documents_share_dialog_row_proofs() {
+    let source = r#"routes nav:
+  tab home "/"
+  tab other "/other"
+  tab last "/last"
+component App:
+  state count = 0
+  derive next = count + 1
+  action reveal(target: string, value: number):
+    count = value + value
+    showModal(target)
+  view:
+    main navigationKey=top(nav).id.toString():
+      text top(nav).url
+      for i in range(2) key=i:
+        column:
+          button "First" press=reveal("first", next + i)
+          button "Second" press=reveal("second", next + i)
+          dialog id="first":
+            text "First"
+          dialog id="second":
+            text "Second"
+"#;
+    let (_temp, request) = crate::regressions_tests::fixture(source);
+    let publish = |rebuild| {
+        let mut census = Census::default();
+        std::rc::Rc::get_mut(&mut census.publication_work)
+            .unwrap()
+            .rebuild_view_index = rebuild;
+        let site = crate::prepare_recorded(&request, &mut census).unwrap();
+        let work = &census.publication_work;
+        let scans = work.dialog_row_scans.get();
+        let plans = work.dialog_argument_plans.get();
+        (site.files, scans, plans)
+    };
+    let (files, scans, plans) = publish(false);
+    let paths = ["index.html", "other/index.html", "last/index.html"];
+    for path in paths {
+        let html = std::str::from_utf8(&files[path]).unwrap();
+        for id in ["first", "second"] {
+            assert_eq!(html.matches(&format!(r#"id="{id}@"#)).count(), 2, "{path}");
+            assert!(
+                html.contains(&format!(r#"openBrowserDialog,"{id}@"#)),
+                "{path}"
+            );
+        }
+    }
+    // One isolated argument plan for the row proof and at most one per script.
+    assert_eq!(scans, 1, "{plans} argument plans");
+    assert!(
+        (1..=1 + paths.len()).contains(&plans),
+        "{plans} argument plans"
+    );
+    let (uncached, repeated, _) = publish(true);
+    assert_eq!(repeated, paths.len());
+    assert!(files == uncached, "sharing changed a published file");
+}

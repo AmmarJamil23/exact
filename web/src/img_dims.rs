@@ -47,36 +47,23 @@ fn decode_webp(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() < 25 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
         return None;
     }
+    let payload = &bytes[20..];
     match &bytes[12..16] {
-        b"VP8 " => {
-            if bytes.len() < 30
-                || (bytes[20] & 1) != 0
-                || bytes[23] != 0x9d
-                || bytes[24] != 0x01
-                || bytes[25] != 0x2a
-            {
-                return None;
-            }
-            let w = (u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3fff) as u32;
-            let h = (u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3fff) as u32;
-            valid(w, h)
+        b"VP8 " if payload[0] & 1 == 0 && payload.get(3..6)? == [0x9d, 0x01, 0x2a] => {
+            let [wl, wh, hl, hh] = *payload.get(6..)?.first_chunk::<4>()?;
+            let dim = |lo, hi| u32::from(u16::from_le_bytes([lo, hi]) & 0x3fff);
+            valid(dim(wl, wh), dim(hl, hh))
         }
-        b"VP8L" => {
-            if bytes[20] != 0x2f {
-                return None;
-            }
-            let bits = u32::from_le_bytes(bytes[21..25].try_into().ok()?);
-            let w = (bits & 0x3fff) + 1;
-            let h = ((bits >> 14) & 0x3fff) + 1;
-            valid(w, h)
+        b"VP8L" if payload[0] == 0x2f => {
+            let bits = u32::from_le_bytes(payload[1..5].try_into().ok()?);
+            valid((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1)
         }
         b"VP8X" => {
-            if bytes.len() < 30 {
-                return None;
-            }
-            let w = 1 + (bytes[24] as u32 | ((bytes[25] as u32) << 8) | ((bytes[26] as u32) << 16));
-            let h = 1 + (bytes[27] as u32 | ((bytes[28] as u32) << 8) | ((bytes[29] as u32) << 16));
-            valid(w, h)
+            let [a, b, c, d, e, f] = *payload[4..].first_chunk::<6>()?;
+            valid(
+                u32::from_le_bytes([a, b, c, 0]) + 1,
+                u32::from_le_bytes([d, e, f, 0]) + 1,
+            )
         }
         _ => None,
     }
@@ -185,22 +172,16 @@ fn decode_svg_explicit_px(bytes: &[u8]) -> Option<(u32, u32)> {
             continue;
         };
         rest = after_eq.trim_start();
-        let (val, next) = if let Some(q) = rest
-            .as_bytes()
-            .first()
-            .copied()
-            .filter(|&b| b == b'"' || b == b'\'')
-        {
-            let inner = &rest[1..];
-            let end = inner.find(q as char)?;
-            (&inner[..end], &inner[end + 1..])
-        } else {
-            let end = rest
-                .find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
-                .unwrap_or(rest.len());
-            (&rest[..end], &rest[end..])
+        let val;
+        (val, rest) = match rest.chars().next() {
+            Some(q @ ('"' | '\'')) => rest[1..].split_once(q)?,
+            _ => {
+                let end = rest
+                    .find(|c: char| c.is_ascii_whitespace() || c == '/')
+                    .unwrap_or(rest.len());
+                rest.split_at(end)
+            }
         };
-        rest = next;
         if name.eq_ignore_ascii_case("width") {
             width = Some(parse_svg_px(val)?);
         } else if name.eq_ignore_ascii_case("height") {
@@ -210,49 +191,26 @@ fn decode_svg_explicit_px(bytes: &[u8]) -> Option<(u32, u32)> {
     valid(width?, height?)
 }
 
-fn find_svg_open_tag(text: &str) -> Option<&str> {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let Some(rel) = text[i..].find('<') else {
-            return None;
-        };
-        i += rel;
-        let rem = &text[i..];
-        if rem.starts_with("<!--") {
-            i += rem.find("-->")? + 3;
-            continue;
-        }
-        if rem.starts_with("<?") {
-            i += rem.find("?>")? + 2;
-            continue;
-        }
-        if rem.starts_with("<!") {
-            i += rem.find('>')? + 1;
-            continue;
-        }
-        if rem.len() >= 5
-            && rem[1..4].eq_ignore_ascii_case("svg")
-            && rem.as_bytes()[4].is_ascii_whitespace()
-        {
-            let body = &rem[5..];
-            let mut quote: Option<u8> = None;
-            for (idx, b) in body.bytes().enumerate() {
-                if let Some(q) = quote {
-                    if b == q {
-                        quote = None;
-                    }
-                } else if b == b'"' || b == b'\'' {
-                    quote = Some(b);
-                } else if b == b'>' {
-                    return Some(&body[..idx]);
-                }
+fn find_svg_open_tag(mut text: &str) -> Option<&str> {
+    loop {
+        let tag = &text[text.find('<')?..];
+        let end = if tag.starts_with("<!--") {
+            "-->"
+        } else if tag.starts_with("<?") {
+            "?>"
+        } else if tag.starts_with("<!") {
+            ">"
+        } else {
+            if !tag.get(1..4)?.eq_ignore_ascii_case("svg")
+                || !tag.as_bytes().get(4)?.is_ascii_whitespace()
+            {
+                return None;
             }
-            return None;
-        }
-        return None;
+            let body = &tag[5..];
+            return Some(&body[..crate::sanitize::tag_end(body)?]);
+        };
+        text = tag.split_once(end)?.1;
     }
-    None
 }
 
 fn parse_svg_px(raw: &str) -> Option<u32> {
@@ -287,11 +245,7 @@ pub(crate) fn resolve(plan: &Plan, site: usize, tag: &str) -> Option<ImgPolicy> 
         return None;
     }
     let node = plan.node(NodesId(site as u32));
-    let src_binding = node
-        .bindings
-        .iter()
-        .map(|id| plan.binding(id))
-        .find(|b| b.kind == BindingKind::Prop && b.id == PropId::ImageSource as u16)?;
+    let src_binding = crate::plan::first_prop(plan, &node, PropId::ImageSource)?;
     let Ok(crate::lowering::Body {
         value: crate::lowering::Expr::Text(source),
         ..
@@ -311,39 +265,26 @@ pub(crate) fn resolve(plan: &Plan, site: usize, tag: &str) -> Option<ImgPolicy> 
 
     let (mut has_w, mut has_h, mut has_w_bound, mut has_h_bound, mut has_ratio) =
         (false, false, false, false, false);
-    for id in node.bindings.iter() {
-        let b = plan.binding(id);
+    for b in crate::plan::bindings(plan, &node) {
         if b.kind != BindingKind::Style {
             continue;
         }
         let Some(sid) = StyleId::from_bit(b.id as u32) else {
             continue;
         };
-        if !matches!(
-            sid,
-            StyleId::Width
-                | StyleId::Height
-                | StyleId::MinWidth
-                | StyleId::MaxWidth
-                | StyleId::MinHeight
-                | StyleId::MaxHeight
-                | StyleId::AspectRatio
-        ) {
-            continue;
-        }
-        if !exact_plan::bytecode::is_literal(plan, plan.code(b.expr)) {
-            return None;
-        }
         match sid {
             StyleId::Width => has_w = true,
             StyleId::Height => has_h = true,
             StyleId::MinWidth | StyleId::MaxWidth => has_w_bound = true,
             StyleId::MinHeight | StyleId::MaxHeight => has_h_bound = true,
             StyleId::AspectRatio => has_ratio = true,
-            _ => {}
+            _ => continue,
+        }
+        if !exact_plan::bytecode::is_literal(plan, plan.code(b.expr)) {
+            return None;
         }
     }
-    let need_h_auto = (has_w || has_w_bound || (has_ratio && !has_h)) && !has_h;
+    let need_h_auto = (has_w || has_w_bound || has_ratio) && !has_h;
     let need_w_auto = (has_h || has_h_bound) && !has_w;
     let auto_css = match (need_w_auto, need_h_auto) {
         (true, true) => "width:auto;height:auto;",
@@ -397,42 +338,33 @@ mod tests {
         out
     }
 
-    fn minimal_webp_vp8(w: u16, h: u16) -> Vec<u8> {
-        let mut out = vec![0u8; 30];
-        out[0..4].copy_from_slice(b"RIFF");
-        out[8..12].copy_from_slice(b"WEBP");
-        out[12..16].copy_from_slice(b"VP8 ");
-        out[23..26].copy_from_slice(&[0x9d, 0x01, 0x2a]);
-        out[26..28].copy_from_slice(&w.to_le_bytes());
-        out[28..30].copy_from_slice(&h.to_le_bytes());
+    fn minimal_webp(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = b"RIFF\0\0\0\0WEBP".to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(payload);
         out
+    }
+
+    fn minimal_webp_vp8(w: u16, h: u16) -> Vec<u8> {
+        let mut data = vec![0, 0, 0, 0x9d, 0x01, 0x2a];
+        data.extend_from_slice(&w.to_le_bytes());
+        data.extend_from_slice(&h.to_le_bytes());
+        minimal_webp(b"VP8 ", &data)
     }
 
     fn minimal_webp_vp8l(w: u32, h: u32) -> Vec<u8> {
-        let mut out = vec![0u8; 25];
-        out[0..4].copy_from_slice(b"RIFF");
-        out[8..12].copy_from_slice(b"WEBP");
-        out[12..16].copy_from_slice(b"VP8L");
-        out[20] = 0x2f;
+        let mut data = vec![0x2f];
         let bits = (w - 1) | ((h - 1) << 14);
-        out[21..25].copy_from_slice(&bits.to_le_bytes());
-        out
+        data.extend_from_slice(&bits.to_le_bytes());
+        minimal_webp(b"VP8L", &data)
     }
 
     fn minimal_webp_vp8x(w: u32, h: u32) -> Vec<u8> {
-        let mut out = vec![0u8; 30];
-        out[0..4].copy_from_slice(b"RIFF");
-        out[8..12].copy_from_slice(b"WEBP");
-        out[12..16].copy_from_slice(b"VP8X");
-        let wm = w - 1;
-        let hm = h - 1;
-        out[24] = (wm & 0xff) as u8;
-        out[25] = ((wm >> 8) & 0xff) as u8;
-        out[26] = ((wm >> 16) & 0xff) as u8;
-        out[27] = (hm & 0xff) as u8;
-        out[28] = ((hm >> 8) & 0xff) as u8;
-        out[29] = ((hm >> 16) & 0xff) as u8;
-        out
+        let mut data = vec![0; 4];
+        data.extend_from_slice(&(w - 1).to_le_bytes()[..3]);
+        data.extend_from_slice(&(h - 1).to_le_bytes()[..3]);
+        minimal_webp(b"VP8X", &data)
     }
 
     #[test]
@@ -524,28 +456,29 @@ mod tests {
         let compiled = contract::compile(src).unwrap();
         let plan = Plan::new(&compiled);
         let app_canon = dir.path().canonicalize().unwrap();
-        let resolve = &mut std::path::Path::canonicalize;
-        let first = crate::assets::collect(&plan, &app_canon, None, None, false, resolve).unwrap();
+        let collect = |cached| {
+            crate::assets::collect(
+                &plan,
+                &app_canon,
+                None,
+                cached,
+                false,
+                &mut std::path::Path::canonicalize,
+            )
+            .unwrap()
+        };
+        let first = collect(None);
         assert_eq!(first.reads, 2);
         assert_eq!(first.dims().get("assets/photo.png"), Some(&(1200, 800)));
         assert_eq!(first.dims().get("assets/diagram.svg"), None);
-        let second = crate::assets::collect(
-            &plan,
-            &app_canon,
-            None,
-            Some(&first.fingerprints),
-            false,
-            resolve,
-        )
-        .unwrap();
+        let second = collect(Some(&first.fingerprints));
         assert_eq!(
             second.reads, 0,
             "populated dims cache must hit with zero reads"
         );
         let mut stale = first.fingerprints.clone();
         stale.get_mut("assets/photo.png").unwrap().dims = None;
-        let third =
-            crate::assets::collect(&plan, &app_canon, None, Some(&stale), false, resolve).unwrap();
+        let third = collect(Some(&stale));
         assert_eq!(
             third.reads, 1,
             "stale cache entry missing dims must re-read once"

@@ -87,14 +87,24 @@ extension SessionView {
     return nil
   }
 
-  func styledButtonSymbol(_ source: String, _ style: ExactSceneImageStyle?) -> UIImage? {
+  /// Returns the base symbol image and an optional monochrome tint color kept separate so
+  /// configured buttons can apply `imageColorTransformer` on non-glass styles and preserve
+  /// template vibrancy when untinted (`LLP 1069.011.001`).
+  func styledButtonSymbolParts(
+    _ source: String, _ style: ExactSceneImageStyle?
+  ) -> (image: UIImage, tint: UIColor?)? {
     guard let symbol = symbolImage(source) else { return nil }
     let tint = imageTint(style)
     if let paint = symbolPaint(style, tint),
       let configured = symbol.applyingSymbolConfiguration(paint)
     {
-      return configured
+      return (configured, nil)
     }
+    return (symbol, tint)
+  }
+
+  func styledButtonSymbol(_ source: String, _ style: ExactSceneImageStyle?) -> UIImage? {
+    guard let (symbol, tint) = styledButtonSymbolParts(source, style) else { return nil }
     return tint.map { symbol.withTintColor($0, renderingMode: .alwaysOriginal) } ?? symbol
   }
 

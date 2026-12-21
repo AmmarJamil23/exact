@@ -233,7 +233,7 @@ extension FrameObserver {
       #endif
       let labels = h.views.compactMap { id, v -> [String: Any]? in
         guard v is UILabel || v is UIButton else { return nil }
-        let text = (v as? UILabel)?.text ?? (v as? UIButton)?.title(for: .normal) ?? ""
+        let text = (v as? UILabel)?.text ?? (v as? UIButton)?.currentTitle ?? ""
         let frame = v.convert(v.bounds, to: window).intersection(window.bounds)
         var at: UIView? = v
         var shown = v.window === window && !frame.isNull && !frame.isEmpty

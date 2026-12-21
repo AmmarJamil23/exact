@@ -317,7 +317,7 @@ fn check_origin_of(product: &Product, source: &Path, expected_open: &str) -> Res
         return Err("Notebook must compile to a collection envelope".into());
     };
     assert_eq!(
-        crate::selection::origin_open(&compiled.plan),
+        crate::selection::opener(exact_engine_origin::ClockEntries::for_plan(&compiled.plan)),
         expected_open,
         "origin_open selector must match the fixture's literal opener"
     );

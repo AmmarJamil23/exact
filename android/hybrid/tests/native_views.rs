@@ -42,6 +42,86 @@ mod native_call_tests {
     use exact_engine_api::SafeAreaInsets;
     use std::path::PathBuf;
 
+    #[test]
+    fn android_account_refreshes_after_sign_in_and_sign_out() {
+        use exact_plan::Value;
+        let source =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/account/app.contract");
+        let plan = contract::compile_path(&source).unwrap();
+        let mut session = Session::boot(
+            &plan.encode(),
+            71,
+            viewport(),
+            SafeAreaInsets::default(),
+            FixedMeasure,
+        )
+        .unwrap();
+        let mut mirror = Mirror::default();
+        mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+        let mut tick = 0;
+        for (press, operation, subject) in [
+            ("", "", ""),
+            ("login", "exactSignIn", "reader"),
+            ("logout", "exactSignOut", ""),
+        ] {
+            let mut answer = |session: &mut Session, operation: &str, subject: &str| {
+                let (ticket, activation) = super::wire::local_call(
+                    &session.take_local_calls(),
+                    "exact/account",
+                    operation,
+                    Value::list(vec![]),
+                );
+                assert_eq!(activation != 0, operation != "exactAccount");
+                let row = plan
+                    .sources
+                    .iter()
+                    .find(|r| plan.str(r.name) == operation)
+                    .unwrap();
+                let value = Value::record(
+                    plan.type_(row.ty)
+                        .fields
+                        .iter()
+                        .map(|field| match plan.str(plan.field(field).name) {
+                            "state" => Value::str(if subject.is_empty() {
+                                "signed-out"
+                            } else {
+                                "signed-in"
+                            }),
+                            "subject" => Value::str(subject),
+                            "ok" => Value::Bool(true),
+                            "code" => Value::str("ok"),
+                            _ => panic!(),
+                        })
+                        .collect(),
+                );
+                tick += 10;
+                assert!(session.complete_local_call(ticket, Some(value.to_bytes()), tick));
+                assert!(!session.complete_local_call(ticket, None, tick));
+            };
+            if !press.is_empty() {
+                let node = mirror.by_test_id(press).unwrap();
+                assert!(session.press(
+                    mirror.revision,
+                    node,
+                    mirror.nodes[&node].generation,
+                    if press == "login" { 12 } else { 32 }
+                ));
+                answer(&mut session, operation, "");
+            }
+            answer(&mut session, "exactAccount", subject);
+            mirror.apply(&session.take_and_acknowledge_delta().unwrap());
+            let state = mirror.by_test_id("state").unwrap();
+            assert_eq!(
+                mirror.nodes[&state].text,
+                if subject.is_empty() {
+                    "signed-out"
+                } else {
+                    "signed-in"
+                }
+            );
+        }
+    }
+
     #[cfg(feature = "app-modules")]
     #[test]
     fn local_stream_preserves_one_lease_until_resource_stop_and_rejects_stale_samples() {
@@ -1076,6 +1156,7 @@ class ExactCanvasView(context: android.content.Context) : android.view.View(cont
             .arg(root.join("app/src/main/java/exact/android/nativeviews/ExactNativeApi.kt"))
             .arg(root.join("app/src/main/java/exact/android/nativeviews/ExactNativeViewWire.kt"))
             .arg(root.join("app/src/main/java/exact/android/nativeviews/NativePlacement.kt"))
+            .arg(root.join("app/src/main/java/exact/android/scroll/SceneOverflow.kt"))
             .arg(root.join("app/src/main/java/exact/android/nativeviews/NativeViewGeometry.kt"))
             .arg(root.join("app/src/main/java/exact/android/nativeviews/NativeViewBackdrop.kt"))
             .arg(root.join("app/src/main/java/exact/android/nativeviews/OcclusionSyncCache.kt"))

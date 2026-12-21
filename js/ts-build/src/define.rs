@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Explicit public configuration embedded in the bundle. Never supply secrets.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct PublicEnv {
     process: BTreeMap<String, String>,
     settings: BTreeMap<String, Option<String>>,

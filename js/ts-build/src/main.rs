@@ -1,4 +1,4 @@
-use exact_js_ts_build::{build_app, compile_to_ibc, BuildMode, BuildRequest, PublicEnv};
+use exact_js_ts_build::{native_product, BuildMode, BuildRequest, PublicEnv};
 use serde::Deserialize;
 use std::io;
 use std::path::PathBuf;
@@ -49,14 +49,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         mode,
     };
     let env = PublicEnv::for_app(request.settings, request.contract_reads);
-    let result = build_app(&req, &env).and_then(|built| {
-        let ibc = compile_to_ibc(&built)?;
-        Ok([
-            built.bundle_mjs.to_string(),
-            built.manifest_json,
-            encode_hex(&ibc),
-        ])
-    });
+    let result = native_product(&req, &env, false)
+        .map(|(bundle, manifest, ibc)| [bundle, manifest, encode_hex(&ibc)]);
     serde_json::to_writer(io::stdout().lock(), &result)?;
     Ok(())
 }

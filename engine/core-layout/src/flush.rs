@@ -9,19 +9,42 @@ pub(super) struct ButtonChrome {
     pub(super) standard: bool,
     horizontal: bool,
     vertical: bool,
+    pub(super) column: bool,
+    pub(super) gap: i32,
+    pub(super) symbol_extent: i32,
 }
 
 impl ButtonChrome {
-    fn for_title(style: &ComputedStyle) -> Self {
-        use exact_core::style_ir::StylePropId as P;
+    fn for_title(style: &ComputedStyle, symbol_extent: i32) -> Self {
+        use exact_core::style_ir::{FlexDirection, StylePropId as P, StyleValue};
         let owns = |a, b| {
             !cfg!(target_os = "ios")
                 || !(style.written(P::PADDING) || (style.written(a) && style.written(b)))
+        };
+        let column = matches!(
+            style.flex_direction,
+            FlexDirection::Column | FlexDirection::ColumnReverse
+        );
+        let gap_val = if column { style.gap[0] } else { style.gap[1] };
+        let gap = match gap_val {
+            StyleValue::Length(units) => units.max(0),
+            StyleValue::Points(bits) => {
+                let px = f32::from_bits(bits);
+                if px.is_finite() && px > 0.0 {
+                    (px * 64.0 + 0.5) as i32
+                } else {
+                    0
+                }
+            }
+            _ => 0,
         };
         Self {
             standard: style.appearance != 2,
             horizontal: owns(P::PAD_LEFT, P::PAD_RIGHT),
             vertical: owns(P::PAD_TOP, P::PAD_BOTTOM),
+            column,
+            gap,
+            symbol_extent,
         }
     }
 
@@ -69,35 +92,51 @@ impl CoreLayoutDriver {
             let mut joined = String::new();
             let mut caption_font = None;
             let mut symbol = None;
-            self.collect_button_caption(button, &mut joined, &mut caption_font, &mut symbol);
+            let mut custom_caption = false;
+            self.collect_button_caption(
+                button,
+                &mut joined,
+                &mut caption_font,
+                &mut symbol,
+                &mut custom_caption,
+            );
             let face = symbol.and_then(|child| self.intrinsic.get(&child).copied());
             let effective_font =
                 caption_font.unwrap_or_else(|| font_size(LayoutKind::Button, style));
             #[cfg(exact_button_metrics)]
-            let measured = leaf::button::configured(style, &self.measurer.borrow());
+            let measured = (!custom_caption)
+                .then(|| leaf::button::configured(style, &self.measurer.borrow()))
+                .flatten();
+            #[cfg(not(exact_button_metrics))]
+            let _ = custom_caption;
             #[cfg(exact_button_metrics)]
             if let Some((configuration, metrics)) = measured {
                 let face = symbol
-                    .and_then(|id| {
-                        let child = self.nodes.find(&slot_key(id))?;
-                        metrics.symbol_size(&child.text)
-                    })
+                    .and_then(|id| metrics.symbol_size(&self.nodes.find(&slot_key(id))?.text))
                     .or(face);
-                let leaf = leaf::button::ButtonLeaf::new(configuration, metrics, joined, face);
-                self.install_button_leaf(id, key, Rc::new(leaf));
-                // A new face can change only the cross size of a column child.
-                if let Some(parent) = self.job.tree().parent(key) {
-                    self.job.mark_dirty(parent);
+                match leaf::button::ButtonLeaf::try_new(configuration, metrics, joined, face) {
+                    Ok(leaf) => {
+                        self.install_button_leaf(id, key, Rc::new(leaf));
+                        // A new face can change only the cross size of a column child.
+                        if let Some(parent) = self.job.tree().parent(key) {
+                            self.job.mark_dirty(parent);
+                        }
+                        continue;
+                    }
+                    Err(title) => joined = title,
                 }
-                continue;
             }
+            let symbol_extent = symbol
+                .and_then(|child| self.nodes.find(&slot_key(child)))
+                .filter(|meta| meta.text.starts_with("symbol:"))
+                .map_or(0, |meta| font_size(meta.kind, &meta.style).units.max(0));
             let leaf = leaf::CoreLeaf::with_natural(
                 LayoutKind::Button,
                 DriverText::from_owned(joined),
                 None,
                 effective_font,
                 face,
-                Some(ButtonChrome::for_title(style)),
+                Some(ButtonChrome::for_title(style, symbol_extent)),
                 self.measurer.clone(),
                 self.asked.clone(),
             );

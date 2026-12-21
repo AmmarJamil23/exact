@@ -335,8 +335,9 @@ pub(super) fn standing(stored: &Option<Stored>, login: &Login, same_store: bool)
 
 /// Whether `next` is `previous` refreshed: the same login under the same revision.
 pub(super) fn same_login(a: &Login, b: &Login) -> bool {
-    (a.rev, &a.issuer, &a.subject, &a.access_secret, &a.client_id)
-        == (b.rev, &b.issuer, &b.subject, &b.access_secret, &b.client_id)
+    a.pair == b.pair
+        && (a.rev, &a.issuer, &a.subject, &a.access_secret, &a.client_id)
+            == (b.rev, &b.issuer, &b.subject, &b.access_secret, &b.client_id)
 }
 
 /// Write the answer's pair to the inactive slot, name it in the record, then drop the old

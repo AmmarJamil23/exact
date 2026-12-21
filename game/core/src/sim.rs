@@ -211,14 +211,18 @@ impl Sim {
     /// Describes a game without setup or capability construction. Invalid
     /// registration is refused with its registration error.
     pub fn describe<G: Game>() -> Description {
+        Self::try_describe::<G>().unwrap_or_else(|error| panic!("{error}"))
+    }
+    /// Describes a game as `describe` does, returning its refusal: a tool checks
+    /// a build with it before it reads the build's names.
+    #[doc(hidden)]
+    pub fn try_describe<G: Game>() -> Result<Description, SimError> {
         let mut registration = G::registration();
         registration.capabilities.clear();
         registration.boundary = None;
-        let schema = Schema::new(registration).unwrap_or_else(|error| panic!("{error}"));
-        schema
-            .check_layouts(G::Args::shape())
-            .unwrap_or_else(|error| panic!("{error}"));
-        Description {
+        let schema = Schema::new(registration)?;
+        schema.check_layouts(G::Args::shape())?;
+        Ok(Description {
             arguments: G::Args::shape(),
             columns: schema
                 .saved
@@ -250,7 +254,7 @@ impl Sim {
             input_shapes: InputEvent::shape(),
             chance: crate::CHANCE_ID,
             tick_rate: schema.registration.hz,
-        }
+        })
     }
 
     /// A simulation of `G` after its `setup`, at tick zero.

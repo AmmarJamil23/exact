@@ -881,7 +881,7 @@ final class SessionView: SessionViewBase {
             let target = ExactSceneTarget(
               revision: snapshot.header.revision, node: id, generation: node.generation)
             timed { if postAppText(session, target, value ?? "", snapshot) { take() } }
-          case "focus": focusMacNodeById(id, notifyEngine: true)
+          case "focus": return focusMacNodeById(id, notifyEngine: true)
           case "blur":
             _ = window?.makeFirstResponder(self)
             deliverMacNodeFocus(id, focused: false)
@@ -952,12 +952,21 @@ final class SessionView: SessionViewBase {
           timer.activate()
           return
         case "bench-press":
-          guard let count = value.flatMap(Int.init) else { continue }
+          guard let count = value.flatMap(Int.init), count > 0 else {
+            missedSteps.append(rawStep)
+            continue
+          }
+          // Count and time only accepted presses. One entry marks an incomplete burst.
+          var accepted = 0
           for _ in 0..<count {
             guard let id = targetId() else { continue }
-            timed { _ = performAccessiblePress(id) }
-            stepsRun += 1
+            let start = CFAbsoluteTimeGetCurrent()
+            guard performAccessiblePress(id) else { continue }
+            timingsMs.append((CFAbsoluteTimeGetCurrent() - start) * 1000)
+            accepted += 1
           }
+          stepsRun += accepted
+          if accepted < count { missedSteps.append(rawStep) }
           continue
         case "resize":
           guard let h = value.flatMap(Double.init), let w = Double(parts[1]), w > 0, h > 0,

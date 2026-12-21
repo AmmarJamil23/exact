@@ -14,7 +14,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 
 mod runs;
 mod sheets;
-use runs::Runs;
+mod timers;
 
 /// One face of a declared family, as [`PlanBuilder::font_family`] takes it:
 /// `@font-face`'s descriptors (LLP 1019 D2).
@@ -48,9 +48,9 @@ pub struct PlanBuilder {
     /// Equal type rows in insertion order, including a resumed plan's duplicates.
     types_by: HashMap<TypeKey, Vec<TypesId>, BuildHasherDefault<BodyHasher>>,
     types_indexed: usize,
-    /// Equal `args` and `params` runs share one span (see [`Runs`]).
-    args_by: Runs,
-    params_by: Runs,
+    /// Equal `args` and `params` runs share one span (see [`runs::Runs`]).
+    args_by: runs::Runs,
+    params_by: runs::Runs,
 }
 
 /// A `types` row's structure: what makes two rows equal.

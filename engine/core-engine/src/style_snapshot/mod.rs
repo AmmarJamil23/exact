@@ -1241,13 +1241,39 @@ pub fn project_static_snapshot_indexed(
         let initial = r.launch(url).or_else(|_| r.launch("/"))?;
         eval.slots[router_slot.0 as usize] = initial;
     }
-    eval.init_slots(|i, _| Some(SlotsId(i as u32)) != plan.router);
+    let viewport_gate = |row: &exact_plan::ResourcesRow| {
+        row.gate
+            .iter()
+            .next()
+            .filter(|_| plan.str(row.source) == exact_plan_analysis::viewport::SOURCE)
+    };
+    let settle = plan.resources.iter().any(|r| viewport_gate(r).is_some());
+    let overrides =
+        |s: &exact_plan::SlotsRow, name: &str| s.owner.is_none() && plan.str(s.name) == name;
+    eval.init_slots(|i, row| Some(SlotsId(i as u32)) != plan.router && !(settle && row.late));
     for &(name, ref val) in slot_overrides {
         for (i, s) in plan.slots.iter().enumerate() {
-            if s.owner.is_none() && plan.str(s.name) == name {
+            if overrides(s, name) {
                 eval.slots[i] = val.clone();
             }
         }
+    }
+    if settle {
+        // As at mount, gates see the opening slots and earlier answers. Late slots see settled rows.
+        for i in resource_evaluation_order(plan)? {
+            let row = &plan.resources[i];
+            let Some(gate) = viewport_gate(row) else {
+                continue;
+            };
+            if eval.eval_in(plan, plan.arg(gate).expr, &[])? != Value::Bool(true) {
+                eval.resources[i] = OnceCell::from(exact_plan_analysis::type_zero(plan, row.ty));
+                eval.resource_is_placeholder[i] = true;
+                eval.current_resources[i] = false;
+            }
+        }
+        eval.init_slots(|_, row| {
+            row.late && !slot_overrides.iter().any(|(name, _)| overrides(row, name))
+        });
     }
     build_snapshot(Arc::clone(plan), index, eval, &[], None)
 }

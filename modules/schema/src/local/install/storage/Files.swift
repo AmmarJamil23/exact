@@ -55,3 +55,39 @@ struct AppFiles {
     return exists
   }
 }
+
+extension AppFiles {
+  // Call before the first write or lock. The app owns the list of keys to migrate.
+  func importIfAbsent(from previous: URL, keys: [String]) throws -> Bool {
+    if manager.fileExists(atPath: root.path) {
+      guard
+        try manager.attributesOfItem(atPath: root.path)[.type] as? FileAttributeType
+          == .typeDirectory
+      else { throw CocoaError(.fileWriteFileExists) }
+      return false
+    }
+    guard !keys.isEmpty, Set(keys).count == keys.count,
+      try manager.attributesOfItem(atPath: previous.path)[.type] as? FileAttributeType
+        == .typeDirectory
+    else { throw CocoaError(.fileReadInvalidFileName) }
+    let source = AppFiles(root: previous)
+    let next = root.deletingLastPathComponent().appendingPathComponent(
+      ".import-" + UUID().uuidString)
+    try manager.createDirectory(at: next, withIntermediateDirectories: false)
+    defer { try? manager.removeItem(at: next) }
+    let staged = AppFiles(root: next)
+    for key in keys {
+      try Task.checkCancellation()
+      let bytes = try source.read(key)
+      guard try !staged.file(key).1 else { throw CocoaError(.fileWriteFileExists) }
+      try staged.write(key, bytes, append: false)
+      guard try staged.read(key) == bytes else { throw CocoaError(.fileReadCorruptFile) }
+    }
+    try Task.checkCancellation()
+    guard renamex_np(next.path, root.path, UInt32(RENAME_EXCL)) == 0 else {
+      if errno == EEXIST { return false }
+      throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+    return true
+  }
+}

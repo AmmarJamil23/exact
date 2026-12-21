@@ -188,7 +188,7 @@ impl Server {
                     };
                     let status = if path.ends_with("/fail") || path.ends_with("/status-image") { "503 Unavailable" } else { "200 OK" };
                     let content = if path.ends_with("/rows") {"application/json"}else{"image/png"};
-                    let cache = if path.contains("/same-turn/") || path.starts_with("/mount/") {
+                    let cache = if path == "/slow" || path.contains("/same-turn/") || path.starts_with("/mount/") {
                         "Cache-Control: no-store".into()
                     } else if reuse.is_some() {
                         let policy = if path.contains("/fresh-control/") {

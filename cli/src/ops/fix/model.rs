@@ -68,36 +68,15 @@ impl Outcome {
     }
 }
 
-/// An edit of a record's fix, before its file is decided.
+/// An edit, and what became of it.
 #[derive(Clone, Debug)]
-pub struct Asked<'a> {
+pub struct Item<'a> {
     /// The record's place among all records, depth first.
     pub record: usize,
     pub fix: &'a Fix,
     pub edit: &'a FileEdit,
     pub file: File,
-}
-
-/// An edit, and what became of it.
-#[derive(Clone, Debug)]
-pub struct Item<'a> {
-    pub record: usize,
-    pub fix: &'a Fix,
-    pub edit: &'a FileEdit,
-    pub file: File,
     pub outcome: Outcome,
-}
-
-impl<'a> Item<'a> {
-    pub fn new(asked: Asked<'a>, outcome: Outcome) -> Item<'a> {
-        Item {
-            record: asked.record,
-            fix: asked.fix,
-            edit: asked.edit,
-            file: asked.file,
-            outcome,
-        }
-    }
 }
 
 /// The items of one file with one outcome: what a file row reports.
@@ -134,7 +113,7 @@ pub fn rows<'i, 'a>(items: &'i [Item<'a>]) -> Vec<Row<'i, 'a>> {
 }
 
 /// How many items had each outcome.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Counts {
     pub applied: usize,
     pub would_apply: usize,
@@ -211,14 +190,14 @@ pub fn artifacts(rows: &[Row<'_, '_>]) -> Vec<Artifact> {
 }
 
 fn help_step(title: &str) -> Fix {
-    Fix::command(title, Applicability::None, ["exact", "help", "fix"])
+    crate::ops::help::step("fix", title)
 }
 
 /// The record of a row that was not applied.
 fn not_applied(row: &Row, reason: &Reason, producer: &Option<Vec<String>>) -> Diagnostic {
     let path = row.path;
     let (message, expected, fixes) = match reason.id {
-        id if id == ids::FIX_STALE_REVISION => {
+        ids::FIX_STALE_REVISION => {
             let mut revisions = row.items.iter().map(|i| &i.edit.revision);
             let expected = revisions.find(|r| **r != reason.detail).cloned();
             let fix = match producer {
@@ -232,12 +211,12 @@ fn not_applied(row: &Row, reason: &Reason, producer: &Option<Vec<String>>) -> Di
             let message = format!("`{path}` changed after its fix was computed");
             (message, expected.unwrap_or_default(), vec![fix])
         }
-        id if id == ids::FIX_EDIT_INVALID => (
+        ids::FIX_EDIT_INVALID => (
             format!("the edits to `{path}` do not fit it"),
             "replacements inside the file, on character boundaries, that do not overlap".into(),
             vec![help_step("Correct the records, or produce them again")],
         ),
-        id if id == ids::FIX_NOT_MACHINE_APPLICABLE => {
+        ids::FIX_NOT_MACHINE_APPLICABLE => {
             let mut fixes: Vec<Fix> = Vec::new();
             for item in &row.items {
                 if !fixes.contains(item.fix) {
@@ -258,14 +237,10 @@ fn not_applied(row: &Row, reason: &Reason, producer: &Option<Vec<String>>) -> Di
         ),
     };
     // A file's other edits may still apply; only these are known not to.
-    let lost = if reason.id == ids::FIX_NOT_MACHINE_APPLICABLE {
-        let n = row.items.len();
-        format!(
-            "{} not applied.",
-            if n == 1 { "It was" } else { "They were" }
-        )
-    } else {
-        format!("`{path}` was not changed.")
+    let lost = match (reason.id, row.items.len()) {
+        (ids::FIX_NOT_MACHINE_APPLICABLE, 1) => "It was not applied.".into(),
+        (ids::FIX_NOT_MACHINE_APPLICABLE, _) => "They were not applied.".into(),
+        _ => format!("`{path}` was not changed."),
     };
     let mut d = Diagnostic::new(reason.id, message)
         .lost(lost)
@@ -306,9 +281,7 @@ pub fn findings(
         .expected("a machine-applicable edit")
         .actual(&record.message);
         d.range = record.range.clone();
-        for fix in &record.fixes {
-            d = d.fix(fix.clone());
-        }
+        d.fixes.clone_from(&record.fixes);
         if d.fixes.is_empty() {
             d = d.fix(help_step("Repair it by hand; `fix` applies only edits"));
         }
@@ -338,13 +311,11 @@ pub fn result(
                     "reason": r.outcome.reason_json(), "items": r.items.len() })
         })
         .collect();
-    let c = counts(items);
     json!({
         "dry_run": dry_run,
         "items": items_json,
         "files": files,
-        "counts": { "applied": c.applied, "would_apply": c.would_apply,
-                    "skipped": c.skipped, "failed": c.failed },
+        "counts": counts(items),
     })
 }
 

@@ -1,5 +1,7 @@
 [package]
 name = "exact-core"
+# Add new suites to tests/all.rs. Tests with a global allocator need their own process.
+autotests = false
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,3 +18,23 @@ exact-kernel-style = { path = "../../kernel/style" }
 exact-schema = { path = "../../kernel/schema" }
 exact-model = { path = "../../model" }
 tempfile = "3"
+
+[[test]]
+name = "all"
+path = "tests/all.rs"
+
+[[test]]
+name = "hot_path_parity"
+path = "tests/hot_path_parity.rs"
+
+[[test]]
+name = "order_allocation"
+path = "tests/order_allocation.rs"
+
+[[test]]
+name = "shipped_ir"
+path = "tests/shipped_ir.rs"
+
+[[test]]
+name = "unmount_reclamation"
+path = "tests/unmount_reclamation.rs"

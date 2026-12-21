@@ -582,6 +582,54 @@ impl<const SELECT: u32> Sites<SELECT> {
         updates
     }
 
+    #[cfg(exact_native)]
+    pub(super) fn with_button_parents(
+        &self,
+        core: &exact_core_plan::paint::Reader<'_>,
+        numbers: &NodeNumbers,
+        last: &Projection,
+        mut updates: Vec<TextNode>,
+    ) -> Vec<TextNode> {
+        let reader = core.reader();
+        let mut extras: Vec<TextNode> = Vec::new();
+        for row in &updates {
+            let Some(pid) = row.layout.and_then(|l| l.parent) else {
+                continue;
+            };
+            if !self.site(core, pid).is_some_and(|(k, _)| k == Kind::Button)
+                || updates.iter().any(|u| u.id == pid)
+                || extras.iter().any(|u| u.id == pid)
+            {
+                continue;
+            }
+            let order = reader.child_order(pid);
+            let has_image = (0..order.len()).any(|i| {
+                order
+                    .get(i)
+                    .and_then(|cid| self.site(core, cid))
+                    .is_some_and(|(_, s)| s.node_type == NodeType::Image as u8)
+            });
+            let text_face_styled = (SELECT & exact_core_plan::STYLED != 0)
+                && core.computed_style(row.id).is_some_and(|s| {
+                    use exact_core::style_ir::StylePropId as P;
+                    s.written(P::TEXT_ALIGN)
+                        || s.written(P::LINE_CLAMP)
+                        || s.written(P::WHITE_SPACE)
+                });
+            let had_text_face = numbers
+                .held(pid)
+                .and_then(|n| last.tables.sides.button_faces.get(&u64::from(n)))
+                .is_some_and(|(f, _)| f.text_align != 0 || f.line_break != 0);
+            if has_image || text_face_styled || had_text_face {
+                if let Some(prow) = reader.get(pid) {
+                    extras.push(prow);
+                }
+            }
+        }
+        updates.extend(extras);
+        updates
+    }
+
     /// The revision `change` makes against `last`, or `None` for a change only a walk can
     /// publish, which the take then builds from the whole projection and counts: a node
     /// moved to another parent; a changed parent inside another parent's run (moved or

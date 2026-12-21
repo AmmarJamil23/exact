@@ -1,18 +1,20 @@
 //! Digests and per-document CSP for a static publication.
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine,
+};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A chunk's SHA-256 in unpadded base64url: its file name, and after `sha256-` its import
 /// map `integrity`, so each map entry repeats text the document already holds.
 pub fn digest(bytes: &[u8]) -> String {
-    use base64::Engine;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(bytes))
+    URL_SAFE_NO_PAD.encode(Sha256::digest(bytes))
 }
 
 /// The SHA-256 of an inline script in standard base64, as the policy names it.
 pub fn inline_digest(bytes: &[u8]) -> String {
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD.encode(Sha256::digest(bytes))
+    STANDARD.encode(Sha256::digest(bytes))
 }
 
 /// The bodies of a finished document's inline scripts the browser runs or reads as its import
@@ -34,20 +36,7 @@ pub(super) fn inline_scripts(html: &str) -> Result<Vec<&str>, String> {
         if !rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!') {
             continue;
         }
-        let mut quote = None;
-        let tag = &rest[..rest
-            .find(|c: char| match quote {
-                Some(q) => {
-                    quote = quote.filter(|_| c != q);
-                    false
-                }
-                None if c == '"' || c == '\'' => {
-                    quote = Some(c);
-                    false
-                }
-                None => c == '>',
-            })
-            .ok_or("A tag is not closed")?];
+        let tag = &rest[..crate::sanitize::tag_end(rest).ok_or("A tag is not closed")?];
         let (name, attributes) = tag.split_at(tag.find(char::is_whitespace).unwrap_or(tag.len()));
         at = open + tag.len() + 1;
         if !RAW.contains(&name) {
@@ -189,28 +178,9 @@ pub struct DocumentCspPolicy<'a> {
 }
 
 fn is_strict_sha256_base64(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    // Standard RFC 4648 base64 of a 32-byte SHA-256 digest is always 44 ASCII chars
-    // ending with one `=`, and the 43rd sextet carries 4 data bits + 2 zero padding bits.
-    if bytes.len() != 44 || bytes[43] != b'=' {
-        return false;
-    }
-    let sextet = |b: u8| -> Option<u8> {
-        match b {
-            b'A'..=b'Z' => Some(b - b'A'),
-            b'a'..=b'z' => Some(b - b'a' + 26),
-            b'0'..=b'9' => Some(b - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    };
-    for &b in &bytes[..42] {
-        if sextet(b).is_none() {
-            return false;
-        }
-    }
-    sextet(bytes[42]).is_some_and(|v| (v & 0b11) == 0)
+    // A 32-byte SHA-256 digest uses 44 standard base64 characters. The decoder
+    // checks the final '=' and the two zero padding bits in sextet 43 (RFC 4648).
+    s.len() == 44 && STANDARD.decode_slice(s, &mut [0; 32]) == Ok(32)
 }
 
 /// Builds the exact per-document Content-Security-Policy header (LLP 1191 D2.3,
@@ -230,15 +200,11 @@ pub fn build_document_csp(
 /// Validates a strict single-origin `connect-src` token (no wildcards, whitespace, quotes,
 /// semicolons, paths, or unsafe schemes; `LLP 1209.001` D2).
 fn is_strict_connect_origin(origin: &str) -> bool {
-    let Some(rest) = origin
-        .strip_prefix("https://")
-        .or_else(|| origin.strip_prefix("http://"))
-        .or_else(|| origin.strip_prefix("wss://"))
-        .or_else(|| origin.strip_prefix("ws://"))
-    else {
+    let Some((scheme, rest)) = origin.split_once("://") else {
         return false;
     };
-    !rest.is_empty()
+    matches!(scheme, "https" | "http" | "wss" | "ws")
+        && !rest.is_empty()
         && !rest.bytes().any(|b| {
             b.is_ascii_whitespace()
                 || matches!(b, b'*' | b';' | b'\'' | b'"' | b'/' | b'?' | b'#' | b'\\')
@@ -276,24 +242,48 @@ fn document_csp(
     verified_template_modules: bool,
     owned_worker: bool,
 ) -> Result<String, CspError> {
-    if inline_sha256_b64.is_empty()
-        || !inline_sha256_b64
-            .iter()
-            .all(|digest| is_strict_sha256_base64(digest))
-    {
+    if inline_sha256_b64.is_empty() {
         return Err(CspError::InvalidDigest);
     }
-    let mut script_src = "script-src 'self'".to_owned();
-    for digest in inline_sha256_b64 {
-        script_src.push_str(&format!(" 'sha256-{digest}'"));
+    let policy = DocumentCspPolicy {
+        inline_script_digests: inline_sha256_b64,
+        allow_self_scripts: true,
+        caps,
+        ..Default::default()
+    };
+    let directives = policy.script_src(verified_template_modules)?;
+    Ok(finish_policy(directives, caps, owned_worker))
+}
+
+fn append_hashes(directives: &mut String, hashes: &[&str]) -> Result<(), CspError> {
+    use std::fmt::Write;
+    for digest in hashes {
+        if !is_strict_sha256_base64(digest) {
+            return Err(CspError::InvalidDigest);
+        }
+        write!(directives, " 'sha256-{digest}'").unwrap();
     }
-    if verified_template_modules {
-        script_src.push_str(" blob:");
+    Ok(())
+}
+
+impl DocumentCspPolicy<'_> {
+    fn script_src(&self, verified_template_modules: bool) -> Result<String, CspError> {
+        let mut src = String::from("script-src");
+        if self.allow_self_scripts {
+            src.push_str(" 'self'");
+        }
+        append_hashes(&mut src, self.inline_script_digests)?;
+        if verified_template_modules {
+            src.push_str(" blob:");
+        }
+        if self.caps.links_wasm {
+            src.push_str(" 'wasm-unsafe-eval'");
+        }
+        if src == "script-src" {
+            src.push_str(" 'none'");
+        }
+        Ok(src)
     }
-    if caps.links_wasm {
-        script_src.push_str(" 'wasm-unsafe-eval'");
-    }
-    Ok(finish_policy(script_src, caps, owned_worker))
 }
 
 fn finish_policy(mut directives: String, caps: ChunkCapabilities, owned_worker: bool) -> String {
@@ -312,71 +302,39 @@ fn is_strict_https_origin(origin: &str) -> bool {
     let Some(authority) = origin.strip_prefix("https://") else {
         return false;
     };
-    if authority.is_empty() || authority.len() > 255 {
+    if authority.len() > 255 {
         return false;
     }
-    let (host, port) = match authority.split_once(':') {
-        Some((h, p)) => (h, Some(p)),
-        None => (authority, None),
+    let host = if let Some((host, port)) = authority.split_once(':') {
+        if port.len() > 5
+            || !port.bytes().all(|b| b.is_ascii_digit())
+            || port.parse::<u16>().is_err()
+        {
+            return false;
+        }
+        host
+    } else {
+        authority
     };
-    if host.is_empty()
-        || host.starts_with('.')
-        || host.ends_with('.')
-        || host.contains("..")
-        || !host
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
-    {
-        return false;
-    }
-    if let Some(p) = port {
-        if p.is_empty() || p.len() > 5 || !p.bytes().all(|b| b.is_ascii_digit()) {
-            return false;
-        }
-        if p.parse::<u16>().is_err() {
-            return false;
-        }
-    }
-    true
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
 }
 
 /// Adds style hashes and approved child frame origins to the document policy (LLP 1210.000).
 pub fn build_document_csp_v2(policy: &DocumentCspPolicy<'_>) -> Result<String, CspError> {
-    if !policy
-        .inline_script_digests
-        .iter()
-        .chain(policy.inline_style_digests)
-        .all(|d| is_strict_sha256_base64(d))
-    {
-        return Err(CspError::InvalidDigest);
-    }
+    let mut directives = policy.script_src(false)?;
+    directives.push_str("; style-src 'self'");
+    append_hashes(&mut directives, policy.inline_style_digests)?;
     if !policy
         .frame_origins
         .iter()
         .all(|o| is_strict_https_origin(o))
     {
         return Err(CspError::InvalidFrameOrigin);
-    }
-    let mut directives = String::from("script-src");
-    if !policy.allow_self_scripts
-        && policy.inline_script_digests.is_empty()
-        && !policy.caps.links_wasm
-    {
-        directives.push_str(" 'none'");
-    } else {
-        if policy.allow_self_scripts {
-            directives.push_str(" 'self'");
-        }
-        for digest in policy.inline_script_digests {
-            directives.push_str(&format!(" 'sha256-{digest}'"));
-        }
-        if policy.caps.links_wasm {
-            directives.push_str(" 'wasm-unsafe-eval'");
-        }
-    }
-    directives.push_str("; style-src 'self'");
-    for digest in policy.inline_style_digests {
-        directives.push_str(&format!(" 'sha256-{digest}'"));
     }
     directives.push_str("; frame-src ");
     if policy.frame_origins.is_empty() {

@@ -9,6 +9,21 @@ pub use contract_types::url::{
     UrlSink, RASTER_DATA_IMAGE_PATTERN,
 };
 
+/// Find the end of an HTML or SVG tag, skipping quoted attribute values.
+pub(crate) fn tag_end(tag: &str) -> Option<usize> {
+    let mut bytes = tag.bytes().enumerate();
+    while let Some((index, b)) = bytes.next() {
+        match b {
+            b'>' => return Some(index),
+            b'"' | b'\'' => {
+                bytes.find(|&(_, c)| c == b)?;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Escapes inline `<script>` data safely against `</script>`, `<script`, `<!--`, `-->`,
 /// and JavaScript line terminators (`\u{2028}`, `\u{2029}`).
 pub fn escape_inline_script(raw: &str) -> String {
@@ -196,12 +211,8 @@ const MATHML_CORE_ATTRS: &[&str] = &[
 
 /// Admits a dynamic SVG element tag at `depth` (`0` = root `<svg>`).
 pub fn admit_dynamic_svg_tag(tag: &str, depth: usize) -> Result<(), DynamicSanitizeRefusal> {
-    if tag == "svg" {
-        return if depth == 0 {
-            Ok(())
-        } else {
-            Err(DynamicSanitizeRefusal::NestedSvg)
-        };
+    if tag == "svg" && depth != 0 {
+        return Err(DynamicSanitizeRefusal::NestedSvg);
     }
     if DYNAMIC_SVG_CORE_TAGS.contains(&tag) || DYNAMIC_SVG_LOCAL_DEFS_TAGS.contains(&tag) {
         Ok(())
@@ -237,6 +248,12 @@ pub fn svg_local_ref(sub_arena_id: u32, raw_id: &str) -> Result<String, DynamicS
     ))
 }
 
+fn compact_value(value: &str) -> String {
+    let mut compact = value.to_ascii_lowercase();
+    compact.retain(|c| !c.is_ascii_whitespace());
+    compact
+}
+
 /// Admits a dynamic SVG attribute name and value, blocking event handlers, `href`,
 /// `xlink:href`, `data-symbol`, `style`, `filter`, `mask`, and non-local `url(...)` refs.
 pub fn admit_dynamic_svg_attr(attr: &str, value: &str) -> Result<(), DynamicSanitizeRefusal> {
@@ -252,11 +269,7 @@ pub fn admit_dynamic_svg_attr(attr: &str, value: &str) -> Result<(), DynamicSani
     if value.chars().any(char::is_control) {
         return Err(DynamicSanitizeRefusal::UnsafeReference);
     }
-    let compact: String = value
-        .chars()
-        .filter(|c| !c.is_ascii_whitespace())
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
+    let compact = compact_value(value);
     if compact.contains('\\') || compact.contains("javascript:") || compact.contains("data:") {
         return Err(DynamicSanitizeRefusal::UnsafeReference);
     }
@@ -279,17 +292,10 @@ pub fn admit_dynamic_css_value(value: &str) -> Result<(), DynamicSanitizeRefusal
     if value.is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
         return Err(DynamicSanitizeRefusal::UnsafeCssValue);
     }
-    if value
-        .bytes()
-        .any(|b| matches!(b, b'\\' | b';' | b'{' | b'}' | b'<' | b'>'))
-    {
+    if value.contains(['\\', ';', '{', '}', '<', '>']) {
         return Err(DynamicSanitizeRefusal::UnsafeCssValue);
     }
-    let compact: String = value
-        .chars()
-        .filter(|c| !c.is_ascii_whitespace())
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
+    let compact = compact_value(value);
     for forbidden in [
         "url(",
         "image-set(",

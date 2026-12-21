@@ -14,8 +14,7 @@ function windowRevealFragment(hash,repeat=false){
     if(!state.node.isConnected||state.node.closest('[hidden],[inert]')||
       !state.node.getClientRects().length)continue;
     const index=state.next.findIndex(row=>{
-      /*control.fragment-read*/
-      return /*control.fragment-match*/;
+      /*control.fragment-match*/;
     });
     if(index<0)continue;
     windowBand(state.node,state,index);

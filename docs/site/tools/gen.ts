@@ -727,9 +727,10 @@ for (const built of builtVersions) {
       writeFileSync(join(TOOL_MARKDOWN, `${route}.json`), JSON.stringify(info));
     }
     const pageTab = built.tabs.find(t => t.routes.includes(page.route))?.id ?? 'home';
-    const bodiesDir = join(OUT, 'bodies');
-    mkdirSync(bodiesDir, { recursive: true });
-    writeFileSync(join(bodiesDir, `${page.route}.html`), renderBlocksHtml(blocks as Block[], page.path));
+    // The gallery has a document but no entry in the public page index.
+    const bodyFile = join(OUT, 'bodies', posix.resolve('/', page.path), 'index.html');
+    mkdirSync(dirname(bodyFile), { recursive: true });
+    writeFileSync(bodyFile, renderBlocksHtml(blocks as Block[], page.path));
     const data = {
       slug: page.route,
       version: page.version,

@@ -112,16 +112,6 @@ final class SessionView: NSView {
   var placedFull = false
   /// Answers and reports in the order the session received them.
   var wire: [String] = []
-  /// Publish a placement request for `node`, as core's scene table carries it. Without an
-  /// epoch it follows every gesture the host began.
-  func publish(_ node: UInt32, kind: UInt32, total: Double = 0, epoch: UInt32 = .max) {
-    guard let snapshot else { return }
-    sequence += 1
-    let row = ExactSceneScrollPlacement(
-      node: node, sequence: sequence, input_epoch: epoch, kind: kind, run: kind == 1 ? run : 0,
-      total: Float(total))
-    snapshot.placements[node] = (snapshot.generation, row)
-  }
   var editorIdle = AppEditorIdle()
   var rowRecycleAllowed = false
   var scrollReportsStorage: AnyObject?
@@ -141,7 +131,10 @@ final class SessionView: NSView {
   var changes: [Double] = []
   var lastStrip: (Double, Double)?
   static func sortMacSubviews(_ parent: NSView, _ desired: [NSView]) {}
-  func take() {}
+  var workerBusy = false
+  var settleChecks = 0
+  var onTake: (() -> Void)?
+  func take() { onTake?() }
   func refreshPointerTarget() {}
 }
 

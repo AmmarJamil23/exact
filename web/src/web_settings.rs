@@ -45,6 +45,7 @@ pub(crate) fn runtime(
     persisted: &[(usize, u32)],
     settings: Option<&Settings>,
 ) -> Result<String, String> {
+    let account = crate::admission::auth::declared(plan);
     let mut plain = 0;
     let mut windows = 0;
     let mut has_imports = false;
@@ -77,7 +78,9 @@ pub(crate) fn runtime(
     } else {
         String::new()
     };
-    let script = select_template(include_str!("web-settings.js"), "legacy", has_imports);
+    // A legacy value has no confirmed owner.
+    let script = select_template(include_str!("web-settings.js"), "account", account);
+    let script = select_template(&script, "legacy", has_imports && !account);
     let script = select_template(&script, "window", windows > 0);
     let script = select_template(&script, "origin", windows < rows.len());
     let script: String = select_template(&script, "settings", plain < rows.len())

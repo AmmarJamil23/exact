@@ -3,7 +3,7 @@ use exact_diag::{ids, Applicability, Fix};
 use exact_op::{Outcome, Request};
 use serde_json::{json, Value};
 
-use crate::parse::{nearest, refusal};
+use crate::parse::{nearest, refusal, suggest};
 
 fn files(files: &[FixtureFile]) -> Value {
     files
@@ -20,6 +20,23 @@ fn summary(entry: &Entry) -> Value {
         "severity": entry.id.severity,
         "title": entry.id.title,
     })
+}
+
+/// The reference for an id this table does not hold: a compiler id, which a
+/// check finding shows in brackets, or a static web build id.
+fn elsewhere(name: &str) -> Option<&'static str> {
+    if name.starts_with("web.") {
+        return Some("the static web build's `web.*` ids are in web/README.md#refusals");
+    }
+    let word = |w: &str| {
+        !w.is_empty()
+            && w.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    };
+    let compiler = name.contains('-') && name.split('-').all(word);
+    compiler.then_some(
+        "compiler ids, such as `[type-unknown-name]` in a check finding, are in contract/reference/DIAGNOSTICS.md",
+    )
 }
 
 pub fn run(request: &Request) -> Outcome {
@@ -40,21 +57,18 @@ pub fn run(request: &Request) -> Outcome {
     };
     let Some(entry) = exact_diag::catalog::find(name) else {
         let (line, at) = super::target_at(request);
-        let mut d = refusal(
+        let d = refusal(
             ids::EXPLAIN_UNKNOWN_ID,
             format!("no diagnostic has the id `{name}`"),
             line.token(at),
         )
-        .expected("an id from the diagnostic table")
+        .expected(match elsewhere(name) {
+            Some(reference) => format!("an id from the diagnostic table; {reference}"),
+            None => "an id from the diagnostic table".into(),
+        })
         .actual(format!("`{name}`"));
-        if let Some(guess) = nearest(name, ENTRIES.iter().map(|e| e.id.name)) {
-            let fix = Fix::command(
-                format!("Did you mean `{guess}`?"),
-                Applicability::PossiblyWrong,
-                line.with(at, guess),
-            );
-            d = d.fix(fix);
-        }
+        let guess = nearest(name, ENTRIES.iter().map(|e| e.id.name));
+        let d = suggest(d, &line, at, guess);
         let list = Fix::command(
             "List the ids",
             Applicability::MachineApplicable,

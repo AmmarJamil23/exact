@@ -56,34 +56,6 @@ internal inline fun computeUnderlayStackZ(
     @Suppress("UNUSED_PARAMETER") rootOverride: Int = 0,
 ): Map<Int, Float> = emptyMap()
 
-internal inline fun sceneOverflowClear(@Suppress("UNUSED_PARAMETER") scene: SceneState) {}
-
-internal inline fun sceneOverflowOnRemove(
-    @Suppress("UNUSED_PARAMETER") scene: SceneState,
-    @Suppress("UNUSED_PARAMETER") id: Int,
-) {}
-
-internal inline fun sceneOverflowMarkDirtyOnTopology(
-    @Suppress("UNUSED_PARAMETER") scene: SceneState,
-    @Suppress("UNUSED_PARAMETER") id: Int,
-    @Suppress("UNUSED_PARAMETER") parentChanged: Boolean,
-    @Suppress("UNUSED_PARAMETER") clipOrScrollChanged: Boolean,
-) {}
-
-internal inline fun sceneOverflowBeginDelta(@Suppress("UNUSED_PARAMETER") scene: SceneState) {}
-
-internal inline fun sceneOverflowFinishDelta(
-    @Suppress("UNUSED_PARAMETER") scene: SceneState,
-    @Suppress("UNUSED_PARAMETER") childTouched: ArrayList<Int>?,
-    @Suppress("UNUSED_PARAMETER") parentTouched: ArrayList<Int>?,
-    @Suppress("UNUSED_PARAMETER") oldEntries: ArrayList<SceneEntry>?,
-) {}
-
-internal inline fun sceneOverflowIsAncestor(
-    @Suppress("UNUSED_PARAMETER") scene: SceneState,
-    @Suppress("UNUSED_PARAMETER") id: Int,
-): Boolean = false
-
 internal inline fun hitVirtualAtNativeViews(
     @Suppress("UNUSED_PARAMETER") scene: SceneState,
     @Suppress("UNUSED_PARAMETER") xDp: Float,

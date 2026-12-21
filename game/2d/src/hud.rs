@@ -110,6 +110,8 @@ setters!(HudRect, position: Vec2, size: Vec2, color: [u8; 4], layer: i16, order:
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct HudSprite {
+    /// A [`Region::Cell`] or [`Region::Rect`] of the atlas given to
+    /// [`ScreenHud::atlas`]. A [`Region::Layer`] or [`Region::Picture`] is refused.
     pub region: Region,
     pub position: Vec2,
     pub size: Vec2,

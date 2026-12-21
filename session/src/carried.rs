@@ -72,15 +72,14 @@ impl AppCarriers {
         F: FnOnce(&Path, Vec<u8>, ModuleNotice) -> Result<M, String> + Send + 'static,
         M: FnMut(Asked) + Send + 'static,
     {
-        let module = Box::new(move |app: &Path, plan, hear| {
-            module(app, plan, hear).map(|ask| Box::new(ask) as ModuleAsk)
-        });
         Self {
             process,
             build: None,
             origin: None,
             prepare_collection: None,
-            module: Some(module),
+            module: Some(Box::new(move |app, plan| {
+                module_carrier(|hear| module(app, plan.encode(), hear))
+            })),
         }
     }
 
@@ -92,8 +91,7 @@ impl AppCarriers {
     }
 }
 
-pub(crate) type ModuleFactory =
-    Box<dyn FnOnce(&Path, Vec<u8>, ModuleNotice) -> Result<ModuleAsk, String> + Send>;
+type ModuleFactory = Box<dyn FnOnce(&Path, &exact_plan::Plan) -> Result<Hostless, String> + Send>;
 type ModuleAsk = Box<dyn FnMut(Asked) + Send>;
 
 /// Development observation of successful starts by a session's carrier launcher.
@@ -539,13 +537,11 @@ impl AppCarriers {
     }
 }
 
-pub(crate) fn module_carrier(
-    app: &Path,
-    plan: Vec<u8>,
-    module: ModuleFactory,
+fn module_carrier<M: FnMut(Asked) + Send + 'static>(
+    start: impl FnOnce(ModuleNotice) -> Result<M, String>,
 ) -> Result<Hostless, String> {
     let (mut carried, hear) = module_inbox();
-    carried.running = Some(Running::Module(module(app, plan, hear)?));
+    carried.running = Some(Running::Module(Box::new(start(hear)?)));
     Ok(carried)
 }
 

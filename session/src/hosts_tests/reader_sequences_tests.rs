@@ -119,7 +119,10 @@ source submit(value: string) -> Reply:
 
 #[test]
 fn reader_b4_a_publication_reset_starts_a_reopenable_history() {
-    let source = PASSWORD.replace("  view", "  state selected = true\n  view")
+    let source = PASSWORD.replace(
+        "  view",
+        "  state selected = true\n  action toggle\n    selected = !selected\n  view",
+    ) + "      button \"Toggle\" press=toggle\n"
         + "      text \"Title\" color=(selected ? \"note.ink\" : \"black\") testId=\"title\"\n"
         + "      text (value == \"\" ? \"Fresh\" : \"Typed\") testId=\"status\"\n";
     with_web("reset", &source, |running, _| {

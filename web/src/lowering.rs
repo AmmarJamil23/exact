@@ -356,7 +356,10 @@ fn callable(f: Stdlib) -> bool {
     use Stdlib::*;
     let scalar = matches!(
         f,
+        IsEmpty | StartsWith | EndsWith |
         ToString | Trim | EscapeHtml | Length | IndexOf | Slice | Includes
+        // The runner rounds and compares as JavaScript's Math does.
+        | Floor | Ceil | Round | Max | Min
     );
     (scalar || f.localized()) && matches!(expr::function(f), Disposition::Lowered(_))
 }
@@ -541,9 +544,7 @@ fn lower_at(
     let mut choices = Vec::<Choice>::new();
     let mut joins = Vec::<(usize, Rc<Expr>, Frame, (usize, usize))>::new();
     let mut writes = Vec::new();
-    let ops = exact_plan::bytecode::instructions(plan.code(code))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("{e:?}"))?;
+    let ops = crate::plan::decode(plan, code).map_err(|e| format!("{e:?}"))?;
     let routed = plan.router.is_some();
     let checked = args.is_some() && !routed;
     for (index, i) in ops.iter().enumerate() {
@@ -705,3 +706,7 @@ fn lower_at(
         temporaries: !ctx.used.is_empty(),
     })
 }
+
+#[cfg(test)]
+#[path = "lowering_tests.rs"]
+pub(crate) mod tests;

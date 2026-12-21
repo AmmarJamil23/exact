@@ -35,6 +35,7 @@ const val FLAG_FIELD_FOCUS = 1 shl 12
 const val FLAG_FIELD_BLUR = 1 shl 13
 const val FLAG_FIELD_SUBMIT = 1 shl 16
 const val FLAG_FIELD_BARE = 1 shl 17
+const val FLAG_LAYOUT_RTL = 1 shl 18
 const val FLAG_FIELD_MULTILINE = 1 shl 19
 const val FLAG_AX_SELECTED = 1 shl 20
 const val FLAG_AX_CHECKED = 1 shl 21
@@ -56,8 +57,7 @@ const val AX_VALUE_MAX = 1_000_000
 const val PRESENTATION_SHEET = 1
 
 // Flags that affect HWUI canvas drawing so pure ARIA state flips do not dirty RenderNodes (P1).
-private const val VISUAL_FLAGS_MASK = FLAG_SCROLLS or FLAG_COVERED or FLAG_DIALOG_ROOT
-
+private const val VISUAL_FLAGS_MASK = FLAG_SCROLLS or FLAG_COVERED or FLAG_DIALOG_ROOT or FLAG_LAYOUT_RTL
 // Bitmask flags recorded in `SceneState.axStateChanged` for targeted virtual accessibility
 // state-change events when accessibility services are active.
 const val AX_CHANGE_EXPANDED = 1 shl 0
@@ -176,7 +176,8 @@ class SceneNode(var id: Int) {
 
     var contentWidth: Float = 0f
     var contentHeight: Float = 0f
-    var reportsScrollX: Boolean = false
+    @JvmField internal var scrollFlags: Byte = 0
+    val reportsScrollX: Boolean get() = scrollFlags.toInt() and 2 != 0
     val reportOffset: Float get() = if (reportsScrollX) scrollX else scrollY
     var quietLo: Float = Float.POSITIVE_INFINITY
     var quietHi: Float = Float.NEGATIVE_INFINITY
@@ -271,7 +272,7 @@ class SceneNode(var id: Int) {
         textAlign = 0; opacity = 1f; objectFit = FIT_FILL
         clipEnabled = false; clipX = 0f; clipY = 0f; clipW = 0f; clipH = 0f
         contentWidth = 0f; contentHeight = 0f
-        reportsScrollX = false
+        scrollFlags = 0
         quietLo = Float.POSITIVE_INFINITY; quietHi = Float.NEGATIVE_INFINITY
         inert = false; axValue = 0; lastApplyStamp = 0; children = EMPTY_INTS
         text = ""; label = ""; testId = ""; imageUrl = ""; placeholder = ""
@@ -428,7 +429,7 @@ class SceneState : PlacementOwner() {
         motionIds.clear()
         gestureNodeIds.clear()
         gestureAncestors.clear()
-        if (EXACT_NATIVE_VIEWS_ENABLED) sceneOverflowClear(this)
+        if (TRACK_OVERFLOW) sceneOverflowClear(this)
         reorderLists.clear()
         reorderHandles.clear()
         tier2.clear()
@@ -519,10 +520,8 @@ class SceneState : PlacementOwner() {
                 tier2.removeNode(id)
                 if (editableIds.remove(id)) editableChanged = true
                 if (trackAx) _liveRegionIds?.remove(id)
-                if (EXACT_NATIVE_VIEWS_ENABLED) {
-                    if (trackNativeViews) nativeViewIds?.remove(id)
-                    sceneOverflowOnRemove(this, id)
-                }
+                if (EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews) nativeViewIds?.remove(id)
+                if (TRACK_OVERFLOW) sceneOverflowOnRemove(this, id)
                 if (scrollableIds.remove(id)) scrollableTopologyChanged = true
                 if (motionIds.remove(id)) gesturesChanged = true
                 if (gestureNodeIds.remove(id)) gesturesChanged = true
@@ -568,7 +567,7 @@ class SceneState : PlacementOwner() {
         var valuedPrev: HashMap<Int, Int>? = null
         var ovChildTouched: ArrayList<Int>? = null
         var ovParentTouched: ArrayList<Int>? = null
-        if (EXACT_NATIVE_VIEWS_ENABLED) sceneOverflowBeginDelta(this)
+        if (TRACK_OVERFLOW) sceneOverflowBeginDelta(this)
         val stamp = Math.incrementExact(applyStamp)
         applyStamp = stamp
         for (i in 0 until nodeCount) {
@@ -648,9 +647,9 @@ class SceneState : PlacementOwner() {
                 node.y = buf.float
                 node.width = buf.float
                 node.height = buf.float
-                val geometry = buf.get().toInt()
+                node.scrollFlags = buf.get()
+                val geometry = node.scrollFlags.toInt()
                 node.inert = geometry and 1 != 0
-                node.reportsScrollX = geometry and 2 != 0
                 if (geometry and 16 != 0 && node.kind == KIND_FIELD) {
                     val previous = if (isNew) priorFields?.get(id) else oldGen.takeIf { oldKind == KIND_FIELD }
                     if (previous != nextGeneration) {
@@ -767,7 +766,7 @@ class SceneState : PlacementOwner() {
                 if (DATE_PICKERS) removePicker(id)
                 node.fieldHints = when (val tag = buf.get().toInt() and 0xFF) {
                     0 -> null
-                    1, 3, 5, 6 -> buf.readFieldHints(tag)
+                    1, 3, 5, 6, 7 -> buf.readFieldHints(tag)
                     2 -> {
                         check(DATE_PICKERS && mask and MASK_TEXT_STR != 0)
                         readPicker(node, buf)
@@ -816,7 +815,7 @@ class SceneState : PlacementOwner() {
                     axTopologyChanged = true
                 }
             }
-            if (EXACT_NATIVE_VIEWS_ENABLED) {
+            if (TRACK_OVERFLOW) {
                 val ovChildChanged = isNew || oldParent != node.parentId ||
                     oldX != node.x || oldY != node.y || oldW != node.width || oldH != node.height
                 val scrollOrClipChanged = oldClipEnabled != node.clipEnabled ||
@@ -891,7 +890,7 @@ class SceneState : PlacementOwner() {
 
             val textChanged =
                 oldText != node.text ||
-                (node.kind == KIND_TEXT && oldHints != node.fieldHints) ||
+                ((node.kind == KIND_TEXT || node.kind == KIND_BUTTON) && oldHints != node.fieldHints) ||
                 oldTextColor != node.textColor ||
                 oldFontSize != node.fontSize ||
                 oldFontWeight != node.fontWeight ||
@@ -1108,7 +1107,8 @@ class SceneState : PlacementOwner() {
         }
         if (gesturesChanged) gesturesVersion++
         if (gesturesChanged || parentsChanged) rebuildGestureAncestors()
-        val needEntryDiff = (trackAx && !axTopologyChanged) || (EXACT_NATIVE_VIEWS_ENABLED && (trackNativeViews || entries.isNotEmpty()))
+        val needEntryDiff = (trackAx && !axTopologyChanged) || (EXACT_NATIVE_VIEWS_ENABLED && trackNativeViews) ||
+            (TRACK_OVERFLOW && entries.isNotEmpty())
         val oldEntries: ArrayList<SceneEntry>? = if (needEntryDiff && entries.isNotEmpty()) {
             ArrayList(entries)
         } else {
@@ -1235,7 +1235,7 @@ class SceneState : PlacementOwner() {
                 }
             }
         }
-        if (EXACT_NATIVE_VIEWS_ENABLED) {
+        if (TRACK_OVERFLOW) {
             sceneOverflowFinishDelta(this, ovChildTouched, ovParentTouched, oldEntries)
         }
         if (layoutMotion.commit(whole)) rebuildGestureAncestors()
@@ -1245,7 +1245,7 @@ class SceneState : PlacementOwner() {
     }
 
     internal fun isOverflowAncestor(id: Int): Boolean =
-        if (EXACT_NATIVE_VIEWS_ENABLED) sceneOverflowIsAncestor(this, id) else false
+        if (TRACK_OVERFLOW) sceneOverflowIsAncestor(this, id) else false
 
     private fun markAncestors(id: Int, into: MutableSet<Int> = gestureAncestors) {
         var parent = nodes[id]?.parentId ?: 0

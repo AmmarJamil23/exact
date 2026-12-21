@@ -4,7 +4,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {publication} from '../routes-publication.mjs';
 import {siteFor} from '../routes-browser.mjs';
-const settle=p=>p.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
+async function settle(p) {
+  // A new tab can hide this one and suspend its animation frames.
+  if (await p.evaluate('document.hidden')) await p.call('Page.bringToFront');
+  await p.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
+}
 const read=p=>p.evaluate(`({url:location.pathname+location.search,heading:document.querySelector('[data-testid=heading]')?.textContent,focus:document.activeElement.tagName,scroll:scrollY,loads:performance.getEntriesByType('navigation').length})`);
 async function click(p,id,button='left',modifiers=0){
   const point=await p.evaluate(`(()=>{const n=document.querySelector('[data-testid=${id}]');n.scrollIntoView({block:'center'});const b=n.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()`);

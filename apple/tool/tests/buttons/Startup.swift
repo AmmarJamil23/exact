@@ -30,7 +30,7 @@ func checkButtonStartup() {
 final class SessionView: UIView {
   let session: UnsafeMutableRawPointer? = nil
   func symbolImage(_ key: String) -> UIImage? { nil }
-  func refreshMaterialAppearance() {}
+  func refreshButtonAppearance() {}
   func take() {}
   func refuse(_ message: String) { fatalError(message) }
 }

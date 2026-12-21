@@ -2,7 +2,7 @@
 //! for direct SVG string-prop tint retention, selective nested-parent fallback, and opt-in
 //! framing census (`LLP 1191` S4a, `LLP 1243.002` D4).
 
-use crate::{boot, compare, find_by_test_id, snap_tree, Event, Outcome, Runner, StubData};
+use super::{boot, compare, find_by_test_id, snap_tree, Event, Outcome, Runner, StubData};
 use exact_plan::{Plan, Value};
 
 fn parse_with_design(src: &str, design: Option<&str>) -> contract_syntax::File {

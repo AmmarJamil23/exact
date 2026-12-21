@@ -7,7 +7,7 @@
 //! slots, and dispatches wakes into the declared bundled JS handler. Plain apps emit
 //! nothing and retain zero `BackgroundTasks` or `ExactBackgroundAdapter` symbols (`P9`).
 
-use super::super::{clipboard, root, Result};
+use super::super::Result;
 use super::{DeliveryHooks, SwiftHooks};
 use exact_apple_stamp::plist::{
     background_tasks_from_manifest, physical_slot_suffix, BackgroundTaskSpec,
@@ -15,8 +15,6 @@ use exact_apple_stamp::plist::{
 use exact_plan::TypeKind;
 use std::collections::BTreeSet;
 use std::fmt::Write;
-use std::fs;
-use std::path::Path;
 
 impl SwiftHooks {
     pub(in crate::build) fn prepare_background(
@@ -100,43 +98,6 @@ pub(in crate::build) fn prepare(
         format!("background_tasks bundled `app.ibc` failed export verification: {e}")
     })?;
     Ok(tasks)
-}
-
-/// Compile and link `ExactBackgroundAdapter` (plus `ExactModules` when not already built by
-/// clipboard) into `out` for an app declaring `background_tasks` (`LLP 1266.003`).
-pub(in crate::build) fn attach(
-    out: &Path,
-    sdk: &str,
-    triple: &str,
-    swift_cache_root: &Path,
-    has_exact_modules: bool,
-    args: &mut Vec<String>,
-    link: Option<&mut Vec<String>>,
-) -> Result<()> {
-    let generated = out.join("ExactBackgroundSync.swift");
-    let schema = exact_module_schema::codegen::generate_swift6(
-        &exact_pkg_background::schema(),
-        "sync",
-        "ExactModules",
-    )
-    .map_err(|e| e.to_string())?;
-    fs::write(&generated, schema.content).map_err(|e| format!("{}: {e}", generated.display()))?;
-    clipboard::attach_swift_adapter(
-        out,
-        sdk,
-        triple,
-        swift_cache_root,
-        has_exact_modules,
-        "ExactBackgroundAdapter",
-        None,
-        vec![
-            generated,
-            root().join("modules/packages/background/swift/ExactBackgroundStore.swift"),
-            root().join("modules/packages/background/swift/ExactBackground.swift"),
-        ],
-        args,
-        link,
-    )
 }
 
 /// Format the Swift tuple entries for `exactDeclaredBackgroundTasks`.

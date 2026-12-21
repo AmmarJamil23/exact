@@ -66,6 +66,7 @@ key a sentence in `apple.permissions` explaining how the app uses the data.
 | `camera` | iOS, macOS, web | `media.camera` | `NSCameraUsageDescription` |
 | `contacts` | iOS, macOS | `contacts.read` | `NSContactsUsageDescription` |
 | `reminders` | iOS 17+, macOS 14+ | `reminders.write` | `NSRemindersFullAccessUsageDescription` |
+| `scanner` | iOS, macOS | None for image bytes | None |
 | `speech` | iOS, macOS | `speech.recognize`, `media.microphone` | `NSSpeechRecognitionUsageDescription`, `NSMicrophoneUsageDescription` |
 
 Import the members you use, for example
@@ -89,6 +90,31 @@ call fails or the user declines.
 Run `exact check ios` or the corresponding host check, then rebuild the
 app. Exercise the prompt and denial paths on a device with the hardware
 you plan to use.
+
+## Port a label scanner
+
+Run `exact module install scanner`. If your old app passed a label photo
+to a server, keep the existing image picker and pass its encoded JPEG
+or PNG bytes to the new source instead. The scanner uses Apple Vision
+on the device. It never asks for camera access. Capture needs its own
+permission.
+
+```ts
+import { readBarcodes, recognizeText } from "local/scanner";
+
+export async function label(image: Uint8Array): Promise<string> {
+  const values = await readBarcodes({ image });
+  if (values.length > 0) return values[0];
+  return (await recognizeText({ image })).join(" ");
+}
+```
+
+Each call processes the first image with its orientation applied and
+limits the longer side to 4,096 pixels. No matches produce an empty
+array. An unreadable image fails the call. Display the result for review
+before saving it. To customize recognition, edit
+`modules/scanner/apple/Provider.swift` and rebuild the app. For example,
+turn on `usesLanguageCorrection` for prose. Keep it off for serial numbers.
 
 ## Keep files between launches
 
@@ -116,8 +142,55 @@ write each item under a unique name and list them with
 when the file was already absent.
 
 A name has 1 to 191 ASCII letters, digits, hyphens, underscores or dots.
-Start with a character other than a dot. Each directory belongs to
-one app. Store credentials with the account host.
+Start with a character other than a dot. Ordinary apps share one directory
+across logins. Keep credentials in the account host.
+
+### Files for a signed-in account on iOS
+
+In a standalone app with `partition account keep-sealed`, install storage
+and declare the same grant. Call the functions above from `app.ts` after
+sign-in. The host selects a directory for the current account. Signing out
+closes it and rejects pending operations from that login. Files stay on
+the device and reopen when the same account signs in again. A signed-out
+operation fails. Remove files before sign-out if the app must delete them.
+
+The account worker implements the standard `local/storage` interface.
+It uses separate `Files` and `FileCache` directories inside the partition.
+It does not run changes to the installed Swift provider or import files
+from the app-wide directory. Keep other local modules out of this product.
+
+### Import Exact 2 files on Apple platforms
+
+This example migrates two required files on an in-place upgrade with
+the same bundle ID and container. Quit other writers, including
+extensions. In the installed `modules/storage/apple/Provider.swift`,
+insert the following just before `return try files.locked(use)`.
+Set the list to your app's durable keys. Check the old app's configured
+data directory if it used a shared app group or a custom root.
+
+```swift
+if !cache {
+  let previous = base.appendingPathComponent("exact")
+    .appendingPathComponent(id).appendingPathComponent("data")
+  if FileManager.default.fileExists(atPath: previous.path) {
+    _ = try files.importIfAbsent(from: previous, keys: ["queue", "photo.jpg"])
+  }
+}
+```
+
+The example reads the default Exact 2 `storage.fs.directories.data`
+under Application Support. It copies flat files into a sibling staging
+directory and compares each copy byte for byte. An exclusive rename
+makes the whole set visible at once. If any required key is missing,
+unreadable or a symbolic link, the operation fails before activation.
+Surface that error and retry after repair. Creating the destination
+first, even by listing files, would skip the migration.
+
+The helper leaves the original directory intact. Once the new store
+exists it never overwrites it. Test upgrading a copy, writing another
+queue item and reopening the app. Verify that both items and the saved
+photo survive before retiring the old files. A reinstall that removes
+the old sandbox needs an export or backup.
 
 ## Tell a refresh from a relaunch
 
@@ -522,6 +595,19 @@ Authorize the same capability in the app's `grants`. A declaration and a
 platform prompt serve different purposes. The person using the device
 can still deny access.
 
+On iOS, macOS and Android, check, module inspection and build preflight
+refuse `requires notifications.push` in a selected app-owned module.
+Registration events for these modules are deferred to 1.0. For one iOS
+registration result, remove the requirement, keep the app grant and call
+`subscribePush()` from [`@exact/notifications`](PACKAGES.md#exactnotifications).
+
+Local reminders need no push grant. On iOS and macOS, use `scheduleLocal`
+with `notifications.deliver` or request authorization directly from
+`UNUserNotificationCenter` in your provider. On Android, declare
+`android.permission.POST_NOTIFICATIONS` in the module's
+`android/AndroidManifest.xml`, approve it in the app's `android.permissions`
+and request it from a foreground `present` operation.
+
 For camera capture, supply a localized, nonblank purpose in
 `apple.permissions.NSCameraUsageDescription`. On Android, declare
 `android.permission.CAMERA` as a literal `uses-permission` in the package's
@@ -533,6 +619,21 @@ Ask for access from the foreground request. For example, call
 On Apple, `media.microphone` needs a nonblank purpose in
 `apple.permissions.NSMicrophoneUsageDescription`, and `photos.library`
 needs one in `apple.permissions.NSPhotoLibraryUsageDescription`.
+
+For these local iOS providers, use the bare grant in both `module.contract`
+and `app.json`. Put the purpose text in `apple.permissions`.
+
+| Grant | Purpose key |
+|---|---|
+| `device.photos-add` | `NSPhotoLibraryAddUsageDescription` |
+| `device.health-read` | `NSHealthShareUsageDescription` |
+| `device.health-write` | `NSHealthUpdateUsageDescription` |
+
+Use `device.photos-add` alone to save photos without requesting library
+read access. For HealthKit, the builder writes the selected descriptions
+to `Info.plist`. The app also needs the
+[HealthKit entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.healthkit),
+which the builder does not generate.
 
 Changing a selected purpose requires a new native release.
 

@@ -1267,3 +1267,30 @@ fn loaded_insets_follow_style_bindings_without_a_native_chain() {
     let readers = exact_apple_session::inset_readers::inset_readers(&plan);
     assert!(readers.controller && readers.dynamic_padding && !readers.routed);
 }
+
+#[test]
+fn a_routed_account_does_not_export_navigation_or_read_an_ordinary_session() {
+    use super::super::SwiftHooks;
+
+    for account_view in [true, false] {
+        let hooks = SwiftHooks {
+            window_host: true,
+            account_view,
+            ..Default::default()
+        };
+        let mut sources = Vec::new();
+        hooks.attach_window_sources(&mut sources);
+        let mut code = String::new();
+        emit_session_hooks(&mut code, &hooks);
+        assert!(sources
+            .iter()
+            .any(|file| file.ends_with("Navigation.swift")));
+        assert_eq!(
+            sources
+                .iter()
+                .any(|file| file.ends_with("WindowHost.swift")),
+            !account_view
+        );
+        assert_eq!(code.contains("ensureWindowHost()"), !account_view);
+    }
+}

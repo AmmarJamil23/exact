@@ -10,7 +10,7 @@ pub(crate) use crate::census_tests::RouterWork;
 #[cfg(test)]
 pub(crate) use crate::census_tests::{record_visit, PublicationWork};
 
-type CommandSite = (exact_plan::ActionsId, usize);
+type ActionSite = (exact_plan::ActionsId, Option<usize>);
 
 #[derive(Default)]
 pub(crate) struct Census {
@@ -18,6 +18,7 @@ pub(crate) struct Census {
     pub(crate) compile_session: Option<contract::CompileSession>,
     pub(crate) additional_refusals: Vec<exact_diag::Diagnostic>,
     pub(crate) agent_manifest: bool,
+    pub(crate) test_hooks: bool,
     pub(crate) drawings: crate::drawing::Drawings,
     pub(crate) worlds: crate::world::Worlds,
     pub(crate) tooltips: crate::tooltip::Policy,
@@ -72,7 +73,7 @@ pub(crate) struct Census {
     pub(crate) session_selection: bool,
     pub emitted_live: bool,
     pub live_style: bool,
-    pub refusals: BTreeMap<(String, String, Option<CommandSite>), exact_diag::Diagnostic>,
+    pub refusals: BTreeMap<(String, String, Option<ActionSite>), exact_diag::Diagnostic>,
     pub native: bool,
     pub fragment_mode: Option<String>,
     pub title: String,
@@ -148,7 +149,7 @@ pub(crate) struct WorkerCensusDelta {
     editable_button_layout: bool,
     emitted_handlers: usize,
     route_selectors: BTreeMap<(String, String), usize>,
-    refusals: BTreeMap<(String, String, Option<CommandSite>), exact_diag::Diagnostic>,
+    refusals: BTreeMap<(String, String, Option<ActionSite>), exact_diag::Diagnostic>,
     emitted: BTreeMap<String, BTreeSet<&'static str>>,
     row_tables: BTreeSet<u32>,
     #[cfg(test)]
@@ -170,28 +171,24 @@ pub(crate) struct ShadowEdit {
 }
 
 impl Census {
+    pub(crate) fn defer_activation(&self) -> bool {
+        self.inspector_documents > 1 && self.inspector.is_some()
+    }
+
     pub(crate) fn read_settings(
         &mut self,
         manifest: &serde_json::Value,
         plan: &Plan,
     ) -> Result<(), Box<exact_diag::Diagnostic>> {
-        use crate::{diagnostic::INPUT, shortcuts, tooltip, web_persist};
+        use crate::{diagnostic::input_error, shortcuts, tooltip, web_persist};
         self.mounted_refs = manifest["web_mounted_references"] == true;
-        self.settings = web_persist::Settings::read(manifest, plan).map_err(|why| {
-            refusal(
-                INPUT,
-                why,
-                "Declare root persisted states in web_settings.slots in app.json",
-            )
-        })?;
+        self.settings = web_persist::Settings::read(manifest, plan).map_err(input_error(
+            "Declare root persisted states in web_settings.slots in app.json",
+        ))?;
         self.tooltips = tooltip::Policy::from_manifest(manifest)?;
-        self.shortcuts = shortcuts::read(manifest, plan).map_err(|why| {
-            refusal(
-                INPUT,
-                why,
-                "Declare web_shortcuts with optional in_editors and repeat chord lists",
-            )
-        })?;
+        self.shortcuts = shortcuts::read(manifest, plan).map_err(input_error(
+            "Declare web_shortcuts with optional in_editors and repeat chord lists",
+        ))?;
         Ok(())
     }
 
@@ -209,6 +206,7 @@ impl Census {
         let inputs = crate::route_documents::worker_inputs!(
             self,
             agent_manifest,
+            test_hooks,
             worlds,
             tooltips,
             shortcuts,
@@ -327,12 +325,16 @@ impl Census {
             ..Self::default()
         }
     }
+    pub fn record_refusal(&mut self, site: impl Into<String>, diagnostic: exact_diag::Diagnostic) {
+        self.refusals
+            .insert((site.into(), diagnostic.message.clone(), None), diagnostic);
+    }
     pub fn refuse(&mut self, site: impl Into<String>, message: impl Into<String>) {
         self.refuse_at(site.into(), message.into(), None);
     }
-    fn refuse_at(&mut self, site: String, message: String, command: Option<CommandSite>) {
+    fn refuse_at(&mut self, site: String, message: String, action: Option<ActionSite>) {
         self.refusals
-            .entry((site.clone(), message.clone(), command))
+            .entry((site.clone(), message.clone(), action))
             .or_insert_with(|| {
                 refusal(
                     STATIC,
@@ -409,7 +411,8 @@ impl Census {
             errors
         };
         for error in errors {
-            self.refuse_at(site.into(), error.message, action.zip(error.command_pc));
+            let source = action.map(|id| (id, error.command_pc));
+            self.refuse_at(site.into(), error.message, source);
         }
         value
     }
@@ -423,7 +426,7 @@ impl Census {
         let mut binding_nodes = None;
         self.refusals
             .iter()
-            .map(|((site, _, command), d)| {
+            .map(|((site, _, action), d)| {
                 let mut d = d.clone();
                 let (kind, id) = site.split_once(':').unwrap_or((site, ""));
                 let id = id.split(':').next().and_then(|id| id.parse::<usize>().ok());
@@ -447,9 +450,9 @@ impl Census {
                         .position(|n| n.handlers.iter().any(|h| h.0 as usize == id)),
                     _ => None,
                 });
-                d.range = d.range.or_else(|| {
-                    command.and_then(|(action, pc)| crate::provenance::command(map, action, pc, app))
-                });
+                if let Some((id, Some(pc))) = *action {
+                    d.range = d.range.or_else(|| crate::provenance::command(map, id, pc, app));
+                }
                 if kind == "binding" {
                     if let Some(bid) = id.filter(|&i| i < plan.bindings.len()) {
                         let b = plan.binding(exact_plan::BindingsId(bid as u32));
@@ -491,23 +494,24 @@ impl Census {
                     .range
                     .or_else(|| node.and_then(|n| crate::provenance::range(map, n, app).ok()))
                     .or_else(|| {
-                        id.and_then(|i| match kind {
-                            "mutation" => plan.mutations[i].then.and_then(|id| {
-                                crate::provenance::declared(
+                        let name = match (kind, *action) {
+                            ("mutation" | "use_action", Some((id, _))) => plan.action(id).name,
+                            ("slot", _) => plan.slots[id?].name,
+                            // A curried argument is written at the component call.
+                            ("use_action", None) => {
+                                let call = exact_plan::ComponentUsesId(id? as u32);
+                                let (file, (first, last)) = map.component_use(call)?;
+                                return crate::provenance::location(
                                     map,
-                                    plan.str(plan.action(id).name),
+                                    file,
+                                    [first.line, first.col, last.line, last.end_col],
                                     app,
                                 )
-                                .ok()
-                                .flatten()
-                            }),
-                            "slot" => {
-                                crate::provenance::declared(map, plan.str(plan.slots[i].name), app)
-                                    .ok()
-                                    .flatten()
+                                .ok();
                             }
-                            _ => None,
-                        })
+                            _ => return None,
+                        };
+                        crate::provenance::declared(map, plan.str(name), app).ok().flatten()
                     });
                 d
             })

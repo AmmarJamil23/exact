@@ -2,7 +2,7 @@
 # until the next `---` line. The test asserts the compiler rejects each with
 # exactly that id (LLP 1004 D6: a reject fixture per rule).
 # contract/reference/DIAGNOSTICS.md shows the first fixture of each id; refresh
-# it with `EXACT_BLESS=1 cargo test -p contract --test behavior rejects::`.
+# it with `EXACT_BLESS=1 cargo test -p contract --test all behavior::rejects::`.
 == contract-no-imports
 use theme from "./theme.ts"
 component A:
@@ -258,6 +258,14 @@ component A
   derive d = x persist
   view
     text "a"
+---
+== type-initializer-scope
+component App:
+  state total = price + tax
+  state tax = total * 0.1
+  state price = 10
+  view:
+    text total.toString()
 ---
 == type-derive-cycle
 component A:

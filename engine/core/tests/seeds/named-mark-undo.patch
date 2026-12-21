@@ -1,4 +1,4 @@
-# test: exact-core layout_seam a_body_change_visits_the_roots_and_the_named_boxes_alone
+# test: exact-core all layout_seam::a_body_change_visits_the_roots_and_the_named_boxes_alone
 # expect: 10 boxes, a body after a refused unmount: 1 restyle visits
 --- a/engine/core/src/style_ir/named.rs
 +++ b/engine/core/src/style_ir/named.rs

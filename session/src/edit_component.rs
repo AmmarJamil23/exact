@@ -122,14 +122,7 @@ impl Compiled<'_> {
         let rows = if property == "testId" {
             &[][..]
         } else {
-            let Some(contract_lower::tags::AttrTarget::Styles(rows)) =
-                contract_lower::style_names::lookup(property)
-            else {
-                return Err(Refusal::Type(format!(
-                    "`{property}` is no style property an element authors; set one such as `gap`"
-                )));
-            };
-            rows
+            style_rows(property)?
         };
         // A removal is refused for why the binding is not an argument's before it is refused
         // for being one.

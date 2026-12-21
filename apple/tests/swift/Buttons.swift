@@ -16,13 +16,22 @@ func buttonChecks(_ host: SessionView, _ expected: Snapshot, _ id: UInt32) -> [S
     return (id, String(scalars[start...end]))
   }
   let title = captions.first?.0
-  let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: host.traitCollection)
-  reference.setTitle(captions.map { $0.1 }.joined(separator: " "), for: .normal)
-  reference.titleLabel?.font = expected.font(title ?? id).map { body.withSize(CGFloat($0)) } ?? body
-  reference.titleLabel?.adjustsFontForContentSizeCategory = true
+  var config = UIButton.Configuration.plain()
+  let joined = captions.map { $0.1 }.joined(separator: " ")
+  if !joined.isEmpty { config.title = joined }
+  if let size = expected.font(title ?? id) {
+    let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: host.traitCollection)
+      .withSize(CGFloat(size))
+    config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+      var out = incoming
+      out.font = font
+      return out
+    }
+  }
   let ink: ExactSceneTextColour? =
     title.flatMap { expected.row($0, .textcolour) } ?? expected.row(id, .textcolour)
-  if let ink = ink { reference.setTitleColor(host.packedColour(ink.light, ink.dark), for: .normal) }
+  if let ink = ink { config.baseForegroundColor = host.packedColour(ink.light, ink.dark) }
+  reference.configuration = config
   reference.isEnabled = !expected.inert(id) && expected.node(id)!.flags & SceneFlag.disabled == 0
   var failures: [String] = []
   func pixels(_ view: UIView) -> Data {
@@ -47,7 +56,8 @@ func buttonChecks(_ host: SessionView, _ expected: Snapshot, _ id: UInt32) -> [S
     reference.isHighlighted = highlighted
     button.layoutIfNeeded()
     reference.layoutIfNeeded()
-    if button.title(for: .normal) != reference.title(for: .normal)
+    if (button.configuration?.title ?? button.title(for: .normal))
+      != (reference.configuration?.title ?? reference.title(for: .normal))
       || button.titleLabel?.font != reference.titleLabel?.font || button.alpha != reference.alpha
       || !samePixels(pixels(button), pixels(reference))
     {

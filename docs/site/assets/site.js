@@ -112,8 +112,9 @@
     }
   };
 
+  let restoreCopy;
   const flashButton = (btn, labelText) => {
-    if (btn.dataset.copied === 'true') return;
+    restoreCopy?.();
     const prevAria = btn.getAttribute('aria-label');
     const prevTitle = btn.getAttribute('title');
     btn.setAttribute('aria-label', 'Copied');
@@ -128,8 +129,9 @@
       btn.style.borderColor = 'var(--color-border-success)';
       btn.style.color = 'var(--color-text-success)';
     }
-    clearTimeout(btn._copyTimer);
-    btn._copyTimer = setTimeout(() => {
+    restoreCopy = () => {
+      clearTimeout(timer);
+      restoreCopy = null;
       if (prevAria !== null) btn.setAttribute('aria-label', prevAria);
       else btn.removeAttribute('aria-label');
       if (prevTitle !== null) btn.setAttribute('title', prevTitle);
@@ -141,7 +143,8 @@
         btn.style.borderColor = '';
         btn.style.color = '';
       }
-    }, 1800);
+    };
+    const timer = setTimeout(restoreCopy, 1800);
   };
 
   const landingCopyFeedback = document.querySelector('[data-testid="landing-copy-feedback"]');
@@ -227,24 +230,24 @@
     updateSelectedHit();
   };
 
-  const renderSuggested = async () => {
+  const renderSuggested = async seq => {
     const data = await loadSiteData();
-    if (!data?.suggestions) return;
+    if (seq !== searchSeq || !data?.suggestions) return;
     renderSearchSections(data.suggestions.map(group => ({
       title: group.title,
       hits: group.items.map(item => ({ id: `suggested-${item.route}`, href: item.href, title: item.title, description: item.description, nested: false })),
     })));
   };
 
-  const runSearch = async query => {
-    const trimmed = query.trim();
-    if (trimmed === '') return renderSuggested();
-    if (trimmed.length < 2) {
-      searchHits?.replaceChildren();
-      updateSelectedHit();
-      return;
-    }
-    const seq = ++searchSeq;
+  const searchMessage = (id, message) => {
+    const label = document.createElement('div');
+    label.dataset.testid = id;
+    label.style.cssText = 'padding:24px;text-align:center;font-size:var(--text-sm);color:var(--color-text-secondary);';
+    label.textContent = message;
+    searchHits.replaceChildren(label);
+  };
+
+  const runSearch = async (trimmed, seq) => {
     try {
       const response = await fetch(`${SEARCH_HOST}/1/indexes/${SEARCH_INDEX}/query`, {
         method: 'POST',
@@ -263,14 +266,7 @@
       const { hits } = await response.json();
       if (seq !== searchSeq) return;
       if (!hits.length) {
-        if (searchHits) {
-          const empty = document.createElement('div');
-          empty.dataset.testid = 'search-empty';
-          empty.style.cssText = 'padding:24px;text-align:center;font-size:var(--text-sm);color:var(--color-text-secondary);';
-          empty.textContent = `No results for "${trimmed}".`;
-          searchHits.replaceChildren(empty);
-          updateSelectedHit();
-        }
+        searchMessage('search-empty', `No results for "${trimmed}".`);
         return;
       }
       const byPath = new Map();
@@ -307,6 +303,19 @@
     } catch {}
   };
 
+  const updateSearch = () => {
+    if (!searchInput || !searchHits) return;
+    clearTimeout(searchTimer);
+    const seq = ++searchSeq;
+    const query = searchInput.value.trim();
+    // Enter must never follow a result from the previous query during the debounce.
+    searchHits.replaceChildren();
+    updateSelectedHit();
+    if (!query) return renderSuggested(seq);
+    if (query.length === 1) return searchMessage('search-hint', 'Type one more character to search.');
+    searchTimer = setTimeout(() => runSearch(query, seq), 120);
+  };
+
   const openSearch = () => {
     if (!dialog) return;
     if (!dialog.open) dialog.showModal();
@@ -314,13 +323,10 @@
       searchInput.value = '';
       searchInput.focus();
     }
-    renderSuggested();
+    updateSearch();
   };
 
-  searchInput?.addEventListener('input', () => {
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => runSearch(searchInput.value), 120);
-  });
+  searchInput?.addEventListener('input', updateSearch);
 
   searchInput?.addEventListener('keydown', e => {
     const items = Array.from(searchHits?.querySelectorAll('a.exact-search-hit') ?? []);
@@ -334,7 +340,7 @@
       const target = items[searchChosen];
       if (target) { e.preventDefault(); dialog?.close(); location.assign(target.href); }
     } else if (e.key === 'Escape') {
-      if (searchInput.value) { e.preventDefault(); searchInput.value = ''; renderSuggested(); }
+      if (searchInput.value) { e.preventDefault(); searchInput.value = ''; updateSearch(); }
       else dialog?.close();
     }
   });

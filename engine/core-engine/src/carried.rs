@@ -368,33 +368,47 @@ pub(super) fn parse_keyboard_event(payload: &str) -> Option<(String, exact_plan:
     Some((key.to_owned(), record))
 }
 
-/// Carried material / Liquid Glass / native button-style state (`LLP 1053.000`, `LLP 1069.011`).
+#[cfg(exact_native)]
+fn style_index(set: Option<&dyn Set>, key: PropId, names: &[&str]) -> u32 {
+    set.and_then(|s| column_text(s, key))
+        .and_then(|text| text.with_str(|name| names.iter().position(|&s| s == name)))
+        .map_or(0, |index| (index + 1) as u32)
+}
+
+#[cfg(exact_native)]
+fn spacing(value: exact_core::style_ir::StyleValue) -> Option<f32> {
+    use exact_core::style_ir::StyleValue;
+    match value {
+        StyleValue::Length(units) => Some((units as f32 / 64.0).max(0.0)),
+        StyleValue::Points(bits) => {
+            let px = f32::from_bits(bits);
+            (px.is_finite() && px >= 0.0).then_some(px)
+        }
+        _ => None,
+    }
+}
+
+/// Carried material / Liquid Glass backdrop state (`LLP 1053.000`).
 #[cfg(exact_native)]
 pub(super) fn material_row_in(
     node: u32,
-    kind: exact_scene::Kind,
     set: Option<&dyn Set>,
     computed_style: Option<&exact_core::style_ir::ComputedStyle>,
     glass_tint: Option<[u32; 2]>,
 ) -> Option<exact_scene::Material> {
-    use exact_core::style_ir::{Display, FlexDirection, StyleValue};
-    let style_index = |key, names: &[&str]| {
-        set.and_then(|s| column_text(s, key))
-            .and_then(|text| text.with_str(|name| names.iter().position(|&s| s == name)))
-            .map_or(0, |index| (index + 1) as u32)
+    use exact_core::style_ir::{Display, FlexDirection};
+    let set = set?;
+    let mut row = exact_scene::Material {
+        node,
+        material: style_index(
+            Some(set),
+            PropId::BackgroundMaterial,
+            exact_schema::MATERIALS,
+        ),
+        ..Default::default()
     };
-    let material = style_index(PropId::BackgroundMaterial, exact_schema::MATERIALS);
-    let resolve_auto_gap = || -> f32 {
-        let Some(style) = computed_style else {
-            return 0.0;
-        };
-        let gap_px = |raw: StyleValue| match raw {
-            StyleValue::Length(u) => (u as f32 / 64.0).clamp(0.0, 10000.0),
-            StyleValue::Points(b) if f32::from_bits(b).is_finite() => {
-                f32::from_bits(b).clamp(0.0, 10000.0)
-            }
-            _ => 0.0,
-        };
+    let resolve_auto_gap = |style: &exact_core::style_ir::ComputedStyle| {
+        let gap_px = |raw| spacing(raw).unwrap_or_default().clamp(0.0, 10000.0);
         match (style.display, style.flex_direction) {
             (Display::Flex, FlexDirection::Row | FlexDirection::RowReverse) => gap_px(style.gap[1]),
             (Display::Flex, _) => gap_px(style.gap[0]),
@@ -402,55 +416,128 @@ pub(super) fn material_row_in(
             _ => 0.0,
         }
     };
-    let (group, group_spacing) = match set.and_then(|s| s.get(PropId::GlassGroup as u16)) {
-        Some(Value::Float(bits)) => match f64::from_bits(*bits) {
-            v if !v.is_finite() => (0, 0.0),
-            v if v == -1.0 => (1, resolve_auto_gap()),
-            v => (2, (v as f32).clamp(0.0, 10000.0)),
-        },
-        Some(Value::Int(-1)) => (1, resolve_auto_gap()),
-        Some(Value::Int(v)) => (2, (*v as f32).clamp(0.0, 10000.0)),
-        _ => (0, 0.0),
+    let group = match set.get(PropId::GlassGroup as u16) {
+        Some(Value::Float(bits)) => Some(f64::from_bits(*bits)),
+        Some(Value::Int(n)) => Some(*n as f64),
+        _ => None,
     };
-    let button_style = if kind == exact_scene::Kind::Button {
-        style_index(PropId::ButtonStyle, exact_schema::BUTTON_STYLES)
-    } else {
-        0
-    };
-    #[cfg(exact_button_metrics)]
-    let control_size = computed_style.map_or(0, |s| s.button_configuration()[1]);
-    #[cfg(not(exact_button_metrics))]
-    let control_size = 0;
-    let button_style = button_style.max(u32::from(control_size != 0));
-    // `-exact-glass-tint` and `glassInteractive` apply only while a glass material
-    // (`glass` = 21, `glass-clear` = 22) or glass button style (`9..=12`) is active.
-    let is_glass = matches!(material, 21 | 22) || matches!(button_style, 9..=12);
-    let interactive = match (
-        is_glass,
-        set.and_then(|s| s.get(PropId::GlassInteractive as u16)),
-    ) {
-        (true, Some(Value::Bool(false))) => 1,
-        (true, Some(Value::Bool(true))) => 2,
+    if let Some(value) = group.filter(|v| v.is_finite()) {
+        (row.group, row.group_spacing) = if value == -1.0 {
+            (1, computed_style.map_or(0., resolve_auto_gap))
+        } else {
+            (2, (value as f32).clamp(0.0, 10000.0))
+        };
+    }
+    // Only glass (21) and glass-clear (22) honor tint and interaction.
+    if matches!(row.material, 21 | 22) {
+        if let Some(Value::Bool(enabled)) = set.get(PropId::GlassInteractive as u16) {
+            row.interactive = 1 + u32::from(*enabled);
+        }
+        if let Some([light, dark]) = glass_tint {
+            row.tinted = 1;
+            row.tint_light = light;
+            row.tint_dark = dark;
+        }
+    }
+    (row.material != 0 || row.group != 0).then_some(row)
+}
+
+/// Platform-native button face overrides (`Table::ButtonFace`, `LLP 1069.011.001`).
+/// Emits a row only when at least one non-default authored override is active.
+#[cfg(exact_native)]
+pub(super) fn button_face_row(
+    node: u32,
+    set: Option<&dyn Set>,
+    computed_style: Option<&exact_core::style_ir::ComputedStyle>,
+    caption_style: Option<&exact_core::style_ir::ComputedStyle>,
+    paint: Option<&exact_core_plan::paint::PaintInputs<'_>>,
+    symbol_after_text: bool,
+) -> Option<exact_scene::ButtonFace> {
+    use exact_core::style_ir::{FlexDirection, StylePropId as P};
+    let mut face = exact_scene::ButtonFace::default();
+    [face.style, face.control_size] = computed_style.map_or([0, 0], |s| s.button_configuration());
+    if face.style == 0 {
+        face.style = style_index(set, PropId::ButtonStyle, exact_schema::BUTTON_STYLES);
+    }
+    face.image_placement = match (computed_style.map(|s| s.flex_direction), symbol_after_text) {
+        (Some(FlexDirection::Column), false) | (Some(FlexDirection::ColumnReverse), true) => 3,
+        (Some(FlexDirection::Column), true) | (Some(FlexDirection::ColumnReverse), false) => 4,
+        (Some(FlexDirection::RowReverse), true) => 1,
+        (Some(FlexDirection::RowReverse), false) | (_, true) => 2,
         _ => 0,
     };
-    let (tinted, tint_light, tint_dark) = match (is_glass, glass_tint) {
-        (true, Some([l, d])) => (1, l, d),
-        _ => (0, 0, 0),
-    };
-    (material != 0 || group != 0 || button_style != 0).then(|| {
-        exact_scene::Material::new(
-            node,
-            material,
-            group,
-            group_spacing,
-            interactive,
-            tinted,
-            tint_light,
-            tint_dark,
-            button_style,
-            control_size,
-        )
-    })
+    if let Some(s) = computed_style {
+        let mut insets = [0.0; 4];
+        for (i, prop) in [P::PAD_TOP, P::PAD_RIGHT, P::PAD_BOTTOM, P::PAD_LEFT]
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(val) =
+                spacing(s.padding[i]).filter(|_| s.written(P::PADDING) || s.written(prop))
+            {
+                insets[i] = val;
+                face.flags |= 1 << i;
+            }
+        }
+        [
+            face.inset_top,
+            face.inset_right,
+            face.inset_bottom,
+            face.inset_left,
+        ] = insets;
+        let (axis, prop) = match s.flex_direction {
+            FlexDirection::Column | FlexDirection::ColumnReverse => (0, P::ROW_GAP),
+            _ => (1, P::COLUMN_GAP),
+        };
+        if let Some(val) = spacing(s.gap[axis]).filter(|_| s.written(P::GAP) || s.written(prop)) {
+            face.image_padding = val;
+            face.flags |= 1 << 4;
+        }
+        face.corner_style = s.control_corner_style();
+    }
+    let styles = || computed_style.into_iter().chain(caption_style);
+    if let Some(s) = styles().find(|s| s.written(P::TEXT_ALIGN)) {
+        face.text_align = match s.text.alignment {
+            5 => 1,
+            6 => 2,
+            1 => 3,
+            3 => 4,
+            2 => 5,
+            _ => 0,
+        };
+    }
+    if let Some(s) = styles().find(|s| s.written(P::LINE_CLAMP) || s.written(P::WHITE_SPACE)) {
+        let clamp = s.written(P::LINE_CLAMP) && s.typography().clamp == 1;
+        let ws = s.written(P::WHITE_SPACE);
+        if clamp || (ws && s.white_space() == 2) {
+            face.line_break = 1;
+        } else if ws && matches!(s.white_space(), 0 | 1 | 3) {
+            face.line_break = 2;
+        }
+    }
+    if let Some(r) = paint
+        .filter(|p| p.corners_written)
+        .map(|p| p.corners[0][0])
+        .filter(|&r| r.is_finite() && r >= 0.0)
+    {
+        face.corner_style = 6;
+        face.corner_radius = r;
+        face.flags |= 1 << 5;
+    }
+    if let Some([light, dark]) = paint
+        .filter(|_| matches!(face.style, 9..=12))
+        .and_then(|p| p.glass_tint)
+        .filter(|&[l, d]| (l | d) & 255 != 0)
+    {
+        face.flags |= 1 << 6;
+        face.tint_light = light;
+        face.tint_dark = dark;
+    }
+    if face == exact_scene::ButtonFace::default() {
+        return None;
+    }
+    face.node = node;
+    Some(face)
 }
 
 /// All visible outer & `inset` `box-shadow` layers (1..=8) encoded via schema-generated `EXSH`
@@ -614,8 +701,8 @@ pub(super) fn form_control_row(
 }
 
 /// Carried `PropId::AccessibilityKeyShortcuts` string (`Table::Shortcut`, `LLP 1258.001` D2).
-#[cfg(exact_native)]
-pub(super) fn shortcut_prop(properties: &Properties) -> Option<String> {
+#[cfg(all(exact_native, exact_host_appkit))]
+fn shortcut_prop(properties: &Properties) -> Option<String> {
     owned_text(properties, PropId::AccessibilityKeyShortcuts).filter(|v| !v.trim().is_empty())
 }
 
@@ -907,7 +994,8 @@ pub(super) fn pointer_target(
     node: u32,
     sides: &mut exact_scene::Sides,
 ) {
-    use exact_plan::{BindingKind, EventKind, NodesId, Opcode, StrId};
+    use exact_core_plan::BindingKey;
+    use exact_plan::{EventKind, NodesId};
     if site.declaration == exact_core_plan::lists::VIEW {
         return;
     }
@@ -927,15 +1015,9 @@ pub(super) fn pointer_target(
             _ => {}
         }
     }
-    let cursor = item
-        .bindings
-        .iter()
-        .find_map(|id| {
-            let b = plan.binding(id);
-            (b.kind == BindingKind::Style && b.id == exact_schema::StyleId::Cursor as u16)
-                .then(|| exact_core_plan::direct(&plan.code_at(b.expr), Opcode::Str))?
-                .map(|i| plan.str(StrId(i)))
-        })
+    let cursor = exact_core_plan::node_bindings(plan, &item)
+        .filter(|b| b.is_style(exact_schema::StyleId::Cursor))
+        .find_map(|b| b.direct_text(plan))
         .unwrap_or("");
     let [down, motion, up, wheel, history] = flags;
     if down | motion | up | wheel | history != 0 || !cursor.is_empty() {
@@ -1025,14 +1107,10 @@ pub(super) fn control_is(
     fallback: Option<&str>,
     kind: &str,
 ) -> bool {
-    use exact_core::scene_delta::columns::Value;
     let set = properties.and_then(|p| p.carried());
-    match set
-        .as_ref()
-        .and_then(|s| s.get(exact_core_plan::vocab::PropId::Type as u16))
-    {
-        Some(Value::Str(s)) => s.with_str(|value| value.eq_ignore_ascii_case(kind)),
-        _ => fallback.is_some_and(|value| value.eq_ignore_ascii_case(kind)),
+    match set.as_deref().and_then(|s| column_text(s, PropId::Type)) {
+        Some(s) => s.with_str(|value| value.eq_ignore_ascii_case(kind)),
+        None => fallback.is_some_and(|value| value.eq_ignore_ascii_case(kind)),
     }
 }
 
@@ -1041,13 +1119,9 @@ pub(super) fn dialog_command_of<const DATA: bool, const SELECT: u32>(
     session: &exact_core_plan::Session<DATA, SELECT>,
     id: exact_core::SlotId,
 ) -> Option<(String, String)> {
-    let set = session.reader().get(id)?.properties.carried()?;
-    let cmd = column_text(set.as_ref(), PropId::Command)?
-        .try_string()
-        .ok()?;
-    let target = column_text(set.as_ref(), PropId::Commandfor)?
-        .try_string()
-        .ok()?;
+    let props = session.reader().get(id)?.properties;
+    let cmd = owned_text(&props, PropId::Command)?;
+    let target = owned_text(&props, PropId::Commandfor)?;
     (!cmd.is_empty() && !target.is_empty()).then_some((cmd, target))
 }
 

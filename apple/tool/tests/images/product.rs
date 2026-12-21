@@ -1,6 +1,18 @@
 use super::*;
 use std::io::BufReader;
 
+fn simulator(development: bool) -> Options {
+    Options {
+        simulator: true,
+        development,
+        reference: false,
+    }
+}
+
+fn copy_fixture(dir: &std::path::Path, name: &str) {
+    fs::copy(root().join("apps/apple-images").join(name), dir.join(name)).unwrap();
+}
+
 #[test]
 #[ignore = "checks whole and fractional image widths in a list on a 3x simulator"]
 fn image_product_compares_list_mount_requests() -> Result<()> {
@@ -8,11 +20,7 @@ fn image_product_compares_list_mount_requests() -> Result<()> {
     let server = network::Server::start();
     let source = root().join("target/image-mount-source");
     fs::create_dir_all(&source).unwrap();
-    fs::copy(
-        root().join("apps/apple-images/app.json"),
-        source.join("app.json"),
-    )
-    .unwrap();
+    copy_fixture(&source, "app.json");
     let fixture = include_str!("mount.contract");
     fs::write(
         source.join("app.contract"),
@@ -20,25 +28,19 @@ fn image_product_compares_list_mount_requests() -> Result<()> {
     )
     .unwrap();
     let product = build::build_app_from(
-        Options {
-            simulator: true,
-            development: true,
-            reference: false,
-        },
+        simulator(true),
         "apple-image-mount",
         &source.join("app.contract"),
     )?;
     let mut device = Simulator::named(&format!("image-mount-{}", std::process::id()))?;
     {
         device.install(&product)?;
-        let report = device.documents(&product)?.join("image-mount.json");
         for seed in ["control", "image-requests-before-frame"] {
-            let _ = fs::remove_file(&report);
-            let pid = device.start(
+            let row = device.launch_once(
                 &product,
+                "image-mount.json",
                 &["--image-suite", "--image-mount", "--applier-seed", seed],
             )?;
-            let row = image_report(&mut device, pid, &report, seed)?;
             let count = server.counts.lock().unwrap().clone();
             server.counts.lock().unwrap().clear();
             let evidence = root().join(format!("target/image-mount-{seed}.json"));
@@ -105,11 +107,7 @@ fn image_product_compares_list_mount_requests() -> Result<()> {
         }
     }
     let release = build::build_app_from(
-        Options {
-            simulator: true,
-            development: false,
-            reference: false,
-        },
+        simulator(false),
         "apple-image-mount",
         &source.join("app.contract"),
     )?;
@@ -192,11 +190,7 @@ fn image_product_compares_bundled_svg_pixels() -> Result<()> {
         )
         .unwrap();
     }
-    fs::copy(
-        root().join("apps/apple-images/app.json"),
-        dir.join("app.json"),
-    )
-    .unwrap();
+    copy_fixture(dir, "app.json");
     fs::write(
         dir.join("app.contract"),
         r#"component App:
@@ -208,15 +202,8 @@ fn image_product_compares_bundled_svg_pixels() -> Result<()> {
 "#,
     )
     .unwrap();
-    let product = build::build_app_core_from(
-        Options {
-            simulator: true,
-            development: false,
-            reference: false,
-        },
-        "image-marks",
-        &dir.join("app.contract"),
-    )?;
+    let product =
+        build::build_app_core_from(simulator(false), "image-marks", &dir.join("app.contract"))?;
     let mut device = Simulator::named(&format!("image-marks-{}", std::process::id()))?;
     device.install(&product)?;
     fs::create_dir_all(root().join("target/skelios/evidence")).unwrap();
@@ -269,37 +256,17 @@ fn image_product_compares_uikit_data_replacement_retirement_and_cached_revision(
         template.replace("http://127.0.0.1:1", &server.base),
     )
     .unwrap();
-    fs::copy(
-        root().join("apps/apple-images/app.json"),
-        source.join("app.json"),
-    )
-    .unwrap();
-    fs::copy(
-        root().join("apps/apple-images/assets/sample.png"),
-        source.join("assets/sample.png"),
-    )
-    .unwrap();
-    fs::write(
-        source.join("assets/reference-large.png"),
-        network::png(4000, 2000),
-    )
-    .unwrap();
-    fs::write(
-        source.join("assets/reference-small.png"),
-        network::png(40, 20),
-    )
-    .unwrap();
-    fs::write(
-        source.join("assets/image-schema.json"),
-        serde_json::to_vec(&super::schema::cases()).unwrap(),
-    )
-    .unwrap();
+    copy_fixture(&source, "app.json");
+    copy_fixture(&source, "assets/sample.png");
+    let assets = source.join("assets");
+    for (name, width) in [("reference-large.png", 4000), ("reference-small.png", 40)] {
+        fs::write(assets.join(name), network::png(width, width / 2)).unwrap();
+    }
+    let cases = super::schema::product_cases();
+    let schema = serde_json::to_vec(&cases).unwrap();
+    fs::write(assets.join("image-schema.json"), schema).unwrap();
     let product = build::build_app_from(
-        Options {
-            simulator: true,
-            development: true,
-            reference: false,
-        },
+        simulator(true),
         "apple-images",
         &source.join("app.contract"),
     )?;
@@ -313,14 +280,11 @@ fn image_product_compares_uikit_data_replacement_retirement_and_cached_revision(
             ("image-stale-response", "product-stale-reply"),
             ("image-cache-over-budget", "decoded-cache-bound"),
         ] {
-            let docs = device.documents(&product)?;
-            let report = docs.join("image-product.json");
-            if report.exists() {
-                fs::remove_file(&report).unwrap();
-            }
-            let pid = device.start(&product, &["--image-suite", "--applier-seed", seed])?;
-            let row = device.tree(&product, "image-product.json", pid)?;
-            device.stop(pid)?;
+            let row = device.launch_once(
+                &product,
+                "image-product.json",
+                &["--image-suite", "--applier-seed", seed],
+            )?;
             let out = root().join("target/image-product");
             fs::create_dir_all(&out).unwrap();
             fs::write(out.join(format!("{seed}.json")), serde_json::to_vec_pretty(&serde_json::json!({"observation":row,"requests":*server.counts.lock().unwrap()})).unwrap()).unwrap();
@@ -328,19 +292,11 @@ fn image_product_compares_uikit_data_replacement_retirement_and_cached_revision(
                 .as_array()
                 .ok_or("product report has no failures array")?;
             if refusal.is_empty() {
-                assert!(
-                    failures.is_empty(),
-                    "product failures: {failures:?}; cached {}",
-                    row["cached"]
-                );
+                assert!(failures.is_empty(), "{row}");
                 assert_eq!(row["comparisons"], 12);
-                assert!(row["schemaComparisons"].as_u64().unwrap() >= 44);
+                assert_eq!(row["schemaComparisons"], 2 * cases.len());
                 assert_eq!(row["cached"]["configured"].as_array().unwrap().len(), 12);
-                assert!(
-                    row["refusal"].as_str().unwrap().is_empty(),
-                    "product failures: {failures:?}; cached {}",
-                    row["cached"]
-                );
+                assert_eq!(row["refusal"], "", "{row}");
             } else {
                 assert!(
                     failures

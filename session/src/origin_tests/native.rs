@@ -20,60 +20,54 @@ fn a_projected_origin_keeps_its_order_across_native_start_and_relaunch() {
         session.settle();
     }
     let expected = ["03 newest", "02 middle", "01 older"];
-    let titles = |session: &Hostless<Counting>| {
-        session
-            .window()
-            .into_iter()
-            .map(|(_, title)| title)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(titles(&session), expected);
+    assert_eq!(session.titles(), expected);
     drop(session);
 
     let reopened = launched_at(&source, &data, Counting).unwrap();
-    assert_eq!(titles(&reopened), expected);
+    assert_eq!(reopened.titles(), expected);
+}
+
+impl<D: Door> Hostless<D> {
+    pub(super) fn titles(&self) -> Vec<String> {
+        self.window().into_iter().map(|(_, title)| title).collect()
+    }
+}
+
+/// Refusal must leave every entry in the parent untouched.
+fn assert_refused(scratch: &Path, data: &Path, reason: &str) {
+    let before = files(scratch);
+    let refused = launched(data, Counting).map(drop).unwrap_err();
+    let path = data.display();
+    assert_eq!(
+        refused,
+        format!("the collection `notes` cannot open {path}: {reason}")
+    );
+    assert_files(scratch, &before);
+}
+
+fn refuse_store(directory: impl StoreDirectory, contents: &str) {
+    let scratch = tempfile::tempdir().unwrap();
+    let data = scratch.path().join("data");
+    let (handle, _) = directory.open_next(&data).unwrap();
+    directory.close(handle).unwrap();
+    let reason = format!(
+        "the directory holds {contents}. This build keeps collections in Exact's store. \
+         Move or remove the directory to start with no development rows."
+    );
+    assert_refused(scratch.path(), &data, &reason);
 }
 
 #[test]
 fn a_sqlite_directory_is_refused_without_writes() {
-    let scratch = tempfile::tempdir().unwrap();
-    let data = scratch.path().join("data");
-    let directory = exact_store_sqlite::SqliteDirectory;
-    let (handle, _) = directory.open_next(&data).unwrap();
-    directory.close(handle).unwrap();
-    let before = files(scratch.path());
-    let refused = launched(&data, Counting).map(drop).unwrap_err();
-    assert_eq!(
-        refused,
-        format!(
-            "the collection `notes` cannot open {}: the directory holds a SQLite store. \
-             This build keeps collections in Exact's store. Move or remove the directory to \
-             start with no development rows.",
-            data.display()
-        )
-    );
-    assert_files(scratch.path(), &before);
+    refuse_store(exact_store_sqlite::SqliteDirectory, "a SQLite store");
 }
 
 #[test]
 fn a_numbered_file_directory_is_refused_without_writes() {
-    let scratch = tempfile::tempdir().unwrap();
-    let data = scratch.path().join("data");
-    let directory = exact_store_file_host::Directory::default();
-    let (handle, _) = directory.open_next(&data).unwrap();
-    directory.close(handle).unwrap();
-    let before = files(scratch.path());
-    let refused = launched(&data, Counting).map(drop).unwrap_err();
-    assert_eq!(
-        refused,
-        format!(
-            "the collection `notes` cannot open {}: the directory holds numbered files of \
-             format 1. This build keeps collections in Exact's store. Move or remove the \
-             directory to start with no development rows.",
-            data.display()
-        )
+    refuse_store(
+        exact_store_file_host::Directory::default(),
+        "numbered files of format 1",
     );
-    assert_files(scratch.path(), &before);
 }
 
 #[test]
@@ -111,17 +105,11 @@ fn a_live_native_writer_refuses_a_second_start_without_writes() {
     let scratch = tempfile::tempdir().unwrap();
     let data = scratch.path().join("data");
     let mut first = launched(&data, Counting).unwrap();
-    let before = files(scratch.path());
-    let refused = launched(&data, Counting).map(drop).unwrap_err();
-    assert_eq!(
-        refused,
-        format!(
-            "the collection `notes` cannot open {}: another session holds the directory open. \
-             End that session before opening it here.",
-            data.display()
-        )
+    assert_refused(
+        scratch.path(),
+        &data,
+        "another session holds the directory open. End that session before opening it here.",
     );
-    assert_files(scratch.path(), &before);
     first.add("still writing");
     first.settle();
     assert_eq!(first.window()[0].1, "still writing");
@@ -153,16 +141,11 @@ fn a_data_path_that_is_a_file_is_refused_without_writes() {
     let scratch = tempfile::tempdir().unwrap();
     let data = scratch.path().join("data");
     std::fs::write(&data, b"keep this file").unwrap();
-    let before = files(scratch.path());
-    let refused = launched(&data, Counting).map(drop).unwrap_err();
-    assert_eq!(
-        refused,
-        format!(
-            "the collection `notes` cannot open {}: the data path is a file. Provide a directory.",
-            data.display()
-        )
+    assert_refused(
+        scratch.path(),
+        &data,
+        "the data path is a file. Provide a directory.",
     );
-    assert_files(scratch.path(), &before);
 }
 
 #[test]

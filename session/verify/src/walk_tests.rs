@@ -1,6 +1,6 @@
 use super::*;
 use crate::{replay, Seed};
-use exact_core_engine::Compiled;
+use exact_core_engine::{Compiled, CoreEngine};
 
 fn timer_law(seed: Option<Seed>) -> Result<(), String> {
     let dir = replay::Dir(replay::fresh()?);

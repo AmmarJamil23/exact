@@ -1,4 +1,4 @@
-check = "cargo test --release -p exact-core-engine --test row_pairs -- --ignored --exact bench_row_pairs_overhead_scroll_and_swap --nocapture"
+check = "cargo test --release -p exact-core-engine --test all -- --ignored --exact row_pairs::bench_row_pairs_overhead_scroll_and_swap --nocapture"
 
 gate = false
 daily = true

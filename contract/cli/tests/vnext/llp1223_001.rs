@@ -2,9 +2,9 @@
 //! first-class typed AST, zero-silent-drop styles/@media/list/grid/chrome/a11y,
 //! shared view `let`, `out` retirement, hygienic `Outcome`, and zero-opcode exhaustive `match`.
 
-use crate::exact_runner::Kernel;
-use crate::exact_runner::{Event, FailureKind, Outcome, Response, Runner};
-use crate::{boot, text_of, view_id, EmptySource};
+use super::exact_runner::Kernel;
+use super::exact_runner::{Event, FailureKind, Outcome, Response, Runner};
+use super::{boot, text_of, view_id, EmptySource};
 use exact_kernel_style::{Display, PositionType, PropId, StyleId};
 use exact_plan::Plan;
 use std::path::{Path, PathBuf};
@@ -1247,7 +1247,8 @@ component App:
         .expect("a width block reads the viewport");
     let fields: Vec<&str> = shape.fields.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(fields, ["width"], "only the width is read");
-    let (_plan, mut r) = boot(src, EmptySource);
+    let (plan, mut r) = boot(src, EmptySource);
+    exact_core_link::emit(&plan).expect("native links accept the synthesized viewport");
     for (width, card, narrow) in [
         (599.0, 0.2, 0.5),
         (600.0, 0.6, 1.0),
@@ -1362,18 +1363,37 @@ style Card:
     opacity=1
 component App:
   view:
-    text("card", class=Card, testId="card")
+    column:
+      text("card", class=Card, testId="card")
+      Badge(label="a")
+      Badge(label="b")
+component Badge(label: string):
+  view:
+    text(label, class=Card, testId=label)
 "#;
     let (plan, mut r) = boot(src, EmptySource);
     assert_eq!(plan.resources.len(), 1);
-    r.set_viewport(600.0, 800.0).unwrap();
-    for (reduced_motion, expected) in [(false, 0.6), (true, 1.0), (false, 0.6)] {
+    assert_eq!(plan.component_defs.len(), 1);
+    assert_eq!(plan.component_uses.len(), 2);
+    for (width, reduced_motion, expected) in [
+        (599.0, false, 0.2),
+        (600.0, false, 0.6),
+        (600.0, true, 1.0),
+        (600.0, false, 0.6),
+    ] {
+        r.set_viewport(width, 800.0).unwrap();
         r.set_preferences(exact_plan_analysis::viewport::Preferences {
             reduced_motion,
             ..Default::default()
         })
         .unwrap();
-        assert_eq!(opacity(&r, "card"), expected);
+        for id in ["card", "a", "b"] {
+            assert_eq!(
+                opacity(&r, id),
+                expected,
+                "{id} at {width}, reduce={reduced_motion}"
+            );
+        }
     }
 }
 

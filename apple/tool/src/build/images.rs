@@ -1,5 +1,7 @@
 use super::*;
 use contract_types::url::RASTER_DATA_IMAGE_PREFIXES;
+use exact_core_plan::BindingKey;
+use exact_schema::{PropId, StyleId};
 
 /// A release plan has to supply the raster header. The payload may arrive at runtime.
 pub fn uses_image_data(plan: &exact_plan::Plan) -> bool {
@@ -11,9 +13,11 @@ pub fn uses_image_data(plan: &exact_plan::Plan) -> bool {
         })
     };
     let mut open = false;
-    for b in plan.bindings.iter().filter(|b| {
-        b.kind == exact_plan::BindingKind::Prop && b.id == exact_schema::PropId::ImageSource as u16
-    }) {
+    for b in plan
+        .bindings
+        .iter()
+        .filter(|b| b.is_prop(PropId::ImageSource))
+    {
         let mut found = false;
         open |= !exact_core_plan::closed_string_words(plan, &b, |s| found |= raster(s));
         if found {
@@ -39,38 +43,23 @@ pub fn image_data_swift(enabled: bool) -> String {
 pub(super) const IMAGE_EDGES: &str = include_str!("../../../image-pipeline/ImageEdges.swift");
 
 pub(super) fn uses_symbol_paint(plan: &exact_plan::Plan) -> bool {
-    plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Style
-            && matches!(
-                exact_schema::StyleId::from_bit(b.id.into()),
-                Some(
-                    exact_schema::StyleId::SymbolRendering
-                        | exact_schema::StyleId::TextColor
-                        | exact_schema::StyleId::TintColor
-                )
-            )
-    })
+    use StyleId::*;
+    plan.bindings
+        .iter()
+        .any(|b| matches!(b.style_id(), Some(SymbolRendering | TextColor | TintColor)))
 }
 
 pub(super) fn uses_edges(plan: &exact_plan::Plan) -> bool {
-    plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Prop
-            && b.id == exact_schema::PropId::SafeAreaExtend as u16
-    })
+    selection::native_property(plan, &[PropId::SafeAreaExtend])
 }
 
 pub(super) fn attach_sources(sources: &mut Vec<PathBuf>, image_load: bool) {
-    sources.extend(
-        ["ImageLoader", "ImageView", "ImageHost"]
-            .map(|n| root().join(format!("apple/swift/{n}.swift"))),
+    sources.group("swift", &["ImageLoader", "ImageView", "ImageHost"]);
+    sources.group(
+        "image-pipeline",
+        &["ImageDecodeScheduler", "ImageDiskCache", "ImagePixels"],
     );
-    sources.extend(
-        ["ImageDecodeScheduler", "ImageDiskCache", "ImagePixels"]
-            .map(|n| root().join(format!("apple/image-pipeline/{n}.swift"))),
-    );
-    if image_load {
-        sources.push(root().join("apple/swift/ImageLoad.swift"));
-    }
+    sources.swift(image_load, "swift/ImageLoad");
 }
 
 /// Select the callbacks separately. An app that handles only failures
@@ -83,27 +72,22 @@ pub struct ImageEvents {
 
 impl ImageEvents {
     pub fn select(plan: &exact_plan::Plan, images: bool, all: bool) -> Self {
-        let mut hooks = Self::default();
-        if !images {
-            return hooks;
-        }
-        if all {
+        if !images || all {
             return Self {
-                load: true,
-                error: true,
+                load: images,
+                error: images,
             };
         }
+        let mut hooks = Self::default();
         for node in plan
             .nodes
             .iter()
-            .filter(|node| node.node_type == exact_schema::NodeType::Image as u8)
+            .filter(|n| n.node_type == exact_schema::NodeType::Image as u8)
         {
-            for handler in node.handlers.iter() {
-                match plan.handler(handler).event {
-                    exact_plan::EventKind::Load => hooks.load = true,
-                    exact_plan::EventKind::Error => hooks.error = true,
-                    _ => {}
-                }
+            for id in node.handlers.iter() {
+                let event = plan.handler(id).event;
+                hooks.load |= event == EventKind::Load;
+                hooks.error |= event == EventKind::Error;
             }
         }
         hooks
@@ -114,15 +98,10 @@ impl ImageEvents {
     }
 
     pub(super) fn emit(self, out: &mut String) {
-        if !self.any() {
-            return;
-        }
-        out.push_str(IMAGE_LOAD_HOOKS);
-        if self.load {
-            out.push_str(IMAGE_LOADED);
-        }
-        if self.error {
-            out.push_str(IMAGE_FAILED);
+        crate::swift_sources! {out;
+            self.any() => [IMAGE_LOAD_HOOKS];
+            self.load => [IMAGE_LOADED];
+            self.error => [IMAGE_FAILED];
         }
     }
 }

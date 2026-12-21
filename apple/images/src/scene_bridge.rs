@@ -115,7 +115,7 @@ impl CoreImageScene {
         if self.producer.taken {
             return Ok(None);
         }
-        let inner = engine.take_revision()?.map(|rev| {
+        let inner = engine.take_image_revision()?.map(|rev| {
             let h = rev.header;
             Acknowledgement::new(h.session, h.revision, h.generation)
         });
@@ -510,135 +510,63 @@ mod row_pairs_tests {
     }
 
     #[test]
-    fn take_paired_emits_image_list_pairs_while_take_with_access_emits_none_and_fields_stay_unpaired(
-    ) {
-        let cards_src = include_str!("../../tool/tests/list/row_recycle/cards.contract");
-        let cards_plan = contract::compile(cards_src).unwrap().encode();
+    fn only_paired_scroll_deltas_replace_image_rows() {
+        let cards = include_str!("../../tool/tests/list/row_recycle/cards.contract");
+        let plan = contract::compile(cards).unwrap().encode();
         let viewport = Viewport {
             width: 390.,
             height: 844.,
             font: 17.,
         };
         let mut engine =
-            exact_apple_session::core_engine(&cards_plan, 77, Box::new(Fixed), viewport).unwrap();
+            exact_apple_session::core_engine(&plan, 77, Box::new(Fixed), viewport).unwrap();
         assert_eq!(engine.open("/").unwrap(), "/");
         let mut companion = CoreImageScene::new(77).unwrap();
-
-        // First revision is whole: 0 pairs.
-        let whole = companion
+        let mut revision = companion
             .take_paired_with_access(&mut engine, false)
             .unwrap()
-            .expect("initial image scene");
-        assert_eq!(whole.header.whole, 1);
-        assert!(whole.replaces.is_empty());
-        let h = whole.header;
-        assert_eq!(
-            companion.acknowledge(
-                &mut engine,
-                Acknowledgement::new(h.session, h.revision, h.generation)
-            ),
-            Verdict::Accepted
-        );
-
-        // Scroll to swap rows: `take_paired_with_access` must emit pairs over `Kind::Image` subtrees.
-        let list_id = companion
-            .producer
-            .snapshot()
-            .tables()
-            .items
+            .unwrap();
+        assert_eq!(revision.header.whole, 1);
+        assert!(revision.replaces.is_empty());
+        let list = revision
+            .nodes
             .iter()
-            .find(|i| i.node.flags & scene::flag::SCROLLS != 0)
-            .expect("list scroller")
-            .node
+            .find(|n| n.flags & scene::flag::SCROLLS != 0)
+            .unwrap()
             .node;
-        let list_gen = companion
-            .producer
-            .snapshot()
-            .item(list_id)
-            .unwrap()
-            .node
-            .generation;
-        let value = "640".as_bytes().to_vec();
-        let record = exact_core_scene::Observation {
-            session: h.session,
-            revision: h.revision,
-            generation: h.generation,
-            node: list_id,
-            node_generation: list_gen,
-            interaction: 0,
-            kind: exact_core_scene::Observed::Scroll as u32,
-            phase: exact_core_scene::Phase::Changed as u32,
-            value_offset: 0,
-            value_count: value.len() as u32,
-        };
-        assert_eq!(
-            engine.post(Event::Observed { record, value }),
-            Verdict::Queued
-        );
-        assert_eq!(engine.run(), Verdict::Accepted);
 
-        let delta = companion
-            .take_paired_with_access(&mut engine, false)
+        // Exercise offset-only reports and the native range of 100 rows in a 96-point port.
+        let maximum = 100. * 32. - 96.;
+        for (offset, paired) in [(640., true), (1280., false), (1920., true), (2560., false)] {
+            let h = revision.header;
+            let ack = Acknowledgement::new(h.session, h.revision, h.generation);
+            assert_eq!(companion.acknowledge(&mut engine, ack), Verdict::Accepted);
+            let node = companion.producer.snapshot().item(list).unwrap().node;
+            let target = exact_core_scene::Target::new(h.revision, list, node.generation);
+            let (mut record, mut value) =
+                scroll_observation(h.session, h.generation, target, offset, maximum, false);
+            if offset <= 1280. {
+                value = offset.to_string().into_bytes();
+                record.value_count = value.len() as u32;
+            }
+            assert_eq!(
+                engine.post(Event::Observed { record, value }),
+                Verdict::Queued
+            );
+            assert_eq!(engine.run(), Verdict::Accepted);
+            revision = if paired {
+                companion.take_paired_with_access(&mut engine, false)
+            } else {
+                companion.take_with_access(&mut engine, false)
+            }
             .unwrap()
-            .expect("paired image delta");
-        assert_eq!(delta.header.whole, 0);
-        assert!(
-            !delta.replaces.is_empty(),
-            "CoreImageScene::take_paired_with_access must emit row pairs for cards.contract"
-        );
-        assert!(
-            delta
+            .expect("image scroll delta");
+            assert_eq!(revision.header.whole, 0);
+            assert!(revision
                 .nodes
                 .iter()
-                .any(|n| n.kind == scene::Kind::Image as u32),
-            "companion revision must carry Kind::Image nodes"
-        );
-        let dh = delta.header;
-        assert_eq!(
-            companion.acknowledge(
-                &mut engine,
-                Acknowledgement::new(dh.session, dh.revision, dh.generation)
-            ),
-            Verdict::Accepted
-        );
-
-        // Unpaired `take_with_access` must emit 0 pairs on the next scroll.
-        let list_gen2 = companion
-            .producer
-            .snapshot()
-            .item(list_id)
-            .unwrap()
-            .node
-            .generation;
-        let value2 = "1280".as_bytes().to_vec();
-        let record2 = exact_core_scene::Observation {
-            session: dh.session,
-            revision: dh.revision,
-            generation: dh.generation,
-            node: list_id,
-            node_generation: list_gen2,
-            interaction: 0,
-            kind: exact_core_scene::Observed::Scroll as u32,
-            phase: exact_core_scene::Phase::Changed as u32,
-            value_offset: 0,
-            value_count: value2.len() as u32,
-        };
-        assert_eq!(
-            engine.post(Event::Observed {
-                record: record2,
-                value: value2,
-            }),
-            Verdict::Queued
-        );
-        assert_eq!(engine.run(), Verdict::Accepted);
-        let unpaired = companion
-            .take_with_access(&mut engine, false)
-            .unwrap()
-            .expect("unpaired image delta");
-        assert_eq!(unpaired.header.whole, 0);
-        assert!(
-            unpaired.replaces.is_empty(),
-            "unpaired take_with_access must emit 0 pairs"
-        );
+                .any(|n| n.kind == scene::Kind::Image as u32));
+            assert_eq!(!revision.replaces.is_empty(), paired, "scroll at {offset}");
+        }
     }
 }

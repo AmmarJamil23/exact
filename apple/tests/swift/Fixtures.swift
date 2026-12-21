@@ -199,7 +199,9 @@ func fixtureRuns(_ host: SessionView, completion: @escaping ([[String: Any]]) ->
         }
         if let id = (fixture["nativeButton"] as? NSNumber)?.uint32Value {
           if let button = view.views[id] as? UIButton, button.buttonType == .system {
-            if button.title(for: .normal) != view.snapshot?.name(id) {
+            if (button.configuration?.title ?? button.title(for: .normal))
+              != view.snapshot?.name(id)
+            {
               failures.append("native Button has no platform title")
             }
           } else {

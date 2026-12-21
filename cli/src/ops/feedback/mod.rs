@@ -27,11 +27,11 @@ use identity::{
 use redact::{redact_text, sanitize_repro_url};
 use session::{
     append_ack, append_cli_telemetry, append_note, begin_session, evaluate_session_audit,
-    feedback_root, format_utc_rfc3339, is_safe_session_id, now_epoch_secs, now_rfc3339,
+    feedback_root, is_safe_session_id, now_epoch_secs, now_rfc3339,
     resolve_or_create_active_session, seal_session, with_file_lock, write_atomic, AuditEvaluation,
     CliTelemetryLine, FeedbackNote, NoteDetail, ReceiptAck,
 };
-use surface::{compute_exact3_surface_summary, Exact3SurfaceSummary};
+use surface::compute_exact3_surface_summary;
 
 const DEFAULT_ENDPOINT: &str = "https://expo-authoring-diaries-v2.ccheever-0f6.workers.dev";
 
@@ -73,15 +73,9 @@ pub(crate) fn record_cli_exit(cwd: &Path, verb: &str, host: Option<&str>, envelo
         .findings
         .iter()
         .map(|f| {
-            f.id.chars()
-                .map(|c| {
-                    if c == '.' {
-                        '_'
-                    } else {
-                        c.to_ascii_uppercase()
-                    }
-                })
-                .collect()
+            let mut code = f.id.replace('.', "_");
+            code.make_ascii_uppercase();
+            code
         })
         .collect();
     error_codes.dedup();
@@ -107,13 +101,6 @@ pub(crate) fn record_cli_exit(cwd: &Path, verb: &str, host: Option<&str>, envelo
     );
 }
 
-fn malformed(message: impl Into<String>) -> Outcome {
-    Outcome::refused(vec![Diagnostic::new(
-        ids::CLI_ARGUMENT_MALFORMED,
-        message.into(),
-    )])
-}
-
 fn disabled_outcome(action: &str) -> Outcome {
     Outcome::new(
         json!({ "action": action, "ok": true, "data": {} }),
@@ -132,15 +119,13 @@ pub fn run(request: &Request) -> Outcome {
     let action = request.target.as_deref().unwrap_or("status");
     let cwd = &request.cwd;
     match action {
-        "status" => act_status(cwd),
+        "status" => Ok(act_status(cwd)),
         "begin" => act_begin(cwd, request),
-        "note" => act_note(cwd, request),
-        "need" => act_need(cwd, request).unwrap_or_else(malformed),
-        "checkpoint" => act_checkpoint(cwd, request).unwrap_or_else(malformed),
-        "ack" => act_ack(cwd, request).unwrap_or_else(malformed),
-        "audit" => act_audit(cwd).unwrap_or_else(malformed),
-        "preview" => act_preview(cwd, request).unwrap_or_else(malformed),
-        "stage" => act_stage(cwd, request).unwrap_or_else(malformed),
+        "note" | "need" | "checkpoint" => act_note(request, action),
+        "ack" => act_ack(cwd, request),
+        "audit" => act_audit(cwd),
+        "preview" => act_preview(cwd, request),
+        "stage" => act_stage(cwd, request),
         "send" => act_send(cwd, request),
         "delete" => act_delete(cwd, request),
         "ask" => act_set_mode(cwd, ConsentMode::Ask, false),
@@ -152,10 +137,11 @@ pub fn run(request: &Request) -> Outcome {
         "cohort" => act_cohort(cwd, request),
         "reset-id" => act_reset_id(),
         "clear" => act_clear(cwd),
-        other => malformed(format!(
+        other => Err(format!(
             "unknown feedback action `{other}` (expected: status | begin | note | need | checkpoint | ack | audit | preview | stage | send | delete | ask | local | always | never | cohort | reset-id | clear)"
         )),
     }
+    .unwrap_or_else(|message| Outcome::refused(vec![Diagnostic::new(ids::CLI_ARGUMENT_MALFORMED, message)]))
 }
 
 fn act_status(cwd: &Path) -> Outcome {
@@ -186,288 +172,208 @@ fn act_status(cwd: &Path) -> Outcome {
     )
 }
 
-fn save_updated_config(f: impl FnOnce(&mut identity::FeedbackConfigFile)) -> Result<(), Outcome> {
+fn save_updated_config(f: impl FnOnce(&mut identity::FeedbackConfigFile)) -> Result<(), String> {
     let mut cfg = load_config();
     f(&mut cfg);
-    save_config(&cfg).map_err(malformed)
+    save_config(&cfg)
 }
 
-fn act_set_mode(cwd: &Path, mode: ConsentMode, include_surface: bool) -> Outcome {
-    if let Err(out) = save_updated_config(|cfg| {
+fn act_set_mode(cwd: &Path, mode: ConsentMode, include_surface: bool) -> Result<Outcome, String> {
+    save_updated_config(|cfg| {
         let entry = cfg.projects.entry(canonical_project_key(cwd)).or_default();
         entry.mode = mode.clone();
         entry.include_surface = include_surface && mode == ConsentMode::Always;
-    }) {
-        return out;
-    }
-    Outcome::new(
+    })?;
+    Ok(Outcome::new(
         json!({ "action": "consent", "ok": true, "data": { "mode": mode, "includeSurface": include_surface } }),
         format!("Updated exact3 feedback mode to `{mode:?}` (include_surface={include_surface})."),
-    )
+    ))
 }
 
-fn act_source_disclosure(allow: bool) -> Outcome {
-    if let Err(out) = save_updated_config(|cfg| cfg.allow_source_disclosure = allow) {
-        return out;
-    }
-    Outcome::new(
+fn act_source_disclosure(allow: bool) -> Result<Outcome, String> {
+    save_updated_config(|cfg| cfg.allow_source_disclosure = allow)?;
+    Ok(Outcome::new(
         json!({ "action": "source-disclosure", "ok": true, "data": { "allowSourceDisclosure": allow } }),
         format!("Updated per-user Source Disclosure opt-in to `{allow}`."),
-    )
+    ))
 }
 
-fn act_cohort(cwd: &Path, request: &Request) -> Outcome {
-    let Some(label) = request
-        .string("label")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return malformed("`exact feedback cohort` requires `--label <name>`");
-    };
-    if let Err(out) = save_updated_config(|cfg| {
+fn act_cohort(cwd: &Path, request: &Request) -> Result<Outcome, String> {
+    let label =
+        nonempty(request, "label").ok_or("`exact feedback cohort` requires `--label <name>`")?;
+    save_updated_config(|cfg| {
         cfg.projects
             .entry(canonical_project_key(cwd))
             .or_default()
             .cohort_project_id = Some(label.to_owned());
-    }) {
-        return out;
-    }
-    Outcome::new(
+    })?;
+    Ok(Outcome::new(
         json!({ "action": "cohort", "ok": true, "data": { "cohortProjectId": label } }),
         format!("Saved local cohortProjectId `{label}`."),
-    )
+    ))
 }
 
-fn act_reset_id() -> Outcome {
-    match reset_machine_salt() {
-        Ok(pref) => Outcome::new(
-            json!({ "action": "reset-id", "ok": true, "data": { "saltPrefix": pref } }),
-            format!("Rotated machine feedback salt (prefix: {pref}...)."),
-        ),
-        Err(e) => malformed(e),
-    }
+fn act_reset_id() -> Result<Outcome, String> {
+    let pref = reset_machine_salt()?;
+    Ok(Outcome::new(
+        json!({ "action": "reset-id", "ok": true, "data": { "saltPrefix": pref } }),
+        format!("Rotated machine feedback salt (prefix: {pref}...)."),
+    ))
 }
 
-fn act_clear(cwd: &Path) -> Outcome {
+fn act_clear(cwd: &Path) -> Result<Outcome, String> {
     let root = feedback_root(cwd);
     if root.exists() {
-        if let Err(e) = fs::remove_dir_all(&root) {
-            return malformed(format!("clear feedback dir: {e}"));
-        }
+        fs::remove_dir_all(&root).map_err(|e| format!("clear feedback dir: {e}"))?;
     }
-    Outcome::new(
+    Ok(Outcome::new(
         json!({ "action": "clear", "ok": true, "data": { "cleared": true } }),
         format!("Cleared local feedback state under {}", root.display()),
-    )
+    ))
 }
 
-fn act_begin(cwd: &Path, request: &Request) -> Outcome {
+fn act_begin(cwd: &Path, request: &Request) -> Result<Outcome, String> {
     let consent = effective_consent(cwd);
     if consent.mode == ConsentMode::Never {
-        return disabled_notice("begin");
+        return Ok(disabled_notice("begin"));
     }
     let label = request
         .string("label")
         .map(str::to_owned)
         .or(consent.cohort_project_id);
-    match begin_session(cwd, label) {
-        Ok(meta) => Outcome::new(
-            json!({ "action": "begin", "ok": true, "data": { "sessionId": meta.session_id } }),
-            format!("Started feedback session {}", meta.session_id),
-        ),
-        Err(e) => malformed(e),
-    }
+    let meta = begin_session(cwd, label)?;
+    Ok(Outcome::new(
+        json!({ "action": "begin", "ok": true, "data": { "sessionId": meta.session_id } }),
+        format!("Started feedback session {}", meta.session_id),
+    ))
 }
 
-fn act_note(cwd: &Path, request: &Request) -> Outcome {
-    let consent = effective_consent(cwd);
-    if consent.mode == ConsentMode::Never {
-        return disabled_outcome("note");
-    }
-    let Some(kind) = request.string("kind") else {
-        return malformed("`exact feedback note` requires `--kind workaround|rough|win`");
-    };
-    if !matches!(kind, "workaround" | "rough" | "win") {
-        return malformed(format!(
-            "invalid --kind `{kind}` (expected: workaround | rough | win)"
-        ));
-    }
-    let Some(summary_raw) = request
-        .string("summary")
+fn nonempty<'a>(request: &'a Request, name: &str) -> Option<&'a str> {
+    request
+        .string(name)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    else {
-        return malformed("`exact feedback note` requires `--summary \"<factual line>\"`");
+}
+
+fn act_note(request: &Request, action: &str) -> Result<Outcome, String> {
+    let cwd = &request.cwd;
+    let consent = effective_consent(cwd);
+    if consent.mode == ConsentMode::Never {
+        return Ok(disabled_outcome(action));
+    }
+    // A session can expire during redaction. Select it as soon as required fields pass.
+    let active = || resolve_or_create_active_session(cwd, consent.cohort_project_id);
+    let meta;
+    let mut note = FeedbackNote::default();
+    let summary = if action == "note" {
+        let kind = request
+            .string("kind")
+            .ok_or("`exact feedback note` requires `--kind workaround|rough|win`")?;
+        if !matches!(kind, "workaround" | "rough" | "win") {
+            return Err(format!(
+                "invalid --kind `{kind}` (expected: workaround | rough | win)"
+            ));
+        }
+        let raw = nonempty(request, "summary")
+            .ok_or("`exact feedback note` requires `--summary \"<factual line>\"`")?;
+        meta = active()?;
+        note.kind = kind.to_owned();
+        redact_text(raw)
+    } else {
+        let (label, subject, statuses) = if action == "need" {
+            let cap = request
+                .string("capability")
+                .ok_or("`exact feedback need` requires `--capability <name>`")?;
+            ("capability", cap, "provided|by-hand|missing")
+        } else {
+            let stage = request.string("area").unwrap_or("milestone");
+            ("checkpoint", stage, "smooth|rough")
+        };
+        let status = request
+            .string("status")
+            .ok_or_else(|| format!("`exact feedback {action}` requires `--status {statuses}`"))?;
+        if !statuses.split('|').any(|s| s == status) {
+            return Err(format!("invalid --status `{status}`"));
+        }
+        meta = active()?;
+        note.kind = action.to_owned();
+        note.status = Some(status.to_owned());
+        if action == "need" {
+            note.capability = Some(subject.to_owned());
+        } else {
+            note.area = Some(subject.to_owned());
+        }
+        request
+            .string("summary")
+            .map(redact_text)
+            .unwrap_or_else(|| redact_text(&format!("{label} `{subject}` ({status})")))
     };
-    let meta = match resolve_or_create_active_session(cwd, consent.cohort_project_id) {
-        Ok(m) => m,
-        Err(e) => return malformed(e),
+    let sid = &meta.session_id;
+    note.summary = summary.redacted;
+    note.secret_matches = summary.secret_matches;
+    note.high_entropy_hits = summary.high_entropy_hits;
+    let mut receipt = request.string("for");
+    if action == "note" {
+        add_detail(request, sid, &mut note)?;
+        note.error_code = request.string("code").map(str::to_owned);
+        receipt = receipt.or(request.string("receipt"));
+    }
+    if action != "checkpoint" {
+        note.area = request.string("area").map(str::to_owned);
+        note.seam = request.string("seam").map(str::to_owned);
+        note.receipt_ref = receipt.map(str::to_owned);
+        note.cost_min = request
+            .integer("cost-min")
+            .and_then(|v| u32::try_from(v).ok());
+    }
+    note.component = "exact3".to_owned();
+    note.ts = now_rfc3339();
+    let saved = append_note(cwd, sid, note)?;
+    let mut result = json!({ "action": action, "ok": true, "data": { "id": saved.id } });
+    if action != "checkpoint" {
+        result["data"]["sessionId"] = json!(sid);
+    }
+    Ok(Outcome::new(
+        result,
+        format!("Recorded {} [{}] in session {sid}", saved.kind, saved.id),
+    ))
+}
+
+fn add_detail(request: &Request, sid: &str, note: &mut FeedbackNote) -> Result<(), String> {
+    let mut scrub = |text: &str| {
+        let report = redact_text(text);
+        note.secret_matches += report.secret_matches;
+        note.high_entropy_hits += report.high_entropy_hits;
+        report.redacted
     };
-    let sr = redact_text(summary_raw);
-    let mut secret_matches = sr.secret_matches;
-    let mut high_entropy_hits = sr.high_entropy_hits;
     let mut detail = NoteDetail::default();
     if let Some(id) = request.string("receipt") {
-        let command = session::command_receipts(cwd, &meta.session_id)
+        let command = session::command_receipts(&request.cwd, sid)
             .into_iter()
-            .find(|command| command.id == id);
-        let Some(command) = command else {
-            return malformed("Unknown command receipt in this session. Run `exact feedback audit --json` to list commands.");
-        };
+            .find(|command| command.id == id)
+            .ok_or("Unknown command receipt in this session. Run `exact feedback audit --json` to list commands.")?;
         detail.command = Some(command);
     }
     if let Some(url) = request.string("repro-url") {
-        let Some(url) = sanitize_repro_url(url) else {
-            return malformed("--repro-url requires an HTTPS fixture URL");
-        };
-        let report = redact_text(&url);
-        secret_matches += report.secret_matches;
-        high_entropy_hits += report.high_entropy_hits;
-        detail.repro_url = Some(report.redacted);
+        let url = sanitize_repro_url(url).ok_or("--repro-url requires an HTTPS fixture URL")?;
+        detail.repro_url = Some(scrub(&url));
     }
-    if request
-        .string("repro-input")
-        .is_some_and(|input| input.len() > 4096)
-    {
-        return malformed(
-            "--repro-input accepts up to 4096 bytes. Use --repro-url for a larger fixture.",
+    let input = request.string("repro-input");
+    if input.is_some_and(|s| s.len() > 4096) {
+        return Err(
+            "--repro-input accepts up to 4096 bytes. Use --repro-url for a larger fixture.".into(),
         );
     }
-    for (arg_name, slot) in [
-        ("expected", &mut detail.expected),
-        ("observed", &mut detail.observed),
-        ("workaround", &mut detail.workaround),
-        ("detail", &mut detail.detail),
-        ("repro-input", &mut detail.repro_input),
-    ] {
-        if let Some(v) = request.string(arg_name) {
-            let r = redact_text(v);
-            secret_matches += r.secret_matches;
-            high_entropy_hits += r.high_entropy_hits;
-            *slot = Some(r.redacted);
-        }
+    detail.expected = request.string("expected").map(&mut scrub);
+    detail.observed = request.string("observed").map(&mut scrub);
+    detail.workaround = request.string("workaround").map(&mut scrub);
+    detail.detail = request.string("detail").map(&mut scrub);
+    detail.repro_input = input.map(scrub);
+    if !detail.is_empty() {
+        detail.exact_revision = option_env!("EXACT_SOURCE_REVISION").map(str::to_owned);
+        note.detail = Some(detail);
     }
-    let note = FeedbackNote {
-        area: request.string("area").map(str::to_owned),
-        error_code: request.string("code").map(str::to_owned),
-        seam: request.string("seam").map(str::to_owned),
-        receipt_ref: request
-            .string("for")
-            .or(request.string("receipt"))
-            .map(str::to_owned),
-        cost_min: request
-            .integer("cost-min")
-            .and_then(|v| u32::try_from(v).ok()),
-        detail: (!detail.is_empty()).then(|| {
-            detail.exact_revision = option_env!("EXACT_SOURCE_REVISION").map(str::to_owned);
-            detail
-        }),
-        secret_matches,
-        high_entropy_hits,
-        ..new_note(kind, sr)
-    };
-    match append_note(cwd, &meta.session_id, note) {
-        Ok(saved) => Outcome::new(
-            json!({ "action": "note", "ok": true, "data": { "id": saved.id, "sessionId": meta.session_id } }),
-            format!(
-                "Recorded {} [{}] in session {}",
-                saved.kind, saved.id, meta.session_id
-            ),
-        ),
-        Err(e) => malformed(e),
-    }
-}
-
-fn new_note(kind: &str, r: redact::RedactReport) -> FeedbackNote {
-    FeedbackNote {
-        id: String::new(),
-        ts: now_rfc3339(),
-        component: "exact3".to_owned(),
-        kind: kind.to_owned(),
-        area: None,
-        capability: None,
-        status: None,
-        error_code: None,
-        seam: None,
-        receipt_ref: None,
-        cost_min: None,
-        summary: r.redacted,
-        detail: None,
-        secret_matches: r.secret_matches,
-        high_entropy_hits: r.high_entropy_hits,
-    }
-}
-
-fn act_need(cwd: &Path, request: &Request) -> Result<Outcome, String> {
-    let consent = effective_consent(cwd);
-    if consent.mode == ConsentMode::Never {
-        return Ok(disabled_outcome("need"));
-    }
-    let cap = request
-        .string("capability")
-        .ok_or("`exact feedback need` requires `--capability <name>`")?;
-    let status = request
-        .string("status")
-        .ok_or("`exact feedback need` requires `--status provided|by-hand|missing`")?;
-    if !matches!(status, "provided" | "by-hand" | "missing") {
-        return Err(format!("invalid --status `{status}`"));
-    }
-    let meta = resolve_or_create_active_session(cwd, consent.cohort_project_id)?;
-    let raw = request
-        .string("summary")
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("capability `{cap}` ({status})"));
-    let note = FeedbackNote {
-        area: request.string("area").map(str::to_owned),
-        capability: Some(cap.to_owned()),
-        status: Some(status.to_owned()),
-        seam: request.string("seam").map(str::to_owned),
-        receipt_ref: request.string("for").map(str::to_owned),
-        cost_min: request
-            .integer("cost-min")
-            .and_then(|v| u32::try_from(v).ok()),
-        ..new_note("need", redact_text(&raw))
-    };
-    let saved = append_note(cwd, &meta.session_id, note)?;
-    Ok(Outcome::new(
-        json!({ "action": "need", "ok": true, "data": { "id": saved.id, "sessionId": meta.session_id } }),
-        format!(
-            "Recorded need [{}] in session {}",
-            saved.id, meta.session_id
-        ),
-    ))
-}
-
-fn act_checkpoint(cwd: &Path, request: &Request) -> Result<Outcome, String> {
-    let consent = effective_consent(cwd);
-    if consent.mode == ConsentMode::Never {
-        return Ok(disabled_outcome("checkpoint"));
-    }
-    let stage = request.string("area").unwrap_or("milestone");
-    let status = request
-        .string("status")
-        .ok_or("`exact feedback checkpoint` requires `--status smooth|rough`")?;
-    if !matches!(status, "smooth" | "rough") {
-        return Err(format!("invalid --status `{status}`"));
-    }
-    let meta = resolve_or_create_active_session(cwd, consent.cohort_project_id)?;
-    let raw = request
-        .string("summary")
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("checkpoint `{stage}` ({status})"));
-    let note = FeedbackNote {
-        area: Some(stage.to_owned()),
-        status: Some(status.to_owned()),
-        ..new_note("checkpoint", redact_text(&raw))
-    };
-    let saved = append_note(cwd, &meta.session_id, note)?;
-    Ok(Outcome::new(
-        json!({ "action": "checkpoint", "ok": true, "data": { "id": saved.id } }),
-        format!(
-            "Recorded checkpoint [{}] in session {}",
-            saved.id, meta.session_id
-        ),
-    ))
+    Ok(())
 }
 
 fn act_ack(cwd: &Path, request: &Request) -> Result<Outcome, String> {
@@ -478,11 +384,8 @@ fn act_ack(cwd: &Path, request: &Request) -> Result<Outcome, String> {
     let receipt_id = request
         .string("receipt")
         .ok_or("`exact feedback ack` requires `--receipt <id>`")?;
-    let reason_raw = request
-        .string("reason")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or("`exact feedback ack` requires `--reason \"<text>\"`")?;
+    let reason_raw =
+        nonempty(request, "reason").ok_or("`exact feedback ack` requires `--reason \"<text>\"`")?;
     let meta = resolve_or_create_active_session(cwd, consent.cohort_project_id)?;
     let r = redact_text(reason_raw);
     let ack = ReceiptAck {
@@ -585,11 +488,9 @@ fn build_staged(
         Some(raw) => Some(sanitize_repro_url(raw).ok_or("invalid --repro-url (must be https://)")?),
         None => None,
     };
-    let surface: Option<Exact3SurfaceSummary> = if include_surface {
-        Some(compute_exact3_surface_summary(cwd)?)
-    } else {
-        None
-    };
+    let surface = include_surface
+        .then(|| compute_exact3_surface_summary(cwd))
+        .transpose()?;
     let mut secret_matches = 0usize;
     let mut high_entropy_hits = 0usize;
     for n in &eval.notes {
@@ -627,7 +528,7 @@ fn build_staged(
         "runId": eval.meta.run_id,
         "sessionId": eval.meta.session_id,
         "startedAt": eval.meta.started_at,
-        "endedAt": eval.meta.ended_at.clone().unwrap_or_else(|| format_utc_rfc3339(now_epoch_secs())),
+        "endedAt": eval.meta.ended_at.clone().unwrap_or_else(now_rfc3339),
         "cohortProjectId": eval.meta.cohort_project_id.clone().or(consent.cohort_project_id),
         "workspaceId": compute_workspace_id_for(&key),
         "ephemeral": is_ephemeral_env(),
@@ -934,41 +835,33 @@ fn prompt_dev_tty(prompt: &str) -> Result<bool, String> {
     }
 }
 
-fn act_send(cwd: &Path, request: &Request) -> Outcome {
+fn act_send(cwd: &Path, request: &Request) -> Result<Outcome, String> {
     let consent = effective_consent(cwd);
     if consent.mode == ConsentMode::Never {
-        return malformed("feedback is disabled (`never`)");
+        return Err("feedback is disabled (`never`)".into());
     }
     if consent.mode == ConsentMode::Local {
-        return malformed("project consent is `local`");
+        return Err("project consent is `local`".into());
     }
     let (staged, maybe_meta) = if let Some(sid) = request.string("staged") {
-        let load = || -> Result<StagedEnvelope, String> {
-            if !is_safe_session_id(sid) {
-                return Err(format!("invalid staged session id `{sid}`"));
-            }
-            let p = feedback_root(cwd)
-                .join("staged")
-                .join(format!("{sid}.json"));
-            let raw = fs::read_to_string(&p).map_err(|e| format!("read staged `{sid}`: {e}"))?;
-            let s: StagedEnvelope = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            if let Some(pid) = s.payload["sessionId"]
-                .as_str()
-                .filter(|id| !is_safe_session_id(id))
-            {
-                return Err(format!("invalid sessionId `{pid}` in staged `{sid}`"));
-            }
-            Ok(s)
-        };
-        match load() {
-            Ok(s) => (s, None),
-            Err(e) => return malformed(e),
+        if !is_safe_session_id(sid) {
+            return Err(format!("invalid staged session id `{sid}`"));
         }
+        let path = feedback_root(cwd)
+            .join("staged")
+            .join(format!("{sid}.json"));
+        let raw = fs::read_to_string(path).map_err(|e| format!("read staged `{sid}`: {e}"))?;
+        let staged: StagedEnvelope = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        if let Some(pid) = staged.payload["sessionId"]
+            .as_str()
+            .filter(|id| !is_safe_session_id(id))
+        {
+            return Err(format!("invalid sessionId `{pid}` in staged `{sid}`"));
+        }
+        (staged, None)
     } else {
-        match stage_active(cwd, request, consent.cohort_project_id.clone()) {
-            Ok((eval, s)) => (s, Some(eval.meta)),
-            Err(e) => return malformed(e),
-        }
+        let (eval, staged) = stage_active(cwd, request, consent.cohort_project_id)?;
+        (staged, Some(eval.meta))
     };
 
     let token = ingest_token();
@@ -994,86 +887,66 @@ fn act_send(cwd: &Path, request: &Request) -> Outcome {
     };
     let can_prompt = is_tty && !auto_send && !in_sandbox;
 
-    if let Some(reason) = hold_reason.filter(|_| !can_prompt) {
-        let p = match write_staged_in(cwd, "staged", &staged) {
-            Ok(p) => p,
-            Err(e) => return malformed(e),
-        };
-        if let Some(mut m) = maybe_meta {
-            let _ = seal_session(cwd, &mut m);
+    let seal = || {
+        if let Some(mut meta) = maybe_meta {
+            let _ = seal_session(cwd, &mut meta);
         }
-        return Outcome::new(
-            json!({ "action": "send", "ok": true, "data": { "staged": true, "path": p.display().to_string(), "reason": reason } }),
-            format!("Not sent: {reason}.\nStaged at {}", p.display()),
-        );
-    }
-
+    };
     if let Some(reason) = hold_reason {
-        match prompt_dev_tty(&format!(
+        if !can_prompt {
+            let p = write_staged_in(cwd, "staged", &staged)?;
+            seal();
+            return Ok(Outcome::new(
+                json!({ "action": "send", "ok": true, "data": { "staged": true, "path": p.display().to_string(), "reason": reason } }),
+                format!("Not sent: {reason}.\nStaged at {}", p.display()),
+            ));
+        }
+        if !prompt_dev_tty(&format!(
             "Confirming because {reason}. Send this exact3 feedback payload to collector? [y/N] "
-        )) {
-            Ok(true) => {}
-            Ok(false) => {
-                let p = match write_staged_in(cwd, "staged", &staged) {
-                    Ok(p) => p,
-                    Err(e) => return malformed(e),
-                };
-                return Outcome::new(
-                    json!({ "action": "send", "ok": true, "data": { "staged": true, "cancelled": true, "path": p.display().to_string() } }),
-                    format!("Cancelled; staged at {}", p.display()),
-                );
-            }
-            Err(e) => return malformed(e),
+        ))? {
+            let p = write_staged_in(cwd, "staged", &staged)?;
+            return Ok(Outcome::new(
+                json!({ "action": "send", "ok": true, "data": { "staged": true, "cancelled": true, "path": p.display().to_string() } }),
+                format!("Cancelled; staged at {}", p.display()),
+            ));
         }
     }
 
     let endpoint = collector_endpoint(request.string("endpoint"));
-    if let Err(e) = validate_collector_endpoint(&endpoint) {
-        return malformed(e);
-    }
+    validate_collector_endpoint(&endpoint)?;
     let url = format!("{}/v2/diary", endpoint.trim_end_matches('/'));
     let body = serde_json::to_vec(&staged.payload).unwrap_or_default();
     let mut hdrs = vec![("Content-Type", "application/json")];
     if let Some(ref t) = token {
         hdrs.push(("X-Feedback-Token", t.as_str()));
     }
-    let resp_body = match curl_request("POST", &url, &hdrs, Some(&body)) {
-        Ok((200 | 201, b)) => b,
-        Ok((s, _)) if s == 429 || s >= 500 => {
-            let p = match write_staged_in(cwd, "outbox", &staged) {
-                Ok(p) => p,
-                Err(e) => return malformed(format!("queue outbox after HTTP {s}: {e}")),
-            };
-            if let Some(mut m) = maybe_meta {
-                let _ = seal_session(cwd, &mut m);
-            }
-            return Outcome::new(
-                json!({ "action": "send", "ok": true, "data": { "queued": true, "path": p.display().to_string() } }),
-                format!(
-                    "Collector rate-limited/unavailable; queued in outbox at {}",
-                    p.display()
-                ),
-            );
-        }
-        Ok((s, b)) => return malformed(format!("collector rejected (HTTP {s}): {b}")),
-        Err(e) => return malformed(e),
-    };
-    let parsed: Value = match serde_json::from_str(&resp_body) {
-        Ok(v) => v,
-        Err(e) => return malformed(e.to_string()),
-    };
-    let Some(id) = parsed["id"].as_str().map(str::to_owned) else {
-        return malformed("collector response missing id");
-    };
-    let Some(delete_token) = parsed["deleteToken"].as_str().map(str::to_owned) else {
-        return malformed("collector response missing deleteToken");
-    };
-    if let Some(mut m) = maybe_meta {
-        let _ = seal_session(cwd, &mut m);
+    let (status, body) = curl_request("POST", &url, &hdrs, Some(&body))?;
+    if status == 429 || status >= 500 {
+        let p = write_staged_in(cwd, "outbox", &staged)
+            .map_err(|e| format!("queue outbox after HTTP {status}: {e}"))?;
+        seal();
+        return Ok(Outcome::new(
+            json!({ "action": "send", "ok": true, "data": { "queued": true, "path": p.display().to_string() } }),
+            format!(
+                "Collector rate-limited/unavailable; queued in outbox at {}",
+                p.display()
+            ),
+        ));
     }
+    if !matches!(status, 200 | 201) {
+        return Err(format!("collector rejected (HTTP {status}): {body}"));
+    }
+    let parsed: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    let id = parsed["id"]
+        .as_str()
+        .ok_or("collector response missing id")?;
+    let delete_token = parsed["deleteToken"]
+        .as_str()
+        .ok_or("collector response missing deleteToken")?;
+    seal();
     let receipt = SentReceipt {
-        id: id.clone(),
-        delete_token,
+        id: id.to_owned(),
+        delete_token: delete_token.to_owned(),
         session_id: staged.payload["sessionId"]
             .as_str()
             .unwrap_or("")
@@ -1081,61 +954,49 @@ fn act_send(cwd: &Path, request: &Request) -> Outcome {
         sent_at: now_rfc3339(),
         endpoint,
     };
-    if let Err(e) = update_sent_receipts(cwd, |all| {
+    update_sent_receipts(cwd, |all| {
         all.push(receipt);
         Ok(())
-    }) {
-        return malformed(format!("record sent receipt `{id}`: {e}"));
-    }
-    Outcome::new(
+    })
+    .map_err(|e| format!("record sent receipt `{id}`: {e}"))?;
+    Ok(Outcome::new(
         json!({ "action": "send", "ok": true, "data": { "id": id, "sent": true } }),
         format!("Sent feedback diary {id} (delete anytime: exact feedback delete --id {id})"),
-    )
+    ))
 }
 
-fn act_delete(cwd: &Path, request: &Request) -> Outcome {
-    let Some(id) = request.string("id") else {
-        return malformed("`exact feedback delete` requires `--id <diary-id>`");
-    };
+fn act_delete(cwd: &Path, request: &Request) -> Result<Outcome, String> {
+    let id = request
+        .string("id")
+        .ok_or("`exact feedback delete` requires `--id <diary-id>`")?;
     let root = feedback_root(cwd);
     let sent_path = root.join("sent.json");
-    let rec = match with_file_lock(&root.join(".sent.lock"), || read_sent_receipts(&sent_path)) {
-        Ok(all) => match all.into_iter().find(|r| r.id == id) {
-            Some(r) => r,
-            None => return malformed(format!("no stored receipt for `{id}`")),
-        },
-        Err(e) => return malformed(e),
-    };
+    let rec = with_file_lock(&root.join(".sent.lock"), || read_sent_receipts(&sent_path))?
+        .into_iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| format!("no stored receipt for `{id}`"))?;
     if !is_safe_session_id(id) {
-        return malformed(format!("invalid diary id `{id}`"));
+        return Err(format!("invalid diary id `{id}`"));
     }
-    let ep = request
-        .string("endpoint")
-        .map(str::to_owned)
-        .unwrap_or_else(|| rec.endpoint.clone());
-    if let Err(e) = validate_collector_endpoint(&ep) {
-        return malformed(e);
-    }
+    let ep = request.string("endpoint").unwrap_or(&rec.endpoint);
+    validate_collector_endpoint(ep)?;
     let url = format!("{}/v2/diary/{id}", ep.trim_end_matches('/'));
-    match curl_request(
+    let (status, body) = curl_request(
         "DELETE",
         &url,
         &[("X-Delete-Token", rec.delete_token.as_str())],
         None,
-    ) {
-        Ok((200 | 204, _)) => {
-            if let Err(e) = update_sent_receipts(cwd, |all| {
-                all.retain(|r| r.id != id);
-                Ok(())
-            }) {
-                return malformed(format!("update sent receipts after deleting `{id}`: {e}"));
-            }
-            Outcome::new(
-                json!({ "action": "delete", "ok": true, "data": { "deleted": true, "id": id } }),
-                format!("Deleted feedback diary `{id}`."),
-            )
-        }
-        Ok((s, b)) => malformed(format!("delete rejected (HTTP {s}): {b}")),
-        Err(e) => malformed(e),
+    )?;
+    if !matches!(status, 200 | 204) {
+        return Err(format!("delete rejected (HTTP {status}): {body}"));
     }
+    update_sent_receipts(cwd, |all| {
+        all.retain(|r| r.id != id);
+        Ok(())
+    })
+    .map_err(|e| format!("update sent receipts after deleting `{id}`: {e}"))?;
+    Ok(Outcome::new(
+        json!({ "action": "delete", "ok": true, "data": { "deleted": true, "id": id } }),
+        format!("Deleted feedback diary `{id}`."),
+    ))
 }

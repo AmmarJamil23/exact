@@ -1,13 +1,11 @@
-# test: exact-core layout_seam a_named_style_is_measured_at_the_kernels_row_for_the_sessions_body
+# test: exact-core all layout_seam::a_named_style_is_measured_at_the_kernels_row_for_the_sessions_body
 # expect: Mac large-title direct at 13 points from 13: measured at Some((26.0, 400, Some(38.5008))), the kernel's size, weight and line height are (26.0, 400, Some(32.0008))
 --- a/engine/core/build.rs
 +++ b/engine/core/build.rs
-@@ -20,7 +20,7 @@
-     )
+@@ -37,5 +37,5 @@
      .unwrap();
-     for row in exact_kernel::TEXT_STYLES {
+     for row in exact_schema::TEXT_STYLES {
 -        let leading = row.leadings.map(|v| v.unwrap_or(0.).to_bits());
 +        let leading = row.leadings.map(|v| v.map_or(0., |v| v + 0.25).to_bits());
          writeln!(
              out,
-             "Row {{ sizes: {:?}, weights: {:?}, leading: {:?} }},",

@@ -8,7 +8,7 @@ use super::*;
 /// every turn in which the named add's status failed until `disarm` is pressed: the turn
 /// showing a refusal of the named add is refused.
 pub(super) fn refusing() -> tempfile::TempDir {
-    edited(&[
+    shape::edited_fixture(&[
         (
             "    write notes.add(Note(title=draft))\n",
             "    write added = notes.add(Note(title=draft))\n",
@@ -42,37 +42,17 @@ pub(super) fn refusing() -> tempfile::TempDir {
     ])
 }
 
-/// The fixture with each `(from, to)` replaced, each `from` found exactly once.
-fn edited(edits: &[(&str, &str)]) -> tempfile::TempDir {
-    let mut source = std::fs::read_to_string(app().join("app.contract")).unwrap();
-    for (from, to) in edits {
-        assert_eq!(source.matches(from).count(), 1, "{from:?}");
-        source = source.replacen(from, to, 1);
-    }
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("app.contract"), source).unwrap();
-    std::fs::copy(app().join("app.json"), dir.path().join("app.json")).unwrap();
-    dir
-}
-
 /// One shown add, refused by the writer as the end begins; the view refuses the turn that
 /// rolls it back. The close fails with the refusal's finding, and `exact close` exits 1.
 #[test]
 fn a_refusal_whose_rollback_the_view_refuses_is_counted() {
     let fixture = refusing();
     let (session, app, _, data) = copied_from(fixture.path(), WAIT);
-    session.gate.hold();
-    session.add("only");
+    session.hold_add("only");
     assert_eq!(session.listed("only"), 1, "the add's row is shown");
     session.gate.arm(|c| c.refuse = true);
-    let closed = crate::cli::close(&close_request(&app));
-    let verdict = exact_op::Verdict::of(&closed.findings, false);
-    let said: Vec<_> = closed.findings.iter().map(|d| d.message.as_str()).collect();
-    println!("rollback refused: {verdict:?}, {said:?}, {}", closed.result);
-    assert_eq!(closed.result["unsaved"], 1, "{}", closed.result);
+    let verdict = assert_refused_edit(&app);
     assert_eq!(verdict.exit_code(), 1, "`exact close` exits 1");
-    let finding = "1 edit the app took was refused by the collection's writer";
-    assert_eq!(said, [finding]);
     assert_eq!(relaunched(&data), Vec::<String>::new());
 }
 
@@ -153,8 +133,7 @@ fn a_run_whose_close_leaves_an_edit_unsaved_fails() {
     let scratch = tempfile::tempdir().unwrap();
     let dir = scratch.path().join("s");
     let session = served_at(&app(), &dir, &path, scratch, WAIT);
-    session.gate.hold();
-    session.add("only");
+    session.hold_add("only");
     session.gate.arm(|c| c.refuse = true);
     let closed = crate::close(&dir).map_err(|r| r.message);
     let after = crate::after_close(Ok("passed"), closed);
@@ -171,7 +150,7 @@ fn a_run_whose_close_leaves_an_edit_unsaved_fails() {
 /// finding says so without saying the app showed it.
 #[test]
 fn a_set_on_a_missing_key_is_an_edit_the_app_took() {
-    let fixture = edited(&[
+    let fixture = shape::edited_fixture(&[
         (
             "  action remove(k: string):\n",
             "  action touch:\n    write notes.set(\"missing\", title=draft)\n  action remove(k: string):\n",
@@ -192,10 +171,5 @@ fn a_set_on_a_missing_key_is_an_edit_the_app_took() {
         "the set changed nothing on screen"
     );
     session.gate.arm(|c| c.pass = true);
-    let closed = crate::cli::close(&close_request(&app));
-    let said: Vec<_> = closed.findings.iter().map(|d| d.message.as_str()).collect();
-    println!("missing key: {said:?}, {}", closed.result);
-    assert_eq!(closed.result["unsaved"], 1, "{}", closed.result);
-    let finding = "1 edit the app took was refused by the collection's writer";
-    assert_eq!(said, [finding]);
+    assert_refused_edit(&app);
 }

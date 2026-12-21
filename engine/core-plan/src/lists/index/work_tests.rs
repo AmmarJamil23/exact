@@ -171,6 +171,42 @@ fn confirming_an_estimate_stops_at_the_first_unchanged_minimum() {
 }
 
 #[test]
+fn window_band_detects_the_same_edges_as_mounted_rows() {
+    for count in 0..=7 {
+        for mask in 0..(1 << count) {
+            let mut index = super::SizeIndex::new(20.25).unwrap();
+            index
+                .replace_keys((0..count).map(|i| i.to_string().into()).collect(), None)
+                .unwrap();
+            index.set_padding(17.5, 81.);
+            for i in 0..count {
+                if mask & (1 << i) != 0 {
+                    let token = index.measurement_token_at(i).unwrap();
+                    index.set_measured_height_at(i, token, 0.).unwrap();
+                }
+            }
+            for raw in [-100., -0.5, 0., 20.25, 42., 150., 800.] {
+                for h in [0., 1., 20.25, 75., 500.] {
+                    for lead in [[0., 0.], [h, h], [8., 45.]] {
+                        let rows = index.window_band(raw, h, lead).unwrap();
+                        let window = index.window_led(raw, h, lead, [None, None]).unwrap();
+                        let includes = |i| window.segments.iter().any(|r| r.contains(&i));
+                        assert_eq!(rows.contains(&0), includes(0));
+                        assert_eq!(
+                            !rows.is_empty() && rows.end == count,
+                            count.checked_sub(1).is_some_and(includes)
+                        );
+                        if lead == [h, h] {
+                            assert_eq!(rows, index.host_band(raw + index.leading(), h).unwrap());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn window_pins_merge_through_empty_rows() {
     let mut index = super::SizeIndex::new(48.).unwrap();
     index

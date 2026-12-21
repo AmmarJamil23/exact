@@ -713,18 +713,19 @@ impl CoreSession {
             .tight_text_width(id, max_width, precision)
     }
 
-    #[cfg(exact_native)]
+    #[cfg(any(
+        not(exact_core_product),
+        exact_native,
+        exact_button_metrics,
+        exact_canvas_images
+    ))]
     pub(crate) fn project_control_content(
         &mut self,
         id: SlotId,
         field: crate::scene_delta::StringProperty,
         value: Option<&Text>,
     ) -> Result<(), CoreFault> {
-        use crate::scene_delta::StringProperty::{Placeholder, Value};
-        #[cfg(exact_button_metrics)]
-        if field == crate::scene_delta::StringProperty::ImageSource
-            && self.layout_links.text.buttons().is_some()
-        {
+        if field == crate::scene_delta::StringProperty::ImageSource {
             if let Some(driver) = self.layout_links.driver.as_mut() {
                 self.layout.needs_flush |= match value {
                     Some(text) => text.with_str(|s| driver.set_button_symbol(id, s))?,
@@ -733,32 +734,38 @@ impl CoreSession {
             }
             return Ok(());
         }
-        if !matches!(field, Value | Placeholder)
-            || !self.layout.rows.get(id).is_some_and(|row| {
-                matches!(row.kind, LayoutKind::Field | LayoutKind::TextArea)
-                    && row.style.get().content_sized_field()
-            })
+        #[cfg(exact_native)]
         {
-            return Ok(());
-        }
-        if field == Value {
-            let text = match value {
-                Some(value) => value.clone(),
-                None => self.text("")?,
-            };
-            self.layout.set_text(
-                id,
-                &text,
-                &mut self.scratch.journal,
-                &mut self.layout_links.driver,
-            )?;
-        } else if let Some(driver) = self.layout_links.driver.as_mut() {
-            match value {
-                Some(text) => text.with_str(|s| driver.set_text_reservation(id, Some(s)))?,
-                None => driver.set_text_reservation(id, None)?,
+            use crate::scene_delta::StringProperty::{Placeholder, Value};
+            if !matches!(field, Value | Placeholder)
+                || !self.layout.rows.get(id).is_some_and(|row| {
+                    matches!(row.kind, LayoutKind::Field | LayoutKind::TextArea)
+                        && row.style.get().content_sized_field()
+                })
+            {
+                return Ok(());
             }
-            self.layout.needs_flush = true;
+            if field == Value {
+                let text = match value {
+                    Some(value) => value.clone(),
+                    None => self.text("")?,
+                };
+                self.layout.set_text(
+                    id,
+                    &text,
+                    &mut self.scratch.journal,
+                    &mut self.layout_links.driver,
+                )?;
+            } else if let Some(driver) = self.layout_links.driver.as_mut() {
+                match value {
+                    Some(text) => text.with_str(|s| driver.set_text_reservation(id, Some(s)))?,
+                    None => driver.set_text_reservation(id, None)?,
+                }
+                self.layout.needs_flush = true;
+            }
         }
+        #[cfg(not(exact_native))]
+        let _ = (id, value);
         Ok(())
     }
 

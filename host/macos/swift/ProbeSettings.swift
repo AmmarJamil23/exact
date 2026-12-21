@@ -1,3 +1,4 @@
+import Foundation
 import os
 
 private let probingSettings = CommandLine.arguments.contains("--exact-settings-dir")
@@ -9,7 +10,7 @@ private final class ProbeFailure: NSObject {
   let message = OSAllocatedUnfairLock(initialState: nil as String?)
 
   @objc func record(_ note: Notification) {
-    message.withLock { $0 = $0 ?? note.object as? String }
+    message.withLock { [reason = note.object as? String] in $0 = $0 ?? reason }
   }
 }
 

@@ -276,7 +276,11 @@ fn a_native_button_owns_its_only_conditional_region() {
     let node = node_id(&mut engine, "park");
     let generation = scene.item(node).unwrap().node.generation;
     let title = node_id(&mut engine, "title");
-    let plain = node_frame(&mut engine, &scene, "park").2;
+    // The grid advances half a font size per letter. The push cell adds 24 points.
+    // Before image feedback the visible symbol reserves one body font (LLP 1258.004).
+    let title_only = 4. * 14. / 2. + 24.;
+    let with_symbol = title_only + 16.;
+    assert_eq!(node_frame(&mut engine, &scene, "park").2, with_symbol);
     for _ in 0..2 {
         let star = node_id(&mut engine, "star");
         let item = scene.item(node).unwrap();
@@ -303,7 +307,8 @@ fn a_native_button_owns_its_only_conditional_region() {
             assert_eq!(engine.run(), Verdict::Accepted);
             sync_snapshot(&mut engine, &mut scene);
             assert_eq!(node_id(&mut engine, "park"), node);
-            assert_eq!(node_frame(&mut engine, &scene, "next").0, plain);
+            let expected = if hidden { title_only } else { with_symbol };
+            assert_eq!(node_frame(&mut engine, &scene, "next").0, expected);
             if hidden {
                 assert_eq!(&scene.item(node).unwrap().children[..], &[title]);
                 assert!(scene.item(star).is_none());

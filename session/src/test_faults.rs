@@ -151,11 +151,35 @@ impl Prefixes {
     }
 }
 
+/// Sign-in cannot leave the test process. An authored answer overrides the offline result.
+pub fn offline_account(plan: &exact_plan::Plan) -> Result<HashMap<String, Reply>, String> {
+    let mut replies = HashMap::new();
+    for row in &plan.sources {
+        let name = plan.str(row.name);
+        let json = match name {
+            "exactAccount" => r#"{"state":"signed-out","subject":"","error":""}"#,
+            "exactSignIn" => {
+                r#"{"ok":false,"code":"cancelled","message":"Offline test","retryable":false}"#
+            }
+            "exactSignOut" => r#"{"ok":true,"code":"","message":"","retryable":false}"#,
+            _ => continue,
+        };
+        let shape = exact_js_value::Shape::from_plan(plan, row.ty)?;
+        let answer = exact_js_value::from_json_text(json, &shape)?;
+        replies.insert(name.to_owned(), Reply::Called(Ok(answer.to_bytes())));
+    }
+    Ok(replies)
+}
+
 pub(super) fn module_calls(plan: &exact_plan::Plan) -> impl Iterator<Item = String> + '_ {
     plan.modules
         .iter()
         .filter(|m| !m.live && plan.str(m.package).starts_with("local/"))
         .map(|m| plan.str(plan.source(m.source).name).to_owned())
+        .chain(plan.sources.iter().filter_map(move |row| {
+            let name = plan.str(row.name);
+            matches!(name, "exactAccount" | "exactSignIn" | "exactSignOut").then(|| name.to_owned())
+        }))
 }
 
 #[derive(Clone, Default)]
@@ -169,6 +193,7 @@ pub(crate) struct Table {
     permission: Option<contract::test_permission::Permission>,
     call_shapes: HashMap<String, Option<exact_js_value::Shape>>,
     granted: Option<bool>,
+    accounts: HashMap<String, Reply>,
     modules: Vec<String>,
     calls: HashMap<String, Armed>,
     pub hits: Vec<Hit>,
@@ -231,6 +256,7 @@ impl Table {
     pub fn prepare_calls(&mut self, plan: &exact_plan::Plan) -> Result<(), String> {
         self.permission = contract::test_permission::permission(plan);
         self.modules = module_calls(plan).collect();
+        self.accounts = offline_account(plan)?;
         for (name, shape) in &mut self.call_shapes {
             let row = plan
                 .sources
@@ -385,6 +411,12 @@ impl Table {
                         }
                         return true;
                     }
+                }
+                if let Some(reply) = self.accounts.get(source) {
+                    if let Err(why) = door(reply.clone()) {
+                        self.errors.push(why);
+                    }
+                    return true;
                 }
                 if self.modules.iter().any(|n| n == source) {
                     let why =

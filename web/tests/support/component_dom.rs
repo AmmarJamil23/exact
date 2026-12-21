@@ -19,7 +19,8 @@ pub fn extract_scripts(html: &str) -> String {
     out
 }
 
-pub fn run(js: &str, checks: &str) {
+/// Run `checks` after the page's script and return what they printed.
+pub fn run(js: &str, checks: &str) -> String {
     let setup = r#"
 const script = process.argv[1];
 class Elem {
@@ -67,6 +68,7 @@ class Elem {
     if (n === this) return true;
     return this.children.some(c => c.contains(n));
   }
+  get isConnected() { let n = this; while (n.parentElement) n = n.parentElement; return n === root && !root.detached; }
   closest() { return null; }
   replaceChildren(...nodes) { this.children = []; for (const n of nodes) this.appendChild(n); }
 }
@@ -78,8 +80,46 @@ globalThis.document = {
   createElement: t => new Elem(t),
   createElementNS: (_, t) => new Elem(t),
   querySelectorAll: () => [],
+  addEventListener: () => {},
+  removeEventListener: () => {},
 };
-globalThis.addEventListener = () => {};
+// `detach()` takes the page's root out of the document and hides the page.
+const listeners = new Map();
+globalThis.addEventListener = (type, f) => listeners.set(type, [...(listeners.get(type) || []), f]);
+globalThis.detach = () => {
+  root.detached = true;
+  for (const f of listeners.get('pagehide') || []) f({ persisted: false });
+};
+// A virtual clock the page's timers read: `advance(ms)` runs each due callback in order.
+let clockNow = 0, clockSeq = 0;
+const clockQueue = new Map();
+globalThis.exactClock = {
+  now: () => clockNow,
+  set: (f, ms) => { const id = ++clockSeq; clockQueue.set(id, { at: clockNow + ms, f }); return id; },
+  clear: id => clockQueue.delete(id),
+};
+// Frames come only from `frame(at)`, which moves the clock to `at` and presents one frame.
+let frameSeq = 0;
+const frameQueue = new Map();
+globalThis.requestAnimationFrame = f => { frameQueue.set(++frameSeq, f); return frameSeq; };
+globalThis.cancelAnimationFrame = id => frameQueue.delete(id);
+globalThis.frame = at => {
+  advance(at);
+  const due = [...frameQueue.values()];
+  frameQueue.clear();
+  for (const f of due) f(at);
+};
+globalThis.advance = to => {
+  for (;;) {
+    let next = null;
+    for (const [id, t] of clockQueue) if (t.at <= to && (!next || t.at < next[1].at || (t.at === next[1].at && id < next[0]))) next = [id, t];
+    if (!next) break;
+    clockQueue.delete(next[0]);
+    clockNow = next[1].at;
+    next[1].f();
+  }
+  clockNow = to;
+};
 globalThis.window = globalThis;
 globalThis.structuredClone = globalThis.structuredClone || (v => new Map([...v].map(([k, val]) => [k, { ...val }])));
 // Run activation script with cold-adopt turned into a full initial patch onto `root`.
@@ -112,4 +152,5 @@ const ev = () => ({ stopPropagation() {}, preventDefault() {} });
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }

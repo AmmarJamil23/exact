@@ -276,7 +276,7 @@ impl hybrid_verify::HybridTools for FailOpenSignatureTools<'_> {
         let path = self.extract(entry_name, library)?;
         sdk::run(
             self.sdk
-                .command(&self.sdk.nm.with_file_name("llvm-readelf"))
+                .command(&self.sdk.readelf)
                 .arg("--dynamic")
                 .arg(&path),
             &format!("read {entry_name} dynamic section"),

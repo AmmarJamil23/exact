@@ -1,8 +1,13 @@
 //! Scroll and observation handling for `CoreEngine` (split from `input.rs` to stay under the
 //! 1,500-line source cap).
 use super::*;
+use exact_core::SlotId;
 use exact_core_plan::lists::WindowTarget;
 use exact_plan::EventKind::{Reachend, Reachstart, Scroll, Scrollend};
+
+fn finite(field: &str) -> Option<f64> {
+    field.parse::<f64>().ok().filter(|n| n.is_finite())
+}
 
 #[derive(Clone, Copy)]
 struct ScrollOutcome {
@@ -85,27 +90,17 @@ where
         Ok(())
     }
 
-    fn prepare_list_viewport(
-        &mut self,
-        id: exact_core::SlotId,
-        placing: bool,
-    ) -> Result<(), Verdict> {
-        let Some(session) = self.session.as_mut() else {
-            return Ok(());
-        };
+    fn prepare_list_viewport(&mut self, id: SlotId, placing: bool) -> Result<(), Verdict> {
+        let session = self.session.as_mut().ok_or(Verdict::Ended)?;
         // Read the initial scrollTop before marking it as a reveal that supersedes the end.
-        let preparation = session.window_preparation(id);
+        let mut preparation = session.window_preparation(id);
         if placing {
             #[cfg(exact_host_appkit)]
             session.note_list_top(id);
-            if let Some(end) = session.list_end_pending(id) {
-                // A refusal is recorded. The planner waits for a measured end.
-                let _ = self.scroll_window(id, WindowTarget::PrepareEnd, end, &mut Vec::new());
-                return Ok(());
-            }
+            preparation = session.list_preparation(id).or(preparation);
         }
-        if let Some((offset, top)) = preparation {
-            self.scroll_window(id, WindowTarget::Prepare(top), offset, &mut Vec::new())?;
+        if let Some((offset, target)) = preparation {
+            self.scroll_window(id, target, offset, &mut Vec::new())?;
         }
         Ok(())
     }
@@ -160,12 +155,16 @@ where
             self.prepare_list_viewports()?;
             return Ok(false);
         };
-        let mut moved = false;
-        for id in session.virtualized_list_slots() {
+        // A later list can refuse measurement. Issue no sequence until
+        // every list in this projection has completed preparation.
+        let lists = session.virtualized_list_slots();
+        for &id in &lists {
             self.prepare_list_viewport(id, true)?;
-            if let Some(session) = self.session.as_mut() {
-                moved |= session.publish_list(id, pixel, offer_end);
-            }
+        }
+        let session = self.session.as_mut().ok_or(Verdict::Ended)?;
+        let mut moved = false;
+        for id in lists {
+            moved |= session.publish_list(id, pixel, offer_end);
         }
         Ok(moved)
     }
@@ -183,24 +182,6 @@ where
         self.view.places_lists = on.then_some(pixel);
     }
 
-    /// A host report of a list's position, in core's frame: the host has not yet
-    /// applied every displacement core published.
-    #[cfg(exact_native)]
-    fn report_list(&mut self, node: u32, offset: f64, maximum: Option<f64>) -> f64 {
-        if const { !exact_core_plan::PLACES || SELECT & exact_core_plan::WINDOWS == 0 } {
-            return offset;
-        }
-        let live = self.view.scroll_live;
-        if let (Some(pixel), Some(maximum), Some(session)) =
-            (self.view.places_lists, maximum, self.session.as_mut())
-        {
-            if let Some(id) = self.view.numbers.resolve(&session.reader(), node) {
-                return session.report_list(id, offset, maximum, live, pixel);
-            }
-        }
-        offset
-    }
-
     /// A host's answer to a list's placement request, as
     /// `sequence epoch run applied offset cancelled` (LLP 1172.002.001 D2).
     #[cfg(exact_native)]
@@ -211,7 +192,7 @@ where
             return Verdict::Dropped;
         }
         let mut fields = text.split(' ');
-        let mut next = || fields.next()?.parse::<f64>().ok().filter(|n| n.is_finite());
+        let mut next = || finite(fields.next()?);
         let (Some(sequence), Some(epoch), Some(run), Some(applied), Some(offset), Some(cancelled)) =
             (next(), next(), next(), next(), next(), next())
         else {
@@ -267,6 +248,17 @@ where
             && listener().is_some_and(|s| s.horizontal_scroll())
     }
 
+    // A scroll or edge action can retire the original row. Hostless input
+    // also checks that the target is still interactive before delivery.
+    fn scrollend_target(&self, node: u32, generation: u32, hostless: bool) -> Option<SlotId> {
+        let session = self.session.as_ref()?;
+        let id = session.shown_target(&self.view.numbers, node, generation)?;
+        if hostless && (self.view.slot_inert(&session.reader(), id) || self.covers(id, node)) {
+            return None;
+        }
+        session.handler(id, Scrollend).map(|_| id)
+    }
+
     pub(crate) fn scroll_event(
         &mut self,
         node: u32,
@@ -281,19 +273,7 @@ where
         #[cfg(any(not(exact_native), not(exact_core_product)))]
         if const { SELECT & exact_core_plan::SCROLL_ACTIONS != 0 } {
             if let Some((generation, prior_action)) = outcome.scrollend {
-                let target = self
-                    .session
-                    .as_ref()
-                    .and_then(|session| {
-                        let id = session.shown_target(&self.view.numbers, node, generation)?;
-                        let reader = session.reader();
-                        if self.view.slot_inert(&reader, id) {
-                            return None;
-                        }
-                        session.handler(id, Scrollend).map(|_| id)
-                    })
-                    .filter(|&id| !self.covers(id, node));
-                if let Some(id) = target {
+                if let Some(id) = self.scrollend_target(node, generation, true) {
                     let refused_before = self.log.refused.len();
                     let verdict = self.deliver_action(id, Scrollend, None, writes);
                     if verdict != Verdict::Accepted {
@@ -335,24 +315,14 @@ where
         }
         #[cfg(exact_native)]
         if !self.view.covered_headers.is_empty() {
-            let mut leaving = Vec::new();
-            let mut cur = Some(id);
-            while let Some(slot) = cur {
-                if self.view.covered_headers.contains(&slot) {
-                    leaving.push(slot);
-                }
-                cur = reader
-                    .get(slot)
-                    .and_then(|n| n.layout)
-                    .and_then(|l| l.parent);
-            }
+            let parents =
+                core::iter::successors(Some(id), |&slot| reader.get(slot)?.layout?.parent);
+            let leaving: Vec<_> = parents
+                .filter(|slot| self.view.covered_headers.remove(slot))
+                .collect();
             if !leaving.is_empty() {
-                for &slot in &leaving {
-                    self.view.covered_headers.remove(&slot);
-                }
-                if let Some(session) = self.session.as_mut() {
-                    let _ = session.set_covered_headers(&leaving, &[]);
-                }
+                let session = self.session.as_mut().ok_or(Verdict::Ended)?;
+                let _ = session.set_covered_headers(&leaving, &[]);
             }
         }
         let session = self.session.as_ref().ok_or(Verdict::Ended)?;
@@ -379,19 +349,19 @@ where
         if self.tests.seed == Seed::ChildWalk {
             let _ = self.texts(node);
         }
-        let apply = |old, max| match motion {
-            ScrollMotion::Start => 0.,
-            ScrollMotion::End => max,
-            ScrollMotion::By(by) => old + by,
-            ScrollMotion::Offset(at) => at,
+        let apply = |old, max| {
+            let at: f64 = match motion {
+                ScrollMotion::Start => 0.,
+                ScrollMotion::End => max,
+                ScrollMotion::By(by) => old + by,
+                ScrollMotion::Offset(at) => at,
+            };
+            at.is_finite().then_some(at).ok_or(Verdict::AppRefused)
         };
         if const { SELECT & exact_core_plan::WINDOWS != 0 } {
             let remeasures = session.window_remeasures(id);
             if let Some((offset, maximum)) = session.observed_window_position(id) {
-                let mut at: f64 = apply(offset, maximum);
-                if !at.is_finite() {
-                    return Err(Verdict::AppRefused);
-                }
+                let mut at = apply(offset, maximum)?;
                 // A window with no scroll listeners may be reporting a prefetch hint.
                 let native = native_maximum
                     .filter(|_| {
@@ -406,28 +376,33 @@ where
                 if let Some(position) = native {
                     at = position.offset;
                 }
-                let reaches = at > maximum && !matches!(motion, ScrollMotion::End);
                 // AppKit owns the clip while a gesture runs. A settled jump to
                 // the end can instead follow the final measurement, provided
                 // the landing cannot request another page.
                 let target = match native_range {
-                    Some((limit, completed)) if cfg!(exact_host_appkit) => {
-                        if limit > 0.
+                    Some((limit, completed))
+                        if cfg!(exact_host_appkit)
+                            && limit > 0.
                             && at == limit
                             && session.handler(id, Reachend).is_none()
-                            && session.handler(id, Reachstart).is_none()
-                        {
-                            WindowTarget::NativeEnd { completed }
-                        } else {
-                            WindowTarget::NativeClip
-                        }
+                            && session.handler(id, Reachstart).is_none() =>
+                    {
+                        WindowTarget::NativeEnd { completed }
                     }
+                    Some(_) if cfg!(exact_host_appkit) => WindowTarget::NativeClip,
                     _ if matches!(motion, ScrollMotion::End) => WindowTarget::End,
                     _ => WindowTarget::Anchor,
                 };
                 let shift = native.and_then(|_| session.list_shift(id));
+                let session = self.session.as_mut().ok_or(Verdict::Ended)?;
+                // The listener sees the host clip. Only row selection includes
+                // the displacement the host has yet to apply.
+                #[cfg(exact_native)]
+                if let (Some(limit), Some(pixel)) = (native_maximum, self.view.places_lists) {
+                    at = session.report_list(id, at, limit, self.view.scroll_live, pixel);
+                }
                 let mut maximum = maximum;
-                if remeasures && reaches {
+                if remeasures && at > maximum && !matches!(motion, ScrollMotion::End) {
                     // Measure the current rows before clamping a jump to a stale extent.
                     let (window, _) = session.window_position(id).ok_or(Verdict::AppRefused)?;
                     self.scroll_window(id, WindowTarget::Anchor, window, writes)?;
@@ -436,8 +411,9 @@ where
                         .observed_window_position(id)
                         .ok_or(Verdict::AppRefused)?;
                     maximum = measured;
-                    at = native.map_or_else(|| apply(offset, maximum), |p| p.offset);
-                    if !at.is_finite() {
+                    if native_maximum.is_none() {
+                        at = apply(offset, maximum)?;
+                    } else if !at.is_finite() {
                         return Err(Verdict::AppRefused);
                     }
                 }
@@ -448,27 +424,18 @@ where
                 };
                 // The index settles a window of real rows. The host can travel
                 // farther when it reserves space below the last one.
-                let shown = native.unwrap_or(position);
+                let mut shown = native.unwrap_or(position);
+                let session = self.session.as_mut().ok_or(Verdict::Ended)?;
                 // A reach action can move the reading row before the scroll
                 // listener runs. Preserve the host's extra trailing travel.
-                let shown = match shift.and_then(|before| {
-                    let after = self.session.as_ref()?.list_shift(id)?;
-                    (after != before).then_some(after - before)
-                }) {
-                    Some(shift) => {
-                        let maximum = (shown.maximum + position.maximum - maximum).max(0.);
-                        ScrollPosition {
-                            offset: (shown.offset + shift).clamp(0., maximum),
-                            maximum,
-                        }
+                if let Some(before) = shift {
+                    if let Some(after) = session.list_shift(id).filter(|&now| now != before) {
+                        shown.maximum = (shown.maximum + position.maximum - maximum).max(0.);
+                        shown.offset = (shown.offset + (after - before)).clamp(0., shown.maximum);
                     }
-                    None => shown,
-                };
+                }
                 if shown.offset != position.offset {
-                    self.session
-                        .as_mut()
-                        .unwrap()
-                        .observe_native_offset(id, shown.offset);
+                    session.observe_native_offset(id, shown.offset);
                     self.view.forget_frames();
                 }
                 let dispatched = self.scroll_action(id, offset, shown, false, writes)?;
@@ -516,10 +483,7 @@ where
         };
         drop(style);
         let previous = self.view.numbers.reported_scroll_offset(id);
-        let next = apply(previous.max(0.), maximum);
-        if !next.is_finite() {
-            return Err(Verdict::AppRefused);
-        }
+        let next = apply(previous.max(0.), maximum)?;
         let offset = next.clamp(0.0, maximum);
         let reported = if const { SELECT & exact_core_plan::SCROLL_ACTIONS != 0 }
             && native_maximum.is_some()
@@ -549,7 +513,7 @@ where
 
     fn scroll_action(
         &mut self,
-        id: exact_core::SlotId,
+        id: SlotId,
         previous: f64,
         position: ScrollPosition,
         horizontal: bool,
@@ -602,7 +566,7 @@ where
     #[inline(never)]
     fn scroll_window(
         &mut self,
-        id: exact_core::SlotId,
+        id: SlotId,
         mut target: WindowTarget,
         mut offset: f64,
         writes: &mut Vec<Write>,
@@ -635,14 +599,7 @@ where
             self.view.forget_frames();
             let session = self.session.as_ref().unwrap();
             self.view.status.scrolled(session.core());
-            let reached_kind = if frame.reached_start {
-                Some(Reachstart)
-            } else if frame.reached {
-                Some(Reachend)
-            } else {
-                None
-            };
-            if let Some(kind) = reached_kind {
+            if let Some(kind) = frame.edge {
                 if matches!(target, WindowTarget::NativeClip) {
                     target = WindowTarget::Anchor;
                 }
@@ -674,12 +631,7 @@ where
                     }
                 }
                 if verdict != Verdict::Accepted {
-                    let session = self.session.as_mut().unwrap();
-                    if kind == Reachstart {
-                        session.rearm_window_start(id);
-                    } else {
-                        session.rearm_window_end(id);
-                    }
+                    self.session.as_mut().unwrap().rearm_window(id, kind);
                     return Err(verdict);
                 }
             }
@@ -708,7 +660,7 @@ where
                 }
                 _ => corrected.clamp(0., maximum),
             };
-            if reached_kind.is_none()
+            if frame.edge.is_none()
                 && frame.measured
                 && next == frame.offset
                 && maximum == frame.maximum
@@ -735,7 +687,6 @@ where
         text: &str,
         writes: &mut Vec<Write>,
     ) -> Verdict {
-        let finite = |s: &str| s.parse::<f64>().ok().filter(|x| x.is_finite());
         let (offset, maximum) = match text.split_once('/') {
             Some((value, range)) => {
                 let Some(maximum) = finite(range).filter(|m| *m >= 0.) else {
@@ -749,8 +700,6 @@ where
             return Verdict::Dropped;
         };
         let completed = record.phase == exact_scene::Phase::Completed as u32;
-        #[cfg(exact_native)]
-        let offset = self.report_list(record.node, offset, maximum);
         let range = maximum.map(|limit| (limit, completed));
         match self.scroll(record.node, ScrollMotion::Offset(offset), range, writes) {
             Ok(Some(_)) => {}
@@ -758,19 +707,9 @@ where
             Err(Verdict::CommitRefused) => return Verdict::CommitRefused,
             Err(_) => return Verdict::Dropped,
         }
-        if const { SELECT & exact_core_plan::SCROLL_ACTIONS != 0 } {
-            if completed {
-                let target = self.session.as_ref().and_then(|session| {
-                    let id = session.shown_target(
-                        &self.view.numbers,
-                        record.node,
-                        record.node_generation,
-                    )?;
-                    session.handler(id, Scrollend).map(|_| id)
-                });
-                if let Some(id) = target {
-                    return self.deliver_action(id, Scrollend, None, writes);
-                }
+        if const { SELECT & exact_core_plan::SCROLL_ACTIONS != 0 } && completed {
+            if let Some(id) = self.scrollend_target(record.node, record.node_generation, false) {
+                return self.deliver_action(id, Scrollend, None, writes);
             }
         }
         Verdict::Accepted
@@ -865,29 +804,24 @@ pub(crate) fn placement_row<const SELECT: u32>(
     node: u32,
     kind: Kind,
     core: &exact_core_plan::paint::Reader<'_>,
-    id: exact_core::SlotId,
+    id: SlotId,
 ) {
+    use exact_core_plan::PlacementPayload;
+    use exact_scene::ScrollPlacement;
     if const { !exact_core_plan::PLACES || SELECT & exact_core_plan::WINDOWS == 0 }
         || kind != Kind::Scroll
     {
         return;
     }
-    let Some(request) = core.list_request(id) else {
+    let Some(row) = core.list_request(id) else {
         return;
     };
-    let (kind, run, total) = match request.payload {
-        exact_core_plan::PlacementPayload::End => (0, 0, 0.),
-        exact_core_plan::PlacementPayload::Delta { run, total } => (1, run, total as f32),
+    let (kind, run, total) = match row.payload {
+        PlacementPayload::End => (0, 0, 0.),
+        PlacementPayload::Delta { run, total } => (1, run, total as f32),
     };
-    let row = exact_scene::ScrollPlacement::new(
-        node,
-        request.sequence,
-        request.input_epoch,
-        kind,
-        run,
-        total,
-    );
-    crate::publication::side(sides, row);
+    let placement = ScrollPlacement::new(node, row.sequence, row.input_epoch, kind, run, total);
+    crate::publication::side(sides, placement);
 }
 
 #[cfg(all(test, exact_native))]

@@ -70,6 +70,8 @@ pub(crate) fn render_page<G: Game>(
             }
         }
     }
+    // The core's refusal names where each of two conflicting types is held.
+    let described = Sim::try_describe::<G>().map_err(|e| e.to_string())?;
     let more = [arguments, InputEvent::shape()];
     let names = sidecar(&G::registration(), &more)?;
     let [arguments, input] = more;
@@ -98,7 +100,7 @@ pub(crate) fn render_page<G: Game>(
          export const names = {{{}}};",
         shape(&input),
         shape(&arguments),
-        Sim::describe::<G>().tick_rate,
+        described.tick_rate,
         rows.join(","),
     ))
 }

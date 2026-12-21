@@ -641,8 +641,8 @@ const MODAL_PRESENT_SEEDS: &[(&str, &str, &str, &str)] = &[
     (
         // A modal UIKit could not present waits for the next snapshot, however long.
         "never-retries",
-        "completion: { _ in DispatchQueue.main.async { retry() } })",
-        "completion: { _ in _ = retry })",
+        "retryPresentation(modal, from: host, retry: retry)",
+        "_ = retry",
         "a modal waiting on a dismissal was never retried",
     ),
 ];
@@ -674,7 +674,7 @@ const MODAL_CHAIN_SEEDS: &[(&str, &str, &str, &str)] = &[
         // A retired group is asked to dismiss itself while it presents a kept one: UIKit
         // dismisses the kept one, and the retired group stays on screen.
         "chain-retire-dismisses-presented",
-        "    withAnimationsEnabled(animate) {\n      presenter.dismiss(animated: animate) { finishOnce() }\n    }\n    if nav.presentingViewController != nil && !nav.isBeingDismissed {\n      waitAndRetry(nav.transitionCoordinator ?? presenter.transitionCoordinator, checkCancel: false)\n    }\n",
+        "    withAnimationsEnabled(animate) {\n      presenter.dismiss(animated: animate) { finishOnce() }\n    }\n    if nav.presentingViewController != nil && !nav.isBeingDismissed {\n      waitAndRetry(nav.transitionCoordinator ?? presenter.transitionCoordinator)\n    }\n",
         "    withAnimationsEnabled(animate) {\n      if nav.presentingViewController != nil {\n        nav.dismiss(animated: animate) { finishOnce() }\n      }\n    }\n",
         "the chain [A, B] did not become [B]",
     ),
@@ -762,13 +762,13 @@ fn modal_present_failures(
         "-module-name",
         "Probe",
     ]);
+    let source = |name: &str| root().join(format!("apple/tool/tests/navigation/{name}.swift"));
     args.extend([
         anim_path.display().to_string(),
         helper_path.display().to_string(),
-        root()
-            .join(format!("apple/tool/tests/navigation/{probe}.swift"))
-            .display()
-            .to_string(),
+        source("ModalRaceSupport").display().to_string(),
+        source("ModalProbeApp").display().to_string(),
+        source(probe).display().to_string(),
         "-o".into(),
         executable.display().to_string(),
     ]);
@@ -864,10 +864,17 @@ fn pushed_list_opens_at_the_top_below_the_bar() -> Result<()> {
         Ok(())
     };
     let list = include_str!("navigation/pushed_list.contract");
-    let inset = list.replace(
-        r#"listStyle="inset-grouped" width="100%""#,
-        r#"listStyle="inset-grouped" margin-left=6 margin-right=16"#,
-    );
+    // The pinned phone's 16 pt minimum matches the fallback. Opt the panel
+    // out on one pass so a late controller report must move both edges.
+    let inset = list
+        .replace(
+            r#"listStyle="inset-grouped" width="100%""#,
+            r#"listStyle="inset-grouped" margin-left=6 margin-right=16"#,
+        )
+        .replace(
+            r#"-exact-respects-system-minimum-layout-margins="true""#,
+            r#"-exact-respects-system-minimum-layout-margins="false""#,
+        );
     for (name, source, start) in [
         ("pushed-list", list, 0.),
         ("pushed-inset", inset.as_str(), 6.),
@@ -876,6 +883,11 @@ fn pushed_list_opens_at_the_top_below_the_bar() -> Result<()> {
             let card = &row["geometry"][1];
             assert!(card["nativeCard"].is_number(), "{row}");
             assert_eq!(card["listStart"].as_f64(), Some(start), "{row}");
+            let panel = &row["geometry"][2];
+            assert_eq!(panel["respectsMinimum"], start == 0., "{row}");
+            if start != 0. {
+                assert_eq!(panel["card"].as_f64(), Some(0.), "{row}");
+            }
             check(row)
         })?;
     }

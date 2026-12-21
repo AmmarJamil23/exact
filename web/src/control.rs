@@ -8,6 +8,7 @@ pub(crate) use facts::unconditional;
 pub(crate) mod gesture_values;
 #[path = "control/needs.rs"]
 mod needs;
+use crate::events::Template;
 use needs::editable;
 pub(crate) use needs::{needs, readonly_diagnostic, Needs};
 #[path = "control/adopt.rs"]
@@ -114,18 +115,15 @@ impl ColdControls {
             format!("({value})")
         };
         let mut initial = String::new();
-        if checked {
-            initial.push_str("if(n.type==='checkbox')return n.defaultChecked;");
-        }
+        initial.push_if(checked, "if(n.type==='checkbox')return n.defaultChecked;");
         if select {
             initial.push_str(pick(input_value, "if(n.localName==='select')"));
             initial.push_str("return (n.querySelector('option[selected]')??n.querySelector('option:not(:disabled)'))?.value??'';");
         }
-        if input_value {
-            initial.push_str(
-                "const copy=n.cloneNode();copy.value=copy.defaultValue;return copy.value;",
-            );
-        }
+        initial.push_if(
+            input_value,
+            "const copy=n.cloneNode();copy.value=copy.defaultValue;return copy.value;",
+        );
         format!("const choice=n=>{choice};const initial=n=>{{{initial}}};")
     }
 
@@ -223,9 +221,7 @@ pub(crate) fn cold_doors(
     if active && (cold.actions() || cold.reader) {
         admission::writer();
         let mut script = String::from("<script>{const s=document.currentScript,r=s.parentNode;");
-        if cold.actions() {
-            script.push_str("const q=r._log=[];");
-        }
+        script.push_if(cold.actions(), "const q=r._log=[];");
         let sample = pick(cold.ordered(), "sample();");
         if cold.ordered() {
             let fields = format!(
@@ -286,9 +282,7 @@ pub(crate) fn cold_doors(
                     .lines()
                     .map(str::trim),
             );
-            if !cold.reader {
-                script.push_str("r.oninput=choiceInput;");
-            }
+            script.push_if(!cold.reader, "r.oninput=choiceInput;");
         }
         if cold.reader {
             let edit = pick(cold.ordered(), "if(e.type==='input'){sample(n);edit(n);}");
@@ -313,11 +307,7 @@ pub(crate) fn cold_doors(
             script.push_str("const input=r.oninput;r.oninput=null;addEventListener('input',e=>{if(e.target instanceof Node&&r.contains(e.target))input(e);},{capture:true,signal:watch.signal});");
         }
         if cold.actions() && !unread.is_empty() {
-            let sites = unread
-                .iter()
-                .map(|id| format!("'n{id}'"))
-                .collect::<Vec<_>>()
-                .join(",");
+            let sites = crate::resource::comma(unread.iter().map(|id| format!("'n{id}'")));
             script.push_str(&format!("const unread=new Set([{sites}]);"));
             script.extend(
                 include_str!("control/early-unread.js")
@@ -542,18 +532,10 @@ impl Hooks {
         hooks.ordinary = admission::outside(plan);
         if hooks.routed {
             let shape = admission::for_plan(plan);
-            hooks.gesture_targets = shape
-                .fields
-                .keys()
-                .map(|site| format!("[data-k=n{site}]"))
-                .collect::<Vec<_>>()
-                .join(",");
-            hooks.gesture_keys = shape
-                .fields
-                .keys()
-                .map(|site| format!("'n{site}'"))
-                .collect::<Vec<_>>()
-                .join(",");
+            hooks.gesture_targets =
+                crate::resource::comma(shape.fields.keys().map(|site| format!("[data-k=n{site}]")));
+            hooks.gesture_keys =
+                crate::resource::comma(shape.fields.keys().map(|site| format!("'n{site}'")));
             hooks.freeze_gestures = !shape.frozen.is_empty();
         }
         let mut managed = 0;
@@ -580,7 +562,7 @@ impl Hooks {
             hooks.removable |= !facts::unconditional(plan, &node);
             hooks.many |= managed > 1;
             hooks.unread_row |= !facts::listened(lowered, &node);
-            let events = || node.handlers.iter().map(|id| plan.handler(id).event);
+            let events = || plan.events(&node);
             hooks.submit |= events().any(|event| event == Submit);
             let change = events().any(|event| event == Change);
             let input = events().any(|event| event == Input);
@@ -617,10 +599,7 @@ impl Hooks {
                 Some("date" | "time" | "datetime-local") => hooks.calendar = true,
                 Some("range") => {
                     hooks.range = true;
-                    hooks.slider_fill |= node
-                        .bindings
-                        .iter()
-                        .map(|id| plan.binding(id))
+                    hooks.slider_fill |= crate::plan::bindings(plan, &node)
                         .filter(props::dataset)
                         .any(|b| {
                             exact_plan::bytecode::instructions(plan.code(b.expr))
@@ -677,9 +656,7 @@ impl Hooks {
         if self.ordinary {
             if self.activates_early() {
                 if refused == "true" {
-                    if self.persisted_text {
-                        js.push_str("r._draftEdits?.();");
-                    }
+                    js.push_if(self.persisted_text, "r._draftEdits?.();");
                     js.push_str(COLD_MODELS);
                 } else {
                     js.push_str("controlActivate();");
@@ -1284,7 +1261,7 @@ impl Hooks {
             retired_events: self.retired_events,
             control_dispatch: self.event_dispatch(),
             ordered: !self.ordinary,
-            ..RowHooks::default()
+            ..RowHooks::plain()
         };
         let textarea = pick(self.textarea, "if(name==='value'&&row.tag==='textarea'){if(fresh)node.defaultValue=value;continue;}");
         if !self.selected {

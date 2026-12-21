@@ -43,7 +43,10 @@ fn seeded_skips_state_check() {
     expect_state_refusal(checked.complete_callback(check.nonce_generation, callback)).unwrap();
     let result = seeded.complete_callback_with(seed.nonce_generation, callback, |_, _| true);
     assert_eq!(
-        expect_state_refusal(result),
+        expect_state_refusal(result.map(|step| match step {
+            LoginStep::Complete(outcome) => outcome,
+            _ => panic!(),
+        })),
         Err("wrong-state callback was accepted")
     );
     assert_eq!(seeded.snapshot().subject, "alice");
@@ -258,8 +261,19 @@ fn user_info_binds_a_standard_bearer_to_the_configured_provider() {
     ] {
         assert!(user_info(token, profile.as_bytes()).is_err());
     }
+    for failure in [AuthError::TokenHttp(401), AuthError::TokenTransport] {
+        let error = TokenResponse::with_user_info(token, "https://issuer.test", |_| Err(failure))
+            .err()
+            .unwrap();
+        let outcome = crate::AuthOutcome::from(error);
+        assert!(outcome.message.contains("UserInfo"), "{outcome:?}");
+        assert_eq!(outcome.retryable, failure == AuthError::TokenTransport);
+    }
     let conflict = br#"{"access_token":"fixture-access","token_type":"Bearer","subject":"bob"}"#;
     assert!(user_info(conflict, br#"{"sub":"alice"}"#).is_err());
     let bad = br#"{"access_token":"fixture-access\n","token_type":"Bearer"}"#;
     assert!(TokenResponse::with_user_info(bad, "https://issuer.test", |_| unreachable!()).is_err());
 }
+
+#[path = "tests/pair.rs"]
+mod pair;

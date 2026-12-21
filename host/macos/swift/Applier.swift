@@ -1218,14 +1218,19 @@ extension SessionView {
         }
         if let caption {
           let owner = caption.owner
-          let size = CGFloat(snapshot.font(owner) ?? Float(NSFont.systemFontSize))
+          let faceSpec = macButtonFaceSpec(snapshot, id)
+          let defaultSize = Float(
+            NSFont.systemFontSize(for: macControlSize(faceSpec?.controlSize ?? 0)))
+          let size = CGFloat(snapshot.font(owner) ?? defaultSize)
           let ts: ExactSceneTextStyle? = snapshot.row(owner, .textstyle)
           let font = fonts.resolve(size: size, weight: ts?.weight ?? 0, slant: 0, numeric: 0)
           let hasBackdrop =
             macosHasMaterial && control.subviews.first.map(isAppBackdropSubview) == true
+          let borderless = faceSpec?.style == 1 || faceSpec?.style == 5
           let face = control.applyNativeButton(
             title: caption.title, font: font, ink: snapshot.row(owner, .textcolour),
-            drawBezel: paint == nil && !hasBackdrop, bezels: buttonBezels)
+            drawBezel: paint == nil && !hasBackdrop && !borderless, bezels: buttonBezels,
+            spec: faceSpec, isRtl: (node.flags & SceneFlag.layoutRtl) != 0)
           configureMacButtonSymbol(face, caption.symbol, leading: caption.leading, snapshot, self)
         } else {
           control.clearNativeButton()

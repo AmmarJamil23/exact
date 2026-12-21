@@ -186,6 +186,8 @@ pub(crate) struct Fns {
     pub placed: fn(&mut dyn Any, &Turn<'_>, SlotId),
     pub turn: TurnFn,
     pub install: fn(&mut dyn Any, Box<dyn Any>, &mut Instances<Value>),
+    /// The instances a patch leaves, when they differ from those that stand.
+    pub staged: fn(&dyn Any) -> Option<&Instances<Value>>,
     pub reads_any: fn(&dyn Any, &BTreeSet<usize>) -> bool,
     pub reads_index: fn(&Plan) -> bool,
     /// The nodes a patch rendered, for the unit tests' work checks.
@@ -251,6 +253,7 @@ pub(crate) const FNS: Fns = Fns {
         let patch = *patch.downcast::<Patch>().expect("a kept-rows patch");
         rows_mut(kept).install(patch, live)
     },
+    staged: |patch| patch.downcast_ref::<Patch>()?.staged_instances(),
     reads_any: |kept, changed| rows(kept).reads_any(changed.iter()),
     reads_index,
     #[cfg(test)]

@@ -493,6 +493,55 @@ mod tests {
             .collect()
     }
 
+    // With autotests off, Cargo silently skips a new suite unless the package
+    // declares a target for it or includes it from the shared test binary.
+    #[test]
+    fn every_grouped_integration_suite_is_registered() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for package in [
+            "contract/cli",
+            "engine/core",
+            "engine/core-engine",
+            "painted",
+        ] {
+            let dir = root.join(package);
+            let tests = dir.join("tests");
+            let manifest = manifest(&dir).unwrap();
+            let inferred = auto_targets(&tests);
+            let mut registered = std::collections::BTreeSet::new();
+            for target in manifest["test"].as_array().unwrap() {
+                let path = match string(Some(target), "path") {
+                    Some(path) => dir.join(path),
+                    None => inferred[string(Some(target), "name").unwrap()].clone(),
+                };
+                registered.insert(path);
+            }
+            let source = std::fs::read_to_string(tests.join("all.rs")).unwrap();
+            let tokens = lex(&source);
+            let mut attrs = Vec::new();
+            for i in 0..tokens.len() {
+                match &tokens[i..] {
+                    [Token::Attr(attr), ..] => attrs.push(*attr),
+                    [Token::Ident("mod"), Token::Ident(name), Token::Semi, ..] => {
+                        registered.insert(match path_attribute(&attrs) {
+                            Some(path) => tests.join(path),
+                            None => tests.join(name).with_extension("rs"),
+                        });
+                    }
+                    [Token::Ident(_), ..] => {}
+                    _ => attrs.clear(),
+                }
+            }
+            for path in inferred.values() {
+                assert!(
+                    registered.contains(path),
+                    "{} is skipped. Add the suite to {package}/tests/all.rs or declare a separate [[test]] in {package}/Cargo.toml",
+                    path.strip_prefix(&root).unwrap().display()
+                );
+            }
+        }
+    }
+
     #[test]
     fn cargo_selects_tests_by_target_and_module_path() {
         let dir = scratch(&[

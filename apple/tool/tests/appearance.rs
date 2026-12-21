@@ -98,9 +98,13 @@ fn authored_appearance_matches_native_controls_and_refuses_mutations() -> Result
                         let wrong = format!("stage 0 page at {destination}.0 expected 200.0");
                         assert!(failures.iter().any(|failure| failure == &wrong), "{row}");
                     }
+                    for stop in [100, 200] {
+                        let wrong = format!("stage 0 interrupted flick advances past {stop}.0");
+                        assert!(failures.iter().any(|failure| failure == &wrong), "{row}");
+                    }
                 }
                 if expected.is_empty() {
-                    assert_eq!(row["comparisons"], 141, "{row}");
+                    assert_eq!(row["comparisons"], 149, "{row}");
                     assert!(failures.is_empty(), "{row}");
                 } else {
                     assert!(
@@ -507,6 +511,7 @@ final class SessionView: UIView {
     func accessibleContent(_ root: UInt32?, forAutomation: Bool = false) -> [Any] { [] }
     func refuse(_ message: String) {}
     func notifyExternalHrefCompleted(_ destination: String, _ opened: Bool) {}
+    func controlFace(_ id: UInt32) { buttonFace(id) }
     func textStyle(_ id: UInt32) -> ExactSceneTextStyle? { nil }
     func platformFont(_ id: UInt32) -> UIFont { .preferredFont(forTextStyle: .body) }
     func styleText(_ label: UILabel, _ id: UInt32) {}
@@ -1309,6 +1314,7 @@ final class SessionView: UIView {
             source("swift/NativeAppearance.swift"),
             source("swift/Hover.swift"),
             source("swift/ButtonCaption.swift"),
+            source("glass/ButtonConfiguration.swift"),
             source("swift/Button.swift"),
             source("swift/Href.swift"),
             source("transform/TransitionTiming.swift"),

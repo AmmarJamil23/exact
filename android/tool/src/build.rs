@@ -7,8 +7,6 @@ use exact_module_schema::BundleContribution;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{ErrorKind, Write},
-    os::unix::fs::PermissionsExt,
     path::{Component, Path, PathBuf},
     process::Command,
 };
@@ -22,28 +20,24 @@ const REMAP_WRAPPER: &str = "toolchain/device/remap-rustc";
 /// module slices merged into its manifest. Hello's app reaches no module operation, so its
 /// callers pass an empty slice and its manifest bytes are unchanged.
 pub fn build(product: Product, directory: &Path, modules: &[BundleContribution]) -> Result<Sizes> {
-    let app = Path::new("apps/hello/app.contract");
-    let workspace = crate::workspace()?;
-    let delivery = delivery::inputs(&workspace, product, &app_directory(&workspace, app))?;
+    let app_dir = Path::new("apps/hello");
+    let workspace = product_workspace(product)?;
+    let delivery = delivery::inputs(&workspace, product, &workspace.join(app_dir))?;
     let opted = delivery.is_some();
     let ledger = Ledger::read(include_str!("../../ledger.toml"))?;
     let ceiling = if opted {
-        ledger.delivery_ceiling()
+        ledger.hello_delivery.ceiling
     } else {
-        ledger.ceiling(product)
+        ledger.row(product).ceiling
     };
     let inputs = Inputs {
-        app,
+        app: &app_dir.join("app.contract"),
         ceiling,
         delivery,
         modules: modules.to_vec(),
     };
     build_with(product, directory, inputs, move |workspace, sdk, plan| {
-        if opted {
-            link_hello_with(workspace, sdk, plan, true)
-        } else {
-            link_hello(workspace, sdk, plan)
-        }
+        link_hello(workspace, sdk, plan, opted)
     })
 }
 
@@ -57,11 +51,13 @@ pub(crate) struct Inputs<'a> {
     pub(crate) modules: Vec<BundleContribution>,
 }
 
-fn app_directory(workspace: &Path, app: &Path) -> PathBuf {
-    workspace
-        .join(app)
-        .parent()
-        .map_or_else(|| workspace.into(), Path::to_path_buf)
+fn product_workspace(product: Product) -> Result<PathBuf> {
+    // A standalone reference build uses the source location only to protect it from writes.
+    if cfg!(windows) && matches!(product, Product::Reference) {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        return resolve(&root, "resolve the reference build location");
+    }
+    crate::workspace()
 }
 
 /// `link` builds the library for the staged plan it is handed, and returns it with Cargo's
@@ -77,9 +73,12 @@ pub(crate) fn build_with(
     }: Inputs,
     link: impl FnOnce(&Path, &Sdk, &Path) -> Result<(PathBuf, String)>,
 ) -> Result<Sizes> {
-    let workspace = crate::workspace()?;
+    let workspace = product_workspace(product)?;
     let directory = output_directory(&workspace, directory)?;
-    let sdk = Sdk::resolve(&workspace, matches!(product, Product::Hello))?;
+    let sdk = match product {
+        Product::Reference if cfg!(windows) => Sdk::for_verification(None)?,
+        _ => Sdk::resolve(&workspace, matches!(product, Product::Hello))?,
+    };
     io(fs::create_dir_all(&directory), "create APK build directory")?;
     let stage = io(
         tempfile::tempdir_in(&directory),
@@ -119,24 +118,23 @@ pub(crate) fn sign(sdk: &Sdk, stage: &Path, files: &[&str]) -> Result<PathBuf> {
 
 /// Stores, aligns and signs as `sign` does, with the development key in `key`.
 pub(crate) fn sign_with(sdk: &Sdk, stage: &Path, files: &[&str], key: &Path) -> Result<PathBuf> {
-    let unsigned = stage.join("unsigned.apk");
-    let aligned = stage.join("aligned.apk");
+    let mut archive = sdk.command(&sdk.zip);
+    if cfg!(windows) {
+        // Only the reference activity reaches this path. Hybrid libraries need package -0.
+        archive.arg("add");
+    } else {
+        archive.args(["-q", "-0", "-X"]);
+    }
+    run(
+        archive.current_dir(stage).arg("unsigned.apk").args(files),
+        "store APK entries",
+    )?;
+    align(sdk, stage)?;
+    sign_aligned(sdk, stage, key)
+}
+
+pub(crate) fn sign_aligned(sdk: &Sdk, stage: &Path, key: &Path) -> Result<PathBuf> {
     let signed = stage.join("signed.apk");
-    run(
-        sdk.command(&sdk.zip)
-            .current_dir(stage)
-            .args(["-q", "-0", "-X"])
-            .arg(&unsigned)
-            .args(files),
-        "store the dex, native library and assets in the APK",
-    )?;
-    run(
-        sdk.command(&sdk.zipalign)
-            .args(["-P", "16", "4"])
-            .arg(&unsigned)
-            .arg(&aligned),
-        "align APK",
-    )?;
     run(
         sdk.command(&sdk.apksigner)
             .args(["sign", "--ks"])
@@ -151,10 +149,21 @@ pub(crate) fn sign_with(sdk: &Sdk, stage: &Path, files: &[&str], key: &Path) -> 
                 "--out",
             ])
             .arg(&signed)
-            .arg(&aligned),
+            .arg(stage.join("aligned.apk")),
         "sign APK with the local development key",
     )?;
     Ok(signed)
+}
+
+pub(crate) fn align(sdk: &Sdk, stage: &Path) -> Result<()> {
+    run(
+        sdk.command(&sdk.zipalign)
+            .args(["-P", "16", "4"])
+            .current_dir(stage)
+            .args(["unsigned.apk", "aligned.apk"]),
+        "align APK",
+    )
+    .map(drop)
 }
 
 pub(crate) fn output_directory(workspace: &Path, directory: &Path) -> Result<PathBuf> {
@@ -171,6 +180,9 @@ pub(crate) fn output_directory(workspace: &Path, directory: &Path) -> Result<Pat
             resolved.display()
         ));
     }
+    // Keep the resolved destination. Java 21 keytool rejects verbatim drive paths.
+    #[cfg(windows)]
+    let resolved = dunce::simplified(&resolved).to_owned();
     Ok(resolved)
 }
 
@@ -220,25 +232,25 @@ fn prepare_hello(
     }
     verify::no_driver(&linked_symbols(sdk, &linked)?)?;
     let library = stage.join(LIBRARY);
+    strip_library(sdk, &linked, &library)?;
+    let exports = sdk.dynamic_exports(&library, "read stripped release exports")?;
+    verify::exports(&exports, delivery)?;
+    Ok(())
+}
+
+pub(crate) fn strip_library(sdk: &Sdk, input: &Path, output: &Path) -> Result<()> {
     io(
-        fs::create_dir_all(library.parent().unwrap()),
+        fs::create_dir_all(output.parent().unwrap()),
         "create native library directory",
     )?;
     run(
         sdk.command(&sdk.strip)
             .args(["--strip-all", "-o"])
-            .arg(&library)
-            .arg(&linked),
-        "strip the Hello release cdylib",
-    )?;
-    let exports = run(
-        sdk.command(&sdk.nm)
-            .args(["--dynamic", "--defined-only", "--format=posix"])
-            .arg(&library),
-        "read stripped release exports",
-    )?;
-    verify::exports(&exports, delivery)?;
-    Ok(())
+            .arg(output)
+            .arg(input),
+        "strip Android library",
+    )
+    .map(drop)
 }
 
 pub(crate) fn compile_plan(workspace: &Path, sdk: &Sdk, source: &Path, plan: &Path) -> Result<()> {
@@ -264,12 +276,8 @@ pub(crate) fn cargo(workspace: &Path, sdk: &Sdk) -> Command {
     command
 }
 
-pub(crate) fn link_hello(workspace: &Path, sdk: &Sdk, plan: &Path) -> Result<(PathBuf, String)> {
-    link_hello_with(workspace, sdk, plan, false)
-}
-
 /// `delivery` links the delivery entry points; their verifier's C sources compile with the NDK.
-pub(crate) fn link_hello_with(
+pub(crate) fn link_hello(
     workspace: &Path,
     sdk: &Sdk,
     plan: &Path,
@@ -333,7 +341,17 @@ pub(crate) fn link_cache(mut cargo: Command) -> Result<PathBuf> {
     Ok(metadata.target_directory.join("android-link-inputs"))
 }
 
+#[cfg(windows)]
+fn link_input(_: &Path, _: &str, _: &[u8], _: u32) -> Result<PathBuf> {
+    Err("The Hello linker requires a Unix build host.".into())
+}
+
+#[cfg(unix)]
 fn link_input(directory: &Path, name: &str, bytes: &[u8], mode: u32) -> Result<PathBuf> {
+    use std::{
+        io::{ErrorKind, Write},
+        os::unix::fs::PermissionsExt,
+    };
     let path = directory.join(format!("{name}-{:x}", Sha256::digest(bytes)));
     let publish = || -> std::io::Result<()> {
         fs::create_dir_all(directory)?;

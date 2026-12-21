@@ -744,7 +744,7 @@ component Pair
 }
 
 #[test]
-fn child_requests_and_tasks_expand_inline() {
+fn child_requests_expand_inline() {
     let cases = [
         (
             "resource",
@@ -754,13 +754,9 @@ fn child_requests_and_tasks_expand_inline() {
             "mutation",
             "component App\n  view\n    column\n      Child()\n      Child()\ncomponent Child\n  mutation m as shape string\n  view\n    text \"x\"\n",
         ),
-        (
-            "task",
-            "component App\n  view\n    column\n      Child()\n      Child()\ncomponent Child\n  state n = 0\n  action tick\n    n = n + 1\n  task t mount\n    every(1000, tick)\n  view\n    text \"x\"\n",
-        ),
     ];
-    // A child's own requests and tasks lift a row per use, so it expands
-    // inline (LLP 1172.013 E9).
+    // A child's own requests lift a row per use, so it expands inline
+    // (LLP 1172.013 E9). Its tasks run per instance (`component_def_timers`).
     for (kind, src) in cases {
         let plan = contract::compile(src).unwrap_or_else(|e| panic!("{kind}: {e}"));
         assert!(plan.component_defs.is_empty(), "{kind} expands inline");
@@ -979,4 +975,58 @@ component Trap
     tap(&mut r_c, "ok").expect("compiled mount after refusal");
     tap(&mut r_i, "ok").expect("inline mount after refusal");
     assert_eq!(snap_tree(&r_c), snap_tree(&r_i));
+}
+
+#[test]
+fn shared_field_commands_take_the_id_of_the_pressed_copy() {
+    let (framed, inline) = accepted(
+        r#"component App:
+  view:
+    column:
+      Field(id="a")
+      Field(id="b")
+component Field(id: string):
+  action edit:
+    focus(id)
+    selectText(id)
+    setSelectionRange(id, 1, 3)
+    blur(id)
+  view:
+    row:
+      input id=id aria-label=id
+      button appearance="none" testId=id press=edit:
+        text id
+"#,
+    );
+    assert_eq!(framed.component_defs.len(), 1);
+    let mut links = exact_core_link::dynamic(exact_core_plan::StyleColumn::Ios);
+    links.native = Some(&exact_core_plan::native_tables::NativeTables::UIKIT_TEST);
+    for plan in [framed, inline] {
+        let mut session = exact_core_plan::boot_selected(
+            plan.redecode().unwrap(),
+            1,
+            Default::default(),
+            "/",
+            0.,
+            links,
+        )
+        .unwrap();
+        for name in ["b", "a"] {
+            let target = session.target(name).unwrap();
+            session.dispatch(target, EventKind::Press, None).unwrap();
+            let id = Value::str(name);
+            assert_eq!(
+                session.drain_commands(),
+                [
+                    ("focus".into(), vec![id.clone()]),
+                    ("selectText".into(), vec![id.clone()]),
+                    (
+                        "setSelectionRange".into(),
+                        vec![id.clone(), Value::Number(1.), Value::Number(3.)]
+                    ),
+                    ("blur".into(), vec![id])
+                ]
+            );
+        }
+    }
 }

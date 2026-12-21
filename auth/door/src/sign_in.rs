@@ -22,7 +22,9 @@
 //! exchange again, or commits the kept answer without redeeming the code twice.
 use crate::shared::Logins;
 use crate::{AccountDoor, Committed, DoorCapability, Unheld};
-use exact_auth_oauth::{AuthError, AuthOutcome, TokenResponse, TokenTransport};
+use exact_auth_oauth::{
+    AuthError, AuthOutcome, LoginStep, PendingAuthRequest, TokenResponse, TokenTransport,
+};
 use exact_engine_api::Verdict;
 use exact_engine_origin::Capability;
 use exact_secrets::LeasedBackend;
@@ -243,7 +245,7 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'_, B,
         let result = match self.contended {
             // The store's lease is held: the answer waits for the next sign-in.
             true => Err(AuthError::StorageBusy),
-            false => self.controller.complete_callback(nonce, &callback),
+            false => self.controller.complete_step(nonce, &callback),
         };
         let unread = self.unread();
         self.settle_attempt(nonce, callback, unread, result);
@@ -288,28 +290,35 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'_, B,
             self.attempt = None;
         }
         match self.controller.begin_sign_in() {
-            Ok(request) => {
-                let url = request.authorize_url;
-                let step = SignInStep::Authorize { url };
-                let asks = self.asks();
-                self.steps.push(SignInWork {
-                    ticket: ticket.clone(),
-                    step,
-                    asks,
-                });
-                self.attempt = Some(Attempt {
-                    ticket,
-                    call,
-                    nonce: request.nonce_generation,
-                    callback: None,
-                    request: None,
-                });
-            }
+            Ok(request) => self.present_client(ticket, call, request),
             Err(error) => {
                 self.backend.logins().release(self.id);
                 self.answer_sign_in(&call, error.into())
             }
         }
+    }
+
+    fn present_client(
+        &mut self,
+        ticket: SignInTicket,
+        call: Capability,
+        request: PendingAuthRequest,
+    ) {
+        let url = request.authorize_url;
+        let step = SignInStep::Authorize { url };
+        let asks = self.asks();
+        self.steps.push(SignInWork {
+            ticket: ticket.clone(),
+            step,
+            asks,
+        });
+        self.attempt = Some(Attempt {
+            ticket,
+            call,
+            nonce: request.nonce_generation,
+            callback: None,
+            request: None,
+        });
     }
 
     fn asks(&self) -> Asks {
@@ -384,7 +393,7 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'_, B,
             Some(answer) => Slot::Answer(Some(Ok(answer))),
             None => Slot::Record(None),
         };
-        let result = self.controller.complete_callback(nonce, &callback);
+        let result = self.controller.complete_step(nonce, &callback);
         let after = std::mem::replace(&mut *self.slot.borrow_mut(), Slot::Record(None));
         let unread = match after {
             Slot::Record(Some((endpoint, form)))
@@ -418,9 +427,30 @@ impl<B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'_, B,
         nonce: u64,
         callback: String,
         answer: Option<Answer>,
-        result: Result<AuthOutcome, AuthError>,
+        result: Result<LoginStep, AuthError>,
     ) {
-        let outcome = result.unwrap_or_else(AuthOutcome::from);
+        let outcome = match result {
+            Ok(LoginStep::Complete(outcome)) => outcome,
+            Err(error) => error.into(),
+            Ok(LoginStep::Authorize(request)) => {
+                // Retire the first exchange before presenting the second authorization.
+                let attempt = self.attempt.take().expect("an exchanging attempt");
+                self.attempts += 1;
+                if !self
+                    .backend
+                    .logins()
+                    .reserve(self.id, self.attempts, self.verified)
+                {
+                    self.controller.cancel_sign_in(request.nonce_generation);
+                    return self.answer_sign_in(&attempt.call, AuthError::StaleSignIn.into());
+                }
+                let ticket = SignInTicket {
+                    attempt: self.attempts,
+                    ..attempt.ticket
+                };
+                return self.present_client(ticket, attempt.call, request);
+            }
+        };
         if !outcome.ok && outcome.retryable {
             self.kept = Some(Kept {
                 nonce,

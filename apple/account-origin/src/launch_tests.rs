@@ -55,9 +55,16 @@ fn record_refuses_newline_and_control_character_injection() {
 fn provider_endpoint_is_separate_from_grants_and_validated_at_launch() {
     let record = write_record(&config(), &[]);
     let read = |url: &str| read_provider(&format!("{record}\nuserinfo {url}\nnotes.key"));
-    let (_, grants, url) = read("https://id.example/me").unwrap();
+    let (_, grants, url, _) = read("https://id.example/me").unwrap();
     assert_eq!(url.unwrap().as_str(), "https://id.example/me");
     assert_eq!(grants, ["notes.key", "auth.access_token"]);
+    let (_, paired, _, second) =
+        read("https://id.example/me\nclient https://catalog.example/items catalog").unwrap();
+    assert_eq!(paired, grants);
+    assert_eq!(
+        second,
+        Some(("catalog".into(), "https://catalog.example/items".into()))
+    );
     for bad in [
         "http://id.example",
         "https://alice@id.example",

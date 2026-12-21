@@ -756,6 +756,7 @@ fn seeded_retry_only_opens_the_refused_partition_after_release() {
     let launch = |authorize: Authorize, dev: bool| {
         let cfg = &fixture.config;
         let config = DoorConfig {
+            second_client: None,
             auth: cfg.auth.clone(),
             envelope: cfg.envelope.clone(),
             read: cfg.read,

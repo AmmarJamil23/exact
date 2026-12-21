@@ -29,6 +29,15 @@ pub const NOTES: &str = "apps/notes";
 pub const GATES: &str = "apps/web-fixture/routes/gates";
 /// The fixture with a declared resource placeholder: the placeholder dimension of the routed item.
 pub const PLACEHOLDER: &str = "apps/web-fixture/routes+placeholder";
+pub fn write_app(app: &Path, manifest: &str, source: &str) {
+    std::fs::create_dir_all(app).unwrap();
+    std::fs::write(app.join("app.json"), manifest).unwrap();
+    std::fs::write(app.join("app.contract"), source).unwrap();
+}
+pub fn variant(app: &Path, original: &str, source: &str) {
+    let manifest = std::fs::read_to_string(root().join(original).join("app.json")).unwrap();
+    write_app(app, &manifest, source);
+}
 /// The app a label names: a checked-in subject, or the fixture written with its placeholder dimension.
 pub fn app(label: &str, dir: &Path) -> String {
     if label != PLACEHOLDER {
@@ -41,9 +50,7 @@ pub fn app(label: &str, dir: &Path) -> String {
         "the fixture's item resource moved: update the placeholder dimension"
     );
     let app = dir.join("placeholder");
-    std::fs::create_dir(&app).unwrap();
-    std::fs::write(app.join("app.contract"), declared).unwrap();
-    std::fs::copy(root().join(FIXTURE).join("app.json"), app.join("app.json")).unwrap();
+    variant(&app, FIXTURE, &declared);
     app.to_str().unwrap().into()
 }
 /// A route table with one literal route per punctuation character the compiler admits in a
@@ -64,64 +71,40 @@ pub fn punctuation(dir: &Path) -> (String, Vec<String>) {
         .map(|(i, c)| format!("    l{i} \"/a{c}b\"\n"))
         .collect();
     let app = dir.join("punctuation");
-    std::fs::create_dir(&app).unwrap();
-    std::fs::write(app.join("app.contract"), shell(&routes)).unwrap();
-    std::fs::write(
-        app.join("app.json"),
-        r#"{"name":"P","app":{"id":"dev.exact.punctuation","name":"P"}}"#,
-    )
-    .unwrap();
+    let manifest = r#"{"name":"P","app":{"id":"dev.exact.punctuation","name":"P"}}"#;
+    write_app(&app, manifest, &shell(&routes));
     let urls = admitted.iter().map(|c| format!("/a{c}b")).collect();
     (app.to_str().unwrap().into(), urls)
 }
 /// Named shapes that once failed, each on the list until its fix retires it.
 pub fn shapes(label: &str, subject: &str) -> Vec<Case> {
+    let entry = |name: &str, url: &str, steps| case(name, subject, url, steps, &[]);
+    let open = |url: &str| json!({"op":"open","url":url});
+    let back = json!({"op":"back"});
+    let first = open("/?q=first");
+    let reply = reply(1);
     match label {
         FIXTURE => vec![
-            case(
+            entry(
                 "reload-root-history",
-                subject,
-                "/items/a",
-                json!([{"op":"push","url":"/items/b"},{"op":"reload"},{"op":"back"}]),
-                &[],
+                A,
+                json!([push(B),{"op":"reload"},back]),
             ),
-            case(
+            entry(
                 "forward-after-replaced-root",
-                subject,
                 "/",
-                json!([{"op":"push","url":"/items/a"},{"op":"reply","ticket":1},{"op":"back"},{"op":"open","url":"/?q=first"},{"op":"forward"}]),
-                &[],
+                json!([push(A),reply,back,first,{"op":"forward"}]),
             ),
-            case(
+            entry(
                 "back-to-recreated-root",
-                subject,
-                "/items/a",
-                json!([{"op":"open","url":"/"},{"op":"open","url":"/items/a"},{"op":"open","url":"/?q=first"},{"op":"back"}]),
-                &[],
+                A,
+                json!([open("/"), open(A), first, back]),
             ),
-            case("fragment-entry", subject, "/items/a#end", json!([]), &[]),
-            case(
-                "abort-on-back",
-                subject,
-                "/items/a",
-                json!([{"op":"back"}]),
-                &[],
-            ),
+            entry("fragment-entry", "/items/a#end", json!([])),
+            entry("abort-on-back", A, json!([back])),
         ],
-        NOTES => vec![case(
-            "notes-notfound-entry",
-            subject,
-            "/unknown",
-            json!([{"op":"reply","ticket":1}]),
-            &[],
-        )],
-        PLACEHOLDER => vec![case(
-            "placeholder-before-reply",
-            subject,
-            "/items/a",
-            json!([{"op":"reply","ticket":1}]),
-            &[],
-        )],
+        NOTES => vec![entry("notes-notfound-entry", "/unknown", json!([reply]))],
+        PLACEHOLDER => vec![entry("placeholder-before-reply", A, json!([reply]))],
         _ => vec![],
     }
 }
@@ -340,142 +323,84 @@ pub fn alphabet() -> Vec<Value> {
     out.push(json!({"op":"open","url":"/items/a?q=%ZZ"}));
     out
 }
-pub fn sequences() -> Vec<Vec<Value>> {
-    let mut out = vec![vec![]];
-    let mut previous = vec![vec![]];
-    for _ in 0..4 {
-        let mut next = vec![];
-        for p in previous {
-            for op in alphabet() {
-                let mut s = p.clone();
-                s.push(op);
-                next.push(s);
-            }
-        }
-        out.extend(next.clone());
-        previous = next;
-    }
-    out
+const A: &str = "/items/a";
+const B: &str = "/items/b";
+pub fn push(url: &str) -> Value {
+    json!({"op":"push","url":url})
+}
+fn reply(ticket: u64) -> Value {
+    json!({"op":"reply","ticket":ticket})
+}
+fn return_a(first: u64, second: u64) -> Value {
+    json!([push(B),{"op":"go","url":A},reply(first),reply(second)])
 }
 pub fn witnesses() -> Vec<Case> {
+    let item = |name, steps, fields: &[&str]| case(name, FIXTURE, A, steps, fields);
+    let root = |name, steps, fields: &[&str]| case(name, FIXTURE, "/", steps, fields);
+    let back = json!({"op":"back"});
+    let about = push("/about");
+    let up = json!({"op":"increment"});
+    let tail = json!([push(A),push(B),back,{"op":"replace","url":"/about"},{"op":"forward"}]);
+    let refused = json!([up,{"op":"open","url":"/items/a?q=%ZZ"},reply(1)]);
+    let refresh = json!([push("/"),{"op":"refresh"},{"op":"go","url":A}]);
+    let save = json!({"op":"save"});
+    let newest = json!([save,reply(2),save,save,reply(3),{"op":"land"}]);
+    let draft = json!([reply(1),{"op":"edit","value":"Draft one"},push("/notes/2"),back]);
     vec![
-        case(
-            "repeated-push",
-            FIXTURE,
-            "/",
-            json!([{"op":"push","url":"/items/a"},{"op":"push","url":"/"}]),
-            &["visits"],
-        ),
-        case(
-            "replace-tail",
-            FIXTURE,
-            "/",
-            json!([{"op":"push","url":"/items/a"},{"op":"push","url":"/items/b"},{"op":"back"},{"op":"replace","url":"/about"},{"op":"forward"}]),
-            &["visits", "url"],
-        ),
-        case(
-            "counter-back",
-            FIXTURE,
-            "/items/a",
-            json!([{"op":"increment"},{"op":"push","url":"/about"},{"op":"back"}]),
-            &["count"],
-        ),
+        root("repeated-push", json!([push(A), push("/")]), &["visits"]),
+        root("replace-tail", tail, &["visits", "url"]),
+        item("counter-back", json!([up, about, back]), &["count"]),
         case("plus", FIXTURE, "/?q=a+b", json!([]), &["url"]),
         case("reserved", FIXTURE, "/?_campaign=1", json!([]), &["entry"]),
-        case(
-            "return-A-old-first",
-            FIXTURE,
-            "/items/a",
-            json!([{"op":"push","url":"/items/b"},{"op":"go","url":"/items/a"},{"op":"reply","ticket":1},{"op":"reply","ticket":3}]),
-            &["deliveries"],
-        ),
-        case(
-            "refused-live",
-            FIXTURE,
-            "/items/a",
-            json!([{"op":"increment"},{"op":"open","url":"/items/a?q=%ZZ"},{"op":"reply","ticket":1}]),
-            &["url", "count", "deliveries"],
-        ),
+        item("return-A-old-first", return_a(1, 3), &["deliveries"]),
+        item("refused-live", refused, &["url", "count", "deliveries"]),
         case(
             "gate-delivery",
             GATES,
-            "/items/a",
-            json!([{"op":"reply","ticket":1}]),
+            A,
+            json!([reply(1)]),
             &["requests", "cancelled"],
         ),
-        case(
-            "closed-refresh",
-            FIXTURE,
-            "/items/a",
-            json!([{"op":"push","url":"/"},{"op":"refresh"},{"op":"go","url":"/items/a"}]),
-            &["requests"],
-        ),
-        case(
-            "newest-save",
-            NOTES,
-            "/notes/2",
-            json!([{"op":"save"},{"op":"reply","ticket":2},{"op":"save"},{"op":"save"},{"op":"reply","ticket":3},{"op":"land"}]),
-            &["requests"],
-        ),
-        case(
-            "notes-draft",
-            NOTES,
-            "/notes/1",
-            json!([{"op":"reply","ticket":1},{"op":"edit","value":"Draft one"},{"op":"push","url":"/notes/2"},{"op":"back"}]),
-            &["value"],
-        ),
-        case(
-            "overlay",
-            FIXTURE,
-            "/",
-            json!([{"op":"push","url":"/about"}]),
-            &["visible", "title"],
-        ),
+        item("closed-refresh", refresh, &["requests"]),
+        case("newest-save", NOTES, "/notes/2", newest, &["requests"]),
+        case("notes-draft", NOTES, "/notes/1", draft, &["value"]),
+        root("overlay", json!([about]), &["visible", "title"]),
     ]
 }
 pub fn programs() -> Vec<Case> {
     let mut out = witnesses();
     out.extend(notes_cases());
-    for (name, subject, steps) in [
-        (
-            "return-A-new-first",
-            FIXTURE,
-            json!([{"op":"push","url":"/items/b"},{"op":"go","url":"/items/a"},{"op":"reply","ticket":3},{"op":"reply","ticket":1}]),
-        ),
-        (
+    let go = json!({"op":"go","url":A});
+    let save = json!({"op":"save"});
+    let land = json!({"op":"land"});
+    let item = |name, steps| case(name, FIXTURE, A, steps, &[]);
+    let note = |name, steps| case(name, NOTES, "/notes/2", steps, &[]);
+    out.extend([
+        item("return-A-new-first", return_a(3, 1)),
+        item(
             "nearest-copy",
-            FIXTURE,
-            json!([{"op":"push","url":"/items/b"},{"op":"push","url":"/items/a"},{"op":"push","url":"/about"},{"op":"go","url":"/items/a"}]),
+            json!([push(B), push(A), push("/about"), go]),
         ),
-        (
+        item(
             "mutation-left",
-            FIXTURE,
-            json!([{"op":"save"},{"op":"push","url":"/"},{"op":"reply","ticket":2},{"op":"land"},{"op":"go","url":"/items/a"}]),
+            json!([save, push("/"), reply(2), land, go]),
         ),
-        ("gate-cancel", GATES, json!([{"op":"cancelPrerequisite"}])),
-        (
-            "save-list-overlap",
-            NOTES,
-            json!([{"op":"reply","ticket":2},{"op":"save"},{"op":"reply","ticket":3},{"op":"land"},{"op":"reply","ticket":1}]),
-        ),
-        (
-            "save-new-first",
-            NOTES,
-            json!([{"op":"reply","ticket":2},{"op":"save"},{"op":"save"},{"op":"reply","ticket":4},{"op":"land"},{"op":"reply","ticket":3}]),
-        ),
-    ] {
-        out.push(case(
-            name,
-            subject,
-            if subject == NOTES {
-                "/notes/2"
-            } else {
-                "/items/a"
-            },
-            steps,
+        case(
+            "gate-cancel",
+            GATES,
+            A,
+            json!([{"op":"cancelPrerequisite"}]),
             &[],
-        ));
-    }
+        ),
+        note(
+            "save-list-overlap",
+            json!([reply(2), save, reply(3), land, reply(1)]),
+        ),
+        note(
+            "save-new-first",
+            json!([reply(2), save, save, reply(4), land, reply(3)]),
+        ),
+    ]);
     out
 }
 pub(super) const fn operations_classified(mut source: &[u8]) -> bool {
@@ -528,23 +453,24 @@ pub fn notes_cases() -> Vec<Case> {
         toml::from_str(&std::fs::read_to_string(root().join(NOTES).join("slice.toml")).unwrap())
             .unwrap();
     let rows = table["step"].as_array().unwrap();
-    fn drive(rows: &[toml::Value], indices: &[usize]) -> Vec<Value> {
+    fn drive(rows: &[toml::Value], indices: impl IntoIterator<Item = usize>) -> Vec<Value> {
         let mut labels = std::collections::BTreeMap::new();
         let mut ticket = 0;
         let mut out = vec![];
-        for &i in indices {
+        for i in indices {
             let row = &rows[i];
+            let entries = |key: &str| {
+                row.get(key)
+                    .and_then(toml::Value::as_array)
+                    .into_iter()
+                    .flatten()
+            };
             if let Some(url) = row.get("open").and_then(|v| v.as_str()) {
                 if !out.is_empty() {
                     out.push(json!({"op":"open","url":url}));
                 }
             }
-            for event in row
-                .get("events")
-                .and_then(|v| v.as_array())
-                .into_iter()
-                .flatten()
-            {
+            for event in entries("events") {
                 out.push(if let Some(id) = event.get("press") {
                     json!({"op":"press","id":id.as_str().unwrap()})
                 } else if let Some(text) = event.get("text") {
@@ -557,12 +483,7 @@ pub fn notes_cases() -> Vec<Case> {
                 let t = labels[reply["to"].as_str().unwrap()];
                 out.push(if let Some(file)=reply.get("body"){json!({"op":"reply","ticket":t,"body":serde_json::from_str::<Value>(&std::fs::read_to_string(root().join(NOTES).join(file.as_str().unwrap())).unwrap()).unwrap()})}else{json!({"op":"reply","ticket":t,"status":0})});
             }
-            for work in row
-                .get("work")
-                .and_then(|v| v.as_array())
-                .into_iter()
-                .flatten()
-            {
+            for work in entries("work") {
                 ticket += 1;
                 labels.insert(work["label"].as_str().unwrap().to_owned(), ticket);
             }
@@ -579,32 +500,21 @@ pub fn notes_cases() -> Vec<Case> {
         .unwrap()
         .0
         .split(',')
-        .filter_map(|s| s.trim().parse::<usize>().ok())
-        .collect::<Vec<_>>();
-    let mut eleven = drive(rows, &selected);
+        .filter_map(|s| s.trim().parse::<usize>().ok());
+    let mut eleven = drive(rows, selected);
     eleven.push(json!({"op":"quiet"}));
+    let notes = |name, steps| case(name, NOTES, "/", steps, &[]);
+    let second = json!({"op":"press","id":"row-2"});
+    let back = json!({"op":"back"});
+    let saved = json!([reply(1),second,reply(2),{"op":"edit","value":"Saved draft"},
+        {"op":"save"},back,reply(3),reply(4),{"op":"press","id":"row-1"}]);
     vec![
-        case("notes-eleven", NOTES, "/", json!(eleven), &[]),
-        case(
-            "notes-slice",
-            NOTES,
-            "/",
-            json!(drive(rows, &(0..18).collect::<Vec<_>>())),
-            &[],
-        ),
-        case(
-            "notes-save-left",
-            NOTES,
-            "/",
-            json!([{"op":"reply","ticket":1},{"op":"press","id":"row-2"},{"op":"reply","ticket":2},{"op":"edit","value":"Saved draft"},{"op":"save"},{"op":"back"},{"op":"reply","ticket":3},{"op":"reply","ticket":4},{"op":"press","id":"row-1"}]),
-            &[],
-        ),
-        case(
+        notes("notes-eleven", json!(eleven)),
+        notes("notes-slice", json!(drive(rows, 0..18))),
+        notes("notes-save-left", saved),
+        notes(
             "notes-back-request",
-            NOTES,
-            "/",
-            json!([{"op":"reply","ticket":1},{"op":"press","id":"row-2"},{"op":"back"},{"op":"reply","ticket":2}]),
-            &[],
+            json!([reply(1), second, back, reply(2)]),
         ),
     ]
 }

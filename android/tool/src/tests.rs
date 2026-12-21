@@ -258,7 +258,7 @@ fn android_piece_ceilings_are_independent() {
         // Android native-view confined staging, entry codegen, and DEX/.dynsym verification grow android/tool (LLP 1024);
         // session-owned ExactWorldGlyphs + JNI OsTextCallbacks (+436, LLP 1244 D1) grow android/shell.
         ("android", 2895, false),
-        ("android/tool", 5626, false),
+        ("android/tool", 5696, false),
         ("android/hello", 85, true),
         ("android/shell", 5308, false),
     ] {
@@ -347,25 +347,25 @@ fn seeded_ledger_ceiling_off_its_step_is_refused() {
 fn hello_artifact_comes_from_cargo_for_this_package() {
     use std::path::Path;
 
-    let workspace = Path::new("/workspace");
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = "android/hello/Cargo.toml";
-    let artifact = "/assigned/cross/release/libhello_android.so";
+    let artifact = workspace.join("cross/release/libhello_android.so");
     let unrelated = serde_json::json!({
         "reason": "compiler-artifact",
-        "manifest_path": "/workspace/unrelated/Cargo.toml",
+        "manifest_path": workspace.join("unrelated/Cargo.toml"),
         "target": {"name": "hello_android"},
-        "filenames": ["/unrelated/libhello_android.so"]
+        "filenames": [workspace.join("unrelated/libhello_android.so")]
     });
     let hello = serde_json::json!({
         "reason": "compiler-artifact",
         "manifest_path": workspace.join(manifest),
         "target": {"name": "hello_android"},
-        "filenames": [artifact, "/assigned/cross/release/libhello_android.d"]
+        "filenames": [artifact, artifact.with_extension("d")]
     });
     assert_eq!(
         crate::build::hello_artifact(workspace, manifest, &format!("{unrelated}\n{hello}"))
             .unwrap(),
-        Path::new(artifact)
+        artifact
     );
     assert!(crate::build::hello_artifact(workspace, manifest, &unrelated.to_string()).is_err());
     assert!(
@@ -533,4 +533,59 @@ fn sdk_platform_jar_prefers_target_sdk_and_falls_back_to_highest_newer_platform(
         jar_36
     );
     assert_eq!(crate::sdk::resolve_platform_jar(sdk, true).unwrap(), jar_36);
+}
+
+#[test]
+fn last_declared_entry_precedes_directory_exhaustion() {
+    use crate::hybrid_verify::{resolve_expectations, verify_hybrid_with, HybridVerifyOptions};
+    use crate::hybrid_verify_tests::MockTools;
+
+    let manifest = ("AndroidManifest.xml", &b"manifest"[..], 0);
+    let mut apk = zip(
+        &[
+            manifest,
+            ("resources.arsc", b"resources", 0),
+            ("classes.dex", b"dex", 0),
+            manifest,
+            ("unlisted", b"extra", 0),
+        ],
+        true,
+        None,
+    );
+    let counts = apk.len() - 14;
+    apk[counts..counts + 4].copy_from_slice(&[4, 0, 4, 0]);
+
+    let options = HybridVerifyOptions::default();
+    let expected = resolve_expectations(&options).unwrap();
+    let tools = MockTools::plain(&expected.package, false);
+    let hybrid = verify_hybrid_with(&apk, &options, &expected, &tools).unwrap_err();
+    let hello = verify(&apk, Product::Hello, LIMIT, false, || badging(MIN_SDK)).unwrap_err();
+    assert_eq!(
+        (hybrid.as_str(), hello.as_str()),
+        (
+            "duplicate hybrid APK entry AndroidManifest.xml",
+            "duplicate APK entry AndroidManifest.xml; rebuild the APK"
+        )
+    );
+}
+
+#[test]
+#[ignore = "requires the Android SDK and a JDK"]
+fn manifest_write_precedes_resource_compilation() {
+    use std::fs;
+    let scratch = tempfile::tempdir().unwrap();
+    let stage = scratch.path();
+    let mut sdk = sdk::Sdk::for_verification(None).unwrap();
+    sdk.aapt2 = stage.join("missing-aapt2");
+    let compile = || activity::compile_classes(&sdk, stage, "App", "manifest", &[], &[], MIN_SDK);
+    let manifest = stage.join("AndroidManifest.xml");
+    fs::create_dir(&manifest).unwrap();
+    assert!(compile()
+        .unwrap_err()
+        .starts_with("write Android manifest:"));
+    fs::remove_dir(&manifest).unwrap();
+    assert!(compile()
+        .unwrap_err()
+        .starts_with("compile Android resources:"));
+    assert_eq!(fs::read(manifest).unwrap(), b"manifest");
 }

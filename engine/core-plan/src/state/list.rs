@@ -90,8 +90,6 @@ pub(crate) struct List {
     /// Cumulative displacement of the reading row across keyed edits and measurements. The
     /// presenter may skip intermediate edits or place the same frame twice.
     anchor_shift: f64,
-    /// Displacement of the reading row since the planner's last turn.
-    displacement: f64,
     placement: placement::Placement,
     start_armed: bool,
     edge_armed: bool,
@@ -358,7 +356,7 @@ pub(super) fn select(
 ) -> crate::RegionLinks {
     if crate::lists::enabled(p, parent) {
         if let Some(k) = link.kept.as_mut() {
-            k.fns = FNS
+            k.fns = &FNS;
         }
     }
     link
@@ -395,6 +393,7 @@ const FNS: rows::Fns = rows::Fns {
     install: |stored, patch, live| {
         (*patch.downcast::<Patch>().expect("window patch")).install(list_mut(stored), live);
     },
+    staged: |patch| patch.downcast_ref::<Patch>().map(|p| &p.live),
     reads_any: |stored, cells| list(stored).reads_any(cells),
     reads_index: rows::reads_index,
     #[cfg(test)]
@@ -527,7 +526,6 @@ impl List {
             offset: 0.,
             observed_offset: 0.,
             anchor_shift: 0.,
-            displacement: 0.,
             placement,
             start_armed: true,
             edge_armed: true,
@@ -687,7 +685,7 @@ impl List {
         self.offset = offset;
         self.anchor_shift += shift;
         if const { PLACES } {
-            self.displacement += shift;
+            self.placement.displace(shift);
         }
     }
 
@@ -1028,7 +1026,7 @@ impl List {
     fn children(&self) -> Result<Vec<Child>, Trap> {
         self.window_children().map(|(children, _)| children)
     }
-    fn window_children(&self) -> Result<(Vec<Child>, Range<usize>), Trap> {
+    fn window_children(&self) -> Result<(Vec<Child>, [Range<usize>; 2]), Trap> {
         let index = self.index.borrow();
         if index.total_height() * 64. > f64::from(i32::MAX) {
             return Err(
@@ -1040,10 +1038,15 @@ impl List {
         #[cfg(not(exact_core_product))]
         let port = port.filter(|_| !self.keep_initial_page || index.len() > self.options.initial);
         let initial = 0..self.options.initial.min(index.len());
+        let mut host = 0..0;
         let (ranges, overscan) = match port {
             None => (vec![initial.clone()], initial),
             Some((port, ..)) => {
-                let window = self.row_window(&index, port).map_err(corrupt)?;
+                let mut window = self.row_window(&index, port).map_err(corrupt)?;
+                if let Some(at) = self.deferred_offset() {
+                    let band = index.host_band(at, port).map_err(corrupt)?;
+                    host = index.cover(&mut window, band);
+                }
                 (window.segments, window.overscan)
             }
         };
@@ -1061,7 +1064,7 @@ impl List {
             children.extend((start..end).map(Child::Row));
             cursor = end;
         }
-        Ok((children, overscan))
+        Ok((children, [overscan, host]))
     }
     fn placed(&mut self, turn: &Turn<'_>, parent: SlotId) {
         let slots = turn.collection(parent).expect("list collection").iter();

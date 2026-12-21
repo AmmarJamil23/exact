@@ -1,0 +1,21 @@
+mod account_work;
+mod audit_regressions;
+mod behavior;
+mod collection_checks;
+mod collection_port;
+mod compiled_components;
+mod control_names;
+mod declarative_routing_1209;
+mod incremental_session;
+mod llp1245_wave2;
+mod llp1248_wave1;
+mod llp1249_record_updates;
+mod multi_window_1212;
+mod pages;
+mod plan_bytes;
+mod ported;
+mod preflight;
+mod read_after_write;
+mod termination_coverage;
+#[path = "vnext/main.rs"]
+mod vnext;

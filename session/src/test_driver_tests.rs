@@ -144,7 +144,8 @@ fn verification_replay_opens_the_origin_notes_collection() {
         .contains("differs from the mounted publication"));
     client.call(Op::Close).unwrap();
     handle.join();
-    assert!(app.join(".exact/data").is_dir());
+    assert!(replay.join("data").is_dir());
+    assert!(!app.join(".exact/data").exists());
 }
 
 #[test]

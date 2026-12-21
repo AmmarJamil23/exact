@@ -95,6 +95,7 @@ pub(crate) fn specialize(
     map: &contract::SourceMap,
     app: &Path,
     manifest: &serde_json::Value,
+    test_hooks: bool,
     resolve: &mut crate::ResolveInput,
 ) -> Result<Option<Input>, Box<Diagnostic>> {
     let names = source_names(compiled);
@@ -162,8 +163,11 @@ pub(crate) fn specialize(
         return Err(ineligible("app.ts must be a file inside the app directory"));
     }
     let bytes = esm::read_module(&path, MODULE).map_err(|reason| ineligible(&reason))?;
-    let try_count_bake =
-        names.len() == 1 && compiled.mutations.is_empty() && bytes.len() as u64 <= MODULE_BYTES;
+    // A runner can replace even a call whose arguments are fixed at publication.
+    let try_count_bake = !test_hooks
+        && names.len() == 1
+        && compiled.mutations.is_empty()
+        && bytes.len() as u64 <= MODULE_BYTES;
     if try_count_bake {
         if let Some(mut data) = Count::read(name, &bytes) {
             let plan = Plan::new(compiled);
@@ -235,7 +239,7 @@ fn seed_literals(
     Ok(builder)
 }
 
-fn source_names(plan: &exact_plan::Plan) -> Vec<String> {
+pub(crate) fn source_names(plan: &exact_plan::Plan) -> Vec<String> {
     plan.sources
         .iter()
         .map(|s| plan.str(s.name))

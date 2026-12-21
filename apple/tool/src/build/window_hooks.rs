@@ -2,6 +2,8 @@
 //! generation for `Links.swift` (`LLP 1212.003` D2, `P9`).
 use super::SwiftSource;
 use crate::build::SwiftFiles;
+use crate::selection;
+use exact_core_plan::BindingKey;
 use std::fmt::Write;
 use std::path::PathBuf;
 
@@ -60,27 +62,23 @@ pub(super) fn emit_initial_detent_hook(
     if !window_host {
         return;
     }
-    let cases: Vec<String> = route_detents
-        .iter()
-        .filter_map(|(route, words)| {
-            let stops = route_order(words);
-            let &(i, stop) = stops.iter().min_by_key(|(i, _)| *i)?;
-            if stops[0].0 == i {
-                return None;
+    let mut cases = String::new();
+    for (route, words) in route_detents {
+        let stops = route_order(words);
+        if let Some(&(i, stop)) = stops.iter().min_by_key(|(i, _)| *i) {
+            if stops[0].0 != i {
+                let initial = identifier(stop, *route, i);
+                let _ = writeln!(cases, "  case {route}: return {initial}");
             }
-            let initial = identifier(stop, *route, i);
-            Some(format!("  case {route}: return {initial}"))
-        })
-        .collect();
+        }
+    }
     if cases.is_empty() {
         return;
     }
     out.push_str(
         "@MainActor func routeInitialDetent(_ view: SessionView, _ route: UInt32) -> UISheetPresentationController.Detent.Identifier? {\n  switch route {\n",
     );
-    for line in cases {
-        let _ = writeln!(out, "{line}");
-    }
+    out.push_str(&cases);
     out.push_str("  default: return nil\n  }\n}\n");
 }
 
@@ -235,9 +233,8 @@ impl super::SwiftHooks {
     pub(crate) fn attach_window_sources(&self, sources: &mut Vec<PathBuf>) {
         let root = crate::root();
         if self.window_host {
-            sources.push(root.join("apple/swift/Navigation.swift"));
-            sources.push(root.join("apple/swift/ModalPresent.swift"));
-            sources.push(root.join("apple/swift/WindowHost.swift"));
+            sources.group("swift", &["Navigation", "ModalPresent"]);
+            sources.swift(!self.account_view, "swift/WindowHost");
             sources.swift(self.route_split, "swift/SplitHost");
         }
         sources.swift(
@@ -252,8 +249,7 @@ impl super::SwiftHooks {
             sources.push(root.join("apple/development/Visibility.swift"));
         }
         if self.resident {
-            sources.push(root.join("apple/development/Input.swift"));
-            sources.push(root.join("apple/development/Listener.swift"));
+            sources.group("development", &["Input", "Listener"]);
         }
         sources.swift(self.tabs_acceptance, "development/Input");
         if self.notes_acceptance {
@@ -262,8 +258,9 @@ impl super::SwiftHooks {
                 sources.push(patterns);
             }
             sources.push(root.join("apple/development/Input.swift"));
-            sources.extend(
-                [
+            sources.group(
+                "tests/swift",
+                &[
                     "Notes",
                     "Comparison",
                     "Fixtures",
@@ -274,8 +271,7 @@ impl super::SwiftHooks {
                     "Timing",
                     "Back",
                     "WireNotes",
-                ]
-                .map(|name| root.join(format!("apple/tests/swift/{name}.swift"))),
+                ],
             );
         }
     }
@@ -284,68 +280,58 @@ impl super::SwiftHooks {
 /// Emit `SessionView` extension methods for `WindowHost`, `SplitHost`, and `ExactApp` session
 /// creation (compiling to `@inline(__always)` zero-cost stubs when unselected, `P9`).
 pub(super) fn emit_session_hooks(out: &mut String, hooks: &super::SwiftHooks) {
-    if hooks.window_host {
-        let cases: Vec<String> = hooks
-            .route_detents
-            .iter()
-            .filter_map(|(route, words)| {
-                let exprs: Vec<_> = route_order(words)
-                    .into_iter()
-                    .map(|(i, s)| swift_detent(s, *route, i))
-                    .collect();
-                if exprs.is_empty() {
-                    return None;
-                }
-                Some(format!("    case {route}: return [{}]", exprs.join(", ")))
-            })
-            .collect();
-        if hooks.live_routes() {
-            out.push_str("  func declaredRouteDetents(_ route: UInt32, visit: UInt64) -> [UISheetPresentationController.Detent]? { loadedRoutes(self)?.detents(self, route, visit) }\n");
-        } else if cases.is_empty() {
-            out.push_str("  @inline(__always) func declaredRouteDetents(_ route: UInt32, visit: UInt64) -> [UISheetPresentationController.Detent]? { nil }\n");
-        } else {
-            out.push_str("  func declaredRouteDetents(_ route: UInt32, visit: UInt64) -> [UISheetPresentationController.Detent]? {\n    switch route {\n");
-            for line in cases {
-                let _ = writeln!(out, "{line}");
+    // An account scene lives for one mount. Never export its navigation to another login.
+    let activity = hooks.window_host && !hooks.account_view;
+    let live = hooks.live_routes() && hooks.window_host;
+    let mut cases = String::new();
+    if hooks.window_host && !live {
+        for (route, words) in &hooks.route_detents {
+            let detents = route_order(words)
+                .into_iter()
+                .map(|(i, stop)| swift_detent(stop, *route, i))
+                .collect::<Vec<_>>();
+            if !detents.is_empty() {
+                let _ = writeln!(cases, "    case {route}: return [{}]", detents.join(", "));
             }
-            out.push_str("    default: return nil\n    }\n  }\n");
         }
-        out.push_str("  private func ensureWindowHost() -> WindowHost { if let h = windowHost as? WindowHost { return h }; let h = WindowHost(); windowHost = h; return h }\n");
-    } else {
-        out.push_str("  @inline(__always) func declaredRouteDetents(_ route: UInt32, visit: UInt64) -> [UISheetPresentationController.Detent]? { nil }\n");
     }
     methods! { out;
-        hooks.window_host, "publishWindowActivity()" => "ensureWindowHost().publishActivity(self)";
-        hooks.window_host, "drainWindowIntents()" => "ensureWindowHost().drainIntents(self)";
-        hooks.window_host, "syncWindowAuthFence()" => "ensureWindowHost().syncAuthFence(self)";
-        hooks.window_host, "exportWindowRestorationActivity() -> NSUserActivity?" =>
+        live || !cases.is_empty(), "declaredRouteDetents(_ route: UInt32, visit: UInt64) -> [UISheetPresentationController.Detent]?" =>
+            &if live {
+                "loadedRoutes(self)?.detents(self, route, visit)".to_owned()
+            } else {
+                format!("\n    switch route {{\n{cases}    default: return nil\n    }}\n  ")
+            }, "nil";
+    }
+    out.when(activity, "  private func ensureWindowHost() -> WindowHost { if let h = windowHost as? WindowHost { return h }; let h = WindowHost(); windowHost = h; return h }\n");
+    methods! { out;
+        activity, "publishWindowActivity()" => "ensureWindowHost().publishActivity(self)";
+        activity, "drainWindowIntents()" => "ensureWindowHost().drainIntents(self)";
+        activity, "syncWindowAuthFence()" => "ensureWindowHost().syncAuthFence(self)";
+        activity, "exportWindowRestorationActivity() -> NSUserActivity?" =>
             "ensureWindowHost().exportRestorationActivity(self)", "nil";
-        hooks.window_host, "restoreWindowActivity(_ activity: NSUserActivity) -> Bool" =>
+        activity, "restoreWindowActivity(_ activity: NSUserActivity) -> Bool" =>
             "ensureWindowHost().restoreActivity(self, activity)", "false";
-        hooks.window_host, "isWindowAtURL(_ url: String) -> Bool" => "ensureWindowHost().committedWebpageURL == url", "false";
+        activity, "isWindowAtURL(_ url: String) -> Bool" => "ensureWindowHost().committedWebpageURL == url", "false";
     }
     let split = hooks.window_host && hooks.route_split;
-    if split {
-        let mut entries = String::new();
-        for (route, w, min_p, max_p) in &hooks.route_splits {
-            if !entries.is_empty() {
-                entries.push_str(", ");
-            }
-            let _ = write!(entries, "{route}: (width: {w}, min: {min_p}, max: {max_p})");
-        }
-        let table = if entries.is_empty() {
-            "[:]".to_string()
+    let widths = || {
+        let entries = hooks
+            .route_splits
+            .iter()
+            .map(|(route, w, min, max)| format!("{route}: (width: {w}, min: {min}, max: {max})"))
+            .collect::<Vec<_>>();
+        if entries.is_empty() {
+            "[:]".to_owned()
         } else {
-            format!("[{entries}]")
-        };
-        let _ = writeln!(
-            out,
-            "  func routeSplitWidths() -> [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)] {{ {table} }}"
-        );
-        out.push_str("  private func ensureSplitHost() -> SplitHost { if let h = splitHost as? SplitHost { return h }; let h = SplitHost(); splitHost = h; return h }\n");
-    } else {
-        out.push_str("  @inline(__always) func routeSplitWidths() -> [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)] { [:] }\n");
+            format!("[{}]", entries.join(", "))
+        }
+    };
+    methods! { out;
+        split, "routeSplitWidths() -> [UInt32: (width: CGFloat, min: CGFloat, max: CGFloat)]" =>
+            &widths(), "[:]";
     }
+    out.when(split, "  private func ensureSplitHost() -> SplitHost { if let h = splitHost as? SplitHost { return h }; let h = SplitHost(); splitHost = h; return h }\n");
     methods! { out;
         split, "syncSplitColumns(_ outlet: UInt32, _ entries: [ExactSceneEntry], animatePush: Bool, _ build: (ExactSceneEntry) -> UIViewController, _ makeNav: (UInt32) -> UINavigationController) -> Bool" =>
             "ensureSplitHost().syncColumns(self, outlet: outlet, entries: entries, animatePush: animatePush, buildController: build, makeNavController: makeNav)", "false";
@@ -479,7 +465,7 @@ impl OwnerPolicy {
         self.scroll_geometry |= reloadable && !canvas;
         self.view_geometry |= reloadable && !canvas;
         self.reloadable = reloadable && !canvas;
-        self.enabled || resident || self.view_geometry || crate::selection::fold_env(plan)
+        self.enabled || resident || self.view_geometry || selection::fold_env(plan)
     }
 
     pub(crate) fn reports_owners(self) -> bool {
@@ -504,12 +490,12 @@ fn fitted_routes(specs: &[(u32, Vec<String>)]) -> impl Iterator<Item = u32> + '_
 
 pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
     use exact_schema::{safe_area, PropId};
-    let has = |prop| crate::selection::native_property(plan, &[prop]);
-    let listens = |event| crate::selection::listens(plan, event);
-    let widget = crate::selection::property_values(plan, PropId::InteractiveWidget)
+    let has = |prop| selection::native_property(plan, &[prop]);
+    let listens = |event| selection::listens(plan, event);
+    let widget = selection::property_values(plan, PropId::InteractiveWidget)
         .next()
-        .and_then(|code| crate::selection::literal_string(plan, code));
-    let insets = crate::selection::inset_readers::inset_readers(plan);
+        .and_then(|code| selection::literal_string(plan, code));
+    let insets = selection::inset_readers::inset_readers(plan);
     let routed = insets.routed;
     let regions = insets.regions;
     // A clear bar needs the controller's top edge even without a CSS inset read.
@@ -517,10 +503,10 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
         && plan.nodes.iter().any(|node| {
             let mut clear = false;
             let mut scroll = false;
-            for b in crate::selection::node_props(plan, &node) {
+            for b in selection::node_props(plan, &node) {
                 if b.id == PropId::NavigationBar as u16 {
-                    clear = crate::selection::literal_string(plan, b.expr)
-                        .is_none_or(|s| s == "transparent");
+                    clear =
+                        selection::literal_string(plan, b.expr).is_none_or(|s| s == "transparent");
                 }
                 scroll |= b.id == PropId::NavigationScroll as u16;
             }
@@ -531,8 +517,8 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
     let reorder_credit = scroll_credit && has(PropId::ReorderFor);
     let hatch = |name: &str| {
         routed
-            && crate::selection::property_values(plan, PropId::Hatch)
-                .any(|code| crate::selection::literal_string(plan, code) == Some(name))
+            && selection::property_values(plan, PropId::Hatch)
+                .any(|code| selection::literal_string(plan, code) == Some(name))
     };
     let arrangement = hatch("arranged-panes");
     let route_bar = hatch("navigation-bar");
@@ -540,32 +526,31 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
     let keyboard_reader = exact_core_plan::geometry_keyboard(plan);
     let owner_keyboard = inspector
         || routed
-            && (crate::selection::header_search(plan)
-                || plan.bindings.iter().any(|b| {
-                    b.kind == exact_plan::BindingKind::Style
-                        && b.id == exact_schema::StyleId::SafeArea as u16
-                }));
-    let chain = crate::selection::native_chain(plan);
+            && (selection::header_search(plan)
+                || plan
+                    .bindings
+                    .iter()
+                    .any(|b| b.is_style(exact_schema::StyleId::SafeArea)));
+    let chain = selection::native_chain(plan);
     let bar_width = exact_core_plan::geometry_bar(plan)
-        || crate::selection::style_reads(plan, |_, _, s| {
+        || selection::style_reads(plan, |_, _, s| {
             exact_kernel_style::style::env::reads_bar_inset(s)
         });
     let (vertical_bar, sidebar) = exact_core_plan::geometry_chrome(plan);
-    let scroll_policy = crate::selection::native_property(plan, &safe_area::SCROLL_PROPERTIES);
+    let scroll_policy = selection::native_property(plan, &safe_area::SCROLL_PROPERTIES);
     OwnerPolicy {
         chain,
         reloadable: false,
         bar_width,
         vertical_bar,
         sidebar,
-        view_geometry: exact_core_plan::geometry_view(plan)
-            || crate::selection::view_region_styles(plan),
+        view_geometry: exact_core_plan::geometry_view(plan) || selection::view_region_styles(plan),
         arrangement,
         route_bar,
         scroll_policy,
         scroll_content_inset,
         controller_margins: has(PropId::RespectsSystemMinimumLayoutMargins),
-        view_margins: crate::selection::native_property(plan, &safe_area::MARGIN_PROPERTIES),
+        view_margins: selection::native_property(plan, &safe_area::MARGIN_PROPERTIES),
         enabled: chain
             || bar_width
             || vertical_bar
@@ -581,18 +566,16 @@ pub(crate) fn owner_policy(plan: &exact_plan::Plan) -> OwnerPolicy {
             || fitted_routes(&route_detent_specs(plan)).next().is_some(),
         regions,
         document_regions: regions
-            || crate::selection::style_reads(plan, |_, _, s| {
-                crate::selection::reads_layout_region(s)
-            }),
+            || selection::style_reads(plan, |_, _, s| selection::reads_layout_region(s)),
         routed,
         owner_keyboard: owner_keyboard || keyboard_reader,
         keyboard_guide: exact_core_plan::geometry_keyboard_guide(plan),
         keyboard_tracking: exact_core_plan::geometry_keyboard_tracking(plan),
         inspector,
         search_detail: owner_keyboard && has(PropId::SearchResultsPlacement),
-        scroll_geometry: crate::selection::geometry_scroll(plan),
-        scroll_indicators: crate::selection::scroll_indicators(plan),
-        scroll_drag_start: crate::selection::scroll_drag_start(plan),
+        scroll_geometry: selection::geometry_scroll(plan),
+        scroll_indicators: selection::scroll_indicators(plan),
+        scroll_drag_start: selection::scroll_drag_start(plan),
         scroll_changes: listens(exact_plan::EventKind::Scroll),
         scroll_completion: listens(exact_plan::EventKind::Scrollend),
         inset_padding: insets.padding,
@@ -933,11 +916,7 @@ pub(super) fn emit_owner_hooks(out: &mut String, hooks: &super::SwiftHooks) {
         );
     }
     if owner {
-        let active = if live_only {
-            " && usesLoadedOwners(view)"
-        } else {
-            ""
-        };
+        let active = super::swift(live_only, " && usesLoadedOwners(view)", "");
         writeln!(out, "@MainActor func acceptsOwner(_ view: SessionView, _ route: UInt32) -> Bool {{ route != 0{active} }}").unwrap();
     }
 }
@@ -983,7 +962,7 @@ impl super::SwiftHooks {
         sources: &mut Vec<PathBuf>,
     ) {
         self.select_chrome_badges(chrome, sources);
-        self.chrome_readouts = chrome && (reloadable || crate::selection::status_role(plan));
+        self.chrome_readouts = chrome && (reloadable || selection::status_role(plan));
         sources.swift(self.chrome_readouts, "swift/ChromeReadout");
     }
 
@@ -1001,8 +980,7 @@ impl super::SwiftHooks {
         dynamic: bool,
         sources: &mut Vec<PathBuf>,
     ) {
-        self.pinned_headers =
-            self.appearance && (dynamic || crate::selection::pinned_headers(plan));
+        self.pinned_headers = self.appearance && (dynamic || selection::pinned_headers(plan));
         self.grouped_rows =
             self.appearance && (dynamic || exact_core_plan::presentation::has_grouped_rows(plan));
         sources.swift(self.pinned_headers, "swift/SectionHeaders");
@@ -1192,25 +1170,19 @@ pub(crate) fn attach_effect_hosts(
     let reloadable = resident || dynamic_core;
     if !canvas && (reloadable || exact_core_plan::uses_text_selection(plan)) {
         if reloadable || exact_core_plan::uses_selectable_paragraph(plan) {
-            let selection = crate::root().join("apple/selection");
-            sources.push(selection.join("ParagraphStorage.swift"));
-            sources.push(selection.join("SelectableParagraph.swift"));
-            sources.push(selection.join(
-                if reloadable || exact_core_plan::presentation::uses_paragraph_links(plan) {
-                    "ParagraphLinks.swift"
-                } else {
-                    "NoParagraphLinks.swift"
-                },
-            ));
+            let links = reloadable || exact_core_plan::presentation::uses_paragraph_links(plan);
+            let file = super::swift(links, "ParagraphLinks", "NoParagraphLinks");
+            sources.group(
+                "selection",
+                &["ParagraphStorage", "SelectableParagraph", file],
+            );
         }
         if reloadable || exact_core_plan::uses_selection_group(plan) {
-            sources.push(crate::root().join("apple/swift/TextSelection.swift"));
-            sources.push(crate::root().join("apple/swift/TextSelectionLayout.swift"));
+            sources.group("swift", &["TextSelection", "TextSelectionLayout"]);
         }
     }
     if !canvas && (reloadable || exact_core_link::plan_uses_gradient(plan)) {
-        sources.push(crate::root().join("apple/gradient/NativeGradient.swift"));
-        sources.push(crate::root().join("apple/gradient/UIKitGradient.swift"));
+        sources.group("gradient", &["NativeGradient", "UIKitGradient"]);
     }
     if reloadable || exact_core_link::plan_uses_border_patterns(plan) {
         sources.push(crate::root().join(BORDER_PATTERNS));
@@ -1227,39 +1199,6 @@ pub(crate) fn attach_effect_hosts(
     sources.swift(transform, "transform/TransitionTiming");
     sources.swift(scroll_edge, "scroll-edge/ScrollEdgeHost");
     (box_shadow, transform, scroll_edge)
-}
-
-pub(crate) fn select_menus(
-    out: &mut String,
-    sources: &mut Vec<PathBuf>,
-    chrome: bool,
-    menus: bool,
-    contexts: bool,
-    images: bool,
-) {
-    if chrome && menus {
-        sources.push(crate::root().join("apple/swift/BarMenu.swift"));
-        sources.push(crate::root().join("apple/swift/BarSelection.swift"));
-        out.push_str("@MainActor @inline(__always) func settleBarSelection(_ host: SessionView, _ accepted: Bool) { BarPop.settle(host, accepted) }\n");
-    } else if chrome {
-        out.push_str("@MainActor @inline(__always) func barMenu(_ host: SessionView, _ id: UInt32, _ item: UIBarButtonItem) -> UIMenu? { nil }\n");
-    }
-    if menus {
-        sources.push(crate::root().join("apple/swift/ButtonMenu.swift"));
-        out.push_str("@MainActor func menuSymbol(_ host: SessionView, _ scene: Snapshot, _ id: UInt32) -> UIImage? {\n");
-        swift_sources! { out;
-            contexts && images => ["var ids = [id] + scene.children(id)\nreturn host.buttonSymbol(scene, &ids)?.1\n"]
-                else "return nil\n";
-        }
-        out.push_str("}\n");
-    } else {
-        out.push_str("@inline(__always) func bindButtonMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n");
-    }
-    if menus && contexts {
-        sources.push(crate::root().join("apple/swift/LinkMenu.swift"));
-    } else {
-        out.push_str("@inline(__always) func bindLinkMenu(_ host: SessionView, _ view: UIView, _ node: ExactSceneNode?) {}\n");
-    }
 }
 
 #[cfg(test)]

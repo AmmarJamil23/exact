@@ -290,7 +290,7 @@ fn pausing_preserves_the_issued_sequence_and_late_answers_cannot_retire_a_newer_
     assert_eq!(first.payload, Payload::End);
     s.action(ActionsId(1), &[]).unwrap();
     assert_eq!(place(&mut s, false), first);
-    assert_eq!(s.list_end_pending(id), None);
+    assert!(s.list_preparation(id).is_none());
     assert_eq!(s.window_position(id), Some((80., 100.)));
     settle(&mut s, id, 100.);
     s.action(ActionsId(1), &[]).unwrap();

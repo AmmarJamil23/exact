@@ -1,5 +1,5 @@
 //! Create the smallest callable app-local package (LLP 1172.008.003 D1).
-use exact_diag::{ids, Applicability, Diagnostic, Fix};
+use exact_diag::{ids, Diagnostic};
 use exact_module_schema::local::{install, slug};
 use exact_op::{Outcome, Request};
 use serde_json::{json, Value};
@@ -11,14 +11,13 @@ pub fn run(request: &Request) -> Outcome {
     let package = format!("local/{name}");
     if request.target.as_deref() == Some("inspect") {
         return inspect(&app, name, request).unwrap_or_else(|reason| {
+            if let Some(findings) = contract::module_findings(&app, name) {
+                return Outcome::refused(findings);
+            }
             Outcome::refused(vec![Diagnostic::new(ids::CLI_ARGUMENT_MALFORMED, reason)
                 .lost("No module receipt was written.")
                 .expected("a checked app and one of ios, macos, android or web")
-                .fix(Fix::command(
-                    "Check module arguments",
-                    Applicability::None,
-                    vec!["exact", "help", "module"],
-                ))])
+                .fix(super::help::step("module", "Check module arguments"))])
         });
     }
     let result = match (request.target.as_deref(), request.string("receipt")) {
@@ -44,10 +43,9 @@ pub fn run(request: &Request) -> Outcome {
         Err(reason) => Outcome::refused(vec![Diagnostic::new(ids::CLI_ARGUMENT_MALFORMED, reason)
             .lost("No package was added to app.json.")
             .expected("an unused lowercase slug in an app directory")
-            .fix(Fix::command(
+            .fix(super::help::step(
+                "module",
                 "Check module creation arguments",
-                Applicability::None,
-                vec!["exact", "help", "module"],
             ))]),
     }
 }
@@ -63,16 +61,8 @@ fn inspect(app: &Path, name: &str, request: &Request) -> Result<Outcome, String>
     };
     let plan = contract::compile_path(&app.join("app.contract")).map_err(|e| e.message)?;
     let release = local::inspect(app, &plan, target)?;
-    let manifest: Value =
-        serde_json::from_slice(&fs::read(app.join("app.json")).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-    let linked = manifest["link"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|key| key.starts_with("local/"))
-        .collect::<Vec<_>>();
+    let manifest = contract::Manifest::read(app)?;
+    let linked = manifest.linked_locals().collect::<Vec<_>>();
     let mut text = format!(
         "App modules for {} on {name}\n",
         release.surface.artifact_id

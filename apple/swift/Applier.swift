@@ -70,28 +70,93 @@ func measureText(
   @MainActor func waitForTransitionRetry(
     coordinator: UIViewControllerTransitionCoordinator?,
     attemptsLeft: Int,
-    exhaustedMessage: @autoclosure () -> String,
+    operation: @autoclosure () -> String,
     onExhausted: @MainActor () -> Void,
-    retry: @escaping @MainActor (Bool) -> Void
+    retry: @escaping @MainActor () -> Void
   ) {
     guard attemptsLeft > 0 else {
       #if DEVELOPMENT
-        NSLog("Exact refused: %@", exhaustedMessage())
+        NSLog(
+          "Exact refused: %@ did not settle after %ld retries; inspect stuck presentation",
+          operation(), modalRetryLimit)
       #endif
       onExhausted()
       return
     }
-    if let coordinator,
-      coordinator.animate(
-        alongsideTransition: nil,
-        completion: { context in
-          let cancelled = context.isCancelled
-          DispatchQueue.main.async { retry(cancelled) }
-        })
+    retryAfterTransition(coordinator, retry)
+  }
+
+  @MainActor func retryPresentation(
+    _ controller: UIViewController, from owner: UIViewController,
+    retry: @escaping @MainActor () -> Void
+  ) {
+    let chain = Array(sequence(first: owner, next: \.presentedViewController))
+    let coordinator =
+      chain.lazy.compactMap(\.transitionCoordinator).first
+      ?? controller.transitionCoordinator
+    if coordinator != nil || controller.isBeingPresented || controller.isBeingDismissed
+      || chain.contains(where: { $0.isBeingPresented || $0.isBeingDismissed })
     {
-      return
+      retryAfterTransition(coordinator, retry)
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + modalRetryDelay) { retry(true) }
+  }
+
+  @MainActor private func retryAfterTransition(
+    _ coordinator: UIViewControllerTransitionCoordinator?,
+    _ retry: @escaping @MainActor () -> Void
+  ) {
+    if coordinator?.animate(
+      alongsideTransition: nil, completion: { _ in DispatchQueue.main.async { retry() } })
+      != true
+    {
+      DispatchQueue.main.asyncAfter(deadline: .now() + modalRetryDelay) { retry() }
+    }
+  }
+
+  /// Each full-screen child must restore its presenter before the sheet can disappear.
+  @MainActor func dismissCovers(_ chain: [UIViewController], animated: Bool) -> UIViewController? {
+    for vc in chain.dropFirst().reversed() where vc.modalPresentationStyle == .fullScreen {
+      withAnimationsEnabled(animated) { vc.presentingViewController?.dismiss(animated: animated) }
+      if vc.presentingViewController != nil { return vc }
+    }
+    return nil
+  }
+
+  @MainActor func dismissDetached(_ active: [UIViewController]) {
+    func dismiss(_ vc: UIViewController, _ left: Int) {
+      let nav = vc as? UINavigationController
+      func clear() { nav?.setViewControllers([], animated: false) }
+      guard let presenter = vc.presentingViewController else { return clear() }
+      let chain = Array(sequence(first: vc, next: \.presentedViewController))
+      if !presenter.isBeingPresented,
+        !chain.contains(where: { $0.isBeingPresented || $0.isBeingDismissed }),
+        dismissCovers(chain, animated: false) == nil
+      {
+        presenter.dismiss(animated: false, completion: clear)
+        if vc.presentingViewController == nil { return clear() }
+        if vc.isBeingDismissed { return }
+      }
+      waitForTransitionRetry(
+        coordinator: chain.lazy.compactMap(\.transitionCoordinator).first
+          ?? presenter.transitionCoordinator,
+        attemptsLeft: left,
+        operation: nav == nil ? "disposed dialog dismissal" : "disposed modal dismissal",
+        onExhausted: {
+          clear()
+          vc.presentingViewController?.dismiss(animated: false)
+        },
+        retry: { [weak vc] in
+          if let vc { dismiss(vc, left - 1) }
+        })
+    }
+    func depth(_ vc: UIViewController) -> Int {
+      sequence(first: vc, next: \.presentingViewController).reduce(0) { n, _ in n + 1 }
+    }
+    var seen = Set<ObjectIdentifier>()
+    for vc in active.sorted(by: { depth($0) > depth($1) })
+    where seen.insert(ObjectIdentifier(vc)).inserted {
+      dismiss(vc, modalRetryLimit)
+    }
   }
 #endif
 final class SessionView: UIView {

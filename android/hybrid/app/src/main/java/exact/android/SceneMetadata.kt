@@ -146,6 +146,11 @@ internal data class FieldHints(
 )
 
 internal fun ByteBuffer.readFieldHints(tag: Int): FieldHints {
+    if (tag == 7) {
+        val traits = int
+        val imagePadding = float
+        return FieldHints(traits, 0, float, float, float, float, scrollMarginTop = imagePadding)
+    }
     val traits = int
     val color = int
     val above = if (tag >= 5) float else 0f

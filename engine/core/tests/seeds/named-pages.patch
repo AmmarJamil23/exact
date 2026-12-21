@@ -1,13 +1,18 @@
-# test: exact-core layout_seam a_body_change_visits_the_roots_and_the_named_boxes_alone
+# test: exact-core all layout_seam::a_body_change_visits_the_roots_and_the_named_boxes_alone
 # expect: 10 boxes, a body after the unmount: 1 pages of the named boxes read
 --- a/engine/core/src/style_ir/named.rs
 +++ b/engine/core/src/style_ir/named.rs
-@@ -208,7 +208,7 @@ fn restyle(
-     let mut at = 0;
-     let page = |seam: &LayoutSeam, at: usize| {
-         let held = seam.named.as_deref()?;
--        let page = *held.pages.get(at)?;
-+        let page = u32::try_from(at).ok().filter(|_| at < held.marks.len())?;
-         Some((page, held.marks[page as usize]))
-     };
-     while let Some((page, mut marked)) = page(seam, at) {
+@@ -252,5 +252,5 @@
+     driver: &mut Option<Box<dyn LayoutDriver>>,
+ ) -> Result<(), CoreFault> {
+-    if seam.named.as_deref().is_none_or(|h| h.pages.is_empty()) {
++    if seam.named.as_deref().is_none_or(|h| h.marks.is_empty()) {
+         return Ok(());
+     }
+@@ -280,5 +280,5 @@
+         .named
+         .as_deref()
+-        .and_then(|h| h.pages.get(at).map(|&p| (p, h.marks[p as usize])))
++        .and_then(|h| h.marks.get(at).map(|&bits| (at as u32, bits)))
+     {
+         seam.count_named_read();

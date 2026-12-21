@@ -488,6 +488,12 @@ fn compile_loaded_lowered_with_holes(
     let strings = strings::load_with_manifest(&app_root, manifest).map_err(joined)?;
     let checking = holes_out.is_some();
     let finish = |plan: &mut Plan| -> Result<(), Vec<CompileError>> {
+        if matches!(
+            host,
+            Some("ios" | "macos" | "android" | "linux" | "windows")
+        ) {
+            contract_lower::native_palette(plan);
+        }
         if let Some(routes) = &file.routes {
             let options = &manifest.json["web_routes"];
             let reserved = options["reserved_literals"] == true;

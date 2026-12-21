@@ -107,6 +107,7 @@ pub fn served(app: &Path, request: VerifyRequest) -> Result<OpenVerdict, String>
         let mut child = Command::new(&exe)
             .arg("--session")
             .args([app.as_os_str(), session.as_os_str()])
+            .arg("verify")
             .env(JOURNAL, &journal)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

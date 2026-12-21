@@ -19,6 +19,7 @@ use std::process::{Command, Stdio};
 mod lookup;
 pub use lookup::{lookup, provenance};
 mod selection;
+mod web_test;
 pub use selection::{deselect, select};
 
 type Done = Result<Outcome, Diagnostic>;
@@ -65,7 +66,7 @@ fn app(request: &Request) -> Result<PathBuf, Diagnostic> {
 
 /// Runs an authored Contract test in its own hostless session.
 pub fn authored_test(request: &Request) -> Outcome {
-    run_tests(request, None)
+    run_tests(request, None, None)
 }
 
 pub type RustAnswers = std::collections::BTreeMap<(String, Vec<u8>), Vec<u8>>;
@@ -86,14 +87,18 @@ pub struct AppBuilder {
 }
 
 pub fn test_with_builder(request: &Request, build: AppBuilder) -> Outcome {
-    run_tests(request, Some(build))
+    run_tests(request, Some(build), None)
 }
 
 fn offline_images() -> bool {
     std::env::var_os("EXACT_TEST_OFFLINE_IMAGES").is_some_and(|v| v == "1")
 }
 
-fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
+pub fn web_test(request: &Request, hosts: crate::Hosts) -> Outcome {
+    run_tests(request, None, Some(hosts))
+}
+
+fn run_tests(request: &Request, build: Option<AppBuilder>, web: Option<crate::Hosts>) -> Outcome {
     use crate::test_driver;
     let mut file = PathBuf::from(request.target.as_deref().unwrap_or("app.test.contract"));
     if request.cwd.join(&file).is_dir() {
@@ -128,47 +133,83 @@ fn run_tests(request: &Request, build: Option<AppBuilder>) -> Outcome {
         },
     };
     let mode = test_driver::CompileMode::Authored;
-    let tests = text.and_then(|text| {
+    let text = match text {
+        Ok(text) => text,
+        Err(why) => return refused(why),
+    };
+    let parse = || {
+        if web.is_some() {
+            return contract::tests(&text).map_err(|e| e.to_string());
+        }
         if let Some(root) = root {
             test_driver::standalone(&root, &mode.engine(&app)?)?;
         }
         test_driver::parse(&app, &text, mode)
-    });
-    let tests = match tests {
+    };
+    let tests = match parse() {
         Ok(tests) if tests.is_empty() => return refused("declare at least one test".into()),
         Ok(tests) => tests,
         Err(why) => return refused(why),
     };
-    let shared = tests.len() > 1 || tests.iter().any(test_driver::reloads);
-    let suite = crate::startup::SuitePlan::new(shared, build).with_offline_images(offline_images());
+    let hostless = std::cell::LazyCell::new(|| {
+        let shared = tests.len() > 1 || tests.iter().any(test_driver::reloads);
+        let suite =
+            crate::startup::SuitePlan::new(shared, build).with_offline_images(offline_images());
+        (crate::built_carrier(), suite)
+    });
     let mut rows = Vec::with_capacity(tests.len());
     let mut failed = 0;
     let mut unknown = 0;
     let mut findings = Vec::new();
-    let cases = test_driver::TestApp {
-        path: &app,
-        fixtures,
-        carrying: &crate::built_carrier(),
-        suite: Some(&suite),
-    };
-    for test in tests {
+    for test in &tests {
         let explain = |id, why: &str| explained(id, format!("{}: {why}", test.name));
-        if let Some(reason) = test_driver::host_requirement(&test) {
-            unknown += 1;
-            findings.push(explain(ids::VERIFY_INCOMPLETE, &reason));
-            rows.push(json!({
-                "name": test.name, "unknown": reason, "failures": [], "injected": [],
-                "carrier_asks": 0, "inputs": [], "checkpoint": null,
-            }));
-            continue;
-        }
-        let (mut result, said) = cases.authored(&test).unwrap_or_else(|why| {
-            let mut refused = crate::test_driver::TestResult::default();
-            refused.failures.push(why);
-            (refused, vec![])
-        });
-        let turns = result.turns.into_iter();
-        let inputs: Vec<_> = turns.map(|turn| turn.input.to_string()).collect();
+        let mut inputs = Vec::new();
+        let run = if let Some(hosts) = &web {
+            web_test::run(hosts, &app, &text, test, &mut inputs)
+                .map(|result| (result, vec![]))
+                .map_err(|(span, why)| (Some(span), format!("{}:{span}: {why}", file.display())))
+        } else if let Some(reason) = test_driver::host_requirement(test) {
+            Err((None, reason))
+        } else {
+            let cases = test_driver::TestApp {
+                path: &app,
+                fixtures,
+                carrying: &hostless.0,
+                suite: Some(&hostless.1),
+            };
+            Ok(cases.authored(test).unwrap_or_else(|why| {
+                let mut refused = test_driver::TestResult::default();
+                refused.failures.push(why);
+                (refused, vec![])
+            }))
+        };
+        let (mut result, said) = match run {
+            Ok(run) => run,
+            Err((span, reason)) => {
+                unknown += 1;
+                let mut finding = explain(ids::VERIFY_INCOMPLETE, &reason);
+                if !inputs.is_empty() {
+                    finding = finding.lost("The browser test did not finish.");
+                }
+                if let Some((start, end)) =
+                    span.and_then(|span| contract::edits::span_byte_range(&text, span))
+                {
+                    finding = finding.range(exact_diag::Range::in_text(
+                        file.display().to_string(),
+                        &text,
+                        start,
+                        end,
+                    ));
+                }
+                findings.push(finding);
+                rows.push(json!({
+                    "name": test.name, "unknown": reason, "failures": [], "injected": [],
+                    "carrier_asks": 0, "inputs": inputs, "checkpoint": null,
+                }));
+                continue;
+            }
+        };
+        inputs.extend(result.turns.into_iter().map(|turn| turn.input.to_string()));
         let hits: Vec<_> = result
             .hits
             .into_iter()
@@ -287,13 +328,21 @@ fn asked<T>(client: &Client, host: Option<&str>, op: Op, pick: Pick<T>) -> Resul
         }
         named(refused(r))
     })?;
-    pick(answer).map_err(|other| internal(&format!("an answer of another kind: {other:?}")))
+    pick(answer).map_err(unexpected)
+}
+
+fn unexpected(answer: Answer) -> Diagnostic {
+    internal(&format!("an answer of another kind: {answer:?}"))
 }
 
 /// One record to the host the session holds by `host`; a refusal is the host's.
 fn on(client: &Client, host: &str, record: Record) -> Result<Hosted, Diagnostic> {
     let op = host_op(host, record)?;
-    hosted(client, host, op).map(|(answered, _)| answered)
+    let value = asked(client, Some(host), op, |answer| match answer {
+        Answer::Host(value) | Answer::Edited { host: value, .. } => Ok(value),
+        other => Err(other),
+    })?;
+    host_answer(value)
 }
 
 fn host_op(host: &str, record: Record) -> Result<Op, Diagnostic> {
@@ -303,39 +352,10 @@ fn host_op(host: &str, record: Record) -> Result<Op, Diagnostic> {
     })
 }
 
-struct HostEdit {
-    diff: Vec<String>,
-    design: String,
-    edit: String,
-    place: Option<crate::api::EditPlace>,
-    undid: Option<String>,
-}
-
-fn hosted(client: &Client, host: &str, op: Op) -> Result<(Hosted, Option<HostEdit>), Diagnostic> {
-    let (answer, edit) = asked(client, Some(host), op, |a| match a {
-        Answer::Edited {
-            diff,
-            host,
-            design,
-            edit,
-            place,
-            undid,
-        } => Ok((
-            host,
-            Some(HostEdit {
-                diff,
-                design,
-                edit,
-                place,
-                undid,
-            }),
-        )),
-        Answer::Host(answer) => Ok((answer, None)),
-        other => Err(other),
-    })?;
+fn host_answer(value: Value) -> Result<Hosted, Diagnostic> {
     let answer: exact_session_host::Answer =
-        serde_json::from_value(answer).map_err(|e| internal(&e.to_string()))?;
-    Ok((answer.result.map_err(|d| *d)?, edit))
+        serde_json::from_value(value).map_err(|e| internal(&e.to_string()))?;
+    answer.result.map_err(|d| *d)
 }
 
 fn other(answered: Hosted) -> Diagnostic {
@@ -547,7 +567,8 @@ pub fn open(request: &Request) -> Outcome {
     if request.flag("handle") && request.host.is_none() {
         return conflicting("--handle needs a named host, such as web or ios");
     }
-    let connected = app(request).and_then(|app| start(&app, request.host));
+    let deferred = request.host.is_some_and(crate::is_web).then_some("web");
+    let connected = app(request).and_then(|app| start(&app, deferred));
     acted(request, connected, |client| {
         let url = target(request).to_string();
         if let Some(host) = request.host {
@@ -571,7 +592,7 @@ pub fn open(request: &Request) -> Outcome {
 
 /// Attach to the app's session, or start this executable in session mode.
 /// It prints one line once it answers.
-fn start(app: &Path, host: Option<&str>) -> Result<Client, Diagnostic> {
+fn start(app: &Path, deferred: Option<&str>) -> Result<Client, Diagnostic> {
     let dir = crate::default_dir(app).map_err(|e| internal(&e.to_string()))?;
     if let Ok(client) = Client::connect(&dir) {
         return Ok(client);
@@ -579,9 +600,7 @@ fn start(app: &Path, host: Option<&str>) -> Result<Client, Diagnostic> {
     let exe = std::env::current_exe().map_err(|e| internal(&e.to_string()))?;
     let mut command = Command::new(&exe);
     command.arg("--session").args([app, &dir]);
-    if host.is_some_and(crate::is_web) {
-        command.arg("web");
-    }
+    command.args(deferred);
     command.stderr(Stdio::null());
     let child = command.stdout(Stdio::piped()).spawn();
     let mut child = child.map_err(|e| internal(&format!("{}: {e}", exe.display())))?;
@@ -928,6 +947,49 @@ pub fn inspect(request: &Request) -> Outcome {
     })
 }
 
+fn edit_outcome(client: &Client, edit: String, diff: Vec<String>, mut fields: Value) -> Done {
+    let text = format!("{}\n", diff.join("\n"));
+    fields["checkpoint"] = json!(client.checkpoint());
+    fields["diff"] = json!(diff);
+    fields["edit"] = Value::String(edit);
+    Ok(Outcome::new(fields, text))
+}
+
+fn host_edit(client: &Client, host: &str, op: Op) -> Done {
+    let token = matches!(op, Op::EditHostToken { .. });
+    let undo = matches!(op, Op::UndoHost { .. });
+    let reply = asked(client, Some(host), op, Ok)?;
+    let Answer::Edited {
+        host,
+        edit,
+        diff,
+        design,
+        place,
+        undid,
+    } = reply
+    else {
+        return Err(match reply {
+            Answer::Host(value) => other(host_answer(value)?),
+            answer => unexpected(answer),
+        });
+    };
+    let fields = match (host_answer(host)?, place, undid) {
+        (Hosted::StyleSet(applied) | Hosted::TokenSet(applied), Some(place), Some(undid))
+            if undo =>
+        {
+            json!({ "applied": applied, "place": place, "undid": undid })
+        }
+        (Hosted::TokenSet(applied), _, _) if token => {
+            json!({ "applied": applied, "design": design })
+        }
+        (Hosted::StyleSet(applied), Some(place), _) if !token && !undo => {
+            json!({ "applied": applied, "place": place })
+        }
+        (answer, _, _) => return Err(other(answer)),
+    };
+    edit_outcome(client, edit, diff, fields)
+}
+
 pub fn set_token(request: &Request) -> Outcome {
     let value = request.string("value").unwrap_or_default().to_string();
     run(request, |r, client| {
@@ -949,36 +1011,22 @@ pub fn set_token(request: &Request) -> Outcome {
                 format!("`{name}`: use set-token web to supply a dial range"),
             ));
         }
-        let (diff, applied, design, edit) = match r.host {
-            None => match ask(client, Op::EditToken { name, value }, Ok)? {
-                Answer::TokenEdited { diff, design, edit } => (diff, None, design, edit),
-                Answer::Verdict(v) => return Err(engine_refused("the question", v)),
-                answer => return Err(internal(&format!("an answer of another kind: {answer:?}"))),
-            },
-            Some(host) => {
-                let op = Op::EditHostToken {
-                    host: host.into(),
-                    name,
-                    value,
-                    range,
-                };
-                match hosted(client, host, op)? {
-                    (
-                        Hosted::TokenSet(applied),
-                        Some(HostEdit {
-                            diff, design, edit, ..
-                        }),
-                    ) => (diff, Some(applied), design, edit),
-                    (answered, _) => return Err(other(answered)),
-                }
-            }
-        };
-        let text = format!("{}\n", diff.join("\n"));
-        let mut result = json!({ "checkpoint": client.checkpoint(), "diff": diff, "design": design, "edit": edit });
-        if let Some(applied) = applied {
-            result["applied"] = json!(applied);
+        if let Some(host) = r.host {
+            let op = Op::EditHostToken {
+                host: host.into(),
+                name,
+                value,
+                range,
+            };
+            return host_edit(client, host, op);
         }
-        Ok(Outcome::new(result, text))
+        match ask(client, Op::EditToken { name, value }, Ok)? {
+            Answer::TokenEdited { diff, design, edit } => {
+                edit_outcome(client, edit, diff, json!({ "design": design }))
+            }
+            Answer::Verdict(v) => Err(engine_refused("the question", v)),
+            answer => Err(unexpected(answer)),
+        }
     })
 }
 
@@ -1005,31 +1053,13 @@ pub fn set_style(request: &Request) -> Outcome {
             value,
             expect: r.string("expect").map(String::from),
         };
-        let (diff, applied, edit, place) = match r.host {
-            None => {
-                let edited = ask(client, op, pick!(Answer::StyleEdited, e => e))?;
-                let crate::api::EditedStyle { diff, edit, place } =
-                    edited.map_err(|diagnostic| *diagnostic)?;
-                (diff, exact_session_host::Applied::Replayed, edit, place)
-            }
-            Some(host) => match hosted(client, host, op)? {
-                (
-                    Hosted::StyleSet(applied),
-                    Some(HostEdit {
-                        diff,
-                        edit,
-                        place: Some(place),
-                        ..
-                    }),
-                ) => (diff, applied, edit, place),
-                (answered, _) => return Err(other(answered)),
-            },
-        };
-        let text = format!("{}\n", diff.join("\n"));
-        let result = json!({
-            "checkpoint": client.checkpoint(), "diff": diff, "applied": applied, "edit": edit, "place": place,
-        });
-        Ok(Outcome::new(result, text))
+        if let Some(host) = r.host {
+            return host_edit(client, host, op);
+        }
+        let edited = ask(client, op, pick!(Answer::StyleEdited, e => e))?;
+        let api::EditedStyle { diff, edit, place } = edited.map_err(|diagnostic| *diagnostic)?;
+        let fields = json!({ "applied": exact_session_host::Applied::Replayed, "place": place });
+        edit_outcome(client, edit, diff, fields)
     })
 }
 
@@ -1044,27 +1074,7 @@ pub fn undo(request: &Request) -> Outcome {
             host: host.into(),
             expect: request.string("expect").map(String::from),
         };
-        let (applied, diff, edit, undid, place) = match hosted(client, host, op)? {
-            (
-                Hosted::StyleSet(applied) | Hosted::TokenSet(applied),
-                Some(HostEdit {
-                    diff,
-                    edit,
-                    place: Some(place),
-                    undid: Some(undid),
-                    ..
-                }),
-            ) => (applied, diff, edit, undid, place),
-            (answered, _) => return Err(other(answered)),
-        };
-        let text = format!("{}\n", diff.join("\n"));
-        Ok(Outcome::new(
-            json!({
-                "checkpoint": client.checkpoint(), "diff": diff, "applied": applied,
-                "edit": edit, "undid": undid, "place": place,
-            }),
-            text,
-        ))
+        host_edit(client, host, op)
     })
 }
 
@@ -1118,9 +1128,7 @@ pub fn close(request: &Request) -> Outcome {
         })?;
         let (mut closed, mut refused) = (vec![], vec![]);
         for (host, answer) in ended {
-            let answer = serde_json::from_value::<exact_session_host::Answer>(answer);
-            let answer = answer.map_err(|e| internal(&e.to_string()));
-            match answer.and_then(|a| a.result.map_err(|d| *d)) {
+            match host_answer(answer) {
                 Ok(Hosted::Closed) => closed.push(host),
                 Ok(answered) => refused.push(other(answered).host_fact(host, "it did not close")),
                 Err(d) => refused.push(d.host_fact(host, "it did not close")),
@@ -1305,7 +1313,7 @@ const VERIFY_WAIT_MS: u64 = 5_000;
 /// (LLP 1172.025 A8), attaching or starting it; a walk that outlasts a short wait, or one
 /// asked with `--handle`, answers with its handle, and `exact wait` takes the receipt.
 pub fn verify(request: &Request) -> Outcome {
-    let connected = app(request).and_then(|app| start(&app, None));
+    let connected = app(request).and_then(|app| start(&app, Some("verify")));
     acted(request, connected, |client| {
         let op = Op::StartVerify(api::VerifyRequest {
             depth: request.integer("depth").map(|d| d as u32),
@@ -1382,8 +1390,7 @@ pub(crate) fn open_host(
     dir: &Path,
 ) -> crate::api::OpenVerdict {
     let mut on = |r| -> Result<Hosted, Diagnostic> {
-        let record = serde_json::to_value(r).map_err(|e| internal(&e.to_string()))?;
-        let answer = hosts.record(host, record).map_err(|r| {
+        let answer = hosts.drive(host, r).map_err(|r| {
             let d = refused(r);
             if d.id == ids::CLI_HOST_UNSUPPORTED.name {
                 d.host_fact(host, "the session holds no host by this name")
@@ -1391,11 +1398,6 @@ pub(crate) fn open_host(
                 d
             }
         })?;
-        let Answer::Host(answer) = answer else {
-            return Err(internal("another open answer"));
-        };
-        let answer: exact_session_host::Answer =
-            serde_json::from_value(answer).map_err(|e| internal(&e.to_string()))?;
         answer.result.map_err(|d| *d)
     };
     let result = (|| {

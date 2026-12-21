@@ -297,11 +297,15 @@ extension SessionView: UIScrollViewDelegate {
         return
       }
     }
-    let rawLead = abs(delta) > 120 && abs(delta) < port * 2.8 ? delta * 1.15 : 0
+    // A list can acquire a deferred anchor on any frame of a drag. Measure
+    // travel from its real origin. Other prefetches can still lead the port.
+    let fast = abs(delta) > 120 && abs(delta) < port * 2.8
+    let rawLead =
+      fast && (axis.across || !listGestureHook(self, id, node.generation)) ? delta * 1.15 : 0
     let clampedLead = max(-port * 0.85, min(port * 0.85, rawLead))
-    // Prefetch may lead the finger. Authored scroll actions read the view itself.
     let predict =
-      allowQuiet && node.flags & (SceneFlag.scrollChanges | SceneFlag.scrollCompletion) == 0
+      allowQuiet && !reports.applying
+      && node.flags & (SceneFlag.scrollChanges | SceneFlag.scrollCompletion) == 0
     let reportOffset = predict ? max(0, min(axis.maximum, offset + clampedLead)) : axis.offset
     reports.settleWork.removeValue(forKey: id)?.cancel()
     reports.skipped.remove(id)
@@ -424,6 +428,7 @@ private func checkRowRasterPendingScroll(_: some UIView, _: UIScrollView) {}
 private func startNearbyImagesHook(_: some UIView, _: UIScrollView, _: Double) {}
 private func rebalanceImagePriorities(_: some UIView) {}
 private func scrollDragStartHook(_: some UIView, _: UInt32) {}
+private func listGestureHook(_: some UIView, _: UInt32, _: UInt32) -> Bool { false }
 private func beginListGestureHook(_: some UIView, _: UIScrollView) {}
 private func resumeListPlacementsHook(_: some UIView, _: UIScrollView) {}
 private func beginSnapDrag(_: some UIView, _: UIScrollView) {}

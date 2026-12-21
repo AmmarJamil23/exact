@@ -1,3 +1,4 @@
+import { inlineDevelopment } from './support/route-scripts.mjs';
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -6,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { suiteBrowser } from '../../tools/browser/launch.mjs';
 import { tool } from '../../tools/browser/paths.mjs';
 import { once, rejectionMessage } from './support/differential.mjs';
-import { fragmentLanding, fragmentCost } from './support/list-window-fragments.mjs';
+import { fragmentLanding, fragmentCost, fragmentSource } from './support/list-window-fragments.mjs';
 import { registerFirstMeasuredPaint } from './support/list-window-paint.mjs';
 import { measuredSelections, measuredSource, registerMeasuredCases } from './support/list-window-measured.mjs';
 import { keptHeightSelections, keptHeightSource, registerKeptHeights } from './support/list-window-kept-heights.mjs';
@@ -48,7 +49,7 @@ function published(key) {
 beforeAll(async () => {
   work = mkdtempSync(join(tmpdir(), 'list-window-'));
   const source = readFileSync(join(fixture, 'app.contract'), 'utf8');
-  for (const selection of ['', '-platform', '-network', '-baked', '-tabs', '-estimate', '-variable', '-variable-baked', '-plain-rows', '-row-input', '-unsupported', '-anchor', '-constrained', '-zero', '-tall', '-tall-baked', '-shape-baked', '-new-shape-baked', '-fragment-baked', '-fragment-cold-baked', '-no-ids', '-visibility-events', ...measuredSelections, ...keptHeightSelections, ...capturePorts.keys(), ...journeys.keys(), ...routeReadings.keys()]) for (const port of ['document', 'element']) {
+  for (const selection of ['', '-platform', '-network', '-baked', '-tabs', '-estimate', '-variable', '-variable-baked', '-plain-rows', '-row-input', '-unsupported', '-anchor', '-constrained', '-zero', '-tall', '-tall-baked', '-shape-baked', '-new-shape-baked', '-fragment-baked', '-fragment-stable-baked', '-sibling-baked', '-sibling-measured-baked', '-fragment-cold-baked', '-no-ids', '-visibility-events', ...measuredSelections, ...keptHeightSelections, ...capturePorts.keys(), ...journeys.keys(), ...routeReadings.keys()]) for (const port of ['document', 'element']) {
     if (captureOnly && !journeys.has(selection) && !routeReadings.has(selection) && selection !== '-kept-write-sequence') continue;
     if (routeReadings.has(selection) && routeReadings.get(selection) !== port) continue;
     const tabs = selection === '-tabs' || selection === '-kept-tab';
@@ -97,17 +98,7 @@ beforeAll(async () => {
         '                for card in ',
       ].join('\n'));
     }
-    if (selection.startsWith('-fragment-')) {
-      authored = once(authored, '          row height=40:', [
-        '          row height=40:',
-        '            link href="#row-769" testId="far-fragment":',
-        '              text "Far row"',
-      ].join('\n'));
-    }
-    if (selection === '-fragment-baked' && port === 'document') {
-      authored = once(authored, ' id=`row-${position - prepended}`', '');
-      authored = once(authored, '                for card in ', '                if position >= 0:\n                  text "Anchor" id=`row-${position - prepended}`\n                for card in ');
-    }
+    authored = fragmentSource(authored, selection, port);
     if (selection === '-anchor') {
       authored = once(authored, 'row height=96 gap=8', 'row height=(position == 839 ? 97 : 96) gap=8');
       authored = once(authored, 'height=96 flex=1', 'height="100%" flex=1');
@@ -123,7 +114,7 @@ beforeAll(async () => {
         'row height=(position == 0 && metrics.width < 400 ? 96 : (growRow && position == 6 ? 108 : (position % 3 == 0 ? 72 : (position % 3 == 1 ? 96 : 120)))) gap=8');
       authored = once(authored, 'height=96 flex=1', 'height="100%" flex=1');
     }
-    if (selection === '-variable-baked') {
+    if (selection === '-variable-baked' || selection === '-sibling-measured-baked') {
       authored = once(authored,'row height=96 gap=8',
         'row height=(position % 3 == 0 ? 72 : (position % 3 == 1 ? 96 : 120)) gap=8');
       authored = once(authored, 'height=96 flex=1', 'height="100%" flex=1');
@@ -161,15 +152,6 @@ beforeAll(async () => {
         '                        view width=360 height=16',
         '                      link href="/detail"',
       ].join('\n'));
-    }
-    if(selection==='-fragment-cold-baked'){
-      const start=authored.indexOf('component App');
-      const action=authored.indexOf('  action follow(');
-      const body=authored.indexOf('        column:\n');
-      if(start<0||action<start||body<action)throw Error('missing cold list fixture section');
-      authored=authored.slice(start,action)+'  view:\n    main:\n'+
-        authored.slice(body).split('\n').map(line=>line.slice(2)).join('\n');
-      authored=once(authored,'href="/detail"','href="#row-0"');
     }
     authored = keptHeightSource(measuredSource(authored, selection, port), selection);
     authored = journeySource(captureSource(authored, selection), selection, port);
@@ -220,11 +202,11 @@ test('a uniform measured element window observes its port and rows together', ()
       observe(node, options) { this.targets.push(node); super.observe(node, options); }
     };
   }));
-function changeDocument(key, name, change) {
-  const [home, ...pages] = published(key);
-  documents.set(key + name, [change(home), ...pages]);
+function changeDocument(key, name, change, source = key) {
+  const [home, ...pages] = published(source);
+  documents.set(key + name, [change(inlineDevelopment(join(work, source), home)), ...pages]);
 }
-async function withPage(port, mode, run, suffix = '', setup, hash = '', deviceScaleFactor = 1) {
+async function withPage(port, mode, run, suffix = '', setup, address = '', deviceScaleFactor = 1) {
   if (!browser.browser.isConnected()) browser = await suiteBrowser(engine);
   const page = await browser.newPage({ viewport: { width: 420, height }, deviceScaleFactor });
   const errors = [];
@@ -243,7 +225,7 @@ async function withPage(port, mode, run, suffix = '', setup, hash = '', deviceSc
     });
     const fixture = port + '-' + mode + suffix;
     await page.context().addCookies([{name:'fixture', value:fixture, url:server.url.href}]);
-    await page.goto(server.url.href + hash);
+    await page.goto(server.url.href + address);
     await frames(page);
     expect(errors).toEqual([]);
     await run(page);
@@ -359,8 +341,7 @@ for (const mode of ['release','development']) {
 }
 function seed(port, mode, name, pivot, substitute, source = '') {
   const key = port + '-' + mode;
-  const [home, detail] = published(key + source);
-  documents.set(key + '-' + name, [once(home, pivot, substitute), detail]);
+  changeDocument(key, '-' + name, html => once(html, pivot, substitute), key + source);
 }
 const measuredSeed = (...args) => seed(...args, '-variable');
 test('a full-band seed fails the mounted-row acceptance after publication', async () => {
@@ -1110,6 +1091,29 @@ async function edgeRearm(page) {
   expect(await page.getByTestId('edges').textContent(), 'leaving and returning rearms the same tail').toBe('2');
 }
 
+const countBindings = html => once(html, 'bindingCache=new Map()',
+  'bindingCache=new Map(),bindings=window.bindingCount=()=>bindingCache.size');
+
+for (const [heightKind, suffix] of [['fixed', '-sibling-baked'], ['measured', '-sibling-measured-baked']]) {
+  test(`a cold sibling opens a windowed list after appending rows with ${heightKind} heights`, async () => {
+    const key = 'element-release' + suffix;
+    const [home, detail] = published(key);
+    expect(detail).toContain('regionPaths=');
+    documents.set(key + '-probe', [home, countBindings(detail)]);
+    await withPage('element', 'release', async page => {
+      await page.getByTestId('more').click();
+      await page.getByTestId('show').click();
+      await page.getByTestId('row-0').waitFor();
+      expect((await mounted(page)).length, 'only the opening band is mounted').toBeLessThan(12);
+      await page.evaluate(() => { location.hash = 'row-95'; });
+      await fragmentLanding(page, 'row-95');
+      expect(await page.evaluate(() => window.bindingCount()), 'search releases unmounted bindings').toBeLessThan(96);
+      await page.getByTestId('card-190').click();
+      expect(await page.getByTestId('card-190').innerText()).toBe('Selected');
+    }, suffix + '-probe', undefined, 'detail');
+  });
+}
+
 async function fragments(page, port) {
   if(!await page.evaluate(()=>location.hash))await page.evaluate(()=>{location.hash='row-839';});
   await fragmentLanding(page,'row-839');
@@ -1145,8 +1149,15 @@ for (const mode of ['release','development']) {
     withPage('element',mode,prependAtZero));
   test.serial('' + mode + ' re-arms a laid-out edge when it leaves the band', () =>
     withPage('element',mode,edgeRearm,'-tall'));
-  for (const port of ['document','element']) test('' + mode + ' realizes fragments in a ' + port + ' port', () =>
-    withPage(port,mode,page=>fragments(page,port),'-fragment-baked'));
+  for (const port of ['document','element']) test(mode + ' realizes fragments in a ' + port + ' port', async () => {
+    await withPage(port,mode,page=>fragments(page,port),'-fragment-baked');
+    const suffix = '-fragment-stable-baked';
+    changeDocument(port+'-'+mode+suffix, '-probe', countBindings);
+    await withPage(port,mode,async page => {
+      await fragments(page,port);
+      expect(await page.evaluate(() => window.bindingCount()),'a search retains only mounted bindings').toBeLessThan(840);
+    },suffix+'-probe');
+  });
 }
 
 function observeRowReads(html, seedWalk = false) {
@@ -1388,11 +1399,12 @@ for (const [port, suffix, anchor, replacement, hash] of [
 
 test('omits the fragment door without item-dependent ids',()=>{
   for(const mode of ['release','development']) {
-    const [html]=published('element-'+mode+'-no-ids');
+    const source = key => inlineDevelopment(join(work, key), published(key)[0]);
+    const html = source('element-'+mode+'-no-ids');
     expect(html).not.toContain('function windowQueueFragment');
     expect(html).not.toContain('scrollIntoView');
     expect(html).toContain('function windowBand');
-    const [noRoutes]=published('element-'+mode+'-fragment-cold-baked');
+    const noRoutes = source('element-'+mode+'-fragment-cold-baked');
     expect(noRoutes).not.toContain('function windowAnchor');
     expect(noRoutes).not.toContain('function windowOffset');
   }

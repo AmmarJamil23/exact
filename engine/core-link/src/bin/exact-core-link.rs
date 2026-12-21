@@ -28,7 +28,7 @@ fn main() {
                 "--has-scroll-snap" => exact_core_plan::native_tables::uses_scroll_snap(&plan),
                 "--has-list-placement" => exact_core_plan::lists::places(&plan),
                 "--has-layout-motion" => exact_core_plan::presentation::uses_layout_motion(&plan),
-                "--has-list-reveals" => exact_core_plan::list_seek_required(&plan),
+                "--has-list-reveals" => exact_core_link::plan_uses_element_scroll(&plan),
                 "--has-field-commands" => exact_core_link::plan_uses_field_commands(&plan),
                 flag if flag.starts_with("--has-clipboard-writer=") => {
                     let path = std::path::Path::new(flag.split_once('=').unwrap().1);

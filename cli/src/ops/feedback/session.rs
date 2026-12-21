@@ -6,12 +6,11 @@ use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::ops::feedback::identity::{git_toplevel, mint_uuid_v4};
+use super::identity::{git_output, git_rev_parse, mint_uuid_v4};
 
 pub const MAX_CLI_TELEMETRY_LINES: usize = 500;
 pub const DEFAULT_SESSION_GAP_SECS: u64 = 4 * 60 * 60;
@@ -119,7 +118,7 @@ impl NoteDetail {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeedbackNote {
     pub id: String,
@@ -235,23 +234,6 @@ pub fn is_safe_session_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-fn current_git_head(project_dir: &Path) -> Option<String> {
-    let out = Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(project_dir)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let sha = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    if sha.is_empty() {
-        None
-    } else {
-        Some(sha)
-    }
-}
-
 pub fn with_file_lock<T>(
     lock_path: &Path,
     f: impl FnOnce() -> Result<T, String>,
@@ -311,7 +293,7 @@ pub fn begin_session(
         ended_epoch: None,
         sealed: false,
         cohort_project_id,
-        base_git_head: current_git_head(project_dir),
+        base_git_head: git_rev_parse(project_dir, "HEAD"),
     };
     save_session_meta(project_dir, &meta)?;
     if env::var("EXACT3_FEEDBACK_SESSION").is_err() {
@@ -503,33 +485,19 @@ fn parse_git_status_porcelain_z(stdout: &[u8]) -> BTreeSet<String> {
 }
 
 fn local_git_changed_file_count(project_dir: &Path, base_head: Option<&str>) -> usize {
-    if git_toplevel(project_dir).is_none() {
+    if git_rev_parse(project_dir, "--show-toplevel").is_none() {
         return 0;
     }
-    let mut files = Command::new("git")
-        .args(["status", "--porcelain=v1", "-z"])
-        .args(PROJECT_FILES)
-        .current_dir(project_dir)
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| parse_git_status_porcelain_z(&out.stdout))
+    let changed =
+        |args: &[&str]| git_output(project_dir, args.iter().copied().chain(PROJECT_FILES));
+    let mut files = changed(&["status", "--porcelain=v1", "-z"])
+        .map(|out| parse_git_status_porcelain_z(&out))
         .unwrap_or_default();
-    if let Some(base) = base_head {
-        if let Ok(out) = Command::new("git")
-            .args(["diff", "--name-only", "-z", base, "HEAD"])
-            .args(PROJECT_FILES)
-            .current_dir(project_dir)
-            .output()
-        {
-            if out.status.success() {
-                for entry in out.stdout.split(|&b| b == 0) {
-                    if entry.is_empty() {
-                        continue;
-                    }
-                    files.insert(String::from_utf8_lossy(entry).into_owned());
-                }
-            }
+    if let Some(diff) =
+        base_head.and_then(|base| changed(&["diff", "--name-only", "-z", base, "HEAD"]))
+    {
+        for entry in diff.split(|&b| b == 0).filter(|entry| !entry.is_empty()) {
+            files.insert(String::from_utf8_lossy(entry).into_owned());
         }
     }
     files.len()

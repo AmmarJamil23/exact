@@ -1,4 +1,4 @@
-use crate::{
+use crate::compiled_components::{
     boot, compare, compile_both_source, find_by_test_id, snap_tree, Outcome, Runner, StubData,
 };
 use contract_lower::style_names::STYLE_NAMES;
@@ -235,7 +235,7 @@ fn generated_prop_fed_styles_have_inline_plan_and_scene_semantics() {
                     root: None,
                 });
                 let checked = contract_types::check(&file, contract_lower::is_module_tag).unwrap();
-                crate::lower_both(&checked, None)
+                crate::compiled_components::lower_both(&checked, None)
             } else {
                 compile_both_source(&source)
             };

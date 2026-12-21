@@ -10,7 +10,7 @@ pub const fn native_button_size() -> [i32; 2] {
 pub const fn measured_button_ordinal(style: u32) -> Option<u32> {
     match style {
         0 => Some(1),
-        1 | 6 | 8..=12 => Some(style),
+        1..=12 => Some(style),
         _ => None,
     }
 }

@@ -490,8 +490,8 @@ impl<'a> RouteIndex<'a> {
     }
 }
 
-fn valid_path_text(value: &str) -> bool {
-    !value.is_empty() && value != "." && value != ".." && !value.contains(['/', '\\'])
+pub(crate) fn valid_path_text(value: &str) -> bool {
+    !matches!(value, "" | "." | "..") && !value.contains(['/', '\\', '\0'])
 }
 
 fn row_path_captures_match<S: AsRef<str>>(row: &Route<'_>, segments: &[S]) -> bool {
@@ -990,7 +990,7 @@ impl<'a> Routes<'a> {
                     if parts(row.pattern).any(|p| p.strip_prefix(':') == Some(name))
                         && !valid_path_text(s) =>
                 {
-                    Some("use a non-empty, non-dot path segment without separators")
+                    Some("exclude ., .., separators and NUL from path segments")
                 }
                 _ => None,
             };

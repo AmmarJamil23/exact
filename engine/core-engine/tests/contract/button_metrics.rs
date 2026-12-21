@@ -21,9 +21,9 @@ fn style_and_environment_replace_the_face_on_the_first_revision() {
         ButtonMetrics::new(generation, move |r| {
             assert_eq!(r.title, "Go");
             let width = match r.configuration {
-                [1, 1] => 10.,
-                [6, 2] => 18.,
-                [1, 2] => 22.,
+                [1, 2] => 10.,
+                [6, 3] => 18.,
+                [1, 3] => 22.,
                 other => panic!("unexpected button {other:?}"),
             };
             [width + extra, 9. + extra, 7.]
@@ -33,20 +33,17 @@ fn style_and_environment_replace_the_face_on_the_first_revision() {
     engine.open("/").unwrap();
     let mut scene = Snapshot::default();
     for (style, size, width, extra) in [
-        (1, 1, 10., 0.),
-        (1, 2, 22., 0.),
-        (6, 2, 18., 0.),
-        (6, 2, 18., 4.),
+        (1, 2, 10., 0.),
+        (1, 3, 22., 0.),
+        (6, 3, 18., 0.),
+        (6, 3, 18., 4.),
     ] {
         let ack = received(&mut engine, &mut scene);
         assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
         let kids = &scene.item(scene.tables().roots[0]).unwrap().children;
-        for (node, style, size, w) in [(kids[0], style, size, width), (kids[1], 1, 2, 22.)] {
-            let material = scene.row::<exact_scene::Material>(node).unwrap().0;
-            assert_eq!(
-                (material.button_style, material.control_size),
-                (style, size)
-            );
+        for (node, style, size, w) in [(kids[0], style, size, width), (kids[1], 0, 3, 22.)] {
+            let face = scene.row::<exact_scene::ButtonFace>(node).unwrap().0;
+            assert_eq!((face.style, face.control_size), (style, size));
             let frame = &scene.item(node).unwrap().node;
             assert_eq!((frame.width, frame.height), (w + extra, 9. + extra));
         }
@@ -96,14 +93,11 @@ fn prominent_and_clear_glass_use_their_native_face_on_the_first_pass() {
     let mut scene = Snapshot::default();
     let ack = received(&mut engine, &mut scene);
     let kids = &scene.item(scene.tables().roots[0]).unwrap().children;
-    let faces = (10..=12).flat_map(|style| (1..=3).map(move |size| [style, size]));
+    let faces = (10..=12).flat_map(|style| (2..=4).map(move |size| [style, size]));
     assert_eq!(kids.len(), faces.clone().count());
     for (&node, configuration) in kids.iter().zip(faces.clone()) {
-        let material = scene.row::<exact_scene::Material>(node).unwrap().0;
-        assert_eq!(
-            [material.button_style, material.control_size],
-            configuration
-        );
+        let face_row = scene.row::<exact_scene::ButtonFace>(node).unwrap().0;
+        assert_eq!([face_row.style, face_row.control_size], configuration);
         let frame = &scene.item(node).unwrap().node;
         assert_eq!((frame.width, frame.height), face(configuration));
     }
@@ -136,8 +130,8 @@ fn the_first_pass_sees_symbol_dimensions_without_image_feedback() {
         |r| {
             assert_eq!(r.symbol, [11 * 64, 13 * 64]);
             match (r.configuration, r.title) {
-                ([1, 1], "") => [15., 17., 17.],
-                ([6, 3], "Save") => [40., 20., 16.],
+                ([1, 2], "") => [15., 17., 17.],
+                ([6, 4], "Save") => [40., 20., 16.],
                 _ => panic!("unexpected caption"),
             }
         },
@@ -154,4 +148,74 @@ fn the_first_pass_sees_symbol_dimensions_without_image_feedback() {
     }
     assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
     assert!(engine.take_revision().unwrap().is_none());
+}
+
+#[cfg(exact_native)]
+#[test]
+fn button_face_border_radius_zero_child_text_and_blank_prefix_updates() {
+    use exact_scene::ButtonFace;
+
+    // Multi-line line-clamp on a native button's child <text> is refused at compile time.
+    let err = contract::compile(
+        "component App:\n  view:\n    button appearance=\"auto\":\n      text \"Long title\" line-clamp=2\n",
+    )
+    .unwrap_err();
+    assert!(err.message.contains("line-clamp"), "{err:?}");
+
+    // Corner-style and border-radius exclude pre-captured ButtonMetrics.
+    let child_plan = contract::compile(
+        r#"component App
+  state prefix = false
+  state aligned = true
+  action flip
+    prefix = !prefix
+    aligned = !aligned
+  view
+    column width="100%" height="100%"
+      button appearance="auto" buttonStyle="glass" -exact-corner-style="capsule" border-radius=0 -exact-control-size="large" press=flip
+        text "Sharp"
+      button appearance="auto" width=200 height=44
+        text "ChildFace" text-align=(aligned ? "start" : "end") line-clamp=1
+      button appearance="auto" width=200 height=44
+        text (prefix ? "Pre" : "")
+        image "symbol:sf/star"
+        text "Save"
+"#,
+    )
+    .unwrap();
+    assert!(!exact_core_plan::needs_button_metrics(&child_plan));
+
+    let mut inputs = host(VIEWPORT);
+    inputs.column = exact_core_plan::StyleColumn::Ios;
+    let mut engine = exact_core_engine::CoreEngine::new(&child_plan, 1, inputs).unwrap();
+    engine.open("/").unwrap();
+    let mut scene = Snapshot::default();
+    let ack = received(&mut engine, &mut scene);
+    let root = scene.tables().roots[0];
+    let buttons = &scene.item(root).unwrap().children;
+    let (sharp, child_face, prefix_btn) = (buttons[0], buttons[1], buttons[2]);
+
+    // Uniform border-radius=0 takes precedence over -exact-corner-style="capsule".
+    let sharp_face = scene.row::<ButtonFace>(sharp).unwrap().0;
+    assert_eq!(sharp_face.corner_style, 6);
+    assert_eq!(sharp_face.corner_radius, 0.0);
+    assert_ne!(sharp_face.flags & (1 << 5), 0);
+
+    // Child <text> text-align & line-clamp project into ButtonFace.
+    let cf = scene.row::<ButtonFace>(child_face).unwrap().0;
+    assert_eq!(cf.text_align, 1);
+    assert_eq!(cf.line_break, 1);
+
+    // Blank leading <text> before <image> does not force trailing image_placement.
+    assert!(scene.row::<ButtonFace>(prefix_btn).is_none());
+
+    // Flipping state updates both child-text alignment and trailing image placement in place.
+    assert_eq!(engine.acknowledge(ack), Verdict::Accepted);
+    assert_eq!(engine.post(Event::Press { node: sharp }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    let _ = received(&mut engine, &mut scene);
+    let cf2 = scene.row::<ButtonFace>(child_face).unwrap().0;
+    assert_eq!(cf2.text_align, 2);
+    let pf2 = scene.row::<ButtonFace>(prefix_btn).unwrap().0;
+    assert_eq!(pf2.image_placement, 2);
 }

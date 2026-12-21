@@ -104,7 +104,7 @@ pub fn web_path_key(path: &str, pattern: bool) -> Option<Cow<'_, str>> {
         }
         let escaped = encode(part, path_escape);
         let text = crate::codec::unescape_cow(&escaped).ok()?;
-        if matches!(text.as_ref(), "" | "." | "..") || text.contains(['/', '\\', '\0']) {
+        if !crate::model::valid_path_text(&text) {
             return None;
         }
         encode_into(&mut key, &text, component_escape);

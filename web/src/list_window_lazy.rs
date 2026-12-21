@@ -57,7 +57,8 @@ pub(super) fn classify(
         .into_iter()
         .all(|op| crate::active::access(plan, region.key, op).is_empty())
     };
-    let lazy = !fragments && (composite || pages && item_only_key) && !arm_has_owned(plan, arm);
+    let lazy = (composite && (!fragments || item_only_key) || pages && item_only_key)
+        && !arm_has_owned(plan, arm);
     let has_special = |node: &NodesRow, _: u32| {
         !matches!(
             NodeType::from_wire(node.node_type),
@@ -70,8 +71,7 @@ pub(super) fn classify(
             || crate::active::events::form(plan, node)
             || plan.facts.drawings.admits(plan, node)
             || plan.facts.worlds.admits(plan, node)
-            || node.bindings.iter().any(|b| {
-                let b = plan.binding(b);
+            || crate::plan::bindings(plan, node).any(|b| {
                 b.kind == BindingKind::Prop
                     && (b.id == PropId::Autofocus as u16 || b.id == PropId::Mode as u16)
             })
@@ -256,10 +256,8 @@ pub(super) fn parts(
     Ok(LazyParts {
         recycle_selection: if mixed_recycle {
             "recycle:row.windowRecycle,pool:[],"
-        } else if selection.recycle {
-            "pool:[],"
         } else {
-            ""
+            pick(selection.recycle, "pool:[],")
         },
         close_scopes,
         discover_open: discover("if(!(rows._same&&before._same===rows._same)){"),
@@ -484,62 +482,33 @@ component Row:
       button appearance="none" press=onToggle(item.id):
         text (active ? "On" : "Off")
 "##;
-        let compiled = contract::compile(routed).unwrap();
-        let plan = Plan::new(&compiled);
-        let list_id = plan
-            .nodes
-            .iter()
-            .enumerate()
-            .find_map(|(i, _)| {
-                crate::list_window::pitch(&plan, exact_plan::NodesId(i as u32)).map(|w| (i, w))
-            })
-            .expect("window admitted");
-        assert!(
-            list_id.1.lazy,
-            "stateless virtualized list must be lazy (fragments={}, slots={:?}, derives={:?})",
-            list_id.1.fragments,
-            plan.slots.iter().map(|s| s.owner).collect::<Vec<_>>(),
-            plan.derives.iter().map(|d| d.owner).collect::<Vec<_>>(),
-        );
-        assert!(
-            list_id.1.recycle,
-            "control-free row must admit slot recycling"
-        );
-        assert!(list_id.1.item_only_key, "item.id key must be item-only");
+        let window = |source: &str| {
+            let compiled = contract::compile(source).unwrap();
+            let plan = Plan::new(&compiled);
+            (0..plan.nodes.len())
+                .find_map(|i| crate::list_window::pitch(&plan, exact_plan::NodesId(i as u32)))
+                .expect("window admitted")
+        };
+        let targets = routed.replace("text item.title", "text item.title id=item.id");
+        for (source, fragments) in [(routed, false), (targets.as_str(), true)] {
+            let w = window(source);
+            assert_eq!(w.fragments, fragments);
+            assert!(w.lazy, "stateless rows must be lazy");
+            assert!(w.recycle, "control-free rows must admit slot recycling");
+            assert!(w.item_only_key, "item.id key must be item-only");
+        }
 
-        let dir = tempfile::tempdir().unwrap();
-        let app = dir.path().join("app");
-        let out = dir.path().join("out");
-        std::fs::create_dir_all(&app).unwrap();
-        std::fs::write(app.join("app.contract"), routed).unwrap();
-        std::fs::write(
-            app.join("app.json"),
-            r#"{"name":"Lazy","app":{"id":"dev.exact.lazy","name":"Lazy"}}"#,
-        )
-        .unwrap();
-        let html = crate::tests::publish(&app, &out);
-        assert!(
-            html.contains("windowEach("),
-            "emitted HTML must use lazy windowEach"
-        );
-        assert!(
-            html.contains("windowTakePool("),
-            "emitted HTML must include slot recycler"
-        );
+        let html = crate::expr_tests::build(routed).unwrap();
+        for helper in ["windowEach(", "windowTakePool("] {
+            assert!(html.contains(helper), "missing {helper}");
+        }
 
         // Seeded check: adding a native checkbox control disables slot recycling while keeping lazy evaluation.
         let with_control = routed.replace(
             "text item.title",
             "input type=\"checkbox\" checked=active aria-label=\"Check\"\n      text item.title",
         );
-        let c2 = contract::compile(&with_control).unwrap();
-        let p2 = Plan::new(&c2);
-        let w2 = p2
-            .nodes
-            .iter()
-            .enumerate()
-            .find_map(|(i, _)| crate::list_window::pitch(&p2, exact_plan::NodesId(i as u32)))
-            .expect("window admitted with control");
+        let w2 = window(&with_control);
         assert!(w2.lazy, "control row still admits lazy evaluation");
         assert!(!w2.recycle, "control row must refuse slot recycling");
     }

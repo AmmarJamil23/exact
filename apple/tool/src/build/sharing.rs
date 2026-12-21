@@ -77,7 +77,7 @@ pub(super) fn select(
             ));
         }
     }
-    if limited && share {
+    if limited && share && (canvas || plan.account_call().is_none()) {
         return Err(captured_only!("share"));
     }
     if limited && open_url {
@@ -108,10 +108,19 @@ pub(super) fn emit_drain(
     swift: &mut String,
 ) {
     // Command-only turns share the base session. Receipts belong to the publisher.
-    let root = crate::root();
     let base = inputs.map_or("exact_session_", CapturedInputs::prefix);
     let publisher = inputs.map_or(base, |_| CapturedInputs::publisher(companion));
-    sources.push(root.join("apple/swift/FieldCommands.swift"));
+    emit_with_prefix(base, publisher, sources, header, swift);
+}
+
+fn emit_with_prefix(
+    base: &str,
+    publisher: &str,
+    sources: &mut Vec<PathBuf>,
+    header: &mut String,
+    swift: &mut String,
+) {
+    sources.push(crate::root().join("apple/swift/FieldCommands.swift"));
     *header += &format!(
                 "uint32_t {base}take_host_commands(void *, void *, void (*)(void *, uint32_t, uint32_t));\n\
                  uint32_t {publisher}acknowledge_host_commands(void *, const ExactSceneAcknowledgement *, void *, void (*)(void *, uint32_t, uint32_t));\n"
@@ -124,6 +133,7 @@ pub(super) fn emit_drain(
 
 #[derive(Default)]
 pub(super) struct Commands {
+    pub origin: Option<&'static str>,
     pub companion: bool,
     pub field_drain: bool,
     pub field: bool,
@@ -144,7 +154,12 @@ pub(super) fn emit(
     for path in commands.editor_sources {
         sources.push(crate::root().join(path));
     }
-    if !commands.field_drain
+    if let Some(prefix) = commands
+        .origin
+        .filter(|_| commands.share || commands.reveal)
+    {
+        emit_with_prefix(prefix, prefix, sources, header, swift);
+    } else if !commands.field_drain
         && (commands.share || commands.reveal || commands.scheme || commands.open_url)
     {
         emit_drain(inputs, commands.companion, sources, header, swift);

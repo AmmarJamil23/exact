@@ -1,13 +1,11 @@
-# test: exact-core layout_seam a_body_change_visits_the_roots_and_the_named_boxes_alone
+# test: exact-core all layout_seam::a_body_change_visits_the_roots_and_the_named_boxes_alone
 # expect: a named root: 2 restyle visits
 --- a/engine/core/src/style_ir/named.rs
 +++ b/engine/core/src/style_ir/named.rs
-@@ -216,7 +216,7 @@ fn restyle(
-         while marked != 0 {
-             let slot = page * u64::BITS + marked.trailing_zeros();
-             marked &= marked - 1;
--            if roots.iter().any(|root| root.slot == slot) {
-+            if roots.is_empty() {
-                 continue;
-             }
-             let held = seam.rows.rows.get(slot).and_then(Option::as_ref);
+@@ -273,5 +273,5 @@
+         (
+             roots[0].slot / u64::BITS,
+-            1u64 << (roots[0].slot % u64::BITS),
++            0u64,
+         )
+     });

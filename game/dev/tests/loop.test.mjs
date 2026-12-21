@@ -978,6 +978,33 @@ for await (const chunk of Bun.stdin.stream()) {
     }
   });
 
+  test.each(['successful', 'failed'])('a startup edit supersedes a %s compile before notification', async outcome => {
+    const game = makeFakeGame();
+    const cacheRoot = makeTemp('exact-loop-start-');
+    const source = join(game.dir, 'src/lib.rs');
+    const events = [];
+    const loop = createWebBuildLoop({
+      game, cacheRoot,
+      webServer: { broadcast: name => events.push(name) },
+      compileWasm: async ({ snapshotDir }) => {
+        const artifactPath = join(snapshotDir, 'src/lib.rs');
+        if (readFileSync(artifactPath, 'utf8') !== 'fixed') {
+          writeFileSync(source, 'fixed');
+          return { ok: outcome === 'successful', artifactPath, stderr: 'obsolete build' };
+        }
+        return { ok: true, artifactPath };
+      },
+      generateSchema: async ({ snapshotDir }) => {
+        events.push(readFileSync(join(snapshotDir, 'src/lib.rs'), 'utf8'));
+        return { ok: true, schemaSource: 'export {};' };
+      },
+    });
+
+    const result = await loop.trigger();
+    expect(events).toEqual(['fixed', 'generation']);
+    expect(readFileSync(join(cacheRoot, result.wasmUrl), 'utf8')).toBe('fixed');
+  });
+
   test('web dev watches a standalone starter during the first broken build, while --once refuses it', async () => {
     const root = makeTemp('exact-web-watch-');
     const env = { EXACT_GAME_DEV_CACHE: join(root, 'cache') };

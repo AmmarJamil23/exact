@@ -27,6 +27,16 @@ Read `exactAccount()` in a resource named `account` and gate the `me()` resource
 
 All routes in a live, whole document share the session. A routed account page keeps drafts in memory and refuses `persist`. Use the [login middleware](tests/auth-cookie/login.mjs) on every source on the account origin and both account POSTs. It checks the reserved `Exact-Login` header against the cookie before calling the API and confirms the same login on every accepted answer. Follow the [backend contract](../contract/reference/APP-JSON.md#web-cookie-sessions) even on pages without routes. See the [account manifest](tests/auth-cookie/app.json), [Contract reads and writes](tests/auth-cookie/app.contract) and [two-route example](tests/auth-cookie/routed.contract).
 
+Until the session check commits, Exact holds declared HTTP and app source reads and refuses sends. A login change clears their answers and discards late replies. A confirmed signed-out visitor can still run public sources.
+
+On an account page, install the TypeScript tools even for default-mode `app.ts` sources. Use literal import paths. Exact bundles the source entry and its helpers, including lazy imports, into one factory. Calls share an instance until the login ends. The first call after the next confirmation creates a fresh instance, even if the same person signs in again.
+
+The web publisher refuses app-owned views, game surfaces and package providers alongside account operations. Their instances can outlive a login. This includes local package imports in `app.ts`, standard package operations and the clipboard adapter for `copyText`. Use built-in elements and declared HTTP or app sources on these pages.
+
+On every standalone account page, persisted root state belongs to the signed-in subject for the app and issuer. This applies with or without TypeScript, including window settings. While signed out, changes stay in memory.
+
+**Upgrading an account page.** Files and settings saved under shared keys have no known owner. The browser leaves them on disk and never opens or imports them on the account page. Each account starts with an empty file store and the declared defaults.
+
 ### Porting an Exact 2 data module
 
 Give each Contract source a named export in `app.ts`. For example, a call to `hello(n)` selects `export function hello(n: number)`. Move shared computation into local TypeScript modules. On the web those modules become ESM. The mobile TypeScript toolchain compiles app logic to `.ibc` for ibex3.
@@ -41,7 +51,7 @@ Move each authenticated write from the old `answer` dispatcher to a declared HTT
 
 A keyed read can use a declared HTTP source or a pure TypeScript export. Members retain their identity across reordering. Removing a key releases that member, and a late answer cannot replace a value after the key returns. File access and native operations need their own host capabilities.
 
-A web action can keep `copyText(value)` when `app.json` declares the `clipboard.write` grant.
+On a page without account operations, a web action can keep `copyText(value)` when `app.json` declares the `clipboard.write` grant.
 
 Use `openURL(url)` to open a new tab or `share(title=, text=, url=)` to ask the browser to share a link. Both need an active user gesture. URLs must use HTTP or HTTPS, or start with a single `/`. The web host rejects credentials in URLs, file shares, and completion handlers for `openURL`.
 
@@ -49,9 +59,15 @@ Use `openURL(url)` to open a new tab or `share(title=, text=, url=)` to ask the 
 
 If a source needs browser APIs, opt in with `"modules": ["app-sources"]` in `app.json`. This gives the module the page's full origin privileges. Publish only trusted code and keep secrets out of the module and its assets.
 
-Without a `modules/web` directory, export a function for each source from `app.ts`. The publisher checks the signatures with the TypeScript tools and bundles the selected exports with esbuild. Functions can share module state and load a helper on demand with `await import('./helper')`. Declare public settings in `app.json` with `"env": ["API_BASE_URL"]` and read them directly as `import.meta.env.API_BASE_URL`. The build takes the first value from the environment, `.env.local` or `.env` beside `app.json`. A missing value is `undefined`.
+Without a `modules/web` directory, export a function for each source from `app.ts`. The publisher checks the signatures with the TypeScript tools and bundles the selected exports with esbuild. Functions can share module state and call a helper with `await import('./helper')`. Declare public settings in `app.json` with `"env": ["API_BASE_URL"]` and read them directly as `import.meta.env.API_BASE_URL`. The build takes the first value from the environment, `.env.local` or `.env` beside `app.json`. A missing value is `undefined`.
 
-In this mode, named TypeScript sources can read `import.meta.storage.fs` in the entry or an imported helper. The publisher includes this adapter only when selected. The browser stores bytes in IndexedDB under the site's origin and `app.id`. Changing the app ID selects an independent set of files. All scripts on that origin still have the browser's normal access to its databases.
+In this mode, named TypeScript sources can read `import.meta.storage.fs` in the entry or an imported helper. The publisher includes this adapter only when selected. The browser stores bytes in IndexedDB under the site's origin and `app.id`. On an account page the database also depends on the configured issuer and the signed-in subject. File calls fail while signed out. Returning to an account reopens its files.
+
+Trusted code runs in the page’s realm. A login change retires Exact’s requests, streams and file handles. It cannot clear browser globals or direct browser storage, stop your timers and workers, remove your event listeners or cancel your own network calls. These can retain the previous login’s data. Use declared HTTP sources for account requests. Only they get the host’s `Exact-Login` check on the account origin.
+
+On account pages, avoid the name `then` for trusted sources. JavaScript calls that method when resolving the module promise. In `modules/web`, reserve `destroy` and `dispose` for cleanup. The publisher refuses source declarations that collide with those hooks.
+
+Avoid background work that outlives a named `app.ts` call. Named exports have no cleanup hook. If a source needs one, return a `destroy()` method from `implementation()` in `modules/web/index.mjs`. Use it to clear timers, unregister listeners, terminate workers and abort pending work when Exact retires the instance.
 
 ```ts
 export async function queueNote(text: string) {
@@ -65,7 +81,7 @@ export async function queueNote(text: string) {
 
 Use one filename directly under `fs.directories.data` or `fs.directories.cache`. Both directories persist across reloads. To read an attachment, call `await fs.readFile(path)` for an `ArrayBuffer`. A missing file rejects with `NotFoundError`. Use `readdir(directory)` for sorted names and `rm(path)` to remove a file.
 
-`writeFile` and `atomicWriteFile` replace one file. `appendFile` creates it if absent and serializes concurrent appends. Each accepts an `ArrayBuffer` or `Uint8Array` and resolves after its transaction commits. Keep queues bounded because appending copies the current file. Handle quota and permission failures before reporting success. Browser storage can be cleared or evicted. These files are local to the app, shared by its logins. Keep credentials out of them.
+`writeFile` and `atomicWriteFile` replace one file. `appendFile` creates it if absent and serializes concurrent appends. Each accepts an `ArrayBuffer` or `Uint8Array` and resolves after its transaction commits. Keep queues bounded because appending copies the current file. Handle quota and permission failures before reporting success. Browser storage can be cleared or evicted. Keep credentials out of them.
 
 To supply a separate web implementation, export `implementation()` from `modules/web/index.mjs` and return an object with a method for each app source. The presence of `modules/web` disables the `app.ts` bundle. An `index.js` page module alone cannot provide app sources. Return any `pickFiles` and `saveFile` handlers on the same object as the source methods. To use the TypeScript bundle instead, move `modules/web` outside the app and export the handlers and sources by name from `app.ts`.
 
@@ -91,7 +107,7 @@ Run `exact check web app.contract --json` in the app directory before porting a 
 
 A static web build cannot open a collection. Both `exact check web` and `exact --static-web build` report `web.input-invalid` at the collection's declaration, and the build publishes no site.
 
-For a small preference or draft, declare a root slot such as `state draft = "" persist`. Its default storage key includes the plan digest and its JSON save limit is 65,536 UTF-16 code units. To carry it across publications on the same origin, list `"draft": {}` in `web_settings.slots` and keep the namespace, version and slot name stable. To keep a choice in the current tab across reloads, use `"draft": {"scope": "window"}`. This reads and writes sessionStorage, including any legacy key. Each stable value must fit in 16 KiB of UTF-8 JSON. Both forms support scalars, optional scalars and scalar lists.
+For a small preference or draft, declare a root slot such as `state draft = "" persist`. Its default storage key includes the plan digest and its JSON save limit is 65,536 UTF-16 code units. To carry it across publications on the same origin, list `"draft": {}` in `web_settings.slots` and keep the namespace, version and slot name stable. To keep a choice in the current tab across reloads, use `"draft": {"scope": "window"}`. This reads and writes sessionStorage. Each stable value must fit in 16 KiB of UTF-8 JSON. Both forms support scalars, optional scalars and scalar lists.
 
 Open tabs that share a localStorage key pick up each other's changes without reloading. Removing the key or clearing localStorage restores the declared default in the other tabs. Invalid values leave the current setting alone. A page saves only values that differ from what it loaded, last saved or received from another tab. The page retries a failed save on its next accepted turn.
 
@@ -107,9 +123,9 @@ Open tabs that share a localStorage key pick up each other's changes without rel
 }
 ```
 
-`namespace` defaults to the app's `app.id`. Each slot names a root state declared `persist`. A `from` entry imports a value that an older page saved under another key, and its `path` selects a field of that JSON value.
+`namespace` defaults to the app's `app.id`. Each slot names a root state declared `persist`. On pages without account operations, a `from` entry imports a value that an older page saved under another key, and its `path` selects a field of that JSON value.
 
-For an offline web editor with thousands of records, store rows in IndexedDB from an app-owned view. Declare the view tag (for example, `"modules": ["diary-editor"]`) in `app.json` and mount `diary-editor` in Contract. Implement the view in `modules/web/index.js` and keep shared calculations in pure TypeScript. The module exports `abi = 1` and the functions `create`, `setProps` and `destroy`.
+For an offline web editor without account operations, store rows in IndexedDB from an app-owned view. Declare the view tag (for example, `"modules": ["diary-editor"]`) in `app.json` and mount `diary-editor` in Contract. Implement the view in `modules/web/index.js` and keep shared calculations in pure TypeScript. The module exports `abi = 1` and the functions `create`, `setProps` and `destroy`.
 
 Open a database with a stable app-specific name and create an object store with `keyPath: "id"` during its version upgrade. Read an entry with `get(id)`. Save an insert or edit with `put(record)` in a `readwrite` transaction, keeping the same ID on edits. Report success when the transaction completes, surface open or transaction failures to the editor, and close the database when the view is destroyed. The same browser profile and serving origin can reopen those rows after publication. The view owns schema upgrades. If it syncs edits, store each pending edit with its retry ID and reuse that ID on retry. Local writes work offline once the page has loaded. An offline launch also needs a cached page and assets.
 
@@ -180,6 +196,8 @@ The publisher includes the shared Rust reader only for a changing binding. The b
 Use `textarea markup="markdown"` for source edits. The field's `selectionchange` handler receives an `InputEvent` with UTF-16 offsets. Its `select` handler receives a `MarkdownSelection`. To apply a toolbar command, use `format("draft", "bold")` with the field's ID. The editor needs WebAssembly and accepts up to 128 KiB of source and command text per edit. Without WebAssembly, the field still accepts plain text. An editor can share a publication with routed pages and static page enumeration; snapshots and fragments exclude it.
 
 Set `"web_styled_markdown": true` to hide Markdown syntax in fields mounted on the client. Each field uses the reader's styles, keeps Markdown in its value and reports source offsets. Undo and redo stay with that field and reset when a new value replaces the draft. Server-rendered fields and browsers without plaintext editing support retain a native textarea.
+
+A styled field with `maxlength` refuses an edit, `format` or `setRangeText` command that leaves the source above the limit, counted in UTF-16 code units, unless the result is shorter. A draft saved above the limit therefore accepts only edits or commands that shorten it, while undo and redo can still restore a saved state above the limit. In a native Markdown textarea, a `format` or `setRangeText` command whose result exceeds `maxlength` leaves the field unchanged, even when the result is shorter than the current draft. A refused `format` or `setRangeText` command does not move focus in either field.
 
 Declare `markdown-paragraphs` in the manifest's `data` list and set `data-markdown-paragraphs="true"` on the field to start a new paragraph with Enter. Shift+Enter inserts a line break. In a list or quote, both keys continue the block.
 

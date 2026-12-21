@@ -220,7 +220,7 @@ fn list_code_is_absent_from_hello_and_the_styled_product() {
                         "13scroll_window",
                         "13report_window",
                         "15window_position",
-                        "16rearm_window_end",
+                        "rearm_window",
                         "4Trap10constraint",
                         "9SizeIndex",
                     ]

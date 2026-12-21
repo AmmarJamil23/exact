@@ -110,6 +110,12 @@ fn build_probe_app(
         args.push("-D".into());
         args.push((*d).into());
     }
+    args.push(
+        repo_root()
+            .join("apple/tool/tests/navigation/ModalRaceSupport.swift")
+            .display()
+            .to_string(),
+    );
     for f in files {
         args.push(f.display().to_string());
     }
@@ -441,37 +447,28 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
         ],
     )?;
 
-    let build_modal_seed = |tag: &str,
-                            nav_override: Option<&str>,
-                            modal_override: Option<&str>|
-     -> exact_apple_tool::Result<exact_apple_tool::build::Product> {
-        let nav_file = if let Some(src) = nav_override {
-            let p = tmp.path().join(format!("{tag}-nav.swift"));
-            fs::write(&p, src).unwrap();
-            p
-        } else {
-            nav_path.clone()
-        };
-        let modal_file = if let Some(src) = modal_override {
-            let p = tmp.path().join(format!("{tag}-modal.swift"));
-            fs::write(&p, src).unwrap();
-            p
-        } else {
-            modal_path.clone()
-        };
+    let build_modal_seed = |tag: &str, path: &Path, source: &str| {
+        let seed = tmp.path().join(format!("{tag}.swift"));
+        fs::write(&seed, source).unwrap();
+        let gesture = swift_dir.join("GestureScroll.swift");
+        let mut files: [&Path; 6] = [
+            &anim_path,
+            &nav_path,
+            &modal_path,
+            &content_path,
+            &gesture,
+            &modal_harness_path,
+        ];
+        *files
+            .iter_mut()
+            .find(|p| **p == path)
+            .expect("seeded source") = &seed;
         build_probe_app(
             tmp.path(),
             tag,
             "ModalRacesProbe",
             &["NAVIGATION", "BACK_GUARDS"],
-            &[
-                &anim_path,
-                &nav_file,
-                &modal_file,
-                &content_path,
-                &swift_dir.join("GestureScroll.swift"),
-                &modal_harness_path,
-            ],
+            &files,
         )
     };
     let build_dialog_seed = |tag: &str,
@@ -552,25 +549,25 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
     );
     let modal_present_race_seed = build_modal_seed(
         "modal-present-race-seed",
-        None,
-        Some(&modal_present_race_seed_src),
+        &modal_path,
+        &modal_present_race_seed_src,
     )?;
 
     // W1 seed 2: skipping cancelled-swipe recovery in ModalPresent.swift MUST fail cancelled_swipe.
     let modal_cancel_seed_src = modal_src.replacen(
-        "if !checkCancel || cancelled || nav.presentingViewController != nil {",
-        "if !checkCancel {",
+        "if nav.isBeingDismissed {\n      waitAndRetry(nav.transitionCoordinator ?? presenter.transitionCoordinator)",
+        "if nav.isBeingDismissed {\n      finishOnce()",
         1,
     );
     assert_ne!(modal_cancel_seed_src, modal_src);
     let modal_cancel_seed =
-        build_modal_seed("modal-cancel-seed", None, Some(&modal_cancel_seed_src))?;
+        build_modal_seed("modal-cancel-seed", &modal_path, &modal_cancel_seed_src)?;
 
     // W1 seed 3: dropping applyModalBackGuardsHook in presentWaitingModals MUST fail retry_back_guards.
     let modal_guard_seed_src =
         nav_src.replacen("    applyModalBackGuardsHook(self, desired)\n", "", 1);
     assert_ne!(modal_guard_seed_src, nav_src);
-    let modal_guard_seed = build_modal_seed("modal-guard-seed", Some(&modal_guard_seed_src), None)?;
+    let modal_guard_seed = build_modal_seed("modal-guard-seed", &nav_path, &modal_guard_seed_src)?;
 
     // W1 seed 3b: reverting ModalChain.present stall handling to drop tracking and strip
     // viewControllers on a still-presented controller MUST fail reorder_revert_race.
@@ -581,7 +578,7 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
     );
     assert_ne!(modal_reorder_seed_src, modal_src);
     let modal_reorder_seed =
-        build_modal_seed("modal-reorder-seed", None, Some(&modal_reorder_seed_src))?;
+        build_modal_seed("modal-reorder-seed", &modal_path, &modal_reorder_seed_src)?;
 
     // W1 seed 3c: bypassing retiring-modal controller deferral MUST fail compact_to_regular_resize
     // with empty presenting sheet / premature rip.
@@ -592,7 +589,7 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
     );
     assert_ne!(modal_resize_seed_src, modal_src);
     let modal_resize_seed =
-        build_modal_seed("modal-resize-seed", None, Some(&modal_resize_seed_src))?;
+        build_modal_seed("modal-resize-seed", &modal_path, &modal_resize_seed_src)?;
 
     // W1 seed 3d: dropping `!modals.isRetiring(next)` in Navigation.swift modalPresenter() MUST
     // fail retiring_modal_presenter by walking onto retiring navA and presenting modal B on top.
@@ -604,14 +601,14 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
     assert_ne!(modal_retiring_presenter_seed_src, nav_src);
     let modal_retiring_presenter_seed = build_modal_seed(
         "modal-retiring-presenter-seed",
-        Some(&modal_retiring_presenter_seed_src),
-        None,
+        &nav_path,
+        &modal_retiring_presenter_seed_src,
     )?;
 
     // W1 seed 3e: reverting ModalChain.dispose() to retire(keeping: []) MUST fail
     // dispose_modal_chain by leaving zombie modals after ModalChain deallocates.
     let modal_dispose_seed_src = modal_src.replacen(
-        "  func dispose() {\n    dismissEpoch &+= 1\n    dismissalOwners.removeAll()\n    let active = Array(navigation.values) + retiring + displaced.map(\\.nav)\n    (navigation, outlets, order, reportedBounds) = ([:], [:], [], [:])\n    (retiring, displaced) = ([], [])\n    (boundsUpdatePending, pendingAnimated, needsEntryReconcile) = (false, false, false)\n    let depth: (UIViewController) -> Int = {\n      sequence(first: $0, next: \\.presentingViewController).reduce(0) { n, _ in n + 1 }\n    }\n    var seen = Set<ObjectIdentifier>()\n    for nav in active.sorted(by: { depth($0) > depth($1) })\n    where seen.insert(ObjectIdentifier(nav)).inserted {\n      Self.dismissDetached(nav)\n    }\n  }",
+        "  func dispose() {\n    dismissEpoch &+= 1\n    dismissalOwners.removeAll()\n    let active = Array(navigation.values) + retiring + displaced.map(\\.nav)\n    (navigation, outlets, order, reportedBounds) = ([:], [:], [], [:])\n    (retiring, displaced) = ([], [])\n    (boundsUpdatePending, pendingAnimated, needsEntryReconcile) = (false, false, false)\n    dismissDetached(active)\n  }",
         "  func dispose() { retire(keeping: []) }",
         1,
     );
@@ -620,32 +617,29 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
         "W1 seed 3e modal dispose anchor missed"
     );
     let modal_dispose_seed =
-        build_modal_seed("modal-dispose-seed", None, Some(&modal_dispose_seed_src))?;
+        build_modal_seed("modal-dispose-seed", &modal_path, &modal_dispose_seed_src)?;
 
     // W1 seed 3e2: sheet-first dispose() + bypassing dismissDetached .fullScreen child teardown
     // MUST reproduce UIKit unbalanced appearance transitions on stderr.
-    let modal_dispose_order_s1 = modal_src.replacen(
+    let modal_dispose_order_s1 = anim_helpers_src.replacen(
         "active.sorted(by: { depth($0) > depth($1) })",
         "active.sorted(by: { depth($0) < depth($1) })",
         1,
     );
     assert_ne!(
-        modal_dispose_order_s1, modal_src,
+        modal_dispose_order_s1, anim_helpers_src,
         "W1 seed 3e2 sort anchor missed"
     );
-    let modal_dispose_order_seed_src = modal_dispose_order_s1.replacen(
-        "      let fs = chain.dropFirst().reversed().filter { $0.modalPresentationStyle == .fullScreen }\n",
-        "      let fs: [UIViewController] = []\n",
-        1,
-    );
+    let modal_dispose_order_seed_src =
+        modal_dispose_order_s1.replacen("dismissCovers(chain, animated: false) == nil", "true", 1);
     assert_ne!(
         modal_dispose_order_seed_src, modal_dispose_order_s1,
         "W1 seed 3e2 fs anchor missed"
     );
     let modal_dispose_order_seed = build_modal_seed(
         "modal-dispose-order-seed",
-        None,
-        Some(&modal_dispose_order_seed_src),
+        &anim_path,
+        &modal_dispose_order_seed_src,
     )?;
 
     // W1 seed 3f: reverting non-contiguous retire ancestor walk + retiring eviction MUST fail
@@ -670,8 +664,8 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
     );
     let modal_non_contig_seed = build_modal_seed(
         "modal-non-contig-seed",
-        None,
-        Some(&modal_non_contig_seed_src),
+        &modal_path,
+        &modal_non_contig_seed_src,
     )?;
 
     // W1 seed 3g: collapsing a retiring .fullScreen child into a lower retiring .pageSheet
@@ -705,7 +699,7 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
         "W1 seed 3g fullscreen child-first anchor missed"
     );
     let modal_fs_retire_seed =
-        build_modal_seed("modal-fs-retire-seed", None, Some(&modal_fs_seed_src))?;
+        build_modal_seed("modal-fs-retire-seed", &modal_path, &modal_fs_seed_src)?;
 
     // W1 seed 3h: passing nil-window nav.viewIfLoaded instead of activeTransitionView fallback in
     // Navigation.swift retainDepartingLayers MUST fail detached lower .pageSheet retention.
@@ -720,8 +714,8 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
     );
     let modal_lower_retain_seed = build_modal_seed(
         "modal-lower-retain-seed",
-        Some(&modal_lower_retain_seed_src),
-        None,
+        &nav_path,
+        &modal_lower_retain_seed_src,
     )?;
 
     // W1 seed 4: neutering DialogHost.retainDepartingLayers MUST fail retain_content.
@@ -736,8 +730,8 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
     // W1 seed 5: bypassing isBeingPresented deferral + dropped-dismissal retry in DialogHost.dismiss
     // MUST fail present_dismiss_race.
     let dialog_present_race_s1 = dialogs_src.replacen(
-        "    if dismisser.isBeingPresented || chain.contains(where: \\.isBeingPresented)\n      || childDismissing != nil\n    {",
-        "    if false, dismisser.isBeingPresented || chain.contains(where: \\.isBeingPresented)\n      || childDismissing != nil\n    {",
+        "    if dismisser.isBeingPresented || chain.contains(where: \\.isBeingPresented)\n      || dismissing != nil\n    {",
+        "    if false, dismisser.isBeingPresented || chain.contains(where: \\.isBeingPresented)\n      || dismissing != nil\n    {",
         1,
     );
     assert_ne!(
@@ -775,8 +769,8 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
         "W1 seed 6 toggle anchor missed"
     );
     let dialog_race_seed_src = dialog_race_s2.replacen(
-        "          guard presented[node] == nil || controllers[node].map(isRetiring) == true else {\n            continue\n          }\n          show(node)\n        } else {\n          removePendingShow(node)\n          if presented[node] != nil, controllers[node].map(isRetiring) != true {\n            close(node, timing: .afterPostedTurn)\n          }\n        }",
-        "          guard presented[node] == nil else { continue }\n          show(node)\n        } else if presented[node] != nil, controllers[node]?.isBeingDismissed != true {\n          close(node, timing: .afterPostedTurn)\n        }",
+        "          guard presented[node] == nil || controllers[node].map(isRetiring) == true else {\n            continue\n          }\n          if source == 0 { show(node) } else { show(node, invoker: source, invokerGen: mount) }\n        } else {\n          removePendingShow(node)\n          if presented[node] != nil, controllers[node].map(isRetiring) != true {\n            close(node, timing: .afterPostedTurn)\n          }\n        }",
+        "          guard presented[node] == nil else { continue }\n          if source == 0 { show(node) } else { show(node, invoker: source, invokerGen: mount) }\n        } else if presented[node] != nil, controllers[node]?.isBeingDismissed != true {\n          close(node, timing: .afterPostedTurn)\n        }",
         1,
     );
     assert_ne!(
@@ -785,11 +779,11 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
     );
     let dialog_race_seed = build_dialog_seed("dialog-race-seed", &dialog_race_seed_src)?;
 
-    // W1 seed 6b: gating lowestDismissed on closing[$0] != nil MUST fail
+    // W1 seed 6b: requiring a published target for lowestDismissed MUST fail
     // close_retire_during_present by leaving a permanent zombie dialog 19.
     let dialog_close_retire_seed_src = dialogs_src.replacen(
-        "    let lowestDismissed = cascade.reversed().first { id in\n      retired.contains(id) && controllers[id]?.presentingViewController != nil\n        && controllers[id]?.isBeingDismissed == false\n    }",
-        "    let lowestDismissed = cascade.reversed().first { retired.contains($0) && closing[$0] != nil }",
+        "retired.contains($0) && attached($0)",
+        "retired.contains($0) && closing.contains($0)",
         1,
     );
     assert_ne!(dialog_close_retire_seed_src, dialogs_src);
@@ -815,7 +809,7 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
     // W1 seed 6d: reverting dispose() to only dismiss controllers.values synchronously MUST fail
     // dispose_retiring_during_present by leaving a visible zombie dialog 21.
     let dialog_dispose_seed_src = dialogs_src.replacen(
-        "    let active = Array(controllers.values) + dismissEpochs.values.compactMap { $0.controller() }\n    (controllers, controllerIDs, dismissEpochs) = ([:], [:], [:])\n    var seen = Set<ObjectIdentifier>()\n    for controller in active where seen.insert(ObjectIdentifier(controller)).inserted {\n      Self.dismissDetached(controller)\n    }",
+        "    let active = Array(controllers.values) + dismissEpochs.values.compactMap { $0.controller() }\n    (controllers, controllerIDs, dismissEpochs) = ([:], [:], [:])\n    dismissDetached(active)",
         "    let active = Array(controllers.values)\n    (controllers, controllerIDs, dismissEpochs) = ([:], [:], [:])\n    for controller in active\n    where controller.presentingViewController != nil && !controller.isBeingDismissed {\n      controller.presentingViewController?.dismiss(animated: false)\n    }",
         1,
     );
@@ -969,8 +963,8 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
     // W1 seed 6m: omitting barrierSeq in non-cascading close + immediate deferral in
     // postClosedTargets MUST fail Scenario F ([74, 75] instead of [75, 74]).
     let dialog_posted_s1 = dialogs_src.replacen(
-        "      postClosedTargets([(seq, target)], timing: timing, barrierSeq: seq)",
-        "      postClosedTargets([(seq, target)], timing: timing)",
+        "      postClosedTargets([target], timing: timing, barrierSeq: target.seq)",
+        "      postClosedTargets([target], timing: timing)",
         1,
     );
     assert_ne!(
@@ -1105,6 +1099,7 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
             );
         }
         for case in [
+            "commanded_popover_follows_its_source",
             "retain_content",
             "present_dismiss_race",
             "close_toggle_races",
@@ -1112,6 +1107,8 @@ fn modal_and_dialog_animation_races_retention_and_back_guards() -> exact_apple_t
             "close_retire_during_present",
             "retire_during_inflight_close",
             "dispose_retiring_during_present",
+            "cancelled_dismissal",
+            "dismiss_covered_sheet",
             "pending_shows_fifo",
             "reentrant_cascading_close",
             "pending_shows_no_queue_jump",

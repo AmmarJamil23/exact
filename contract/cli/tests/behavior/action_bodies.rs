@@ -1,4 +1,4 @@
-use crate::exact_runner::{Event, Kernel, Runner};
+use super::exact_runner::{Event, Kernel, Runner};
 use exact_plan::{bytecode::instructions, Opcode, Plan, Value};
 use std::path::Path;
 

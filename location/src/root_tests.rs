@@ -29,12 +29,13 @@ fn root_and_parameterized_routes_round_trip() {
     for url in ["/", "/?", "/notes/1", "/notes/%31", "/notes/%c3%a9"] {
         let value = table.open(url).unwrap();
         let canonical = table.url(&value).unwrap();
-        assert_eq!(table.open(&canonical).unwrap(), value);
-        assert_eq!(
-            table.url(&table.open(&canonical).unwrap()).unwrap(),
-            canonical
-        );
+        let reopened = table.open(&canonical).unwrap();
+        assert_eq!(reopened, value);
+        assert_eq!(table.url(&reopened).unwrap(), canonical);
     }
+    let bad = [("id".into(), Parameter::Text("a\0b".into()))].into();
+    let refusal = table.destination("detail", bad).unwrap_err();
+    assert_eq!(refusal.reason, Reason::Type);
     assert_eq!(table.url(&table.open("/?").unwrap()).unwrap(), "/");
     assert_eq!(
         table.open("/?q=1").unwrap_err().reason,

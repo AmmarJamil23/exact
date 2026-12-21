@@ -1,6 +1,6 @@
 --- a/delivery/src/lib.rs
 +++ b/delivery/src/lib.rs
-@@ -415,7 +415,7 @@
+@@ -423,7 +423,7 @@
      envelope: &BinaryEnvelope,
  ) -> Result<(ReleaseId, BundleManifest)> {
      let targets = &verified.targets;

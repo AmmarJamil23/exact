@@ -72,7 +72,7 @@ target/debug/exact check web apps/web-fixture/counter/app.contract
 
 The web check also reads the folder's `app.json` manifest (see [Files, indentation and literals](#files-indentation-and-literals)). A file can compile and still use something a host refuses. Check each host you ship to.
 
-- The web build refuses some expressions that read state, including the [record update](#records) and the call to `floor` in the [price function](#functions) (`web.static-required`).
+- The web build refuses the [record update](#records) with `web.static-required`.
 - iOS refuses a plain checkbox (`input(type="checkbox", ...)`), while accepting a switch (`input(type="checkbox", switch, ...)`) or `button(role="checkbox", aria-checked=...)`.
 - `exact check` accepts [translated text](#translated-text) with `t` on all five hosts. All five hosts reject `setLocale`.
 
@@ -317,7 +317,7 @@ component App:
       text(price(twice(cents)))
 ```
 
-For this example, `exact check web` refuses the call to `floor` inside `price` (`web.static-required`).
+The two labels show `$12.50` and `$25.00`. On the web, `floor`, `ceil`, `round`, `max` and `min` also work when the number changes.
 
 ### Lists and strings
 
@@ -820,9 +820,11 @@ Both forms pass `exact check` without a host. The host checks differ.
 
 ### Timers
 
-Declare a timer with `task`. A child component can declare its own task when every use is outside `if` and `match` arms, `for` rows, tab panels and route screens. Each use runs a separate timer. For a child inside one of these regions, declare the task in the root and pass values and actions to the child as props.
+Declare a timer with `task`. Each use of a child component gets its own timer. In an `if` or view `match` arm, hiding the child stops the timer and preserves the child's state. The task and state initializers can only use values available at the root.
 
-`every(ms, action)` calls the action again and again, and `after(ms, action)` calls it once. A task that says `mount` starts when the app launches. `when cond` runs the task only while the condition is true, so you start and stop it with a state.
+For a child in a `for` row, an optional `match` arm, a tab panel or a route screen, declare the task in the root and pass values and actions as props.
+
+`every(ms, action)` calls the action again and again, and `after(ms, action)` calls it once. A `mount` task starts at launch or when its arm appears. `when cond` runs the task only while the condition is true, so you start and stop it with a state.
 
 ```contract
 component App:

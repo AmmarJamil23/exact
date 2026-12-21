@@ -31,11 +31,6 @@ pub fn unread_rows(p: &Plan) -> u32 {
     styles.fold(0, |rows, b| rows | support::unread_row(b.id).unwrap_or(0))
 }
 
-fn str_literal<'a>(p: &'a Plan, b: &BindingsRow) -> Option<&'a str> {
-    crate::direct(&p.code_at(b.expr), exact_plan::Opcode::Str)
-        .map(|id| p.str(exact_plan::StrId(id)))
-}
-
 fn layout_prop(id: u16) -> bool {
     matches!(
         PropId::from_wire(id),
@@ -143,6 +138,7 @@ pub(super) fn opt_out_row(style: u16) -> bool {
 pub struct StyleOptOuts<'p, const SELECT: u32> {
     plan: &'p Plan,
     host: AdmissionHost,
+    pub(super) preview: bool,
     unthemed: core::cell::OnceCell<bool>,
 }
 
@@ -151,6 +147,7 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
         Self {
             plan,
             host,
+            preview: false,
             unthemed: Default::default(),
         }
     }
@@ -181,8 +178,8 @@ impl<'p, const SELECT: u32> StyleOptOuts<'p, SELECT> {
                     _ => matches!(kind, Some(Text | View)) && *passive,
                 });
             }
-            let excluded = match (self.host, kind) {
-                (AppKit, Some(View | Text | Image | ScrollView | List | Pressable)) => true,
+            let excluded = match (self.preview || self.host == AppKit, kind) {
+                (true, Some(View | Text | Image | ScrollView | List | Pressable)) => true,
                 (_, Some(Text)) => *passive && !grouped_inline_run(p, &node),
                 (_, Some(View)) => *passive,
                 _ => false,
@@ -223,7 +220,7 @@ fn passive(p: &Plan, node: &NodesRow) -> bool {
 }
 
 pub fn selection_binding(p: &Plan, b: &BindingsRow) -> bool {
-    b.is_style(StyleId::UserSelect) && str_literal(p, b) == Some("text")
+    b.is_style(StyleId::UserSelect) && b.direct_text(p) == Some("text")
 }
 
 fn requests_text_selection(p: &Plan, node: &NodesRow) -> bool {
@@ -279,7 +276,7 @@ pub(super) fn selection_boundary(p: &Plan, node: &NodesRow) -> Option<bool> {
         if !b.is_style(StyleId::UserSelect) {
             return None;
         }
-        match str_literal(p, &b) {
+        match b.direct_text(p) {
             Some("none") => Some(false),
             Some("text") if node.node_type == NodeType::View as u8 => Some(true),
             _ => None,
@@ -298,7 +295,7 @@ pub fn selectable_text<const SELECT: u32>(p: &Plan, id: exact_plan::NodesId) -> 
 }
 
 fn literal_none(p: &Plan, b: &BindingsRow) -> bool {
-    str_literal(p, b) == Some("none")
+    b.direct_text(p) == Some("none")
 }
 
 pub(super) fn outline_binding(b: &BindingsRow) -> bool {
@@ -372,7 +369,7 @@ pub fn grid_templates<'a, const CHOICES: bool>(
     if !grid_binding(b) {
         return [None, None].into_iter().flatten();
     }
-    let templates = if let Some(word) = str_literal(p, b) {
+    let templates = if let Some(word) = b.direct_text(p) {
         [b.expr.offset.checked_add(1).map(|o| (o, word)), None]
     } else if CHOICES {
         let fixed = |&(_, word): &(u32, &str)| crate::theme::any_token(p, word).is_none();
@@ -456,35 +453,30 @@ pub fn measures_typography(plan: &Plan) -> bool {
 
 pub(super) fn typography_style(b: &BindingsRow) -> bool {
     use StyleId::*;
-    b.kind == BindingKind::Style
-        && matches!(
-            StyleId::from_bit(b.id.into()),
-            Some(
-                LetterSpacing
-                    | LineClamp
-                    | WhiteSpace
-                    | TextOverflow
-                    | OverflowWrap
-                    | Hyphens
-                    | TextWrapStyle
-                    | TextBoxTrim
-                    | TextBoxEdge
-            )
+    matches!(
+        b.style_id(),
+        Some(
+            LetterSpacing
+                | LineClamp
+                | WhiteSpace
+                | TextOverflow
+                | OverflowWrap
+                | Hyphens
+                | TextWrapStyle
+                | TextBoxTrim
+                | TextBoxEdge
         )
+    )
 }
 
 pub(super) fn stacking_style(b: &BindingsRow) -> bool {
     use StyleId::*;
-    match b.kind {
-        BindingKind::Style => matches!(
-            StyleId::from_bit(b.id.into()),
+    b.is_prop(PropId::BackgroundMaterial)
+        || b.is_prop(PropId::ButtonStyle)
+        || matches!(
+            b.style_id(),
             Some(ZIndex | Opacity | Translate | Scale | Rotate)
-        ),
-        BindingKind::Prop => matches!(
-            PropId::from_wire(b.id),
-            Some(PropId::BackgroundMaterial | PropId::ButtonStyle)
-        ),
-    }
+        )
 }
 
 pub(super) fn percent_block_offset<const SELECT: u32>(
@@ -633,10 +625,7 @@ fn definite_root_height(
         if changes_layout_kind(&b) {
             return false;
         }
-        if b.kind != BindingKind::Style {
-            continue;
-        }
-        match StyleId::from_bit(b.id.into()) {
+        match b.style_id() {
             Some(StyleId::Display)
                 if unthemed_literal(p, &b).is_some_and(|v| v.as_str() == Some("block")) => {}
             Some(StyleId::Height) if b.written && height.is_none() => height = Some(b),

@@ -1,4 +1,6 @@
 //! Build-time input sets bound the walk before it enters a retained subtree.
+use crate::control_emission::pick;
+use crate::events::Template;
 use crate::{expr::Scope, plan::Plan};
 use exact_plan::{ArmsId, BindingsId, Code, NodesId, Opcode};
 use std::collections::{BTreeMap, BTreeSet};
@@ -126,9 +128,7 @@ pub(crate) fn dead_length_site(plan: &Plan, node: &exact_plan::NodesRow) -> bool
 pub(crate) fn reachable_length(plan: &Plan) -> bool {
     use exact_kernel_style::NodeType;
     plan.nodes.iter().any(|node| {
-        node.bindings
-            .iter()
-            .any(|id| live_length(plan, &plan.binding(id)))
+        crate::plan::bindings(plan, &node).any(|b| live_length(plan, &b))
             && !dead_length_site(plan, &node)
             && std::iter::successors(Some(node), |node| {
                 crate::mode::parent(plan, node).map(|id| plan.node(id))
@@ -161,7 +161,8 @@ pub(crate) fn selection_by(plan: &Plan, controls: fn(&Plan) -> bool) -> (bool, b
         .filter(|i| i.op == Opcode::StoreSlot)
         .map(|i| i.args[0] as u32)
         .collect::<BTreeSet<_>>();
-    let derive = ops.iter().any(|i| i.op == Opcode::LoadDerive)
+    let derive = plan.facts.test_hooks && !plan.derives.is_empty()
+        || ops.iter().any(|i| i.op == Opcode::LoadDerive)
         || plan
             .derives
             .iter()
@@ -188,6 +189,7 @@ pub(crate) fn scoped(plan: &Plan) -> bool {
         && *plan.facts.binding_instances.get_or_init(|| {
             plan.slots.iter().any(|s| s.owner.is_some())
                 || retained_each(plan)
+                || plan.facts.tx_split && crate::list_window::enabled(plan)
                 || crate::leaf_updates::flat_controls(plan)
                     && !crate::leaf_updates::slots(plan).is_empty()
         })
@@ -251,11 +253,10 @@ pub(crate) fn constant_value(plan: &Plan, code: Code) -> Option<exact_plan::Valu
 }
 
 pub(crate) fn data_attr_step(plan: &Plan) -> &'static str {
-    if crate::expr::Helper::Data.needed(plan) {
-        "if(value===null){if(node.hasAttribute(name))node.removeAttribute(name);continue;}"
-    } else {
-        ""
-    }
+    pick(
+        crate::expr::Helper::Data.needed(plan),
+        "if(value===null){if(node.hasAttribute(name))node.removeAttribute(name);continue;}",
+    )
 }
 
 pub(crate) fn data_resource_patch<'a>(
@@ -569,11 +570,9 @@ fn codes_where(
         .filter(|(_, n)| crate::regions::included(plan, n.parent, n.arm))
     {
         all.extend(node_inputs(plan, NodesId(id as u32)));
-        navigation |= node.bindings.iter().any(|b| {
-            let b = plan.binding(b);
-            b.kind == exact_plan::BindingKind::Prop
-                && b.id == exact_kernel_style::PropId::NavigationKey as u16
-        });
+        navigation |=
+            crate::plan::first_prop(plan, &node, exact_kernel_style::PropId::NavigationKey)
+                .is_some();
         let (child, nav) = codes_where(plan, Some(NodesId(id as u32)), arm, selected, visited_defs);
         all.extend(child);
         navigation |= nav;
@@ -641,10 +640,8 @@ pub(crate) fn row_plan(
     let (mut all, navigation) = codes(plan, Some(NodesId(id as u32)), node.arm);
     all.extend(node_inputs(plan, NodesId(id as u32)));
     // Selection reads option values and implicit labels as well as its own model.
-    let own = node
-        .bindings
-        .iter()
-        .map(|b| plan.binding(b).expr)
+    let own = crate::plan::bindings(plan, &node)
+        .map(|b| b.expr)
         .collect::<Vec<_>>();
     let select =
         crate::projection::nodes::plan_element(plan, &node).is_ok_and(|(tag, _)| tag == "select");
@@ -658,11 +655,8 @@ pub(crate) fn row_plan(
     }
     if plan.router.is_some()
         && (navigation
-            || node.bindings.iter().any(|b| {
-                let b = plan.binding(b);
-                b.kind == exact_plan::BindingKind::Prop
-                    && b.id == exact_kernel_style::PropId::NavigationKey as u16
-            }))
+            || crate::plan::first_prop(plan, &node, exact_kernel_style::PropId::NavigationKey)
+                .is_some())
     {
         let visibility = (!navigation)
             .then(|| visit_visibility(plan, NodesId(id as u32), scope))
@@ -697,9 +691,7 @@ fn visit_visibility(plan: &Plan, site: NodesId, scope: &Scope) -> Option<String>
     let (visit, depth) = members::visit(plan, &plan.node(site), scope)?;
     crate::route_scroll::entry_tabs(plan, visit).flatten()?;
     let outlet = crate::resource::outlet_key(plan)?;
-    let ops = exact_plan::bytecode::instructions(plan.code(outlet))
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
+    let ops = crate::plan::decode(plan, outlet).ok()?;
     let [load, top, id, text, end] = ops.as_slice() else {
         return None;
     };
@@ -1084,13 +1076,13 @@ pub(crate) fn dom(
             "if(row.text!==undefined){const value=String(row.text);node._text??=node.firstChild;if(node._text){if(node._text.data!==value)node._text.data=value;}else if(node.textContent!==value){node.textContent=value;node._text=node.firstChild;}}",
         ),
     ] {
-        source = crate::active::events::replace_once(&source, from, to)?;
+        source.patch(from, to)?;
     }
     Ok(source)
 }
 #[cfg(test)]
 #[path = "binding_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) fn runtime(scoped: bool) -> Result<String, String> {
     if !scoped {
@@ -1182,7 +1174,7 @@ const SCOPE_COMMIT_HOOKS: &[(&str, &str)] = &[
 pub(crate) fn hooks(source: &str, rows: &[(&str, &str)]) -> Result<String, String> {
     let mut source = source.to_owned();
     for (from, to) in rows {
-        source = crate::active::events::replace_once(&source, from, to)?;
+        source.patch(from, to)?;
     }
     Ok(source)
 }

@@ -38,7 +38,8 @@ struct ExactSceneEntry {
   var presented_stack: UInt32 = 1
   var back_guarded: UInt32 = 0
   var column: UInt32 = 0
-  var stackOrder: UInt32 = 0
+  var order: UInt32 = 0
+  var stackOrder: UInt32 { order }
   var backGuarded: Bool { back_guarded != 0 }
 }
 struct ExactSceneChrome {
@@ -78,19 +79,6 @@ struct ExactSceneNode {
 @MainActor func allowZeroScrollSeed() -> Bool { false }
 @MainActor func sceneContentDidLayoutHook(_ view: SessionView, _ content: UIView) {}
 @MainActor func scheduleModalBoundsSyncHook(_ view: SessionView) {}
-@MainActor func shouldAnimateTransition(
-  _ animated: Bool, in view: UIView?, wholeOrInitial: Bool = false
-) -> Bool { animated && !wholeOrInitial }
-let modalRetryLimit = 40
-let modalRetryDelay: TimeInterval = 0.05
-@MainActor func withAnimationsEnabled(_ enabled: Bool = true, _ body: () -> Void) { body() }
-@MainActor func waitForTransitionRetry(
-  coordinator: UIViewControllerTransitionCoordinator?,
-  attemptsLeft: Int,
-  exhaustedMessage: @autoclosure () -> String,
-  onExhausted: @MainActor () -> Void,
-  retry: @escaping @MainActor (Bool) -> Void
-) { onExhausted() }
 @MainActor func layoutSearchPanes(_ view: SessionView) {}
 @MainActor func searchSidebar(_ view: SessionView, _ outlet: UInt32, _ frame: CGRect) -> CGRect {
   frame

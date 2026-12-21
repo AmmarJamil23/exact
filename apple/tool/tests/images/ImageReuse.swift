@@ -316,12 +316,9 @@ final class ReuseScene: UIResponder, UIWindowSceneDelegate {
   }
 
   func revisit(_ prefix: String, count: Int, expired: Bool) async throws -> [String: Any] {
+    let first = try await show(prefix, row: 0)
     let start = CACurrentMediaTime()
-    var first: UIImage?
-    for index in 0...count {
-      let image = try await show(prefix, row: index)
-      if index == 0 { first = image }
-    }
+    for index in 1...count { _ = try await show(prefix, row: index) }
     if expired { try await Task.sleep(nanoseconds: 1_400_000_000) }
     let returnedAt = CACurrentMediaTime()
     let cachedBytes = loader.diskCache.cachedByteCount(for: URL(string: "\(prefix)/0")!)

@@ -39,14 +39,18 @@ pub(crate) fn repeated_id(plan: &Plan, site: usize) -> Option<String> {
         })
 }
 
-pub(crate) fn instance_id(plan: &crate::plan::Plan, site: usize, name: &str) -> String {
-    let depth = plan
-        .repeat_regions(plan.node(NodesId(site as u32)).arm)
-        .count();
-    format!(
-        "{}+encodeURIComponent(JSON.stringify($ids.slice(0,{depth})))",
-        crate::resource::quote(&format!("{name}@{site}:"))
-    )
+pub(crate) fn instance_id(plan: &Plan, from: usize, site: usize, name: &str) -> String {
+    let arm = plan.node(NodesId(site as u32)).arm;
+    if !plan.repeated(arm) {
+        return quote(name);
+    }
+    let keys = if arm == plan.node(NodesId(from as u32)).arm {
+        "$ids".to_owned()
+    } else {
+        format!("$ids.slice(0,{})", plan.repeat_regions(arm).count())
+    };
+    let prefix = quote(&format!("{name}@{site}:"));
+    format!("{prefix}+encodeURIComponent(JSON.stringify({keys}))")
 }
 fn route_owner(plan: &crate::plan::Plan, site: usize) -> Option<usize> {
     crate::mode::ancestry(plan, Some(NodesId(site as u32)))
@@ -258,8 +262,12 @@ fn conditional(plan: &Plan, site: usize) -> bool {
         .any(|(_, id)| plan.region(id).kind != RegionKind::Each)
 }
 
+// `web_mounted_references` resolves the reference in the browser instead.
+const MOUNTED_FIX: &str =
+    "or set \"web_mounted_references\": true in app.json to resolve it after mount";
+
 fn conditional_target(name: &str) -> String {
-    format!("id reference {name:?} target is conditional; place the target outside the conditional")
+    format!("id reference {name:?} target is conditional; place the target outside the conditional, {MOUNTED_FIX}")
 }
 
 const DUPLICATE_DIALOG_FIX: &str = "For alternate layouts, put the conditional inside one dialog. If the dialogs can appear together, give each a distinct id.";
@@ -380,7 +388,7 @@ pub(crate) struct ComponentCopy {
     chain: Vec<serde_json::Value>,
 }
 
-fn component_copies<'a>(plan: &'a Plan<'_>) -> Result<&'a std::rc::Rc<[ComponentCopy]>, String> {
+fn component_copies<'a>(plan: &'a Plan<'_>) -> Result<&'a std::sync::Arc<[ComponentCopy]>, String> {
     if let Some(copies) = plan.facts.dialog_copies.get() {
         return Ok(copies);
     }
@@ -571,7 +579,7 @@ pub(super) fn expression(
         for name in text.split_ascii_whitespace() {
             let target = reference_target(plan, site, id, name)?;
             values.push(if repeated_id(plan, target).is_some() {
-                instance_id(plan, target, name)
+                instance_id(plan, site, target, name)
             } else {
                 quote(name)
             });
@@ -620,7 +628,7 @@ pub(super) fn expression(
                         })
                         .count();
                     if matches != 1 {
-                        return Err("id reference is not constant; use a literal id or the matching id of a target in the same keyed row".into());
+                        return Err(format!("id reference is not constant; use a literal id or the matching id of a target in the same keyed row, {MOUNTED_FIX}"));
                     }
                     retained()?
                 }

@@ -1,4 +1,4 @@
-# test: exact-core layout_seam font_range::every_producer_of_a_font_size_answers_the_range_or_its_one_refusal
+# test: exact-core all layout_seam::font_range::every_producer_of_a_font_size_answers_the_range_or_its_one_refusal
 # expect: calc Largest: Err("refused as Refused(Fault(IntegerOverflow))")
 --- a/engine/core/src/style_ir.rs
 +++ b/engine/core/src/style_ir.rs

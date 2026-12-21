@@ -1,7 +1,7 @@
 //! Build-time static `pages="@static"` URL expansion, closed-domain address checks,
 //! and `--previous` URL continuity verification (`LLP 1235` D2/D3).
 
-use crate::diagnostic::{refusal, INPUT, STATIC, URL_CONTINUITY};
+use crate::diagnostic::{invalid, refusal, unsupported, INPUT, URL_CONTINUITY};
 use crate::plan::Plan;
 use exact_diag::Diagnostic;
 use exact_plan::{RenderPolicy, RoutesRow};
@@ -38,12 +38,10 @@ pub(crate) fn parse_exact_paths(manifest: &serde_json::Value) -> Result<bool, Bo
         None => Ok(false),
         Some(v) if v == "exact-path" => Ok(true),
         Some(v) if v == "patterns" => Ok(false),
-        Some(_) => Err(refusal(
-            INPUT,
+        Some(_) => Err(invalid(
             "Unknown web_host capability",
             "Set web_host to patterns or exact-path",
-        )
-        .into()),
+        )),
     }
 }
 
@@ -201,12 +199,10 @@ pub(crate) fn push_static_documents(
         documents.iter().map(|(_, f)| f.clone()).collect();
     for (concrete_url, file) in expand_route_documents(plan, route)? {
         if !seen.insert(file.clone()) {
-            return Err(refusal(
-                INPUT,
+            return Err(invalid(
                 format!("Route {concrete_url} repeats an output"),
                 "Give each route a unique path",
-            )
-            .into());
+            ));
         }
         if let Some(rows) = rows.as_deref_mut() {
             rows.push(serde_json::json!({"url": concrete_url, "document": file}));
@@ -323,5 +319,5 @@ fn matches_declared_redirect(plan: &Plan, canonical_url: &str) -> bool {
 
 /// Refuse any unresolved external `pages=source(...)` route on `--static-web`.
 pub(crate) fn refuse_external_pages(pattern: &str, message: &str, fix: &str) -> Box<Diagnostic> {
-    refusal(STATIC, format!("Route {pattern} {message}"), fix).into()
+    unsupported(format!("Route {pattern} {message}"), fix)
 }

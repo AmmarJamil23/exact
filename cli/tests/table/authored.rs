@@ -1,30 +1,28 @@
 use super::{finding, finding_sites, run, Files};
 
 #[test]
-fn android_refuses_element_reveals_and_file_inputs_but_keeps_list_seeks() {
-    let source = br#"component App
-  action next
-    scrollIntoView("end")
-    scrollIntoView("feed", 19)
-  view
-    column
-      button "Next" press=next
-      input type="file" aria-label="Attach"
-      text "End" id="end"
-      list id="feed" virtualized=true estimated-item-height=36 height=180
-        for i in range(20) key=i
-          text `Item ${i}`
-"#;
+fn android_accepts_both_reveals_and_still_locates_an_unsupported_file_input() {
+    let plain = include_str!("../../../engine/core-engine/tests/fixtures/nested-reveal.contract");
+    let mixed = include_str!("../../../semantics/corpus/actions/scroll-into-view.contract");
+    let file = format!("{plain}      input type=\"file\" aria-label=\"Attach\"\n");
+    let grants = br#"{"app":{"id":"example.scroll","name":"Scroll"},"grants":["clipboard.write"]}"#;
     for command in [
         "exact check android",
         "exact build android --profile app-drop --plan",
     ] {
-        let (out, _) = run(command, &[("app.contract", source)]);
+        for app in [plain, mixed] {
+            let (out, _) = run(
+                command,
+                &[("app.contract", app.as_bytes()), ("app.json", grants)],
+            );
+            assert_eq!(out.exit_code, 0, "{:?}", out.findings);
+        }
+        let (out, _) = run(command, &[("app.contract", file.as_bytes())]);
+        assert!(finding(&out, "command.scrollIntoView").is_none());
         assert_eq!(
-            finding_sites(&out, "command.scrollIntoView"),
-            [("app.contract", 3)]
+            finding_sites(&out, "input.file"),
+            [("app.contract", plain.lines().count() + 1)]
         );
-        assert_eq!(finding_sites(&out, "input.file"), [("app.contract", 8)]);
     }
 }
 
@@ -237,71 +235,71 @@ test "copy the card":
 
 #[test]
 fn check_pairs_unsupported_bindings_with_their_own_repairs() {
+    let button = br#"component App:
+  view:
+    button "Save" -exact-control-size="small"
+"#;
     let source = r#"component App:
+  state size = "small"
+  action edit(value: string):
+    size = value
   view:
     column wakelock="screen" orientationlock="current":
       textarea aria-label="Message" field-sizing="content" resize="vertical"
-      button "Save" -exact-control-size="small"
+      input aria-label="Size" value=size input=edit
+      button "Save" -exact-control-size=size
       list virtualized=true height=100 scroll-start="end":
         for i in range(80) key=i:
           text i
 "#;
     for host in ["ios", "macos", "android"] {
-        let (report, _) = run(
-            &format!("exact check {host}"),
-            &[("app.contract", source.as_bytes())],
-        );
-        let field = (
-            "value.style.field_sizing",
-            "field-sizing",
-            "`input` handler",
-            true,
-        );
-        for (key, spelling, hint, refused) in [
-            (
-                "style.control_size",
-                "-exact-control-size",
-                "default size",
-                host != "ios",
-            ),
-            (
-                "list.window-policy",
-                "scroll-start",
-                "scroll-start=\"start\"",
-                false,
-            ),
-            ("prop.wakelock", "wakelock", "awake", false),
-            (
-                "prop.orientationlock",
-                "orientationlock",
-                "orientation",
-                host != "ios",
-            ),
-            field,
-        ]
-        .into_iter()
-        .chain((host == "macos").then_some((
-            "value.style.resize",
-            "resize",
-            "textarea",
-            true,
-        ))) {
-            let finding = report.findings.iter().find(|d| {
-                d.actual.as_deref().is_some_and(|actual| {
-                    actual == key || actual.strip_prefix("value.") == Some(key)
-                })
-            });
-            assert_eq!(finding.is_some(), refused, "{host} {key} {report:?}");
-            let Some(diagnostic) = finding else { continue };
-            assert_eq!(diagnostic.actual.as_deref(), Some(key));
+        let command = format!("exact check {host}");
+        let (ok, _) = run(&command, &[("app.contract", button)]);
+        assert_eq!(ok.exit_code, 0, "{host}: {:?}", ok.findings);
+        assert!(ok.findings.is_empty(), "{host}: {:?}", ok.findings);
+        let (report, _) = run(&command, &[("app.contract", source.as_bytes())]);
+        assert_eq!(report.exit_code, 1, "{host}: {:?}", report.findings);
+        let admitted = |key: &str| {
+            for name in [key, &format!("value.{key}")] {
+                assert!(finding(&report, name).is_none(), "{host} {name} {report:?}");
+            }
+        };
+        let refused = |key: &str, spelling: &str, hint: &str| {
+            let diagnostic =
+                finding(&report, key).unwrap_or_else(|| panic!("{host} {key} {report:?}"));
             let range = diagnostic.range.as_ref().unwrap();
+            assert_eq!(range.file, "app.contract");
             assert_eq!(&source[range.start..range.end], spelling, "{host} {key}");
-            let repair = diagnostic.expected.as_deref().unwrap_or_default();
+            let repair = diagnostic.expected.as_deref().unwrap();
             assert!(
                 repair.contains(hint) && diagnostic.message.contains(repair),
                 "{host} {key} {diagnostic:?}"
             );
+        };
+        admitted("list.window-policy");
+        admitted("prop.wakelock");
+        if host == "ios" {
+            admitted("prop.orientationlock");
+        } else {
+            refused("prop.orientationlock", "orientationlock", "orientation");
         }
+        if host == "macos" {
+            refused("value.style.resize", "resize", "textarea");
+        }
+        refused(
+            "value.style.field_sizing",
+            "field-sizing",
+            "`input` handler",
+        );
+        assert!(
+            finding(&report, "style.control_size").is_none(),
+            "{host} {report:?}"
+        );
+        refused(
+            "value.style.control_size",
+            "-exact-control-size",
+            "mini, small, regular or large",
+        );
     }
 }
 
@@ -391,7 +389,10 @@ fn ios_vector_refusals_locate_each_dynamic_operand() {
         operands.push(attr);
     }
     operands.sort_unstable();
-    assert_eq!(operands, ["cx", "stroke-miterlimit"], "{report:?}");
+    assert_eq!(operands, ["stroke-miterlimit"], "{report:?}");
+    let fixed = source.replace("stroke-miterlimit=w", "stroke-miterlimit=4");
+    let (accepted, _) = run("exact check ios", &[("app.contract", fixed.as_bytes())]);
+    assert_eq!(accepted.exit_code, 0, "{accepted:?}");
 }
 
 #[test]

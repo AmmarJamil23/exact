@@ -10,42 +10,48 @@ internal open class FieldCommandHost {
     var focusCommand = 0L
 }
 
-internal fun ExactFieldHost.applyFieldCommand(id: Int) {
+internal fun ExactFieldHost.applyFieldCommand(id: Int, blur: Boolean) {
     if (!isSurfaceActive()) return
-    if (id == 0) {
+    val node = scene.nodes[id]
+    val binding = if (id == 0) {
         focusCommand++
-        val edit = bindings.values.firstOrNull { it.view.isFocused }?.view ?: return
-        edit.clearFocus()
-        edit.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(edit.windowToken, 0)
+        bindings.values.firstOrNull { it.view.isFocused }
+    } else {
+        bindings[id]?.takeIf { it.generation == node?.generation }
+    } ?: return
+    val edit = binding.view
+    if (blur) {
+        edit.pendingWindowFocus = null
+        if (edit.isFocused) {
+            edit.clearFocus()
+            edit.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(edit.windowToken, 0)
+        }
         return
     }
-    val binding = bindings[id] ?: return
-    val node = scene.nodes[id] ?: return
-    val generation = node.generation
-    val edit = binding.view
+    val generation = binding.generation
     // A shown dialog has a view root before its first traversal attaches the editor.
-    if (binding.generation != generation || node.inert || node.isCovered || node.isDisabled ||
+    if (node == null || node.inert || node.isCovered || node.isDisabled ||
         node.isReadonlyField || !edit.isShown || !edit.requestFocus()
     ) return
     val command = ++focusCommand
     savedFocusByScope.remove(scene.enclosingEntryVisit(id))
-    // Let Android attach the input connection first. A later command in the
-    // same action may already have moved focus or closed this editor.
     if (edit.showSoftInputOnFocus) edit.postWithWindowFocus {
         if (command == focusCommand && isSurfaceActive() && bindings[id] === binding &&
             binding.generation == generation && scene.nodes[id]?.generation == generation &&
-            edit.hasWindowFocus() && edit.isFocused && edit.showSoftInputOnFocus
+            edit.isFocused && edit.showSoftInputOnFocus
         ) {
             edit.context.getSystemService(InputMethodManager::class.java)?.showSoftInput(edit, 0)
         }
     }
 }
 
-internal fun ByteBuffer.blursSurface(surface: Int, top: Int): Boolean =
-    surface == top && (position() + 4 until limit() step 24).any { getInt(it) == 4 }
+internal fun ByteBuffer.blursField(surface: Int, top: Int, field: Int): Boolean =
+    surface == top && (position() until limit() step 24).any {
+        getInt(it + 4) == 4 && (getInt(it) == 0 || getInt(it) == field)
+    }
 
 // Pass each run of reveals, including its insets, to the canvas in authored order.
-internal inline fun ByteBuffer.applyFieldCommands(reveal: (ByteBuffer, Boolean) -> Unit, focus: (Int) -> Unit) {
+internal inline fun ByteBuffer.applyFieldCommands(reveal: (ByteBuffer, Boolean) -> Unit, field: (id: Int, blur: Boolean) -> Unit) {
     val end = limit()
     var start = position()
     // Only the last reveal may start a glide, even with field commands in between.
@@ -53,7 +59,7 @@ internal inline fun ByteBuffer.applyFieldCommands(reveal: (ByteBuffer, Boolean) 
     while (last >= start && getInt(last + 4) >= 3) last -= 24
     while (start < end) {
         if (getInt(start + 4) >= 3) {
-            focus(getInt(start))
+            field(getInt(start), getInt(start + 4) == 4)
             start += 24
         } else {
             position(start)

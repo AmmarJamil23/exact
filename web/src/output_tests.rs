@@ -1,4 +1,15 @@
 #[test]
+fn cold_viewport_answers_only_open_gates() {
+    let source = include_str!("../tests/fixtures/viewport/gated.contract");
+    for (threshold, expected) in [("640", "0"), ("390", "390")] {
+        let html = crate::expr_tests::build(&source.replace("640", threshold)).unwrap();
+        let markup = html.rsplit_once("<script>").unwrap().0;
+        assert!(markup.contains(r#"data-testid="window">390<"#));
+        assert!(markup.contains(&format!(r#"data-testid="measured">{expected}<"#)));
+    }
+}
+
+#[test]
 fn native_shell_props_publish_the_authored_tree() {
     use crate::expr_tests::build;
 
@@ -134,9 +145,9 @@ fn a_route_directory_cannot_overlap_a_referenced_file() {
     ] {
         refuse_asset_overlap(
             asset,
-            &format!("  item \"/assets/{route}\" render=build\n"),
+            &format!("  item \"/Assets/{route}\" render=build\n"),
             None,
-            &format!("Publication paths overlap: assets/{asset} and assets/{route}/index.html"),
+            &format!("Publication paths overlap: assets/{asset} and Assets/{route}/index.html"),
         );
     }
 }
@@ -252,7 +263,7 @@ fn refuse_asset_overlapping_a_route(path: &str) {
         format!(
             r#"routes nav
   home "/" render=build
-  item "/assets/item" render=build
+  item "/Assets/item" render=build
 component App
   view
     image "{path}" alt="Item"
@@ -280,6 +291,90 @@ component App
     );
     assert!(!out.parent().unwrap().exists());
     assert_eq!(std::fs::read_to_string(asset).unwrap(), "referenced bytes");
+}
+
+fn assert_reserved(request: &crate::Build, url: &str, prefix: &str) {
+    let built = crate::build_unmeasured(request);
+    assert_eq!(built.exit_code, 1, "{url} {:?}", built.findings);
+    assert_eq!(built.findings[0].id, "web.input-invalid");
+    let message = &built.findings[0].message;
+    assert!(
+        message.contains(url) && message.contains(&format!("reserved prefix {prefix}")),
+        "{message}"
+    );
+    assert!(!request.out.exists());
+}
+
+#[test]
+fn seeded_web_entries_cannot_shadow_fixture_scripts() {
+    use std::fs;
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../apps/web-fixture");
+    let (_tmp, mut request) =
+        crate::regressions_tests::fixture(include_str!("../../apps/web-fixture/app.contract"));
+    fs::create_dir(request.app.join("assets")).unwrap();
+    for file in ["article.contract", "assets/hero.svg", "assets/object.svg"] {
+        fs::copy(fixture.join(file), request.app.join(file)).unwrap();
+    }
+    let manifest = request.app.join("app.json");
+    let original = include_str!("../../apps/web-fixture/app.json");
+    let mut app: serde_json::Value = serde_json::from_str(original).unwrap();
+    for development in [false, true] {
+        request.development = development;
+        fs::write(&manifest, original).unwrap();
+        let site = crate::prepare(&request).unwrap();
+        let script = site
+            .files
+            .keys()
+            .find(|name| name.starts_with("regions/") && name.ends_with(".js"))
+            .unwrap();
+        let url = format!("/{script}");
+        app["web_entries"] = serde_json::json!([url]);
+        fs::write(&manifest, app.to_string()).unwrap();
+        assert_reserved(&request, &url, "/regions/");
+    }
+}
+
+#[test]
+fn seeded_routes_and_redirects_cannot_claim_publication_paths() {
+    let source = r#"routes nav:
+  home "/" render=build
+  map "/regions-map" render=build
+component App:
+  view:
+    text top(nav).url
+"#;
+    let (_tmp, request) = crate::regressions_tests::fixture(source);
+    let site = crate::prepare(&request).unwrap();
+    assert!(site.files.contains_key("regions-map/index.html"));
+    let check = |row: &str, url: &str, prefix: &str| {
+        let app = source.replace("component App", &format!("  {row}\ncomponent App"));
+        std::fs::write(request.app.join("app.contract"), app).unwrap();
+        assert_reserved(&request, url, prefix);
+    };
+    for (url, prefix) in [
+        ("/regions/app.js", "/regions/"),
+        ("/assets/:id", "/assets/"),
+    ] {
+        check(&format!(r#"item "{url}""#), url, prefix);
+    }
+    for (url, prefix) in [
+        ("/exact-pkg/old", "/exact-pkg/"),
+        ("/routes.json", "/routes.json"),
+    ] {
+        check(&format!(r#"redirect "{url}" -> home"#), url, prefix);
+    }
+    check(
+        r#"item "/:section/intro" render=build pages=["regions"]"#,
+        "/regions/intro",
+        "/regions/",
+    );
+    std::fs::write(request.app.join("app.contract"), source).unwrap();
+    std::fs::write(
+        request.app.join("app.json"),
+        r#"{"app":{"id":"dev.exact.test","name":"Test"},"web_entries":["/%72egions/a?x=1"]}"#,
+    )
+    .unwrap();
+    assert_reserved(&request, "/%72egions/a?x=1", "/regions/");
 }
 
 #[test]
@@ -981,4 +1076,96 @@ component App:
             );
         }
     }
+}
+
+#[test]
+fn development_documents_share_the_inspector_and_activation() {
+    let mut source = String::from(
+        "routes nav:\n  home \"/\" render=build\n  about \"/about\" render=build\n  notfound render=build\n\
+         component App:\n  view:\n    column:\n      text top(nav).url\n",
+    );
+    let (_temp, small) = crate::regressions_tests::fixture(&source);
+    let inline = crate::prepare(&small).unwrap();
+    for file in ["index.html", "about/index.html", "404.html"] {
+        let html = std::str::from_utf8(&inline.files[file]).unwrap();
+        assert!(html.contains("r.sessionHost="));
+        assert!(!html.contains(r#"src="/regions/"#));
+    }
+
+    source.push_str(&"      text \"Row\"\n".repeat(1024));
+    let (_temp, request) = crate::regressions_tests::fixture(&source);
+    let mut census = crate::census::Census::default();
+    let site = crate::prepare_recorded(&request, &mut census).unwrap();
+    let copies = |bytes: &[u8]| {
+        std::str::from_utf8(bytes)
+            .unwrap()
+            .matches(r#""origins":"#)
+            .count()
+    };
+    let rows = census.sites.len();
+    assert_eq!(rows, 1026);
+    assert_eq!(site.files.values().map(|b| copies(b)).sum::<usize>(), rows);
+    let (path, script) = site.files.iter().find(|(_, b)| copies(b) == rows).unwrap();
+    assert_eq!(
+        path,
+        &format!("regions/{}.js", crate::chunk_api::digest(script))
+    );
+    let documents = ["index.html", "about/index.html", "404.html"];
+    let retained: usize = documents.iter().map(|file| site.files[*file].len()).sum();
+    assert!(retained < 256 * 1024, "{retained} bytes of HTML");
+    let mut scripts = site.files.iter().filter(|(_, bytes)| {
+        std::str::from_utf8(bytes)
+            .unwrap()
+            .contains("let hostSites=")
+    });
+    let (activation, body) = scripts.next().unwrap();
+    assert!(scripts.next().is_none());
+    assert_eq!(
+        activation,
+        &format!("regions/{}.js", crate::chunk_api::digest(body))
+    );
+    for file in documents {
+        let html = std::str::from_utf8(&site.files[file]).unwrap();
+        let (_, after) = html.split_once(&format!(r#"src="/{path}""#)).unwrap();
+        let sri = crate::regions::sri_of(activation);
+        let (_, recovery) = after
+            .split_once(&format!(r#"src="/{activation}" integrity="{sri}""#))
+            .unwrap();
+        assert!(recovery.contains("<script data-exact-retry src="));
+    }
+}
+
+#[test]
+fn constant_launch_shares_its_activation_and_keeps_the_request_marker() {
+    let (_temp, request) = crate::regressions_tests::fixture(include_str!(
+        "../../apps/web-fixture/turn-shop/app.contract"
+    ));
+    let entries: Vec<_> = (1..=8).map(|id| format!("/products/{id}")).collect();
+    let manifest = serde_json::json!({
+        "app": {"id": "dev.exact.shop", "name": "Shop"},
+        "web_entries": entries,
+    });
+    std::fs::write(request.app.join("app.json"), manifest.to_string()).unwrap();
+    let site = crate::prepare(&request).unwrap();
+    let routes: Vec<serde_json::Value> =
+        serde_json::from_slice(&site.files["routes.json"]).unwrap();
+    let mut scripts = std::collections::BTreeSet::new();
+    for entry in entries {
+        let row = routes.iter().find(|row| row["url"] == entry).unwrap();
+        let html = std::str::from_utf8(&site.files[row["document"].as_str().unwrap()]).unwrap();
+        let (_, tag) = html
+            .split_once("<script data-exact-route-requests")
+            .unwrap();
+        let path = tag
+            .strip_prefix(" src=\"/")
+            .expect("shared launch")
+            .split_once('"')
+            .unwrap()
+            .0;
+        scripts.insert(path);
+    }
+    assert_eq!(scripts.len(), 1);
+    let body = std::str::from_utf8(&site.files[*scripts.first().unwrap()]).unwrap();
+    assert!(body.contains("r.sessionHost="));
+    assert!(body.contains("exactLaunchScript=document.currentScript"));
 }

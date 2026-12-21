@@ -126,41 +126,30 @@ fn is_marked(key: &str) -> bool {
     })
 }
 
-fn git_rev_parse(project_dir: &Path, flag: &str) -> Option<PathBuf> {
+pub(super) fn git_output<'a>(
+    project_dir: &Path,
+    args: impl IntoIterator<Item = &'a str>,
+) -> Option<Vec<u8>> {
     let out = Command::new("git")
-        .args(["rev-parse", flag])
+        .args(args)
         .current_dir(project_dir)
         .output()
         .ok()?;
-    let raw = out
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())?;
-    (!raw.is_empty()).then(|| PathBuf::from(raw))
+    out.status.success().then_some(out.stdout)
 }
 
-pub fn git_common_dir(project_dir: &Path) -> Option<PathBuf> {
-    git_rev_parse(project_dir, "--git-common-dir")
-}
-
-pub fn git_toplevel(project_dir: &Path) -> Option<PathBuf> {
-    git_rev_parse(project_dir, "--show-toplevel")
+pub(super) fn git_rev_parse(project_dir: &Path, flag: &str) -> Option<String> {
+    let bytes = git_output(project_dir, ["rev-parse", flag])?;
+    let raw = String::from_utf8_lossy(&bytes).trim().to_owned();
+    (!raw.is_empty()).then_some(raw)
 }
 
 pub fn canonical_project_key(project_dir: &Path) -> String {
-    if let Some(common) = git_common_dir(project_dir) {
-        let abs = if common.is_absolute() {
-            common
-        } else {
-            project_dir.join(common)
-        };
-        if let Ok(canon) = fs::canonicalize(&abs) {
-            return canon.to_string_lossy().into_owned();
-        }
-        return abs.to_string_lossy().into_owned();
-    }
-    fs::canonicalize(project_dir)
-        .unwrap_or_else(|_| project_dir.to_path_buf())
+    let path = git_rev_parse(project_dir, "--git-common-dir")
+        .map(|common| project_dir.join(common))
+        .unwrap_or_else(|| project_dir.to_path_buf());
+    fs::canonicalize(&path)
+        .unwrap_or(path)
         .to_string_lossy()
         .into_owned()
 }

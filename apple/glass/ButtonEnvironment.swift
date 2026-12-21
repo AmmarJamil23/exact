@@ -85,7 +85,7 @@ final class ButtonEnvironment {
       let session = view.session, let changed = environment.update(view, session)
     else { return }
     if changed {
-      view.refreshMaterialAppearance()
+      view.refreshButtonAppearance()
       view.take()
     } else {
       view.refuse("Could not update native button measurements")
@@ -104,11 +104,9 @@ final class ButtonEnvironment {
       locale: Locale.current.identifier, weight: traits.legibilityWeight)
     guard key != previous else { return nil }
     var symbols: [String: UIImage] = [:]
-    let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits)
-    let configuration = UIImage.SymbolConfiguration(font: font)
     for (role, key) in admittedButtonSymbols {
       guard let image = view.symbolImage(key) else { return false }
-      symbols[role] = image.applyingSymbolConfiguration(configuration) ?? image
+      symbols[role] = image
     }
     guard let snapshot = ButtonSnapshot(faces: admittedButtons, traits: traits, symbols: symbols),
       publishButtonMetrics(

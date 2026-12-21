@@ -106,6 +106,18 @@ pub fn receipt(made: Result<crate::api::Receipt, Refusal>) -> OpenVerdict {
     let receipt = match made {
         Ok(receipt) => receipt,
         Err(Refusal::NoApp(why)) => return refused(explained(ids::SESSION_NO_APP, why)),
+        Err(Refusal::Unsupported(why)) => {
+            let fix = Fix::command(
+                "Locate unsupported preview features",
+                Applicability::None,
+                ["exact", "check", "--strict"],
+            );
+            let finding = Diagnostic::new(
+                ids::VERIFY_INCOMPLETE,
+                "Neither the portable preview nor the hostless UIKit model can run this app.",
+            );
+            return refused(finding.actual(why).fix(fix));
+        }
         Err(Refusal::Unanswered(source)) => {
             let finding = explained(ids::VERIFY_INCOMPLETE, format!(
                 "The hostless walk has no provider for `{source}`. Exercise this call in a build for its target platform."

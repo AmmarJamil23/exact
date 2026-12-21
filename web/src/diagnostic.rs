@@ -73,6 +73,18 @@ pub(crate) fn refusal(id: Id, message: impl Into<String>, fix: impl Into<String>
     d
 }
 
+pub(crate) fn invalid(message: impl Into<String>, fix: &str) -> Box<Diagnostic> {
+    refusal(INPUT, message, fix).into()
+}
+
+pub(crate) fn unsupported(message: impl Into<String>, fix: &str) -> Box<Diagnostic> {
+    refusal(STATIC, message, fix).into()
+}
+
+pub(crate) fn input_error(fix: &str) -> impl FnOnce(String) -> Box<Diagnostic> + '_ {
+    move |why| invalid(why, fix)
+}
+
 pub(crate) fn compiler_refusal(
     error: contract::CompileError,
     entry: &std::path::Path,

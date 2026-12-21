@@ -32,6 +32,11 @@ final class UIScrollView: UIView {
   }
   let bounds = CGRect(x: 0, y: 0, width: 200, height: 100)
   var adjustedContentInset = (top: CGFloat(0), bottom: CGFloat(0))
+  var didScroll: (() -> Void)?
+  func setContentOffset(_ point: CGPoint, animated: Bool) {
+    contentOffset = point
+    didScroll?()
+  }
 }
 func mainAxis(_ scroll: UIScrollView) -> (offset: Double, maximum: Double) {
   let inset = scroll.adjustedContentInset
@@ -70,15 +75,44 @@ final class Snapshot {
   var views: [UInt32: UIView] = [7: UIScrollView(7)]
   func sessionError() -> String { "unexpected refusal" }
   func refuse(_ message: String) { fatalError(message) }
-  func take() {}
+  struct Report { var interactive = false }
+  struct Reports {
+    var pending = [UInt32: Report]()
+    var applying = false
+  }
+  var reports = Reports()
+  var holding = false
+  var removeAtTake = false
+  var recycleOnFlush = false
+  func flushReports(finishedOnly: Bool) {
+    if finishedOnly && reports.pending[7]?.interactive == true { return }
+    guard reports.pending.removeValue(forKey: 7) != nil else { return }
+    if recycleOnFlush {
+      snapshot?.mounted = Snapshot.Node(generation: 2)
+      return
+    }
+    removeAtTake = true
+    take()
+  }
+  func take() {
+    guard !holding else { return }
+    if removeAtTake {
+      removeAtTake = false
+      snapshot?.row = nil
+      noteListPlacementsHook(self, Revision())
+      applyListPlacementsHook(self)
+      return
+    }
+    finishListRestHook(self)
+  }
 }
-var answers = [(sequence: UInt32, offset: Double, cancelled: Bool)]()
+var answers = [(sequence: UInt32, run: UInt32, offset: Double, cancelled: Bool)]()
 @MainActor func exact_session_placed(
   _ session: UnsafeMutableRawPointer, _ identity: UInt64, _ generation: UInt32,
   _ target: UnsafePointer<ExactSceneTarget>, _ sequence: UInt32, _ epoch: UInt32, _ run: UInt32,
   _ applied: Double, _ offset: Double, _ cancelled: Bool
 ) -> Bool {
-  answers.append((sequence, offset, cancelled))
+  answers.append((sequence, run, offset, cancelled))
   return true
 }
 
@@ -93,6 +127,7 @@ var answers = [(sequence: UInt32, offset: Double, cancelled: Bool)]()
   let view = SessionView()
   let scroll = view.views[7] as! UIScrollView
   let snapshot = view.snapshot!
+  func hasGesture() -> Bool { listGestureHook(view, 7, snapshot.mounted!.generation) }
   func place(_ sequence: UInt32, kind: UInt32 = 0, run: UInt32 = 1) {
     view.snapshot!.row = ExactSceneScrollPlacement(
       sequence: sequence, kind: kind, input_epoch: 0, run: run)
@@ -100,13 +135,17 @@ var answers = [(sequence: UInt32, offset: Double, cancelled: Bool)]()
     applyListPlacementsHook(view)
   }
 
+  check(!hasGesture(), "idle prefetch lost its lead")
   scroll.isDragging = true
   beginListGestureHook(view, scroll)
+  check(hasGesture(), "travel before the first request included prefetch lead")
   place(1, kind: 1)
   check(scroll.contentOffset.y == 0, "a drag must defer the correction")
   scroll.isDragging = false
   resumeListPlacementsHook(view, scroll)
+  check(hasGesture(), "the final drag sample included prefetch lead")
   snapshot.mounted = Snapshot.Node(generation: 2)
+  check(!hasGesture(), "a replacement inherited the previous drag")
   place(1)
   check(scroll.contentOffset.y == 500, "a reused node inherited a stale gesture epoch")
 
@@ -121,6 +160,7 @@ var answers = [(sequence: UInt32, offset: Double, cancelled: Bool)]()
   check(answers.count == started, "a previous gesture ended the active one")
   resumeListPlacementsHook(view, scroll)
   DispatchQueue.main.drain()
+  check(!hasGesture(), "a completed drag still held back prefetch")
   check(answers.count == started + 1, "the active gesture never ended")
 
   view.snapshot = Snapshot()
@@ -130,8 +170,15 @@ var answers = [(sequence: UInt32, offset: Double, cancelled: Bool)]()
   check(scroll.contentOffset.y == 500, "a resting touch has no drag-end callback")
   scroll.isTracking = false
   scroll.contentOffset.y = 200
+  var synchronous = 0
+  scroll.didScroll = {
+    synchronous += 1
+    check(view.reports.applying, "the delegate could report an offset before its answer")
+  }
   place(2, kind: 1)
   place(2, kind: 1)
+  scroll.didScroll = nil
+  check(synchronous == 1 && !view.reports.applying, "the write did not restore scroll reporting")
   check(scroll.contentOffset.y == 225, "a deferred offset crossed mounts or a sequence ran twice")
 
   beginListGestureHook(view, scroll)
@@ -145,6 +192,65 @@ var answers = [(sequence: UInt32, offset: Double, cancelled: Bool)]()
   DispatchQueue.main.drain()
   check(scroll.contentOffset.y == 75, "a fresh run inherited the previous anchor")
 
+  // A revision awaiting acknowledgement can hide a cancellation in core.
+  // The old acknowledgement can also schedule its take behind the rest callback.
+  for held in [false, true] {
+    view.snapshot = Snapshot()
+    scroll.contentOffset.y = 40
+    beginListGestureHook(view, scroll)
+    place(1, kind: 1)
+    view.holding = held
+    if held { view.removeAtTake = true } else { view.reports.pending[7] = .init() }
+    resumeListPlacementsHook(view, scroll)
+    DispatchQueue.main.drain()
+    if held {
+      applyListPlacementsHook(view)
+      view.holding = false
+      view.take()
+    }
+    check(scroll.contentOffset.y == 40, "applied a correction retired while the finger was down")
+    check(!view.removeAtTake, "the outstanding revision was never taken")
+  }
+
+  view.snapshot = Snapshot()
+  beginListGestureHook(view, scroll)
+  place(1, kind: 1)
+  view.holding = true
+  resumeListPlacementsHook(view, scroll)
+  DispatchQueue.main.drain()
+  beginListGestureHook(view, scroll)
+  view.holding = false
+  view.take()
+  applyListPlacementsHook(view)
+  check(scroll.contentOffset.y == 40, "the prior rest interrupted a new gesture")
+  resumeListPlacementsHook(view, scroll)
+  DispatchQueue.main.drain()
+  check(scroll.contentOffset.y == 65, "a surviving correction never landed")
+
+  view.snapshot = Snapshot()
+  beginListGestureHook(view, scroll)
+  view.reports.pending[7] = .init(interactive: true)
+  view.recycleOnFlush = true
+  let count = answers.count
+  resumeListPlacementsHook(view, scroll)
+  DispatchQueue.main.drain()
+  check(view.reports.pending[7] == nil, "the last scroll sample did not reach the list")
+  check(answers.count == count, "a recycled node answered for the previous mount")
+  view.recycleOnFlush = false
+
+  // The edit happened at 300. Delivery can lag by 75 points and a
+  // reversal can travel 125 points from there without leaving the anchor.
+  view.snapshot = Snapshot()
+  scroll.contentOffset.y = 300
+  beginListGestureHook(view, scroll)
+  scroll.contentOffset.y = 375
+  place(1, kind: 1)
+  scroll.contentOffset.y = 250
+  resumeListPlacementsHook(view, scroll)
+  DispatchQueue.main.drain()
+  check(scroll.contentOffset.y == 275, "a reversal inside the anchor window lost its correction")
+  check(answers.last?.cancelled == false, "delivery became a second travel origin")
+
   // The controller can change its top inset before a drag settles. The list
   // reports distance from its adjusted origin throughout the gesture.
   func move(_ from: CGFloat, _ to: CGFloat, by distance: CGFloat, expected: CGFloat) {
@@ -157,12 +263,18 @@ var answers = [(sequence: UInt32, offset: Double, cancelled: Bool)]()
     scroll.contentOffset.y = 300 + distance - to
     place(2, kind: 1)
     check(mainAxis(scroll).offset == 300 + distance, "placement interrupted the drag")
+    // Model the withdrawal exercised by the engine's adjusted-origin test.
+    let withdrew = abs(distance) > 100
+    view.removeAtTake = withdrew
+    let before = answers.count
     resumeListPlacementsHook(view, scroll)
     DispatchQueue.main.drain()
+    let rest = answers[before]
+    check(rest.sequence == 0 && rest.offset == Double(300 + distance), "rest used the raw origin")
     check(mainAxis(scroll).offset == expected, "the top inset changed the anchor decision")
-    check(answers.last?.sequence == 2, "the latest correction was not answered")
+    check(answers.last?.sequence == (withdrew ? 0 : 2), "answered a withdrawn correction")
     check(answers.last?.offset == Double(expected), "the answer used the raw origin")
-    check(answers.last?.cancelled == (abs(distance) > 100), "the wrong run was retired")
+    check(answers.last?.cancelled == false, "delivery overrode the placement decision")
   }
   move(40, 0, by: 90, expected: 415)
   move(0, 40, by: 110, expected: 410)
@@ -170,6 +282,20 @@ var answers = [(sequence: UInt32, offset: Double, cancelled: Bool)]()
   move(0, 40, by: -90, expected: 235)
   move(40, 0, by: -110, expected: 190)
   move(0, 40, by: -100, expected: 225)
+
+  // A synchronous delegate can present another edit before the first write returns.
+  view.snapshot = Snapshot()
+  scroll.contentOffset.y = 200
+  scroll.didScroll = {
+    scroll.didScroll = nil
+    place(2, kind: 1, run: 5)
+  }
+  let recorded = answers.count
+  place(1, kind: 1, run: 4)
+  let replies = answers.dropFirst(recorded).sorted { $0.sequence < $1.sequence }
+  check(replies.map(\.sequence) == [1, 2], "the newer edit replaced an outstanding answer")
+  check(replies.map(\.run) == [4, 5], "an answer named the wrong displacement run")
+  check(scroll.contentOffset.y == 250, "a nested placement lost a correction")
 }
 exercise()
 

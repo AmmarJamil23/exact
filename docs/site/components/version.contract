@@ -1,24 +1,5 @@
-use Nav, NavTab, NavGroup, VersionNav from "./shapes.contract"
-
-fn stripHash(url: string) -> string = match first(url.split("#")) { case some(p) => p, case none => url }
-
-fn cleanPath(url: string) -> string = match first(stripHash(url).split("?")) { case some(p) => p, case none => stripHash(url) }
-
-fn activeVersionOf(url: string, archived: VersionNav[]) -> string = match first(archived.filter(v => cleanPath(url) == v.prefix || cleanPath(url).startsWith(`${v.prefix}/`))) { case some(v) => v.id, case none => "latest" }
-
-fn versionTabs(nav: Nav, version: string) -> NavTab[] = match first(nav.archived.filter(v => v.id == version)) { case some(v) => v.tabs, case none => nav.tabs }
-
-fn versionGroups(nav: Nav, version: string) -> NavGroup[] = match first(nav.archived.filter(v => v.id == version)) { case some(v) => v.groups, case none => nav.groups }
-
-fn archivedLabelOf(nav: Nav, version: string) -> string = match first(nav.archived.filter(v => v.id == version)) { case some(v) => v.label, case none => "" }
-
-fn currentSlug(path: string, version: string) -> string = version == "latest" ? (cleanPath(path).startsWith("/docs/") ? cleanPath(path).slice(5) : "") : (cleanPath(path).startsWith(`/docs/${version}/`) ? cleanPath(path).slice(6 + version.length) : "")
-
-fn latestSwitchHref(nav: Nav, path: string, currentVersion: string) -> string = currentSlug(path, currentVersion) != "" && nav.latestSlugs.includes(currentSlug(path, currentVersion)) ? `/docs${currentSlug(path, currentVersion)}` : "/docs/start"
-
-fn archivedSwitchHref(target: VersionNav, path: string, currentVersion: string) -> string = currentSlug(path, currentVersion) != "" && target.slugs.includes(currentSlug(path, currentVersion)) ? `${target.prefix}${currentSlug(path, currentVersion)}` : target.fallback
-
-fn inGroups(groups: NavGroup[], route: string) -> bool = groups.filter(g => g.items.filter(i => i.route == route).length > 0).length > 0
+use Nav from "./shapes.contract"
+use archivedLabelOf, latestSwitchHref, archivedSwitchHref from "./navigation.contract"
 
 style VersionTrigger:
   flex=1 display="flex" align-items="center" justify-content="space-between" gap=8 height=36 box-sizing="border-box" padding="0 14px" cursor="pointer"

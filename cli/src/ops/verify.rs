@@ -1,10 +1,38 @@
-//! Hostless replay commands use the same positional host names as the CLI parser.
+//! Authored tests and hostless counterexample replays.
 use exact_diag::Applicability;
 use exact_op::{Outcome, Request};
 use serde_json::Value;
 
 pub fn test(request: &Request) -> Outcome {
-    exact_session::cli::test_with_builder(request, crate::APP_BUILDER)
+    if request.host != Some("web") {
+        return exact_session::cli::test_with_builder(request, crate::APP_BUILDER);
+    }
+    // A refused case must not need a browser or fetch its tools.
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hook = match signal_hook::flag::register(signal_hook::consts::SIGINT, cancelled.clone()) {
+        Ok(hook) => hook,
+        Err(e) => return Outcome::refused(vec![crate::internal(&e.to_string(), None)]),
+    };
+    let parts = std::sync::OnceLock::new();
+    let launch = std::sync::Arc::new(move |app: &std::path::Path, dir: &std::path::Path| {
+        if let Some(root) = std::env::var_os("EXACT_TOOLCHAIN_ROOT") {
+            let install =
+                || crate::install_parts(root.as_ref(), exact_toolchain::Use::Browser, app);
+            parts
+                .get_or_init(install)
+                .as_ref()
+                .map_err(ToString::to_string)?;
+        }
+        Ok(Box::new(exact_session_web::Web::launch_test(
+            app,
+            dir,
+            cancelled.clone(),
+        )?) as _)
+    });
+    let hosts = exact_session::Hosts::default().carrier("web", launch);
+    let result = exact_session::cli::web_test(request, hosts);
+    signal_hook::low_level::unregister(hook);
+    result
 }
 
 pub fn verify(request: &Request) -> Outcome {
@@ -58,6 +86,13 @@ fn replay_argv(input: &str) -> Option<Vec<String>> {
 
 /// A counterexample gets replay commands only when every input can be repeated by name.
 fn replays(result: &Value) -> Vec<exact_op::Next> {
+    let uikit = |model: &Value| model == exact_session_verify::UIKIT_MODEL;
+    if result["world"]
+        .as_array()
+        .is_some_and(|world| world.iter().any(uikit))
+    {
+        return vec![];
+    }
     let claims = ["claims", "properties"]
         .into_iter()
         .flat_map(|k| result[k].as_array().into_iter().flatten());

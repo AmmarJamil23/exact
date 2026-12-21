@@ -7,7 +7,7 @@ use common::gpu::{attach, draw, open};
 use common::*;
 use exact_game_2d::{
     glyph_bitmap, hud_list, Alignment, Atlas, HudAnchor, HudNumber, HudRect, HudSprite, HudText,
-    PixelArt, Sprite, Sprites,
+    Picture, PixelArt, Region, Sprite, Sprites,
 };
 use exact_game_3d::{Material, Shape as Shape3d, Solid, Solids, Sun};
 use exact_game_core::math::{Pose, Quat, Vec2, Vec3};
@@ -17,8 +17,8 @@ use exact_game_post::{
     ToneMap, ViewPost,
 };
 use exact_game_render_core::{
-    Changes, ClipId, Draw, Pass, Pipeline, Place, Producer, Records, Registrar, RenderFault,
-    Renderer, Reported, Role, ScheduledPass, ViewMath, MAX_CLIPS,
+    Changes, ClipId, Draw, Filter, Pass, Pipeline, Place, Producer, Records, Registrar,
+    RenderFault, Renderer, Reported, Role, ScheduledPass, ViewMath, MAX_CLIPS,
 };
 use exact_gpu_device::{Capabilities, Device, SampleCount};
 use exact_gpu_wgpu::WgpuDevice;
@@ -1029,6 +1029,27 @@ impl Game for BadHudGame {
                         10.0,
                     ]));
             }
+            5 => {
+                let mut icon = HudSprite::rect(0, 0, 8, 8, Vec2::ZERO, Vec2::splat(8.0));
+                icon.region = Region::Layer {
+                    filter: Filter::Nearest,
+                    layer: 0,
+                    rect: [0, 0, 8, 8],
+                };
+                v.instance("s").look(icon);
+            }
+            6 => {
+                let mut icon = HudSprite::cell(0, Vec2::ZERO, Vec2::splat(8.0));
+                icon.region = Region::Picture {
+                    picture: Picture(1),
+                    frame: 0,
+                };
+                v.instance("s").look(icon);
+            }
+            7 => {
+                v.instance("s")
+                    .look(HudSprite::rect(0, 0, 9, 8, Vec2::ZERO, Vec2::splat(8.0)));
+            }
             _ => {}
         }
     }
@@ -1123,13 +1144,17 @@ fn screen_hud_forget_view_handles_clipped_views_without_panic_and_reuses_payload
 }
 
 #[test]
-fn screen_hud_refuses_non_finite_or_non_positive_look_fields() {
+fn screen_hud_refuses_look_fields_it_cannot_draw() {
+    let hud_region = "`HudSprite` needs `Region::Cell` or `Region::Rect` from `ScreenHud::atlas`";
     for (case, needle) in [
         (0u8, "HudRect requires finite"),
         (1, "HudSprite requires finite"),
         (2, "must be positive and finite"),
         (3, "must be positive"),
         (4, "HUD clip rectangle requires finite"),
+        (5, hud_region),
+        (6, hud_region),
+        (7, "(0, 0, 9x8) is empty or outside the 8x8 atlas"),
     ] {
         expect_refusal(needle, || {
             let mut sim =

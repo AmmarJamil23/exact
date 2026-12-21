@@ -68,6 +68,8 @@ pub enum HostCommand<Id = u32, Target = u32> {
     TextRange(Id, Box<TextRange>),
     RemoveAllRanges,
     Blur,
+    #[cfg(exact_field_commands)]
+    BlurField(Id),
     FocusWindow,
     HideWindow,
     SetWindowOpacity(u32),

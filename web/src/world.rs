@@ -1,5 +1,8 @@
 //! Embedded game world surfaces (`"worlds"`, `exactSurface`, `postMessage`) on `web/` (LLP 1241 D2).
 //! Emits zero bytes on pages whose manifest declares no `"worlds"` surfaces.
+use crate::control_emission::pick;
+use crate::diagnostic::input_error;
+use crate::events::Template;
 use crate::{plan::Plan, resource::quote};
 use exact_kernel_style::NodeType;
 use exact_plan::{NodesRow, ResourcesRow, TypeKind, TypesId};
@@ -64,13 +67,9 @@ impl Worlds {
         assets: &mut BTreeMap<String, Vec<u8>>,
         static_only: bool,
     ) -> Result<(), Box<exact_diag::Diagnostic>> {
-        plan.facts.worlds = Self::read(manifest.get("worlds"), plan).map_err(|why| {
-            crate::diagnostic::refusal(
-                crate::diagnostic::INPUT,
-                why,
-                "Declare app.json \"worlds\" as an object mapping surface names to world crate names",
-            )
-        })?;
+        plan.facts.worlds = Self::read(manifest.get("worlds"), plan).map_err(input_error(
+            "Declare app.json \"worlds\" as an object mapping surface names to world crate names",
+        ))?;
         if let Some(rows) = manifest.get("web_worlds").and_then(Value::as_object) {
             for (name, row) in rows {
                 let selection = bundle::select(plan, name, row, app, inputs, assets, static_only)
@@ -205,11 +204,7 @@ pub(crate) fn cold_canvas_html(plan: &Plan, node: &NodesRow, site: usize, live: 
             format!(" tabindex=\"0\"{options}")
         })
         .unwrap_or_default();
-    let cursor = if press_cursor(plan, node) {
-        " data-world-cursor"
-    } else {
-        ""
-    };
+    let cursor = pick(press_cursor(plan, node), " data-world-cursor");
     format!(
         "<canvas{key}{attrs}{cursor} data-exact-world=\"{}\" style=\"{CANVAS_STYLE}\"></canvas>",
         crate::projection::escape(name)
@@ -240,11 +235,7 @@ pub(crate) fn children(
     } else {
         String::new()
     };
-    let cursor = if press_cursor(plan, node) {
-        ",'data-world-cursor':''"
-    } else {
-        ""
-    };
+    let cursor = pick(press_cursor(plan, node), ",'data-world-cursor':''");
     let scale = plan
         .facts
         .worlds
@@ -420,9 +411,7 @@ pub(crate) fn runtime(plan: &Plan, development: bool) -> String {
         let mount = crate::routes::select_template(&mount, "frames", development);
         let sending = crate::commands::selected(plan).game_message;
         js.push_str(&crate::routes::select_template(&mount, "send", sending));
-        if sending {
-            js.push_str(include_str!("world-send.js"));
-        }
+        js.push_if(sending, include_str!("world-send.js"));
     }
     let world =
         crate::routes::select_template(include_str!("world.js"), "bundle", !bundles.is_empty());

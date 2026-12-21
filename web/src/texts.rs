@@ -25,12 +25,7 @@ pub(crate) fn clock_slot(plan: &Plan) -> Option<usize> {
 
 /// The longest matching subtag prefix, as in Plan::resolve_locale.
 pub(crate) fn lookup(plan: &Plan) -> String {
-    let tags = plan
-        .locales
-        .iter()
-        .map(|row| quote(plan.str(row.name)))
-        .collect::<Vec<_>>()
-        .join(",");
+    let tags = crate::resource::comma(plan.locales.iter().map(|row| quote(plan.str(row.name))));
     format!("const tags=[{tags}];let requested=navigator.language.toLowerCase(),resolved;while(requested){{resolved=tags.find(tag=>tag.toLowerCase()===requested);if(resolved)break;const end=requested.lastIndexOf('-');if(end<0)break;requested=requested.slice(0,end);}}")
 }
 

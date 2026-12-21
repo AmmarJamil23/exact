@@ -64,6 +64,10 @@ Run these in the app's directory. The first build for a platform compiles its ho
 | [Windows](host/windows/README.md) | `contract build app.contract --target windows -o app.plan`, then `exact-windows app.plan` |
 | Terminal | `exact tui dev terminal.contract app.ts` runs with live reload. `exact tui build terminal.contract app.ts -o my-app` writes one executable. |
 
+Native development builds can reuse a checked TypeScript bundle and bytecode across app directories and target platforms when the staged inputs, declarations, compiler and checking mode match. Release builds bypass this cache. Run `exact cache stats` to see its size, `exact cache verify` to count damaged entries or `exact cache prune` to clear the products. These commands leave compiler workspaces and signed apps in place.
+
+Set `EXACT_CACHE_TRACE=1` for a build and run `exact cache why` to see the last traced lookup in the user cache. Set `EXACT_NATIVE_CACHE` to an absolute directory to isolate a trial. The default product budget is 512 MiB. Set `EXACT_NATIVE_CACHE_BYTES` to change it or use zero to bypass reuse.
+
 On macOS, run `exact dev macos --once` and then `exact why macos/publication` in the app directory. Add `--json` to the second command to compare required and available features. Exact stamps the current plan and assets into a copy of a compatible host and signs it. The JSON field `why.build.validation` shows whether Exact checked the last validated inputs (`snapshot`) or ran Cargo and the native tool checks (`full`). Changed or missing inputs trigger full validation and a rebuild when needed. App-specific bindings such as a native store get a dedicated build.
 
 A dedicated build can still reuse compiled parts. On macOS, worktrees using one source CLI can share Core and Swift compiler work for local Swift providers or for apps with a native store or launch files and no providers. The app’s Rust workspace builds in its own directory. Check `why.build.native_cache.scope` for `shared` or `local`. Matching `core_slot` values mean the builds use the same Cargo directory. Cargo and Swift still check their inputs. Each app links and signs its own bundle.

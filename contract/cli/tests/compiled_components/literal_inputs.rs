@@ -1,4 +1,6 @@
-use crate::{boot, compare, compile_both_source, find_by_test_id, Outcome, PropId};
+use crate::compiled_components::{
+    boot, compare, compile_both_source, find_by_test_id, Outcome, PropId,
+};
 
 #[test]
 fn prop_fed_literal_attributes_match_inline() {

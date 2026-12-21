@@ -876,6 +876,7 @@ export function createWebBuildLoop({
   let currentRun = null;
   let pending = false;
   let published = null;
+  let starting = !singleBuild;
 
   async function runOnce() {
     let stage = 'snapshot';
@@ -896,9 +897,10 @@ export function createWebBuildLoop({
       }
     }
     try {
-      const { digest, snapshotMs, page, pageDigest } = captureSnapshot(game, snapshotDir, {
-        engineCommit, env, pageFiles: webServer.pageFiles,
+      const { digest, snapshotMs, page, pageDigest, sourceChanged } = captureSnapshot(game, snapshotDir, {
+        engineCommit, env, pageFiles: webServer.pageFiles, verifySource: starting,
       });
+      starting = false;
       if (page && !published) webServer.setPage(page);
       if (digest === published?.digest) {
         webServer.broadcast('retry');
@@ -923,7 +925,12 @@ export function createWebBuildLoop({
         }
         built = wasm.value;
       } else {
-        built = await timed(compileWasm, 'compileMs');
+        try {
+          built = await timed(compileWasm, 'compileMs');
+        } finally {
+          // An edit can precede the first watch notification, even on a failed compile.
+          if (sourceChanged && !pending && !signal?.aborted) pending = sourceChanged();
+        }
       }
       if (pending || signal?.aborted) return;
       // The schema runs game code. Only run it for a current, successful build.

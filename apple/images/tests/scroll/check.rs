@@ -105,7 +105,6 @@ unsafe fn scroll_checked<const SEED: u8>(
 ) -> bool {
     scroll_input::<SEED>(
         &mut *raw.cast::<ImageSession>(),
-        Some(dispatch_shown),
         session,
         t,
         offset,
@@ -116,8 +115,12 @@ unsafe fn scroll_checked<const SEED: u8>(
 
 impl Host {
     fn new() -> Self {
+        Self::open(&fixture(true))
+    }
+
+    fn open(plan: &[u8]) -> Self {
         let mut host = Self(
-            ImageSession::build::<true>(SESSION, engine)
+            ImageSession::build::<true>(SESSION, || engine_for(plan))
                 .unwrap()
                 .into_raw(),
         );
@@ -200,6 +203,30 @@ impl Host {
             panic!("missing edges: {result:?}")
         };
         text
+    }
+}
+
+#[test]
+fn a_tint_edit_alone_publishes_one_acknowledged_image_frame() {
+    let src = r#"component App:
+  state red = false
+  action toggle:
+    red = !red
+  view:
+    column:
+      button "Swap" press=toggle testId="swap"
+      image "assets/photo.png" testId="photo" -exact-tint-color=(red ? "red" : "blue")
+"#;
+    let mut host = Host::open(&contract::compile(src).unwrap().encode());
+    let photo = host.target("photo").node;
+    for expected in [0xff0000ff, 0x0000ffff] {
+        let swap = host.target("swap");
+        assert!(host.press(swap) && unsafe { exact_images_run(host.0) });
+        host.publish();
+        let shown = host.session().images.producer.snapshot();
+        let (style, _) = shown.row::<scene::ImageStyle>(photo).unwrap();
+        assert_eq!((style.light, style.dark), (expected, expected));
+        assert!(unsafe { exact_images_take(host.0) }.is_null());
     }
 }
 
@@ -563,12 +590,7 @@ fn stale_press_with_a_full_queue<const SEED: bool>(
     ))
     .unwrap()
     .encode();
-    let mut host = Host(
-        ImageSession::build::<true>(SESSION, || engine_for(&plan))
-            .unwrap()
-            .into_raw(),
-    );
-    host.publish();
+    let mut host = Host::open(&plan);
     let stale = host.target("removed-action");
     let remove = host.target("remove");
     assert!(host.press(remove) && unsafe { exact_images_run(host.0) });

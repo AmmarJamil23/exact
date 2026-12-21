@@ -396,6 +396,23 @@ final class MacButtonBezels {
   }
 }
 
+struct MacButtonFaceSpec: Equatable {
+  var style: UInt32 = 0
+  var controlSize: UInt32 = 0
+  var imagePlacement: UInt32 = 0
+  var textAlign: UInt32 = 0
+  var lineBreak: UInt32 = 0
+}
+
+func macControlSize(_ raw: UInt32) -> NSControl.ControlSize {
+  switch raw {
+  case 1: return .mini
+  case 2: return .small
+  case 4: return .large
+  default: return .regular
+  }
+}
+
 /// AppKit owns caption layout and highlighting. The enclosing control stays
 /// the only hit target, responder and accessibility element.
 final class MacButtonFace: SceneBitmapView {
@@ -403,6 +420,8 @@ final class MacButtonFace: SceneBitmapView {
   var reported: (UInt32, UInt32, String, NSSize)?
   var selectedBezel = false
   var titleInk: ExactSceneTextColour?
+  var faceSpec = MacButtonFaceSpec()
+  var isRtl = false
   override var isFlipped: Bool { false }
 
   // The push bezel has a fixed height even when the button has ample space.
@@ -471,14 +490,16 @@ class SceneControlView: MacChoiceBox {
 
   func applyNativeButton(
     title: String, font: NSFont, ink: ExactSceneTextColour?, drawBezel: Bool,
-    bezels: MacButtonBezels
+    bezels: MacButtonBezels, spec: MacButtonFaceSpec? = nil, isRtl: Bool = false
   ) -> MacButtonFace {
     let selected = drawBezel && choiceSelected
     let bordered = drawBezel && !selected
+    let resolvedSpec = spec ?? MacButtonFaceSpec()
     if let face, face.selectedBezel == selected, face.cell.isBordered == bordered,
       face.cell.isHighlighted == pressed, face.cell.font == font,
       face.cell.title?.utf8.elementsEqual(title.utf8) == true,
-      face.titleInk?.light == ink?.light, face.titleInk?.dark == ink?.dark
+      face.titleInk?.light == ink?.light, face.titleInk?.dark == ink?.dark,
+      face.faceSpec == resolvedSpec, face.isRtl == isRtl
     {
       return face
     }
@@ -489,21 +510,46 @@ class SceneControlView: MacChoiceBox {
     }
     let cell = view.cell
     cell.bezelStyle = .push
+    cell.controlSize = macControlSize(resolvedSpec.controlSize)
     view.selectedBezel = selected
     view.titleInk = ink
+    view.faceSpec = resolvedSpec
+    view.isRtl = isRtl
+    view.userInterfaceLayoutDirection = isRtl ? .rightToLeft : .leftToRight
     cell.isBordered = bordered
-    cell.lineBreakMode = .byTruncatingTail
+    switch resolvedSpec.textAlign {
+    case 1: cell.alignment = isRtl ? .right : .left
+    case 2: cell.alignment = isRtl ? .left : .right
+    case 3: cell.alignment = .left
+    case 4: cell.alignment = .right
+    default: cell.alignment = .center
+    }
+    if resolvedSpec.lineBreak == 2 {
+      cell.wraps = true
+      cell.usesSingleLineMode = false
+      cell.lineBreakMode = .byWordWrapping
+    } else {
+      cell.wraps = false
+      cell.usesSingleLineMode = true
+      cell.lineBreakMode = .byTruncatingTail
+    }
     cell.font = font
     if let ink {
+      let paragraph = NSMutableParagraphStyle()
+      paragraph.alignment = cell.alignment
+      paragraph.lineBreakMode = cell.lineBreakMode
       cell.attributedTitle = NSAttributedString(
         string: title,
-        attributes: [.font: font, .foregroundColor: macCaptionColor(ink.light, ink.dark)])
+        attributes: [
+          .font: font, .foregroundColor: macCaptionColor(ink.light, ink.dark),
+          .paragraphStyle: paragraph,
+        ])
     } else {
       cell.title = title
     }
     cell.isHighlighted = pressed
     if bordered, cell.image == nil {
-      if ink != nil || pressed {
+      if ink != nil || pressed || resolvedSpec.lineBreak == 2 || resolvedSpec.controlSize != 0 {
         view.fitBezel()
       } else if font.pointSize > 14 || font.ascender - font.descender > 18
         || !title.utf8.allSatisfy({ (32...126).contains($0) })

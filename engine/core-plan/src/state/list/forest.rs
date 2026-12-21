@@ -1063,9 +1063,8 @@ impl Windows {
     pub(crate) fn waits(&self) -> bool {
         let waits = |facts: Option<&crate::tabs::Facts>| facts.is_some_and(|f| f.waits());
         waits(self.panels.as_ref())
-            || (self.registry.mounted.iter()).any(|(_, w)| {
-                w.list
-                    .mounted
+            || self.lists().any(|(_, list)| {
+                list.mounted
                     .iter()
                     .any(|m| waits(m.facts.panels.as_deref()))
             })
@@ -1159,8 +1158,11 @@ impl Windows {
         self.registry.mounted.get(slot_key(id)).map(Rc::as_ref)
     }
 
-    pub(super) fn slots(&self) -> impl Iterator<Item = SlotId> + '_ {
-        self.registry.mounted.iter().map(|(key, _)| slot(key))
+    pub(super) fn lists(&self) -> impl Iterator<Item = (SlotId, &List)> {
+        self.registry
+            .mounted
+            .iter()
+            .map(|(key, window)| (slot(key), &window.list))
     }
 
     pub(super) fn get_mut(&mut self, id: SlotId) -> Option<&mut Window> {
@@ -1188,6 +1190,18 @@ impl Windows {
         self.owner(core, id)?.list.mounts.live.get(&id).copied()
     }
 
+    /// Every window's instances as `changes` leave them, or as they stand.
+    pub(in crate::state) fn lives<'a>(
+        &'a self,
+        changes: Option<&'a Changes>,
+    ) -> impl Iterator<Item = &'a Instances<Value>> + 'a {
+        let registry = changes.and_then(|c| c.registry.as_ref());
+        (registry.unwrap_or(&self.registry).mounted.iter()).map(move |(key, window)| {
+            let edited = changes.and_then(|c| c.edited.iter().find(|(id, _)| *id == slot(key)));
+            edited.map_or(&window.live, |(_, patch)| &patch.live)
+        })
+    }
+
     pub(in crate::state) fn instances(
         &self,
         core: &CoreSession,
@@ -1198,8 +1212,8 @@ impl Windows {
 
     #[cfg(debug_assertions)]
     pub(in crate::state) fn describe(&self, out: &mut String) {
-        for (_, window) in self.registry.mounted.iter() {
-            (FNS.describe)(&window.list, out);
+        for (_, list) in self.lists() {
+            (FNS.describe)(list, out);
         }
     }
 }

@@ -118,16 +118,21 @@ fn session_rows_take_the_hosts_they_list() {
 #[test]
 fn help_and_input_schemas_explain_each_optional_host() {
     for (verb, action) in [
-        ("check", "checks Contract and skips target admission"),
+        ("check", "checks Contract and configured hosts"),
         ("build", "builds for the web"),
         ("dev", "serves the app interactively"),
+        ("test", "runs hostless"),
     ] {
         let op = exact_cli::operation(verb).unwrap();
         let help = exact_cli::help::verb(op);
         let host = &exact_cli::schema::input(op)["properties"]["host"];
-        assert!(help.contains(action), "{verb}: {help}");
         assert!(
-            host["description"].as_str().unwrap().contains(action),
+            help.contains(&format!("optional (with none, {action}).")),
+            "{verb}: {help}"
+        );
+        assert_eq!(
+            host["description"],
+            format!("When the host is null, the command {action}."),
             "{verb}: {host}"
         );
     }

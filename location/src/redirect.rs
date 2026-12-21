@@ -146,7 +146,7 @@ impl<'a> RedirectTable<'a> {
             for (pat, seg) in parts(rule.from_pattern).zip(&incoming) {
                 count += 1;
                 if pat.starts_with(':') {
-                    if seg.is_empty() || seg == "." || seg == ".." || seg.contains(['/', '\\']) {
+                    if !crate::model::valid_path_text(seg) {
                         matched = false;
                         break;
                     }

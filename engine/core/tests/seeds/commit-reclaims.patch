@@ -1,4 +1,4 @@
-# test: exact-core scene_delta an_acknowledgement_reclaims_no_projection_rows_or_pages
+# test: exact-core all scene_delta::an_acknowledgement_reclaims_no_projection_rows_or_pages
 # expect: 1 removals
 --- a/engine/core/src/lib.rs
 +++ b/engine/core/src/lib.rs

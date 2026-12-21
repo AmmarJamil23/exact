@@ -17,11 +17,15 @@ fn seeded_hybrid_verify_enforces_dynamic_colour_p9_isolation_and_strict_exports(
         min_sdk: 29,
         allow_cleartext: false,
     };
+    let role_bytes = super::compile_android_plan_bytes(
+        "component App:\n  view:\n    column border-top-width=1 border-top-style=\"solid\":\n      text \"Rule\"\n",
+    );
+    let role_plan = exact_plan::Plan::decode(&role_bytes).unwrap();
     let make_apk = |dexes: &[(&str, &[u8])]| {
         let mut entries: Vec<(&str, &[u8], u16)> = vec![
             ("AndroidManifest.xml", b"manifest", 0),
             ("resources.arsc", b"res", 0),
-            ("assets/app.plan", super::minimal_plan_bytes(), 0),
+            ("assets/app.plan", &role_bytes, 0),
             ("lib/arm64-v8a/libexact_android.so", &so, 0),
         ];
         for (name, bytes) in dexes {
@@ -30,10 +34,7 @@ fn seeded_hybrid_verify_enforces_dynamic_colour_p9_isolation_and_strict_exports(
         build_zip(&entries, true)
     };
     let opts_plain = HybridVerifyOptions::default();
-    let opts_dyn = HybridVerifyOptions {
-        expect_dynamic_colours: true,
-        ..Default::default()
-    };
+    let opts_dyn = HybridVerifyOptions::for_host_pack(Some(&role_plan));
     let tools_plain = MockTools::plain("com.exact.dyn", false);
     let mut tools_dyn = MockTools::plain("com.exact.dyn", false);
     tools_dyn.android_symbols =
@@ -47,6 +48,18 @@ fn seeded_hybrid_verify_enforces_dynamic_colour_p9_isolation_and_strict_exports(
         &tools_dyn,
     )
     .expect("dynamic-colour APK with class and exported dynamic symbol must pass");
+
+    let plain = exact_plan::Plan::decode(super::minimal_plan_bytes()).unwrap();
+    let stale = HybridVerifyOptions::for_host_pack(Some(&plain));
+    assert!(!stale.expect_dynamic_colours);
+    let err = verify_hybrid_with(
+        &make_apk(&[("classes.dex", &plain_dex)]),
+        &stale,
+        &exp,
+        &tools_plain,
+    )
+    .unwrap_err();
+    assert!(err.contains("Stale Android host pack"), "{err}");
 
     // Seed 1: non-dynamic APK leaking DynamicPaletteNative in DEX refused (P9).
     let err = verify_hybrid_with(

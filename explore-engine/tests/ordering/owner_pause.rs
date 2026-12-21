@@ -332,7 +332,7 @@ fn model_pause_holds_the_senders_press(app: Fixture, seed: PauseSeed) -> Result<
 }
 
 fn check_compiler_refusals(check: &str) {
-    // A root timer or send cannot follow the lifetime of a conditional use.
+    // A root send cannot follow an `if` use, nor a root timer a row.
     for (kind, source, id, message) in [
         (
             "mutation",
@@ -342,7 +342,7 @@ fn check_compiler_refusals(check: &str) {
         ),
         (
             "task",
-            "component A\n  state on = true\n  view\n    if on\n      Sheet()\ncomponent Sheet\n  state n = 0\n  task reveal mount\n    after(1, bump)\n  action bump\n    n = n + 1\n  view\n    text \"x\"\n",
+            "component A\n  view\n    for on in [1] key=on\n      Sheet()\ncomponent Sheet\n  state n = 0\n  task reveal mount\n    after(1, bump)\n  action bump\n    n = n + 1\n  view\n    text \"x\"\n",
             "syntax-child-request-place",
             "`Sheet` owns task `reveal`",
         ),
@@ -351,7 +351,7 @@ fn check_compiler_refusals(check: &str) {
         let error = contract_types::check(&file, contract_lower::tags::style)
             .err()
             .unwrap_or_else(|| {
-                panic!("compiler admitted a child {kind} under `if`. Reopen owner pause ({check})")
+                panic!("compiler admitted a child {kind} in a region. Reopen owner pause ({check})")
             });
         assert_eq!(error.id, id);
         assert!(error.message.starts_with(message), "{}", error.message);

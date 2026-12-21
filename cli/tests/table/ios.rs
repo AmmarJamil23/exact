@@ -1,6 +1,35 @@
 use super::{finding, finding_sites, run};
 
 #[test]
+fn two_finger_world_refusal_points_to_the_undeclared_entry() {
+    let manifest = br#"{
+      "app": {"id":"org.exact.game","name":"Game"},
+      "worlds": {"garden":"exact-game-plant-life"},
+      "apple": {"twoFingerWorlds":["garden","w\u006frld"]}
+    }"#;
+    let files: super::Files = &[
+        ("app.json", manifest),
+        (
+            "app.contract",
+            b"component App:\n  view:\n    text \"Ready\"\n",
+        ),
+    ];
+    for cmd in [
+        "exact check ios --strict",
+        "exact build ios --plan",
+        "exact build ios --release --plan",
+    ] {
+        let (out, _) = run(cmd, files);
+        assert_eq!(out.exit_code, 1, "{cmd}: {:?}", out.findings);
+        let error = finding(&out, "apple.twoFingerWorlds").unwrap();
+        assert_eq!(error.id, "check.finding");
+        let range = error.range.as_ref().unwrap();
+        assert_eq!(range.file, "app.json");
+        assert_eq!(&manifest[range.start..range.end], br#""w\u006frld""#);
+    }
+}
+
+#[test]
 fn intersect_refusal_points_to_an_admitted_list_edge() {
     let source = r#"component App:
   state count = 10

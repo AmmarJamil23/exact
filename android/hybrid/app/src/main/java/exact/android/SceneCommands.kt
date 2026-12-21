@@ -21,7 +21,7 @@ internal fun readSceneCommands(buf: ByteBuffer): ByteBuffer? {
             }
             1 -> check(LIST_REVEALS && buf.int in 0..3 && buf.int in 0..3 && buf.int in 0..1 && buf.int == 0)
             2 -> check(LIST_REVEALS && buf.float.isFinite() && buf.long == 0L && buf.int == 0)
-            3, 4 -> check(FIELD_COMMANDS && (if (kind == 3) id != 0 else id == 0) &&
+            3, 4 -> check(FIELD_COMMANDS && (kind == 4 || id != 0) &&
                 buf.long == 0L && buf.long == 0L)
             else -> error("unknown EXRV command")
         }

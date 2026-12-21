@@ -1046,3 +1046,26 @@ fn open_url_stages_only_outbound_grants_and_refuses_unwired_products() {
     assert!(xml.contains("android:scheme=\"own+app\""));
     assert!(!xml.contains("editor") && !xml.contains("<queries>"));
 }
+
+#[test]
+fn account_plan_stages_a_browser_session_and_rejects_missing_userinfo() {
+    let app = include_str!("../../hybrid/tests/fixtures/account/app.json");
+    let source = include_str!("../../hybrid/tests/fixtures/account/app.contract");
+    let (dir, plan, _) = compile_app(app, source);
+    let root = dir.path().join("app");
+    let out = dir.path().join("out");
+    stage_android_native_views(&plan, &root, &out).unwrap();
+    let calls = std::fs::read_to_string(out.join("calls.kt")).unwrap();
+    assert!(calls.contains("exactSignIn") && calls.contains("exactAccount"));
+    assert!(calls.contains("resource=https%3A%2F%2Fexample.org%2Fbooks"));
+    let provider = std::fs::read_to_string(out.join("Account.kt")).unwrap();
+    assert!(provider.contains("invalid_userinfo") && provider.contains("userinfo_unavailable"));
+    let mut missing: serde_json::Value = serde_json::from_str(app).unwrap();
+    missing["auth"]
+        .as_object_mut()
+        .unwrap()
+        .remove("userInfoEndpoint");
+    std::fs::write(root.join("app.json"), missing.to_string()).unwrap();
+    let error = stage_android_native_views(&plan, &root, &dir.path().join("bad")).unwrap_err();
+    assert!(error.contains("userInfoEndpoint"), "{error}");
+}

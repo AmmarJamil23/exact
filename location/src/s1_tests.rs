@@ -160,6 +160,12 @@ fn seeded_static_redirects_validate_target_and_refuse_invalid() {
         Reason::Type
     );
 
+    // A source captures only path text, so a separator or NUL leaves the URL unmatched.
+    for url in ["/n/%2F", "/n/4%002"] {
+        let refusal = redirects.resolve(url).unwrap_err();
+        assert_eq!(refusal.reason, Reason::UnknownRoute, "{url}");
+    }
+
     // Raw spaces or CRLF header-splitting payloads in query fail closed.
     assert_eq!(
         redirects

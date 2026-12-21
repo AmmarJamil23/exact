@@ -106,59 +106,6 @@ final class SessionView: UIView {
   func teardownSplitColumns(_ outlet: UInt32) {}
 }
 
-final class InteractiveModalDismissAnimator: NSObject, UIViewControllerAnimatedTransitioning {
-  func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?)
-    -> TimeInterval
-  { 0.3 }
-  func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
-    guard let fromView = transitionContext.view(forKey: .from) else {
-      transitionContext.completeTransition(!transitionContext.transitionWasCancelled)
-      return
-    }
-    let height = transitionContext.containerView.bounds.height
-    UIView.animate(
-      withDuration: transitionDuration(using: transitionContext),
-      animations: { fromView.frame.origin.y = height },
-      completion: { _ in
-        let completed = !transitionContext.transitionWasCancelled
-        if !completed { fromView.frame.origin.y = 0 }
-        transitionContext.completeTransition(completed)
-      })
-  }
-}
-
-final class InteractiveModalDelegate: NSObject, UIViewControllerTransitioningDelegate {
-  var animator: InteractiveModalDismissAnimator?
-  var driver: UIPercentDrivenInteractiveTransition?
-
-  func animationController(forDismissed dismissed: UIViewController)
-    -> UIViewControllerAnimatedTransitioning?
-  { animator }
-  func interactionControllerForDismissal(using animator: UIViewControllerAnimatedTransitioning)
-    -> UIViewControllerInteractiveTransitioning?
-  { driver }
-}
-
-final class GuardedPresenterVC: UIViewController {
-  var dismissCalledDuringPresent = 0
-  override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
-    var cur = presentedViewController
-    var childPresenting = false
-    while let vc = cur {
-      if vc.isBeingPresented {
-        childPresenting = true
-        break
-      }
-      cur = vc.presentedViewController
-    }
-    if isBeingPresented || childPresenting {
-      dismissCalledDuringPresent += 1
-      return
-    }
-    super.dismiss(animated: flag, completion: completion)
-  }
-}
-
 @main
 final class ProbeAppDelegate: UIResponder, UIApplicationDelegate {
   func application(
@@ -215,20 +162,6 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var failures: [String] = []
     func check(_ cond: Bool, _ msg: String) {
       if !cond { failures.append(msg) }
-    }
-    func waitUntil(timeoutMs: UInt64 = 2500, _ predicate: () -> Bool) async -> Bool {
-      let deadline = Date(timeIntervalSinceNow: Double(timeoutMs) / 1000.0)
-      while !predicate() && Date() < deadline {
-        try? await Task.sleep(nanoseconds: 10_000_000)
-      }
-      return predicate()
-    }
-    func drain() async {
-      for _ in 0..<3 {
-        await withCheckedContinuation { cont in
-          DispatchQueue.main.async { cont.resume() }
-        }
-      }
     }
 
     let snap = Snapshot()
@@ -596,27 +529,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         writeReport(failures: failures)
         return
       }
-      let delegate = InteractiveModalDelegate()
-      let animator = InteractiveModalDismissAnimator()
-      let driver = UIPercentDrivenInteractiveTransition()
-      delegate.animator = animator
-      delegate.driver = driver
-      nav60.transitioningDelegate = delegate
-
-      rootVC.dismiss(animated: true)
-      let enteredInteractive = await waitUntil(timeoutMs: 1000) {
-        nav60.isBeingDismissed && nav60.transitionCoordinator?.isInteractive == true
-      }
-      check(enteredInteractive, "cancelled_swipe: did not enter interactive modal dismissal")
-      driver.update(0.35)
-
-      // Retire modal 60 and request modal 70 while user is mid interactive swipe-down.
-      install([home, sheetNext], animate: true)
-
-      // User cancels swipe-down!
-      delegate.driver = nil
-      delegate.animator = nil
-      driver.cancel()
+      let entered = await cancelSwipe(nav60) { install([home, sheetNext], animate: true) }
+      check(entered, "cancelled_swipe: did not enter interactive modal dismissal")
 
       let recovered = await waitUntil(timeoutMs: 3000) {
         nav60.presentingViewController == nil && nav60.viewControllers.isEmpty

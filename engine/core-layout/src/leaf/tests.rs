@@ -967,3 +967,107 @@ fn a_fitting_flex_label_defers_its_minimum_until_shrink() {
     assert!(result.is_err());
     assert_eq!(session.layout_output(text).unwrap(), prior);
 }
+
+#[test]
+fn button_symbol_gap_and_icon_only_size_without_button_metrics() {
+    use exact_core::scene_delta::StringProperty;
+    use exact_core::style_ir::{FlexDirection, StyleOperand, StylePropId, StyleValue};
+
+    let measure = |column: bool, with_text: bool, gap_px: f32, sym_pt: f32| -> [i32; 2] {
+        let mut inputs = SessionInputs::from(1);
+        inputs.native_button_sizing = true;
+        let mut s = inputs.session();
+        s.set_layout_driver(Some(crate::driver_all_without_inline()));
+        let button = s
+            .turn(|t| {
+                let root = t.layout_node(
+                    "",
+                    None,
+                    LayoutKind::Container,
+                    Constraints::new(400 * 64, 400 * 64),
+                    Default::default(),
+                )?;
+                let btn = t.layout_node(
+                    "",
+                    Some(root),
+                    LayoutKind::Button,
+                    Constraints::default(),
+                    Default::default(),
+                )?;
+                if column {
+                    t.set_style_value(
+                        btn,
+                        StylePropId::FLEX_DIRECTION,
+                        Some(StyleOperand::Value(StyleValue::FlexDirection(
+                            FlexDirection::Column,
+                        ))),
+                    )?;
+                }
+                if gap_px > 0.0 {
+                    t.set_style_value(
+                        btn,
+                        StylePropId::GAP,
+                        Some(StyleOperand::Value(StyleValue::Length(
+                            (gap_px * 64.0) as i32,
+                        ))),
+                    )?;
+                }
+                let img = t.layout_node(
+                    "",
+                    Some(btn),
+                    LayoutKind::Image,
+                    Constraints::default(),
+                    Default::default(),
+                )?;
+                t.set_style_value(
+                    img,
+                    StylePropId::FONT_SIZE,
+                    Some(StyleOperand::Value(StyleValue::Points(sym_pt.to_bits()))),
+                )?;
+                t.set_string_property(img, StringProperty::ImageSource, "symbol:sf/star")?;
+                if with_text {
+                    t.layout_node(
+                        "Favorite",
+                        Some(btn),
+                        LayoutKind::Text,
+                        Constraints::default(),
+                        Default::default(),
+                    )?;
+                }
+                Ok(btn)
+            })
+            .unwrap();
+        let r = s.layout_output(button).unwrap().rect;
+        [r.width, r.height]
+    };
+
+    let row_no_gap = measure(false, true, 0.0, 20.0);
+    let row_with_gap = measure(false, true, 12.0, 20.0);
+    assert_eq!(
+        row_with_gap[0] - row_no_gap[0],
+        12 * 64,
+        "row gap widens button"
+    );
+    let col_no_gap = measure(true, true, 0.0, 20.0);
+    let col_with_gap = measure(true, true, 10.0, 20.0);
+    assert_eq!(
+        col_with_gap[1] - col_no_gap[1],
+        10 * 64,
+        "column gap tallens button"
+    );
+    assert!(
+        col_with_gap[1] > row_no_gap[1],
+        "column stacks symbol over title"
+    );
+    let icon_small = measure(false, false, 0.0, 20.0);
+    let icon_large = measure(false, false, 0.0, 36.0);
+    assert_eq!(
+        icon_large[0] - icon_small[0],
+        16 * 64,
+        "icon-only width follows symbol size"
+    );
+    assert!(
+        icon_large[1] > icon_small[1],
+        "icon-only height follows symbol size"
+    );
+}

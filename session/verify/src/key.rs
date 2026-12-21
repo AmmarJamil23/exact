@@ -56,7 +56,7 @@ impl Schema {
         }
     }
 
-    pub fn read(self, engine: &mut CoreEngine) -> Result<Snapshot, String> {
+    pub fn read(self, engine: &CoreEngine) -> Result<Snapshot, String> {
         let tables = engine.walk()?.ok_or("the app has no root")?;
         let revision = core::Producer::new(1, 1)?.next(tables)?;
         self.snapshot(revision, || Ok(engine.image_nodes()))

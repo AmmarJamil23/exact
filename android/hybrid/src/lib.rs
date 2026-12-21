@@ -176,6 +176,7 @@ pub struct Session {
     pub(crate) flight: FlightState,
     pub(crate) next_flight_seq: u64,
     pub(crate) need_whole_delta: bool,
+    take_failed: bool,
     #[cfg(any(exact_back_fence, not(target_os = "android")))]
     pub(crate) snapshot_back_top: Option<u64>,
     #[cfg(any(exact_back_fence, not(target_os = "android")))]
@@ -443,6 +444,7 @@ impl Session {
             flight: FlightState::Idle,
             next_flight_seq: 0,
             need_whole_delta: false,
+            take_failed: false,
             #[cfg(any(exact_back_fence, not(target_os = "android")))]
             snapshot_back_top: None,
             #[cfg(any(exact_back_fence, not(target_os = "android")))]

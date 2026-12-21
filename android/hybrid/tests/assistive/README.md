@@ -7,8 +7,8 @@ platform tools on `PATH`.
 The JVM check exercises fractional offsets near the end of a page. The device
 check uses the hybrid host's no-image selection. Its activity renders a small
 shop scene in a separate process. The test reads Android's tree, presses through
-a label's parent and scrolls through the containing panel. It needs no native
-library or network.
+a label's parent and scrolls through the containing panel. It also checks a
+revealed item painted outside its row. It needs no native library or network.
 
 ```sh
 set -eu
@@ -19,9 +19,13 @@ host=android/hybrid/app/src/main/java/exact/android
 probe=android/hybrid/tests/assistive
 set --
 for file in "$host"/*.kt; do
-    [ "$file" = "$host/Tier2Shaper.kt" ] || set -- "$@" "$file"
+    case "$file" in
+        */Tier2Shaper.kt|*/ListRevealsStub.kt|*/SceneOverflowStub.kt) continue ;;
+    esac
+    set -- "$@" "$file"
 done
 kotlinc -jvm-target 17 -classpath "$sdk" -d "$out/test.jar" "$@" \
+    "$host/lists/ListReveals.kt" "$host/scroll/SceneOverflow.kt" \
     "$host/dialogs/SheetDetentState.kt" "$probe/CanvasProbe.kt" android/hybrid/tests/jvm/AccessibilityScrollTest.kt
 java -cp "$out/test.jar:$sdk:$std" exact.android.AccessibilityScrollTest
 d8 --lib "$sdk" --min-api 29 --output "$out" "$out/test.jar" "$std"

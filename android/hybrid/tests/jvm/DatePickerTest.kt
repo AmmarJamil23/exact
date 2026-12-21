@@ -105,4 +105,43 @@ internal fun testPickerButtons(emptyScene: () -> ByteArray) {
     scene.nodes.getValue(7).flags = FLAG_PRESSABLE or FLAG_DISABLED
     scene.reconcilePicker()
     check(!blocked.live() && dismissed == 5 && scene.activePicker == null)
+
+    // ButtonFace (tag 7) and FLAG_LAYOUT_RTL changes must mark fixed-size KIND_BUTTON dirtyVisual.
+    fun buttonFaceDelta(rev: Long, whole: Boolean, geom: Boolean, flags: Int, packed: Int, padTop: Float): ByteArray {
+        val buf = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
+        fun str(s: String) {
+            val b = s.toByteArray()
+            buf.putInt(b.size).put(b)
+        }
+        buf.putLong(rev).putInt(1).put(if (whole) 1.toByte() else 0.toByte())
+        buf.putInt(1).putInt(9).putInt(0).putInt(0)
+        buf.putInt(1).putInt(9)
+        val mask = (if (geom) MASK_GEOM else 0) or MASK_META_STR
+        buf.put(mask.toByte())
+        if (geom) {
+            buf.putInt(1).put(KIND_BUTTON.toByte()).put(ROLE_NONE.toByte())
+            buf.putInt(flags).putInt(0)
+            buf.putFloat(0f).putFloat(0f).putFloat(160f).putFloat(44f).put(0.toByte())
+        }
+        str("")
+        str("")
+        str("")
+        str("")
+        buf.put(7.toByte()).putInt(packed)
+        buf.putFloat(8f).putFloat(padTop).putFloat(0f).putFloat(0f).putFloat(0f)
+        repeat(4) { buf.putInt(0) }
+        return buf.array().copyOf(buf.position())
+    }
+    val btnScene = SceneState()
+    btnScene.applyDelta(buttonFaceDelta(1L, true, true, FLAG_PRESSABLE, 1 shl 10, 4f))
+    val btnNode = btnScene.nodes.getValue(9)
+    btnNode.renderDirty = false
+    btnScene.applyDelta(buttonFaceDelta(2L, false, false, FLAG_PRESSABLE, 2 shl 10, 4f))
+    requireHybridTrue(btnNode.renderDirty) { "ButtonFace align change must mark KIND_BUTTON renderDirty" }
+    btnNode.renderDirty = false
+    btnScene.applyDelta(buttonFaceDelta(3L, false, true, FLAG_PRESSABLE or FLAG_LAYOUT_RTL, 2 shl 10, 4f))
+    requireHybridTrue(btnNode.renderDirty) { "FLAG_LAYOUT_RTL toggle must mark KIND_BUTTON renderDirty" }
+    btnNode.renderDirty = false
+    btnScene.applyDelta(buttonFaceDelta(4L, false, false, FLAG_PRESSABLE or FLAG_LAYOUT_RTL, 2 shl 10, 4f))
+    requireHybridTrue(!btnNode.renderDirty) { "unchanged ButtonFace must leave KIND_BUTTON clean" }
 }

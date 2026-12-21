@@ -11,9 +11,9 @@
 
 mod jni;
 use crate::build::linked_symbols;
-use crate::game::{self, PLATFORM};
+use crate::game::{self, check_platform_needed};
 use crate::sdk::{run, Sdk};
-use crate::verify::{self, elf, entry, half, launchable, native_extraction, signature};
+use crate::verify::{self, elf, launchable, native_extraction};
 use crate::world_table::{
     parse_worlds_value, resolve_world, world_stem, Baker, WorldPackage, WorldSpec,
 };
@@ -87,6 +87,8 @@ const BUILT_IN_WORLDS: [&str; 5] = [
 #[derive(Clone, Debug, Default)]
 pub struct HybridVerifyOptions {
     pub apk: PathBuf,
+    #[cfg(any(windows, test))]
+    pub expected_plan: Option<Vec<u8>>,
     pub app_dir: Option<PathBuf>,
     pub package_override: Option<String>,
     pub world_override: Option<Option<String>>,
@@ -95,6 +97,18 @@ pub struct HybridVerifyOptions {
     pub allow_cleartext: bool,
     pub expect_dynamic_colours: bool,
     pub expect_native_views: Option<bool>,
+}
+
+#[cfg(any(windows, test))]
+impl HybridVerifyOptions {
+    pub(crate) fn for_host_pack(plan: Option<&exact_plan::Plan>) -> Self {
+        Self {
+            expected_plan: plan.map(exact_plan::Plan::encode),
+            expect_dynamic_colours: plan.is_some_and(exact_core_link::plan_uses_colour_roles),
+            expect_native_views: Some(false),
+            ..Self::default()
+        }
+    }
 }
 
 /// Verified byte breakdown of a signed hybrid or embedded-world APK.
@@ -159,25 +173,16 @@ impl HybridTools for LiveTools<'_> {
 
     fn needed(&self, entry_name: &str, library: &[u8]) -> Result<String> {
         let path = self.extract(entry_name, library)?;
-        run(
-            self.sdk
-                .command(&self.sdk.nm.with_file_name("llvm-readelf"))
-                .arg("--dynamic")
-                .arg(&path),
-            &format!("read {entry_name} dynamic section"),
-        )
+        self.sdk
+            .dynamic_section(&path, &format!("read {entry_name} dynamic section"))
     }
 
     fn exported(&self, entry_name: &str, library: &[u8]) -> Result<String> {
         let path = self.extract(entry_name, library)?;
-        run(
-            self.sdk
-                .command(&self.sdk.nm)
-                .args(["--dynamic", "--defined-only", "--format=posix"])
-                .arg(&path),
-            &format!("read {entry_name} dynamic exports"),
-        )
+        self.sdk
+            .dynamic_exports(&path, &format!("read {entry_name} dynamic exports"))
     }
+
     fn dynamic_symbols(&self, entry_name: &str, library: &[u8]) -> Result<String> {
         let path = self.extract(entry_name, library)?;
         run(
@@ -474,24 +479,6 @@ pub(crate) fn no_wgsl_payload(bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Refuse any shared library in `llvm-readelf --dynamic` not provided by the Android platform.
-pub(crate) fn check_platform_needed(entry_name: &str, dynamic: &str) -> Result<()> {
-    let needed: Vec<_> = dynamic
-        .lines()
-        .filter(|line| line.contains("(NEEDED)"))
-        .filter_map(|line| line.split_once("Shared library: [")?.1.strip_suffix(']'))
-        .collect();
-    if needed.is_empty() {
-        return Err(format!("{entry_name} names no needed platform library"));
-    }
-    if let Some(bad) = needed.iter().find(|name| !PLATFORM.contains(name)) {
-        return Err(format!(
-            "{entry_name} needs {bad}, which Android does not provide; link it statically"
-        ));
-    }
-    Ok(())
-}
-
 /// Refuse any non-allowlisted `android:usesCleartextTraffic` value on `<application>` unless
 /// explicitly opted in. Uses `verify::attribute` so duplicate `<application>` elements, resource
 /// references (`@bool/...`), and raw `aapt2` boolean encodings (`(type 0x12)0xffffffff`) all fail
@@ -535,102 +522,82 @@ pub fn parse_verify_hybrid_args(
         apk: PathBuf::from(apk),
         ..Default::default()
     };
-    let mut i = 1;
-    while i < rest.len() {
-        let flag = rest[i].to_str().unwrap_or("");
+    let mut args = rest[1..].iter();
+    while let Some(arg) = args.next() {
+        let flag = arg.to_str().unwrap_or("");
+        let path = |arg: Option<&std::ffi::OsString>| {
+            arg.map(PathBuf::from)
+                .ok_or_else(|| format!("missing path after {flag}"))
+        };
+        let mut text = |kind| {
+            args.next()
+                .and_then(|arg| arg.to_str())
+                .map(str::to_owned)
+                .ok_or_else(|| format!("missing {kind} after {flag}"))
+        };
         match flag {
-            "--app-dir" => {
-                i += 1;
-                opts.app_dir = Some(PathBuf::from(
-                    rest.get(i).ok_or("missing path after --app-dir")?,
-                ));
-            }
-            "--package" => {
-                i += 1;
-                opts.package_override = Some(
-                    rest.get(i)
-                        .and_then(|s| s.to_str())
-                        .ok_or("missing package after --package")?
-                        .to_owned(),
-                );
-            }
-            "--expect-world" => {
-                i += 1;
-                let name = rest
-                    .get(i)
-                    .and_then(|s| s.to_str())
-                    .ok_or("missing world name after --expect-world")?
-                    .to_owned();
-                opts.world_override = Some(Some(name));
-            }
-            "--no-world" => {
-                opts.world_override = Some(None);
-            }
-            "--expect-native-views" => {
-                if opts.expect_native_views == Some(false) {
+            "--app-dir" => opts.app_dir = Some(path(args.next())?),
+            "--unstripped-android" => opts.unstripped_android = Some(path(args.next())?),
+            "--unstripped-surface" => opts.unstripped_surface = Some(path(args.next())?),
+            "--package" => opts.package_override = Some(text("package")?),
+            "--expect-world" => opts.world_override = Some(Some(text("world name")?)),
+            "--no-world" => opts.world_override = Some(None),
+            "--expect-native-views" | "--no-native-views" => {
+                let expected = flag == "--expect-native-views";
+                if opts
+                    .expect_native_views
+                    .is_some_and(|prior| prior != expected)
+                {
                     return Err(
                         "conflicting verify-hybrid flags: --expect-native-views and --no-native-views"
                             .into(),
                     );
                 }
-                opts.expect_native_views = Some(true);
+                opts.expect_native_views = Some(expected);
             }
-            "--no-native-views" => {
-                if opts.expect_native_views == Some(true) {
-                    return Err(
-                        "conflicting verify-hybrid flags: --expect-native-views and --no-native-views"
-                            .into(),
-                    );
-                }
-                opts.expect_native_views = Some(false);
-            }
-            "--unstripped-android" => {
-                i += 1;
-                opts.unstripped_android = Some(PathBuf::from(
-                    rest.get(i)
-                        .ok_or("missing path after --unstripped-android")?,
-                ));
-            }
-            "--unstripped-surface" => {
-                i += 1;
-                opts.unstripped_surface = Some(PathBuf::from(
-                    rest.get(i)
-                        .ok_or("missing path after --unstripped-surface")?,
-                ));
-            }
-            "--allow-cleartext" => {
-                opts.allow_cleartext = true;
-            }
-            "--expect-dynamic-colours" => {
-                opts.expect_dynamic_colours = true;
-            }
+            "--allow-cleartext" => opts.allow_cleartext = true,
+            "--expect-dynamic-colours" => opts.expect_dynamic_colours = true,
             other => return Err(format!("unknown verify-hybrid flag {other:?}; {usage}")),
         }
-        i += 1;
     }
     Ok(opts)
 }
 
-fn valid_bundled_asset_rel(name: &str) -> Option<&str> {
-    let rel = name.strip_prefix(BUNDLED_ASSET_PREFIX)?;
-    if rel.is_empty()
-        || rel.starts_with('/')
-        || rel.contains('\\')
-        || rel
-            .split('/')
-            .any(|seg| seg.is_empty() || seg == "." || seg == ".." || seg.starts_with('.'))
-    {
-        return None;
-    }
-    Some(rel)
+#[cfg(windows)]
+pub fn bundled_image(name: &str) -> bool {
+    valid_asset_path(name, &BUNDLED_IMAGE_EXTS)
 }
 
 fn is_bundled_asset(name: &str, extensions: &[&str]) -> bool {
-    let Some(rel) = valid_bundled_asset_rel(name) else {
-        return false;
-    };
+    name.strip_prefix(BUNDLED_ASSET_PREFIX)
+        .is_some_and(|rel| valid_asset_path(rel, extensions))
+}
+
+fn valid_asset_path(rel: &str, extensions: &[&str]) -> bool {
     let lower = rel.to_ascii_lowercase();
     extensions.iter().any(|ext| lower.ends_with(ext))
+        && !rel.contains('\\')
+        && rel
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.'))
+}
+
+#[cfg(any(windows, test))]
+mod package;
+
+/// Sign a plain hybrid stage with a fresh test key and publish only after verification.
+#[cfg(windows)]
+pub use package::{check_resource_plan, package_hybrid, package_hybrid_to};
+
+fn order_dex<T>(dex: &mut [(usize, T)]) -> Result<()> {
+    dex.sort_by_key(|item| item.0);
+    if dex.is_empty() || dex.iter().enumerate().any(|(i, item)| item.0 != i + 1) {
+        return Err(
+            "hybrid APK DEX entries must be canonical contiguous classes.dex, classes2.dex, ..."
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 /// Check the assembled APK before alignment and signing without reading the payload.
@@ -639,16 +606,17 @@ pub fn check_hybrid_entries(apk: &Path) -> Result<()> {
     hybrid_directory(file).map(drop)
 }
 
-fn hybrid_directory(apk: impl Read + Seek) -> Result<(usize, usize, usize)> {
-    let (end, offset, count) = verify::zip_directory(apk)
-        .filter(|&(_, _, count)| count >= 4)
+fn hybrid_directory(apk: impl Read + Seek) -> Result<verify::Directory> {
+    let dir = verify::zip_directory(apk)
+        .filter(|dir| dir.count >= 4)
         .ok_or(INVALID_ZIP)?;
+    let count = dir.count;
     if count > HYBRID_MAX_ENTRIES {
         return Err(format!(
             "hybrid APK has {count} entries. The limit is {HYBRID_MAX_ENTRIES} total entries. Reduce the number of bundled files."
         ));
     }
-    Ok((end, offset, count))
+    Ok(dir)
 }
 
 /// Verify a hybrid or embedded-world APK end to end using live SDK tools.
@@ -696,12 +664,12 @@ pub(crate) fn verify_hybrid_with(
     }
 
     // Stage 2: staged signed APK ZIP/ELF/DEX/shader/manifest/signature verification.
-    let (directory, mut index, count) = hybrid_directory(Cursor::new(bytes))?;
-    let block = signature(bytes, index)
+    let dir = hybrid_directory(Cursor::new(bytes))?;
+    let block = dir
+        .signature(bytes)
         .ok_or("hybrid APK signature block is missing or malformed; sign with apksigner")?;
-    let payload_end = index - block;
 
-    let mut seen = HashSet::with_capacity(count);
+    let mut seen = HashSet::with_capacity(dir.count);
     let mut core_entries = 0usize;
     let mut bundled_video_total_bytes = 0u64;
     let mut bundled_font_total_bytes = 0u64;
@@ -732,19 +700,10 @@ pub(crate) fn verify_hybrid_with(
         .as_ref()
         .map(|w| format!("assets/{}.assets", w.spec.stem));
 
-    for _ in 0..count {
-        let central = bytes
-            .get(index..directory)
-            .filter(|row| row.len() >= 46 && row.starts_with(b"PK\x01\x02"))
-            .ok_or(INVALID_ZIP)?;
-        if half(central, 8) & 8 != 0 {
-            return Err(
-                "hybrid APK ZIP data descriptors are unsupported; rebuild with the SDK pipeline"
-                    .into(),
-            );
-        }
-        let (item, length) = entry(bytes, payload_end, central).ok_or(INVALID_ZIP)?;
-        index += length;
+    let descriptor =
+        "hybrid APK ZIP data descriptors are unsupported; rebuild with the SDK pipeline";
+    for item in dir.entries(bytes, Some((block, descriptor)), INVALID_ZIP) {
+        let item = item?;
         if !seen.insert(item.name) {
             return Err(format!("duplicate hybrid APK entry {}", item.name));
         }
@@ -831,12 +790,13 @@ pub(crate) fn verify_hybrid_with(
                 sizes.android_library = len;
                 android_lib = Some(item.data);
             }
+            SURFACE_LIB | WORLD_NAME_ASSET if expected.world.is_none() => {
+                return Err(format!(
+                    "non-world APK leaked {} (violates P9 zero-world isolation)",
+                    item.name
+                ));
+            }
             SURFACE_LIB => {
-                if expected.world.is_none() {
-                    return Err(format!(
-                        "non-world APK leaked {SURFACE_LIB} (violates P9 zero-world isolation)"
-                    ));
-                }
                 item.require_stored("zip -0")?;
                 elf(item.data)?;
                 no_wgsl_payload(item.data)?;
@@ -844,11 +804,6 @@ pub(crate) fn verify_hybrid_with(
                 surface_lib = Some(item.data);
             }
             WORLD_NAME_ASSET => {
-                if expected.world.is_none() {
-                    return Err(format!(
-                        "non-world APK leaked {WORLD_NAME_ASSET} (violates P9 zero-world isolation)"
-                    ));
-                }
                 if item.method != 0 {
                     return Err(format!("{WORLD_NAME_ASSET} must be stored uncompressed"));
                 }
@@ -943,9 +898,6 @@ pub(crate) fn verify_hybrid_with(
             ));
         }
     }
-    if index != directory {
-        return Err(INVALID_ZIP.into());
-    }
     if !seen.contains("AndroidManifest.xml")
         || !seen.contains("resources.arsc")
         || !seen.contains(HYBRID_PLAN)
@@ -959,15 +911,7 @@ pub(crate) fn verify_hybrid_with(
 
     // Validate canonical contiguous DEX numbering (classes.dex, classes2.dex, ...) and every DEX
     // entry up front, collecting all defined classes (P13 fail-closed).
-    dex_entries.sort_by_key(|&(idx, _)| idx);
-    for (pos, &(idx, _)) in dex_entries.iter().enumerate() {
-        if idx != pos + 1 {
-            return Err(
-                "hybrid APK DEX entries must be canonical contiguous classes.dex, classes2.dex, ..."
-                    .into(),
-            );
-        }
-    }
+    order_dex(&mut dex_entries)?;
     let mut dex_classes = HashSet::new();
     for &(_, dex) in &dex_entries {
         game::collect_dex_classes(dex, &mut dex_classes)?;
@@ -985,6 +929,10 @@ pub(crate) fn verify_hybrid_with(
         validate_vectors_bin(vb)?;
     }
     let raw_plan = plan_bytes.ok_or("required hybrid APK entries are missing")?;
+    #[cfg(any(windows, test))]
+    if matches!(&options.expected_plan, Some(plan) if plan != raw_plan) {
+        return Err("Stale Android host pack. Rebuild the full stage for this app revision to update app.plan.".into());
+    }
     let decoded_plan = exact_plan::Plan::decode(raw_plan)
         .map_err(|e| format!("{HYBRID_PLAN} decode failed: {e}"))?;
     let local_ids = decoded_plan
@@ -1165,6 +1113,7 @@ pub(crate) fn verify_hybrid_with(
     }
 
     let uses_calls = local_calls
+        || decoded_plan.account_call().is_some()
         || decoded_plan
             .modules
             .iter()
@@ -1208,62 +1157,47 @@ pub(crate) fn verify_hybrid_with(
             }
         }
     } else {
+        const OVERFLOW_INDEX: &str = "exact.android.SceneOverflowIndex";
+        let reveals = exact_core_link::plan_uses_element_scroll(&decoded_plan);
+        if reveals && !dex_classes.contains(OVERFLOW_INDEX) {
+            return Err(format!(
+                "Element scrolling requires DEX class {OVERFLOW_INDEX}"
+            ));
+        }
         let leaked = dex_classes.iter().find(|c| {
-            // The public API archive is shared with call-only Kotlin libraries.
-            if uses_calls
-                && [
-                    "exact.android.ExactModule",
-                    "exact.android.ExactModuleEntry",
-                    "exact.android.ExactModuleContext",
-                    "exact.android.ExactTicket",
-                    "exact.android.ExactFrameTick",
-                    "exact.android.ExactNativeFactory",
-                    "exact.android.ExactNativeApiKt",
-                    NATIVE_VIEW_INSTANCE_CLASS,
-                    NATIVE_VIEW_EVENTS_CLASS,
-                ]
-                .iter()
-                .any(|f| {
-                    c.strip_prefix(f)
-                        .is_some_and(|s| s.is_empty() || s.starts_with('$'))
-                })
-            {
-                return false;
+            let outer = c.split_once('$').map_or(c.as_str(), |(name, _)| name);
+            match outer {
+                OVERFLOW_INDEX | "exact.android.SceneOverflowKt" => !reveals,
+                // Call-only Kotlin libraries share the module API with native views.
+                NATIVE_VIEW_MODULE_CLASS
+                | NATIVE_VIEW_INSTANCE_CLASS
+                | NATIVE_VIEW_EVENTS_CLASS
+                | "exact.android.ExactModuleEntry"
+                | "exact.android.ExactModuleContext"
+                | "exact.android.ExactTicket"
+                | "exact.android.ExactFrameTick"
+                | "exact.android.ExactNativeFactory"
+                | "exact.android.ExactNativeApiKt" => !uses_calls,
+                NATIVE_VIEW_HOST_CLASS
+                | NATIVE_VIEW_CONTAINER_CLASS
+                | NATIVE_VIEW_ENTRY_CLASS
+                | "exact.android.ExactNativeViewHostStubKt"
+                | "exact.android.ExactNativeViewHostKt"
+                | "exact.android.ExactNativeViewWireKt"
+                | "exact.android.NativeViewGeometryKt"
+                | "exact.android.NativeViewBackdropKt"
+                | "exact.android.NativeViewSpec"
+                | "exact.android.SharedNativeModuleState"
+                | "exact.android.NativeViewProjection"
+                | "exact.android.ParsedNativeViewTail"
+                | "exact.android.NativeAffine2D"
+                | "exact.android.NativeContainerAxMode"
+                | "exact.android.BackdropClipOutScratch"
+                | "exact.android.SceneOverflowStubKt"
+                | "exact.android.OcclusionSyncCache"
+                | "exact.android.OcclusionSyncCacheKt" => true,
+                _ => false,
             }
-            [
-                NATIVE_VIEW_HOST_CLASS,
-                NATIVE_VIEW_MODULE_CLASS,
-                NATIVE_VIEW_INSTANCE_CLASS,
-                NATIVE_VIEW_EVENTS_CLASS,
-                NATIVE_VIEW_CONTAINER_CLASS,
-                NATIVE_VIEW_ENTRY_CLASS,
-                "exact.android.ExactNativeViewHostStubKt",
-                "exact.android.ExactModuleEntry",
-                "exact.android.ExactModuleContext",
-                "exact.android.ExactTicket",
-                "exact.android.ExactFrameTick",
-                "exact.android.ExactNativeFactory",
-                "exact.android.ExactNativeApiKt",
-                "exact.android.ExactNativeViewHostKt",
-                "exact.android.ExactNativeViewWireKt",
-                "exact.android.NativeViewGeometryKt",
-                "exact.android.NativeViewBackdropKt",
-                "exact.android.NativeViewSpec",
-                "exact.android.SharedNativeModuleState",
-                "exact.android.NativeViewProjection",
-                "exact.android.ParsedNativeViewTail",
-                "exact.android.NativeAffine2D",
-                "exact.android.NativeContainerAxMode",
-                "exact.android.BackdropClipOutScratch",
-                "exact.android.SceneOverflowIndex",
-                "exact.android.OcclusionSyncCache",
-                "exact.android.OcclusionSyncCacheKt",
-            ]
-            .iter()
-            .any(|f| {
-                c.strip_prefix(f)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('$'))
-            })
         });
         if let Some(leaked) = leaked {
             return Err(format!(

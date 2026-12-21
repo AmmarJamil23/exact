@@ -114,6 +114,7 @@ Without one of the two, a reviewer refuses the change.
 
 ## Packages
 
+- **Push registration events for app-owned modules** are deferred to 1.0. Until then, iOS, macOS and Android refuse `requires notifications.push` on selected app-owned modules (LLP 1209.003 D2).
 - **More than the beta's packages.** The beta ships the locked 13 consumer-derived packages
   ([LLP 1209.003](../llp/1209.003-beta-packages-lifecycle-and-external-distribution.rfc.md) D1,
   amending LLP 1207 D5), each qualified on the web, iOS and Android on a device (or an explicit
@@ -135,6 +136,11 @@ Without one of the two, a reviewer refuses the change.
   implementers may start a web session from the development publication
   and defer engine admission until an operation needs it. This covers
   interactive sessions only.
+
+- **Authored web tests** (LLP 1172.025.000 §1.1). The beta waiver granted
+  under the owner's delegation on 2026-12-20 awaits ratification. It covers
+  `exact test web` on an isolated development publication with a launch URL,
+  plain taps by test ID, whole-value typing, Back and exact text assertions.
 
 - **Declared HTTP refusal codes** (LLP 1172.000 E16). The panel granted
   this beta waiver and renewed it on 2026-12-20, pending owner ratification.

@@ -5,10 +5,10 @@ An app can sign a person in to its own service and send that person's access tok
 The sign-in flow depends on the host.
 
 - **iOS** signs in with OAuth 2.0 and PKCE, in an app that keeps its records per account (see [Keep records per account](#keep-records-per-account)). The host stores the tokens in the Keychain.
-- **The web** signs in through a cookie session that the account server keeps. The page never sees a token (see [Sign in on the web](#sign-in-on-the-web)).
+- **The web** can use a public OAuth client on a static site or a server-managed cookie session. The page never sees a token (see [Sign in on the web](#sign-in-on-the-web)).
 - **Linux** supports a local provider for testing with an account-partitioned collection. Use `http://127.0.0.1:<port>` as the issuer, `/oauth/authorize` and `/oauth/token` on that issuer as the endpoints and `<app.id>:/oauth` as the callback. The only API request allowed is `GET <issuer>/api/me` with `Authorization: Bearer {secret:<auth.secret>}`.
 - **macOS** can build a [single-window account app](#try-sign-in-on-macos). The AppKit flow is **unverified for distribution**.
-- **Android** refuses an app that reads the account.
+- **Android** can [sign in and read an account](#sign-in-on-android) for the current activity using a browser Auth Tab.
 
 ## Configure sign-in
 
@@ -43,7 +43,7 @@ The `auth` block requires all the keys shown above and refuses unknown keys.
 | `callback` | The redirect URI registered with the provider: a private scheme in reverse-DNS form, such as `com.example.books:/oauth` or `com.example.books://oauth`. Its query cannot name `code`, `state`, `iss`, `error`, `error_description` or `error_uri`. |
 | `secret` | The name that requests use for the access token, such as `auth.access_token`: 1 to 64 lowercase letters, digits, `.`, `_` or `-`, without a leading `.`. |
 
-On iOS and macOS, add these optional fields inside `auth` when your provider uses them.
+Public clients on iOS, macOS, Android and the web can set these fields in `auth`. Android and static web clients require `userInfoEndpoint`.
 
 ```json
 {
@@ -53,7 +53,7 @@ On iOS and macOS, add these optional fields inside `auth` when your provider use
 }
 ```
 
-- `resource` gives the API's absolute HTTPS URL for [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707). The host sends it on authorization, code exchange and refresh. Use one resource per login.
+- `resource` gives the API's absolute HTTPS URL for [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707). The host sends it on authorization, code exchange and refresh. Use one resource per client.
 - `authorizationParameters` adds public string values to the authorization request only. Give the original values and let the host encode them. Avoid secrets, repeated names and fields the host controls, including state, scope, redirect and PKCE parameters.
 - `userInfoEndpoint` selects the provider's [UserInfo endpoint](https://openid.net/specs/openid-connect-core-1_0.html#UserInfo). Choose a provider that accepts this API's access token there. See [What the token endpoint returns](#what-the-token-endpoint-returns).
 
@@ -75,7 +75,7 @@ component Books:
   derive signedIn = account.state == "signed-in"
 ```
 
-- `state` is `"signed-out"`, `"signed-in"`, `"locked"` or `"unavailable"` on iOS, macOS and Linux. On the web, the page's server answers it (see [Sign in on the web](#sign-in-on-the-web)).
+- `state` is `"signed-out"`, `"signed-in"`, `"locked"` or `"unavailable"` on iOS, macOS and Linux. Android and static web clients report `"signed-in"` or `"signed-out"`. With a [cookie session](#sign-in-on-the-web), the server answers it.
 - `subject` is the account's identifier at the provider, or `""` when no one is signed in.
 - `error` gives the error code if the host cannot read the account store.
 - Another field is refused with `type-account-shape`, so a token never reaches a Contract value. The resource takes no arguments and no `keep` (`type-account-keep`).
@@ -111,7 +111,7 @@ derive signInWhy = match signInAttempt { case some(r) => r.ok ? "" : r.message, 
 
 ## Send the token with a request
 
-A source adds the access token to a request with a `{secret:<name>}` placeholder in a header:
+With a single client, a source adds the access token to a request with a `{secret:<name>}` placeholder in a header:
 
 ```contract
 type Profile = {
@@ -127,7 +127,42 @@ source me() -> Profile:
 - A placeholder works only in a header, never in the URL.
 - On iOS and macOS the host fills the placeholder from the Keychain as the request leaves. With no token stored, as when no one is signed in, the request is refused before anything is sent. The Keychain item stays on the device and can be read only after the device is first unlocked.
 - When a request gets a 401, or the token has expired, the host refreshes the token once and sends the request again. A refusal of the refresh token (`invalid_grant`) signs the person out.
-- The web refuses a `{secret:…}` header with `web.static-required`. Send the request to the page's own server instead, and let it add the token (see [Sign in on the web](#sign-in-on-the-web)).
+- The web refuses a `{secret:…}` header with `web.static-required`. A public client sends the token to the configured API origin. With a cookie session the server adds it (see [Sign in on the web](#sign-in-on-the-web)).
+
+### Sign in to two APIs on Apple hosts
+
+Register two public clients with the same provider, callback and scopes.
+Set `auth.clientId` and `auth.resource` for the first API. Add the second
+client in `auth.apple.additionalClients`. For example, add these fields
+inside the existing `auth` block.
+
+```json
+{
+  "resource": "https://api.example.com/books",
+  "userInfoEndpoint": "https://id.example.com/userinfo",
+  "apple": {
+    "additionalClients": [
+      { "clientId": "catalog", "resource": "https://catalog.example.com/items" }
+    ]
+  }
+}
+```
+
+Use the same `Authorization` header with `{secret:auth.access_token}` for
+both sources. Exact selects the token by the HTTPS origin of each request.
+The two resources must have different origins. Requests with that header
+to any other origin fail before they leave the device.
+
+One `exactSignIn()` opens two authorization sheets in sequence. UserInfo
+must accept each API's token and return the same `sub`. Exact saves both
+tokens together in the Keychain. Cancelling either sheet leaves the
+previous login intact. Sign out before switching an installed app to a
+different client configuration.
+
+The pair requires a new sign-in when either token expires or an API
+rejects it. Exact discards both refresh tokens so it cannot refresh only
+half of the login. Configure [web clients](#sign-in-from-a-static-site)
+separately.
 
 ### Use another secret in a header
 
@@ -162,7 +197,23 @@ The token endpoint answers with JSON of at most 32 KiB, with these fields:
 
 With `userInfoEndpoint`, a standard bearer response is enough. After both sign-in and refresh the host sends a GET to the configured endpoint with the new bearer token. It requires HTTP 200 and a JSON object of at most 32 KiB containing a nonempty string `sub`. The host refuses redirects. The subject must agree with any subject in the token response and stay the same on refresh.
 
-The host pairs that subject with `auth.issuer`. Any [authorization response issuer](https://www.rfc-editor.org/rfc/rfc9207) in the callback, token response issuer or UserInfo `iss` must match. The host ignores `id_token`. Without UserInfo, include both identity fields in the token response.
+The host pairs that subject with `auth.issuer`. Any [authorization response issuer](https://www.rfc-editor.org/rfc/rfc9207) in the callback, token response issuer or UserInfo `iss` must match. The host ignores `id_token`. If you see `invalid_userinfo`, check that the endpoint accepts the access token issued for this resource and returns the same subject on refresh. Without UserInfo, include both identity fields in the token response.
+
+### Test UserInfo in the iOS simulator
+
+From a source checkout, run the local provider with your callback scheme.
+
+```sh
+cargo run --locked -p exact-auth-test-idp --bin exact-auth-idp -- \
+  --port 8787 --callback-scheme com.example.books
+```
+
+For the simulator build, use `http://127.0.0.1:8787` as the issuer, with
+`/oauth/authorize`, `/oauth/token` and `/userinfo` on that issuer.
+Register `com.example.books:/oauth` as the callback in `app.json`.
+Choose the same test account on both sheets, then repeat with different
+accounts. Only the matching pair should sign in. The provider checks
+PKCE and the bearer for UserInfo. It does not serve your resource APIs.
 
 ## Keep records per account
 
@@ -228,7 +279,37 @@ offline data in the account collection. Use the declared request header
 for credentials. TypeScript receives only the arguments you pass it.
 Include both `origin.plan` and `app.ibc` when signing a release.
 
-This host also excludes gestures, drag handles, reorder lists, vector drawings (`svg`), alerts, dialogs, back guards, `copyText`, `orientationlock`, wake lock, list placement, share commands and `-exact-control-size`. Run `exact check ios app.contract` to find unsupported features.
+For files, run `exact module install storage` and add `storage.files` to
+`grants`. Call `local/storage` from `app.ts` while signed in. On this iOS
+host, file access follows the account partition. A second account cannot
+open the first account's files. Signing out retains the files for the next
+login to that account. Delete them before sign-out if required.
+
+The standalone iOS account host supports SVG, alerts, dialogs, gestures,
+drag handles, reorder lists and `share`. For `copyText`, declare
+`@exact/clipboard` in `packages` and `clipboard.write` in `grants`.
+For a sign-out confirmation, call `showModal("confirm")` from the first
+button. Call `exactSignOut()` only in the dialog's confirmation action.
+
+Back guards, `orientationlock`, wake lock, list placement and
+`-exact-control-size` remain unavailable. Run `exact check ios app.contract` to find unsupported features.
+
+## Sign in on Android
+
+Configure a public native client in `auth`. Use HTTPS endpoints, set
+`userInfoEndpoint` and register a private scheme callback without a query.
+Use a browser with [Auth Tab support](https://developer.chrome.com/docs/android/custom-tabs/guide-auth-tab).
+Call `exactSignIn()` from a button press. The browser returns the callback
+to that activity. The host exchanges the code, reads UserInfo and keeps
+the subject in memory. `exactAccount()` updates after sign-in and sign-out.
+If sign-in returns `invalid_userinfo`, check the bearer and the returned
+subject. For `userinfo_unavailable`, retry when the service recovers.
+
+This supports displaying the current identity. The host discards the
+access token after UserInfo. It cannot fill secret headers, open account
+collections or restore a login after activity recreation. Use
+`exactSignOut()` to clear the local identity. The browser may still
+have a provider session.
 
 ## Try sign-in on macOS
 
@@ -249,7 +330,77 @@ We tested Notes against the loopback provider with stand-ins for the system shee
 
 ## Sign in on the web
 
-On the web, the account server signs the person in and keeps the tokens, and the browser holds only an `HttpOnly` session cookie. Add a `web` entry to the `auth` block, beside the keys above:
+Use the same `exactAccount()`, `exactSignIn()` and `exactSignOut()` operations on a single page or a routed site. Choose one of these two entries for `auth.web`.
+
+### Sign in from a static site
+
+Register a public browser client with the provider. For a site at
+`https://app.example.org`, register the exact redirect URI
+`https://app.example.org/exact-oauth.html`. Keep the native callback and
+the provider settings in `auth`. Set `auth.userInfoEndpoint` and add this
+`web` entry beside it.
+
+```json
+"web": {
+  "kind": "oauth2-pkce",
+  "clientId": "books-browser",
+  "origin": "https://api.example.org"
+}
+```
+
+Set `origin` to the API origin that should receive the bearer token.
+Use absolute URLs there for private Contract sources. Omit the
+`Authorization` header. The worker adds it for signed-in requests.
+Keep the client public. Never put a client secret in the site.
+
+- The provider must accept authorization code grants with S256 PKCE from
+  this browser client. Allow the site's origin through CORS at the token,
+  UserInfo and API endpoints, including preflights for `Authorization`.
+  UserInfo must accept **the API's access token** and return its owner's
+  `sub`. If a resource-specific token fails there, check its audience
+  and scopes with the provider.
+- Publish at the origin root over HTTPS. Serve `/exact-oauth-worker.js`
+  as JavaScript and `/exact-oauth.html` as its own document. Preserve
+  the callback query and exclude it from logs. Start sign-in on a press.
+  Allow popups and keep the popup in the same browsing context group.
+- A dedicated worker holds the access token in memory for that document.
+  Moving between routes in the same document keeps the login. A reload,
+  a new tab or an expired token needs a fresh sign-in. Sign-out clears
+  this tab. The provider can still have a browser session. For a login
+  that survives reloads, use a cookie session.
+
+### Request two resources from one issuer
+
+For a second public client, set `auth.resource` for the first one and add
+`additionalClients` inside `auth.web`. Give each API a distinct origin.
+Both clients must register the same browser callback.
+
+```json
+"web": {
+  "kind": "oauth2-pkce",
+  "clientId": "books-browser",
+  "origin": "https://api.example.org",
+  "additionalClients": [
+    {
+      "clientId": "editor-browser",
+      "resource": "https://editor.example.org/edits",
+      "origin": "https://editor.example.org"
+    }
+  ]
+}
+```
+
+One press starts the authorizations in order in the same popup. The
+provider must return the same UserInfo `sub` for each client. A provider
+that assigns different subject identifiers per client cannot use this
+flow. The worker publishes a login only after every exchange succeeds.
+Each origin receives only its own token. Sign-out or expiration of any
+one token ends the whole login. This option applies to browser clients.
+
+### Use an account server
+
+The account server keeps the tokens and the browser holds only an
+`HttpOnly` session cookie. Add this `web` entry to the `auth` block.
 
 ```json
 "web": {

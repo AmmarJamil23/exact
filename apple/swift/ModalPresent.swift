@@ -142,21 +142,7 @@ import UIKit
     }
     if modal.presentingViewController != nil { return true }
   }
-  let presented = host.presentedViewController
-  let coordinator =
-    host.transitionCoordinator ?? presented?.transitionCoordinator ?? modal.transitionCoordinator
-  if let coordinator,
-    coordinator.animate(
-      alongsideTransition: nil, completion: { _ in DispatchQueue.main.async { retry() } })
-  {
-    return false
-  }
-  let moving = [host, presented, modal].contains {
-    $0?.isBeingPresented == true || $0?.isBeingDismissed == true
-  }
-  if coordinator != nil || moving {
-    DispatchQueue.main.asyncAfter(deadline: .now() + modalRetryDelay) { retry() }
-  }
+  retryPresentation(modal, from: host, retry: retry)
   return false
 }
 
@@ -228,51 +214,35 @@ import UIKit
       finished = true
       afterDismiss()
     }
-    guard let presenter = nav.presentingViewController else {
-      finishOnce()
-      return
-    }
+    guard let presenter = nav.presentingViewController else { return finishOnce() }
     let chain = Array(sequence(first: nav as UIViewController, next: \.presentedViewController))
     let step: @MainActor (Int) -> Void = { [weak self, weak nav] left in
-      guard let self, let nav, shouldProceed() else { return }
+      guard let self, let nav, !finished, shouldProceed() else { return }
+      guard nav.presentingViewController != nil else { return finishOnce() }
       self.dismissWhenReady(
         nav, animated: animated, attemptsLeft: left, shouldProceed: shouldProceed,
         beforeSyncDismiss: beforeSyncDismiss, afterDismiss: afterDismiss)
     }
-    func waitAndRetry(
-      _ coordinator: UIViewControllerTransitionCoordinator?, checkCancel: Bool
-    ) {
+    func waitAndRetry(_ coordinator: UIViewControllerTransitionCoordinator?) {
       waitForTransitionRetry(
-        coordinator: coordinator,
-        attemptsLeft: attemptsLeft,
-        exhaustedMessage:
-          "modal dismissal transition did not settle after \(modalRetryLimit) retries; inspect stuck presentation",
+        coordinator: coordinator, attemptsLeft: attemptsLeft,
+        operation: "modal dismissal transition",
         onExhausted: {
-          if let presenter = nav.presentingViewController {
-            if !nav.isBeingDismissed { beforeSyncDismiss?() }
-            presenter.dismiss(animated: false) { finishOnce() }
-            if nav.presentingViewController != nil { finishOnce() }
-          } else {
-            finishOnce()
-          }
+          guard let presenter = nav.presentingViewController else { return finishOnce() }
+          if !nav.isBeingDismissed { beforeSyncDismiss?() }
+          presenter.dismiss(animated: false, completion: finishOnce)
+          if nav.presentingViewController != nil { finishOnce() }
         },
-        retry: { [weak nav] cancelled in
-          guard let nav, shouldProceed() else { return }
-          if !checkCancel || cancelled || nav.presentingViewController != nil {
-            step(attemptsLeft - 1)
-          } else {
-            finishOnce()
-          }
-        })
+        retry: { step(attemptsLeft - 1) })
     }
     if presenter.isBeingPresented || chain.contains(where: \.isBeingPresented) {
       let coordinator =
         chain.compactMap(\.transitionCoordinator).first ?? presenter.transitionCoordinator
-      waitAndRetry(coordinator, checkCancel: false)
+      waitAndRetry(coordinator)
       return
     }
     if nav.isBeingDismissed {
-      waitAndRetry(nav.transitionCoordinator ?? presenter.transitionCoordinator, checkCancel: true)
+      waitAndRetry(nav.transitionCoordinator ?? presenter.transitionCoordinator)
       return
     }
     if chain.dropFirst().contains(where: { child in
@@ -280,8 +250,7 @@ import UIKit
         || (child.modalPresentationStyle == .fullScreen && retiring.contains { $0 === child })
     }) {
       waitAndRetry(
-        chain.dropFirst().compactMap(\.transitionCoordinator).first ?? nav.transitionCoordinator,
-        checkCancel: false)
+        chain.dropFirst().compactMap(\.transitionCoordinator).first ?? nav.transitionCoordinator)
       return
     }
     let visibleView =
@@ -301,8 +270,7 @@ import UIKit
         retrySelf()
       } else if fullScreen.presentingViewController != nil && !fullScreen.isBeingDismissed {
         waitAndRetry(
-          fullScreen.transitionCoordinator ?? childPresenter.transitionCoordinator,
-          checkCancel: false)
+          fullScreen.transitionCoordinator ?? childPresenter.transitionCoordinator)
       }
       return
     }
@@ -312,46 +280,8 @@ import UIKit
       presenter.dismiss(animated: animate) { finishOnce() }
     }
     if nav.presentingViewController != nil && !nav.isBeingDismissed {
-      waitAndRetry(nav.transitionCoordinator ?? presenter.transitionCoordinator, checkCancel: false)
+      waitAndRetry(nav.transitionCoordinator ?? presenter.transitionCoordinator)
     }
-  }
-
-  private static func dismissDetached(
-    _ nav: UINavigationController, attemptsLeft: Int = modalRetryLimit
-  ) {
-    guard let presenter = nav.presentingViewController else {
-      nav.setViewControllers([], animated: false)
-      return
-    }
-    let chain = Array(sequence(first: nav as UIViewController, next: \.presentedViewController))
-    if !nav.isBeingDismissed, !presenter.isBeingPresented,
-      !chain.contains(where: \.isBeingPresented),
-      !chain.dropFirst().contains(where: \.isBeingDismissed)
-    {
-      let fs = chain.dropFirst().reversed().filter { $0.modalPresentationStyle == .fullScreen }
-      for child in fs { child.presentingViewController?.dismiss(animated: false) }
-      if !fs.contains(where: { $0.presentingViewController != nil }) {
-        presenter.dismiss(animated: false) { nav.setViewControllers([], animated: false) }
-        if nav.presentingViewController == nil {
-          nav.setViewControllers([], animated: false)
-          return
-        }
-        if nav.isBeingDismissed { return }
-      }
-    }
-    waitForTransitionRetry(
-      coordinator: chain.compactMap(\.transitionCoordinator).first
-        ?? presenter.transitionCoordinator,
-      attemptsLeft: attemptsLeft,
-      exhaustedMessage:
-        "disposed modal dismissal did not settle after \(modalRetryLimit) retries; inspect stuck presentation",
-      onExhausted: {
-        nav.setViewControllers([], animated: false)
-        nav.presentingViewController?.dismiss(animated: false)
-      },
-      retry: { [weak nav] _ in
-        if let nav { Self.dismissDetached(nav, attemptsLeft: attemptsLeft - 1) }
-      })
   }
 
   /// Tears down every active, retiring, and displaced modal controller without capturing `self`.
@@ -362,14 +292,7 @@ import UIKit
     (navigation, outlets, order, reportedBounds) = ([:], [:], [], [:])
     (retiring, displaced) = ([], [])
     (boundsUpdatePending, pendingAnimated, needsEntryReconcile) = (false, false, false)
-    let depth: (UIViewController) -> Int = {
-      sequence(first: $0, next: \.presentingViewController).reduce(0) { n, _ in n + 1 }
-    }
-    var seen = Set<ObjectIdentifier>()
-    for nav in active.sorted(by: { depth($0) > depth($1) })
-    where seen.insert(ObjectIdentifier(nav)).inserted {
-      Self.dismissDetached(nav)
-    }
+    dismissDetached(active)
   }
 
   /// Dismisses and forgets every group not in `desired`, the topmost first.

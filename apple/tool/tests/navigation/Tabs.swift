@@ -305,7 +305,7 @@ final class TabChecks {
       guard let v = nav.topViewController?.view else { return [] }
       func labels(_ v: UIView) -> [String] {
         guard !v.isHidden, v.alpha > 0 else { return [] }
-        if let b = v as? UIButton { return [b.title(for: .normal) ?? ""] }
+        if let b = v as? UIButton { return [b.configuration?.title ?? b.title(for: .normal) ?? ""] }
         if let l = v as? UILabel { return [l.text ?? ""] }
         return v.subviews.flatMap(labels)
       }
@@ -315,7 +315,8 @@ final class TabChecks {
     for name in expected {
       guard
         let v = h.views.values.first(where: {
-          ($0 as? UIButton)?.title(for: .normal) == name || ($0 as? UILabel)?.text == name
+          (($0 as? UIButton).map { $0.configuration?.title ?? $0.title(for: .normal) } == name)
+            || ($0 as? UILabel)?.text == name
         })
       else {
         check(false, "mounted \(name)")

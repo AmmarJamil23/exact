@@ -44,6 +44,24 @@ impl Collecting {
         closed
     }
 
+    pub fn set_modal_bounds(&mut self, group: u32, width: f32, height: f32) -> Verdict {
+        self.dispatch(|engine| engine.set_modal_container_bounds(group, width, height))
+    }
+
+    pub fn take_clipboard_writes(&mut self, emit: impl FnMut(&str)) {
+        self.engine.take_clipboard_writes(emit);
+    }
+
+    pub fn take_host_commands(
+        &mut self,
+        shown: Option<exact_scene::Acknowledgement>,
+    ) -> Vec<exact_core_engine::HostCommand> {
+        match shown {
+            Some(ack) => self.engine.take_acknowledged_host_commands(ack),
+            None => self.engine.take_host_commands(),
+        }
+    }
+
     pub fn take_delivery_check(&mut self) -> bool {
         self.engine.take_delivery_check()
     }

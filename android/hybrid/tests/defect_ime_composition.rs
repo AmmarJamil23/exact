@@ -513,23 +513,35 @@ fn android_real_ime_composition_and_seeded_regressions() {
             r#"  action mountBlur:
     shown = true
     blur()
+  action blurSearch:
+    shown = true
+    blur("search")
   action openEditor:
     showModal("editor")
     focus("query")
+    blur("other")
   action dismissKeyboard:
     blur()
+  action blurQuery:
+    blur("query")
   action done:
     close("editor")
     focus("compose")
   action toggle:"#,
         )
+        .replace("input value=query", "input id=\"search\" value=query")
         .replace("input value=draft", "input id=\"compose\" value=draft")
-        + r#"      button "Mount and blur" press=mountBlur testId="mount-blur"
+        + r#"      row:
+        button "Blur" press=mountBlur testId="mount-blur"
+        button "Blur search" press=blurSearch testId="blur-search"
       button "Open editor" press=openEditor testId="open-editor"
       dialog id="editor" closedby="any" width=320 height=200:
         column:
+          input id="other" aria-label="Other" height=48
           input id="query" aria-label="Query" testId="query" height=48
-          button "Hide keyboard" press=dismissKeyboard testId="hide-keyboard"
+          row:
+            button "Hide keyboard" press=dismissKeyboard testId="hide-keyboard"
+            button "Blur query" press=blurQuery testId="blur-query"
           button "Done" press=done testId="done"
 "#;
     fs::write(app_dir.join("app.contract"), app).expect("write app.contract");
@@ -581,22 +593,25 @@ fn android_real_ime_composition_and_seeded_regressions() {
         panic!("timed out waiting for initial IME probe tree on {serial}: {last:#?}")
     });
 
-    let (x, y) = find_by_id(&initial, "mount-blur").unwrap().center();
-    tap(&serial, x, y);
-    let blurred = wait_for_tree(&serial, Duration::from_secs(10), |nodes| {
-        find_by_id(nodes, "search").is_some()
-    })
-    .expect("Search should mount in the turn that blurs the surface");
-    assert!(
-        !find_by_id(&blurred, "search").unwrap().focused,
-        "queued autofocus overrode blur on the new editor"
-    );
-    let (x, y) = find_by_id(&blurred, "toggle").unwrap().center();
-    tap(&serial, x, y);
-    let mut tree = wait_for_tree(&serial, Duration::from_secs(10), |nodes| {
-        find_by_id(nodes, "search").is_none() && find_by_id(nodes, "ime-field").is_some()
-    })
-    .expect("the blurred Search should unmount");
+    let mut tree = initial;
+    for button in ["mount-blur", "blur-search"] {
+        let (x, y) = find_by_id(&tree, button).unwrap().center();
+        tap(&serial, x, y);
+        let blurred = wait_for_tree(&serial, Duration::from_secs(10), |nodes| {
+            find_by_id(nodes, "search").is_some()
+        })
+        .expect("Search should mount in the turn that blurs it");
+        assert!(
+            !find_by_id(&blurred, "search").unwrap().focused,
+            "queued autofocus overrode {button} on the new editor"
+        );
+        let (x, y) = find_by_id(&blurred, "toggle").unwrap().center();
+        tap(&serial, x, y);
+        tree = wait_for_tree(&serial, Duration::from_secs(10), |nodes| {
+            find_by_id(nodes, "search").is_none() && find_by_id(nodes, "ime-field").is_some()
+        })
+        .expect("the blurred Search should unmount");
+    }
     for expected in ["7", "77"] {
         let (x, y) = find_by_id(&tree, "toggle").unwrap().center();
         tap(&serial, x, y);
@@ -625,6 +640,9 @@ fn android_real_ime_composition_and_seeded_regressions() {
     for (button, editor, focused) in [
         ("open-editor", "query", true),
         ("hide-keyboard", "query", false),
+        ("done", "ime-field", true),
+        ("open-editor", "query", true),
+        ("blur-query", "query", false),
         ("done", "ime-field", true),
     ] {
         let (x, y) = find_by_id(&tree, button)

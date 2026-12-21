@@ -156,6 +156,8 @@ fn appkit_navigation_scroll_keeps_native_range_and_indicator_clearance() {
         include_str!("../swift/InspectorReader.swift"),
         include_str!("../swift/IdentifiedView.swift"),
         include_str!("../swift/ScrollReports.swift"),
+        "typealias ListPlacementRow = ExactSceneScrollPlacement",
+        include_str!("../../../apple/list-placement/AppliedPlacement.swift"),
         include_str!("../swift/StripReader.swift"),
         include_str!("../swift/DeferredDisplays.swift"),
         include_str!("../swift/SectionHeaders.swift"),

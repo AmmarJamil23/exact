@@ -10,7 +10,7 @@
 //!   (iii) the world answer domain is declared equivariant under ID renaming;
 //!   (iv)  no `store/collection` read is reached in the verified closure.
 
-use contract_syntax::{Component, Expr, File, Node, Stmt, TemplatePart, TypeExpr};
+use contract_syntax::{Expr, File, Node, Param, Stmt, TypeExpr};
 use exact_plan::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,43 +38,66 @@ pub fn analyze_file(
     reaches_store_collection: bool,
 ) -> SymmetryReport {
     let mut entities = BTreeSet::new();
-    collect_file_id_entities(file, &mut entities);
-
-    let mut reasons = Vec::new();
-    let has_param_route =
-        file.routes.as_ref().is_some_and(|r| r.rows.iter().any(|row| row.pattern.contains(':')));
-
-    // Guard (i): zero `parseId`, literal route IDs, or literal path ID args.
-    let mut parse_id_hits = 0usize;
-    let mut literal_route_id_hits = 0usize;
-    // Guard (ii): transitive representation-observation guard (`formatId`, `*.url` on param routes).
-    let mut format_id_hits = 0usize;
-    let mut raw_url_hits = 0usize;
-    // Guard (iv): `store/collection` reads.
+    for shape in &file.shapes {
+        for field in &shape.fields {
+            collect_type_entities(&field.ty, &mut entities);
+        }
+    }
+    for variant in file.enums.iter().flat_map(|e| &e.variants) {
+        for field in &variant.fields {
+            collect_type_entities(&field.ty, &mut entities);
+        }
+    }
+    let params = |args: &[Param], out: &mut BTreeSet<String>| {
+        for ty in args.iter().filter_map(|p| p.ty.as_ref()) {
+            collect_type_entities(ty, out);
+        }
+    };
+    for source in &file.sources {
+        collect_type_entities(&source.shape, &mut entities);
+        params(&source.params, &mut entities);
+    }
+    let mut scan = Guards {
+        has_param_route: file
+            .routes
+            .as_ref()
+            .is_some_and(|r| r.rows.iter().any(|row| row.pattern.contains(':'))),
+        ..Guards::default()
+    };
+    for function in &file.fns {
+        collect_type_entities(&function.ret, &mut entities);
+        params(&function.params, &mut entities);
+        scan.expr(&function.body);
+    }
     let mut collection_reads = reaches_store_collection;
-
-    for f in &file.fns {
-        scan_expr(
-            &f.body,
-            has_param_route,
-            &mut parse_id_hits,
-            &mut literal_route_id_hits,
-            &mut format_id_hits,
-            &mut raw_url_hits,
-        );
-    }
     for c in &file.components {
-        scan_component(
-            c,
-            has_param_route,
-            &mut parse_id_hits,
-            &mut literal_route_id_hits,
-            &mut format_id_hits,
-            &mut raw_url_hits,
-            &mut collection_reads,
-        );
+        params(&c.props, &mut entities);
+        params(&c.injects, &mut entities);
+        for binding in c.states.iter().chain(&c.derives).chain(&c.provides) {
+            scan.expr(&binding.expr);
+        }
+        for resource in &c.resources {
+            collect_type_entities(&resource.shape, &mut entities);
+            collection_reads |=
+                resource.source.contains("collection") || resource.source.contains("Collection");
+            for expr in resource.args.iter().chain(&resource.gate) {
+                scan.expr(expr);
+            }
+        }
+        for mutation in &c.mutations {
+            collect_type_entities(&mutation.shape, &mut entities);
+        }
+        for action in &c.actions {
+            params(&action.params, &mut entities);
+            scan.statements(&action.body);
+        }
+        for expr in Node::walk(&c.view).flat_map(Node::exprs) {
+            scan.expr(expr);
+        }
     }
 
+    let Guards { parse_id_hits, literal_route_id_hits, format_id_hits, raw_url_hits, .. } = scan;
+    let mut reasons = Vec::new();
     if parse_id_hits > 0 {
         reasons.push(format!(
             "guard (i): verified closure contains {parse_id_hits} `parseId<T>` call(s)"
@@ -126,294 +149,79 @@ fn collect_type_entities(ty: &TypeExpr, out: &mut BTreeSet<String>) {
     }
 }
 
-fn collect_file_id_entities(file: &File, out: &mut BTreeSet<String>) {
-    for s in &file.shapes {
-        for f in &s.fields {
-            collect_type_entities(&f.ty, out);
-        }
-    }
-    for e in &file.enums {
-        for v in &e.variants {
-            for f in &v.fields {
-                collect_type_entities(&f.ty, out);
-            }
-        }
-    }
-    for src in &file.sources {
-        collect_type_entities(&src.shape, out);
-        for p in &src.params {
-            if let Some(ty) = &p.ty {
-                collect_type_entities(ty, out);
-            }
-        }
-    }
-    for f in &file.fns {
-        collect_type_entities(&f.ret, out);
-        for p in &f.params {
-            if let Some(ty) = &p.ty {
-                collect_type_entities(ty, out);
-            }
-        }
-    }
-    for c in &file.components {
-        for p in c.props.iter().chain(&c.injects) {
-            if let Some(ty) = &p.ty {
-                collect_type_entities(ty, out);
-            }
-        }
-        for a in &c.actions {
-            for p in &a.params {
-                if let Some(ty) = &p.ty {
-                    collect_type_entities(ty, out);
-                }
-            }
-        }
-        for r in &c.resources {
-            collect_type_entities(&r.shape, out);
-        }
-        for m in &c.mutations {
-            collect_type_entities(&m.shape, out);
-        }
-    }
+#[derive(Default)]
+struct Guards {
+    has_param_route: bool,
+    parse_id_hits: usize,
+    literal_route_id_hits: usize,
+    format_id_hits: usize,
+    raw_url_hits: usize,
 }
 
-fn scan_component(
-    c: &Component,
-    has_param_route: bool,
-    parse_id_hits: &mut usize,
-    literal_route_id_hits: &mut usize,
-    format_id_hits: &mut usize,
-    raw_url_hits: &mut usize,
-    collection_reads: &mut bool,
-) {
-    for b in c.states.iter().chain(&c.derives).chain(&c.provides) {
-        scan_expr(
-            &b.expr,
-            has_param_route,
-            parse_id_hits,
-            literal_route_id_hits,
-            format_id_hits,
-            raw_url_hits,
-        );
-    }
-    for r in &c.resources {
-        if r.source.contains("collection") || r.source.contains("Collection") {
-            *collection_reads = true;
-        }
-        for arg in &r.args {
-            scan_expr(
-                arg,
-                has_param_route,
-                parse_id_hits,
-                literal_route_id_hits,
-                format_id_hits,
-                raw_url_hits,
-            );
-        }
-        if let Some(gate) = &r.gate {
-            scan_expr(
-                gate,
-                has_param_route,
-                parse_id_hits,
-                literal_route_id_hits,
-                format_id_hits,
-                raw_url_hits,
-            );
-        }
-    }
-    for a in &c.actions {
-        scan_stmts(
-            &a.body,
-            has_param_route,
-            parse_id_hits,
-            literal_route_id_hits,
-            format_id_hits,
-            raw_url_hits,
-        );
-    }
-    for node in Node::walk(&c.view) {
-        for expr in node.exprs() {
-            scan_expr(
-                expr,
-                has_param_route,
-                parse_id_hits,
-                literal_route_id_hits,
-                format_id_hits,
-                raw_url_hits,
-            );
-        }
-    }
-}
-
-fn scan_stmts(
-    stmts: &[Stmt],
-    has_param_route: bool,
-    parse_id_hits: &mut usize,
-    literal_route_id_hits: &mut usize,
-    format_id_hits: &mut usize,
-    raw_url_hits: &mut usize,
-) {
-    for stmt in stmts {
-        match stmt {
-            Stmt::Let { expr, .. } | Stmt::Assign { expr, .. } => scan_expr(
-                expr,
-                has_param_route,
-                parse_id_hits,
-                literal_route_id_hits,
-                format_id_hits,
-                raw_url_hits,
-            ),
-            Stmt::Command { args, .. } | Stmt::Send { args, .. } => {
-                for a in args {
-                    scan_expr(
-                        a,
-                        has_param_route,
-                        parse_id_hits,
-                        literal_route_id_hits,
-                        format_id_hits,
-                        raw_url_hits,
-                    );
-                }
-            }
-            Stmt::Call { args, body, .. } => {
-                for a in args {
-                    scan_expr(
-                        a,
-                        has_param_route,
-                        parse_id_hits,
-                        literal_route_id_hits,
-                        format_id_hits,
-                        raw_url_hits,
-                    );
-                }
-                scan_stmts(
-                    body,
-                    has_param_route,
-                    parse_id_hits,
-                    literal_route_id_hits,
-                    format_id_hits,
-                    raw_url_hits,
-                );
-            }
-            Stmt::If { cond, then, otherwise, .. } => {
-                scan_expr(
-                    cond,
-                    has_param_route,
-                    parse_id_hits,
-                    literal_route_id_hits,
-                    format_id_hits,
-                    raw_url_hits,
-                );
-                scan_stmts(
-                    then,
-                    has_param_route,
-                    parse_id_hits,
-                    literal_route_id_hits,
-                    format_id_hits,
-                    raw_url_hits,
-                );
-                scan_stmts(
-                    otherwise,
-                    has_param_route,
-                    parse_id_hits,
-                    literal_route_id_hits,
-                    format_id_hits,
-                    raw_url_hits,
-                );
-            }
-            Stmt::Match { subject, some, none, .. } => {
-                scan_expr(
-                    subject,
-                    has_param_route,
-                    parse_id_hits,
-                    literal_route_id_hits,
-                    format_id_hits,
-                    raw_url_hits,
-                );
-                scan_stmts(
-                    &some.1,
-                    has_param_route,
-                    parse_id_hits,
-                    literal_route_id_hits,
-                    format_id_hits,
-                    raw_url_hits,
-                );
-                scan_stmts(
-                    none,
-                    has_param_route,
-                    parse_id_hits,
-                    literal_route_id_hits,
-                    format_id_hits,
-                    raw_url_hits,
-                );
-            }
-            Stmt::MatchArms { subject, arms, .. } => {
-                scan_expr(
-                    subject,
-                    has_param_route,
-                    parse_id_hits,
-                    literal_route_id_hits,
-                    format_id_hits,
-                    raw_url_hits,
-                );
-                for arm in arms {
-                    scan_stmts(
-                        &arm.body,
-                        has_param_route,
-                        parse_id_hits,
-                        literal_route_id_hits,
-                        format_id_hits,
-                        raw_url_hits,
-                    );
-                }
-            }
-            Stmt::Refresh { .. } | Stmt::More { .. } | Stmt::Retry { .. } => {}
-        }
-    }
-}
-
-fn scan_expr(
-    e: &Expr,
-    has_param_route: bool,
-    parse_id_hits: &mut usize,
-    literal_route_id_hits: &mut usize,
-    format_id_hits: &mut usize,
-    raw_url_hits: &mut usize,
-) {
-    for node in e.walk() {
-        match node {
-            Expr::ParseId { .. } => *parse_id_hits += 1,
-            Expr::Call(name, args, _) if name == "formatId" => *format_id_hits += 1,
-            Expr::Call(name, args, _) if name == "path" => {
-                // Any literal route parameter argument (`path("note", "1")`) breaks ID symmetry.
-                for arg in args.iter().skip(1) {
-                    if matches!(arg, Expr::Str(..) | Expr::Number(..)) {
-                        *literal_route_id_hits += 1;
+impl Guards {
+    fn statements(&mut self, stmts: &[Stmt]) {
+        for stmt in stmts {
+            match stmt {
+                Stmt::Let { expr, .. } | Stmt::Assign { expr, .. } => self.expr(expr),
+                Stmt::Command { args, .. } | Stmt::Send { args, .. } | Stmt::Call { args, .. } => {
+                    for arg in args {
+                        self.expr(arg);
+                    }
+                    if let Stmt::Call { body, .. } = stmt {
+                        self.statements(body);
                     }
                 }
-            }
-            Expr::Call(name, args, _)
-                if matches!(name.as_str(), "go" | "push" | "replace" | "open") =>
-            {
-                if let Some(Expr::Str(url, _)) = args.get(1) {
-                    if has_param_route && url.split('/').filter(|s| !s.is_empty()).count() >= 2 {
-                        *literal_route_id_hits += 1;
+                Stmt::If { cond, then, otherwise, .. } => {
+                    self.expr(cond);
+                    self.statements(then);
+                    self.statements(otherwise);
+                }
+                Stmt::Match { subject, some, none, .. } => {
+                    self.expr(subject);
+                    self.statements(&some.1);
+                    self.statements(none);
+                }
+                Stmt::MatchArms { subject, arms, .. } => {
+                    self.expr(subject);
+                    for arm in arms {
+                        self.statements(&arm.body);
                     }
                 }
+                Stmt::Refresh { .. } | Stmt::More { .. } | Stmt::Retry { .. } => {}
             }
-            Expr::Member(_, field, _) if field == "url" && has_param_route => {
-                *raw_url_hits += 1;
-            }
-            Expr::Template(parts, _) => {
-                for p in parts {
-                    if let TemplatePart::Expr(Expr::Call(n, _, _)) = p {
-                        if n == "formatId" {
-                            // Already counted above by `e.walk()`.
+        }
+    }
+
+    fn expr(&mut self, expr: &Expr) {
+        // The syntax walk includes interpolations, so each formatId counts once.
+        for node in expr.walk() {
+            match node {
+                Expr::ParseId { .. } => self.parse_id_hits += 1,
+                Expr::Call(name, _, _) if name == "formatId" => self.format_id_hits += 1,
+                Expr::Call(name, args, _) if name == "path" => {
+                    // Any literal route parameter argument (`path("note", "1")`) breaks ID symmetry.
+                    for arg in args.iter().skip(1) {
+                        if matches!(arg, Expr::Str(..) | Expr::Number(..)) {
+                            self.literal_route_id_hits += 1;
                         }
                     }
                 }
+                Expr::Call(name, args, _)
+                    if matches!(name.as_str(), "go" | "push" | "replace" | "open") =>
+                {
+                    if let Some(Expr::Str(url, _)) = args.get(1) {
+                        if self.has_param_route
+                            && url.split('/').filter(|s| !s.is_empty()).count() >= 2
+                        {
+                            self.literal_route_id_hits += 1;
+                        }
+                    }
+                }
+                Expr::Member(_, field, _) if field == "url" && self.has_param_route => {
+                    self.raw_url_hits += 1;
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 }
@@ -491,30 +299,19 @@ pub fn canonicalize_orbit(state: &OrbitState) -> OrbitRepresentative {
         encode_orbit_value(val, &mut table, &mut stored_ids, &mut bytes);
     }
 
-    // 3. Pending / retired requests
-    bytes.extend_from_slice(&(state.requests.len() as u32).to_le_bytes());
-    for (source, args) in &state.requests {
-        encode_str(source, &mut bytes);
-        bytes.extend_from_slice(&(args.len() as u32).to_le_bytes());
-        for arg in args {
-            encode_orbit_value(arg, &mut table, &mut stored_ids, &mut bytes);
+    // Requests precede world events. Each group has its own length prefix.
+    for group in [&state.requests, &state.world_events] {
+        bytes.extend_from_slice(&(group.len() as u32).to_le_bytes());
+        for (name, args) in group {
+            encode_str(name, &mut bytes);
+            bytes.extend_from_slice(&(args.len() as u32).to_le_bytes());
+            for arg in args {
+                encode_orbit_value(arg, &mut table, &mut stored_ids, &mut bytes);
+            }
         }
     }
 
-    // 4. Queued world events
-    bytes.extend_from_slice(&(state.world_events.len() as u32).to_le_bytes());
-    for (kind, args) in &state.world_events {
-        encode_str(kind, &mut bytes);
-        bytes.extend_from_slice(&(args.len() as u32).to_le_bytes());
-        for arg in args {
-            encode_orbit_value(arg, &mut table, &mut stored_ids, &mut bytes);
-        }
-    }
-
-    let hash = Sha256::digest(&bytes);
-    let mut digest = [0u8; 32];
-    digest.copy_from_slice(&hash);
-
+    let digest = Sha256::digest(&bytes).into();
     let distinct_ids = table.into_iter().map(|(entity, map)| (entity, map.len())).collect();
 
     OrbitRepresentative { digest, bytes, distinct_ids, stored_ids }
@@ -545,18 +342,11 @@ fn encode_plain(v: &Value, out: &mut Vec<u8>) {
             out.push(5);
             encode_plain(inner, out);
         }
-        Value::List(items) => {
-            out.push(6);
+        Value::List(items) | Value::Record(items) => {
+            out.push(if matches!(v, Value::List(_)) { 6 } else { 7 });
             out.extend_from_slice(&(items.len() as u32).to_le_bytes());
             for item in items.iter() {
                 encode_plain(item, out);
-            }
-        }
-        Value::Record(fields) => {
-            out.push(7);
-            out.extend_from_slice(&(fields.len() as u32).to_le_bytes());
-            for field in fields.iter() {
-                encode_plain(field, out);
             }
         }
     }
@@ -587,18 +377,11 @@ fn encode_orbit_value(
             out.push(0x31);
             encode_orbit_value(inner, table, stored_ids, out);
         }
-        OrbitValue::List(items) => {
-            out.push(0x40);
+        OrbitValue::List(items) | OrbitValue::Record(items) => {
+            out.push(if matches!(val, OrbitValue::List(_)) { 0x40 } else { 0x50 });
             out.extend_from_slice(&(items.len() as u32).to_le_bytes());
             for item in items {
                 encode_orbit_value(item, table, stored_ids, out);
-            }
-        }
-        OrbitValue::Record(fields) => {
-            out.push(0x50);
-            out.extend_from_slice(&(fields.len() as u32).to_le_bytes());
-            for field in fields {
-                encode_orbit_value(field, table, stored_ids, out);
             }
         }
     }

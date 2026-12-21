@@ -9,6 +9,11 @@ use exact_session_host::{
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+mod authored;
 mod build;
 
 pub struct Web {
@@ -21,6 +26,7 @@ pub struct Web {
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     pipe_failed: bool,
+    test: Option<Arc<AtomicBool>>,
     dir: PathBuf,
     design: exact_static_web::Design,
     sources: Sources,
@@ -123,13 +129,18 @@ impl Web {
     /// `scratch/session_id` is an exclusive lease containing publication, profile and port.
     /// The browser starts blank; the first Open boots the app, as the engine host does.
     pub fn launch(app: &Path, scratch: &Path, session_id: &str) -> Result<Self, String> {
-        let helper = helper_at(
-            &std::env::current_exe().map_err(|e| e.to_string())?,
-            Path::new(env!("CARGO_MANIFEST_DIR")),
-        )?;
-        Self::start(app, scratch, session_id, &helper)
+        Self::start(app, scratch, session_id, &installed_helper()?)
     }
     fn start(app: &Path, scratch: &Path, session_id: &str, helper: &Path) -> Result<Self, String> {
+        Self::start_with(app, scratch, session_id, helper, None)
+    }
+    fn start_with(
+        app: &Path,
+        scratch: &Path,
+        session_id: &str,
+        helper: &Path,
+        test: Option<Arc<AtomicBool>>,
+    ) -> Result<Self, String> {
         let sources = Sources::read(app)?;
         let source = sources
             .text("app.contract")
@@ -186,12 +197,23 @@ impl Web {
             build::key(&built.receipt.input["inputs_sha256"])?,
         );
         exact_session_host::stage::advance(&dir, "launch")?;
-        let (child, input, output) =
-            Self::spawn(helper, &dir, session_id, sources.revision(), "publication").inspect_err(
-                |_| {
-                    let _ = std::fs::remove_dir_all(&dir);
-                },
-            )?;
+        if test
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            return Err("Interrupted during publication".into());
+        }
+        let (child, input, output) = Self::spawn(
+            helper,
+            &dir,
+            session_id,
+            sources.revision(),
+            "publication",
+            test.is_some(),
+        )
+        .inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(&dir);
+        })?;
         let about = About {
             design: source_revision,
             host: "web".into(),
@@ -208,6 +230,7 @@ impl Web {
             input,
             output,
             pipe_failed: false,
+            test,
             dir,
             design,
             launched_sources: sources.clone(),
@@ -226,11 +249,14 @@ impl Web {
             holder,
             leases: vec![directory],
         };
-        let ready = host.read()?;
-        let port = host
-            .claim_port(ready["port"].as_u64())
-            .map_err(|error| format!("Web launch: {ready}; {error}"))?;
-        host.leases.push(port);
+        if let Err(mut why) = host.ready_port() {
+            if host.test.is_some() {
+                if let Err(error) = host.release_test(false) {
+                    why.push_str(&format!(". Cleanup: {error}"));
+                }
+            }
+            return Err(why);
+        }
         Ok(host)
     }
 
@@ -240,13 +266,20 @@ impl Web {
         session: &str,
         revision: &str,
         site: &str,
+        test: bool,
     ) -> Result<(Child, ChildStdin, BufReader<ChildStdout>), String> {
-        let mut child = Command::new("bun")
+        let mut command = Command::new("bun");
+        command
             .arg(helper)
             .arg(dir)
             .arg(session)
             .arg(revision)
-            .arg(site)
+            .arg(site);
+        if test {
+            use std::os::unix::process::CommandExt;
+            command.arg("test").process_group(0);
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -273,6 +306,7 @@ impl Web {
             name,
             self.launched_sources.revision(),
             launch,
+            false,
         )?;
         drop(std::mem::replace(&mut self.input, input));
         self.output = output;
@@ -688,11 +722,7 @@ impl Web {
             ));
         }
         let received: Result<Answer, String> = (|| {
-            self.input
-                .write_all(&line)
-                .and_then(|_| self.input.flush())
-                .map_err(|error| error.to_string())?;
-            let reply = self.read()?;
+            let reply = self.transact(&line)?;
             let capture = reply.get("typeCapture");
             if let Some(capture) = capture {
                 *disposition = match (capture["secure"].as_bool(), capture["accepted"].as_bool()) {
@@ -1146,36 +1176,15 @@ impl Web {
         record: Record,
         place: Option<&exact_session_host::selection::Place>,
     ) -> Answer {
-        let Record::SetStyle {
-            test_id,
-            property,
-            value,
-        } = &record
-        else {
-            unreachable!("only a style record names a style edit")
-        };
         let beginning = exact_static_web::edit_timing::start();
-        let overlays = self.design.source_overlays();
-        let design = self.design.selected_design();
-        let edit = match place {
-            Some(place) => exact_session::edit::locate_at_with_design(
-                self.design.app(),
-                place,
-                test_id,
-                property,
-                value,
-                &overlays,
-                design,
-            ),
-            None => exact_session::edit::locate_in_with_design(
-                self.design.app(),
-                test_id,
-                property,
-                value,
-                &overlays,
-                design,
-            ),
-        };
+        let edit = exact_session::edit::locate_record(
+            self.design.app(),
+            &record,
+            place,
+            &self.design.source_overlays(),
+            self.design.selected_design(),
+            None,
+        );
         let edit = match edit {
             Ok(edit) => edit,
             Err(r @ exact_session::edit::Refusal::TargetAt(..)) => {
@@ -1248,7 +1257,23 @@ impl Web {
         checked_write: bool,
         disposition: &mut JournalDisposition,
     ) -> Answer {
-        match self.exchange(&record, candidate, checked_write, disposition) {
+        let received = self.exchange(&record, candidate, checked_write, disposition);
+        if self.test.is_some() && record == Record::Close {
+            let close = received.and_then(|a| match a.result {
+                Ok(Answered::Closed) => Ok(a),
+                Err(d) => Err(d.message),
+                _ => Err("Missing browser close receipt".into()),
+            });
+            let cleanup = self.release_test(close.is_ok());
+            return match (close, cleanup) {
+                (Ok(a), Ok(())) => a,
+                (Err(why), Err(e)) => {
+                    self.refused(exact_diag::ids::CLI_INTERNAL, format!("{why}. {e}"))
+                }
+                (Err(e), _) | (_, Err(e)) => self.refused(exact_diag::ids::CLI_INTERNAL, e),
+            };
+        }
+        match received {
             Ok(answer) => {
                 if matches!(answer.result, Ok(Answered::Closed)) {
                     if record != Record::Close {
@@ -1307,7 +1332,9 @@ impl Web {
 }
 impl Drop for Web {
     fn drop(&mut self) {
-        if !self.closed {
+        if !self.closed && self.test.is_some() {
+            let _ = self.release_test(false);
+        } else if !self.closed {
             if self
                 .exchange(
                     &Record::Close,
@@ -1328,6 +1355,13 @@ impl Drop for Web {
 #[cfg(test)]
 #[path = "../tests/support/carrier.rs"]
 mod tests;
+
+fn installed_helper() -> Result<PathBuf, String> {
+    helper_at(
+        &std::env::current_exe().map_err(|e| e.to_string())?,
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+    )
+}
 
 fn helper_at(executable: &Path, checkout: &Path) -> Result<PathBuf, String> {
     let root = executable

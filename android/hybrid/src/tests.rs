@@ -298,9 +298,14 @@ component App
             skip_str(&removed_delta, &mut at);
             let has_hints = removed_delta[at];
             at += 1;
-            if has_hints != 0 {
-                at += 8;
-            }
+            at += match has_hints {
+                0 => 0,
+                1 | 2 => 8,
+                3 | 7 => 24,
+                4 | 5 => 16,
+                6 => 32,
+                _ => 0,
+            };
         }
     }
     let glass = exact_core_plan::vocab::material("glass").expect("glass vocab");

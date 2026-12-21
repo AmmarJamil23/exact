@@ -16,7 +16,7 @@ now fits the part of its segment inside the route. The Core test
 `local_regions::duo_panes_keep_the_hinge_fixed_as_the_keyboard_covers_each_segment`
 checks partial and full coverage, then dismissal, on `/panes`.
 
-Run `cargo test --locked -p exact-core-engine --test layout_env_1245` and
+Run `cargo test --locked -p exact-core-engine --test all layout_env_1245::` and
 `cargo test --locked -p exact-apple-tool --test s1_fold_host -- --nocapture`.
 The [screen inventory](../20261212-ios-duo-safe-area-parity.md) remains
 open for native comparisons, including fold timing, focus and real touches.

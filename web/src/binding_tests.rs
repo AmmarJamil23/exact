@@ -209,6 +209,39 @@ fn seeded_binding_hooks_require_each_anchor_once() {
     }
 }
 
+pub(crate) const TEXT_BUTTON: &str = r#"component App:
+  state name = "Apple"
+  action clear:
+    name = ""
+  view:
+    column:
+      text (name.startsWith("Ap") ? "starts" : "other") testId="start"
+      text (name.endsWith("le") ? "ends" : "other") testId="end"
+      text (name.isEmpty() ? "empty" : name) testId="empty"
+      button "Clear" press=clear testId="run"
+"#;
+
+#[test]
+fn live_text_predicates_publish_with_the_runners_labels() {
+    use crate::expr_tests::{build, days::BUILD_ROUTE, engine};
+
+    let ids = ["start", "end", "empty"].map(String::from);
+    for route in ["", BUILD_ROUTE] {
+        let source = format!("{route}{TEXT_BUTTON}");
+        let html = build(&source).unwrap_or_else(|e| panic!("{e}\n{source}"));
+        let labels = engine(&source, &ids);
+        assert_eq!(labels["start"], "starts");
+        assert_eq!(labels["end"], "ends");
+        assert_eq!(labels["empty"], "Apple");
+        for id in &ids {
+            assert!(html.contains(&format!(">{}<", labels[id])), "{id}: {html}");
+        }
+        for call in [".startsWith(", ".endsWith(", ".length===0"] {
+            assert!(html.contains(call), "{call} missing for {source}");
+        }
+    }
+}
+
 #[test]
 fn scalar_handlers_check_the_division_once_before_writing() {
     let (_dir, mut request) = crate::regressions_tests::fixture(

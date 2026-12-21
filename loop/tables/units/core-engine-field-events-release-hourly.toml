@@ -1,4 +1,4 @@
-check = "env RUSTFLAGS='--cfg exact_native --cfg exact_canvas_field_events' cargo test --release -p exact-core-engine --test oracle -- --exact oracle::native_field_handlers_and_missing_handlers_match_lean_dispatch"
+check = "env RUSTFLAGS='--cfg exact_native --cfg exact_canvas_field_events' cargo test --release -p exact-core-engine --test all -- --exact oracle::oracle::native_field_handlers_and_missing_handlers_match_lean_dispatch"
 builds = "The oracle runs lake build Contract.Observe in semantics/.lake/build."
 exclusive = ["build:lean-semantics"]
 gate = false

@@ -277,6 +277,8 @@ struct Recognizer {
     spec_state: SpecState,
     bound: ContactSet,
     retired: ContactSet,
+    // A pan preempted by a contact guard stays retired across replacement fingers.
+    retire_replacements: bool,
     last_payload: Option<GesturePayload>,
     /// For `Pinch`/`Rotate`: allows 2-finger re-entry if pointer 2 lifted while pointer 1 stayed live.
     ended_with_survivor: bool,
@@ -291,6 +293,7 @@ impl Recognizer {
         self.bound.clear();
         self.last_payload = None;
         self.ended_with_survivor = false;
+        self.retire_replacements = false;
     }
 
     fn deadline(&self) -> Option<f64> {
@@ -474,6 +477,7 @@ impl GestureArena {
                 spec_state,
                 bound: ContactSet::Empty,
                 retired: ContactSet::Empty,
+                retire_replacements: false,
                 last_payload: None,
                 ended_with_survivor: false,
                 photo_handle: false,

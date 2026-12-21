@@ -1,37 +1,29 @@
-# test: exact-core scene_delta an_acknowledgement_reclaims_no_projection_rows_or_pages
+# test: exact-core all scene_delta::an_acknowledgement_reclaims_no_projection_rows_or_pages
 # expect: 1 removals
 --- a/engine/core/src/scene_delta.rs
 +++ b/engine/core/src/scene_delta.rs
-@@ -773,6 +773,8 @@
-     pub reader: ReaderProjection,
+@@ -1081,4 +1081,6 @@
      acked: u64,
      flight: Option<u64>,
 +    frozen_reader: Option<ReaderProjection>,
 +    acknowledged_reader: Option<ReaderProjection>,
      pub pending: Pending,
  }
- impl Scene {
-@@ -824,6 +826,7 @@
-             counts.wakes += 1;
+@@ -1145,4 +1147,5 @@
          }
          self.flight = Some(self.reader.epoch);
 +        self.frozen_reader = Some(self.reader.clone());
          Some(PublishedRevision {
              base: self.acked,
-             epoch: self.reader.epoch,
-@@ -838,6 +841,7 @@
-             return Err(CoreFault::StaleBase);
+@@ -1161,4 +1164,5 @@
          }
          self.acked = epoch;
 +        self.acknowledged_reader = self.frozen_reader.take();
          self.flight = None;
          Ok(())
-     }
-@@ -924,6 +928,7 @@
-             return Err(CoreFault::StaleBase);
-         }
+@@ -1324,4 +1328,5 @@
+         scene.pending.freeze_slots(&mut self.arena);
          scene.flight = Some(scene.reader.epoch);
 +        scene.frozen_reader = Some(scene.reader.clone());
          scene.pending = scene.pending.empty_like();
          Ok(scene.reader.epoch)
-     }

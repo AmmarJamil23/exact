@@ -53,9 +53,9 @@ pub fn start_app_verifying(
     })
 }
 
-/// Start the resident for a web open. The web publication admits the page.
-/// The first hostless operation compiles the app as it stands at that point.
-pub fn start_web(
+/// Web and verification supply their own engines. Start the portable preview
+/// only when an operation needs it, using the sources at that point.
+pub fn start_deferred(
     dir: &Path,
     app: &Path,
     hosts: Hosts,
@@ -217,7 +217,7 @@ fn process(
     let carried = if !calls(&engine, &app) {
         None
     } else if let Some(module) = carriers.module {
-        let carrier = carried::module_carrier(&app, compiled.plan().encode(), module)?;
+        let carrier = module(&app, compiled.plan())?;
         carried::arm_session(&carrier, begun.tell.clone());
         Some(carrier)
     } else {

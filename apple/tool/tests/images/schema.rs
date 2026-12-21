@@ -17,7 +17,26 @@ fn tables() -> Tables {
         .insert(1, (Label::new(1), "Favourite".into()));
     t
 }
-pub fn cases() -> Vec<Value> {
+// The UIKit product reads the native catalogue. Its image rows have the same
+// indices and payloads, but the decoder also requires the native arrays.
+pub fn product_cases() -> Vec<Value> {
+    let schema: Value =
+        serde_json::from_str(include_str!("../../../../scene/tables/scene.json")).unwrap();
+    let mut cases = cases();
+    for case in &mut cases {
+        let revision = &mut case["revision"];
+        revision["header"]["schema"] = schema["native_version"].clone();
+        for table in schema["tables"].as_array().unwrap() {
+            let rows = table["rows"].as_str().unwrap();
+            if table["feature"] == "native" && revision.get(rows).is_none() {
+                revision[rows] = json!([]);
+            }
+        }
+    }
+    cases
+}
+
+fn cases() -> Vec<Value> {
     // Identity is exercised by retirement/replacement; arena ranges are produced from strings.
     let ImageSource {
         node: _,
@@ -141,9 +160,10 @@ pub fn cases() -> Vec<Value> {
     let mut producer = Producer::new(1, 1).unwrap();
     let mut cases = Vec::new();
     for (index, t) in states.into_iter().enumerate() {
-        let Some(revision) = producer.next(t).unwrap() else {
-            continue;
-        };
+        let revision = producer
+            .next(t)
+            .unwrap()
+            .expect("each image case changes a row");
         producer
             .acknowledge(&Acknowledgement::new(1, revision.header.revision, 1))
             .unwrap();
@@ -157,7 +177,6 @@ fn image_schema_cases_accept_their_generated_rows_through_the_c_consumer() {
     assert!(cases.len() >= 22);
     unsafe {
         let held = exact_apple_images::snapshot::exact_snapshot_create();
-        let mut accepted = 0;
         let mut expected = Snapshot::default();
         for case in cases {
             let bytes = serde_json::to_vec(&case["revision"]).unwrap();
@@ -189,12 +208,7 @@ fn image_schema_cases_accept_their_generated_rows_through_the_c_consumer() {
                 expected.row::<ImageStyle>(1).map(|(r, _)| r)
             );
             exact_apple_images::revision::exact_revision_release(r);
-            accepted += 1;
         }
-        assert!(
-            accepted >= 22,
-            "every generated image case must be accepted"
-        );
         exact_apple_images::snapshot::exact_snapshot_free(held);
     }
 }

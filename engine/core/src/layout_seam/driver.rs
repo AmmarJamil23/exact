@@ -373,7 +373,12 @@ pub trait LayoutDriver: core::any::Any {
     }
     fn set_kind(&mut self, id: SlotId, kind: LayoutKind) -> Result<(), CoreFault>;
     /// Only caption images need their source before the first layout pass.
-    #[cfg(exact_button_metrics)]
+    #[cfg(any(
+        not(exact_core_product),
+        exact_native,
+        exact_button_metrics,
+        exact_canvas_images
+    ))]
     fn set_button_symbol(&mut self, _id: SlotId, _source: &str) -> Result<bool, CoreFault> {
         Ok(false)
     }

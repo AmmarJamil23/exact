@@ -61,8 +61,8 @@ component App
         panic!("node containing text `{label}` not found");
     }
 
-    /// Decode `(bg_argb, border_top, border_color_top_argb)` for every node with `MASK_PAINT` in `delta`.
-    fn decode_paint_rows(delta: &[u8]) -> HashMap<u32, (u32, f32, u32)> {
+    /// Decode `(bg_argb, border_top, border_color_top_argb, radii)` for every node with `MASK_PAINT`.
+    fn decode_paint_with_radii(delta: &[u8]) -> HashMap<u32, (u32, f32, u32, [f32; 4])> {
         let mut at = 0usize;
         let u8_at = |b: &[u8], i: &mut usize| -> u8 {
             let v = b[*i];
@@ -105,8 +105,14 @@ component App
                 let bt = f32_at(delta, &mut at);
                 at += 12; // right, bottom, left
                 let bc_top = u32_at(delta, &mut at);
-                at += 12 + 16; // other border colors + radii
-                out.insert(id, (bg, bt, bc_top));
+                at += 12; // other border colors
+                let radii = [
+                    f32_at(delta, &mut at),
+                    f32_at(delta, &mut at),
+                    f32_at(delta, &mut at),
+                    f32_at(delta, &mut at),
+                ];
+                out.insert(id, (bg, bt, bc_top, radii));
             }
             if mask & (1 << 2) != 0 {
                 at += 4 + 4 + 2 + 4 + 1 + 1 + 4 + 1 + 2;
@@ -131,7 +137,7 @@ component App
                 at += match u8_at(delta, &mut at) {
                     0 => 0,
                     1 | 2 => 8,
-                    3 => 24,
+                    3 | 7 => 24,
                     4 | 5 => 16,
                     6 => 32,
                     tag => panic!("unexpected field_hints tag {tag}"),
@@ -139,6 +145,13 @@ component App
             }
         }
         out
+    }
+
+    fn decode_paint_rows(delta: &[u8]) -> HashMap<u32, (u32, f32, u32)> {
+        decode_paint_with_radii(delta)
+            .into_iter()
+            .map(|(id, (bg, bt, bc, _))| (id, (bg, bt, bc)))
+            .collect()
     }
 
     #[test]
@@ -226,17 +239,17 @@ component App
         let (btn_id, btn_gen) = find_by_text(&session, "GlassBtn");
         let (btn_row, _) = session
             .snapshot()
-            .row::<exact_scene::Material>(btn_id)
-            .expect("glass button Material row");
-        assert_eq!(btn_row.button_style, 9, "glass button style ordinal == 9");
+            .row::<exact_scene::ButtonFace>(btn_id)
+            .expect("glass button ButtonFace row");
+        assert_eq!(btn_row.style, 9, "glass button style ordinal == 9");
 
         let (prom_id, prom_gen) = find_by_text(&session, "Prominent");
         let (prom_row, _) = session
             .snapshot()
-            .row::<exact_scene::Material>(prom_id)
-            .expect("prominent-glass button Material row");
+            .row::<exact_scene::ButtonFace>(prom_id)
+            .expect("prominent-glass button ButtonFace row");
         assert_eq!(
-            prom_row.button_style, 10,
+            prom_row.style, 10,
             "prominent-glass button style ordinal == 10"
         );
 
@@ -450,7 +463,8 @@ component App
         let buttons = include_str!("../../../apple/glass/ButtonConfiguration.swift");
         assert!(glass_swift.contains("UIGlassEffect"));
         assert!(glass_swift.contains("UIGlassContainerEffect"));
-        assert!(glass_swift.contains("buttonConfiguration("));
+        assert!(!glass_swift.contains("buttonConfiguration("));
+        assert!(buttons.contains("func buttonConfiguration("));
         assert!(buttons.contains(".prominentGlass()"));
         for (at, _) in glass_swift.match_indices("SceneButton") {
             let guard = glass_swift[..at]
@@ -460,6 +474,40 @@ component App
                 .find(|line| line.starts_with('#'));
             assert_eq!(guard, Some("#if BUTTON"), "glass builds without buttons");
         }
+    }
+
+    #[test]
+    fn android_capsule_button_updates_radii_on_resize_and_keeps_zero_border_radius() {
+        const APP: &str = r##"
+component App
+  state tall = false
+  action grow
+    tall = !tall
+  view
+    column width="100%" height="100%"
+      button buttonStyle="glass" -exact-corner-style="capsule" width=120 height=(tall ? 80 : 40) press=grow
+        text "Capsule"
+      button appearance="auto" buttonStyle="glass" border-radius=0 width=120 height=40
+        text "Sharp"
+"##;
+        let mut session = Session::boot(
+            &compile_plan(APP),
+            1,
+            viewport(),
+            SafeAreaInsets::default(),
+            FixedMeasure,
+        )
+        .expect("boot android capsule test");
+        let d1 = session.take_and_acknowledge_delta().expect("initial delta");
+        let (cap_id, cap_gen) = find_by_text(&session, "Capsule");
+        let (sharp_id, _) = find_by_text(&session, "Sharp");
+        let r1 = decode_paint_with_radii(&d1);
+        assert_eq!(r1[&cap_id].3, [20.0; 4]);
+        assert_eq!(r1[&sharp_id].3, [0.0; 4]);
+        assert!(session.press(session.snapshot().header.revision, cap_id, cap_gen, 10));
+        let d2 = session.take_and_acknowledge_delta().expect("resize delta");
+        let r2 = decode_paint_with_radii(&d2);
+        assert_eq!(r2[&cap_id].3, [40.0; 4]);
     }
 }
 

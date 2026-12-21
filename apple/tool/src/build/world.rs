@@ -1,6 +1,7 @@
 #[path = "world_audit.rs"]
 mod world_audit;
 use super::*;
+use exact_diag::{ids, Diagnostic, Range};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::process::Command;
@@ -22,24 +23,67 @@ pub(super) fn session_bridge_header() -> &'static str {
     "bool exact_session_set_surface_record(void *, const uint8_t *, size_t, const uint8_t *, size_t);\n     bool exact_session_take_surface_message(void *, const uint8_t **, size_t *, const uint8_t **, size_t *);\n"
 }
 
-pub(super) fn contact_surfaces(
+fn contact_range(app_dir: &Path, index: usize) -> Option<Range> {
+    use serde_json::value::RawValue;
+    let file = if app_dir.join(".shells/app.json").is_file()
+        && !contract::Manifest::generated_stale(app_dir)
+    {
+        ".shells/app.json"
+    } else {
+        "app.json"
+    };
+    let text = std::fs::read_to_string(app_dir.join(file)).ok()?;
+    let root: BTreeMap<String, &RawValue> = serde_json::from_str(&text).ok()?;
+    let apple: BTreeMap<String, &RawValue> = serde_json::from_str(root.get("apple")?.get()).ok()?;
+    let names: Vec<&RawValue> = serde_json::from_str(apple.get("twoFingerWorlds")?.get()).ok()?;
+    let span = text.substr_range(names.get(index)?.get())?;
+    Some(Range::in_text(file, &text, span.start, span.end))
+}
+
+fn contact_finding(app_dir: &Path, (index, message): (usize, String)) -> Diagnostic {
+    let mut finding = Diagnostic::new(ids::CHECK_FINDING, message).actual("apple.twoFingerWorlds");
+    finding.range = contact_range(app_dir, index);
+    finding
+}
+
+/// Resolve the world packages and the subset that receive two contacts on iOS.
+pub fn check_worlds(
+    app_dir: &Path,
+    manifest: &serde_json::Value,
+) -> std::result::Result<(BTreeMap<String, String>, Vec<String>), Diagnostic> {
+    let worlds = worlds(manifest)
+        .map_err(|why| Diagnostic::new(ids::CHECK_FINDING, why.to_string()).actual("worlds"))?;
+    let contacts =
+        contact_surfaces(manifest, &worlds).map_err(|error| contact_finding(app_dir, error))?;
+    Ok((worlds, contacts))
+}
+
+fn contact_surfaces(
     manifest: &serde_json::Value,
     worlds: &BTreeMap<String, String>,
-) -> Result<Vec<String>> {
+) -> std::result::Result<Vec<String>, (usize, String)> {
     let Some(value) = manifest.pointer("/apple/twoFingerWorlds") else {
         return Ok(vec![]);
     };
-    let names = value
-        .as_array()
-        .ok_or("apple.twoFingerWorlds requires an array of declared world surface names")?;
-    let mut surfaces = std::collections::BTreeSet::new();
-    for name in names {
-        let surface = name
-            .as_str()
-            .filter(|name| worlds.contains_key(*name))
-            .ok_or("each apple.twoFingerWorlds entry must name a declared worlds surface")?;
+    let names = value.as_array().ok_or_else(|| {
+        (
+            0,
+            "apple.twoFingerWorlds requires an array of world surface names".into(),
+        )
+    })?;
+    let mut surfaces = BTreeSet::new();
+    for (index, name) in names.iter().enumerate() {
+        let Some(surface) = name.as_str().filter(|name| worlds.contains_key(*name)) else {
+            return Err((
+                index,
+                format!("Declare {name} in worlds or remove it from apple.twoFingerWorlds."),
+            ));
+        };
         if !surfaces.insert(surface.to_owned()) {
-            return Err(format!("declare {surface:?} only once in apple.twoFingerWorlds").into());
+            return Err((
+                index,
+                format!("Declare {name} only once in apple.twoFingerWorlds."),
+            ));
         }
     }
     Ok(surfaces.into_iter().collect())
@@ -703,7 +747,9 @@ pub(super) fn build_archive_with_options(
             .map_err(|e| format!("cannot read {}: {e}", manifest_path.display()))?;
         let json = serde_json::from_slice(&bytes)
             .map_err(|e| format!("cannot parse {}: {e}", manifest_path.display()))?;
-        !contact_surfaces(&json, worlds)?.is_empty()
+        !contact_surfaces(&json, worlds)
+            .map_err(|error| Failure::Admission(vec![contact_finding(app_dir, error)]))?
+            .is_empty()
     } else {
         false
     };

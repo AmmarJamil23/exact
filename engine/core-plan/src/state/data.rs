@@ -742,12 +742,15 @@ impl<const DATA: bool, const SELECT: u32> Session<DATA, SELECT> {
         let state = self.state.as_ref()?;
         let data = self.data().and_then(|d| d.due());
         let timer = if const { SELECT & crate::TIMERS != 0 } {
-            timers::due(
-                &state.timers,
-                &self.plan,
-                live && self.core.awaiting_presentation(),
-            )
-            .map(|(at, i)| (at, crate::Due::Timer(i)))
+            let pending = live && self.core.awaiting_presentation();
+            let root = timers::due(&state.timers, &self.plan, pending);
+            // An instance's timer is due as its row: the step runs the earliest instance.
+            let instance = timers::instance_due(&state.instance_timers, &self.plan, pending);
+            [root, instance]
+                .into_iter()
+                .flatten()
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+                .map(|(at, i)| (at, crate::Due::Timer(i)))
         } else {
             None
         };

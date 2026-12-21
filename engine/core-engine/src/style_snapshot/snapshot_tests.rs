@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn viewport_gates_read_opening_state_before_late_slots_capture_the_answer() {
+    let plan = contract::compile(
+        r#"type Size = { width: number }
+component App:
+  state enabled = false
+  resource size = exactViewport() when enabled as shape Size
+  resource measured = exactViewport() when size.width > 0 as shape Size
+  view:
+    Capture(width=measured.width)
+component Capture:
+  props:
+    width: number
+  state initial = width
+  view:
+    text "Captured" testId=`initial-${initial}`
+"#,
+    )
+    .unwrap();
+    let closed = project_static_snapshot(&plan, &[]).unwrap();
+    assert!(closed.resource_is_placeholder("measured"));
+    assert!(closed.find_by_test_id("initial-0").is_some());
+    let open = project_static_snapshot(&plan, &[("enabled", Value::Bool(true))]).unwrap();
+    assert!(!open.resource_is_placeholder("measured"));
+    assert!(open.find_by_test_id("initial-390").is_some());
+}
+
+#[test]
 fn literal_values_match_the_evaluator_byte_for_byte() {
     let plan = contract::compile("component App:\n  view:\n    text \"literal\"\n").unwrap();
     let mut builder = exact_plan::builder::PlanBuilder::from_plan(plan);

@@ -1,7 +1,7 @@
 //! The corpus (LLP 1004 D6): accepted plans round-trip and keep their observed
 //! behavior. The reject fixtures are checked in `rejects.rs`.
 
-use crate::exact_runner::{DataError, DataSource, Event, Kernel, Runner};
+use super::exact_runner::{DataError, DataSource, Event, Kernel, Runner};
 use exact_kernel_style::{Dimension, Display, FlexDirection, NodeType, PropId, TextAlign};
 use exact_plan::{EventKind, Plan, Value};
 use std::path::Path;
@@ -265,11 +265,32 @@ fn state_initializers_keep_earlier_bindings_after_local_shadowing() {
 }
 
 #[test]
-fn state_initializers_refuse_later_names_and_leaked_locals() {
+fn a_state_initializer_reads_a_state_declared_after_it() {
+    let src = r#"component App
+  state total = base + step
+  state label = `${total} of ${base}`
+  state base = 10
+  state step = match some(base) { case some(total) => total / 5, case none => 0 }
+  view
+    text label testId="values"
+"#;
+    let r = Runner::boot(
+        contract::compile(src).unwrap(),
+        Schedule,
+        Kernel::with_monospace(),
+        Default::default(),
+        "/",
+    )
+    .unwrap();
+    assert_eq!(text_of(&r, "values").as_deref(), Some("12 of 10"));
+}
+
+#[test]
+fn state_initializers_refuse_cycles_duplicate_names_and_leaked_locals() {
     for (declarations, id, line) in [
-        // LLP 1088 D4: a later state is named as one.
+        // LLP 1088 D4: states that read each other are refused at the first.
         (
-            "  state next = later\n  state later = 1\n",
+            "  state next = later\n  state later = next + 1\n",
             "type-initializer-scope",
             2,
         ),
@@ -344,7 +365,7 @@ fn a_button_is_chromes_button_whose_rows_an_author_overrides() {
     .unwrap();
     let root = r.roots()[0];
     r.kernel_mut()
-        .compute_layout(root, crate::exact_runner::Offer::definite(400.0, 600.0))
+        .compute_layout(root, super::exact_runner::Offer::definite(400.0, 600.0))
         .unwrap();
     let node = |id: &str| {
         let key = r.kernel().find_by_test_id(id)[0];
@@ -744,7 +765,7 @@ fn the_iframe_fixture_lowers_and_records_its_events() {
     assert_eq!(node.style.height, Dimension::Auto);
     let id = node.id;
     let root = r.roots()[0];
-    let viewport = crate::exact_runner::Offer::definite(800.0, 600.0);
+    let viewport = super::exact_runner::Offer::definite(800.0, 600.0);
     r.kernel_mut().compute_layout(root, viewport).unwrap();
     let frame = r.kernel().node(id).unwrap().frame;
     assert_eq!((frame.width, frame.height), (800.0, 150.0));
@@ -884,7 +905,7 @@ fn content_sized_composer_grows_wraps_and_stops_at_its_maximum() {
         .id;
     let height = |r: &mut Runner<Schedule>| {
         r.kernel_mut()
-            .compute_layout(root, crate::exact_runner::Offer::definite(200.0, 400.0))
+            .compute_layout(root, super::exact_runner::Offer::definite(200.0, 400.0))
             .unwrap();
         r.kernel().node(input).unwrap().frame.height
     };

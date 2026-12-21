@@ -5,14 +5,10 @@
 use crate::activity::compile_classes;
 use crate::build::{cargo, development_key, io, output_directory, resolve, sign_with};
 use crate::sdk::{run, Sdk, RUST_TARGET};
-use crate::verify::{
-    attribute, directory, elf, entry, half, inspect, launchable, native_extraction, signature,
-};
+use crate::verify::{attribute, directory, elf, inspect, launchable, native_extraction};
 use crate::{Result, PAGE};
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::fs::Permissions;
-use std::os::unix::fs::PermissionsExt;
 use std::{env, fs, path::Path, path::PathBuf, process::Command};
 
 const PACKAGE: &str = "com.exact.game";
@@ -31,7 +27,7 @@ const LIBRARY: &str = "lib/arm64-v8a/libexact_surface.so";
 /// One bundle for each game `libexact_surface.so` registers, opened as `<game>.shaders`.
 const SHADERS: [&str; 2] = ["assets/drift.shaders", "assets/greybox.shaders"];
 /// The libraries the platform provides; the package carries no other.
-pub(crate) const PLATFORM: [&str; 7] = [
+const PLATFORM: [&str; 7] = [
     "libaaudio.so",
     "libandroid.so",
     "libc.so",
@@ -248,9 +244,16 @@ pub(crate) fn not_the_package(keystore: &Path, apk: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn keep_key(_: &Path, _: impl FnOnce(&Path) -> Result<()>) -> Result<PathBuf> {
+    Err("Creating a persistent game key requires a Unix build host.".into())
+}
+
 /// Makes a key with `make` in an owner-only directory beside `keystore`, leaves it readable and
 /// writable by its owner alone, and links it as `keystore`.
+#[cfg(unix)]
 pub(crate) fn keep_key(keystore: &Path, make: impl FnOnce(&Path) -> Result<()>) -> Result<PathBuf> {
+    use std::{fs::Permissions, os::unix::fs::PermissionsExt};
     let made = io(
         tempfile::Builder::new()
             .permissions(Permissions::from_mode(0o700))
@@ -316,20 +319,12 @@ impl Tools for Signed<'_> {
 
     fn links(&self, library: &[u8]) -> Result<(String, String)> {
         let library = self.extract(LIBRARY, library)?;
-        let exports = run(
-            self.sdk
-                .command(&self.sdk.nm)
-                .args(["--dynamic", "--defined-only", "--format=posix"])
-                .arg(&library),
-            "read libexact_surface.so exports",
-        )?;
-        let dynamic = run(
-            self.sdk
-                .command(&self.sdk.nm.with_file_name("llvm-readelf"))
-                .arg("--dynamic")
-                .arg(&library),
-            "read libexact_surface.so dynamic section",
-        )?;
+        let exports = self
+            .sdk
+            .dynamic_exports(&library, "read libexact_surface.so exports")?;
+        let dynamic = self
+            .sdk
+            .dynamic_section(&library, "read libexact_surface.so dynamic section")?;
         Ok((exports, dynamic))
     }
 
@@ -364,19 +359,7 @@ fn link_surface(workspace: &Path, sdk: &Sdk, stage: &Path) -> Result<()> {
             .args(["-p", "exact-game-android-surface", "--lib"]),
         "link libexact_surface.so",
     )?;
-    let library = stage.join(LIBRARY);
-    io(
-        fs::create_dir_all(library.parent().unwrap()),
-        "create native library directory",
-    )?;
-    run(
-        sdk.command(&sdk.strip)
-            .args(["--strip-all", "-o"])
-            .arg(&library)
-            .arg(surface_artifact(&messages)?),
-        "strip libexact_surface.so",
-    )?;
-    Ok(())
+    crate::build::strip_library(sdk, &surface_artifact(&messages)?, &stage.join(LIBRARY))
 }
 
 fn surface_artifact(messages: &str) -> Result<PathBuf> {
@@ -408,18 +391,24 @@ pub(crate) fn surface_links(exports: &str, dynamic: &str) -> Result<()> {
             "{LIBRARY} exports {exported:?}; expected only JNI_OnLoad"
         ));
     }
-    let needed: Vec<_> = dynamic
+    check_platform_needed(LIBRARY, dynamic)
+}
+
+pub(crate) fn check_platform_needed(entry: &str, dynamic: &str) -> Result<()> {
+    let mut needed = dynamic
         .lines()
         .filter(|line| line.contains("(NEEDED)"))
         .filter_map(|line| line.split_once("Shared library: [")?.1.strip_suffix(']'))
-        .collect();
-    match needed.iter().find(|name| !PLATFORM.contains(name)) {
-        Some(name) => Err(format!(
-            "{LIBRARY} needs {name}, which the platform does not provide; link it statically"
-        )),
-        None if needed.is_empty() => Err(format!("{LIBRARY} names no needed library")),
-        None => Ok(()),
+        .peekable();
+    if needed.peek().is_none() {
+        return Err(format!("{entry} names no needed library"));
     }
+    if let Some(name) = needed.find(|name| !PLATFORM.contains(name)) {
+        return Err(format!(
+            "{entry} needs {name}. Link it statically because Android does not provide it."
+        ));
+    }
+    Ok(())
 }
 
 /// Checks a signed game package: its entries and each bundle's framing, its library's load
@@ -457,26 +446,19 @@ type Measured<'a> = (GameSizes, &'a [u8], [&'a [u8]; 2]);
 
 fn measure(bytes: &[u8]) -> Result<Measured<'_>> {
     let invalid = "game APK ZIP directory is malformed; rebuild the game APK";
-    let (end, mut index, count) = directory(bytes).ok_or(invalid)?;
-    let block = signature(bytes, index)
+    let dir = directory(bytes).ok_or(invalid)?;
+    let block = dir
+        .signature(bytes)
         .ok_or("game APK signature block is missing or malformed; sign it with apksigner")?;
-    let payload_end = index - block;
     let mut sizes = GameSizes {
         apk: bytes.len() as u64,
         signature: block as u64,
         ..GameSizes::default()
     };
-    let mut seen = Vec::with_capacity(count);
+    let mut seen = Vec::with_capacity(dir.count);
     let (mut library, mut shaders): (&[u8], [&[u8]; 2]) = (&[], [&[]; 2]);
-    for _ in 0..count {
-        let central = bytes
-            .get(index..end)
-            .filter(|row| {
-                row.len() >= 46 && row.starts_with(b"PK\x01\x02") && half(row, 8) & 8 == 0
-            })
-            .ok_or(invalid)?;
-        let (entry, length) = entry(bytes, payload_end, central).ok_or(invalid)?;
-        index += length;
+    for entry in dir.entries(bytes, Some((block, invalid)), invalid) {
+        let entry = entry?;
         if seen.contains(&entry.name) {
             return Err(format!("duplicate game APK entry {}", entry.name));
         }
@@ -510,9 +492,6 @@ fn measure(bytes: &[u8]) -> Result<Measured<'_>> {
                 ))
             }
         }
-    }
-    if index != end {
-        return Err(invalid.into());
     }
     let required = [
         &[

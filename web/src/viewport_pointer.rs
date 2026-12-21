@@ -199,9 +199,7 @@ impl Sheet {
 }
 
 fn size_choice(plan: &exact_plan::Plan, code: Code) -> Option<(String, Value, Value)> {
-    let ops = exact_plan::bytecode::instructions(plan.code(code))
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
+    let ops = crate::plan::decode(plan, code).ok()?;
     let [resource, field, bound, compare, branch, yes, jump, no, end] = ops.as_slice() else {
         return None;
     };
@@ -598,11 +596,10 @@ pub(crate) fn subscriber(plan: &Plan, reads: &Reads) -> Option<String> {
         .iter()
         .find(|keyword| !used.contains(keyword))
         .unwrap_or(&"fine");
-    let queries = used
-        .iter()
-        .map(|value| format!("['{value}',matchMedia('(pointer: {value})')]"))
-        .collect::<Vec<_>>()
-        .join(",");
+    let queries = crate::resource::comma(
+        used.iter()
+            .map(|value| format!("['{value}',matchMedia('(pointer: {value})')]")),
+    );
     Some(format!(
         "const platformPointer=[{queries}];function platformPointerValue(){{return platformPointer.find(([,list])=>list.matches)?.[0]??'{fallback}'}}for(const [,list]of platformPointer)list.addEventListener('change',platformChanged);"
     ))

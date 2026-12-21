@@ -1,11 +1,15 @@
 // Cookie sessions and account partitions (LLP 1172.009 E5, E11, E15).
+import {READING, LEAVING, publishFixture, accountRefusals} from './auth-cookie/fixtures.mjs';
+import {sourceCases} from './auth-cookie/sources.mjs';
+import {typescriptCases} from './auth-cookie/typescript.mjs';
 import {signOutCases} from './auth-cookie/sign-out.mjs';
+import {publicClient} from "./auth-cookie/public.mjs";
 import {staticSite} from './auth-cookie/static.mjs';
 import {login, session, withLogin} from './auth-cookie/login.mjs';
 import assert from 'node:assert/strict';
 import {afterAll, beforeAll, test} from 'bun:test';
 import {createHash} from 'node:crypto';
-import {mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {policyOf} from './route-loading/publication-host.mjs';
 import {staticPublication} from '../serve/static-publication.mjs';
@@ -14,11 +18,15 @@ import {webPublisher} from './support/browser.mjs';
 
 const root = resolve(import.meta.dir, '../..');
 const fixture = join(root, 'web/tests/auth-cookie');
-const engines = {
-  chromium: {},
-  firefox: process.env.FIREFOX_BIN ? {executablePath: process.env.FIREFOX_BIN} : {},
-  webkit: process.env.WEBKIT_BIN ? {executablePath: process.env.WEBKIT_BIN} : {},
-};
+async function freshContext(engine) {
+  const options = engine === 'chromium' ? {} : {executablePath: process.env[engine.toUpperCase() + '_BIN']};
+  if (engine !== 'webkit') return (await suiteBrowser(engine, options)).newContext();
+  // WebKit disables OPFS in private mode. On macOS it stores files under the user's
+  // home even when Playwright creates a fresh profile for each case.
+  if (process.platform === 'darwin')
+    options.env = {...process.env, CFFIXED_USER_HOME: mkdtempSync(join(work, 'webkit-'))};
+  return (await import('playwright-core')).webkit.launchPersistentContext('', options);
+}
 const MANIFEST = JSON.parse(readFileSync(join(fixture, 'app.json'), 'utf8'));
 const APP = MANIFEST.app.id, ISSUER = MANIFEST.auth.issuer, OTHER_ISSUER = 'https://issuer.example';
 // The channel the fixture's tabs tell each other on: one per app and configured issuer.
@@ -28,31 +36,6 @@ const CHANNEL = `exact-auth:${APP}:${ISSUER}`;
 let work, publisher, server, patience = 10000;
 // The tabs a case opened, whose page errors a failure reports.
 let tabs = [];
-
-// Pages beside the fixture, each with the fixture's runtime: one that only reads who is
-// signed in, one that only signs out (no reader), and the fixture under another issuer.
-const READING = `type Account = { state: string, subject: string, error: string }
-component Reader:
-  resource account = exactAccount() as shape Account
-  view:
-    column:
-      text account.state testId="state"
-      text account.subject testId="subject"
-`;
-// Large enough for lazy activation and the release build's queue-free sends.
-// Even a page without a session reader must check before the first press.
-const LEAVING = `routes nav:
-  home "/" render=build
-  leaving "/leaving" render=build
-type AuthOutcome = { ok: bool, code: string, message: string, retryable: bool }
-component Leaver:
-  mutation signOutAttempt as shape AuthOutcome
-  action signOut:
-    send signOutAttempt = exactSignOut()
-  view:
-    column:
-      button "Sign out" press=signOut testId="sign-out"
-${'      text "Row"\n'.repeat(48)}`;
 
 // The backend for the page: sessions by cookie, a JSON or redirect sign-in or one continuing
 // at `location`, a profile and a greeting, and a sign-out and profile whose answers the test may
@@ -148,6 +131,7 @@ async function serve(request) {
   if (path === '/logout') return current ? Response.redirect(url.origin)
     : new Response(request.headers.get('referer') ?? 'No referrer');
   if (path === '/authorize') return new Response('Continue');
+  if (path === '/whoami') return new Response(call.subject);
   if (path === '/auth/session') return session(current);
   if (path.startsWith('/auth/') || path.startsWith('/api/')) {
     const accept = user => {
@@ -200,21 +184,8 @@ function held() {
   return {promise, release};
 }
 
-// Publishes `source` with `manifest` against the backend's origin, whose declared sources name
-// the origin that serves the page so the browser sends the session cookie with them, and the
-// envelope the publisher records beside the site.
-function publish(name, source, manifest, development = false) {
-  const app = join(work, name + '-app');
-  mkdirSync(app);
-  writeFileSync(join(app, 'app.contract'), source.replaceAll('http://127.0.0.1:8787', server.url.origin));
-  writeFileSync(join(app, 'app.json'), JSON.stringify(manifest));
-  const out = join(work, name);
-  const args = [publisher, '--static-web', 'build', app, '--out', out, '--json'];
-  if (development) args.push('--dev');
-  const run = Bun.spawnSync(args, {cwd: root});
-  assert.equal(run.exitCode, 0, run.stdout.toString() + run.stderr.toString());
-  writeFileSync(out + '.json', run.stdout);
-  return out;
+function publish(...args) {
+  return publishFixture({root, work, publisher, origin: server.url.origin}, ...args);
 }
 
 // Read a published document through its envelope.
@@ -279,6 +250,8 @@ async function openTab(context, violations, path = '/', before = async () => {})
 const text = (tab, id) => tab.getByTestId(id).textContent();
 const until = (tab, expected, id = 'state') => tab.waitForFunction(
   ([id, text]) => document.querySelector(`[data-testid="${id}"]`)?.textContent === text, [id, expected], {timeout: patience});
+accountRefusals(test, () => ({root, work, publisher, origin: server.url.origin}), MANIFEST);
+test("static public client uses a worker without an account server", () => publicClient({publish, served, MANIFEST, until}), 60000);
 test('static routed page uses a separate cookie backend', () => staticSite({publish, served, MANIFEST, until}), 60000);
 const HANDLE = "[...document.querySelectorAll('*')].find(n => n.exactAccount)?.exactAccount";
 const account = (tab, call, ...args) => tab.evaluate(`${HANDLE}.${call}(...${JSON.stringify(args)})`);
@@ -359,11 +332,10 @@ async function withBrowser(engine, edit, seeds, wait, body, development = false)
     ? Object.entries(development ? published.routesDev : published.routes)
     : [['/', development ? published.development : published.release], ...['/reading', '/leaving', '/issuer'].map(p => [p, published[p]])];
   pages = Object.fromEntries(documents.map(([path, html]) => [path, edit(html)]));
-  const browser = await suiteBrowser(engine, engines[engine]);
+  const context = await freshContext(engine);
   const violations = [];
   tabs = [];
   try {
-    const context = await browser.newContext();
     await body(context, violations);
     assert.deepEqual(violations, []);
     assert.deepEqual(tabs.flatMap(tab => tab.errors), []);
@@ -372,7 +344,7 @@ async function withBrowser(engine, edit, seeds, wait, body, development = false)
     if (errors.length) error.message += '\npage errors: ' + errors.join('\n');
     throw error;
   } finally {
-    await browser.close();
+    await context.close();
   }
 }
 
@@ -803,7 +775,7 @@ const routed = async (context, violations) => {
     await recordFetches(page);
     await page.route('**/auth/session', async route => { await session.promise; await route.continue(); });
   });
-  await until(peer, 'profile', 'route');
+  await Promise.all([until(peer, 'profile', 'route'), peer.waitForFunction(() => window.reads.length, null, {timeout: patience})]);
   assert.deepEqual(await peer.evaluate(() => window.reads), ['/auth/session'], 'read before confirmation');
   session.release();
   await until(peer, 'first', 'profile');
@@ -1158,7 +1130,7 @@ async function confined(context, violations) {
   await until(tab, 'first', 'profile');
   await tab.goBack();
   await until(tab, 'home', 'route');
-  await Promise.all([tab.waitForResponse('**/api/me', {timeout: patience}), tab.goForward()]);
+  await Promise.all([tab.waitForResponse(r => new URL(r.url()).pathname === '/api/me', {timeout: patience}), tab.goForward()]);
   await until(tab, 'first', 'profile');
   assert.equal(sessions().length, 2, 'extra session reads');
   assert(sessions().every(c => !c.claimed));
@@ -1167,9 +1139,8 @@ async function confined(context, violations) {
   log.push(await tab.evaluate(() => [localStorage, sessionStorage, messages, document.cookie,
     navigation.entries().map(e => e.getState()), history.state, [...document.querySelectorAll('*')].find(n => n.exact)?.exact.work]));
   log.push(await directories(tab), await tab.evaluate(() => indexedDB.databases()));
-  for (const {generation} of backend.sessions.values()) {
-    assert(!JSON.stringify(log).includes(generation), 'generation escaped');
-  }
+  const observed = JSON.stringify(log);
+  assert([...backend.sessions.values()].every(({generation}) => !observed.includes(generation)), 'generation escaped');
 }
 
 // A document that opens under the same login leaves this tab's draft and outstanding write
@@ -1315,6 +1286,16 @@ const routedCases = new Set([changing, routed, ...Object.values(generationCases)
 routedCases.delete(plainRedirect);
 routedCases.delete(plainSignOut);
 const cases = {
+  ...sourceCases({channel: CHANNEL, backend, install, openTab, pressed, text, until, held,
+    site: (mode, name, source, app) => {
+      const manifest = {...MANIFEST};
+      if (name === 'standalone') {
+        manifest.web_settings = {version: 1, slots: {other: {scope: 'window', from: [{key: 'old-draft'}]}}};
+      } else if (name !== 'pure') manifest.modules = ['app-sources'];
+      return staticPublication(publish(name + mode, source, manifest, mode === 'development', app));
+    }}),
+  ...typescriptCases({backend, install, openTab, pressed, text, until,
+    publishPage: (mode, source, app, name = 'greetings') => served(publish(name + mode, source, MANIFEST, mode === 'development', app))}),
   ...generationCases,
   ...logout.plain,
   'blocks writes and fresh tabs throughout a routed login change': changing,
@@ -1328,7 +1309,7 @@ const cases = {
   'reports a partition that cannot open as storage unavailable': unavailable,
 };
 
-for (const engine of Object.keys(engines)) {
+for (const engine of ['chromium', 'firefox', 'webkit']) {
   for (const [name, body] of Object.entries(cases)) {
     for (const development of routedCases.has(body) || body === plainRedirect || body === plainSignOut ? [false, true] : [false]) {
       test(`${engine} ${development ? 'development ' : ''}${name}`,
@@ -1354,9 +1335,8 @@ for (const engine of Object.keys(engines)) {
       writeFileSync(document, recorded);
     }
     const policy = policyOf(await served(published.out));
-    const browser = await suiteBrowser(engine, engines[engine]);
+    const context = await freshContext(engine);
     try {
-      const context = await browser.newContext();
       const tab = await context.newPage();
       const violations = [];
       await tab.exposeFunction('reportViolation', v => violations.push(v));
@@ -1371,7 +1351,7 @@ for (const engine of Object.keys(engines)) {
       assert.ok(violations.some(v => v.startsWith('script-src')), violations.join('\n'));
       assert.deepEqual(backend.askedSince(0, '/auth/session'), []);
     } finally {
-      await browser.close();
+      await context.close();
     }
   }, 30000);
 
@@ -1429,7 +1409,7 @@ for (const engine of Object.keys(engines)) {
       [], /read before confirmation/],
     'routed history preserves a private answer': [routed, edit('else accountFenceTurn();', ''),
       [], /cached a private answer/],
-    'routed sign-in keeps prior answers': [changing, edit('    accountFence();\n    request.change=true;', '    request.change=true;'), [], /prior answer at cookie change/],
+    'routed sign-in keeps prior answers': [changing, edit('    accountFence();\n', ''), [], /prior answer at cookie change/],
     'routed sign-in commits its buffered draft': [changing, edit('if(!accountLeaving(true))', ''),
       [], /prior draft at cookie change/],
     'routed sign-in keeps a private draft': [changing, edit('restore(initial);', ''),
@@ -1465,8 +1445,8 @@ for (const engine of Object.keys(engines)) {
     'redirect unannounced': [changing, edit('if(accountTell)accountChannel.postMessage', 'if(accountTell===true)accountChannel.postMessage'),
       [], /Timeout/],
     'heard switch unfenced': [changing, edit('    accountFenceTurn();\n    accountRelease();', '    accountRelease();'), [], /prior answer at cookie change/],
-    'sources asked during a sign-out': [leaving, edit('request.change=true;',
-      'request.change=true;if(request.url.endsWith("/sign-out")){accountHold=false;accountLogin=request.login;for(const i of accountScoped)forced.add(i);}'), [], /greeting|alice|api/],
+    'sources asked during a sign-out': [leaving, edit('request.change=change;',
+      'request.change=change;if(request.url.endsWith("/sign-out")){accountHold=false;accountLogin=request.login;for(const i of accountScoped)forced.add(i);}'), [], /greeting|alice|api/],
     'one reader fenced': [variants, edit("for(const i of accountRows){",
       "for(const i of raw.state==='signed-out'?accountRows.slice(0,1):accountRows){"), [], /alice/],
     'sign-out unannounced': [variants, edit("accountChannel.postMessage({tab:accountTab,subject:'',sure:false});",

@@ -155,7 +155,8 @@ impl Lowerer<'_> {
                 .active_action_prop_types
                 .get(&ai)
                 .ok_or_else(unknown)?;
-            let Ty::Action(Some(params)) = &component.props[prop] else {
+            let Some(params) = crate::components_frames::action_prop_params(&component.props[prop])
+            else {
                 return err(
                     "lower-unknown-action",
                     format!("`{name}` is not a typed action prop"),

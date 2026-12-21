@@ -935,7 +935,7 @@ fn glass_link_covers_each_native_button_style_and_leaves_plain_boxes_alone() {
         assert!(!links.contains(field_effect));
         let clip = links.split_once("struct MacMaterialCapture").expect(name).1;
         assert!(clip.contains("view is MacMaterialView"), "{name}");
-        let buttons = links.split_once("switch row.button_style").expect(name).1;
+        let buttons = links.split_once("switch row.style").expect(name).1;
         let ordinal = exact_schema::BUTTON_STYLES
             .iter()
             .position(|s| *s == name)

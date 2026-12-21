@@ -48,15 +48,10 @@ pub(super) fn ask_selection(
             Answer::Selection(result) => {
                 Ok(result.map_err(|error| explained(ids::SESSION_REFUSED, error)))
             }
-            Answer::Host(value) => Ok(
-                match serde_json::from_value::<exact_session_host::Answer>(value) {
-                    Ok(answer) => Err(match answer.result {
-                        Err(error) => *error,
-                        Ok(answer) => other(answer),
-                    }),
-                    Err(error) => Err(internal(&error.to_string())),
-                },
-            ),
+            Answer::Host(value) => Ok(Err(match host_answer(value) {
+                Ok(answer) => other(answer),
+                Err(diagnostic) => diagnostic,
+            })),
             other => Err(other),
         },
     )?

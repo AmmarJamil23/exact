@@ -32,12 +32,12 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
-/**
- * Opt-in JNI bridge for native dialog actions and dismissals. Linked only into APKs with
- * `--has-dialogs == 1` (`--cfg exact_dialogs`) so dialog-free APKs carry zero dialog JNI symbols
- * in DEX (`P9`).
- */
+/** Only APKs with dialogs link these entry points. */
 internal object DialogNative {
+    @JvmStatic external fun resizeSheet(
+        handle: Long, node: Int, generation: Int, width: Float, height: Float,
+    ): Boolean
+
     @JvmStatic external fun activateDialogAction(
         handle: Long,
         revision: Long,
@@ -56,18 +56,9 @@ internal object DialogNative {
 }
 
 /**
- * Session-owned native Android modal `<dialog>` / `role="alertdialog"` presenter (`P9`, `P12`).
- *
- * Linked only into APKs whose plan declares `<dialog>`, `alertdialog`, `commandfor`, `popover`,
- * or imperative `showModal`/`close` (`--has-dialogs == 1`). Presents:
- * - `kind == 0` (alert) and `kind == 2` (action sheet): native Android [AlertDialog] using button
- *   slots when actions fit cleanly (`<= 2` regular + optional cancel), or a custom message +
- *   enabled-aware `ListView` body whenever actions exceed button slots so message text and every
- *   action render together. Prompt alerts containing an `<input>` attach a scoped [ExactFieldHost].
- * - `kind == 1` (custom `<dialog>` sheet) and `kind == 3` (popover): native Android [Dialog]
- *   hosting a dedicated [ExactCanvasView] (`renderRootOverride = dialog.node`) and scoped
- *   [ExactFieldHost] so editable inputs, scrolling, gestures, images, and accessibility work
- *   inside the modal window while the underlying page stays hidden behind the modal backdrop.
+ * Alerts and action sheets use [AlertDialog] with a list when the actions exceed its
+ * button slots. Sheets and popovers each have a [Dialog] with their own [ExactCanvasView]
+ * and [ExactFieldHost] so input and accessibility stay inside the modal window.
  */
 internal class ExactDialogHost(
     private val activity: ExactActivity,
@@ -491,7 +482,9 @@ internal class ExactDialogHost(
             if (held.spec.node in desiredSet) continue
             // Android posts onDismiss after this batch has already cleared the field.
             if (FIELD_COMMANDS && activityActive &&
-                commands?.blursSurface(held.restoreParentDialogId, desiredOrder.lastOrNull() ?: 0) == true
+                commands?.blursField(
+                    held.restoreParentDialogId, desiredOrder.lastOrNull() ?: 0, held.restoreFieldFocus?.nodeId ?: 0
+                ) == true
             ) held.restoreFieldFocus = null
             dismissProgrammatically(held.spec.node)
         }
@@ -1180,6 +1173,15 @@ internal class ExactDialogHost(
         backdrop.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             if (presented[record.spec.node] !== record) return@addOnLayoutChangeListener
             val (availW, availH) = resolveSheetAvailSize(backdrop, record.backdropInsetsApplied)
+            detentState?.reportSize(availW, availH, sheetCanvas.height) { width, height ->
+                owner.execute {
+                    val h = handleProvider()
+                    if (h == 0L) return@execute
+                    if (DialogNative.resizeSheet(h, spec.node, spec.generation, width / density, height / density)) {
+                        onDrainOwner()
+                    }
+                }
+            }
             if (shouldResyncSheetAfterLayout(availW, availH, record.lastAvailW, record.lastAvailH)) {
                 backdrop.post {
                     if (presented[record.spec.node] === record) {
@@ -1311,6 +1313,7 @@ internal class ExactDialogHost(
             val detentsChanged = spec.kind == 1 && detentState != null && spec.syncSheet(detentState)
             if (detentsChanged) {
                 card.cancelDetentAnimation()
+                card.requestLayout()
             }
             val wPx = if (node.width > 0f) ceil(node.width * density).toInt().coerceIn(1, availW) else availW
             val hPx = if (spec.kind == 1 && detentState != null) {

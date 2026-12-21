@@ -620,6 +620,7 @@ refusals! {
     computed(resource_id: u64, resource: &'static str) = "E0495": "content resource `{resource}` is computed from the arguments; change the arguments, or register it `supplied`";
     not_content(resource_id: u64, resource: &'static str) = "E0496": "resource `{resource}` is not content; write it in a tick";
     wrong_args(resource_id: u64, resource: &'static str) = "E0497": "content resource `{resource}` has a maker for another argument type; use the game's `Args` in `computed`";
+    layout_conflict(name: &'static str, first: String, second: String) = "E0146": "two types named `{name}` have different layouts, at `{first}` and `{second}`; give one a `#[data(name = \"…\")]` of its own";
 }
 
 pub(crate) fn display(error: &Fragment, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

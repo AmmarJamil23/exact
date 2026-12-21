@@ -8,10 +8,19 @@ use std::collections::BTreeSet;
 /// style operands private to presentation may change. A query or action can
 /// share either a string or a bytecode range with a label.
 pub fn interface(plan: &Plan) -> Result<Plan, String> {
+    literal_interface(plan, true)
+}
+
+/// A staged Android host can specialize layout and text support on any style value.
+pub fn text_interface(plan: &Plan) -> Result<Plan, String> {
+    literal_interface(plan, false)
+}
+
+fn literal_interface(plan: &Plan, allow_styles: bool) -> Result<Plan, String> {
     let mut fixed = plan.clone();
     for b in fixed.bindings.to_mut().iter_mut() {
-        if b.kind != BindingKind::Style
-            && !(b.kind == BindingKind::Prop && b.id == PropId::Text as u16)
+        if !(allow_styles && b.kind == BindingKind::Style
+            || b.kind == BindingKind::Prop && b.id == PropId::Text as u16)
         {
             continue;
         }

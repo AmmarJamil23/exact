@@ -92,6 +92,9 @@ impl GestureArena {
                 continue;
             };
             if rec.state.is_terminal() || rec.retired.contains(&key) {
+                if rec.retire_replacements && !rec.retired.is_empty() {
+                    rec.retired.insert(key);
+                }
                 continue;
             }
             let mut fail = false;
@@ -220,7 +223,7 @@ impl GestureArena {
                         }
                     }
                 }
-                GestureSpec::Pinch { .. } => {
+                GestureSpec::Pinch { min_scale_delta } => {
                     if rec.bound.len() < 2 {
                         rec.bound.insert(key);
                         if let Some(pair) =
@@ -242,10 +245,11 @@ impl GestureArena {
                                     *focal = f;
                                     if span >= MIN_PINCH_SPAN {
                                         *anchor = Some((span, f));
-                                        if rec.photo_handle {
-                                            newly_qualified.push(id);
-                                        }
                                     }
+                                }
+                                if *min_scale_delta == 0. || (rec.photo_handle && anchor.is_some())
+                                {
+                                    newly_qualified.push(id);
                                 }
                                 tracker.reset();
                                 tracker.push(sample.time_s, Value::scalar(1.0));
@@ -805,9 +809,9 @@ impl GestureArena {
         let competitors: Vec<GestureId> = self
             .recognizers
             .values()
-            .filter(|other| other.id != id && !other.state.is_terminal())
+            .filter(|other| other.id != id)
             .filter(|other| {
-                other.bound.iter().any(|k| bound.contains(k))
+                (!other.state.is_terminal() && other.bound.iter().any(|k| bound.contains(k)))
                     || self.exclusive.contains(&(id, other.id))
             })
             .map(|other| other.id)
@@ -829,12 +833,17 @@ impl GestureArena {
 
         // Preempt losers BEFORE emitting winner::Began.
         let mut newly_failed = Vec::new();
+        let guard = self.recognizers[&id].spec
+            == GestureSpec::Pinch {
+                min_scale_delta: 0.,
+            };
         for other in competitors {
             if self.can_coexist(id, other) {
                 continue;
             }
             let other_state = self.recognizers[&other].state;
-            if other_state.is_active() && self.exclusive.contains(&(id, other)) {
+            let preempts = self.exclusive.contains(&(id, other));
+            if other_state.is_active() && preempts {
                 self.cancel_or_fail_recognizer(other, now_s, out);
                 newly_failed.push(other);
             } else if matches!(
@@ -843,6 +852,18 @@ impl GestureArena {
             ) && !self.exclusive.contains(&(other, id))
             {
                 self.fail_recognizer(other, &mut newly_failed);
+            }
+            if guard && preempts {
+                let node = self.recognizers[&id].node;
+                let pan = self.recognizers.get_mut(&other).unwrap();
+                if pan.node == node && matches!(pan.spec, GestureSpec::Pan { .. }) {
+                    // A pan may have failed its axis check before the second
+                    // contact arrived. Even then it must wait for both fingers.
+                    pan.retire_replacements = true;
+                    for &contact in bound.as_slice() {
+                        pan.retired.insert(contact);
+                    }
+                }
             }
         }
 

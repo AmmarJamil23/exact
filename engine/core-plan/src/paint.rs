@@ -162,6 +162,7 @@ pub struct PaintInputs<'a> {
     pub symbol_palette: Option<Palette>,
     pub tint: Option<Tint>,
     pub corners: [[f32; 2]; 4],
+    pub corners_written: bool,
     pub placeholder: Option<[u32; 2]>,
     pub z_index: Option<i32>,
     pub opacity: Option<f32>,
@@ -401,15 +402,18 @@ impl PaintOp {
     }
     corner!(points, Points, |out, [n, _], [i, _], _| {
         out.corners[i as usize] = [f32::from_bits(n); 2];
+        out.corners_written = true;
     });
     corner!(em, Em, |out, [n, _], [i, _], basis| {
         let font = basis.row.layout.map_or(16., |l| l.text.size(l.font_size));
         out.corners[i as usize] = [font * f32::from_bits(n); 2];
+        out.corners_written = true;
     });
     corner!(percent, Percent, |out, [n, _], [i, _], basis| {
         out.corners[i as usize] = basis.size.map(|v| {
             (f64::from(v) * f64::from(f32::from_bits(n)) / 100.).min(f64::from(f32::MAX)) as f32
         });
+        out.corners_written = true;
     });
     pub fn rem(i: u8, n: f32) -> Option<Self> {
         let valid = n >= 0. && (n * exact_core::style_ir::range::FONT_SIZE_END).is_finite();
@@ -420,6 +424,7 @@ impl PaintOp {
                 |out, [n, _], [i, _], basis| {
                     out.corners[i as usize] =
                         [basis.core.body_font().points() * f32::from_bits(n); 2];
+                    out.corners_written = true;
                 },
             )
         })

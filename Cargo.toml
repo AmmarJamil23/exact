@@ -104,6 +104,7 @@ members = [
     "js/intl-pack",
     "js/prelude",
     "js/ts-build",
+    "js/native-cache",
     "js/value",
     "kernel/schema",
     "kernel/style",

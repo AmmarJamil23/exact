@@ -17,7 +17,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                 ..
             } = entry
             {
-                let edited = match source {
+                let place = match source {
                     Some(SourceEdit::Argument(place, replacement)) => {
                         let cut = place.start..place.end;
                         if text.get(cut.clone()) != Some(place.was.as_str()) {
@@ -26,17 +26,11 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
                         text.replace_range(cut, replacement);
                         continue;
                     }
-                    Some(SourceEdit::Declaration(place)) => {
-                        crate::edit::replay_at(&text, place, test_id, property, value)
-                    }
-                    None => {
-                        crate::edit::apply(&text, test_id, property, value).map(|(after, _)| after)
-                    }
+                    Some(SourceEdit::Declaration(place)) => Some(place),
+                    None => None,
                 };
-                let refused = |r: crate::edit::Refusal| {
-                    format!("a typed edit replays refused: {}", r.message())
-                };
-                text = edited.map_err(refused)?;
+                (text, _) = crate::edit::replay(&text, place, test_id, property, value.into())
+                    .map_err(|r| format!("a typed edit replays refused: {}", r.message()))?;
             }
         }
         Ok(text.into_bytes())
@@ -67,14 +61,7 @@ impl<E: Carries + crate::Resolved + crate::Provenance> State<E> {
         if let Err(error) = self.check_saved_design() {
             return compile(error);
         }
-        let target = crate::edit::StyleTarget {
-            test_id,
-            place: selected.as_ref().map(|site| &site.place),
-            expect,
-            revision: selected.as_ref().map(|site| site.revision.as_str()),
-            component: selected.as_ref().and_then(|site| site.component),
-            call: selected.as_ref().and_then(|site| site.call.as_ref()),
-        };
+        let target = crate::edit::StyleTarget::new(test_id, selected.as_ref(), expect);
         let edit = match crate::edit::check_target(&app, target, property, value, None) {
             Ok(edit) => edit,
             Err(r) => return refused(r),

@@ -1,4 +1,4 @@
-use crate::accepted;
+use crate::compiled_components::accepted;
 
 pub(super) const BADGES: &str = r#"component App:
   state dark = false

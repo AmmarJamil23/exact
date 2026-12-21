@@ -34,20 +34,14 @@ pub(super) struct SavedSplice {
 
 impl SavedSplice {
     pub(super) fn style(edit: &crate::edit::Edit, place: &api::EditPlace) -> Self {
-        let end = edit.after.len() - (edit.before.len() - place.end);
-        Self::new(
+        let mut saved = Self::new(
             place.file.clone(),
-            place.start,
-            &place.was,
-            &edit.after[place.start..end],
+            place.start..place.end,
+            &edit.before,
             &edit.after,
-        )
-    }
-
-    /// [`Self::style`] of an edit that replaced a component argument at its call.
-    pub(super) fn argument(mut self) -> Self {
-        self.argument = true;
-        self
+        );
+        saved.argument = edit.argument_replacement.is_some();
+        saved
     }
 
     pub(super) fn design(dir: &Path, path: &Path, before: &str, after: &str) -> Option<Self> {
@@ -61,23 +55,17 @@ impl SavedSplice {
             .to_str()?
             .to_owned();
         let range = exact_session_host::splice_range(before, after);
-        let end = after.len() - (before.len() - range.end);
-        Some(Self::new(
-            file,
-            range.start,
-            &before[range.clone()],
-            &after[range.start..end],
-            after,
-        ))
+        Some(Self::new(file, range, before, after))
     }
 
-    fn new(file: String, start: usize, was: &str, written: &str, after: &str) -> Self {
+    fn new(file: String, cut: std::ops::Range<usize>, before: &str, after: &str) -> Self {
+        let end = after.len() - (before.len() - cut.end);
         Self {
             splice: SourceSplice {
                 file,
-                start,
-                was: was.into(),
-                written: written.into(),
+                start: cut.start,
+                was: before[cut.clone()].into(),
+                written: after[cut.start..end].into(),
                 after_sha256: contract::plan_digest(after.as_bytes()),
             },
             undid: None,
@@ -183,14 +171,8 @@ impl Held {
         let cut = forward.start..end;
         let diff = crate::edit::changed_lines(&before, cut.clone(), &forward.was);
         let mut after = before.clone();
-        after.replace_range(cut, &forward.was);
-        let mut inverse = SavedSplice::new(
-            forward.file.clone(),
-            forward.start,
-            &forward.written,
-            &forward.was,
-            &after,
-        );
+        after.replace_range(cut.clone(), &forward.was);
+        let mut inverse = SavedSplice::new(forward.file.clone(), cut, &before, &after);
         inverse.undid = Some(index);
         let place = api::EditPlace {
             file: forward.file.clone(),
@@ -245,15 +227,7 @@ impl Held {
             }) => return source_moved(self.at, &place.file, &undid, recovery.as_deref()),
             other => other?,
         }
-        Ok(Said::Edited {
-            diff,
-            host: serde_json::to_value(taken)
-                .map_err(|e| Refused::new(Code::Malformed, e.to_string()))?,
-            design: self.host.about().design.clone(),
-            edit: self.last_edit(),
-            place: Some(place),
-            undid: Some(undid),
-        })
+        self.edited(taken, diff, None, Some(place), Some(undid))
     }
 }
 

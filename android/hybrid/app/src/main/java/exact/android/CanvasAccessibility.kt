@@ -842,8 +842,9 @@ internal class CanvasAccessibility(
             nextClipR = minOf(nextClipR, (clipBox.right * density).roundToInt())
             nextClipB = minOf(nextClipB, (clipBox.bottom * density).roundToInt())
         }
-        val childMatrix = if (node.isScrollable && (node.scrollX != 0f || node.scrollY != 0f)) {
-            Matrix(nodeMatrix).apply { preTranslate(-node.scrollX, -node.scrollY) }
+        val scrollY = if (node.isScrollable) scene.shownScrollY(node) else 0f
+        val childMatrix = if (node.isScrollable && (node.scrollX != 0f || scrollY != 0f)) {
+            Matrix(nodeMatrix).apply { preTranslate(-node.scrollX, -scrollY) }
         } else {
             nodeMatrix
         }
@@ -1411,7 +1412,7 @@ internal class CanvasAccessibility(
             val vb = minOf(b, ownB)
             val inOwnBounds = vr > vl && vb > vt && xDp >= vl && xDp <= vr && yDp >= vt && yDp <= vb
             if (!inOwnBounds && (node.isScrollable || node.clipEnabled ||
-                    (node.id !in scene.gestureAncestors && !(EXACT_NATIVE_VIEWS_ENABLED && scene.isOverflowAncestor(node.id))))
+                    (node.id !in scene.gestureAncestors && !scene.isOverflowAncestor(node.id)))
             ) {
                 return HOST_VIEW_ID
             }
@@ -1432,7 +1433,7 @@ internal class CanvasAccessibility(
                 nextB = minOf(nextB, t + node.clipY + node.clipH)
             }
             val childOriginX = if (node.isScrollable) l - node.scrollX else l
-            val childOriginY = if (node.isScrollable) t - node.scrollY else t
+            val childOriginY = if (node.isScrollable) t - scene.shownScrollY(node) else t
             for (i in node.children.size - 1 downTo 0) {
                 val child = scene.nodes[node.children[i]] ?: continue
                 val childHit = hitVirtualNode(

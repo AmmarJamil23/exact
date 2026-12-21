@@ -6,7 +6,8 @@ import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {randomBytes} from 'node:crypto';
 
-const [dir,holder,initialRevision,initialSite="publication"]=process.argv.slice(2);
+const [dir,holder,initialRevision,initialSite="publication",mode]=process.argv.slice(2);
+const authored=mode==='test';
 const profile='profile-'+process.pid;
 let browser,cdp,exited,server,context,page,documentId,closing=false,booted=false,replacement;
 let at={applied:0,presented:0},generation=1;
@@ -55,21 +56,21 @@ class InputRefusal extends Error {
     this.missing=missing;
   }
 }
-function browserInput(host,verb,id,motion){
+function browserInput(host,verb,id,motion,testing){
   const node=host.node(id);
   if(!node)return {missing:true,reason:'use a mounted test id'};
   const style=getComputedStyle(node);
   const scrolls=value=>/^(auto|scroll)$/.test(value);
   const horizontal=!scrolls(style.overflowY)&&scrolls(style.overflowX);
+  const actionable=n=>n.matches('button,input,select,textarea,a[href],summary,[role="button"]')||
+    n.onclick||Object.keys(n._events||{}).some(key=>key.startsWith('click:'));
   const eligible=verb==='scroll'?scrolls(horizontal?style.overflowX:style.overflowY):
     verb==='type'?node.matches('input:read-write,textarea:read-write')||node.isContentEditable:
-    node.matches('button,input,select,textarea,a[href],summary,[role="button"]')||
-      node.onclick||node._eventRun||Object.keys(node._events||{}).some(key=>key.startsWith('click:'));
+    actionable(node)||node._eventRun;
+  if(node.closest('[inert]'))return {reason:'the control is inert'};
+  if(node.matches(':disabled')||node.closest('[aria-disabled="true"]'))return {reason:'the control is disabled'};
   if(!eligible)return {reason:'use a control that accepts this input'};
-  if(node.closest('[inert],[aria-disabled="true"]')||node.matches(':disabled')||
-     !node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})){
-    return {reason:'enable and reveal the control'};
-  }
+  if(!node.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))return {reason:'enable and reveal the control'};
   if(verb==='scroll'){
     const maximum=Math.max(0,horizontal?node.scrollWidth-node.clientWidth:node.scrollHeight-node.clientHeight);
     const old=horizontal?node.scrollLeft:node.scrollTop;
@@ -78,18 +79,120 @@ function browserInput(host,verb,id,motion){
     node.scrollTo({left:horizontal?offset:node.scrollLeft,top:horizontal?node.scrollTop:offset,behavior:'instant'});
     return {offset:horizontal?node.scrollLeft:node.scrollTop,maximum};
   }
-  node.scrollIntoView({block:'center'});
+  if(!testing)node.scrollIntoView({block:'center'});
   const box=node.getBoundingClientRect();
-  return {x:box.x+box.width/2,y:box.y+box.height/2};
+  const x=box.x+box.width/2,y=box.y+box.height/2;
+  if(testing){
+    const hit=document.elementFromPoint(x,y);
+    if(!hit||!box.width||!box.height)return {reason:'the control center is outside the viewport'};
+    function obstruction(target){
+      if(!node.contains(target))return 'another element covered the control center';
+      for(let n=target;n!==node;n=n.parentElement){
+        if(actionable(n))return 'the press would activate nested control '+(n.dataset.testid||n.localName);
+      }
+    }
+    const reason=obstruction(hit);
+    if(reason)return {reason};
+    // Keep the actual element. A render can reuse a test ID before mouseup.
+    const receipt=host.delivery={node,id,secure:node.type==='password'};
+    const events=new AbortController();
+    receipt.finish=()=>events.abort();
+    // Capture sees clicks even when a descendant stops propagation below the control.
+    node.addEventListener('click',event=>{
+      if(event.isTrusted)receipt.click=true;
+    },{signal:events.signal});
+    for(const kind of ['pointerdown','mousedown','pointerup','mouseup','click','beforeinput','input']){
+      addEventListener(kind,event=>{
+        if(!event.isTrusted)return;
+        const blocked=obstruction(event.target);
+        if(blocked){
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          receipt.missed=blocked;
+          return;
+        }
+        if(kind==='click')receipt.origin=event.target.dataset.testid;
+        else receipt[kind]=true;
+        if(kind==='input'){
+          receipt.secure||=node.type==='password';
+          receipt.delivered=node.value;
+        }
+      },{capture:true,signal:events.signal});
+    }
+  }
+  return {x,y};
 }
 async function input(verb,id,motion){
-  const result=await evaluate(`(${browserInput})(${surface},${JSON.stringify(verb)},${JSON.stringify(id)},${JSON.stringify(motion)})`);
+  const result=await evaluate(`(${browserInput})(${surface},${JSON.stringify(verb)},${JSON.stringify(id)},${JSON.stringify(motion)},${authored})`);
   if(result.reason)throw new InputRefusal(verb,id,result.reason,Boolean(result.missing));
   return result;
 }
 async function inputBox(verb,id){
   const box=await input(verb,id);
   for(const type of ['mousePressed','mouseReleased'])await call('Input.dispatchMouseEvent',{type,...box,button:'left',clickCount:1});
+}
+async function requireFocus(id){
+  if(authored&&!await evaluate(`(()=>{const d=${surface}.delivery;
+    return d?.click&&!d.missed&&d.node===document.activeElement&&d.node===${surface}.node(d.id);
+  })()`))throw new InputRefusal('type',id,'the target did not receive focus');
+}
+
+// Take the reading synchronously with the revision that qualifies it. Wait
+// for presentation, never for a particular assertion value.
+async function presented(documentId,op,value){
+  const host=document.body.sessionHost;
+  for(let attempt=0;attempt<8;attempt++){
+    const before=host.frame().at.applied;
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    if(self.exactSessionDocument!==documentId||document.body.sessionHost!==host)
+      throw Error('The browser changed documents during '+op);
+    const {at,url}=host.frame();
+    if(!at.presented||before!==at.presented||at.applied!==at.presented)continue;
+    if(op==='open'||op==='back'){
+      if(url!==value||location.pathname+location.search+location.hash!==value)
+        throw Error('Expected '+op+' to present '+value+', got '+url+' at '+location.href);
+    }
+    if(op==='texts'){
+      const node=value&&host.node(value);
+      if(!node)return {at,missing:true};
+      if(node.type==='password')return {at,secure:node.value?'value present':'empty'};
+      if(node.matches('input,textarea'))return {at,texts:[node.value]};
+      const mounted=node.querySelector('input,textarea,select,[contenteditable]:not([contenteditable="false"]),[data-exact-editor]');
+      const field=mounted?(mounted.dataset.testid||mounted.id||mounted.localName):host.declaredFieldUnder(value);
+      if(field)return {at,field};
+      return {at,texts:host.texts(value)};
+    }
+    if(op==='press'||op==='type'){
+      const d=host.delivery,id=op==='press'?value:value.test_id;
+      d?.finish();
+      delete host.delivery;
+      if(!d?.pointerdown||!d.click||d.missed||d.id!==id){
+        const cause=d?.missed||(!d?.click&&d?.origin&&'click from '+d.origin+' did not reach the control');
+        return {at,reason:'the target did not receive the trusted press'+(cause?': '+cause:'')};
+      }
+      if(op==='type'){
+        const field=host.node(id);
+        if(!field||field!==d.node)return {at,reason:'the edit target changed'};
+        const actual=d.input&&d.delivered!==value.text?d.delivered:field.value;
+        if(!d.input||actual!==value.text){
+          const detail=d.secure||field.type==='password'?'secure value withheld':
+            'expected '+JSON.stringify(value.text)+', got '+JSON.stringify(actual);
+          return {at,reason:(d.input?'incomplete replacement: ':'no trusted edit: ')+detail};
+        }
+      }
+    }
+    return {at};
+  }
+  throw Error('The browser did not present a stable revision for '+op);
+}
+async function observe(op,value){
+  const found=await evaluate(`(${presented})(${JSON.stringify(documentId)},${JSON.stringify(op)},${JSON.stringify(value)})`);
+  at=found.at;
+  if(found.secure)throw Error('Cannot compare secure text for '+value+' ('+found.secure+')');
+  if(found.field)throw Error('Cannot compare text for `'+value+'` because it contains field `'+found.field+'`. Assert on the field or on the text node directly.');
+  if(found.missing)throw new InputRefusal('expect text',value,'missing mounted target',true);
+  if(found.reason)throw new InputRefusal(op,value.test_id??value,found.reason);
+  return found;
 }
 async function typeText(text){
   const capture=await call('Runtime.evaluate',{expression:`(()=>{
@@ -356,7 +459,9 @@ async function act(record,receipt){
       documentId=await settleTraversal(destination);
       booted=true;
     }
-    return {opened:await evaluate(`${surface}.open(${JSON.stringify(value)})`)};
+    const opened=await evaluate(`${surface}.open(${JSON.stringify(value)})`);
+    if(authored&&opened.Ok!==undefined)await observe(op,opened.Ok);
+    return {opened};
   }
   if(!booted){
     if(op==='url')return {url:'/'};
@@ -371,6 +476,7 @@ async function act(record,receipt){
     throw Error('The session must name the edit offer');
   if(op==='set_token'&&value.publication.reopen)return reopenEdit(value.publication.reopen,value.publication.revision,value.offer);
   if(op==='set_token'||op==='set_style')return keepEdit(op,value);
+  if(authored&&op==='texts')return {texts:(await observe(op,value)).texts};
   const kind=op==='type'?'input':'click',before=(await evaluate(surface+'.frame()')).input?.[kind]?.serial||0;
   let secureType;
   switch(op){
@@ -384,8 +490,10 @@ async function act(record,receipt){
     case 'press': await inputBox('press',value);break;
     case 'type': {
       await inputBox('type',value.test_id);
+      await requireFocus(value.test_id);
       await call('Input.dispatchKeyEvent',{type:'rawKeyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:process.platform==='darwin'?4:2,commands:['selectAll']});
       await call('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65});
+      await requireFocus(value.test_id);
       secureType=await typeText(value.text);
       break;
     }
@@ -394,7 +502,15 @@ async function act(record,receipt){
       const previous=history.entries[history.currentIndex-1];
       if(!previous?.url.startsWith(`http://127.0.0.1:${server.address().port}/`))return {input:{verdict:'Accepted',through:{engine:'No previous app entry exists in browser history; no input was dispatched'}}};
       await call('Page.navigateToHistoryEntry',{entryId:previous.id});
-      await settleTraversal(previous.url);
+      const arrived=await settleTraversal(previous.url);
+      if(authored){
+        documentId=arrived;
+        const url=new URL(previous.url);
+        const now=await call('Page.getNavigationHistory');
+        if(now.entries[now.currentIndex]?.id!==previous.id)
+          throw Error('Back did not reach the previous browser history entry');
+        await observe(op,url.pathname+url.search+url.hash);
+      }
       break;
     }
     case 'selected': return evaluate(`(${readSelected})(${surface},${JSON.stringify(value)},
@@ -441,6 +557,7 @@ async function act(record,receipt){
     default: throw Error(`Unknown host record ${op}; use the host record interface`);
   }
   const frame=await evaluate(surface+'.frame()');
+  if(authored&&op!=='back')await observe(op,value);
   if(op!=='back'&&(!frame.input?.[kind]?.trusted||frame.input[kind].serial<=before))throw Error('Input did not take the platform path; dispatch trusted browser input');
   if(op==='type')receipt.typeCapture={secure:secureType,accepted:frame.verdict==='Accepted'};
   return {input:{verdict:frame.verdict,through:'platform'}};
@@ -545,7 +662,7 @@ try{
   cdp=new Cdp(browser.stdio[3],browser.stdio[4]);
   cdp.listeners.push(restoreEdit);
   await fresh();
-  emit({port:resources()});
+  emit({port:resources(),authored});
   const lines=createInterface({input:process.stdin,crlfDelay:Infinity})[Symbol.asyncIterator]();
   for await(const line of {[Symbol.asyncIterator]:()=>lines}){
     let receipt;
@@ -586,7 +703,7 @@ try{
       let offer_url;
       if(result.token_set||result.style_set)({at,url:offer_url}=await editFrame(record));
       else await recoverRefusal(lines);
-      if(!result.token_set&&!result.style_set&&booted&&!closing){at=(await evaluate(surface+'.frame()')).at;if(at.applied!==at.presented||record==='back')at=(await settle()).at;}
+      if(!authored&&!result.token_set&&!result.style_set&&booted&&!closing){at=(await evaluate(surface+'.frame()')).at;if(at.applied!==at.presented||record==='back')at=(await settle()).at;}
       if(result.token_set==='reopen'){
         emit({at,result:{Ok:result},offer:awaitingEdit.id,offer_url,candidate_port:server.address().port});
         continue;

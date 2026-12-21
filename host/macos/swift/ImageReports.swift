@@ -21,7 +21,7 @@ func configureMacButtonSymbol(
   let row: ExactSceneImageSource? = snapshot.row(id, .imagesource)
   let source = row?.kind == 2 ? snapshot.sideText(id, .imagesource) : ""
   var config = NSImage.SymbolConfiguration(
-    pointSize: CGFloat(snapshot.font(id) ?? Float(NSFont.systemFontSize)),
+    pointSize: CGFloat(snapshot.font(id) ?? Float(NSFont.systemFontSize(for: cell.controlSize))),
     weight: macSymbolWeight(snapshot, id))
   let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)
   let tint = style.flatMap { $0.tint == 1 ? macCaptionColor($0.light, $0.dark) : nil }
@@ -37,9 +37,16 @@ func configureMacButtonSymbol(
       .withSymbolConfiguration(config)
   if cell.image == nil {
     cell.imagePosition = .noImage
+  } else if cell.title.isEmpty {
+    cell.imagePosition = .imageOnly
   } else {
-    cell.imagePosition =
-      cell.title.isEmpty ? .imageOnly : (leading ? .imageLeading : .imageTrailing)
+    switch view.faceSpec.imagePlacement {
+    case 1: cell.imagePosition = .imageLeading
+    case 2: cell.imagePosition = .imageTrailing
+    case 3: cell.imagePosition = .imageAbove
+    case 4: cell.imagePosition = .imageBelow
+    default: cell.imagePosition = leading ? .imageLeading : .imageTrailing
+    }
   }
 
   view.fitBezel()

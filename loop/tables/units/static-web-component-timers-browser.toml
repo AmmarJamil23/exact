@@ -1,0 +1,15 @@
+check = "bun test web/tests/component-timers-browser.test.mjs"
+measured_ms = 1150
+budget_ms = 2400
+
+builds = "The script compiles shared and inline pages through Cargo."
+
+exclusive = ["build-directory", "browser"]
+
+gate = false
+
+package = "exact-static-web"
+
+paths = ["web", "engine", "contract", "plan", "tools/browser/launch.mjs"]
+
+reason = "A real browser runs a shared component's tasks under a virtual clock and compares each trace with the inline expansion of the same program."

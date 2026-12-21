@@ -808,7 +808,8 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
     let mut horizontal_ports = None;
     let mut glyph_sites = None;
     let mut offsets = bound_styles.and_then(|s| Some((s.offsets?, s.parse, Default::default())));
-    let opt_outs = StyleOptOuts::<SELECT>::new(p, if uikit { UIKit } else { host });
+    let mut opt_outs = StyleOptOuts::<SELECT>::new(p, if uikit { UIKit } else { host });
+    opt_outs.preview = preview;
     let filters = host == UIKit && has_style(StyleId::Filter);
     let has_semantic_tag = words && has_prop(PropId::SemanticTag);
     let has_refreshing = has_prop(PropId::Refreshing);
@@ -1122,8 +1123,7 @@ pub(super) fn inspect_rows<const DATA: bool, const SELECT: u32>(
                 site(at, key);
                 a.count_str(key, usize::from(count), true);
             };
-            if (SELECT & LISTS != 0 || sites::BUTTON_METRICS)
-                && b.is_style(StyleId::ControlSize)
+            if b.is_style(StyleId::ControlSize)
                 && rule.is_some()
                 && !sites::control_sizing::<SELECT>(p, &n, &b)
             {

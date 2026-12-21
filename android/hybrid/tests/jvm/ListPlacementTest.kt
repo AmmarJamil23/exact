@@ -5,7 +5,7 @@ import java.nio.ByteOrder
 
 /** Replay whole and incremental publications through the production decoder. */
 object ListPlacementTest {
-    private class Trace {
+    private class Trace(autoDrain: Boolean = true) {
         val scene = SceneState()
         val reports = mutableListOf<ListReport>()
         val writes = mutableListOf<Float>()
@@ -15,7 +15,10 @@ object ListPlacementTest {
         var viewport = 200f
 
         init {
-            scene.placements.attach({ reports.add(it) }) { writes.add(it.scrollY) }
+            scene.placements.attach({ report ->
+                reports.add(report)
+                if (autoDrain && report.resting) scene.placements.delivered(scene, report)
+            }) { writes.add(it.scrollY) }
         }
 
         fun publish(
@@ -62,6 +65,54 @@ object ListPlacementTest {
 
     @JvmStatic
     fun main(args: Array<String>) {
+        // The owner can revoke a run after its scene reached the UI.
+        // Keep the clip still until that report and its publication have drained.
+        for (returning in listOf(false, true)) with(Trace(autoDrain = false)) {
+            extent = 8000f
+            publish()
+            val drag = Any()
+            node.scrollY = 1800f
+            begin(drag)
+            if (!returning) node.scrollY = 1950f
+            publish(1, 1, 3040f)
+            node.scrollY = if (returning) 2001f else 2050f
+            scene.placements.move(scene, node, force = true)
+            if (returning) {
+                node.scrollY = 1800f
+                scene.placements.move(scene, node, force = true)
+            }
+            val held = node.scrollY
+            scene.placements.rest(scene, 7, drag)
+            val finish = reports.last()
+            check(node.scrollY == held && answers().isEmpty()) { "stale displacement applied before owner drain" }
+            publish(requestsOnly = true)
+            scene.placements.delivered(scene, finish)
+            check(node.scrollY == held && answers().isEmpty() && writes.isEmpty())
+        }
+
+        // No publication is necessary when the run survives. A callback
+        // from a previous lift cannot apply it under the next finger.
+        with(Trace(autoDrain = false)) {
+            publish()
+            val first = Any()
+            begin(first)
+            publish(1, 1, 100f)
+            node.scrollY = 80f
+            scene.placements.rest(scene, 7, first)
+            val retired = reports.last()
+            val next = Any()
+            begin(next)
+            scene.placements.delivered(scene, retired)
+            check(node.scrollY == 80f && answers().isEmpty())
+            scene.placements.rest(scene, 7, next)
+            val finish = reports.last()
+            check(node.scrollY == 80f && answers().isEmpty())
+            scene.placements.delivered(scene, finish)
+            scene.placements.delivered(scene, finish)
+            check(node.scrollY == 180f && writes == listOf(180f))
+            check(answers().single().applied == 100f)
+        }
+
         with(Trace()) {
             publish(1)
             reports.clear()
@@ -185,6 +236,97 @@ object ListPlacementTest {
             check(writes == listOf(15f, 20f) && answers().size == 2)
         }
 
+        for (start in listOf(7700f, 7750f)) for (delta in listOf(10f, 0f)) with(Trace(autoDrain = false)) {
+            extent = 8000f
+            publish(top = start)
+            val drag = Any()
+            begin(drag)
+            fun move(distance: Float) {
+                val next = (node.scrollY - distance).coerceIn(0f, scene.placements.gestureMaxY(node))
+                if (node.moveScroll(node.scrollX, next)) check(scene.placements.move(scene, node, false))
+            }
+            move(50f)
+            extent -= 320f
+            publish(1, 1, -320f)
+            val held = start - 50f
+            check(node.scrollY == held && scene.shownScrollY(node) == held - 320f)
+            move(delta)
+            val raw = held - delta
+            val shown = scene.shownScrollY(node)
+            rest(drag)
+            check(scene.placements.gestureMaxY(node) == 7800f && scene.shownScrollY(node) == shown) {
+                "the gesture range changed before the owner answered"
+            }
+            scene.placements.delivered(scene, reports.last())
+            val answer = answers().single()
+            check(shown == raw - 320f && node.scrollY == shown) {
+                "drag from $start by 50 then $delta showed $shown and settled at ${node.scrollY}"
+            }
+            check(!answer.cancelled && answer.applied == -320f && answer.offset == shown)
+            check(reports.single { it.completed }.let { it.offset == raw && it.maximum == 7800f })
+            check(reports.last().maximum == 7480f)
+        }
+
+        with(Trace()) {
+            extent = 8000f
+            publish(top = 7700f)
+            extent -= 40f
+            publish(1, 1, -40f)
+            val drag = Any()
+            begin(drag)
+            extent -= 280f
+            publish(2, 1, -320f)
+            val fling = android.widget.OverScroller(null)
+            check(fling.releaseScroll(scene, node, false, 800f, 50, 1f))
+            check(fling.finalY == 7760) { "the fling must reserve only the remaining 280 points" }
+            node.scrollY = fling.finalY.toFloat()
+            check(scene.placements.move(scene, node, false))
+            rest(drag)
+            check(node.scrollY == 7480f && answers().last().applied == -320f)
+        }
+
+        with(Trace()) {
+            viewport = 380f
+            extent = 8000f
+            publish(top = 1200f)
+            val drag = Any()
+            begin(drag)
+            node.scrollY = 712f
+            scene.placements.move(scene, node, false)
+            val row = SceneNode(49).apply {
+                parentId = 7
+                flags = FLAG_PRESSABLE
+                role = ROLE_BUTTON
+                width = 320f
+                height = 80f
+                y = 720f
+            }
+            scene.nodes[row.id] = row
+            node.children = intArrayOf(row.id)
+            fun checkRow(top: Float) {
+                val hit = hitTestScene(scene, 0, { null }, 10f, top + 1f)
+                check(hit.pressableId == row.id && hit.pressableY == top) { "r49 missing at $top" }
+                check(CanvasAccessibility.hitVirtualAt(scene, 10f, top + 1f, 320f, viewport) == row.id)
+            }
+            checkRow(8f)
+            row.y += 1600f
+            publish(1, 1, 1600f, requestsOnly = true) { checkRow(8f) }
+            checkRow(8f)
+            node.quietLo = 2300f
+            node.quietHi = 2400f
+            node.scrollY = 710f
+            scene.placements.move(scene, node, false)
+            checkRow(10f)
+            check(reports.none { it.live })
+            node.scrollY = 690f
+            scene.placements.move(scene, node, false)
+            check(reports.single { it.live }.offset == 690f)
+            check(writes.isEmpty() && answers().isEmpty())
+            rest(drag)
+            check(writes == listOf(2290f))
+            checkRow(30f)
+        }
+
         with(Trace()) {
             publish()
             val drag = Any()
@@ -257,19 +399,42 @@ object ListPlacementTest {
             check(reports.takeLast(4) == last)
         }
 
+        with(Trace(autoDrain = false)) {
+            extent = 8000f
+            publish()
+            val drag = Any()
+            node.scrollY = 1800f
+            begin(drag)
+            node.scrollY = 1950f
+            check(scene.placements.move(scene, node, true))
+            extent += 3040f
+            publish(1, 1, 3040f)
+            node.scrollY = 1700f
+            rest(drag)
+            check(writes.isEmpty())
+            check(scene.shownScrollY(node) == 4740f) {
+                "the displayed correction vanished while the rest report was pending"
+            }
+            scene.placements.delivered(scene, reports.last())
+            check(writes == listOf(4740f)) { "reversal at ${node.scrollY} lost the displacement" }
+            check(!answers().single().cancelled)
+        }
+
         with(Trace()) {
             publish()
             val drag = Any()
             begin(drag)
             publish(1, 1, 20f)
             node.scrollY = 201f
+            // The owner has seen the last sample and withdrawn the departed run.
+            publish()
             rest(drag)
-            check(answers().single().cancelled && writes.isEmpty())
+            check(answers().isEmpty() && writes.isEmpty())
             begin(drag)
             publish(2, 2, 35f)
             publish()
             rest(drag)
-            check(writes.isEmpty() && answers().size == 1)
+            check(writes.isEmpty() && answers().isEmpty())
             begin(drag)
             extent = 250f
             publish(3, 3, 20f)
@@ -314,7 +479,9 @@ object ListPlacementTest {
             val drag = Any()
             begin(drag)
             publish(2, 1, 35f)
-            publish(1, 1, 12f, renewed = true)
+            check(scene.shownScrollY(node) == 35f)
+            publish(1, 1, 20f, requestsOnly = true) { check(scene.shownScrollY(node) == 35f) }
+            publish(1, 1, 12f, renewed = true) { check(scene.shownScrollY(node) == 0f) }
             rest(drag)
             check(node.scrollY == 12f && answers().last().epoch == 0)
             check(writes == listOf(20f, 12f))
@@ -342,7 +509,10 @@ object ListPlacementTest {
             begin(fling)
             publish(1, 1, 20f, top = 0f)
             check(node.scrollY == 0f && writes.isEmpty())
-            publish(top = 100f) { rest(fling) }
+            publish(top = 100f) {
+                check(scene.shownScrollY(node) == 100f)
+                rest(fling)
+            }
             check(node.scrollY == 100f && writes.isEmpty()) {
                 "a fling stopped before commit applied a revoked correction: ${node.scrollY} $writes"
             }

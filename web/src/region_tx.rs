@@ -719,6 +719,7 @@ pub(crate) fn split_tx(
         "derived",
         "region",
         "each",
+        "windowEach",
         "controlRow",
         "controlEditor",
         "controlPublish",

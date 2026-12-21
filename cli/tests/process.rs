@@ -4,6 +4,8 @@
 
 #[path = "support/android.rs"]
 mod android;
+#[path = "process/android_host_pack.rs"]
+mod android_host_pack;
 
 use std::process::Command;
 
@@ -23,10 +25,15 @@ fn the_process_cli_does_not_link_module_startup() {
         .unwrap();
     assert!(symbols.status.success(), "{:?}", symbols.stderr);
     let symbols = String::from_utf8_lossy(&symbols.stdout);
-    assert!(
-        symbols.contains("exact_session::startup::start_process"),
-        "the binary's process startup should be visible in the symbol table"
-    );
+    for starter in [
+        "exact_session::startup::process",
+        "exact_session::origin::start",
+    ] {
+        assert!(
+            symbols.contains(starter),
+            "missing startup symbol: {starter}"
+        );
+    }
     let linked: Vec<_> = symbols
         .lines()
         .filter(|symbol| is_module_startup(symbol))
@@ -36,21 +43,33 @@ fn the_process_cli_does_not_link_module_startup() {
 
 #[cfg(all(debug_assertions, unix))]
 fn is_module_startup(symbol: &str) -> bool {
-    symbol.contains("exact_session::carried::start_module")
-        || symbol.contains("exact_session::origin::start_module")
+    symbol.contains("exact_session::carried::module_carrier")
+        || symbol
+            .split_once("exact_session::carried::AppCarriers")
+            .is_some_and(|(_, suffix)| {
+                let method = suffix.strip_prefix('>').unwrap_or(suffix);
+                method.starts_with("::with_module")
+                    || method.starts_with("::with_collection_module")
+            })
 }
 
 #[test]
 #[cfg(all(debug_assertions, unix))]
-fn the_link_check_detects_both_module_starters_and_their_closures() {
+fn the_link_check_detects_module_startup_and_its_closures() {
     for starter in [
-        "exact_session::carried::start_module",
-        "exact_session::origin::start_module",
+        "exact_session::carried::module_carrier",
+        "<exact_session::carried::AppCarriers>::with_module",
+        "<exact_session::carried::AppCarriers>::with_collection_module",
+        "exact_session::carried::AppCarriers::with_module",
+        "exact_session::carried::AppCarriers::with_collection_module",
     ] {
-        assert!(is_module_startup(starter));
+        assert!(is_module_startup(starter), "{starter}");
         assert!(is_module_startup(&format!("{starter}::{{closure}}")));
         assert!(is_module_startup(&format!("{starter}::<Fixture>")));
     }
+    assert!(!is_module_startup(
+        "<exact_session::carried::AppCarriers>::with_builder"
+    ));
     assert!(!is_module_startup("exact_session::origin::start"));
 }
 
@@ -98,6 +117,31 @@ fn exit_status_agrees_with_the_verdict_for_every_verb() {
             "exact {args:?}"
         );
         assert_eq!(envelope["exit_code"], code);
+    }
+}
+
+#[test]
+fn explain_names_the_reference_for_compiler_and_web_ids() {
+    for (id, reference) in [
+        (
+            "type-unknown-name",
+            Some("contract/reference/DIAGNOSTICS.md"),
+        ),
+        ("web.static-required", Some("web/README.md#refusals")),
+        ("cli.unknown-verbb", None),
+    ] {
+        let (status, stdout, _) = exact(&["explain", id, "--json"]);
+        let envelope: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let finding = &envelope["findings"][0];
+        assert_eq!(
+            (status, finding["id"].as_str()),
+            (2, Some("explain.unknown-id"))
+        );
+        let expected = finding["expected"].as_str().unwrap();
+        match reference {
+            Some(reference) => assert!(expected.contains(reference), "{id}: {expected}"),
+            None => assert_eq!(expected, "an id from the diagnostic table"),
+        }
     }
 }
 
@@ -334,7 +378,12 @@ fn android_check_uses_the_packagers_collection_port() {
 fn strict_check_reports_preview_refusals_at_each_use() {
     let dir = tempfile::tempdir().unwrap();
     let entry = dir.path().join("app.contract");
-    let source = "component App:\n  view:\n    column:\n      text \"One\" -exact-layout-transition=\"500ms ease-in-out\"\n      text \"Two\" -exact-layout-transition=\"200ms ease\"\n";
+    let source = r#"component App:
+  view:
+    column -exact-layout-transition="320ms ease":
+      textarea aria-label="One" field-sizing="content"
+      textarea aria-label="Two" field-sizing="content"
+"#;
     std::fs::write(entry, source).unwrap();
     let run = |flags: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_exact"))
@@ -348,8 +397,9 @@ fn strict_check_reports_preview_refusals_at_each_use() {
     assert_eq!(run(&[])["verdict"], "pass");
     let report = run(&["--strict"]);
     assert_eq!(report["verdict"], "findings", "{report}");
+    assert_eq!(report["findings"].as_array().unwrap().len(), 1, "{report}");
     let finding = &report["findings"][0];
-    assert_eq!(finding["actual"], "style.layout_transition");
+    assert_eq!(finding["actual"], "style.field_sizing");
     assert_eq!(finding["range"]["line"], 4);
     assert_eq!(finding["related"][0]["range"]["line"], 5);
 
@@ -367,11 +417,7 @@ fn strict_check_reports_preview_refusals_at_each_use() {
     }
     let message = startup["findings"][0]["message"].as_str().unwrap();
     assert!(
-        message.contains(finding["actual"].as_str().unwrap()),
-        "{message}"
-    );
-    assert!(
-        message.contains("\"style.layout_transition\": 2"),
+        message.contains(&format!("{}: 2", finding["actual"])),
         "{message}"
     );
 }
@@ -830,12 +876,30 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
         let mut setup: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         setup["result"]["targets"]["android"].take()
     };
-    let missing_zip = installed("empty");
-    assert_eq!(missing_zip["ready"], false, "{missing_zip}");
-    let remedy = missing_zip["remedy"].as_str().unwrap();
+    let empty_path = installed("empty");
+    android_builder_prerequisites(scratch.path(), &tools, &run);
+    assert_eq!(empty_path["ready"], false);
+    let remedy = empty_path["remedy"].as_str().unwrap();
+    if cfg!(windows) {
+        assert!(remedy.contains("--host-pack"), "{remedy}");
+        assert_eq!(installed("bin"), empty_path);
+        assert_eq!(
+            run(&["setup", "--check"]).1["result"]["targets"]["android"],
+            empty_path
+        );
+        assert_android_blocked(&run, remedy);
+        let (status, plan) = run(&["build", "android", "--host-pack", "missing", "--plan"]);
+        assert_eq!(status, 0, "{plan}");
+        assert_eq!(plan["result"]["state"], "blocked");
+        assert!(plan["result"]["blockers"][0]
+            .as_str()
+            .unwrap()
+            .contains("unsigned.apk"));
+        assert!(!scratch.path().join("jdk/invoked").exists());
+        return;
+    }
     assert!(remedy.contains("install zip"), "{remedy}");
     assert_eq!(installed("bin")["ready"], true);
-    android_builder_prerequisites(scratch.path(), &tools, &run);
     assert_eq!(
         run(&["setup", "--check"]).1["result"]["targets"]["android"]["ready"],
         true
@@ -848,11 +912,52 @@ fn android_setup_and_build_use_the_selected_sdk_platform() {
         assert_eq!(status, 0);
         assert_eq!(build["result"]["build_mode"], "local-android-sdk");
         assert_eq!(build["result"]["state"], "prepared");
+        build
     };
     prepared();
     std::fs::rename(platform, sdk.join("platforms/android-37")).unwrap();
-    prepared();
+    assert_eq!(prepared()["findings"], serde_json::json!([]));
+    #[cfg(unix)]
+    assert!(direct_build_warnings(scratch.path()).is_empty());
+
+    std::fs::write(scratch.path().join("delivery.json"), "{}").unwrap();
+    let plan = prepared();
+    let [warning] = plan["findings"].as_array().unwrap().as_slice() else {
+        panic!("expected one warning: {plan}");
+    };
+    assert_eq!(warning["id"], "check.warning");
+    assert_eq!(warning["actual"], "delivery.json");
+    let message = warning["message"].as_str().unwrap();
+    assert!(message.contains("signed updates") && message.contains("app.md"));
+
+    let (status, refused) = run(&["build", "android", "--strict"]);
+    assert_eq!(status, 1, "{refused}");
+    assert_eq!(refused["findings"], plan["findings"]);
+    assert_eq!(refused["artifacts"], serde_json::json!([]));
+    assert!(!scratch.path().join(".exact").exists());
     assert!(!scratch.path().join("jdk/invoked").exists());
+    #[cfg(unix)]
+    assert_eq!(direct_build_warnings(scratch.path()), [message]);
+}
+
+#[cfg(unix)]
+fn direct_build_warnings(app: &std::path::Path) -> Vec<String> {
+    // Use a file as the output directory to stop before any compiler runs.
+    let direct = Command::new("sh")
+        .arg("../android/hybrid/build.sh")
+        .arg(app)
+        .args(["--pkg", "com.exact.test", "--name", "Test"])
+        .arg("--out")
+        .arg(app.join("app.contract/probe.apk"))
+        .output()
+        .unwrap();
+    assert!(!direct.status.success());
+    String::from_utf8(direct.stderr)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.strip_prefix("warning: "))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Lays out what the Android builder resolves, as executables that fail if run.
@@ -892,17 +997,7 @@ fn android_builder_prerequisites(
     let target = format!("rustup target add --toolchain {channel} aarch64-linux-android");
     let missing = remedy();
     assert!(missing.contains(&target), "{missing}");
-    let (status, plan) = run(&["build", "android", "--plan"]);
-    assert_eq!(status, 0);
-    assert_eq!(plan["result"]["state"], "blocked");
-    assert_eq!(plan["result"]["build_mode"], serde_json::Value::Null);
-    assert_eq!(plan["result"]["blockers"], serde_json::json!([missing]));
-    let (status, build) = run(&["build", "android", "--profile", "app-drop"]);
-    assert_eq!(status, 3);
-    let finding = &build["findings"][0];
-    assert_eq!(finding["id"], "build.host-unavailable");
-    assert_eq!(finding["actual"], "setup.missing-android-prerequisite");
-    assert_eq!(finding["message"], missing);
+    assert_android_blocked(run, &missing);
     assert!(!root.join(".exact").exists());
     let android_std = toolchain.join("lib/rustlib/aarch64-linux-android/lib/libstd-x.rlib");
     std::fs::create_dir_all(android_std.parent().unwrap()).unwrap();
@@ -919,6 +1014,20 @@ fn android_builder_prerequisites(
         #[cfg(unix)]
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+}
+
+fn assert_android_blocked(run: &dyn Fn(&[&str]) -> (i32, serde_json::Value), missing: &str) {
+    let (status, plan) = run(&["build", "android", "--plan"]);
+    assert_eq!(status, 0);
+    assert_eq!(plan["result"]["state"], "blocked");
+    assert_eq!(plan["result"]["build_mode"], serde_json::Value::Null);
+    assert_eq!(plan["result"]["blockers"], serde_json::json!([missing]));
+    let (status, build) = run(&["build", "android", "--profile", "app-drop"]);
+    assert_eq!(status, 3);
+    let finding = &build["findings"][0];
+    assert_eq!(finding["id"], "build.host-unavailable");
+    assert_eq!(finding["actual"], "setup.missing-android-prerequisite");
+    assert_eq!(finding["message"], missing);
 }
 
 #[test]
@@ -1302,4 +1411,41 @@ fn native_checks_and_authored_tests_bundle_single_file_settings() {
             .unwrap();
         assert!(out.status.success(), "{args:?}: {out:?}");
     }
+}
+
+#[test]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn macos_refusal_names_the_developer_directory_without_the_sdk() {
+    let scratch = tempfile::tempdir().unwrap();
+    let tools = scratch.path().join("CommandLineTools");
+    std::fs::create_dir(&tools).unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_exact"))
+            .current_dir(scratch.path())
+            .env("DEVELOPER_DIR", &tools)
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap(),
+            serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        )
+    };
+    let (status, setup) = run(&["setup", "--check"]);
+    assert_eq!(status, 0);
+    let remedy = setup["result"]["targets"]["macos"]["remedy"]
+        .as_str()
+        .unwrap();
+    let selected = format!("DEVELOPER_DIR selects {tools:?}.");
+    assert!(remedy.contains(&selected), "{remedy}");
+    let (status, build) = run(&["build", "macos", "--release", "--unsigned"]);
+    assert_eq!(status, 3);
+    assert_eq!(build["findings"][0]["actual"], "setup.xcode-not-selected");
+    assert_eq!(build["findings"][0]["message"], remedy);
+
+    let sdk = tools.join("Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk");
+    std::fs::create_dir_all(sdk).unwrap();
+    let (_, setup) = run(&["setup", "--check"]);
+    assert_eq!(setup["result"]["targets"]["macos"]["ready"], true);
 }

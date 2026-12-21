@@ -86,4 +86,5 @@ test "filter, choose, close, and Tab out"
 
 - Options use `tabindex=-1`; `retainFocus=true` keeps a click in the field. Tab leaves; blur closes the list.
 - `aria-controls` names the listbox; `aria-activedescendant` names the active option, or is empty for none. Only the web exposes it.
+- The listbox mounts only while open and the active option's id is computed. On the web, set `"web_mounted_references": true` in `app.json` so both references resolve after mount.
 - Use `next` after assigning state: actions read old state.

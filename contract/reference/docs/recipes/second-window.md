@@ -53,10 +53,15 @@ What to know:
   as `_blank`.
 - **Which window.** `exactPage().name` is `main` in the app's first window on
   every host, the `target` in a window a link opened, and empty in a `_blank`
-  one. Every window runs the root's `task`s, so gate work the app does once:
-  `task sync when page.name == "main"`.
-- **One store.** A `persist` state or a store write in one window reaches the
-  others' readers.
+  one. Each window runs the root's tasks. A saved value that changes an
+  enabled task's key restarts that task in each window that takes the value.
+  Gate work the app does once with `task sync when page.name == "main"`.
+- **One store.** Store writes reach readers in the other windows. On a Mac,
+  saving a root `persist` state wakes the other windows. Each reads the latest
+  saved value before its next action. If two windows append to the draft in
+  turn, both edits survive. Concurrent replacements keep the last save.
+  Web tabs share settings unless scoped to the window. UIKit scenes and
+  Android activities read the saved value only when they open.
 - **Closing.** Closing a window ends its session. `main` holds the app: under
   `keepRunning` or with a status item placed, closing it hides it, and a Dock
   click shows it again.

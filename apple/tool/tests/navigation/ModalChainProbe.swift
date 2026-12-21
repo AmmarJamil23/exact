@@ -43,7 +43,7 @@ import UIKit
     var host = presenter
     for group in groups {
       guard let nav = chain.navigation[group], nav.presentingViewController === host,
-        !nav.isBeingDismissed
+        !nav.isBeingDismissed, !nav.isBeingPresented
       else { return false }
       host = nav
     }
@@ -66,10 +66,6 @@ import UIKit
     if !ok { failures.append(message()) }
   }
 
-  func later(_ seconds: Double = 0.6, _ next: @escaping @MainActor () -> Void) {
-    DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { next() }
-  }
-
   /// A window of its own showing `root`.
   func show(_ root: UIViewController) {
     let window = UIWindow(windowScene: scene)
@@ -78,7 +74,7 @@ import UIKit
     windows.append(window)
   }
 
-  func run(done: @escaping @MainActor ([String]) -> Void) {
+  func run() async -> [String] {
     // A presenter outside a window presents and records nothing; once its view enters one,
     // the waiting group is presented.
     let outside = UIViewController()
@@ -104,88 +100,55 @@ import UIKit
     let shrinkRoot = UIViewController()
     show(shrinkRoot)
     let shrunk = ChainSession(presenter: shrinkRoot)
-    later {
-      waiting.presentWaiting()
-      busyRoot.present(cover, animated: false)
-      self.check(cover.isBeingPresented, "the cover was not mid-presentation")
-      rolled.install([1, 2])
-      self.check(
-        rolled.chain.navigation.isEmpty && rolled.chain.order.isEmpty,
-        "a group UIKit did not present was recorded: \(rolled.summary)")
-      reordered.install([2])
-      shrunk.install([1, 2])
-      self.later {
-        self.check(
-          waiting.presents([1]),
-          "a group waiting for a window was not presented once its presenter entered one: "
-            + waiting.summary)
-        self.check(
-          outside.view.window == nil && waiting.chain.presentedWindow === firstWindow,
-          "fullscreen feedback lost its session window")
-        waiting.install([])
-        self.check(waiting.chain.presentedWindow == nil, "a retired modal kept its window")
-        self.check(
-          rolled.presents([1, 2]),
-          "groups that waited on a presentation were not presented when it ended: "
-            + rolled.summary)
-        self.check(reordered.presents([2]), "the group [B] was not presented: \(reordered.summary)")
-        reordered.install([1, 2])
-        self.check(
-          shrunk.presents([1, 2]), "the chain [A, B] was not presented: \(shrunk.summary)")
-        let first = shrunk.chain.navigation[1]
-        shrunk.install([2])
-        self.later(1.2) {
-          self.check(
-            shrunk.presents([2]) && first != nil && first?.presentingViewController == nil
-              && first?.viewIfLoaded?.window == nil,
-            "the chain [A, B] did not become [B]: \(shrunk.summary)")
-          self.check(shrunk.retries < 40, "the shrunk chain retried \(shrunk.retries) times")
-          self.check(
-            reordered.presents([1, 2]),
-            "the chain [B] did not become [A, B]: \(reordered.summary)")
-          self.check(
-            reordered.retries < 40, "the reordered chain retried \(reordered.retries) times")
-          done(self.failures)
-        }
-      }
-    }
+    await drain()
+    waiting.presentWaiting()
+    busyRoot.present(cover, animated: false)
+    check(cover.isBeingPresented, "the cover was not mid-presentation")
+    rolled.install([1, 2])
+    check(
+      rolled.chain.navigation.isEmpty && rolled.chain.order.isEmpty,
+      "a group UIKit did not present was recorded: \(rolled.summary)")
+    reordered.install([2])
+    shrunk.install([1, 2])
+
+    check(
+      await waitUntil { waiting.presents([1]) },
+      "a group waiting for a window was not presented once its presenter entered one: "
+        + waiting.summary)
+    check(
+      outside.view.window == nil && waiting.chain.presentedWindow === firstWindow,
+      "fullscreen feedback lost its session window")
+    waiting.install([])
+    check(waiting.chain.presentedWindow == nil, "a retired modal kept its window")
+    check(
+      await waitUntil { rolled.presents([1, 2]) },
+      "groups that waited on a presentation were not presented when it ended: " + rolled.summary)
+    check(
+      await waitUntil { reordered.presents([2]) },
+      "the group [B] was not presented: \(reordered.summary)")
+    reordered.install([1, 2])
+    check(
+      await waitUntil { shrunk.presents([1, 2]) },
+      "the chain [A, B] was not presented: \(shrunk.summary)")
+    let first = shrunk.chain.navigation[1]
+    shrunk.install([2])
+    check(
+      await waitUntil {
+        shrunk.presents([2]) && first != nil && first?.presentingViewController == nil
+          && first?.viewIfLoaded?.window == nil
+      }, "the chain [A, B] did not become [B]: \(shrunk.summary)")
+    check(shrunk.retries < 40, "the shrunk chain retried \(shrunk.retries) times")
+    check(
+      await waitUntil { reordered.presents([1, 2]) },
+      "the chain [B] did not become [A, B]: \(reordered.summary)")
+    check(reordered.retries < 40, "the reordered chain retried \(reordered.retries) times")
+    return failures
   }
 }
 
-@main final class AppDelegate: UIResponder, UIApplicationDelegate {
-  func application(
-    _ app: UIApplication, configurationForConnecting s: UISceneSession,
-    options: UIScene.ConnectionOptions
-  ) -> UISceneConfiguration {
-    let cfg = UISceneConfiguration(name: "Exact", sessionRole: s.role)
-    cfg.delegateClass = SceneDelegate.self
-    return cfg
-  }
-}
-
-final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
-  var window: UIWindow?
-  var checks: ChainChecks?
-
-  func scene(
-    _ scene: UIScene, willConnectTo session: UISceneSession,
-    options: UIScene.ConnectionOptions
-  ) {
-    guard let ws = scene as? UIWindowScene else { return }
-    let root = UIViewController()
-    root.view.backgroundColor = .systemBackground
-    let w = UIWindow(windowScene: ws)
-    w.rootViewController = root
-    window = w
-    w.makeKeyAndVisible()
-    let checks = ChainChecks(scene: ws)
-    self.checks = checks
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-      checks.run { failures in
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let data = try! JSONSerialization.data(withJSONObject: ["failures": failures])
-        try! data.write(to: docs.appendingPathComponent("modal-chain.json"), options: .atomic)
-      }
-    }
-  }
+@MainActor func runProbe(_ scene: UIWindowScene, _ root: UIViewController) async -> (
+  String, [String]
+) {
+  let checks = ChainChecks(scene: scene)
+  return ("modal-chain.json", await checks.run())
 }

@@ -426,7 +426,12 @@ mod tests {
                         "the card names `exact {verb}`, which cli/tables/operations.toml does not: {ops}"
                     );
                 };
-                if takes_host {
+                if item.split_whitespace().nth(1) == Some("[web]") {
+                    assert!(
+                        takes_host && hosts == &["web"],
+                        "the card lists `exact {verb} [web]`, but the table declares {hosts:?}"
+                    );
+                } else if takes_host {
                     assert!(
                         hosts.iter().any(|h| h == "web") && hosts.iter().any(|h| h == "ios"),
                         "the card lists `exact {verb}` under `[web|ios]`, but cli/tables/operations.toml declares hosts {hosts:?}"

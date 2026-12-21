@@ -12,7 +12,13 @@ impl Chat {
         let source = include_str!("../tests/fixtures/list-placement/app.contract")
             .replace("state count = 200", &format!("state count = {count}"))
             .replace(r#"scroll-start="end" scrollFollowEnd=true"#, options);
-        let plan = contract::compile(&source).unwrap();
+        let mut chat = Self::boot(&source);
+        chat.take();
+        chat
+    }
+
+    fn boot(source: &str) -> Self {
+        let plan = contract::compile(source).unwrap();
         assert!(exact_core_plan::lists::places(&plan));
         exact_core_link::emit(&plan).expect("the product emitter admits the same host as boot");
         let session = Session::boot(
@@ -27,9 +33,7 @@ impl Chat {
             FixedMeasure,
         )
         .unwrap();
-        let mut chat = Self { session };
-        chat.take();
-        chat
+        Self { session }
     }
 
     fn target(&self, name: &str) -> Target {
@@ -233,6 +237,72 @@ fn a_streaming_row_changes_the_measured_end_before_the_flight_is_acknowledged() 
     chat.take();
     assert_eq!(chat.row(), None);
     assert!(chat.session.take_delta().is_none());
+}
+
+#[test]
+fn a_failed_measurement_keeps_a_sibling_withdrawal_pending() {
+    let mut chat = Chat::boot(
+        r#"component App
+  state before = 0
+  state broken = 0
+  action prepend
+    before = 1
+  action breakRows
+    broken = 50
+  action repair
+    broken = 0
+  view
+    column width="100%" height="100%"
+      button "Prepend" testId="prepend" press=prepend
+      button "Break" testId="break" press=breakRows
+      button "Repair" testId="repair" press=repair
+      list virtualized=true listStyle="none" estimated-item-height=40 testId="feed" width="100%" height=200
+        for i in range(before + 200) key=i - before
+          row width="100%" height=40
+            text i
+      list virtualized=true listStyle="none" estimated-item-height=160 testId="sibling" width="100%" height=600
+        for i in range(broken + 200) key=i - broken
+          row width="100%" height=(i == 35 && i < broken ? 30 / (50 - broken) : i < broken ? 30 : 160)
+            text i
+"#,
+    );
+    let press = |chat: &mut Chat, name| {
+        let b = chat.target(name);
+        assert!(chat.session.press(b.revision, b.node, b.generation, 1));
+    };
+    chat.session.take_and_acknowledge_delta().unwrap();
+    for (list, maximum) in [("sibling", 31400.), ("feed", 7800.)] {
+        chat.session
+            .list_scroll(chat.target(list), 600., maximum, true, false, 2);
+        chat.session.take_and_acknowledge_delta();
+    }
+    press(&mut chat, "prepend");
+    chat.session.take_and_acknowledge_delta().unwrap();
+    assert_eq!(chat.row().unwrap().total, 40.);
+
+    // The reader leaves the displaced window in the same batch that
+    // another list refuses measurement. The UI still holds the old request.
+    press(&mut chat, "break");
+    chat.session
+        .list_scroll(chat.target("feed"), 900., 7840., false, true, 3);
+    for _ in 0..2 {
+        let took = chat.session.take_delta().is_some();
+        assert!(
+            !took,
+            "row={:?} error={}",
+            chat.row(),
+            chat.session.last_error()
+        );
+        let err = chat.session.last_error();
+        assert!(err.contains("list viewport measurement refused"), "{err}");
+        assert_eq!(chat.session.in_flight_seq(), 0);
+        assert!(chat.session.has_pending_revision());
+    }
+    press(&mut chat, "repair");
+    chat.session.take_and_acknowledge_delta().unwrap();
+    assert_eq!(chat.row(), None);
+    assert!(chat.session.take_delta().is_none());
+    assert!(!chat.session.has_pending_revision());
 }
 
 #[test]

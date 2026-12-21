@@ -1,6 +1,9 @@
+#[path = "support/activation.rs"]
+mod activation;
 use exact_static_web::{build, Build};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -242,13 +245,34 @@ component App:
                 .and_then(|fixture| fixture.get(mode))
                 .and_then(toml::Value::as_table)
                 .unwrap_or(&empty);
-            check_bytes(
-                &site,
-                &result.result["files"],
-                docs,
-                origin == FIXTURE_ORIGIN,
-                &mut size_failures,
-            );
+            let files: BTreeMap<_, _> = result.result["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| (row["file"].as_str().unwrap(), row))
+                .collect();
+            let measure = origin == FIXTURE_ORIGIN;
+            check_bytes(&site, &files, docs, measure, &mut size_failures);
+            if measure && development && name == "owners8" {
+                // Each script fits separately. Loading the index must exceed both limits.
+                let mut seed = docs.clone();
+                let scripts = files.iter().filter(|(path, _)| path.ends_with(".js"));
+                for (index, key) in ["raw", "brotli"].into_iter().enumerate() {
+                    let largest = scripts
+                        .clone()
+                        .map(|(_, row)| row[key].as_i64().unwrap())
+                        .max();
+                    seed["index.html"][index] =
+                        largest.expect("owners8 shares its activation").into();
+                }
+                let mut failures = Vec::new();
+                check_bytes(&site, &files, &seed, true, &mut failures);
+                assert_eq!(
+                    failures.len(),
+                    2,
+                    "index.html must exceed both limits: {failures:?}"
+                );
+            }
             if let Some(control) = &control {
                 let control = control.join(&name).join(mode);
                 let launch = if ordinary_control && !development {
@@ -367,43 +391,43 @@ fn launch_digests(control: &Path, site: &Path, origin: &str) -> Option<[String; 
 
 fn check_bytes(
     site: &Path,
-    files: &serde_json::Value,
+    files: &BTreeMap<&str, &serde_json::Value>,
     limits: &toml::Table,
     measure: bool,
     failures: &mut Vec<String>,
 ) {
+    let location = site.display();
     let mut selected = 0;
-    for file in files.as_array().unwrap() {
-        let name = file["file"].as_str().unwrap();
+    for (&name, &file) in files {
         if !name.ends_with(".html") {
             continue;
         }
-        let carries_receipt = fs::read_to_string(site.join(name))
-            .unwrap()
-            .contains("function routePop({key}){");
+        let html = fs::read_to_string(site.join(name)).unwrap();
+        let expanded =
+            activation::expand(&html, |asset| fs::read_to_string(site.join(asset)).unwrap());
+        let carries_receipt = expanded.contains("function routePop({key}){");
         let cap = limits.get(name);
-        assert_eq!(carries_receipt, cap.is_some(), "{} {name}", site.display());
+        assert_eq!(carries_receipt, cap.is_some(), "{location} {name}");
         let Some(cap) = cap else { continue };
         selected += 1;
         if !measure {
             continue;
         }
+        // Each response compresses separately, including the inspector and recovery scripts.
+        let mut delivery = vec![file];
+        delivery.extend(activation::external_scripts(&html).map(|(_, path)| files[path]));
         for (index, key) in ["raw", "brotli"].into_iter().enumerate() {
-            let count = file[key].as_u64().unwrap();
+            let count: u64 = delivery.iter().map(|row| row[key].as_u64().unwrap()).sum();
             let limit = cap[index].as_integer().unwrap() as u64;
             if count > limit {
-                failures.push(format!(
-                    "{} {name} {key}: {count} exceeds {limit}",
-                    site.display()
-                ));
+                failures.push(format!("{location} {name} {key}: {count} exceeds {limit}"));
             }
         }
     }
     assert_eq!(
         selected,
         limits.len(),
-        "{} publishes each ratcheted document",
-        site.display()
+        "{location} publishes each ratcheted document"
     );
 }
 
@@ -741,7 +765,7 @@ fn a_gate_false_at_the_document_selects_no_deferred_start() {
             fragment: None,
         });
         assert_eq!(result.exit_code, 0, "{development}: {:?}", result.findings);
-        let other = fs::read_to_string(out.join("other/index.html")).unwrap();
+        let other = activation::document(&out, "other/index.html");
         let launch = other.contains("<script data-exact-route-requests>");
         let deferred = other.contains("function startupBoundary(activate)");
         assert_eq!(

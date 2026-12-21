@@ -363,7 +363,8 @@ fn live_source(endpoint: &str, grouped: bool, cold: Option<&[i32]>) -> String {
         ("column", "column")
     };
     let mut source = String::from("type Entry = {\n  id: number,\n  hidden: bool,\n}\n");
-    if let Some(ids) = cold {
+    // The padding selector uses the row's plan site. Keep live controls after the shared list.
+    let controls = if let Some(ids) = cold {
         let rows = ids
             .iter()
             .map(|id| format!("Entry(id={}, hidden={})", id.abs(), *id < 0))
@@ -374,11 +375,8 @@ fn live_source(endpoint: &str, grouped: bool, cold: Option<&[i32]>) -> String {
         } else {
             format!("[{rows}]")
         };
-        writeln!(
-            source,
-            "\ncomponent App:\n  derive feed = {rows}\n  view:\n    column:"
-        )
-        .unwrap();
+        writeln!(source, "\ncomponent App:\n  derive feed = {rows}").unwrap();
+        ""
     } else {
         write!(
             source,
@@ -390,23 +388,24 @@ component App:
   resource feed = entries() as shape Entry[] else empty()
   action refreshRows:
     refresh feed
-  view:
-    column:
-      button press=refreshRows testId="refresh":
-        text "Refresh"
-      text `${{pending(feed)}}` testId="pending"
-      text `${{failed(feed)}}` testId="failed"
 "#
         )
         .unwrap();
-    }
+        r#"      button press=refreshRows testId="refresh":
+        text "Refresh"
+      text `${pending(feed)}` testId="pending"
+      text `${failed(feed)}` testId="failed"
+"#
+    };
     format!(
-        r#"{source}      {list}:
+        r#"{source}  view:
+    column:
+      {list}:
         {card} testId="card-host":
           for entry in feed key=entry.id:
             row testId=`entry-${{entry.id}}` role="listitem" aria-label=`Item ${{entry.id}}` display=(entry.hidden ? "none" : "flex"):
               text `Entry ${{entry.id}}`
-"#
+{controls}"#
     )
 }
 

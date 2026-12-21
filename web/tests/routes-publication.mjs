@@ -124,6 +124,8 @@ async function compareDom(payload,site,tab,checkValues=false){
       const base=(await page.call('Page.getNavigationHistory')).currentIndex;
       for(const [i,frame] of payload.expected.entries()){
         if(i)await movement(page,payload.steps[i-1],server,frame,base);
+        // The first document can paint before its route script restores a field.
+        if(!i||payload.steps[i-1].op==='reload')await fixtureReady(page,payload.name,'!document.body.exactLaunchScript');
         const address='location.pathname+location.search';
         const actual=checkValues?await page.evaluate(`(()=>{
           const find=id=>[...document.querySelectorAll('[data-testid='+id+']')].find(n=>!n.closest('[inert]'));

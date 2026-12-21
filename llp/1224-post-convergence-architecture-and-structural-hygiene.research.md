@@ -98,7 +98,7 @@ Direct dependency counts across `Cargo.toml` members on `515e4ace8`:
 - **`exact-kernel`:** **56 `Cargo.toml` references** across the root workspace (retiring under `LLP 1207` D2).
 
 Hourly drift and file-cap telemetry on `515e4ace8`:
-- **Live hourly failure:** `cargo test --offline -p exact-painted --test pass2 -- long_notes_list_keeps_offscreen_rows_with_their_clip` panics at `painted/tests/pass2.rs:313` (`scroll clip`). Line 280 searches `apps/notes/app.contract` for pre-`LLP 1212` `column navigationKey=`${e.id}` position="absolute" inset=0 testId="list"`, silently no-oping when `apps/notes/app.contract:67` omits `navigationKey`.
+- **Live hourly failure:** `cargo test --offline -p exact-painted --test all pass2::long_notes_list_keeps_offscreen_rows_with_their_clip` panics at `painted/tests/pass2.rs:313` (`scroll clip`). Line 280 searches `apps/notes/app.contract` for pre-`LLP 1212` `column navigationKey=`${e.id}` position="absolute" inset=0 testId="list"`, silently no-oping when `apps/notes/app.contract:67` omits `navigationKey`.
 - **1,500-line ceiling pressure:** 15 source files sit between 1,489 and 1,500 lines (five at exactly 1,500 lines: `web/src/resource.rs`, `trust/tests/explorer.rs`, `game/physics/core/src/tier_sweep_paths.rs`, `engine/interim/src/input.rs`, `apple/tool/tests/navigation_phase.rs`, and `apple/tool/src/build.rs` at 1,499). Split opportunistically only when touched rather than churning unrelated files.
 
 ## 3. Coordination Boundaries and Explicit Non-Goals

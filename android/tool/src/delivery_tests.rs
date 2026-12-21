@@ -38,8 +38,9 @@ fn delivery_json_selects_the_java_source_and_the_asset() {
 #[test]
 fn opted_in_hello_is_measured_against_its_own_row() {
     let ledger = crate::ledger::Ledger::read(include_str!("../../ledger.toml")).unwrap();
-    let plain = ledger.ceiling(Product::Hello);
-    let opted = ledger.delivery_ceiling();
+    let hello = ledger.row(Product::Hello);
+    let plain = hello.ceiling;
+    let opted = ledger.hello_delivery.ceiling;
     assert_eq!(plain.plan, 4096, "plain Hello keeps its plan ceiling");
     // A bootstrap of a few KiB fits beside the plan, and the verifier and its entries fit
     // beside the library.
@@ -47,15 +48,15 @@ fn opted_in_hello_is_measured_against_its_own_row() {
     assert!(opted.library > plain.library && opted.dex > plain.dex && opted.apk > plain.apk);
     let bootstrap = vec![b' '; 5 * 1024];
     let measured = crate::Sizes {
-        plan: ledger.measured(Product::Hello).plan + bootstrap.len() as u64,
-        ..ledger.measured(Product::Hello)
+        plan: hello.measured.plan + bootstrap.len() as u64,
+        ..hello.measured
     };
     assert!(
         measured.check(plain).is_err(),
         "plain row refuses a 5 KiB bootstrap"
     );
     measured.check(opted).unwrap();
-    assert!(ledger.delivery_measured().check(plain).is_err());
+    assert!(ledger.hello_delivery.measured.check(plain).is_err());
 }
 
 #[test]

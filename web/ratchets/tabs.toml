@@ -1,30 +1,9 @@
-# A live visit can focus its header or container after the browser resolves autofocus.
-# Tabs pay for root selection and retained scalar frames; unused pages keep their exact bytes.
-# Browser-entry focus restoration adds 126 raw / 19 Brotli script bytes.
-# Named view functions reduce repeated source traversal during activation.
+# The loader imports the runtime and the home view. The other tab loads on demand (LLP 1243.001 D4).
+# Each response compresses separately. The document includes the inline loader.
+# Cold JS totals 45,265 raw / 13,871 Brotli bytes against the former inline limits of 43,871 / 12,146.
 [tabs]
-# Eligible own slots follow their live visits and roll back only edited cells.
-# Scoped entry reads retain unrelated state and reset incompatible scroller positions.
-# The scope's publication check keeps incompatible history records out of the session.
-# Cold ancestors bind their declared captures and literal tables omit capture helpers.
-# Cold route frames share parameter binding and pathname construction with URL matching.
-# Zero-specificity heading margins and pressable sizing in the reset stylesheet.
-# Measured merged history and field-path inputs; own dependency declarations add 43 raw bytes.
-# Mounted cache retirement, refusal invalidation and cache leaf comparison select these bytes (LLP 1172.011 E16).
-# Merged node/property runtime adds 10 raw / 7 Brotli bytes for element namespaces.
-# The merged navigation and spent-once source changes compose in this script.
-# Runtime scroll assembly and emitted-only factories remove 75 raw bytes and add 16 Brotli bytes.
-# The route session releases refused requests and consumes superseded receipts.
-# A fresh visit restores the arriving matching row. +136 raw and +36 Brotli bytes.
-# The authored layout fingerprint saves 9 Brotli bytes in the same script.
-# The draft uses only kept rows, so the script omits the ordinary instance fallback.
-# The first rewrite keeps the browser fragment (+16 raw, +15 Brotli).
-# Authored Back matches the fragment entry (+14 raw, -16 Brotli).
-# The scoped pane reuses its authored router input and omits the unread tab.
-# The selected editor settles against its starting binding and path refusals carry their code.
-# The mount check refuses late resource replies after retirement (+37 raw / +12 Brotli).
-# A refused resource commit returns its original verdict after settling the request (+17 raw / +20 Brotli).
-# The search field is bound and read, so the script links the single control writer in place of
-# the row text writer (LLP 1172.011.000 §7): +3148 raw, +845 Brotli.
-script = 43871
-script_brotli = 12146
+document = { raw = 3450, brotli = 904 }
+loader = { raw = 588, brotli = 352 }
+runtime = { raw = 30694, brotli = 8739 }
+home = { raw = 13983, brotli = 4780 }
+deferred = { raw = 13232, brotli = 4366 }

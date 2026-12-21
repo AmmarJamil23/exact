@@ -1,3 +1,5 @@
+#![cfg(any(target_os = "macos", target_os = "linux", windows))]
+
 use exact_delivery::{
     symbolicate, validate_telemetry_tag_key, ActiveRelease, FaultKind, FaultRecord, FaultSinkQueue,
     ReleaseId, ReleaseIdentity, RollbackEvent, RollbackReason, SymbolArchive, SymbolLocation,

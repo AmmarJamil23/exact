@@ -216,3 +216,48 @@ component Quote(points: number):
         result.findings
     );
 }
+
+#[test]
+fn a_derive_in_a_slot_fill_reads_the_callers_match_value() {
+    let source = r#"type Item = { id: number, title: string }
+
+component App:
+  state feed = [Item(id=1, title="First"), Item(id=2, title="Second")]
+  state pick = 1
+  action switchItem:
+    pick = 3 - pick
+  view:
+    main:
+      button "Switch" press=switchItem
+      Frame(testId="one"):
+        text("One")
+      match feed.find(i => i.id == pick):
+        some(c):
+          Frame(testId="two"):
+            if c.title != "":
+              Words(words=c.title)
+        none:
+          text("None")
+
+component Frame(testId: string):
+  slot
+  view:
+    column(testId=testId):
+      children
+
+component Words(words: string):
+  view:
+    text(words)
+"#;
+    let js = extract_scripts(&crate::expr_tests::build(source).unwrap());
+    assert!(js.contains("function _c0("), "Frame must be shared");
+    super::component_dom::run(
+        &js,
+        r#"
+const assert = require('node:assert/strict');
+assert.deepEqual(walk(root), ['Switch', 'One', 'First']);
+buttons(root)[0].onclick(ev());
+assert.deepEqual(walk(root), ['Switch', 'One', 'Second']);
+"#,
+    );
+}

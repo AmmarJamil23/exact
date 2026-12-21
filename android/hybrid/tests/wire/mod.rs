@@ -42,6 +42,7 @@ pub struct Node {
     pub frame: [f32; 4],
     pub inert: bool,
     pub autofocus: bool,
+    pub windowed: bool,
     pub reports_scroll_x: bool,
     pub requested_scroll: [Option<f32>; 2],
     pub snap_port: Option<(u8, u8, [f32; 4])>,
@@ -222,6 +223,7 @@ impl Mirror {
                 node.inert = geometry & 1 != 0;
                 node.autofocus = geometry & 16 != 0;
                 node.reports_scroll_x = geometry & 2 != 0;
+                node.windowed = geometry & 128 != 0;
                 node.requested_scroll = [4, 8].map(|bit| (geometry & bit != 0).then(|| r.f32()));
                 node.snap_port = (geometry & 32 != 0)
                     .then(|| (r.u8(), r.u8(), std::array::from_fn(|_| r.f32())));
@@ -287,6 +289,10 @@ impl Mirror {
                         node.picker = Some((has_hints, r.u32() as i32, r.u32() as i32));
                         None
                     }
+                    7 => {
+                        let _ = (r.u32(), r.f32());
+                        None
+                    }
                     other => panic!("unexpected field_hints tag {other}"),
                 };
                 node.field_margins = if matches!(has_hints, 5 | 6) {
@@ -294,7 +300,7 @@ impl Mirror {
                 } else {
                     [0.; 2]
                 };
-                node.field_insets = if matches!(has_hints, 3 | 4 | 6) {
+                node.field_insets = if matches!(has_hints, 3 | 4 | 6 | 7) {
                     std::array::from_fn(|_| r.f32())
                 } else {
                     [0.; 4]

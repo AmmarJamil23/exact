@@ -8,26 +8,26 @@
     "development": {
       "delta": {
         "document": {
-          "bytes": 5096
+          "bytes": 5094
         },
         "script": {
-          "bytes": 4154
+          "bytes": 4152
         },
         "style": {
           "bytes": 897
         }
       },
-      "reason": "The split places the list beside the detail and clips it below the breakpoint. Both pane writers share input transition cancellation. Browsers without CSS interactivity hide focus targets until the list opens. Both builds include the development host."
+      "reason": "The split places the list beside the detail and clips it below the breakpoint. Both pane writers share input transition cancellation. Browsers without CSS interactivity hide focus targets until the list opens. Both builds include the development host. Resolve verified external scripts in place before comparing the two builds."
     },
     "release": {
       "delta": {
         "document": {
-          "bytes": 4645,
-          "brotli": 1138
+          "bytes": 4643,
+          "brotli": 1137
         },
         "script": {
-          "bytes": 3703,
-          "brotli": 872
+          "bytes": 3701,
+          "brotli": 895
         },
         "style": {
           "bytes": 719,

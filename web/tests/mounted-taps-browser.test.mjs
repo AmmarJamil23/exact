@@ -7,7 +7,38 @@ import {webPublisher} from './support/browser.mjs';
 
 const root = resolve(import.meta.dir, '../..');
 
-test('mounted gestures preserve child clicks and follow conditional and keyed elements through retirement', async () => {
+async function checkPhotoPaging(page, counter) {
+  const photo = page.getByTestId('photo');
+  const y = Math.round((await photo.boundingBox()).y) + 50;
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, ...xs) => cdp.send('Input.dispatchTouchEvent', {
+    type, touchPoints: xs.map((x, id) => ({id, x, y})),
+  });
+  const movePhoto = async pinch => {
+    await touch('touchStart', 210);
+    await touch('touchMove', 190);
+    await touch('touchMove', 145);
+    if (pinch) {
+      await touch('touchStart', 145, 205);
+      await touch('touchMove', 145, 265);
+      await page.waitForFunction(el => el.getBoundingClientRect().width === 560,
+        await photo.elementHandle(), {timeout:5000});
+      await touch('touchMove', 145, 205);
+    }
+    await touch('touchEnd');
+    await photo.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+    expect(await photo.evaluate(el => getComputedStyle(el).touchAction)).toBe('none');
+  };
+  // Each drag travels 45 px after recognition. Only the pinch changes the resting offset.
+  await movePhoto(false);
+  await counter(0, 'drag -20');
+  await movePhoto(true);
+  await counter(0, 'pinch -20');
+  await movePhoto(false);
+  await counter(0, 'drag 35');
+}
+
+test('mounted gestures preserve photo paging and child clicks through keyed and conditional updates', async () => {
   const app = mkdtempSync(resolve(tmpdir(), 'exact-taps-'));
   let browser, server, site;
   try {
@@ -35,7 +66,7 @@ test('mounted gestures preserve child clicks and follow conditional and keyed el
       const result = build(site, dev, env);
       expect(result.exitCode, result.stdout.toString()).toBe(0);
       expect(WebAssembly.validate(readFileSync(resolve(site,'motion.wasm')))).toBe(true);
-      const page = await browser.newPage(), errors=[];
+      const page = await browser.newPage({hasTouch:true}), errors=[];
       page.on('pageerror', e => errors.push(e.message));
       try {
         await page.goto(new URL(dev ? 'settings/editor' : '/',server.url).href);
@@ -49,6 +80,8 @@ test('mounted gestures preserve child clicks and follow conditional and keyed el
           expect(await page.getByTestId('count').textContent()).toBe(String(n));
           expect(await page.getByTestId('last').textContent()).toBe(name);
         };
+        await ready('photo');
+        await checkPhotoPaging(page, counter);
         await ready('always');
         await taps('always',2); await counter(1,'always');
         await page.getByRole('button',{name:'Toggle'}).click(); await ready('later');

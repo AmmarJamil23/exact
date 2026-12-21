@@ -899,8 +899,8 @@
         "button-ignores-colour"
       ],
       "infrastructure": false,
-      "find": "    button.setTitleColor(ink.map { packedControlColour($0.light, $0.dark) }, for: .normal)\n",
-      "replace": "    if !seeded(\"button-ignores-colour\") {\n      button.setTitleColor(ink.map { packedControlColour($0.light, $0.dark) }, for: .normal)\n    }\n"
+      "find": "    if let ink {\n      config.baseForegroundColor = packedControlColour(ink.light, ink.dark)\n    }\n",
+      "replace": "    if let ink, !seeded(\"button-ignores-colour\") {\n      config.baseForegroundColor = packedControlColour(ink.light, ink.dark)\n    }\n"
     },
     {
       "file": "Chrome.swift",
@@ -1062,8 +1062,8 @@
         "presents-dialog-twice"
       ],
       "infrastructure": false,
-      "find": "          guard presented[node] == nil || controllers[node].map(isRetiring) == true else {\n            continue\n          }\n          show(node)\n        } else {\n          removePendingShow(node)\n          if presented[node] != nil, controllers[node].map(isRetiring) != true {\n            close(node, timing: .afterPostedTurn)\n          }\n",
-      "replace": "          guard presented[node] == nil || controllers[node].map(isRetiring) == true else {\n            continue\n          }\n          #if DEVELOPMENT\n            if host?.seeded(\"presents-dialog-twice\") == true { duplicateAfterPresentation = node }\n          #endif\n          show(node)\n        } else {\n          removePendingShow(node)\n          if presented[node] != nil, controllers[node].map(isRetiring) != true {\n            #if DEVELOPMENT\n              if host?.seeded(\"ignores-dialog-close\") == true { continue }\n            #endif\n            close(node, timing: .afterPostedTurn)\n          }\n"
+      "find": "          guard presented[node] == nil || controllers[node].map(isRetiring) == true else {\n            continue\n          }\n          if source == 0 { show(node) } else { show(node, invoker: source, invokerGen: mount) }\n        } else {\n          removePendingShow(node)\n          if presented[node] != nil, controllers[node].map(isRetiring) != true {\n            close(node, timing: .afterPostedTurn)\n          }\n",
+      "replace": "          guard presented[node] == nil || controllers[node].map(isRetiring) == true else {\n            continue\n          }\n          #if DEVELOPMENT\n            if host?.seeded(\"presents-dialog-twice\") == true { duplicateAfterPresentation = node }\n          #endif\n          if source == 0 { show(node) } else { show(node, invoker: source, invokerGen: mount) }\n        } else {\n          removePendingShow(node)\n          if presented[node] != nil, controllers[node].map(isRetiring) != true {\n            #if DEVELOPMENT\n              if host?.seeded(\"ignores-dialog-close\") == true { continue }\n            #endif\n            close(node, timing: .afterPostedTurn)\n          }\n"
     },
     {
       "file": "Dialogs.swift",
@@ -1152,8 +1152,8 @@
         "keeps-inactive-dialog"
       ],
       "infrastructure": false,
-      "find": "    #if NAVIGATION\n      let ids = s.all.filter { row($0) != nil && !s.inert($0) }\n    #else\n",
-      "replace": "    #if NAVIGATION\n      let ids = s.all.filter {\n        row($0) != nil && (host.seeded(\"keeps-inactive-dialog\") || !s.inert($0))\n      }\n    #else\n"
+      "find": "    #if NAVIGATION\n      return s.all.filter { row($0) != nil && !s.inert($0) }\n    #else\n",
+      "replace": "    #if NAVIGATION\n      return s.all.filter {\n        row($0) != nil && (host?.seeded(\"keeps-inactive-dialog\") == true || !s.inert($0))\n      }\n    #else\n"
     },
     {
       "file": "Dialogs.swift",
@@ -1213,8 +1213,8 @@
       "file": "Dialogs.swift",
       "seeds": [],
       "infrastructure": true,
-      "find": "    let target = takePresented(id)\n    dismiss(id, controller, throughPresenter: controller.presentedViewController != nil)\n    if let target {\n",
-      "replace": "    let target = takePresented(id)\n    dismiss(\n      id, controller,\n      throughPresenter: !directSeed && controller.presentedViewController != nil)\n    if let target {\n"
+      "find": "    let target = presented.removeValue(forKey: id)\n    dismiss(id, controller, throughPresenter: controller.presentedViewController != nil)\n    if let target {\n",
+      "replace": "    let target = presented.removeValue(forKey: id)\n    dismiss(\n      id, controller,\n      throughPresenter: !directSeed && controller.presentedViewController != nil)\n    if let target {\n"
     },
     {
       "file": "Dialogs.swift",
@@ -1257,8 +1257,8 @@
         "dialog-repeats-retirement-post"
       ],
       "infrastructure": false,
-      "find": "    where presented[target.target.node]?.target.generation != target.target.generation {\n      postRetirement(target)\n    }\n",
-      "replace": "    where presented[target.target.node]?.target.generation != target.target.generation {\n      postRetirement(target)\n      if host?.seeded(\"dialog-repeats-retirement-post\") == true { postRetirement(target) }\n    }\n"
+      "find": "    where presented[target.target.node]?.shown.target.generation != target.target.generation {\n      postRetirement(target)\n    }\n",
+      "replace": "    where presented[target.target.node]?.shown.target.generation != target.target.generation {\n      postRetirement(target)\n      if host?.seeded(\"dialog-repeats-retirement-post\") == true { postRetirement(target) }\n    }\n"
     },
     {
       "file": "Dialogs.swift",
@@ -1273,8 +1273,8 @@
         "dialog-keeps-stale-request"
       ],
       "infrastructure": false,
-      "find": "    let answer = decision(pending.0, pending.1)\n    let cascaded = pendingCascaded == completed\n",
-      "replace": "    let answer = decision(pending.0, pending.1)\n    if answer == nil && host?.seeded(\"dialog-keeps-stale-request\") == true { return }\n    let cascaded = pendingCascaded == completed\n"
+      "find": "    let answer = decision(request, id)\n    let cascaded = pendingCascaded == completed\n",
+      "replace": "    let answer = decision(request, id)\n    if answer == nil && host?.seeded(\"dialog-keeps-stale-request\") == true { return }\n    let cascaded = pendingCascaded == completed\n"
     },
     {
       "file": "Dialogs.swift",
@@ -1289,8 +1289,8 @@
         "cancel-request-ignored"
       ],
       "infrastructure": false,
-      "find": "    guard let answer, answer.generation == presented[pending.1]?.target.generation else { return }\n    if answer.allowed != 0 { close(pending.1) }\n  }\n",
-      "replace": "    guard let answer, answer.generation == presented[pending.1]?.target.generation else { return }\n    if answer.allowed != 0 || host.seeded(\"cancel-request-ignored\") { close(pending.1) }\n  }\n"
+      "find": "    guard let answer, answer.generation == presented[id]?.shown.target.generation else { return }\n    if answer.allowed != 0 { close(id) }\n  }\n",
+      "replace": "    guard let answer, answer.generation == presented[id]?.shown.target.generation else { return }\n    if answer.allowed != 0 || host.seeded(\"cancel-request-ignored\") { close(id) }\n  }\n"
     },
     {
       "file": "Dialogs.swift",
@@ -1863,13 +1863,13 @@
       "replace": "    let r: ExactSceneEffect? = s.row(id, .effect)\n    let alpha = seeded(\"css-alpha\") ? CGFloat(1) : CGFloat(r?.opacity ?? 1)\n    if let view = views[id] {\n      if view.alpha != alpha { view.alpha = alpha }\n      let (cssPtr, cssAuto) = (seeded(\"css-pointer\"), seeded(\"css-pointer-auto\"))\n      if !nativeSearchField(view) && !(gated && r == nil && !cssPtr && !cssAuto) {\n        let interactive = cssPtr || (!(cssAuto && r?.interactive == 1) && r?.interactive != 0)\n        #if HOVER\n"
     },
     {
-      "file": "NativeAppearance.swift",
+      "file": "Button.swift",
       "seeds": [
         "css-disabled-dims"
       ],
       "infrastructure": false,
-      "find": "        if let button = view as? SceneButton, button.configuration == nil {\n          let styled = r?.disabled_styled == 1\n          (button.adjustsImageWhenDisabled, button.tintAdjustmentMode) = (\n",
-      "replace": "        if let button = view as? SceneButton, button.configuration == nil {\n          let styled = r?.disabled_styled == 1 && !seeded(\"css-disabled-dims\")\n          (button.adjustsImageWhenDisabled, button.tintAdjustmentMode) = (\n"
+      "find": "      let disabledStyled =\n        (node?.flags ?? 0) & SceneFlag.disabled != 0\n        && (snapshot.row(id, .effect) as ExactSceneEffect?)?.disabled_styled == 1\n",
+      "replace": "      let disabledStyled =\n        (node?.flags ?? 0) & SceneFlag.disabled != 0\n        && (snapshot.row(id, .effect) as ExactSceneEffect?)?.disabled_styled == 1\n        && !seeded(\"css-disabled-dims\")\n"
     },
     {
       "file": "NativeInput.swift",
@@ -2173,6 +2173,15 @@
       "infrastructure": false,
       "find": "    #if RESIDENT\n      return exact_host_scrolled(\n        session, identity, publicationGeneration, &target, offset, maximum, completed)\n    #elseif IMAGE_REPORTS\n      return exact_images_scrolled(session, identity, &target, offset, maximum, completed)\n    #else\n      return exact_session_scrolled(\n        session, identity, publicationGeneration, &target, offset, maximum, completed)\n    #endif\n  }\n",
       "replace": "    #if RESIDENT\n      if argument(\"--host-seed\") != \"uses-core-scroll-target\" {\n        return exact_host_scrolled(\n        session, identity, publicationGeneration, &target, offset, maximum, completed)\n      }\n    #elseif IMAGE_REPORTS\n      if !seeded(\"uses-core-scroll-target\") {\n        return exact_images_scrolled(session, identity, &target, offset, maximum, completed)\n      }\n    #endif\n    return exact_session_scrolled(\n        session, identity, publicationGeneration, &target, offset, maximum, completed)\n  }\n"
+    },
+    {
+      "file": "Snap.swift",
+      "seeds": [
+        "css-snap"
+      ],
+      "infrastructure": false,
+      "find": "    if view?.snapDragOrigin != nil {\n",
+      "replace": "    if view?.snapDragOrigin != nil && !seeded(\"css-snap\") {\n"
     },
     {
       "file": "Snap.swift",

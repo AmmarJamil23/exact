@@ -45,51 +45,29 @@ pub fn emit_module_js(source: &str) -> String {
         if trimmed.is_empty() || trimmed.starts_with("//") {
             continue;
         }
-        let chars: Vec<char> = trimmed.chars().collect();
-        let mut i = 0usize;
-        let mut quote = '\0';
-        let mut escaped = false;
-        while i < chars.len() {
-            let c = chars[i];
-            if quote != '\0' {
-                out.push(c);
-                if escaped {
-                    escaped = false;
-                } else if c == '\\' {
-                    escaped = true;
-                } else if c == quote {
-                    quote = '\0';
-                }
-                i += 1;
-                continue;
-            }
-            if matches!(c, '"' | '\'' | '`' | '/')
-                && (c != '/'
-                    || out.as_bytes().last().is_none_or(|p| {
-                        matches!(
-                            p,
-                            b'(' | b',' | b'=' | b':' | b'?' | b'!' | b'&' | b'|' | b';' | b'{'
-                        )
-                    }))
-            {
-                quote = c;
-                out.push(c);
-                i += 1;
-                continue;
-            }
+        let ident = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$');
+        let mut chars = trimmed.chars().peekable();
+        while let Some(c) = chars.next() {
             if c == ' ' {
-                let prev = out.chars().last().unwrap_or(' ');
-                let next = chars.get(i + 1).copied().unwrap_or(' ');
-                let need = (prev.is_ascii_alphanumeric() || prev == '_' || prev == '$')
-                    && (next.is_ascii_alphanumeric() || next == '_' || next == '$');
-                if need {
-                    out.push(' ');
+                if out.ends_with(ident) && chars.peek().copied().is_some_and(ident) {
+                    out.push(c);
                 }
-                i += 1;
                 continue;
             }
+            let regex = c == '/'
+                && (out.is_empty()
+                    || out.ends_with(['(', ',', '=', ':', '?', '!', '&', '|', ';', '{']));
             out.push(c);
-            i += 1;
+            if regex || matches!(c, '"' | '\'' | '`') {
+                while let Some(next) = chars.next() {
+                    out.push(next);
+                    if next == '\\' {
+                        out.extend(chars.next());
+                    } else if next == c {
+                        break;
+                    }
+                }
+            }
         }
         out.push('\n');
     }
@@ -133,50 +111,29 @@ mod tests {
 
     #[test]
     fn seeded_sdui_web_chunks_fit_brotli_ceilings_and_stay_zero_bytes_on_hello() {
-        let c1 = brotli_size(HOST_CORE_MJS);
-        let c2 = brotli_size(CELL_GRAPH_MJS);
-        let c_chart = brotli_size(CHART_MJS);
-        let c_math = brotli_size(MATH_MJS);
-        let c_diag = brotli_size(DIAGRAM_MJS);
-        let combined = brotli_size(&format!("{HOST_CORE_MJS}\n{CELL_GRAPH_MJS}"));
-        let combined_chart =
-            brotli_size(&format!("{HOST_CORE_MJS}\n{CELL_GRAPH_MJS}\n{CHART_MJS}"));
-        assert!(
-            c1 <= CHUNK1_MAX_BROTLI,
-            "Chunk 1 host-core.mjs is {c1} B Br, ceiling {CHUNK1_MAX_BROTLI} B"
-        );
-        assert!(
-            c2 <= CHUNK2_MAX_BROTLI,
-            "Chunk 2 cell-graph.mjs is {c2} B Br, ceiling {CHUNK2_MAX_BROTLI} B"
-        );
-        assert!(
-            combined <= COMBINED_MAX_BROTLI,
-            "Combined Chunk 1 + Chunk 2 is {combined} B Br, ceiling {COMBINED_MAX_BROTLI} B"
-        );
-        assert!(
-            c_chart <= CHART_MAX_BROTLI,
-            "Chart chunk chart.mjs is {c_chart} B Br, ceiling {CHART_MAX_BROTLI} B"
-        );
-        assert!(
-            combined_chart <= COMBINED_WITH_CHART_MAX_BROTLI,
-            "Combined Chunk 1 + Chunk 2 + Chart is {combined_chart} B Br, ceiling {COMBINED_WITH_CHART_MAX_BROTLI} B"
-        );
-        assert!(
-            c_math <= MATH_MAX_BROTLI,
-            "Math chunk math.mjs is {c_math} B Br, ceiling {MATH_MAX_BROTLI} B"
-        );
-        assert!(
-            c_diag <= DIAGRAM_MAX_BROTLI,
-            "Diagram chunk diagram.mjs is {c_diag} B Br, ceiling {DIAGRAM_MAX_BROTLI} B"
+        let check = |name: &str, src: &str, ceiling: usize| {
+            let size = brotli_size(src);
+            assert!(
+                size <= ceiling,
+                "{name} is {size} B Br, ceiling {ceiling} B"
+            );
+        };
+        let combined = format!("{HOST_CORE_MJS}\n{CELL_GRAPH_MJS}");
+        check("core + graph", &combined, COMBINED_MAX_BROTLI);
+        check(
+            "core + graph + chart",
+            &format!("{combined}\n{CHART_MJS}"),
+            COMBINED_WITH_CHART_MAX_BROTLI,
         );
         // Zero eval / innerHTML / unsafe HTML sinks in all emitted chunks.
-        for (name, src) in [
-            ("host-core.mjs", HOST_CORE_MJS),
-            ("cell-graph.mjs", CELL_GRAPH_MJS),
-            ("chart.mjs", CHART_MJS),
-            ("math.mjs", MATH_MJS),
-            ("diagram.mjs", DIAGRAM_MJS),
+        for (name, src, ceiling) in [
+            ("host-core.mjs", HOST_CORE_MJS, CHUNK1_MAX_BROTLI),
+            ("cell-graph.mjs", CELL_GRAPH_MJS, CHUNK2_MAX_BROTLI),
+            ("chart.mjs", CHART_MJS, CHART_MAX_BROTLI),
+            ("math.mjs", MATH_MJS, MATH_MAX_BROTLI),
+            ("diagram.mjs", DIAGRAM_MJS, DIAGRAM_MAX_BROTLI),
         ] {
+            check(name, src, ceiling);
             let emitted = emit_module_js(src);
             for banned in [
                 "innerHTML",
@@ -203,6 +160,7 @@ mod tests {
     #[test]
     fn seeded_rust_vs_js_formula_and_formatting_differential_parity() {
         let script = r#"
+import assert from "node:assert/strict";
 import { decodeFrame, MAGIC_X3WD, MAGIC_X3RS, setSafeStyle } from "./web/src/sdui/host-core.mjs";
 import { WidgetCellGraph, formatNumber } from "./web/src/sdui/cell-graph.mjs";
 
@@ -231,26 +189,20 @@ if (formatNumber(pmt, 4) !== "$2,528.27") throw new Error(`mortgage pmt mismatch
 
 // Verify ProfileMismatch refusal in JS decoder.
 const fakeX3rs = new Uint8Array([0x58, 0x33, 0x52, 0x53, 1, 7, 0,0,0,0,0,0,0,0]);
-let refused = false;
-try { decodeFrame(fakeX3rs, MAGIC_X3WD); } catch (e) { refused = e.message === "ProfileMismatch"; }
-if (!refused) throw new Error("JS X3WD decoder did not refuse X3RS magic");
+assert.throws(() => decodeFrame(fakeX3rs, MAGIC_X3WD), { message: "ProfileMismatch" });
 
 // Verify CSSOM exfil refusal.
-let cssRefused = false;
-try { setSafeStyle({ style: { setProperty() {} } }, 5, "url(https://evil.example/x)"); }
-catch (e) { cssRefused = e.message === "UnsafeCssValue"; }
-if (!cssRefused) throw new Error("JS setSafeStyle did not refuse url(...)");
+assert.throws(() => setSafeStyle({ style: { setProperty() {} } }, 5, "url(https://evil.example/x)"), { message: "UnsafeCssValue" });
 
 // Verify duplicate target refusal and simultaneous pre-event snapshot swap.
 const g = new WidgetCellGraph({
   cells: [{ name: "a", init: { k: 0, v: 1 } }, { name: "b", init: { k: 0, v: 2 } }],
   tables: [], calcs: [], series: [],
 });
-let dupRefused = false;
-try {
-  g.applyAssignments([{ target: 0, expr: { t: 0, v: { k: 0, v: 5 } } }, { target: 0, expr: { t: 0, v: { k: 0, v: 6 } } }]);
-} catch (e) { dupRefused = e.message === "DuplicateAssignTarget"; }
-if (!dupRefused) throw new Error("JS graph did not refuse duplicate target");
+assert.throws(
+  () => g.applyAssignments([{ target: 0, expr: { t: 0, v: { k: 0, v: 5 } } }, { target: 0, expr: { t: 0, v: { k: 0, v: 6 } } }]),
+  { message: "DuplicateAssignTarget" },
+);
 g.applyAssignments([{ target: 0, expr: { t: 1, i: 1 } }, { target: 1, expr: { t: 1, i: 0 } }]);
 if (g.vals[0].v !== 2 || g.vals[1].v !== 1) throw new Error("JS simultaneous swap failed");
 console.log("OK");
@@ -283,14 +235,9 @@ import { createSafeSvg, mountChart, svgDefId, svgLocalRef } from "./web/src/sdui
 
 // Seeded forbidden SVG tags and unnamespaced url(#...) must fail closed.
 for (const badTag of ["foreignObject", "use", "script", "filter", "mask", "pattern"]) {
-  let caught = false;
-  try { createSafeSvg(doc, badTag, {}); } catch (e) { caught = String(e.message).startsWith("DisallowedSvgTag"); }
-  if (!caught) throw new Error(`Expected refusal for tag ${badTag}`);
+  assert.throws(() => createSafeSvg(doc, badTag, {}), { message: /^DisallowedSvgTag/ });
 }
-let badRefCaught = false;
-try { createSafeSvg(doc, "path", { fill: "url(#raw-author-id)" }); }
-catch (e) { badRefCaught = e.message === "UnsafeSvgRef"; }
-if (!badRefCaught) throw new Error("Expected refusal for raw unnamespaced url(#...)");
+assert.throws(() => createSafeSvg(doc, "path", { fill: "url(#raw-author-id)" }), { message: "UnsafeSvgRef" });
 
 // SubArenaId namespacing isolates two widgets with the same local defs ID.
 if (svgDefId(7, "area") === svgDefId(8, "area")) throw new Error("SubArenaId defs collision");
@@ -327,30 +274,22 @@ console.log("OK");
     #[test]
     fn seeded_web_math_and_diagram_refuse_mathml_xss_and_svg_escapes() {
         let script = r#"
+import assert from "node:assert/strict";
 import { createSafeMathEl, mountMath } from "./web/src/sdui/math.mjs";
 import { mountDiagram } from "./web/src/sdui/diagram.mjs";
 
 // Seeded MathML XSS tags and attributes must fail closed.
 for (const badTag of ["annotation-xml", "maction", "mglyph", "semantics", "script", "foreignObject"]) {
-  let caught = false;
-  try { createSafeMathEl(doc, badTag, {}); }
-  catch (e) { caught = String(e.message).startsWith("DisallowedMathTag"); }
-  if (!caught) throw new Error(`Expected refusal for MathML tag ${badTag}`);
+  assert.throws(() => createSafeMathEl(doc, badTag, {}), { message: /^DisallowedMathTag/ });
 }
 for (const badAttr of ["href", "xlink:href", "onclick", "style", "src"]) {
-  let caught = false;
-  try { createSafeMathEl(doc, "mi", { [badAttr]: "javascript:alert(1)" }); }
-  catch (e) { caught = String(e.message).startsWith("DisallowedMathAttr"); }
-  if (!caught) throw new Error(`Expected refusal for MathML attr ${badAttr}`);
+  assert.throws(() => createSafeMathEl(doc, "mi", { [badAttr]: "javascript:alert(1)" }), { message: /^DisallowedMathAttr/ });
 }
 
 // Seeded nesting depth > 12 must fail closed.
 let deep = { t: "mi", v: "x" };
 for (let i = 0; i < 15; i++) deep = { t: "row", items: [deep] };
-let deepCaught = false;
-try { mountMath(doc, doc.createElement("div"), deep); }
-catch (e) { deepCaught = e.message === "MathDepthExceeded"; }
-if (!deepCaught) throw new Error("Expected MathDepthExceeded");
+assert.throws(() => mountMath(doc, doc.createElement("div"), deep), { message: "MathDepthExceeded" });
 
 // Valid quadratic formula mounts cleanly inside closed MathML Core namespace.
 const mathHost = doc.createElement("div");
@@ -383,6 +322,7 @@ console.log("OK");
 
     // The same frames and DOM exercise the source modules and their published forms.
     const SURFACE: &str = r##"
+import assert from "node:assert/strict";
 function u16(v) { return [v & 255, (v >>> 8) & 255]; }
 function u32(v) { return [v & 255, (v >>> 8) & 255, (v >>> 16) & 255, (v >>> 24) & 255]; }
 function u64(v) {
@@ -395,6 +335,7 @@ function str(s) {
   return [...u16(b.length), ...b];
 }
 function bytes(arr) { return [...u32(arr.length), ...arr]; }
+const framed = raw => new Uint8Array(bytes(raw));
 function frame(magic, tag, body) {
   return new Uint8Array([...u32(magic), 1, tag, ...body]);
 }
@@ -431,45 +372,36 @@ import {
 
 // 1. Seeded: raw SIR1 inside X3WD MUST be refused with ProfileMismatch.
 const sir1 = [0x53, 0x49, 0x52, 0x31, 1, 0, 0, 0];
-const badSir1 = frame(MAGIC_X3WD, 2, [
-  ...u64(1), ...u32(1), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...bytes(sir1),
-]);
-let err = "";
-try { decodeFrame(badSir1, MAGIC_X3WD); } catch (e) { err = e.message; }
-if (err !== "ProfileMismatch") throw new Error(`expected ProfileMismatch for raw SIR1, got ${err}`);
+function presetFrame(id, preset) {
+  return frame(MAGIC_X3WD, 2, [
+    ...u64(id), ...u32(1), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...bytes(preset),
+  ]);
+}
+const badSir1 = presetFrame(1, sir1);
+assert.throws(() => decodeFrame(badSir1, MAGIC_X3WD), { message: "ProfileMismatch" });
 
 // 2. Seeded: valid SPT1 decodes, while non-zero high byte fails closed.
 const goodSpt1 = [0x53, 0x50, 0x54, 0x31, 1, 0x21, 0x43, 0x12, 0x00];
-const okWd = frame(MAGIC_X3WD, 2, [
-  ...u64(2), ...u32(1), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...bytes(goodSpt1),
-]);
+const okWd = presetFrame(2, goodSpt1);
 const decOk = decodeFrame(okWd, MAGIC_X3WD);
 if (decOk.stylePresets.length !== 1) throw new Error("SPT1 preset did not decode");
 
 const badHigh = [0x53, 0x50, 0x54, 0x31, 1, 0x21, 0x43, 0x12, 0x01];
-const badSpt = frame(MAGIC_X3WD, 2, [
-  ...u64(3), ...u32(1), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...u16(0), ...bytes(badHigh),
-]);
-err = "";
-try { decodeFrame(badSpt, MAGIC_X3WD); } catch (e) { err = e.message; }
-if (err !== "InvalidTag") throw new Error(`expected InvalidTag for non-zero SPT1 high byte, got ${err}`);
+const badSpt = presetFrame(3, badHigh);
+assert.throws(() => decodeFrame(badSpt, MAGIC_X3WD), { message: "InvalidTag" });
 
 // 3. Seeded: SlotDelta with 65 patches fails with BudgetExceeded.
 const overPatches = [];
 for (let i = 0; i < 65; i++) overPatches.push(...u16(i), 0, 0,0,0,0,0,0,0,0);
 const badDelta = frame(MAGIC_X3RS, 3, [...u64(99), ...u64(1), ...u16(65), ...overPatches]);
-err = "";
-try { decodeFrame(badDelta, MAGIC_X3RS); } catch (e) { err = e.message; }
-if (err !== "BudgetExceeded") throw new Error(`expected BudgetExceeded for >64 patches, got ${err}`);
+assert.throws(() => decodeFrame(badDelta, MAGIC_X3RS), { message: "BudgetExceeded" });
 
 // 4. Seeded: verifyServerAction refuses mismatched envelopeDigest and unlisted action names.
-let refused = 0;
-try { verifyServerAction({ kind: 2, name: "save", digest: 11n }, { envelopeDigest: 22n, allowedActions: ["save"] }); }
-catch (e) { if (e.message === "ProfileMismatch") refused++; }
-try { verifyServerAction({ kind: 2, name: "deleteAll", digest: 11n }, { envelopeDigest: 11n, allowedActions: ["save"] }); }
-catch (e) { if (e.message === "ProfileMismatch") refused++; }
-verifyServerAction({ kind: 2, name: "save", digest: 11n }, { envelopeDigest: 11n, allowedActions: ["save"] });
-if (refused !== 2) throw new Error(`verifyServerAction refusals=${refused}`);
+const verify = (name, envelopeDigest) =>
+  verifyServerAction({ kind: 2, name, digest: 11n }, { envelopeDigest, allowedActions: ["save"] });
+assert.throws(() => verify("save", 22n), { message: "ProfileMismatch" });
+assert.throws(() => verify("deleteAll", 11n), { message: "ProfileMismatch" });
+verify("save", 11n);
 
 // 5. In-place SlotDelta patching preserves DOM node identity and refuses ComponentIsland target.
 const host = makeEl("div");
@@ -493,10 +425,10 @@ if (applyRemoteSlotDelta(host, { tag: 3, skeletonId: 77n, seq: 1n, patches: [[0,
   throw new Error("stale SlotDelta seq was not dropped");
 }
 // Targeting ComponentIsland (kind=128) fails closed!
-err = "";
-try { applyRemoteSlotDelta(host, { tag: 3, skeletonId: 77n, seq: 2n, patches: [[1, { k: 2, v: "Hijack" }]] }); }
-catch (e) { err = e.message; }
-if (err !== "InvalidTag") throw new Error(`expected InvalidTag for island SlotDelta, got ${err}`);
+assert.throws(
+  () => applyRemoteSlotDelta(host, { tag: 3, skeletonId: 77n, seq: 2n, patches: [[1, { k: 2, v: "Hijack" }]] }),
+  { message: "InvalidTag" },
+);
 
 // 6. Resolve the browser import map against this checkout and load the host in memory.
 import { readFileSync } from "node:fs";
@@ -511,7 +443,7 @@ const { StreamDecoder } = await import("data:text/javascript," + encodeURICompon
 
 const initF = frame(MAGIC_X3RS, 1, [...str("s"), ...str("S"), ...u64(11)]);
 const doneF = frame(MAGIC_X3RS, 7, [...u64(77)]);
-const stream = new Uint8Array([...u32(initF.length), ...initF, ...u32(doneF.length), ...doneF]);
+const stream = new Uint8Array([...bytes(initF), ...bytes(doneF)]);
 const dec = new StreamDecoder(MAGIC_X3RS);
 const got = [];
 for (let i = 0; i < stream.length; i++) got.push(...dec.push(stream.subarray(i, i + 1)));
@@ -519,26 +451,18 @@ dec.finish();
 if (got.length !== 2) throw new Error(`expected 2 streamed frames, got ${got.length}`);
 
 // Seeded: len === 0 and len === 0xFFFFFFFF fail closed pre-alloc.
-err = "";
-try { new StreamDecoder(MAGIC_X3RS).push(new Uint8Array([0, 0, 0, 0])); } catch (e) { err = e.message; }
-if (err !== "InvalidTag") throw new Error(`expected InvalidTag for len=0, got ${err}`);
-err = "";
-try { new StreamDecoder(MAGIC_X3RS).push(new Uint8Array([0xff, 0xff, 0xff, 0xff])); } catch (e) { err = e.message; }
-if (err !== "BudgetExceeded") throw new Error(`expected BudgetExceeded for len=0xFFFFFFFF, got ${err}`);
+assert.throws(() => new StreamDecoder(MAGIC_X3RS).push(new Uint8Array([0, 0, 0, 0])), { message: "InvalidTag" });
+assert.throws(() => new StreamDecoder(MAGIC_X3RS).push(new Uint8Array([0xff, 0xff, 0xff, 0xff])), { message: "BudgetExceeded" });
 
 // Seeded: mid-stream X3WD inside X3RS fails ProfileMismatch.
 const badWdDone = frame(MAGIC_X3WD, 7, [...u64(1)]);
-const mixed = new Uint8Array([...u32(initF.length), ...initF, ...u32(badWdDone.length), ...badWdDone]);
-err = "";
-try { new StreamDecoder(MAGIC_X3RS).push(mixed); } catch (e) { err = e.message; }
-if (err !== "ProfileMismatch") throw new Error(`expected ProfileMismatch for mid-stream X3WD, got ${err}`);
+const mixed = new Uint8Array([...bytes(initF), ...bytes(badWdDone)]);
+assert.throws(() => new StreamDecoder(MAGIC_X3RS).push(mixed), { message: "ProfileMismatch" });
 
 // Seeded: missing Done fails finish() with Truncated.
 const noDone = new StreamDecoder(MAGIC_X3RS);
-noDone.push(new Uint8Array([...u32(initF.length), ...initF]));
-err = "";
-try { noDone.finish(); } catch (e) { err = e.message; }
-if (err !== "Truncated") throw new Error(`expected Truncated for missing Done, got ${err}`);
+noDone.push(new Uint8Array([...bytes(initF)]));
+assert.throws(() => noDone.finish(), { message: "Truncated" });
 console.log("OK");
 "##;
         run(&[SURFACE, script].concat());
@@ -583,15 +507,9 @@ import { WidgetCellGraph, formatNumber } from "./cell-graph.mjs";
 import { mountChart } from "./chart.mjs";
 import { StreamDecoder, subscribeRemotePush, mountWidgetSurface } from "./surface-host.mjs";
 
-function framed(raw) {
-  return new Uint8Array([...u32(raw.length), ...raw]);
-}
 // A. Fail-closed verifyServerAction refuses missing opts, missing digest, missing/non-array allowedActions.
 for (const badOpts of [undefined, {}, { envelopeDigest: 11n }, { allowedActions: ["save"] }, { envelopeDigest: 11n, allowedActions: "save" }]) {
-  let ok = false;
-  try { verifyServerAction({ kind: 2, name: "save", digest: 11n }, badOpts); }
-  catch (e) { ok = e.message === "ProfileMismatch"; }
-  if (!ok) throw new Error(`verifyServerAction failed open for ${JSON.stringify(badOpts)}`);
+  assert.throws(() => verifyServerAction({ kind: 2, name: "save", digest: 11n }, badOpts), { message: "ProfileMismatch" });
 }
 
 // B. KPI label + value DOM split & SlotDelta preserving label; parent->child visibility cascade & flex restore.
@@ -701,14 +619,8 @@ if (wGraph.vals[1].v !== 9 || events.length !== 1) throw new Error("oversized Wi
 const initF = frame(MAGIC_X3RS, 1, [...str("s"), ...str("S"), ...u64(11)]);
 const doneF = frame(MAGIC_X3RS, 7, [...u64(77)]);
 const trailingDec = new StreamDecoder(MAGIC_X3RS);
-let trailErr = "";
-try {
-  trailingDec.push(new Uint8Array([...framed(initF), ...framed(doneF), 0x01]));
-} catch (e) { trailErr = e.message; }
-if (trailErr !== "TrailingBytes") throw new Error(`expected TrailingBytes, got ${trailErr}`);
-let latchErr = "";
-try { trailingDec.finish(); } catch (e) { latchErr = e.message; }
-if (latchErr !== "TrailingBytes") throw new Error(`expected latched TrailingBytes, got ${latchErr}`);
+assert.throws(() => trailingDec.push(new Uint8Array([...bytes(initF), ...bytes(doneF), 0x01])), { message: "TrailingBytes" });
+assert.throws(() => trailingDec.finish(), { message: "TrailingBytes" });
 
 // E. mountWidgetSurface enforces hard 131,072 B cap while streaming (cancels before buffering).
 let cancelled = false;

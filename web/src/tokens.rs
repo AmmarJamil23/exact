@@ -569,14 +569,14 @@ impl Design {
         let original = self.baseline()?;
         let comparing = crate::edit_timing::start();
         let same = original.same_scripts(&shape);
-        if comparing.is_some() {
-            let (routes, bytes, stored) = shape.scripts.work();
-            crate::edit_timing::finish(
-                comparing,
-                "compare script parts and viewport policy",
-                serde_json::json!({"routes":routes,"bytes":bytes,"stored":stored}),
-            );
-        }
+        crate::finish_edit(
+            comparing,
+            "compare script parts and viewport policy",
+            || {
+                let (routes, bytes, stored) = shape.scripts.work();
+                serde_json::json!({"routes":routes,"bytes":bytes,"stored":stored})
+            },
+        );
         let scheme_changed = original.paired_documents != shape.paired_documents;
         let sheet = original.sheet_change(&shape)?;
         if scheme_changed && sheet.is_none() {

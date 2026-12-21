@@ -1,15 +1,12 @@
-# test: exact-core scene_delta reads_follow_the_pending_update_on_reedit_and_removal
+# test: exact-core all scene_delta::reads_follow_the_pending_update_on_reedit_and_removal
 # expect: right: (3, 1)
 --- a/engine/core/src/scene_delta.rs
 +++ b/engine/core/src/scene_delta.rs
-@@ -561,9 +561,7 @@
-             .filter(|node| node.id == id);
-         let old_directed = match &previous {
-             None => base.directed(id),
--            Some(_) => old
--                .as_ref()
--                .is_some_and(|n| n.layout.is_some_and(|l| l.parent.is_some())),
-+            Some(_) => base.directed(id),
+@@ -946,6 +946,5 @@
+             old.is_some() && base.directed_slot(id.slot)
+         } else {
+-            old.as_ref()
+-                .is_some_and(|n| n.layout.is_some_and(|l| l.parent.is_some()))
++            base.directed_slot(id.slot)
          };
          let promoted = old_directed && new.is_some() && !directed;
-         let directed = directed || (old_directed && new.is_none());

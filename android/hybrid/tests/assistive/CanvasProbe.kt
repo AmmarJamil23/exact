@@ -21,6 +21,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.widget.EditText
 import exact.android.images.ImageStore
+import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -113,6 +114,7 @@ class CanvasProbe : Instrumentation() {
             var fields: Result<Unit>? = null
             runOnMainSync {
                 fields = runCatching {
+                    checkBoxClips(targetContext)
                     checkDefaultSheetDrag(targetContext)
                     checkFieldScrolling(targetContext)
                     checkFieldScrolling(targetContext, sheet = true)
@@ -187,6 +189,95 @@ class CanvasProbe : Instrumentation() {
     }
 }
 
+private fun checkBoxClips(context: Context) {
+    val density = context.resources.displayMetrics.density
+    fun px(dp: Int) = (dp * density).roundToInt()
+    val scene = SceneState()
+    scene.roots = intArrayOf(1, 3, 5)
+    fun box(boxId: Int, left: Float) = SceneNode(boxId).apply {
+        x = left
+        width = 64f
+        height = 64f
+        radiusTL = 32f
+        radiusTR = 32f
+        radiusBR = 32f
+        radiusBL = 32f
+        clipEnabled = true
+        clipW = width
+        clipH = height
+        children = intArrayOf(boxId + 1)
+        scene.nodes[boxId] = this
+        scene.nodes[boxId + 1] = SceneNode(boxId + 1).apply {
+            parentId = boxId
+            width = 64f
+            height = 64f
+            bgColor = Color.BLUE
+        }
+    }
+    box(1, 0f)
+    box(3, 64f).clipEnabled = false
+    box(5, 128f).apply {
+        radiusTL = 128f
+        radiusTR = 0f
+        radiusBR = 0f
+        radiusBL = 128f
+        borderLeft = 16f
+        borderTop = 8f
+        clipX = borderLeft
+        clipY = borderTop
+        clipW = width - clipX
+        clipH = height - clipY
+    }
+    val view = ExactCanvasView(
+        context, scene, TextMeasurer(density),
+        ImageStore(context, context.assets, HttpTransport({ error("no requests") }, false), { it }, {}),
+        ExactVectorRenderer(context.assets), ExactThemeState(),
+        onPress = { _, _, _ -> }, onScrollReport = { _, _ -> },
+        onGestureCommit = { _, _, _, _, _ -> }, onLocalScroll = {},
+    )
+    val pixels = Bitmap.createBitmap(px(192), px(64), Bitmap.Config.ARGB_8888)
+    view.layout(0, 0, pixels.width, pixels.height)
+    view.draw(Canvas(pixels))
+    fun expect(x: Int, y: Int, color: Int) {
+        val actual = pixels.getPixel(px(x), px(y))
+        check(actual == color) { "At ($x, $y) expected $color, got $actual" }
+    }
+    expect(32, 32, Color.BLUE)
+    expect(96, 32, Color.BLUE)
+    for (x in listOf(2, 62)) for (y in listOf(2, 62)) {
+        expect(x, y, Color.TRANSPARENT)
+        expect(64 + x, y, Color.BLUE)
+    }
+    // Both left corners fit at 32 dp. The top-left inner arc has radii (16, 24).
+    expect(128 + 18, 10, Color.TRANSPARENT)
+    expect(128 + 22, 16, Color.BLUE)
+    expect(128 + 2, 32, Color.TRANSPARENT)
+    expect(128 + 62, 10, Color.BLUE)
+
+    // The row fits the port but the item overflows it by more than the culling margin.
+    scene.roots = intArrayOf(7)
+    scene.nodes[7] = SceneNode(7).apply {
+        flags = FLAG_SCROLLS
+        width = 64f
+        height = 64f
+        contentWidth = 320f
+        children = intArrayOf(8)
+    }
+    val row = box(8, 0f)
+    row.parentId = 7
+    row.clipEnabled = false
+    scene.nodes.getValue(9).apply {
+        x = 256f
+        testId = "item"
+    }
+    val reveal = ByteBuffer.allocate(24).putInt(9).putInt(1).putInt(0).putInt(2).putLong(0)
+    view.revealRows(reveal.apply { flip() }, finalBatch = true)
+    pixels.eraseColor(Color.TRANSPARENT)
+    view.draw(Canvas(pixels))
+    expect(32, 32, Color.BLUE)
+    check(CanvasAccessibility.hitVirtualAt(scene, 32f, 32f, 64f, 64f) == 9)
+}
+
 internal fun checkDefaultSheetDrag(context: Context) {
     val density = context.resources.displayMetrics.density
     fun px(dp: Int) = (dp * density).roundToInt()
@@ -256,13 +347,24 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
         height = 48f
     }
     scene.editableIds.add(2)
-    val footer = SceneNode(3).apply {
+    val presses = mutableListOf<Int>()
+    val holds = mutableListOf<Int>()
+    val row = SceneNode(3).apply {
         width = 300f
         height = 96f
         y = port.height
+        children = intArrayOf(4)
+    }
+    val footer = SceneNode(4).apply {
+        parentId = row.id
+        flags = FLAG_PRESSABLE
+        kind = KIND_PRESSABLE
+        width = row.width
+        height = row.height
         bgColor = android.graphics.Color.BLACK
     }
-    scene.nodes[3] = footer
+    scene.nodes[row.id] = row
+    scene.nodes[footer.id] = footer
     var dragged = 0
     var dismissals = 0
     val card = if (sheet) {
@@ -284,9 +386,12 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
         context, scene, TextMeasurer(density),
         ImageStore(context, context.assets, HttpTransport({ error("no requests") }, false), { it }, {}),
         ExactVectorRenderer(context.assets), ExactThemeState(),
-        onPress = { _, _, _ -> error("unexpected press") },
+        onPress = { _, id, _ -> presses.add(id) },
         onScrollReport = { _, _ -> },
-        onGestureCommit = { _, _, _, _, _ -> },
+        onGestureCommit = { _, id, _, kind, _ ->
+            check(kind == 15)
+            holds.add(id)
+        },
         onLocalScroll = { fields.sync(false) },
     )
     content.addView(canvas)
@@ -317,18 +422,12 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
         "Remount collapsed the backward selection"
     }
     check(edit.requestFocus())
-    fun drag(
-        distance: Int,
-        delay: Long = 0,
-        across: Int = 0,
-        firstPx: Int = px(distance / 2),
-        holdBeforeRelease: Long? = null,
-    ): Int {
-        val start = SystemClock.uptimeMillis()
-        val y = (edit.top + edit.bottom) * 0.5f
-        fun send(action: Int, t: Long, dy: Int, dx: Int = 0) {
+    class Stroke(val y: Float) {
+        private val start = SystemClock.uptimeMillis()
+        fun send(action: Int, t: Long, dy: Int, dx: Int = 0, returnToStart: Boolean = false) {
             val event = MotionEvent.obtain(start, start + t, action, px(100 + dx).toFloat(), y + dy, 0)
             try {
+                if (returnToStart) event.addBatch(start + t + 1, px(100).toFloat(), y, 1f, 1f, 0)
                 event.source = InputDevice.SOURCE_TOUCHSCREEN
                 check(root.dispatchTouchEvent(event))
             } finally {
@@ -336,6 +435,14 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
             }
             layout()
         }
+    }
+    fun drag(
+        distance: Int,
+        delay: Long = 0,
+        across: Int = 0,
+        firstPx: Int = px(distance / 2),
+        holdBeforeRelease: Long? = null,
+    ): Int = with(Stroke((edit.top + edit.bottom) * 0.5f)) {
         send(MotionEvent.ACTION_DOWN, 0, 0)
         send(MotionEvent.ACTION_MOVE, delay + 20, firstPx, across / 2)
         send(MotionEvent.ACTION_MOVE, delay + 40, px(distance), across)
@@ -343,7 +450,7 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
         val end = if (holdBeforeRelease == null) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP
         send(end, delay + 60 + (holdBeforeRelease ?: 0), px(distance), across)
         card?.cancelDetentAnimation()
-        return height
+        height
     }
     if (sheet) {
         // The sheet owns the top band even when a move lands exactly on the threshold.
@@ -374,7 +481,7 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
     drag(64)
     check(abs(port.scrollY) < 1f)
     port.height = 200f
-    footer.y = port.height
+    row.y = port.height
     scene.revision++
     fields.sync(false)
     layout()
@@ -383,10 +490,25 @@ internal fun checkFieldScrolling(context: Context, sheet: Boolean = false) {
     }
     drag(32)
     check(abs(port.scrollY - 76f) < 1f) { "Focus overrode a later drag" }
+    fun tap(travel: Int, hold: SceneNode? = null) = with(Stroke(px(248).toFloat())) {
+        send(MotionEvent.ACTION_DOWN, 0, 0)
+        send(MotionEvent.ACTION_MOVE, 10, px(travel), returnToStart = true)
+        if (hold != null) canvas.commitGesture(hold.id, 15, "")
+        send(MotionEvent.ACTION_UP, 20, 0)
+    }
+    tap(32)
+    check(presses.isEmpty()) { "A move out and back in one batch pressed the footer" }
+    tap(1, hold = footer)
+    tap(1, hold = row)
+    check(holds == listOf(footer.id, row.id) && presses.isEmpty()) {
+        "Holding the footer and its row delivered holds $holds and taps $presses"
+    }
+    tap(1)
+    check(presses == listOf(footer.id))
 
     // Half of the editor crosses a fixed header. Only the native view paints green.
     port.y = 56f
-    footer.y = port.y + port.height
+    row.y = port.y + port.height
     scene.nodes.getValue(2).y = 16f
     port.scrollY = 40f
     fields.sync(false)

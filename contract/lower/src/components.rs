@@ -353,7 +353,9 @@ impl<'a> Lowerer<'a> {
             let action_props_start = self.b.plan().actions.len() as u32;
             let mut action_props = Vec::with_capacity(ct.props.len());
             for (pi, p) in component_inputs(c).enumerate() {
-                let aid = if let contract_types::Ty::Action(Some(param_tys)) = &ct.props[pi] {
+                let aid = if let Some(param_tys) =
+                    crate::components_frames::action_prop_params(&ct.props[pi])
+                {
                     let mut params: Vec<(String, TypesId)> = Vec::with_capacity(param_tys.len());
                     for (idx, ty) in param_tys.iter().enumerate() {
                         params.push((format!("arg{idx}"), self.ty_id(ty)?));
@@ -454,6 +456,27 @@ impl<'a> Lowerer<'a> {
                 };
                 tables.resources.push(root_resources[i as usize]);
             }
+            // Only the root owns the media-query viewport: `component_scope` gives every other
+            // component an unbound `@exact_rm`, so bind the root's resource here.
+            let mut scope = scope;
+            if let (
+                Some((contract_types::Ref::Resource(u32::MAX), ty)),
+                Some((contract_types::Ref::Resource(i), _)),
+            ) = (
+                scope.lookup(contract_syntax::EXACT_RM_RESOURCE),
+                self.sharing
+                    .root_scope
+                    .lookup(contract_syntax::EXACT_RM_RESOURCE),
+            ) {
+                let bound = contract_types::Ref::Resource(tables.resources.len() as u32);
+                let frame = vec![(
+                    contract_syntax::EXACT_RM_RESOURCE.to_owned(),
+                    bound,
+                    ty.clone(),
+                )];
+                tables.resources.push(root_resources[i as usize]);
+                scope.push(frame);
+            }
             self.swap_mappings(&mut tables);
             self.derives = vec![DerivesId(0); c.derives.len()];
             for &di in &def.derives {
@@ -499,6 +522,10 @@ impl<'a> Lowerer<'a> {
                 }
                 inner.push(params);
                 self.action_body(def.local_actions[ai], &a.body, &inner)?;
+            }
+            if !c.tasks.is_empty() {
+                self.def_timers(def.id, &c.tasks, &scope)
+                    .map_err(|mut errors| errors.remove(0))?;
             }
             let mut view = std::borrow::Cow::Borrowed(c.view.as_slice());
             if def.context.a11y_merged {

@@ -244,3 +244,29 @@ fn ios_svg_paint_refuses_a_system_role_token_and_accepts_an_explicit_pair() {
         assert_eq!(text.matches(line).count(), 1, "{text}");
     }
 }
+
+#[test]
+fn native_forma_fields_use_both_oklch_schemes() {
+    let source = br#"component App:
+  view:
+    input aria-label="Label" background-color="surface.field" color="ink.field" border-radius=8 padding=8
+"#;
+    let theme = br#"forma palette
+
+theme
+  surface.field = light-dark(oklch(90% 0.01 70), oklch(25% 0.04 80 / 80%))
+  ink.field = light-dark(#121212, oklch(98% 0.01 60))
+"#;
+    let files = &[
+        ("app.contract", source.as_slice()),
+        ("app.forma", theme.as_slice()),
+        (
+            "app.json",
+            br#"{"app":{"id":"org.example.palette","name":"Palette"}}"#.as_slice(),
+        ),
+    ];
+    for host in ["ios", "macos", "android", "linux", "web"] {
+        let (report, _) = run(&format!("exact check {host}"), files);
+        assert_eq!(report.exit_code, 0, "{host}: {:?}", report.findings);
+    }
+}

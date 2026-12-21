@@ -57,7 +57,8 @@ A token's line is its name, `=`, and its value. A name is words joined by dots, 
 | Kind | Example | Hosts |
 | --- | --- | --- |
 | Colour | `#c8102e`, `rgb(200 16 46)`, `light-dark(#ffffff, #000000)` | All |
-| Colour that does not reduce to one hex value per scheme | `oklch(…)`, `color-mix(…)`, `color(display-p3 …)`, a relative colour, a role | Web |
+| Colour that folds to a fixed value per scheme | `oklch(…)`, `color(display-p3 …)`, a mix of fixed colours | All |
+| Colour that needs the host to resolve a role | `-exact-secondary-label` | Web |
 | Length | `12px`, `1rem` | All |
 | Length that names one base length | `corner.card: length = radius.lg`, `card.inset: length = space.xs` | Web and iOS |
 | Number | `0.6` | Web, when a style reads it |
@@ -67,7 +68,7 @@ A token's line is its name, `=`, and its value. A name is words joined by dots, 
 | Type | A `font` shorthand, such as `-exact-body/1.35 system-ui` | Web |
 | Family | A font stack, such as `"Georgia", serif` | All |
 
-"Web" means that `exact check` refuses the token on iOS, Android, macOS and Linux, and "Refused" means `contract forma check` parses the token while every host refuses the style today. A native release build reads a colour only as one hex value or a `light-dark()` pair of hex values. Duration and easing tokens go in a `transition` or `animation`, as in `transition="opacity duration.fast easing.out"`: their names must contain a dot (`forma-motion-name`), and they cannot have `when` lines (`forma-motion-axis`).
+"Web" means that `exact check` refuses the token on iOS, Android, macOS and Linux, and "Refused" means `contract forma check` parses the token while every host refuses the style today. For a native release, the compiler clips each fixed colour to 8-bit sRGB after folding the expression. The web keeps its CSS colour space. Duration and easing tokens go in a `transition` or `animation`, as in `transition="opacity duration.fast easing.out"`: their names must contain a dot (`forma-motion-name`), and they cannot have `when` lines (`forma-motion-axis`).
 
 On iOS, `border-radius="corner.card"` uses the same scale as `border-radius="radius.lg"` when `corner.card` names `radius.lg`. If the app defines `radius.lg`, both use that definition. Keep the alias free of axes, `when` lines and role overrides. A token such as `card.inset: length = calc(space.xs * 2)` still fails `exact check ios`.
 
@@ -77,6 +78,26 @@ Two settings can follow a value, after two spaces:
 - `pair=<token>` names the background a text colour sits on. `contract forma check` warns when the pair's contrast is below 4.5:1 in either scheme.
 
 A token named for a colour role replaces the role in the app, as `AccentColor` does above. `exact check` warns when `AccentColor` is below 3:1 under the white label of a prominent button.
+
+## Share a text field across hosts
+
+Put the field colours in `app.forma`. Both sides of `light-dark()` can use OKLCH, including opacity.
+
+```forma
+forma palette
+
+theme
+  surface.field = light-dark(oklch(90% 0.01 70), oklch(25% 0.04 80 / 80%))
+  ink.field = light-dark(#121212, oklch(98% 0.01 60))
+```
+
+Use the same tokens on an ordinary input in `app.contract`. The host keeps its native editor.
+
+```contract
+component App:
+  view:
+    input aria-label="Label" background-color="surface.field" color="ink.field" border-radius=8 padding=8
+```
 
 ## Light and dark
 

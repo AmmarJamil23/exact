@@ -111,6 +111,29 @@ fn matching_measurements_leave_mounted_keys_alone() {
 }
 
 #[test]
+fn a_short_list_retries_only_the_refused_edge() {
+    use EventKind::{Reachend, Reachstart};
+    let mut s = boot(
+        r#"component App
+  state seen = false
+  action reached
+    seen = true
+  view
+    list listStyle="none" virtualized=true estimated-item-height=20 height=96 width=120 reachstart=reached reachend=reached testId="window"
+      for i in range(3) key=i
+        view height=20
+"#,
+    );
+    let id = s.target("window").unwrap();
+    for edge in [Reachstart, Reachend] {
+        assert_eq!(s.report_window(id, 0.).unwrap().edge, Some(edge));
+        s.rearm_window(id, edge);
+        assert_eq!(s.report_window(id, 0.).unwrap().edge, Some(edge));
+    }
+    assert_eq!(s.report_window(id, 0.).unwrap().edge, None);
+}
+
+#[test]
 fn a_small_step_can_cross_a_reach_margin_without_changing_rows() {
     let mut s = boot(
         r#"component App
@@ -127,13 +150,19 @@ fn a_small_step_can_cross_a_reach_margin_without_changing_rows() {
     settle(&mut s, id, 22.25);
     let held = mounted_rows(&s, id);
     let prepare = crate::lists::WindowTarget::Prepare(None);
-    assert!(s.report_window(id, 21.75).unwrap().reached_start);
-    assert!(!s.report_window(id, 21.75).unwrap().reached_start);
-    assert!(!s.measure_window(id, 21.75, prepare).unwrap().reached_start);
-    assert!(!s.report_window(id, 21.75).unwrap().reached_start);
-    assert!(!s.measure_window(id, 22.25, prepare).unwrap().reached_start);
-    assert!(!s.measure_window(id, 21.75, prepare).unwrap().reached_start);
-    assert!(s.report_window(id, 21.75).unwrap().reached_start);
+    assert_eq!(
+        s.report_window(id, 21.75).unwrap().edge,
+        Some(EventKind::Reachstart)
+    );
+    assert_eq!(s.report_window(id, 21.75).unwrap().edge, None);
+    assert_eq!(s.measure_window(id, 21.75, prepare).unwrap().edge, None);
+    assert_eq!(s.report_window(id, 21.75).unwrap().edge, None);
+    assert_eq!(s.measure_window(id, 22.25, prepare).unwrap().edge, None);
+    assert_eq!(s.measure_window(id, 21.75, prepare).unwrap().edge, None);
+    assert_eq!(
+        s.report_window(id, 21.75).unwrap().edge,
+        Some(EventKind::Reachstart)
+    );
     assert_eq!(mounted_rows(&s, id), held);
     assert!(s.take_revision().is_none());
 }

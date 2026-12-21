@@ -54,7 +54,15 @@ pub struct PendingAuthRequest {
     pub nonce_generation: u64,
 }
 
+/// A login commits only after every configured client has authorized the same subject.
+#[derive(Debug)]
+pub enum LoginStep {
+    Authorize(PendingAuthRequest),
+    Complete(AuthOutcome),
+}
+
 struct Pending {
+    first: Option<(TokenFields, Option<Deadline>)>,
     id: u64,
     revision: u64,
     state: String,
@@ -176,6 +184,8 @@ struct Login<S = String> {
     subject: S,
     #[serde(skip_serializing_if = "Option::is_none")]
     client_id: Option<S>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pair: Option<[S; 3]>,
     expires_at: Option<Deadline>,
     refresh_hash: Option<S>,
     /// How many refreshes this login committed. A refresh keeps the login's revision.
@@ -244,6 +254,7 @@ enum Fence {
 pub struct AuthSessionController<'a, B: LeasedBackend, T: TokenTransport> {
     config: AuthConfig,
     endpoints: Endpoints,
+    pair: Option<[String; 3]>,
     backend: &'a B,
     transport: T,
     snapshot: AccountSnapshot,
@@ -267,6 +278,7 @@ impl<'a, B: LeasedBackend, T: TokenTransport> AuthSessionController<'a, B, T> {
         Ok(Self {
             config,
             endpoints,
+            pair: None,
             backend,
             transport,
             snapshot: AccountSnapshot::empty(AccountState::SignedOut, 0),
@@ -280,6 +292,29 @@ impl<'a, B: LeasedBackend, T: TokenTransport> AuthSessionController<'a, B, T> {
             #[cfg(test)]
             test_clock: None,
         })
+    }
+
+    /// Bind two resources on distinct HTTPS origins to the same login and Keychain slot.
+    pub fn with_second_client(mut self, client: &str, resource: &str) -> Result<Self, AuthError> {
+        let bad = AuthError::InvalidConfig("Use distinct clients and HTTPS resource origins");
+        let (_, primary) = self.endpoints.resource().ok_or(bad)?;
+        let origin = |s: &str| {
+            crate::parse_endpoint(s)
+                .filter(|url| url.scheme() == "https")
+                .map(|u| u.origin())
+                .ok_or(bad)
+        };
+        if self.stored.is_some()
+            || self.pending.is_some()
+            || client.trim().is_empty()
+            || client.chars().any(char::is_control)
+            || client == self.config.client_id
+            || origin(&primary)? == origin(resource)?
+        {
+            return Err(bad);
+        }
+        self.pair = Some([primary, client.into(), resource.into()]);
+        Ok(self)
     }
 
     pub fn snapshot(&self) -> &AccountSnapshot {
@@ -371,12 +406,15 @@ impl<'a, B: LeasedBackend, T: TokenTransport> AuthSessionController<'a, B, T> {
         generation: u64,
     ) -> Result<AccountSnapshot, AuthError> {
         self.check_binding(login)?;
-        if login.client_id.as_deref() != Some(&self.config.client_id) {
+        if login.client_id.as_deref() != Some(&self.config.client_id) || login.pair != self.pair {
             return Err(AuthError::CredentialRecovery);
         }
         let access = login.read_access(lease)?;
         let refresh = login.read_refresh(lease)?;
-        if contains_credential(&login.issuer, &login.subject, &access, refresh.as_deref()) {
+        if access
+            .split('\n')
+            .any(|acc| contains_credential(&login.issuer, &login.subject, acc, refresh.as_deref()))
+        {
             return Err(AuthError::CredentialRecovery);
         }
         if login.issuer != self.config.issuer {
@@ -460,6 +498,14 @@ impl<'a, B: LeasedBackend, T: TokenTransport> AuthSessionController<'a, B, T> {
             return Err(AuthError::CredentialCleanup);
         }
         let revision = self.check_current(&self.backend.lease()?)?;
+        self.authorize(revision, None)
+    }
+
+    fn authorize(
+        &mut self,
+        revision: u64,
+        first: Option<(TokenFields, Option<Deadline>)>,
+    ) -> Result<PendingAuthRequest, AuthError> {
         let mut bytes = [0; 64];
         getrandom::fill(&mut bytes).map_err(|_| AuthError::RandomUnavailable)?;
         let nonce_generation = u64::from_ne_bytes(bytes[56..].try_into().unwrap());
@@ -467,10 +513,26 @@ impl<'a, B: LeasedBackend, T: TokenTransport> AuthSessionController<'a, B, T> {
         let state = URL_SAFE_NO_PAD.encode(&bytes[32..56]);
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(&verifier));
         let mut authorize_url = self.endpoints.authorization.clone();
+        let mut client = &self.config.client_id;
+        if first.is_some() {
+            let [_, id, resource] = self.pair.as_ref().ok_or(AuthError::InvalidCallback)?;
+            client = id;
+            let params: Vec<_> = self
+                .endpoints
+                .authorization
+                .query_pairs()
+                .filter(|(key, _)| key != "resource")
+                .collect();
+            authorize_url.set_query(None);
+            authorize_url
+                .query_pairs_mut()
+                .extend_pairs(params)
+                .append_pair("resource", resource);
+        }
         let mut query = authorize_url.query_pairs_mut();
         query.extend_pairs([
             ("response_type", "code"),
-            ("client_id", &self.config.client_id),
+            ("client_id", client),
             ("redirect_uri", &self.config.callback_uri),
             ("code_challenge", &challenge),
             ("code_challenge_method", "S256"),
@@ -481,6 +543,7 @@ impl<'a, B: LeasedBackend, T: TokenTransport> AuthSessionController<'a, B, T> {
         }
         drop(query);
         self.pending = Some(Pending {
+            first,
             id: nonce_generation,
             revision,
             state: state.clone(),
@@ -502,6 +565,18 @@ impl<'a, B: LeasedBackend, T: TokenTransport> AuthSessionController<'a, B, T> {
     }
 
     pub fn complete_callback(&mut self, id: u64, url: &str) -> Result<AuthOutcome, AuthError> {
+        if self.pair.is_some() {
+            return Err(AuthError::InvalidConfig(
+                "Use complete_step for a paired client",
+            ));
+        }
+        match self.complete_step(id, url)? {
+            LoginStep::Complete(outcome) => Ok(outcome),
+            LoginStep::Authorize(_) => Err(AuthError::InvalidCallback),
+        }
+    }
+
+    pub fn complete_step(&mut self, id: u64, url: &str) -> Result<LoginStep, AuthError> {
         self.complete_callback_with(id, url, |a, b| bool::from(a.as_bytes().ct_eq(b.as_bytes())))
     }
 
@@ -510,7 +585,7 @@ impl<'a, B: LeasedBackend, T: TokenTransport> AuthSessionController<'a, B, T> {
         nonce_generation: u64,
         callback_url: &str,
         state_matches: impl FnOnce(&str, &str) -> bool,
-    ) -> Result<AuthOutcome, AuthError> {
+    ) -> Result<LoginStep, AuthError> {
         if let Some(error) = self.load_error {
             if let Some(p) = &self.pending {
                 if let (true, Exchange::Exchanged { expires_at, .. }) =
@@ -547,17 +622,39 @@ impl<'a, B: LeasedBackend, T: TokenTransport> AuthSessionController<'a, B, T> {
                     }
                     return Err(error);
                 }
-                let (tokens, expires_at) = match self.exchange(&code, verifier) {
-                    Ok(reply) => reply,
-                    Err(error) => {
-                        if matches!(error, AuthError::TokenTransport | AuthError::TokenHttp(_))
-                            && error.detail().2
-                        {
-                            self.pending = Some(pending);
+                let (mut tokens, mut expires_at) =
+                    match self.exchange(&code, verifier, pending.first.is_some()) {
+                        Ok(reply) => reply,
+                        Err(error) => {
+                            if matches!(error, AuthError::TokenTransport | AuthError::TokenHttp(_))
+                                && error.detail().2
+                            {
+                                self.pending = Some(pending);
+                            }
+                            return Err(error);
                         }
-                        return Err(error);
+                    };
+                if self.pair.is_some() {
+                    let Some((primary, deadline)) = pending.first.take() else {
+                        self.check_expiry(expires_at)?;
+                        return self
+                            .authorize(pending.revision, Some((tokens, expires_at)))
+                            .map(LoginStep::Authorize);
+                    };
+                    if primary.subject != tokens.subject
+                        || primary.access_token == tokens.access_token
+                    {
+                        return Err(AuthError::InvalidUserInfo);
                     }
-                };
+                    expires_at = [deadline, expires_at]
+                        .into_iter()
+                        .flatten()
+                        .min_by_key(|d| d.elapsed());
+                    // Neither RFC 6750 bearer can contain a newline. Commit the pair under one
+                    // revision so no reader can observe a half-login or refresh just one token.
+                    tokens.access_token = [primary.access_token, tokens.access_token].join("\n");
+                    tokens.refresh_token = None;
+                }
                 pending.exchange = Exchange::Exchanged {
                     code,
                     tokens,
@@ -596,23 +693,28 @@ impl<'a, B: LeasedBackend, T: TokenTransport> AuthSessionController<'a, B, T> {
             self.check_expiry(*expires_at)?;
             self.pending = Some(pending);
         }
-        result
+        result.map(LoginStep::Complete)
     }
 
     fn exchange(
         &self,
         code: &str,
         verifier: &str,
+        second: bool,
     ) -> Result<(TokenFields, Option<Deadline>), AuthError> {
+        let (client, resource) = match self.pair.as_ref().filter(|_| second) {
+            Some([_, id, url]) => (id, Some(("resource", url.clone()))),
+            None => (&self.config.client_id, self.endpoints.resource()),
+        };
         let form = form_urlencoded::Serializer::new(String::new())
             .extend_pairs([
                 ("grant_type", "authorization_code"),
-                ("client_id", &self.config.client_id),
+                ("client_id", client),
                 ("redirect_uri", &self.config.callback_uri),
                 ("code", code),
                 ("code_verifier", verifier),
             ])
-            .extend_pairs(self.endpoints.resource())
+            .extend_pairs(resource)
             .finish();
         let started_at = self.unix_time();
         let TokenResponse(tokens, received) =
@@ -646,7 +748,9 @@ impl<'a, B: LeasedBackend, T: TokenTransport> AuthSessionController<'a, B, T> {
         if let Some(previous) = previous {
             let access = previous.read_access(lease)?;
             let refresh = previous.read_refresh(lease)?;
-            if contains_credential(&tokens.issuer, &tokens.subject, &access, refresh.as_deref()) {
+            if access.split('\n').any(|acc| {
+                contains_credential(&tokens.issuer, &tokens.subject, acc, refresh.as_deref())
+            }) {
                 return Err(AuthError::InvalidTokenResponse);
             }
         }
@@ -661,6 +765,7 @@ impl<'a, B: LeasedBackend, T: TokenTransport> AuthSessionController<'a, B, T> {
             issuer: tokens.issuer.clone(),
             subject: tokens.subject.clone(),
             client_id: Some(self.config.client_id.clone()),
+            pair: self.pair.clone(),
             refresh_hash: tokens.refresh_token.as_deref().map(token_hash),
             turn: 0,
         };
@@ -676,8 +781,9 @@ impl<'a, B: LeasedBackend, T: TokenTransport> AuthSessionController<'a, B, T> {
             .into_iter()
             .flatten()
         {
-            if !token.is_empty() && contains_credential(&login.issuer, &login.subject, token, None)
-            {
+            if token.split('\n').any(|part| {
+                !part.is_empty() && contains_credential(&login.issuer, &login.subject, part, None)
+            }) {
                 return Err(AuthError::InvalidTokenResponse);
             }
         }
@@ -906,18 +1012,23 @@ impl<'a, B: LeasedBackend, T: TokenTransport> AuthSessionController<'a, B, T> {
 
     /// The native request carrier sends this credential in its header.
     pub fn read_secret_for_header(&self, name: &str) -> Result<Option<String>, AuthError> {
-        self.read_header(name, || self.backend.lease())
+        self.read_header(name, None, || self.backend.lease())
     }
 
     /// [`Self::read_secret_for_header`] without waiting for the store's lease: `StorageBusy`
     /// at once while another holder has it.
     pub fn try_read_secret_for_header(&self, name: &str) -> Result<Option<String>, AuthError> {
-        self.read_header(name, || self.backend.try_lease())
+        self.read_header(name, None, || self.backend.try_lease())
+    }
+
+    pub fn try_read_for_url(&self, name: &str, url: &str) -> Result<Option<String>, AuthError> {
+        self.read_header(name, Some(url), || self.backend.try_lease())
     }
 
     fn read_header<L: CredentialLease>(
         &self,
         name: &str,
+        target: Option<&str>,
         lease: impl FnOnce() -> Result<L, SecretError>,
     ) -> Result<Option<String>, AuthError> {
         self.ready()?;
@@ -930,6 +1041,20 @@ impl<'a, B: LeasedBackend, T: TokenTransport> AuthSessionController<'a, B, T> {
         self.check_expiry(login.expires_at)?;
         let access = login.read_access(&lease)?;
         self.check_expiry(login.expires_at)?;
+        if let Some([first, _, second]) = &login.pair {
+            let url = target
+                .and_then(crate::parse_endpoint)
+                .ok_or(AuthError::AccessDenied)?;
+            let (a, b) = access
+                .split_once('\n')
+                .ok_or(AuthError::CredentialRecovery)?;
+            for (resource, token) in [(first, a), (second, b)] {
+                if crate::parse_endpoint(resource).is_some_and(|u| u.origin() == url.origin()) {
+                    return Ok(Some(token.to_owned()));
+                }
+            }
+            return Err(AuthError::AccessDenied);
+        }
         Ok(Some(access))
     }
 

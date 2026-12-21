@@ -5,5 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+contract-lower = { path = "../lower" }
 contract-syntax = { path = "../syntax" }
 exact-plan = { path = "../../plan" }
+
+[dev-dependencies]
+contract = { path = "../cli", default-features = false }

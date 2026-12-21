@@ -221,11 +221,7 @@ pub(super) fn emit(
                 subject.to_owned()
             };
             if let Some(slots) = compared.get(&id) {
-                let selectors = slots
-                    .iter()
-                    .map(|s| format!("s{s}"))
-                    .collect::<Vec<_>>()
-                    .join(",");
+                let selectors = crate::resource::comma(slots.iter().map(|s| format!("s{s}")));
                 let source = super::range_rows::filter_source(plan, id)
                     .filter(|id| plan.facts.derive_functions.borrow().contains_key(id))
                     .map(|id| {

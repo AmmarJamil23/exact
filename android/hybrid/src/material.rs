@@ -1,9 +1,10 @@
 //! Android control and surface paint (LLP 1172.001, LLP 1053.000, LLP 1069.011).
 
-use exact_scene::Material;
-#[cfg(exact_scene_admission)]
-use exact_scene::{ColourScope, Revision, ScopeAccent, ScopeScheme, Snapshot, Table};
-#[cfg(exact_scene_admission)]
+#[cfg(exact_native)]
+use exact_scene::{ButtonFace, Material, Node, Snapshot};
+#[cfg(all(exact_native, exact_scene_admission))]
+use exact_scene::{ColourScope, Revision, ScopeAccent, ScopeScheme, Table};
+#[cfg(all(exact_native, exact_scene_admission))]
 use std::collections::{BTreeSet, HashMap};
 
 /// Cached non-inherit `Table::ColourScope` state per node: `(scheme, accent, light, dark)`.
@@ -182,10 +183,10 @@ pub(crate) fn collect_scope_invalidations(
 }
 
 /// Compute the RGBA fallback background fill for a `Table::Material` row (`None` when the row
-/// carries neither an active `backgroundMaterial` nor a glass `buttonStyle`).
+/// carries no active `backgroundMaterial`).
+#[cfg(exact_native)]
 pub(crate) fn material_background_rgba(mat: &Material, dark: bool) -> Option<u32> {
-    let is_glass_button = matches!(mat.button_style, 9..=12);
-    if mat.material == 0 && !is_glass_button {
+    if mat.material == 0 {
         return None;
     }
     if mat.tinted != 0 {
@@ -195,48 +196,105 @@ pub(crate) fn material_background_rgba(mat: &Material, dark: bool) -> Option<u32
         }
     }
     let surface = if dark { 0x2626_29B3 } else { 0xFFFF_FFB3 };
-    if mat.material > 0 {
-        return Some(
-            exact_core_plan::vocab::MATERIALS
-                .get((mat.material - 1) as usize)
-                .and_then(|name| exact_core_plan::vocab::material(name))
-                .map(|m| {
-                    let c = if dark { m.dark } else { m.light };
-                    u32::from_be_bytes(c)
-                })
-                .unwrap_or(surface),
-        );
+    Some(
+        exact_core_plan::vocab::MATERIALS
+            .get((mat.material - 1) as usize)
+            .and_then(|name| exact_core_plan::vocab::material(name))
+            .map(|m| {
+                let c = if dark { m.dark } else { m.light };
+                u32::from_be_bytes(c)
+            })
+            .unwrap_or(surface),
+    )
+}
+
+/// Compute the RGBA fallback background fill for a glass `Table::ButtonFace` row.
+#[cfg(exact_native)]
+pub(crate) fn button_face_background_rgba(face: &ButtonFace, dark: bool) -> Option<u32> {
+    if !matches!(face.style, 9..=12) {
+        return None;
     }
-    Some(match mat.button_style {
+    if (face.flags & (1 << 6)) != 0 {
+        let c = if dark {
+            face.tint_dark
+        } else {
+            face.tint_light
+        };
+        if (c & 0xFF) != 0 {
+            return Some(c);
+        }
+    }
+    Some(match face.style {
         10 | 12 => 0x0A84_FFCC,
         11 if dark => 0xFFFF_FF1A,
         11 => 0xFFFF_FF26,
-        _ => surface,
+        _ if dark => 0x2626_29B3,
+        _ => 0xFFFF_FFB3,
     })
 }
 
-/// Populate translucent background fill and subtle hairline border fallback on Android when
-/// a node declares `backgroundMaterial` or glass `buttonStyle` without an explicit fill/border.
-pub(crate) fn apply_material_fallback(
-    mat: &Material,
+#[cfg(exact_native)]
+fn apply_translucent_fallback(
+    fallback_rgba: u32,
     dark: bool,
     bg: &mut u32,
-    widths: &mut [f32; 4],
-    borders: &mut [u32; 4],
+    borders: &mut [f32; 4],
+    colors: &mut [u32; 4],
 ) {
-    let Some(fill) = material_background_rgba(mat, dark) else {
-        return;
-    };
-    if *bg & 0xff != 0 || fill == 0 {
-        return;
+    let applied_fallback_bg = (*bg & 0xFF) == 0 && fallback_rgba != 0;
+    if applied_fallback_bg {
+        *bg = fallback_rgba;
     }
-    *bg = fill;
-    if *widths == [0.; 4] {
-        *widths = [0.5; 4];
-        *borders = [if dark { 0xFFFF_FF2E } else { 0x0000_001F }; 4];
+    if applied_fallback_bg && *borders == [0.0; 4] {
+        let hairline = if dark { 0xFFFF_FF2E } else { 0x0000_001F };
+        *borders = [0.5; 4];
+        *colors = [hairline; 4];
     }
 }
 
+/// Apply `Table::Material` and `Table::ButtonFace` paint/corner fallbacks in one pass.
+#[cfg(exact_native)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_paint_fallbacks(
+    snapshot: &Snapshot,
+    id: u32,
+    node: &Node,
+    dark: bool,
+    bg: &mut u32,
+    borders: &mut [f32; 4],
+    colors: &mut [u32; 4],
+    radii: &mut [f32; 4],
+) {
+    if let Some((mat, _)) = snapshot.row::<Material>(id) {
+        if let Some(rgba) = material_background_rgba(mat, dark) {
+            apply_translucent_fallback(rgba, dark, bg, borders, colors);
+        }
+    }
+    if let Some((face, _)) = snapshot.row::<ButtonFace>(id) {
+        if let Some(rgba) = button_face_background_rgba(face, dark) {
+            apply_translucent_fallback(rgba, dark, bg, borders, colors);
+        }
+        if *radii == [0.0; 4] {
+            let r = if (face.flags & (1 << 5)) != 0 {
+                face.corner_radius
+            } else {
+                match face.corner_style {
+                    2 => 4.0,
+                    3 => 8.0,
+                    4 => 12.0,
+                    5 => node.width.min(node.height) * 0.5,
+                    _ if matches!(face.style, 9..=12) => 8.0,
+                    _ => 0.0,
+                }
+            };
+            if r > 0.0 {
+                *radii = [r; 4];
+            }
+        }
+    }
+}
+
+#[cfg(exact_native)]
 impl crate::Session {
     pub(crate) fn apply_choice_paint(
         &self,

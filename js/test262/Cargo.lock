@@ -220,7 +220,7 @@ dependencies = [
 [[package]]
 name = "ibex-bc"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#50fc2076ab053de9c739fedc137e3fc37203afe4"
+source = "git+https://github.com/expo/ibex3?branch=main#e4c7def5c806e18c3bd631cf00231f9de870b4eb"
 dependencies = [
  "cc",
  "ibex-value",
@@ -229,7 +229,7 @@ dependencies = [
 [[package]]
 name = "ibex-compile"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#50fc2076ab053de9c739fedc137e3fc37203afe4"
+source = "git+https://github.com/expo/ibex3?branch=main#e4c7def5c806e18c3bd631cf00231f9de870b4eb"
 dependencies = [
  "ibex-bc",
  "ibex-value",
@@ -247,7 +247,7 @@ dependencies = [
 [[package]]
 name = "ibex-heap"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#50fc2076ab053de9c739fedc137e3fc37203afe4"
+source = "git+https://github.com/expo/ibex3?branch=main#e4c7def5c806e18c3bd631cf00231f9de870b4eb"
 dependencies = [
  "ibex-value",
  "libc",
@@ -257,12 +257,12 @@ dependencies = [
 [[package]]
 name = "ibex-value"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#50fc2076ab053de9c739fedc137e3fc37203afe4"
+source = "git+https://github.com/expo/ibex3?branch=main#e4c7def5c806e18c3bd631cf00231f9de870b4eb"
 
 [[package]]
 name = "ibex-vm"
 version = "0.1.0"
-source = "git+https://github.com/expo/ibex3?branch=main#50fc2076ab053de9c739fedc137e3fc37203afe4"
+source = "git+https://github.com/expo/ibex3?branch=main#e4c7def5c806e18c3bd631cf00231f9de870b4eb"
 dependencies = [
  "cc",
  "ibex-bc",

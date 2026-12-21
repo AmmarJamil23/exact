@@ -630,8 +630,8 @@ fn modal_page_sheet_reports_container_bounds_across_presentation_and_detent_resi
         "modal_anim_seed present anchor must match ModalPresent.swift"
     );
     let modal_anim_seed_src = modal_anim_step1.replacen(
-        "    if !animate { beforeSyncDismiss?() }\n    // Its presenter dismisses the group with every controller above it. Asked of the group\n    // while it presents another, UIKit would dismiss only that one and leave the group.\n    withAnimationsEnabled(animate) {\n      presenter.dismiss(animated: animate) { finishOnce() }\n    }",
-        "    beforeSyncDismiss?()\n    presenter.dismiss(animated: false) { finishOnce() }",
+        "let animate = shouldAnimateTransition(animated, in: visibleView)",
+        "let animate = shouldAnimateTransition(false, in: visibleView)",
         1,
     );
     assert_ne!(

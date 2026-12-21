@@ -133,7 +133,7 @@ impl Membership {
 #[derive(Debug, Clone, PartialEq)]
 /// The visible rows and the segments the host must mount.
 pub struct Window {
-    /// The contiguous geometric band before pins and zero-height omissions.
+    /// The destination band before pins, a deferred host band and zero-height omissions.
     pub overscan: Range<usize>,
     /// Sorted, nonempty, disjoint positive-height runs plus at most two pins.
     /// Interior zero-height rows are excluded unless explicitly pinned.
@@ -387,6 +387,13 @@ impl SizeIndex {
         !range.is_empty() && self.tree.min_epoch(range) >= self.epoch
     }
 
+    /// Both the destination and a deferred clip can require fresh measurements.
+    pub(crate) fn bands_measured(&self, bands: [Range<usize>; 2]) -> bool {
+        bands
+            .into_iter()
+            .all(|band| band.is_empty() || self.range_measured(band))
+    }
+
     /// O(1) invalidation for width/typography/global content changes. No row scan
     /// or height reset: existing heights remain estimates until measured again.
     pub fn invalidate_all(&mut self) -> Result<(), IndexError> {
@@ -440,6 +447,22 @@ impl SizeIndex {
         Ok(true)
     }
 
+    /// Overscan includes both outermost positive rows, even when empty rows
+    /// split its interior into several mounted segments.
+    pub(crate) fn window_band(
+        &self,
+        offset: f64,
+        viewport: f64,
+        lead: [f64; 2],
+    ) -> Result<Range<usize>, IndexError> {
+        let offset = self.clamp_offset(offset, viewport)?;
+        let end = (offset + viewport).min(self.total_height());
+        Ok(self.band(
+            (offset - lead[0]).max(0.0),
+            (end + lead[1]).min(self.total_height()),
+        ))
+    }
+
     /// Clamp overscroll and extend the viewport by the requested lead on each side.
     /// A zero-height port can still have pins. Ignore missing pin keys.
     pub fn window_led(
@@ -449,30 +472,45 @@ impl SizeIndex {
         lead: [f64; 2],
         pins: [Option<&str>; 2],
     ) -> Result<Window, IndexError> {
-        let offset = self.clamp_offset(offset, viewport)?;
-        let end = (offset + viewport).min(self.total_height());
-        let overscan = self.band(
-            (offset - lead[0]).max(0.0),
-            (end + lead[1]).min(self.total_height()),
-        );
-        let extra = usize::from(pins[0].is_some()) + usize::from(pins[1].is_some());
+        let overscan = self.window_band(offset, viewport, lead)?;
+        let pins = pins.map(|key| key.and_then(|key| self.position(key)));
+        let extra = pins.iter().flatten().count();
         let mut segments = self.tree.positive_ranges(&overscan, extra);
-        for key in pins.into_iter().flatten() {
-            if let Some(i) = self.position(key) {
-                segments.push(i..i + 1);
-            }
-        }
-        if segments.len() > 1 {
-            segments.sort_unstable_by_key(|r| r.start);
-            segments.dedup_by(|next, last| {
-                let merge = next.start <= last.end;
-                if merge {
-                    last.end = last.end.max(next.end);
-                }
-                merge
-            });
+        if extra != 0 {
+            segments.extend(pins.into_iter().flatten().map(|i| i..i + 1));
+            Self::merge_segments(&mut segments);
         }
         Ok(Window { overscan, segments })
+    }
+
+    /// A host offset includes the leading inset. Allow a viewport of travel
+    /// on each side before another report reaches core.
+    pub(crate) fn host_band(&self, offset: f64, viewport: f64) -> Result<Range<usize>, IndexError> {
+        self.window_band(offset - self.leading(), viewport, [viewport; 2])
+    }
+
+    /// Keep the host and destination bands separate. A large insertion
+    /// must not mount or wait for measurements of the intervening rows.
+    /// Return only a band that needs a separate measurement check.
+    pub(crate) fn cover(&self, window: &mut Window, band: Range<usize>) -> Range<usize> {
+        if band.start < window.overscan.start || band.end > window.overscan.end {
+            window.segments.extend(self.tree.positive_ranges(&band, 0));
+            Self::merge_segments(&mut window.segments);
+            band
+        } else {
+            0..0
+        }
+    }
+
+    fn merge_segments(segments: &mut Vec<Range<usize>>) {
+        segments.sort_unstable_by_key(|range| range.start);
+        segments.dedup_by(|next, last| {
+            if next.start > last.end {
+                return false;
+            }
+            last.end = last.end.max(next.end);
+            true
+        });
     }
 
     /// O(log N), no key copy. `follow_end` opts into following only if the clamped

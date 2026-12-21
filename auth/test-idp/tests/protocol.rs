@@ -182,6 +182,19 @@ fn bound_single_use_codes_and_rotating_tokens() {
         .is_some_and(|value| value != refresh));
     assert_invalid_grant(token(&idp, &fields));
 
+    let profile = endpoint(&idp, "/userinfo");
+    assert_eq!(get(&profile).status(), 401);
+    let mut user = agent()
+        .get(profile.as_str())
+        .header("Authorization", &format!("Bearer {access}"))
+        .call()
+        .unwrap();
+    assert_eq!(user.status(), 200);
+    assert_eq!(
+        user.body_mut().read_to_string().unwrap(),
+        r#"{"sub":"alice"}"#
+    );
+
     let endpoint = endpoint(&idp, "/api/me");
     assert_eq!(get(&endpoint).status(), 401);
     let mut response = agent()
@@ -208,7 +221,7 @@ fn bound_single_use_codes_and_rotating_tokens() {
     assert_eq!(
         log,
         serde_json::json!({
-            "authorize_count": 4, "token_count": 10, "refresh_count": 2, "me_count": 2,
+            "authorize_count": 4, "token_count": 10, "refresh_count": 2, "me_count": 4,
             "last_error": "invalid_token"
         })
     );

@@ -35,6 +35,7 @@ refusals! {
     picture_wait() = "E0217": "E0217: a sprite picture is not ready: use pictures_with::<true> or kept_with::<true>, or write its shelf before the first look";
     particle_rate(effect: &'static str, declared: u32, installation: u32) = "E0851": "FX00: effect {effect} declares {declared} ticks per second; installation uses {installation}: declare effects at the installation tick rate";
     particle(code: &'static str, effect: &'static str, field: &'static str, fix: &'static str) = "E0850": "{code}: effect {effect}, field {field}: {fix}";
+    no_texture() = "E0852": "this producer has no layers or file pictures. A `HudSprite` needs `Region::Cell` or `Region::Rect` from `ScreenHud::atlas`. World sprites need `Sprites::layers` for `Region::Layer`. Use `Sprites::pictures` for `Region::Picture` and for particle pictures.";
     atlas_size(w: u32, h: u32, expected: usize, actual: usize) = "E0200": "an atlas of {w} by {h} pixels is {expected} bytes, and {actual} were given: pass four bytes a pixel";
     atlas_grid(gw: u32, gh: u32, w: u32, h: u32) = "E0201": "a grid of {gw} by {gh} cells does not divide an atlas of {w} by {h} pixels: make each cell a whole number of pixels";
     cell(c: u16, cells: u32) = "E0202": "a sprite shows cell {c} of an atlas of {cells} cells: name a cell the atlas has";

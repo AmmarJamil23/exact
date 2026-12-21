@@ -35,3 +35,38 @@ fn screen_hud_releases_the_pixel_allocation_at_registration() {
     let mut renderer = Renderer::for_post(Capabilities::default(), 1, 1);
     renderer.add(Inspect(Sprites::screen_hud().atlas(atlas)));
 }
+
+#[test]
+#[allow(unexpected_cfgs)]
+fn an_atlas_refuses_a_layer_or_picture_by_name() {
+    let atlas = Atlas::flat(64, 1, &[[255; 4]]);
+    let layer = crate::Sprite::in_layer(Filter::Nearest, 0, [0, 0, 64, 64], Vec2::ONE);
+    let picture = crate::Sprite::of(crate::Picture(1));
+    for (sprite, fix) in [
+        (layer, "`Sprites::layers` for `Region::Layer`"),
+        (
+            picture,
+            "`Sprites::pictures` for `Region::Picture` and for particle pictures",
+        ),
+    ] {
+        let refused = std::panic::catch_unwind(|| atlas.region_rect(sprite.region)).unwrap_err();
+        if cfg!(any(
+            exact_delivery_refusals,
+            exact_2d_delivery_refusals,
+            all(target_arch = "wasm32", not(debug_assertions))
+        )) {
+            let data = refused
+                .downcast::<crate::refusal::Refusal>()
+                .expect("expected a coded refusal");
+            assert_eq!(data.code, "E0852");
+            assert!(data.arguments.is_empty());
+        } else {
+            let message = refused
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| refused.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or_default();
+            assert!(message.contains(fix), "{message}");
+        }
+    }
+}

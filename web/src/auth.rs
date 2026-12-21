@@ -1,11 +1,8 @@
-//! The web target's account sign-in (LLP 1172.009 E5, E15). One account backend
-//! keeps the tokens and sets an `HttpOnly` session cookie, so no script on the page
-//! reads a credential. The build answers `exactAccount()`, `exactSignIn()` and
-//! `exactSignOut()` as declared requests to the endpoints `auth.web` names, carried by the
-//! page's request runtime with the session cookie. The account
-//! runtime (`auth.js`) is emitted only into a page that declares web sign-in, so every other
-//! page keeps every byte (P9).
+//! Web sign-in (LLP 1172.009 E5, E15). Account calls use the page's
+//! request runtime. A backend or a dedicated worker keeps tokens outside
+//! the page. Only pages with account operations link this runtime (P9).
 
+use crate::events::Template;
 use crate::plan::Plan;
 use exact_plan::{FetchPartsRange, FetchPartsRow, FetchesRow, StrId};
 
@@ -35,17 +32,12 @@ pub(crate) fn lower(plan: &mut exact_plan::Plan, manifest: &serde_json::Value) {
         if plan.fetch_named(name).is_some() {
             continue;
         }
-        let headers = if method == "POST" {
-            // A header a cross-site form cannot send: a cross-origin caller is preflighted.
-            vec![("X-Exact-Account", name)]
-        } else {
-            vec![]
-        };
         let start = plan.fetch_parts.len() as u32;
-        for (header, value) in headers {
+        if method == "POST" {
+            // A header a cross-site form cannot send. A cross-origin caller is preflighted.
             let row = FetchPartsRow {
-                name: intern(plan, header),
-                value: intern(plan, value),
+                name: intern(plan, "X-Exact-Account"),
+                value: intern(plan, name),
             };
             plan.fetch_parts.push(row);
         }
@@ -85,7 +77,7 @@ fn intern(plan: &mut exact_plan::Plan, text: &str) -> StrId {
 /// Such a page keeps no visit values on browser entries: a draft can contain an account
 /// answer, and an entry has no login generation to check it against on a later traversal
 /// (LLP 1172.007.000 I24).
-pub(crate) fn declared(plan: &Plan) -> bool {
+pub(crate) fn declared(plan: &exact_plan::Plan) -> bool {
     SOURCES
         .iter()
         .any(|(name, _)| plan.fetch_named(name).is_some())
@@ -130,7 +122,7 @@ pub(crate) fn factory(plan: &Plan, f: &FetchesRow, request: String) -> String {
     let make = format!("({request})(args)");
     match plan.str(plan.sources[f.source.0 as usize].name) {
         "exactAccount" => format!("args=>({{...{make},check:true}})"),
-        "exactSignIn" | "exactSignOut" => format!("args=>accountSend({make},true)"),
+        name @ ("exactSignIn" | "exactSignOut") => format!("args=>accountSend({make},'{name}')"),
         _ => format!("args=>accountSend({make})"),
     }
 }
@@ -144,22 +136,20 @@ pub(crate) fn reply_fields(plan: &Plan, template: &str) -> Result<String, String
 }
 
 fn account_script(paginated: bool) -> Result<String, String> {
-    let template = include_str!("auth.js");
-    if !paginated {
-        return Ok(template.to_owned());
+    let mut script = include_str!("auth.js").to_owned();
+    if paginated {
+        // An account switch can reopen the same query in this turn. Close it
+        // first so a forced refresh cannot preserve the previous login's pages.
+        script.patch(
+            "resources.map(row=>row.value)",
+            "resources.map(row=>row.pageLimit?null:row.value)",
+        )?;
+        script.patch(
+            "    Object.assign(row,blank);",
+            "    if(row.pageLimit){pageGate(row,i,false);continue;}Object.assign(row,blank);",
+        )?;
     }
-    // An account switch can reopen the same query in this turn. Close it
-    // first so a forced refresh cannot preserve the previous login's pages.
-    let script = crate::active::events::replace_once(
-        template,
-        "resources.map(row=>row.value)",
-        "resources.map(row=>row.pageLimit?null:row.value)",
-    )?;
-    crate::active::events::replace_once(
-        &script,
-        "    Object.assign(row,blank);",
-        "    if(row.pageLimit){pageGate(row,i,false);continue;}Object.assign(row,blank);",
-    )
+    Ok(script)
 }
 
 const ACCOUNT_RUNTIME: &str = "/*account.runtime*/";
@@ -175,23 +165,33 @@ pub(crate) fn runtime(
         return replace_once(&template, ACCOUNT_RUNTIME, "");
     }
     let web = web.ok_or("account sign-in on the web needs `auth.web`")?;
-    let indices = |name: &str| -> Vec<String> {
-        let rows = plan.resources.iter().map(|r| plan.str(r.source));
-        let rows = rows.enumerate().filter(|(_, source)| match name {
-            "" => *source != "exactAccount" && plan.fetch_named(source).is_some(),
-            _ => *source == name,
-        });
-        rows.map(|(i, _)| i.to_string()).collect()
+    let mut rows = Vec::new();
+    let mut scoped = Vec::new();
+    for (i, row) in plan.resources.iter().enumerate() {
+        let source = plan.str(row.source);
+        if source == "exactAccount" {
+            rows.push(i.to_string());
+        } else if plan.fetch_named(source).is_some() || crate::app_data::esm::resource(plan, row) {
+            scoped.push(i.to_string());
+        }
+    }
+    let fetch = |name| {
+        crate::resource::sources::fetch_index(plan, name)
+            .map_or_else(|| "-1".into(), |i| i.to_string())
     };
-    let fetch = |name: &str| {
-        let found = plan
-            .fetches
-            .iter()
-            .position(|f| plan.str(plan.sources[f.source.0 as usize].name) == name);
-        found.map_or("-1".into(), |i| i.to_string())
-    };
-    let rows = indices("exactAccount");
     let script = account_script(!plan.resource_pages.is_empty())?;
+    let script = crate::routes::select_template(&script, "public", web.pkce.is_some());
+    let script =
+        crate::routes::select_template(&script, "esm", crate::app_data::esm::enabled(plan));
+    let settings = crate::web_persist::has_persisted_slots(plan);
+    let script = crate::routes::select_template(&script, "settings", settings);
+    let script =
+        crate::routes::select_template(&script, "source-host", plan.facts.modules.account_sources);
+    let script = crate::routes::select_template(
+        &script,
+        "partition",
+        settings || plan.facts.modules.account_sources,
+    );
     let script = crate::routes::select_template(&script, "development", plan.facts.development);
     let mut script = crate::routes::select_template(&script, "routed", plan.router.is_some());
     for (from, to) in [
@@ -202,43 +202,55 @@ pub(crate) fn runtime(
             crate::resource::quote(&web.session),
         ),
         ("/*account.rows*/[]", format!("[{}]", rows.join(","))),
-        (
-            "/*account.scoped*/[]",
-            format!("[{}]", indices("").join(",")),
-        ),
+        ("/*account.scoped*/[]", format!("[{}]", scoped.join(","))),
         ("/*account.sign-in*/-1", fetch("exactSignIn")),
         ("/*account.sign-out*/-1", fetch("exactSignOut")),
     ] {
         script = script.replacen(from, &to, 1);
     }
-    let mut edit = |from: &str, to: &str| -> Result<(), String> {
-        template = replace_once(&template, from, to)?;
-        Ok(())
-    };
+    if let Some(provider) = &web.pkce {
+        let config = serde_json::json!({
+            "clientId": provider.client_id,
+            "additionalClients": web.additional_clients,
+            "scope": provider.scopes.join(" "),
+            "issuer": provider.issuer,
+            "authorization": provider.authorization_endpoint,
+            "token": provider.token_endpoint,
+            "userInfo": provider.user_info_endpoint,
+            "origin": web.origin,
+        });
+        let quoted = crate::resource::quote(&config.to_string());
+        let public = replace_once(
+            include_str!("auth-public.js"),
+            "/*public.client*/{}",
+            &format!("JSON.parse({quoted})"),
+        )?;
+        script.push_str(&public);
+    }
     // The action can copy a private reply before it asks to change the login.
     // Discard that turn's buffered writes while keeping later navigation live.
     if plan.fetch_named("exactSignIn").is_some() || plan.fetch_named("exactSignOut").is_some() {
-        edit(
+        template.patch(
             "for(const [i,v]of edits)applyWrite(i,v);",
             "if(!accountLeaving(true))for(const [i,v]of edits)applyWrite(i,v);",
         )?;
     }
-    edit("credentials:'omit'", "credentials:'same-origin'")?;
-    edit(
+    template.patch("credentials:'omit'", "credentials:'same-origin'")?;
+    template.patch(
         "const session=crypto.randomUUID()",
         "const session=accountId()",
     )?;
     if !plan.resources.is_empty() {
-        edit(
+        template.patch(
             "options.cache=forced?'reload':'default';",
             "options.cache='no-store';",
         )?;
     }
-    edit(
+    template.patch(
         "fetch(request.url,options)",
         "accountFetch(request,options)",
     )?;
-    edit(
+    template.patch(
         "const result=turn(apply(decodeReply(entry,reply)));",
         "const result=accountReceive(entry,reply,apply);",
     )?;
@@ -248,3 +260,36 @@ pub(crate) fn runtime(
 #[cfg(test)]
 #[path = "auth_tests.rs"]
 mod tests;
+
+/// Keep the redirect separate from the router. A normal route may consume
+/// the provider's query before the window that opened it sees the code.
+pub(crate) fn publish_client(
+    files: &mut std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    let callback = br#"<!doctype html><meta name="referrer" content="no-referrer"><link rel="icon" href="data:,"><title>Completing sign-in</title>"#;
+    let worker = include_bytes!("async-oauth.js");
+    for (path, bytes) in [
+        ("exact-oauth-worker.js", worker.as_slice()),
+        ("exact-oauth.html", callback.as_slice()),
+    ] {
+        if files.insert(path.into(), bytes.to_vec()).is_some() {
+            return Err(format!("Browser sign-in reserves /{path}"));
+        }
+    }
+    if let Some(table) = files.get_mut("routes.json") {
+        let mut rows: Vec<serde_json::Value> =
+            serde_json::from_slice(table).map_err(|e| e.to_string())?;
+        for row in &rows {
+            for path in ["/exact-oauth.html", "/exact-oauth-worker.js"] {
+                if row["url"] == path || row["pattern"] == path {
+                    return Err(format!("Browser sign-in reserves {path}"));
+                }
+            }
+        }
+        rows.push(serde_json::json!({
+            "url":"/exact-oauth.html", "document":"exact-oauth.html", "head_path":true
+        }));
+        *table = serde_json::to_vec(&rows).unwrap();
+    }
+    Ok(())
+}

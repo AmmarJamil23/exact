@@ -491,3 +491,13 @@ fn seeded_two_signers_or_none_are_refused() {
         );
     }
 }
+
+#[test]
+fn game_descriptor_reports_malformed_directory() {
+    let manifest = ("AndroidManifest.xml", &b"manifest"[..], 0);
+    let apk = zip(&[manifest; 3], true, Some(manifest.0));
+    assert_eq!(
+        verify_game(&apk, &Fake::default()).unwrap_err(),
+        "game APK ZIP directory is malformed; rebuild the game APK"
+    );
+}

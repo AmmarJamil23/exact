@@ -104,10 +104,9 @@ pub(crate) fn runtime(plan: &Plan, initial: &str, census: &Census, pins: bool) -
     let fragment = census.fragment.is_some();
     let mut js = String::new();
     if validate || floating || fragment {
-        let words = (0..bridge::tuples(plan))
-            .map(|id| quote(&mode::words(plan, id).join(" ")))
-            .collect::<Vec<_>>()
-            .join(",");
+        let words = crate::resource::comma(
+            (0..bridge::tuples(plan)).map(|id| quote(&mode::words(plan, id).join(" "))),
+        );
         js.push_str(&format!("const modeWords=[{words}];"));
     }
     if fragment {

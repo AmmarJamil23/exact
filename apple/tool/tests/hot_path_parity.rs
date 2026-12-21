@@ -84,6 +84,7 @@ fn apple_host_hot_path_parity_and_edge_cases() {
             .arg(&scene_swift_path)
             .arg(root.join("swift/Style.swift"))
             .arg(root.join("list-placement/ListPlacement.swift"))
+            .arg(root.join("list-placement/AppliedPlacement.swift"))
             .arg(root.join("scroll-edge/ScrollEdgeHost.swift"))
             .arg(root.join("border/BorderPatterns.swift"))
             .arg(root.join("shadow/BoxShadowHost.swift"))
@@ -204,6 +205,9 @@ final class Snapshot {
 final class SessionView: UIView {
   var session: UnsafeMutableRawPointer? { Unmanaged.passUnretained(self).toOpaque() }
   var answers: [(node: UInt32, offset: Double, cancelled: Bool)] = []
+  struct Report { let interactive: Bool }
+  var reports = (pending: [UInt32: Report](), applying: false)
+  func flushReports(finishedOnly: Bool) { fatalError("no queued scroll reports") }
   var snapshot: Snapshot? = Snapshot()
   var views: [UInt32: UIView] = [:]
   var layers: [UInt32: CALayer] = [:]

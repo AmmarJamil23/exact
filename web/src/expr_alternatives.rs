@@ -13,6 +13,12 @@ const BUDGET: usize = 16 << 20;
 const EXHAUSTED: &str = "expression probe exceeded its work budget";
 
 impl Scope {
+    pub(super) fn probe(mut self) -> Self {
+        self.alternatives = true;
+        self.budget = Some(Default::default());
+        self
+    }
+
     pub(super) fn spend(&self, bytes: usize) -> super::Checked<()> {
         let Some(spent) = &self.budget else {
             return Ok(());
@@ -83,10 +89,8 @@ pub(crate) fn matches(plan: &Plan, code: Code, scope: &Scope, test: fn(&str) -> 
             }
         }
     }
-    let mut scope = scope.clone();
-    scope.alternatives = true;
+    let mut scope = scope.clone().probe();
     scope.credential_alternatives = Some(test);
-    scope.budget = Some(Default::default());
     match lower_checked(plan, code, &scope, None, &mut false, None) {
         Ok(value) if value.credential.exceeded() => value.credential.literal,
         Ok(value) => visit(&value, &test),

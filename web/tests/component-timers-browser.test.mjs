@@ -1,0 +1,56 @@
+import {test,expect} from 'bun:test';
+import {mkdtempSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {resolve} from 'node:path';
+import {cdpBrowser} from '../../tools/browser/launch.mjs';
+import {fixtureReady,webPublisher} from './support/browser.mjs';
+const root=resolve(import.meta.dir,'../..');
+
+// A virtual clock and frame queue: `advance(at)` runs each due callback in order, `wake(at)`
+// runs only the callbacks already due when a late wake arrives, and `frame(at)` presents one frame.
+const injected=`addEventListener('error', e => { self.clockError ??= e.error; });
+let now=0,serial=0;const queue=new Map(),frames=new Map();globalThis.exactClock={now:()=>now,set:(f,delay)=>{const id=++serial;queue.set(id,{f,at:now+delay});return id;},clear:id=>queue.delete(id)};
+globalThis.requestAnimationFrame=f=>{frames.set(++serial,f);return serial;};globalThis.cancelAnimationFrame=id=>frames.delete(id);
+globalThis.advance=at=>{for(;;){const next=[...queue].filter(([,x])=>x.at<=at).sort((a,b)=>a[1].at-b[1].at||a[0]-b[0])[0];if(!next)break;now=next[1].at;queue.delete(next[0]);next[1].f();}now=at;};
+globalThis.wake=at=>{now=at;for(const [id,x] of [...queue].filter(([,x])=>x.at<=at).sort((a,b)=>a[1].at-b[1].at||a[0]-b[0])){if(queue.delete(id))x.f();}};
+globalThis.frame=at=>{advance(at);const due=[...frames.values()];frames.clear();for(const f of due)f(at);};`;
+
+const app=JSON.stringify({name:'timers',id:'com.example.timers',app:{id:'com.example.timers',name:'timers'}});
+const page=(def,uses)=>`component App\n  view\n    column\n${uses.map(l=>`      Use(label="${l}")\n`).join('')}\n${def}`;
+
+const cases={
+  // Two `every(100)` instances woken late at 450 ms keep the page clock's beat, as inline does.
+  wake:[`component Use\n  props\n    label: string\n  state n = 0\n  action tick\n    n = n + 1\n  task beat mount\n    every(100, tick)\n  view\n    text \`\${label} \${n}\` testId=label\n`,
+    ['wake(450)','advance(450)','read()','advance(500)','read()'],'["a 4","a 5"]'],
+  // A new key re-arms `after(ms)` with the delay the turn wrote, and a zero delay refuses the turn.
+  rekey:[`component Use\n  props\n    label: string\n  state key = 0\n  state ms = 100\n  state rings = 0\n  action ring\n    rings = rings + 1\n  action later\n    key = 1\n    ms = 250\n  action never\n    key = 2\n    ms = 0\n  task t key=key\n    after(ms, ring)\n  view\n    column\n      button "later" press=later testId=\`\${label}-later\`\n      button "never" press=never testId=\`\${label}-never\`\n      text \`\${label} \${key} \${rings}\` testId=label\n`,
+    ['advance(30)','press("a-later")','advance(60)','press("a-never")','read()','advance(279)','read()','advance(280)','read()'],'["a 1 0","a 1 0","a 1 1"]'],
+  // `every(frame)` follows presented frames, and a retired page stops every task.
+  frames:[`component Use\n  props\n    label: string\n  state frames = 0\n  state beats = 0\n  action spin\n    frames = frames + 1\n  action beat\n    beats = beats + 1\n  task f mount\n    every(frame, spin)\n  task b mount\n    every(100, beat)\n  view\n    text \`\${label} \${frames} \${beats}\` testId=label\n`,
+    ['frame(10)','advance(100)','read()','retire()','advance(500)','frame(510)','read()'],'["a 1 1","a 1 1"]'],
+};
+
+const helpers="const a=document.querySelector('[data-testid=a]');globalThis.read=()=>out.push(a.textContent);globalThis.press=id=>document.querySelector(`[data-testid=${id}]`).click();globalThis.retire=()=>{dispatchEvent(new PageTransitionEvent('pagehide'));document.body.remove();};";
+
+for(const [name,[def,steps,expected]] of Object.entries(cases))test(`shared component tasks match inline execution in Chrome: ${name}`,async()=>{
+  const dir=mkdtempSync(resolve(tmpdir(),'exact-component-timers-'));let browser,server,html='';
+  try{
+    const build=(name,source)=>{const at=resolve(dir,name);mkdirSync(at);writeFileSync(resolve(at,'app.json'),app);writeFileSync(resolve(at,'app.contract'),source);
+      const out=Bun.spawnSync([webPublisher(process.env.EXACT_BIN),'--static-web','build',at,'--out',resolve(at,'site'),'--json'],{cwd:root,stdout:'pipe',stderr:'pipe'});
+      expect(out.exitCode,out.stdout.toString()+out.stderr.toString()).toBe(0);return readFileSync(resolve(at,'site/index.html'),'utf8');};
+    server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response(html,{headers:{'content-type':'text/html'}})});
+    browser=await cdpBrowser();
+    const run=async(page,steps)=>{html=page;const {targetId,sessionId}=await browser.page();const call=(m,p)=>browser.cdp.send(m,p,sessionId);
+      const evaluate=async expression=>{const r=await call('Runtime.evaluate',{expression:'if(self.clockError) throw self.clockError; '+expression,returnByValue:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
+      try{await call('Page.enable');await call('Page.addScriptToEvaluateOnNewDocument',{source:injected});await call('Page.navigate',{url:server.url.href});
+        await fixtureReady({evaluate},'component timers',"!!document.querySelector('[data-testid=a]')");
+        return await evaluate(`globalThis.out=[];${helpers}${steps.join(';')};JSON.stringify(out)`);
+      }finally{await browser.cdp.send('Target.closeTarget',{targetId});}};
+    const shared=build(name+'-shared',page(def,['a','b'])),inline=build(name+'-inline',page(def,['a']));
+    expect(shared,name+': two uses share the def').toContain('function _c0(');
+    expect(inline,name+': one use inlines the def').not.toContain('function _c0(');
+    const traces=[await run(shared,steps),await run(inline,steps)];
+    expect(traces[0],name+': shared and inline differ').toBe(traces[1]);
+    expect(traces[1],name).toBe(expected);
+  }finally{await browser?.close();server?.stop(true);rmSync(dir,{recursive:true,force:true});}
+},120000);

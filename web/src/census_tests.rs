@@ -53,6 +53,8 @@ pub(crate) struct PublicationWork {
     pub(crate) routing: Option<std::sync::Arc<RouterWork>>,
     pub(crate) copied_route_rows: std::cell::Cell<usize>,
     pub(crate) rebuild_view_index: bool,
+    pub(crate) dialog_row_scans: std::cell::Cell<usize>,
+    pub(crate) dialog_argument_plans: std::cell::Cell<usize>,
     pub(crate) action_body_visits: std::cell::Cell<usize>,
     pub(crate) initializer_visits: std::cell::Cell<usize>,
     pub(crate) owner_paths: std::cell::Cell<usize>,

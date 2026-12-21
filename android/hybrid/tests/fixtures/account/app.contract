@@ -1,0 +1,15 @@
+type Account = { subject: string, state: string }
+type Outcome = { ok: bool, code: string }
+component App:
+  resource account = exactAccount() as shape Account
+  mutation attempt as shape Outcome
+  action login:
+    send attempt = exactSignIn()
+  action logout:
+    send attempt = exactSignOut()
+  view:
+    column:
+      text account.state testId="state"
+      text account.subject testId="subject"
+      button "Sign in" press=login testId="login"
+      button "Sign out" press=logout testId="logout"

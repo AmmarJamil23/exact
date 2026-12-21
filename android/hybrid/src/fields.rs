@@ -141,6 +141,31 @@ pub fn encode_field_hints(
             return;
         }
         if !seed_drop {
+            if snapshot
+                .item(node)
+                .is_some_and(|i| i.node.kind == exact_scene::Kind::Button as u32)
+            {
+                if let Some((face, _)) = snapshot.row::<exact_scene::ButtonFace>(node) {
+                    let packed = (face.image_placement & 7)
+                        | ((face.flags & 0x7F) << 3)
+                        | ((face.text_align & 7) << 10)
+                        | ((face.line_break & 3) << 13)
+                        | ((face.control_size & 7) << 15)
+                        | ((face.style & 0xF) << 18);
+                    buf.push(7);
+                    buf.extend_from_slice(&packed.to_le_bytes());
+                    for value in [
+                        face.image_padding,
+                        face.inset_top,
+                        face.inset_right,
+                        face.inset_bottom,
+                        face.inset_left,
+                    ] {
+                        buf.extend_from_slice(&value.to_le_bytes());
+                    }
+                    return;
+                }
+            }
             let edges = snapshot
                 .row::<exact_scene::FieldInsets>(node)
                 .filter(|_| uses_insets(snapshot, node));

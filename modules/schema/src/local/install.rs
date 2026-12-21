@@ -29,6 +29,7 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
         }
         "contacts" => apple!("contacts"),
         "reminders" => apple!("reminders"),
+        "scanner" => apple!("scanner"),
         "speech" => apple!("speech"),
         "camera" => {
             let mut files = apple!("camera");
@@ -38,7 +39,7 @@ pub fn files(name: &str) -> Result<Vec<(String, String)>, String> {
             ));
             files
         }
-        _ => return Err("Choose camera, contacts, reminders, speech or storage.".into()),
+        _ => return Err("Choose camera, contacts, reminders, scanner, speech or storage.".into()),
     })
 }
 

@@ -38,9 +38,8 @@ struct MacWheelState {
 /// Sequence zero signals a gesture epoch. Sample the clip when sending the answer.
 struct MacPlacementAnswer {
   weak var view: SceneScrollView?
-  let node, generation, sequence, epoch, run: UInt32
-  let applied: Double
-  let cancelled: Bool
+  let node: UInt32
+  let reply: AppliedPlacement.Answer
 }
 
 struct MacScrollReport {
@@ -116,18 +115,6 @@ func flushAppScrollReports(_ host: SessionView, beforeDrop: Bool = false) -> Boo
   return reports.pending.isEmpty && reports.answers.isEmpty
 }
 
-/// Count displacement once per node generation (LLP 1172.002.001 D2, D3).
-struct MacAppliedPlacement {
-  let generation: UInt32
-  var sequence: UInt32 = 0, run: UInt32 = 0, epoch: UInt32 = 0
-  var total = 0.0
-  var gesture = false
-  enum DeferredEnd { case none, held, left }
-  var end = DeferredEnd.none
-  /// The clip offset when a gesture deferred a displacement.
-  var deferred: (run: UInt32, offset: CGFloat)?
-}
-
 extension SessionView {
   var scrollReports: MacScrollReports {
     if let existing = scrollReportsStorage as? MacScrollReports { return existing }
@@ -173,12 +160,13 @@ extension SessionView {
     let h = snapshot.header
     var sent = false
     var consumed = 0
-    for answer in scrollReports.answers {
-      if let view = answer.view, views[answer.node] === view, view.nodeId == answer.node,
-        snapshot.node(answer.node)?.generation == answer.generation
+    for pending in scrollReports.answers {
+      let answer = pending.reply
+      if let view = pending.view, views[pending.node] === view, view.nodeId == pending.node,
+        snapshot.node(pending.node)?.generation == answer.generation
       {
         var target = ExactSceneTarget(
-          revision: h.revision, node: answer.node, generation: answer.generation)
+          revision: h.revision, node: pending.node, generation: answer.generation)
         let placed = appListPlaced(
           session, h.session, h.generation, &target, answer.sequence, answer.epoch, answer.run,
           answer.applied, view.mainAxis().offset, answer.cancelled)

@@ -59,6 +59,10 @@ if [ "$origin_set" = "1" ]; then
     fi
 fi
 
+if [ -f "$app_dir/delivery.json" ]; then
+    echo "warning: The Android hybrid builder omits delivery.json, so this build cannot receive signed updates. See toolchain/guides/app.md." >&2
+fi
+
 pkg_override=$pkg
 if [ -f "$app_dir/app.json" ]; then
     if [ -z "$pkg" ]; then
@@ -802,6 +806,9 @@ for f in "$root"/android/hybrid/app/src/main/java/exact/android/*.kt; do
     if [ "$base" = FieldCommandsStub.kt ] && [ "$has_field_commands" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/fields/FieldCommands.kt"
     fi
+    if [ "$base" = SceneOverflowStub.kt ] && [ "$has_native_views$has_list_reveals" != "00" ]; then
+        f="$root/android/hybrid/app/src/main/java/exact/android/scroll/SceneOverflow.kt"
+    fi
     if [ "$base" = ListRevealsStub.kt ] && [ "$has_list_reveals" = 1 ]; then
         f="$root/android/hybrid/app/src/main/java/exact/android/lists/ListReveals.kt"
     fi
@@ -1179,6 +1186,7 @@ compile_host() {
     if [ "$has_field_commands$has_list_reveals" = "00" ]; then
         rm -f "$stage/classes/exact/android/SceneCommandsKt.class"
     fi
+    rm -f "$stage/classes/exact/android/SceneOverflowStubKt.class"
     if [ "$has_list_reveals" = 0 ]; then
         rm -f "$stage/classes/exact/android/ListRevealsStubKt.class"
     fi

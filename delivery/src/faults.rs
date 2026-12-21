@@ -1,10 +1,59 @@
 //! Opt-in release fault capture, offline sidecar symbolication, and bounded RUM/game field
 //! telemetry (`LLP 1209.004` D1–D3, recorded Beta waiver 2026-12-04; 0 B when unconfigured, P9).
 
-use crate::RollbackEvent;
+use crate::{ActiveRelease, ReleaseId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
+
+/// Structured rollback event emitted on next healthy launch when the optional fault sink
+/// is linked (LLP 1209.004 D2).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RollbackEvent {
+    pub demoted_release: ReleaseId,
+    pub recovered_to: ActiveRelease,
+    pub reason: RollbackReason,
+    pub abnormal_exit_count: u32,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum RollbackReason {
+    RepeatedAbnormalExitWithinStabilityWindow,
+    ExplicitReportUnhealthy,
+    SchemaIncompatibility,
+}
+
+/// Fail-closed safe-mode refusal screen payload if a corrupted bundle ever violates E4
+/// (LLP 1209.004 D2 — never fetches a hotfix at failure time).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SafeModeRefusal {
+    pub on_disk_schema: u32,
+    pub embedded_min_read: u32,
+    pub embedded_max_read: u32,
+    pub remediation: String,
+}
+
+impl SafeModeRefusal {
+    pub fn check_embedded(
+        on_disk_schema: u32,
+        embedded_min_read: u32,
+        embedded_max_read: u32,
+    ) -> Option<Self> {
+        if (embedded_min_read..=embedded_max_read).contains(&on_disk_schema) {
+            return None;
+        }
+        Some(Self {
+            on_disk_schema,
+            embedded_min_read,
+            embedded_max_read,
+            remediation: format!(
+                "installed app binary reads schema {embedded_min_read}..={embedded_max_read} but persisted state is at version {on_disk_schema}; install a store binary update without fetching an online hotfix"
+            ),
+        })
+    }
+}
 
 /// E8 release identity tuple attached to every fault envelope and sidecar symbol archive.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

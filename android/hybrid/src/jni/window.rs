@@ -411,78 +411,43 @@ pub(super) unsafe fn create_in_app_with_kept_and_ibc_inner(
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_open(
-    env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_Native_open(
+    env, session: &mut Session,
     url: JString,
     now_ms: JLong,
-) -> JBoolean {
-    if handle == 0 {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JBoolean, fallback(0) {
     let u = read_jstring(env, url);
     u8::from(session.open_url_at(&u, now_ms.max(0) as u64))
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_exportNav(
-    env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
-) -> JByteArray {
-    if handle == 0 {
-        return ptr::null_mut();
-    }
-    let session = &*(handle as *const Session);
+session_jni!(Java_exact_android_Native_exportNav(
+    env, session: &Session
+) -> JByteArray, fallback(ptr::null_mut()) {
     let Some(bytes) = session.export_nav_snapshot() else {
         return ptr::null_mut();
     };
     new_byte_array(env, &bytes)
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_restoreNav(
-    env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
+session_jni!(Java_exact_android_Native_restoreNav(
+    env, session: &mut Session,
     bytes: JByteArray,
-) -> JBoolean {
-    if handle == 0 || bytes.is_null() {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+) -> JBoolean, fallback(0), reject(bytes.is_null()) {
     let Some(raw) = read_byte_array(env, bytes) else {
         return 0;
     };
     u8::from(session.restore_nav_snapshot(&raw))
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_syncAuthFence(
-    _env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
-) -> JBoolean {
-    if handle == 0 {
-        return 0;
-    }
-    let session = &mut *(handle as *mut Session);
+session_jni!(Java_exact_android_Native_syncAuthFence(
+    _env, session: &mut Session
+) -> JBoolean, fallback(0) {
     u8::from(session.sync_auth_fence())
-}
+});
 
-#[no_mangle]
-pub unsafe extern "C" fn Java_exact_android_Native_takeWindowIntents(
-    env: JNIEnv,
-    _class: JClass,
-    handle: JLong,
-) -> JObjectArray {
-    if handle == 0 {
-        return ptr::null_mut();
-    }
-    let session = &mut *(handle as *mut Session);
+session_jni!(Java_exact_android_Native_takeWindowIntents(
+    env, session: &mut Session
+) -> JObjectArray, fallback(ptr::null_mut()) {
     let intents = session.take_window_intents();
     if intents.is_empty() {
         return ptr::null_mut();
@@ -510,7 +475,7 @@ pub unsafe extern "C" fn Java_exact_android_Native_takeWindowIntents(
         }
     }
     new_string_array(env, &flat)
-}
+});
 
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]

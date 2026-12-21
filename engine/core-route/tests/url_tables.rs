@@ -371,6 +371,10 @@ fn location_definition_cases() -> Vec<(Plan, String, String)> {
         .chain(["x".repeat(257), "x".repeat(65536)])
     {
         for prefix in ["/item/", "/?q=", "/unknown?q="] {
+            // A path parameter excludes NUL; a query value keeps it.
+            if (prefix, value.as_str()) == ("/item/", "%00") {
+                continue;
+            }
             cases.push((
                 plan.clone(),
                 format!("{prefix}{value}"),
@@ -483,23 +487,29 @@ fn notfound_is_selected_and_absent_fallback_refuses_without_a_turn() {
         assert_eq!(url, "/missing/a?q=text");
         selected(&mut interim, &url);
     }
+    let mut failures = vec![];
+    let mut refused = |engine: &mut CoreEngine, plan: &Plan, url: &str, reason| {
+        let mut turns = engine.turns(0).len() as u64;
+        for entry in [Entry::Strict, Entry::Web] {
+            let expected = entry.open(plan, url);
+            assert_eq!(expected.as_ref().unwrap_err().reason, reason, "{url}");
+            check(
+                engine,
+                plan,
+                entry,
+                url,
+                &expected,
+                &mut turns,
+                &mut failures,
+            );
+        }
+    };
+    // The fallback takes an unmatched path, not a matched route's refused parameter.
+    refused(&mut interim, &plan, "/item/%00", Reason::Type);
     let mut no_fallback = plan;
     no_fallback.routes.retain(|r| !r.notfound);
     let mut interim = engine(&no_fallback);
-    let mut interim_turns = interim.turns(0).len() as u64;
-    let mut failures = vec![];
-    for entry in [Entry::Strict, Entry::Web] {
-        let expected = entry.open(&no_fallback, "/unknown");
-        assert_eq!(expected.as_ref().unwrap_err().reason, Reason::UnknownRoute);
-        check(
-            &mut interim,
-            &no_fallback,
-            entry,
-            "/unknown",
-            &expected,
-            &mut interim_turns,
-            &mut failures,
-        );
-    }
+    refused(&mut interim, &no_fallback, "/unknown", Reason::UnknownRoute);
+    refused(&mut interim, &no_fallback, "/item/%00", Reason::Type);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

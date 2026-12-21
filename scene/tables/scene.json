@@ -1,5 +1,5 @@
 {
-  "version": 221,
+  "version": 222,
   "paint_styles": [
     "BackgroundColor",
     "BorderWidthTop",
@@ -3195,24 +3195,6 @@
         [
           "tint_dark",
           "u32"
-        ],
-        [
-          "button_style",
-          "u32",
-          [
-            0,
-            12
-          ],
-          "0 default, otherwise 1 + index in kernel BUTTON_STYLES"
-        ],
-        [
-          "control_size",
-          "u32",
-          [
-            0,
-            3
-          ],
-          "0 default, 1 small, 2 regular, 3 large"
         ]
       ],
       "raises": {
@@ -4799,6 +4781,122 @@
       }
     },
     {
+      "name": "ButtonFace",
+      "rows": "button_faces",
+      "feature": "native",
+      "presented": true,
+      "key": [
+        "node"
+      ],
+      "fields": [
+        [
+          "node",
+          "u32"
+        ],
+        [
+          "style",
+          "u32",
+          [
+            0,
+            12
+          ],
+          "0 platform default (plain), otherwise 1 + index in kernel BUTTON_STYLES"
+        ],
+        [
+          "control_size",
+          "u32",
+          [
+            0,
+            4
+          ],
+          "0 platform default, 1 mini, 2 small, 3 medium/regular, 4 large (1 + index in kernel ControlSize)"
+        ],
+        [
+          "image_placement",
+          "u32",
+          [
+            0,
+            4
+          ],
+          "0 platform default (leading), 1 leading, 2 trailing, 3 top, 4 bottom"
+        ],
+        [
+          "flags",
+          "u32",
+          [
+            0,
+            127
+          ],
+          "authored presence bits: 0..3 top/right/bottom/left inset, 4 image_padding, 5 corner_radius, 6 tinted"
+        ],
+        [
+          "image_padding",
+          "f32"
+        ],
+        [
+          "inset_top",
+          "f32"
+        ],
+        [
+          "inset_right",
+          "f32"
+        ],
+        [
+          "inset_bottom",
+          "f32"
+        ],
+        [
+          "inset_left",
+          "f32"
+        ],
+        [
+          "corner_style",
+          "u32",
+          [
+            0,
+            6
+          ],
+          "0 omitted, 1 dynamic, 2 small, 3 medium, 4 large, 5 capsule, 6 fixed"
+        ],
+        [
+          "corner_radius",
+          "f32"
+        ],
+        [
+          "text_align",
+          "u32",
+          [
+            0,
+            5
+          ],
+          "0 omitted, 1 start, 2 end, 3 left, 4 right, 5 center"
+        ],
+        [
+          "line_break",
+          "u32",
+          [
+            0,
+            2
+          ],
+          "0 omitted, 1 nowrap (truncate tail), 2 wrap"
+        ],
+        [
+          "tint_light",
+          "u32"
+        ],
+        [
+          "tint_dark",
+          "u32"
+        ]
+      ],
+      "raises": {
+        "uikit": "Nothing",
+        "appkit": "Nothing",
+        "painted": "Nothing",
+        "android": "Nothing"
+      }
+    },
+    {
       "name": "ColourRoles",
       "rows": "colour_roles",
       "sparse_extension": true,
@@ -6071,7 +6169,8 @@
     "color_scheme": "colour_scope",
     "placeholder_color": "fields",
     "field_sizing": "fields",
-    "control_size": "material",
+    "control_size": "buttons",
+    "control_corner_style": "buttons",
     "opacity": "effects",
     "pointer_events": "effects",
     "scrollbar_width": "indicators",

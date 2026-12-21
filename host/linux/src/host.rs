@@ -1166,14 +1166,8 @@ where
     }
 
     fn inside(&self, node: u32, ancestor: u32) -> bool {
-        let mut at = self.snapshot.parent(node);
-        while let Some(parent) = at {
-            if parent == ancestor {
-                return true;
-            }
-            at = self.snapshot.parent(parent);
-        }
-        false
+        std::iter::successors(self.snapshot.parent(node), |&id| self.snapshot.parent(id))
+            .any(|id| id == ancestor)
     }
 
     /// A control a keypad reaches by a key of its own: its `aria-keyshortcuts` names a
@@ -1373,13 +1367,15 @@ where
         });
     }
 
-    /// Whether `scroller` can move `by` pixels: it is not at that end of its content.
+    fn scroll_step(&self, node: u32, by: impl FnOnce(f32) -> f32) -> Option<(f32, f32)> {
+        let (clip, most) = self.port(node)?;
+        let before = self.offset(node);
+        let next = (before + by(clip.height)).clamp(0.0, most);
+        (before != next).then_some((next, most))
+    }
+
     fn room(&self, scroller: u32, by: f32) -> bool {
-        let Some((_, most)) = self.port(scroller) else {
-            return false;
-        };
-        let before = self.offset(scroller);
-        (before + by).clamp(0.0, most) != before
+        self.scroll_step(scroller, |_| by).is_some()
     }
 
     /// Move `scroller` by `by` pixels, as far as its content goes.
@@ -1389,16 +1385,21 @@ where
         }
     }
 
-    /// Scroll the presented frame's first scroller that can move, by the pixels `by`
-    /// gives for its port's height.
+    /// Bubble a key from the focused pane toward the page. Without focus, use the first visible port.
     fn scroll_by(&mut self, by: impl Fn(f32) -> f32) {
-        for s in self.presented.iter().flat_map(|p| &p.scrollers) {
-            if let Some((clip, most)) = self.port(s.node) {
-                let before = self.offset(s.node);
-                let next = (before + by(clip.height)).clamp(0., most);
-                if next != before {
-                    return self.scroll_to(s.node, next, most);
-                }
+        let focus = self.live_focus();
+        let mut ports = self.presented.iter().flat_map(|p| &p.scrollers);
+        while let Some(s) = match focus {
+            Some(_) => ports.next_back(),
+            None => ports.next(),
+        } {
+            let id = s.node;
+            let owns = focus.is_none_or(|f| f == id || self.inside(f, id));
+            if !owns || s.port.is_empty() || self.snapshot.inert(id) {
+                continue;
+            }
+            if let Some((next, most)) = self.scroll_step(id, &by) {
+                return self.scroll_to(id, next, most);
             }
         }
     }

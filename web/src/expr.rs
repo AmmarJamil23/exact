@@ -5,7 +5,6 @@
 use crate::plan::Plan;
 use crate::projection::props::idref::IdText;
 use crate::resource::{guarded, quote, slots, transactional};
-use exact_plan::bytecode::instructions;
 use exact_plan::{Code, Opcode, Stdlib, TypeKind, TypesId, Value};
 
 #[path = "expr_alternatives.rs"]
@@ -500,9 +499,7 @@ fn lower_checked(
     let mut callbacks: Vec<(usize, Vec<Entry>, String, usize)> = vec![];
     let transactional = scope.turns || transactional(plan);
     let pop = |s: &mut Vec<Entry>| s.pop().ok_or("resource expression stack".to_string());
-    let ops = instructions(plan.code(code))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("{e:?}"))?;
+    let ops = crate::plan::decode(plan, code).map_err(|e| format!("{e:?}"))?;
     let action = plan.is_action_body(code);
     let format_numbers = !scope.gesture
         && ops
@@ -1032,8 +1029,10 @@ fn lower_checked(
                     id_text: prove_id_text
                         .then(|| {
                             let arg = scope.command_args?.iter().nth(id as usize)?;
-                            let proof = Plan::new(plan);
-                            id_text(&proof, plan.arg(arg).expr, scope).map(Box::new)
+                            plan.with_dialog_arguments(|proof| {
+                                id_text(proof, plan.arg(arg).expr, scope)
+                            })
+                            .map(Box::new)
                         })
                         .flatten(),
                     ..entry(format!("p{id}"), false)
@@ -1452,21 +1451,20 @@ fn lower_checked(
     match (statements.is_empty(), stack.len()) {
         (true, 0)
             if action
-                && instructions(plan.code(code)).all(|i| {
-                    i.is_ok_and(|i| {
-                        matches!(
-                            i.op,
-                            Opcode::Bool
-                                | Opcode::Number
-                                | Opcode::Str
-                                | Opcode::Unit
-                                | Opcode::BindLocal
-                                | Opcode::LoadLocal
-                                | Opcode::DropLocal
-                                | Opcode::Pop
-                                | Opcode::Return
-                        )
-                    })
+                && ops.iter().all(|i| {
+                    matches!(
+                        i.op,
+                        Opcode::Bool
+                            | Opcode::Number
+                            | Opcode::Str
+                            | Opcode::Unit
+                            | Opcode::BindLocal
+                            | Opcode::LoadLocal
+                            | Opcode::LoadParam
+                            | Opcode::DropLocal
+                            | Opcode::Pop
+                            | Opcode::Return
+                    )
                 }) =>
         {
             Ok(entry(String::new(), false))

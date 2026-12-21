@@ -1,12 +1,12 @@
 //! Probe the app-call reply family's failures through the same door as the carrier.
 use crate::failure_replay::Candidate;
-use crate::requests::{refused_after_delivery, Target};
-use crate::walk::{self, Context, Inspect, Seen};
+use crate::requests::{refused_after_delivery, unobserved, Target};
+use crate::walk::{self, Context, Seen};
 use crate::world::{same_call, CallReleases, World};
 use crate::{facts, Seed};
-use exact_engine_api::{Call, CallFailureKind, Engine};
+use exact_engine_api::CallFailureKind;
 use exact_session::test_driver::Failure;
-use exact_session::{Carries, Provenance, Resolved};
+use exact_session::{Carries, Provenance};
 
 const OUTCOMES: [CallFailureKind; 3] =
     [CallFailureKind::UnknownSource, CallFailureKind::BadArguments, CallFailureKind::Unavailable];
@@ -32,7 +32,7 @@ impl Checks {
         ctx: &Context<'_>,
         seed: Option<Seed>,
     ) where
-        E: Engine + Carries + Provenance + Resolved + Inspect,
+        E: Carries + Provenance,
         M: Fn() -> Result<E, String>,
     {
         let cancelled = if seed == Some(Seed::CallSkipsLaterCancelled) {
@@ -86,7 +86,7 @@ impl Checks {
                         self.work.0 += 1;
                         self.work.1 += seen.path.len() as u64;
                     }
-                    let target = target.at_release(&engine, &actual.target);
+                    let target = target.at_release(engine.read_engine(), &actual.target);
                     let before = engine.turns(0).len() as u64;
                     let verdict =
                         engine.deliver(&actual.capability, Failure::Call(kind).reply(&call.source));
@@ -101,24 +101,12 @@ impl Checks {
                         return Err(format!("failure delivery was {verdict:?}"));
                     }
                     self.outcomes += 1;
-                    if seed == Some(Seed::RequestSkipsPresentation)
-                        || engine.failure_read(target, ctx.schema)?
-                    {
-                        Ok(None)
-                    } else {
-                        Ok(Some((target, walk::observe(&mut engine, released.key(), ctx)?.key)))
-                    }
+                    unobserved(&mut engine, &released, ctx, target, seed)
                 };
-                match ctx.probe(&at, run).and_then(|result| result) {
+                match ctx.probe(&at, run) {
                     Ok(None) => {}
                     Ok(Some((failed, key))) => {
-                        let Call { capability, source, target, args } = call.clone();
-                        let work = Candidate::call(&Call {
-                            capability: E::info(&capability),
-                            source,
-                            target,
-                            args,
-                        });
+                        let work = Candidate::call(call, E::info(&call.capability));
                         self.candidates.push(Candidate {
                             target: failed,
                             path: seen.path.clone(),

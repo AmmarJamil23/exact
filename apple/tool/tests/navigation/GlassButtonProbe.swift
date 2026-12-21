@@ -14,6 +14,7 @@ enum SceneFlag {
   static let pressable: UInt32 = 1 << 0
   static let disabled: UInt32 = 1 << 1
   static let editable: UInt32 = 1 << 2
+  static let layoutRtl: UInt32 = 1 << 6
 }
 
 struct ExactSceneNode {
@@ -31,8 +32,6 @@ struct ExactSceneMaterial {
   var tint_light: UInt32 = 0
   var tint_dark: UInt32 = 0
   var group_spacing: Float = 0
-  var button_style: UInt32 = 0
-  var control_size: UInt32 = 0
 }
 
 struct ExactSceneEffect {
@@ -60,9 +59,14 @@ final class SceneScroll: UIScrollView { weak var host: SessionView? }
 
 func suppressLayerActions(_ layer: CALayer) {}
 
+func sceneButtonFace(_ s: Snapshot, _ id: UInt32) -> ButtonFaceOverride? {
+  s.faces[id]
+}
+
 final class Snapshot {
   var nodes: [UInt32: ExactSceneNode] = [:]
   var materials: [UInt32: ExactSceneMaterial] = [:]
+  var faces: [UInt32: ButtonFaceOverride] = [:]
   var effects: [UInt32: ExactSceneEffect] = [:]
   var slops: [UInt32: ExactSceneSlop] = [:]
   var inks: [UInt32: (light: UInt32, dark: UInt32)] = [:]
@@ -101,6 +105,7 @@ final class SessionView: UIView {
   var layers: [UInt32: CALayer] = [:]
   var platformFonts: [UInt32: UIFont] = [:]
 
+  func controlFace(_ id: UInt32) { buttonFace(id) }
   func platformFont(_ id: UInt32) -> UIFont {
     platformFonts[id] ?? .preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
   }
@@ -225,27 +230,27 @@ struct GlassButtonProbeMain {
     // 1. Live config replacement keeps configuration non-nil, invokes handler, and responds to tintColorDidChange.
     //    Also verify enabled .filled() performs zero effect table reads (B3).
     snap.nodes[1] = ExactSceneNode(node: 1, flags: SceneFlag.pressable)
-    snap.materials[1] = ExactSceneMaterial(node: 1, button_style: 4)
+    snap.faces[1] = ButtonFaceOverride(style: 4)
     snap.captions[1] = (first: 2, title: "First")
+    snap.fonts[2] = 22
     host.platformFonts[2] = .systemFont(ofSize: 22, weight: .bold)
     snap.effectReads = 0
-    host.syncMaterialFace(1)
+    host.buttonFace(1)
     check(snap.effectReads == 0, "enabled filled button must not read effect table")
     btn.layoutIfNeeded()
 
     #if !VISUAL_STYLE
       // Without VISUAL_STYLE, even a disabled filled button must not read effect rows (B3).
-      // Mutate the title so applyButtonStyle actually runs rather than hitting the signature cache.
       snap.nodes[1] = ExactSceneNode(node: 1, flags: SceneFlag.pressable | SceneFlag.disabled)
       snap.effects[1] = ExactSceneEffect(node: 1, opacity: 1, interactive: 1, disabled_styled: 1)
       snap.captions[1] = (first: 2, title: "Disabled")
       snap.effectReads = 0
-      host.syncMaterialFace(1)
+      host.buttonFace(1)
       check(
         btn.configuration?.title == "Disabled",
-        "without VISUAL_STYLE applyButtonStyle must apply updated title")
+        "without VISUAL_STYLE buttonFace must apply updated title")
       check(
-        snap.effectReads == 0, "without VISUAL_STYLE applyButtonStyle must not read effect table")
+        snap.effectReads == 0, "without VISUAL_STYLE buttonFace must not read effect table")
       host.detachMaterialHost()
       print("GLASS_BUTTON_NO_VISUAL_STYLE_PASSED")
       exit(0)
@@ -260,8 +265,9 @@ struct GlassButtonProbeMain {
       refreshButton(btn)
       handlerCalls = 0
       // A transformer-only font change must keep configuration non-nil and re-run the handler.
+      snap.fonts[2] = 20
       host.platformFonts[2] = .systemFont(ofSize: 20, weight: .semibold)
-      host.syncMaterialFace(1)
+      host.buttonFace(1)
       btn.layoutIfNeeded()
       check(!sawNilConfig, "configurationUpdateHandler saw nil configuration")
       check(handlerCalls > 0, "handler did not re-run on live configuration update")
@@ -269,15 +275,15 @@ struct GlassButtonProbeMain {
       btn.configuration?.imagePlacement = .top
       btn.layoutIfNeeded()
       handlerCalls = 0
-      host.syncMaterialFace(1)
+      host.buttonFace(1)
       btn.layoutIfNeeded()
       check(!sawNilConfig, "configurationUpdateHandler saw nil configuration")
       check(
         handlerCalls == 0 && btn.configuration?.imagePlacement == .top,
-        "unchanged syncMaterialFace replaced live configuration")
+        "unchanged buttonFace replaced live configuration")
       handlerCalls = 0
       snap.captions[1] = (first: 2, title: "Second")
-      host.syncMaterialFace(1)
+      host.buttonFace(1)
       btn.layoutIfNeeded()
       check(!sawNilConfig, "configurationUpdateHandler saw nil configuration")
       check(handlerCalls > 0, "handler did not re-run on title update")
@@ -285,77 +291,77 @@ struct GlassButtonProbeMain {
         handlerCalls = 0
         host.traitOverrides.preferredContentSizeCategory = .accessibilityLarge
         host.layoutIfNeeded()
-        host.syncMaterialFace(1)
+        host.buttonFace(1)
         btn.layoutIfNeeded()
         check(handlerCalls > 0, "handler did not re-run on content size category change")
         handlerCalls = 0
-        host.syncMaterialFace(1)
+        host.buttonFace(1)
         btn.layoutIfNeeded()
-        check(handlerCalls == 0, "repeat syncMaterialFace after trait change was not idempotent")
+        check(handlerCalls == 0, "repeat buttonFace after trait change was not idempotent")
         host.traitOverrides.preferredContentSizeCategory = .unspecified
         host.layoutIfNeeded()
-        host.syncMaterialFace(1)
+        host.buttonFace(1)
         btn.layoutIfNeeded()
 
         handlerCalls = 0
         host.traitOverrides.legibilityWeight = .bold
         host.layoutIfNeeded()
-        host.syncMaterialFace(1)
+        host.buttonFace(1)
         btn.layoutIfNeeded()
         check(handlerCalls > 0, "handler did not re-run on legibilityWeight change")
         handlerCalls = 0
-        host.syncMaterialFace(1)
+        host.buttonFace(1)
         btn.layoutIfNeeded()
         check(
           handlerCalls == 0,
-          "repeat syncMaterialFace after legibilityWeight change was not idempotent")
+          "repeat buttonFace after legibilityWeight change was not idempotent")
         host.traitOverrides.legibilityWeight = .regular
         host.layoutIfNeeded()
-        host.syncMaterialFace(1)
+        host.buttonFace(1)
         btn.layoutIfNeeded()
       }
       // Isolated direct image, tint, and titleInk invalidations.
       let probeStar = UIImage(systemName: "star.fill")!.withRenderingMode(.alwaysTemplate)
       btn.setImage(probeStar, for: .normal)
       handlerCalls = 0
-      host.syncMaterialFace(1)
+      host.buttonFace(1)
       btn.layoutIfNeeded()
       check(handlerCalls > 0 && btn.configuration?.image === probeStar, "direct image swap missed")
       handlerCalls = 0
-      host.syncMaterialFace(1)
+      host.buttonFace(1)
       btn.layoutIfNeeded()
       check(handlerCalls == 0, "unchanged direct image was not idempotent")
       btn.setImage(nil, for: .normal)
       handlerCalls = 0
-      host.syncMaterialFace(1)
+      host.buttonFace(1)
       btn.layoutIfNeeded()
       check(handlerCalls > 0 && btn.configuration?.image == nil, "direct image clear missed")
 
-      snap.materials[1] = ExactSceneMaterial(
-        node: 1, tinted: 1, tint_light: 0x00AA_FFFF, tint_dark: 0x0088_DDFF, button_style: 4)
+      snap.faces[1] = ButtonFaceOverride(
+        style: 4, flags: 1 << 6, tintLight: 0x00AA_FFFF, tintDark: 0x0088_DDFF)
       handlerCalls = 0
-      host.syncMaterialFace(1)
+      host.buttonFace(1)
       btn.layoutIfNeeded()
       check(handlerCalls > 0, "tint change did not invalidate button face signature")
       handlerCalls = 0
-      host.syncMaterialFace(1)
+      host.buttonFace(1)
       btn.layoutIfNeeded()
-      check(handlerCalls == 0, "repeat syncMaterialFace after tint change was not idempotent")
-      snap.materials[1] = ExactSceneMaterial(node: 1, button_style: 4)
-      host.syncMaterialFace(1)
+      check(handlerCalls == 0, "repeat buttonFace after tint change was not idempotent")
+      snap.faces[1] = ButtonFaceOverride(style: 4)
+      host.buttonFace(1)
       btn.layoutIfNeeded()
 
       snap.inks[2] = (light: 0xFF00_00FF, dark: 0xFF44_44FF)
       handlerCalls = 0
-      host.syncMaterialFace(1)
+      host.buttonFace(1)
       btn.layoutIfNeeded()
       check(handlerCalls > 0, "titleInk change did not invalidate button face signature")
       handlerCalls = 0
-      host.syncMaterialFace(1)
+      host.buttonFace(1)
       btn.layoutIfNeeded()
-      check(handlerCalls == 0, "repeat syncMaterialFace after titleInk change was not idempotent")
+      check(handlerCalls == 0, "repeat buttonFace after titleInk change was not idempotent")
       snap.inks.removeValue(forKey: 2)
-      host.syncMaterialFace(1)
+      host.buttonFace(1)
       btn.layoutIfNeeded()
 
       handlerCalls = 0
@@ -366,9 +372,10 @@ struct GlassButtonProbeMain {
       btn.layoutIfNeeded()
       btn.configurationUpdateHandler = nil
 
-      // 2. Removing caption must not read back stale titleLabel.font into the next configuration.
+      // 2. Removing caption and explicit font must not leave stale titleLabel.font in configuration.
       snap.captions.removeValue(forKey: 1)
-      host.syncMaterialFace(1)
+      snap.fonts.removeValue(forKey: 2)
+      host.buttonFace(1)
       btn.layoutIfNeeded()
       let transformed = btn.configuration?.titleTextAttributesTransformer?.transform(
         AttributeContainer())
@@ -376,41 +383,33 @@ struct GlassButtonProbeMain {
         transformed?.uiKit.font == nil,
         "removing caption carried stale titleLabel.font into configuration")
 
-      // 3. Button.swift legacy title writes must leave configured buttons alone while updating slop.
-      snap.captions[1] = (first: 2, title: "LegacyOverwrite")
+      // 3. Hit slop updates alongside unified configuration.
+      snap.captions[1] = (first: 2, title: "Configured")
       snap.slops[1] = ExactSceneSlop(top: 5, right: 6, bottom: 5, left: 6)
-      var existing = UIButton.Configuration.filled()
-      existing.title = "Configured"
-      btn.configuration = existing
-      refreshButton(btn)
       host.buttonFace(1)
       refreshButton(btn)
       check(
         btn.configuration?.title == "Configured" && btn.titleLabel?.text == "Configured",
-        "legacy title writes must leave configured buttons alone"
-      )
+        "configured button missed title")
       check(
         btn.slop == UIEdgeInsets(top: -5, left: -6, bottom: -5, right: -6),
-        "configured buttons must still update hit slop"
-      )
+        "configured buttons must update hit slop")
 
       // 4. Disabled .filled() and .borderedProminent() with disabled_styled == 1 preserve fill,
       //    contrasting foreground (both explicit and implicit textcolour), and template symbol tint.
       let star = UIImage(systemName: "star.fill")!.withRenderingMode(.alwaysTemplate)
       for style in [UInt32(4), UInt32(8)] {
-        // 4a. Implicit textcolour on inherited dark tint (black) -> solid black fill, white text & symbol,
-        //     both while isEnabled == true (before gates flip) and after isEnabled = false.
         btn.setImage(star, for: .normal)
         btn.tintColor = .black
         btn.isEnabled = true
         snap.nodes[1] = ExactSceneNode(node: 1, flags: SceneFlag.pressable | SceneFlag.disabled)
-        snap.materials[1] = ExactSceneMaterial(node: 1, button_style: style)
+        snap.faces[1] = ButtonFaceOverride(style: style)
         snap.effects[1] = ExactSceneEffect(
           node: 1, opacity: 0.5, interactive: 1, disabled_styled: 1)
         snap.captions[1] = (first: 2, title: "Dark")
         snap.inks.removeValue(forKey: 1)
         snap.inks.removeValue(forKey: 2)
-        host.syncMaterialFace(1)
+        host.buttonFace(1)
         refreshButton(btn)
         let enabledFg = rgba(btn.titleLabel?.textColor, btn.traitCollection)
         check(
@@ -432,9 +431,9 @@ struct GlassButtonProbeMain {
           "disabled styled symbol washed out")
 
         // 4b. Implicit textcolour on explicit white fill -> solid white fill, black text & symbol.
-        snap.materials[1] = ExactSceneMaterial(
-          node: 1, tinted: 1, tint_light: 0xFFFF_FFFF, tint_dark: 0xFFFF_FFFF, button_style: style)
-        host.syncMaterialFace(1)
+        snap.faces[1] = ButtonFaceOverride(
+          style: style, flags: 1 << 6, tintLight: 0xFFFF_FFFF, tintDark: 0xFFFF_FFFF)
+        host.buttonFace(1)
         refreshButton(btn)
         let lightBg = rgba(
           btn.configuration?.resolvedBackgroundColor(for: btn), btn.traitCollection)
@@ -446,11 +445,10 @@ struct GlassButtonProbeMain {
           lightFg.0 < 0.1 && lightFg.1 < 0.1 && lightFg.2 < 0.1 && lightFg.3 > 0.9,
           "disabled filled button lost dark foreground on white fill")
 
-        // 4b2. Midtone gray #666666 has sRGB 0.4 > 0.1791 but linear luminance ~0.1329 < 0.1791,
-        //      so linear sRGB selects white foreground while unconverted sRGB wrongly selects black.
-        snap.materials[1] = ExactSceneMaterial(
-          node: 1, tinted: 1, tint_light: 0x6666_66FF, tint_dark: 0x6666_66FF, button_style: style)
-        host.syncMaterialFace(1)
+        // 4b2. Midtone gray #666666 selects white foreground via linear sRGB luminance.
+        snap.faces[1] = ButtonFaceOverride(
+          style: style, flags: 1 << 6, tintLight: 0x6666_66FF, tintDark: 0x6666_66FF)
+        host.buttonFace(1)
         refreshButton(btn)
         let midFg = rgba(btn.titleLabel?.textColor, btn.traitCollection)
         let midImg = rgba(btn.imageView?.tintColor, btn.traitCollection)
@@ -459,18 +457,16 @@ struct GlassButtonProbeMain {
             && midImg.2 > 0.9,
           "midtone #666666 must select white foreground via linear sRGB luminance")
 
-        // 4c. Dynamic ancestor tint resolving to pure #00FF00 in light mode and black in dark mode (B1).
-        //     Pure green has linear luminance 0.7152 > 0.1791, so light mode requires black foreground;
-        //     flipping to dark mode requires white; flipping back to light restores black.
+        // 4c. Dynamic ancestor tint resolving to #00FF00 in light mode and black in dark mode (B1).
         btn.tintColor = nil
         host.tintColor = UIColor { traits in
           traits.userInterfaceStyle == .dark
             ? .black : UIColor(red: 0, green: 1, blue: 0, alpha: 1)
         }
-        snap.materials[1] = ExactSceneMaterial(node: 1, button_style: style)
+        snap.faces[1] = ButtonFaceOverride(style: style)
         snap.effects[1] = ExactSceneEffect(node: 1, opacity: 1, interactive: 1, disabled_styled: 1)
         snap.captions[1] = (first: 2, title: "Green")
-        host.syncMaterialFace(1)
+        host.buttonFace(1)
         for (step, scheme, expectBlack): (String, UIUserInterfaceStyle, Bool) in [
           ("initial light green", .light, true),
           ("dark black", .dark, false),
@@ -512,10 +508,10 @@ struct GlassButtonProbeMain {
         host.tintColor = nil
 
         // 4d. Explicit authored textcolour (red) -> red text & symbol on explicit blue fill.
-        snap.materials[1] = ExactSceneMaterial(
-          node: 1, tinted: 1, tint_light: 0x0000_FFFF, tint_dark: 0x0000_FFFF, button_style: style)
+        snap.faces[1] = ButtonFaceOverride(
+          style: style, flags: 1 << 6, tintLight: 0x0000_FFFF, tintDark: 0x0000_FFFF)
         snap.inks[2] = (light: 0xFF00_00FF, dark: 0xFF00_00FF)
-        host.syncMaterialFace(1)
+        host.buttonFace(1)
         refreshButton(btn)
         let explicitFg = rgba(btn.titleLabel?.textColor, btn.traitCollection)
         let explicitImg = rgba(btn.imageView?.tintColor, btn.traitCollection)
@@ -530,50 +526,21 @@ struct GlassButtonProbeMain {
       // 5. disabled_styled == 0 lets UIKit apply its default disabled wash-out.
       snap.effects[1] = ExactSceneEffect(node: 1, opacity: 1, interactive: 1, disabled_styled: 0)
       snap.inks.removeValue(forKey: 2)
-      snap.materials[1] = ExactSceneMaterial(
-        node: 1, tinted: 1, tint_light: 0x0000_FFFF, tint_dark: 0x0000_FFFF, button_style: 4)
-      host.syncMaterialFace(1)
+      snap.faces[1] = ButtonFaceOverride(
+        style: 4, flags: 1 << 6, tintLight: 0x0000_FFFF, tintDark: 0x0000_FFFF)
+      host.buttonFace(1)
       refreshButton(btn)
       let washedBg = rgba(btn.configuration?.resolvedBackgroundColor(for: btn), btn.traitCollection)
       check(washedBg.3 < 0.5, "disabled_styled == 0 must keep UIKit disabled wash-out")
 
-      // 6. Plain disabled_styled == 1 -> configured button resets tintAdjustmentMode to .automatic
-      //    (inheriting a dimmed superview), and NativeAppearance skips configured buttons.
-      host.tintAdjustmentMode = .dimmed
-      snap.materials.removeValue(forKey: 1)
-      host.prepareButtonMaterial(1)
-      snap.effects[1] = ExactSceneEffect(node: 1, opacity: 1, interactive: 1, disabled_styled: 1)
-      host.applyNativeAppearance(1)
-      check(
-        btn.tintAdjustmentMode == .normal,
-        "plain disabled_styled button must keep tintAdjustmentMode = .normal under dimmed host")
-      snap.materials[1] = ExactSceneMaterial(node: 1, button_style: 4)
-      snap.effects[1] = ExactSceneEffect(node: 1, opacity: 1, interactive: 1, disabled_styled: 0)
-      host.syncMaterialFace(1)
-      check(
-        btn.tintAdjustmentMode == .dimmed,
-        "configured button must reset tintAdjustmentMode to .automatic and inherit dimming")
-      snap.effects[1] = ExactSceneEffect(node: 1, opacity: 1, interactive: 1, disabled_styled: 1)
-      host.applyNativeAppearance(1)
-      check(btn.tintAdjustmentMode == .dimmed, "NativeAppearance must skip configured buttons")
-      host.tintAdjustmentMode = .automatic
-
-      // 7. Live plain-to-configured button transition keeps legacy title untouched before configuration
-      //    (N1), then clears stale legacy title so UIKit does not overwrite the configuration title.
-      snap.materials.removeValue(forKey: 1)
-      host.prepareButtonMaterial(1)
+      // 6. Legacy-to-configured transition clears stale legacy title so UIKit keeps config title on highlight.
+      host.resetRecycledButton(btn)
       btn.isEnabled = true
+      btn.setTitle("Old Plain Title", for: .normal)
       snap.nodes[1] = ExactSceneNode(node: 1, flags: SceneFlag.pressable)
-      snap.captions[1] = (first: 2, title: "Old Plain Title")
-      host.buttonFace(1)
-      check(btn.title(for: .normal) == "Old Plain Title", "plain setup must write legacy title")
-      snap.materials[1] = ExactSceneMaterial(node: 1, button_style: 4)
+      snap.faces[1] = ButtonFaceOverride(style: 4)
       snap.captions[1] = (first: 2, title: "New Configured Title")
       host.buttonFace(1)
-      check(
-        btn.title(for: .normal) == "Old Plain Title",
-        "buttonFace must not overwrite legacy title before material configuration")
-      host.syncMaterialFace(1)
       refreshButton(btn)
       check(
         btn.configuration?.title == "New Configured Title"
@@ -588,19 +555,19 @@ struct GlassButtonProbeMain {
           && btn.titleLabel?.text == "New Configured Title",
         "plain-to-configured transition kept stale legacy title")
 
-      // 8. Inherited ancestor tintColor flip redraws disabled .filled() text & symbol pixels
-      //    without re-running syncMaterialFace (verified both before and after the tint change).
+      // 7. Inherited ancestor tintColor flip redraws disabled .filled() text & symbol pixels
+      //    without re-running buttonFace.
       btn.tintColor = nil
       host.tintColor = .black
       btn.setImage(star, for: .normal)
       btn.isEnabled = false
       snap.nodes[1] = ExactSceneNode(node: 1, flags: SceneFlag.pressable | SceneFlag.disabled)
-      snap.materials[1] = ExactSceneMaterial(node: 1, button_style: 4)
+      snap.faces[1] = ButtonFaceOverride(style: 4)
       snap.effects[1] = ExactSceneEffect(node: 1, opacity: 1, interactive: 1, disabled_styled: 1)
-      snap.captions[1] = (first: 2, title: "Tint")
+      snap.captions[1] = (first: 2, title: "Tinting")
       snap.inks.removeValue(forKey: 1)
       snap.inks.removeValue(forKey: 2)
-      host.syncMaterialFace(1)
+      host.buttonFace(1)
       refreshButton(btn)
       let beforeLabel = btn.titleLabel.map(samplePixels) ?? (dark: 0, bright: 0)
       let beforeImage = btn.imageView.map(samplePixels) ?? (dark: 0, bright: 0)
@@ -618,6 +585,111 @@ struct GlassButtonProbeMain {
           && afterImage.bright == 0,
         "ancestor tint flip left disabled filled button foreground undrawn (label=\(afterLabel), image=\(afterImage))"
       )
+
+      // 8. Platform-automatic ButtonFaceOverride surgical overrides:
+      //    sizes 1..=4, RTL contentInsets, imagePlacement/imagePadding, cornerStyle/cornerRadius,
+      //    textAlign, lineBreak, and glass vs non-glass monochrome symbol tinting.
+      host.tintColor = nil
+      btn.isEnabled = true
+      snap.effects.removeValue(forKey: 1)
+      snap.nodes[1] = ExactSceneNode(node: 1, flags: SceneFlag.pressable)
+      var defaultGray = UIButton.Configuration.gray()
+      defaultGray.buttonSize = .small
+      // Partial top+left inset in LTR keeps UIKit's default bottom/trailing insets.
+      snap.faces[1] = ButtonFaceOverride(
+        style: 2, controlSize: 2, imagePlacement: 3, flags: 1 | 8 | (1 << 4), imagePadding: 6,
+        insetTop: 10, insetLeft: 14, cornerStyle: 5, textAlign: 3, lineBreak: 1)
+      host.buttonFace(1)
+      refreshButton(btn)
+      let ltrCfg = btn.configuration!
+      check(ltrCfg.buttonSize == .small, "controlSize 2 must select .small")
+      check(ltrCfg.imagePlacement == .top, "imagePlacement 3 must select .top")
+      check(ltrCfg.imagePadding == 6, "authored imagePadding must override default")
+      check(
+        ltrCfg.contentInsets.top == 10 && ltrCfg.contentInsets.leading == 14
+          && ltrCfg.contentInsets.bottom == defaultGray.contentInsets.bottom,
+        "partial LTR contentInsets must preserve unauthored UIKit edges")
+      check(ltrCfg.cornerStyle == .capsule, "cornerStyle 5 must select .capsule")
+      check(
+        btn.contentHorizontalAlignment == .left && ltrCfg.titleAlignment == .leading,
+        "LTR physical left align mismatch")
+      check(ltrCfg.titleLineBreakMode == .byTruncatingTail, "lineBreak 1 must truncate tail")
+
+      // Flip layoutRtl: physical left (14) maps to trailing, physical right (unauthored) keeps default leading!
+      snap.nodes[1] = ExactSceneNode(node: 1, flags: SceneFlag.pressable | SceneFlag.layoutRtl)
+      host.buttonFace(1)
+      refreshButton(btn)
+      let rtlCfg = btn.configuration!
+      check(
+        rtlCfg.contentInsets.trailing == 14
+          && rtlCfg.contentInsets.leading == defaultGray.contentInsets.leading,
+        "RTL physical left inset must map to trailing")
+      check(
+        btn.contentHorizontalAlignment == .left && rtlCfg.titleAlignment == .trailing,
+        "RTL physical left align must set titleAlignment .trailing")
+
+      // Fixed border-radius overrides cornerStyle, and size 1 selects .mini.
+      snap.nodes[1] = ExactSceneNode(node: 1, flags: SceneFlag.pressable)
+      snap.faces[1] = ButtonFaceOverride(
+        style: 2, controlSize: 1, flags: 1 << 5, cornerStyle: 6, cornerRadius: 12, lineBreak: 2)
+      host.buttonFace(1)
+      refreshButton(btn)
+      check(
+        btn.configuration?.buttonSize == .mini && btn.configuration?.cornerStyle == .fixed
+          && btn.configuration?.background.cornerRadius == 12
+          && btn.configuration?.titleLineBreakMode == .byWordWrapping,
+        "mini size, fixed cornerRadius, or word wrapping mismatch")
+
+      // Glass vs non-glass monochrome symbolTint handling.
+      btn.symbolTint = .systemOrange
+      snap.faces[1] = ButtonFaceOverride(style: 2)
+      host.buttonFace(1)
+      check(
+        btn.configuration?.image?.renderingMode == .alwaysTemplate
+          && btn.configuration?.imageColorTransformer != nil,
+        "non-glass monochrome symbolTint must use template imageColorTransformer")
+      snap.faces[1] = ButtonFaceOverride(style: 9)
+      host.buttonFace(1)
+      check(
+        btn.configuration?.image?.renderingMode == .alwaysOriginal
+          && btn.configuration?.imageColorTransformer == nil,
+        "glass monochrome symbolTint must use alwaysOriginal tinted image")
+      // First transition from configuration == nil must clear any legacy state image so UIKit
+      // does not migrate the template image over the tinted .alwaysOriginal glass configuration.
+      btn.resetSceneConfiguration()
+      btn.faceSignature = nil
+      btn.setImage(star, for: .normal)
+      btn.symbolTint = .systemRed
+      host.buttonFace(1)
+      refreshButton(btn)
+      check(
+        btn.configuration?.image?.renderingMode == .alwaysOriginal
+          && btn.configuration?.imageColorTransformer == nil,
+        "first glass configuration transition kept stale legacy image")
+      btn.symbolTint = nil
+
+      // Uncolored non-filled disabled_styled button preserves active tint foreground without double-dimming.
+      btn.tintColor = .systemBlue
+      btn.isEnabled = false
+      snap.nodes[1] = ExactSceneNode(node: 1, flags: SceneFlag.pressable | SceneFlag.disabled)
+      snap.faces[1] = ButtonFaceOverride(style: 6)
+      snap.effects[1] = ExactSceneEffect(node: 1, opacity: 1, interactive: 1, disabled_styled: 1)
+      snap.captions[1] = (first: 2, title: "Bordered")
+      snap.inks.removeValue(forKey: 1)
+      snap.inks.removeValue(forKey: 2)
+      host.buttonFace(1)
+      refreshButton(btn)
+      check(
+        btn.configuration?.titleTextAttributesTransformer != nil
+          && btn.configuration?.imageColorTransformer != nil,
+        "uncolored disabled_styled bordered button must preserve active tint foreground")
+      let borderedAttr = btn.configuration?.titleTextAttributesTransformer?.transform(
+        AttributeContainer())
+      check(
+        borderedAttr?.foregroundColor == UIColor.systemBlue,
+        "uncolored disabled_styled bordered button must resolve active tintColor")
+      btn.isEnabled = true
+      snap.effects.removeValue(forKey: 1)
 
       host.detachMaterialHost()
       print("GLASS_BUTTON_PROBE_PASSED")

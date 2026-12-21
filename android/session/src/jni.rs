@@ -270,12 +270,10 @@ macro_rules! android_jni {
                 reported(env, app.close())
             });
 
-            $crate::android_jni!(@entry Java_dev_exact_core_ExactJni_sessionCreate(
-                env, raw: jlong, id: jlong, width: f32, height: f32, density: f32, font_scale: f32,
+            $crate::android_jni!(@open(app) Java_dev_exact_core_ExactJni_sessionCreate(
+                mut app, env, id: jlong, width: f32, height: f32, density: f32, font_scale: f32,
                 palette: JIntArray<'frame>, runnable: JObject<'frame>
             ) -> jlong {
-                let app = reported(env, unsafe { app(raw) })?;
-                let mut app = reported(env, app.open())?;
                 if runnable.is_null() || palette.len(env)? != 24 {
                     return reported(
                         env,
@@ -311,7 +309,9 @@ macro_rules! android_jni {
                 reported(env, shell.close())
             });
 
-            $crate::android_jni!(@session Java_dev_exact_core_ExactJni_sessionDrain(state, env) -> jobject {
+            $crate::android_jni!(@open(session) Java_dev_exact_core_ExactJni_sessionDrain(
+                mut state, env
+            ) -> jobject {
                 if state.drain.is_none() {
                     state.drain = Some(reported(env, session_drain(&mut state.session))?);
                 }
@@ -321,7 +321,7 @@ macro_rules! android_jni {
             });
 
             // Index -1 borrows the header. Other indices are generated scene array IDs.
-            $crate::android_jni!(@session Java_dev_exact_core_ExactJni_sessionRevisionRange(
+            $crate::android_jni!(@open(session) Java_dev_exact_core_ExactJni_sessionRevisionRange(
                 state, env, low: jlong, high: jlong, array: jint
             ) -> jobject {
                 let view = reported(env, session_revision(&state.session, ticket(low, high)))?;
@@ -334,8 +334,8 @@ macro_rules! android_jni {
                 unsafe { scene_buffer(env, range) }
             });
 
-            $crate::android_jni!(@session Java_dev_exact_core_ExactJni_sessionAcknowledge(
-                state, env, low: jlong, high: jlong, revision: jlong, generation: jint,
+            $crate::android_jni!(@open(session) Java_dev_exact_core_ExactJni_sessionAcknowledge(
+                mut state, env, low: jlong, high: jlong, revision: jlong, generation: jint,
                 micros: jlong, ok: jboolean
             ) -> jlong {
                 let micros = reported(
@@ -353,8 +353,8 @@ macro_rules! android_jni {
                 Ok(reported(env, posted)? as jlong)
             });
 
-            $crate::android_jni!(@session Java_dev_exact_core_ExactJni_sessionPostInput(
-                state, env, input: JByteArray<'frame>
+            $crate::android_jni!(@open(session) Java_dev_exact_core_ExactJni_sessionPostInput(
+                mut state, env, input: JByteArray<'frame>
             ) -> jlong {
                 if input.len(env)? > 5 {
                     return reported(env, Err("send one Press or Back input record".into()));
@@ -368,11 +368,10 @@ macro_rules! android_jni {
             $crate::__android_gesture_jni_entries!();
         }
     };
-    (@session $name:ident($state:ident, $env:ident $(, $arg:ident: $ty:ty)*) -> $out:ty $body:block) => {
+    (@open($access:ident) $name:ident($state:pat, $env:ident $(, $arg:ident: $ty:ty)*) -> $out:ty $body:block) => {
         $crate::android_jni!(@entry $name($env, raw: jlong $(, $arg: $ty)*) -> $out {
-            let shell = reported($env, unsafe { session(raw) })?;
-            #[allow(unused_mut)]
-            let mut $state = reported($env, shell.open())?;
+            let shell = reported($env, unsafe { $crate::jni::$access(raw) })?;
+            let $state = reported($env, shell.open())?;
             $body
         });
     };
@@ -393,11 +392,9 @@ macro_rules! android_jni {
 #[doc(hidden)]
 macro_rules! __android_ibex_jni_entries {
     () => {
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactJni_ibexCarrierCreate(
-            env, app_raw: jlong, ibc: JByteArray<'frame>
+        $crate::android_jni!(@open(app) Java_dev_exact_core_ExactJni_ibexCarrierCreate(
+            guard, env, ibc: JByteArray<'frame>
         ) -> jlong {
-            let shell = reported(env, unsafe { app(app_raw) })?;
-            let guard = reported(env, shell.open())?;
             let ibc = env.convert_byte_array(&ibc)?;
             let worker = reported(
                 env,
@@ -405,11 +402,9 @@ macro_rules! __android_ibex_jni_entries {
             )?;
             Ok(ibex_shell(worker))
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactJni_ibexCarrierCall(
-            env, raw: jlong, source: JString<'frame>, args: JByteArray<'frame>
+        $crate::android_jni!(@open(ibex_carrier) Java_dev_exact_core_ExactJni_ibexCarrierCall(
+            worker, env, source: JString<'frame>, args: JByteArray<'frame>
         ) -> jbyteArray {
-            let shell = reported(env, unsafe { ibex_carrier(raw) })?;
-            let worker = reported(env, shell.open())?;
             match worker.call(source.try_to_string(env)?, env.convert_byte_array(&args)?) {
                 IbexReply::Called(Ok(bytes)) => Ok(env.byte_array_from_slice(&bytes)?.into_raw()),
                 IbexReply::Called(Err(err)) => reported(env, Err(err.message)),
@@ -460,20 +455,16 @@ macro_rules! __android_gesture_jni_entries {
             let shell = reported(env, unsafe { gesture_session(raw) })?;
             reported(env, shell.close())
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactJni_gestureRegisterDsl(
-            env, raw: jlong, node_id: jlong, dsl: JString<'frame>
+        $crate::android_jni!(@open(gesture_session) Java_dev_exact_core_ExactJni_gestureRegisterDsl(
+            mut session, env, node_id: jlong, dsl: JString<'frame>
         ) -> jint {
-            let shell = reported(env, unsafe { gesture_session(raw) })?;
-            let mut session = reported(env, shell.open())?;
             let dsl = dsl.try_to_string(env)?;
             let gid = reported(env, session.register_dsl_gesture_id(node_id as u64, &dsl))?;
             Ok(gid as jint)
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactJni_gestureScrollArbitration(
-            env, raw: jlong, gesture_id: jint, scroller_axes: jint
+        $crate::android_jni!(@open(gesture_session) Java_dev_exact_core_ExactJni_gestureScrollArbitration(
+            session, env, gesture_id: jint, scroller_axes: jint
         ) -> jint {
-            let shell = reported(env, unsafe { gesture_session(raw) })?;
-            let session = reported(env, shell.open())?;
             let axes = match scroller_axes {
                 1 => ScrollAxes::Horizontal,
                 2 => ScrollAxes::Vertical,
@@ -482,13 +473,11 @@ macro_rules! __android_gesture_jni_entries {
             };
             Ok(session.scroll_arbitration(GestureId(gesture_id as u32), axes) as jint)
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactJni_gestureStepPointer(
-            env, raw: jlong, pointer_id: jint, phase: jint, x: jdouble, y: jdouble,
+        $crate::android_jni!(@open(gesture_session) Java_dev_exact_core_ExactJni_gestureStepPointer(
+            mut session, env, pointer_id: jint, phase: jint, x: jdouble, y: jdouble,
             time_s: jdouble, leading_edge: jdouble, trailing_edge: jdouble,
             hit_nodes: JLongArray<'frame>
         ) -> jint {
-            let shell = reported(env, unsafe { gesture_session(raw) })?;
-            let mut session = reported(env, shell.open())?;
             let phase = match phase {
                 0 => PointerPhase::Down,
                 1 => PointerPhase::Move,
@@ -515,34 +504,26 @@ macro_rules! __android_gesture_jni_entries {
             let events = reported(env, session.step_pointer(sample, &hit_u64))?;
             Ok(gesture_state_code(events))
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactJni_gestureAdvance(
-            env, raw: jlong, now_s: jdouble
+        $crate::android_jni!(@open(gesture_session) Java_dev_exact_core_ExactJni_gestureAdvance(
+            mut session, env, now_s: jdouble
         ) -> jint {
-            let shell = reported(env, unsafe { gesture_session(raw) })?;
-            let mut session = reported(env, shell.open())?;
             let events = reported(env, session.advance(now_s))?;
             Ok(gesture_state_code(events))
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactJni_gestureNextDeadline(
-            env, raw: jlong
+        $crate::android_jni!(@open(gesture_session) Java_dev_exact_core_ExactJni_gestureNextDeadline(
+            session, env
         ) -> jdouble {
-            let shell = reported(env, unsafe { gesture_session(raw) })?;
-            let session = reported(env, shell.open())?;
             Ok(session.next_deadline().unwrap_or(f64::NAN))
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactJni_gestureDetachNode(
-            env, raw: jlong, node_id: jlong
+        $crate::android_jni!(@open(gesture_session) Java_dev_exact_core_ExactJni_gestureDetachNode(
+            mut session, env, node_id: jlong
         ) -> () {
-            let shell = reported(env, unsafe { gesture_session(raw) })?;
-            let mut session = reported(env, shell.open())?;
             session.detach_node(node_id as u64);
             Ok(())
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactJni_gestureSampleTransform(
-            env, raw: jlong, node_id: jlong, now_s: jdouble, out6: JDoubleArray<'frame>
+        $crate::android_jni!(@open(gesture_session) Java_dev_exact_core_ExactJni_gestureSampleTransform(
+            mut session, env, node_id: jlong, now_s: jdouble, out6: JDoubleArray<'frame>
         ) -> jboolean {
-            let shell = reported(env, unsafe { gesture_session(raw) })?;
-            let mut session = reported(env, shell.open())?;
             let (vals, active) = session.sample_transform(node_id as u64, now_s);
             if !out6.is_null() {
                 let n = out6.len(env)?.min(vals.len());
@@ -552,11 +533,9 @@ macro_rules! __android_gesture_jni_entries {
             }
             Ok(active)
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactJni_gestureHandoffBounds(
-            env, raw: jlong, node_id: jlong, out2: JDoubleArray<'frame>
+        $crate::android_jni!(@open(gesture_session) Java_dev_exact_core_ExactJni_gestureHandoffBounds(
+            session, env, node_id: jlong, out2: JDoubleArray<'frame>
         ) -> jboolean {
-            let shell = reported(env, unsafe { gesture_session(raw) })?;
-            let session = reported(env, shell.open())?;
             let Some((lo, hi)) = session.handoff_bounds(node_id as u64) else {
                 return Ok(false);
             };
@@ -565,11 +544,9 @@ macro_rules! __android_gesture_jni_entries {
             }
             Ok(true)
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactJni_gestureTakeHaptics(
-            env, raw: jlong
+        $crate::android_jni!(@open(gesture_session) Java_dev_exact_core_ExactJni_gestureTakeHaptics(
+            mut session, env
         ) -> jintArray {
-            let shell = reported(env, unsafe { gesture_session(raw) })?;
-            let mut session = reported(env, shell.open())?;
             let cues = session.take_haptics();
             let codes: Vec<jint> = cues.into_iter().map(|c| haptic_wire_code(c.kind)).collect();
             let arr = env.new_int_array(codes.len())?;
@@ -578,11 +555,9 @@ macro_rules! __android_gesture_jni_entries {
             }
             Ok(arr.into_raw())
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactJni_gestureTakeCommits(
-            env, raw: jlong
+        $crate::android_jni!(@open(gesture_session) Java_dev_exact_core_ExactJni_gestureTakeCommits(
+            mut session, env
         ) -> jobjectArray {
-            let shell = reported(env, unsafe { gesture_session(raw) })?;
-            let mut session = reported(env, shell.open())?;
             let commits = session.take_commits();
             let count = reported(env, gesture_commit_array_len(commits.len()))?;
             let cls = env.find_class(jni_str!("java/lang/String"))?;
@@ -618,11 +593,9 @@ macro_rules! __android_gesture_jni_entries {
             }
             Ok(arr.into_raw())
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactJni_gestureObserveStyle(
-            env, raw: jlong, node_id: jlong, prop_code: jint, x: jdouble, y: jdouble, now_s: jdouble
+        $crate::android_jni!(@open(gesture_session) Java_dev_exact_core_ExactJni_gestureObserveStyle(
+            mut session, env, node_id: jlong, prop_code: jint, x: jdouble, y: jdouble, now_s: jdouble
         ) -> jboolean {
-            let shell = reported(env, unsafe { gesture_session(raw) })?;
-            let mut session = reported(env, shell.open())?;
             let Some(prop) = (match prop_code {
                 0 => Some(exact_motion::Property::Translate),
                 1 => Some(exact_motion::Property::Scale),

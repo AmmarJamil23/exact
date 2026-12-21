@@ -547,3 +547,164 @@ fn seeded_compound_recognizer_commits_doubletap_longpress_and_sequence_pan() {
         rel[0].kind
     );
 }
+
+#[test]
+fn photo_paging_only_commits_a_one_finger_pan() {
+    use exact_motion::gesture::PlatformFeel;
+    use GestureCommitKind::{PanRelease, TransformRelease};
+    use PointerPhase::{Cancel, Down, LostCapture, Move, Up};
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Touch {
+        Drag,
+        Brief,
+        Coincident,
+        Pinch,
+        FirstUp,
+        Replace(PointerPhase),
+        Interrupt(PointerPhase),
+        OffAxis(PointerPhase),
+    }
+    use Touch::*;
+    for feel in [
+        PlatformFeel::ios(),
+        PlatformFeel::android(),
+        PlatformFeel::web(),
+    ] {
+        for pan in ["pan(x)", "pan(x,pointers=1..2)"] {
+            let mut engine = Engine::new();
+            let mut rt = GestureRuntime::new();
+            rt.set_platform_feel(feel);
+            let ids = rt
+                .register_dsl(
+                    1,
+                    &format!(
+                        "{pan}; photo-transform(cx=100,cy=50); pinch(min-delta=0);
+                 simultaneous(0,1); simultaneous(1,2); exclusive(2,0)"
+                    ),
+                )
+                .unwrap();
+            // A clean drag after every case checks that the same runtime rearms.
+            for (index, touch) in [
+                Brief,
+                Coincident,
+                Pinch,
+                FirstUp,
+                Interrupt(Cancel),
+                Interrupt(LostCapture),
+                OffAxis(Cancel),
+                OffAxis(LostCapture),
+                Replace(Up),
+                Replace(Cancel),
+                Replace(LostCapture),
+            ]
+            .into_iter()
+            .flat_map(|touch| [touch, Drag])
+            .enumerate()
+            {
+                seed_all(&mut engine, 1, None);
+                engine
+                    .observe(Change {
+                        node: 1,
+                        property: Property::Translate,
+                        value: Value::new(25., 0.),
+                        velocity: None,
+                    })
+                    .unwrap();
+                engine.frame();
+                let mut releases = Vec::new();
+                let mut step = |id, phase, x, t: f64| {
+                    // An initial vertical move fails the horizontal pan before the pinch begins.
+                    let y = if matches!(touch, OffAxis(_)) && t == 0. {
+                        14.
+                    } else {
+                        50.
+                    };
+                    let sample = PointerSample::new(id, phase, x, y, t + index as f64 * 2.);
+                    let events = if phase == Down {
+                        rt.step_down(sample, &[1], &mut engine)
+                    } else {
+                        rt.step(sample, &mut engine)
+                    }
+                    .unwrap();
+                    // A competing write can be invisible in the final release value.
+                    for event in &events {
+                        if let GestureProgramEvent::Present {
+                            program_id,
+                            property: Property::Translate,
+                            ..
+                        } = event
+                        {
+                            assert_eq!(*program_id, ids[1]);
+                        }
+                    }
+                    releases.extend(commits(&events).into_iter().map(|c| c.kind));
+                    engine.value(1, Property::Scale).unwrap().x
+                };
+                step(1, Down, 156., 0.);
+                if touch == Brief {
+                    step(2, Down, 236., 0.002);
+                    step(2, Up, 236., 0.004);
+                }
+                // Cross every platform's threshold, then drag another 96 points.
+                step(1, Move, 144., 0.01);
+                step(1, Move, 48., 0.1);
+                if !matches!(touch, Drag | Brief) {
+                    let start = if touch == Coincident { 48. } else { 128. };
+                    step(2, Down, start, 0.2);
+                    if touch != Coincident {
+                        assert!(step(2, Move, 224., 0.3) > 2.);
+                        step(2, Move, 128., 0.4);
+                    }
+                    if let Replace(end) | Interrupt(end) | OffAxis(end) = touch {
+                        step(1, end, 48., 0.5);
+                        step(3, Down, 224., 0.6);
+                        step(3, Move, 120., 0.7);
+                        if matches!(touch, Interrupt(_) | OffAxis(_)) {
+                            step(3, Up, 120., 0.8);
+                            step(2, Up, start, 0.9);
+                            assert!(releases.is_empty(), "{pan} {touch:?} {releases:?}");
+                            continue;
+                        }
+                        // Both originals leave while their replacements overlap.
+                        step(2, Up, start, 0.8);
+                        step(4, Down, 224., 0.9);
+                        step(4, Move, 210., 1.);
+                        step(4, Move, 120., 1.1);
+                        step(4, Up, 120., 1.2);
+                        step(3, Up, 120., 1.3);
+                        assert!(
+                            matches!(releases.as_slice(), [TransformRelease { .. }]),
+                            "{pan} {touch:?} {releases:?}"
+                        );
+                        continue;
+                    }
+                    if touch == FirstUp {
+                        step(1, Up, 48., 0.5);
+                    } else {
+                        step(2, Up, start, 0.5);
+                    }
+                }
+                if touch == FirstUp {
+                    step(2, Up, 128., 0.7);
+                } else {
+                    step(1, Up, 48., 0.7);
+                }
+                let Some(TransformRelease { x, scale, .. }) = releases.pop() else {
+                    panic!("{pan} {touch:?} expected transform release")
+                };
+                assert!(
+                    (x + 71.).abs() < 1e-6 && (scale - 1.).abs() < 1e-6,
+                    "{pan} {touch:?} {x} {scale}"
+                );
+                if touch == Drag {
+                    assert!(
+                        matches!(releases.as_slice(), [PanRelease { .. }]),
+                        "{pan} {releases:?}"
+                    );
+                } else {
+                    assert!(releases.is_empty(), "{pan} {touch:?} {releases:?}");
+                }
+            }
+        }
+    }
+}

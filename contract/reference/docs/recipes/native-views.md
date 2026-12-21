@@ -3,8 +3,9 @@
 Contract refuses imports of standard package views, including
 `@exact/webview`'s `WebView`, on all targets. LLP 1209.003 D1 describes
 the planned checkout view. For an [app-owned view](../../../../modules/AUTHORING.md#build-a-widget),
-check the implementation required on each target. For a custom tag such
-as `video-view`, list the tag under `modules` in `app.json`.
+check the implementation required on each target. For a legacy tag such
+as `video-view` below, list the tag under `modules` in `app.json`.
+The [typed text field](#keeping-a-uikit-text-field-in-sync) uses a local package.
 
 ```text
 component Clip:
@@ -41,6 +42,134 @@ prop must leave the change handler silent.
 
 Tapping the selected segment again leaves the value unchanged. Keep individual
 buttons when a second press should run an action, such as scrolling back to the top.
+
+## Keeping a UIKit text field in sync
+
+A typed view's `update(_ props: Props)` receives only the props you declare.
+Have Swift increment `serial` for every edit, even when the text stays the
+same. Contract returns the last accepted serial as `ack`. For an intentional
+replacement, Contract increments `epoch` and starts the count over. This
+works even when Clear resets an already empty field.
+
+Add `"local/search"` to `packages` in `app.json`. Declare the view in
+`modules/search/module.contract`.
+
+```contract modules/search/module.contract
+type Edit = { epoch: number, serial: number, text: string }
+
+module:
+  view query-field:
+    prop epoch: number
+    prop ack: number
+    prop query: string
+    event edited(edit: Edit)
+```
+
+In `app.contract`, accept only newer edits from the current epoch. Update
+`query` and `ack` in the same action. For an asynchronous search, save
+`(epoch, ack)` with the request. Show the result only if both numbers
+still match when it returns.
+
+```contract app.contract
+use Edit, query-field from "local/search"
+
+component App:
+  state epoch = 0
+  state ack = 0
+  state query = ""
+  action accept(edit: Edit):
+    if edit.epoch == epoch && edit.serial > ack:
+      query = edit.text
+      ack = edit.serial
+  action clear:
+    epoch = epoch + 1
+    ack = 0
+    query = ""
+  view:
+    column:
+      query-field epoch=epoch ack=ack query=query edited=accept width="100%" height=44
+      button "Clear" press=clear
+```
+
+In `modules/search/ios/Search.swift`, compare the epoch first. After Swift
+sends `(0, 2)`, ignore both the late `(0, 1)` and the echo `(0, 2)`. Writing
+the echo back can move the caret. Accept the reset `(1, 0)` even while the
+field has focus.
+
+If UIKit has marked text, keep only the latest reset and suppress edits
+from the old conversion until the mark clears. Check again in `unmarkText()`
+because conversion can finish without a text change.
+
+```swift modules/search/ios/Search.swift
+import ExactAppModules
+import UIKit
+
+final class SearchModule: ExactModule {
+  override class var views: [String: ExactNativeFactory] {
+    [Search.tag: Search.factory { _, events in Search(events: events) }]
+  }
+}
+
+private final class Search: LocalSearch_QueryField {
+  private let field = QueryField()
+  private var epoch = -1.0
+  private var serial = 0.0
+  override var view: UIView { field }
+
+  override init(events: ExactNativeEvents) {
+    super.init(events: events)
+    field.placeholder = "Search"
+    field.addTarget(self, action: #selector(edited), for: .editingChanged)
+    field.addTarget(field, action: #selector(QueryField.applyReset), for: .editingDidEnd)
+  }
+
+  override func update(_ props: Props) {
+    guard (props.epoch, props.ack) > (epoch, serial) else { return }
+    epoch = props.epoch
+    serial = props.ack
+    field.pendingReset = props.query
+    field.applyReset()
+  }
+
+  @objc private func edited() {
+    if field.pendingReset != nil {
+      field.applyReset()
+      return
+    }
+    serial += 1
+    do {
+      try emitEdited(Edit(epoch: epoch, serial: serial, text: field.text ?? ""))
+    } catch {
+      NSLog("Could not send the search edit: %@", error.localizedDescription)
+    }
+  }
+
+  override func destroy() {
+    field.removeTarget(self, action: #selector(edited), for: .editingChanged)
+    field.resignFirstResponder()
+  }
+}
+
+private final class QueryField: UITextField {
+  var pendingReset: String?
+
+  @objc func applyReset() {
+    guard let pendingReset, markedTextRange == nil else { return }
+    text = pendingReset
+    self.pendingReset = nil
+  }
+
+  override func unmarkText() {
+    super.unmarkText()
+    applyReset()
+  }
+}
+```
+
+The first update restores the text and both numbers on a new mount.
+If your editor tracks phonetic readings, add a `reading` field to `Edit`
+and call `edited()` when only the reading changes. Return the reading
+alongside `query` so a new mount can restore both.
 
 ## Activating an iOS settings row
 

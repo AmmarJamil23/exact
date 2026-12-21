@@ -1,5 +1,12 @@
 import UIKit
 
+#if SNAP
+  private final class NarrowRail: SnapScroll {
+    var coasting = false
+    override var isDecelerating: Bool { coasting }
+  }
+#endif
+
 final class ReferenceSnap: NSObject, UIScrollViewDelegate {
   var mode = 0
   func scrollViewWillEndDragging(
@@ -183,13 +190,17 @@ final class AppearanceChecks {
       if native == nil && disabled && host.seeded("css-disabled-dims") { actual.alpha *= 0.5 }
       check(actual.isEnabled == expected.isEnabled, "disabled state")
       check(abs(actual.alpha - expected.alpha) < 0.000001, "disabled alpha")
-      let a = colour(native?.currentTitleColor ?? label?.textColor, host.traitCollection)
+      let a = colour(
+        native?.titleLabel?.textColor ?? native?.currentTitleColor ?? label?.textColor,
+        host.traitCollection)
       let b = colour(expected.currentTitleColor, host.traitCollection)
       check(
         a != nil && b != nil && zip(a!, b!).allSatisfy { abs($0 - $1) < 0.000001 },
         "authored disabled ink")
       if let native {
-        check(!native.adjustsImageWhenDisabled, "automatic image dimming")
+        check(
+          native.configuration != nil || !native.adjustsImageWhenDisabled, "automatic image dimming"
+        )
       } else {
         check(
           actual.accessibilityTraits.contains(.notEnabled) == !expected.isEnabled,
@@ -216,6 +227,9 @@ final class AppearanceChecks {
           check(
             page.x == expected && pages.snapDragOrigin == nil,
             "page at \(page.x) expected \(expected)")
+          if stage == 0 {
+            checkNarrowRail(host, pages, reverse: reverse)
+          }
         }
       } else {
         check(false, "pager missing")
@@ -276,6 +290,30 @@ final class AppearanceChecks {
       finish()
     }
   }
+  #if SNAP
+    private func checkNarrowRail(_ host: SessionView, _ pages: UIScrollView, reverse: Bool) {
+      // Use the same five 100-point cards in a port wide enough to disable native paging.
+      let rail = NarrowRail(frame: CGRect(x: 0, y: 0, width: 200, height: 40))
+      rail.tag = pages.tag
+      rail.contentSize = pages.contentSize
+      func x(_ offset: CGFloat) -> CGFloat { reverse ? 300 - offset : offset }
+      func flick(_ start: CGFloat, interrupting: Bool = false) -> CGFloat {
+        rail.contentOffset.x = x(start)
+        rail.coasting = interrupting
+        MainActor.assumeIsolated { beginSnapDrag(host, rail) }
+        rail.contentOffset.x = x(start + 20)
+        var target = CGPoint(x: x(300), y: 0)
+        host.scrollViewWillEndDragging(
+          rail, withVelocity: CGPoint(x: reverse ? -1 : 1, y: 0), targetContentOffset: &target)
+        return target.x
+      }
+      check(flick(0) == x(100), "first narrow stop")
+      check(flick(60) == x(100), "a fresh drag starts at the current offset")
+      check(flick(90, interrupting: true) == x(200), "interrupted flick advances past \(x(100))")
+      check(flick(200) == x(300), "a drag at the stop advances once")
+    }
+  #endif
+
   func checkGroupedLines(_ host: SessionView, _ snapshot: Snapshot) {
     let labels = host.views.values.compactMap { $0 as? UILabel }
     guard let label = labels.first(where: { $0.text == "Atlas" }),

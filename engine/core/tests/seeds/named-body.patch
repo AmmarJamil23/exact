@@ -1,13 +1,11 @@
-# test: exact-core layout_seam a_named_size_is_the_kernels_at_every_body_on_the_grid
+# test: exact-core all layout_seam::a_named_size_is_the_kernels_at_every_body_on_the_grid
 # expect: left: Some(("large-title", 0.015625))
 --- a/engine/core/src/style_ir/named.rs
 +++ b/engine/core/src/style_ir/named.rs
-@@ -350,7 +350,7 @@ fn start(style: &mut ComputedStyle, named: Start) -> Result<(), CoreFault> {
-         body,
-     } = named;
-     let row = ROWS.get(usize::from(id)).ok_or(MalformedStyle)?;
--    style.set_font_points(ramp(&row.sizes, body.points()))?;
-+    style.set_font_points(ramp(&row.sizes, BodyFont::default().points()))?;
+@@ -459,5 +459,5 @@
+     #[cfg(not(any(test, exact_material_type)))]
+     let measured: Option<(f32, f32)> = None;
+-    let size = measured.map_or_else(|| ramp(&row.sizes, body.points()), |(size, _)| size);
++    let size = measured.map_or_else(|| ramp(&row.sizes, BodyFont::default().points()), |(size, _)| size);
+     style.set_font_points(size.min(cap))?;
      style.inherits &= !2;
-     let index = usize::from(column);
-     if shorthand {

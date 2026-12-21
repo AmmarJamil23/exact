@@ -1,4 +1,5 @@
 //! The declared dependency graph is emitted data, not discovered by executing a derive.
+use crate::events::Template;
 use crate::{expr::Scope, plan::Plan, resource::slots};
 use exact_plan::bytecode::{
     instructions, page_derive, page_projection, Instruction, PageProjection,
@@ -374,9 +375,7 @@ fn define(plan: &Plan, root: u32) -> Result<(), String> {
         };
         let comma = if params.is_empty() { "" } else { "," };
         let mut definition = format!("function d{id}(k{comma}{params}){{");
-        if joined {
-            definition.push_str("const v=items[0];");
-        }
+        definition.push_if(joined, "const v=items[0];");
         if trivial_tx {
             definition.push_str(&format!("return {raw_body};"));
         } else {
@@ -471,10 +470,12 @@ pub(crate) fn validation(plan: &Plan) -> Result<(String, String, String), String
     let ids = reply_order(plan, false)?;
     for (rank, &id) in ids.iter().enumerate() {
         let derive = &plan.derives[id];
-        if !candidate(plan, id as u32) {
+        // An assertion can still read the derive after its last view unmounts.
+        let observed = plan.facts.test_hooks && settled_root(plan, id);
+        if !observed && !candidate(plan, id as u32) {
             continue;
         }
-        if indexed_range(plan, derive) {
+        if !observed && indexed_range(plan, derive) {
             let initial = range_may_refuse(plan, derive.body, std::iter::empty());
             let deps = dependencies(plan, derive.body);
             let mut edits = deps.intersection(crate::active::writable(plan)).peekable();
@@ -490,7 +491,7 @@ pub(crate) fn validation(plan: &Plan) -> Result<(String, String, String), String
                     ranges.entry(index).or_default().push(rank);
                 }
             }
-        } else if active_on_route(plan, id as u32) {
+        } else if observed || active_on_route(plan, id as u32) {
             if standalone(plan) && range_may_refuse(plan, derive.body, action_bodies(plan)) {
                 crate::expr::Helper::RangeLimit.require(plan);
             }

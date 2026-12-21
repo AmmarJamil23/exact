@@ -50,20 +50,29 @@ requires per-app dead-stripped catalogue linking on macOS with Xcode (or a
 configured `EXACT_REMOTE_IOS_HOST`), and produces the privacy manifest and
 sidecar symbol archive (`exact symbolicate <fault.json> --symbols <archive.json>`).
 
-**Android builds:**
+**Android builds**
 
 ```sh
-exact build android --profile play --release --json
+exact build android --plan --json
+exact build android --profile play --release --plan --json
 ```
 
-`--profile` selects the distribution profile (`app-store`, `play`, `enterprise`,
-`app-drop`, or `direct`).
+Omit `--plan` on the first command to build a local APK with a test key.
+Use `--profile` to select the distribution profile (`app-store`, `play`,
+`enterprise`, `app-drop`, or `direct`). For a Play release, follow the
+[export instructions](../../../../toolchain/guides/store.md#export-for-play).
 
 With [Play App Signing](https://support.google.com/googleplay/android-developer/answer/9842756),
 you supply the upload key and Google holds the app signing key for APKs
 delivered to users. `exact build` produces local build outputs and uploads
 nothing to Play.
 
-**Signed OTA updates:** publish with `exact push --profile <profile>` (pass
-`--recovery` and `--candidate` evolution manifests to verify rollback safety
-before publishing).
+**Signed updates**
+
+The Android hybrid builder omits `delivery.json`, so the app cannot receive
+signed updates. If the file is present, `exact build android` warns both
+with and without `--plan`. Add `--strict` to stop before packaging.
+
+On [supported targets](../../../../toolchain/guides/app.md#opt-a-build-into-signed-updates),
+[check and stage the update](../../../../toolchain/guides/app.md#check-one-pair-of-updates)
+locally before publishing.

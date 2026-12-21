@@ -11,12 +11,12 @@ fn a_border_paints_the_cores_side_and_its_role() {
     let mut border = BorderPaint::default();
     border.widths[3] = 1.001f32.to_bits();
     border.colours[3] = (0x336699ff, 0x112233ff);
-    let painted = paint::<true>(&mut sides, 7, border, &style, None, false, false);
+    let painted = paint::<true>(&mut sides, 7, border, &style, None, false, false, false);
     let painted = painted.unwrap().unwrap();
     let left = (painted.left, painted.left_light, painted.left_dark);
     assert_eq!((painted.node, left), (7, (1.001, 0x336699ff, 0x112233ff)));
     border.roles = 1 << 3;
-    let role = paint::<true>(&mut sides, 7, border, &style, None, false, false);
+    let role = paint::<true>(&mut sides, 7, border, &style, None, false, false, false);
     #[cfg(any(target_os = "ios", exact_no_scene_colours))]
     assert_eq!(
         role.err().as_deref(),
@@ -35,6 +35,7 @@ fn a_border_paints_the_cores_side_and_its_role() {
         BorderPaint::default(),
         &style,
         None,
+        false,
         false,
         false,
     );
@@ -60,9 +61,18 @@ fn an_accent_pair_marks_only_the_colours_it_paints() {
     let mut sides = exact_scene::Sides::default();
     let mut row = |selected: &PaintInputs| {
         sides.border_patterns.clear();
-        let row = paint::<true>(&mut sides, 7, border, &style, Some(selected), false, false)
-            .unwrap()
-            .unwrap();
+        let row = paint::<true>(
+            &mut sides,
+            7,
+            border,
+            &style,
+            Some(selected),
+            false,
+            false,
+            false,
+        )
+        .unwrap()
+        .unwrap();
         (row, sides.border_patterns.get(&7).map(|(r, _)| r.styles))
     };
     let (accent, styles) = row(&selected);

@@ -35,6 +35,19 @@ function writeIfChanged(file, bytes) {
   return true;
 }
 
+function* sources(dir) {
+  for (const name of paths(dir, 'source')) yield [name, fs.readFileSync(join(dir, name))];
+}
+
+function sourcesChanged(dir, digest) {
+  try {
+    return digestOf(sources(dir)) !== digest;
+  } catch {
+    // A file can disappear during the read. The next snapshot reports persistent errors.
+    return true;
+  }
+}
+
 function linkEngine(dir, engineRoot) {
   const link = join(dir, 'engine');
   const current = fs.lstatSync(link, { throwIfNoEntry: false });
@@ -50,14 +63,15 @@ function linkEngine(dir, engineRoot) {
  * (`!game.own`) have their standalone `Cargo.toml`, `rust-toolchain.toml`, and `Cargo.lock`
  * prepared as for a new game so both forms share one locked build path.
  */
-export function captureSnapshot(game, snapshotDir, { engineCommit, env = process.env, pageFiles } = {}) {
+export function captureSnapshot(game, snapshotDir, { engineCommit, env = process.env, pageFiles, verifySource } = {}) {
   const t0 = performance.now();
   const srcDir = resolve(game.dir);
   const dstDir = resolve(snapshotDir);
   fs.mkdirSync(dstDir, { recursive: true });
 
-  const files = new Map();
-  for (const name of paths(srcDir, 'source')) files.set(name, fs.readFileSync(join(srcDir, name)));
+  const files = new Map(sources(srcDir));
+  // Member snapshots rewrite the manifest and lock after reading the sources.
+  const original = verifySource && !game.own ? digestOf(files) : null;
   const engineRoot = fs.realpathSync(game.engine);
 
   if (!game.own) {
@@ -122,10 +136,12 @@ export function captureSnapshot(game, snapshotDir, { engineCommit, env = process
       page.set(name, files.get(name));
     }
   }
+  const digest = digestOf(files);
   return {
     snapshotDir: dstDir,
     manifestPath: join(dstDir, 'Cargo.toml'),
-    digest: digestOf(files),
+    digest,
+    sourceChanged: verifySource ? () => sourcesChanged(srcDir, original ?? digest) : undefined,
     page,
     pageDigest: page && digestOf(page),
     fileCount: files.size,

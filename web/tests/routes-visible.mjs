@@ -24,9 +24,9 @@ async function arrive(page,frame,pressed,changedVisit) {
 async function traverse(page,entry) {
   await page.call('Page.navigateToHistoryEntry',{entryId:entry.id});
   await fixtureReady({async evaluate() {
+    if(!await page.evaluate(`location.href===${JSON.stringify(entry.url)}&&document.readyState==='complete'`))return false;
     const history=await page.call('Page.getNavigationHistory');
-    return history.entries[history.currentIndex].id===entry.id &&
-      await page.evaluate(`location.href===${JSON.stringify(entry.url)}`);
+    return history.entries[history.currentIndex].id===entry.id;
   }},'browser history traversal');
 }
 export async function reference(tab,run){let frame;const page=await tab({cache:true});try{return await siteFor((_,res)=>{res.setHeader('Content-Type','text/html');res.end(plain(frame));},origin=>run({page,origin,set:f=>frame=f}));}finally{await page.close();}}
@@ -69,25 +69,35 @@ export async function observe(page,ref,p,i,errors,press){
 // Independent load/reload/deep-link legs, generated from every published route and the missing URL.
 export async function lifecycle(page,origin,ref,entries,errors,home,press){
   const facts=async p=>{const h=await p.call('Page.getNavigationHistory');return {length:h.entries.length,index:h.currentIndex,url:new URL(h.entries[h.currentIndex].url).pathname+new URL(h.entries[h.currentIndex].url).search,focus:await focus(p)}};
-  const check=async label=>{await Bun.sleep(60);const a=await facts(page),b=await facts(ref.page);for(const kind of Object.keys(a))if(a[kind]!==b[kind])errors.push({label,kind,actual:a[kind],expected:b[kind]});};
+  const check=async label=>{const a=await facts(page),b=await facts(ref.page);for(const kind of Object.keys(a))if(a[kind]!==b[kind])errors.push({label,kind,actual:a[kind],expected:b[kind]});};
+  async function roundTrip(label){
+    await page.reload();await ref.page.reload();await check(label+' reload');
+    for(const delta of [-1,1]){
+      for(const p of [page,ref.page]){
+        const h=await p.call('Page.getNavigationHistory');
+        await traverse(p,h.entries[h.currentIndex+delta]);
+      }
+      await check(label+(delta<0?' Back':' Forward'));
+    }
+  }
   for(const entry of entries){
     const f=entry.frame;if(!f?.plain)continue;ref.set(f);
     await page.navigate(origin+'/__outside');await ref.page.navigate(ref.origin+'/__outside');
     await page.navigate(origin+entry.url);await ref.page.navigate(ref.origin+f.url);await check(entry.url+' cold');
-    await page.reload();await ref.page.reload();await check(entry.url+' reload');
-    for(const delta of [-1,1]){for(const p of [page,ref.page]){const h=await p.call('Page.getNavigationHistory');await p.call('Page.navigateToHistoryEntry',{entryId:h.entries[h.currentIndex+delta].id});}await check(entry.url+(delta<0?' Back':' Forward'));}
+    await roundTrip(entry.url);
   }
   // A trusted press, reload, Back and Forward keep the native entry and departure control.
   const row=home?.plain.find(n=>n.press&&n.id.startsWith('row-')),destination=entries.find(e=>e.url===(row?'/notes/'+row.id.slice(4):'/items/a'));
   if(home&&destination){
     await page.call('Page.addScriptToEvaluateOnNewDocument',{source:`self.fetch=async url=>new Response(JSON.stringify(String(url).endsWith('/notes')?[{id:1,title:'One'},{id:2,title:'Two'}]:{id:1,title:'One'}))`});
-    ref.set(home);await page.navigate(origin+'/');await ref.page.navigate(ref.origin+'/');await Bun.sleep(60);
+    ref.set(home);await page.navigate(origin+'/');await ref.page.navigate(ref.origin+'/');
+    const id=row?.id??'push';
+    await fixtureReady(page,'home press',`!!document.querySelector(${JSON.stringify(target(id))})`);
     if(!row)await page.evaluate(`(()=>{const n=document.querySelector('[data-testid=destination]');n.value='/items/a';n.dispatchEvent(new InputEvent('input',{bubbles:true}));})()`);
-    const id=row?.id??'push';await press(ref.page,target(id));const active=await focus(ref.page);
+    await press(ref.page,target(id));const active=await focus(ref.page);
     await press(page,target(id));ref.set(destination.frame);await ref.page.navigate(ref.origin+destination.url);
     await arrive(ref.page,destination.frame,active,true);await check('press');
-    await page.reload();await ref.page.reload();await check('press reload');
-    for(const delta of [-1,1]){for(const p of [page,ref.page]){const h=await p.call('Page.getNavigationHistory');await p.call('Page.navigateToHistoryEntry',{entryId:h.entries[h.currentIndex+delta].id});}await check(delta<0?'press reload Back':'press reload Forward');}
+    await roundTrip('press');
   }
 
 }

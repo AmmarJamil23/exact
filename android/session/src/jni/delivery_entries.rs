@@ -62,26 +62,22 @@ pub fn active_release_json(next: exact_delivery::ActiveRelease) -> Vec<u8> {
 #[doc(hidden)]
 macro_rules! __android_delivery_jni_entries {
     () => {
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactDelivery_nativeOpen(
-            env, app_raw: jlong, config: JByteArray<'frame>, prior_os_boot_id: jlong
+        $crate::android_jni!(@open(app) Java_dev_exact_core_ExactDelivery_nativeOpen(
+            guard, env, config: JByteArray<'frame>, prior_os_boot_id: jlong
         ) -> jlong {
-            let shell = reported(env, unsafe { app(app_raw) })?;
-            let guard = reported(env, shell.open())?;
             let prior = reported(env, $crate::jni::prior_from_jlong(prior_os_boot_id))?;
             let bytes = env.convert_byte_array(&config)?;
             let host = reported(env, guard.app.open_delivery_with_prior(&bytes, prior))?;
             Ok(delivery_shell(host))
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactDelivery_nativeOpenBootstrap(
+        $crate::android_jni!(@open(app) Java_dev_exact_core_ExactDelivery_nativeOpenBootstrap(
+            guard,
             env,
-            app_raw: jlong,
             bootstrap: JByteArray<'frame>,
             embedded_dir: JString<'frame>,
             embedded_assets: JByteArray<'frame>,
             prior_os_boot_id: jlong
         ) -> jlong {
-            let shell = reported(env, unsafe { app(app_raw) })?;
-            let guard = reported(env, shell.open())?;
             let prior = reported(env, $crate::jni::prior_from_jlong(prior_os_boot_id))?;
             let bs = env.convert_byte_array(&bootstrap)?;
             let emb: std::path::PathBuf = embedded_dir.try_to_string(env)?.into();
@@ -89,61 +85,47 @@ macro_rules! __android_delivery_jni_entries {
             let host = reported(env, guard.app.open_delivery_bootstrap(&bs, emb, &assets, prior))?;
             Ok(delivery_shell(host))
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactDelivery_nativeStatus(
-            env, raw: jlong
+        $crate::android_jni!(@open(delivery) Java_dev_exact_core_ExactDelivery_nativeStatus(
+            host, env
         ) -> jbyteArray {
-            let shell = reported(env, unsafe { delivery(raw) })?;
-            let host = reported(env, shell.open())?;
             Ok(env.byte_array_from_slice(host.status_json().as_bytes())?.into_raw())
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactDelivery_nativeOpenAsset(
-            env, raw: jlong, name: JString<'frame>
+        $crate::android_jni!(@open(delivery) Java_dev_exact_core_ExactDelivery_nativeOpenAsset(
+            host, env, name: JString<'frame>
         ) -> jbyteArray {
-            let shell = reported(env, unsafe { delivery(raw) })?;
-            let host = reported(env, shell.open())?;
             let bytes = reported(env, host.open_asset(&name.try_to_string(env)?))?;
             Ok(env.byte_array_from_slice(&bytes)?.into_raw())
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactDelivery_nativeOpenApp(
-            env, raw: jlong, plan_asset: JString<'frame>, files: JString<'frame>, cache: JString<'frame>
+        $crate::android_jni!(@open(delivery) Java_dev_exact_core_ExactDelivery_nativeOpenApp(
+            host, env, plan_asset: JString<'frame>, files: JString<'frame>, cache: JString<'frame>
         ) -> jlong {
-            let shell = reported(env, unsafe { delivery(raw) })?;
-            let host = reported(env, shell.open())?;
             let asset = plan_asset.try_to_string(env)?;
             let files_dir: std::path::PathBuf = files.try_to_string(env)?.into();
             let cache_dir: std::path::PathBuf = cache.try_to_string(env)?.into();
             let opened = reported(env, host.open_app(&asset, files_dir, cache_dir))?;
             Ok($crate::jni::app_shell_from_arc(opened))
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactDelivery_nativeMarkFirstPixel(
-            env, raw: jlong, now_ms: jlong
+        $crate::android_jni!(@open(delivery) Java_dev_exact_core_ExactDelivery_nativeMarkFirstPixel(
+            host, env, now_ms: jlong
         ) -> () {
-            let shell = reported(env, unsafe { delivery(raw) })?;
-            let host = reported(env, shell.open())?;
             let ms = reported(env, $crate::jni::parse_nonneg_u64(now_ms, "nowMs"))?;
             reported(env, host.mark_first_pixel(ms))
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactDelivery_nativeMarkHealthy(
-            env, raw: jlong, now_ms: jlong
+        $crate::android_jni!(@open(delivery) Java_dev_exact_core_ExactDelivery_nativeMarkHealthy(
+            host, env, now_ms: jlong
         ) -> () {
-            let shell = reported(env, unsafe { delivery(raw) })?;
-            let host = reported(env, shell.open())?;
             let ms = reported(env, $crate::jni::parse_nonneg_u64(now_ms, "nowMs"))?;
             reported(env, host.mark_healthy(ms))
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactDelivery_nativeMarkAbnormalExit(
-            env, raw: jlong, now_ms: jlong
+        $crate::android_jni!(@open(delivery) Java_dev_exact_core_ExactDelivery_nativeMarkAbnormalExit(
+            host, env, now_ms: jlong
         ) -> () {
-            let shell = reported(env, unsafe { delivery(raw) })?;
-            let host = reported(env, shell.open())?;
             let ms = reported(env, $crate::jni::parse_nonneg_u64(now_ms, "nowMs"))?;
             reported(env, host.mark_abnormal_exit(ms))
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactDelivery_nativeMarkCleanExit(
-            env, raw: jlong
+        $crate::android_jni!(@open(delivery) Java_dev_exact_core_ExactDelivery_nativeMarkCleanExit(
+            host, env
         ) -> () {
-            let shell = reported(env, unsafe { delivery(raw) })?;
-            let host = reported(env, shell.open())?;
             reported(env, host.mark_clean_exit())
         });
         $crate::android_jni!(@entry Java_dev_exact_core_ExactDelivery_nativeMarkCrashMarker(
@@ -153,77 +135,61 @@ macro_rules! __android_delivery_jni_entries {
             let ms = reported(env, $crate::jni::parse_nonneg_u64(now_ms, "nowMs"))?;
             Ok(jboolean::from($crate::jni::delivery_mark_crash(shell, ms)))
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactDelivery_nativeReportUnhealthy(
-            env, raw: jlong, reason: JString<'frame>, now_ms: jlong
+        $crate::android_jni!(@open(delivery) Java_dev_exact_core_ExactDelivery_nativeReportUnhealthy(
+            host, env, reason: JString<'frame>, now_ms: jlong
         ) -> jbyteArray {
-            let shell = reported(env, unsafe { delivery(raw) })?;
-            let host = reported(env, shell.open())?;
             let ms = reported(env, $crate::jni::parse_nonneg_u64(now_ms, "nowMs"))?;
             let next = reported(env, host.report_unhealthy(&reason.try_to_string(env)?, ms))?;
             let json = $crate::jni::active_release_json(next);
             Ok(env.byte_array_from_slice(&json)?.into_raw())
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactDelivery_nativeSuspend(
-            env, raw: jlong
+        $crate::android_jni!(@open(delivery) Java_dev_exact_core_ExactDelivery_nativeSuspend(
+            host, env
         ) -> () {
-            let shell = reported(env, unsafe { delivery(raw) })?;
-            let host = reported(env, shell.open())?;
             reported(env, host.suspend())
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactDelivery_nativeResume(
-            env, raw: jlong
+        $crate::android_jni!(@open(delivery) Java_dev_exact_core_ExactDelivery_nativeResume(
+            host, env
         ) -> () {
-            let shell = reported(env, unsafe { delivery(raw) })?;
-            let host = reported(env, shell.open())?;
             reported(env, host.resume())
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactDelivery_nativeAbandon(
-            env, raw: jlong
+        $crate::android_jni!(@open(delivery) Java_dev_exact_core_ExactDelivery_nativeAbandon(
+            host, env
         ) -> () {
-            let shell = reported(env, unsafe { delivery(raw) })?;
-            let host = reported(env, shell.open())?;
             reported(env, host.abandon())
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactDelivery_nativeStageMetadata(
-            env, raw: jlong, metadata: JByteArray<'frame>, now_secs: jlong
+        $crate::android_jni!(@open(delivery) Java_dev_exact_core_ExactDelivery_nativeStageMetadata(
+            host, env, metadata: JByteArray<'frame>, now_secs: jlong
         ) -> jbyteArray {
-            let shell = reported(env, unsafe { delivery(raw) })?;
-            let host = reported(env, shell.open())?;
             let bytes = env.convert_byte_array(&metadata)?;
             let now = reported(env, $crate::jni::parse_positive_u64(now_secs, "nowSecs"))?;
             let json = reported(env, host.stage_metadata_json(&bytes, now))?;
             Ok(env.byte_array_from_slice(json.as_bytes())?.into_raw())
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactDelivery_nativeStageBlobFile(
+        $crate::android_jni!(@open(delivery) Java_dev_exact_core_ExactDelivery_nativeStageBlobFile(
+            host,
             env,
-            raw: jlong,
             sequence: jlong,
             manifest_hex: JString<'frame>,
             digest_hex: JString<'frame>,
             path: JString<'frame>
         ) -> () {
-            let shell = reported(env, unsafe { delivery(raw) })?;
-            let host = reported(env, shell.open())?;
             let seq = reported(env, $crate::jni::parse_nonneg_u64(sequence, "sequence"))?;
             let m = manifest_hex.try_to_string(env)?;
             let d = digest_hex.try_to_string(env)?;
             let file: std::path::PathBuf = path.try_to_string(env)?.into();
             reported(env, host.stage_blob_file(seq, &m, &d, file))
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactDelivery_nativeActivate(
-            env, raw: jlong, sequence: jlong, manifest_hex: JString<'frame>
+        $crate::android_jni!(@open(delivery) Java_dev_exact_core_ExactDelivery_nativeActivate(
+            host, env, sequence: jlong, manifest_hex: JString<'frame>
         ) -> () {
-            let shell = reported(env, unsafe { delivery(raw) })?;
-            let host = reported(env, shell.open())?;
             let seq = reported(env, $crate::jni::parse_nonneg_u64(sequence, "sequence"))?;
             let m = manifest_hex.try_to_string(env)?;
             reported(env, host.activate(seq, &m))
         });
-        $crate::android_jni!(@entry Java_dev_exact_core_ExactDelivery_nativeApplyUpdate(
-            env, raw: jlong, bundle: JByteArray<'frame>, now_secs: jlong
+        $crate::android_jni!(@open(delivery) Java_dev_exact_core_ExactDelivery_nativeApplyUpdate(
+            host, env, bundle: JByteArray<'frame>, now_secs: jlong
         ) -> () {
-            let shell = reported(env, unsafe { delivery(raw) })?;
-            let host = reported(env, shell.open())?;
             let bytes = env.convert_byte_array(&bundle)?;
             let now = reported(env, $crate::jni::parse_positive_u64(now_secs, "nowSecs"))?;
             reported(env, host.apply_update_json(&bytes, now).map(|_| ()))

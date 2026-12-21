@@ -157,24 +157,28 @@ fn any_table_and_url_answer_without_panicking_and_answered_urls_reopen() {
     );
 }
 
-#[test]
-fn an_out_of_range_parent_is_refused_and_a_dot_path_reopens() {
-    let row = |name, pattern, parent, notfound| Declared {
+fn declared<'a>(name: &'a str, pattern: &'a str, notfound: bool) -> Declared<'a> {
+    Declared {
         name,
         pattern,
-        parent,
+        parent: None,
         tab: false,
         notfound,
         pages: None,
-    };
-    let bad = [row("home", "/", Some(1), false)];
+    }
+}
+
+#[test]
+fn an_out_of_range_parent_is_refused_and_a_dot_path_reopens() {
+    let mut bad = [declared("home", "/", false)];
+    bad[0].parent = Some(1);
     let refused = catch_unwind(|| canonical(&bad, &[], &[], None));
     assert!(matches!(refused, Ok(Err(_))), "{refused:?}");
     // `/a/..//b` normalizes to `//b`, which the table does not open: it is refused, not
     // answered; `/a/../b` answers `/b`, which reopens.
     let rows = [
-        row("home", "/", None, false),
-        row("notfound", "/", None, true),
+        declared("home", "/", false),
+        declared("notfound", "/", true),
     ];
     assert!(canonical(&rows, &[], &[], Some("/a/..//b")).is_err());
     let spelled = canonical(&rows, &[], &[], Some("/a/../b")).unwrap();
@@ -187,22 +191,19 @@ fn an_out_of_range_parent_is_refused_and_a_dot_path_reopens() {
 /// refuses, is refused rather than answered.
 #[test]
 fn a_fallback_spelling_that_reopens_to_a_refusal_is_refused() {
-    let row = |name, pattern, notfound| Declared {
-        name,
-        pattern,
-        parent: None,
-        tab: false,
-        notfound,
-        pages: None,
-    };
     let rows = [
-        row("home", "/", false),
-        row("item", "/item/:id", false),
-        row("notfound", "/", true),
+        declared("home", "/", false),
+        declared("item", "/item/:id", false),
+        declared("notfound", "/", true),
     ];
-    let refused = canonical(&rows, &["id"], &[], Some("/missing/../item/%2F"));
-    assert!(refused.is_err(), "{refused:?}");
-    assert!(canonical(&rows, &["id"], &[], Some("/item/%2F")).is_err());
+    for url in [
+        "/missing/../item/%2F",
+        "/item/%2F",
+        "/item/%00",
+        "/item/a%00b",
+    ] {
+        assert!(canonical(&rows, &["id"], &[], Some(url)).is_err(), "{url}");
+    }
     let spelled = canonical(&rows, &["id"], &[], Some("/missing/../item/1"));
     assert_eq!(spelled.as_deref(), Ok("/item/1"));
 }
@@ -211,12 +212,8 @@ fn a_fallback_spelling_that_reopens_to_a_refusal_is_refused() {
 fn static_membership_applies_to_route_selection_and_output_ownership() {
     use exact_location::{match_route_names, StaticPages};
     let row = |name, pattern, pages| Declared {
-        name,
-        pattern,
-        parent: None,
-        tab: false,
-        notfound: false,
         pages,
+        ..declared(name, pattern, false)
     };
     let closed = row(
         "static",

@@ -1,7 +1,6 @@
 function watchWindowFact(name, changed) {
-  const listeners = new AbortController();
-  const watch = (source, event) =>
-    source?.addEventListener(event, changed, { signal: listeners.signal });
+  const listeners = new AbortController(), options = { signal: listeners.signal };
+  const watch = (source, event) => source?.addEventListener(event, changed, options);
   let read;
   if (name === "displayMode") {
     const modes = ["picture-in-picture", "fullscreen", "window-controls-overlay",
@@ -19,5 +18,5 @@ function watchWindowFact(name, changed) {
     read = () => Math.round(Math.max(0, keyboard?.boundingRect.height ?? 0,
       view?.scale === 1 ? innerHeight - view.height - view.offsetTop : 0));
   }
-  return { read, refresh() {}, close() { listeners.abort(); } };
+  return { read, refresh() {}, close: () => listeners.abort(null) };
 }

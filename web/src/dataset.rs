@@ -1,4 +1,5 @@
 use super::{collect, entry, known, lower_checked, quote, Checked, Entry, Helper};
+use crate::events::Template;
 use crate::{active, plan::Plan};
 use exact_plan::bytecode::Instruction;
 use exact_plan::{Code, Opcode, Stdlib, Value};
@@ -36,11 +37,10 @@ pub(crate) fn collect_native_props(
                 if let Ok(map) =
                     serde_json::from_str::<std::collections::BTreeMap<String, String>>(raw)
                 {
-                    let fields = map
-                        .into_iter()
-                        .map(|(k, v)| format!("{}:{}", quote(&k), quote(&v)))
-                        .collect::<Vec<_>>()
-                        .join(",");
+                    let fields = crate::resource::comma(
+                        map.into_iter()
+                            .map(|(k, v)| format!("{}:{}", quote(&k), quote(&v))),
+                    );
                     return Ok(format!("({{{fields}}})"));
                 }
             }
@@ -368,16 +368,12 @@ pub(crate) fn guard_resource_turn(
     mut runtime: String,
     finite: bool,
 ) -> Checked<String> {
-    let values = (0..crate::resource::slots(plan).len())
-        .map(|i| format!("s{i}"))
-        .collect::<Vec<_>>()
-        .join(",");
+    let values =
+        crate::resource::comma((0..crate::resource::slots(plan).len()).map(|i| format!("s{i}")));
     js.push_str(&format!(
         "const read=()=>[{values}],restore=v=>{{[{values}]=v}};"
     ));
-    if finite {
-        js.push_str(include_str!("finite.js"));
-    }
+    js.push_if(finite, include_str!("finite.js"));
     // A refresh asks nothing of a resource whose gate is closed, so it marks nothing pending.
     let turn = include_str!("resource-turn.js");
     if plan.resources.iter().any(|r| !r.gate.is_empty()) {
@@ -414,7 +410,7 @@ pub(crate) fn guard_resource_turn(
         ),
         ("gates();render();", "turn(()=>{});"),
     ] {
-        runtime = crate::active::events::replace_once(&runtime, anchor, replacement)?;
+        runtime.patch(anchor, replacement)?;
     }
     Ok(runtime)
 }

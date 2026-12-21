@@ -1,25 +1,14 @@
+use exact_diag::{Applicability, Fix};
 use exact_op::{Outcome, Request};
 use serde_json::json;
 
+pub(super) fn step(verb: &str, title: &str) -> Fix {
+    Fix::command(title, Applicability::None, ["exact", "help", verb])
+}
+
 pub fn run(request: &Request) -> Outcome {
-    let Some(verb) = request.target.as_deref() else {
-        return Outcome::new(
-            json!({ "verb": null, "text": crate::help::top() }),
-            crate::help::top(),
-        );
-    };
-    match crate::operation(verb) {
-        Some(op) => {
-            let text = crate::help::verb(op);
-            Outcome::new(json!({ "verb": op.verb, "text": text }), text)
-        }
-        None => {
-            let (line, at) = super::target_at(request);
-            Outcome::refused(vec![crate::parse::unknown_verb(
-                &crate::grammar(),
-                &line,
-                at,
-            )])
-        }
-    }
+    super::operations::describe(request, |op| {
+        let text = op.map_or_else(crate::help::top, crate::help::verb);
+        Outcome::new(json!({ "verb": request.target, "text": text }), text)
+    })
 }

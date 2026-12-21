@@ -102,7 +102,7 @@ impl StylePropId {
     pub const TEXT_BOX_EDGE: Self = Self(86);
     pub const FIELD_SIZING: Self = Self(87);
     pub const SCROLL_SNAP_STOP: Self = Self(90);
-    const LAST: Self = Self::SCROLL_SNAP_STOP;
+    const LAST: Self = Self::CONTROL_CORNER_STYLE;
     pub fn font_math(self) -> bool {
         matches!(self, Self::FONT_SIZE | Self::LINE_HEIGHT)
     }
@@ -269,9 +269,8 @@ impl StylePropId {
             Self::SCROLLBAR_WIDTH | Self::OVERFLOW_WRAP | Self::HYPHENS => {
                 matches!(v, Keyword(0..=2))
             }
-            #[cfg(any(not(exact_core_product), exact_button_metrics))]
-            Self::CONTROL_SIZE => matches!(v, Keyword(1..=3)),
-            #[cfg(exact_button_metrics)]
+            Self::CONTROL_SIZE => matches!(v, Keyword(1..=4)),
+            Self::CONTROL_CORNER_STYLE => matches!(v, Keyword(1..=5)),
             Self::BUTTON_STYLE => matches!(v, Keyword(1..=12)),
             Self::TEXT_WRAP_STYLE | Self::FIELD_SIZING => matches!(v, Keyword(0..=1)),
             Self::TEXT_TRANSFORM | Self::TEXT_BOX_TRIM => matches!(v, Keyword(0..=3)),
@@ -1100,7 +1099,24 @@ impl ComputedStyle {
             | (1 << (StylePropId::MARGIN_TOP.0 - 1))
             | (1 << (StylePropId::MARGIN_RIGHT.0 - 1))
             | (1 << (StylePropId::MARGIN_BOTTOM.0 - 1))
-            | (1 << (StylePropId::MARGIN_LEFT.0 - 1));
+            | (1 << (StylePropId::MARGIN_LEFT.0 - 1))
+            | if cfg!(exact_button_metrics) {
+                (1 << (StylePropId::GAP.0 - 1))
+                    | (1 << (StylePropId::ROW_GAP.0 - 1))
+                    | (1 << (StylePropId::COLUMN_GAP.0 - 1))
+                    | (1 << (StylePropId::TEXT_ALIGN.0 - 1))
+                    | (1 << (StylePropId::FONT_SIZE.0 - 1))
+                    | (1 << (StylePropId::WEIGHT.0 - 1))
+                    | (1 << (StylePropId::LINE_HEIGHT.0 - 1))
+                    | (1 << (StylePropId::FONT_STYLE.0 - 1))
+                    | (1 << (StylePropId::FONT_VARIANT_NUMERIC.0 - 1))
+                    | (1 << (StylePropId::FONT_FAMILY.0 - 1))
+                    | (1 << (StylePropId::LETTER_SPACING.0 - 1))
+                    | (1 << (StylePropId::WHITE_SPACE.0 - 1))
+                    | (1 << (StylePropId::LINE_CLAMP.0 - 1))
+            } else {
+                0
+            };
         (self.written & LAYOUT_WRITTEN) == (other.written & LAYOUT_WRITTEN)
             && self.limits == other.limits
             && self.width == other.width
@@ -1139,7 +1155,8 @@ impl ComputedStyle {
             } || (self.extension(StylePropId::SAFE_AREA)
                 == other.extension(StylePropId::SAFE_AREA)
                 && (!cfg!(exact_button_metrics)
-                    || self.button_configuration() == other.button_configuration())
+                    || (self.button_configuration() == other.button_configuration()
+                        && self.control_corner_style() == other.control_corner_style()))
                 && self.content_sized_field() == other.content_sized_field()
                 && self.grid_columns() == other.grid_columns()
                 && self.justify_items() == other.justify_items()
@@ -1390,8 +1407,9 @@ impl ComputedStyle {
                 self.text.start.weight = k;
                 self.text.presence |= 8;
             }
-            #[cfg(any(not(exact_core_product), exact_button_metrics))]
-            (P::CONTROL_SIZE | P::BUTTON_STYLE, v) => self.set_extension(p, v)?,
+            (P::CONTROL_SIZE | P::CONTROL_CORNER_STYLE | P::BUTTON_STYLE, v) => {
+                self.set_extension(p, v)?
+            }
             (p, v) if p.scroll_spacing() => self.set_extension(p, v)?,
             (P::APPEARANCE, StyleValue::Keyword(k)) => self.appearance = k as u8,
             (P::LETTER_SPACING, StyleValue::Points(bits)) => {

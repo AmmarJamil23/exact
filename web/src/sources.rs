@@ -3,6 +3,7 @@
 use super::{quote, transactional, Checked};
 use crate::active::events::replace_once;
 use crate::control_emission::pick;
+use crate::events::Template;
 use crate::expr::request_expr;
 use crate::plan::Plan;
 use exact_plan::{Code, TypeKind, TypesId};
@@ -124,12 +125,11 @@ fn decode_reply(
             |ty, v: &str, path: Option<&str>| at(plan, ty, v, path, depth + 1, strict, page);
         let decoded = match form(row.kind) {
             Form::Scalar("string") if !row.fields.is_empty() => {
-                let words = row
-                    .fields
-                    .iter()
-                    .map(|id| quote(plan.str(plan.field(id).name)))
-                    .collect::<Vec<_>>()
-                    .join(",");
+                let words = crate::resource::comma(
+                    row.fields
+                        .iter()
+                        .map(|id| quote(plan.str(plan.field(id).name))),
+                );
                 format!("(v=>{{if(![{words}].includes(v))throw Error('expected an enum member');return v}})({value})")
             }
             Form::Scalar(t) => format!(
@@ -177,24 +177,15 @@ fn decode_reply(
                         let f = &plan.fields[id.0 as usize];
                         let field = path.map(|path| format!("{path}.{}", plan.str(f.name)));
                         let name = quote(plan.str(f.name));
-                        if strict {
-                            Ok(format!(
-                                "[{},v=>{},{}]",
-                                name,
-                                child(f.ty, "v", field.as_deref())?,
-                                plan.type_(f.ty).kind == TypeKind::Option
-                            ))
+                        let decode = child(f.ty, "v", field.as_deref())?;
+                        Ok(if strict {
+                            let optional = plan.type_(f.ty).kind == TypeKind::Option;
+                            format!("[{name},v=>{decode},{optional}]")
                         } else if structured {
-                            Ok(format!(
-                                "field({value},{name},v=>{})",
-                                child(f.ty, "v", field.as_deref())?
-                            ))
+                            format!("field({value},{name},v=>{decode})")
                         } else {
-                            Ok(format!(
-                                "[{name},v=>{}]",
-                                child(f.ty, "v", field.as_deref())?
-                            ))
-                        }
+                            format!("[{name},v=>{decode}]")
+                        })
                     })
                     .collect::<Checked<Vec<_>>>()?
                     .join(",");
@@ -270,26 +261,27 @@ fn spent(
     } else {
         "scan(true);schedule();"
     };
+    // Only the turn restores the enclosing turn's jobs. The account fence
+    // calls release() without a snapshot.
+    let jobs = pick(
+        crate::app_data::esm::enabled(plan),
+        "$appPending=saved?.jobs??[];",
+    );
     // Replaying the failure through the ordinary turn also releases the
     // queued writes and timers it makes ready. A read never needs a scan.
     let release = if !recovery || reuse {
-        format!("{scan}{clock}release();verdict='Accepted';")
+        format!("{scan}{clock}release();{jobs}verdict='Accepted';")
     } else {
-        format!("if(!retry){{{scan}{clock}release();}}verdict='Accepted';")
+        format!("if(!retry){{{scan}{clock}release();{jobs}}}verdict='Accepted';")
     };
     let preserve_refresh =
         recovery && reuse && plan.mutations.iter().any(|m| !m.refreshes.is_empty());
     if recovery && !reuse {
-        runtime = replace_once(
-            &runtime,
-            "function turn(body){",
-            "function turn(body,retry){",
-        )?;
+        runtime.patch("function turn(body){", "function turn(body,retry){")?;
     }
     // A spent mutation can owe a refresh across several refused views.
     let restore = if preserve_refresh {
-        runtime = replace_once(
-            &runtime,
+        runtime.patch(
             "forced=new Set();",
             "const owed=forced;forced=new Set(owed);",
         )?;
@@ -328,7 +320,7 @@ fn spent(
             },
         ),
     ] {
-        runtime = replace_once(&runtime, from, to)?;
+        runtime.patch(from, to)?;
     }
     // The failed mark is the starting state for the recovery turn.
     if keyed(plan) {
@@ -342,9 +334,7 @@ fn spent(
         runtime.push_str(MARK_FAILURE);
     }
     let viewport = lists && !recovery && !plan.fetches.is_empty();
-    if viewport {
-        runtime.push_str("viewportBegin();try{");
-    }
+    runtime.push_if(viewport, "viewportBegin();try{");
     let sync = pick(reuse && !plan.mutations.is_empty(), "sync();");
     if recovery {
         runtime.push_str(if reuse {
@@ -396,9 +386,7 @@ fn spent(
             "{before}try{{prepared=view();{accepted}commitView()}}catch(e){{console.error(e){refused}}}return verdict='CommitRefused'"
         ));
     }
-    if viewport {
-        runtime.push_str("}finally{viewportEnd()}");
-    }
+    runtime.push_if(viewport, "}finally{viewportEnd()}");
     runtime.push('}');
     Ok(runtime)
 }
@@ -500,9 +488,10 @@ fn scalar_gate_rows(plan: &Plan, runtime: &str) -> Checked<String> {
         request.push_str("if(r.world)return;");
     }
     if crate::app_data::esm::enabled(plan) {
-        if !crate::mutation::repeat_page_gates(plan) {
-            transition.push_str("if(r.appEsm)continue;");
-        }
+        transition.push_if(
+            !crate::mutation::repeat_page_gates(plan),
+            "if(r.appEsm)continue;",
+        );
         request.push_str("if(r.appEsm)return;");
     }
     let runtime = replace_once(runtime, "/*gates.transition*/", &transition)?;
@@ -527,13 +516,11 @@ pub(crate) fn wire(
 ) -> Checked<String> {
     if read_only(plan) {
         // A resource owns at most one pending request. Check its slot directly.
-        runtime = replace_once(
-            &runtime,
+        runtime.patch(
             "const wanted=[...resources.map(r=>r.active).filter(Boolean),...mutations.flatMap(m=>m.active).sort((a,b)=>a.number-b.number)];",
             "const wanted=resources.map(r=>r.active).filter(Boolean);",
         )?;
-        runtime = replace_once(
-            &runtime,
+        runtime.patch(
             "!wanted.includes(entry)",
             "resources[entry.resource]?.active!==entry",
         )?;
@@ -555,13 +542,16 @@ pub(crate) fn wire(
         if app_families {
             let request =
                 "row.active=enabled?{resource:index,request:f.request(args),forced:force}:null;";
-            let launch = "row.seq=++$appSeq;if(enabled)$appPending.push([index,row.seq,f.source,args,null]);";
+            let id = crate::app_data::esm::request_id(plan);
+            let launch = format!(
+                "row.seq={id};if(enabled)$appPending.push([index,row.seq,f.source,args,null]);"
+            );
             let dispatch = if plan.resource_pages.is_empty() {
                 format!("if(f.appMember){{{launch}}}else{{{request}}}")
             } else {
-                launch.to_owned()
+                launch
             };
-            gates = replace_once(&gates, request, &dispatch)?;
+            gates.patch(request, &dispatch)?;
         }
         if !plan.resource_pages.is_empty() {
             pages::members(&mut gates, app_families)?;
@@ -581,7 +571,7 @@ pub(crate) fn wire(
                 "JSON.stringify(row.active.request)===JSON.stringify(f.request(args)))",
                 "{row.signature=signature;return index;}"
             );
-            gates = replace_once(&gates, update, &format!("{reuse}{update}"))?;
+            gates.patch(update, &format!("{reuse}{update}"))?;
         }
         replace_section(&mut runtime, head, GATES_END, &gates)?;
     } else {
@@ -593,11 +583,16 @@ pub(crate) fn wire(
     } else {
         runtime = crate::mutation::guard_gates(plan, runtime, keyed(plan))?;
     }
-    runtime = replace_once(&runtime, GATES_END, "")?;
+    runtime.patch(GATES_END, "")?;
     if !plan.resource_pages.is_empty() {
         let app = crate::app_data::esm::page_calls(plan);
         crate::expr::Helper::Equal.require(plan);
-        runtime = pages::wire(runtime, keyed(plan), app)?;
+        runtime = pages::wire(
+            runtime,
+            keyed(plan),
+            app,
+            crate::admission::auth::declared(plan),
+        )?;
     }
     let operations = graphql(plan).map(quote).collect::<Vec<_>>();
     if !operations.is_empty() {
@@ -607,7 +602,7 @@ pub(crate) fn wire(
             "if([{}].includes(source)&&Array.isArray(parsed?.errors)&&parsed.errors.length){{const first=parsed.errors[0],code=first?.extensions?.code;return {{failure:['error',source+': '+(typeof first?.message==='string'?first.message:'the GraphQL operation failed'),typeof code==='string'?code:'']}};}}",
             operations.join(",")
         );
-        runtime = replace_once(&runtime, decode, &format!("{envelope}{decode}"))?;
+        runtime.patch(decode, &format!("{envelope}{decode}"))?;
     }
     if development {
         runtime = wire_unhandled_failure_log(plan, runtime)?;
@@ -632,8 +627,7 @@ pub(crate) fn wire(
     }
     replace_section(&mut runtime, "function scalar(", "function snapshot(", "")?;
     if has_pointers(plan) {
-        runtime = replace_once(
-            &runtime,
+        runtime.patch(
             "row.decode(parsed)",
             "row.decode(entry.mutation===undefined||!sourcePointers[entry.source]?parsed:$pointer(parsed,sourcePointers[entry.source]))",
         )?;
@@ -647,12 +641,8 @@ fn has_pointers(plan: &Plan) -> bool {
 
 pub(crate) fn attach_pointers(plan: &Plan, runtime: &mut String) {
     if has_pointers(plan) {
-        let pointers = plan
-            .fetches
-            .iter()
-            .map(|f| quote(plan.str(f.pointer)))
-            .collect::<Vec<_>>()
-            .join(",");
+        let pointers =
+            crate::resource::comma(plan.fetches.iter().map(|f| quote(plan.str(f.pointer))));
         runtime.insert_str(0, &format!("const sourcePointers=[{pointers}];"));
     }
 }
@@ -703,7 +693,7 @@ fn wire_unhandled_failure_log(plan: &Plan, mut runtime: String) -> Checked<Strin
             let logging = format!(
                 "if((tail?{tails:?}:{heads:?}).includes(entry.resource))console.error('exact: unhandled resource failure ['+failure[0]+'] '+failure[1]);{anchor}"
             );
-            runtime = crate::active::events::replace_once(&runtime, anchor, &logging)?;
+            runtime.patch(anchor, &logging)?;
         }
     }
     if silent.is_empty() {
@@ -713,11 +703,7 @@ fn wire_unhandled_failure_log(plan: &Plan, mut runtime: String) -> Checked<Strin
     if runtime.matches(anchor).count() != 1 {
         return Ok(runtime);
     }
-    let indices = silent
-        .iter()
-        .map(usize::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
+    let indices = crate::resource::comma(silent.iter());
     let id_expr = if keyed(plan) {
         "row.family??entry.resource"
     } else {
@@ -869,21 +855,10 @@ fn encode(plan: &Plan, ty: TypesId, v: &str, depth: usize) -> Checked<String> {
 pub(crate) const REQUEST_HELPERS: &str = "const $encode=v=>encodeURIComponent(String(v)).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase());function $jsonNumber(n){if(!Number.isFinite(n))throw Error('source argument is not finite');return String(n)}function $headers(h){for(const [n,v]of h)if(/[\\r\\n\\0]/.test(v))throw Error('the header `'+n+'` would have a line break');return h}";
 
 pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String> {
-    let exact_plan::FetchesRow {
-        source,
-        method,
-        url,
-        origin,
-        params,
-        headers,
-        body,
-        document,
-        pointer: _,
-    } = *f;
     carrier(Carrier::Method)?;
     carrier(Carrier::Pointer)?;
-    let names: Vec<_> = plan.fetch_parts(params).map(|(n, _)| n).collect();
-    let body_kind = match plan.str(body) {
+    let names: Vec<_> = plan.fetch_parts(f.params).map(|(n, _)| n).collect();
+    let body_kind = match plan.str(f.body) {
         "" => Carrier::EmptyBody,
         "json" => Carrier::JsonBody,
         "graphql" => Carrier::GraphqlBody,
@@ -891,7 +866,7 @@ pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String
     };
     carrier(body_kind)?;
     let mut hs = vec![];
-    for (n, v) in plan.fetch_parts(headers) {
+    for (n, v) in plan.fetch_parts(f.headers) {
         carrier(if v.contains("{secret:") {
             Carrier::SecretHeader
         } else if v.contains('{') {
@@ -899,27 +874,23 @@ pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String
         } else {
             Carrier::ConstantHeader
         })?;
-        hs.push((n.to_string(), template(v, &names, false)?));
+        hs.push((n, template(v, &names, false)?));
     }
-    if !hs.iter().any(|(n, _)| n.eq_ignore_ascii_case("accept")) {
-        hs.push(("Accept".into(), quote("application/json")));
+    let has_body = !plan.str(f.body).is_empty();
+    for header in ["Accept", "Content-Type"] {
+        if header == "Content-Type" && !has_body {
+            continue;
+        }
+        if !hs.iter().any(|(name, _)| name.eq_ignore_ascii_case(header)) {
+            hs.push((header, quote("application/json")));
+        }
     }
-    if !plan.str(body).is_empty()
-        && !hs
-            .iter()
-            .any(|(n, _)| n.eq_ignore_ascii_case("content-type"))
-    {
-        hs.push(("Content-Type".into(), quote("application/json")));
-    }
-    let headers = hs
-        .into_iter()
-        .map(|(n, v)| format!("[{},{}]", quote(&n), v))
-        .collect::<Vec<_>>()
-        .join(",");
-    let body = if plan.str(body).is_empty() {
+    let headers =
+        crate::resource::comma(hs.into_iter().map(|(n, v)| format!("[{},{}]", quote(n), v)));
+    let body = if !has_body {
         "''".into()
     } else {
-        let start = plan.sources[source.0 as usize].params.start as usize;
+        let start = plan.sources[f.source.0 as usize].params.start as usize;
         let fields = names
             .iter()
             .enumerate()
@@ -927,20 +898,20 @@ pub(crate) fn request(plan: &Plan, f: &exact_plan::FetchesRow) -> Checked<String
         encode_object(plan, fields, "args", 0)?
     };
     let body = if matches!(body_kind, Carrier::GraphqlBody) {
-        let document = serde_json::to_string(plan.str(document)).unwrap();
+        let document = serde_json::to_string(plan.str(f.document)).unwrap();
         let head = quote(&format!(r#"{{"query":{document},"variables":"#));
         format!("{head}+{body}+'}}'")
     } else {
         body
     };
-    let mut url = template(plan.str(url), &names, true)?;
-    if plan.str(origin) == exact_plan::Plan::SERVING_ORIGIN {
+    let mut url = template(plan.str(f.url), &names, true)?;
+    if plan.str(f.origin) == exact_plan::Plan::SERVING_ORIGIN {
         // Resolve against the document origin even when markup supplies a different base URL.
         url = format!("((path)=>{{const origin=globalThis.origin;if(!origin?.startsWith('https://')&&!origin?.startsWith('http://'))throw Error({});return new URL(origin+path).href}})({url})",quote(exact_plan::Plan::MISSING_SERVING_ORIGIN));
     }
     Ok(format!(
         "args=>({{method:{},url:{url},body:{body},headers:$headers([{headers}])}})",
-        quote(plan.str(method)),
+        quote(plan.str(f.method)),
     ))
 }
 

@@ -22,6 +22,7 @@ pub(crate) struct Sdk {
     pub ar: PathBuf,
     pub strip: PathBuf,
     pub nm: PathBuf,
+    pub readelf: PathBuf,
     pub zip: PathBuf,
     pub rust: Option<RustTools>,
 }
@@ -51,6 +52,12 @@ fn only_a_source_build_or_world_verification_requires_cargo() {
 
 impl Sdk {
     pub fn resolve(workspace: &Path, needs_rust_src: bool) -> Result<Self> {
+        if cfg!(windows) {
+            return Err(
+                "Hello and game tooling requires Linux or macOS. On Windows use build reference."
+                    .into(),
+            );
+        }
         Self::resolve_with_platform(Some((workspace, needs_rust_src)), false)
     }
 
@@ -64,12 +71,14 @@ impl Sdk {
     ) -> Result<Self> {
         let sdk = exact_toolchain_api::android_sdk::root()
             .ok_or("Android SDK is missing; set ANDROID_HOME to the SDK directory")?;
-        let sdk = sdk.canonicalize().map_err(|_| {
-            format!(
+        if !sdk.is_dir() {
+            return Err(format!(
                 "Android SDK is missing at {}; set ANDROID_HOME to the SDK directory",
                 sdk.display()
-            )
-        })?;
+            ));
+        }
+        // Java 21 cannot load JARs through the Windows \\?\ prefix added by canonicalize.
+        let sdk = std::path::absolute(&sdk).map_err(|e| format!("resolve Android SDK: {e}"))?;
         let jar = resolve_platform_jar(&sdk, allow_newer_platform)?;
         let tools = sdk.join("build-tools").join(BUILD_TOOLS);
         let build_tools = format!("run sdkmanager 'build-tools;{BUILD_TOOLS}'");
@@ -104,13 +113,48 @@ impl Sdk {
             ar: executable(ndk_bin.join("llvm-ar"), &ndk)?,
             strip: executable(ndk_bin.join("llvm-strip"), &ndk)?,
             nm: executable(ndk_bin.join("llvm-nm"), &ndk)?,
-            zip: on_path(&paths, "zip")?,
+            readelf: executable(ndk_bin.join("llvm-readelf"), &ndk)?,
+            zip: if cfg!(windows) {
+                executable(tools.join("aapt"), &build_tools)?
+            } else {
+                on_path(&paths, "zip")?
+            },
             rust: rust_tools(&paths, source)?,
         })
     }
 
+    pub fn dynamic_exports(&self, library: &Path, step: &str) -> Result<String> {
+        run(
+            self.command(&self.nm)
+                .args(["--dynamic", "--defined-only", "--format=posix"])
+                .arg(library),
+            step,
+        )
+    }
+
+    pub fn dynamic_section(&self, library: &Path, step: &str) -> Result<String> {
+        run(
+            self.command(&self.readelf).arg("--dynamic").arg(library),
+            step,
+        )
+    }
+
     pub fn command(&self, executable: &Path) -> Command {
-        let mut command = Command::new(executable);
+        // Pass paths directly to Java. The SDK batch files reinterpret command arguments.
+        let mut command =
+            if cfg!(windows) && (executable == self.d8 || executable == self.apksigner) {
+                let mut java = Command::new(self.java_home.join("bin/java.exe"));
+                if executable == self.d8 {
+                    java.arg("-cp")
+                        .arg(executable)
+                        .arg("com.android.tools.r8.D8");
+                } else {
+                    java.arg("-jar").arg(executable);
+                }
+                java
+            } else {
+                Command::new(executable)
+            };
         command.env("JAVA_HOME", &self.java_home);
         command.env("PATH", &self.child_path);
         command
@@ -133,11 +177,11 @@ fn can_execute(path: &Path) -> bool {
 
 fn executable(path: PathBuf, fix: &str) -> Result<PathBuf> {
     #[cfg(windows)]
-    let path = path.with_extension(match path.file_name().and_then(|s| s.to_str()) {
-        Some("apksigner" | "d8") => "bat",
-        Some(name) if name.ends_with("-clang") => "cmd",
-        _ => "exe",
-    });
+    let path = match path.file_name().and_then(|s| s.to_str()) {
+        Some(name @ ("apksigner" | "d8")) => path.with_file_name("lib").join(format!("{name}.jar")),
+        Some(name) if name.ends_with("-clang") => path.with_extension("cmd"),
+        _ => path.with_extension("exe"),
+    };
     if !can_execute(&path) {
         return Err(format!(
             "{} is missing or not executable; {fix}",

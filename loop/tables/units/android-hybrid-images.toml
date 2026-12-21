@@ -13,6 +13,7 @@ paths = [
     "contract/reference/docs/recipes/long-lists.md",
     "engine/core-engine/src/border.rs",
     "engine/core-engine/src/publication.rs",
+    "engine/core-engine/tests/fixtures/nested-reveal.contract",
     "engine/core/src/scene_delta_properties.rs",
     "kernel",
 ]

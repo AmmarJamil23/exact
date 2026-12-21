@@ -27,6 +27,34 @@ pub fn build_unmeasured(options: &Build) -> Envelope {
     build_recorded_with_measure(options, None, Measure::RawOnly)
 }
 
+/// Publish a development page with the state reader and app source interceptor.
+pub fn build_with_test_hooks(options: &Build) -> Envelope {
+    build_recorded_with_test_hooks(options, None, Measure::RawOnly)
+}
+
+pub fn build_recorded_with_test_hooks(
+    options: &Build,
+    recording: Option<&build_record::Recording<'_>>,
+    measure: Measure,
+) -> Envelope {
+    if !options.development {
+        return crate::usage("--test-hooks needs --dev");
+    }
+    if options.fragment.is_some() {
+        return crate::usage("--test-hooks needs a standalone page. Remove --fragment");
+    }
+    let mut census = census::Census::default();
+    census.test_hooks = true;
+    build_for(
+        options,
+        recording,
+        ColdEntries::Automatic,
+        drawing::Transport::Worker,
+        measure,
+        &mut census,
+    )
+}
+
 /// Only the publisher owns these files, under one run on one filesystem.
 #[derive(Default)]
 pub struct DevSession {
@@ -386,81 +414,5 @@ pub(super) fn compile_publication_warned(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    #[test]
-    fn a_refused_session_overlay_never_publishes_the_valid_disk_source() {
-        let temp = tempfile::tempdir().unwrap();
-        let app = temp.path().join("app");
-        fs::create_dir(&app).unwrap();
-        fs::write(
-            app.join("app.json"),
-            r#"{"name":"Preview","app":{"id":"test.preview","name":"Preview"}}"#,
-        )
-        .unwrap();
-        let entry = app.join("app.contract");
-        let good = "component App\n  view\n    text \"Ready\"\n";
-        let bad = "component App\n  view\n    text missing\n";
-        fs::write(&entry, good).unwrap();
-        let options = Build {
-            app,
-            out: temp.path().join("site"),
-            development: true,
-            fragment: None,
-        };
-        let mut session = contract::CompileSession::new();
-        session.set_contract_overlay(&entry, bad);
-        let refused = build_in_session(&options, &mut session, Measure::RawOnly);
-        assert_ne!(refused.exit_code, 0);
-        assert!(!options.out.exists());
-        fs::write(&entry, bad).unwrap();
-        let fresh = build_unmeasured(&options);
-        assert_eq!(
-            serde_json::to_value(refused.findings).unwrap(),
-            serde_json::to_value(fresh.findings).unwrap()
-        );
-        session.set_contract_overlay(&entry, good);
-        let repaired = build_in_session(&options, &mut session, Measure::RawOnly);
-        assert_eq!(repaired.exit_code, 0, "{:?}", repaired.findings);
-        assert!(fs::read_to_string(options.out.join("index.html"))
-            .unwrap()
-            .contains("Ready"));
-    }
-
-    /// The publisher checks an arm a use's argument decides never shows
-    /// before the plan leaves it out.
-    #[test]
-    fn a_decided_arm_is_checked_before_the_plan_leaves_it_out() {
-        let temp = tempfile::tempdir().unwrap();
-        let app = temp.path().join("app");
-        fs::create_dir(&app).unwrap();
-        fs::write(
-            app.join("app.json"),
-            r#"{"name":"Arms","app":{"id":"test.arms","name":"Arms"}}"#,
-        )
-        .unwrap();
-        fs::write(
-            app.join("app.contract"),
-            "source answer() -> number:\n  url \"https://fixture.example/answer\"\ncomponent App\n  resource value = answer() as shape number else empty()\n  view\n    column\n      Button(loading=false)\ncomponent Button(loading: bool)\n  view\n    if loading:\n      column aria-controls=\"absent\":\n        text \"Hidden\"\n    else:\n      text \"go\"\n",
-        )
-        .unwrap();
-        for development in [true, false] {
-            let options = Build {
-                app: app.clone(),
-                out: temp.path().join("site"),
-                development,
-                fragment: None,
-            };
-            let refused = build_unmeasured(&options);
-            assert!(
-                refused.findings.iter().any(|d| d.message.contains("absent")
-                    && d.range.as_ref().is_some_and(|r| r.line == 11)),
-                "{development}: {:?}",
-                refused.findings
-            );
-            assert!(!options.out.exists());
-        }
-    }
-}
+#[path = "build_entry_tests.rs"]
+mod tests;

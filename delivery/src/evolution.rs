@@ -1,4 +1,3 @@
-use crate::{ActiveRelease, ReleaseId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -90,6 +89,16 @@ impl VersionRange {
         self.min_reader_version >= 1 && self.min_reader_version <= self.written_version
     }
 
+    fn validate(self, surface: (Option<&str>, &str)) -> Result<(), EvolutionRefusal> {
+        if self.is_valid() {
+            Ok(())
+        } else {
+            Err(EvolutionRefusal::InvalidRange {
+                surface: surface_name(surface),
+            })
+        }
+    }
+
     pub const fn reads(self, version: u32) -> bool {
         self.is_valid() && version >= self.min_reader_version && version <= self.written_version
     }
@@ -148,80 +157,15 @@ pub enum EvolutionRefusal {
     },
 }
 
-/// Structured rollback event emitted on next healthy launch when the optional fault sink
-/// is linked (LLP 1209.004 D2).
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RollbackEvent {
-    pub demoted_release: ReleaseId,
-    pub recovered_to: ActiveRelease,
-    pub reason: RollbackReason,
-    pub abnormal_exit_count: u32,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub enum RollbackReason {
-    RepeatedAbnormalExitWithinStabilityWindow,
-    ExplicitReportUnhealthy,
-    SchemaIncompatibility,
-}
-
-/// Fail-closed safe-mode refusal screen payload if a corrupted bundle ever violates E4
-/// (LLP 1209.004 D2 — never fetches a hotfix at failure time).
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct SafeModeRefusal {
-    pub on_disk_schema: u32,
-    pub embedded_min_read: u32,
-    pub embedded_max_read: u32,
-    pub remediation: String,
-}
-
-impl SafeModeRefusal {
-    pub fn check_embedded(
-        on_disk_schema: u32,
-        embedded_min_read: u32,
-        embedded_max_read: u32,
-    ) -> Option<Self> {
-        if (embedded_min_read..=embedded_max_read).contains(&on_disk_schema) {
-            return None;
-        }
-        Some(Self {
-            on_disk_schema,
-            embedded_min_read,
-            embedded_max_read,
-            remediation: format!(
-                "installed app binary reads schema {embedded_min_read}..={embedded_max_read} but persisted state is at version {on_disk_schema}; install a store binary update without fetching an online hotfix"
-            ),
-        })
-    }
-}
-
 fn validate_manifest(m: &EvolutionManifest) -> Result<(), EvolutionRefusal> {
-    if !m.byte_store.is_valid() {
-        return Err(EvolutionRefusal::InvalidRange {
-            surface: "byte_store".into(),
-        });
-    }
+    m.byte_store.validate((None, "byte_store"))?;
     if let Some(save) = m.game_save {
-        if !save.is_valid() {
-            return Err(EvolutionRefusal::InvalidRange {
-                surface: "game_save".into(),
-            });
-        }
+        save.validate((None, "game_save"))?;
     }
     for (name, entry) in &m.collections {
-        if !entry.shape.is_valid() {
-            return Err(EvolutionRefusal::InvalidRange {
-                surface: format!("collection.{name}.shape"),
-            });
-        }
+        entry.shape.validate((Some(name), "shape"))?;
         if let Some(ops) = entry.outbox_ops {
-            if !ops.is_valid() {
-                return Err(EvolutionRefusal::InvalidRange {
-                    surface: format!("collection.{name}.outbox_ops"),
-                });
-            }
+            ops.validate((Some(name), "outbox_ops"))?;
         }
     }
     Ok(())
@@ -261,6 +205,7 @@ pub fn check_beta_ota_evolution(
 
 /// 1.0 GA OTA publish admission rule (LLP 1172.014 E4, LLP 1209.000 D3):
 /// Allows irreversible local migration only if `staged_recovery` can read both active and candidate.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 pub fn check_ga_ota_evolution(
     staged_recovery: Option<&EvolutionManifest>,
     active: &EvolutionManifest,
@@ -283,6 +228,7 @@ pub fn check_ga_ota_evolution(
     Ok(OtaEvolutionVerdict::AdmittedWithStagedRecovery)
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn check_pair_readable(
     reader: &EvolutionManifest,
     writer: &EvolutionManifest,

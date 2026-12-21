@@ -76,46 +76,80 @@ final class ImageProductChecks {
     func poll() {
         DispatchQueue.main.asyncAfter(deadline:.now()+0.025) { [weak self] in self?.step() }
     }
-    func step() {
-        guard let host=host, let snapshot=host.snapshot else {return}
-        if let mountProbe { checkMount(host, snapshot.header.revision, mountProbe); return }
-        attempts += 1
-        if attempts > 600 {failures.append("product-timeout-stage-\(stage): \(host.failure?.text ?? "")");finish();return}
-        let rows=grid(host)
-        switch stage {
-        case 0:
-            guard rows.count==12 else {poll();return}
-            identities=Dictionary(uniqueKeysWithValues:rows.map {($0.0,ObjectIdentifier($0.1))})
-            let probe=ImageLoader(decodedLimit:1024);probe.seed=host.seed;cacheProbe=probe
-            let url=stringBytes {exact_images_snapshot_source(snapshot.raw,rows[0].0,$0)}
-            probe.load(URL(string:url+"?cache-bound")!,pixels:CGSize(width:80,height:40),fit:2) { [weak self] result in
-                guard let self=self else{return}
-                if case .failure(let error) = result {self.failures.append("cache-probe-load: \(error.localizedDescription)")}
-                self.cacheProbeFinished=true
-            }
-            action("Repoint");stage=1
-        case 1:
-            guard rows.count==12, rows.allSatisfy({$0.1.image != nil}), let natural=snapshot.all.first(where:{snapshot.name($0)=="Natural"}), host.views[natural]?.bounds.size==CGSize(width:40,height:20) else {poll();return}
-            // Wait beyond the deliberately late response before reading the replacement.
-            if attempts < 60 {poll();return}
-            compare(host,rows)
-            action("Cache"); stage=2
-        case 2:
-            guard rows.count==12, (host.imageBatch["configured"] as? [UInt32])?.count==12 else {poll();return}
-            cached=host.imageBatch
-            if (cached["configured"] as? [UInt32])?.count != 12 {failures.append("cached-revision-did-not-configure-twelve")}
-            retired=rows.map {WeakImage($0.1)}
-            action("Retire");stage=3
-        default:
-            guard snapshot.all.allSatisfy({identities[$0]==nil}) else {poll();return}
-            if retired.contains(where:{$0.value != nil}) {failures.append("retired-image-view-leaked")}
-            if host.views.keys.contains(where:{identities[$0] != nil}) {failures.append("retired-image-view-held")}
-            guard cacheProbeFinished else {poll();return}
-            if let probe=cacheProbe, probe.decodedBytes > probe.decodedLimit {failures.append("decoded-cache-bound")}
-            finish();return
-        }
-        poll()
+  func step() {
+    guard let host = host, let snapshot = host.snapshot else { return }
+    if let mountProbe {
+      checkMount(host, snapshot.header.revision, mountProbe)
+      return
     }
+    attempts += 1
+    if attempts > 600 {
+      failures.append("product-timeout-stage-\(stage): \(host.failure?.text ?? "")")
+      finish()
+      return
+    }
+    let rows = grid(host)
+    switch stage {
+    case 0:
+      guard rows.count == 12,
+        host.imageLoader.flights.keys.contains(where: { $0.path == "/slow" })
+      else { return poll() }
+      identities = Dictionary(uniqueKeysWithValues: rows.map { ($0.0, ObjectIdentifier($0.1)) })
+      let probe = ImageLoader(decodedLimit: 1024)
+      probe.seed = host.seed
+      cacheProbe = probe
+      let url = stringBytes { exact_images_snapshot_source(snapshot.raw, rows[0].0, $0) }
+      probe.load(URL(string: url + "?cache-bound")!, pixels: CGSize(width: 80, height: 40), fit: 2)
+      { [weak self] result in
+        guard let self = self else { return }
+        if case .failure(let error) = result {
+          self.failures.append("cache-probe-load: \(error.localizedDescription)")
+        }
+        self.cacheProbeFinished = true
+      }
+      action("Repoint")
+      stage = 1
+    case 1:
+      guard host.imageLoader.flights.isEmpty, rows.count == 12,
+        rows.allSatisfy({ $0.1.image != nil }),
+        let natural = snapshot.all.first(where: { snapshot.name($0) == "Natural" }),
+        host.views[natural]?.bounds.size == CGSize(width: 40, height: 20)
+      else { return poll() }
+      compare(host, rows)
+      action("Cache")
+      stage = 2
+    case 2:
+      guard rows.count == 12, let ids = host.imageBatch["configured"] as? [UInt32],
+        ids.count == 12
+      else { return poll() }
+      cached = host.imageBatch
+      if Set(ids) != Set(identities.keys) { failures.append("cached-revision-wrong-photos") }
+      for (id, _) in rows {
+        let style: ExactSceneImageStyle? = snapshot.row(id, .imagestyle)
+        if style?.light != 0xff00_00ff || style?.dark != 0xff00_00ff {
+          failures.append("cached-tint")
+        }
+      }
+      retired = rows.map { WeakImage($0.1) }
+      action("Retire")
+      stage = 3
+    default:
+      guard snapshot.all.allSatisfy({ identities[$0] == nil }) else { return poll() }
+      if retired.contains(where: { $0.value != nil }) {
+        failures.append("retired-image-view-leaked")
+      }
+      if host.views.keys.contains(where: { identities[$0] != nil }) {
+        failures.append("retired-image-view-held")
+      }
+      guard cacheProbeFinished else { return poll() }
+      if let probe = cacheProbe, probe.decodedBytes > probe.decodedLimit {
+        failures.append("decoded-cache-bound")
+      }
+      finish()
+      return
+    }
+    poll()
+  }
 
     func checkMount(_ host: SessionView, _ revision: UInt64, _ probe: ImageMountProbe) {
         guard CACurrentMediaTime() - mountStarted < 15 else {

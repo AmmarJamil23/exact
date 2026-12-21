@@ -21,10 +21,24 @@ function persistDecode(row, raw/*legacy{*/, path/*}else{*//*}legacy*/) {
     return result;
   } catch { return undefined; }
 }
-function persistHydrate(index, initial) {
+/*account{*/let persistPartition;
+function persistOpen(name) {
+  persistPartition = name;
+  if (!name) return;
+  for (const row of PERSIST_SLOTS) {
+    row[1] = name + ':' + row.base;
+    write(row[0], persistHydrate(row[0], row.initial));
+  }
+}
+/*}else{*//*}account*/function persistHydrate(index, initial) {
   const row = PERSIST_SLOTS.find(r => r[0] === index);
   if (!row) return initial;
-  /*origin{*/row.initial = initial;/*}else{*//*}origin*/
+  /*account{*/if (!persistPartition) {
+    row.initial = initial;
+    row.base = row[1];
+    return initial;
+  }
+  /*}else{*//*}account*//*origin{*/row.initial = initial;/*}else{*//*}origin*/
   const key = row[1];
   let value;
   try {
@@ -49,7 +63,7 @@ function persistHydrate(index, initial) {
   return value;
 }
 /*origin{*/function persistChange({storageArea, key, newValue}) {
-  if (hidden || !r.isConnected) return;
+  if (/*account{*/!persistPartition || /*}else{*//*}account*/hidden || !r.isConnected) return;
   const updates = [];
   try {
     if (storageArea !== globalThis.localStorage) return;
@@ -78,7 +92,8 @@ function persistHydrate(index, initial) {
 }
 addEventListener('storage', persistChange);
 /*}else{*//*}origin*/
-function persistSave() {
+function persistSave() {/*account{*/
+  if (!persistPartition) return;/*}else{*//*}account*/
   const values = read();
   for (const row of PERSIST_SLOTS) {
     const [index, key] = row;

@@ -192,7 +192,7 @@ fn restoring_the_app_id_in_both_manifests_opens_its_rows() {
     drop(restored);
     state("dev.exact.a");
     let opened = launched_at(app, &data, Counting).unwrap();
-    let titles: Vec<_> = opened.window().into_iter().map(|(_, t)| t).collect();
+    let titles: Vec<_> = opened.titles();
     assert_eq!(titles, ["under a"]);
 }
 

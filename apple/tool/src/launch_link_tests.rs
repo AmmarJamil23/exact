@@ -176,6 +176,41 @@ component Share:
 }
 
 #[test]
+fn two_finger_input_requires_a_declared_world_before_prebuild() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("app.contract");
+    let entry = "component App:\n  view:\n    text \"Ready\"\n";
+    fs::write(&source, entry).unwrap();
+    let plan = contract::compile(entry).unwrap();
+    let mut app = json!({
+        "app": {"id": "org.exact.game", "name": "Game"},
+        "worlds": {},
+        "apple": {"twoFingerWorlds": ["world"]}
+    });
+    let path = dir.path().join("app.json");
+    fs::write(&path, app.to_string()).unwrap();
+    let errors = crate::admit_ios_plan(&plan, dir.path(), false).unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].key.as_deref(), Some("apple.twoFingerWorlds"));
+    let build = prepare_simulator(&source).outcome();
+    let [finding] = build.findings.as_slice() else {
+        panic!("{:?}", build.findings);
+    };
+    assert_eq!(finding.id, "check.finding");
+    assert_eq!(finding.actual, errors[0].key);
+    assert_eq!(finding.range, errors[0].range);
+    assert_eq!(finding.message, errors[0].message);
+    let range = finding.range.as_ref().unwrap();
+    assert_eq!(range.file, "app.json");
+    assert_eq!(&app.to_string()[range.start..range.end], r#""world""#);
+
+    app["worlds"]["world"] = json!("exact-game-plant-life");
+    fs::write(path, app.to_string()).unwrap();
+    crate::admit_ios_plan(&plan, dir.path(), false).unwrap();
+    assert_eq!(check_worlds(dir.path(), &app).unwrap().1, ["world"]);
+}
+
+#[test]
 fn worlds_manifest_plist_and_swift_hooks_add_zero_cost_to_hello() {
     // Missing or empty worlds map succeeds with empty map.
     assert!(worlds(&json!({})).unwrap().is_empty());

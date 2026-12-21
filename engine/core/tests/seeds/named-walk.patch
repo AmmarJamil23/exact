@@ -1,31 +1,25 @@
-# test: exact-core layout_seam a_body_change_visits_the_roots_and_the_named_boxes_alone
+# test: exact-core all layout_seam::a_body_change_visits_the_roots_and_the_named_boxes_alone
 # expect: 10 boxes, the first body: 13 restyle visits
 --- a/engine/core/src/layout_seam.rs
 +++ b/engine/core/src/layout_seam.rs
-@@ -728,7 +728,7 @@ impl LayoutSeam {
-             while !d.mount(id, parent, kind, &style, text_str, root_space)? {}
+@@ -898,5 +898,5 @@
          }
          self.log(id, j)?;
 -        self.depends(id, false, named, j)?;
 +        self.depends(id, false, true, j)?;
          let row = LayoutRow {
-             kind,
-             text,
-@@ -838,7 +838,7 @@ impl LayoutSeam {
-             (style.named, style.inherits)
-         };
+             #[cfg(exact_markdown_runs)]
+@@ -1063,5 +1063,5 @@
+         self.clear_mount_memo();
          self.subscribe(id, inherits, 0, j)?;
 -        self.depends(id, named, false, j)?;
 +        self.depends(id, true, false, j)?;
-         if let Some(p) = parent {
-             if let Some(prev) = prev {
-                 self.edit(prev, j)?.next = next;
-@@ -1029,7 +1029,7 @@ impl LayoutSeam {
-             };
-             self.enqueue_readers(&row.subscribers, changes, &mut todo)?;
+         self.detach_from_parent(parent, prev, next, j, driver)?;
+         Ok(Some((parent, child)))
+@@ -1319,5 +1319,5 @@
              self.subscribe(id, was.0, new.inherits, j)?;
--            self.depends(id, was.1, new.named, j)?;
-+            self.depends(id, true, true, j)?;
-             let new = self.shared(new, j)?;
-             self.edit(id, j)?.style = new;
-             if relayout {
+             if !reads_body {
+-                self.depends(id, was.1, new.named, j)?;
++                self.depends(id, true, true, j)?;
+             }
+             let retained = match driver.as_mut() {

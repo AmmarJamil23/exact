@@ -2,7 +2,7 @@ use super::{
     call_form, entry, known, opcode, Checked, Condition, Disposition, Entry, Helper, Scope,
 };
 use crate::plan::Plan;
-use crate::resource::{guarded, quote};
+use crate::resource::{comma, guarded, quote};
 use exact_plan::bytecode::{
     js_binary_operator, js_number_literal, stdlib_list_stepped, stdlib_returns_option, Instruction,
     MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_VALUE_NODES,
@@ -427,11 +427,7 @@ fn page_list_call(plan: &Plan, f: Stdlib, args: &[Entry]) -> Checked<Entry> {
         ),
         _ => return Err(format!("unhandled stepped page function {f:?}")),
     };
-    let args = args
-        .iter()
-        .map(|v| v.js.as_str())
-        .collect::<Vec<_>>()
-        .join(",");
+    let args = comma(args.iter().map(|v| v.js.as_str()));
     let mut value = entry(
         format!("((a,b,c)=>{{{body}}})({args})"),
         matches!(f, Sum | Includes | IndexOf),

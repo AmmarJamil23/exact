@@ -3,6 +3,7 @@ type Window = { height: number }
 routes nav:
   home "/"
   detail "/detail"
+  amount "/amount"
 component App:
   resource viewport = exactViewport() as shape Window
   action navigate(url: string):
@@ -25,3 +26,15 @@ component App:
                   text "Peaks"
                 column min-height=(viewport.height < 720 ? 580 : viewport.height < 830 ? 670 : viewport.height < 910 ? 760 : 840):
                   text "Trail"
+                  link "Show amount" href="/amount"
+        if e.name == "amount":
+          column navigationKey=`${e.id}` position="absolute" inset=0 navigationBar="auto" -exact-respects-system-minimum-layout-margins="true":
+            header:
+              h2 "Serving"
+            row width=669 height=600:
+              list listStyle="inset-grouped" flex=1 min-width=1 margin-left=16 margin-right=16:
+                section:
+                  header:
+                    text "Amount"
+                  text "One serving"
+              column flex=1 min-width=1

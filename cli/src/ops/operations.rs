@@ -1,14 +1,23 @@
 use exact_op::{Outcome, Request};
 use serde_json::{json, Value};
 
-use crate::spec::{FlagSpec, OpSpec};
+use crate::spec::OpSpec;
 use crate::table::{BUDGET, GLOBAL_FLAGS, HOSTS, OPERATIONS};
 
-fn flags(flags: &[FlagSpec]) -> Value {
-    flags
-        .iter()
-        .map(|f| json!({ "name": f.name, "help": f.help }))
-        .collect()
+/// Both `help` and `ops` accept a single verb or describe the whole table.
+pub(super) fn describe(
+    request: &Request,
+    render: impl FnOnce(Option<&OpSpec>) -> Outcome,
+) -> Outcome {
+    let Some(verb) = request.target.as_deref() else {
+        return render(None);
+    };
+    if let Some(op) = crate::operation(verb) {
+        return render(Some(op));
+    }
+    let (line, at) = super::target_at(request);
+    let finding = crate::parse::unknown_verb(&crate::grammar(), &line, at);
+    Outcome::refused(vec![finding])
 }
 
 /// A row as data, with its schemas.
@@ -19,8 +28,8 @@ pub fn row(op: &OpSpec) -> Value {
         "description": op.description,
         "hosts": op.hosts,
         "engine": op.engine,
-        "target": op.target.as_ref().map(|t| json!({ "name": t.name, "required": t.required, "help": t.help })),
-        "flags": flags(op.flags),
+        "target": op.target,
+        "flags": op.flags,
         "args": op.args.iter().map(|a| json!({ "name": a.name, "type": a.kind.word(), "required": a.required, "help": a.help })).collect::<Vec<_>>(),
         "side_effects": op.side_effects.iter().map(|s| s.word()).collect::<Vec<_>>(),
         "progress": op.progress.word(),
@@ -32,7 +41,7 @@ pub fn row(op: &OpSpec) -> Value {
 }
 
 /// One line per operation: its verb, hosts and summary.
-fn table_text(rows: &[&OpSpec]) -> String {
+fn table_text(rows: &[OpSpec]) -> String {
     let width = rows.iter().map(|o| o.verb.len()).max().unwrap_or(4).max(4);
     let mut out = String::new();
     for op in rows {
@@ -51,27 +60,15 @@ fn table_text(rows: &[&OpSpec]) -> String {
 }
 
 pub fn run(request: &Request) -> Outcome {
-    let rows: Vec<&OpSpec> = match request.target.as_deref() {
-        None => OPERATIONS.iter().collect(),
-        Some(verb) => match crate::operation(verb) {
-            Some(op) => vec![op],
-            None => {
-                let (line, at) = super::target_at(request);
-                return Outcome::refused(vec![crate::parse::unknown_verb(
-                    &crate::grammar(),
-                    &line,
-                    at,
-                )]);
-            }
-        },
-    };
-    let result = json!({
-        "hosts": HOSTS,
-        "flags": flags(GLOBAL_FLAGS),
-        "refusals": crate::help::parser_refusals(),
-        "budget": { "verbs": BUDGET.verbs, "help_bytes": BUDGET.help_bytes },
-        "operations": rows.iter().map(|op| row(op)).collect::<Vec<_>>(),
-    });
-    let text = table_text(&rows);
-    Outcome::new(result, text)
+    describe(request, |op| {
+        let rows = op.map_or(OPERATIONS, std::slice::from_ref);
+        let result = json!({
+            "hosts": HOSTS,
+            "flags": GLOBAL_FLAGS,
+            "refusals": crate::help::parser_refusals(),
+            "budget": BUDGET,
+            "operations": rows.iter().map(row).collect::<Vec<_>>(),
+        });
+        Outcome::new(result, table_text(rows))
+    })
 }

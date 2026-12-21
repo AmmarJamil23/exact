@@ -1,13 +1,12 @@
 //! The URL portion of the walk's state key (LLP 1172 P10).
 use crate::{key, replay, walk, Seed};
 use exact_core_route::Routes;
-use exact_engine_api::Engine;
 use exact_plan::Plan;
 use exact_plan_observe as persist;
 use exact_route::{Entry, Router};
 use exact_session::api::{Answer, Op};
 use exact_session::test_driver::TestApp;
-use exact_session::{Carries, Provenance, Resolved};
+use exact_session::{Carries, Provenance};
 use exact_session_verify_api::{Claim, Counterexample, Evidence, Fact, Walked};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 #[cfg(test)]
@@ -188,7 +187,7 @@ impl Checks {
         context: &walk::Context<'_>,
         seed: Option<Seed>,
     ) where
-        E: Engine + Carries + Resolved + Provenance + walk::Inspect,
+        E: Carries + Provenance,
         M: Fn() -> Result<E, String>,
     {
         let projection = context.urls;

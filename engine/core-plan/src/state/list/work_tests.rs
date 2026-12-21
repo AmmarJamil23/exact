@@ -344,7 +344,7 @@ fn drawn_turn_work_counts_index_entries_and_allocated_bytes() {
             "end",
             sample(&mut s, |s| {
                 let frame = s.report_window(id, end).unwrap();
-                assert!(frame.reached);
+                assert_eq!(frame.edge, Some(EventKind::Reachend));
                 let mut nodes = s.core().layout_counters().nodes_measured;
                 s.dispatch(id, EventKind::Reachend, None).unwrap();
                 nodes += s.core().layout_counters().nodes_measured;

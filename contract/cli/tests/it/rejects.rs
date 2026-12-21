@@ -162,6 +162,6 @@ fn the_compiler_diagnostic_page_is_current() {
     assert!(
         committed == page,
         "contract/reference/DIAGNOSTICS.md is not what contract/corpus/rejects.txt gives; \
-         regenerate it with `EXACT_BLESS=1 cargo test -p contract --test behavior rejects::`"
+         regenerate it with `EXACT_BLESS=1 cargo test -p contract --test all behavior::rejects::`"
     );
 }

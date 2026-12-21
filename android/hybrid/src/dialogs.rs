@@ -14,7 +14,7 @@
 //!   sheets and a dedicated modal sheet `Dialog` with its own `ExactCanvasView` and
 //!   `ExactFieldHost` for custom `<dialog>` sheets).
 
-use exact_engine_api::{DialogAction, DialogCommand};
+use exact_engine_api::{ContentOwnerId, DialogAction, DialogCommand, OwnerSample, Verdict};
 use exact_scene::{
     Dialog, DialogPart, Invocation, Kind, NativeEvent, Revision, Snapshot, Table, Text,
 };
@@ -31,6 +31,12 @@ pub const DIALOG_TAIL_MAGIC: u32 = 0x4558_4447;
 pub(crate) struct PendingInvokerTransition {
     pub(crate) target: u32,
     pub(crate) command: u32,
+}
+
+impl PendingInvokerTransition {
+    fn opens(&self, dialogs: &DialogHostState) -> bool {
+        matches!(self.command, 1 | 4) || (self.command == 6 && !dialogs.is_open(self.target))
+    }
 }
 
 /// Per-session dialog presentation state owned by [`crate::Session`] (`P12`).
@@ -102,9 +108,7 @@ impl DialogHostState {
     /// True when any deferred declarative invoker is queued to open a dialog (`show-modal`,
     /// `show-popover`, or `toggle-popover` on a currently closed target).
     pub(crate) fn has_pending_open(&self) -> bool {
-        self.deferred_invokers.iter().any(|item| {
-            matches!(item.command, 1 | 4) || (item.command == 6 && !self.is_open(item.target))
-        })
+        self.deferred_invokers.iter().any(|item| item.opens(self))
     }
 
     pub fn open_ids(&self) -> Vec<u32> {
@@ -231,22 +235,19 @@ impl DialogHostState {
     /// changed generation, lost their commanded `Dialog` row, or became inert.
     /// Returns retired `(node, generation)` pairs from topmost down and whether `open` changed.
     pub fn reconcile(&mut self, snapshot: &Snapshot) -> (Vec<(u32, u32)>, bool) {
-        let mut changed = false;
         let mut retired = Vec::new();
         self.open.retain(|&(id, gen)| {
             let live = snapshot.item(id).is_some_and(|i| i.node.generation == gen)
                 && Self::is_commanded_dialog(snapshot, id)
                 && !snapshot.inert(id);
             if !live {
-                changed = true;
                 retired.push((id, gen));
             }
             live
         });
         retired.reverse();
-        if changed {
-            self.projection_dirty = true;
-        }
+        let changed = !retired.is_empty();
+        self.projection_dirty |= changed;
         (retired, changed)
     }
 
@@ -582,7 +583,30 @@ pub fn decode_dialog_tail_prefix(slice: &[u8]) -> Option<(DialogTail, usize)> {
 }
 
 impl crate::Session {
-    pub(crate) fn sync_presented_dialogs_to_engine(&mut self) {
+    /// The backdrop has already consumed the system bars and keyboard.
+    pub fn resize_sheet(&mut self, node: u32, generation: u32, width: f32, height: f32) -> bool {
+        let owner = ContentOwnerId { node, generation };
+        let sample = OwnerSample {
+            width,
+            height,
+            ..Default::default()
+        };
+        self.dialogs.open.contains(&(node, generation))
+            && self.engine.update_owner(owner, Some(sample)) == Verdict::Accepted
+    }
+
+    pub(crate) fn sync_presented_dialogs_to_engine(&mut self, closed: &[(u32, u32)]) {
+        for &(node, generation) in closed {
+            // A command batch can close and reopen the same mounted sheet.
+            let sheet = self
+                .snapshot
+                .row::<Dialog>(node)
+                .is_none_or(|(d, _)| d.kind == 1);
+            if sheet && !self.dialogs.open.contains(&(node, generation)) {
+                self.engine
+                    .update_owner(ContentOwnerId { node, generation }, None);
+            }
+        }
         if self.dialogs.dialog_commands_enabled {
             let ids = self.dialogs.open_ids();
             exact_engine_api::DialogCommands::set_presented_dialogs(&mut self.engine, &ids);
@@ -622,7 +646,7 @@ impl crate::Session {
             }
         }
         if changed {
-            self.sync_presented_dialogs_to_engine();
+            self.sync_presented_dialogs_to_engine(&closed_targets);
             self.dialogs.pending_tail_sync = true;
             let rev = self.snapshot.header.revision;
             let now_ms = self.dialogs.last_now_ms;
@@ -634,53 +658,21 @@ impl crate::Session {
     }
 
     pub(crate) fn flush_deferred_invokers(&mut self, now_ms: u64) {
-        if self.dialogs.deferred_invokers.is_empty() {
-            self.dialogs.closed_in_pending_turn.clear();
-            return;
-        }
-        if !self.dialogs.dialog_commands_enabled {
-            self.dialogs.closed_in_pending_turn.clear();
-        }
         let deferred = std::mem::take(&mut self.dialogs.deferred_invokers);
         let closed_by_handler = std::mem::take(&mut self.dialogs.closed_in_pending_turn);
-        let mut any_changed = false;
         for item in deferred {
-            match item.command {
-                1 | 4 => {
-                    if !closed_by_handler.contains(&item.target)
-                        && self.dialogs.open_dialog(&self.snapshot, item.target)
-                    {
-                        self.sync_presented_dialogs_to_engine();
-                        any_changed = true;
-                    }
+            if item.opens(&self.dialogs) {
+                if !closed_by_handler.contains(&item.target)
+                    && self.dialogs.open_dialog(&self.snapshot, item.target)
+                {
+                    self.sync_presented_dialogs_to_engine(&[]);
+                    self.dialogs.pending_tail_sync = true;
                 }
-                2 | 5 => {
-                    if self.close_dialog_and_notify(item.target, now_ms) {
-                        any_changed = true;
-                    }
-                }
-                3 => {
-                    if self.request_close_dialog(item.target, None, false, now_ms) {
-                        any_changed = true;
-                    }
-                }
-                6 => {
-                    if self.dialogs.is_open(item.target) {
-                        if self.close_dialog_and_notify(item.target, now_ms) {
-                            any_changed = true;
-                        }
-                    } else if !closed_by_handler.contains(&item.target)
-                        && self.dialogs.open_dialog(&self.snapshot, item.target)
-                    {
-                        self.sync_presented_dialogs_to_engine();
-                        any_changed = true;
-                    }
-                }
-                _ => {}
+            } else if matches!(item.command, 2 | 5 | 6) {
+                self.close_dialog_and_notify(item.target, now_ms);
+            } else if item.command == 3 {
+                self.request_close_dialog(item.target, None, false, now_ms);
             }
-        }
-        if any_changed {
-            self.dialogs.pending_tail_sync = true;
         }
     }
 
@@ -793,7 +785,7 @@ impl crate::Session {
         let Some(closed) = self.dialogs.close_dialog(dialog_node) else {
             return false;
         };
-        self.sync_presented_dialogs_to_engine();
+        self.sync_presented_dialogs_to_engine(&closed);
         self.dialogs.pending_tail_sync = true;
         let rev = self.snapshot.header.revision;
         for (id, gen) in closed {
@@ -917,15 +909,8 @@ impl crate::Session {
             }
             self.request_close_dialog(dialog_node, Some(generation), true, now_ms)
         } else {
-            let matches = self
-                .dialogs
-                .open
-                .iter()
-                .any(|&(id, gen)| id == dialog_node && gen == generation);
-            if !matches {
-                return false;
-            }
-            self.close_dialog_and_notify(dialog_node, now_ms)
+            self.dialogs.open.contains(&(dialog_node, generation))
+                && self.close_dialog_and_notify(dialog_node, now_ms)
         }
     }
 }

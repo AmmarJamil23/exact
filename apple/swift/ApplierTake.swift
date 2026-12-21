@@ -1,5 +1,6 @@
 import UIKit
 
+private func flushPushLayout(_: some UIView, _: Revision) -> Bool { false }
 private func refreshUnpublishedPadding(_: some UIView) {}
 
 extension SessionView {
@@ -93,6 +94,7 @@ extension SessionView {
         opening?.finish(error.isEmpty ? .presented : .refused(error))
       #endif
       if error.isEmpty {
+        finishListRestHook(self)
         settleFoldDisplay(self)
         syncTestIdentifiers(session)
         guard hatchSessionAlive(self, session) else { return }
@@ -209,14 +211,10 @@ extension SessionView {
     renewNearbyImagesHook(self)
     captureViewportFrame(revision.header.revision)
     // The acknowledgement is after this turn's layout and before another input turn.
-    // A push can receive data and field commands while its bar moves. Acknowledge Back
-    // once the outgoing bar items disappear, which can happen after didShow.
-    acknowledgement = CFRunLoopObserverCreateWithHandler(
-      nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 1_500_000
-    ) { [weak self] observer, _ in
-      guard let self = self, let session = self.session, let snapshot = self.snapshot else {
-        CFRunLoopObserverInvalidate(observer)
-        return
+    // Back waits for the outgoing bar items to disappear, even after didShow.
+    let acknowledge = { [weak self] (observer: CFRunLoopObserver?, _: CFRunLoopActivity) in
+      guard let self, let session = self.session, let snapshot = self.snapshot else {
+        return CFRunLoopObserverInvalidate(observer)
       }
       beginHatchBorrow(self)
       defer { endHatchBorrow(self) }
@@ -232,11 +230,8 @@ extension SessionView {
       #else
         let takePushLayout = false
       #endif
-      guard hatchObserverAlive(self, session, snapshot, observer) else {
-        CFRunLoopObserverInvalidate(observer)
-        return
-      }
       CFRunLoopObserverInvalidate(observer)
+      guard hatchObserverAlive(self, session, snapshot, observer) else { return }
       let h = snapshot.header
       var ack = ExactSceneAcknowledgement(
         session: h.session, revision: h.revision, generation: h.generation)
@@ -299,24 +294,27 @@ extension SessionView {
         if accepted { held.forEach { $0() } }
       #endif
       if accepted { self.notifyCanvasImageMountAcknowledged() }
-      // Apply the destination's measured layout before Core Animation commits the frame.
       let tookPushLayout = takePushLayout && accepted
       if tookPushLayout { self.take() }
       DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
         #if CANVAS && IMAGES
-          if accepted { self?.flushCanvasImageSizes() }
+          if accepted { self.flushCanvasImageSizes() }
         #endif
-        if !tookPushLayout { self?.take() }
-        if let self {
-          resumeImageLoadHost(self)
-          reconcileRefreshHost(self, 0)
-        }
+        if !tookPushLayout { self.take() }
+        resumeImageLoadHost(self)
+        reconcileRefreshHost(self, 0)
         #if DEVELOPMENT
-          if self?.presentationIsSettled == true { self?.afterPresentation?() }
+          if self.presentationIsSettled { self.afterPresentation?() }
         #endif
       }
     }
+    acknowledgement = CFRunLoopObserverCreateWithHandler(
+      nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 1_500_000, acknowledge)
     CFRunLoopAddObserver(CFRunLoopGetMain(), acknowledgement, .commonModes)
+    // UIKit can commit a push before the run loop waits. Deliver the pending
+    // measurement now that the page and bar are installed and the scene is held.
+    if flushPushLayout(self, revision) { acknowledge(acknowledgement, .beforeWaiting) }
   }
 
   @objc func press(_ control: UIControl) {
@@ -337,13 +335,18 @@ extension SessionView {
           return
         }
         let target = pressTarget(n.node, n.generation, in: snapshot)
-        guard let shown = snapshot.shown(target) else { return }
+        #if CAPTURED_SHOWN || CANVAS_FIELD_EVENTS
+          guard let shown = snapshot.shown(target) else { return }
+          let captured = shown.target
+        #else
+          let shown: CapturedPress? = nil
+          let captured = target
+        #endif
         heldDialogPresses.append { [weak self, weak control] in
           guard let self, let control, control.window != nil else { return }
           if let front = self.dialogues.owner(), front !== self.dialogues.hostController() {
             guard let view = front.viewIfLoaded, control.isDescendant(of: view) else { return }
           }
-          let captured = shown.target
           let node = self.snapshot.flatMap { snapshot -> UInt32? in
             guard let node = snapshot.node(captured.node), node.generation == captured.generation,
               !snapshot.inert(node.node), node.flags & SceneFlag.disabled == 0
@@ -496,6 +499,7 @@ private func drainHapticCommands(_: some UIView) {}
 private func sampleScrollGeometry(_: some UIView) {}
 private func renewNearbyImagesHook(_: some UIView) {}
 private func applyListPlacementsHook(_: some UIView) {}
+@MainActor private func finishListRestHook(_: some UIView) {}
 
 private func drainClipboardWrites(_: some UIView) {}
 

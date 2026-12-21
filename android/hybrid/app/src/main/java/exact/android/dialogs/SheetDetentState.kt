@@ -324,6 +324,8 @@ internal fun clampDragHeightPx(
  */
 internal class SheetDetentState {
     private var appliedRaw: String? = null
+    private var reportedWidth = 0
+    private var reportedHeight = 0
     var detents: List<SheetDetent> = listOf(SheetDetent.FitContent)
         private set
     var implicitDefault: Boolean = true
@@ -341,6 +343,16 @@ internal class SheetDetentState {
 
     val canDrag: Boolean
         get() = detents.size > 1 || grabberVisible && canDismiss
+
+    // The dialog resolves its width and any fitted height against the available space.
+    // Feeding a percentage back as its own basis would shrink it on each layout.
+    inline fun reportSize(widthPx: Int, availableHeightPx: Int, canvasHeightPx: Int, report: (Int, Int) -> Unit) {
+        val height = if (detents[selectedIndex] == SheetDetent.FitContent) availableHeightPx else canvasHeightPx
+        if (height <= 0 || (widthPx == reportedWidth && height == reportedHeight)) return
+        reportedWidth = widthPx
+        reportedHeight = height
+        report(widthPx, height)
+    }
 
     fun sync(detentsRaw: String, grabber: Int, canDismiss: Boolean = true): Boolean {
         val mode = grabber.coerceIn(GRABBER_AUTO, GRABBER_HIDDEN)

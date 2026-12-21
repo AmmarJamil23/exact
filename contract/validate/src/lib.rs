@@ -75,33 +75,20 @@ struct PlanIdx {
     resources: BTreeMap<String, u32>,
     mutations: BTreeMap<String, u32>,
     str_slots: BTreeSet<u32>,
+    format: Option<u32>,
 }
 
 impl PlanIdx {
     fn from_plan(plan: &Plan) -> Self {
-        let idx = |it: Vec<String>| {
-            it.into_iter()
-                .enumerate()
-                .map(|(i, s)| (s, i as u32))
-                .collect()
-        };
+        fn index<'a>(names: impl Iterator<Item = &'a str>) -> BTreeMap<String, u32> {
+            names.map(str::to_owned).zip(0..).collect()
+        }
         Self {
-            slots: idx(plan.slots.iter().map(|s| plan.str(s.name).into()).collect()),
-            derives: idx(plan
-                .derives
-                .iter()
-                .map(|d| plan.str(d.name).into())
-                .collect()),
-            resources: idx(plan
-                .resources
-                .iter()
-                .map(|r| plan.str(r.name).into())
-                .collect()),
-            mutations: idx(plan
-                .mutations
-                .iter()
-                .map(|m| plan.str(m.name).into())
-                .collect()),
+            slots: index(plan.slots.iter().map(|s| plan.str(s.name))),
+            derives: index(plan.derives.iter().map(|d| plan.str(d.name))),
+            resources: index(plan.resources.iter().map(|r| plan.str(r.name))),
+            mutations: index(plan.mutations.iter().map(|m| plan.str(m.name))),
+            format: plan.format.map(|slot| slot.0),
             str_slots: plan
                 .slots
                 .iter()
@@ -278,8 +265,12 @@ fn eval_ast_stmts(
                 let else_w = ctx.slot_vals.clone();
                 ctx.slot_vals = arena.merge_writes(c, &before, &then_w, &else_w);
             }
-            Stmt::Command { name, args, .. } => {
-                let vs = eval_ast_list(arena, ctx, args)?;
+            Stmt::Command { name, args, span } => {
+                let none = Expr::None(*span);
+                let vs = contract_lower::expr::command_args(name, args)
+                    .into_iter()
+                    .map(|arg| eval_ast_expr(arena, ctx, arg.unwrap_or(&none)))
+                    .collect::<Result<_, _>>()?;
                 eff.push((pc, EffectObs::Command(name.clone(), vs)));
             }
             Stmt::Send {
@@ -382,32 +373,24 @@ fn eval_ast_expr(arena: &mut DagArena, ctx: &AstCtx<'_>, expr: &Expr) -> Result<
             let v = eval_ast_expr(arena, ctx, x)?;
             Ok(arena.mk(DagNode::Unary(u8::from(matches!(op, UnOp::Not)), v)))
         }
-        Expr::Binary(BinOp::And, a, b, _) => {
-            let (va, vb, f) = (
-                eval_ast_expr(arena, ctx, a)?,
-                eval_ast_expr(arena, ctx, b)?,
-                arena.mk(DagNode::Bool(false)),
-            );
-            Ok(arena.mk(DagNode::Ternary(va, vb, f)))
-        }
-        Expr::Binary(BinOp::Or, a, b, _) => {
-            let (va, vb, t) = (
-                eval_ast_expr(arena, ctx, a)?,
-                eval_ast_expr(arena, ctx, b)?,
-                arena.mk(DagNode::Bool(true)),
-            );
-            Ok(arena.mk(DagNode::Ternary(va, t, vb)))
-        }
         Expr::Binary(op, a, b, _) => {
             let (va, vb) = (eval_ast_expr(arena, ctx, a)?, eval_ast_expr(arena, ctx, b)?);
-            if *op == BinOp::Add && (ctx.is_str(arena, va) || ctx.is_str(arena, vb)) {
-                return Ok(arena.mk(DagNode::Concat(va, vb)));
-            }
-            Ok(arena.mk(DagNode::Binary(
-                bin_code(*op).ok_or("unsupported op")?,
-                va,
-                vb,
-            )))
+            // The compiler keeps the left operand when it decides the result.
+            Ok(match op {
+                BinOp::And => arena.mk_ternary(va, vb, va),
+                BinOp::Or => {
+                    let negated = arena.mk(DagNode::Unary(1, va));
+                    arena.mk_ternary(negated, vb, va)
+                }
+                BinOp::Add if ctx.is_str(arena, va) || ctx.is_str(arena, vb) => {
+                    arena.mk(DagNode::Concat(va, vb))
+                }
+                _ => arena.mk(DagNode::Binary(
+                    bin_code(*op).ok_or("unsupported op")?,
+                    va,
+                    vb,
+                )),
+            })
         }
         Expr::Ternary(c, t, e, _) => {
             let (vc, vt, ve) = (
@@ -415,7 +398,7 @@ fn eval_ast_expr(arena: &mut DagArena, ctx: &AstCtx<'_>, expr: &Expr) -> Result<
                 eval_ast_expr(arena, ctx, t)?,
                 eval_ast_expr(arena, ctx, e)?,
             );
-            Ok(arena.mk(DagNode::Ternary(vc, vt, ve)))
+            Ok(arena.mk_ternary(vc, vt, ve))
         }
         Expr::Template(parts, _) => {
             let mut acc: Option<NodeId> = None;
@@ -438,7 +421,19 @@ fn eval_ast_expr(arena: &mut DagArena, ctx: &AstCtx<'_>, expr: &Expr) -> Result<
         Expr::Call(name, args, _) => {
             let f =
                 Stdlib::from_name(name).ok_or_else(|| format!("call `{name}` outside Stage 2"))?;
-            let vs = eval_ast_list(arena, ctx, args)?;
+            let mut vs = eval_ast_list(arena, ctx, args)?;
+            for &d in f.omitted(args.len()) {
+                vs.push(arena.mk(match d {
+                    exact_plan::StdlibDefault::Number(n) => DagNode::Number(n.to_bits()),
+                    exact_plan::StdlibDefault::Str(s) => DagNode::Str(s.into()),
+                }));
+            }
+            if f.localized() {
+                vs.push(arena.mk(match ctx.px.format {
+                    Some(slot) => DagNode::Slot(slot),
+                    None => DagNode::Str(String::new()),
+                }));
+            }
             Ok(arena.mk(DagNode::StdlibCall(f as u8, vs)))
         }
         Expr::List(xs, _) => {
@@ -725,6 +720,10 @@ fn exec_range(
                 if st_t.stack.len() != st_e.stack.len() {
                     return Err("stack height mismatch".into());
                 }
+                if st_t.locals != st_e.locals {
+                    return Err("local bindings differ at branch join".into());
+                }
+                st.locals = st_t.locals;
                 st.stack = st_t
                     .stack
                     .iter()

@@ -1166,7 +1166,7 @@ component App
 }
 
 #[test]
-fn clipped_horizontal_scroll_terms_omit_side_overlap_unless_always() {
+fn clipped_scroll_axes_omit_safe_area_overlap_unless_always() {
     let plan = compile(
         r#"
 routes nav
@@ -1193,6 +1193,10 @@ component App
             column height=1200
           scroll testId="axes" position="absolute" inset=0 overflow-x="hidden" -exact-scroll-inset-adjustment="scrollable-axes"
             column height=1200
+          scroll testId="pager" position="absolute" inset=0 overflow-x="auto" overflow-y="hidden" scroll-snap-type="x mandatory" -exact-scroll-inset-adjustment=mode
+            row width=932 height="100%"
+          scroll testId="clipped" position="absolute" inset=0 overflow-x="auto" overflow-y="clip"
+            row width=932 height="100%"
           scroll testId="strip" position="absolute" inset=0 overflow-x="auto"
             column width=900 height=1200
 "#,
@@ -1226,36 +1230,31 @@ component App
             .unwrap()
             .overlap
     };
-    let vertical_only = SafeAreaInsets {
-        top: 98.,
-        right: 0.,
-        bottom: 34.,
-        left: 0.,
-    };
+    let all = report.safe_area;
+    let mut vertical = all;
+    vertical.left = 0.;
+    vertical.right = 0.;
+    let mut horizontal = all;
+    horizontal.top = 0.;
+    horizontal.bottom = 0.;
     for name in ["hidden", "clip", "dynamic", "never", "axes"] {
-        assert_eq!(overlap(&mut engine, &scene, name), vertical_only, "{name}");
+        assert_eq!(overlap(&mut engine, &scene, name), vertical, "{name}");
     }
-    assert_eq!(overlap(&mut engine, &scene, "strip"), report.safe_area);
+    assert_eq!(overlap(&mut engine, &scene, "strip"), all);
+    assert_eq!(overlap(&mut engine, &scene, "pager"), horizontal);
+    assert_eq!(overlap(&mut engine, &scene, "clipped"), horizontal);
 
-    // Switching -exact-scroll-inset-adjustment to "always" restores side overlap;
-    // "unset" returns to omitting clipped horizontal overlap.
-    let always_btn = node_id(&mut engine, "always");
-    assert_eq!(
-        engine.post(exact_engine_api::Event::Press { node: always_btn }),
-        Verdict::Queued
-    );
-    assert_eq!(engine.run(), Verdict::Accepted);
-    sync_snapshot(&mut engine, &mut scene);
-    assert_eq!(overlap(&mut engine, &scene, "dynamic"), report.safe_area);
-
-    let unset_btn = node_id(&mut engine, "unset");
-    assert_eq!(
-        engine.post(exact_engine_api::Event::Press { node: unset_btn }),
-        Verdict::Queued
-    );
-    assert_eq!(engine.run(), Verdict::Accepted);
-    sync_snapshot(&mut engine, &mut scene);
-    assert_eq!(overlap(&mut engine, &scene, "dynamic"), vertical_only);
+    for (button, list, pager) in [("always", all, all), ("unset", vertical, horizontal)] {
+        let node = node_id(&mut engine, button);
+        assert_eq!(
+            engine.post(exact_engine_api::Event::Press { node }),
+            Verdict::Queued
+        );
+        assert_eq!(engine.run(), Verdict::Accepted);
+        sync_snapshot(&mut engine, &mut scene);
+        assert_eq!(overlap(&mut engine, &scene, "dynamic"), list);
+        assert_eq!(overlap(&mut engine, &scene, "pager"), pager);
+    }
 }
 
 #[test]

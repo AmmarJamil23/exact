@@ -1,5 +1,7 @@
 [package]
 name = "exact-painted"
+# Add new suites to tests/all.rs. Tests with a global allocator need their own process.
+autotests = false
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -27,3 +29,11 @@ tiny-skia = { version = "=0.12.0", default-features = false, features = ["std", 
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(exact_apple_canvas)", "cfg(exact_native)", "cfg(exact_typography)"] }
+
+[[test]]
+name = "all"
+path = "tests/all.rs"
+
+[[test]]
+name = "read_perf"
+path = "tests/read_perf.rs"

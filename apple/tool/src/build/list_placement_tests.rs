@@ -38,6 +38,12 @@ fn windowed_lists_link_the_native_consumer_for_anchor_and_end_placement() {
                 .any(|s| s.ends_with("apple/list-placement/ListPlacement.swift")),
             places
         );
+        assert_eq!(
+            sources
+                .iter()
+                .any(|s| s.ends_with("apple/list-placement/AppliedPlacement.swift")),
+            places
+        );
         assert_eq!(crate::selection::native_hints(&plan), places);
     }
 }
@@ -120,20 +126,13 @@ fn seeded_late_gesture_callbacks_cannot_move_a_recycled_list() {
         .filter(|line| line.contains("Hook("))
         .collect::<Vec<_>>()
         .join("\n");
+    let progress = include_str!("../../../list-placement/AppliedPlacement.swift");
     let host =
         include_str!("../../../list-placement/ListPlacement.swift").replace("import UIKit", "");
-    std::fs::write(&script, format!("{harness}\n{hooks}\n{host}")).unwrap();
-    let output = std::process::Command::new("xcrun")
-        .args(["swift", "-swift-version", "6", "-warnings-as-errors"])
-        .arg(script)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    std::fs::write(&script, format!("{harness}\n{hooks}\n{progress}\n{host}")).unwrap();
+    let mut args = crate::strings(&["swift", "-swift-version", "6", "-warnings-as-errors"]);
+    args.push(script.display().to_string());
+    crate::run("xcrun", &args).unwrap();
 }
 
 #[test]

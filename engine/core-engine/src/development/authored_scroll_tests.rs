@@ -427,27 +427,7 @@ fn a_reveal_uses_the_id_mounted_by_the_action_and_reports_only_movement() {
 
 #[test]
 fn a_nested_reveal_moves_the_inner_clip_before_aligning_the_outer_one() {
-    let source = r#"component App:
-  action jump:
-    scrollIntoView("item", block="center", inline="end")
-  action nearest:
-    scrollIntoView("item", block="nearest")
-  view:
-    column:
-      button "Jump" press=jump testId="jump"
-      button "Nearest" press=nearest testId="nearest"
-      scroll width=200 height=160 testId="outer":
-        column height=250 flex-shrink=0
-        scroll width=200 height=100 flex-shrink=0 testId="inner" scrollTop=20:
-          column height=200 flex-shrink=0
-          scroll width=100 height=20 overflow-x="auto" overflow-y="hidden" scroll-padding-right=5 testId="across":
-            row:
-              column width=160 height=20 flex-shrink=0
-              column width=20 height=20 flex-shrink=0 id="item" scroll-margin-right=10
-              column width=200 height=20 flex-shrink=0
-          column height=200 flex-shrink=0
-        column height=250 flex-shrink=0
-"#;
+    let source = include_str!("../../tests/fixtures/nested-reveal.contract");
     let (_dir, mut engine) = open(source, true);
     for action in ["jump", "nearest"] {
         press(&mut engine, action);

@@ -1,6 +1,7 @@
 use super::*;
 pub fn select(
     plan: &exact_plan::Plan,
+    cache: &Path,
     out: &Path,
     sdk: &str,
     triple: &str,
@@ -13,13 +14,13 @@ pub fn select(
         return Ok(());
     }
     sources.extend([
-        archive_with(out, sdk, triple, development, selected)?,
+        archive_with(out, cache, sdk, triple, development, selected)?,
         root().join("apple/transport/TransportHost.swift"),
     ]);
     Ok(())
 }
 pub fn archive(out: &Path, sdk: &str, triple: &str, development: bool) -> Result<PathBuf> {
-    archive_with(out, sdk, triple, development, None)
+    archive_with(out, out, sdk, triple, development, None)
 }
 /// Bind session calls and request accessors to the same engine owner.
 /// A worker request carries a ticket in place of the loader exchange.
@@ -66,6 +67,7 @@ pub fn carrier_bindings(prefix: &str) -> (String, String) {
 }
 fn archive_with(
     out: &Path,
+    cache: &Path,
     sdk: &str,
     triple: &str,
     development: bool,
@@ -113,7 +115,7 @@ fn archive_with(
         "-I",
         root().join("apple/include").to_str().unwrap(),
     ]));
-    source_paths(&mut args, out, sdk);
+    source_paths(&mut args, cache, sdk);
     if development {
         args.extend(strings(&["-D", "DEVELOPMENT"]));
     }
@@ -129,7 +131,7 @@ fn archive_with(
         "-o".into(),
         archive.display().to_string(),
     ]);
-    run_swift(&args, out)?;
+    run_swift(&args, cache)?;
     Ok(archive)
 }
 pub fn byte_specimens(options: Options) -> Result<(Product, Product, Product, Product)> {

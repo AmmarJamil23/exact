@@ -17,16 +17,20 @@ For an app that signs in to its own service, use the
   Set `auth.resource` for an API audience and put public provider options
   such as `prompt` in `auth.authorizationParameters`. See the
   [manifest example](../../../../docs/site/pages/sign-in.md#what-the-token-endpoint-returns).
+  For two clients with the same issuer, configure
+  [two API origins](../../../../docs/site/pages/sign-in.md#sign-in-to-two-apis-on-apple-hosts).
   On iOS that same app can use images and functions exported by `app.ts`.
   Build a standalone app with the account partition. Each login has a
   separate TypeScript runtime. macOS distribution remains unverified.
-- **Web** uses a cookie session through `auth.web` on both single pages and routed sites.
+- **Web** can use [browser PKCE](../../../../docs/site/pages/sign-in.md#sign-in-from-a-static-site) with `auth.web.kind="oauth2-pkce"` for a login that lasts one document. For a cookie session, choose `cookie-session`.
   A static site can set [`auth.web.origin`](../../../../docs/site/pages/sign-in.md#sign-in-on-the-web)
   to its account server and enable credentialed CORS for the site.
   For a popup that returns a callback URL, the web also supports
   [`openAuthSession`](../../../../modules/PACKAGES.md#exactauth-session).
 - **Linux** requires an account collection. The only permitted profile
   request is `GET /api/me` at the issuer with the declared bearer token.
-- **Android** refuses account reads.
+- **Android** can [read the account](../../../../docs/site/pages/sign-in.md#sign-in-on-android)
+  for the current activity. Use a browser with Auth Tab support and set
+  `auth.userInfoEndpoint`. The activity keeps only the subject.
 
 For provider credentials on the web, see [Sign in with Apple and Google](sign-in.md).

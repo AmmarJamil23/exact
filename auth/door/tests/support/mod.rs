@@ -406,10 +406,25 @@ impl World {
 
     /// A launch granting `grants`, whose partition's writer may stay silent for `silent`.
     pub fn launch_with(&self, grants: Vec<String>, silent: Duration) -> Host<'_> {
+        self.launch_client(grants, silent, None)
+    }
+
+    pub fn launch_client(
+        &self,
+        grants: Vec<String>,
+        silent: Duration,
+        second_client: Option<(String, String)>,
+    ) -> Host<'_> {
         let signal = Arc::new(Signal::default());
         let wake = signal.clone();
+        let mut auth = self.auth();
+        if second_client.is_some() {
+            auth.authorization_endpoint
+                .push_str("?resource=https%3A%2F%2Fbooks.example%2F");
+        }
         let config = DoorConfig {
-            auth: self.auth(),
+            auth,
+            second_client,
             envelope: self.envelope.clone(),
             read: CollectionPlan::decode_extended,
             base: self.base(),

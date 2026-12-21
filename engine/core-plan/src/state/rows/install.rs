@@ -53,6 +53,10 @@ impl Patch {
             || self.nested.iter().any(|(_, _, n)| n.has_live_edits())
     }
 
+    pub(in crate::state) fn staged_instances(&self) -> Option<&Instances<Value>> {
+        self.staged.live.as_ref()
+    }
+
     /// The instances after this patch and its nested patches, staged from `previous`.
     fn staged_live(&mut self, previous: &Instances<Value>) -> Instances<Value> {
         if self.all_replaced && self.nested.is_empty() {

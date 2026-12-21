@@ -35,9 +35,7 @@ fn reopen_refuses_after_second_style_edit_over_external_source_change() {
     }
 }
 
-#[test]
-fn set_token_and_board_edit_refuse_after_external_design_change() {
-    let (app, mut state) = hostless_edit_app("token-external");
+fn board_design(app: &EditApp, state: &mut State<crate::CoreEngine>) -> std::path::PathBuf {
     let design = app.0.join("app.forma");
     let mut text = std::fs::read_to_string(&design).unwrap();
     text.push_str("  note.other = #6b7280  scheme=fixed\n");
@@ -46,7 +44,20 @@ fn set_token_and_board_edit_refuse_after_external_design_change() {
         app.0.join(".exact/board"),
         exact_session_host::Hosts::default(),
     ));
+    design
+}
 
+fn board_edit(value: &str) -> exact_studio::api::Op {
+    exact_studio::api::Op::Edit {
+        token: "note.ink".into(),
+        value: value.into(),
+    }
+}
+
+#[test]
+fn set_token_and_board_edit_refuse_after_external_design_change() {
+    let (app, mut state) = hostless_edit_app("token-external");
+    let design = board_design(&app, &mut state);
     let before = state.checkpoint();
     let set = |value: &str| {
         Op::Sync(Question::SetToken {
@@ -63,74 +74,34 @@ fn set_token_and_board_edit_refuse_after_external_design_change() {
         .replace("#6b7280", "#6b7281");
     std::fs::write(&design, &external).unwrap();
 
-    // A second SetToken must refuse rather than overwriting `kept.written` and disarming reopen.
-    let refused = state.handle(set("#333333")).unwrap_err();
-    assert_eq!(refused.code, Code::EditRefused, "{refused:?}");
-    assert!(refused.message.contains("outside"), "{refused:?}");
-    assert_eq!(std::fs::read_to_string(&design).unwrap(), external);
-
-    // A BoardOp::Edit must likewise refuse and leave the external edit intact.
-    let board_refused = state
-        .studio(
-            exact_studio::api::Op::Edit {
-                token: "note.ink".into(),
-                value: "#444444".into(),
-            },
-            None,
-        )
-        .unwrap_err();
-    assert_eq!(board_refused.code, Code::EditRefused, "{board_refused:?}");
-    assert!(
-        board_refused.message.contains("outside"),
-        "{board_refused:?}"
+    let unchanged = |refused: Refused, code| {
+        assert_eq!(refused.code, code, "{refused:?}");
+        assert!(refused.message.contains("outside"), "{refused:?}");
+        assert_eq!(std::fs::read_to_string(&design).unwrap(), external);
+    };
+    // Neither edit may overwrite `kept.written` and disarm the guard on reopen.
+    unchanged(state.handle(set("#333333")).unwrap_err(), Code::EditRefused);
+    let refused = state.studio(board_edit("#444444"), None).unwrap_err();
+    unchanged(refused, Code::EditRefused);
+    unchanged(
+        state.handle(Op::Reopen(before)).unwrap_err(),
+        Code::NotReproduced,
     );
-    assert_eq!(std::fs::read_to_string(&design).unwrap(), external);
-
-    // Subsequent Op::Reopen must still refuse and preserve external bytes.
-    let reopened = state.handle(Op::Reopen(before)).unwrap_err();
-    assert_eq!(reopened.code, Code::NotReproduced, "{reopened:?}");
-    assert!(reopened.message.contains("outside"), "{reopened:?}");
-    assert_eq!(std::fs::read_to_string(&design).unwrap(), external);
 }
 
 #[test]
 fn board_edit_refreshes_authored_sources_and_guards_repeat_board_edits() {
     let (app, mut state) = hostless_edit_app("board-refresh");
-    let design = app.0.join("app.forma");
-    let mut text = std::fs::read_to_string(&design).unwrap();
-    text.push_str("  note.other = #6b7280  scheme=fixed\n");
-    std::fs::write(&design, text).unwrap();
+    let design = board_design(&app, &mut state);
     state.authored = Some(crate::authored::Sources::read(&app.0));
-    state.board_config = Some((
-        app.0.join(".exact/board"),
-        exact_session_host::Hosts::default(),
-    ));
-    let before_rev = state
-        .authored
-        .as_ref()
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .revision()
-        .to_owned();
-    let edited = state
-        .studio(
-            exact_studio::api::Op::Edit {
-                token: "note.ink".into(),
-                value: "#222222".into(),
-            },
-            None,
-        )
-        .unwrap();
+    let revision = |state: &State<crate::CoreEngine>| {
+        let sources = state.authored.as_ref().unwrap().as_ref().unwrap();
+        sources.revision().to_owned()
+    };
+    let before_rev = revision(&state);
+    let edited = state.studio(board_edit("#222222"), None).unwrap();
     assert!(matches!(edited, Answer::Studio(Ok(_))), "{edited:?}");
-    let after_rev = state
-        .authored
-        .as_ref()
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .revision()
-        .to_owned();
+    let after_rev = revision(&state);
     assert_ne!(
         before_rev, after_rev,
         "BoardOp::Edit must refresh State::authored"
@@ -140,15 +111,7 @@ fn board_edit_refreshes_authored_sources_and_guards_repeat_board_edits() {
         .unwrap()
         .replace("#6b7280", "#6b7282");
     std::fs::write(&design, &external).unwrap();
-    let refused = state
-        .studio(
-            exact_studio::api::Op::Edit {
-                token: "note.ink".into(),
-                value: "#333333".into(),
-            },
-            None,
-        )
-        .unwrap_err();
+    let refused = state.studio(board_edit("#333333"), None).unwrap_err();
     assert_eq!(refused.code, Code::EditRefused, "{refused:?}");
     assert_eq!(std::fs::read_to_string(&design).unwrap(), external);
 }

@@ -939,6 +939,17 @@ fn literals(e: &Expr) -> Option<Vec<&str>> {
     }
 }
 
+fn button_line_clamp_ok(e: &Expr) -> bool {
+    match e {
+        Expr::Number(n, _) => *n == 0.0 || *n == 1.0,
+        Expr::None(_) => true,
+        Expr::Str(s, _) => matches!(s.trim(), "none" | "0" | "1"),
+        Expr::Ternary(_, a, b, _) => button_line_clamp_ok(a) && button_line_clamp_ok(b),
+        Expr::Let { body, .. } | Expr::Typed(body, _, _) => button_line_clamp_ok(body),
+        _ => false,
+    }
+}
+
 impl Lowerer<'_> {
     /// A native button's attributes, face and place (LLP 1069.011 D2, D5,
     /// D6, D11), after class merging.
@@ -1022,6 +1033,31 @@ impl Lowerer<'_> {
                 }
                 "flex-direction" if !literals(&a.value).is_some_and(|vs| vs.iter().all(|v| matches!(*v, "row" | "column"))) => {
                     return refuse("lower-button-style-attr", format!("a native button's `flex-direction` is `row` or `column`: {alternative}"));
+                }
+                "border-top-left-radius"
+                | "border-top-right-radius"
+                | "border-bottom-right-radius"
+                | "border-bottom-left-radius" => {
+                    return refuse(
+                        "lower-button-style-attr",
+                        format!("a native button uses one uniform `border-radius` or `-exact-corner-style`, not `{name}`: {alternative}"),
+                    );
+                }
+                "border-radius"
+                    if literals(&a.value).is_some_and(|vs| {
+                        vs.iter().any(|v| v.trim().split_whitespace().nth(1).is_some() || v.contains('/'))
+                    }) =>
+                {
+                    return refuse(
+                        "lower-button-style-attr",
+                        format!("a native button requires a uniform `border-radius` (one radius for all corners): {alternative}"),
+                    );
+                }
+                "line-clamp" | "numberOfLines" if !button_line_clamp_ok(&a.value) => {
+                    return refuse(
+                        "lower-button-style-attr",
+                        format!("a native button supports `line-clamp` of 1 (single-line truncation), not multi-line clamping: {alternative}"),
+                    );
                 }
                 "buttonStyle" => match literals(&a.value) {
                     Some(names) => {
@@ -1300,9 +1336,13 @@ fn face_counts(
                         }),
                         _ => false,
                     };
-                    if !allowed {
+                    let bad_clamp = tag == "text"
+                        && matches!(a.name.as_str(), "line-clamp" | "numberOfLines")
+                        && !button_line_clamp_ok(&a.value);
+                    if !allowed || bad_clamp {
                         // LLP 1116.018: each edit keeps what the attribute was for.
                         let message = match (tag.as_str(), a.name.as_str()) {
+                            ("text", "line-clamp" | "numberOfLines") => "a native button supports `line-clamp` of 1 (single-line truncation), not multi-line clamping; write a custom `button` for multi-line clamping".to_string(),
                             ("image", "width" | "height") if !positional.first().is_some_and(symbol_source) => format!("a raster face needs `button appearance=\"none\"`; put `{}` on its image there to size the picture's box", a.name),
                             ("image", "width" | "height") => format!("write `font-size=…` for the symbol's size in a native button, not `{}`: there a symbol's `font-size` is its point size and `width` would size a box (LLP 1069.011.001 D4); a box of that size is a custom `button`", a.name),
                             (_, name) if name == "role" || name.starts_with("aria-") => format!("put the `{name}` on a node beside the button: a button's content is presentational (WAI-ARIA 1.2, a button's children are presentational), so it is not announced inside it; name the button with `aria-label` if its words differ"),

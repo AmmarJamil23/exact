@@ -195,9 +195,8 @@ pub(super) fn sdk_identity(root: &Path) -> std::io::Result<[u8; 32]> {
     Ok(digest.finalize().into())
 }
 
-fn build_dir(root: &Path, sdk: [u8; 32]) -> std::path::PathBuf {
-    root.join("target/exact-linux/modules")
-        .join(exact_delivery::encode_hex(sdk))
+fn build_dir(root: &Path, sdk: [u8; 32]) -> std::io::Result<(std::path::PathBuf, fs::File)> {
+    exact_native_cache::workspace(&root.join("target/exact-linux/modules/v1"), sdk, 4)
 }
 
 #[test]
@@ -215,7 +214,7 @@ fn seeded_sdk_replacement_cannot_reuse_the_previous_presenter_build() {
             .unwrap()
             .set_modified(std::time::SystemTime::UNIX_EPOCH)
             .unwrap();
-        build_dir(root, sdk_identity(&sdk).unwrap())
+        build_dir(root, sdk_identity(&sdk).unwrap()).unwrap().0
     };
     let first = write(b"pub const REVISION: u8 = 1;");
     assert_ne!(write(b"pub const REVISION: u8 = 2;"), first);
@@ -290,11 +289,8 @@ pub(super) fn link(
     fs::write(cwd.join("Cargo.toml"), manifest).map_err(io)?;
     fs::write(cwd.join("Cargo.lock"), lock).map_err(io)?;
     fs::write(cwd.join("rust-toolchain.toml"), toolchain).map_err(io)?;
-    let target = build_dir(root, version);
-    fs::create_dir_all(&target).map_err(io)?;
+    let (target, _lease) = build_dir(root, version).map_err(io)?;
     let target = target.canonicalize().map_err(io)?;
-    let build = fs::File::create(target.join("build.lock")).map_err(io)?;
-    build.lock().map_err(io)?;
     let mut cargo = Command::new("cargo");
     cargo
         .current_dir(cwd)

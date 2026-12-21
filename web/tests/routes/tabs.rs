@@ -1,3 +1,4 @@
+const _: &str = include_str!("../../ratchets/tabs.toml");
 const _: &str = include_str!("../../ratchets/routes_source.toml");
 use super::{generate, recorded};
 const TABS: &str = "apps/web-fixture/tabs";
@@ -12,18 +13,15 @@ fn routes_tabs_admission() {
     let built = exact_static_web::build(&super::publication(TABS, dir.path().join("site"), true));
     let awaited: Vec<String> =
         serde_json::from_str(include_str!("../routes-tabs-awaited.json")).unwrap();
+    assert_eq!(
+        built.exit_code == 0,
+        awaited.is_empty(),
+        "{:?}",
+        built.findings
+    );
     if !awaited.is_empty() {
-        assert_eq!(
-            built
-                .findings
-                .iter()
-                .map(|d| d.message.clone())
-                .collect::<Vec<_>>(),
-            awaited
-        );
-        assert_ne!(built.exit_code, 0, "a listed refusal must fail");
-    } else {
-        assert_eq!(built.exit_code, 0, "{:?}", built.findings);
+        let messages: Vec<_> = built.findings.into_iter().map(|f| f.message).collect();
+        assert_eq!(messages, awaited);
     }
 }
 #[test]
@@ -163,9 +161,8 @@ fn comparison(browser: bool) {
         })
         .collect();
     let history_out = dir.path().join("history.json");
-    let file = dir.path().join("payload.json");
-    std::fs::write(&file,serde_json::to_vec(&json!({"subject":TABS,"site":site,"pages":pages,"entries":entries,"history":history,"historyOut":history_out,"seedCases":{"drops-stack":"stack","resurrects-state":"retired","survives-visit":"cancel","wrong-tab":"back-tab"},"seeds":seeds,"valueSeeds":value_seeds,"release":release})).unwrap()).unwrap();
-    super::carriers(&file, browser);
+    let payload = json!({"subject":TABS,"site":site,"pages":pages,"entries":entries,"history":history,"historyOut":history_out,"seedCases":{"drops-stack":"stack","resurrects-state":"retired","survives-visit":"cancel","wrong-tab":"back-tab"},"seeds":seeds,"valueSeeds":value_seeds,"release":release});
+    super::carriers(dir.path(), &payload, browser);
     if browser {
         let result: serde_json::Value =
             serde_json::from_slice(&std::fs::read(history_out).unwrap()).unwrap();
@@ -219,34 +216,7 @@ fn tabs_seed(
     changes: &[(&str, &str)],
 ) -> serde_json::Value {
     let mutant = root.join(seed);
-    std::fs::create_dir(&mutant).unwrap();
-    let list = files.as_array().unwrap();
-    let split = list
-        .iter()
-        .any(|f| f["file"].as_str().is_some_and(|n| n.ends_with(".js")));
-    let mut applied = vec![0usize; changes.len()];
-    let names = list.iter().map(|row| row["file"].as_str().unwrap());
-    super::seed_site(site, &mutant, names, |name, original| {
-        let mut text = original.to_owned();
-        if (split && name.ends_with(".js")) || (!split && name.ends_with(".html")) {
-            for (i, (from, to)) in changes.iter().enumerate() {
-                let count = text.matches(from).count();
-                if !split {
-                    assert_eq!(count, 1, "{seed} {name}: {from}");
-                } else {
-                    assert!(count <= 1, "{seed} {name}: {from}");
-                }
-                applied[i] += count;
-                if count == 1 {
-                    text = text.replacen(from, to, 1);
-                }
-            }
-        }
-        text
-    });
-    for (i, (from, _)) in changes.iter().enumerate() {
-        assert!(applied[i] > 0, "{seed}: {from}");
-    }
+    super::seed_routes(site, &mutant, files, changes, true);
     serde_json::json!(mutant)
 }
 
@@ -289,34 +259,25 @@ fn product(full: bool) {
     let a = alphabet();
     let mut all = super::product::Run::default();
     let destinations = entries();
-    for entry in if full {
-        destinations.as_slice()
+    let entries = if full {
+        &destinations[..]
     } else {
         &destinations[..1]
-    } {
+    };
+    for entry in entries {
         // A cold load opens a new session. Its prefix is already checked, and its suffix is
         // a prefix of a length-three word at that cold URL. No state crosses the reset.
-        let length = if entry == "/" {
-            if full {
-                4
-            } else {
-                2
-            }
-        } else {
-            3
+        let length = match (entry.as_str(), full) {
+            ("/", true) => 4,
+            ("/", false) => 2,
+            _ => 3,
         };
-        let words: Vec<_> = (0..a.len().pow(length))
-            .map(|i| super::product::word(&a, length as usize, i))
-            .collect();
-        let r = super::product::run_at(words, if full { 8 } else { 1 }, TABS, entry);
+        let words: Vec<_> = super::product::words(&a, length).collect();
+        let r = super::product::run_at(&words, if full { 8 } else { 1 }, TABS, entry);
         all.include(r);
     }
     if full {
-        std::fs::write(
-            generate::root().join("target/tabs-history-failures.json"),
-            serde_json::to_vec_pretty(&all.failures).unwrap(),
-        )
-        .unwrap();
+        super::save("tabs-history-failures", &all.failures);
     }
     println!("{}", all.report("tabs history product", start.elapsed()));
     let rows = super::disagreements();
@@ -340,58 +301,21 @@ fn routes_history_product_hourly_tabs() {
 
 #[test]
 fn routes_tabs_script_cost() {
-    let dir = tempfile::tempdir().unwrap();
-    let site = dir.path().join("site");
-    let r = super::publish(TABS, &site, false);
-    let html = std::fs::read_to_string(site.join("index.html")).unwrap();
-    let script = recorded::inline_scripts(&html);
-    let brotli = super::script_brotli(&script);
-    let limits: toml::Value = recorded::ratchets();
-    println!(
-        "tabs release script: {} raw, {brotli} Brotli; documents: {}",
-        script.len(),
-        r.result["files"]
-    );
-    let ceilings = [
-        limits["tabs"]["script"].as_integer().unwrap() as usize,
-        limits["tabs"]["script_brotli"].as_integer().unwrap() as usize,
-    ];
-    let failures = |raw, compressed| {
-        [
-            ("script", raw, ceilings[0]),
-            ("script_brotli", compressed, ceilings[1]),
-        ]
-        .into_iter()
-        .filter_map(|(key, n, limit)| (n > limit).then_some(key))
-        .collect::<Vec<_>>()
-    };
-    assert!(failures(script.len(), brotli).is_empty());
-    assert!(failures(0, 0).is_empty());
-    let seeded = format!("{script}{}", " ".repeat(ceilings[0] - script.len() + 1));
-    assert_eq!(
-        failures(seeded.len(), brotli),
-        vec!["script"],
-        "a shipped byte over the ceiling is refused"
-    );
+    let limits = recorded::ratchets();
+    super::check_split_cost(TABS, &limits["tabs"]);
     recorded::assert_route_source(&limits);
 }
 #[test]
 fn routes_tabs_static_roots_ship_no_script() {
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path().join("app");
-    std::fs::create_dir(&app).unwrap();
-    std::fs::write(app.join("app.contract"),"routes nav\n  tab home \"/\" render=build\n  tab search \"/search\" render=build\n  tab cart \"/cart\" render=build\ncomponent App\n  view\n    text \"Static\"\n").unwrap();
-    std::fs::write(
-        app.join("app.json"),
-        r#"{"name":"Static","app":{"id":"dev.exact.static","name":"Static"}}"#,
-    )
-    .unwrap();
+    let source = "routes nav\n  tab home \"/\" render=build\n  tab search \"/search\" render=build\n  tab cart \"/cart\" render=build\ncomponent App\n  view\n    text \"Static\"\n";
+    let manifest = r#"{"name":"Static","app":{"id":"dev.exact.static","name":"Static"}}"#;
+    generate::write_app(&app, manifest, source);
     let out = dir.path().join("site");
     super::publish(app, &out, false);
     for name in ["index.html", "search/index.html", "cart/index.html"] {
-        assert!(!std::fs::read_to_string(out.join(name))
-            .unwrap()
-            .contains("<script"));
+        recorded::assert_script_free(&std::fs::read(out.join(name)).unwrap());
     }
 }
 #[test]
@@ -408,7 +332,7 @@ fn routes_tabs_named_refusals() {
         ("captured-input-mutation",source.replace("  state count = 0","  state count = 0\n  mutation saved as shape Product"),""),
         ("owned-request",source.replace("  state draft = \"\"","  state draft = \"\"\n  resource local = read(\"a\") as shape Product else empty()").replace("  view:\n    input", "  view:\n    text local.title\n    input"),"`Draft` owns a request"),
     ] {
-        let dir=tempfile::tempdir().unwrap();let app=dir.path().join(name);std::fs::create_dir(&app).unwrap();std::fs::write(app.join("app.contract"),text).unwrap();std::fs::copy(generate::root().join(TABS).join("app.json"),app.join("app.json")).unwrap();
+        let dir=tempfile::tempdir().unwrap();let app=dir.path().join(name);generate::variant(&app,TABS,&text);
         let r=exact_static_web::build(&exact_static_web::Build{app,out:dir.path().join("site"),development:true,fragment:None});
         if message.is_empty(){assert_eq!(r.exit_code,0,"{name}: {:?}",r.findings);}else{assert_ne!(r.exit_code,0,"{name}");assert!(r.findings[0].message.starts_with(message),"{name}: {:?}",r.findings);println!("named refusal: {name}: {message}");}
     }
@@ -418,19 +342,13 @@ fn routes_tabs_authored_slot_spelling_is_data() {
     use serde_json::json;
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path().join("literal");
-    std::fs::create_dir(&app).unwrap();
     let source = std::fs::read_to_string(generate::root().join(TABS).join("app.contract"))
         .unwrap()
         .replace(
             "text entry.name testId=\"heading\"",
             "text \"s1\" testId=\"heading\"",
         );
-    std::fs::write(app.join("app.contract"), source).unwrap();
-    std::fs::copy(
-        generate::root().join(TABS).join("app.json"),
-        app.join("app.json"),
-    )
-    .unwrap();
+    generate::variant(&app, TABS, &source);
     let site = dir.path().join("site");
     super::publish(&app, &site, true);
     let p = super::routes::trace(&generate::case(
@@ -440,11 +358,6 @@ fn routes_tabs_authored_slot_spelling_is_data() {
         json!([{"op":"press","id":"push-product"},{"op":"edit","value":"literal"}]),
         &[],
     ));
-    let file = dir.path().join("payload.json");
-    std::fs::write(
-        &file,
-        serde_json::to_vec(&json!({"site":site,"pages":[p],"seedCases":{}})).unwrap(),
-    )
-    .unwrap();
-    super::carriers(&file, false);
+    let payload = json!({"site":site,"pages":[p],"seedCases":{}});
+    super::carriers(dir.path(), &payload, false);
 }

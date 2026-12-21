@@ -219,8 +219,7 @@ pub unsafe extern "C" fn exact_account_origin_view(raw: *mut c_void) -> *mut c_v
     AccountOrigin::view(origin)
 }
 
-/// Why the origin could not begin or open its door, lent until the next call; NULL while it
-/// began.
+/// Why startup could not mount an engine, lent until the next call.
 ///
 /// # Safety
 /// The origin is live and exclusive; `len` is writable.
@@ -230,11 +229,11 @@ pub unsafe extern "C" fn exact_account_origin_refused(
     len: *mut usize,
 ) -> *const u8 {
     let product = product(raw);
-    let Some(why) = product.origin.begin_failure() else {
+    let Some(why) = product.origin.failure() else {
         *len = 0;
         return std::ptr::null();
     };
-    product.lent = why.to_owned();
+    product.lent = why;
     *len = product.lent.len();
     product.lent.as_ptr()
 }

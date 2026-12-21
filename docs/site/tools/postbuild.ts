@@ -343,8 +343,8 @@ for (const f of readdirSync(DIST, { recursive: true, encoding: 'utf8' }).filter(
   const page = byFile.get(rel);
   const relMd = page ? mdPath(page.path) : '';
   const absMd = page ? mdUrl(page) : '';
-  const bodyFile = page ? join(bodiesDir, `${page.route}.html`) : '';
-  const bodyHtml = bodyFile && existsSync(bodyFile) ? readFileSync(bodyFile, 'utf8') : '';
+  const bodyFile = join(bodiesDir, rel);
+  const bodyHtml = existsSync(bodyFile) ? readFileSync(bodyFile, 'utf8') : '';
   const withBody = bodyHtml
     ? text.replace('<div data-testid="article-body"></div>', () => `<div data-testid="article-body">${bodyHtml}</div>`)
     : text;

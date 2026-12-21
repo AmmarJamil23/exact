@@ -12,7 +12,7 @@
 //! `children` node is replaced by the nodes indented under its use, inlined
 //! in the *use site's* scope — afresh at each `children` node, under the
 //! region arms around it, so each place a fill renders is its own instance
-//! with its own state (owned by the arm around that `children`).
+//! with its own state (see [`Owner`]).
 
 use crate::ast::{
     Action, Attr, Binding, Component, Expr, File, MutationDecl, Node, Param, ResourceDecl, Stmt,
@@ -169,18 +169,14 @@ pub struct Thunk {
     pub span: crate::Span,
 }
 
-/// What owns a slot of the expanded root, and so when its initializer runs.
-/// A child's state lives exactly as long as its instance: it is created,
-/// its initializer evaluated in the use site's scope, when the instance is
-/// (after settlement, so it may read derives, resources, a `match` binding
-/// or a row's item), and dropped with it. It runs once per instance; a
-/// later change to what it read does not run it again.
+/// A child slot initializes once in the scope of its owner, after
+/// settlement unless a resource needs it earlier (LLP 1191 S4b).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Owner {
     /// The root's own `state`: initialized at boot, before settlement.
     Root,
-    /// A child used outside every region: a root slot, initialized when
-    /// the root instance first renders, after boot settlement.
+    /// A root slot for a child outside every region or one with a task.
+    /// The timer runs outside arm frames, so its state survives hiding.
     Instance,
     /// A child used inside a region: arm `arm` of the region tagged `tag`
     /// (a `for` row is arm 0; an `if`'s then/else and a `match`'s
@@ -593,7 +589,6 @@ fn expand_prepared(
     }
     root.resources.extend(ctx.extra_resources);
     root.mutations.extend(ctx.extra_mutations);
-    root.tasks.extend(ctx.extra_tasks);
     calls::resolve(
         &mut root.actions,
         &records,
@@ -601,6 +596,8 @@ fn expand_prepared(
         &mut ctx.curried_args,
         &mut ctx.errors,
     );
+    owned::check_task_actions(&root, &owners, &ctx.extra_tasks, &mut ctx.errors);
+    root.tasks.extend(ctx.extra_tasks);
     let early = owned::early_states(&root, &owners, &ctx.owned, &mut ctx.errors);
     let errors = ctx.errors;
     let expanded = Expanded {
@@ -1346,14 +1343,20 @@ fn map_positional(tag: &str, e: &Expr, f: impl FnOnce(&Expr) -> Expr) -> Expr {
 
 /// Whether a statement of `body`, in a called action's too, is `name(…)`.
 pub fn commands(body: &[Stmt], name: &str) -> bool {
+    any_command(body, &|n, _| n == name)
+}
+
+/// Test each host command, including those in called actions.
+pub fn any_command(body: &[Stmt], test: &impl Fn(&str, &[Expr]) -> bool) -> bool {
+    let nested = |body: &[Stmt]| any_command(body, test);
     body.iter().any(|s| match s {
-        Stmt::Command { name: n, .. } => n == name,
+        Stmt::Command { name, args, .. } => test(name, args),
         Stmt::If {
             then, otherwise, ..
-        } => commands(then, name) || commands(otherwise, name),
-        Stmt::Match { some, none, .. } => commands(&some.1, name) || commands(none, name),
-        Stmt::MatchArms { arms, .. } => arms.iter().any(|arm| commands(&arm.body, name)),
-        Stmt::Call { body, .. } => commands(body, name),
+        } => nested(then) || nested(otherwise),
+        Stmt::Match { some, none, .. } => nested(&some.1) || nested(none),
+        Stmt::MatchArms { arms, .. } => arms.iter().any(|arm| nested(&arm.body)),
+        Stmt::Call { body, .. } => nested(body),
         _ => false,
     })
 }

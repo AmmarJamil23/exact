@@ -1154,9 +1154,18 @@ fn button_metrics_admit_supported_uikit_faces() {
         r#"{"app":{"id":"org.exact.buttons","name":"Buttons"},"host":{"ios":{"minimumOS":"26.0"}}}"#,
     )
     .unwrap();
-    let standard = [("plain", 1), ("bordered", 6), ("bordered-prominent", 8)];
+    let standard = [
+        ("plain", 1),
+        ("gray", 2),
+        ("tinted", 3),
+        ("filled", 4),
+        ("borderless", 5),
+        ("bordered", 6),
+        ("bordered-tinted", 7),
+        ("bordered-prominent", 8),
+    ];
     for (name, style) in standard.into_iter().chain(glass) {
-        for (size, code) in [("small", 1), ("regular", 2), ("large", 3)] {
+        for (size, code) in [("mini", 1), ("small", 2), ("regular", 3), ("large", 4)] {
             let plan = button_plan(&format!(
                 r#"buttonStyle="{name}" -exact-control-size="{size}""#
             ));
@@ -1164,7 +1173,6 @@ fn button_metrics_admit_supported_uikit_faces() {
             exact_core_link::emit_uikit(&plan, false, false, true, false).unwrap();
             assert_eq!(
                 button_metrics::content(&plan)
-                    .unwrap()
                     .titles
                     .into_keys()
                     .collect::<std::collections::BTreeSet<_>>(),
@@ -1178,7 +1186,7 @@ fn button_metrics_admit_supported_uikit_faces() {
                 let admission = exact_core_link::dynamic(StyleColumn::Web)
                     .admit_on(host, &plan, |_, _| {})
                     .unwrap();
-                assert!(admission.missing.contains_key("style.control_size"));
+                assert!(!admission.missing.contains_key("style.control_size"));
             }
         }
     }
@@ -1203,33 +1211,35 @@ fn button_metrics_admit_supported_uikit_faces() {
         &mut registry,
     );
     assert!(
-        registry.contains(r#"ButtonFace(style: 10, size: 3): ["Add", "a", "little"]"#),
+        registry.contains(r#"ButtonFace(style: 10, size: 4): ["Add", "a", "little"]"#),
         "{registry}"
     );
+    // Custom face overrides admit cleanly without pre-captured ButtonMetrics.
     let custom = button_plan(r#"font-size=20 -exact-control-size="large""#);
-    let errors = crate::admit_ios_plan(&custom, dir.path(), false).unwrap_err();
-    assert!(errors
-        .iter()
-        .any(|e| e.message.contains("platform title font")));
+    crate::admit_ios_plan(&custom, dir.path(), false).unwrap();
+    assert!(!button_metrics::sized(&custom));
     let plain = button_plan(r#"-exact-control-size="large""#);
     crate::admit_ios_plan(&plain, dir.path(), false).unwrap();
     assert_eq!(
         button_metrics::content(&plain)
-            .unwrap()
             .titles
             .into_keys()
             .collect::<std::collections::BTreeSet<_>>(),
-        std::collections::BTreeSet::from([(1, 3)])
+        std::collections::BTreeSet::from([(1, 4)])
     );
-    assert!(crate::admit_ios_plan(&plain, dir.path(), true).is_err());
+    // Resident / non-standalone hosts admit -exact-control-size without ButtonMetrics refusal.
+    crate::admit_ios_plan(&plain, dir.path(), true).unwrap();
     for own in [Own::Seed, Own::DynamicCore] {
-        assert!(Selected::of(&BuildAction::LinkOwn(own))
-            .select_app_providers(&plain, &serde_json::Value::Null, true)
-            .is_err());
+        let mut sel = Selected::of(&BuildAction::LinkOwn(own));
+        sel.select_app_providers(&plain, &serde_json::Value::Null, true)
+            .unwrap();
+        assert!(!sel.config.button_metrics);
     }
-    assert!(Selected::of(&BuildAction::Link)
+    let mut non_standalone = Selected::of(&BuildAction::Link);
+    non_standalone
         .select_app_providers(&plain, &serde_json::Value::Null, false)
-        .is_err());
+        .unwrap();
+    assert!(!non_standalone.config.button_metrics);
 }
 
 #[test]
@@ -1237,11 +1247,7 @@ fn button_metrics_refuse_unqualified_faces_at_check_and_link() {
     let dir = tempfile::tempdir().unwrap();
     for node in [
         r#"button "Go" -exact-control-size=mode"#,
-        r#"button "Go" -exact-control-size=(active ? "small" : "mini")"#,
-        r#"button "Go" -exact-control-size="mini""#,
         r#"button "Go" -exact-control-size="giant""#,
-        r#"button "Go" buttonStyle="filled" -exact-control-size="small""#,
-        r#"button "Go" buttonStyle=(active ? "plain" : "tinted") -exact-control-size="small""#,
         r#"button "Go" appearance="none" -exact-control-size="small""#,
         r#"text "Go" -exact-control-size="small""#,
     ] {
@@ -1261,7 +1267,7 @@ fn button_metrics_refuse_unqualified_faces_at_check_and_link() {
 }
 
 #[test]
-fn button_metrics_prepare_all_closed_captions_and_refuse_runtime_text() {
+fn button_metrics_prepare_all_closed_captions_and_fall_back_on_runtime_text() {
     let dir = tempfile::tempdir().unwrap();
     let source = r#"component App:
   state changed = false
@@ -1288,7 +1294,7 @@ fn button_metrics_prepare_all_closed_captions_and_refuse_runtime_text() {
         &mut registry,
     );
     for style in [1, 6] {
-        for size in [2, 3] {
+        for size in [3, 4] {
             assert!(
                 registry.contains(&format!(
                     r#"ButtonFace(style: {style}, size: {size}): ["Done", "العربية"]"#
@@ -1297,30 +1303,18 @@ fn button_metrics_prepare_all_closed_captions_and_refuse_runtime_text() {
             );
         }
     }
-    assert!(registry.contains(r#"ButtonFace(style: 1, size: 1): ["Other"]"#));
+    assert!(registry.contains(r#"ButtonFace(style: 1, size: 2): ["Other"]"#));
+    // Runtime-titled sized buttons are admitted and skip ButtonMetrics rather than refusing.
     let open =
         contract::compile(&source.replace("button:", r#"button -exact-control-size="large":"#))
             .unwrap();
-    let errors = crate::admit_ios_plan(&open, dir.path(), false).unwrap_err();
-    let refusal = errors
-        .iter()
-        .find(|e| e.message.contains("runtime title"))
-        .unwrap();
-    assert_eq!(refusal.nodes.len(), 1);
-    let binding = refusal.binding.unwrap();
-    assert!(open
-        .node(refusal.nodes[0])
-        .bindings
-        .iter()
-        .any(|id| id == binding));
-    assert_eq!(
-        exact_core_plan::button_size(&open, &open.binding(binding)),
-        Some(3)
-    );
+    crate::admit_ios_plan(&open, dir.path(), false).unwrap();
     let manifest = contract::Manifest::read(dir.path()).unwrap();
-    let (node, message) = button_metrics::target_error(&open, &manifest).unwrap();
-    assert_eq!(node, refusal.nodes[0]);
-    assert_eq!(message, refusal.message);
+    assert!(button_metrics::target_error(&open, &manifest).is_none());
+    assert!(!button_metrics::content(&open)
+        .titles
+        .get(&(1, 4))
+        .is_some_and(|words| words.contains("Start")));
 }
 
 #[test]
@@ -1360,7 +1354,7 @@ fn button_metrics_leave_hello_links_sources_and_archive_recipe_unchanged() {
     );
     assert!(registry.contains("exact_session_button_metrics"));
     assert!(
-        registry.contains(r#"ButtonFace(style: 6, size: 1): ["Save"]"#),
+        registry.contains(r#"ButtonFace(style: 6, size: 2): ["Save"]"#),
         "{registry}"
     );
     assert!(registry.contains(r#"("star-fill", "star.fill")"#));
@@ -1393,15 +1387,16 @@ fn button_metrics_leave_hello_links_sources_and_archive_recipe_unchanged() {
             enabled
         );
         assert_eq!(header.contains("exact_worker_button_metrics"), enabled);
-        assert_eq!(registry.contains("ButtonFace(style: 1, size: 2)"), enabled);
+        assert_eq!(registry.contains("ButtonFace(style: 1, size: 3)"), enabled);
         for file in [
             "ButtonMetrics.swift",
             "ButtonEnvironment.swift",
             "ButtonConfiguration.swift",
-            "GlassHost.swift",
         ] {
             assert_eq!(sources.iter().any(|p| p.ends_with(file)), enabled, "{file}");
         }
+        // Plain/sized buttons without backgroundMaterial never pull GlassHost.swift.
+        assert!(!sources.iter().any(|p| p.ends_with("GlassHost.swift")));
         if !enabled {
             assert_eq!(
                 args,

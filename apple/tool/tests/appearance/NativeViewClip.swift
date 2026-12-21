@@ -14,6 +14,10 @@ final class ClipModule: ExactModule {
 
 final class ClipPanel: ExactNativeInstance {
   private final class Face: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+      point.x < 40 ? super.hitTest(point, with: event) : nil
+    }
+
     private(set) var firstSize: CGSize?
 
     override func didMoveToWindow() {
@@ -43,7 +47,8 @@ final class ClipPanel: ExactNativeInstance {
       let rounded = mounted[3]
       guard rounded.clipsToBounds, let mask = rounded.layer.mask as? CAShapeLayer,
         mask.frame == rounded.bounds, let path = mask.path,
-        !path.contains(CGPoint(x: 1, y: 1)), path.contains(CGPoint(x: 16, y: 16))
+        !path.contains(CGPoint(x: 1, y: 1)), path.contains(CGPoint(x: 16, y: 16)),
+        sceneHit(rounded, CGPoint(x: 1, y: 1), nil) == nil
       else {
         self.finish("rounded scene clip")
         return
@@ -52,6 +57,23 @@ final class ClipPanel: ExactNativeInstance {
         let face = panel.instance?.view as? Face
         guard face?.firstSize == CGSize(width: 200, height: 56) else {
           self.finish("first mount \(String(describing: face?.firstSize))")
+          return
+        }
+      }
+      // A full-width overlay owns only its leading control.
+      let behind = UIButton(frame: box.frame)
+      parent.insertSubview(behind, belowSubview: box)
+      defer { behind.removeFromSuperview() }
+      let leading = CGPoint(x: 20, y: 20)
+      let trailing = CGPoint(x: 120, y: 20)
+      for tag in [0, 42] {
+        self.child.tag = tag
+        guard box.hitTest(leading, with: nil) === self.child,
+          box.hitTest(trailing, with: nil) == nil,
+          sceneHit(parent, box.convert(leading, to: parent), nil) === self.child,
+          sceneHit(parent, box.convert(trailing, to: parent), nil) === behind
+        else {
+          self.finish("native overlay hit testing with tag \(tag)")
           return
         }
       }

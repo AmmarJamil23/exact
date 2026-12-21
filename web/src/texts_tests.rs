@@ -1,3 +1,4 @@
+const _: &str = include_str!("../ratchets/texts.toml");
 use std::fs;
 
 fn install_tables(app: &std::path::Path) {

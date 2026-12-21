@@ -210,6 +210,32 @@ fn an_installed_browser_open_refuses_absence_in_its_envelope_before_fetch() {
 
 #[test]
 #[cfg(unix)]
+fn installed_web_tests_check_steps_before_requiring_browser_parts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("screen.test.contract");
+    std::fs::write(
+        &file,
+        r#"test "refused"
+  tap "go"
+  type "search" key "Escape"
+test "needs browser"
+  tap "go"
+"#,
+    )
+    .unwrap();
+    let (code, out) = installed(&["test", "web", file.to_str().unwrap()]);
+    assert_eq!(code, 1, "{out}");
+    let tests = &out["result"]["tests"];
+    assert!(tests[0]["unknown"].as_str().unwrap().contains("Escape"));
+    assert!(tests[1]["unknown"].as_str().unwrap().contains("CHROME"));
+    for row in tests.as_array().unwrap() {
+        assert_eq!(row["inputs"], serde_json::json!([]));
+        assert!(row["checkpoint"].is_null());
+    }
+}
+
+#[test]
+#[cfg(unix)]
 fn installed_preflight_refuses_non_utf8_before_selecting_parts() {
     use std::os::unix::ffi::OsStringExt;
     let path = std::ffi::OsString::from_vec(vec![b'/', 255]);

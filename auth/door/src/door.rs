@@ -66,6 +66,8 @@ pub type Directories<D> = Arc<dyn Fn(u128) -> D + Send + Sync>;
 /// What the door is given once.
 pub struct DoorConfig {
     pub auth: exact_auth_oauth::AuthConfig,
+    /// Client ID and resource for a second API at the same issuer.
+    pub second_client: Option<(String, String)>,
     /// The account envelope, as the build emitted it.
     pub envelope: Vec<u8>,
     /// The product's reader of the inner origin.
@@ -253,6 +255,11 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
         let transport = Deferred(slot.clone());
         let mut controller = AuthSessionController::new(config.auth.clone(), backend, transport)
             .map_err(|e| e.to_string())?;
+        if let Some((client, resource)) = &config.second_client {
+            controller = controller
+                .with_second_client(client, resource)
+                .map_err(|e| e.to_string())?;
+        }
         let mut id = [0; 16];
         getrandom::fill(&mut id).map_err(|_| AuthError::RandomUnavailable.to_string())?;
         // A store that cannot be read is reported by kind in the snapshot (E11).
@@ -326,6 +333,15 @@ impl<'a, B: LeasedBackend + 'static, D: StoreDirectory + 'static> AccountDoor<'a
             Stage::Starting(_, key) | Stage::Retrying(key) | Stage::Inside(_, key) => Some(key),
             _ => None,
         }
+    }
+
+    /// A directory and lease tied to the currently mounted account. A queued
+    /// operation must hold this fence while it touches the file system.
+    pub fn account_files(&self) -> Option<(PathBuf, Fence)> {
+        let Stage::Inside(_, key) = &self.stage else {
+            return None;
+        };
+        Some((account_root(&self.config.base, key)?, self.fence()))
     }
 
     /// Stop accepting input and drain this window's writer without changing the login.
@@ -985,23 +1001,21 @@ pub(crate) fn current(stage: &mut Stage) -> Option<&mut AccountEngine> {
 /// Maximum size of an account-scoped `kept.exkp` image read from disk (`LLP 1162.000` D2).
 const ACCOUNT_KEPT_MAX_BYTES: u64 = 512 * 1024;
 
-/// Returns `<base>/Accounts/<account_key>/kept.exkp` using `AccountDirectory`'s validated path.
-fn account_kept_path(base: &std::path::Path, key: &str) -> Option<PathBuf> {
+/// Returns `<base>/Accounts/<account_key>` using `AccountDirectory`'s validated path.
+fn account_root(base: &std::path::Path, key: &str) -> Option<PathBuf> {
     let dir = AccountDirectory::new(base, key).ok()?;
-    Some(dir.path().parent()?.join("kept.exkp"))
+    Some(dir.path().parent()?.to_owned())
 }
 
 fn read_account_kept(base: &std::path::Path, key: &str) -> Vec<u8> {
-    let Some(path) = account_kept_path(base, key) else {
-        return Vec::new();
-    };
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return Vec::new();
-    };
-    if meta.len() > ACCOUNT_KEPT_MAX_BYTES {
-        return Vec::new();
-    }
-    std::fs::read(&path).unwrap_or_default()
+    account_root(base, key)
+        .map(|dir| dir.join("kept.exkp"))
+        .filter(|path| {
+            path.metadata()
+                .is_ok_and(|meta| meta.len() <= ACCOUNT_KEPT_MAX_BYTES)
+        })
+        .and_then(|path| std::fs::read(path).ok())
+        .unwrap_or_default()
 }
 
 fn write_account_kept(base: &std::path::Path, key: &str, bytes: &[u8]) {
@@ -1009,13 +1023,11 @@ fn write_account_kept(base: &std::path::Path, key: &str, bytes: &[u8]) {
     if bytes.len() as u64 > ACCOUNT_KEPT_MAX_BYTES {
         return;
     }
-    let Some(path) = account_kept_path(base, key) else {
+    let Some(parent) = account_root(base, key) else {
         return;
     };
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if std::fs::create_dir_all(parent).is_err() {
+    let path = parent.join("kept.exkp");
+    if std::fs::create_dir_all(&parent).is_err() {
         return;
     }
     let mut nonce_bytes = [0u8; 8];
@@ -1092,11 +1104,7 @@ mod kept_tests {
         });
         let read_back = read_account_kept(base, key);
         assert!(read_back == payload_a || read_back == payload_b);
-        let parent = account_kept_path(base, key)
-            .unwrap()
-            .parent()
-            .unwrap()
-            .to_path_buf();
+        let parent = account_root(base, key).unwrap();
         let leftover_tmps: Vec<_> = std::fs::read_dir(&parent)
             .unwrap()
             .filter_map(|e| e.ok())

@@ -230,7 +230,6 @@ fn only_the_pressed_glass_gets_room_outside_the_scroll_clip() {
         &[
             &root().join("apple/swift/Style.swift"),
             &root().join("apple/glass/GlassHost.swift"),
-            &root().join("apple/glass/ButtonConfiguration.swift"),
             &harness,
         ],
         &bin,

@@ -80,6 +80,24 @@ pub(crate) fn instances(
     } else {
         runtime
     };
+    let runtime = if plan.component_def_timers.is_empty() {
+        runtime
+    } else {
+        *tail = checked_route_hooks(
+            std::mem::take(tail),
+            &[(
+                "routeLocals=saved.instances;",
+                "routeLocals=saved.instances;clockDraft=new Map(clockRows);",
+            )],
+        )?;
+        checked_route_hooks(
+            runtime,
+            &[(
+                "routeLocals.set(identity,{value:",
+                "routeLocals.set(identity,{identity,value:",
+            )],
+        )?
+    };
     let route_enabled = enabled(plan);
     let locals = !route_enabled
         || reached

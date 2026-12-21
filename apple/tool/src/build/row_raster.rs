@@ -251,14 +251,14 @@ pub fn emit_row_raster_list_links(row_raster: bool) -> String {
     out += "func appLinks(_ openAtCreation: Bool) -> UnsafeMutableRawPointer? { nil }\n";
     out += "func installAppInputs(_ session: UnsafeMutableRawPointer) -> Bool { true }\n";
     out += &super::create_app_session("exact_session_create", "measureText", false);
-    super::window_hooks::select_menus(&mut out, &mut Vec::new(), false, false, false, false);
-    super::SwiftHooks {
+    let mut hooks = SwiftHooks {
         row_recycle: true,
         row_raster,
         scroll: true,
         ..Default::default()
-    }
-    .emit(&mut out);
+    };
+    hooks.select_menus(&mut out, &mut Vec::new(), false, false, false, false);
+    hooks.emit(&mut out);
     out
 }
 

@@ -372,6 +372,10 @@ pub(super) fn check_source(
     };
     for item in &report.diagnostics {
         let err = &item.error;
+        if let Some(finding) = err.module_finding() {
+            findings.push(finding);
+            continue;
+        }
         let id = diag_id_for(err);
         let is_generic = id == ids::CHECK_FINDING || id == ids::CHECK_WARNING;
         let mut diag = compiler_diagnostic(id, err);
@@ -449,6 +453,11 @@ pub(super) fn check_source(
                     .with_orientationlock(host == "ios")
             }
             .with_clipboard_writer(exact_core_plan::clipboard_writer_required(&plan));
+            let links = if host == "android" {
+                exact_core_link::android_accounts(links, &plan)
+            } else {
+                links
+            };
             let admission_host = match host {
                 "macos" => AdmissionHost::AppKit,
                 "ios" => AdmissionHost::UIKit,
@@ -479,7 +488,24 @@ pub(super) fn check_source(
                 is_origin,
                 engine_admitted,
             ) {
-                Err(errors) => ios_refusals = errors,
+                Err(errors) => {
+                    for error in errors {
+                        if let Some(mut range) = error.range {
+                            range.file = rel_display(
+                                &request.cwd,
+                                &app_dir.join(range.file).to_string_lossy(),
+                            );
+                            findings.push(admit::host_finding(
+                                error.message,
+                                error.key,
+                                error.guidance,
+                                vec![range],
+                            ));
+                        } else {
+                            ios_refusals.push(error);
+                        }
+                    }
+                }
                 Ok(omitted) if from_source => {
                     for key in omitted {
                         let field = format!("apple.permissions.{key}");
@@ -549,20 +575,40 @@ pub(super) fn check_source(
                 }
             }
         } else if host == "android" {
+            if request.verb == "build" && request.string("host-pack").is_some() {
+                for (present, feature) in [
+                    (exact_core_plan::has_app_sources(&plan), "app sources"),
+                    (
+                        exact_core_link::plan_uses_native_views(&plan),
+                        "native views",
+                    ),
+                ] {
+                    if present {
+                        refuse(
+                            format!("Android host packs do not support {feature}."),
+                            None,
+                            Some("Build this app on macOS or Linux without --host-pack.".into()),
+                            Default::default(),
+                        );
+                    }
+                }
+            }
+            if plan.account_call().is_some() {
+                if let Err(reason) = exact_android_tool::account_provider(app_dir) {
+                    refuse(
+                        reason,
+                        Some("auth.android".into()),
+                        None,
+                        Default::default(),
+                    );
+                }
+            }
             for issue in exact_core_link::android_presenter_refusals(&plan) {
                 refuse(
                     issue.message,
                     Some(issue.key),
                     Some(issue.repair),
                     issue.sites,
-                );
-            }
-            if exact_core_plan::any_command(&plan, admit::element_reveal) {
-                refuse(
-                    "Android does not support `scrollIntoView(id)` for elements.".into(),
-                    Some("command.scrollIntoView".into()),
-                    None,
-                    Default::default(),
                 );
             }
             if exact_core_link::plan_uses_vectors(&plan) {

@@ -35,7 +35,8 @@ describe('Slice 2 fixed-path frozen snapshots and build cache (LLP 1229 D4)', ()
     const game = readGame(STARTER);
     expect(game.own).toBe(false);
 
-    const first = captureSnapshot(game, snapDir);
+    const first = captureSnapshot(game, snapDir, { verifySource: true });
+    expect(first.sourceChanged()).toBe(false);
     expect(first.filesChanged).toBeGreaterThan(0);
     expect(first.filesDeleted).toBe(0);
     expect(lstatSync(join(snapDir, 'engine')).isSymbolicLink()).toBe(true);

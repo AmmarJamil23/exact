@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {routeScripts} from './support/route-scripts.mjs';
 import {siteFor} from './routes-browser.mjs';
 import {compareFrame,comparisons} from './comparison.mjs';
 import {documentOf,rows,listed,checkSeeds} from './keyboard-hostless.mjs';
@@ -55,7 +56,13 @@ async function reference(c,tab){
 const recorded=new Map();
 async function emitted(c,site,tab){
   const k=site+' '+c.name;if(recorded.has(k))return recorded.get(k);const page=await tab();
-  try{const r=await siteFor((req,res)=>{res.setHeader('Content-Type','text/html');res.end(readFileSync(join(site,documentOf(site,req.url))));},
+  const scripts=routeScripts();
+  try{const r=await siteFor((req,res)=>{
+    if(req.url.startsWith('/regions/')){
+      const body=scripts.bytes(site,req.url.split('?',1)[0]);
+      res.writeHead(body===undefined?404:200,{'Content-Type':'text/javascript'});return res.end(body);
+    }
+    res.setHeader('Content-Type','text/html');res.end(readFileSync(join(site,documentOf(site,req.url))));},
       async origin=>{await opened(page,origin+c.entry,c,c.replies);return record(page,c);});
     assert.deepEqual(page.errors(),[],`${c.name}: page exception`);recorded.set(k,r);return r;}finally{await page.close();}
 }

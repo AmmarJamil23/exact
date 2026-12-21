@@ -1296,6 +1296,14 @@
         {"name": "source", "codec": "idx:sources"},
         {"name": "field", "codec": "str"}
       ]
+    },
+    {
+      "name": "component_def_timers", "format_extension": true, "component_extension": true, "component_frames_extension": true,
+      "_comment": "A framed def's own tasks: each timer runs once per mounted instance, in that instance's frame (LLP 1243.002 D1).",
+      "fields": [
+        {"name": "def", "codec": "idx:component_defs"},
+        {"name": "timers", "codec": "range:timers"}
+      ]
     }
   ],
   "_enums": "Wire ordinal is the 0-based index. An unknown ordinal is a typed decode rejection.",

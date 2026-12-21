@@ -164,9 +164,31 @@ impl CoreLeaf {
                             if chrome.standard && pts.is_some() {
                                 text_w = text_w.saturating_add(63) / 64 * 64;
                             }
-                            w = text_w.saturating_add(chrome_x).max(face_w);
-                            h = text_h.saturating_add(chrome_y).max(floor).max(face_h);
+                            let (content_w, content_h) =
+                                if face_w == 0 && face_h == 0 && chrome.symbol_extent > 0 {
+                                    let sym = chrome.symbol_extent;
+                                    if chrome.column {
+                                        (
+                                            text_w.max(sym),
+                                            text_h.saturating_add(sym).saturating_add(chrome.gap),
+                                        )
+                                    } else {
+                                        (
+                                            text_w.saturating_add(sym).saturating_add(chrome.gap),
+                                            text_h.max(sym),
+                                        )
+                                    }
+                                } else {
+                                    (text_w, text_h)
+                                };
+                            w = content_w.saturating_add(chrome_x).max(face_w);
+                            h = content_h.saturating_add(chrome_y).max(floor).max(face_h);
                         }
+                    } else if face_w == 0 && face_h == 0 && chrome.symbol_extent > 0 {
+                        let [chrome_x, chrome_y, floor] = chrome.dimensions(def_h);
+                        let sym = chrome.symbol_extent;
+                        w = sym.saturating_add(chrome_x);
+                        h = sym.saturating_add(chrome_y).max(floor);
                     }
                 }
                 let mut m = control(w, h);

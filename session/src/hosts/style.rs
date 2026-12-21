@@ -13,8 +13,6 @@ impl Held {
         selected: Option<SelectedSite>,
         expect: Option<&str>,
     ) -> Result<Said, Refused> {
-        let json =
-            |v| serde_json::to_value(v).map_err(|e| Refused::new(Code::Malformed, e.to_string()));
         let (
             Record::SetStyle {
                 test_id,
@@ -24,36 +22,24 @@ impl Held {
             None,
         ) = (&record, self.refuses(&record))
         else {
-            return json(self.send(record)).map(Said::Host);
+            return host_said(self.send(record));
         };
         let no_app = "the session acts for no app directory, so it holds no source to edit";
         let dir = app
             .and_then(Path::parent)
             .ok_or(Refused::new(Code::Malformed, no_app))?;
-        let refused = |at, r: crate::edit::Refusal, range: Option<exact_diag::Range>| {
-            let mut diagnostic = r.diagnostic();
-            if range.is_some() {
-                diagnostic.range = range;
-            }
-            edit_refused(at, diagnostic)
-        };
+        let refused = |r: crate::edit::Refusal| edit_refused(self.at, r.diagnostic());
+        let compile = |message| refused(crate::edit::Refusal::Compile(message));
         let in_place = matches!(self.host, Launched::InPlace(_));
-        let target = crate::edit::StyleTarget {
-            test_id,
-            place: selected.as_ref().map(|site| &site.place),
-            expect,
-            revision: selected.as_ref().map(|site| site.revision.as_str()),
-            component: selected.as_ref().and_then(|site| site.component),
-            call: selected.as_ref().and_then(|site| site.call.as_ref()),
-        };
+        let target = crate::edit::StyleTarget::new(test_id, selected.as_ref(), expect);
         let edit = if in_place {
-            crate::edit::locate(dir, target, property, value, true)
+            crate::edit::locate_in(dir, target, property, value, &[])
         } else {
             crate::edit::check_target(dir, target, property, value, None)
         };
         let edit = match edit {
             Ok(edit) => edit,
-            Err(r) => return refused(self.at, r, None),
+            Err(r) => return refused(r),
         };
         let place = edit.place();
         let sent = if in_place || selected.is_some() {
@@ -70,28 +56,21 @@ impl Held {
         let taken = if let Launched::InPlace(carrier) = &mut self.host {
             // The candidate and the live carrier must describe the same checked inputs.
             if exact_session_host::revision(dir).map_err(malformed)? != carrier.about().design {
-                return refused(
-                    self.at,
-                    crate::edit::Refusal::Compile(
-                        "the app changed since the page was published; reopen it before editing"
-                            .into(),
-                    ),
-                    None,
+                return compile(
+                    "the app changed since the page was published; reopen it before editing".into(),
                 );
             }
             if permit.is_some_and(crate::paint_requests::Permit::superseded) {
-                return json(exact_session_host::superseded_edit(self.at, "set-style"))
-                    .map(Said::Host);
+                return host_said(exact_session_host::superseded_edit(self.at, "set-style"));
             }
             let compiled = match crate::edit::mapped(&edit) {
                 Ok(compiled) => compiled,
                 Err(error) => {
                     let range = edit.compile_range(&error);
-                    return refused(
-                        self.at,
-                        crate::edit::compile_refusal(error, dir, None),
-                        range,
-                    );
+                    let mut diagnostic =
+                        crate::edit::compile_refusal(error, dir, None).diagnostic();
+                    diagnostic.range = range.or(diagnostic.range);
+                    return edit_refused(self.at, diagnostic);
                 }
             };
             let staged = match crate::edit::stage_text_for(
@@ -101,9 +80,7 @@ impl Held {
                 carrier.edit_holder().clone(),
             ) {
                 Ok(staged) => staged,
-                Err(error) => {
-                    return refused(self.at, crate::edit::Refusal::Compile(error.into()), None);
-                }
+                Err(error) => return compile(error.into()),
             };
             let claim = || permit.is_none_or(crate::paint_requests::Permit::publish);
             let checked = CheckedStyle {
@@ -116,10 +93,7 @@ impl Held {
             };
             let mut taken = carrier.send_style(record.clone(), checked);
             if matches!(taken.result, Ok(Answered::StyleSet(_))) {
-                let splice = match edit.argument_replacement {
-                    Some(_) => SavedSplice::style(&edit, &place).argument(),
-                    None => SavedSplice::style(&edit, &place),
-                };
+                let splice = SavedSplice::style(&edit, &place);
                 if let Err(refusal) =
                     self.commit_offer(staged, sent, &mut taken, UndoEdit::Splice(splice))
                 {
@@ -153,28 +127,21 @@ impl Held {
                     .expect("the staged carrier")
                     .staged_style(record, &digest, commit),
             };
-            match accepted {
-                Ok(StyleAccepted {
-                    at,
-                    applied,
-                    url,
-                    work,
-                }) => {
-                    self.at = at;
-                    self.remember(&work);
-                    self.publish(sent, super::Reached(url, work));
-                    Answer {
-                        at,
-                        result: Ok(Answered::StyleSet(applied)),
-                    }
+            let result = match accepted {
+                Ok(accepted) => {
+                    self.at = accepted.at;
+                    self.remember(&accepted.work);
+                    self.publish(sent, Reached(accepted.url, accepted.work));
+                    Ok(Answered::StyleSet(accepted.applied))
                 }
                 Err((at, diagnostic)) => {
                     self.at = at;
-                    Answer {
-                        at,
-                        result: Err(diagnostic),
-                    }
+                    Err(diagnostic)
                 }
+            };
+            Answer {
+                at: self.at,
+                result,
             }
         } else {
             self.ensure_replayable(prior).map_err(|why| {
@@ -189,9 +156,7 @@ impl Held {
             // with nothing sent.
             let staged = match crate::edit::stage(&edit) {
                 Ok(staged) => staged,
-                Err(error) => {
-                    return refused(self.at, crate::edit::Refusal::Compile(error), None);
-                }
+                Err(error) => return compile(error),
             };
             let taken = self.host.send(record.clone());
             if matches!(taken.result, Ok(Answered::StyleSet(_))) {
@@ -227,19 +192,11 @@ impl Held {
         };
         match &taken.result {
             Ok(Answered::StyleSet(_)) => {}
-            Err(_) => return json(taken).map(Said::Host),
+            Err(_) => return host_said(taken),
             Ok(other) => return edit_refused(self.at, protocol_refusal("set-style", other)),
         }
         self.shift_selection(prior, &edit.before, &edit.after, &place);
-        let (diff, host) = (edit.diff, json(taken)?);
-        Ok(Said::Edited {
-            diff,
-            host,
-            design: self.host.about().design.clone(),
-            edit: self.last_edit(),
-            place: Some(place),
-            undid: None,
-        })
+        self.edited(taken, edit.diff, None, Some(place), None)
     }
 
     pub(super) fn shift_selection(
@@ -376,12 +333,10 @@ fn protocol_error(message: String) -> Diagnostic {
 }
 
 pub(super) fn edit_refused(at: Revisions, diagnostic: Diagnostic) -> Result<Said, Refused> {
-    serde_json::to_value(Answer {
+    host_said(Answer {
         at,
         result: Err(Box::new(diagnostic)),
     })
-    .map(Said::Host)
-    .map_err(|e| Refused::new(Code::Malformed, e.to_string()))
 }
 
 #[cfg(test)]

@@ -136,6 +136,7 @@ In games, author logic lives in Rust (`Sim::step`, physics, AI, cameras, render 
 - Add `'dev'` to `BUILDS` in `game/dev/tool.mjs` (`O2` `sourced()` enforced before compiling), lazily invoke `game/dev/loop.mjs` (via dynamic import or `game/dev/game.mjs` so `tool.mjs` never statically imports `game/web/build.mjs`), and update `game/dev/tests/line.test.mjs:321`.
 - Implement `game/dev/loop.mjs` supporting `game dev [--window] [--port N]`:
   - Event-driven `fs.watch` (zero polling, `Law 10`), excluding `target/` and build outputs.
+  - An edit can reach disk before the first watch notification. After the first watched web compile, compare the source files with the inputs captured before any manifest or lock changes. If they differ, build the new snapshot before running the schema or reporting a failure. A queued edit already requests that build. One-shot builds skip this check.
   - Atomic fixed-path snapshot (`Slice 2`), superseding in-flight builds (`Law 7`), immutable `gen/<n>/` directories keeping the previous generation and carried record for `back` (`O11`) and post-commit `O9` witness execution.
   - Let a warm page build read one snapshot from two targets under the job limit in LLP 1183.009 O7. Drain both before accepting another snapshot.
   - Loopback HTTP + SSE server serving generation assets, `/dev/web-shell.mjs`, and mounting `game/dev/serve.mjs`'s `/tune/` handler on the same server when the game declares `looks` (and running cleanly without `looks`/`description` for games like `game/starter/2d`).

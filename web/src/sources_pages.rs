@@ -1,5 +1,6 @@
 //! One source reply is one page. The aggregate is only materialized on a full read.
 use super::*;
+use crate::events::Template;
 
 const RUNTIME: &str = include_str!("sources-pages.js");
 
@@ -55,7 +56,12 @@ pub(crate) fn row(plan: &Plan, page: &exact_plan::ResourcePagesRow) -> Checked<S
     let app = crate::app_data::esm::resource(plan, row);
     let (request, origin, selected) = if app {
         let args = crate::app_data::esm::arguments(plan, row)?;
-        (format!("({{pageArgs:[{args}]}})"), "", "v".into())
+        let generation = pick(crate::admission::auth::declared(plan), "gen:accountGen,");
+        (
+            format!("({{{generation}pageArgs:[{args}]}})"),
+            "",
+            "v".into(),
+        )
     } else {
         let source = fetch_index(plan, name).ok_or("paginated resource needs a declared source")?;
         let fetch = &plan.fetches[source];
@@ -92,11 +98,9 @@ pub(super) fn members(gates: &mut String, app_families: bool) -> Checked<()> {
     }
 }
 
-pub(super) fn wire(mut runtime: String, keyed: bool, app: bool) -> Checked<String> {
+pub(super) fn wire(mut runtime: String, keyed: bool, app: bool, account: bool) -> Checked<String> {
     if keyed {
-        runtime = replace_once(
-            &runtime,
-            "if(!f.entries)return;",
+        runtime.patch("if(!f.entries)return;",
             concat!(
                 "if(f.pageLimit){if(pageGate(f,family))changed=true;return;}",
                 "if(f.inputs){if(pageScalarGate(f,family,forced.delete(family)))changed=true;return;}",
@@ -104,9 +108,7 @@ pub(super) fn wire(mut runtime: String, keyed: bool, app: bool) -> Checked<Strin
             ),
         )?;
     } else {
-        runtime = replace_once(
-            &runtime,
-            "for(const r of resources){const enabled=r.gate();if(enabled!==r.enabled){",
+        runtime.patch("for(const r of resources){const enabled=r.gate();if(enabled!==r.enabled){",
             concat!(
                 "for(const [index,r]of resources.entries()){",
                 "if(r.pageLimit){if(pageGate(r,index))changed=true;continue;}",
@@ -115,21 +117,18 @@ pub(super) fn wire(mut runtime: String, keyed: bool, app: bool) -> Checked<Strin
                 "if(enabled!==r.enabled||enabled&&!r.platform&&!r.pending&&forced.has(index)){"
             ),
         )?;
-        runtime = replace_once(
-            &runtime,
+        runtime.patch(
             "else if(r.enabled!==before[index]||forced.has(index))",
             "else if(!r.pageLimit&&!r.inputs&&(r.enabled!==before[index]||forced.has(index)))",
         )?;
     }
     // Keep the prior page vector and its committed length. The getter is
     // non-enumerable so saving a turn never materializes the aggregate.
-    runtime = replace_once(
-        &runtime,
+    runtime.patch(
         "resources:resources.map(r=>(",
         "resources:resources.map(r=>r.pageLimit?pageResource({...r}):(",
     )?;
-    runtime = replace_once(
-        &runtime,
+    runtime.patch(
         "...saved.resources);",
         "...saved.resources);for(const row of resources)if(row.pageLimit)pageRestore(row);",
     )?;
@@ -137,17 +136,19 @@ pub(super) fn wire(mut runtime: String, keyed: bool, app: bool) -> Checked<Strin
         "row.active=null;row.pending=false;row.failed=!success;",
         "row.failure=answer.failure||null;if(success)row.value=answer.value;"
     );
-    runtime = replace_once(
-        &runtime,
+    runtime.patch(
         scalar,
         &format!("if(row.pageLimit)pageAnswer(row,entry,answer);else{{{scalar}}}"),
     )?;
+    let mut helpers = page_helpers(app);
     if app {
+        let login = pick(account, "entry.request.gen===accountGen&&");
+        helpers.patch("/*page.login*/", login)?;
         let launch = "for(const entry of wanted)if(!entry.capability){";
         let send = "if(entry.request.pageArgs)continue;";
-        runtime = replace_once(&runtime, launch, &format!("{launch}{send}"))?;
+        runtime.patch(launch, &format!("{launch}{send}"))?;
     }
-    runtime.push_str(&page_helpers(app));
+    runtime.push_str(&helpers);
     Ok(runtime)
 }
 

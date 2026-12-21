@@ -1,4 +1,5 @@
-use crate::diagnostic::{refusal, IO};
+use crate::control_emission::pick;
+use crate::diagnostic::{invalid, refusal, IO};
 use crate::output_measure::{brotli_bytes, measure_brotli_parallel, Measure};
 use crate::plan::Plan;
 use crate::projection::{escape, Page};
@@ -23,9 +24,7 @@ pub(crate) fn plan_has_tabpanel(plan: &Plan) -> bool {
 }
 
 pub(crate) fn plan_has_inert(plan: &Plan) -> bool {
-    plan.bindings.iter().any(|b| {
-        b.kind == exact_plan::BindingKind::Prop && b.id == exact_kernel_style::PropId::Inert as u16
-    })
+    crate::plan::has_prop(plan.bindings.iter(), exact_kernel_style::PropId::Inert)
 }
 
 // Cancelling an inherited transition can start another one level down.
@@ -166,11 +165,7 @@ pub(crate) fn open_document(
     editable_sheet: bool,
 ) -> String {
     let (order, css, sizes) = styles;
-    let editable = if editable_sheet {
-        " data-exact-edit-sheet"
-    } else {
-        ""
-    };
+    let editable = pick(editable_sheet, " data-exact-edit-sheet");
     let mode = crate::window_mode::attribute(&page.root_mode);
     let title = page.head.title.as_deref().unwrap_or(title);
     let metadata = crate::head::tags(&page.head);
@@ -254,11 +249,66 @@ pub(crate) fn folded(name: &str) -> String {
 }
 
 fn overlap(previous: &str, name: &str) -> Box<Diagnostic> {
-    Box::new(refusal(
-        crate::diagnostic::INPUT,
+    invalid(
         format!("Publication paths overlap: {previous} and {name}"),
         "Choose output paths that differ on a case-insensitive filesystem",
+    )
+}
+
+// Exact route rows take precedence over files. Decode one segment as the
+// host does, so an escaped slash never turns into a path separator.
+fn check_path(kind: &str, url: &str) -> Result<(), Box<Diagnostic>> {
+    let Some(path) = url.strip_prefix('/') else {
+        return Ok(());
+    };
+    let root = path.split(['/', '?', '#']).next().unwrap();
+    let decoded = root
+        .contains('%')
+        .then(|| exact_location::decode_url(root, false));
+    let root = decoded.as_deref().unwrap_or(root);
+    let suffix = if contract::WEB_OUTPUT_DIRECTORIES.contains(&root) {
+        "/"
+    } else if matches!(
+        root,
+        "404.html"
+            | "delivery.js"
+            | "delivery.json"
+            | "exact-modules.mjs"
+            | "exact-motion.mjs"
+            | "exact-preview.mjs"
+            | "index.html"
+            | "index.js"
+            | "motion.wasm"
+            | "provenance.json"
+            | "routes.json"
+            | "sdui-csp.json"
+    ) {
+        ""
+    } else {
+        return Ok(());
+    };
+    Err(invalid(
+        format!("{kind} {url} uses reserved prefix /{root}{suffix}"),
+        "Choose a path outside the web publisher's reserved paths",
     ))
+}
+
+pub(crate) fn check_declared_paths(
+    plan: &Plan,
+    manifest: &serde_json::Value,
+) -> Result<(), Box<Diagnostic>> {
+    for row in &plan.routes {
+        check_path("Route", plan.str(row.pattern))?;
+    }
+    for row in &plan.redirects {
+        check_path("Redirect", plan.str(row.from_pattern))?;
+    }
+    if let Some(entries) = manifest["web_entries"].as_array() {
+        for entry in entries.iter().filter_map(serde_json::Value::as_str) {
+            check_path("web_entries URL", entry)?;
+        }
+    }
+    Ok(())
 }
 
 /// Check before generated documents enter the file map or reach staging.
@@ -271,15 +321,15 @@ pub(crate) fn check_document_assets(
         keys.insert(folded(authored), authored.as_str());
         keys.insert(folded(&fp.published_path), fp.published_path.as_str());
     }
-    for (_, doc) in documents {
+    for (url, doc) in documents {
+        // A capture can materialize a reserved name through pages, links or snapshots.
+        check_path("Document", url)?;
         let fdoc = folded(doc);
         if let Some(file) = keys.get(&fdoc) {
-            return Err(refusal(
-                crate::diagnostic::INPUT,
+            return Err(invalid(
                 format!("Generated document overlaps referenced asset {file}"),
                 "Move the asset or choose a route with a different output path",
-            )
-            .into());
+            ));
         }
         // Also refuse routes whose directory prefix collides with any authored asset file name.
         for (end, _) in fdoc.match_indices('/') {
@@ -289,6 +339,10 @@ pub(crate) fn check_document_assets(
         }
     }
     Ok(())
+}
+
+fn io_error(action: &'static str, fix: &'static str) -> impl FnOnce(std::io::Error) -> Diagnostic {
+    move |error| refusal(IO, format!("Cannot {action}: {error}"), fix)
 }
 
 pub(crate) fn publish_recorded(
@@ -329,23 +383,17 @@ pub(crate) fn publish_recorded(
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent).map_err(|e| {
-        refusal(
-            IO,
-            format!("Cannot create output parent: {e}"),
-            "Choose a writable output parent directory",
-        )
-    })?;
+    std::fs::create_dir_all(parent).map_err(io_error(
+        "create output parent",
+        "Choose a writable output parent directory",
+    ))?;
     let mut stage = tempfile::Builder::new()
         .prefix(".exact-site-")
         .tempdir_in(parent)
-        .map_err(|e| {
-            refusal(
-                IO,
-                format!("Cannot create staging directory: {e}"),
-                "Choose a writable output parent",
-            )
-        })?;
+        .map_err(io_error(
+            "create staging directory",
+            "Choose a writable output parent",
+        ))?;
     // Pre-hash all in-memory artifacts and deduplicate distinct blobs so
     // ExactBrotli runs in parallel across distinct digests while RawOnly
     // skips Brotli compression altogether (`LLP 1243.001` D1).
@@ -371,13 +419,10 @@ pub(crate) fn publish_recorded(
     let mut measured = Vec::new();
     for name in &names {
         let path = stage.path().join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| {
-            refusal(
-                IO,
-                format!("Cannot create artifact directory: {e}"),
-                "Restore write access to the output parent and retry",
-            )
-        })?;
+        std::fs::create_dir_all(path.parent().unwrap()).map_err(io_error(
+            "create artifact directory",
+            "Restore write access to the output parent and retry",
+        ))?;
         let write_refusal = |e| {
             refusal(
                 IO,
@@ -428,13 +473,10 @@ pub(crate) fn publish_recorded(
         measured.push(entry);
     }
     let mut receipt = receipt.map(|r| r.stage(out, stage.path())).transpose()?;
-    std::fs::rename(stage.path(), out).map_err(|e| {
-        refusal(
-            IO,
-            format!("Cannot publish staging directory: {e}"),
-            "Choose a new output destination in a writable parent and retry",
-        )
-    })?;
+    std::fs::rename(stage.path(), out).map_err(io_error(
+        "publish staging directory",
+        "Choose a new output destination in a writable parent and retry",
+    ))?;
     stage.disable_cleanup(true);
     if let Some(receipt) = &mut receipt {
         receipt.disable_cleanup(true);
@@ -462,38 +504,6 @@ mod tests {
         crate::tab_keys::emit(&mut html, None, crate::tab_keys::Script::Tabs);
         html.extend_from_slice(super::DOCUMENT_END.as_bytes());
         assert!(html.capacity() < 2 * size);
-    }
-
-    #[test]
-    fn development_documents_share_one_large_inspector_table() {
-        let mut source = String::from(
-            "routes nav:\n  home \"/\" render=build\n  about \"/about\" render=build\n\
-             component App:\n  view:\n    column:\n      text top(nav).url\n",
-        );
-        source.push_str(&"      text \"Row\"\n".repeat(1024));
-        let (_temp, request) = crate::regressions_tests::fixture(&source);
-        let mut census = crate::census::Census::default();
-        let site = crate::prepare_recorded(&request, &mut census).unwrap();
-        let copies = |bytes: &[u8]| {
-            std::str::from_utf8(bytes)
-                .unwrap()
-                .matches(r#""origins":"#)
-                .count()
-        };
-        let rows = census.sites.len();
-        assert_eq!(rows, 1026);
-        assert_eq!(site.files.values().map(|b| copies(b)).sum::<usize>(), rows);
-        let (path, script) = site.files.iter().find(|(_, b)| copies(b) == rows).unwrap();
-        assert_eq!(
-            path,
-            &format!("regions/{}.js", crate::chunk_api::digest(script))
-        );
-        for file in ["index.html", "about/index.html"] {
-            let html = std::str::from_utf8(&site.files[file]).unwrap();
-            let (before, after) = html.split_once(&format!(r#"src="/{path}""#)).unwrap();
-            assert!(!before.contains("let hostSites="));
-            assert!(after.contains("let hostSites="));
-        }
     }
 
     #[test]

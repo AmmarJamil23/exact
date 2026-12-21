@@ -12,11 +12,13 @@ doctest = false
 
 [features]
 app-sources = ["dep:exact-js-ibex"]
+account-files = ["app-sources", "dep:base64"]
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(exact_canvas_images)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(exact_canvas_images)", "cfg(exact_native)"] }
 
 [dependencies]
+base64 = { version = "0.23", optional = true }
 exact-js-ibex = { path = "../../js/ibex", optional = true }
 exact-apple-auth = { path = "../auth" }
 exact-apple-session = { path = ".." }
@@ -32,6 +34,8 @@ getrandom = "0.4"
 url = "2"
 
 [dev-dependencies]
+exact-js-ts-build = { path = "../../js/ts-build" }
+exact-module-schema = { path = "../../modules/schema" }
 exact-js-ibex-compile = { path = "../../js/ibex-compile" }
 contract = { path = "../../contract/cli" }
 exact-auth-test-idp = { path = "../../auth/test-idp" }

@@ -41,15 +41,22 @@ impl TokenResponse {
         if !reply.issuer.is_empty() && reply.issuer != issuer {
             return Err(AuthError::IssuerMismatch);
         }
-        let profile: Profile = bounded(&fetch(&reply.access_token)?)?;
+        let body = fetch(&reply.access_token).map_err(|e| match e {
+            AuthError::TokenTransport | AuthError::TokenHttp(429 | 500..) => {
+                AuthError::UserInfoUnavailable
+            }
+            AuthError::TokenHttp(_) | AuthError::InvalidTokenResponse => AuthError::InvalidUserInfo,
+            other => other,
+        })?;
+        let profile: Profile = bounded(&body).map_err(|_| AuthError::InvalidUserInfo)?;
         if profile.iss.as_deref().is_some_and(|iss| iss != issuer)
             || !reply.subject.is_empty() && reply.subject != profile.sub
         {
-            return Err(AuthError::InvalidTokenResponse);
+            return Err(AuthError::InvalidUserInfo);
         }
         reply.subject = profile.sub;
         reply.issuer = issuer.to_owned();
-        Self::checked(reply)
+        Self::checked(reply).map_err(|_| AuthError::InvalidUserInfo)
     }
 
     fn bearer(body: &[u8]) -> Result<TokenFields, AuthError> {

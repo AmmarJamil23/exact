@@ -196,21 +196,32 @@ export function modules(rows = {}, bound = {}, views = {}, events = {}, options 
 
   async function ensure(extension) {
     if (destroyed) return null;
-    if (instances.has(extension)) return instances.get(extension);
+    /*login{*/const login = extension === "app" && options.login?.();
+    /*}else{*//*}login*/if (instances.has(extension)) return instances.get(extension);
     if (loading.has(extension)) return loading.get(extension);
     const loader = bound[extension];
     if (typeof loader !== "function") throw new Error(`module-unimplemented: ${extension} has no web implementation`);
     const pending = (async () => {
       let mod;
       for (let attempt = 0; attempt < 3; attempt++) {
-        try { mod = await loader(); break; }
+        /*login{*/if (login) login.signal.throwIfAborted();
+        /*}else{*//*}login*/try { mod = await loader(); break; }
         catch (err) {
           if (destroyed || attempt === 2) throw err;
           await new Promise((r) => setTimeout(r, 10 * (attempt + 1)));
         }
       }
       if (destroyed) return null;
-      if (mod?.roster && typeof mod.roster === "object") {
+      /*login{*/if (login) {
+        login.signal.throwIfAborted();
+        mod = await mod.create(login);
+        login.signal.throwIfAborted();/*named{*/
+        // A source named implementation, destroy or dispose is an ordinary call.
+        const entry = {impl: mod, named: true};
+        instances.set(extension, entry);
+        return entry;/*}else{*//*}named*/
+      }
+      /*}else{*//*}login*/if (mod?.roster && typeof mod.roster === "object") {
         for (const tag of Object.keys(mod.roster)) defineTag(tag);
       }
       const impl = typeof mod?.implementation === "function" ? mod.implementation(contextFor(extension, mod.__exact)) : mod;
@@ -219,12 +230,21 @@ export function modules(rows = {}, bound = {}, views = {}, events = {}, options 
       return entry;
     })();
     loading.set(extension, pending);
-    try { return await pending; } finally { loading.delete(extension); }
+    /*login{*/if (login) login.signal.addEventListener("abort", () => {
+      loading.delete(extension);
+      const {impl, named} = instances.get(extension) ?? {};
+      instances.delete(extension);
+      if (named) return;
+      try { impl?.destroy?.(); } catch {}
+      try { impl?.dispose?.(); } catch {}
+    }, {once:true});
+    /*}else{*//*}login*/try { return await pending; } finally { /*login{*/if (loading.get(extension) === pending) /*}else{*//*}login*/loading.delete(extension); }
   }
 
   function prime() {
     for (const extension of Object.keys(bound)) {
-      if (!extension.startsWith("local/") && !instances.has(extension) && !loading.has(extension)) void ensure(extension).catch(() => {});
+      /*login{*/if (extension === "app" && options.login) continue;
+      /*}else{*//*}login*/if (!extension.startsWith("local/") && !instances.has(extension) && !loading.has(extension)) void ensure(extension).catch(() => {});
     }
   }
   function mounted(root) { mountRoot = root ?? null; prime(); }
@@ -246,9 +266,12 @@ export function modules(rows = {}, bound = {}, views = {}, events = {}, options 
       });
     }
     /*}else{*//*}local*/
-    const run = callQueue.then(async () => {
-      const entry = await ensure(extension);
-      if (!entry || destroyed) throw new Error("module-destroyed");
+    /*login{*/const login = extension === "app" && options.login?.();
+    /*}else{*//*}login*/const run = callQueue.then(async () => {
+      /*login{*/if (login) login.signal.throwIfAborted();
+      /*}else{*//*}login*/const entry = await ensure(extension);
+      /*login{*/if (login) login.signal.throwIfAborted();
+      /*}else{*//*}login*/if (!entry || destroyed) throw new Error("module-destroyed");
       const fn = entry.impl?.[op];
       if (typeof fn !== "function") throw new Error(`module-operation-missing: ${extension}.${op}`);
       return args.length <= 1 ? fn(args[0]) : fn(...args);
@@ -502,7 +525,8 @@ export function modules(rows = {}, bound = {}, views = {}, events = {}, options 
     for (const node of [...mountedViews.keys()]) mounted.unmountView(node);
     mountedViews.clear();
     for (const node of fallbacks.keys()) clearFallback(node);
-    for (const { impl } of instances.values()) {
+    for (const { impl/*named{*/, named/*}else{*//*}named*/ } of instances.values()) {/*named{*/
+      if (named) continue;/*}else{*//*}named*/
       try { impl?.destroy?.(); } catch {}
       try { impl?.dispose?.(); } catch {}
     }

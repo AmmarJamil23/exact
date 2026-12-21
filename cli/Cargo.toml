@@ -12,6 +12,9 @@ name = "exact"
 path = "src/main.rs"
 
 [dependencies]
+exact-native-cache = { path = "../js/native-cache" }
+exact-trust = { path = "../trust" }
+ring = "0.17"
 exact-android-tool = { path = "../android/tool" }
 exact-linux-api = { path = "../host/linux/api", features = ["transfers","account","script","providers","query-clock","activity-compiler","signed-updates","signed-live","page-activities"] }
 tempfile = "3"
@@ -58,12 +61,11 @@ exact-session-host-engine = { path = "../session/host/engine" }
 exact-session-verify = { path = "../session/verify" }
 exact-session-ios = { path = "../session/ios" }
 exact-session-web = { path = "../session/web" }
+signal-hook = "0.4"
 
 # toml and serde_json: the operation table is TOML, with each output schema
 # as JSON, read once at build.
 [dev-dependencies]
-exact-trust = { path = "../trust" }
-ring = "0.17"
 exact-studio-api = { path = "../studio/api" }
 exact-session-host = { path = "../session/host" }
 

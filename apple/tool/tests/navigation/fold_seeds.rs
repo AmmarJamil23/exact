@@ -992,7 +992,6 @@ void exact_session_free(void *raw) { (void)raw; }
         format!(
             "{fold_hooks}\n{hatch_hooks}\n\
              @MainActor @inline(__always) func materialFace(_ view: SessionView, _ id: UInt32) {{ view.syncMaterialFace(id) }}\n\
-             @MainActor @inline(__always) func prepareButtonMaterialHook(_ view: SessionView, _ id: UInt32) {{ view.prepareButtonMaterial(id) }}\n\
              extension SessionView {{\n{extents}}}\n"
         ),
     )
@@ -1083,55 +1082,16 @@ void exact_session_free(void *raw) { (void)raw; }
     let mut seeds = Vec::new();
     for (name, old, new, expected) in [
         (
-            "fold_button_glass_idempotent",
-            "if button.configuration != nil, styledButtons[id] == signature { return }",
+            "fold_button_idempotent",
+            "if button.configuration != nil, button.faceSignature == signature { return }",
             "if false { return }",
             "unchanged fold re-ran hatch update",
         ),
         (
             "fold_button_hatch_invalidate",
-            "    applyButtonStyle(\n      button, row: row, measured: measured, title: title, titleFont: titleFont,\n      ink: titleInk, disabledStyled: disabledStyled, session: session)\n    invalidateHatchFace(session, id)",
-            "    applyButtonStyle(\n      button, row: row, measured: measured, title: title, titleFont: titleFont,\n      ink: titleInk, disabledStyled: disabledStyled, session: session)",
+            "    button.applySceneConfiguration(config)\n    invalidateHatchFace(self, id)",
+            "    button.applySceneConfiguration(config)",
             "title change must re-layer hatch once",
-        ),
-        (
-            "fold_button_clear_style_invalidate",
-            "    if let session { invalidateHatchFace(session, id) }",
-            "",
-            "clearButtonStyle must re-layer hatch once",
-        ),
-    ] {
-        assert_eq!(
-            glass_src.matches(old).count(),
-            1,
-            "missing GlassHost W1 anchor {old:?}"
-        );
-        let seed_path = tmp.join(format!("{name}.swift"));
-        fs::write(&seed_path, glass_src.replacen(old, new, 1)).unwrap();
-        let out = tmp.join(name);
-        compile(
-            &applier_path,
-            &button_path,
-            &native_app_path,
-            &seed_path,
-            &button_symbol_path,
-            &out,
-        );
-        seeds.push((out, expected, false));
-    }
-
-    for (name, old, new, expected) in [
-        (
-            "fold_button_plain_idempotent",
-            "    if button.plainFace == face {\n      if symbolChanged { invalidateHatchFace(self, id) }\n      return\n    }",
-            "    if false { return }",
-            "unchanged fold overwrote plain hatched button",
-        ),
-        (
-            "fold_button_plain_invalidate",
-            "    button.setTitleColor(ink.map { packedControlColour($0.light, $0.dark) }, for: .normal)\n    invalidateHatchFace(self, id)",
-            "    button.setTitleColor(ink.map { packedControlColour($0.light, $0.dark) }, for: .normal)",
-            "plain title change must re-layer hatch once",
         ),
     ] {
         assert_eq!(
@@ -1153,33 +1113,10 @@ void exact_session_free(void *raw) { (void)raw; }
         seeds.push((out, expected, false));
     }
 
-    let na_old = "        if let button = view as? SceneButton, button.configuration == nil,\n          button.plainDisabled\n            == (r?.disabled_styled == 1 ? (true, button.plainFace?.ink) : (false, nil))\n        {\n          syncLayerOpacity(id, alpha)\n          return\n        }";
-    assert_eq!(
-        native_app_src.matches(na_old).count(),
-        1,
-        "missing NativeAppearance W1 anchor"
-    );
-    let na_seed = tmp.join("fold_button_plain_disabled_idempotent.swift");
-    fs::write(&na_seed, native_app_src.replacen(na_old, "", 1)).unwrap();
-    let na_out = tmp.join("fold_button_plain_disabled_idempotent");
-    compile(
-        &applier_path,
-        &button_path,
-        &na_seed,
-        &glass_path,
-        &button_symbol_path,
-        &na_out,
-    );
-    seeds.push((
-        na_out,
-        "unchanged fold overwrote plain hatched button",
-        false,
-    ));
-
     for (name, old, new, expected) in [
         (
             "fold_button_symbol_idempotent",
-            "if button.symbolKey == key, button.image(for: .normal) != nil { return false }",
+            "if button.symbolKey == key, button.symbolImage != nil { return false }",
             "if false { return false }",
             "unchanged fold reloaded button symbols",
         ),

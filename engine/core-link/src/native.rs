@@ -370,6 +370,30 @@ pub struct AndroidPresenterRefusal {
     pub sites: BTreeSet<exact_core_plan::AdmissionSite>,
 }
 
+/// Check the commands at compile time and again with the linked Android presenters.
+pub fn check_android_commands(
+    plan: &Plan,
+    fields: bool,
+    reveals: bool,
+) -> Result<(), &'static str> {
+    let mut check = Ok(());
+    exact_core_plan::any_command(plan, |name, arity| {
+        check = match (name, arity) {
+            ("focus", 1) | ("blur", 0 | 1) if fields => Ok(()),
+            ("focus" | "blur", _) => {
+                Err("Use focus(id), blur() or blur(id) with --cfg exact_field_commands")
+            }
+            ("scrollIntoView", 4 | 7) if reveals => Ok(()),
+            ("scrollIntoView", _) => {
+                Err("Use element or keyed scrollIntoView with --cfg exact_list_reveals")
+            }
+            _ => Ok(()),
+        };
+        check.is_err()
+    });
+    check
+}
+
 /// Android check and the APK linker must reject the same missing presenters.
 pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPresenterRefusal> {
     use exact_core_plan::{binding_closed_values, presentation::transition_text, AdmissionSite};
@@ -383,13 +407,16 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPrese
         OpenTransition,
         BorderPattern,
         Range,
+        PullToRefresh,
     }
 
     let mut gaps = BTreeMap::<Gap, BTreeSet<_>>::new();
+    let mut record = |gap, site| gaps.entry(gap).or_default().insert(site);
     for node in exact_core_plan::range_inputs(p) {
-        gaps.entry(Gap::Range)
-            .or_default()
-            .insert(AdmissionSite::Node(node));
+        record(Gap::Range, AdmissionSite::Node(node));
+    }
+    for site in super::refresh_sites(p) {
+        record(Gap::PullToRefresh, site);
     }
     // The canvas receives final translations, rotations and opacity, and the width and colour of each edge.
     for (index, b) in p.bindings.iter().enumerate() {
@@ -402,18 +429,16 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPrese
                 let rows = Transitions::parse(transition_text(&value)?).ok()?;
                 for property in [Property::Translate, Property::Opacity, Property::Rotate] {
                     if rows.matching(property).is_some_and(|row| row.starts()) {
-                        gaps.entry(Gap::Transition(property))
-                            .or_default()
-                            .insert(site);
+                        record(Gap::Transition(property), site);
                     }
                 }
                 Some(())
             });
             if known.is_none() {
-                gaps.entry(Gap::OpenTransition).or_default().insert(site);
+                record(Gap::OpenTransition, site);
             }
         } else if super::predicates::border_pattern(p, &b) {
-            gaps.entry(Gap::BorderPattern).or_default().insert(site);
+            record(Gap::BorderPattern, site);
         }
     }
     gaps.into_iter().map(|(gap, sites)| {
@@ -441,6 +466,11 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPrese
                 "Android cannot display or adjust `input type=\"range\"`.".into(),
                 "Use buttons to set the value or change it by one step.".into(),
             ),
+            Gap::PullToRefresh => (
+                "host.android.pull-to-refresh".into(),
+                "Android has no pull-to-refresh control for a `scroll` or `list`.".into(),
+                "Remove `refresh` and `refreshing`. Use a button to run the refresh action.".into(),
+            ),
         };
         AndroidPresenterRefusal { key, message, repair, sites }
     })
@@ -450,57 +480,35 @@ pub fn android_presenter_refusals(p: &Plan) -> impl Iterator<Item = AndroidPrese
 pub(super) fn require_presenters(p: &Plan, target: Option<NativeTarget>) -> Result<(), String> {
     use exact_core_plan::presentation::rotates;
 
-    let scene = target.and_then(|t| t.scene_admission);
-    if scene.is_none() && p.handlers.iter().any(|h| h.event == Scrolldragstart) {
-        return Err("scrolldragstart requires the native UIKit scroll delegate".into());
-    }
-    if scene.is_none() && exact_core_plan::uses_text_selection(p) {
-        return Err("selectable paragraphs require a native Apple text presenter".into());
-    }
+    let scene = target.and_then(|t| t.scene_admission).is_some();
     let host = target.map(|t| t.host.presenter());
-    let android = host == Some(AdmissionHost::AndroidCanvas);
-    let apple = matches!(host, Some(AdmissionHost::UIKit | AdmissionHost::AppKit));
     // The Apple metric column alone does not select a scene presenter.
-    let presents_gradients_and_rotation = android || (apple && scene.is_some());
-    if !presents_gradients_and_rotation && super::plan_uses_gradient(p) {
-        return Err("linear backgrounds require a native LinearGradient presenter".into());
-    }
-    if android {
+    let apple_scene = scene && matches!(host, Some(AdmissionHost::UIKit | AdmissionHost::AppKit));
+    let reason = if !scene && p.handlers.iter().any(|h| h.event == Scrolldragstart) {
+        "scrolldragstart requires the native UIKit scroll delegate"
+    } else if !scene && exact_core_plan::uses_text_selection(p) {
+        "selectable paragraphs require a native Apple text presenter"
+    } else if host == Some(AdmissionHost::AndroidCanvas) {
         if let Some(issue) = android_presenter_refusals(p).next() {
             return Err(format!("{} {}", issue.message, issue.repair));
         }
-        let wrong = |cmd, n| exact_core_plan::any_command(p, |name, argc| name == cmd && argc != n);
-        if wrong("scrollIntoView", 7) {
-            return Err("Android supports only keyed scrollIntoView on a virtualized list".into());
-        }
-        if wrong("focus", 1) || wrong("blur", 0) {
-            return Err("Android field commands require focus(id) or blur()".into());
-        }
-    }
-    if !presents_gradients_and_rotation && p.bindings.iter().any(|b| rotates(&b)) {
-        return Err("Select the native UIKit transform presenter, use a z rotation on AppKit or an Android canvas leaf, or remove `rotate`.".into());
-    }
-    if scene.is_none() && host != Some(AdmissionHost::UIKit) {
-        if super::plan_uses_refresh(p) {
-            return Err(
-                "pull-to-refresh (`refresh=` / `refreshing=`) requires a native Table::Refresh presenter"
-                    .into(),
-            );
-        }
-        if super::plan_uses_press_feedback(p) {
-            return Err(
-                "press feedback (`-exact-press-opacity` / `:active` press styles) requires a native target with `Table::PressFeedback`; fix: target iOS or remove press-feedback styles"
-                    .into(),
-            );
-        }
-        if super::plan_uses_animations(p) {
-            return Err(
-                "CSS keyframe animations (`animation` / `-exact-exit-animation`) require a native target with `Table::KeyframeAnim`; fix: target iOS or remove animation declarations"
-                    .into(),
-            );
-        }
-    }
-    Ok(())
+        return check_android_commands(p, true, true).map_err(String::from);
+    } else if !apple_scene && super::plan_uses_gradient(p) {
+        "linear backgrounds require a native LinearGradient presenter"
+    } else if !apple_scene && p.bindings.iter().any(|b| rotates(&b)) {
+        "Select the native UIKit transform presenter, use a z rotation on AppKit or an Android canvas leaf, or remove `rotate`."
+    } else if scene || host == Some(AdmissionHost::UIKit) {
+        return Ok(());
+    } else if super::plan_uses_refresh(p) {
+        "pull-to-refresh (`refresh=` / `refreshing=`) requires a native Table::Refresh presenter"
+    } else if super::plan_uses_press_feedback(p) {
+        "press feedback (`-exact-press-opacity` / `:active` press styles) requires a native target with `Table::PressFeedback`; fix: target iOS or remove press-feedback styles"
+    } else if super::plan_uses_animations(p) {
+        "CSS keyframe animations (`animation` / `-exact-exit-animation`) require a native target with `Table::KeyframeAnim`; fix: target iOS or remove animation declarations"
+    } else {
+        return Ok(());
+    };
+    Err(reason.into())
 }
 
 /// Admission and the generated product must agree on which host readers are present.

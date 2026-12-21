@@ -90,10 +90,10 @@ fn focused(host: &Host) -> String {
     meta.and_then(|m| m.test_id.clone()).unwrap_or_default()
 }
 
-fn offset(host: &Host, name: &str) -> f32 {
+fn port(host: &Host, name: &str) -> exact_linux::paint::Scroller {
     let node = host.find(name).unwrap();
     let scrollers = &host.presented().unwrap().scrollers;
-    scrollers.iter().find(|s| s.node == node).unwrap().offset
+    *scrollers.iter().find(|s| s.node == node).unwrap()
 }
 
 /// Whether the frame shows the focus on the control named `name`: its ground is ink.
@@ -243,11 +243,11 @@ fn a_pan_moves_its_scroller_and_neither_presses_nor_focuses_the_button_it_began_
     let at = centre(&host, "row1");
     // The first move past the slop begins the pan, and the scroller follows from there.
     finger(&mut host, at, &[(at.0, at.1 - 12.0), (at.0, at.1 - 42.0)]);
-    assert_eq!(offset(&host, "outer"), 30.0);
+    assert_eq!(port(&host, "outer").offset, 30.0);
     assert_eq!((text(&host, "log").as_str(), host.focus()), ("", None));
     finger(&mut host, at, &[(at.0, at.1 + 12.0), (at.0, at.1 + 200.0)]);
     assert_eq!(
-        offset(&host, "outer"),
+        port(&host, "outer").offset,
         0.0,
         "and stops at its content's start"
     );
@@ -256,55 +256,32 @@ fn a_pan_moves_its_scroller_and_neither_presses_nor_focuses_the_button_it_began_
 #[test]
 fn a_pan_and_the_wheel_move_the_innermost_scroller_that_can_move_that_way() {
     let mut host = boot();
-    let inner = shown_port(&host, "inner");
+    let inner = port(&host, "inner").port;
     let at = (inner.x as f32 + 20.0, inner.y as f32 + 30.0);
     host.wheel(at.0, at.1, 25.0).unwrap();
     host.frame().unwrap();
-    assert_eq!(
-        (offset(&host, "inner"), offset(&host, "outer")),
-        (25.0, 0.0)
-    );
+    assert_eq!(nested(&host), (25.0, 0.0));
     host.wheel(at.0, at.1, 500.0).unwrap();
     host.frame().unwrap();
-    assert_eq!(
-        (offset(&host, "inner"), offset(&host, "outer")),
-        (60.0, 0.0),
-        "to its end"
-    );
+    assert_eq!(nested(&host), (60.0, 0.0), "to its end");
     // At its end the inner scroller has no room that way, and the outer one moves.
     host.wheel(at.0, at.1, 25.0).unwrap();
     host.frame().unwrap();
-    assert_eq!(
-        (offset(&host, "inner"), offset(&host, "outer")),
-        (60.0, 25.0)
-    );
+    assert_eq!(nested(&host), (60.0, 25.0));
     host.wheel(at.0, at.1 - 25.0, -10.0).unwrap();
     host.frame().unwrap();
-    assert_eq!(
-        (offset(&host, "inner"), offset(&host, "outer")),
-        (50.0, 25.0),
-        "back up"
-    );
-    let inner = shown_port(&host, "inner");
+    assert_eq!(nested(&host), (50.0, 25.0), "back up");
+    let inner = port(&host, "inner").port;
     let at = (inner.x as f32 + 20.0, inner.y as f32 + 30.0);
     finger(&mut host, at, &[(at.0, at.1 + 10.0), (at.0, at.1 + 30.0)]);
-    assert_eq!(
-        (offset(&host, "inner"), offset(&host, "outer")),
-        (30.0, 25.0)
-    );
+    assert_eq!(nested(&host), (30.0, 25.0));
     host.wheel(5.0, 5.0, 40.0).unwrap();
     host.frame().unwrap();
-    assert_eq!(
-        (offset(&host, "inner"), offset(&host, "outer")),
-        (30.0, 25.0),
-        "no scroller there"
-    );
+    assert_eq!(nested(&host), (30.0, 25.0), "no scroller there");
 }
 
-fn shown_port(host: &Host, name: &str) -> Rect {
-    let node = host.find(name).unwrap();
-    let scrollers = &host.presented().unwrap().scrollers;
-    scrollers.iter().find(|s| s.node == node).unwrap().port
+fn nested(host: &Host) -> (f32, f32) {
+    (port(host, "inner").offset, port(host, "outer").offset)
 }
 
 #[test]
@@ -384,20 +361,20 @@ fn a_press_repaints_only_when_the_visible_focus_changes() {
 #[test]
 fn seeded_nested_wheel_retargets_each_turn_at_the_inner_limit() {
     let mut host = boot();
-    let inner = shown_port(&host, "inner");
+    let inner = port(&host, "inner").port;
     let x = inner.x as f32 + 20.;
     let y = inner.y as f32 + 30.;
     for (step, outer) in [(25., 0.), (500., 0.), (25., 25.)] {
         let more = std::iter::from_fn(|| panic!("read past a nested port"));
         host.wheel_series(x, y, step, more).unwrap();
         host.frame().unwrap();
-        assert_eq!(offset(&host, "outer"), outer);
+        assert_eq!(port(&host, "outer").offset, outer);
     }
-    assert_eq!(offset(&host, "inner"), 60.);
+    assert_eq!(port(&host, "inner").offset, 60.);
 }
 
 #[test]
-fn wheel_and_pan_chain_to_ancestors_not_overlapping_siblings() {
+fn wheel_pan_and_keys_chain_to_ancestors_not_overlapping_siblings() {
     let page = r#"component App
   view
     scroll testId="page" width=160 height=100
@@ -405,10 +382,11 @@ fn wheel_and_pan_chain_to_ancestors_not_overlapping_siblings() {
         scroll testId="list" position="absolute" width=160 height=100
           text "Books" height=240
         scroll testId="panel" position="absolute" left=60 width=100 height=100
-          text "Shelves" height=140
+          button "Shelves" height=40
+          text "Rows" height=100
 "#;
     let mut host = support::boot(page, (160, 100));
-    let offsets = |h: &Host| ["panel", "list", "page"].map(|id| offset(h, id));
+    let offsets = |h: &Host| ["panel", "list", "page"].map(|id| port(h, id).offset);
     for expected in [[20., 0., 0.], [40., 0., 0.], [40., 0., 20.]] {
         let more = std::iter::from_fn(|| panic!("read past overlapping ports"));
         host.wheel_series(80., 50., 20., more).unwrap();
@@ -427,4 +405,21 @@ fn wheel_and_pan_chain_to_ancestors_not_overlapping_siblings() {
     host.wheel(20., 50., 10.).unwrap();
     host.frame().unwrap();
     assert_eq!(offsets(&host), [30., 10., 40.]);
+
+    let mut host = support::boot(page, (160, 100));
+    host.stroke("Tab", Default::default(), false).unwrap();
+    for (key, expected) in [
+        ("PageDown", [40., 0., 0.]),
+        ("PageDown", [40., 0., 40.]),
+        ("PageDown", [40., 0., 40.]),
+        ("PageUp", [0., 0., 40.]),
+        ("Home", [0., 0., 0.]),
+        ("End", [40., 0., 0.]),
+        ("ArrowUp", [22., 0., 0.]),
+        ("ArrowDown", [40., 0., 0.]),
+    ] {
+        host.stroke(key, Default::default(), false).unwrap();
+        host.frame().unwrap();
+        assert_eq!(offsets(&host), expected, "{key}");
+    }
 }

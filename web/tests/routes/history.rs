@@ -29,13 +29,7 @@ fn history_fixture(prices: bool) {
                 .find(|f| f["file"] == "index.html")
                 .unwrap();
             println!("HISTORY_FIXTURE_BYTES={page}");
-            for key in ["raw", "brotli"] {
-                let limit = limits["history_restoration"][key].as_integer().unwrap() as u64;
-                let accepts = |size| size <= limit;
-                assert!(accepts(page[key].as_u64().unwrap()), "{key}: {page}");
-                assert!(!accepts(limit + 1), "byte growth seed");
-                assert!(accepts(0));
-            }
+            super::check_cost("history", &limits["history_restoration"], page);
         }
     }
     std::fs::write(
@@ -111,25 +105,12 @@ fn routed_history_table_matches_the_copied_router() {
     use exact_route::*;
     use serde_json::Value;
     let plan = contract::compile(include_str!("history.contract")).unwrap();
-    let table = Table {
-        routes: plan
-            .routes
-            .iter()
-            .map(|r| Route {
-                name: plan.str(r.name).into(),
-                pattern: plan.str(r.pattern).into(),
-                parent: r.parent.map(|p| p.0 as usize),
-                tab: r.tab,
-                notfound: r.notfound,
-                allowed_values: plan.route_static_pages(r),
-            })
-            .collect(),
-    };
-    table.check().unwrap();
+    let routes = exact_core_route::Routes::new(&plan).unwrap();
+    let table = &routes.table;
     let cases: Value = serde_json::from_str(include_str!("history-table.json")).unwrap();
     let mut compared = 0;
     for case in cases.as_array().unwrap() {
-        let mut router = Router::launch(&table, "/").0;
+        let mut router = Router::launch(table, "/").0;
         // Entry order belongs to the browser; the core defines selection, push and local Back.
         let mut entries = vec![(router.tab.clone(), top(&router).unwrap().url.clone())];
         let mut at = 0usize;
@@ -142,19 +123,19 @@ fn routed_history_table_matches_the_copied_router() {
                     at = index as usize;
                     let (tab, url) = &entries[at];
                     if router.tab != *tab {
-                        (router, refusal) = select(&table, router, tab);
+                        (router, refusal) = select(table, router, tab);
                     }
                     assert!(refusal.is_none());
-                    (router, refusal) = go(&table, router, url);
+                    (router, refusal) = go(table, router, url);
                 }
             } else {
                 let input = row[0].as_str().unwrap();
                 if let Some(tab) = input.strip_prefix("tab-") {
-                    (router, refusal) = select(&table, router, tab);
+                    (router, refusal) = select(table, router, tab);
                 } else {
                     (router, refusal) = match input {
-                        "push-product" => push(&table, router, "/products/a"),
-                        "local-back" => back(&table, router),
+                        "push-product" => push(table, router, "/products/a"),
+                        "local-back" => back(table, router),
                         _ => panic!("classify {input}"),
                     };
                 }
@@ -173,14 +154,10 @@ fn routed_history_table_matches_the_copied_router() {
             }
             assert!(refusal.is_none(), "{case}");
             let entry = top(&router).unwrap();
+            let actual = serde_json::json!([entry.url, router.tab, entry.name, entries.len()]);
             assert_eq!(
-                (&entry.url, &router.tab, &entry.name, entries.len()),
-                (
-                    &row[1].as_str().unwrap().to_owned(),
-                    &row[2].as_str().unwrap().to_owned(),
-                    &row[3].as_str().unwrap().to_owned(),
-                    row[4].as_u64().unwrap() as usize
-                ),
+                actual.as_array().unwrap(),
+                &row.as_array().unwrap()[1..5],
                 "{}",
                 case[0]
             );

@@ -8,21 +8,14 @@
 //! 3. Deferred async chunks flushed as inert `<template data-exact-swap="id">...</template>`
 //!    elements (zero inline swap scripts, zero nonces, zero `'unsafe-inline'`, zero `'unsafe-eval'`).
 
+pub use crate::chunk_api::inline_digest as sha256_b64;
 use crate::chunk_api::{build_document_csp_v2, ChunkCapabilities, CspError, DocumentCspPolicy};
 use crate::sdui::{brotli_size, emit_module_js};
-use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 /// External streaming slot-swapper & early-island bootstrap (`<= 512 B Br`).
 pub const EXACT_STREAM_MJS: &str = include_str!("exact-stream.mjs");
 pub const EXACT_STREAM_MAX_BROTLI: usize = 512;
-
-/// Compute canonical standard base64 SHA-256 digest matching CSP `'sha256-...'` and SRI.
-pub fn sha256_b64(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    B64.encode(digest)
-}
 
 /// Build-closed configuration for a strict-CSP streaming `FirstParty` HTML route.
 #[derive(Clone, Debug)]
@@ -46,69 +39,69 @@ pub struct StreamingHeadOutput {
     pub stream_script_sri: String,
 }
 
+pub(super) struct Scripts {
+    pub html: String,
+    pub map_hash: String,
+    pub stream_sri: String,
+}
+
+pub(super) fn scripts(
+    modules: &BTreeMap<String, (String, String)>,
+    src: &str,
+    stream: &str,
+) -> Scripts {
+    let mut imports = serde_json::Map::new();
+    let mut integrity = serde_json::Map::new();
+    for (spec, (url, digest)) in modules {
+        imports.insert(spec.clone(), url.clone().into());
+        integrity.insert(url.clone(), format!("sha256-{digest}").into());
+    }
+    let map = serde_json::json!({ "imports": imports, "integrity": integrity });
+    let map = crate::sanitize::escape_inline_script(&map.to_string());
+    let stream_sri = format!("sha256-{}", sha256_b64(stream.as_bytes()));
+    // The import map must precede the async module (LLP 1210.000 D5.1).
+    let src = escape_attr(src);
+    let html = format!(
+        r#"<script type="importmap">{map}</script><script type="module" async src="{src}" integrity="{stream_sri}"></script>"#
+    );
+    Scripts {
+        html,
+        map_hash: sha256_b64(map.as_bytes()),
+        stream_sri,
+    }
+}
+
 /// Emit the build-closed `<head>` tags and matching strict hash-only HTTP CSP header.
 pub fn emit_streaming_document_head(
     cfg: &StreamingHeadConfig,
 ) -> Result<StreamingHeadOutput, CspError> {
-    let mut imports_obj = serde_json::Map::new();
-    let mut integrity_obj = serde_json::Map::new();
-    for (spec, (url, digest)) in &cfg.import_map {
-        imports_obj.insert(spec.clone(), serde_json::Value::String(url.clone()));
-        integrity_obj.insert(
-            url.clone(),
-            serde_json::Value::String(format!("sha256-{digest}")),
-        );
-    }
-    let mut map_root = serde_json::Map::new();
-    map_root.insert("imports".into(), serde_json::Value::Object(imports_obj));
-    map_root.insert("integrity".into(), serde_json::Value::Object(integrity_obj));
-    let import_map_json =
-        crate::sanitize::escape_inline_script(&serde_json::Value::Object(map_root).to_string());
-    let import_map_sha256 = sha256_b64(import_map_json.as_bytes());
-
-    let emitted_stream = emit_module_js(EXACT_STREAM_MJS);
-    let stream_digest = sha256_b64(emitted_stream.as_bytes());
-    let stream_script_sri = format!("sha256-{stream_digest}");
-
-    let safe_inline_css = cfg
-        .inline_css
-        .as_deref()
-        .map(crate::sanitize::escape_inline_style);
-    let style_hash = safe_inline_css
-        .as_deref()
-        .map(|css| sha256_b64(css.as_bytes()));
+    let scripts = scripts(
+        &cfg.import_map,
+        &cfg.stream_script_src,
+        &emit_module_js(EXACT_STREAM_MJS),
+    );
+    let mut head_html = scripts.html;
+    let style_hash = cfg.inline_css.as_ref().map(|css| {
+        let css = crate::sanitize::escape_inline_style(css);
+        head_html.insert_str(0, &format!("<style>{css}</style>"));
+        sha256_b64(css.as_bytes())
+    });
     let style_digests: Vec<&str> = style_hash.iter().map(String::as_str).collect();
     let frame_refs: Vec<&str> = cfg.frame_origins.iter().map(String::as_str).collect();
 
     let csp_header = build_document_csp_v2(&DocumentCspPolicy {
-        inline_script_digests: &[import_map_sha256.as_str()],
+        inline_script_digests: &[&scripts.map_hash],
         inline_style_digests: &style_digests,
         frame_origins: &frame_refs,
         allow_self_scripts: true,
         caps: ChunkCapabilities::default(),
     })?;
 
-    let mut head_html = String::new();
-    if let Some(css) = &safe_inline_css {
-        head_html.push_str("<style>");
-        head_html.push_str(css);
-        head_html.push_str("</style>");
-    }
-    // Strict order (LLP 1210.000 D5.1): importmap FIRST, external async module SECOND.
-    head_html.push_str("<script type=\"importmap\">");
-    head_html.push_str(&import_map_json);
-    head_html.push_str("</script>");
-    head_html.push_str(&format!(
-        "<script type=\"module\" async src=\"{}\" integrity=\"{}\"></script>",
-        escape_attr(&cfg.stream_script_src),
-        stream_script_sri
-    ));
-
     Ok(StreamingHeadOutput {
         head_html,
         csp_header,
-        import_map_sha256,
-        stream_script_sri,
+        import_map_sha256: scripts.map_hash,
+        stream_script_sri: scripts.stream_sri,
     })
 }
 

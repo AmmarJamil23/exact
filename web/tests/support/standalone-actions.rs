@@ -1100,16 +1100,29 @@ fn standalone_action_live_number_counter() {
     );
 }
 
+fn compare_routes(source: &str, reads: &[&str]) {
+    use crate::expr_tests::days::BUILD_ROUTE;
+    let scratch = tempfile::tempdir().unwrap();
+    let records = [("standalone", ""), ("routed", BUILD_ROUTE)].map(|(name, route)| {
+        let source = format!("{route}{source}");
+        read_case(scratch.path(), press(name, &source, reads))
+    });
+    compare_records(scratch.path(), &records);
+}
+
+#[test]
+#[ignore = "Chrome compares startsWith, endsWith and isEmpty labels with the runner across a press."]
+fn standalone_action_updates_text_test_labels() {
+    compare_routes(
+        crate::bindings::tests::TEXT_BUTTON,
+        &["start", "end", "empty"],
+    );
+}
+
 #[test]
 #[ignore = "Chrome compares both timestamp labels before and after a press in both publications."]
 fn standalone_action_updates_timestamp_bindings_with_and_without_a_route() {
-    use crate::expr_tests::days::{BUILD_ROUTE, TIMESTAMP_BUTTON};
-    let scratch = tempfile::tempdir().unwrap();
-    let records = [("standalone", ""), ("routed", BUILD_ROUTE)].map(|(name, route)| {
-        let source = format!("{route}{TIMESTAMP_BUTTON}");
-        read_case(scratch.path(), press(name, &source, &["time", "date"]))
-    });
-    compare_records(scratch.path(), &records);
+    compare_routes(crate::expr_tests::days::TIMESTAMP_BUTTON, &["time", "date"]);
 }
 
 #[test]
@@ -1119,6 +1132,16 @@ fn standalone_action_updates_the_day_label() {
         "day_label",
         crate::regressions_tests::DAY_BUTTON,
         &["label"],
+    ));
+}
+
+#[test]
+#[ignore = "Chrome compares floor, ceil, round, max and min labels with the runner across a press."]
+fn standalone_action_updates_number_math_labels() {
+    compare_in_browser(press(
+        "number_math",
+        crate::lowering::tests::MATH_BUTTON,
+        &["price", "rounded", "bounds"],
     ));
 }
 

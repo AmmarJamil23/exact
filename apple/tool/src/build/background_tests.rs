@@ -2,6 +2,8 @@ use super::*;
 use crate::build::native_views::calls::WORKER as LOCAL_WORKER_C_HEADER;
 use crate::build::swift_hooks::row_raster::IBEX_CARRIER_C_HEADER;
 use crate::build::swift_hooks::SwiftHooks;
+use crate::root;
+use std::fs;
 
 fn sample_plan() -> exact_plan::Plan {
     contract::compile(
@@ -185,12 +187,11 @@ fn emitted_background_hook_typechecks_against_ios_simulator_sdk_embedded_and_sep
 
                     let mut args = Vec::new();
                     let mut link = Vec::new();
-                    attach(
+                    crate::build::clipboard::Adapter::Background { has_exact_modules: false }.attach(
                         &dir,
                         sdk,
                         "arm64-apple-ios17.0-simulator",
                         &dir,
-                        false,
                         &mut args,
                         separate.then_some(&mut link),
                     )
@@ -1269,5 +1270,49 @@ fn invalid_duplicate_unsupported_or_unlinked_handlers_are_refused() {
         Some(&valid_ibc),
         false,
         "Record",
+    );
+}
+
+#[test]
+fn adapter_preserves_missing_compiler_diagnostic() {
+    use std::process::Command;
+
+    const CHILD: &str = "EXACT_TEST_MISSING_COMPILER";
+    let temp = tempfile::tempdir().unwrap();
+    let out = temp.path();
+    if std::env::var_os(CHILD).is_none() {
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "adapter_preserves_missing_compiler_diagnostic",
+                "--nocapture",
+            ])
+            .env("EXACT_APPLE_TOOLS", out)
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+        return;
+    }
+    let error = crate::build::clipboard::attach(
+        out,
+        "missing",
+        "arm64-apple-ios17.0",
+        out,
+        &mut Vec::new(),
+        None,
+    )
+    .unwrap_err();
+    let crate::Failure::Environment(message) = error else {
+        panic!("unexpected adapter failure: {error:?}");
+    };
+    let missing = Command::new(out.join("xcrun")).output().unwrap_err();
+    assert_eq!(
+        message,
+        format!("cannot start xcrun: {missing}; install the pinned toolchain and the Xcode SDK")
     );
 }

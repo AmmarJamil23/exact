@@ -130,6 +130,7 @@ fn shared_inputs<'a>(
     types: &contract_types::ComponentTypes,
     file: &contract_syntax::File,
     family_tokens: &FamilyTokens<'_>,
+    keep_ids: bool,
 ) -> Option<SharedInputs<'a>> {
     use crate::{
         tags::{self, AttrTarget},
@@ -173,6 +174,11 @@ fn shared_inputs<'a>(
             return None;
         }
         for a in attrs {
+            // The web publisher counts literal targets after substituting the caller's props.
+            // A shared declaration would hide repeated IDs from that check.
+            if keep_ids && a.name == "id" {
+                return None;
+            }
             if matches!(
                 a.value,
                 Expr::Str(..) | Expr::Number(..) | Expr::Bool(..) | Expr::None(..)
@@ -468,18 +474,40 @@ fn attr_is_literal(
 }
 
 /// Each retained use site's context in an expanded view: `Some(ContextKey)` when its
-/// nearest element is a [`PLAIN`] container with no tainting ancestor and any SVG tint
-/// prop argument is proved, else `None` with the failure tag.
+/// nearest element is a [`PLAIN`] container with no tainting ancestor and the
+/// caller supplies suitable SVG tints and action bindings.
 fn use_contexts<'a>(
-    view: &'a [Node],
+    caller: &'a Component,
     styles: &BTreeMap<&str, &[Attr]>,
     allow_with_style: bool,
     svg_tint_props: &BTreeMap<String, BTreeSet<String>>,
+    untyped_actions: &BTreeMap<&str, BTreeSet<&str>>,
 ) -> BTreeMap<&'a str, Vec<(Span, Option<ContextKey>, Option<&'static str>)>> {
     let scoped = |v: &Expr| matches!(v, Expr::Str(r, _) if r == "alertdialog");
     let mut out = BTreeMap::<&'a str, Vec<(Span, Option<ContextKey>, Option<&'static str>)>>::new();
+    // A press may supply a MouseEvent even with no explicit arguments.
+    // Check each binding after expansion resolves injects and captures.
+    let actions = std::cell::OnceCell::new();
+    let fully_bound = |name: &str, args: &[Attr]| {
+        let Some(props) = untyped_actions.get(name) else {
+            return true;
+        };
+        let index = actions.get_or_init(|| {
+            crate::root_names::first(caller.actions.iter().map(|a| a.name.as_str()))
+        });
+        props.iter().all(|prop| {
+            args.iter()
+                .find(|a| a.name == *prop)
+                .and_then(|a| crate::components_frames::split_action_arg(&a.value))
+                .is_some_and(|(target, bound)| {
+                    index
+                        .get(target)
+                        .is_some_and(|&i| caller.actions[i].params.len() == bound.len())
+                })
+        })
+    };
     // (node, nearest element plain, nearest element popover, under a11y-merge, bad ancestor)
-    let mut stack: Vec<_> = (view.iter().rev())
+    let mut stack: Vec<_> = (caller.view.iter().rev())
         .map(|n| (n, false, false, false, false))
         .collect();
     while let Some((n, plain, pop, merged, bad)) = stack.pop() {
@@ -492,7 +520,9 @@ fn use_contexts<'a>(
             } => {
                 let tint_ok =
                     crate::components_svg_tint::use_tint_proved(name, args, svg_tint_props);
-                let (context, bad_kind) = if !tint_ok {
+                let (context, bad_kind) = if !fully_bound(name, args) {
+                    (None, Some("unproved_action"))
+                } else if !tint_ok {
                     (None, Some("unproved_tint"))
                 } else if plain && !bad {
                     (
@@ -576,6 +606,34 @@ pub(crate) fn prepare(
     )
 }
 
+fn needs_expanded_ids(file: &contract_syntax::File, expanded: &contract_syntax::Expanded) -> bool {
+    // Scan the expanded view only for commands with a literal target.
+    let duplicates = std::cell::LazyCell::new(|| {
+        let mut seen = HashSet::new();
+        let mut repeated = HashSet::new();
+        for node in Node::walk(&expanded.root.view) {
+            let Node::Element { attrs, .. } = node else {
+                continue;
+            };
+            for a in attrs {
+                if let ("id", Expr::Str(id, _)) = (a.name.as_str(), &a.value) {
+                    if !seen.insert(id) {
+                        repeated.insert(id);
+                    }
+                }
+            }
+        }
+        repeated
+    });
+    file.components.iter().flat_map(|c| &c.actions).any(|a| {
+        contract_syntax::inline::any_command(&a.body, &|name, args| {
+            matches!(name, "focus" | "selectText" | "scrollIntoView")
+                && matches!(args.first(), Some(Expr::Str(id, _))
+                    if !expanded.unexpanded.is_empty() || duplicates.contains(id))
+        })
+    })
+}
+
 pub(crate) fn prepare_with_expanded_tier(
     file: &contract_syntax::File,
     types: &contract_types::Types,
@@ -606,6 +664,7 @@ pub(crate) fn prepare_with_expanded_tier(
             *entry = (*entry).max(count);
         }
     }
+    let keep_ids = needs_expanded_ids(file, expanded);
     let classes = !file.styles.iter().any(|s| s.attrs.iter().any(placed));
     let style_map: BTreeMap<&str, &[Attr]> = file
         .styles
@@ -642,6 +701,7 @@ pub(crate) fn prepare_with_expanded_tier(
     let mut keep = BTreeSet::new();
     let mut no_label_template = BTreeSet::new();
     let mut candidates = BTreeMap::new();
+    let mut untyped_actions = BTreeMap::new();
     let mut svg_tint_props: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (ci, c) in file.components.iter().enumerate().skip(1) {
         let min_count = if allow_frames && expanded.unexpanded.contains(&c.name) {
@@ -668,7 +728,6 @@ pub(crate) fn prepare_with_expanded_tier(
             .iter()
             .all(contract_syntax::inline::reads_device)
             && c.mutations.is_empty()
-            && c.tasks.is_empty()
             && c.sequences.is_empty()
             && c.tools.is_empty()
             && c.provides.is_empty()
@@ -682,8 +741,14 @@ pub(crate) fn prepare_with_expanded_tier(
             Err("has-state-action-or-host-decls")
         } else if !shareable {
             Err("has-host-or-ambient-decls")
+        } else if c.tasks.iter().any(|t| {
+            c.states.is_empty()
+                || t.kind == contract_syntax::TaskKind::Change
+                || !t.options.is_empty()
+        }) {
+            Err("task-needs-inline-owner")
         } else if stateless && typed && display_only(c, classes) {
-            Ok(false)
+            Ok((false, BTreeSet::new()))
         } else if allow_frames {
             crate::components_frames::framed_candidate(c, ct, classes)
         } else if !typed {
@@ -691,15 +756,19 @@ pub(crate) fn prepare_with_expanded_tier(
         } else {
             Err("non-display-view")
         };
-        let admission = candidate.and_then(|framed| {
+        let admission = candidate.and_then(|(framed, untyped)| {
             if derive_depth(c) > DERIVE_DEPTH {
                 return Err("derive-depth-exceeded");
             }
-            let inputs = shared_inputs(c, ct, file, &family_tokens).ok_or("literal-input")?;
-            Ok((framed, inputs))
+            let inputs =
+                shared_inputs(c, ct, file, &family_tokens, keep_ids).ok_or("literal-input")?;
+            Ok((framed, untyped, inputs))
         });
         match admission {
-            Ok((framed, mut inputs)) => {
+            Ok((framed, untyped, mut inputs)) => {
+                if !untyped.is_empty() {
+                    untyped_actions.insert(c.name.as_str(), untyped);
+                }
                 keep.insert(c.name.clone());
                 if framed || inputs.hidden_prop {
                     no_label_template.insert(c.name.as_str());
@@ -786,13 +855,20 @@ pub(crate) fn prepare_with_expanded_tier(
             (capture_callers, expanded.decided_arms),
         );
         // Collect use contexts from the expanded root AND from kept component bodies (for nested DAG uses).
-        let mut contexts = use_contexts(&ex.root.view, &style_map, allow_frames, &svg_tint_props);
+        let mut contexts = use_contexts(
+            &ex.root,
+            &style_map,
+            allow_frames,
+            &svg_tint_props,
+            &untyped_actions,
+        );
         let mut body_called: BTreeSet<&str> = BTreeSet::new();
         let mut body_sites = Vec::new();
         if allow_frames {
             for c in called.iter().skip(1) {
                 if keep.contains(&c.name) {
-                    let body_ctxs = use_contexts(&c.view, &style_map, true, &svg_tint_props);
+                    let body_ctxs =
+                        use_contexts(c, &style_map, true, &svg_tint_props, &untyped_actions);
                     for (name, list) in body_ctxs {
                         body_called.insert(name);
                         for &(sp, ctx, _) in &list {

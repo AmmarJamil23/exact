@@ -1,5 +1,9 @@
 use super::*;
 
+#[allow(dead_code)]
+#[path = "../tests/support/activation.rs"]
+mod activation;
+
 #[test]
 fn seeded_scroller_mount_template_rejects_an_absent_or_duplicate_part() {
     let source = include_str!("mutation-dom.js");
@@ -249,6 +253,7 @@ fn visit_mount_emits_one_route_frame() {
     let (_temp, request) = crate::regressions_tests::fixture(source);
     let site = crate::prepare(&request).unwrap();
     let html = std::str::from_utf8(&site.files["index.html"]).unwrap();
+    let html = activation::expand(html, |f| String::from_utf8(site.files[f].clone()).unwrap());
     assert_eq!(html.matches("'data-route-frame':k").count(), 1);
 }
 
@@ -538,8 +543,10 @@ fn route_ancestor_and_modal_arrival_guards_are_present_in_templates() {
     );
     let modules_rs = include_str!("modules.rs");
     assert!(
-        modules_rs.contains("$modReady.then(h=>h?.command(ext,op,args),()=>{{}})"),
-        "moduleCommand must attach a rejection handler to $modReady"
+        modules_rs.contains("$modReady.then(h=>h?.command(ext,op,args),()=>{})")
+            && modules_rs
+                .contains("$modReady.then(h=>gen===accountGen&&h?.command(ext,op,args),()=>{})"),
+        "both moduleCommand paths must handle a rejected $modReady"
     );
     let routes_rs = include_str!("routes.rs");
     assert!(

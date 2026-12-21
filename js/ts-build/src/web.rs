@@ -58,6 +58,7 @@ struct BundleKey {
     exports: Vec<String>,
     pick_files: bool,
     save_file: bool,
+    account: bool,
 }
 
 // A save can race staging. Hash the private copies that both tools will read.
@@ -80,7 +81,31 @@ fn staged_sources(root: &Path) -> std::io::Result<BTreeMap<PathBuf, [u8; 32]>> {
     Ok(sources)
 }
 
-/// Bundle the source methods the web host calls, with a separate chunk for lazy imports.
+/// Wrap a checked graph in the same per-login factory as named app.ts sources.
+pub fn account_esm<'a>(
+    entry: &str,
+    files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+) -> Result<Vec<u8>, BuildError> {
+    let tools = Tools::resolve()?;
+    let stage = tempfile::tempdir()?;
+    for (name, bytes) in files {
+        if !Path::new(name)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err(bundle_error("Invalid browser module path"));
+        }
+        let path = stage.path().join(name);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, bytes)?;
+    }
+    let mut files = emit(Command::new(tools.bundler()), stage.path(), entry, true)?;
+    files
+        .remove("index.mjs")
+        .ok_or_else(|| bundle_error("Missing account module"))
+}
+
+/// Bundle the source methods the web host calls. Account pages instantiate the graph per login.
 pub fn bundle_app_sources(
     app: &Path,
     app_id: &str,
@@ -90,6 +115,7 @@ pub fn bundle_app_sources(
     expected_sources: &[String],
     pick_files: bool,
     save_file: bool,
+    account: bool,
     cache: Option<&mut AppBundleCache>,
     mut observe: impl FnMut(&Path),
 ) -> Result<Files, BuildError> {
@@ -131,6 +157,7 @@ pub fn bundle_app_sources(
             exports: expected_sources.to_vec(),
             pick_files,
             save_file,
+            account,
         };
         if let Some((previous, files)) = cache.last.as_deref() {
             if *previous == key {
@@ -169,16 +196,49 @@ pub fn bundle_app_sources(
             return Err(bundle_error("Set app.id before using import.meta.storage"));
         }
         let database = serde_json::json!(format!("exact:app-files:{app_id}")).to_string();
-        let source = include_str!("web-storage.mjs").replace("__EXACT_DATABASE_NAME__", &database);
+        let source = include_str!("web-storage.mjs")
+            .split("/*login*/")
+            .enumerate()
+            .filter_map(|(i, part)| (account || i % 2 == 0).then_some(part))
+            .collect::<String>()
+            .replace("__EXACT_DATABASE_NAME__", &database);
         fs::write(stage.join("__exact_storage.mjs"), source)?;
         bundler.arg("--inject:./__exact_storage.mjs");
     }
+    bundler.args(crate::define::setting_args(settings));
+    let files = emit(bundler, &stage, "__exact_entry.mjs", account)?;
+    if let Some((cache, key)) = pending {
+        cache.last = Some(Box::new((key, files.clone())));
+        cache.builds += 1;
+    }
+    Ok(files)
+}
+
+fn emit(
+    mut bundler: Command,
+    stage: &Path,
+    entry: &str,
+    account: bool,
+) -> Result<Files, BuildError> {
+    if account {
+        // A fresh entry URL would still share its dependencies through the browser's
+        // module map. Cache only the factory. Its body owns every module initializer.
+        let path = serde_json::json!(format!("./{entry}"));
+        let source = format!("import * as app from {path}; __exactLogin.sources = app;");
+        fs::write(stage.join("__exact_login.mjs"), source)?;
+        bundler.args([
+            "./__exact_login.mjs",
+            "--supported:top-level-await=true",
+            "--banner:js=export async function create(__exactLogin){",
+            "--footer:js=return __exactLogin.sources;}",
+        ]);
+    } else {
+        bundler.arg(format!("./{entry}")).arg("--splitting");
+    }
     let out = bundler
-        .current_dir(&stage)
+        .current_dir(stage)
         .args([
-            "./__exact_entry.mjs",
             "--bundle",
-            "--splitting",
             "--format=esm",
             "--minify",
             "--platform=browser",
@@ -190,25 +250,35 @@ pub fn bundle_app_sources(
             "--metafile=meta.json",
             "--outdir=__exact_web",
         ])
-        .args(crate::define::setting_args(settings))
         .arg(format!("--target={TARGET_ECMASCRIPT_EDITION}"))
         .env_remove("NODE_PATH")
         .output()?;
     if !out.status.success() {
         return Err(bundle_error(String::from_utf8_lossy(&out.stderr).trim()));
     }
-    let meta = crate::checked_metafile(&stage)?;
+    let meta = crate::checked_metafile(stage)?;
     let mut files = BTreeMap::new();
     for path in meta.outputs.keys() {
         let name = path
             .strip_prefix("__exact_web/")
             .filter(|s| s.ends_with(".mjs"))
             .ok_or_else(|| bundle_error(format!("Unexpected web output {path}")))?;
-        files.insert(name.to_owned(), fs::read(snapshot::input(&stage, path)?)?);
-    }
-    if let Some((cache, key)) = pending {
-        cache.last = Some(Box::new((key, files.clone())));
-        cache.builds += 1;
+        let bytes = fs::read(snapshot::input(stage, path)?)?;
+        if account {
+            let source = std::str::from_utf8(&bytes).map_err(|e| bundle_error(e.to_string()))?;
+            let alloc = oxc_allocator::Allocator::default();
+            let parsed =
+                oxc_parser::Parser::new(&alloc, source, oxc_span::SourceType::mjs()).parse();
+            if !parsed.diagnostics.is_empty()
+                || !parsed.module_record.requested_modules.is_empty()
+                || !parsed.module_record.dynamic_imports.is_empty()
+            {
+                return Err(bundle_error(
+                    "Use static import paths so every account module is instantiated per login",
+                ));
+            }
+        }
+        files.insert(name.to_owned(), bytes);
     }
     Ok(files)
 }

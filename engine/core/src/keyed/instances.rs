@@ -378,6 +378,33 @@ impl<V: Clone> Instances<V> {
             ..Frame::default()
         }))
     }
+    /// Each mounted component use with a frame of its own, by address: its use id and the
+    /// context its def's code runs in, reading its own locals as `writes` leave them
+    /// (`LLP 1243.002` D1).
+    pub fn component_uses<'a>(
+        &'a self,
+        writes: &'a LocalWrites<V>,
+    ) -> impl Iterator<Item = (&'a str, u32, Context<V>)> + 'a {
+        self.frames.iter().filter_map(move |(address, frame)| {
+            let (id, _, _) = frame.component_use.as_ref()?;
+            let frame = if writes.get(&**address).is_some_and(|w| !w.is_empty()) {
+                let init = || Ok::<_, ()>(BTreeMap::new());
+                let (_, locals) = self.locals(String::from(&**address), writes, init).ok()?;
+                Rc::new(Frame {
+                    region: frame.region,
+                    outer: frame.outer.clone(),
+                    address: frame.address.clone(),
+                    value: frame.value.clone(),
+                    index: frame.index,
+                    locals,
+                    component_use: frame.component_use.clone(),
+                })
+            } else {
+                frame.clone()
+            };
+            Some((&**address, *id, Context(Some(frame))))
+        })
+    }
     pub fn bind(&mut self, key: String, site: u32, context: &Context<V>) {
         self.sites.insert(Rc::from(key), (site, context.clone()));
     }

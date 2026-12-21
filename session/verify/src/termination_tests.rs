@@ -20,6 +20,7 @@ fn seeded_failed_termination_recompile_preserves_other_facts() {
             exact_session::built_carrier(),
             None,
             &suite,
+            false,
         )
     };
     let control = run().unwrap();

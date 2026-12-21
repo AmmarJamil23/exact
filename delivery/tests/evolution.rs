@@ -1,7 +1,9 @@
 use exact_delivery::{
-    check_beta_ota_evolution, check_ga_ota_evolution, CollectionEvolutionEntry, EvolutionManifest,
-    EvolutionRefusal, OtaEvolutionVerdict, SafeModeRefusal, VersionRange,
+    check_beta_ota_evolution, CollectionEvolutionEntry, EvolutionManifest, EvolutionRefusal,
+    OtaEvolutionVerdict, VersionRange,
 };
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+use exact_delivery::{check_ga_ota_evolution, SafeModeRefusal};
 use std::collections::BTreeMap;
 
 fn notes_manifest(
@@ -56,6 +58,7 @@ fn seeded_beta_ota_refuses_sourced_collection_shape_or_op_change() {
     );
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[test]
 fn ga_ota_requires_pre_staged_compatible_recovery_for_irreversible_migration() {
     let v1 = notes_manifest(0x1111, 1, 1, 2);
@@ -78,6 +81,7 @@ fn ga_ota_requires_pre_staged_compatible_recovery_for_irreversible_migration() {
     );
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[test]
 fn safe_mode_refusal_triggers_only_on_e4_invariant_violation() {
     assert!(SafeModeRefusal::check_embedded(2, 1, 2).is_none());
@@ -88,6 +92,45 @@ fn safe_mode_refusal_triggers_only_on_e4_invariant_violation() {
         .contains("without fetching an online hotfix"));
 }
 
+fn assert_refusal(
+    recovery: &EvolutionManifest,
+    candidate: &EvolutionManifest,
+    expected: EvolutionRefusal,
+) {
+    assert_eq!(
+        check_beta_ota_evolution(recovery, candidate).unwrap_err(),
+        expected
+    );
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    assert_eq!(
+        check_ga_ota_evolution(None, recovery, candidate).unwrap_err(),
+        expected
+    );
+}
+
+#[test]
+fn evolution_reports_the_first_invalid_range_before_comparing_manifests() {
+    let base = notes_manifest(0x1111, 1, 1, 2);
+    let mut candidate = notes_manifest(0x1111, 0, 0, 1);
+    candidate.game_save = Some(VersionRange::new(0, 1));
+    let invalid = |candidate: &EvolutionManifest, surface: &str| {
+        assert_refusal(
+            &base,
+            candidate,
+            EvolutionRefusal::InvalidRange {
+                surface: surface.into(),
+            },
+        );
+    };
+    invalid(&candidate, "byte_store");
+    candidate.byte_store = base.byte_store;
+    invalid(&candidate, "game_save");
+    candidate.game_save = base.game_save;
+    invalid(&candidate, "collection.notes.shape");
+    candidate.collections.get_mut("notes").unwrap().shape = base.collections["notes"].shape;
+    invalid(&candidate, "collection.notes.outbox_ops");
+}
+
 #[test]
 fn beta_and_ga_evolution_refuse_removed_or_added_game_save_and_outbox_ops() {
     let base = notes_manifest(0x1111, 1, 1, 2);
@@ -95,37 +138,23 @@ fn beta_and_ga_evolution_refuse_removed_or_added_game_save_and_outbox_ops() {
     // 1. Removing game_save fails closed in both Beta and GA.
     let mut removed_save = base.clone();
     removed_save.game_save = None;
-    assert_eq!(
-        check_beta_ota_evolution(&base, &removed_save),
-        Err(EvolutionRefusal::RemovedPersistedSurface {
+    assert_refusal(
+        &base,
+        &removed_save,
+        EvolutionRefusal::RemovedPersistedSurface {
             surface: "game_save".into(),
-        })
-    );
-    assert_eq!(
-        check_ga_ota_evolution(None, &base, &removed_save),
-        Err(EvolutionRefusal::RemovedPersistedSurface {
-            surface: "game_save".into(),
-        })
+        },
     );
 
     // 2. Adding a new game_save absent from recovery fails closed in both Beta and GA.
-    let mut no_save = base.clone();
-    no_save.game_save = None;
-    assert_eq!(
-        check_beta_ota_evolution(&no_save, &base),
-        Err(EvolutionRefusal::RequiresStagedRecovery {
+    assert_refusal(
+        &removed_save,
+        &base,
+        EvolutionRefusal::RequiresStagedRecovery {
             surface: "game_save".into(),
             recovery_max_reader: 0,
             candidate_written: 3,
-        })
-    );
-    assert_eq!(
-        check_ga_ota_evolution(None, &no_save, &base),
-        Err(EvolutionRefusal::RequiresStagedRecovery {
-            surface: "game_save".into(),
-            recovery_max_reader: 0,
-            candidate_written: 3,
-        })
+        },
     );
 
     // 3. Non-sourced collections check outbox_ops evolution (add, remove, and version bump).
@@ -145,43 +174,32 @@ fn beta_and_ga_evolution_refuse_removed_or_added_game_save_and_outbox_ops() {
     );
     let mut bumped_ops = local_base.clone();
     bumped_ops.collections.get_mut("drafts").unwrap().outbox_ops = Some(VersionRange::new(1, 2));
-    assert_eq!(
-        check_beta_ota_evolution(&local_base, &bumped_ops),
-        Err(EvolutionRefusal::RequiresStagedRecovery {
+    assert_refusal(
+        &local_base,
+        &bumped_ops,
+        EvolutionRefusal::RequiresStagedRecovery {
             surface: "collection.drafts.outbox_ops".into(),
             recovery_max_reader: 1,
             candidate_written: 2,
-        })
+        },
     );
 
     let mut no_ops = local_base.clone();
     no_ops.collections.get_mut("drafts").unwrap().outbox_ops = None;
-    assert_eq!(
-        check_beta_ota_evolution(&no_ops, &local_base),
-        Err(EvolutionRefusal::RequiresStagedRecovery {
+    assert_refusal(
+        &no_ops,
+        &local_base,
+        EvolutionRefusal::RequiresStagedRecovery {
             surface: "collection.drafts.outbox_ops".into(),
             recovery_max_reader: 0,
             candidate_written: 1,
-        })
+        },
     );
-    assert_eq!(
-        check_ga_ota_evolution(None, &no_ops, &local_base),
-        Err(EvolutionRefusal::RequiresStagedRecovery {
+    assert_refusal(
+        &local_base,
+        &no_ops,
+        EvolutionRefusal::RemovedPersistedSurface {
             surface: "collection.drafts.outbox_ops".into(),
-            recovery_max_reader: 0,
-            candidate_written: 1,
-        })
-    );
-    assert_eq!(
-        check_beta_ota_evolution(&local_base, &no_ops),
-        Err(EvolutionRefusal::RemovedPersistedSurface {
-            surface: "collection.drafts.outbox_ops".into(),
-        })
-    );
-    assert_eq!(
-        check_ga_ota_evolution(None, &local_base, &no_ops),
-        Err(EvolutionRefusal::RemovedPersistedSurface {
-            surface: "collection.drafts.outbox_ops".into(),
-        })
+        },
     );
 }

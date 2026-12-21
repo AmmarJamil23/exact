@@ -759,7 +759,10 @@ final class MapSurface: ExactNativeInstance {
       finish("plain caption hit")
       return
     }
-    for (name, ink) in [("styled", trail.configuration?.baseForegroundColor), ("plain", park.titleColor(for: .normal))] {
+    for (name, ink) in [
+      ("styled", trail.configuration?.baseForegroundColor),
+      ("plain", park.configuration?.baseForegroundColor ?? park.titleColor(for: .normal)),
+    ] {
       var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
       if ink?.resolvedColor(with: window.traitCollection).getRed(&red, green: &green, blue: &blue, alpha: &alpha) != true
           || red > 0.01 || abs(green - (dark ? 1 : 0)) > 0.01

@@ -1,0 +1,10 @@
+component App:
+  state picking = false
+  action flip:
+    picking = !picking
+  view:
+    column(padding=16, user-select="none"):
+      text("Copy me", user-select=(picking ? "text" : "none"))
+      button("Flip", press=flip)
+      column(user-select="all"):
+        text("Block")

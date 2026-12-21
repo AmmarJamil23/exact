@@ -845,13 +845,13 @@ fn seeded_a_login_generation_sent_to_another_origin_is_refused() {
         let input = json!({"html":html,"steps":[session],"ids":MOUNTED_IDS});
         hostless(&input).unwrap()["requests"].clone()
     };
-    let guard = "if(url.origin!==accountOrigin){options.credentials='omit';return send();}";
+    let guard = "url.origin!==accountOrigin";
     for development in [false, true] {
         let html = mounted_html(&source, manifest, development);
         assert_eq!(html.matches(guard).count(), 1, "{development}");
         let own = "https://app.example/auth/session";
         assert_eq!(asked(&html), json!([own, "https://cards.example/a"]));
-        assert_eq!(asked(&html.replace(guard, "")), json!([own]));
+        assert_eq!(asked(&html.replace(guard, "false")), json!([own]));
     }
 }
 /// P9: a plan with no component-owned resource under a region arm has no

@@ -5,6 +5,7 @@ import java.nio.ByteBuffer
 import kotlin.math.roundToInt
 
 internal const val LIST_REVEALS = true
+private val SceneNode.windowedScroll: Boolean get() = scrollFlags.toInt() and 128 != 0
 
 private fun aligned(
     current: Float, port: Float, low: Float, high: Float,
@@ -133,9 +134,11 @@ internal fun SceneState.revealRows(
 }
 
 internal fun startListScroll(scroller: OverScroller, node: SceneNode, x: Float, y: Float, density: Float) {
-    // The old rows may already be gone. Animate the approach inside the new window.
-    node.scrollX = node.scrollX.coerceIn(x - node.width / 4f, x + node.width / 4f)
-    node.scrollY = node.scrollY.coerceIn(y - node.height / 4f, y + node.height / 4f)
+    if (node.windowedScroll) {
+        // The old rows may already be gone. Animate the approach inside the new window.
+        node.scrollX = node.scrollX.coerceIn(x - node.width / 4f, x + node.width / 4f)
+        node.scrollY = node.scrollY.coerceIn(y - node.height / 4f, y + node.height / 4f)
+    }
     val sx = (node.scrollX * density).roundToInt()
     val sy = (node.scrollY * density).roundToInt()
     scroller.startScroll(sx, sy, (x * density).roundToInt() - sx, (y * density).roundToInt() - sy)

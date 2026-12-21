@@ -11,7 +11,7 @@ mod schema;
 mod web_routes;
 mod widgets;
 pub(crate) use web_routes::admit_external_paths;
-pub use web_routes::{external_paths, reserved_literals_refusal};
+pub use web_routes::{external_paths, reserved_literals_refusal, WEB_OUTPUT_DIRECTORIES};
 pub use widgets::{Configuration, Parameter, Widget};
 mod activities;
 pub use activities::Activity;
@@ -102,7 +102,7 @@ impl Manifest {
     }
 
     /// App-owned packages linked ahead of use in the primary executable.
-    pub(crate) fn linked_locals(&self) -> impl Iterator<Item = &str> {
+    pub fn linked_locals(&self) -> impl Iterator<Item = &str> {
         self.json["link"]
             .as_array()
             .into_iter()

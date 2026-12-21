@@ -99,18 +99,26 @@ final class ButtonSnapshot {
     -> Metrics?
   {
     let glass = (9...12).contains(face.style)
-    guard face.size <= 3, glass || [1, 6, 8].contains(face.style) else { return nil }
-    if #unavailable(iOS 26.0), glass, face.size != 0 { return nil }
+    guard (1...4).contains(face.size), (1...12).contains(face.style) else { return nil }
+    if #unavailable(iOS 26.0), glass { return nil }
     let button = UIButton(type: .system)
-    if #available(iOS 17.0, *) {
-      button.traitOverrides.preferredContentSizeCategory = traits.preferredContentSizeCategory
-      button.traitOverrides.legibilityWeight = traits.legibilityWeight
-      button.traitOverrides.displayScale = scale
+    func applyTraits(_ view: UIView) {
+      if #available(iOS 17.0, *) {
+        view.traitOverrides.preferredContentSizeCategory = traits.preferredContentSizeCategory
+        view.traitOverrides.legibilityWeight = traits.legibilityWeight
+        view.traitOverrides.displayScale = scale
+        view.updateTraitsIfNeeded()
+      }
     }
-    var configuration = buttonConfiguration(style: face.style, size: face.size, traits: traits)
+    applyTraits(button)
+    var configuration = buttonConfiguration(style: face.style, size: face.size)
     let offer = CGSize(width: 4096, height: 4096)
     func fit() -> CGSize {
       button.configuration = configuration
+      if configuration.image != nil {
+        button.updateConfiguration()
+        if let imageView = button.imageView { applyTraits(imageView) }
+      }
       let size = button.sizeThatFits(offer)
       button.bounds = CGRect(origin: .zero, size: size)
       button.setNeedsLayout()
@@ -152,12 +160,10 @@ final class ButtonSnapshot {
     guard let captions = captureTitles() else { return nil }
     var images: [Dimensions: Symbol] = [:]
     if !symbols.isEmpty {
-      let symbolConfig = UIImage.SymbolConfiguration(font: font)
       for image in symbols.values {
         let dimensions = Dimensions(image.size)
         if images[dimensions] != nil { continue }
         configuration.image = image
-        configuration.preferredSymbolConfigurationForImage = symbolConfig
         configuration.title = nil
         let alone = fit()
         guard let mixed = captureTitles() else { return nil }
@@ -168,7 +174,7 @@ final class ButtonSnapshot {
     return Metrics(
       minimum: minimum,
       attributes: [.font: font, .paragraphStyle: copiedParagraph],
-      lineHeight: lineHeight, leading: CTFontGetLeading(font),
+      lineHeight: lineHeight, leading: max(0, CTFontGetLeading(font)),
       captions: captions, images: images)
   }
 

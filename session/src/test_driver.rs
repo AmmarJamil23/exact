@@ -5,6 +5,7 @@ use crate::startup::AppPlan;
 use crate::test_faults::Faults;
 use crate::{Carrying, Hosts, Started};
 use contract_syntax::{LayoutOperand, StateComparison, Step, TapForm, TestDecl};
+use exact_core_engine::{Compiled, CoreEngine};
 use exact_engine_api::{Answered, Event, Question, TestClock, Verdict, Viewport, DEFAULT_VIEWPORT};
 use exact_origin_state::time::WallTime;
 use exact_plan::{Plan, SlotsId, Value};
@@ -13,7 +14,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 pub use crate::origin::observed::start_observed_module_collection;
+pub use crate::origin::verification_collection;
 pub use crate::startup::SuitePlan;
+pub use crate::test_faults::offline_account;
 pub use crate::test_faults::{Failure, Hit};
 
 mod request;
@@ -28,7 +31,7 @@ pub enum CompileMode {
 }
 
 impl CompileMode {
-    pub(crate) fn compiled(self, app: &Path) -> Result<exact_core_engine::Compiled, String> {
+    pub(crate) fn compiled(self, app: &Path) -> Result<Compiled, String> {
         self.compiled_with_refusal(app, |error| error.to_string())
     }
 
@@ -36,8 +39,7 @@ impl CompileMode {
         self,
         app: &Path,
         refuse: impl FnOnce(contract::CompileError) -> String,
-    ) -> Result<exact_core_engine::Compiled, String> {
-        use exact_core_engine::Compiled;
+    ) -> Result<Compiled, String> {
         let entry = entry(app);
         match self {
             Self::Development => Compiled::with_refusal(&entry, refuse),
@@ -51,19 +53,15 @@ impl CompileMode {
     }
 
     /// Start a source-backed engine with this mode's development records.
-    pub fn engine(self, app: &Path) -> Result<exact_core_engine::CoreEngine, String> {
+    pub fn engine(self, app: &Path) -> Result<CoreEngine, String> {
         self.start(&self.compiled(app)?, crate::identity(app))
     }
 
-    pub(crate) fn start(
-        self,
-        app: &exact_core_engine::Compiled,
-        session: u64,
-    ) -> Result<exact_core_engine::CoreEngine, String> {
-        if matches!(self, Self::Authored) {
-            exact_core_engine::CoreEngine::compiled_for_test(app, session, false)
-        } else {
-            exact_core_engine::CoreEngine::compiled(app, session)
+    pub(crate) fn start(self, app: &Compiled, session: u64) -> Result<CoreEngine, String> {
+        match self {
+            Self::Development => CoreEngine::compiled(app, session),
+            Self::Verification => CoreEngine::compiled_for_verification(app, session),
+            Self::Authored => CoreEngine::compiled_for_test(app, session, false),
         }
     }
 }
@@ -80,7 +78,7 @@ pub(crate) fn entry(app: &Path) -> std::path::PathBuf {
 
 /// A component `root` tested standalone has no app directory, so no data
 /// module to answer the app's own sources: one that asks any is refused.
-pub(crate) fn standalone(root: &str, engine: &exact_core_engine::CoreEngine) -> Result<(), String> {
+pub(crate) fn standalone(root: &str, engine: &CoreEngine) -> Result<(), String> {
     let asked = engine.own_app_sources();
     if asked.is_empty() {
         return Ok(());
@@ -116,7 +114,13 @@ impl<'a> TestApp<'a> {
     }
 
     pub fn start_replay(self, dir: &Path, mode: CompileMode) -> Result<Started, String> {
-        let options = (Hosts::default(), self.suite, None, None, mode);
+        let options = (
+            Hosts::default(),
+            self.suite,
+            None,
+            Some(dir.join("data")),
+            mode,
+        );
         crate::start_chosen(
             dir,
             self.path,
@@ -167,8 +171,16 @@ pub fn start_replay(
 pub fn parse(app: &Path, source: &str, mode: CompileMode) -> Result<Vec<TestDecl>, String> {
     let tests = contract::tests(source).map_err(|error| error.to_string())?;
     let sources = std::cell::LazyCell::new(|| {
-        let compiled = mode.compiled(app)?;
-        let plan = compiled.plan();
+        let capture = match mode {
+            CompileMode::Verification => contract_lower::CaptureSites::Verification,
+            _ => contract_lower::CaptureSites::Mapped,
+        };
+        let compiled =
+            contract::PortCompiled::captured(&entry(app), capture).map_err(|e| e.to_string())?;
+        let plan = match &compiled {
+            contract::PortCompiled::Ordinary(plan, _) => plan,
+            contract::PortCompiled::Collection(app) => app.plan.plan(),
+        };
         let mut names = exact_core_plan::app_sources(plan);
         names.extend(crate::test_faults::module_calls(plan));
         Ok::<_, String>(names)
@@ -272,9 +284,10 @@ pub(super) struct Case {
 
 impl Case {
     pub(super) fn prepare(mut self, app: &AppPlan, launch: &[Step]) -> Result<Self, String> {
-        if let AppPlan::Ordinary(plan, _) = app {
-            self.faults.lock().prepare_calls(plan)?;
-        }
+        self.faults.lock().prepare_calls(match app {
+            AppPlan::Ordinary(plan, _) => plan,
+            AppPlan::Collection(app) => app.plan(),
+        })?;
         self.faults.lock().before_data =
             launch.iter().any(|s| matches!(s, Step::BeforeData { .. }));
         for step in launch {
@@ -385,7 +398,13 @@ pub(crate) fn run_case<T>(
             close(previous)?;
         }
         let opening = Some((case.clone(), setup));
-        let options = (Hosts::default(), suite, opening, None, mode);
+        let options = (
+            Hosts::default(),
+            suite,
+            opening,
+            Some(dir.path().join("data")),
+            mode,
+        );
         let started =
             crate::start_chosen(dir.path(), app, options, carrying.clone(), crate::app_calls)?;
         let Started::New(session) = started else {

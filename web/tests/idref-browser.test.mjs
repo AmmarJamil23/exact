@@ -375,16 +375,23 @@ ${live ? `  state tick = 0
 ` : ''}  view:
     column:
       button "Clear"${destructive ? ' destructive=true' : ''} testId="ink"${live ? ' press=advance' : ''}
+      button "Remove" color="#102030" destructive=${live === 'branch' ? '(tick == 1)' : 'true'} testId="custom"
       text ${live ? 'tick.toString()' : '"Static"'}
-`;
+${live === 'branch' ? `      if tick == 1:
+        list listStyle="grouped":
+          section:
+            button "Delete" destructive=true testId="grouped"
+` : ''}`;
 }
 
 test('destructive ink follows dark, light and system schemes without changing document scheme', async () => {
   const schema = await Bun.file(join(root, 'kernel/tables/schema.json')).json();
   const [, , , , , , light, dark] = schema.colors.find(row => row[0] === 'system-red');
+  const ink = id => evaluate(`[${query(id)}.getAttribute('data-destructive'),getComputedStyle(${query(id)}).color]`);
   const palette = {light, dark};
   for (const mode of modes) {
-    for (const live of [false,true]) {
+    for (const live of [false, 'counter', 'branch']) {
+      const branch = live === 'branch';
       for (const manifest of ['light','dark',undefined]) {
         const control = accepted(await publish(mode, inkApp(live, false), manifest));
         const out = accepted(await publish(mode, inkApp(live, true), manifest));
@@ -393,14 +400,27 @@ test('destructive ink follows dark, light and system schemes without changing do
           await send('Emulation.setEmulatedMedia', {features:[{name:'prefers-color-scheme',value:preference}]});
           await open(control, {ready});
           const scheme = await evaluate('getComputedStyle(document.documentElement).colorScheme');
+          if (branch) await click('ink');
+          const groupedColor = branch && await evaluate(`getComputedStyle(${query('grouped')}).color`);
           await open(out, {ready});
+          expect(await ink('custom')).toEqual([branch ? 'false' : 'true','rgb(16, 32, 48)']);
+          if (live) {
+            await click('ink');
+            expect(await ink('custom')).toEqual(['true','rgb(16, 32, 48)']);
+          }
+          if (branch) {
+            expect(await ink('grouped')).toEqual(['true',groupedColor]);
+            await click('ink');
+            expect(await ink('custom')).toEqual(['false','rgb(16, 32, 48)']);
+          }
           const [r,g,b] = palette[manifest ?? preference].slice(1).match(/../g).map(byte=>parseInt(byte,16));
           expect(await evaluate(`[getComputedStyle(document.documentElement).colorScheme,getComputedStyle(${query('ink')}).color]`),
             `${mode} live=${live} manifest=${manifest} prefers=${preference}`).toEqual([scheme,`rgb(${r}, ${g}, ${b})`]);
         }
         const controlHtml = readFileSync(join(control,'index.html'));
         const html = readFileSync(join(out,'index.html'));
-        const rule = html.toString().match(/button\[data-destructive=true\]:enabled\{[^}]+\}/g);
+        expect(controlHtml.toString()).not.toContain('button[data-destructive=true]:enabled');
+        const rule = html.toString().match(/button\[data-destructive=true\]:enabled[^{]*\{[^}]+\}/g);
         expect(rule).toHaveLength(1);
         console.log('ink bytes', mode, live, manifest ?? 'system',
           sizes(controlHtml), sizes(html), 'rule', sizes(Buffer.from(rule[0])));
@@ -470,7 +490,7 @@ component App:
       else:
         text "Other"
 `;
-  const rule = 'button[data-destructive=true]:enabled';
+  const rule = 'button[data-destructive=true]:enabled{';
   await send('Emulation.setEmulatedMedia', {features:[{name:'prefers-color-scheme',value:'dark'}]});
   const read = (dir, file) => readFileSync(join(dir,file),'utf8');
   const sheets = html => [...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(m=>m[1]);

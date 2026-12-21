@@ -14,17 +14,15 @@ pub fn word(alphabet: &[Value], length: usize, mut index: usize) -> Vec<Value> {
         })
         .collect()
 }
-/// Every word up to length four is the prefix of a word of length four, and the comparison
-/// checks every prefix's checkpoint, so the length-four words run the whole product.
-pub fn length_four() -> Vec<Vec<Value>> {
-    let a = generate::alphabet();
-    (0..a.len().pow(4)).map(|i| word(&a, 4, i)).collect()
+/// Each length-n word also exercises the checkpoints of all its prefixes.
+pub fn words(a: &[Value], n: u32) -> impl ExactSizeIterator<Item = Vec<Value>> + '_ {
+    (0..a.len().pow(n)).map(move |i| word(a, n as usize, i))
 }
 /// The blocking selection: every word through length two, and `sampled` length-four words
 /// drawn by a fixed linear congruential sequence from `seed`.
 pub fn blocking(seed: u64, sampled: usize) -> Vec<Vec<Value>> {
     let a = generate::alphabet();
-    let mut out: Vec<_> = (0..a.len().pow(2)).map(|i| word(&a, 2, i)).collect();
+    let mut out: Vec<_> = words(&a, 2).collect();
     out.extend(seeded(seed, sampled));
     out
 }
@@ -74,7 +72,25 @@ pub struct Run {
     pub missing_push_runs: usize,
 }
 impl Run {
+    pub fn summary(out: &Value, runs: usize) -> Self {
+        let mut run = Self {
+            runs,
+            frames: out["frames"].as_u64().unwrap() as usize,
+            ms: out["ms"].as_f64().unwrap(),
+            ..Self::default()
+        };
+        for failure in out["failures"].as_array().unwrap() {
+            let history = failure["history"].as_str().unwrap();
+            let reason = failure["reason"].as_str().unwrap();
+            run.failures.push((history.into(), reason.into()));
+            if failure["stack"] == true {
+                run.stacks.insert(history.into());
+            }
+        }
+        run
+    }
     pub fn include(&mut self, segment: Self) {
+        self.ms = self.ms.max(segment.ms);
         self.runs += segment.runs;
         self.failed += segment.failed;
         self.frames += segment.frames;
@@ -87,31 +103,20 @@ impl Run {
     pub fn report(&self, product: &str, elapsed: std::time::Duration) -> String {
         let mut ordered: Vec<_> = self.failures.iter().collect();
         ordered.sort_by_key(|(h, _)| (h.matches(" · ").count(), h.len(), h));
-        let mut groups = [
-            ("visit,visits", vec![]),
-            ("stack", vec![]),
-            ("value", vec![]),
-            ("other", vec![]),
-        ];
+        let mut groups = ["visit,visits", "stack", "value", "other"].map(|name| (name, vec![]));
         for (h, reason) in ordered {
-            let fields = reason.split_once(": ").unwrap().1;
-            let mut names = false;
-            let mut value = false;
-            let mut other = false;
-            for field in fields.split(',') {
+            let stack = self.stacks.contains(h);
+            let mut differs = [false, stack, false, false];
+            for field in reason.split_once(": ").unwrap().1.split(',') {
                 match field {
-                    "visit" | "visits" => names = true,
-                    "value" => value = true,
-                    _ => other = true,
+                    "visit" | "visits" => differs[0] = !stack,
+                    "value" => differs[2] = true,
+                    _ => differs[3] = true,
                 }
             }
-            let stack = self.stacks.contains(h);
-            for (group, differs) in groups
-                .iter_mut()
-                .zip([names && !stack, stack, value, other])
-            {
-                if differs {
-                    group.1.push(format!("{h} ({reason})"));
+            for (group, touched) in groups.iter_mut().zip(differs) {
+                if touched {
+                    group.1.push((h, reason));
                 }
             }
         }
@@ -121,8 +126,8 @@ impl Run {
         );
         for (name, rows) in groups {
             report += &format!("\n  {name} = {}", rows.len());
-            for row in rows.iter().take(3) {
-                report += &format!("\n    {row}");
+            for (history, reason) in rows.iter().take(3) {
+                report += &format!("\n    {history} ({reason})");
             }
         }
         if self.missing_push_runs != 0 {
@@ -144,32 +149,21 @@ impl Run {
         subject: &str,
         ran: impl Fn(&str) -> bool,
     ) -> (BTreeSet<&str>, Vec<String>) {
-        let listed: BTreeMap<_, _> = rows
-            .iter()
-            .filter(|row| row["subject"] == subject)
-            .map(|row| {
-                (
-                    row["check"].as_str().unwrap(),
-                    (
-                        row["address"].as_str().unwrap(),
-                        row["fields"].as_str().unwrap(),
-                        row["stack"] == true,
-                    ),
-                )
-            })
-            .collect();
-        let accepted: BTreeSet<_> = self
-            .failures
-            .iter()
-            .filter_map(|(h, fields)| {
-                let observed = (
-                    self.missing_pushes.get(h)?.as_str(),
-                    fields.as_str(),
-                    self.stacks.contains(h),
-                );
-                (listed.get(h.as_str()) == Some(&observed)).then_some(h.as_str())
-            })
-            .collect();
+        let mut listed = BTreeMap::new();
+        for row in rows.iter().filter(|row| row["subject"] == subject) {
+            let text = |k: &str| row[k].as_str().unwrap();
+            let check = (text("address"), text("fields"), row["stack"] == true);
+            assert!(listed.insert(text("check"), check).is_none());
+        }
+        let mut accepted = BTreeSet::new();
+        for (h, fields) in &self.failures {
+            if let Some(url) = self.missing_pushes.get(h) {
+                let actual = (url.as_str(), fields.as_str(), self.stacks.contains(h));
+                if listed.get(h.as_str()) == Some(&actual) {
+                    accepted.insert(h.as_str());
+                }
+            }
+        }
         let errors = self
             .missing_pushes
             .iter()
@@ -238,43 +232,32 @@ fn redo_ledger_requires_the_address_and_stack_failure() {
     assert_eq!(judge(&changed), (0, 1));
 }
 /// Trace each word with the runner and compare it in `workers` hostless carriers.
-pub fn run(words: Vec<Vec<Value>>, workers: usize) -> Run {
-    run_at(words, workers, generate::FIXTURE, "/items/a")
-}
-pub fn run_at(words: Vec<Vec<Value>>, workers: usize, subject: &str, entry: &str) -> Run {
+pub fn run_at(words: &[Vec<Value>], workers: usize, subject: &str, entry: &str) -> Run {
+    use std::process::{Command, Stdio};
     let dir = tempfile::tempdir().unwrap();
     let site = dir.path().join("site");
     super::publish(subject, &site, true);
     let (plan, title) = routes::subject(subject);
-    let chunks: Vec<Vec<Vec<Value>>> = (0..workers)
-        .map(|k| words.iter().skip(k).step_by(workers).cloned().collect())
-        .collect();
-    let outputs: Vec<Value> = std::thread::scope(|scope| {
-        let handles: Vec<_> = chunks
-            .into_iter()
-            .map(|chunk| {
-                let (plan, title, site) = (plan.clone(), title.clone(), site.clone());
+    let mut run = Run::default();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|worker| {
+                let (plan, title, site) = (&plan, &title, &site);
                 scope.spawn(move || {
-                    let mut child = std::process::Command::new("bun")
+                    let mut child = Command::new("bun")
                         .arg("web/tests/routes-hostless.mjs")
                         .arg("--product")
-                        .arg(&site)
+                        .arg(site)
                         .current_dir(generate::root())
-                        .stdin(std::process::Stdio::piped())
-                        .stdout(std::process::Stdio::piped())
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
                         .spawn()
                         .unwrap();
                     let mut stdin = std::io::BufWriter::new(child.stdin.take().unwrap());
-                    for steps in chunk {
-                        serde_json::to_writer(
-                            &mut stdin,
-                            &routes::trace_plan(
-                                &generate::case("history", subject, entry, json!(steps), &[]),
-                                plan.clone(),
-                                title.clone(),
-                            ),
-                        )
-                        .unwrap();
+                    for steps in words.iter().skip(worker).step_by(workers) {
+                        let case = generate::case("history", subject, entry, json!(steps), &[]);
+                        let page = routes::trace_plan(&case, plan.clone(), title.clone());
+                        serde_json::to_writer(&mut stdin, &page).unwrap();
                         stdin.write_all(b"\n").unwrap();
                     }
                     drop(stdin);
@@ -290,56 +273,22 @@ pub fn run_at(words: Vec<Vec<Value>>, workers: usize, subject: &str, entry: &str
                 })
             })
             .collect();
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
+        for handle in handles {
+            let mut out = handle.join().unwrap();
+            let count = |k: &str| out[k].as_u64().unwrap() as usize;
+            let mut part = Run::summary(&out, count("runs"));
+            part.failed = count("failed");
+            part.missing_push_runs = count("missingPushRuns");
+            let missing: Vec<(String, String)> =
+                serde_json::from_value(out["missingPushes"].take()).unwrap();
+            part.missing_pushes.extend(missing);
+            run.include(part);
+        }
     });
-    let mut failures: Vec<(String, String)> = outputs
-        .iter()
-        .flat_map(|o| {
-            o["failures"].as_array().unwrap().iter().map(|f| {
-                (
-                    f["history"].as_str().unwrap().to_owned(),
-                    f["reason"].as_str().unwrap().to_owned(),
-                )
-            })
-        })
-        .collect();
-    failures.sort();
-    failures.dedup();
-    Run {
-        runs: outputs
-            .iter()
-            .map(|o| o["runs"].as_u64().unwrap() as usize)
-            .sum(),
-        failed: outputs
-            .iter()
-            .map(|o| o["failed"].as_u64().unwrap() as usize)
-            .sum(),
-        frames: outputs
-            .iter()
-            .map(|o| o["frames"].as_u64().unwrap() as usize)
-            .sum(),
-        ms: outputs
-            .iter()
-            .map(|o| o["ms"].as_f64().unwrap())
-            .fold(0., f64::max),
-        failures,
-        stacks: outputs
-            .iter()
-            .flat_map(|o| o["failures"].as_array().unwrap())
-            .filter(|f| f["stack"] == true)
-            .map(|f| f["history"].as_str().unwrap().to_owned())
-            .collect(),
-        missing_pushes: outputs
-            .iter()
-            .flat_map(|o| {
-                serde_json::from_value::<Vec<(String, String)>>(o["missingPushes"].clone()).unwrap()
-            })
-            .collect(),
-        missing_push_runs: outputs
-            .iter()
-            .map(|o| o["missingPushRuns"].as_u64().unwrap() as usize)
-            .sum(),
-    }
+    assert_eq!(run.runs, words.len(), "the carrier must run each history");
+    run.failures.sort();
+    run.failures.dedup();
+    run
 }
 /// Compare the product's disagreements with the list's `history` rows. A disagreement is listed by its
 /// shortest history; a longer history from the same entry that ends in the same steps, with the same
@@ -360,18 +309,16 @@ pub fn judge(r: &Run, words: &[Vec<Value>], rows: &[Value]) -> Vec<String> {
             )
         })
         .collect();
-    let fields = |reason: &str| {
-        reason
-            .split_once(": ")
-            .map_or(reason.to_owned(), |(_, f)| f.to_owned())
-    };
-    let steps = |h: &str| h.split(" · ").map(str::to_owned).collect::<Vec<_>>();
+    fn fields(reason: &str) -> &str {
+        reason.split_once(": ").map_or(reason, |(_, f)| f)
+    }
+    fn parts(history: &str) -> (&str, &str) {
+        history.split_at(history.find(" · ").unwrap_or(history.len()))
+    }
     let covers = |(h0, r0): &(String, String), (h, r): &(String, String)| {
-        let (a, b) = (steps(h0), steps(h));
-        fields(r0) == fields(r)
-            && a[0] == b[0]
-            && a.len() <= b.len()
-            && b[b.len() - a.len() + 1..] == a[1..]
+        let (entry, suffix) = parts(h0);
+        let (start, steps) = parts(h);
+        fields(r0) == fields(r) && entry == start && steps.ends_with(suffix)
     };
     out.extend(
         r.failures

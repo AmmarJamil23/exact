@@ -3,72 +3,7 @@ use crate::{run, run_swift, strings, swift_module_cache, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Lock a Core target through linking. Swift resolves imports anew at the
-/// same path for each app. Only its job cache survives a change of app.
-#[cfg(unix)]
-pub fn core_slot(
-    work: &Path,
-    links: &str,
-    slots: usize,
-) -> std::io::Result<(PathBuf, PathBuf, fs::File)> {
-    use std::os::unix::fs::{symlink, MetadataExt};
-    let (slot, guard) = loop {
-        let parent = fs::File::open(work)?;
-        parent.lock()?;
-        let slot = select_slot(&work.join("cores"), links, slots)?;
-        let guard = fs::File::open(&slot)?;
-        // A build waiting for this slot must not stall other registries.
-        drop(parent);
-        guard.lock()?;
-        // Eviction may have won the race while we waited.
-        if slot.try_exists()? && slot.metadata()?.ino() == guard.metadata()?.ino() {
-            break (slot, guard);
-        }
-    };
-    let imports = slot.join("imports");
-    let cache = work.join("swift-cache");
-    fs::create_dir_all(&cache)?;
-    if imports.try_exists()? {
-        fs::remove_dir_all(&imports)?;
-    }
-    fs::create_dir(&imports)?;
-    symlink(cache, imports.join("swift-cache"))?;
-    Ok((slot, imports, guard))
-}
-
-#[cfg(not(unix))]
-pub fn core_slot(_: &Path, _: &str, _: usize) -> std::io::Result<(PathBuf, PathBuf, fs::File)> {
-    Err(std::io::ErrorKind::Unsupported.into())
-}
-
-#[cfg(unix)]
-fn select_slot(root: &Path, links: &str, slots: usize) -> std::io::Result<PathBuf> {
-    use sha2::Digest;
-    let active = root.join(format!("{:x}", sha2::Sha256::digest(links.as_bytes())));
-    fs::create_dir_all(&active)?;
-    fs::File::open(&active)?.set_modified(std::time::SystemTime::now())?;
-    let mut cold = Vec::new();
-    for entry in fs::read_dir(root)? {
-        let entry = entry?;
-        let key = entry.file_name();
-        if entry.path() != active
-            && entry.file_type()?.is_dir()
-            && key.len() == 64
-            && key.as_encoded_bytes().iter().all(u8::is_ascii_hexdigit)
-        {
-            cold.push((entry.metadata()?.modified()?, entry.path()));
-        }
-    }
-    cold.sort_unstable();
-    let remove = cold.len().saturating_sub(slots.saturating_sub(1));
-    for (_, path) in cold.into_iter().take(remove) {
-        let guard = fs::File::open(&path)?;
-        if guard.try_lock().is_ok() {
-            fs::remove_dir_all(path)?;
-        }
-    }
-    Ok(active)
-}
+pub use exact_native_cache::swift::core_slot;
 
 pub(in crate::build) fn cache_flags(out: &Path) -> Result<Vec<String>> {
     let help = run("xcrun", &strings(&["swiftc", "-help-hidden"]))?;
@@ -122,12 +57,8 @@ pub fn clock_object(out: &Path, args: &[String]) -> Result<PathBuf> {
             "-fcas-path",
             "-Xclang",
         ]));
-        command.push(
-            swift_module_cache(out)
-                .join("clang-cas")
-                .display()
-                .to_string(),
-        );
+        let cache = swift_module_cache(out).join("clang-cas");
+        command.push(cache.display().to_string());
     }
     command.extend(["-o".to_owned(), path.display().to_string()]);
     run("xcrun", &command)?;
@@ -177,11 +108,8 @@ fn host_command(
     }
     command.extend(sources.iter().map(|s| s.display().to_string()));
     let path = out.join("ExactHost.o");
-    command.extend([
-        "-emit-object".into(),
-        "-o".into(),
-        path.display().to_string(),
-    ]);
+    command.extend(strings(&["-emit-object", "-o"]));
+    command.push(path.display().to_string());
     if !command.iter().any(|arg| arg == "-cache-compile-job") {
         command.extend(cache_flags(out)?);
     }

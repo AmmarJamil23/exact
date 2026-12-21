@@ -126,6 +126,7 @@ fn non_list_scroll_and_mismatched_list_archetypes_never_pair() {
     );
 }
 
+#[cfg(debug_assertions)] // probe_window_position exists only in debug builds
 #[test]
 fn virtual_list_replace_revives_suffix_zero_height_row_when_head_drops() {
     let src = r#"type Row = {

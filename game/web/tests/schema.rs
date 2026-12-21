@@ -154,8 +154,8 @@ fn render_accepts_multiple_paged_maps_and_rejects_seeded_collision() {
     let err = schema::render::<SeededClashGame>(7)
         .expect_err("colliding wire names with different shapes must be refused");
     assert!(
-        err.contains("schema.seeded_clash"),
-        "expected colliding type name in error, got: {err}"
+        err.contains("`schema.seeded_clash`") && err.contains("at `Args.first` and `Args.second`"),
+        "expected the colliding type name and where each is held, got: {err}"
     );
 }
 

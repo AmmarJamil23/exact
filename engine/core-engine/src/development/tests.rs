@@ -131,6 +131,7 @@ fn hostless_engines_record_clipboard_writes_and_url_requests() {
         r#"{"app":{"id":"org.example.clip","name":"Clip"},"grants":["clipboard.write"]}"#,
     )
     .unwrap();
+    assert_eq!(app.clipboard_writer().unwrap_err(), refusal);
     let app = Compiled::new(&dir.path().join("app.contract")).unwrap();
     for mut engine in [
         CoreEngine::compiled(&app, 1).unwrap(),
@@ -161,6 +162,18 @@ fn hostless_engines_record_clipboard_writes_and_url_requests() {
 }
 
 #[test]
+fn verification_preserves_a_boot_error_after_portable_admission() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = compile(&dir, "component App:\n  view:\n    text \"Diary\"\n");
+    let refusal = CoreEngine::compiled_for_verification(&app, 0)
+        .err()
+        .unwrap();
+    assert!(refusal.contains("nonzero identities"), "{refusal}");
+    assert!(matches!(app.portable[0].get(), Some(Ok(_))));
+    assert!(app.native[0].get().is_none());
+}
+
+#[test]
 #[cfg(not(any(exact_host_appkit, target_os = "ios")))]
 fn preview_cannot_answer_a_url_request_or_present_a_share_sheet() {
     let dir = tempfile::tempdir().unwrap();
@@ -179,6 +192,42 @@ fn preview_cannot_answer_a_url_request_or_present_a_share_sheet() {
     for key in ["command.openURL.reply", "command.share"] {
         assert!(refusal.contains(key), "{refusal}");
     }
+}
+
+#[test]
+fn hostless_engines_carry_a_layout_transition() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = compile(
+        &dir,
+        r#"component App:
+  state shown = true
+  action toggle:
+    shown = !shown
+  view:
+    column padding=16 gap=8:
+      button "Toggle" press=toggle testId="toggle"
+      box testId="tile" width=48 height=48 margin-left=(shown ? 0 : 100)
+        -exact-layout-transition="320ms ease"
+"#,
+    );
+    let tile = |engine: &CoreEngine| {
+        let session = engine.session.as_ref().unwrap();
+        let id = session.target("tile").unwrap();
+        let row = session.reader().get(id).unwrap();
+        let site = session.node_site(id).unwrap().0;
+        let duration = session
+            .style_reader()
+            .paint(site, &row, [0.; 2])
+            .and_then(|paint| paint.layout_duration);
+        (row.frame()[0], duration)
+    };
+    let mut engine = CoreEngine::compiled(&app, 1).unwrap();
+    engine.open("/").unwrap();
+    assert_eq!(tile(&engine), (16., Some(0.32)));
+    let node = find(&mut engine, "toggle");
+    assert_eq!(engine.post(Event::Press { node }), Verdict::Queued);
+    assert_eq!(engine.run(), Verdict::Accepted);
+    assert_eq!(tile(&engine), (116., Some(0.32)));
 }
 
 #[test]

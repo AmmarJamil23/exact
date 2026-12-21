@@ -275,20 +275,19 @@ fn census() {
             writeln!(ledger, "refused\t{key}\t{}\t{uses}", refused_plans[key]).unwrap();
         }
     }
-    // Field and image builds have the same census as their host.
-    let catalogue = match exact_core_plan::CATALOGUE {
-        "-fields" | "-images" if cfg!(exact_native) => "-native",
-        "-images" => "",
-        name => name,
-    };
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join(format!("census{catalogue}.tsv"));
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/census.tsv");
     let stored = fs::read_to_string(&path).unwrap();
-    // Only the rows that differ with AppKit admission carry a host prefix.
+    // Field and image builds share their host's rows. Only differences carry prefixes,
+    // first for native admission and then for AppKit.
+    let native = cfg!(exact_native);
     let appkit = cfg!(exact_host_appkit);
     let stored: String = stored
         .split_inclusive('\n')
+        .filter_map(|line| match line.split_once('\t') {
+            Some(("native", row)) => native.then_some(row),
+            Some(("portable", row)) => (!native).then_some(row),
+            _ => Some(line),
+        })
         .filter_map(|line| match line.split_once('\t') {
             Some(("appkit", row)) => appkit.then_some(row),
             Some(("default", row)) => (!appkit).then_some(row),

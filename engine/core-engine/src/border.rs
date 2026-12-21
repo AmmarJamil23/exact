@@ -70,6 +70,7 @@ pub(super) fn paint<const BORDERS: bool>(
     paint: Option<&PaintInputs>,
     text: bool,
     symbol: bool,
+    native_button: bool,
 ) -> Result<Option<exact_scene::Paint>, String> {
     let widths = if BORDERS {
         border.widths.map(f32::from_bits)
@@ -84,8 +85,10 @@ pub(super) fn paint<const BORDERS: bool>(
         .role_ink()
         .then_some(style.color as u8)
         .unwrap_or(0);
-    let drawn =
-        roles[0] != 0 || widths != [0.; 4] || (light | dark) & 255 != 0 || corners != [[0.; 2]; 4];
+    let drawn = roles[0] != 0
+        || widths != [0.; 4]
+        || (light | dark) & 255 != 0
+        || (!native_button && corners != [[0.; 2]; 4]);
     let text_role = u8::from(text && style.text.colour()) * ink;
     let symbol_role = u8::from(symbol && style.text.colour()) * ink;
     if !drawn && text_role == 0 && symbol_role == 0 {

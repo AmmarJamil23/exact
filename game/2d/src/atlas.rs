@@ -241,14 +241,9 @@ impl Atlas {
                 }
                 [x, y, width, height]
             }
-            // Sprites that asked for no layers, or for no pictures, have no picture for it.
-            Region::Layer { rect, .. } => refusal::region(rect[0], rect[1], rect[2], rect[3], 0, 0),
-            Region::Picture { .. } => {
-                #[cfg(debug_assertions)]
-                panic!("a sprite names a picture, and its sprites were given no shelf: build them with `Sprites::pictures`");
-                #[allow(unreachable_code)]
-                refusal::region(0, 0, 0, 0, 0, 0)
-            }
+            // A layer or picture reaches the atlas from every screen sprite, and from world
+            // sprites and particles whose `Sprites` were given no layers or pictures.
+            Region::Layer { .. } | Region::Picture { .. } => refusal::no_texture(),
         }
     }
 }

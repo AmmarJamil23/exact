@@ -140,6 +140,33 @@ test('a recycled shelf keeps the books from a component shared with the header',
   });
 }, 30000);
 
+test('keyboard and display listeners survive a cached hide and retire without an abort error', async () => {
+  await publications(`type Viewport = { keyboardHeight: number, displayMode: string }
+component App:
+  resource viewport = exactViewport() as shape Viewport
+  view:
+    text (viewport.keyboardHeight == 0 ? viewport.displayMode : "inset")
+`, {}, async (page, url) => {
+    await page.addInitScript(() => {
+      const add = EventTarget.prototype.addEventListener;
+      EventTarget.prototype.addEventListener = function(type, listener, options) {
+        if (this === visualViewport && type === 'resize') window.keyboardSignal = options.signal;
+        if (this instanceof MediaQueryList && this.media.includes('display-mode')) window.displaySignal = options.signal;
+        return add.call(this, type, listener, options);
+      };
+    });
+    await page.goto(url);
+    await page.getByText('browser', {exact:true}).waitFor();
+    const hide = persisted => page.evaluate(persisted => {
+      dispatchEvent(new PageTransitionEvent('pagehide', {persisted}));
+      return [keyboardSignal, displaySignal].map(signal => signal.aborted ? signal.reason : 'live');
+    }, persisted);
+    expect(await hide(true)).toEqual(['live', 'live']);
+    await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true})));
+    expect(await hide(false)).toEqual([null, null]);
+  });
+}, 30000);
+
 test('a page without a canvas observes fractional display density independently of its width', async () => {
   const source = fixture('pixel-ratio');
   await publications(source, {}, async (page, url) => {

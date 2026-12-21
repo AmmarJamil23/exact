@@ -56,13 +56,11 @@ impl Publication {
             seed,
         )
         .ok_or("a first colour changed more than the omitted paint bindings")?;
-        if start.is_some() {
-            crate::edit_timing::finish(
-                start,
-                "compare paint plan",
-                serde_json::json!({"bindings":candidate.bindings.len(),"changes":added.len()}),
-            );
-        }
+        crate::finish_edit(
+            start,
+            "compare paint plan",
+            || serde_json::json!({"bindings":candidate.bindings.len(),"changes":added.len()}),
+        );
         let lowering = crate::edit_timing::start();
         let mut styles = BTreeMap::new();
         let mut paired_color = false;
@@ -106,14 +104,10 @@ impl Publication {
             .keys()
             .map(|&site| (site, COLOR.name()))
             .collect::<Vec<_>>();
-        if lowering.is_some() {
-            crate::edit_timing::finish(
-                lowering,
-                "lower paint declarations",
-                serde_json::json!({"style_records":styles.len(),"origin_patches":dial_sites.len(),
-                    "route_boots":0,"route_projections":0,"scratch_html":0,"ranges":0,"sites":0}),
-            );
-        }
+        crate::finish_edit(lowering, "lower paint declarations", || {
+            serde_json::json!({"style_records":styles.len(),"origin_patches":dial_sites.len(),
+                    "route_boots":0,"route_projections":0,"scratch_html":0,"ranges":0,"sites":0})
+        });
         Ok(Delta {
             styles,
             shift,

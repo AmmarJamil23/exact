@@ -1,19 +1,19 @@
 use super::*;
 use std::path::Path;
 
+const REPORT: &str = "image-reuse.json";
 const SWIFT: &[&str] = &["apple/tool/tests/images/ImageReuse.swift"];
 
 fn check_redisplay(
     device: &mut Simulator,
     product: &build::Product,
     server: &network::Server,
-    report: &Path,
 ) -> Result<()> {
     // Removing no-store seeds stale reuse on each side of the response boundary.
     for (policy, count, color) in [("control", 1, "blue"), ("private", 2, "orange")] {
         let prefix = format!("/redisplay/{policy}");
         let base = format!("{}{prefix}", server.base);
-        let row = launch(device, product, report, [&base, policy, "redisplay"])?;
+        let row = device.launch_once(product, REPORT, &[&base, policy, "redisplay"])?;
         let counts = server.counts.lock().unwrap();
         for mode in ["headers", "body", "late", "visible"] {
             let gets = counts
@@ -46,8 +46,7 @@ fn image_loader_confines_app_files_and_reads_replacements() -> Result<()> {
 }
 
 fn check_app_files(device: &mut Simulator, product: &build::Product) -> Result<()> {
-    let report = device.documents(product)?.join("image-reuse.json");
-    let row = launch(device, product, &report, ["local", "control", "app-files"])?;
+    let row = device.launch_once(product, REPORT, &["local", "control", "app-files"])?;
     assert_eq!(row["appFiles"], true, "{row}");
     Ok(())
 }
@@ -68,9 +67,8 @@ pub(super) fn same_turn(device: &mut Simulator, out: &Path) -> Result<()> {
     for (build, development) in [("development", true), ("release", false)] {
         let product = loader_product(&out.join(build), development, SWIFT)?;
         device.install(&product)?;
-        let report = device.documents(&product)?.join("image-reuse.json");
         if !development {
-            check_redisplay(device, &product, &server, &report)?;
+            check_redisplay(device, &product, &server)?;
         }
         for seed in ["control", "image-cancels-in-turn"] {
             if !development && seed != "control" {
@@ -78,7 +76,7 @@ pub(super) fn same_turn(device: &mut Simulator, out: &Path) -> Result<()> {
             }
             let prefix = format!("/reuse/same-turn/{build}/{seed}");
             let origin = format!("{}{prefix}", server.base);
-            let row = launch(device, &product, &report, [&origin, seed, "same-turn"])?;
+            let row = device.launch_once(&product, REPORT, &[&origin, seed, "same-turn"])?;
             assert_eq!(row["settled"], 22, "{row}");
             assert_eq!(row["cancelledDeliveries"], 0, "{row}");
             let counts = server.counts.lock().unwrap();
@@ -131,11 +129,10 @@ fn screen_profiles(
     server: &network::Server,
     build: &str,
 ) -> Result<()> {
-    let report = device.documents(product)?.join("image-reuse.json");
     for (screen, retained) in [("large-screen", 0), ("small-screen", 2)] {
         let prefix = format!("/reuse/{build}/{screen}");
         let origin = format!("{}{prefix}", server.base);
-        let row = launch(device, product, &report, [&origin, "control", screen])?;
+        let row = device.launch_once(product, REPORT, &[&origin, "control", screen])?;
         assert!(row.get("error").is_none(), "{screen}: {row}");
         let counts = server.counts.lock().unwrap();
         let requests: Vec<_> = (0..4)
@@ -169,11 +166,10 @@ pub(super) fn check(device: &mut Simulator, out: &Path) -> Result<()> {
     for (build, development) in [("development", true), ("release", false)] {
         let product = loader_product(&out.join(build), development, SWIFT)?;
         device.install(&product)?;
-        let report = device.documents(&product)?.join("image-reuse.json");
         check_app_files(device, &product)?;
         let prefix = format!("/reuse/{build}/control");
         let origin = format!("{}{prefix}", server.base);
-        let rows = launch(device, &product, &report, [&origin, "control", "revisit"])?;
+        let rows = device.launch_once(&product, REPORT, &[&origin, "control", "revisit"])?;
         assert!(rows.get("error").is_none(), "{build}: {rows}");
         let repeats = revisit_counts(&server, &prefix, &rows, development);
         assert!(repeats.values().all(|&n| n == 0), "{build}: {repeats:?}");
@@ -191,7 +187,7 @@ pub(super) fn check(device: &mut Simulator, out: &Path) -> Result<()> {
         }
         eprintln!("{build}: corrupt image requested twice; aborted request settled no view");
 
-        let row = launch(device, &product, &report, [&origin, "control", "cold"])?;
+        let row = device.launch_once(&product, REPORT, &[&origin, "control", "cold"])?;
         assert!(row.get("error").is_none(), "{build} cold: {row}");
         {
             let counts = server.counts.lock().unwrap();
@@ -211,7 +207,7 @@ pub(super) fn check(device: &mut Simulator, out: &Path) -> Result<()> {
             let seed = "image-forgets-delivery";
             let prefix = format!("/reuse/{build}/{seed}");
             let origin = format!("{}{prefix}", server.base);
-            let rows = launch(device, &product, &report, [&origin, seed, "revisit"])?;
+            let rows = device.launch_once(&product, REPORT, &[&origin, seed, "revisit"])?;
             assert!(rows.get("error").is_none(), "{seed}: {rows}");
             let repeats = revisit_counts(&server, &prefix, &rows, development);
             assert_eq!(repeats["fresh-control"], 0);
@@ -226,7 +222,7 @@ pub(super) fn check(device: &mut Simulator, out: &Path) -> Result<()> {
             for (leg, endpoint) in [("refusal", "corrupt"), ("abort", "abort")] {
                 let prefix = format!("/reuse/development/{seed}/{leg}");
                 let origin = format!("{}{prefix}", server.base);
-                let row = launch(device, &product, &report, [&origin, seed, leg])?;
+                let row = device.launch_once(&product, REPORT, &[&origin, seed, leg])?;
                 assert!(row.get("error").is_none(), "{seed}/{leg}: {row}");
                 assert_eq!(
                     server.counts.lock().unwrap()[&format!("{prefix}/{endpoint}")],
@@ -238,19 +234,6 @@ pub(super) fn check(device: &mut Simulator, out: &Path) -> Result<()> {
         screen_profiles(device, &product, &server, build)?;
     }
     Ok(())
-}
-
-fn launch(
-    device: &mut Simulator,
-    product: &build::Product,
-    report: &Path,
-    args: [&str; 3],
-) -> Result<Value> {
-    if report.exists() {
-        fs::remove_file(report).unwrap();
-    }
-    let pid = device.start(product, &args)?;
-    image_report(device, pid, report, args[1])
 }
 
 fn revisit_counts(

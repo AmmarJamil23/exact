@@ -1,4 +1,4 @@
-// One database per app on this origin. The browser serializes read-write
+// One database per app or account partition. The browser serializes read-write
 // transactions on the files store, including across tabs.
 const database = __EXACT_DATABASE_NAME__;
 const directories = Object.freeze({data: 'app:/data', cache: 'app:/cache'});
@@ -16,7 +16,11 @@ function file(path) {
 
 // Resolve writes only when the transaction commits. The database connection
 // belongs to this operation, so a retired page cannot block a later upgrade.
-function transact(mode, start) {
+/*login*/async /*login*/function transact(mode, start) {
+  /*login*/const {signal, files} = __exactLogin;
+  const database = 'exact:account-files:' + await files();
+  signal.throwIfAborted();
+  /*login*/
   return new Promise((resolve, reject) => {
     const open = indexedDB.open(database, 1);
     open.onupgradeneeded = () => open.result.createObjectStore('files');
@@ -24,12 +28,20 @@ function transact(mode, start) {
     open.onsuccess = () => {
       const db = open.result;
       try {
-        const tx = db.transaction('files', mode);
+        /*login*/signal.throwIfAborted();
+        /*login*/const tx = db.transaction('files', mode);
+        /*login*/const cancel = () => { try { tx.abort(); } catch {} };
+        signal.addEventListener('abort', cancel, {once: true});
+        const done = () => signal.removeEventListener('abort', cancel);
+        tx.addEventListener('abort', done);
+        tx.addEventListener('complete', done);
+        /*login*/
         const answer = start(tx.objectStore('files'));
         tx.onabort = () => reject(tx.error);
         tx.oncomplete = () => {
           try {
-            resolve(answer?.());
+            /*login*/signal.throwIfAborted();
+            /*login*/resolve(answer?.());
           } catch (error) {
             reject(error);
           }

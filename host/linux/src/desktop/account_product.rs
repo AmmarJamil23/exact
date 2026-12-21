@@ -101,6 +101,7 @@ fn run_with(provider: api::Provider, commands: bool) -> Result<(), String> {
     browser::launch(&app.id, auth.clone(), callback, move |browser| {
         let root = data_root()?.join("accounts");
         let config = DoorConfig {
+            second_client: None,
             grants: vec![auth.access_secret.clone()],
             auth,
             envelope,

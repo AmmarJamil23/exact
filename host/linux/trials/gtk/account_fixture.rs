@@ -42,6 +42,7 @@ pub fn notebook(source: &str) -> Result<Notebook, String> {
     let manifest = contract::Manifest::read(root)?;
     let auth = manifest.auth()?.ok_or("missing account configuration")?;
     let config = DoorConfig {
+        second_client: None,
         grants: vec![auth.secret.clone()],
         auth: AuthConfig {
             issuer: auth.issuer,

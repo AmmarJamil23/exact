@@ -589,8 +589,9 @@ component App
 
 - Store `performanceNow()` in state. A derive does not update as time passes.
   Missed ticks fire once on resume. In tests, advance time with `clock +N`.
-- Each child use gets its own timer. Inside `if` or `match` arms, `for` rows,
-  tab panels or route screens, keep the task in the root.
+- Each child use gets its own timer. An `if` or view `match` arm stops it
+  while hidden and keeps the child's state. In a `for` row, an optional
+  `match` arm, a tab panel or a route screen, keep the task in the root.
 
 More: docs/recipes/timers.md, docs/recipes/timer-in-a-component.md
 

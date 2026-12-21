@@ -669,3 +669,58 @@ fn seeded_a_sign_out_never_waits_for_another_doors_token_endpoint() {
     assert_eq!(refused.err(), Some(AuthError::StorageBusy));
     assert!(not_kept_waiting(waited).is_err());
 }
+
+#[test]
+fn the_second_client_retires_the_first_ticket_before_login() {
+    struct Client<'a>(&'a str);
+    impl TokenTransport for Client<'_> {
+        fn exchange(&self, _: &url::Url, _: &str) -> Result<TokenResponse, AuthError> {
+            let json = format!(
+                r#"{{"subject":"alice","issuer":"{}","token_type":"Bearer","access_token":"notes-access"}}"#,
+                self.0
+            );
+            TokenResponse::from_json(json.as_bytes())
+        }
+    }
+    let world = World::new();
+    let mut host = world.launch_client(
+        vec![SECRET.into()],
+        Duration::from_secs(2),
+        Some(("catalog".into(), "https://catalog.example/items".into())),
+    );
+    host.settle();
+    host.post("sign-in", None);
+    host.door.pump();
+    let first = host.door.take_sign_in().pop().unwrap();
+    let SignInStep::Authorize { url } = first.step() else {
+        panic!()
+    };
+    let state = url::Url::parse(url)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == "state")
+        .unwrap()
+        .1
+        .into_owned();
+    host.door.authorized(
+        first.ticket(),
+        Ok(format!(
+            "com.exact.notebook:/oauth?code=one-use&state={state}"
+        )),
+    );
+    let exchange = host.door.take_sign_in().pop().unwrap();
+    let response = exchange.exchange_with(&Client(&world.issuer())).unwrap();
+    host.door.exchanged(exchange.ticket(), response);
+    let second = host.door.take_sign_in().pop().unwrap();
+    assert_ne!(exchange.ticket(), second.ticket());
+    assert!(
+        matches!(second.step(), SignInStep::Authorize {url} if url.contains("client_id=catalog"))
+    );
+    assert_eq!(host.phase(), Phase::Outside);
+    let stale = exchange.exchange_with(&Refusing(503)).unwrap();
+    assert_eq!(stale.result(), Err(AuthError::StaleSignIn));
+    host.door
+        .authorized(second.ticket(), Err(AuthError::AccessDenied));
+    host.settle();
+    assert_eq!(host.account().0, "signed-out");
+}

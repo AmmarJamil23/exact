@@ -133,14 +133,15 @@ internal fun ArrayList<OwnerSettleWaiter>.takeReadyOnDelta(
 
 internal fun ArrayList<OwnerSettleWaiter>.takeReadyOnNoDelta(
     settledFlightSeq: Long,
-    idleNow: Boolean,
+    pending: Boolean,
+    inFlight: Boolean,
 ): ArrayList<() -> Unit>? {
-    if (isEmpty()) return null
+    if (isEmpty() || (pending && !inFlight)) return null
     val ready = ArrayList<() -> Unit>(size)
     var i = 0
     while (i < size) {
         val w = this[i]
-        if (idleNow || (settledFlightSeq > 0L && w.targetAckSeq <= settledFlightSeq)) {
+        if (!inFlight || (settledFlightSeq > 0L && w.targetAckSeq <= settledFlightSeq)) {
             ready.add(w.action)
             removeAt(i)
         } else {

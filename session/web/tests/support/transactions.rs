@@ -61,12 +61,7 @@ fn transaction(case: &str, token: bool) {
         fs::write(&import, "component Other\n  view\n    text \"Other\"\n").unwrap();
         format!("use Other from \"./other.contract\"\n{original}")
     } else if conditional {
-        original
-            .replace("  view", "  state selected = true\n  view")
-            .replace(
-                "color=\"note.ink\"",
-                "color=(selected ? \"note.ink\" : \"black\")",
-            )
+        CONDITIONAL_INK.to_owned()
     } else {
         original.into()
     };

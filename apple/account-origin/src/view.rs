@@ -301,6 +301,144 @@ entry!(exact_account_view_scrolled(v, session: u64, generation: u32, target: *co
     posted && v.run()
 });
 
+#[cfg(exact_native)]
+entry!(exact_account_view_native(
+    s,
+    target: *const Target,
+    kind: u32,
+    request: u64,
+    bytes: *const u8,
+    len: usize
+) -> bool {
+    let target = *target;
+    let Some(kind) = exact_scene::NativeEvent::of(kind) else {
+        s.error = format!("unknown native event kind {kind}");
+        return false;
+    };
+    let value = match read(bytes, len) {
+        Ok(text) => text.to_owned(),
+        Err(error) => {
+            s.error = error;
+            return false;
+        }
+    };
+    s.input(
+        target,
+        Event::Native {
+            target,
+            kind,
+            request,
+            value,
+        },
+    )
+});
+
+#[cfg(exact_native)]
+entry!(exact_account_view_native_decision(s, out: *mut exact_scene::NativeDecision) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    let Some(decision) = s.call(|engine| Ok(engine.native_decision())) else {
+        return false;
+    };
+    *out = decision;
+    true
+});
+
+#[cfg(exact_native)]
+entry!(exact_account_view_acknowledge_dialogs(
+    s,
+    ack: *const Acknowledgement,
+    context: *mut c_void,
+    receive: exact_apple_session::captured_session::DialogReceiver
+) -> bool {
+    s.call(|engine| {
+        let commands = engine.acknowledge_dialogs(*ack)
+            .map_err(|v| format!("dialog acknowledgement {v:?}; acknowledge the applied revision"))?;
+        exact_apple_session::captured_session::deliver_dialog_commands(commands, context, receive)
+    }).is_some()
+});
+
+#[cfg(exact_native)]
+entry!(exact_account_view_set_presented_dialogs(s, nodes: *const u32, count: usize) -> () {
+    let open = if count == 0 || nodes.is_null() {
+        &[]
+    } else {
+        slice::from_raw_parts(nodes, count)
+    };
+    s.call(|engine| {
+        engine.set_presented_dialogs(open);
+        Ok(())
+    });
+});
+
+entry!(exact_account_view_take_clipboard(v, context: *mut c_void, emit: exact_apple_session::ClipboardEmit) -> () {
+    let Some(emit) = emit else { return };
+    v.call(|engine| {
+        engine.take_clipboard_writes(|text| emit(context, text.as_ptr(), text.len()));
+        Ok(())
+    });
+});
+
+type CommandReceiver = unsafe extern "C" fn(*mut c_void, u32, u32);
+
+impl View {
+    unsafe fn commands(
+        &mut self,
+        ack: Option<Acknowledgement>,
+        context: *mut c_void,
+        emit: CommandReceiver,
+    ) -> u32 {
+        let Some(commands) = self.call(|engine| Ok(engine.take_host_commands(ack))) else {
+            return 0;
+        };
+        let count = commands.len() as u32;
+        for (kind, arg) in commands
+            .into_iter()
+            .flat_map(exact_apple_session::window::host_command_wire)
+        {
+            emit(context, kind, arg);
+        }
+        count
+    }
+}
+
+entry!(exact_account_view_take_host_commands(v, context: *mut c_void, emit: CommandReceiver) -> u32 {
+    v.commands(None, context, emit)
+});
+
+entry!(exact_account_view_acknowledge_host_commands(v, ack: *const Acknowledgement, context: *mut c_void, emit: CommandReceiver) -> u32 {
+    v.commands(Some(*ack), context, emit)
+});
+
+entry!(exact_account_view_url(v, len: *mut usize) -> *const u8 {
+    v.output = v.call(|engine| Ok(engine.url())).unwrap_or_default();
+    *len = v.output.len();
+    v.output.as_ptr()
+});
+
+entry!(exact_account_view_back(v) -> bool {
+    v.verdict("go back in the active account", |engine| engine.post(Event::Back), &[Verdict::Queued])
+});
+
+entry!(exact_account_view_dismiss_modal(v, modal_root_visit: u64, count: u32) -> bool {
+    (0..count.max(1)).all(|_| {
+        let event = if count > 1 { Event::Back } else { Event::DismissModal { modal_root_visit } };
+        v.verdict("dismiss the current modal", |engine| engine.post(event), &[Verdict::Queued])
+    })
+});
+
+entry!(exact_account_view_set_modal_bounds(v, group: u32, width: f32, height: f32) -> i32 {
+    match v.call(|engine| Ok(engine.set_modal_bounds(group, width, height))) {
+        Some(Verdict::Accepted) => 1,
+        Some(Verdict::Idle | Verdict::Dropped) => 0,
+        _ => {
+            v.error = "Report valid bounds for a current modal".into();
+            -1
+        }
+    }
+});
+
 entry!(exact_account_view_press(v, target: *const Target) -> bool {
     let target = *target;
     v.input(target, Event::Press { node: target.node })

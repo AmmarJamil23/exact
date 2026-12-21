@@ -187,7 +187,7 @@ function pageList(input,decode,charge,maximum=Infinity,path){
 /*page-app{*/
 function releasePageApp(entry){
   entry.started=true;
-  const current=()=>!hidden&&resources[entry.resource].active===entry;
+  const current=()=>/*page.login*/!hidden&&resources[entry.resource].active===entry;
   const source=resources[entry.resource].source;
   const settle=answer=>{
     if(!current())return;

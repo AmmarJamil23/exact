@@ -86,9 +86,7 @@ macro_rules! admission {
                 || env::var_os("CARGO_CFG_EXACT_GEOMETRY_OBSERVERS").is_some();
             $(if (geometry || !matches!($key, "handlers.event.resize" | "handlers.event.intersect"))
                 && (image_nodes || $key != "node.Image")
-                && (vectors || $key != "style.transform")
-                && ($key != "style.control_size" || env::var_os("CARGO_CFG_EXACT_CORE_PRODUCT").is_none()
-                    || env::var_os("CARGO_CFG_EXACT_BUTTON_METRICS").is_some()) {
+                && (vectors || $key != "style.transform") {
                 emit($key, stringify!($lower));
             })*
             if native { $(emit($native, "Metadata");)* }
@@ -202,17 +200,6 @@ fn main() {
     )
     .unwrap();
     writeln!(out, "pub const IMAGE_NODES: bool = {image_nodes};").unwrap();
-    // Each selection that changes what is admitted records its own census and ledger.
-    let catalogue = if image_nodes {
-        "-images"
-    } else if field_events {
-        "-fields"
-    } else if native {
-        "-native"
-    } else {
-        ""
-    };
-    writeln!(out, "pub const CATALOGUE: &str = {catalogue:?};").unwrap();
     let keyboards: Vec<_> = rows(&table["field_traits"]["keyboard"])
         .flat_map(|row| row[0].as_str().unwrap().split_ascii_whitespace())
         .collect();

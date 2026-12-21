@@ -36,9 +36,7 @@ fn logs(data: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 fn restarted(stop: bool) -> (Vec<u8>, Vec<u8>, usize) {
     let data = tempfile::tempdir().unwrap();
     let path = data.path().canonicalize().unwrap();
-    let scratch = tempfile::tempdir().unwrap();
-    let dir = scratch.path().join("s");
-    let first = served_with(&app(), &dir, &path, scratch, LONG, None);
+    let first = served(&path, LONG, false);
     first.add("kept");
     first.gate.arm(|c| c.stop = stop);
     let closed = first.client.call(Op::Close);
@@ -55,9 +53,7 @@ fn restarted(stop: bool) -> (Vec<u8>, Vec<u8>, usize) {
     let logs_before = logs(&path);
     let [(log, before)] = <[_; 1]>::try_from(logs_before.clone().into_iter().collect::<Vec<_>>())
         .unwrap_or_else(|logs| panic!("one log: {:?}", logs.len()));
-    let scratch = tempfile::tempdir().unwrap();
-    let dir = scratch.path().join("s");
-    let second = served_with(&app(), &dir, &path, scratch, LONG, None);
+    let second = served(&path, LONG, false);
     assert_eq!(second.listed("kept"), 1, "the note was saved");
     let after = std::fs::read(&log).unwrap();
     second.add("more");

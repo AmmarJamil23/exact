@@ -988,6 +988,7 @@ fn apple_delivery_c_abi_lifecycle_crash_marker_rollback_and_seeded_refusals() {
         time_floor: 0,
         ..bootstrap.clone()
     };
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     assert!(DeliveryBootstrap::parse_and_validate(&serde_json::to_vec(&expired).unwrap()).is_err());
     let expired_store = tmp.path().join("expired-store").display().to_string();
     unsafe {

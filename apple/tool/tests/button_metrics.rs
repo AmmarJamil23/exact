@@ -67,7 +67,7 @@ fn button_metrics_match_independent_controls_before_mount() {
     };
     let result = simctl(&["spawn", &id, binary.to_str().unwrap()]).unwrap();
     println!("{result}");
-    assert!(result.contains("BUTTON_METRICS_PASSED 7938"), "{result}");
+    assert!(result.contains("BUTTON_METRICS_PASSED 18144"), "{result}");
 }
 
 #[test]

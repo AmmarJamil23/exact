@@ -1041,7 +1041,6 @@ extension SessionView {
     style(id)
     if let label = views[id] as? UILabel { applyLabel(label, id) }
     applyForegroundBlur(self, id)
-    prepareButtonMaterialHook(self, id)
     controlFace(id)
     applyControlFace(self, id, n.kind)
     bindPressFeedback(self, id)
@@ -1340,7 +1339,6 @@ private func retireNativeView(_: some UIView, _: UIView) {}
 private func isNativeViewHook(_: some UIView, _: UIView) -> Bool { false }
 private func affectsNativeRootScroll(_: some UIView, _: UIView) -> Bool { false }
 private func materialFace(_: some UIView, _: UInt32) {}
-private func prepareButtonMaterialHook(_: some UIView, _: UInt32) {}
 private func materialMountTargetHook(_: some UIView, _ view: UIView) -> UIView { view }
 private func retireMaterial(_: some UIView, _: UInt32, _: UIView, keepingDisplay: Bool) {}
 private func syncTabBarHostHook(_: some UIView) {}

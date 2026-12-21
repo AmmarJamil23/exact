@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { brotliCompressSync, constants } from 'node:zlib';
+import { inlineDevelopment } from '../support/route-scripts.mjs';
 import { parseAst } from 'rolldown/parseAst';
 
 const quality = 11;
@@ -67,7 +68,9 @@ function measure(text, compress) {
 }
 
 function read(root, dir, profile, seed) {
-  let html = readFileSync(resolve(root, dir, profile, 'first/index.html'), 'utf8');
+  const site = resolve(root, dir, profile);
+  let html = readFileSync(resolve(site, 'first/index.html'), 'utf8');
+  if (profile === 'dev') html = inlineDevelopment(site, html);
   if ((seed === 'host' && profile === 'dev') || (seed === 'route' && dir === 'price-split')) {
     html = seedPublication(html, seed);
   }

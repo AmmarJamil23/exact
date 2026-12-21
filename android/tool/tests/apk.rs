@@ -1,3 +1,6 @@
+//! The Hello linker and its Cargo wrapper require Unix. Windows builds the reference APK separately.
+#![cfg(unix)]
+
 // Share the private build and verification paths with the library.
 include!("../src/tool.rs");
 #[path = "../src/delivery_fixture.rs"]
@@ -559,7 +562,7 @@ fn hourly_builds_an_opted_in_hello_against_its_delivery_row() {
     let bootstrap = delivery.as_ref().unwrap().bootstrap.len() as u64;
     let inputs = build::Inputs {
         app: &source,
-        ceiling: ledger.delivery_ceiling(),
+        ceiling: ledger.hello_delivery.ceiling,
         delivery,
         modules: Vec::new(),
     };
@@ -567,12 +570,12 @@ fn hourly_builds_an_opted_in_hello_against_its_delivery_row() {
         Product::Hello,
         scratch.path(),
         inputs,
-        |workspace, sdk, plan| build::link_hello_with(workspace, sdk, plan, true),
+        |workspace, sdk, plan| build::link_hello(workspace, sdk, plan, true),
     )
     .unwrap();
     println!("opted-in Hello {sizes:?}, bootstrap {bootstrap} B");
-    check_measured(sizes, ledger.delivery_measured()).unwrap();
-    assert!(sizes.check(ledger.ceiling(Product::Hello)).is_err());
+    check_measured(sizes, ledger.hello_delivery.measured).unwrap();
+    assert!(sizes.check(ledger.row(Product::Hello).ceiling).is_err());
     assert!(
         sizes.plan > bootstrap,
         "the bootstrap is counted with the plan"
@@ -705,13 +708,13 @@ fn hourly_builds_and_verifies_both_apks() {
                 "the forced-table Cargo setting changed the signed plan"
             );
         }
-        let sizes =
-            verify::verify_apk(&sdk, &artifact, product, ledger.ceiling(product), false).unwrap();
+        let row = ledger.row(product);
+        let sizes = verify::verify_apk(&sdk, &artifact, product, row.ceiling, false).unwrap();
         assert!(
             output.trim_end().ends_with(&format!("{sizes:?}")),
             "{output}"
         );
-        check_measured(sizes, ledger.measured(product)).unwrap();
+        check_measured(sizes, row.measured).unwrap();
         if matches!(product, Product::Hello) {
             fs::remove_file(&messages).unwrap();
             cargo_plan_setting(&cargo_home, &wrong_plan, false);
@@ -749,7 +752,7 @@ fn hourly_builds_and_verifies_both_apks() {
                 zip_overhead: sizes.zip_overhead + 592,
                 ..sizes
             };
-            shifted.check(ledger.ceiling(product)).unwrap();
+            shifted.check(row.ceiling).unwrap();
             let refusal = check_measured(sizes, shifted).unwrap_err();
             assert!(
                 refusal.starts_with("library:") && refusal.contains(", zip_overhead:"),
@@ -775,7 +778,7 @@ fn hourly_builds_and_verifies_both_apks() {
             start.elapsed().as_secs_f64()
         );
         if matches!(product, Product::Reference) {
-            let ceiling = ledger.ceiling(product);
+            let ceiling = row.ceiling;
             let mut bytes = fs::read(&artifact).unwrap();
             let dex: Vec<_> = bytes
                 .windows(4)
@@ -798,7 +801,7 @@ fn hourly_builds_and_verifies_both_apks() {
     let verified = fs::read(&hello).unwrap();
     let shipped = || build::Inputs {
         app: Path::new("apps/hello/app.contract"),
-        ceiling: ledger.ceiling(Product::Hello),
+        ceiling: ledger.row(Product::Hello).ceiling,
         delivery: None,
         modules: Vec::new(),
     };
@@ -816,7 +819,7 @@ fn hourly_builds_and_verifies_both_apks() {
         Product::Hello,
         scratch.path(),
         shipped(),
-        |workspace, sdk, _| build::link_hello(workspace, sdk, &wrong_plan),
+        |workspace, sdk, _| build::link_hello(workspace, sdk, &wrong_plan, false),
     )
     .unwrap_err();
     assert!(
@@ -844,7 +847,7 @@ fn hourly_builds_and_verifies_both_apks() {
         Product::Hello,
         scratch.path(),
         shipped(),
-        |workspace, sdk, _| build::link_hello(workspace, sdk, &routed),
+        |workspace, sdk, _| build::link_hello(workspace, sdk, &routed, false),
     )
     .unwrap_err();
     assert!(
@@ -854,7 +857,7 @@ fn hourly_builds_and_verifies_both_apks() {
     );
     assert_eq!(fs::read(&hello).unwrap(), verified);
     // Seed: a check against the plan handed to the link accepts the routed library.
-    let (_, messages) = build::link_hello(&workspace, &sdk, &routed).unwrap();
+    let (_, messages) = build::link_hello(&workspace, &sdk, &routed, false).unwrap();
     let routed_digest = {
         use sha2::{Digest, Sha256};
         format!("{:x}", Sha256::digest(fs::read(&routed).unwrap()))
@@ -942,7 +945,7 @@ fn hourly_builds_and_verifies_both_apks() {
         &sdk,
         &cache,
         scratch.path(),
-        ledger.ceiling(Product::Hello),
+        ledger.row(Product::Hello).ceiling,
     );
     assert!(
         fs::read(hello).unwrap() == verified,

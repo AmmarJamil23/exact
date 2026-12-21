@@ -1,31 +1,8 @@
-# A live visit can focus its header or container after the browser resolves autofocus.
-# Visit-owned scalar state lives in browser entry state, with no page history cache.
+# The loader imports the runtime and the home view (LLP 1191 D2.3).
+# Each response compresses separately. The document includes the inline loader.
+# Cold JS totals 27,119 raw / 8,863 Brotli bytes against the former inline limits of 27,443 / 8,129.
 [routed_state]
-# The document owns the root slots and entries carry no values.
-# Scoped entry reads retain unrelated state and reset incompatible scroller positions.
-# The scope's publication check keeps incompatible history records out of the session.
-# Cold ancestors bind their declared captures and literal tables omit capture helpers.
-# Cold route frames share parameter binding and pathname construction with URL matching.
-# Cache refusal and controlled dispatch repair join nested native publication (LLP 1172.011 E16).
-# The merged spent-once source delivery adds 147 raw / 33 Brotli document bytes
-# and 147 raw / 34 Brotli script bytes to the accepted route-state fixture.
-# The single-lookup preparation/commit handoff changed the compressed token stream
-# (+42 document / +54 script Brotli bytes even though raw bytes fell by 20).
-# The lookup now returns the saved scalar state and backward traversal key independently.
-# This costs 96 raw bytes and 28 document / 26 script Brotli bytes.
-# The route session releases refused requests and consumes superseded receipts.
-# A guarded corrective receipt carries pending arrival work through one shared entry. +176 raw bytes.
-# Resource replies check that the mount still owns the request before consuming it (+37 raw bytes).
-# A refused resource commit returns its original verdict after settling the request (+17 raw bytes).
-raw = 28625
-# A guarded corrective receipt carries pending arrival work through one shared entry. +49 Brotli bytes.
-# The route templates omit helpers and branches the plan cannot use.
-# The first rewrite keeps the browser fragment (+3 document and +4 script Brotli).
-# Fragment-aware entry lookup changes the document by +11 Brotli and the script by +12 Brotli.
-# The mount check adds 20 document Brotli bytes and verdict settlement adds 6.
-brotli = 8373
-# A guarded corrective receipt carries pending arrival work through one shared entry. +176 raw bytes.
-script = 27443
-# A guarded corrective receipt carries pending arrival work through one shared entry. +48 Brotli bytes.
-# The mount check adds 8 script Brotli bytes and verdict settlement adds 7.
-script_brotli = 8129
+document = { raw = 1934, brotli = 695 }
+loader = { raw = 588, brotli = 348 }
+runtime = { raw = 23026, brotli = 7240 }
+home = { raw = 3505, brotli = 1275 }

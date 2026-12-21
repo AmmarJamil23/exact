@@ -67,16 +67,16 @@ fn seeded_page_hooks_need_one_live_transaction_site() {
         }
     }
     members(&mut keyed, false).unwrap();
-    let wired = wire(keyed.clone(), true, false).unwrap();
+    let wired = wire(keyed.clone(), true, false, false).unwrap();
     assert!(wired.contains("if(pageScalarGate(row,index,forced.has(family)"));
     let anchor = "if(!f.entries)return;";
     for replacement in [String::new(), anchor.repeat(2)] {
         assert!(
-            wire(keyed.replace(anchor, &replacement), true, false).is_err(),
+            wire(keyed.replace(anchor, &replacement), true, false, false).is_err(),
             "{anchor}"
         );
     }
-    let wired = wire(template.clone(), false, true).unwrap();
+    let wired = wire(template.clone(), false, true, false).unwrap();
     assert!(wired.contains("function releasePageApp("));
     for anchor in [
         "for(const r of resources){const enabled=r.gate();if(enabled!==r.enabled){",
@@ -88,7 +88,7 @@ fn seeded_page_hooks_need_one_live_transaction_site() {
     ] {
         for replacement in [String::new(), anchor.repeat(2)] {
             let seeded = template.replace(anchor, &replacement);
-            assert!(wire(seeded, false, true).is_err(), "{anchor}");
+            assert!(wire(seeded, false, true, false).is_err(), "{anchor}");
         }
     }
 }
@@ -497,7 +497,7 @@ if(row.count!==1||row.hasMore)throw Error('new head budget');
 #[test]
 fn seeded_page_snapshots_keep_the_committed_prefix_on_rollback() {
     let template = crate::mutation::full_transaction();
-    let runtime = wire(template, false, false).unwrap();
+    let runtime = wire(template, false, false, false).unwrap();
     let snapshot = &runtime
         [runtime.find("function snapshot(").unwrap()..runtime.find("function basis(").unwrap()];
     let check = r#"
@@ -632,6 +632,8 @@ component App:
         let runtime =
             super::super::spent(&plan, template, true, &Default::default(), false).unwrap();
         let runtime = crate::bindings::rollback(&runtime, false).unwrap();
+        let runtime = crate::app_data::esm::wire(&plan, runtime, true).unwrap();
+        let app = crate::app_data::esm::runtime(&plan);
         let runtime = crate::admission::clock::wire(&plan, runtime, true, false, false).unwrap();
         let clock = "globalThis.exactClock={now:()=>0,set(){},clear(){}};";
         let journal = include_str!("binding-journal.js");
@@ -676,7 +678,7 @@ if(log.includes('commit')===rejectRecovery)throw Error('recovery commit');
 if(!wakeQueue||!Number.isFinite(mutations[0].next))throw Error('stranded write, refused='+rejectRecovery);
 "#;
         let cases = format!(
-            "for(const rejectRecovery of [false,true]){{{journal}{transaction}{failed}{test}}}"
+            "for(const rejectRecovery of [false,true]){{{journal}{app}{transaction}{failed}{test}}}"
         );
         let output = crate::tests::bun::run(&format!("{clock}{cases}"));
         assert!(
@@ -713,9 +715,11 @@ component App:
         .app_module
         .exports
         .extend(["batch".into(), "detail".into()]);
+    let literal = r#"const label="/*page.login*/";"#;
+    let template = crate::mutation::plan_transaction(&plan);
     let runtime = super::super::wire(
         &plan,
-        crate::mutation::plan_transaction(&plan),
+        format!("{template}{literal}"),
         &Default::default(),
         false,
         false,
@@ -725,6 +729,7 @@ component App:
     assert!(!runtime.contains("mutation.due=sample()"));
     assert!(!runtime.contains("scan("));
     let runtime = esm::wire(&plan, runtime, true).unwrap();
+    assert!(runtime.contains(literal));
     let dispatch = &runtime
         [runtime.find("function resourceKey(").unwrap()..runtime.find("function turn(").unwrap()];
     let deliver = &runtime

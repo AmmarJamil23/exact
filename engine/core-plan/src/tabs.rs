@@ -42,7 +42,7 @@ pub const TAB_REGIONS: crate::RegionLinks = crate::RegionLinks {
     lower: lower::<{ crate::links::REGION_ROWS }, true>,
     render,
     kept: Some(crate::KeptLinks {
-        fns: FNS,
+        fns: &FNS,
         rows: |program| match program.downcast_ref::<Tabbed>() {
             Some(tabbed) if tabbed.root => None,
             _ => forest(program).ok()?.rows_region(),
@@ -84,6 +84,10 @@ const FNS: rows::Fns = rows::Fns {
     install: |kept, patch, live| match kept.downcast_mut::<TabRows>() {
         Some(t) => t.install(patch, live),
         None => (rows::FNS.install)(kept, patch, live),
+    },
+    staged: |patch| match patch.downcast_ref::<TabPatch>() {
+        Some(t) => (rows::FNS.staged)(t.rows.as_ref()),
+        None => (rows::FNS.staged)(patch),
     },
     reads_any: |kept, changed| match kept.downcast_ref::<TabRows>() {
         Some(t) => {

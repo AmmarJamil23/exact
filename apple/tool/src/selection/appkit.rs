@@ -1,9 +1,11 @@
 //! Plan predicates for AppKit products, independent of host and archive configuration.
+use super::{node_props, node_styles};
 pub use exact_core_plan::native_tables::{
     node_has, plan_uses_menu_placement, plan_uses_window_links,
 };
+use exact_core_plan::BindingKey;
 use exact_core_plan::{literal_value, presentation};
-use exact_plan::{BindingKind, Plan, Value};
+use exact_plan::{Plan, Value};
 use exact_schema::{NodeType, PropId, StyleId};
 
 pub fn plan_uses_form_controls(plan: &Plan) -> bool {
@@ -25,17 +27,11 @@ pub fn plan_uses_segments(plan: &Plan, group: &str, item: &str, state: PropId) -
     }
     let mut has_group = false;
     for node in plan.nodes.iter() {
-        for role in node
-            .bindings
-            .iter()
-            .map(|id| plan.binding(id))
-            .filter(|b| b.kind == BindingKind::Prop && b.id == PropId::AccessibilityRole as u16)
-        {
+        for role in node_props(plan, &node).filter(|b| b.id == PropId::AccessibilityRole as u16) {
             let name = super::literal_string(plan, role.expr);
             if name.is_none_or(|r| r == group || r == item) {
-                let custom = node.bindings.iter().map(|id| plan.binding(id)).any(|b| {
-                    b.kind == BindingKind::Style
-                        && b.id == StyleId::Appearance as u16
+                let custom = node_styles(plan, &node).any(|b| {
+                    b.id == StyleId::Appearance as u16
                         && super::literal_string(plan, b.expr) != Some("auto")
                 });
                 if custom {
@@ -51,8 +47,7 @@ pub fn plan_uses_segments(plan: &Plan, group: &str, item: &str, state: PropId) -
 pub fn motion(plan: &Plan) -> (bool, bool, bool) {
     let uses_timing = |id: StyleId| {
         plan.bindings.iter().any(|b| {
-            b.kind == BindingKind::Style
-                && b.id == id as u16
+            b.is_style(id)
                 && !literal_value(plan, &b)
                     .is_some_and(|v| v.as_str().is_some_and(|s| s.trim() == "none"))
         })
@@ -65,8 +60,7 @@ pub fn motion(plan: &Plan) -> (bool, bool, bool) {
             presentation::planar_rotation(plan, &b).map_or_else(
                 || presentation::rotates(&b) && literal_value(plan, &b).is_none(),
                 |angle| angle % 360. != 0.,
-            ) || (b.kind == BindingKind::Style
-                && b.id == StyleId::Scale as u16
+            ) || (b.is_style(StyleId::Scale)
                 && !matches!(literal_value(plan, &b), Some(Value::Number(n)) if n as f32 == 1.0))
         });
     (layout, transitions, transform)
@@ -79,7 +73,7 @@ pub fn worker_font_weights(plan: &Plan) -> Vec<u32> {
     for b in plan
         .bindings
         .iter()
-        .filter(|b| b.kind == BindingKind::Style && b.id == StyleId::FontWeight as u16)
+        .filter(|b| b.is_style(StyleId::FontWeight))
     {
         let Some(choices) = exact_core_plan::literal_numbers(plan, &b) else {
             return Vec::new();
@@ -93,18 +87,15 @@ pub fn worker_font_weights(plan: &Plan) -> Vec<u32> {
 }
 
 pub fn uses_shared_editor(plan: &Plan) -> bool {
-    plan.nodes.iter().any(|node| {
-        node.node_type == NodeType::TextInput as u8
-            && !node.bindings.iter().any(|id| {
-                let b = plan.binding(id);
-                let literal = || super::literal_string(plan, b.expr);
-                b.kind == BindingKind::Prop
-                    && match PropId::from_wire(b.id) {
-                        Some(PropId::SemanticTag) => literal() == Some("textarea"),
-                        Some(PropId::Type) => literal() == Some("password"),
-                        Some(PropId::Multiple) => true,
-                        _ => false,
-                    }
-            })
+    super::fields::inputs(plan).any(|node| {
+        !node_props(plan, &node).any(|b| {
+            let literal = || super::literal_string(plan, b.expr);
+            match PropId::from_wire(b.id) {
+                Some(PropId::SemanticTag) => literal() == Some("textarea"),
+                Some(PropId::Type) => literal() == Some("password"),
+                Some(PropId::Multiple) => true,
+                _ => false,
+            }
+        })
     })
 }

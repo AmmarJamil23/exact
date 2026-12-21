@@ -24,6 +24,8 @@ struct Worker {
 struct Job {
     reply: Weak<Inbox>,
     call: Option<Call<DoorCapability>>,
+    #[cfg(feature = "account-files")]
+    files: Option<crate::files::Partition>,
 }
 
 impl Drop for Job {
@@ -37,7 +39,7 @@ impl Drop for Job {
     }
 }
 
-fn failure(why: &str) -> Reply {
+pub(super) fn failure(why: &str) -> Reply {
     Reply::Called(Err(CallFailure::new(
         CallFailureKind::Unavailable,
         why.to_owned(),
@@ -67,7 +69,13 @@ impl App {
         self.live.as_ref().map(|worker| &*worker.inbox)
     }
 
-    pub fn ask(&mut self, scope: Scope, call: Call<DoorCapability>, host: &Arc<Inbox>) {
+    pub fn ask(
+        &mut self,
+        scope: Scope,
+        call: Call<DoorCapability>,
+        host: &Arc<Inbox>,
+        #[cfg(feature = "account-files")] files: Option<crate::files::Partition>,
+    ) {
         if scope != (call.capability.generation(), call.capability.login()) {
             return;
         }
@@ -88,6 +96,14 @@ impl App {
                     }
                     let call = job.call.as_ref().unwrap();
                     let reply = match &mut carrier {
+                        #[cfg(feature = "account-files")]
+                        Ok(runtime) => crate::files::call(
+                            runtime,
+                            &call.source,
+                            &call.args,
+                            job.files.as_ref(),
+                        ),
+                        #[cfg(not(feature = "account-files"))]
                         Ok(runtime) => runtime.call_reply(&call.source, &call.args),
                         Err(why) => failure(why),
                     };
@@ -109,6 +125,8 @@ impl App {
         let _ = worker.sender.send(Job {
             reply: Arc::downgrade(&worker.inbox),
             call: Some(call),
+            #[cfg(feature = "account-files")]
+            files,
         });
     }
 }

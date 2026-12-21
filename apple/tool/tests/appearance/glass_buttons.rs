@@ -18,16 +18,16 @@ struct Seed {
 const SEEDS: &[Seed] = &[
     Seed {
         name: "no_handler_refresh",
-        file: GLASS,
-        find: "if button.configurationUpdateHandler != nil { button.setNeedsUpdateConfiguration() }",
+        file: CONFIGURATION,
+        find: "if configurationUpdateHandler != nil { setNeedsUpdateConfiguration() }",
         replace: "",
         expected: "handler did not re-run on live configuration update",
     },
     Seed {
         name: "no_disabled_fill",
-        file: GLASS,
-        find: "let keepFill = row.button_style == 4 || row.button_style == 8",
-        replace: "let keepFill = false",
+        file: CONFIGURATION,
+        find: "if keepFill { config.background.backgroundColor = config.baseBackgroundColor }",
+        replace: "if false { config.background.backgroundColor = config.baseBackgroundColor }",
         expected: "disabled filled button lost fill",
     },
     Seed {
@@ -46,17 +46,10 @@ const SEEDS: &[Seed] = &[
     },
     Seed {
         name: "frozen_inherited_fill",
-        file: GLASS,
+        file: CONFIGURATION,
         find: "let fill = config.baseBackgroundColor",
         replace: "let fill = config.baseBackgroundColor ?? button.tintColor",
         expected: "ancestor tint flip left disabled filled button foreground undrawn",
-    },
-    Seed {
-        name: "no_preinstall_material_lookup",
-        file: GLASS,
-        find: "(session.snapshot?.row(id, .material) as ExactSceneMaterial?)?.button_style ?? 0 != 0",
-        replace: "false",
-        expected: "buttonFace must not overwrite legacy title before material configuration",
     },
     Seed {
         name: "no_legacy_title_clear",
@@ -66,25 +59,32 @@ const SEEDS: &[Seed] = &[
         expected: "plain-to-configured transition kept stale legacy title",
     },
     Seed {
-        name: "retire_without_entry_guard",
-        file: GLASS,
-        find: "if entries[id] != nil { retire(id, restoringTo: hostView, on: session) }",
-        replace: "retire(id, restoringTo: hostView, on: session)",
-        expected: "handler did not re-run on live configuration update",
+        name: "no_legacy_image_clear",
+        file: CONFIGURATION,
+        find: "if configuration == nil && image(for: .normal) != nil {",
+        replace: "if false {",
+        expected: "first glass configuration transition kept stale legacy image",
     },
     Seed {
         name: "no_signature_idempotency",
-        file: GLASS,
-        find: "if button.configuration != nil, styledButtons[id] == signature { return }",
+        file: BUTTON,
+        find: "if button.configuration != nil, button.faceSignature == signature { return }",
         replace: "if false { return }",
-        expected: "unchanged syncMaterialFace replaced live configuration",
+        expected: "unchanged buttonFace replaced live configuration",
     },
     Seed {
-        name: "no_configured_button_guard",
-        file: BUTTON,
-        find: "guard button.configuration == nil && !usesButtonMaterialStyle(self, id) else { return }",
-        replace: "if false { return }",
-        expected: "legacy title writes must leave configured buttons alone",
+        name: "no_rtl_inset_flip",
+        file: CONFIGURATION,
+        find: "insets.trailing = CGFloat(isRtl ? face.insetLeft : face.insetRight)",
+        replace: "insets.trailing = CGFloat(face.insetRight)",
+        expected: "RTL physical left inset must map to trailing",
+    },
+    Seed {
+        name: "no_glass_symbol_tint",
+        file: CONFIGURATION,
+        find: "if isGlassStyle {",
+        replace: "if false {",
+        expected: "glass monochrome symbolTint must use alwaysOriginal tinted image",
     },
 ];
 
@@ -134,14 +134,14 @@ fn clearing_styled_button_drops_update_handler_before_nil_configuration() -> Res
         &probe,
         r#"import UIKit
 enum SceneTable: UInt32 { case material = 1, effect = 2, textcolour = 3, slop = 4 }
-enum SceneFlag { static let pressable: UInt32 = 1; static let disabled: UInt32 = 2 }
+enum SceneFlag { static let pressable: UInt32 = 1; static let disabled: UInt32 = 2; static let layoutRtl: UInt32 = 1 << 6 }
 typealias SceneButtonBase = UIButton
 typealias SceneControl = UIControl
 struct ExactSceneNode { var node: UInt32; var flags: UInt32 = 0 }
 struct ExactSceneMaterial {
   var node: UInt32; var material: UInt32 = 0; var group: UInt32 = 0; var interactive: UInt32 = 0
   var tinted: UInt32 = 0; var tint_light: UInt32 = 0; var tint_dark: UInt32 = 0
-  var group_spacing: Float = 0; var button_style: UInt32 = 0; var control_size: UInt32 = 0
+  var group_spacing: Float = 0
 }
 struct ExactSceneEffect { var node: UInt32; var disabled_styled: UInt32 = 0 }
 struct ExactSceneSlop { var top: Float = 0; var left: Float = 0; var bottom: Float = 0; var right: Float = 0 }
@@ -165,6 +165,7 @@ final class SessionView: UIView {
   var snapshot: Snapshot?
   var views: [UInt32: UIView] = [:]
   var layers: [UInt32: CALayer] = [:]
+  func controlFace(_ id: UInt32) { buttonFace(id) }
   func platformFont(_ id: UInt32) -> UIFont { .preferredFont(forTextStyle: .body) }
   func clip(_ id: UInt32, _ view: UIView) {}
   func paintChildren(_ id: UInt32, in snapshot: Snapshot) -> [UInt32] { snapshot.children(id) }
@@ -185,19 +186,6 @@ func refreshGradient(_ view: UIView) {}
     host.addSubview(btn)
     host.views[1] = btn
     snap.nodes[1] = ExactSceneNode(node: 1, flags: SceneFlag.pressable)
-    for clear in [
-      { host.retireMaterialView(1, btn) },
-      { snap.materials.removeValue(forKey: 1); host.prepareButtonMaterial(1) },
-    ] {
-      snap.materials[1] = ExactSceneMaterial(node: 1, button_style: 4)
-      host.syncMaterialFace(1)
-      btn.layoutIfNeeded()
-      btn.configurationUpdateHandler = { b in _ = b.configuration }
-      btn.setNeedsUpdateConfiguration()
-      btn.layoutIfNeeded()
-      clear()
-      precondition(btn.configuration == nil && btn.configurationUpdateHandler == nil)
-    }
     btn.configuration = .filled()
     btn.layoutIfNeeded()
     btn.configurationUpdateHandler = { b in _ = b.configuration }
@@ -211,39 +199,41 @@ func refreshGradient(_ view: UIView) {}
 "#,
     )
     .map_err(|e| e.to_string())?;
-    let compile = |name: &str, glass_src: &Path, button_src: &Path| -> Result<PathBuf> {
-        let out = tmp.path().join(name);
-        let mut args = strings(&[
-            "swiftc",
-            "-parse-as-library",
-            "-sdk",
-            &sdk,
-            "-target",
-            &target,
-            "-swift-version",
-            "5",
-            "-D",
-            "BUTTON",
-            "-Fsystem",
-        ]);
-        args.push(
-            ios_support
-                .join("System/Library/Frameworks")
-                .display()
-                .to_string(),
-        );
-        args.push("-L".into());
-        args.push(ios_support.join("usr/lib").display().to_string());
-        for src in [glass_src, &root().join(CONFIGURATION), button_src, &probe] {
-            args.push(src.display().to_string());
-        }
-        args.extend(["-o".into(), out.display().to_string()]);
-        run_swift(&args, tmp.path())?;
-        Ok(out)
-    };
+    let compile =
+        |name: &str, glass_src: &Path, config_src: &Path, button_src: &Path| -> Result<PathBuf> {
+            let out = tmp.path().join(name);
+            let mut args = strings(&[
+                "swiftc",
+                "-parse-as-library",
+                "-sdk",
+                &sdk,
+                "-target",
+                &target,
+                "-swift-version",
+                "5",
+                "-D",
+                "BUTTON",
+                "-Fsystem",
+            ]);
+            args.push(
+                ios_support
+                    .join("System/Library/Frameworks")
+                    .display()
+                    .to_string(),
+            );
+            args.push("-L".into());
+            args.push(ios_support.join("usr/lib").display().to_string());
+            for src in [glass_src, config_src, button_src, &probe] {
+                args.push(src.display().to_string());
+            }
+            args.extend(["-o".into(), out.display().to_string()]);
+            run_swift(&args, tmp.path())?;
+            Ok(out)
+        };
     let glass_path = root().join(GLASS);
+    let config_path = root().join(CONFIGURATION);
     let button_path = root().join(BUTTON);
-    let ok_bin = compile("clear_ok", &glass_path, &button_path)?;
+    let ok_bin = compile("clear_ok", &glass_path, &config_path, &button_path)?;
     let out = std::process::Command::new(&ok_bin)
         .output()
         .map_err(|e| e.to_string())?;
@@ -253,34 +243,22 @@ func refreshGradient(_ view: UIView) {}
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    for (name, seed) in [
-        (
-            "glass_seed",
-            Seed {
-                name: "clear_style_keeps_update_handler",
-                file: GLASS,
-                find: "button.configurationUpdateHandler = nil",
-                replace: "",
-                expected: "Updated configuration was nil",
-            },
-        ),
-        (
-            "button_seed",
-            Seed {
-                name: "reset_button_keeps_update_handler",
-                file: BUTTON,
-                find: "if button.configurationUpdateHandler != nil { button.configurationUpdateHandler = nil }",
-                replace: "",
-                expected: "Updated configuration was nil",
-            },
-        ),
-    ] {
+    for (name, seed) in [(
+        "button_seed",
+        Seed {
+            name: "reset_button_keeps_update_handler",
+            file: CONFIGURATION,
+            find: "    configurationUpdateHandler = nil",
+            replace: "",
+            expected: "Updated configuration was nil",
+        },
+    )] {
         let mutated = tmp.path().join(format!("{name}.swift"));
         fs::write(&mutated, seed.apply()).map_err(|e| e.to_string())?;
-        let bad_bin = if seed.file == GLASS {
-            compile(name, &mutated, &button_path)?
-        } else {
-            compile(name, &glass_path, &mutated)?
+        let bad_bin = match seed.file {
+            GLASS => compile(name, &mutated, &config_path, &button_path)?,
+            CONFIGURATION => compile(name, &glass_path, &mutated, &button_path)?,
+            _ => compile(name, &glass_path, &config_path, &mutated)?,
         };
         let bad_out = std::process::Command::new(&bad_bin)
             .output()

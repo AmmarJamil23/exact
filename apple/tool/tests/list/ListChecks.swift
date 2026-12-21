@@ -233,7 +233,8 @@ final class ListChecks {
         if host.wake.timer == nil { failures.append("typing again armed no wake") }
         func says(_ v: UIView) -> Bool {
           (v as? UILabel)?.text == "Close search"
-            || (v as? UIButton)?.title(for: .normal) == "Close search"
+            || ((v as? UIButton).map { $0.configuration?.title ?? $0.title(for: .normal) }
+              == "Close search")
             || v.subviews.contains(where: says)
         }
         let button = host.views.values.compactMap { $0 as? UIControl }.first(where: says)

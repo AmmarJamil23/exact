@@ -141,31 +141,3 @@ impl exact_session::Provenance for Panics {
         self.0.located(kind, id).map(|p| p.to_string())
     }
 }
-
-impl crate::walk::Inspect for Panics {
-    fn pending_more(&self, name: &str) -> bool {
-        self.0.pending_more(name)
-    }
-    fn scrollable(&self) -> Vec<u32> {
-        self.0.scrollable()
-    }
-    fn deadline(&self) -> Option<exact_engine_api::Deadline> {
-        exact_engine_api::Deadlines::deadline(&self.0)
-    }
-    fn scene(&mut self, schema: crate::key::Schema) -> Result<crate::key::Snapshot, String> {
-        schema.read(&mut self.0)
-    }
-    fn failure_read(
-        &mut self,
-        target: crate::requests::Target,
-        schema: crate::key::Schema,
-    ) -> Result<bool, String> {
-        crate::requests::failure_read(&mut self.0, target, schema)
-    }
-    fn canonical(
-        &self,
-        options: exact_core_engine::CanonicalCoreOptions,
-    ) -> exact_core_engine::CanonicalCore {
-        self.0.canonical(options)
-    }
-}

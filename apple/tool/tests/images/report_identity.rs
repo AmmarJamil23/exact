@@ -35,15 +35,11 @@ fn image_reports_stay_with_the_disposed_view() -> Result<()> {
         let mut readbacks = Vec::new();
         for (profile, product) in &products {
             device.install(product)?;
-            let report = device
-                .documents(product)?
-                .join("image-report-identity.json");
-            let _ = fs::remove_file(&report);
-            let pid = device.start(
+            let row = device.launch_once(
                 product,
+                "image-report-identity.json",
                 &["--image-accessibility-suite", "--image-report-identity"],
             )?;
-            let row = image_report(&mut device, pid, &report, profile)?;
             eprintln!("{profile}: {row}");
             readbacks.push(row);
         }

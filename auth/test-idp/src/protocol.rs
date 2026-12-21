@@ -86,13 +86,18 @@ impl Provider {
         let response = match (request.method.as_str(), path) {
             ("GET", "/oauth/authorize") => self.authorize(query, faults),
             ("POST", "/oauth/token") => self.token(request.form, faults),
-            ("GET", "/api/me") => {
+            ("GET", "/api/me" | "/userinfo") => {
+                let key = if path == "/userinfo" {
+                    "sub"
+                } else {
+                    "subject"
+                };
                 self.log.me_count += 1;
                 let access = request.bearer.and_then(|token| self.access.get(&token));
                 access
                     .filter(|_| !faults.reject_bearer)
                     .filter(|(_, expires)| Instant::now() < *expires)
-                    .map(|(subject, _)| Response::json("200 OK", json!({"subject":subject})))
+                    .map(|(subject, _)| Response::json("200 OK", json!({(key):subject})))
                     .unwrap_or_else(|| self.error("401 Unauthorized", "invalid_token"))
             }
             ("GET", "/fixture/log") => return Response::json("200 OK", &self.log),

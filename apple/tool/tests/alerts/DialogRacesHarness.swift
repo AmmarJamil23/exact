@@ -90,6 +90,7 @@ func stringBytes(_ read: (UnsafeMutablePointer<Int>) -> UnsafePointer<UInt8>?) -
 
 final class DialogCommandBridge {
   var queued: [(UInt32, Bool)] = []
+  var popovers: [(UInt32, UInt32, UInt32, UInt32, UInt32)] = []
   var stacks: [[UInt32]] = []
   var nextDecision: ExactSceneNativeDecision?
 }
@@ -98,12 +99,16 @@ func takeDialogCommands(
   _ session: UnsafeMutableRawPointer,
   _ ack: UnsafeMutablePointer<ExactSceneAcknowledgement>,
   _ ctx: UnsafeMutableRawPointer?,
-  _ recv: @convention(c) (UnsafeMutableRawPointer?, UInt32, Bool) -> Void
+  _ recv: @convention(c) (UnsafeMutableRawPointer?, UInt32, UInt32, UInt32, UInt32, UInt32) -> Void
 ) -> Bool {
   let bridge = Unmanaged<DialogCommandBridge>.fromOpaque(session).takeUnretainedValue()
   let items = bridge.queued
   bridge.queued.removeAll()
-  for (node, opens) in items { recv(ctx, node, opens) }
+  for (node, opens) in items { recv(ctx, node, opens ? 1 : 2, 0, 0, 0) }
+  for (node, code, generation, source, mount) in bridge.popovers {
+    recv(ctx, node, code, generation, source, mount)
+  }
+  bridge.popovers.removeAll()
   return true
 }
 
@@ -175,26 +180,6 @@ extension DialogHost {
   func auditDialogFocus(_ phase: String, _ labels: [String]) {}
 }
 
-final class GuardedPresenterVC: UIViewController {
-  var dismissCalledDuringPresent = 0
-  override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
-    var cur = presentedViewController
-    var childPresenting = false
-    while let vc = cur {
-      if vc.isBeingPresented {
-        childPresenting = true
-        break
-      }
-      cur = vc.presentedViewController
-    }
-    if isBeingPresented || childPresenting {
-      dismissCalledDuringPresent += 1
-      return
-    }
-    super.dismiss(animated: flag, completion: completion)
-  }
-}
-
 @main
 final class ProbeAppDelegate: UIResponder, UIApplicationDelegate {
   func application(
@@ -254,20 +239,6 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func check(_ cond: Bool, _ msg: String) {
       if !cond { failures.append(msg) }
     }
-    func waitUntil(timeoutMs: UInt64 = 2500, _ predicate: () -> Bool) async -> Bool {
-      let deadline = Date(timeIntervalSinceNow: Double(timeoutMs) / 1000.0)
-      while !predicate() && Date() < deadline {
-        try? await Task.sleep(nanoseconds: 10_000_000)
-      }
-      return predicate()
-    }
-    func drain() async {
-      for _ in 0..<3 {
-        await withCheckedContinuation { cont in
-          DispatchQueue.main.async { cont.resume() }
-        }
-      }
-    }
 
     let s = host.snapshot!
     let d = host.dialogues
@@ -290,6 +261,41 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         _ = await waitUntil { rootVC.presentedViewController == nil }
       }
       await drain()
+    }
+
+    if shouldRun("commanded_popover_follows_its_source") {
+      registerSheet(60, kind: 3)
+      var anchors: [(UInt32, CGRect)] = []
+      for (i, node) in [UInt32(61), 62].enumerated() {
+        let view = UIView(frame: CGRect(x: 40 + 200 * CGFloat(i), y: 120, width: 44, height: 44))
+        host.addSubview(view)
+        host.views[node] = view
+        s.nodes[node] = ExactSceneNode(
+          node: node, generation: 1, kind: SceneKind.button.rawValue, flags: 0, width: 44,
+          height: 44)
+        anchors.append((node, view.frame))
+      }
+      anchors.append((0, CGRect(x: host.bounds.midX, y: host.bounds.midY, width: 1, height: 1)))
+      d.refresh(replaced: [], animated: false)
+      var ack = ExactSceneAcknowledgement()
+      bridge.popovers = [(60, 4, 2, 61, 1), (60, 4, 1, 62, 2)]
+      _ = d.acknowledge(host.session!, &ack)
+      check(rootVC.presentedViewController == nil, "A stale panel or source must stay closed")
+      for (node, frame) in anchors {
+        bridge.popovers = [(60, 4, 1, node, node == 0 ? 0 : 1)]
+        _ = d.acknowledge(host.session!, &ack)
+        await waitShown(60)
+        let pop = d.controllers[60]?.popoverPresentationController
+        check(
+          rootVC.presentedViewController === d.controllers[60] && pop?.sourceView === host
+            && pop?.sourceRect == frame,
+          "Expected source \(node) at \(frame), got \(String(describing: pop?.sourceRect))"
+        )
+        bridge.popovers = [(60, 5, 1, 0, 0)]
+        _ = d.acknowledge(host.session!, &ack)
+        let hidden = await waitUntil { rootVC.presentedViewController == nil && !d.moving }
+        check(hidden, "hidePopover must dismiss the popover")
+      }
     }
 
     if shouldRun("retain_content") {
@@ -1060,6 +1066,68 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         "dispose_retiring_during_present: dispose() after show -> close -> retire during present left zombie dialog 21"
       )
       await clearRoot()
+    }
+
+    if shouldRun("cancelled_dismissal") {
+      for operation in ["close", "dispose", "retire", "retire then dispose"] {
+        registerSheet(21)
+        d.refresh(replaced: [], animated: false)
+        d.show(21, animated: false)
+        await waitShown(21)
+        guard let sheet = d.controllers[21] else {
+          check(false, "cancelled_dismissal: missing sheet")
+          break
+        }
+        host.events.removeAll()
+        let entered = await cancelSwipe(sheet) {
+          switch operation {
+          case "close": d.close(21)
+          case "dispose": d.dispose()
+          default:
+            s.all.removeAll { $0 == 21 }
+            d.refresh(replaced: [], animated: true)
+            if operation == "retire then dispose" { d.dispose() }
+          }
+        }
+        check(entered, "the sheet never began an interactive dismissal")
+        let removed = await waitUntil(timeoutMs: 3000) {
+          sheet.presentingViewController == nil && rootVC.presentedViewController == nil
+        }
+        check(removed, "cancelling a swipe kept the sheet on screen after \(operation)")
+        let closed = host.events.filter { $0.1 == .close }.map(\.0)
+        check(closed == (operation == "dispose" ? [] : [21]), "\(operation) sent \(closed)")
+        await clearRoot()
+      }
+    }
+
+    if shouldRun("dismiss_covered_sheet") {
+      for operation in ["close", "close without animation", "dispose"] {
+        registerSheet(21)
+        d.refresh(replaced: [], animated: false)
+        d.show(21, animated: false)
+        await waitShown(21)
+        let cover = UIViewController()
+        cover.modalPresentationStyle = .fullScreen
+        d.controllers[21]?.present(cover, animated: false)
+        let covered = await waitUntil {
+          cover.viewIfLoaded?.window != nil && !cover.isBeingPresented
+        }
+        check(covered, "the full-screen child never covered the sheet")
+        host.events.removeAll()
+        switch operation {
+        case "dispose": d.dispose()
+        case "close": d.close(21)
+        default: UIView.performWithoutAnimation { d.close(21) }
+        }
+        let cleared = await waitUntil {
+          rootVC.presentedViewController == nil && cover.presentingViewController == nil
+        }
+        check(cleared, "\(operation) left a covered controller attached")
+        await drain()
+        let closed = host.events.filter { $0.1 == .close }.map(\.0)
+        check(closed == (operation == "dispose" ? [] : [21]), "\(operation) sent \(closed)")
+        await clearRoot()
+      }
     }
 
     if shouldRun("pending_shows_fifo") {

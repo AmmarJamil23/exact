@@ -1336,3 +1336,56 @@ pub(crate) fn token_error(
     };
     LowerError { id, message, span }
 }
+
+/// Native products read one sRGB literal per scheme. Convert only the
+/// final token value so expressions and web colours retain their space.
+pub fn native_palette(plan: &mut exact_plan::Plan) {
+    for row in &mut plan.theme {
+        if row.kind != 0 || row.slices.len != 0 {
+            continue;
+        }
+        let Some(css) = plan
+            .strings
+            .get(row.value.0 as usize)
+            .and_then(native_colour)
+        else {
+            continue;
+        };
+        // An unrelated string literal may share the original pool entry.
+        row.value = exact_plan::StrId(plan.strings.len() as u32);
+        plan.strings.push(css);
+    }
+}
+
+fn native_colour(value: &str) -> Option<String> {
+    fn side(css: &str) -> Option<String> {
+        match exact_color::parse(css)? {
+            exact_color::Parsed::Wide(w) => Some(forma::Half::Wide(w).clip()),
+            _ if css.starts_with('#') => Some(css.to_owned()),
+            _ => None,
+        }
+    }
+    if let Some(pair) = value.strip_prefix("light-dark(") {
+        let (a, b) = pair.strip_suffix(')')?.split_once(", ")?;
+        if a.starts_with('#') && b.starts_with('#') {
+            return None;
+        }
+        return Some(format!("light-dark({}, {})", side(a)?, side(b)?));
+    }
+    if value.starts_with('#') {
+        return None;
+    }
+    side(value)
+}
+
+#[test]
+fn fixed_native_colours_keep_scheme_order_and_opacity() {
+    let pair = "light-dark(oklch(1 0 0 / 0.5), #000000ff)";
+    assert_eq!(
+        native_colour(pair).as_deref(),
+        Some("light-dark(#ffffff80, #000000ff)")
+    );
+    assert_eq!(native_colour("oklch(0 0 0)").as_deref(), Some("#000000ff"));
+    assert_eq!(native_colour("light-dark(#ff0000ff, #00ff00ff)"), None);
+    assert_eq!(native_colour("-exact-secondary-label"), None);
+}

@@ -83,7 +83,7 @@ refusals = [
 # Raised by the hostless verify (LLP 1172.025 A8): one verb, `verify`, its page, its two
 # bounded arguments and its line in the list, inside the help-byte budget's reserve.
 [budget]
-verbs = 53 # Inspect signing and export approved products (LLP 1265.000 D2).
+verbs = 56 # Inspect and prune native build products (LLP 1172.008.002).
 # +1428 buys scroll and clock: two input pages, arguments, named refusals and list entries.
 # +1000 reserves the provenance page and inspection fields.
 # +36 buys `requests` saying it lists app calls (LLP 1172.005 E20).
@@ -113,7 +113,10 @@ verbs = 53 # Inspect signing and export approved products (LLP 1265.000 D2).
 # +1129 covers release diagnostics, approval and local export (LLP 1265.000 D2).
 # +320 covers release sets and strict fleet membership (LLP 1265.006 D4).
 # +351 covers the Linux desktop CLI and Debian package options (LLP 1231.000).
-help_bytes = 48403
+# +1657 documents offline key generation and signing (LLP 1172.014 E5).
+# +19 lists the module inspection refusal (LLP 1172.008.003 D6).
+# Native cache management and build tracing guidance (LLP 1172.008.002).
+help_bytes = 50779
 
 [[flag]]
 name = "json"
@@ -167,7 +170,7 @@ verbs = ["test", "verify"]
 
 [[section]]
 title = "Build and release"
-verbs = ["build", "release", "push", "symbolicate"]
+verbs = ["build", "cache", "release", "keys", "sign", "push", "symbolicate"]
 
 [[operation]]
 verb = "help"
@@ -454,6 +457,34 @@ output = '''
         }
       ]
     }
+  }
+}
+'''
+
+[[operation]]
+verb = "cache"
+summary = "Inspect and prune native development products."
+description = """
+Stats reports stored products and bytes. Verify checks each digest. Prune
+removes all stored products. Compiler workspaces and app bundles remain.
+Set EXACT_CACHE_TRACE=1 when building. Why shows the most recent traced lookup."""
+handler = "crate::ops::cache::run"
+hosts = []
+target = { name = "action", required = false, help = "stats (default), why, verify or prune." }
+side_effects = ["writes-files"]
+progress = "none"
+cancellation = "per-file"
+refusals = []
+output = '''
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["products", "bytes", "invalid"],
+  "properties": {
+    "products": {"type":"integer"},
+    "bytes": {"type":"integer"},
+    "last_trace": {"type":["string","null"]},
+    "invalid": {"type":["integer","null"]}
   }
 }
 '''
@@ -1907,11 +1938,12 @@ refused = '{"type":"object","required":["checkpoint"],"additionalProperties":fal
 
 [[operation]]
 verb = "test"
-summary = "Run authored Contract tests in fresh hostless sessions."
-description = "Uses app.test.contract by default. Reports failures, injected replies, checkpoints and why a test could not run."
+summary = "Run Contract tests in fresh sessions."
+description = "Defaults to app.test.contract. Reports failures, replies, checkpoints and refusals."
 handler = "crate::ops::verify::test"
 target = { name = "file", required = false, help = "Test file or standalone component file." }
-hosts = []
+hosts = ["web"]
+without_host = "runs hostless"
 side_effects = ["writes-files", "spawns"]
 progress = "none"
 cancellation = "instant"
@@ -2334,30 +2366,30 @@ output = '''
 verb = "build"
 summary = "Build Web, Mac or Linux, stamp iOS, or export mobile packages."
 description = """
-Use --release with play or app-store, --store-input, --expect and a fresh
---out. --plan checks inputs offline without signing. A blocked plan exits zero.
-Linux stamps a portable GTK 4 app. --release adds an unsigned x86-64
-Debian package. Set its version with --version.
-Xcode links Swift modules. Use --profile app-drop for an IPA or APK."""
+For play or app-store use --release, --store-input, --expect and a fresh --out.
+--plan checks offline without signing and exits zero even if blocked.
+Linux emits a portable GTK 4 app. --release adds an unsigned x86-64 .deb
+with --version. Xcode links Swift modules. For IPA or APK use --profile app-drop."""
 handler = "crate::ops::release::build"
 hosts = ["web", "ios", "android", "macos", "windows", "linux"]
 without_host = "builds for the web"
 flags = [
-  { name = "release", help = "Request release packaging." },
+  { name = "release", help = "Package a release." },
   { name = "plan", help = "List host and blockers offline." },
-  { name = "unsigned", help = "Emit an unsigned .app." },
+  { name = "unsigned", help = "Unsigned .app." },
+  { name = "link-resources", help = "Relink Android --host-pack labels and images on Windows." },
   { name = "allow-unpinned-host-pack", help = "Allow another iOS host commit. ABI and digest checks still apply." },
   { name = "export-host-pack", help = "Save this macOS Core archive and manifest in MacHostPack." },
   { name = "dmg", help = "Package a macOS release as a UDZO image." },
 ]
 args = [
-  { name = "store-input", type = "string", required = false, help = "Prepared Play module or App Store archive directory." },
+  { name = "store-input", type = "string", required = false, help = "Play module or App Store archive directory." },
   { name = "expect", type = "string", required = false, help = "Independently approved input.json SHA-256." },
   { name = "profile", type = "string", required = false, help = "app-store, play, enterprise, app-drop or direct." },
   { name = "sdk", type = "string", required = false, help = "iOS device or simulator (default for dataActor)." },
   { name = "out", type = "string", required = false, help = "Output directory." },
-  { name = "host-pack", type = "string", required = false, help = "Trusted iOS pack or macOS MacHostPack directory." },
-  { name = "bundle-id", type = "string", required = false, help = "Override CFBundleIdentifier." },
+  { name = "host-pack", type = "string", required = false, help = "Trusted iOS, macOS or Windows Android stage." },
+  { name = "bundle-id", type = "string", required = false, help = "Set CFBundleIdentifier." },
   { name = "version", type = "string", required = false, help = "Debian version or CFBundleShortVersionString." },
   { name = "build-number", type = "string", required = false, help = "Linux build number or CFBundleVersion." },
   { name = "notary-profile", type = "string", required = false, help = "Notarize a direct macOS release with this Keychain profile and verify the stapled ticket." },
@@ -2425,6 +2457,42 @@ output = '''
   }
 }
 '''
+
+[[operation]]
+verb = "keys"
+summary = "Create an offline trust root and release keys."
+description = "Keep the new directory private and outside the app. Copy only delivery.json into the build. Back up root.pk8 offline."
+handler = "crate::ops::signing::keys"
+hosts = []
+target = { name = "config", required = true, help = "Bootstrap JSON without root_text or root_version." }
+args = [
+  { name = "out", type = "string", required = true, help = "New directory for unencrypted keys." },
+]
+side_effects = ["writes-files"]
+progress = "none"
+cancellation = "per-file"
+refusals = ["sign.refused"]
+output = '''{"type":"object","required":["bootstrap"],"properties":{"bootstrap":{"type":"string"}},"additionalProperties":false}'''
+
+[[operation]]
+verb = "sign"
+summary = "Sign an approved update manifest offline."
+description = "Verify the digest and the signed result, advance the sequence and write update.json beside the manifest. Use exact push to publish."
+handler = "crate::ops::signing::sign"
+hosts = []
+target = { name = "manifest", required = true, help = "Unsigned manifest.json." }
+args = [
+  { name = "keys", type = "string", required = true, help = "Private release directory from exact keys." },
+  { name = "bootstrap", type = "path", required = true, help = "The build's delivery.json." },
+  { name = "sha256", type = "string", required = true, help = "Approved manifest SHA-256 in lowercase hex." },
+  { name = "sequence", type = "integer", required = true, min = 1, max = 9223372036854775807, help = "Sequence above the last signed release." },
+  { name = "commit", type = "string", required = true, help = "Source revision for this manifest." },
+]
+side_effects = ["writes-files"]
+progress = "none"
+cancellation = "per-file"
+refusals = ["sign.refused"]
+output = '''{"type":"object","required":["update","sequence"],"properties":{"update":{"type":"string"},"sequence":{"type":"integer"}},"additionalProperties":false}'''
 
 [[operation]]
 verb = "push"
@@ -2606,9 +2674,9 @@ summary = "Create, install or inspect app-owned native modules."
 description = """
 `exact module new barcode` adds local/barcode to app.json and writes
 module.contract and web, iOS, Android and macOS providers in modules/barcode.
-`exact module install NAME` adds an editable Apple camera, contacts,
-reminders, speech or storage provider. Camera also supports the web.
-Storage also supports Android.
+`exact module install NAME` adds an editable Apple provider for camera, contacts,
+reminders, scanner, speech or storage. Camera runs on web and storage
+runs on Android.
 `exact module inspect ios` lists public members and grants.
 Add --receipt candidate.json to export a candidate for push."""
 handler = "crate::ops::module::run"
@@ -2622,7 +2690,7 @@ args = [
 side_effects = ["writes-files"]
 progress = "none"
 cancellation = "instant"
-refusals = []
+refusals = ["check.finding"]
 output = '''
 {"type":"object","additionalProperties":false,"required":["files"],"properties":{"package":{"type":"string"},"target":{"type":"string"},"link":{"type":"array","items":{"type":"string"}},"surface":{"type":"object"},"linked_capabilities":{"type":"array","items":{"type":"string"}},"files":{"type":"array","items":{"type":"string"}}}}
 '''

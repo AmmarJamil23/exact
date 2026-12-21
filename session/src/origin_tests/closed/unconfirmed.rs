@@ -24,14 +24,7 @@ const MAY_BE: &str = "1 edit the app took may or may not be saved: the writer co
 #[test]
 fn an_edit_queued_behind_an_unconfirmed_one_is_not_saved() {
     let (session, app, _, _) = copied(WAIT);
-    session.gate.hold();
-    session.add("first");
-    session.add("second");
-    assert_eq!(
-        session.gate.holding(),
-        1,
-        "the second waits behind the first"
-    );
+    session.queue_two();
     session.gate.arm(|c| c.reconcile = true);
     let (said, unsaved, _) = closed(&session, &app);
     println!("queued behind: {said:?}, unsaved {unsaved}");
@@ -49,14 +42,7 @@ fn an_edit_queued_behind_an_unconfirmed_one_is_not_saved() {
 #[test]
 fn an_unconfirmed_edit_is_so_when_a_read_runs_out_the_wait() {
     let (session, app, _, _) = copied(WAIT);
-    session.gate.hold();
-    session.add("first");
-    session.gate.pass_first();
-    let began = Instant::now();
-    while session.gate.holding() == 0 {
-        assert!(began.elapsed() < BOUND, "the commit's read is posted");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    session.hold_commit_read("first");
     session.add("second");
     assert_eq!(session.gate.holding(), 2, "the read, and the second's edit");
     session.gate.arm(|c| c.reconcile = true);

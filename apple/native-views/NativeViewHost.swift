@@ -8,6 +8,8 @@ import QuartzCore
 #endif
 
 #if canImport(UIKit)
+  func isNativeViewContainer(_ view: UIView) -> Bool { view is SceneNativeViewContainer }
+
   @MainActor
   func nativeAutomationSurfaces(_ entries: [Any]) -> [UIView] {
     entries.compactMap { $0 as? SceneNativeViewContainer }
@@ -43,6 +45,12 @@ final class SceneNativeViewContainer: ExactNativeView {
   }
 
   #if canImport(UIKit)
+    // Only the mounted view can claim a touch. Leave the rest to siblings below.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+      let hit = super.hitTest(point, with: event)
+      return hit === self ? nil : hit
+    }
+
     override func layoutSubviews() {
       super.layoutSubviews()
       fitChild()

@@ -1,9 +1,16 @@
 # Recipe: a component that needs a timer
 
-A child component can own a [timer](timers.md) when every use is outside
-`if` and `match` arms, `for` rows, tab panels and route screens. Each use
-runs a separate timer and updates its own state. Here, holding the button
-charges the capsule. Releasing it stops the timer.
+Each use of a child component can run its own [timer](timers.md). Inside
+an `if` or view `match` arm, the timer runs only while the arm shows and
+the task's own `when` holds. The child's state initializes at launch and
+keeps its value while hidden.
+
+The timer runs at the root. Its schedule, action and the child's state
+initializers cannot use a value bound by the arm or state that belongs
+to the arm (`syntax-child-request-state`). Pass those values and actions
+from outside the arm.
+
+Here, holding the button charges the capsule. Releasing it stops the timer.
 
 ```contract
 component App
@@ -37,10 +44,11 @@ test "a hold charges the capsule, and letting go stops it"
   expect text "status" == "Charged"
 ```
 
-Inside a region, a timer cannot reach the state that belongs to the region
+If any use sits in a `for` row, an optional `match` arm, a tab panel or a
+route screen, the compiler refuses the child task
 (`syntax-child-request-place`). Keep the task and its state in the root.
-Gate the task on the condition that shows the child and pass the state and
-actions as props.
+This example shows how to gate a root timer and pass state and actions
+as props.
 
 ```contract
 component App

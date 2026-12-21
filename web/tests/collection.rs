@@ -10,18 +10,16 @@ fn emitter_collects_four_refusals_across_arms_and_statements() {
         development: true,
         fragment: None,
     });
-    assert_eq!(result.findings.len(), 4, "{:?}", result.findings);
-    for needle in ["symbol", "id reference", "Command", "Sin"] {
-        assert!(
-            result.findings.iter().any(|d| d.message.contains(needle)),
-            "{needle}: {:?}",
-            result.findings
-        );
+    let errors = result.findings;
+    assert_eq!(errors.len(), 4, "{errors:?}");
+    assert!(errors.iter().all(|d| d.range.is_some()), "{errors:?}");
+    let find = |s: &str| errors.iter().find(|d| d.message.contains(s));
+    for message in ["id reference", "Command", "Sin"] {
+        assert!(find(message).is_some(), "{errors:?}");
     }
-    assert!(
-        result.findings.iter().all(|d| d.range.is_some()),
-        "{:?}",
-        result.findings
-    );
+    let icon = find("symbol").unwrap();
+    assert_eq!(icon.range.as_ref().unwrap().line, 11);
+    let owner = icon.actual.as_deref().unwrap();
+    assert!(owner.starts_with("prop `imageSource` (binding:"), "{owner}");
     assert!(!out.exists());
 }

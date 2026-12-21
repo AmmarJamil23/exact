@@ -1,5 +1,6 @@
 //! Check app.ts against this publication's Contract source signatures (LLP 1172.011).
 use super::{esm::Inputs, source_names};
+use crate::diagnostic::input_error;
 use exact_diag::{Class, Diagnostic, Id, Range, Severity};
 use exact_js_ts_build::{check_collected, Tools};
 
@@ -34,13 +35,7 @@ pub(crate) fn check(
             ))))
         }
     };
-    let (text, names) = signatures(plan, map).map_err(|message| {
-        crate::diagnostic::refusal(
-            crate::diagnostic::INPUT,
-            message,
-            "Check the Contract sources",
-        )
-    })?;
+    let (text, names) = signatures(plan, map).map_err(input_error("Check the Contract sources"))?;
     check_collected(&tools, inputs, &text, &names).map_err(|error| {
         let mut diagnostic = Diagnostic::new(
             Id {

@@ -15,13 +15,14 @@
 #![no_std]
 
 /// The literal `scroll-start` value of a windowed list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Start {
+    #[default]
     Start,
     End,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Policy {
     pub start: Start,
     /// `scrollFollowEnd`: stay at the end across edits while the reader is there.
@@ -116,11 +117,9 @@ impl Ack {
     /// A reveal or the reader's movement cancelled this gesture's outstanding end.
     pub fn supersedes_end(self, pending: Option<Request>) -> bool {
         self.cancelled
-            && pending.is_some_and(|row| {
-                row.payload == Payload::End
-                    && row.sequence == self.sequence
-                    && row.input_epoch == self.epoch
-            })
+            && matches!(pending, Some(row)
+            if row.payload == Payload::End
+                && row.sequence == self.sequence && row.input_epoch == self.epoch)
     }
 
     /// The scene carries the run total as f32. Restore the planner's precision
@@ -142,14 +141,15 @@ const F_OPENED: u16 = 1 << 2;
 const F_PINNED: u16 = 1 << 3;
 const F_END_WANTED: u16 = 1 << 4;
 const F_RETIRED: u16 = 1 << 5;
-const F_HAS_GEOM: u16 = 1 << 6;
+const F_STAGED: u16 = 1 << 6;
 const F_END_MEASURED: u16 = 1 << 7;
 const F_HAS_POS: u16 = 1 << 8;
 const F_HAS_RUN: u16 = 1 << 9;
 const F_PENDING_END: u16 = 1 << 10;
 const F_PENDING_DELTA: u16 = 1 << 11;
 
-#[derive(Clone, Debug)]
+/// The default starts at the first row with no end following or pixel allowance.
+#[derive(Clone, Debug, Default)]
 pub struct Planner {
     /// Points per physical pixel: the tolerance of the measured end.
     pixel: f64,
@@ -158,7 +158,8 @@ pub struct Planner {
     geom: [f64; 4],
     /// `[offset, maximum]`.
     pos: [f64; 2],
-    /// `[total, applied, from]` (`from` is `NaN` when no offset was observed).
+    /// `[total, applied, from]`. Travel starts at the last placement or the
+    /// offset at the first edit. With no observation, `from` is `NaN`.
     run: [f64; 3],
     /// `(sequence, answered, run_id)`.
     seq: (u32, u32, u32),
@@ -180,14 +181,8 @@ impl Planner {
     pub fn new(policy: Policy, pixel: f64) -> Self {
         Self {
             pixel,
-            geom_count: 0,
-            geom: [0.; 4],
-            pos: [0.; 2],
-            run: [0.; 3],
-            seq: (0, 0, 0),
-            epochs: (0, 0),
-            flags: 0,
             policy,
+            ..Self::default()
         }
     }
 
@@ -249,9 +244,13 @@ impl Planner {
 
     /// The displacement published to the host and not yet applied there.
     pub fn unapplied(&self) -> f64 {
-        self.has(F_HAS_RUN)
-            .then(|| self.run[0] - self.run[1])
-            .unwrap_or(0.)
+        let [total, applied, _] = self.run;
+        self.has(F_HAS_RUN).then_some(total - applied).unwrap_or(0.)
+    }
+
+    /// Last position reported or acknowledged by the host, before outstanding corrections.
+    pub fn host_offset(&self) -> Option<f64> {
+        self.has(F_HAS_POS).then_some(self.pos[0])
     }
 
     /// A host offset in core's frame, which already holds every published
@@ -260,16 +259,36 @@ impl Planner {
         host_offset + self.unapplied()
     }
 
+    /// The list keeps the displacement until its next turn. Start measuring
+    /// travel now without changing the total on an already issued request.
+    pub fn stage(&mut self, displacement: f64) {
+        let staged =
+            displacement != 0. && self.has(F_OPENED) && !self.has(F_RETIRED) && !self.from_end();
+        if staged && !self.has(F_HAS_RUN | F_STAGED) {
+            self.run[2] = self.host_offset().unwrap_or(f64::NAN);
+        }
+        self.set(F_STAGED, staged);
+        if !staged && !self.has(F_PENDING_DELTA) && self.unapplied() == 0. {
+            self.flags &= !F_HAS_RUN;
+        }
+    }
+
+    /// A report can retire the edit before the list publishes it.
+    pub fn staged(&self) -> bool {
+        self.has(F_STAGED)
+    }
+
     #[inline]
     pub fn turn(&mut self, turn: Turn) -> Option<Request> {
+        let staged = self.staged();
+        self.flags &= !F_STAGED;
         if self.has(F_RETIRED) {
             return None;
         }
         let g = turn.geometry;
         let next = [g.extent, g.viewport, g.insets[0], g.insets[1]];
-        let moved = !self.has(F_HAS_GEOM) || self.geom_count != g.count || self.geom != next;
+        let moved = self.geom_count != g.count || self.geom != next;
         (self.geom_count, self.geom) = (g.count, next);
-        self.flags |= F_HAS_GEOM;
         self.set(F_END_MEASURED, g.end_measured);
         if turn.reveal {
             self.flags = (self.flags | F_OPENED)
@@ -298,18 +317,15 @@ impl Planner {
         }
         if !self.has(F_HAS_RUN) {
             self.seq.2 = self.seq.2.wrapping_add(1).max(1);
-            let from = self
-                .has(F_HAS_POS)
-                .then_some(self.pos[0])
-                .unwrap_or(f64::NAN);
-            self.run = [0., 0., from];
+            if !staged {
+                self.run[2] = self.host_offset().unwrap_or(f64::NAN);
+            }
+            self.run[0] = 0.;
+            self.run[1] = 0.;
             self.flags |= F_HAS_RUN;
         }
         self.run[0] += turn.displacement;
-        Some(self.issue(Payload::Delta {
-            run: self.seq.2,
-            total: self.run[0],
-        }))
+        self.issue(F_PENDING_DELTA)
     }
 
     #[inline]
@@ -333,21 +349,17 @@ impl Planner {
                 if near || !had_pos || (report.offset - prev[0]).abs() > 1e-6 {
                     self.set(F_PINNED, self.policy.follow_end && near);
                 }
-                let viewport = self.has(F_HAS_GEOM).then_some(self.geom[1]).unwrap_or(0.);
-                if !report.live
-                    && self.has(F_HAS_RUN)
-                    && (report.offset - self.run[2]).abs() > viewport
-                {
-                    // The deferred anchor left the window with the reader.
-                    self.flags &= !(F_HAS_RUN | F_PENDING_DELTA);
+                let travel = (report.offset - self.run[2]).abs();
+                if self.has(F_HAS_RUN | F_STAGED) && travel > self.geom[1] {
+                    // Leave an issued End for the pin check below when follow is paused.
+                    self.flags &= !(F_HAS_RUN | F_STAGED | F_PENDING_DELTA);
                 }
             }
             Origin::Directed => self.set(F_PINNED, self.policy.follow_end && near),
-            Origin::Placement => {}
             Origin::Layout if had_pos && prev[1] != report.maximum && self.has(F_PINNED) => {
                 self.flags |= F_END_WANTED;
             }
-            Origin::Layout => {}
+            Origin::Layout | Origin::Placement => {}
         }
         if !self.has(F_PINNED) && matches!(report.origin, Origin::User | Origin::Directed) {
             // The reader left the end: an initial or deferred end request lapses.
@@ -378,21 +390,25 @@ impl Planner {
         let revealed = ack.supersedes_end(pending);
         if !ack.cancelled || revealed {
             // The answer observed where the reader now is.
-            let max = self
-                .has(F_HAS_POS)
-                .then_some(self.pos[1])
-                .unwrap_or(ack.offset);
-            self.pos = [ack.offset, max];
-            self.flags |= F_HAS_POS;
+            if !self.has(F_HAS_POS) {
+                self.pos[1] = ack.offset;
+                self.flags |= F_HAS_POS;
+            }
+            self.pos[0] = ack.offset;
         }
         if self.has(F_HAS_RUN) && self.seq.2 == ack.run {
+            if !ack.cancelled {
+                // The host can clamp an earlier total while its successor is pending.
+                self.run[2] = ack.offset;
+            }
             self.run[1] = ack.applied;
         }
         let row = pending.filter(|row| row.sequence == ack.sequence)?;
         self.flags &= !(F_PENDING_END | F_PENDING_DELTA);
         if let Payload::Delta { run, total } = row.payload {
-            if (ack.cancelled || (ack.run == run && ack.applied == total)) && self.seq.2 == run {
-                self.flags &= !F_HAS_RUN;
+            let applied = ack.run == run && ack.applied == total;
+            if ack.cancelled || (applied && !self.staged()) {
+                self.flags &= !(F_HAS_RUN | F_STAGED);
             }
         } else if revealed {
             self.flags &= !(F_PINNED | F_END_WANTED);
@@ -406,11 +422,11 @@ impl Planner {
     /// The list unmounted: retire its identity and every outstanding request.
     pub fn retire(&mut self) {
         self.flags = (self.flags | F_RETIRED)
-            & !(F_PENDING_END | F_PENDING_DELTA | F_HAS_RUN | F_END_WANTED);
+            & !(F_PENDING_END | F_PENDING_DELTA | F_HAS_RUN | F_STAGED | F_END_WANTED);
     }
 
     pub fn measured_end_wanted(&self) -> bool {
-        let need = F_END_WANTED | F_HAS_GEOM | F_END_MEASURED;
+        let need = F_END_WANTED | F_END_MEASURED;
         self.flags & need == need
     }
 
@@ -419,19 +435,14 @@ impl Planner {
         if (self.has(F_LIVE) && !allow_live) || !self.measured_end_wanted() {
             return None;
         }
-        self.flags &= !(F_END_WANTED | F_HAS_RUN);
-        Some(self.issue(Payload::End))
+        self.flags &= !(F_END_WANTED | F_HAS_RUN | F_STAGED);
+        self.issue(F_PENDING_END)
     }
 
-    fn issue(&mut self, payload: Payload) -> Request {
+    fn issue(&mut self, kind: u16) -> Option<Request> {
         self.seq.0 += 1;
         self.epochs.1 = self.epochs.0;
-        let kind = [F_PENDING_DELTA, F_PENDING_END][matches!(payload, Payload::End) as usize];
         self.flags = (self.flags & !(F_PENDING_END | F_PENDING_DELTA)) | kind;
-        Request {
-            sequence: self.seq.0,
-            input_epoch: self.epochs.0,
-            payload,
-        }
+        self.pending()
     }
 }

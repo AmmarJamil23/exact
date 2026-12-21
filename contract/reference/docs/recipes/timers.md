@@ -1,6 +1,6 @@
 # Recipe: timers
 
-Declare a `task` in the root or in [a child that stays mounted](timer-in-a-component.md).
+Declare a `task` in the root or in [a child component](timer-in-a-component.md).
 `every(ms, action)` repeats and `after(ms, action)` fires once. Use `when cond` to run
 the timer only while a condition holds. This countdown puts the readout and button in
 the list's first row.

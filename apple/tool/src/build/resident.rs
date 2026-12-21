@@ -8,6 +8,9 @@ impl Resident {
         crate::selection::app_sources(bytes)
     }
     pub fn check(session: &str, app: &Path) -> Result<()> {
+        Self::source_plan(session, app).map(drop)
+    }
+    pub(super) fn validate(session: &str, app: &Path) -> Result<()> {
         let valid = session
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-');
@@ -15,7 +18,7 @@ impl Resident {
             return Err("session id needs 1..40 ASCII letters, digits or hyphens".into());
         }
         fs::metadata(app.join("app.contract")).map_err(|e| e.to_string())?;
-        reject_swift(app, app)
+        Ok(())
     }
     pub fn preflight(session: &str, app: &Path) -> Result<Option<PathBuf>> {
         Self::preflight_plan(session, app).map(|(_, worker)| worker)
@@ -37,10 +40,13 @@ impl Resident {
         }
         Ok(())
     }
-    fn preflight_plan(session: &str, app: &Path) -> Result<(exact_plan::Plan, Option<PathBuf>)> {
-        Self::check(session, app)?;
+    fn source_plan(
+        session: &str,
+        app: &Path,
+    ) -> Result<(contract::Manifest, exact_plan::Plan, contract::SourceMap)> {
+        Self::validate(session, app)?;
         let manifest = contract::Manifest::read(app)?;
-        let id = manifest.id;
+        let id = &manifest.id;
         if !id.split('.').all(|label| {
             !label.is_empty()
                 && label
@@ -54,6 +60,12 @@ impl Resident {
             origin::Target::Resident,
             |errors| contract::format_compile_errors(&errors).into(),
         )?;
+        check_swift(app, &manifest, &plan)?;
+        Ok((manifest, plan, map))
+    }
+    fn preflight_plan(session: &str, app: &Path) -> Result<(exact_plan::Plan, Option<PathBuf>)> {
+        let (manifest, plan, map) = Self::source_plan(session, app)?;
+        let id = manifest.id;
         haptics::Patterns::for_plan(app, &manifest.json, &plan)?;
         let mut admission = Admission::default();
         let canvas = crate::selection::resident_canvas(&plan, app, None)?;
@@ -87,7 +99,7 @@ impl Resident {
         app: &Path,
         stage: impl FnMut(&str) -> Result<()>,
     ) -> Result<Publication> {
-        Self::check(session, app)?;
+        Self::validate(session, app)?;
         let output = Output::claim(out)?;
         let source = out.join("source/app.contract");
         if source.parent().unwrap().exists() {
@@ -173,7 +185,32 @@ fn copy_entries(from: &Path, to: &Path, skip_exact: bool) -> Result<()> {
     }
     Ok(())
 }
-fn reject_swift(app: &Path, directory: &Path) -> Result<()> {
+
+pub(super) fn check_swift(
+    app: &Path,
+    manifest: &contract::Manifest,
+    plan: &exact_plan::Plan,
+) -> Result<()> {
+    use exact_apple_stamp::plist::{bundle_id_override, sanitize_bundle_stem};
+    let packages = plan.package_extensions();
+    if packages.values().any(|id| id.starts_with("local/")) {
+        let selected = native_views::local::ios(plan, app)?;
+        if let Some(path) = selected.first_ios_source(app) {
+            return Err(Failure::ResidentSwift {
+                provider: path.to_string_lossy().replace('\\', "/"),
+                bundle: format!("{}.app", sanitize_bundle_stem(&manifest.name)),
+                identifier: bundle_id_override(manifest)
+                    .unwrap_or(&manifest.id)
+                    .to_owned(),
+            });
+        }
+    }
+    let unused = exact_apple_stamp::classify::unused_local_packages(app, manifest, &packages);
+    reject_loose_swift(app, app, unused)
+}
+
+// Swift outside a declared package still requires a native extension.
+fn reject_loose_swift(app: &Path, directory: &Path, unused: bool) -> Result<()> {
     for entry in fs::read_dir(directory).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
         let name = path
@@ -183,11 +220,11 @@ fn reject_swift(app: &Path, directory: &Path) -> Result<()> {
         if name.starts_with('.') || ["target", "node_modules"].contains(&name) {
             continue;
         }
-        if path.is_symlink() {
+        if path.is_symlink() || (unused && directory == app && name == "modules") {
             continue;
         }
         if path.is_dir() {
-            reject_swift(app, &path)?;
+            reject_loose_swift(app, &path, unused)?;
         } else if path.extension().and_then(|s| s.to_str()) == Some("swift") {
             return Err(format!("prebuilt iOS development host cannot load app-owned Swift `{}`; supply a native development extension or remove that input", path.strip_prefix(app).map_err(|e| e.to_string())?.display()).into());
         }
@@ -271,10 +308,6 @@ fn inspect(
     {
         admission.push(message.into(), message.into());
     }
-    if button_metrics::sized(plan) {
-        let message = button_metrics::UNSUPPORTED;
-        admission.push(message.into(), message.into());
-    }
     if swift_hooks::needs_gesture_bridge(plan) {
         let message = "Gesture programs, drag handles and reorder lists require a per-app iOS gesture bridge. Build a standalone app with `exact-apple-tool build simulator core --app <path/to/app.contract>`.";
         admission.push(
@@ -305,32 +338,15 @@ fn inspect(
     if !canvas.drawers.is_empty() {
         for (node, row) in plan.nodes.iter().enumerate() {
             if row.node_type == exact_schema::NodeType::Svg as u8 {
-                let message =
-                    "this Canvas 2D catalogue has no Svg companion; separate those compositions";
+                let message = crate::admit::CANVAS_SVG;
                 admission.push(
                     message.into(),
                     located(node, &format!("{message} (plan node {node})")),
                 );
             }
         }
-        if exact_core_link::plan_uses_material(plan) {
-            let message =
-                "plans combining Canvas and native glass/materials are not yet supported on Apple";
-            admission.push(message.into(), message.into());
-        }
-        if exact_core_link::plan_uses_video(plan) {
-            let message = "plans combining Canvas and <video> are not yet supported on Apple";
-            admission.push(message.into(), message.into());
-        }
-        if exact_core_link::plan_uses_native_tab_bar(plan) {
-            let message =
-                "plans combining Canvas and native UITabBarController are not yet supported on Apple";
-            admission.push(message.into(), message.into());
-        }
-        if exact_core_link::plan_uses_refresh(plan) {
-            let message =
-                "plans combining Canvas and pull-to-refresh are not yet supported on Apple";
-            admission.push(message.into(), message.into());
+        for message in crate::admit::canvas_hosts(plan, true) {
+            admission.push(message.clone().into(), message);
         }
     }
     let vector = exact_apple_stamp::vectors::bake(plan).unwrap_or_else(|error| {

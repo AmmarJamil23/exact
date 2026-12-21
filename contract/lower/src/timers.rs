@@ -72,6 +72,35 @@ impl Lowerer<'_> {
             }
         }
         for t in tasks {
+            self.task(t, scope)?;
+        }
+        Ok(())
+    }
+
+    /// A framed def's own tasks, under its name tables: one row each, run once per
+    /// mounted instance in its frame (`component_def_timers`).
+    pub(crate) fn def_timers(
+        &mut self,
+        def: exact_plan::ComponentDefsId,
+        tasks: &[Task],
+        scope: &Scope,
+    ) -> Result<(), Vec<LowerError>> {
+        for t in tasks {
+            check_duration(t)?;
+        }
+        let start = self.b.plan().timers.len() as u32;
+        for t in tasks {
+            self.task(t, scope)?;
+        }
+        let len = self.b.plan().timers.len() as u32 - start;
+        self.b
+            .component_def_timers(def, exact_plan::TimersRange { start, len });
+        Ok(())
+    }
+
+    /// One task's timer row, its action named in the current name tables.
+    fn task(&mut self, t: &Task, scope: &Scope) -> Result<(), Vec<LowerError>> {
+        {
             let action = self.actions[self.action_names[t.timer.1.as_str()]];
             let id = if t.kind == TaskKind::Change {
                 if t.key.is_none() || !t.options.is_empty() {

@@ -90,10 +90,10 @@ line_pattern = '^\s*icon\.(?:[Cc]laude|[Cc]odex|[Gg]rok) = icon\(svg "icons/(?:[
 reason = "The site maps public product icons to bundled SVG files."
 
 [[exemption]]
-path = "docs/site/app.test.contract"
+path = "docs/site/tests/browser.test.mjs"
 category = "reviewer"
-line_pattern = '^\s*expect tree has "open-(?:[Cc]laude(?:-code)?|[Cc]odex|[Gg]rok)"$'
-reason = "The tree assertions identify public menu actions."
+line_pattern = '''^\s*'open-(?:[Cc]laude(?:-code)?|[Cc]odex|[Gg]rok)',$'''
+reason = "The browser test identifies the public menu actions."
 
 [[exemption]]
 path = "docs/site/assets/icons/expo-styleguide-icons-LICENSE.txt"

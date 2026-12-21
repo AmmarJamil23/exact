@@ -16,7 +16,7 @@ pub(crate) mod history;
 // Bump when a passing receipt could mean something different under the new
 // input projection or execution rules. Revision checks use their own cache.
 const GATE_VERSION: &str = "unit-inputs-v21";
-// Receipt compatibility unit-inputs-v21 244ba0bd032a593494dc847759f9ec09a35cfbc362efd24a4122ca5b5a524695
+// Receipt compatibility unit-inputs-v21 91051d7300adda0709d551bea2d958036d4717824ce54ea5405a11ac24e958a6
 // A v21 receipt records a run in the scrubbed blocking environment, keyed by Cargo's active
 // caller configuration, blocking package-directory ignored files, and tracked/unignored/ignored
 // symlink targets, under the completion rules: shell-wrapped steps, checkout-relative manifests,

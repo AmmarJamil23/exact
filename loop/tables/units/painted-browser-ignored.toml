@@ -1,5 +1,5 @@
 prepare = "bun install --frozen-lockfile"
-check = "cargo test -p exact-painted --test browser padding_boxes_match_chromium -- --ignored --nocapture"
+check = "cargo test -p exact-painted --test all browser::padding_boxes_match_chromium -- --ignored --nocapture"
 
 builds = "Preparation compiles shared artifacts or selects generated inputs consumed by this check."
 

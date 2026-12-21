@@ -171,14 +171,20 @@ fn pre_push_bar_items_back_guard_and_fixed_cover_insets_refuse_seeds() -> Result
     let nav_src = fs::read_to_string(&nav_path).map_err(|e| e.to_string())?;
     let chrome_src =
         fs::read_to_string(r.join("apple/swift/Chrome.swift")).map_err(|e| e.to_string())?;
+    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let helpers = super::applier_helpers::extract_applier_animation_helpers(include_str!(
+        "../../../swift/Applier.swift"
+    ));
+    let animation = tmp.path().join("Animation.swift");
+    fs::write(&animation, helpers).map_err(|e| e.to_string())?;
     let files = [
         nav_path.clone(),
         r.join("apple/swift/Chrome.swift"),
         r.join("apple/swift/ModalPresent.swift"),
         r.join("apple/tool/tests/navigation/PrePushAndInsetProbe.swift"),
+        animation,
     ];
     let defines = ["NAV_CHROME", "BACK_GUARDS", "NATIVE_HINTS", "VIEWPORT"];
-    let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let bin = tmp.path().join("pre_push_probe");
     let refs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     compile_sim_swift(&sdk, &refs, &defines, &bin)?;

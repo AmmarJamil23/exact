@@ -1272,21 +1272,19 @@ impl Snapshot {
         Ok(Self { temporary, _live, source_index: root.join(index), work, extra: BTreeSet::new() })
     }
 
-    fn index_git(
-        &self,
-        root: &Path,
-        index: &Path,
-        args: &[&str],
-        deadline: Option<Instant>,
-    ) -> Result<String, String> {
-        let command: Vec<_> = ["git", "-c", "core.splitIndex=false"]
-            .into_iter()
-            .chain(args.iter().copied())
-            .collect();
-        self.work.capture(root, &command, &[("GIT_INDEX_FILE", index)], deadline)
-    }
-
     fn read(&self, root: &Path, deadline: Option<Instant>) -> Result<SnapshotTrees, String> {
+        use crate::process::{capture_with_input, path_input};
+        let run = |index: &Path, args: &[&str], input| {
+            let config = ["git", "-c", "core.splitIndex=false"];
+            let command = [config.as_slice(), args].concat();
+            self.work.add(|c| c.git_subprocesses += 1);
+            let env = [("GIT_INDEX_FILE", index)];
+            capture_with_input(root, &command, &env, deadline, input)
+        };
+        let git = |index: &Path, args: &[&str]| run(index, args, std::process::Stdio::null());
+        let remove = |index: &Path, paths: &BTreeSet<String>| {
+            run(index, &["update-index", "--force-remove", "-z", "--stdin"], path_input(paths)?)
+        };
         let sparse = ["git", "config", "--bool", "--default=false", "--get", "core.sparseCheckout"];
         if self.work.capture(root, &sparse, &[], deadline)?.trim() == "true" {
             return Err("sparse checkout hides inputs; run git sparse-checkout disable".into());
@@ -1298,11 +1296,11 @@ impl Snapshot {
                 std::io::copy(&mut source, &mut copy).map_err(|e| e.to_string())?;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                self.index_git(root, &staged, &["read-tree", "--empty"], deadline)?;
+                git(&staged, &["read-tree", "--empty"])?;
             }
             Err(e) => return Err(e.to_string()),
         }
-        let flags = self.index_git(root, &staged, &["ls-files", "-v", "-z"], deadline)?;
+        let flags = git(&staged, &["ls-files", "-v", "-z"])?;
         let hidden: Vec<_> = flags
             .split('\0')
             .filter(|p| p.as_bytes().first().is_some_and(|b| b.is_ascii_lowercase() || *b == b'S'))
@@ -1316,7 +1314,7 @@ impl Snapshot {
         if !hidden.is_empty() {
             return Err(format!("index flags hide inputs; clear them: {}", hidden.join("; ")));
         }
-        let indexed = self.index_git(root, &staged, &["write-tree"], deadline).map_err(|e| {
+        let indexed = git(&staged, &["write-tree"]).map_err(|e| {
             if e.starts_with(crate::process::MACHINE_LIMIT) {
                 e
             } else {
@@ -1330,7 +1328,13 @@ impl Snapshot {
             fs::copy(&staged, &index).map_err(|e| e.to_string())?;
         }
         let mut ignored = BTreeSet::new();
-        if !self.extra.is_empty() {
+        // ls-files has no stdin mode. Bound its literal pathspecs, including terminators.
+        const BATCH_BYTES: usize = 64 * 1024;
+        let mut extra = self.extra.iter().peekable();
+        while let Some(first) = extra.peek() {
+            if first.len() >= BATCH_BYTES {
+                return Err(format!("{first}: path exceeds the Git pathspec batch limit"));
+            }
             let mut args = vec![
                 "--literal-pathspecs",
                 "ls-files",
@@ -1340,73 +1344,47 @@ impl Snapshot {
                 "-z",
                 "--",
             ];
-            args.extend(self.extra.iter().map(String::as_str));
+            let mut remaining = BATCH_BYTES;
+            while let Some(path) = extra.next_if(|p| p.len() < remaining) {
+                remaining -= path.len() + 1;
+                args.push(path);
+            }
             // The ordinary index supplies ignore status even after the receipt index caches these files.
-            ignored.extend(
-                self.index_git(root, &staged, &args, deadline)?
-                    .split_terminator('\0')
-                    .map(str::to_string),
-            );
+            ignored.extend(git(&staged, &args)?.split_terminator('\0').map(str::to_owned));
         }
         // Git builds may ignore subsecond stat fields. Compare them ourselves before
         // trusting any cached object id, including when mtime was restored by a writer.
-        let listing = self.index_git(root, &index, &["ls-files", "--debug", "-z"], deadline)?;
+        let listing = git(&index, &["ls-files", "--debug", "-z"])?;
         let dirty = crate::tree::stat_changes(root, &listing, ignored.clone())?;
+        let filemode = ["-c", "core.filemode=true"];
         if !dirty.is_empty() {
-            let mut args = vec!["update-index", "--force-remove", "--"];
-            args.extend(dirty.iter().map(String::as_str));
-            self.index_git(root, &index, &args, deadline)?;
-            let names: String = dirty
-                .iter()
-                .filter(|p| root.join(p).symlink_metadata().is_ok())
-                .map(|p| format!("{p}\0"))
-                .collect();
-            if !names.is_empty() {
-                let list = self.temporary.path().join("dirty");
-                std::fs::write(&list, names).map_err(|e| e.to_string())?;
-                let add_args = [
-                    "-c",
-                    "core.filemode=true",
+            remove(&index, &dirty)?;
+            let mut present =
+                dirty.iter().filter(|p| root.join(p).symlink_metadata().is_ok()).peekable();
+            if present.peek().is_some() {
+                let add = [
                     "--literal-pathspecs",
                     "add",
                     "-f",
-                    "--pathspec-from-file",
-                    list.to_str().ok_or("non UTF-8 temporary path")?,
+                    "--pathspec-from-file=-",
                     "--pathspec-file-nul",
                 ];
-                self.index_git(root, &index, &add_args, deadline)?;
+                run(&index, &[filemode.as_slice(), &add].concat(), path_input(present)?)?;
             }
             self.hash_counts(root, dirty.iter().map(String::as_str));
         }
-        let others = self.index_git(
-            root,
-            &index,
-            &["ls-files", "--others", "--exclude-standard", "-z"],
-            deadline,
-        )?;
+        let others = git(&index, &["ls-files", "--others", "--exclude-standard", "-z"])?;
         self.hash_counts(root, others.split_terminator('\0'));
-        let add_all = [
-            "-c",
-            "core.filemode=true",
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.ignorestat=false",
-            "add",
-            "-A",
-            "--",
-            ".",
-        ];
-        self.index_git(root, &index, &add_all, deadline)?;
-        let receipt = self.index_git(root, &index, &["write-tree"], deadline)?.trim().to_string();
+        let add_all =
+            ["-c", "core.fsmonitor=false", "-c", "core.ignorestat=false", "add", "-A", "--", "."];
+        git(&index, &[filemode.as_slice(), &add_all].concat())?;
+        let receipt = git(&index, &["write-tree"])?.trim().to_string();
         let working = if ignored.is_empty() {
             receipt.clone()
         } else {
             fs::copy(&index, &staged).map_err(|e| e.to_string())?;
-            let mut args = vec!["update-index", "--force-remove", "--"];
-            args.extend(ignored.iter().map(String::as_str));
-            self.index_git(root, &staged, &args, deadline)?;
-            self.index_git(root, &staged, &["write-tree"], deadline)?.trim().to_string()
+            remove(&staged, &ignored)?;
+            git(&staged, &["write-tree"])?.trim().to_string()
         };
         // Use the receipt tree listing (shared via Work::listing cache) so every tracked,
         // unignored, and declared ignored symlink (120000) resolves its target without

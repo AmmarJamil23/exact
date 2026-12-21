@@ -43,8 +43,7 @@ impl Door for GivesBack {
 
 /// The fixture with its add named and the add's failure shown.
 fn named() -> tempfile::TempDir {
-    let mut source = std::fs::read_to_string(app().join("app.contract")).unwrap();
-    for (from, to) in [
+    shape::edited_fixture(&[
         (
             "    write notes.add(Note(title=draft))\n",
             "    write added = notes.add(Note(title=draft))\n",
@@ -53,14 +52,7 @@ fn named() -> tempfile::TempDir {
             "      button \"Add note\" press=add testId=\"add\"\n",
             "      button \"Add note\" press=add testId=\"add\"\n      if failed(added)\n        text \"Add failed\"\n",
         ),
-    ] {
-        assert_eq!(source.matches(from).count(), 1, "{from:?}");
-        source = source.replacen(from, to, 1);
-    }
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("app.contract"), source).unwrap();
-    std::fs::copy(app().join("app.json"), dir.path().join("app.json")).unwrap();
-    dir
+    ])
 }
 
 /// Whether the add's named status failed after the given-back add, and the titles the next
@@ -85,7 +77,7 @@ fn given_back(swallow: bool) -> (bool, Vec<String>) {
     first.engine.outstanding = 0;
     drop(first);
     let second = launched_at(app.path(), &path, Counting).unwrap();
-    let titles = second.window().into_iter().map(|(_, t)| t).collect();
+    let titles = second.titles();
     (failed, titles)
 }
 
@@ -128,6 +120,6 @@ fn a_refusal_that_releases_the_next_edit_is_posted_in_the_same_pass() {
     assert!(first.engine.sync(find).is_ok(), "one question drains both");
     drop(first);
     let second = launched_at(app.path(), &path, Counting).unwrap();
-    let titles: Vec<String> = second.window().into_iter().map(|(_, t)| t).collect();
+    let titles: Vec<String> = second.titles();
     assert_eq!(titles, ["twice"], "the second add committed");
 }

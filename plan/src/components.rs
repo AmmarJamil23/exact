@@ -145,6 +145,13 @@ impl Plan {
         })
     }
 
+    /// Timer rows before the first component range belong to the root.
+    pub fn root_timers(&self) -> usize {
+        self.component_def_timers
+            .first()
+            .map_or(self.timers.len(), |row| row.timers.start as usize)
+    }
+
     /// Whether a press handler accepts the optional mouse record.
     pub fn takes_mouse_record(&self) -> bool {
         self.takes_event_record(super::EventKind::Press, 0)
@@ -287,6 +294,7 @@ impl Plan {
         if self.component_defs.is_empty()
             && self.component_uses.is_empty()
             && self.component_def_frames.is_empty()
+            && self.component_def_timers.is_empty()
             && self.component_use_frames.is_empty()
             && self.component_slots.is_empty()
         {
@@ -430,6 +438,26 @@ impl Plan {
                         }
                     }
                 }
+            }
+            // Def timers are one run after the root's, in def order, so the root's are a prefix.
+            let mut next = self.root_timers() as u32;
+            for (i, row) in self.component_def_timers.iter().enumerate() {
+                if (i > 0 && self.component_def_timers[i - 1].def.0 >= row.def.0)
+                    || self
+                        .def_frame(row.def)
+                        .is_none_or(|frame| frame.slots.len == 0)
+                {
+                    return Err(bad("component_def_timers", i, "def"));
+                }
+                if row.timers.len == 0 || row.timers.start != next {
+                    return Err(bad("component_def_timers", i, "timers"));
+                }
+                next = next
+                    .checked_add(row.timers.len)
+                    .ok_or_else(|| bad("component_def_timers", i, "timers"))?;
+            }
+            if next as usize != self.timers.len() {
+                return Err(bad("component_def_timers", 0, "timers"));
             }
             for (i, df) in self.component_def_frames.iter().enumerate() {
                 let def_arm = self.component_def(df.def).arm;

@@ -3,8 +3,8 @@
 The front end is copied from exact2 commit `9d95ed765` (LLP 1177 §3).
 `copied/contract.toml` records its sources, behavioral checks and warm measurements.
 
-Run `cargo test --locked -p contract --test behavior` for 35 corpus tests.
-They compile plans, round-trip the codec, then check runner observations:
+Run `cargo test --locked -p contract --test all behavior::` for the behavior suite.
+Its 35 corpus tests compile plans, round-trip the codec, then check runner observations:
 state, rendered properties, events, resources, mutations and timers. The
 rejection test checks all 245 cases in `contract/corpus/rejects.txt` against
 their diagnostic ids. Compatibility is judged by observed behavior.

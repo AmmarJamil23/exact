@@ -229,6 +229,56 @@ fn keyboard_recipes_keep_typing_or_dismiss_on_submit() {
 }
 
 #[test]
+fn native_editor_recipe_tracks_equal_edits_and_rejects_late_ones() {
+    use crate::exact_runner::{Kernel, Runner};
+    use exact_plan::Value;
+
+    let app = super::diagnostics::App::new("native-editor");
+    app.write(
+        "app.json",
+        r#"{"app":{"name":"Search","id":"org.example.search"},"packages":["local/search"]}"#,
+    );
+    let examples = blocks();
+    for file in [
+        "contract modules/search/module.contract",
+        "swift modules/search/ios/Search.swift",
+        "contract app.contract",
+    ] {
+        let block = examples
+            .iter()
+            .find(|b| b.doc.ends_with("recipes/native-views.md") && b.info == file)
+            .unwrap_or_else(|| panic!("missing {file} in native-views.md"));
+        app.write(file.split_once(' ').unwrap().1, &block.body);
+    }
+    let plan = contract::compile_path(&app.0.join("app.contract")).unwrap();
+    let mut runner =
+        Runner::boot(plan, (), Kernel::with_monospace(), Default::default(), "/").unwrap();
+    let edit = |epoch, serial, text: &str| {
+        vec![Value::record(vec![
+            Value::Number(epoch),
+            Value::Number(serial),
+            Value::str(text),
+        ])]
+    };
+    for serial in [2., 3.] {
+        runner.act("accept", edit(0., serial, "生")).unwrap();
+        assert_eq!(runner.slot("ack"), Some(&Value::Number(serial)));
+    }
+    runner.act("accept", edit(0., 1., "old")).unwrap();
+    assert_eq!(runner.slot("ack"), Some(&Value::Number(3.)));
+    assert_eq!(runner.slot("query"), Some(&Value::str("生")));
+    for epoch in [1., 2.] {
+        runner.act("clear", vec![]).unwrap();
+        assert_eq!(runner.slot("epoch"), Some(&Value::Number(epoch)));
+    }
+    runner.act("accept", edit(0., 4., "late")).unwrap();
+    assert_eq!(runner.slot("ack"), Some(&Value::Number(0.)));
+    assert_eq!(runner.slot("query"), Some(&Value::str("")));
+    runner.act("accept", edit(2., 1., "new")).unwrap();
+    assert_eq!(runner.slot("query"), Some(&Value::str("new")));
+}
+
+#[test]
 fn intersect_help_and_paging_guide_match_native_admission() {
     use crate::vocab::{stdout, vocab};
     use exact_core_plan::{AdmissionHost, StyleColumn};

@@ -1,6 +1,6 @@
 //! Pure URL canonicalization, typed location values, static redirects, and cold projection.
 //! No navigation history or mutable singleton is part of this crate (LLP 1177.006, LLP 1212 D1).
-#![cfg_attr(exact_core_no_std, no_std)]
+#![cfg_attr(all(exact_core_no_std, not(test)), no_std)]
 #![forbid(unsafe_code)]
 extern crate alloc;
 mod codec;

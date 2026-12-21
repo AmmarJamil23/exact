@@ -1,4 +1,4 @@
-check = "cargo test -p exact-apple-account-origin"
+check = "cargo test -p exact-apple-account-origin --features account-files"
 measured_ms = 3081
 budget_ms = 6200
 readings_ms = [2867, 2931, 1870, 3081, 1762]

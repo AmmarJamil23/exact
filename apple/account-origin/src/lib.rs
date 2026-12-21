@@ -14,6 +14,8 @@ mod app;
 mod carrier;
 #[cfg(target_vendor = "apple")]
 mod ffi;
+#[cfg(feature = "account-files")]
+mod files;
 mod host;
 mod launch;
 mod startup;

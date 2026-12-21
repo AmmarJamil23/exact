@@ -1,6 +1,9 @@
+//! The source build needs executable permissions, the Android Rust target and rust-src.
+#![cfg(unix)]
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 
 fn fake_executable(path: &Path) {
@@ -55,7 +58,7 @@ fn preflight_checks_workspace_pin_and_every_executable_through_metadata() {
         "[toolchain]\nchannel = 'missing'\n",
     )
     .unwrap();
-    let executables: [(&str, PathBuf, &str); 15] = [
+    let executables = [
         ("aapt2", tools.join("aapt2"), "sdkmanager"),
         ("d8", tools.join("d8"), "sdkmanager"),
         ("zipalign", tools.join("zipalign"), "sdkmanager"),
@@ -67,6 +70,7 @@ fn preflight_checks_workspace_pin_and_every_executable_through_metadata() {
         ),
         ("llvm-strip", ndk.join("llvm-strip"), "sdkmanager"),
         ("llvm-nm", ndk.join("llvm-nm"), "sdkmanager"),
+        ("llvm-readelf", ndk.join("llvm-readelf"), "sdkmanager"),
         ("llvm-ar", ndk.join("llvm-ar"), "sdkmanager"),
         ("java", java.join("bin/java"), "JAVA_HOME"),
         ("javac", java.join("bin/javac"), "JAVA_HOME"),

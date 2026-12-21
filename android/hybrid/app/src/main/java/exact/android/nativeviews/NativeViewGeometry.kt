@@ -365,7 +365,7 @@ internal fun punchNativeViewDescendantsGeometry(
         canvas.clipRect(0f, 0f, wPx, hPx)
         canvas.translate(
             -(container.scrollX * density).roundToInt().toFloat(),
-            -(container.scrollY * density).roundToInt().toFloat(),
+            -(scene.shownScrollY(container) * density).roundToInt().toFloat(),
         )
     } else if (container.clipEnabled) {
         canvas.clipRect(
@@ -714,7 +714,7 @@ internal fun projectNativeViewGeometryCore(
         }
         if (p.isScrollable) {
             addClipRect(0f, 0f, p.shownWidth, pH)
-            m.preTranslate(-p.scrollX, -p.scrollY)
+            m.preTranslate(-p.scrollX, -scene.shownScrollY(p))
         } else if (p.clipEnabled) {
             addClipRect(p.clipX, p.clipY, p.clipX + p.clipW, p.clipY + p.clipH)
         }
@@ -1117,149 +1117,6 @@ internal fun formatNativeViewErrorLogCore(tag: String, op: String, err: Throwabl
     }
 }
 
-/**
- * Incremental O(delta) index of non-clipping ancestors that hold an overflowing child, compiled
- * only when native views are enabled (`P1`/`P9`). Never rebuilds on text/color deltas or scrolling.
- */
-internal class SceneOverflowIndex {
-    private var overflowingNodes: HashSet<Int>? = null
-    private var overflowAncestors: HashSet<Int>? = null
-    private var ancestorsDirty: Boolean = false
-    private var manualMode: Boolean = true
-    private var manualRev: Long = Long.MIN_VALUE
-    private var manualCount: Int = -1
-
-    fun clear() {
-        overflowingNodes?.clear()
-        overflowAncestors?.clear()
-        ancestorsDirty = false
-        manualRev = Long.MIN_VALUE
-        manualCount = -1
-    }
-
-    fun onRemove(id: Int) {
-        if (overflowingNodes?.remove(id) == true || overflowAncestors?.contains(id) == true) {
-            ancestorsDirty = true
-        }
-    }
-
-    fun markDirtyOnTopologyChange(id: Int, parentChanged: Boolean, clipOrScrollChanged: Boolean) {
-        if ((parentChanged && (overflowAncestors?.contains(id) == true || overflowingNodes?.contains(id) == true)) ||
-            (clipOrScrollChanged && !overflowingNodes.isNullOrEmpty())
-        ) {
-            ancestorsDirty = true
-        }
-    }
-
-    fun beginDelta() {
-        manualMode = false
-    }
-
-    fun finishDelta(
-        scene: SceneState,
-        childTouched: ArrayList<Int>?,
-        parentTouched: ArrayList<Int>?,
-        oldEntries: ArrayList<SceneEntry>?,
-    ) {
-        if (childTouched != null) {
-            for (id in childTouched) scene.nodes[id]?.let { refreshNode(scene, it) }
-        }
-        if (parentTouched != null) {
-            for (pid in parentTouched) {
-                val p = scene.nodes[pid] ?: continue
-                for (cid in p.children) scene.nodes[cid]?.let { refreshNode(scene, it) }
-            }
-        }
-        if (oldEntries != null) {
-            for (e in oldEntries) if (e.nodeId != 0) scene.nodes[e.nodeId]?.let { refreshNode(scene, it) }
-        }
-        if (scene.entries.isNotEmpty()) {
-            for (e in scene.entries) if (e.nodeId != 0) scene.nodes[e.nodeId]?.let { refreshNode(scene, it) }
-        }
-    }
-
-    private fun refreshNode(scene: SceneState, c: SceneNode) {
-        val pid = c.parentId
-        val p = if (pid != 0) scene.nodes[pid] else null
-        val overflows = p != null && !p.isScrollable && !p.clipEnabled && c.width > 0f && c.height > 0f && run {
-            val cx0 = c.x + (scene.columnOf(c.id)?.colX ?: 0f)
-            val cy0 = c.y
-            cx0 < -1e-3f || cy0 < -1e-3f || cx0 + c.width > p.width + 1e-3f || cy0 + c.height > p.height + 1e-3f
-        }
-        val changed = if (overflows) {
-            (overflowingNodes ?: HashSet<Int>(4).also { overflowingNodes = it }).add(c.id)
-        } else {
-            overflowingNodes?.remove(c.id) == true
-        }
-        if (changed) ancestorsDirty = true
-    }
-
-    fun isOverflowAncestor(scene: SceneState, id: Int): Boolean {
-        if (manualMode && (manualRev != scene.revision || manualCount != scene.nodes.size)) {
-            overflowingNodes?.clear()
-            for (c in scene.nodes.values) refreshNode(scene, c)
-            ancestorsDirty = true
-            manualRev = scene.revision
-            manualCount = scene.nodes.size
-        }
-        val ov = overflowingNodes
-        if (ov == null || ov.isEmpty()) return false
-        if (ancestorsDirty) {
-            val ancs = overflowAncestors ?: HashSet<Int>(8).also { overflowAncestors = it }
-            ancs.clear()
-            for (cid in ov) {
-                var ancId = scene.nodes[cid]?.parentId ?: 0
-                var depth = 0
-                while (ancId != 0 && depth < MAX_SCENE_DEPTH) {
-                    val anc = scene.nodes[ancId] ?: break
-                    if (anc.isScrollable || anc.clipEnabled) break
-                    if (!ancs.add(ancId)) break
-                    ancId = anc.parentId
-                    depth++
-                }
-            }
-            ancestorsDirty = false
-        }
-        return overflowAncestors?.contains(id) == true
-    }
-}
-
-private fun ensureOverflowIndex(scene: SceneState): SceneOverflowIndex =
-    (scene.overflowState as? SceneOverflowIndex) ?: SceneOverflowIndex().also { scene.overflowState = it }
-
-internal fun sceneOverflowClear(scene: SceneState) {
-    (scene.overflowState as? SceneOverflowIndex)?.clear()
-}
-
-internal fun sceneOverflowOnRemove(scene: SceneState, id: Int) {
-    (scene.overflowState as? SceneOverflowIndex)?.onRemove(id)
-}
-
-internal fun sceneOverflowMarkDirtyOnTopology(
-    scene: SceneState,
-    id: Int,
-    parentChanged: Boolean,
-    clipOrScrollChanged: Boolean,
-) {
-    (scene.overflowState as? SceneOverflowIndex)?.markDirtyOnTopologyChange(id, parentChanged, clipOrScrollChanged)
-}
-
-internal fun sceneOverflowBeginDelta(scene: SceneState) {
-    ensureOverflowIndex(scene).beginDelta()
-}
-
-internal fun sceneOverflowFinishDelta(
-    scene: SceneState,
-    childTouched: ArrayList<Int>?,
-    parentTouched: ArrayList<Int>?,
-    oldEntries: ArrayList<SceneEntry>?,
-) {
-    ensureOverflowIndex(scene).finishDelta(scene, childTouched, parentTouched, oldEntries)
-}
-
-internal fun sceneOverflowIsAncestor(scene: SceneState, id: Int): Boolean =
-    ensureOverflowIndex(scene).isOverflowAncestor(scene, id)
-
 private const val AX_PAINTED_OVERLAY_SENTINEL = Int.MIN_VALUE + 2
 
 internal fun hitVirtualAtNativeViews(
@@ -1391,9 +1248,10 @@ private fun hitVirtualNodeNativeViews(
     val clipped = !node.isScrollable && node.clipEnabled &&
         (nx < node.clipX || ny < node.clipY || nx > node.clipX + node.clipW || ny > node.clipY + node.clipH)
     val childX = if (node.isScrollable) nx + node.scrollX else nx
-    val childY = if (node.isScrollable) ny + node.scrollY else ny
+    val scrollY = if (node.isScrollable) scene.shownScrollY(node) else 0f
+    val childY = ny + scrollY
     val nextClipBottom = when {
-        node.isScrollable -> minOf(localClipBottom, h) + node.scrollY
+        node.isScrollable -> minOf(localClipBottom, h) + scrollY
         node.clipEnabled -> minOf(localClipBottom, node.clipY + node.clipH)
         column != null -> maxOf(h, localClipBottom)
         else -> localClipBottom

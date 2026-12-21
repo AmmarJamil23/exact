@@ -127,3 +127,27 @@ fn refusal_fields_in_published_sites() {
         .unwrap();
     assert!(status.success());
 }
+
+/// A combobox names its conditional listbox and computes its active option. Both refusals name
+/// the manifest key that resolves them in the browser, and the same source publishes with it.
+#[test]
+fn dynamic_id_references_name_mounted_references() {
+    const COMBOBOX: &str = "component App\n  state open = false\n  state chosen = \"a\"\n  action toggle\n    open = !open\n  view\n    column\n      input role=\"combobox\" aria-label=\"Fruit\" focus=toggle aria-controls=\"options\" aria-activedescendant=(open ? `option-${chosen}` : \"\")\n      if open\n        column id=\"options\" role=\"listbox\" aria-label=\"Fruit\"\n          for name in [\"a\", \"b\"] key=name\n            button id=`option-${name}` role=\"option\" tabindex=-1\n              text name\n";
+    let (_temp, request) = crate::regressions_tests::fixture(COMBOBOX);
+    let result = crate::build(&request);
+    let messages: Vec<_> = result.findings.iter().map(|d| d.message.as_str()).collect();
+    for refusal in ["target is conditional", "id reference is not constant"] {
+        let message = messages.iter().find(|m| m.contains(refusal));
+        assert!(
+            message.is_some_and(|m| m.contains("\"web_mounted_references\": true")),
+            "{refusal}: {messages:?}"
+        );
+    }
+    fs::write(
+        request.app.join("app.json"),
+        r#"{"name":"Test","app":{"id":"dev.exact.test","name":"Test"},"web_mounted_references":true}"#,
+    )
+    .unwrap();
+    let result = crate::build(&request);
+    assert_eq!(result.exit_code, 0, "{:?}", result.findings);
+}

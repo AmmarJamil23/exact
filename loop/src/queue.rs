@@ -499,9 +499,9 @@ fn check_union(
     revisions: [&str; 4],
     refusals: &mut Vec<String>,
 ) -> Result<(), String> {
-    let mut args = vec!["check-attr", "--source", revisions[1], "-z", "merge", "--"];
-    args.extend(paths.iter().map(String::as_str));
-    let attributes = git(root, &args)?;
+    let args = ["git", "check-attr", "--source", revisions[1], "-z", "--stdin", "merge"];
+    let input = crate::process::path_input(paths)?;
+    let attributes = crate::process::capture_with_input(root, &args, &[], None, input)?;
     let mut fields = attributes.split_terminator('\0');
     let mut checked = BTreeSet::new();
     let work = Default::default();

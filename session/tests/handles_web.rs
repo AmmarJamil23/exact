@@ -1,5 +1,8 @@
 //! Hourly real browser leg: the CLI exits during launch, then waits for the same answer.
 mod support;
+#[cfg(unix)]
+#[path = "support/web_cases.rs"]
+mod web_cases;
 use exact_session::{
     api::{Answer, Op},
     client::Client,
@@ -188,6 +191,63 @@ fn seeded_web_admission_is_independent_of_the_session_engine() {
     pass(&["press", "web", "hold"]);
     let counts = pass(&["show", "web", "counts"]);
     assert_eq!(counts["result"]["texts"], serde_json::json!(["1/1/1"]));
+    let leases = || {
+        let own = app.canonicalize().unwrap();
+        let all = pass(&["leases"]);
+        all["result"]["leases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|l| Path::new(l["holder"]["app"].as_str().unwrap()) == own)
+            .map(|l| l["resource"].clone())
+            .collect::<Vec<_>>()
+    };
+    let interactive = leases();
+    assert!(!interactive.is_empty());
+    let suite = app.join("screen.test.contract");
+    std::fs::write(
+        &suite,
+        r#"test "press" on web
+  expect text "counts" == "0/0/0"
+  tap "hold"
+  expect text "counts" == "1/1/1"
+test "fresh"
+  expect text "counts" == "0/0/0"
+  expect text "sample" == ""
+"#,
+    )
+    .unwrap();
+    let web = ["test", "web", "screen.test.contract"];
+    let result = pass(&web);
+    let rows = &result["result"]["tests"];
+    assert_eq!(
+        rows[0]["inputs"],
+        serde_json::json!(["open /", "press hold"])
+    );
+    assert_eq!(rows[1]["inputs"], serde_json::json!(["open /"]));
+    assert_ne!(rows[0]["checkpoint"], rows[1]["checkpoint"]);
+    std::fs::write(
+        &suite,
+        r#"test "wrong count"
+  expect text "counts" == "0/0/1"
+test "absent"
+  expect text "missing" == ""
+test "bad route"
+  at "/bad"
+"#,
+    )
+    .unwrap();
+    let failed = run(&web);
+    assert_eq!(failed["exit_code"], 1, "{failed}");
+    for (i, reason) in ["0/0/0", "missing", "/bad"].into_iter().enumerate() {
+        let row = &failed["result"]["tests"][i];
+        assert!(
+            row["failures"][0].as_str().unwrap().contains(reason),
+            "{row}"
+        );
+        assert_eq!(failed["findings"][i]["id"], "verify.false");
+    }
+    assert_eq!(leases(), interactive);
     refused(&["show", "counts"], "pointerdown");
     assert_eq!(answer(&pass(&["show", "web", "counts"])), answer(&counts));
     assert_eq!(
@@ -213,6 +273,12 @@ fn seeded_web_admission_is_independent_of_the_session_engine() {
     pass(&["wait", handle, "--within", "120000"]);
     let before = pass(&["show", "web", "last"]);
     assert_eq!(before["result"]["texts"], serde_json::json!(["Last"]));
+    std::fs::write(
+        suite,
+        "test \"last row\"\n  expect text \"last\" == \"Last\"\n",
+    )
+    .unwrap();
+    pass(&web);
     refused(&["open", "/"], "nodes.boot-budget");
     refused(
         &["wait", "--presented", "--within", "0"],

@@ -396,6 +396,8 @@ seeded = "cargo test -p exact-governs --test pieces seeded_"
 interface = "cli/op/src/lib.rs"
 ceiling = 7750
 grow = [
+  [-46, "Fit Windows Android resource staging within the existing CLI budget (LLP 1209.002 D1)."],
+  [46, "Stage Windows Android resources and check host compatibility before packaging (LLP 1209.002 D1)."],
   [41, "Check each configured app target and collect its diagnostics before verification (LLP 1258.003 D4.2)."],
   [6, "Compile checked TypeScript for signed-in Linux collections (LLP 1231.000 D25)."],
   [21, "Type-check imported functions for Linux device collections (LLP 1231.000 D25)."],
@@ -649,6 +651,9 @@ seeded = "cargo test -p exact-apple-tool --lib seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 34750
 grow = [
+  [32, "Carry the second client and API resource from the manifest to the account worker (LLP 1172.009 E5)."],
+  [107, "Keep gestures, sharing, dialogs and vector controls in the iOS account host alongside native button overrides (LLP 1172.026.006 §8)."],
+  [149, "Run standard storage calls under the active iOS account lease, including binary writes from TypeScript (LLP 1172.026.006 §8)."],
   [85, "Check UIKit panel targets before building or stamping an app and keep the panel anchored at compact widths (LLP 1258.003)."],
   [34, "Share the native cell inset between grouped list layout and separator painting in selected products (LLP 1263.004 D5)."],
   [14, "Refresh presented sheets when the window root changes and reuse unchanged document readings (LLP 1263.000 D6)."],
@@ -1523,6 +1528,7 @@ seeded = "cargo test -p exact-core-route seeded_"
 interface = "engine/api/src/lib.rs"
 ceiling = 63500
 grow = [
+  [22, "Route the mounted account’s gesture and panel callbacks through the origin engine alongside native button overrides (LLP 1172.026.006 §8)."],
   [24, "Bind the host row inset to implicit cell and section padding while preserving fixed card margins (LLP 1263.004 D5)."],
   [38, "Use the mounted dialog as its solver viewport while preserving explicit dimensions and intrinsic height (LLP 1245.000 S3)."],
   [1, "Carry raw AppKit pane insets independently of the zoomed layout allocation (LLP 1263.000 D6)."],
@@ -2256,6 +2262,8 @@ grow = [
   [10, "Expose the context popover name and automatic menu role only to desktop menu builds (LLP 1197 D1)."],
   [19, "Build a requested keyboard record from desktop modifier states and repeat without reparsing the key name (LLP 1197 D1, LLP 1231 D10)."],
   [1, "Admit image properties in the account archive when the plan uses images (LLP 1172.026.006 §8)."],
+  [465, "Emit Table::ButtonFace surgical overrides, decouple control size from mandatory metrics refusal, and size unmeasured column/row button captions in CoreLeaf (LLP 1069.011.001, LLP 1258.004)."],
+  [23, "Select public account reads and sends for the Android host without enabling private account partitions (LLP 1172.009 E5)."],
 ]
 
 [[piece]]
@@ -3277,7 +3285,7 @@ grow = [
 [[piece]]
 path = "engine/core"
 check = "cargo test -p exact-core"
-seeded = "cargo test -p exact-core --test slot_identity seeded_refused_turn"
+seeded = "cargo test -p exact-core --test all slot_identity::seeded_refused_turn"
 interface = "engine/api"
 ceiling = 28000
 grow = [
@@ -3481,6 +3489,7 @@ seeded = "cargo test -p exact-android"
 interface = "engine/api/src/lib.rs"
 ceiling = 1400
 grow = [
+  [22, "Refresh activity account reads after sign-in and sign-out. (LLP 1172.009 E5)"],
   [3, "Pass installed version fields with the window launch sample (LLP 1172.014 E8)."],
   [151, "Publish measured list ranges and placement requests and return gesture epochs, scroll reports and answers through JNI (LLP 1172.002.001)."],
   [-3, "Consolidate Android window entry points for app-owned previews and products (LLP 1172.008.003 D4)."],
@@ -3548,6 +3557,7 @@ grow = [
   [15, "Carry the sizing bit in Android field hints and reject growing textareas when the editor is absent (LLP 1245.001 D3)."],
   [37, "Release URL commands after a successful frame acknowledgement or a command-only turn (LLP 1247.000 D2)."],
   [92, "Send the active gradient ramp to Android when the gradient or its colour scheme changes (LLP 1066)."],
+  [109, "Project Table::ButtonFace wire tag 7, glass/corner fallbacks, RTL alignment/placement, and stacked/padded button captions on Android (LLP 1069.011.001)."],
 ]
 
 [[piece]]
@@ -3557,6 +3567,9 @@ seeded = "cargo test -p exact-android-tool --lib seeded_"
 interface = "android/tool/src/lib.rs"
 ceiling = 1250
 grow = [
+  [-84, "Share ZIP validation, manifest linking and verifier argument parsing (LLP 1224.000 D3)."],
+  [84, "Check the staged Android plan and package the current manifest and assets on Windows (LLP 1209.002 D1)."],
+  [70, "Stage the browser account provider and write only the fields requested by the app. (LLP 1172.009 E5)"],
   [1, "Verify the launch bridge when a plan reads installed version fields (LLP 1172.014 E8)."],
   [13, "Require cold and warm URL entry points when verifying a protocol route (LLP 1172.008.003 D4)."],
   [22, "Resolve Rust tools only for a source build or world verification (LLP 1172.008.002 D5)."],
@@ -3611,6 +3624,7 @@ seeded = "cargo test -p exact-auth-test-idp --test protocol seeded_"
 interface = "auth/test-idp/src/lib.rs"
 ceiling = 642
 grow = [
+  [5, "Return a UserInfo subject under the same bearer checks as the profile API (LLP 1172.009 E5)."],
   [179, "Count refresh grants, set the access lifetime, expire access and revoke refresh tokens, refuse every bearer, hold a refresh answer after its rotation until released, and answer the token endpoint with a chosen status and body without spending a grant (LLP 1146 D2)."],
   [26, "List every request the provider answered, in order, with its method, path and status, so a check can tell a refresh answering a 401 from one made ahead of it (LLP 1172.026.006 §8)."],
   [3, "Use the installed app scheme when running the loopback provider (LLP 1231.000 D24)."],
@@ -3623,6 +3637,8 @@ seeded = "cargo test -p exact-auth-oauth seeded_"
 interface = "auth/oauth/src/lib.rs"
 ceiling = 1338
 grow = [
+  [119, "Commit two authorizations for the same subject and select each bearer by HTTPS origin (LLP 1172.009 E5)."],
+  [10, "Identify UserInfo failures separately from the token exchange and preserve retryability (LLP 1172.009 E5)."],
   [43, "Let a session follow another session's sign-out or sign-in over the same credential store without waiting for its lease, publish an unreadable store's state, read the committed login's persisted revision under a lease, read a header's credential without waiting for the lease, and count a deferred token's lifetime from its answer (LLP 1172.009 E11, E15)."],
   [438, "Refresh the committed login: prepare under the lease holding the store's flight for the login's revision until the answer is committed, send once with none held, commit the rotated pair only over the login it began under in the store it began in whatever became of its caller and again while the store does not take it, keep such an answer on the controller for its next refresh of that login's revision, keep a rotated token beside an expired access token, sign out only on an error object naming invalid_grant as its one error, and follow a refresh without a change of login (LLP 1146 D2, LLP 1172.009 E5, E15)."],
   [6, "Name the scheme a system sign-in sheet waits on by the callback rule the configuration applies, for the Apple sheet's launch check (LLP 1172.009 E5)."],
@@ -3637,6 +3653,7 @@ seeded = "cargo test -p exact-auth-door seeded_"
 interface = "auth/door/src/lib.rs"
 ceiling = 1750
 grow = [
+  [29, "Retire the first authorization ticket before presenting a second client (LLP 1172.009 E5)."],
   [22, "Check the current refusal, login generation and writer lifetime before retrying an account partition (LLP 1172.026.006 §8)."],
   [36, "Collect all account work after following the login once and include requests released by writer answers (LLP 1172.026.006 §8)."],
   [480, "Park bearer requests answered 401 or expired behind one ticketed refresh step without a scan while their engine admits them, give each one shared second chance that a duplicate answer, a cancel before or after it is handed out again, or a retirement ends, send each again once under a newer token whoever committed it, keep a completion landing under a held lease until the record reads, hand any refusal but invalid_grant a retryable failure for the requests of its turn, and keep an answer the store did not take for the next refresh (LLP 1146 D2, LLP 1172.009 E5, E15)."],

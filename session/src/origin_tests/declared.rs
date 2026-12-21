@@ -110,39 +110,17 @@ fn app_with((name, edits, at): &Edit) -> tempfile::TempDir {
         shapes = shapes.replacen(from, to, 1);
         main = main.replacen(from, to, 1);
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = shape::app_with(&main);
     let shapes_at = dir.path().join(at);
     std::fs::create_dir_all(shapes_at.parent().unwrap()).unwrap();
     std::fs::write(shapes_at, shapes).unwrap();
-    std::fs::write(dir.path().join("app.contract"), main).unwrap();
-    std::fs::copy(app().join("app.json"), dir.path().join("app.json")).unwrap();
     dir
 }
 
-/// Each edit's start outcome on a directory the base wrote one note to: the titles shown,
-/// or the refusal; then the titles the base shows when started again.
-fn outcomes(
-    edits: &[Edit],
-) -> (
-    Vec<(&'static str, Result<Vec<String>, String>)>,
-    Vec<String>,
-) {
-    let data = tempfile::tempdir().unwrap();
-    let data = data.path().canonicalize().unwrap();
-    let titles = |l: Hostless<Counting>| l.window().into_iter().map(|(_, t)| t).collect();
-    let base = app_with(&ADMITTED[0]);
-    let mut first = launched_at(base.path(), &data, Counting).unwrap();
-    first.add("kept");
-    first.settle();
-    drop(first);
-    let outcomes = (edits.iter())
-        .map(|edit| {
-            let app = app_with(edit);
-            (edit.0, launched_at(app.path(), &data, Counting).map(titles))
-        })
-        .collect();
-    let restored = launched_at(base.path(), &data, Counting).unwrap();
-    (outcomes, titles(restored))
+fn outcomes(edits: &[Edit]) -> (Vec<shape::Outcome>, Vec<String>) {
+    let apps = edits.iter().map(|edit| (edit.0, app_with(edit)));
+    let (outcomes, restored, _) = shape::outcomes(Counting, app_with(&ADMITTED[0]), apps);
+    (outcomes, restored)
 }
 
 #[test]
