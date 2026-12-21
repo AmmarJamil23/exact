@@ -17,10 +17,20 @@ pub(crate) fn location_params(plan: &exact_plan::Plan) -> LocationParams<'_> {
             if r.tab && !r.notfound && !pattern.contains(':') {
                 tabs.push(plan.str(r.name));
             }
-            pattern
+            let path_params: Vec<&str> = pattern
                 .split('/')
-                .filter_map(|s| s.strip_prefix(':').map(|n| (n, true)))
-                .chain(plan.query_params.iter().map(|q| (plan.str(q.name), false)))
+                .filter_map(|s| s.strip_prefix(':'))
+                .collect();
+            path_params
+                .iter()
+                .map(|&n| (n, true))
+                .chain(
+                    plan.query_params
+                        .iter()
+                        .map(|q| plan.str(q.name))
+                        .filter(|name| !path_params.contains(name))
+                        .map(|name| (name, false)),
+                )
                 .map(|(name, required)| Param {
                     name,
                     kind: Kind::Text,
